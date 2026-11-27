@@ -2,6 +2,7 @@ package networkload_test
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -228,5 +229,32 @@ func TestVXLANLoadRequiresOptionsAndRanges(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestLoadLegacyVXLANDocument(t *testing.T) {
+	base := readFile(t, vxlanInstancePath)
+	const options = `"options": [{"name": "vni", "value": "0"}, {"name": "source-port-min", "value": "49152"}, {"name": "source-port-max", "value": "49153"}, {"name": "destination-port", "value": "4789"}, {"name": "tos", "value": "2"}]`
+	const old = `"vxlan": { "vni": 0, "source-port-min": 49152, "source-port-max": 49153, "destination-port": 4789, "tos": 2 }`
+	legacy := replaceOnce(t, base, options, old)
+	schema := writeSchemaDir(t)
+	loaded, err := networkload.Load(writeDocument(t, legacy), schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	current, err := networkload.Load(writeDocument(t, base), schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(loaded.Connections, current.Connections) {
+		t.Fatal("loading the legacy VXLAN block changed the configured Linux connections")
+	}
+
+	mixed := replaceOnce(t, base, options, options+", "+old)
+	if _, err := networkload.Load(writeDocument(t, mixed), schema); err == nil ||
+		!strings.Contains(err.Error(), "remove the legacy vxlan block") {
+		t.Fatalf("loading both tunnel formats returned %v", err)
 	}
 }
