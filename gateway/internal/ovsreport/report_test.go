@@ -39,7 +39,7 @@ func TestReportedForwarding(t *testing.T) {
 		}
 	}
 
-	// The BlueField M16 TCP run recorded total counters without per-rule offload counters.
+	// OVS can report total counters without per-rule offload counters.
 	rules, err := unmarshalRules(
 		"cookie=0x0, duration=2317.331s, table=0, n_packets=467913, " +
 			"n_bytes=42710930, idle_age=1179, priority=300,tcp6,in_port=2," +
