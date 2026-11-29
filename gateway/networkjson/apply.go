@@ -1,0 +1,56 @@
+package networkjson
+
+// The gateway combines WANCONFIG and TOML settings in its runtime configuration.
+
+import (
+	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/gateway/internal/config"
+)
+
+// Apply writes WANCONFIG values into the runtime configuration.
+//
+// The health and route sections keep the filesystem paths supplied by TOML.
+// Apply clones interface settings before assigning them to the runtime.
+//
+//	loaded.Apply(&cfg)
+func (c *Config) Apply(cfg *config.Config) {
+	cfg.IfMgr.Firewall = c.Firewall
+	cfg.IfMgr.PinnedConnectionID = c.PinnedConnectionID
+	cfg.IfMgr.InternalPrefix = c.InternalPrefix
+	cfg.IfMgr.OpnsenseEdgeV6 = c.OpnsenseEdgeV6
+	cfg.IfMgr.MwanbrEdgeV6 = c.MwanbrEdgeV6
+	cfg.IfMgr.HashMode = c.HashMode
+	cfg.IfMgr.ReservedTables = c.ReservedTables
+	cfg.IfMgr.WAN = c.WAN
+	cfg.IfMgr.ConnectionIDs = c.ConnectionIDs
+	cfg.IfMgr.ExplicitConnectionIDs = c.ExplicitConnectionIDs
+	cfg.IfMgr.Connections = interfaceintent.CloneNativeBindings(c.Connections)
+
+	if cfg.IfMgr.Modules.WAN == nil {
+		cfg.IfMgr.Modules.WAN = &config.IfMgrModulesWANSection{Routes: nil}
+	}
+
+	if cfg.IfMgr.Modules.WAN.Routes == nil {
+		cfg.IfMgr.Modules.WAN.Routes = &config.IfMgrWANRoutesSection{
+			InternalIface:   "",
+			InternalNetV4:   "",
+			HealthStateFile: "",
+		}
+	}
+
+	cfg.IfMgr.Modules.WAN.Routes.InternalIface = c.InternalIface
+	cfg.IfMgr.Modules.WAN.Routes.InternalNetV4 = c.InternalNetV4
+
+	if cfg.IfMgr.Modules.Health == nil {
+		cfg.IfMgr.Modules.Health = &config.IfMgrHealthSection{
+			ObservationSettingsFile: "",
+			StateFile:               "",
+			MaxStateAge:             "",
+			ProbeTimeoutMillis:      0,
+			WAN:                     nil,
+		}
+	}
+
+	cfg.IfMgr.Modules.Health.ProbeTimeoutMillis = c.ProbeTimeoutMillis
+	cfg.IfMgr.Modules.Health.WAN = c.Health
+}

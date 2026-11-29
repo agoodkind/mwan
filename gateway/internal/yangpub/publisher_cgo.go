@@ -32,14 +32,6 @@ import (
 	"unsafe"
 )
 
-// applyTimeoutMS bounds sr_apply_changes so a stuck datastore cannot
-// stall the caller indefinitely.
-const applyTimeoutMS = 5000
-
-// getTimeoutMS bounds sr_get_item so a stuck datastore cannot stall a
-// read indefinitely.
-const getTimeoutMS = 5000
-
 // ErrClosed means the publisher was already closed. Every entry point
 // rejects a closed publisher rather than passing a freed connection back
 // into sysrepo.
@@ -180,25 +172,6 @@ func (p *publisher) startSession(
 	}
 	return session, nil
 }
-
-// datastoreOf maps the package datastore names onto sysrepo's enum.
-func datastoreOf(ds Datastore) (C.sr_datastore_t, error) {
-	switch ds {
-	case DatastoreRunning:
-		return C.SR_DS_RUNNING, nil
-	case DatastoreStartup:
-		return C.SR_DS_STARTUP, nil
-	case DatastoreOperational:
-		return C.SR_DS_OPERATIONAL, nil
-	}
-	return C.SR_DS_RUNNING, fmt.Errorf("yangpub: unknown datastore %q", string(ds))
-}
-
-// importParseOptions are the flags `sysrepocfg --import` parses a
-// configuration file with: configuration only, not validated on its own
-// because sysrepo validates the replaced datastore, stored as written, and
-// strict, so a node the schema does not define is an error.
-const importParseOptions = C.LYD_PARSE_NO_STATE | C.LYD_PARSE_ONLY | C.LYD_PARSE_STORE_ONLY | C.LYD_PARSE_STRICT
 
 // ImportConfig parses xml against the connection's schema context and
 // replaces module's configuration in ds with it.
