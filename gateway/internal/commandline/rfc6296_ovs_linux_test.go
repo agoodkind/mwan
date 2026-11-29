@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,6 +219,14 @@ func TestOVSReadableConnectionNPTv6(t *testing.T) {
 	}
 	if err := ovs.Setup(t.Context(), settings, nil); err != nil {
 		t.Fatal(err)
+	}
+
+	// A bundle commit can leave cached drops from before rule installation.
+	purge := exec.CommandContext(t.Context(), "ovs-appctl", "--timeout=5", "revalidator/purge")
+	purge.Env = append(purge.Environ(), "OVS_RUNDIR="+dir)
+	output, err := purge.CombinedOutput()
+	if err != nil {
+		t.Fatalf("purge OVS datapath cache after installing NPTv6 rules: %v: %s", err, output)
 	}
 
 	// RFC 6296 section 3.6 gives the first WAN mapping.
