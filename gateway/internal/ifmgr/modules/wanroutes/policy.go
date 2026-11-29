@@ -1,0 +1,382 @@
+package wanroutes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+
+	"goodkind.io/mwan/gateway/connectionid"
+	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/gateway/internal/wanstate"
+)
+
+// WAN policy uses gateway, health, and translation state to select routes and rules.
+// For example, an IPv6 source rule uses the current external translation prefix.
+
+func (m *Module) translationState() map[string]wanstate.MemberTranslation {
+	if m.Env == nil || m.Env.LiveState == nil {
+		return nil
+	}
+
+	return m.Env.LiveState.Snapshot().Translation
+}
+
+// publishLiveState publishes eligible families and marks a provider carrying
+// when either family selects its tier.
+func (m *Module) publishLiveState(
+	currentGateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+) {
+	if m.Env == nil || m.Env.LiveState == nil {
+		return
+	}
+
+	m.tunnelReasons = m.excludeUnreadyTunnelFamilies(currentGateways, health, translations)
+	v4 := familyMembers(m.cfg, currentGateways, health, translations, familyV4)
+	v6 := familyMembers(m.cfg, currentGateways, health, translations, familyV6)
+	tierV4, readyV4 := netif.ActiveTier(v4, health)
+	tierV6, readyV6 := netif.ActiveTier(v6, health)
+	activeTier := tierV4
+	if !readyV4 || (readyV6 && tierV6 < activeTier) {
+		activeTier = tierV6
+	}
+
+	members := make(map[string]wanstate.MemberRouting, len(m.cfg.WANs))
+	for _, wan := range m.cfg.WANs {
+		v4Ready := familyReady(
+			wan,
+			currentGateways[wan.Key()],
+			health,
+			translations[wan.Key()],
+			familyV4,
+		)
+		v6Ready := familyReady(
+			wan,
+			currentGateways[wan.Key()],
+			health,
+			translations[wan.Key()],
+			familyV6,
+		)
+		selectionEnabled := config.ConnectionSelectionEnabled(wan.SelectionEnabled)
+		v4Reason := familyReason(
+			wan,
+			currentGateways[wan.Key()],
+			health,
+			translations[wan.Key()],
+			familyV4,
+			"",
+		)
+		if probeReason := m.probeReasons[wan.Key()].v4; probeReason != "" &&
+			familyConfigured(wan, familyV4) {
+			v4Reason = probeReason
+		}
+
+		v6Reason := familyReason(
+			wan,
+			currentGateways[wan.Key()],
+			health,
+			translations[wan.Key()],
+			familyV6,
+			m.probeReasonV6(wan.Key()),
+		)
+		members[wan.Key()] = wanstate.MemberRouting{
+			Carrying: selectionEnabled &&
+				((readyV4 && wan.Tier == tierV4 && v4Ready) || (readyV6 && wan.Tier == tierV6 && v6Ready)),
+			SelectionEnabled: selectionEnabled,
+			V4Ready:          v4Ready,
+			V6Ready:          v6Ready,
+			V4Reason:         v4Reason,
+			V6Reason:         v6Reason,
+			V4Dependencies:   familyDependencies(wan, familyV4, v4Reason),
+			V6Dependencies:   familyDependencies(wan, familyV6, v6Reason),
+			OwnedAddresses:   slices.Clone(m.ownedAddresses[wan.Key()]),
+		}
+	}
+
+	m.Env.LiveState.SetRouting(activeTier, members)
+}
+
+// catchAllCarrier selects a lone eligible provider below the family's first
+// configured tier.
+func catchAllCarrier(
+	cfg Config,
+	gateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+	family string,
+) *WAN {
+	tier, available := netif.ActiveTier(
+		familyMembers(cfg, gateways, health, translations, family),
+		health,
+	)
+	if !available {
+		return nil
+	}
+
+	lowest := tier
+
+	for _, wan := range cfg.WANs {
+		if familyConfigured(wan, family) && wan.Tier < lowest {
+			lowest = wan.Tier
+		}
+	}
+
+	if tier == lowest {
+		return nil
+	}
+
+	var carrier *WAN
+
+	for i := range cfg.WANs {
+		wan := &cfg.WANs[i]
+		if !config.ConnectionSelectionEnabled(wan.SelectionEnabled) || wan.Tier != tier ||
+			!familyReady(*wan, gateways[wan.Key()], health, translations[wan.Key()], family) {
+			continue
+		}
+
+		if carrier != nil {
+			return nil
+		}
+
+		carrier = wan
+	}
+
+	return carrier
+}
+
+func familyMembers(
+	cfg Config,
+	gateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+	family string,
+) []netif.TierMember {
+	members := make([]netif.TierMember, 0, len(cfg.WANs))
+	for _, wan := range cfg.WANs {
+		if !config.ConnectionSelectionEnabled(wan.SelectionEnabled) {
+			continue
+		}
+
+		if familyReady(wan, gateways[wan.Key()], health, translations[wan.Key()], family) {
+			members = append(members, netif.TierMember{Name: wan.Key(), Tier: wan.Tier})
+		}
+	}
+
+	return members
+}
+
+func familyConfigured(wan WAN, family string) bool {
+	if family == familyV4 {
+		return wan.TranslationV4 != nil
+	}
+
+	return wan.TranslationV6 != nil
+}
+
+func familyReady(
+	wan WAN,
+	gateways gatewaySet,
+	health netif.HealthStates,
+	translation wanstate.MemberTranslation,
+	family string,
+) bool {
+	if !familyConfigured(wan, family) {
+		return false
+	}
+
+	return conditionsMet(
+		interfaceintent.PolicyFamilyConditions(),
+		wan,
+		gateways,
+		health,
+		translation,
+		family,
+	)
+}
+
+// Unsupported activation conditions evaluate to false.
+func conditionsMet(
+	conditions []interfaceintent.PolicyCondition,
+	wan WAN,
+	gateways gatewaySet,
+	health netif.HealthStates,
+	translation wanstate.MemberTranslation,
+	family string,
+) bool {
+	gatewayKnown := gateways.V4 != ""
+	translationReady := translation.V4.Ready
+	if family == familyV6 {
+		gatewayKnown = gateways.V6 != "" || gateways.V6Routed
+		translationReady = translation.V6.Ready
+	}
+
+	for _, condition := range conditions {
+		met := false
+		switch condition {
+		case interfaceintent.PolicyConditionTranslation:
+			met = translationReady
+		case interfaceintent.PolicyConditionGateway:
+			met = gatewayKnown
+		case interfaceintent.PolicyConditionHealth:
+			met = netif.HealthIsHealthy(health.State(wan.Key()))
+		case interfaceintent.PolicyConditionSourcePrefix:
+			met = sourcePrefixV6(wan, translation) != ""
+		}
+
+		if !met {
+			return false
+		}
+	}
+
+	return true
+}
+
+func appendWANRules(
+	rules []netif.DesiredRule,
+	wan WAN,
+	gateways gatewaySet,
+	health netif.HealthStates,
+	translation wanstate.MemberTranslation,
+) []netif.DesiredRule {
+	prefixTranslation, externalConfigured, external := wan.TranslationV6.PolicySource()
+
+	provider := interfaceintent.NewPolicyProvider(
+		connectionid.ID(wan.Key()),
+		wan.TableID,
+		wan.FwMark,
+		wan.FwMarkPrio,
+		wan.FromPrio,
+		wan.TranslationV4 != nil,
+		wan.V4Source,
+		wan.TranslationV6 != nil,
+		prefixTranslation,
+		externalConfigured,
+		external,
+	)
+	for _, intent := range interfaceintent.ConfiguredPolicyRules(provider) {
+		family := familyV4
+		if intent.Family == interfaceintent.PolicyFamilyIPv6 {
+			family = familyV6
+		}
+
+		if !conditionsMet(intent.ActivationConditions, wan, gateways, health, translation, family) {
+			continue
+		}
+
+		from := ""
+		if intent.Kind == interfaceintent.PolicyRuleSource {
+			// IPv6 source rules use the external prefix from translation state.
+			from = wan.V4Source
+			if family == familyV6 {
+				from = sourcePrefixV6(wan, translation)
+			}
+		}
+
+		rules = append(
+			rules,
+			netif.DesiredRule{
+				Family:   family,
+				Priority: intent.Priority,
+				From:     from,
+				Mark:     intent.Mark,
+				IifName:  "",
+				UIDRange: "",
+				Table:    "",
+				TableID:  intent.TableID,
+			},
+		)
+	}
+
+	return rules
+}
+
+func sourcePrefixV6(wan WAN, state wanstate.MemberTranslation) string {
+	policy := wan.TranslationV6
+	if policy == nil || policy.Mode != config.TranslationNPTv6 || policy.NPT == nil {
+		return ""
+	}
+
+	if state.V6.ExternalPrefix.IsValid() {
+		return state.V6.ExternalPrefix.String()
+	}
+
+	return ""
+}
+
+func appendWANInternalRoutes(routes []netif.RouteSpec, cfg Config, wan WAN) []netif.RouteSpec {
+	if wan.TranslationV4 != nil {
+		routes = append(
+			routes,
+			netif.RouteSpec{
+				Family:   familyV4,
+				Dest:     cfg.InternalNetV4,
+				Via:      "",
+				Dev:      cfg.InternalIface,
+				TableID:  wan.TableID,
+				Metric:   0,
+				Protocol: 0,
+			},
+		)
+	}
+
+	if wan.TranslationV6 != nil {
+		routes = append(
+			routes,
+			netif.RouteSpec{
+				Family:   familyV6,
+				Dest:     withPrefix(cfg.OpnsenseEdgeV6, "128"),
+				Via:      "",
+				Dev:      cfg.InternalIface,
+				TableID:  wan.TableID,
+				Metric:   0,
+				Protocol: 0,
+			},
+		)
+	}
+
+	return routes
+}
+
+func removeDisabledRuleSlots(
+	ctx context.Context,
+	log *slog.Logger,
+	cfg Config,
+	rules []netif.DesiredRule,
+) error {
+	desiredSlots := desiredRuleSlots(rules)
+	var removeErr error
+
+	for _, slot := range ownedRuleSlots(cfg) {
+		if desiredSlots[slot] {
+			continue
+		}
+
+		if err := netif.RemoveRuleAtPriority(ctx, log, slot.family, slot.priority); err != nil {
+			removeErr = errors.Join(
+				removeErr,
+				fmt.Errorf(
+					"remove disabled rule family=%s priority=%d: %w",
+					slot.family,
+					slot.priority,
+					err,
+				),
+			)
+		}
+	}
+
+	return removeErr
+}
+
+func desiredRuleSlots(rules []netif.DesiredRule) map[ruleSlot]bool {
+	slots := make(map[ruleSlot]bool, len(rules))
+	for _, rule := range rules {
+		slots[ruleSlot{family: rule.Family, priority: rule.Priority}] = true
+	}
+
+	return slots
+}
