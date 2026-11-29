@@ -1,5 +1,9 @@
 package networkload_test
 
+// These tests check that applying VXLAN settings makes an independent copy
+// and that configuration publication includes named options such as VNI 0.
+// The loader also checks the required options and their numeric ranges.
+
 import (
 	"fmt"
 	"strings"

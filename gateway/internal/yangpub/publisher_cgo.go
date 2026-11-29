@@ -1,8 +1,7 @@
 package yangpub
 
 // Gateway installation and daemon operations use this cgo binding to access
-// sysrepo. During a steering model update, the publisher can preserve VXLAN
-// settings that sysrepo stored under the prior schema.
+// sysrepo.
 
 /*
 #cgo pkg-config: sysrepo libyang
@@ -370,23 +369,13 @@ func (p *publisher) edit(
 	}
 	defer C.sr_session_stop(session)
 
-	return applyEdits(ctx, p.log, session, deletePaths, items)
-}
-
-func applyEdits(
-	ctx context.Context,
-	log *slog.Logger,
-	session *C.sr_session_ctx_t,
-	deletePaths []string,
-	items []Item,
-) error {
 	for _, path := range deletePaths {
 		cPath := C.CString(path)
 		rc := C.sr_delete_item(session, cPath, C.sr_edit_options_t(0))
 		C.free(unsafe.Pointer(cPath))
 		if srFailed(rc) {
 			deleteErr := srError("sr_delete_item "+path, rc)
-			log.ErrorContext(ctx, "sysrepo delete failed", "path", path, "err", deleteErr)
+			p.log.ErrorContext(ctx, "sysrepo delete failed", "path", path, "err", deleteErr)
 			return deleteErr
 		}
 	}
@@ -399,14 +388,14 @@ func applyEdits(
 		C.free(unsafe.Pointer(cValue))
 		if srFailed(rc) {
 			setErr := srError("sr_set_item_str "+item.Path, rc)
-			log.ErrorContext(ctx, "sysrepo set failed", "path", item.Path, "err", setErr)
+			p.log.ErrorContext(ctx, "sysrepo set failed", "path", item.Path, "err", setErr)
 			return setErr
 		}
 	}
 
 	if rc := C.sr_apply_changes(session, C.uint32_t(applyTimeoutMS)); srFailed(rc) {
 		applyErr := srError("sr_apply_changes", rc)
-		log.ErrorContext(ctx, "sysrepo apply failed", "err", applyErr)
+		p.log.ErrorContext(ctx, "sysrepo apply failed", "err", applyErr)
 		return applyErr
 	}
 	return nil
@@ -701,12 +690,6 @@ func (p *publisher) InstallModules(
 	if err != nil {
 		return nil, err
 	}
-	lock, err := lockSchemaInstall(RepositoryPath())
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-
 	cSearch := C.CString(searchDirs)
 	defer C.free(unsafe.Pointer(cSearch))
 	var changes []ModuleChange
@@ -753,16 +736,8 @@ func (p *publisher) InstallModules(
 					Action:        ModuleInstalled,
 				},
 			)
-		case model.Update && revision != "":
-			if err := p.updateInstalledModel(
-				ctx,
-				conn,
-				model,
-				cSearch,
-				name,
-				installedRev,
-				revision,
-			); err != nil {
+		case model.Update && revision != "" && installedRev != revision:
+			if err := updateModule(conn, model, cSearch); err != nil {
 				p.log.ErrorContext(
 					ctx,
 					"sysrepo module update failed",
@@ -774,9 +749,6 @@ func (p *publisher) InstallModules(
 					err,
 				)
 				return changes, err
-			}
-			if installedRev == revision {
-				continue
 			}
 			changes = append(
 				changes,

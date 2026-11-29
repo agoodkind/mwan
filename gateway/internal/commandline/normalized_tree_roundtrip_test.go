@@ -1,5 +1,9 @@
 package commandline
 
+// This test loads each bundled network document and generates the values
+// that the gateway would publish. It compares the input and published
+// values by YANG list key and allows fields that the gateway derives.
+
 import (
 	"bytes"
 	"encoding/json"

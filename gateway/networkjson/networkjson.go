@@ -88,7 +88,6 @@ type linkTunnel struct {
 	LocalAddress  string         `json:"local-address"`
 	TTL           *uint8         `json:"ttl"`
 	Options       []tunnelOption `json:"options"`
-	LegacyVXLAN   *legacyVXLAN   `json:"vxlan"`
 }
 
 type linkMatch struct {
