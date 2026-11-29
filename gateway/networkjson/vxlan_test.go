@@ -1,5 +1,9 @@
 package networkjson_test
 
+// These tests decode Linux VXLAN transport options. Two tunnels can share
+// endpoints if their VNIs or destination ports differ. Changing only the
+// source port range still conflicts with the same receiver.
+
 import (
 	"fmt"
 	"os"
@@ -10,7 +14,7 @@ import (
 	"goodkind.io/mwan/gateway/networkjson"
 )
 
-const vxlanSettings = `"vxlan":{"vni":0,"source-port-min":49152,"source-port-max":49153,"destination-port":4789,"tos":2},`
+const vxlanSettings = `"options":[{"name":"vni","value":"0"},{"name":"source-port-min","value":"49152"},{"name":"source-port-max","value":"49153"},{"name":"destination-port","value":"4789"},{"name":"tos","value":"2"}],`
 
 func vxlanDocument(t *testing.T) string {
 	t.Helper()
@@ -20,6 +24,15 @@ func vxlanDocument(t *testing.T) string {
 	}
 
 	return string(raw)
+}
+
+func replaceVXLANInput(t *testing.T, document, target, replacement string) string {
+	t.Helper()
+	if count := strings.Count(document, target); count != 1 {
+		t.Fatalf("edit target %q occurs %d times, want 1", target, count)
+	}
+
+	return strings.Replace(document, target, replacement, 1)
 }
 
 func TestDecodeVXLANIdentity(t *testing.T) {
@@ -40,20 +53,25 @@ func TestDecodeVXLANIdentity(t *testing.T) {
 			rejection: "configure the same tunnel",
 		},
 		{
-			name:      "different-VNI",
-			protocol:  "vxlan",
-			settings:  strings.Replace(vxlanSettings, `"vni":0`, `"vni":1`, 1),
+			name:     "different-VNI",
+			protocol: "vxlan",
+			settings: replaceVXLANInput(
+				t,
+				vxlanSettings,
+				`{"name":"vni","value":"0"}`,
+				`{"name":"vni","value":"1"}`,
+			),
 			accepted:  true,
 			rejection: "",
 		},
 		{
 			name:     "different-source-range",
 			protocol: "vxlan",
-			settings: strings.Replace(
+			settings: replaceVXLANInput(
+				t,
 				vxlanSettings,
-				`"source-port-max":49153`,
-				`"source-port-max":49154`,
-				1,
+				`{"name":"source-port-max","value":"49153"}`,
+				`{"name":"source-port-max","value":"49154"}`,
 			),
 			accepted:  false,
 			rejection: "share VXLAN receiver",
@@ -61,11 +79,11 @@ func TestDecodeVXLANIdentity(t *testing.T) {
 		{
 			name:     "different-destination-port",
 			protocol: "vxlan",
-			settings: strings.Replace(
+			settings: replaceVXLANInput(
+				t,
 				vxlanSettings,
-				`"destination-port":4789`,
-				`"destination-port":4790`,
-				1,
+				`{"name":"destination-port","value":"4789"}`,
+				`{"name":"destination-port","value":"4790"}`,
 			),
 			accepted:  true,
 			rejection: "",
@@ -82,7 +100,7 @@ func TestDecodeVXLANIdentity(t *testing.T) {
 					entry.protocol,
 					entry.settings,
 				)
-				document := strings.Replace(vxlanDocument(t), internal, second+","+internal, 1)
+				document := replaceVXLANInput(t, vxlanDocument(t), internal, second+","+internal)
 				_, err := networkjson.Decode([]byte(document))
 				if (err == nil) != entry.accepted {
 					t.Fatalf(
@@ -130,34 +148,62 @@ func TestDecodeVXLANTransport(t *testing.T) {
 	t.Fatal("decoded configuration omitted the VXLAN connection")
 }
 
-func TestDecodeVXLANRequiresTypedSettings(t *testing.T) {
+func TestDecodeVXLANRequiresNamedOptions(t *testing.T) {
 	for _, entry := range []struct{ name, before, after string }{
-		{"missing-container", vxlanSettings, ""},
-		{"missing-vni", `"vni":0,`, ""},
-		{"missing-source-min", `"source-port-min":49152,`, ""},
-		{"missing-source-max", `"source-port-max":49153,`, ""},
+		{"missing-options", vxlanSettings, ""},
+		{"missing-vni", `{"name":"vni","value":"0"},`, ""},
+		{"missing-source-min", `{"name":"source-port-min","value":"49152"},`, ""},
+		{"missing-source-max", `{"name":"source-port-max","value":"49153"},`, ""},
 		{
 			"unsupported-fixed-source",
-			`"source-port-min":49152,"source-port-max":49153,`,
-			`"source-port":49152,`,
+			`{"name":"source-port-min","value":"49152"},{"name":"source-port-max","value":"49153"},`,
+			`{"name":"source-port","value":"49152"},`,
 		},
-		{"missing-destination-port", `"destination-port":4789,`, ""},
-		{"missing-tos", `,"tos":2`, ""},
-		{"vni-overflow", `"vni":0`, `"vni":16777216`},
-		{"zero-source-min", `"source-port-min":49152`, `"source-port-min":0`},
-		{"zero-source-max", `"source-port-max":49153`, `"source-port-max":0`},
-		{"equal-source-limits", `"source-port-max":49153`, `"source-port-max":49152`},
-		{"reversed-source-limits", `"source-port-min":49152`, `"source-port-min":49154`},
-		{"zero-destination-port", `"destination-port":4789`, `"destination-port":0`},
-		{"source-min-overflow", `"source-port-min":49152`, `"source-port-min":65536`},
-		{"source-max-overflow", `"source-port-max":49153`, `"source-port-max":65536`},
-		{"tos-overflow", `"tos":2`, `"tos":256`},
-		{"SIT-container", `"protocol":"vxlan"`, `"protocol":"6in4"`},
+		{"missing-destination-port", `{"name":"destination-port","value":"4789"},`, ""},
+		{"missing-tos", `,{"name":"tos","value":"2"}`, ""},
+		{"vni-overflow", `{"name":"vni","value":"0"}`, `{"name":"vni","value":"16777216"}`},
+		{
+			"zero-source-min",
+			`{"name":"source-port-min","value":"49152"}`,
+			`{"name":"source-port-min","value":"0"}`,
+		},
+		{
+			"zero-source-max",
+			`{"name":"source-port-max","value":"49153"}`,
+			`{"name":"source-port-max","value":"0"}`,
+		},
+		{
+			"equal-source-limits",
+			`{"name":"source-port-max","value":"49153"}`,
+			`{"name":"source-port-max","value":"49152"}`,
+		},
+		{
+			"reversed-source-limits",
+			`{"name":"source-port-min","value":"49152"}`,
+			`{"name":"source-port-min","value":"49154"}`,
+		},
+		{
+			"zero-destination-port",
+			`{"name":"destination-port","value":"4789"}`,
+			`{"name":"destination-port","value":"0"}`,
+		},
+		{
+			"source-min-overflow",
+			`{"name":"source-port-min","value":"49152"}`,
+			`{"name":"source-port-min","value":"65536"}`,
+		},
+		{
+			"source-max-overflow",
+			`{"name":"source-port-max","value":"49153"}`,
+			`{"name":"source-port-max","value":"65536"}`,
+		},
+		{"tos-overflow", `{"name":"tos","value":"2"}`, `{"name":"tos","value":"256"}`},
+		{"SIT-options", `"protocol":"vxlan"`, `"protocol":"6in4"`},
 	} {
 		t.Run(
 			entry.name,
 			func(t *testing.T) {
-				document := strings.Replace(vxlanDocument(t), entry.before, entry.after, 1)
+				document := replaceVXLANInput(t, vxlanDocument(t), entry.before, entry.after)
 				if _, err := networkjson.Decode([]byte(document)); err == nil {
 					t.Fatal("decoder accepted invalid VXLAN settings")
 				}

@@ -75,29 +75,20 @@ func validateVXLANReceiver(
 }
 
 func buildTunnelVXLAN(name string, wire *linkTunnel) (*interfaceintent.VXLAN, error) {
-	options := wire.Options
-	if wire.LegacyVXLAN != nil {
-		if options != nil {
-			return nil, fmt.Errorf("interface %s: %w", name, errMixedTunnelOptions)
-		}
-
-		options = wire.LegacyVXLAN.options()
-	}
-
 	switch interfaceintent.TunnelProtocol(wire.Protocol) {
 	case interfaceintent.TunnelProtocol6in4:
-		if len(options) != 0 {
+		if len(wire.Options) != 0 {
 			return nil, fmt.Errorf(
 				"interface %s: %w: %q",
 				name,
 				errUnsupportedSITOption,
-				options[0].Name,
+				wire.Options[0].Name,
 			)
 		}
 
 		return nil, nil
 	case interfaceintent.TunnelProtocolVXLAN:
-		settings, err := unmarshalVXLANOptions(options)
+		settings, err := unmarshalVXLANOptions(wire.Options)
 		if err != nil {
 			slog.Error("Linux tunnel options are invalid", "interface", name, "err", err)
 

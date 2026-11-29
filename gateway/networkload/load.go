@@ -2,8 +2,6 @@
 // semantic decoding.
 //
 // Both dataplanes use this loader to validate WANCONFIG before starting.
-// When the installed YANG schema rejects a legacy VXLAN document, the loader
-// can convert its tunnel options and check the converted document again.
 package networkload
 
 import (
@@ -64,27 +62,14 @@ func (e *SemanticError) Unwrap() error {
 }
 
 // ValidateAndDecode wraps [networkjson.Decode] errors in [SemanticError].
-// Documents in the former VXLAN format can use either schema revision.
+// Each stage reads the original bytes.
 func ValidateAndDecode(data []byte, schema *yangschema.Schema) (*networkjson.Config, error) {
 	if _, err := networkjson.Canonicalize(data); err != nil {
 		return nil, &JSONError{err: err}
 	}
 
 	if err := schema.ValidateConfigJSON(data); err != nil {
-		migrated, changed, migrationErr := networkjson.UnmarshalTunnelOptions(data)
-		if migrationErr != nil {
-			return nil, &SchemaError{err: migrationErr}
-		}
-
-		if !changed {
-			return nil, &SchemaError{err: err}
-		}
-
-		if err := schema.ValidateConfigJSON(migrated); err != nil {
-			return nil, &SchemaError{err: err}
-		}
-
-		data = migrated
+		return nil, &SchemaError{err: err}
 	}
 
 	loaded, err := networkjson.Decode(data)

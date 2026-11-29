@@ -11,8 +11,7 @@
 // gates run, so the gates check these files fully.
 //
 // Gateway installation uses this interface to install YANG modules in
-// sysrepo. Schema updates can migrate stored configuration, such as
-// converting VXLAN leaves to named tunnel option entries.
+// sysrepo.
 package yangpub
 
 import (
@@ -36,8 +35,8 @@ const (
 
 // Item is one path-value pair to publish.
 type Item struct {
-	Path  string `json:"path"`
-	Value string `json:"value"`
+	Path  string
+	Value string
 }
 
 // ProviderFunc computes the items under xpath at the moment a read
