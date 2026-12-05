@@ -227,7 +227,14 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	}()
 	testenv.WaitStaticRuntimeAddress(t, daemon, "owned397", "10.39.7.1/24", true)
 	testenv.WaitConfiguredRuntimeRoute(t, daemon, "10.39.9.0/24")
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:53::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:53::1",
+		10*time.Second,
+	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
 	waitNPTServiceForwarding(t, 500, nil, "")
 	assertNPTServiceReply(t, gateway, provider.Namespace, lan.Namespace)
@@ -390,7 +397,10 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	cancel()
 	requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
 	if deadlineError == nil || deadlineExpired != nil ||
-		!strings.Contains(string(output), "release verification failed: find networkd link enservice0:") {
+		!strings.Contains(
+			string(output),
+			"release verification failed: find networkd link enservice0:",
+		) {
 		t.Fatalf(
 			"stopped networkd did not fail within its configured observation deadline: %s (%v, outer deadline %v)",
 			output,
@@ -423,7 +433,14 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	restarted := testenv.StartRuntimeDaemon(t, binary, configPath, root, "release-external")
 	defer testenv.KillOwnedRuntimeDaemon(t, restarted)
 	waitReleaseCommand(t, binary, configPath, "owned397", "mwan", restarted)
-	testenv.WaitMappedRuntimeRule(t, restarted, "ip6", "nat", "2001:db8:53::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		restarted,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:53::1",
+		10*time.Second,
+	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
 	waitNPTServiceForwarding(t, 500, nil, "")
 	assertNPTServiceReply(t, gateway, provider.Namespace, lan.Namespace)

@@ -29,7 +29,7 @@ func writeDebugNPTText(logger *slog.Logger, output io.Writer, table npt.Rendered
 	}
 
 	var text strings.Builder
-	fmt.Fprintln(&text, "table ip6 nat {\n    chain prerouting {")
+	fmt.Fprintln(&text, "table ip6 "+npt.NATTableName+" {\n    chain prerouting {")
 
 	for _, line := range table.Prerouting {
 		fmt.Fprintf(&text, "        %s\n", line)

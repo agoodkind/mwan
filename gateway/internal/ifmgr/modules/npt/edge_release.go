@@ -154,7 +154,7 @@ func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resul
 		return fmt.Errorf("open NPT edge translation inspection: %w", err)
 	}
 
-	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: natTableName}
+	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
 
 	for _, name := range []string{preroutingChain, postroutingChain} {
 		rules, err := conn.GetRules(table, &nftables.Chain{Name: name, Table: table})

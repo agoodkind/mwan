@@ -150,7 +150,14 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	}
 	testenv.SetRuntimeNamespace(t, gateway)
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		10*time.Second,
+	)
 	waitDHCPv6RuntimeSteering(t, daemon)
 	waitDHCPv6RuntimeSourceRule(t, daemon, true)
 	testenv.AssertMappedRuntimeReply(
@@ -196,7 +203,14 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 		t.Fatal("DHCPv6 Request for unequal prefixes did not complete")
 	}
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		5*time.Second,
+	)
 	waitDHCPv6RuntimeSourceRule(t, daemon, true)
 	waitDHCPv6RuntimePreferredDeadline(t, daemon)
 	waitDHCPv6RuntimeAddressGone(t, daemon, "2001:db8:30::1/128")
@@ -434,7 +448,13 @@ func waitDHCPv6RuntimeNPTRule(t *testing.T, daemon *testenv.RuntimeDaemon, prese
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		output, err := exec.Command("nft", "list", "table", "ip6", "nat").CombinedOutput()
+		output, err := exec.Command(
+			"nft",
+			"list",
+			"table",
+			"ip6",
+			testenv.RuntimeNPTTable,
+		).CombinedOutput()
 		if err == nil && strings.Contains(string(output), "2001:db8:30::1") == present {
 			return
 		}

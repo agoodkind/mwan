@@ -4,7 +4,7 @@
 
 The `mwan-ifmgr@wan` unit maintains gateway packet policy independently of
 the BGP speaker. Its firewall module installs input, forwarding, IPv4
-translation, and marking rules. The `npt` module owns `table ip6 nat` and the
+translation, and marking rules. The `npt` module owns `table ip6 mwan_npt` and the
 IPv6 prefix translator. The `wan.routes` module owns `ip rule` and the per-WAN
 routing tables. The `health` module produces WAN health verdicts. The
 `steering` module assigns new connections to eligible providers. A health
@@ -30,7 +30,7 @@ thrash.
 
 ## npt ifmgr module
 
-The `npt` module creates and maintains `table ip6 nat`. It runs after the
+The `npt` module creates and maintains `table ip6 mwan_npt`. It runs after the
 firewall module. The `npt` module reads the installed IPv4 firewall rules to
 determine IPv4 translation readiness. It self-disables when the network
 configuration lists no WANs.
@@ -71,7 +71,7 @@ silent until it has been healthy once.
 
 Failure modes worth knowing:
 
-- A missing or empty `table ip6 nat` indicates that IPv6 edge-rule
+- A missing or empty `table ip6 mwan_npt` indicates that IPv6 edge-rule
   programming did not complete or the rules were deleted. Check the
   `mwan-ifmgr@wan` logs for the NPT reconcile result. The module creates
   missing structures on its next reconcile.
@@ -127,6 +127,6 @@ IPv6 sanity checks:
 ip -6 route show table 100
 ip -6 route show table 200
 ip -6 rule show
-nft -a list chain ip6 nat postrouting
-nft -a list chain ip6 nat prerouting
+nft -a list chain ip6 mwan_npt postrouting
+nft -a list chain ip6 mwan_npt prerouting
 ```

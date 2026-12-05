@@ -155,7 +155,7 @@ func runDebugInspectionPublicNamespace(t *testing.T, binary string) {
 	}
 	table := nft.AddTable(&nftables.Table{
 		Family: nftables.TableFamilyIPv6,
-		Name:   "nat",
+		Name:   npt.NATTableName,
 	})
 	for _, name := range []string{"prerouting", "postrouting"} {
 		chain := nft.AddChain(&nftables.Chain{

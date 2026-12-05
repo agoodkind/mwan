@@ -197,7 +197,14 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 			}
 		}
 	}()
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		10*time.Second,
+	)
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "addresses.json"), "2001:db8:30::1/128")
 	link, err := netlink.LinkByName("enwebpass0")
 	if err != nil {
@@ -225,7 +232,14 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	testenv.KillOwnedRuntimeDaemon(t, daemon)
 	restarted := testenv.StartRuntimeDaemon(t, binary, configPath, root, "networkd-npt-restarted")
 	defer testenv.KillOwnedRuntimeDaemon(t, restarted)
-	testenv.WaitMappedRuntimeRule(t, restarted, "ip6", "nat", "2001:db8:30::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		restarted,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		10*time.Second,
+	)
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "addresses.json"), "2001:db8:30::1/128")
 	after, err := netlink.AddrList(link, unix.AF_INET6)
 	if err != nil {
@@ -377,7 +391,7 @@ func checkNetworkdNPTEdgeService(
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
 	waitNPTServiceForwarding(t, 501, previousPrograms, filepath.Join(root, "addresses.json"))
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "addresses.json"), "2001:db8:53::1/128")
-	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", "nat", "2001:db8:30::1")
+	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "2001:db8:30::1")
 	assertNPTServiceReply(t, gateway, provider.Namespace, downstream)
 }
 

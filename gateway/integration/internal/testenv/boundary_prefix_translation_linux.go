@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const RuntimeNPTTable = "mwan_npt"
+
 func AssertRuntimeTranslationSettled(t *testing.T, daemon *RuntimeDaemon) {
 	t.Helper()
 	const reason = "NPT translation readiness changed"
@@ -159,12 +161,12 @@ func AssertRuntimeNPTEdges(t *testing.T, path string, want ...string) {
 func SetMappedRuntimeIncompatibleChain(t *testing.T) {
 	t.Helper()
 	for _, arguments := range [][]string{
-		{"delete", "chain", "ip6", "nat", "postrouting"},
+		{"delete", "chain", "ip6", RuntimeNPTTable, "postrouting"},
 		{
 			"add",
 			"chain",
 			"ip6",
-			"nat",
+			RuntimeNPTTable,
 			"postrouting",
 			"{",
 			"type",
