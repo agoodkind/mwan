@@ -163,15 +163,18 @@ func installOnSwitch(
 		return err
 	}
 
-	installed.flows, err = readFlows(ctx, conn)
-	if err != nil {
-		return err
-	}
+	readInstalledFlows := readManagedFlows
 
 	var translations *installedEntries
 	if len(referencedMappings(config)) > 0 {
+		readInstalledFlows = readFlows
 		translations = &installed
 		installed.dependencies = make(map[uint32][]bucketProgram)
+	}
+
+	installed.flows, err = readInstalledFlows(ctx, conn)
+	if err != nil {
+		return err
 	}
 
 	installed.groups, err = readGroups(ctx, conn, translations)
@@ -194,11 +197,22 @@ func installOnSwitch(
 		return err
 	}
 
-	if err := replaceEntries(ctx, conn, flows, changes); err != nil {
-		slog.ErrorContext(ctx, "OpenFlow bundle failed", "bridge", bridgeID, "err", err)
-
-		return fmt.Errorf("apply OpenFlow bundle: %w", err)
+	ruleNames, err := ovsconfig.RuleCookies(config.Flows)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	if same {
+		if err := checkRetainedGroupReferences(ctx, flows[1:], changes, ruleNames); err != nil {
+			return err
+		}
+
+		flows = nil
+	} else if translations == nil {
+		if err := checkForeignFlowConflicts(ctx, conn, installed.flows, flows[1:]); err != nil {
+			return err
+		}
+	}
+
+	return replaceEntries(ctx, conn, flows, changes, ruleNames)
 }
