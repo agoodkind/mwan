@@ -87,7 +87,7 @@ func assertDHCPv6TimerLeaseHeld(
 	observations *dhcpv6TimerLog,
 ) {
 	t.Helper()
-	started := time.Now()
+	started := time.Now().Round(0)
 	timer := time.NewTimer(2*dhcpv6TimerValid + dhcpv6TimerT1)
 	defer timer.Stop()
 	addresses := make(chan netlink.AddrUpdate)
@@ -139,6 +139,8 @@ observe:
 			if !open {
 				t.Fatal("route subscription closed")
 			}
+		case err := <-observations.failed:
+			t.Fatal(err)
 		case <-timer.C:
 			break observe
 		}
@@ -151,8 +153,8 @@ observe:
 		}
 		switch observation.messageType {
 		case dhcpv6.MessageTypeRenew, dhcpv6.MessageTypeRebind:
-			if !observation.replied.IsZero() &&
-				observation.replied.Sub(observation.received) >= dhcpv6TimerReplyDelay {
+			if !observation.replyWriteStarted.IsZero() &&
+				observation.replyWriteStarted.Sub(observation.received) >= dhcpv6TimerReplyDelay {
 				lateReplies++
 			}
 		case dhcpv6.MessageTypeSolicit:
@@ -184,17 +186,28 @@ func assertDHCPv6TimerSolicitAfterExpiry(
 			return observation.messageType == dhcpv6.MessageTypeRequest && observation.answered
 		},
 	)
-	expiry := request.validUntil
+	earliestExpiry := request.replyWriteStarted.Add(dhcpv6TimerValid)
+	latestExpiry := request.replyWriteCompleted.Add(dhcpv6TimerValid)
+	if latestExpiry.Before(earliestExpiry) {
+		t.Fatalf("Reply wall clock moved backward during write: start=%s completion=%s",
+			request.replyWriteStarted, request.replyWriteCompleted)
+	}
 	first := observations.wait(
 		t,
-		time.Until(expiry)+dhcpv6TimerSolicitDelay+dhcpv6TimerScheduleMargin,
+		time.Until(latestExpiry)+dhcpv6TimerSolicitDelay+dhcpv6TimerScheduleMargin,
 		func(observation dhcpv6TimerObservation) bool {
 			return observation.messageType == dhcpv6.MessageTypeSolicit &&
 				observation.received.After(request.received)
 		},
 	)
-	if first.received.Before(expiry) {
-		t.Fatalf("Solicit at %s preceded lease expiry at %s", first.received, expiry)
+	if first.received.Before(earliestExpiry) {
+		t.Fatalf("Solicit at %s preceded the earliest possible lease expiry at %s", first.received, earliestExpiry)
+	}
+	if first.received.Before(latestExpiry) {
+		t.Fatalf(
+			"cannot establish whether Solicit at %s followed lease expiry: expiry bounds=[%s, %s], Reply write start=%s completion=%s",
+			first.received, earliestExpiry, latestExpiry, request.replyWriteStarted, request.replyWriteCompleted,
+		)
 	}
 	second := observations.wait(
 		t,

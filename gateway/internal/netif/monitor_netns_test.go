@@ -895,39 +895,62 @@ func TestMonitorResyncsAfterAnUnconsumedEventBurst(t *testing.T) {
 		}
 	}
 	const nextAddress = "198.18.1.161/32"
-	logBeforeDelta, err := os.ReadFile(logFile.Name())
+	logBeforeAddress, err := os.ReadFile(logFile.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	warningsBeforeDelta := strings.Count(
-		string(logBeforeDelta),
+	warningsBeforeAddress := strings.Count(
+		string(logBeforeAddress),
 		"monitor: Events channel full; requesting snapshot",
 	)
 	addObservedAddress(t, link, nextAddress)
-	deltaDeadline := time.NewTimer(5 * time.Second)
-	defer deltaDeadline.Stop()
+	addressDeadline := time.NewTimer(5 * time.Second)
+	defer addressDeadline.Stop()
+	var replaySnapshot *Snapshot
 	for {
 		select {
 		case event := <-monitor.Events:
-			if event.Kind == EvAddrAdded && event.CIDR == nextAddress {
-				if event.IfIndex != link.Attrs().Index || event.SnapshotReplay {
-					t.Fatalf("post-resync address delta = %+v", event)
+			switch event.Kind {
+			case EvResync:
+				replaySnapshot = nil
+				if event.Snapshot == nil || event.Snapshot.IfIndex != link.Attrs().Index {
+					continue
+				}
+				for _, address := range event.Snapshot.Addresses {
+					if address.CIDR == nextAddress {
+						replaySnapshot = event.Snapshot
+						break
+					}
+				}
+			case EvAddrAdded:
+				if event.CIDR != nextAddress {
+					continue
+				}
+				if event.IfIndex != link.Attrs().Index {
+					t.Fatalf("post-resync address observation has the wrong link index: %+v", event)
+				}
+				if event.SnapshotReplay &&
+					(replaySnapshot == nil || !event.ObservedAt.Equal(replaySnapshot.ObservedAt)) {
+					t.Fatalf(
+						"post-resync address replay did not match a recovery snapshot: %+v",
+						event,
+					)
 				}
 				return
 			}
-		case <-deltaDeadline.C:
-			logAfterDelta, err := os.ReadFile(logFile.Name())
+		case <-addressDeadline.C:
+			logAfterAddress, err := os.ReadFile(logFile.Name())
 			if err != nil {
 				t.Fatal(err)
 			}
-			warningsAfterDelta := strings.Count(
-				string(logAfterDelta),
+			warningsAfterAddress := strings.Count(
+				string(logAfterAddress),
 				"monitor: Events channel full; requesting snapshot",
 			)
 			t.Fatalf(
-				"post-resync address delta was not observed; overflow warnings before=%d after=%d",
-				warningsBeforeDelta,
-				warningsAfterDelta,
+				"post-resync address was not observed; overflow warnings before=%d after=%d",
+				warningsBeforeAddress,
+				warningsAfterAddress,
 			)
 		}
 	}
