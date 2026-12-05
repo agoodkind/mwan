@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/bgp"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
@@ -63,9 +64,17 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module.OnFamilyReadiness(ctx, log)
-	states := store.Snapshot().BGPSessions["upstream"]
-	if len(states) != 1 || !slices.Contains(states[0].Advertised, prefix) {
-		t.Fatalf("BGP session did not originate %s: %+v", prefix, states)
+	store.SetConnections([]interfaceintent.Connection{
+		{ID: "upstream", Name: "lo", IPv6: new(interfaceintent.IPv6)},
+	})
+
+	for _, verdict := range []string{"not-ready", "ready", "not-ready", "ready"} {
+		store.SetReadiness("upstream", "ipv6", verdict)
+		module.OnFamilyReadiness(ctx, log)
+		states := store.Snapshot().BGPSessions["upstream"]
+		if len(states) != 1 ||
+			slices.Contains(states[0].Advertised, prefix) != (verdict == "ready") {
+			t.Fatalf("IPv6 readiness %s, exported %s: %+v", verdict, prefix, states)
+		}
 	}
 }

@@ -165,7 +165,8 @@ func reconciliationBridge(t *testing.T, name string) ovsconfig.Config {
 		DatapathType:  "netdev",
 		TimeoutMillis: 5000,
 		OpenFlow: &ovsconfig.OpenFlowConfig{
-			Socket: filepath.Join(filepath.Dir(socket), name+".mgmt"),
+			UpdateTimeoutMillis: 2500,
+			Socket:              filepath.Join(filepath.Dir(socket), name+".mgmt"),
 		},
 	}
 }

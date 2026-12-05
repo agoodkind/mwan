@@ -69,6 +69,7 @@
         {"name": "npt-trunk", "type": "system"}
       ],
       "openflow": {
+        "update-timeout-millis": 2500,
         "socket": "/run/openvswitch/br-npt.mgmt",
         "group": [
           {
