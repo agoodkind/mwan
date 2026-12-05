@@ -41,6 +41,7 @@ func TestGroupChangesPlan(t *testing.T) {
 	retain.GroupId = groupNamespace | 3
 	retain.Type = openflow15.GT_ALL
 	desired := []*openflow15.GroupMod{create, modify, retain}
+
 	for _, group := range desired {
 		group.Command = openflow15.OFPGC_DELETE
 	}
