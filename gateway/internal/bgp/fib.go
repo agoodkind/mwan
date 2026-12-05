@@ -20,10 +20,12 @@ import (
 // Metric selects the kernel default metric. ResolveNextHop installs the gateway
 // of the kernel route to a BGP next hop that is not on a connected network.
 type FIBConfig struct {
-	Tables         []int
-	InternalIface  string
-	Metric         uint32
-	ResolveNextHop bool
+	Tables              []int
+	InternalIface       string
+	Metric              uint32
+	ResolveNextHop      bool
+	ProviderNextHops    bool
+	ProtectedMainRoutes []netif.OwnedRoute
 }
 
 // PathEvent is the accepted best-path change received from a BGP peer.
@@ -44,9 +46,31 @@ type routeWriter interface {
 		int,
 		int,
 	) ([]netif.CurrentRoute, error)
+	ListTableRoutes(
+		ctx context.Context,
+		log *slog.Logger,
+		family string,
+		tableID int,
+	) ([]netif.CurrentRoute, error)
 }
 
 type netifRouteWriter struct{}
+
+func (netifRouteWriter) ListTableRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	family string,
+	table int,
+) ([]netif.CurrentRoute, error) {
+	routes, err := netif.ListTableRoutes(ctx, log, family, table)
+	if err != nil {
+		log.WarnContext(ctx, "list BGP table routes", "error", err, "table", table)
+
+		return nil, fmt.Errorf("list BGP routes in table %d: %w", table, err)
+	}
+
+	return routes, nil
+}
 
 func (netifRouteWriter) ReconcileTableRoute(
 	ctx context.Context,
@@ -126,6 +150,7 @@ func newFIB(cfg FIBConfig, log *slog.Logger, writer routeWriter) *FIB {
 	}
 
 	cfg.Tables = append([]int(nil), cfg.Tables...)
+	cfg.ProtectedMainRoutes = slices.Clone(cfg.ProtectedMainRoutes)
 
 	return &FIB{
 		cfg:     cfg,
@@ -164,10 +189,24 @@ func (f *FIB) Apply(ctx context.Context, event PathEvent) error {
 	defer f.mu.Unlock()
 
 	if event.Withdrawn {
-		return f.withdraw(ctx, event.Peer, prefix)
+		err := f.withdraw(ctx, event.Peer, prefix)
+		if f.providerNextHops(prefix) {
+			err = errors.Join(err, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
+		}
+
+		return err
 	}
 
-	f.desired[prefix.String()] = desiredRoute{peer: event.Peer, nextHop: event.NextHop, gateway: ""}
+	previous := f.desired[prefix.String()]
+	f.desired[prefix.String()] = desiredRoute{
+		peer:    event.Peer,
+		nextHop: event.NextHop,
+		gateway: previous.gateway,
+	}
+
+	if f.providerNextHops(prefix) {
+		return f.reconcileProviderPaths(ctx, prefix, false)
+	}
 
 	return f.installPrefix(ctx, prefix, event.NextHop)
 }
@@ -191,6 +230,11 @@ func (f *FIB) SweepStale(ctx context.Context) error {
 		}
 	}
 
+	if err := f.sweepNextHopDependencies(ctx); err != nil {
+		f.log.WarnContext(ctx, "sweep unused BGP next hops", "error", err)
+		sweepErr = errors.Join(sweepErr, err)
+	}
+
 	return sweepErr
 }
 
@@ -206,7 +250,8 @@ func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error
 	for _, route := range routes {
 		// Another installer can write BGP routes for a different device
 		// in the same table.
-		if route.Dev != f.cfg.InternalIface {
+		if route.Dev != f.cfg.InternalIface ||
+			(f.cfg.ProviderNextHops && route.Metric != f.kernelMetric(family)) {
 			continue
 		}
 
@@ -215,7 +260,8 @@ func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error
 			route.Dest = defaultPrefix(family)
 		}
 
-		if _, ok := f.desired[route.Dest]; ok {
+		if _, ok := f.desired[route.Dest]; ok ||
+			f.protectedMainRoute(tableID, family, route.Dest, route.Metric) {
 			continue
 		}
 
@@ -308,14 +354,17 @@ func (f *FIB) withdraw(ctx context.Context, peer string, prefix netip.Prefix) er
 	}
 
 	if len(matched) == 0 {
+		if selected, exists := f.desired[prefix.String()]; exists && selected.peer != peer {
+			return nil
+		}
+
 		return f.deletePrefix(ctx, peer, prefix)
 	}
 
 	var withdrawErr error
 
 	for _, matchedPrefix := range matched {
-		delete(f.desired, matchedPrefix.String())
-		if err := f.deletePrefix(ctx, peer, matchedPrefix); err != nil {
+		if err := f.removeDesiredPrefix(ctx, peer, matchedPrefix); err != nil {
 			withdrawErr = errors.Join(withdrawErr, err)
 		}
 	}
@@ -366,9 +415,16 @@ func (f *FIB) WithdrawExact(ctx context.Context, peer string, prefix netip.Prefi
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.desired, masked.String())
+	if selected, exists := f.desired[masked.String()]; exists && selected.peer != peer {
+		return nil
+	}
 
-	return f.deletePrefix(ctx, peer, masked)
+	err = f.removeDesiredPrefix(ctx, peer, masked)
+	if f.providerNextHops(masked) {
+		err = errors.Join(err, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
+	}
+
+	return err
 }
 
 // WithdrawPeer removes desired routes announced by one disconnected peer.
@@ -378,6 +434,7 @@ func (f *FIB) WithdrawPeer(ctx context.Context, peer string) error {
 	defer f.mu.Unlock()
 
 	var withdrawErr error
+	removedProviderPath := false
 
 	for prefixText, desired := range f.desired {
 		if desired.peer != peer {
@@ -389,13 +446,28 @@ func (f *FIB) WithdrawPeer(ctx context.Context, peer string) error {
 			continue
 		}
 
-		delete(f.desired, prefixText)
-		if err := f.deletePrefix(ctx, peer, prefix); err != nil {
+		if err := f.removeDesiredPrefix(ctx, peer, prefix); err != nil {
 			withdrawErr = errors.Join(withdrawErr, err)
 		}
+
+		removedProviderPath = removedProviderPath || f.providerNextHops(prefix)
+	}
+
+	if removedProviderPath {
+		withdrawErr = errors.Join(withdrawErr, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
 	}
 
 	return withdrawErr
+}
+
+func (f *FIB) removeDesiredPrefix(ctx context.Context, peer string, prefix netip.Prefix) error {
+	previous := f.desired[prefix.String()]
+	delete(f.desired, prefix.String())
+	if err := f.deletePrefix(ctx, peer, prefix); err != nil {
+		return err
+	}
+
+	return f.removeUnusedDependency(ctx, prefix, previous.gateway)
 }
 
 func pathPrefix(prefix netip.Prefix) (netip.Prefix, error) {
@@ -416,21 +488,28 @@ func (f *FIB) installPrefix(
 		return err
 	}
 
-	return f.installGateway(ctx, prefix, nextHop, gateway)
+	return f.installGateway(ctx, prefix, gateway)
 }
 
 func (f *FIB) installGateway(
 	ctx context.Context,
 	prefix netip.Prefix,
-	nextHop netip.Addr,
 	gateway string,
 ) error {
 	var installErr error
 
 	for _, tableID := range f.cfg.Tables {
-		route := f.route(prefix, nextHop, tableID)
+		route := f.route(prefix, tableID)
 		route.Via = gateway
-		if err := f.writer.ReconcileTableRoute(ctx, f.log, route); err != nil {
+		var err error
+		if f.providerNextHops(prefix) {
+			route.Metric = f.kernelMetric(route.Family)
+			err = f.reconcileProviderPath(ctx, route)
+		} else {
+			err = f.writer.ReconcileTableRoute(ctx, f.log, route)
+		}
+
+		if err != nil {
 			installErr = errors.Join(
 				installErr,
 				fmt.Errorf("install table %d route %s: %w", tableID, prefix, err),
@@ -450,7 +529,12 @@ func (f *FIB) deletePrefix(ctx context.Context, peer string, prefix netip.Prefix
 	var deleteErr error
 
 	for _, tableID := range f.cfg.Tables {
-		route := f.route(prefix, netip.Addr{}, tableID)
+		route := f.route(prefix, tableID)
+		metric := f.kernelMetric(route.Family)
+		if f.protectedMainRoute(tableID, route.Family, route.Dest, metric) {
+			continue
+		}
+
 		current := netif.CurrentRoute{
 			Family:   route.Family,
 			Dest:     route.Dest,
@@ -458,7 +542,7 @@ func (f *FIB) deletePrefix(ctx context.Context, peer string, prefix netip.Prefix
 			Dev:      route.Dev,
 			TableID:  route.TableID,
 			Protocol: route.Protocol,
-			Metric:   route.Metric,
+			Metric:   metric,
 			Scope:    0,
 			Type:     0,
 			NextHops: nil,
@@ -505,16 +589,11 @@ func (f *FIB) deleteRoute(
 	return nil
 }
 
-func (f *FIB) route(prefix netip.Prefix, nextHop netip.Addr, tableID int) netif.RouteSpec {
-	via := ""
-	if nextHop.IsValid() {
-		via = nextHop.String()
-	}
-
+func (f *FIB) route(prefix netip.Prefix, tableID int) netif.RouteSpec {
 	return netif.RouteSpec{
 		Family:   prefixFamily(prefix),
 		Dest:     prefix.String(),
-		Via:      via,
+		Via:      "",
 		Dev:      f.cfg.InternalIface,
 		TableID:  tableID,
 		Metric:   int(f.cfg.Metric),
