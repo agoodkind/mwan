@@ -96,7 +96,10 @@ func findGroupReference(data []byte, groups []uint32) (uint32, error) {
 		&match,
 	)
 	if message != nil {
-		return 0, fmt.Errorf("%w: %s", errExpression, C.GoString(message))
+		err := fmt.Errorf("%w: %s", errExpression, C.GoString(message))
+		slog.Error("OpenFlow instruction decoding failed", "err", err)
+
+		return 0, err
 	}
 
 	return uint32(match), nil
