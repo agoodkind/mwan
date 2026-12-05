@@ -181,6 +181,35 @@ func StopProtocolServices(t *testing.T, services []ProtocolService) {
 	}
 }
 
+func CrashProtocolService(t *testing.T, service ProtocolService) {
+	t.Helper()
+	if service.Cancel != nil {
+		defer service.Cancel()
+	}
+	killErr := service.Command.Process.Kill()
+	if killErr != nil {
+		t.Errorf("send SIGKILL to %s: %v", service.Name, killErr)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- service.Command.Wait() }()
+	select {
+	case err := <-stopped:
+		if killErr != nil {
+			t.FailNow()
+		}
+		var exitError *exec.ExitError
+		if !errors.As(err, &exitError) {
+			t.Fatalf("wait for %s to exit from SIGKILL: %v", service.Name, err)
+		}
+		status, ok := exitError.Sys().(syscall.WaitStatus)
+		if !ok || status.Signal() != syscall.SIGKILL {
+			t.Fatalf("wait for %s to exit from SIGKILL: %v", service.Name, err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("wait for %s after SIGKILL: deadline exceeded", service.Name)
+	}
+}
+
 func StopProtocolService(t *testing.T, service ProtocolService) {
 	t.Helper()
 	if service.Cancel != nil {

@@ -168,8 +168,8 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	}
 	waitDHCPv6RuntimeLog(t, service.LogPath, "RENEW (type 5)")
 	testenv.SetRuntimeNamespace(t, provider)
-	testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
 	serviceRunning = false
+	testenv.CrashProtocolService(t, service)
 	listenDHCPv6RuntimeRebind(t)
 	testenv.SetRuntimeNamespace(t, gateway)
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", false)
@@ -181,8 +181,8 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	waitDHCPv6RuntimeAddress(t, daemon, "2001:db8:40::1/128")
 	waitDHCPv6RuntimeNPTRule(t, daemon, false)
 	testenv.SetRuntimeNamespace(t, provider)
-	testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
 	serviceRunning = false
+	testenv.CrashProtocolService(t, service)
 	served, stopServing := startDHCPv6RuntimeUnequalServer(t)
 	defer stopServing()
 	testenv.SetRuntimeNamespace(t, gateway)

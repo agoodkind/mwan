@@ -98,12 +98,14 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 		[]string{"192.0.2.1/24", "2001:db8:1::1/64"},
 		[]string{"192.0.2.2/24", "192.0.2.3/24", "2001:db8:1::2/64"},
 	)
+	// Configure fe80::1 with NODAD so WAN neighbor discovery does not wait
+	// for Linux to validate a generated link-local address.
 	wan := newPacketPeer(
 		t,
 		gateway,
 		wanName,
 		"wan-host",
-		[]string{"198.51.100.1/24", "198.51.100.10/32", "2001:db8:2::1/64"},
+		[]string{"198.51.100.1/24", "198.51.100.10/32", "2001:db8:2::1/64", "fe80::1/64"},
 		[]string{"198.51.100.2/24", "198.51.100.3/24", "2001:db8:2::2/64"},
 	)
 	addPacketRoute(t, lan.namespace, gateway, "198.51.100.0/24", "192.0.2.1")
