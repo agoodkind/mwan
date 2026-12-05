@@ -141,7 +141,8 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 	}
 	testenv.AddMappedRuntimeRoute(t, "2001:db8:b01::/60", "", "enmwanbr0")
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
-	served, stopServer := startDHCPv6IAUnequalServer(t)
+	shorten := make(chan struct{})
+	replies, stopServer := startDHCPv6IAUnequalServer(t, shorten)
 	defer stopServer()
 	stopRouter := startDHCPv6RuntimeRouter(t, true)
 	defer stopRouter()
@@ -154,24 +155,29 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 		"dhcpv6ia-expiry",
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve unequal DHCPv6 associations: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("DHCPv6 Request with unequal associations did not complete")
-	}
-	replied := time.Now()
-	stopServer()
+	waitDHCPv6IAReply(t, replies, "Request")
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryShortAddress, true)
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
 	waitDHCPv6ExpiryRouting(t, daemon)
-	assertDHCPv6ExpiryRoutingHeld(
-		t,
-		daemon,
-		replied.Add(dhcpv6ExpiryValidAfter+dhcpv6ExpirySettleAfter),
-	)
+	link, err := netlink.LinkByName("enatt0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan netlink.AddrUpdate, 16)
+	stopUpdates := make(chan struct{})
+	if err := netlink.AddrSubscribe(updates, stopUpdates); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(stopUpdates)
+		for range updates {
+		}
+	}()
+	close(shorten)
+	replied := waitDHCPv6IAReply(t, replies, "Renew")
+	stopServer()
+	until := replied.Add(dhcpv6ExpiryValidAfter + dhcpv6ExpirySettleAfter)
+	assertDHCPv6ExpiryRoutingHeld(t, daemon, until, link.Attrs().Index, updates)
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
 }
 
@@ -194,15 +200,26 @@ func waitDHCPv6ExpiryRouting(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	)
 }
 
-func assertDHCPv6ExpiryRoutingHeld(t *testing.T, daemon *testenv.RuntimeDaemon, until time.Time) {
+func assertDHCPv6ExpiryRoutingHeld(
+	t *testing.T,
+	daemon *testenv.RuntimeDaemon,
+	until time.Time,
+	linkIndex int,
+	updates <-chan netlink.AddrUpdate,
+) {
 	t.Helper()
 	started := time.Now()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	shortLifetimeApplied := false
 	shortAddressGone := false
-	for time.Now().Before(until) || !shortAddressGone {
+	for time.Now().Before(until) || !shortAddressGone || !shortLifetimeApplied {
 		if time.Since(until) > 10*time.Second {
 			t.Fatalf(
-				"short-lived address %s remains installed: %s",
+				"short-lived address %s renewal and expiry incomplete: short_lifetime_applied=%t short_address_gone=%t daemon: %s",
 				dhcpv6ExpiryShortAddress,
+				shortLifetimeApplied,
+				shortAddressGone,
 				testenv.RuntimeLogTail(t, daemon, 40),
 			)
 		}
@@ -226,6 +243,18 @@ func assertDHCPv6ExpiryRoutingHeld(t *testing.T, daemon *testenv.RuntimeDaemon, 
 		_, shortAddressPresent := runtimeIPv6AddressFlags(t, "enatt0", dhcpv6ExpiryShortAddress)
 		shortAddressGone = !shortAddressPresent
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case update, ok := <-updates:
+			if !ok {
+				t.Fatal("DHCPv6 expiry address subscription closed")
+			}
+			if update.LinkIndex == linkIndex && update.NewAddr &&
+				update.LinkAddress.String() == dhcpv6ExpiryShortAddress &&
+				update.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 &&
+				update.ValidLft > 0 && time.Duration(update.ValidLft)*time.Second <= dhcpv6ExpiryValidAfter {
+				shortLifetimeApplied = true
+			}
+		case <-poll.C:
+		}
 	}
 }
