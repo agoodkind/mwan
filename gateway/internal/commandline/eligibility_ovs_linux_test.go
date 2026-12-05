@@ -77,6 +77,12 @@ func TestOVSHealthConditions(t *testing.T) {
 			checkIncomingOVSMemory(t, bridge, input, outputs)
 		},
 	)
+	t.Run(
+		"LAN connection memory",
+		func(t *testing.T) {
+			checkOutgoingOVSMemory(t, bridge, input, outputs)
+		},
+	)
 	scenarios := []struct {
 		name   string
 		change string
@@ -207,8 +213,10 @@ func waitForOVSHealth(t *testing.T, bridge string, active [2]bool) {
 		groups, err = query("dump-groups", bridge)
 		if err == nil && strings.Contains(groups, "type=select") &&
 			strings.Contains(groups, "bucket_id:1,") == active[0] &&
-			strings.Contains(groups, "bucket_id:2,") == active[1] {
-			flows, err = query("dump-flows", bridge, "ipv6")
+			strings.Contains(groups, "bucket_id:2,") == active[1] &&
+			strings.Contains(groups, "bucket_id:4,") == active[0] &&
+			strings.Contains(groups, "bucket_id:5,") == !active[0] {
+			flows, err = query("dump-flows", bridge, "table=0,ipv6")
 			if err == nil && strings.Contains(flows, "priority=100,") == active[0] &&
 				strings.Contains(flows, "priority=90,") == !active[0] {
 				return
