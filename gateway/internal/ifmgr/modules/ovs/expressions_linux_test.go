@@ -100,6 +100,7 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				maskedDestination := []byte{192, 0, 2, 0, 255, 255, 255, 0}
 				if bytes.Contains(wire, maskedDestination) != (len(test.match) == 2) {
 					t.Fatalf("unexpected destination match in %x", wire)
