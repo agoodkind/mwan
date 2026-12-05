@@ -2,6 +2,9 @@
 
 package ovs
 
+// These tests verify OpenFlow message encoding and the errors operators see
+// when a flow uses incompatible match fields or a bucket loses actions.
+
 import (
 	"bytes"
 	"errors"
@@ -37,51 +40,72 @@ func TestOrderedActionsAndNestedGroups(t *testing.T) {
 func TestFlowMatchPrerequisites(t *testing.T) {
 	destination := ovsconfig.Match{Field: "nw_dst", Value: "192.0.2.0/24"}
 	ipv4 := ovsconfig.Match{Field: "ip"}
+
 	for _, test := range []struct {
 		name  string
 		match []ovsconfig.Match
 		field string
 	}{
 		{"missing IPv4 protocol", []ovsconfig.Match{destination}, "nw_dst"},
-		{"incompatible transport", []ovsconfig.Match{
-			{Field: "udp"}, {Field: "tcp_dst", Value: "443"},
-		}, "tcp_dst"},
-		{"incompatible transport subfield", []ovsconfig.Match{
-			{Field: "udp"}, {Field: "NXM_OF_TCP_DST[]", Value: "443"},
-		}, "NXM_OF_TCP_DST[]"},
+		{
+			"incompatible transport",
+			[]ovsconfig.Match{
+				{Field: "udp"},
+				{Field: "tcp_dst", Value: "443"},
+			},
+			"tcp_dst",
+		},
+		{
+			"incompatible transport subfield",
+			[]ovsconfig.Match{
+				{Field: "udp"},
+				{Field: "NXM_OF_TCP_DST[]", Value: "443"},
+			},
+			"NXM_OF_TCP_DST[]",
+		},
 		{"IPv4 protocol after destination", []ovsconfig.Match{destination, ipv4}, ""},
 		{"wildcard destination", []ovsconfig.Match{{Field: "nw_dst", Value: "0.0.0.0/0"}}, ""},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			rule := ovsconfig.Flow{Name: "destination", Match: test.match}
-			config := ovsconfig.Config{OpenFlow: &ovsconfig.OpenFlowConfig{
-				Flows: []ovsconfig.Flow{rule},
-			}}
-			err := validateExpressions(t.Context(), config)
-			if test.field != "" {
-				if !errors.Is(err, errExpression) ||
-					!strings.Contains(err.Error(), `rule "destination"`) ||
-					!strings.Contains(err.Error(), "match field "+test.field) {
-					t.Fatalf("validateExpressions error = %v, want the prerequisite error for %s", err, test.field)
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				rule := ovsconfig.Flow{Name: "destination", Match: test.match}
+				config := ovsconfig.Config{
+					OpenFlow: &ovsconfig.OpenFlowConfig{
+						Flows: []ovsconfig.Flow{rule},
+					},
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			flow, err := marshalFlow(t.Context(), rule, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wire, err := flow.MarshalBinary()
-			if err != nil {
-				t.Fatal(err)
-			}
-			maskedDestination := []byte{192, 0, 2, 0, 255, 255, 255, 0}
-			if bytes.Contains(wire, maskedDestination) != (len(test.match) == 2) {
-				t.Fatalf("unexpected destination match in %x", wire)
-			}
-		})
+				err := validateExpressions(t.Context(), config)
+				if test.field != "" {
+					if !errors.Is(err, errExpression) ||
+						!strings.Contains(err.Error(), `rule "destination"`) ||
+						!strings.Contains(err.Error(), "match field "+test.field) {
+						t.Fatalf(
+							"validateExpressions error = %v, want the prerequisite error for %s",
+							err,
+							test.field,
+						)
+					}
+
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				flow, err := marshalFlow(t.Context(), rule, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire, err := flow.MarshalBinary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				maskedDestination := []byte{192, 0, 2, 0, 255, 255, 255, 0}
+				if bytes.Contains(wire, maskedDestination) != (len(test.match) == 2) {
+					t.Fatalf("unexpected destination match in %x", wire)
+				}
+			},
+		)
 	}
 }
 
@@ -90,6 +114,7 @@ func TestBucketActionSet(t *testing.T) {
 	output := ovsconfig.Action{ID: 2, Name: "output", Argument: "wan0"}
 	queue := ovsconfig.Action{ID: 3, Name: "set_queue", Argument: "1"}
 	numbers := map[string]uint32{"wan0": 5}
+
 	for _, test := range []struct {
 		name    string
 		actions []ovsconfig.Action
@@ -99,28 +124,32 @@ func TestBucketActionSet(t *testing.T) {
 		{"CT alone", []ovsconfig.Action{ct}, false},
 		{"output after queue at execution", []ovsconfig.Action{output, queue}, false},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			group := ovsconfig.Group{
-				ID:      7,
-				Type:    ovsconfig.GroupAll,
-				Buckets: []ovsconfig.Bucket{{ID: 3, Actions: test.actions}},
-			}
-			compiled, err := compileGroup(t.Context(), group, numbers)
-			if test.reject {
-				if !errors.Is(err, errExpression) ||
-					!strings.Contains(err.Error(), "group 7 bucket 3") ||
-					!strings.Contains(err.Error(), "omits configured actions") {
-					t.Fatalf("compileGroup error = %v, want a bucket action loss error", err)
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				group := ovsconfig.Group{
+					ID:      7,
+					Type:    ovsconfig.GroupAll,
+					Buckets: []ovsconfig.Bucket{{ID: 3, Actions: test.actions}},
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := len(compiled.Buckets[0].Actions); got != len(test.actions) {
-				t.Fatalf("compileGroup encoded %d actions, want %d", got, len(test.actions))
-			}
-		})
+				compiled, err := compileGroup(t.Context(), group, numbers)
+				if test.reject {
+					if !errors.Is(err, errExpression) ||
+						!strings.Contains(err.Error(), "group 7 bucket 3") ||
+						!strings.Contains(err.Error(), "omits configured actions") {
+						t.Fatalf("compileGroup error = %v, want a bucket action loss error", err)
+					}
+
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := len(compiled.Buckets[0].Actions); got != len(test.actions) {
+					t.Fatalf("compileGroup encoded %d actions, want %d", got, len(test.actions))
+				}
+			},
+		)
 	}
 }
 
