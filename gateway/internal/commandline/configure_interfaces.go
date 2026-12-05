@@ -1,8 +1,10 @@
 package commandline
 
 // Interface manager startup combines application settings with the WANCONFIG
-// document and starts the selected role. When the document selects OVS,
-// the daemon receives a loader that can read the current switch settings.
+// document and starts the selected role. With an explicit WAN role, firewall
+// bootstrap reads the selected WANCONFIG document before the command loads
+// application settings. When the document selects OVS, the daemon receives
+// a loader that can read the current switch settings.
 
 import (
 	"context"
@@ -82,9 +84,14 @@ func runIfMgrPath(
 	path string,
 	options commandopts.Ifmgr,
 	output io.Writer,
+	bootstrapFirewall func(context.Context, string) error,
 ) error {
 	if options.Role == ifMgrWANRole {
-		if err := bootstrapWANFirewall(ctx, options.NetworkPath); err != nil {
+		if options.NetworkPath == "" {
+			options.NetworkPath = networkjson.DefaultPath
+		}
+
+		if err := bootstrapFirewall(ctx, options.NetworkPath); err != nil {
 			slog.Error("ifmgr firewall bootstrap failed", "err", err)
 
 			return fmt.Errorf("ifmgr: %w", err)
