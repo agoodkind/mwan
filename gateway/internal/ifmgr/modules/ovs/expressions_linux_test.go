@@ -261,6 +261,19 @@ func TestFlowRejectsUnpreservedPredicates(t *testing.T) {
 			"match field tp_dst conflicts",
 		},
 		{
+			"VLAN mask drops tag presence",
+			[]ovsconfig.Match{{Field: "dl_vlan", Value: "0"}, {Field: "vlan_tci", Value: "0/0xfff"}},
+			"match field dl_vlan conflicts",
+		},
+		{
+			"untagged mask conflicts with tagged VLAN zero",
+			[]ovsconfig.Match{
+				{Field: "dl_vlan", Value: "0"},
+				{Field: "vlan_tci", Value: "0/0x1fff"},
+			},
+			"match field dl_vlan conflicts",
+		},
+		{
 			"broader mask removes bits",
 			[]ovsconfig.Match{
 				ip,
@@ -348,6 +361,9 @@ func TestFlowPreservesCompatiblePredicates(t *testing.T) {
 	udpDestination := ovsconfig.Match{Field: "udp_dst", Value: "53"}
 	ipDestination := ovsconfig.Match{Field: "ip_dst", Value: "192.0.2.0/25"}
 	register := ovsconfig.Match{Field: "reg0", Value: "0x13/0x3f"}
+	tagged := ovsconfig.Match{Field: "dl_vlan", Value: "0"}
+	untagged := ovsconfig.Match{Field: "vlan_tci", Value: "0/0x1000"}
+	ipPacketType := ovsconfig.Match{Field: "packet_type", Value: "(1,0x0800)"}
 
 	for _, test := range []struct {
 		name     string
@@ -355,6 +371,21 @@ func TestFlowPreservesCompatiblePredicates(t *testing.T) {
 		expected []ovsconfig.Match
 	}{
 		{"shorthands", []ovsconfig.Match{tcp, ip}, []ovsconfig.Match{tcp}},
+		{
+			"both constraints require tagged VLAN zero",
+			[]ovsconfig.Match{tagged, {Field: "vlan_tci", Value: "0x1000/0x1fff"}},
+			[]ovsconfig.Match{tagged},
+		},
+		{
+			"both constraints require an untagged packet",
+			[]ovsconfig.Match{{Field: "dl_vlan", Value: "0xffff"}, untagged},
+			[]ovsconfig.Match{untagged},
+		},
+		{
+			"IP subfield with an explicit packet type",
+			[]ovsconfig.Match{ipPacketType, {Field: "NXM_OF_IP_SRC[0..7]", Value: "1"}},
+			[]ovsconfig.Match{ipPacketType, {Field: "ip_src", Value: "0.0.0.1/0.0.0.255"}},
+		},
 		{
 			"masked transport alias",
 			[]ovsconfig.Match{udp, {Field: "tp_dst", Value: "0x30/0xfff0"}, udpDestination},
