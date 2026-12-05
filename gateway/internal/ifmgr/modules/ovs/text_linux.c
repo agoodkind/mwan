@@ -56,6 +56,23 @@ int mwan_port_add(mwan_ports *ports, uint32_t number, const char *name) {
     return error;
 }
 
+static const struct mf_field *transport_alias_field(const struct mf_field *field,
+                                                     const char *name, uint8_t protocol) {
+    if ((field->id != MFF_TCP_SRC && field->id != MFF_TCP_DST) ||
+        !field->extra_name || strcmp(name, field->extra_name)) {
+        return field;
+    }
+
+    /* OVS encodes tp_src and tp_dst using the match's transport protocol. */
+    if (protocol == IPPROTO_UDP) {
+        return mf_from_id(field->id == MFF_TCP_SRC ? MFF_UDP_SRC : MFF_UDP_DST);
+    }
+    if (protocol == IPPROTO_SCTP) {
+        return mf_from_id(field->id == MFF_TCP_SRC ? MFF_SCTP_SRC : MFF_SCTP_DST);
+    }
+    return field;
+}
+
 static char *check_fields(const char *text, const struct match *match,
                           const struct ofputil_port_map *ports) {
     char *copy = xstrdup(text);
@@ -79,6 +96,7 @@ static char *check_fields(const char *text, const struct match *match,
             if (is_all_zeros(&mask, field->n_bytes)) {
                 continue;
             }
+            field = transport_alias_field(field, name, match->flow.nw_proto);
         } else if (strchr(name, '[')) {
             struct mf_subfield subfield;
             error = mf_parse_subfield(&subfield, name);
