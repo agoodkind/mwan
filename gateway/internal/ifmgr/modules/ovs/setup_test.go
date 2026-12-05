@@ -59,7 +59,7 @@ func TestSetupWithOVS(t *testing.T) {
 		t.Fatalf("rejected configuration created bridges %v: %v", bridges, err)
 	}
 
-	root, err := readSwitch(ctx, db, settings)
+	root, err := readSwitch(ctx, db, settings, requireMultiport)
 	if err != nil {
 		t.Fatal(err)
 	}
