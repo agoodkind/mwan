@@ -205,16 +205,18 @@ func installOnSwitch(
 		return failure
 	}
 
-	if same {
-		if err := checkRetainedGroupReferences(ctx, flows[1:], changes, ruleNames); err != nil {
-			return err
-		}
-
-		flows = nil
-	} else if translations == nil {
+	if !same && translations == nil {
 		if err := checkForeignFlowConflicts(ctx, conn, installed.flows, flows[1:]); err != nil {
 			return err
 		}
+	}
+
+	if err := checkGroupDeletionReferences(ctx, conn, flows[1:], changes, ruleNames); err != nil {
+		return err
+	}
+
+	if same {
+		flows = nil
 	}
 
 	return replaceEntries(ctx, conn, flows, changes, ruleNames)
