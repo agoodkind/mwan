@@ -339,6 +339,7 @@ func runOwnedDHCPv4DaemonRuntime(
 				)
 				serviceRunning = true
 				testenv.SetRuntimeNamespace(t, gateway)
+				defer logDHCPv4RebindFailure(t, daemon, service, gateway, root)
 				if replaceAddress {
 					waitDHCPv4RuntimeState(t, daemon, `"type":"NAK"`, 10*time.Second)
 					testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
@@ -364,18 +365,7 @@ func runOwnedDHCPv4DaemonRuntime(
 				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.3", 20, true)
 				waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 2*time.Second)
 				if !time.Now().Before(initialExpiry) {
-					var dhcpLog []string
-					for _, line := range strings.Split(testenv.RuntimeDaemonLog(t, daemon), "\n") {
-						if strings.Contains(line, `"component":"dhcp"`) {
-							dhcpLog = append(dhcpLog, line)
-						}
-					}
-					keaLog, _ := os.ReadFile(filepath.Join(root, "kea-dhcp4.log"))
-					t.Fatalf(
-						"changed DHCPv4 route appeared only after the original lease expired: %s\nKea: %s",
-						strings.Join(dhcpLog, "\n"),
-						keaLog,
-					)
+					t.Fatalf("changed DHCPv4 route appeared after the original lease expired at %s", initialExpiry)
 				}
 				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
 				waitDHCPv4RuntimeOnLinkRoute(t, daemon, "198.51.100.3", true)

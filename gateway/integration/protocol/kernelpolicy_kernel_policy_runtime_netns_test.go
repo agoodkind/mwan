@@ -131,6 +131,7 @@ func runKernelPolicyDaemonRuntime(t *testing.T) {
 	defer testenv.KillOwnedRuntimeDaemon(t, baseline)
 	testenv.WaitStaticRuntimeAddress(t, baseline, "enatt0", "10.52.1.1/24", true)
 	testenv.KillOwnedRuntimeDaemon(t, baseline)
+	baselineState := describeKernelPolicyState(root)
 	setKernelPolicyValue(t, "ipv4", "enatt0", "forwarding", "0")
 	setKernelPolicyValue(t, "ipv4", "enmgmt0", "forwarding", "1")
 	metric := readKernelPolicyValue(t, "ipv6", "enatt0", "ra_defrtr_metric")
@@ -141,7 +142,7 @@ func runKernelPolicyDaemonRuntime(t *testing.T) {
 	writeKernelPolicyNetwork(t, networkDir, new(false), true)
 	first := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-disabled")
 	defer testenv.KillOwnedRuntimeDaemon(t, first)
-	waitKernelPolicyValue(t, first, "ipv6", "enatt0", "ra_defrtr_metric", "777")
+	waitKernelPolicyStartup(t, baseline, first, baselineState, root, networkDir, schemaDir)
 	testenv.WaitStaticRuntimeAddress(t, first, "enatt0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, first)
 	assertKernelPolicyPacket(t, first, gateway, source.Namespace, lan.Namespace, false)
@@ -448,27 +449,23 @@ func waitKernelPolicyValue(
 ) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
+	var current string
 	for time.Now().Before(deadline) {
-		if readKernelPolicyValue(t, family, name, leaf) == value {
+		current = readKernelPolicyValue(t, family, name, leaf)
+		if current == value {
 			return
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		time.Sleep(50 * time.Millisecond)
 	}
-	var relevant []string
-	for _, line := range strings.Split(testenv.RuntimeDaemonLog(t, daemon), "\n") {
-		if strings.Contains(line, "autoconfiguration") || strings.Contains(line, "kernel policy") ||
-			strings.Contains(line, "owned-link") {
-			relevant = append(relevant, line)
-		}
-	}
 	t.Fatalf(
-		"%s/%s/%s did not become %s: %s",
+		"%s/%s/%s did not become %s, last value %s: %s",
 		family,
 		name,
 		leaf,
 		value,
-		strings.Join(relevant, "\n"),
+		current,
+		testenv.RuntimeLogTail(t, daemon, 20),
 	)
 }
 
