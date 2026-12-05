@@ -86,6 +86,11 @@ func testDHCPv6RestartWithServer(t *testing.T, requestPrefix bool) {
 			t.Fatal(err)
 		}
 	}
+	serverLink, err := netlink.LinkByName("recovery-srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRALinkLocal(t, serverLink)
 	serverInterface, err := net.InterfaceByName("recovery-srv")
 	if err != nil {
 		t.Fatal(err)
