@@ -6,7 +6,53 @@ package ovs
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
+
+	"antrea.io/libOpenflow/openflow15"
 )
+
+var errReferencedGroup = errors.New("cannot delete an OpenFlow group referenced by a retained flow")
+
+func checkRetainedGroupReferences(
+	flows []*openflow15.FlowMod,
+	groups []*openflow15.GroupMod,
+	ruleNames map[uint64]string,
+) error {
+	var removed []uint32
+
+	for _, group := range groups {
+		if group.Command == openflow15.OFPGC_DELETE {
+			removed = append(removed, group.GroupId)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+
+	for _, flow := range flows {
+		wire, err := actionBytes(flow.Instructions)
+		if err != nil {
+			return err
+		}
+
+		group, err := findGroupReference(wire, removed)
+		if err != nil {
+			return err
+		}
+
+		if group != 0 {
+			return fmt.Errorf(
+				"%w: group %d, %s",
+				errReferencedGroup,
+				group&maxGroupID,
+				flowLabel(flow, ruleNames),
+			)
+		}
+	}
+
+	return nil
+}
 
 func inspectGroupTables(record []byte, installed *installedEntries, groupID uint32) error {
 	if len(record) < groupDescriptionLength {

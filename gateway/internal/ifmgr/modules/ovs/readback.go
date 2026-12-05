@@ -257,6 +257,23 @@ func readFlows(ctx context.Context, conn net.Conn) (map[flowIdentity]flowContent
 	filter := openflow15.NewFlowStatsRequest()
 	filter.TableId = openflow15.OFPTT_ALL
 
+	return readFlowSnapshot(ctx, conn, filter)
+}
+
+func readManagedFlows(ctx context.Context, conn net.Conn) (map[flowIdentity]flowContents, error) {
+	filter := openflow15.NewFlowStatsRequest()
+	filter.TableId = openflow15.OFPTT_ALL
+	filter.Cookie = mwanFlowCookie
+	filter.CookieMask = mwanFlowMask
+
+	return readFlowSnapshot(ctx, conn, filter)
+}
+
+func readFlowSnapshot(
+	ctx context.Context,
+	conn net.Conn,
+	filter *openflow15.FlowStatsRequest,
+) (map[flowIdentity]flowContents, error) {
 	current := make(map[flowIdentity]flowContents)
 	err := readDescriptions(
 		ctx,
@@ -307,6 +324,58 @@ func rulesMatch(current map[flowIdentity]flowContents, wanted []*openflow15.Flow
 	}
 
 	return matches, nil
+}
+
+// FLOW_DESC uses a loose match and does not filter by priority.
+func checkForeignFlowConflicts(
+	ctx context.Context,
+	conn net.Conn,
+	current map[flowIdentity]flowContents,
+	wanted []*openflow15.FlowMod,
+) error {
+	for _, flow := range wanted {
+		key, err := ruleKey(flow.Cookie, flow.TableId, flow.Priority, flow.Match, flow.Instructions)
+		if err != nil {
+			return err
+		}
+
+		if installed, found := current[key.identity]; found && installed == key.contents {
+			continue
+		}
+
+		filter := openflow15.NewFlowStatsRequest()
+		filter.TableId = flow.TableId
+		filter.Match = flow.Match
+		if err := readDescriptions(
+			ctx,
+			conn,
+			openflow15.MultipartType_FlowDesc,
+			filter,
+			flowDescriptionLength,
+			func(record []byte) error {
+				if record[flowDescriptionTable] != flow.TableId ||
+					binary.BigEndian.Uint16(record[flowDescriptionPriority:]) != flow.Priority ||
+					binary.BigEndian.Uint64(record[flowDescriptionCookie:])&mwanFlowMask == mwanFlowCookie {
+					return nil
+				}
+
+				installed, err := readFlowKey(record)
+				if err != nil {
+					return err
+				}
+
+				if installed.identity == key.identity {
+					return errForeignFlow
+				}
+
+				return nil
+			},
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Preserve vendor instructions and actions that libOpenflow cannot decode.

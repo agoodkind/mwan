@@ -34,6 +34,25 @@ var (
 	errOpenFlowBundle   = errors.New("unexpected OpenFlow bundle reply")
 )
 
+type openFlowRejection struct {
+	xid        uint32
+	kind, code uint16
+}
+
+func (rejection *openFlowRejection) Error() string {
+	return fmt.Sprintf(
+		"%s: type %d, code %d, transaction %d",
+		errOpenFlowRejected,
+		rejection.kind,
+		rejection.code,
+		rejection.xid,
+	)
+}
+
+func (rejection *openFlowRejection) Unwrap() error {
+	return errOpenFlowRejected
+}
+
 func checkOpenFlowBridge(
 	ctx context.Context,
 	conn net.Conn,
@@ -92,6 +111,7 @@ func replaceEntries(
 	conn net.Conn,
 	flows []*openflow15.FlowMod,
 	groups []*openflow15.GroupMod,
+	ruleNames map[uint64]string,
 ) error {
 	if err := exchangeBundleControl(
 		ctx,
@@ -99,10 +119,24 @@ func replaceEntries(
 		openflow15.BCT_OPEN_REQUEST,
 		openflow15.BCT_OPEN_REPLY,
 	); err != nil {
-		return err
+		return bundleError("open", err, nil, nil)
 	}
 
-	if err := stageBundle(ctx, conn, flows, groups); err != nil {
+	staged := make(map[uint32]util.Message, len(flows)+len(groups))
+	phase := "stage"
+	err := stageBundle(ctx, conn, flows, groups, staged)
+	if err == nil {
+		phase = "close"
+		err = exchangeBundleControl(
+			ctx,
+			conn,
+			openflow15.BCT_CLOSE_REQUEST,
+			openflow15.BCT_CLOSE_REPLY,
+		)
+	}
+
+	if err != nil {
+		rejection := bundleError(phase, err, staged, ruleNames)
 		// Closing this connection discards its pending bundle if OVS cannot confirm a discard.
 		if errors.Is(err, errOpenFlowRejected) {
 			discardErr := exchangeBundleControl(
@@ -114,19 +148,23 @@ func replaceEntries(
 			if discardErr != nil {
 				slog.WarnContext(ctx, "OpenFlow bundle discard failed", "err", discardErr)
 
-				return errors.Join(err, discardErr)
+				return errors.Join(rejection, bundleError("discard", discardErr, nil, nil))
 			}
 		}
 
-		return err
+		return rejection
 	}
 
-	return exchangeBundleControl(
+	if err := exchangeBundleControl(
 		ctx,
 		conn,
 		openflow15.BCT_COMMIT_REQUEST,
 		openflow15.BCT_COMMIT_REPLY,
-	)
+	); err != nil {
+		return bundleError("commit", err, staged, ruleNames)
+	}
+
+	return nil
 }
 
 func stageBundle(
@@ -134,15 +172,25 @@ func stageBundle(
 	conn net.Conn,
 	flows []*openflow15.FlowMod,
 	groups []*openflow15.GroupMod,
+	staged map[uint32]util.Message,
 ) error {
 	add := func(xid uint32, message util.Message) error {
 		entry := openflow15.NewBndleAdd(bundleID, bundleFlags)
 		entry.Xid, entry.Message = xid, message
+		if err := sendOpenFlow(ctx, conn, entry); err != nil {
+			return err
+		}
 
-		return sendOpenFlow(ctx, conn, entry)
+		staged[xid] = message
+
+		return nil
 	}
-	if err := add(flows[0].Xid, flows[0]); err != nil {
-		return err
+	if len(flows) > 0 && flows[0].Command == openflow15.FC_DELETE {
+		if err := add(flows[0].Xid, flows[0]); err != nil {
+			return err
+		}
+
+		flows = flows[1:]
 	}
 
 	for _, group := range groups {
@@ -151,29 +199,65 @@ func stageBundle(
 		}
 	}
 
-	for _, flow := range flows[1:] {
+	for _, flow := range flows {
 		if err := add(flow.Xid, flow); err != nil {
 			return err
 		}
 	}
 
 	// OVS can reject one addition and accept others in that bundle.
-	// Read all prior errors before committing.
+	// Wait for the barrier before closing and committing.
 	barrier := openflow15.NewBarrierRequest()
 	if err := sendOpenFlow(ctx, conn, barrier); err != nil {
 		return err
 	}
 
-	if _, err := receiveOpenFlow(ctx, conn, openflow15.Type_BarrierReply, barrier.Xid); err != nil {
-		return err
+	_, err := receiveOpenFlow(ctx, conn, openflow15.Type_BarrierReply, barrier.Xid)
+
+	return err
+}
+
+func bundleError(
+	phase string,
+	err error,
+	staged map[uint32]util.Message,
+	ruleNames map[uint64]string,
+) error {
+	var rejection *openFlowRejection
+	if errors.As(err, &rejection) {
+		switch entry := staged[rejection.xid].(type) {
+		case *openflow15.FlowMod:
+			return fmt.Errorf(
+				"OpenFlow bundle %d %s for %s: %w",
+				bundleID,
+				phase,
+				flowLabel(entry, ruleNames),
+				err,
+			)
+		case *openflow15.GroupMod:
+			return fmt.Errorf(
+				"OpenFlow bundle %d %s for group %d: %w",
+				bundleID,
+				phase,
+				entry.GroupId&maxGroupID,
+				err,
+			)
+		}
 	}
 
-	return exchangeBundleControl(
-		ctx,
-		conn,
-		openflow15.BCT_CLOSE_REQUEST,
-		openflow15.BCT_CLOSE_REPLY,
-	)
+	return fmt.Errorf("OpenFlow bundle %d %s: %w", bundleID, phase, err)
+}
+
+func flowLabel(flow *openflow15.FlowMod, ruleNames map[uint64]string) string {
+	if flow.Command == openflow15.FC_DELETE {
+		return "delete managed flows"
+	}
+
+	if name, found := ruleNames[flow.Cookie]; found {
+		return fmt.Sprintf("rule %q", name)
+	}
+
+	return fmt.Sprintf("generated flow in table %d", flow.TableId)
 }
 
 func exchangeBundleControl(ctx context.Context, conn net.Conn, request, reply uint16) error {
@@ -258,12 +342,11 @@ func receiveOpenFlow(
 				return nil, fmt.Errorf("decode OpenFlow error: %w", err)
 			}
 
-			return nil, fmt.Errorf(
-				"%w: type %d, code %d",
-				errOpenFlowRejected,
-				rejection.Type,
-				rejection.Code,
-			)
+			return nil, &openFlowRejection{
+				xid:  header.Xid,
+				kind: rejection.Type,
+				code: rejection.Code,
+			}
 		case openflow15.Type_EchoRequest:
 			frame[1] = openflow15.Type_EchoReply
 			if err := writeOpenFlow(ctx, conn, frame); err != nil {
