@@ -101,24 +101,27 @@ static const struct mf_field *protocol_alias_field(const struct mf_field *field,
     }
 }
 
+static bool match_implies(const struct match *match, const struct match *predicate) {
+    return !flow_wildcards_has_extra(&match->wc, &predicate->wc) &&
+           flow_equal_except(&match->flow, &predicate->flow, &predicate->wc);
+}
+
 static char *check_field_predicate(const char *name, const struct mf_field *field,
-                                   const struct match *predicate, const struct match *match) {
-    union mf_value value, mask;
-    mf_get(field, predicate, &value, &mask);
-    if (is_all_zeros(&mask, field->n_bytes)) {
-        return NULL;
-    }
-    if (!mf_are_match_prereqs_ok(field, match)) {
+                                   struct match *predicate, const struct match *match) {
+    if (!flow_wildcards_is_catchall(&predicate->wc) &&
+        !mf_are_match_prereqs_ok(field, match)) {
         return xasprintf("match field %s requires its protocol prerequisites", name);
     }
 
-    union mf_value actual, actual_mask;
-    mf_get(field, match, &actual, &actual_mask);
-    for (size_t i = 0; i < field->n_bytes; i++) {
-        if ((mask.b[i] & actual_mask.b[i]) != mask.b[i] ||
-            ((value.b[i] ^ actual.b[i]) & mask.b[i])) {
-            return xasprintf("match field %s conflicts with the resulting match", name);
-        }
+    match_add_ethernet_prereq(predicate, field);
+    if (field->id != MFF_PACKET_TYPE && match_has_default_packet_type(predicate) &&
+        match->wc.masks.packet_type) {
+        /* OVS only adds the default when the full match lacks a packet type. */
+        predicate->flow.packet_type = match->flow.packet_type;
+        predicate->wc.masks.packet_type = match->wc.masks.packet_type;
+    }
+    if (!match_implies(match, predicate)) {
+        return xasprintf("match field %s conflicts with the resulting match", name);
     }
     return NULL;
 }
@@ -135,9 +138,6 @@ static char *check_predicate(const char *name, const char *value, const struct m
         error = mf_parse(field, *value ? value : "0/0", ports, &parsed, &mask);
         if (error) {
             return error;
-        }
-        if (is_all_zeros(&mask, field->n_bytes)) {
-            return NULL;
         }
         mf_set(field, &parsed, &mask, &predicate, &error);
         return error ? error : check_field_predicate(name, field, &predicate, match);
@@ -163,8 +163,7 @@ static char *check_predicate(const char *name, const char *value, const struct m
     if (*value) {
         return xasprintf("protocol shorthand %s does not take a value", name);
     }
-    if (flow_wildcards_has_extra(&match->wc, &predicate.wc) ||
-        !flow_equal_except(&match->flow, &predicate.flow, &predicate.wc)) {
+    if (!match_implies(match, &predicate)) {
         return xasprintf("protocol shorthand %s conflicts with the resulting match", name);
     }
     return NULL;
@@ -183,6 +182,13 @@ static char *encode_match(const char *text, const struct ofputil_port_map *ports
     enum ofperr status = oxm_decode_match(wire->data, wire->size, false, NULL, NULL, &encoded);
     if (status) {
         return xasprintf("cannot decode OpenFlow match (%s)", ofperr_to_string(status));
+    }
+
+    /* An absent VLAN header leaves every bit of its TCI zero. */
+    for (int i = 0; i < FLOW_MAX_VLAN_HEADERS; i++) {
+        if (!encoded.flow.vlans[i].tci && (encoded.wc.masks.vlans[i].tci & htons(VLAN_CFI))) {
+            match_set_dl_vlan(&encoded, htons(OFP10_VLAN_NONE), i);
+        }
     }
 
     char *copy = xstrdup(text);
