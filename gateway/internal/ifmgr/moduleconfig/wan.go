@@ -136,6 +136,7 @@ func buildSteeringConfig(
 				Tier:             wan.Tier,
 				Weight:           wan.Weight,
 				SelectionEnabled: wan.SelectionEnabled,
+				TranslationV6:    wan.TranslationV6,
 			},
 		)
 	}

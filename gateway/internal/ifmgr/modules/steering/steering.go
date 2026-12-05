@@ -40,6 +40,7 @@ type readHealthFunc func(path string) (netif.HealthStates, error)
 type Member struct {
 	ifmgr.WANRef
 	SelectionEnabled *bool
+	TranslationV6    *config.IPv6Translation
 	Mark             uint32
 	Tier             uint8
 	Weight           int
