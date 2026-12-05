@@ -99,6 +99,7 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 
 					return
 				}
+
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -130,43 +131,49 @@ func TestFlowTransportPortAliases(t *testing.T) {
 		{"udp6", "udp_src", "udp_dst"},
 		{"sctp", "sctp_src", "sctp_dst"},
 	} {
-		t.Run(test.protocol, func(t *testing.T) {
-			canonical := ovsconfig.Flow{
-				Name: "transport",
-				Match: []ovsconfig.Match{
+		t.Run(
+			test.protocol,
+			func(t *testing.T) {
+				canonical := ovsconfig.Flow{
+					Name: "transport",
+					Match: []ovsconfig.Match{
+						{Field: test.protocol},
+						{Field: test.source, Value: "8053"},
+						{Field: test.target, Value: "8054"},
+					},
+				}
+				aliases := canonical
+				aliases.Match = []ovsconfig.Match{
 					{Field: test.protocol},
-					{Field: test.source, Value: "8053"},
-					{Field: test.target, Value: "8054"},
-				},
-			}
-			aliases := canonical
-			aliases.Match = []ovsconfig.Match{
-				{Field: test.protocol},
-				{Field: "tp_src", Value: "8053"},
-				{Field: "tp_dst", Value: "8054"},
-			}
+					{Field: "tp_src", Value: "8053"},
+					{Field: "tp_dst", Value: "8054"},
+				}
 
-			expected, err := marshalFlow(t.Context(), canonical, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			actual, err := marshalFlow(t.Context(), aliases, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			expectedWire, err := expected.MarshalBinary()
-			if err != nil {
-				t.Fatal(err)
-			}
-			actualWire, err := actual.MarshalBinary()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:]) {
-				t.Fatalf("transport aliases encoded match %x, want %x",
-					actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:])
-			}
-		})
+				expected, err := marshalFlow(t.Context(), canonical, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actual, err := marshalFlow(t.Context(), aliases, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expectedWire, err := expected.MarshalBinary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				actualWire, err := actual.MarshalBinary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:]) {
+					t.Fatalf(
+						"transport aliases encoded match %x, want %x",
+						actualWire[flowHeaderSize:],
+						expectedWire[flowHeaderSize:],
+					)
+				}
+			},
+		)
 	}
 }
 
