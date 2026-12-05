@@ -70,6 +70,7 @@ func TestBundleRejectionIdentifiesOperation(t *testing.T) {
 				if test.phase == "commit" {
 					wantXid = group.Xid
 				}
+
 				conn := scriptedOpenFlow(
 					t,
 					func(peer net.Conn) error {
