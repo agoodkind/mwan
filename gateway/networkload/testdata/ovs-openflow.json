@@ -26,6 +26,7 @@
         {"name": "mwan-of-b", "type": "system"}
       ],
       "openflow": {
+        "update-timeout-millis": 2500,
         "socket": "/run/openvswitch/br-mwan-of.mgmt",
         "group": [{
           "id": 17, "type": "select", "selection-method": "dp_hash",

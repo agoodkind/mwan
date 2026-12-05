@@ -282,7 +282,8 @@ func TestLoadOVSGroupBucketCount(t *testing.T) {
 					t,
 					base,
 					`"port":`,
-					`"openflow":{"socket":"/run/openvswitch/br-mwan.mgmt","group":[`+test.group+`]},"port":`,
+					`"openflow":{"socket":"/run/openvswitch/br-mwan.mgmt","update-timeout-millis":2500,`+
+						`"group":[`+test.group+`]},"port":`,
 				)
 				_, err := networkload.LoadOVS(writeDocument(t, document), "../yangpub/schema")
 				if test.valid {

@@ -29,6 +29,7 @@
       "datapath-type": "system",
       "port": [{"name": "wan0", "type": "system"}],
       "openflow": {
+        "update-timeout-millis": 2500,
         "socket": "/run/openvswitch/br-wan.mgmt",
         "group": [{
           "id": 1,
