@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/gateway/internal/networkd"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -206,14 +207,6 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "addresses.json"), "2001:db8:30::1/128")
-	link, err := netlink.LinkByName("enwebpass0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := netlink.AddrList(link, unix.AF_INET6)
-	if err != nil {
-		t.Fatal(err)
-	}
 	status := requireSystemdOutput(t, "networkctl", "status", "enwebpass0", "--no-pager")
 	pdContext, cancelPD := context.WithTimeout(t.Context(), systemdCommandTimeout)
 	defer cancelPD()
@@ -229,9 +222,33 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 			status,
 		)
 	}
+	leased := waitNetworkdDHCPv6MappingAddress(t)
+	link, err := netlink.LinkByName("enwebpass0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := netlink.AddrList(link, unix.AF_INET6)
+	if err != nil {
+		t.Fatal(err)
+	}
 	testenv.KillOwnedRuntimeDaemon(t, daemon)
+	leaseMapping := fmt.Sprintf(
+		`{"name":"leased","internal":%q,"external-address":%q,"direction":"inbound","delivery":"local"}`,
+		testenv.TunnelRuntimeClientV6,
+		leased.String(),
+	)
+	mappings := strings.TrimSuffix(testenv.RuntimeIPv6LocalMapping, "]") + "," + leaseMapping + "]"
+	input = []byte(strings.Replace(string(input), testenv.RuntimeIPv6LocalMapping, mappings, 1))
+	if err := os.WriteFile(path, input, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	restarted := testenv.StartRuntimeDaemon(t, binary, configPath, root, "networkd-npt-restarted")
 	defer testenv.KillOwnedRuntimeDaemon(t, restarted)
+	defer func() {
+		if t.Failed() {
+			t.Logf("complete restarted NPT daemon log: %s", testenv.RuntimeDaemonLog(t, restarted))
+		}
+	}()
 	testenv.WaitMappedRuntimeRule(
 		t,
 		restarted,
@@ -240,6 +257,7 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 		"2001:db8:30::1",
 		10*time.Second,
 	)
+	testenv.WaitMappedRuntimeRule(t, restarted, "ip6", testenv.RuntimeNPTTable, leased.String(), 10*time.Second)
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "addresses.json"), "2001:db8:30::1/128")
 	after, err := netlink.AddrList(link, unix.AF_INET6)
 	if err != nil {
@@ -260,6 +278,38 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	testenv.AssertRuntimeDaemonRunning(t, restarted)
 	testenv.KillOwnedRuntimeDaemon(t, restarted)
 	checkNetworkdNPTEdgeService(t, gateway, lan.Namespace, binary, configPath, networkDir, root)
+}
+
+func waitNetworkdDHCPv6MappingAddress(t *testing.T) netip.Addr {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), systemdCommandTimeout)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastAddresses []networkd.Address
+	var lastErr error
+	for {
+		addresses, err := networkd.Addresses(ctx, "enwebpass0")
+		if ctx.Err() == nil {
+			lastAddresses, lastErr = addresses, err
+		}
+		for _, address := range addresses {
+			if address.ConfigSource == "DHCPv6" && address.ConfigState == networkd.ConfiguredAddressState {
+				return address.Prefix.Addr()
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf(
+				"networkd did not configure a DHCPv6 address on enwebpass0: addresses=%+v err=%v",
+				lastAddresses,
+				lastErr,
+			)
+		case <-ticker.C:
+		}
+	}
 }
 
 func checkNetworkdNPTEdgeService(

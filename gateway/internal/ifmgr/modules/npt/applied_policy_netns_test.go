@@ -39,7 +39,7 @@ type policyKernelFixture struct {
 	ctx    context.Context
 }
 
-func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
+func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) policyKernelFixture {
 	t.Helper()
 	inIPv4Namespace(t)
 	var wan, lan netlink.Link
@@ -101,7 +101,7 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 		Name:  policyWANName,
 		Owner: interfaceintent.OwnerMWAN,
 		Roles: interfaceintent.RoleProvider,
-		IPv6:  &interfaceintent.IPv6{},
+		IPv6:  &interfaceintent.IPv6{Family: interfaceintent.Family{Addresses: local}},
 	}
 	store := wanstate.New()
 	env := &ifmgr.Env{
@@ -308,6 +308,66 @@ func TestNPTPartialFailure(t *testing.T) {
 	state := fixture.store.Snapshot()
 	if state.Translation[policyConnectionID].V6.Ready || len(state.NPTPolicies) != 0 {
 		t.Fatalf("partial failure preserved an admissible NPT policy: %+v", state)
+	}
+}
+
+func TestNPTMappingReusesAndReleasesOnlyOwnedAddresses(t *testing.T) {
+	ordinary := netip.MustParsePrefix("2001:db8:1::30/128")
+	fixture := newPolicyKernelFixture(
+		t,
+		interfaceintent.Address{
+			Prefix:  ordinary,
+			Purpose: interfaceintent.PurposeLocal,
+		},
+	)
+	module := fixture.module
+	edge := netip.MustParsePrefix("2001:db8:1::1/128")
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+		t.Fatal(err)
+	}
+	module.Lock()
+	policy := module.cfg.WANs[0].Translation.NPT
+	policy.AddressMappings[0].Delivery = interfaceintent.DeliveryRouted
+	policy.AddressMappings = append(
+		policy.AddressMappings,
+		config.IPv6AddressMapping{
+			Name:            "reuse",
+			Internal:        netip.MustParseAddr("fd01:203:405::4"),
+			ExternalAddress: ordinary.Addr(),
+			Direction:       config.AddressMappingInbound,
+			Delivery:        interfaceintent.DeliveryLocal,
+		},
+	)
+	module.Unlock()
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if records := module.Env.NPTAddresses.Recorded(); len(records) != 0 {
+		t.Fatalf(
+			"expected the mapping to release its address and reuse the configured one, got %v",
+			records,
+		)
+	}
+	addresses, err := netlink.AddrList(fixture.wan, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		if address.IP.Equal(edge.Addr().AsSlice()) {
+			t.Fatalf("routed mapping still owns %s", edge)
+		}
+	}
+	module.Lock()
+	policy.AddressMappings = policy.AddressMappings[:2]
+	module.Unlock()
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.store.Snapshot().Translation[policyConnectionID].V6.Ready {
+		t.Fatal("removing the reused mapping disabled NPTv6")
 	}
 }
 

@@ -146,6 +146,26 @@ func TestThirdGenerationAdoptsSecondGenerationPins(t *testing.T) {
 	}
 }
 
+func TestAddressReleasePreservesVerifiedExceptions(t *testing.T) {
+	link := isolatePinTestNetwork(t)
+	translator, err := newTranslator(mountPinTestBPFFS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { translator.Close() })
+	address := netip.MustParseAddr("2001:db8:1::1")
+	policies := pinTestPolicies(link)
+	policies[0].Pairs[0].DestinationExceptions = []netip.Addr{address}
+	if _, err := translator.Reconcile(policies); err != nil {
+		t.Fatal(err)
+	}
+	for _, indices := range [][]int{{pinTestAbsentIndex}, {pinTestAbsentIndex, link.Attrs().Index}} {
+		if err := translator.VerifyAddressRelease(indices, address, policies); err != nil {
+			t.Fatalf("verified exceptions blocked release for indices %v: %v", indices, err)
+		}
+	}
+}
+
 func TestPinFailureDoesNotFailReconcileAndLaterReconcilePins(t *testing.T) {
 	link := isolatePinTestNetwork(t)
 	pinDirectory := mountPinTestBPFFS(t)
