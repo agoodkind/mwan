@@ -17,7 +17,7 @@ func TestTunnelProviderFirewallProjection(t *testing.T) {
 		InputInterface:  "enisp0",
 		Family:          firewall.IPv4,
 		Source:          netip.MustParsePrefix("198.51.100.1/32"),
-		Destination:     netip.Prefix{},
+		Destination:     netip.MustParsePrefix("192.0.2.130/32"),
 		Protocol:        firewall.ProtocolIPv6InIPv4,
 		SourcePort:      0,
 		DestinationPort: 0,
@@ -57,6 +57,7 @@ func TestTunnelProviderFirewallProjection(t *testing.T) {
 	wrongFamily.LocalPermits = []firewall.TransportPermit{wantPermit}
 	wrongFamily.LocalPermits[0].Family = firewall.IPv6
 	wrongFamily.LocalPermits[0].Source = netip.Prefix{}
+	wrongFamily.LocalPermits[0].Destination = netip.Prefix{}
 	if err := wrongFamily.Validate(); err == nil ||
 		!strings.Contains(err.Error(), "requires the IPv4 family") {
 		t.Fatalf("Validate accepted protocol 41 in the IPv6 family: %v", err)

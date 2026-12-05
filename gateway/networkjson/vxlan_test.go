@@ -6,10 +6,14 @@ package networkjson_test
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/networkjson"
 )
@@ -120,32 +124,166 @@ func TestDecodeVXLANIdentity(t *testing.T) {
 }
 
 func TestDecodeVXLANTransport(t *testing.T) {
-	loaded, err := networkjson.Decode([]byte(vxlanDocument(t)))
+	const internal = `{ "name": "enmwanbr0", "type": "iana-if-type:other" }`
+	const underlay = `{ "name": "enunderlay0", "type": "iana-if-type:other" }`
+	const management = `{ "name": "enmgmt0", "type": "iana-if-type:other" }`
+	const vxlanPort = `"name":"destination-port","value":"4789"`
+	const testPort = `"name":"destination-port","value":"8472"`
+	const ruleHeader = `iifname "enunderlay0" meta nfproto ipv4 meta l4proto `
+	const endpoints = ` ip saddr 198.51.100.1/32 ip daddr 192.0.2.130/32`
+
+	document := replaceVXLANInput(
+		t,
+		vxlanDocument(t),
+		internal,
+		internal+","+underlay+","+management,
+	)
+	document = replaceVXLANInput(t, document, `"underlay":"enatt0"`, `"underlay":"enunderlay0"`)
+	document = replaceVXLANInput(t, document, vxlanPort, testPort)
+	document = replaceVXLANInput(
+		t,
+		document,
+		`"interface": [`,
+		`"goodkind-mwan-steering:dataplane":"ovs","goodkind-mwan-steering:ovs":{
+		"database-socket":"/run/openvswitch/db.sock","startup-timeout-millis":1000,
+		"bridge":"br-mwan","datapath-type":"system","port":[{"name":"enatt0","type":"system"}]},
+		"interface": [`,
+	)
+	document = replaceVXLANInput(
+		t,
+		document,
+		`"health":{"probe-timeout":2000}`,
+		`"health":{"probe-timeout":2000},"firewall":{"management-interface":"enmgmt0",
+		"management-service":[{"protocol":"tcp","port":22}]}`,
+	)
+
+	loaded, err := networkjson.Decode([]byte(document))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for _, connection := range loaded.Connections {
-		if connection.Name != "vxlan0" {
+	index := slices.IndexFunc(
+		loaded.Connections,
+		func(connection interfaceintent.Connection) bool {
+			return connection.Name == "vxlan0"
+		},
+	)
+	if index == -1 {
+		t.Fatal("decoded configuration omitted the VXLAN connection")
+	}
+
+	tunnel := loaded.Connections[index].Link.Tunnel
+	if tunnel.Protocol != interfaceintent.TunnelProtocolVXLAN || tunnel.VXLAN == nil ||
+		*tunnel.VXLAN != (interfaceintent.VXLAN{
+			VNI:             0,
+			SourcePortMin:   49152,
+			SourcePortMax:   49153,
+			DestinationPort: 8472,
+			TOS:             2,
+		}) {
+		t.Fatalf("decoded VXLAN settings changed: %+v", tunnel)
+	}
+
+	wantPermit := firewall.TransportPermit{
+		InputInterface:  "enunderlay0",
+		Family:          firewall.IPv4,
+		Source:          netip.MustParsePrefix("198.51.100.1/32"),
+		Destination:     netip.MustParsePrefix("192.0.2.130/32"),
+		Protocol:        "udp",
+		SourcePort:      0,
+		DestinationPort: 8472,
+	}
+	wantRule := ruleHeader + "udp" + endpoints + " udp dport 8472 accept"
+	requireUnderlayPermit(t, loaded.Firewall, wantPermit, wantRule)
+
+	t.Run(
+		"6in4",
+		func(t *testing.T) {
+			sit := replaceVXLANInput(t, document, `"protocol":"vxlan"`, `"protocol":"6in4"`)
+			settings := strings.Replace(vxlanSettings, vxlanPort, testPort, 1)
+			sit = replaceVXLANInput(t, sit, settings, "")
+			loaded, err := networkjson.Decode([]byte(sit))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantSIT := wantPermit
+			wantSIT.Protocol = firewall.ProtocolIPv6InIPv4
+			wantSIT.DestinationPort = 0
+			requireUnderlayPermit(t, loaded.Firewall, wantSIT, ruleHeader+"41"+endpoints+" accept")
+		},
+	)
+
+	t.Run(
+		"missing underlay",
+		func(t *testing.T) {
+			missing := replaceVXLANInput(t, document, underlay+`,`, "")
+			if _, err := networkjson.Decode([]byte(missing)); err == nil ||
+				!strings.Contains(err.Error(), "tunnel underlay enunderlay0 is not declared") {
+				t.Fatalf("Decode error = %v, want undeclared underlay", err)
+			}
+
+			path := filepath.Join(t.TempDir(), "network.json")
+			if err := os.WriteFile(path, []byte(missing), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			bootstrap, err := networkjson.LoadBaseline(path)
+			if err != nil || bootstrap == nil {
+				t.Fatalf("LoadBaseline = %+v, %v", bootstrap, err)
+			}
+
+			for _, permit := range bootstrap.LocalPermits {
+				if permit.InputInterface == wantPermit.InputInterface {
+					t.Fatalf("LoadBaseline allowed unvalidated tunnel ingress: %+v", permit)
+				}
+			}
+		},
+	)
+}
+
+func requireUnderlayPermit(
+	t *testing.T,
+	config firewall.Config,
+	want firewall.TransportPermit,
+	wantRule string,
+) {
+	t.Helper()
+	baseline := config.HostBaseline
+	if baseline == nil || !slices.Contains(baseline.LocalPermits, want) {
+		t.Fatalf("host firewall baseline = %+v, want permit %+v", baseline, want)
+	}
+
+	if slices.Contains(baseline.ProviderInterfaces, want.InputInterface) {
+		t.Fatalf("host firewall baseline treats %s as a provider", want.InputInterface)
+	}
+
+	compiled, err := config.Ruleset()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var accepts []string
+
+	for _, chain := range compiled.Chains {
+		if chain.Hook != "input" {
 			continue
 		}
 
-		tunnel := connection.Link.Tunnel
-		if tunnel.Protocol != interfaceintent.TunnelProtocolVXLAN || tunnel.VXLAN == nil ||
-			*tunnel.VXLAN != (interfaceintent.VXLAN{
-				VNI:             0,
-				SourcePortMin:   49152,
-				SourcePortMax:   49153,
-				DestinationPort: 4789,
-				TOS:             2,
-			}) {
-			t.Fatalf("decoded VXLAN settings changed: %+v", tunnel)
+		if chain.Policy != "drop" {
+			t.Fatalf("input policy = %q, want drop", chain.Policy)
 		}
 
-		return
+		for _, rule := range chain.Rules {
+			if rule.Interface == want.InputInterface && rule.Action == firewall.ActionAccept {
+				accepts = append(accepts, rule.Expression)
+			}
+		}
 	}
 
-	t.Fatal("decoded configuration omitted the VXLAN connection")
+	if !slices.Equal(accepts, []string{wantRule}) {
+		t.Fatalf("underlay input accepts = %q, want only %q", accepts, wantRule)
+	}
 }
 
 func TestDecodeVXLANRequiresNamedOptions(t *testing.T) {

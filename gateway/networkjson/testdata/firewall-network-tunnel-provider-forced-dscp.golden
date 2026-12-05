@@ -13,7 +13,7 @@ inet filter input: filter/input/filter policy drop
   iifname "enmwanbr0" meta nfproto ipv6 meta l4proto tcp tcp dport 179 accept
   iifname "enmwanbr0" meta nfproto ipv6 meta l4proto udp udp dport 3784 accept
   iifname "enmwanbr0" meta nfproto ipv6 meta l4proto udp udp dport 3785 accept
-  iifname "enisp0" meta nfproto ipv4 meta l4proto 41 ip saddr 198.51.100.1/32 accept
+  iifname "enisp0" meta nfproto ipv4 meta l4proto 41 ip saddr 198.51.100.1/32 ip daddr 192.0.2.130/32 accept
   limit rate 1/second log prefix "nftables input drop: " drop
 inet filter forward: filter/forward/filter policy drop
   ct state established,related accept
