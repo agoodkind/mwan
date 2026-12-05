@@ -28,6 +28,7 @@ func TestOrderedActionsAndNestedGroups(t *testing.T) {
 	if len(wire) != 1 {
 		t.Fatalf("expected one apply-actions instruction, got %x", wire)
 	}
+
 	first := bytes.Index(wire[0], []byte{192, 0, 2, 1})
 	second := bytes.Index(wire[0], []byte{192, 0, 2, 2})
 	if first < 0 || second <= first ||
@@ -103,10 +104,12 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				flow, err := marshalFlow(t.Context(), rule, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				wire, err := flow.MarshalBinary()
 				if err != nil {
 					t.Fatal(err)
@@ -153,18 +156,22 @@ func TestFlowTransportPortAliases(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				actual, err := marshalFlow(t.Context(), aliases, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				expectedWire, err := expected.MarshalBinary()
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				actualWire, err := actual.MarshalBinary()
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				if !bytes.Equal(actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:]) {
 					t.Fatalf(
 						"transport aliases encoded match %x, want %x",
@@ -236,10 +243,12 @@ func TestFlowApplyActionsRetainsCTAndOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	wire, err := flow.MarshalBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	nat := bytes.Index(wire, []byte{192, 0, 2, 1})
 	output := []byte{0, 0, 0, 16, 0, 0, 0, 5}
 	if nat < 0 || !bytes.Contains(wire[nat:], output) {
