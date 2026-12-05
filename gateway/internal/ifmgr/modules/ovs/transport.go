@@ -334,6 +334,17 @@ func sendOpenFlow(ctx context.Context, conn net.Conn, message util.Message) erro
 	return writeOpenFlow(ctx, conn, frame)
 }
 
+// Canceling a persistent connection closes its socket to interrupt pending I/O.
+func canceledOpenFlowIO(ctx context.Context, err error) bool {
+	if !errors.Is(ctx.Err(), context.Canceled) || !errors.Is(err, net.ErrClosed) {
+		return false
+	}
+
+	slog.DebugContext(ctx, "OpenFlow socket closed after cancellation", "err", err)
+
+	return true
+}
+
 func writeOpenFlow(ctx context.Context, conn net.Conn, frame []byte) error {
 	if err := ctx.Err(); err != nil {
 		slog.DebugContext(ctx, "OpenFlow write canceled", "err", err)
@@ -342,7 +353,9 @@ func writeOpenFlow(ctx context.Context, conn net.Conn, frame []byte) error {
 	}
 
 	if _, err := conn.Write(frame); err != nil {
-		slog.ErrorContext(ctx, "OpenFlow write failed", "err", err)
+		if !canceledOpenFlowIO(ctx, err) {
+			slog.ErrorContext(ctx, "OpenFlow write failed", "err", err)
+		}
 
 		return fmt.Errorf("write OpenFlow message: %w", err)
 	}
@@ -399,7 +412,9 @@ func readOpenFlow(ctx context.Context, conn net.Conn) (common.Header, []byte, er
 	var header common.Header
 	var encoded [flowHeaderLength]byte
 	if _, err := io.ReadFull(conn, encoded[:]); err != nil {
-		slog.ErrorContext(ctx, "OpenFlow header read failed", "err", err)
+		if !canceledOpenFlowIO(ctx, err) {
+			slog.ErrorContext(ctx, "OpenFlow header read failed", "err", err)
+		}
 
 		return header, nil, fmt.Errorf("read OpenFlow header: %w", err)
 	}
@@ -422,7 +437,9 @@ func readOpenFlow(ctx context.Context, conn net.Conn) (common.Header, []byte, er
 	frame := make([]byte, header.Length)
 	copy(frame, encoded[:])
 	if _, err := io.ReadFull(conn, frame[flowHeaderLength:]); err != nil {
-		slog.ErrorContext(ctx, "OpenFlow message read failed", "err", err)
+		if !canceledOpenFlowIO(ctx, err) {
+			slog.ErrorContext(ctx, "OpenFlow message read failed", "err", err)
+		}
 
 		return header, nil, fmt.Errorf("read OpenFlow message: %w", err)
 	}
