@@ -56,78 +56,150 @@ int mwan_port_add(mwan_ports *ports, uint32_t number, const char *name) {
     return error;
 }
 
-static const struct mf_field *transport_alias_field(const struct mf_field *field,
-                                                     const char *name, uint8_t protocol) {
-    if ((field->id != MFF_TCP_SRC && field->id != MFF_TCP_DST) ||
-        !field->extra_name || strcmp(name, field->extra_name)) {
-        return field;
+static char *parse_match(const char *text, const struct ofputil_port_map *ports,
+                         struct match *match, enum ofputil_protocol *protocols) {
+    struct ofputil_flow_mod fm;
+    char *error = parse_ofp_str(&fm, -1, text, ports, NULL, protocols);
+    if (!error) {
+        minimatch_expand(&fm.match, match);
+        minimatch_destroy(&fm.match);
     }
-
-    /* OVS encodes tp_src and tp_dst using the match's transport protocol. */
-    if (protocol == IPPROTO_UDP) {
-        return mf_from_id(field->id == MFF_TCP_SRC ? MFF_UDP_SRC : MFF_UDP_DST);
-    }
-    if (protocol == IPPROTO_SCTP) {
-        return mf_from_id(field->id == MFF_TCP_SRC ? MFF_SCTP_SRC : MFF_SCTP_DST);
-    }
-    return field;
-}
-
-static char *check_fields(const char *text, const struct match *match,
-                          const struct ofputil_port_map *ports) {
-    char *copy = xstrdup(text);
-    char *cursor = copy, *name, *value, *error = NULL;
-    while (ofputil_parse_key_value(&cursor, &name, &value)) {
-        const struct ofp_protocol *protocol;
-        if (ofp_parse_protocol(name, &protocol)) {
-            if (!*value) {
-                continue;
-            }
-            error = xasprintf("protocol shorthand %s does not take a value", name);
-            break;
-        }
-        const struct mf_field *field = mf_from_name(name);
-        if (field) {
-            union mf_value parsed, mask;
-            error = mf_parse(field, *value ? value : "0/0", ports, &parsed, &mask);
-            if (error) {
-                break;
-            }
-            if (is_all_zeros(&mask, field->n_bytes)) {
-                continue;
-            }
-            field = transport_alias_field(field, name, match->flow.nw_proto);
-        } else if (strchr(name, '[')) {
-            struct mf_subfield subfield;
-            error = mf_parse_subfield(&subfield, name);
-            if (error) {
-                break;
-            }
-            field = subfield.field;
-        }
-        if (!field) {
-            error = xasprintf("expected a packet match field or protocol, got %s", name);
-            break;
-        }
-        if (mf_are_match_prereqs_ok(field, match)) {
-            continue;
-        }
-        error = xasprintf("match field %s requires its protocol prerequisites", name);
-        break;
-    }
-    free(copy);
     return error;
 }
 
-static char *check_match(const char *text, const struct match *match,
-                         const struct ofputil_port_map *ports) {
-    char *error = check_fields(text, match, ports);
+static const struct mf_field *protocol_alias_field(const struct mf_field *field,
+                                                   const char *name, const struct flow *flow) {
+    ovs_be16 ethertype = get_dl_type(flow);
+    bool alias = field->extra_name && !strcmp(name, field->extra_name);
+    if (ethertype == htons(ETH_TYPE_ARP) || ethertype == htons(ETH_TYPE_RARP)) {
+        if (field->id == MFF_IP_PROTO && !strcmp(name, field->name)) {
+            return mf_from_id(MFF_ARP_OP);
+        }
+        if (alias && field->id == MFF_IPV4_SRC) {
+            return mf_from_id(MFF_ARP_SPA);
+        }
+        if (alias && field->id == MFF_IPV4_DST) {
+            return mf_from_id(MFF_ARP_TPA);
+        }
+    }
+    if (!alias || (field->id != MFF_TCP_SRC && field->id != MFF_TCP_DST)) {
+        return field;
+    }
+
+    bool source = field->id == MFF_TCP_SRC;
+    switch (flow->nw_proto) {
+    case IPPROTO_UDP:
+        return mf_from_id(source ? MFF_UDP_SRC : MFF_UDP_DST);
+    case IPPROTO_SCTP:
+        return mf_from_id(source ? MFF_SCTP_SRC : MFF_SCTP_DST);
+    case IPPROTO_ICMP:
+        return mf_from_id(source ? MFF_ICMPV4_TYPE : MFF_ICMPV4_CODE);
+    case IPPROTO_ICMPV6:
+        return mf_from_id(source ? MFF_ICMPV6_TYPE : MFF_ICMPV6_CODE);
+    default:
+        return field;
+    }
+}
+
+static char *check_field_predicate(const char *name, const struct mf_field *field,
+                                   const struct match *predicate, const struct match *match) {
+    union mf_value value, mask;
+    mf_get(field, predicate, &value, &mask);
+    if (is_all_zeros(&mask, field->n_bytes)) {
+        return NULL;
+    }
+    if (!mf_are_match_prereqs_ok(field, match)) {
+        return xasprintf("match field %s requires its protocol prerequisites", name);
+    }
+
+    union mf_value actual, actual_mask;
+    mf_get(field, match, &actual, &actual_mask);
+    for (size_t i = 0; i < field->n_bytes; i++) {
+        if ((mask.b[i] & actual_mask.b[i]) != mask.b[i] ||
+            ((value.b[i] ^ actual.b[i]) & mask.b[i])) {
+            return xasprintf("match field %s conflicts with the resulting match", name);
+        }
+    }
+    return NULL;
+}
+
+static char *check_predicate(const char *name, const char *value, const struct match *match,
+                             const struct ofputil_port_map *ports) {
+    struct match predicate = MATCH_CATCHALL_INITIALIZER;
+    enum ofputil_protocol protocols;
+    const struct mf_field *field = mf_from_name(name);
+    char *error;
+    if (field) {
+        field = protocol_alias_field(field, name, &match->flow);
+        union mf_value parsed, mask;
+        error = mf_parse(field, *value ? value : "0/0", ports, &parsed, &mask);
+        if (error) {
+            return error;
+        }
+        if (is_all_zeros(&mask, field->n_bytes)) {
+            return NULL;
+        }
+        mf_set(field, &parsed, &mask, &predicate, &error);
+        return error ? error : check_field_predicate(name, field, &predicate, match);
+    }
+
+    if (strchr(name, '[')) {
+        struct mf_subfield subfield;
+        error = mf_parse_subfield(&subfield, name);
+        if (error) {
+            return error;
+        }
+        char *text = xasprintf("%s(%s)", name, value);
+        error = parse_match(text, ports, &predicate, &protocols);
+        free(text);
+        return error ? error : check_field_predicate(name, subfield.field, &predicate, match);
+    }
+
+    error = parse_match(name, ports, &predicate, &protocols);
+    if (error || flow_wildcards_is_catchall(&predicate.wc)) {
+        free(error);
+        return xasprintf("expected a packet match field or protocol, got %s", name);
+    }
+    if (*value) {
+        return xasprintf("protocol shorthand %s does not take a value", name);
+    }
+    if (flow_wildcards_has_extra(&match->wc, &predicate.wc) ||
+        !flow_equal_except(&match->flow, &predicate.flow, &predicate.wc)) {
+        return xasprintf("protocol shorthand %s conflicts with the resulting match", name);
+    }
+    return NULL;
+}
+
+static char *encode_match(const char *text, const struct ofputil_port_map *ports,
+                          enum ofputil_protocol *protocols, struct ofpbuf *wire) {
+    struct match match, encoded;
+    char *error = parse_match(text, ports, &match, protocols);
+    if (error || !(*protocols & OFPUTIL_P_OF15_OXM)) {
+        return error;
+    }
+
+    /* Check predicates against the bytes OVS will decode from the FlowMod. */
+    oxm_put_raw(wire, &match, OFP15_VERSION);
+    enum ofperr status = oxm_decode_match(wire->data, wire->size, false, NULL, NULL, &encoded);
+    if (status) {
+        return xasprintf("cannot decode OpenFlow match (%s)", ofperr_to_string(status));
+    }
+
+    char *copy = xstrdup(text);
+    char *cursor = copy, *name, *value;
+    while (ofputil_parse_key_value(&cursor, &name, &value)) {
+        error = check_predicate(name, value, &encoded, ports);
+        if (error) {
+            break;
+        }
+    }
+    free(copy);
     if (error) {
         return error;
     }
-    struct match normalized = *match;
+    struct match normalized = match;
     ofputil_normalize_match_quiet(&normalized);
-    if (!match_equal(match, &normalized)) {
+    if (!match_equal(&match, &normalized)) {
         return xstrdup("match contains fields without their protocol prerequisites");
     }
     return NULL;
@@ -166,17 +238,7 @@ struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
     ofpbuf_init(&wire, 128);
     char *error;
     if (kind == 0) {
-        struct ofputil_flow_mod fm;
-        error = parse_ofp_str(&fm, -1, text, (const struct ofputil_port_map *)ports, NULL, &protocols);
-        if (!error) {
-            struct match match;
-            minimatch_expand(&fm.match, &match);
-            error = check_match(text, &match, (const struct ofputil_port_map *)ports);
-            if (!error && (protocols & OFPUTIL_P_OF15_OXM)) {
-                oxm_put_raw(&wire, &match, OFP15_VERSION);
-            }
-            minimatch_destroy(&fm.match);
-        }
+        error = encode_match(text, (const struct ofputil_port_map *)ports, &protocols, &wire);
     } else {
         struct ofpbuf actions;
         ofpbuf_init(&actions, 128);
