@@ -143,6 +143,7 @@ func TestBucketActionSet(t *testing.T) {
 
 					return
 				}
+
 				if err != nil {
 					t.Fatal(err)
 				}
