@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
@@ -44,7 +45,7 @@ var (
 )
 
 func reconcileBridge(ctx context.Context, database databaseClient, config ovsconfig.Config) error {
-	root, err := readSwitch(ctx, database, config)
+	root, err := readSwitch(ctx, database, config, requireMultiport)
 	if err != nil {
 		return err
 	}
@@ -98,7 +99,10 @@ func reconcileBridge(ctx context.Context, database databaseClient, config ovscon
 		return err
 	}
 
-	return waitForPorts(ctx, database, root, ports)
+	ticker := time.NewTicker(statusInterval)
+	defer ticker.Stop()
+
+	return waitForPorts(ctx, database, root, ports, ticker.C)
 }
 
 func bridgeMatches(
@@ -134,6 +138,7 @@ func readSwitch(
 	ctx context.Context,
 	database databaseClient,
 	config ovsconfig.Config,
+	checkMultiport func(context.Context, []ovsconfig.Port) error,
 ) (switchRow, error) {
 	var rows []switchRow
 	if err := database.List(ctx, &rows); err != nil {
@@ -158,25 +163,26 @@ func readSwitch(
 		return switchRow{}, fmt.Errorf("%w: %q", errDatapath, config.DatapathType)
 	}
 
-	if (config.DatapathType == doca || config.Offload == doca) &&
-		root.OtherConfig["hw-offload-ct-unidir-udp-enabled"] == "true" {
+	if config.DatapathType != doca && config.Offload != doca {
+		return root, nil
+	}
+
+	if strings.EqualFold(root.OtherConfig["hw-offload-ct-unidir-udp-enabled"], "true") {
 		return switchRow{}, errUnidirectionalUDP
 	}
 
-	if config.Offload == doca {
-		for _, key := range []string{"doca-init", "hw-offload"} {
-			if root.OtherConfig[key] != "true" {
-				return switchRow{}, fmt.Errorf(
-					"%w: Open_vSwitch.other_config:%s=true",
-					errDOCASettings,
-					key,
-				)
-			}
+	for _, key := range []string{"doca-init", "hw-offload"} {
+		if !strings.EqualFold(root.OtherConfig[key], "true") {
+			return switchRow{}, fmt.Errorf(
+				"%w: Open_vSwitch.other_config:%s=true",
+				errDOCASettings,
+				key,
+			)
 		}
+	}
 
-		if err := requireMultiport(ctx, config.Ports); err != nil {
-			return switchRow{}, fmt.Errorf("check OVS-DOCA multiport readiness: %w", err)
-		}
+	if err := checkMultiport(ctx, config.Ports); err != nil {
+		return switchRow{}, fmt.Errorf("check OVS-DOCA multiport readiness: %w", err)
 	}
 
 	return root, nil
@@ -404,9 +410,8 @@ func waitForPorts(
 	database databaseClient,
 	root switchRow,
 	ports []ovsconfig.Port,
+	poll <-chan time.Time,
 ) error {
-	ticker := time.NewTicker(statusInterval)
-	defer ticker.Stop()
 	var portErr error
 
 	for {
@@ -427,8 +432,8 @@ func waitForPorts(
 		if len(switches) == 1 && switches[0].UUID == root.UUID &&
 			switches[0].CurrentConfig >= root.NextConfig {
 			portErr = checkPorts(ctx, database, ports)
-			if portErr == nil {
-				return nil
+			if portErr == nil || errors.Is(portErr, errInterfaceRejected) {
+				return portErr
 			}
 		}
 
@@ -438,7 +443,7 @@ func waitForPorts(
 				"wait for ovs-vswitchd to apply OVSDB configuration: %w",
 				errors.Join(ctx.Err(), portErr),
 			)
-		case <-ticker.C:
+		case <-poll:
 		}
 	}
 }
@@ -473,7 +478,10 @@ func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.
 				*device.Error,
 			)
 		}
+	}
 
+	for _, port := range ports {
+		device := byName[port.Name]
 		if device == nil || device.OpenFlow == nil || *device.OpenFlow <= 0 {
 			return fmt.Errorf("interface %q: %w", port.Name, errMissingPort)
 		}
