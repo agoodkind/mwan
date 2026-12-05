@@ -1526,6 +1526,12 @@ module goodkind-mwan-steering {
         description
           "Use this rule set for rules that mwan manages.
            An empty rule set removes all rules that mwan manages.";
+        leaf update-timeout-millis {
+          type uint32 { range "1..max"; }
+          mandatory true;
+          units "milliseconds";
+          description "Maximum time to read and update the bridge's OpenFlow rules.";
+        }
         leaf socket {
           type string { pattern '/.+'; }
           mandatory true;
