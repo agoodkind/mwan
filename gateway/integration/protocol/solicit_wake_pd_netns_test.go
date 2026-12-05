@@ -138,7 +138,6 @@ func startDHCPv6WakeServer(t *testing.T, answering *atomic.Bool) *dhcpv6TimerLog
 				elapsed:       dhcpv6TimerElapsed(request),
 				received:      received,
 				answered:      false,
-				validUntil:    time.Time{},
 			}
 			switch request.MessageType {
 			case dhcpv6.MessageTypeSolicit:
@@ -162,7 +161,6 @@ func startDHCPv6WakeServer(t *testing.T, answering *atomic.Bool) *dhcpv6TimerLog
 				OptionData: []byte{0, 0, 0, dhcpv6WakeSolicitMaxRT},
 			})
 			observation.answered = true
-			observation.validUntil = received.Add(dhcpv6TimerValid)
 			observations.add(observation)
 			_, _ = listener.WriteTo(response.ToBytes(), peer)
 		}

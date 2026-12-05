@@ -675,10 +675,9 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 			if err := unix.Mount(staticStateDir, staticStateDir, "", unix.MS_BIND, ""); err != nil {
 				t.Fatal(err)
 			}
-			mounted := true
 			t.Cleanup(func() {
-				if mounted {
-					_ = unix.Unmount(staticStateDir, 0)
+				if err := unix.Unmount(staticStateDir, 0); err != nil {
+					t.Errorf("unmount static state directory: %v", err)
 				}
 			})
 			if err := unix.Mount(
@@ -699,10 +698,9 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 			)
 			defer testenv.KillOwnedRuntimeDaemon(t, failedRemoval)
 			waitStaticPendingRemoval(t, failedRemoval, read, "owned397", "ipv6", true)
-			if err := unix.Unmount(staticStateDir, 0); err != nil {
-				t.Fatal(err)
+			if err := unix.Mount("", staticStateDir, "", unix.MS_REMOUNT|unix.MS_BIND, ""); err != nil {
+				t.Fatalf("remount static state directory as writable: %v", err)
 			}
-			mounted = false
 			lateParent, err = netlink.LinkByName("latephys0")
 			if err != nil {
 				t.Fatal(err)

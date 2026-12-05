@@ -15,10 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
-	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/integration/internal/testenv"
 	"goodkind.io/mwan/gateway/networkload"
@@ -247,7 +245,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	served, stopServer := startDHCPv6IAUnequalServer(t)
+	replies, stopServer := startDHCPv6IAUnequalServer(t, nil)
 	defer stopServer()
 	stopRouter := startDHCPv6RuntimeRouter(t, true)
 	defer stopRouter()
@@ -264,14 +262,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 	mark("short_address_installed")
 	waitDHCPv6RuntimeDefault(t, daemon)
 	mark("default_route_installed")
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve unequal DHCPv6 associations: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("DHCPv6 Request with unequal associations did not complete")
-	}
+	waitDHCPv6IAReply(t, replies, "Request")
 	mark("dhcp_reply_acknowledged")
 	stopServer()
 	assertDHCPv6IALocalPacket(t, daemon, gateway, provider.Namespace, "[2001:db8:30::100]:52229")
@@ -493,116 +484,6 @@ func startDHCPv6IARuntimeKea(t *testing.T, root string, combined bool) testenv.P
 	content, _ := os.ReadFile(logPath)
 	t.Fatalf("Kea DHCPv6 did not start: %s", content)
 	return service
-}
-
-func startDHCPv6IAUnequalServer(t *testing.T) (<-chan error, func()) {
-	t.Helper()
-	listener, err := net.ListenPacket("udp6", "[::]:547")
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := net.InterfaceByName("wan-vlan")
-	if err != nil {
-		listener.Close()
-		t.Fatal(err)
-	}
-	if err := ipv6.NewPacketConn(listener).JoinGroup(
-		link,
-		&net.UDPAddr{IP: net.ParseIP("ff02::1:2")},
-	); err != nil {
-		listener.Close()
-		t.Fatal(err)
-	}
-	if err := listener.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		listener.Close()
-		t.Fatal(err)
-	}
-	served := make(chan error, 1)
-	go func() {
-		defer listener.Close()
-		serverID, err := dhcpv6.DUIDFromBytes([]byte{0, 3, 0, 1, 2, 0, 94, 0, 83, 3})
-		if err != nil {
-			served <- err
-			return
-		}
-		_, prefix, err := net.ParseCIDR("2001:db8:30::/60")
-		if err != nil {
-			served <- err
-			return
-		}
-		buffer := make([]byte, 1500)
-		for {
-			count, peer, err := listener.ReadFrom(buffer)
-			if err != nil {
-				served <- err
-				return
-			}
-			request, err := dhcpv6.MessageFromBytes(buffer[:count])
-			if err != nil ||
-				request.MessageType != dhcpv6.MessageTypeSolicit &&
-					request.MessageType != dhcpv6.MessageTypeRequest {
-				continue
-			}
-			prefixes := request.Options.IAPD()
-			addresses := request.Options.IANA()
-			if len(prefixes) != 1 || len(addresses) != 1 || request.Options.ClientID() == nil {
-				served <- fmt.Errorf(
-					"%s requested %d IA_PD and %d IA_NA associations",
-					request.MessageType,
-					len(prefixes),
-					len(addresses),
-				)
-				return
-			}
-			responseType := dhcpv6.MessageTypeAdvertise
-			if request.MessageType == dhcpv6.MessageTypeRequest {
-				responseType = dhcpv6.MessageTypeReply
-			}
-			response := &dhcpv6.Message{
-				MessageType:   responseType,
-				TransactionID: request.TransactionID,
-			}
-			dhcpv6.WithClientID(request.Options.ClientID())(response)
-			dhcpv6.WithServerID(serverID)(response)
-			response.AddOption(&dhcpv6.OptionGeneric{
-				OptionCode: dhcpv6.OptionSolMaxRT,
-				OptionData: []byte{0, 0, 0, 60},
-			})
-			prefixOptions := dhcpv6.PDOptions{}
-			prefixOptions.Add(&dhcpv6.OptIAPrefix{
-				Prefix:            prefix,
-				PreferredLifetime: 20 * time.Second,
-				ValidLifetime:     30 * time.Second,
-			})
-			response.AddOption(&dhcpv6.OptIAPD{
-				IaId:    prefixes[0].IaId,
-				T1:      10 * time.Second,
-				T2:      20 * time.Second,
-				Options: prefixOptions,
-			})
-			addressOptions := dhcpv6.IdentityOptions{}
-			addressOptions.Add(&dhcpv6.OptIAAddress{
-				IPv6Addr:          net.ParseIP("2001:db8:30::100"),
-				PreferredLifetime: 2 * time.Second,
-				ValidLifetime:     6 * time.Second,
-			})
-			response.AddOption(&dhcpv6.OptIANA{
-				IaId:    addresses[0].IaId,
-				T1:      2 * time.Second,
-				T2:      4 * time.Second,
-				Options: addressOptions,
-			})
-			if _, err := listener.WriteTo(response.ToBytes(), peer); err != nil {
-				served <- err
-				return
-			}
-			if responseType == dhcpv6.MessageTypeReply {
-				served <- nil
-				return
-			}
-		}
-	}()
-	return served, func() { listener.Close() }
 }
 
 func waitDHCPv6IALeaseRecord(
