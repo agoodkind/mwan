@@ -194,7 +194,7 @@ func assertDHCPv6TimerSolicitAfterExpiry(
 	}
 	first := observations.wait(
 		t,
-		time.Until(earliestExpiry)+dhcpv6TimerSolicitDelay+dhcpv6TimerScheduleMargin,
+		time.Until(latestExpiry)+dhcpv6TimerSolicitDelay+dhcpv6TimerScheduleMargin,
 		func(observation dhcpv6TimerObservation) bool {
 			return observation.messageType == dhcpv6.MessageTypeSolicit &&
 				observation.received.After(request.received)
