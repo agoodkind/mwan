@@ -88,6 +88,125 @@ func TestInstallGroupChangePreservesCounters(t *testing.T) {
 	}
 }
 
+func TestInstallGroupDeletionProtectsForeignFlows(t *testing.T) {
+	for _, update := range []struct {
+		name       string
+		changeFlow bool
+	}{
+		{name: "group only"},
+		{name: "flow and group", changeFlow: true},
+	} {
+		t.Run(
+			update.name,
+			func(t *testing.T) {
+				settings := reconciliationBridge(t, "br-group-delete")
+				flow := ovsconfig.Flow{
+					Name:     "forward",
+					Priority: 100,
+					Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+				}
+				initial := flow
+				foreignAction := "group:0x6d770001"
+				if update.changeFlow {
+					initial.Actions = []ovsconfig.Action{{ID: 1, Name: "group", Argument: "1"}}
+					flow.Priority++
+					foreignAction = "clone(group:0x6d770001,output:LOCAL)"
+				}
+
+				settings.OpenFlow.Flows = []ovsconfig.Flow{initial}
+				settings.OpenFlow.Groups = []ovsconfig.Group{
+					{
+						ID:   1,
+						Type: ovsconfig.GroupIndirect,
+						Buckets: []ovsconfig.Bucket{
+							{
+								ID:      1,
+								Actions: []ovsconfig.Action{{ID: 1, Name: "drop"}},
+							},
+						},
+					},
+				}
+				if err := Setup(t.Context(), settings, nil); err != nil {
+					t.Fatal(err)
+				}
+
+				const foreignSelector = "cookie=0x7b/-1,table=11"
+				runReconciliationOFCTL(
+					t,
+					settings,
+					"add-flow",
+					"cookie=0x7b,table=11,priority=12,actions="+foreignAction,
+				)
+				frame := "02000000000202000000000188b5" + strings.Repeat("00", 46)
+				runReconciliationOFCTL(
+					t,
+					settings,
+					"packet-out",
+					"in_port=LOCAL,packet="+frame+",actions=resubmit(,0)",
+				)
+				packets := reconciliationCounter(t, settings, flow.Cookie())
+				if packets == 0 {
+					t.Fatal("the packet did not increment the managed flow counter")
+				}
+
+				groups := runReconciliationOFCTL(t, settings, "dump-groups")
+				foreign := runReconciliationOFCTL(t, settings, "dump-flows", foreignSelector)
+				_, foreignActions, found := strings.Cut(foreign, "priority=12 actions=")
+				if !found {
+					t.Fatalf("OVS did not install the foreign flow: %s", foreign)
+				}
+
+				settings.OpenFlow.Groups = nil
+				settings.OpenFlow.Flows = []ovsconfig.Flow{flow}
+				const foreignLabel = "group 1, foreign flow in table 11 with priority 12 and cookie 0x7b"
+				err := Setup(t.Context(), settings, nil)
+				if !errors.Is(err, errReferencedGroup) ||
+					!strings.Contains(err.Error(), foreignLabel) {
+					t.Fatalf("expected the installer to reject deleting group 1, got %v", err)
+				}
+
+				foreign = runReconciliationOFCTL(t, settings, "dump-flows", foreignSelector)
+				if !strings.HasSuffix(foreign, "priority=12 actions="+foreignActions) {
+					t.Errorf("the rejected delete changed the foreign flow: %s", foreign)
+				}
+				if actual := runReconciliationOFCTL(t, settings, "dump-groups"); actual != groups {
+					t.Errorf("the rejected delete changed the installed groups: %s", actual)
+				}
+				if after := reconciliationCounter(t, settings, flow.Cookie()); after != packets {
+					t.Errorf(
+						"managed flow packet counter = %d after rejection, want %d",
+						after,
+						packets,
+					)
+				}
+
+				runReconciliationOFCTL(t, settings, "del-flows", foreignSelector)
+				if err := Setup(t.Context(), settings, nil); err != nil {
+					t.Fatalf("delete group after removing the foreign flow: %v", err)
+				}
+				remainingGroups := runReconciliationOFCTL(t, settings, "dump-groups")
+				if strings.Contains(remainingGroups, "group_id=") {
+					t.Errorf("the installer retained the unreferenced group: %s", remainingGroups)
+				}
+				managedSelector := fmt.Sprintf("cookie=%#x/-1", flow.Cookie())
+				managed := runReconciliationOFCTL(t, settings, "dump-flows", managedSelector)
+				wanted := fmt.Sprintf("priority=%d actions=drop", flow.Priority)
+				if !strings.Contains(managed, wanted) {
+					t.Errorf("the installer did not leave the desired managed flow: %s", managed)
+				}
+				wantedCounter := fmt.Sprintf("n_packets=%d,", packets)
+				if !update.changeFlow && !strings.Contains(managed, wantedCounter) {
+					t.Errorf(
+						"the group deletion changed the managed flow counter from %d: %s",
+						packets,
+						managed,
+					)
+				}
+			},
+		)
+	}
+}
+
 func TestInstallNPTReservesForeignTables(t *testing.T) {
 	settings := reconciliationBridge(t, "br-npt-read")
 	if err := Setup(t.Context(), settings, nil); err != nil {
