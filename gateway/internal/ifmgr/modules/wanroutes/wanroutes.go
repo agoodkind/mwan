@@ -251,46 +251,11 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	translations := m.translationState()
 	endpointErr := m.reconcileEndpointRoutes(ctx, log, currentGateways)
-	_, routes := m.desiredStateForPass(currentGateways, health, translations)
-
-	reconcileErr := errors.Join(discovery.missingLinks, endpointErr)
-
-	for _, route := range routes {
-		if route.Dest == "default" {
-			if err := reconcileTableDefault(ctx, log, route); err != nil {
-				m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
-				reconcileErr = errors.Join(
-					reconcileErr,
-					fmt.Errorf(
-						"reconcile default route table=%d family=%s: %w",
-						route.TableID,
-						route.Family,
-						err,
-					),
-				)
-			}
-
-			continue
-		}
-
-		if err := netif.ReconcileTableRoute(ctx, log, route); err != nil {
-			m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
-			reconcileErr = errors.Join(
-				reconcileErr,
-				fmt.Errorf(
-					"reconcile route table=%d family=%s dest=%s: %w",
-					route.TableID,
-					route.Family,
-					route.Dest,
-					err,
-				),
-			)
-		}
-	}
-
-	if err := m.reconcileBGPTables(ctx, log, currentGateways, health, translations); err != nil {
-		reconcileErr = errors.Join(reconcileErr, err)
-	}
+	reconcileErr := errors.Join(
+		discovery.missingLinks,
+		endpointErr,
+		m.reconcilePolicyRoutes(ctx, log, currentGateways, health, translations),
+	)
 
 	rules, _ := m.desiredStateForPass(currentGateways, health, translations)
 	for _, rule := range rules {
@@ -422,9 +387,73 @@ func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	)
 }
 
+func (m *Module) reconcilePolicyRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	currentGateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+) error {
+	_, routes := m.desiredStateForPass(currentGateways, health, translations)
+
+	var reconcileErr error
+
+	for _, route := range routes {
+		if route.Dest == "default" {
+			if err := reconcileTableDefault(ctx, log, route); err != nil {
+				m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
+				reconcileErr = errors.Join(
+					reconcileErr,
+					fmt.Errorf(
+						"reconcile default route table=%d family=%s: %w",
+						route.TableID,
+						route.Family,
+						err,
+					),
+				)
+			}
+
+			continue
+		}
+
+		if err := netif.ReconcileTableRoute(ctx, log, route); err != nil {
+			m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
+			reconcileErr = errors.Join(
+				reconcileErr,
+				fmt.Errorf(
+					"reconcile route table=%d family=%s dest=%s: %w",
+					route.TableID,
+					route.Family,
+					route.Dest,
+					err,
+				),
+			)
+		}
+	}
+
+	if err := m.reconcileBGPTables(ctx, log, currentGateways, health, translations); err != nil {
+		reconcileErr = errors.Join(reconcileErr, err)
+	}
+
+	if err := reconcileConnectedRoutes(ctx, log, m.cfg); err != nil {
+		reconcileErr = errors.Join(reconcileErr, err)
+	}
+
+	return reconcileErr
+}
+
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if event.Kind == netif.EvResync {
 		m.requestRepair("interface monitor resubscribed")
+		return
+	}
+
+	if event.Iface == m.cfg.InternalIface && event.Family == familyV6 &&
+		(event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted) &&
+		((event.TableID == unix.RT_TABLE_MAIN && event.Via == "") ||
+			(event.Kind == netif.EvRouteDeleted && event.Protocol == internalConnectedProtocol)) {
+		m.requestRepair("internal IPv6 connected route changed")
+
 		return
 	}
 
