@@ -12,8 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nx-match.h"
+#include "openvswitch/meta-flow.h"
 #include "openvswitch/ofp-actions.h"
 #include "openvswitch/ofp-flow.h"
+#include "openvswitch/ofp-match.h"
 #include "openvswitch/ofp-parse.h"
 #include "openvswitch/ofp-port.h"
 #include "openvswitch/ofpbuf.h"
@@ -54,7 +56,8 @@ int mwan_port_add(mwan_ports *ports, uint32_t number, const char *name) {
     return error;
 }
 
-static char *check_fields(const char *text) {
+static char *check_fields(const char *text, const struct match *match,
+                          const struct ofputil_port_map *ports) {
     char *copy = xstrdup(text);
     char *cursor = copy, *name, *value, *error = NULL;
     while (ofputil_parse_key_value(&cursor, &name, &value)) {
@@ -63,14 +66,67 @@ static char *check_fields(const char *text) {
             if (!*value) {
                 continue;
             }
-        } else if (mf_from_name(name) || strchr(name, '[')) {
+            error = xasprintf("protocol shorthand %s does not take a value", name);
+            break;
+        }
+        const struct mf_field *field = mf_from_name(name);
+        if (field) {
+            union mf_value parsed, mask;
+            error = mf_parse(field, *value ? value : "0/0", ports, &parsed, &mask);
+            if (error) {
+                break;
+            }
+            if (is_all_zeros(&mask, field->n_bytes)) {
+                continue;
+            }
+        } else if (strchr(name, '[')) {
+            struct mf_subfield subfield;
+            error = mf_parse_subfield(&subfield, name);
+            if (error) {
+                break;
+            }
+            field = subfield.field;
+        }
+        if (!field) {
+            error = xasprintf("expected a packet match field or protocol, got %s", name);
+            break;
+        }
+        if (mf_are_match_prereqs_ok(field, match)) {
             continue;
         }
-        error = xasprintf("expected a packet match field or protocol, got %s", name);
+        error = xasprintf("match field %s requires its protocol prerequisites", name);
         break;
     }
     free(copy);
     return error;
+}
+
+static char *check_match(const char *text, const struct match *match,
+                         const struct ofputil_port_map *ports) {
+    char *error = check_fields(text, match, ports);
+    if (error) {
+        return error;
+    }
+    struct match normalized = *match;
+    ofputil_normalize_match_quiet(&normalized);
+    if (!match_equal(match, &normalized)) {
+        return xstrdup("match contains fields without their protocol prerequisites");
+    }
+    return NULL;
+}
+
+static bool execute_bucket_actions(struct ofpbuf *ordered, const struct ofpbuf *actions) {
+    ofpacts_execute_action_set(ordered, actions);
+    /* OVS copies each retained top-level action verbatim at most once. */
+    return ordered->size == actions->size;
+}
+
+static char *check_bucket_actions(const struct ofpbuf *actions) {
+    struct ofpbuf ordered;
+    ofpbuf_init(&ordered, actions->size);
+    bool all_retained = execute_bucket_actions(&ordered, actions);
+    ofpbuf_uninit(&ordered);
+    return all_retained ? NULL : xstrdup("OVS bucket action set omits configured actions");
 }
 
 static char *map_groups(struct ofpbuf *actions, uint32_t group_namespace,
@@ -93,14 +149,12 @@ struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
     char *error;
     if (kind == 0) {
         struct ofputil_flow_mod fm;
-        error = check_fields(text);
-        if (!error) {
-            error = parse_ofp_str(&fm, -1, text, (struct ofputil_port_map *)ports, NULL, &protocols);
-        }
+        error = parse_ofp_str(&fm, -1, text, (const struct ofputil_port_map *)ports, NULL, &protocols);
         if (!error) {
             struct match match;
             minimatch_expand(&fm.match, &match);
-            if (protocols & OFPUTIL_P_OF15_OXM) {
+            error = check_match(text, &match, (const struct ofputil_port_map *)ports);
+            if (!error && (protocols & OFPUTIL_P_OF15_OXM)) {
                 oxm_put_raw(&wire, &match, OFP15_VERSION);
             }
             minimatch_destroy(&fm.match);
@@ -118,6 +172,9 @@ struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
         }
         if (!error) {
             error = map_groups(&actions, group_namespace, max_group_id);
+        }
+        if (!error && kind != 1) {
+            error = check_bucket_actions(&actions);
         }
         if (!error && (protocols & OFPUTIL_P_OF15_OXM)) {
             if (kind == 1) {
@@ -164,7 +221,7 @@ struct mwan_wire mwan_inspect(const uint8_t *data, size_t size, int actions, uin
         if (actions) {
             ofpbuf_init(&ordered, size);
             ofpbuf_init(&encoded, size);
-            ofpacts_execute_action_set(&ordered, &unpacked);
+            execute_bucket_actions(&ordered, &unpacked);
             OFPACT_FOR_EACH_FLATTENED(a, ordered.data, ordered.size) {
                 if (a->type == OFPACT_RESUBMIT && ofpact_get_RESUBMIT(a)->table_id == 255) {
                     result.current_table = 1;
