@@ -267,7 +267,14 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 	stopServer()
 	assertDHCPv6IALocalPacket(t, daemon, gateway, provider.Namespace, "[2001:db8:30::100]:52229")
 	mark("short_address_request_received")
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		10*time.Second,
+	)
 	waitDHCPv6RuntimeSourceRule(t, daemon, true)
 	// Wait for steering as well as source rule 55. The IPv6 guard blocks the reply until
 	// duplicate address detection finishes.

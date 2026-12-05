@@ -18,7 +18,7 @@ func TestNPTCreatesAndRepairsOwnNATChains(t *testing.T) {
 	apply := newNFTApplier()
 	for _, phase := range []string{"initial", "repeat", "after deletion"} {
 		if phase == "after deletion" {
-			runNFT(t, "delete", "table", "ip6", "nat")
+			runNFT(t, "delete", "table", "ip6", NATTableName)
 		}
 		if err := apply.Apply(context.Background(), slog.Default(), desiredForTest()); err != nil {
 			t.Fatalf("%s apply: %v", phase, err)
@@ -27,7 +27,7 @@ func TestNPTCreatesAndRepairsOwnNATChains(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: natTableName}
+		table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
 		for _, wanted := range []*nftables.Chain{
 			{
 				Name:     preroutingChain,
@@ -61,15 +61,15 @@ func TestNPTRejectsIncompatibleBaseChainWithoutReplacingRules(t *testing.T) {
 	inIPv4Namespace(t)
 	loadIPv4Rules(
 		t,
-		"table ip6 nat {\nchain prerouting { type nat hook prerouting priority 99; policy accept; }\nchain postrouting { type nat hook postrouting priority srcnat; policy accept; }\n}",
+		"table ip6 mwan_npt {\nchain prerouting { type nat hook prerouting priority 99; policy accept; }\nchain postrouting { type nat hook postrouting priority srcnat; policy accept; }\n}",
 	)
-	before := runNFT(t, "list", "table", "ip6", "nat")
+	before := runNFT(t, "list", "table", "ip6", NATTableName)
 	err := newNFTApplier().Apply(context.Background(), slog.Default(), desiredForTest())
 	if err == nil || !strings.Contains(err.Error(), "prerouting") {
 		t.Fatalf("incompatible prerouting chain error = %v", err)
 	}
-	if after := runNFT(t, "list", "table", "ip6", "nat"); after != before {
-		t.Fatalf("failed apply changed ip6 nat table:\nbefore: %s\nafter: %s", before, after)
+	if after := runNFT(t, "list", "table", "ip6", NATTableName); after != before {
+		t.Fatalf("failed apply changed ip6 mwan_npt table:\nbefore: %s\nafter: %s", before, after)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestRemoveReverseDNATKeepsOtherRulesInKernel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: natTableName}
+	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
 	rules, err := conn.GetRules(table, &nftables.Chain{Name: preroutingChain, Table: table})
 	if err != nil {
 		t.Fatal(err)

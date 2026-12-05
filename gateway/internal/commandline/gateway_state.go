@@ -80,7 +80,7 @@ type debugSimulationResult struct {
 func collectDebugNPT(ctx context.Context, logger *slog.Logger) (npt.RenderedTable, error) {
 	table, err := npt.RenderTable(ctx, logger)
 	if err != nil {
-		return table, debugWrappedError(logger, "read ip6 nat table", err)
+		return table, debugWrappedError(logger, "read ip6 "+npt.NATTableName+" table", err)
 	}
 
 	return table, nil

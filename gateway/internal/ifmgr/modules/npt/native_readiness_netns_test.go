@@ -81,8 +81,8 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 			test.name,
 			func(t *testing.T) {
 				inIPv4Namespace(t)
-				loadIPv4Rules(t, fmt.Sprintf("table ip6 nat { %s %s }", test.pre, test.post))
-				before := runNFT(t, "list", "table", "ip6", "nat")
+				loadIPv4Rules(t, fmt.Sprintf("table ip6 mwan_npt { %s %s }", test.pre, test.post))
+				before := runNFT(t, "list", "table", "ip6", NATTableName)
 				wan := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "nativewan"}}
 				if err := netlink.LinkAdd(wan); err != nil {
 					t.Fatal(err)
@@ -109,7 +109,7 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 				if err := module.Reconcile(ctx, slog.Default()); err == nil {
 					t.Fatal("incompatible nft chain unexpectedly reconciled")
 				}
-				if after := runNFT(t, "list", "table", "ip6", "nat"); after != before {
+				if after := runNFT(t, "list", "table", "ip6", NATTableName); after != before {
 					t.Fatalf("failed apply changed nft rules: before=%s after=%s", before, after)
 				}
 				assertNativeFilters(t, wan, 0)
@@ -124,7 +124,7 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 				if !test.ready && state.Reason == "" {
 					t.Error("unverified native cleanup has no reason")
 				}
-				runNFT(t, "delete", "table", "ip6", "nat")
+				runNFT(t, "delete", "table", "ip6", NATTableName)
 				if err := module.Reconcile(ctx, slog.Default()); err != nil {
 					t.Fatal(err)
 				}

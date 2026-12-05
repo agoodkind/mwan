@@ -196,7 +196,14 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeAddress(t, first, "owned397", "2001:db8:beef:300::1/128", true)
 	testenv.WaitStaticRuntimeAddress(t, first, "enwebpass0", "2001:db8:beef:200::1/128", true)
 	testenv.WaitMappedRuntimeRule(t, first, "ip", "nat", "10.39.7.3", 40*time.Second)
-	testenv.WaitMappedRuntimeRule(t, first, "ip6", "nat", "2001:db8:beef:300::1", 40*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		first,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:beef:300::1",
+		40*time.Second,
+	)
 	waitMappedRuntimeForwarding(t, first, 10*time.Second)
 	testenv.AssertRuntimeNPTEdges(
 		t,
@@ -350,13 +357,20 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		"2001:db8:beef:300::1/128",
 		"2001:db8:beef:400::1/128",
 	)
-	testenv.WaitMappedRuntimeRule(t, second, "ip6", "nat", "2001:db8:beef:300::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		second,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:beef:300::1",
+		10*time.Second,
+	)
 	if output, err := exec.Command(
 		"nft",
 		"delete",
 		"chain",
 		"ip6",
-		"nat",
+		testenv.RuntimeNPTTable,
 		"postrouting",
 	).CombinedOutput(); err != nil {
 		t.Fatalf("repair NPT postrouting chain: %v: %s", err, output)
@@ -366,7 +380,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeAddress(t, second, "owned397", "2001:db8:beef:400::1/128", true)
 	testenv.WaitStaticRuntimeAddress(t, second, "owned397", "2001:db8:beef:300::1/128", false)
 	testenv.WaitStaticRuntimeAddress(t, second, "owned397", "10.39.7.99/24", true)
-	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", "nat", "2001:db8:beef:300::1")
+	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "2001:db8:beef:300::1")
 	testenv.AssertRuntimeNPTEdges(
 		t,
 		filepath.Join(root, "owned-addresses.json"),
@@ -428,7 +442,14 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	defer testenv.KillOwnedRuntimeDaemon(t, narrow)
 	testenv.WaitStaticRuntimeAddress(t, narrow, "owned397", "2001:db8:beef:401::1/128", true)
 	testenv.WaitStaticRuntimeAddress(t, narrow, "owned397", "2001:db8:beef:400::1/128", false)
-	testenv.WaitMappedRuntimeRule(t, narrow, "ip6", "nat", "2001:db8:beef:401::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		narrow,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:beef:401::1",
+		10*time.Second,
+	)
 	testenv.KillOwnedRuntimeDaemon(t, narrow)
 	testenv.WriteMappedRuntimeProvider(t, networkDir, "10.39.7.5", "2001:db8:beef:400::/60")
 	testenv.SetMappedRuntimeIncompatibleChain(t)
@@ -452,7 +473,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		"delete",
 		"chain",
 		"ip6",
-		"nat",
+		testenv.RuntimeNPTTable,
 		"postrouting",
 	).CombinedOutput(); err != nil {
 		t.Fatalf("repair expanded-prefix NPT chain: %v: %s", err, output)
@@ -490,7 +511,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		conflict,
 		"foreign address uses 2001:db8:beef:500::1 with another prefix",
 	)
-	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", "nat", "2001:db8:beef:500::1")
+	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "2001:db8:beef:500::1")
 	testenv.WaitStaticRuntimeAddress(t, conflict, "owned397", "2001:db8:beef:500::1/64", true)
 	testenv.KillOwnedRuntimeDaemon(t, conflict)
 	testenv.WriteRuntimeLegacyNPT(t, networkDir, "2001:db8:beef:200::/60", false)
@@ -513,7 +534,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		t,
 		legacyOnly,
 		"ip6",
-		"nat",
+		testenv.RuntimeNPTTable,
 		"2001:db8:beef:200::1",
 		10*time.Second,
 	)
@@ -536,7 +557,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		t,
 		legacyRestart,
 		"ip6",
-		"nat",
+		testenv.RuntimeNPTTable,
 		"2001:db8:beef:200::1",
 		10*time.Second,
 	)
@@ -600,7 +621,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		t,
 		finalIntent,
 		"ip6",
-		"nat",
+		testenv.RuntimeNPTTable,
 		"2001:db8:beef:700::1",
 		10*time.Second,
 	)
@@ -660,7 +681,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeAddress(t, removed, "enwebpass0", "2001:db8:beef:700::1/128", false)
 	testenv.WaitStaticRuntimeAddress(t, removed, "enwebpass0", "2001:db8:beef:600::1/128", true)
 	testenv.WaitStaticRuntimeAddress(t, removed, "enwebpass0", "fd20::1/64", true)
-	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", "nat", "2001:db8:beef:700::1")
+	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "2001:db8:beef:700::1")
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "owned-addresses.json"))
 	testenv.KillOwnedRuntimeDaemon(t, removed)
 	testenv.CheckRuntimeInternalNPTRelocation(t, gateway, configPath, networkDir, root)

@@ -286,7 +286,7 @@ func TestAppliedNPTPolicySnapshotKernel(t *testing.T) {
 func TestNPTPartialFailure(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	kernel := policyMapBytes(t, fixture.wan)
-	rules := runNFT(t, "list", "table", "ip6", "nat")
+	rules := runNFT(t, "list", "table", "ip6", NATTableName)
 	if err := fixture.module.translator.(*bpf.Translator).Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestNPTPartialFailure(t *testing.T) {
 	if err := fixture.module.Reconcile(fixture.ctx, slog.Default()); err == nil {
 		t.Fatal("closed BPF descriptors unexpectedly reconciled")
 	}
-	if rules == runNFT(t, "list", "table", "ip6", "nat") {
+	if rules == runNFT(t, "list", "table", "ip6", NATTableName) {
 		t.Fatal("the failure did not follow a real nftables update")
 	}
 	if !bytes.Equal(kernel, policyMapBytes(t, fixture.wan)) {
@@ -329,7 +329,7 @@ func TestNPTPreparedExceptionsPublish(t *testing.T) {
 func TestNPTPreparedFailureWithdrawsPolicy(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	kernel := policyMapBytes(t, fixture.wan)
-	rules := runNFT(t, "list", "table", "ip6", "nat")
+	rules := runNFT(t, "list", "table", "ip6", NATTableName)
 	if err := fixture.module.translator.(*bpf.Translator).Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestNPTPreparedFailureWithdrawsPolicy(t *testing.T) {
 	if state.Translation[policyConnectionID].V6.Ready || applied {
 		t.Error("failed local-address preparation released an admissible policy")
 	}
-	if rules != runNFT(t, "list", "table", "ip6", "nat") ||
+	if rules != runNFT(t, "list", "table", "ip6", NATTableName) ||
 		!bytes.Equal(kernel, policyMapBytes(t, fixture.wan)) {
 		t.Fatal("failed local-address preparation changed the kernel policy")
 	}
