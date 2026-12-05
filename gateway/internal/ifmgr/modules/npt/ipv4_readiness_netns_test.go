@@ -204,7 +204,7 @@ func TestNativeIPv6WaitsForStaleTranslationCleanup(t *testing.T) {
 	inIPv4Namespace(t)
 	loadIPv4Rules(
 		t,
-		"table ip6 nat { chain prerouting { type nat hook prerouting priority dstnat; policy accept; }; chain postrouting { type nat hook postrouting priority srcnat; policy accept; }; }",
+		"table ip6 mwan_npt { chain prerouting { type nat hook prerouting priority dstnat; policy accept; }; chain postrouting { type nat hook postrouting priority srcnat; policy accept; }; }",
 	)
 	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wan0"}}
 	if err := netlink.LinkAdd(link); err != nil {

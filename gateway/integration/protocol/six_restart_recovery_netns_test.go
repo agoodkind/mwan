@@ -197,7 +197,14 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
 	waitDHCPv6RestartRecord(t, daemon, journalDirectory)
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		5*time.Second,
+	)
 	testenv.StopRuntimeDaemon(t, daemon)
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
 	testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
@@ -258,7 +265,14 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 recovery completed")
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 assignment changed")
 		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
-		testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+		testenv.WaitMappedRuntimeRule(
+			t,
+			daemon,
+			"ip6",
+			testenv.RuntimeNPTTable,
+			"2001:db8:30::1",
+			5*time.Second,
+		)
 		stopWatching()
 		testenv.StopRuntimeDaemon(t, daemon)
 		stopped := time.Since(replied)

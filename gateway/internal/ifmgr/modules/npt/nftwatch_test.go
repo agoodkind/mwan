@@ -9,9 +9,9 @@ import (
 func TestNftEventWipesNAT(t *testing.T) {
 	t.Parallel()
 
-	natTable := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: natTableName}
-	otherV6Table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: "filter"}
-	v4NatTable := &nftables.Table{Family: nftables.TableFamilyIPv4, Name: natTableName}
+	natTable := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
+	otherV6Table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: "nat"}
+	v4NatTable := &nftables.Table{Family: nftables.TableFamilyIPv4, Name: NATTableName}
 
 	tests := []struct {
 		name  string
@@ -19,12 +19,12 @@ func TestNftEventWipesNAT(t *testing.T) {
 		want  bool
 	}{
 		{
-			name:  "delete ip6 nat table",
+			name:  "delete ip6 mwan_npt table",
 			event: &nftables.MonitorEvent{Type: nftables.MonitorEventTypeDelTable, Data: natTable},
 			want:  true,
 		},
 		{
-			name: "delete ip6 nat chain",
+			name: "delete ip6 mwan_npt chain",
 			event: &nftables.MonitorEvent{
 				Type: nftables.MonitorEventTypeDelChain,
 				Data: &nftables.Chain{Name: postroutingChain, Table: natTable},
@@ -35,7 +35,7 @@ func TestNftEventWipesNAT(t *testing.T) {
 			// A rule delete must NOT count as a wipe: npt's own Apply flushes
 			// both chains (DelRule events) on every reconcile, so matching
 			// DelRule would make each reconcile request another and spin.
-			name: "delete ip6 nat rule is not a wipe (self-trigger guard)",
+			name: "delete ip6 mwan_npt rule is not a wipe (self-trigger guard)",
 			event: &nftables.MonitorEvent{
 				Type: nftables.MonitorEventTypeDelRule,
 				Data: &nftables.Rule{
@@ -46,7 +46,7 @@ func TestNftEventWipesNAT(t *testing.T) {
 			want: false,
 		},
 		{
-			name:  "create ip6 nat table is not a wipe",
+			name:  "create ip6 mwan_npt table is not a wipe",
 			event: &nftables.MonitorEvent{Type: nftables.MonitorEventTypeNewTable, Data: natTable},
 			want:  false,
 		},
@@ -59,7 +59,7 @@ func TestNftEventWipesNAT(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "delete the ip4 nat table",
+			name: "delete a table with the same name in ip4",
 			event: &nftables.MonitorEvent{
 				Type: nftables.MonitorEventTypeDelTable,
 				Data: v4NatTable,
