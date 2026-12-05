@@ -227,11 +227,16 @@ func providerDefault(
 	tableID uint32,
 	destination string,
 ) networkjson.ProviderDefault {
+	var internal netip.Prefix
+	if destination != "" {
+		internal = netip.MustParsePrefix(destination)
+	}
+
 	return networkjson.ProviderDefault{
 		Interface:           iface,
 		Family:              family,
 		TableID:             tableID,
-		InternalDestination: netip.MustParsePrefix(destination),
+		InternalDestination: internal,
 		InternalInterface:   "enmwanbr0",
 	}
 }
@@ -269,24 +274,14 @@ func baseProviderDefaults() map[string]networkjson.ProviderDefault {
 			200,
 			"192.0.2.0/29",
 		),
-		"webpass|ipv6|200": providerDefault(
-			"enwebpass0",
-			networkjson.FamilyIPv6,
-			200,
-			"2001:db8:b01:fe::2/128",
-		),
+		"webpass|ipv6|200": providerDefault("enwebpass0", networkjson.FamilyIPv6, 200, ""),
 		"att|ipv4|100": providerDefault(
 			"enatt0",
 			networkjson.FamilyIPv4,
 			100,
 			"192.0.2.0/29",
 		),
-		"att|ipv6|100": providerDefault(
-			"enatt0",
-			networkjson.FamilyIPv6,
-			100,
-			"2001:db8:b01:fe::2/128",
-		),
+		"att|ipv6|100": providerDefault("enatt0", networkjson.FamilyIPv6, 100, ""),
 		"monkeybrains|ipv4|300": providerDefault(
 			"enmbrains0",
 			networkjson.FamilyIPv4,

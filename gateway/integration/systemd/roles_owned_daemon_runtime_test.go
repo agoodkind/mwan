@@ -390,7 +390,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				"owned397",
 				"ietf-ip:ipv6",
 				json.RawMessage(
-					`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":false,"goodkind-mwan-steering:accept-ra":false,"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:540::/60"}}}`,
+					`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":false,"goodkind-mwan-steering:accept-ra":false,"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:540::/60",`+testenv.RuntimeIPv6LocalMapping+`}}}`,
 				),
 			)
 			testenv.ConfigureRuntimeLink(t, "owned397", []string{"2001:db8:540::1/128"})

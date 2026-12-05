@@ -76,6 +76,7 @@ func firewallPinItems(g Gateway, base string) []Item {
 	return append(
 		items,
 		Item{Path: base + "/pinned-source-v4", Value: cfg.PinnedSourceIPv4.String()},
+		Item{Path: base + "/pinned-source-v6", Value: cfg.PinnedSourceIPv6.String()},
 		Item{Path: base + "/pinned-source-port", Value: uintValue(uint64(cfg.PinnedSourcePort))},
 		Item{
 			Path:  base + "/pinned-destination-port",

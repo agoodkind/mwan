@@ -20,6 +20,9 @@ import (
 
 const RuntimeNPTTable = "mwan_npt"
 
+const RuntimeIPv6LocalMapping = `"address-mapping":[{"name":"service","internal":"` +
+	TunnelRuntimeClientV6 + `","external-host":"::1","direction":"both","delivery":"local"}]`
+
 func AssertRuntimeTranslationSettled(t *testing.T, daemon *RuntimeDaemon) {
 	t.Helper()
 	const reason = "NPT translation readiness changed"
@@ -92,7 +95,7 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 			delete(entry, "goodkind-mwan-steering:link")
 			entry["ietf-ip:ipv6"] = json.RawMessage(
 				fmt.Sprintf(
-					`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q}}}`,
+					`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q,`+RuntimeIPv6LocalMapping+`}}}`,
 					prefix,
 				),
 			)

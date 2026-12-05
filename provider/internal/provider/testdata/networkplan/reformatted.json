@@ -16,6 +16,7 @@
 				"pinned-destination-port": 51821,
 				"pinned-source-port": 51820,
 				"pinned-source-v4": "192.0.2.1",
+				"pinned-source-v6": "2001:db8:b01:fe::2",
 				"pinned-provider": "att",
 				"management-service": [
 					{
@@ -37,8 +38,6 @@
 				"internal-iface": "enmwanbr0"
 			},
 			"translation": {
-				"mwanbr-edge-v6": "2001:db8:b01:fe::3",
-				"opnsense-edge-v6": "2001:db8:b01:fe::2",
 				"internal-prefix": "2001:db8:b01::/60"
 			},
 			"reserved-tables": [

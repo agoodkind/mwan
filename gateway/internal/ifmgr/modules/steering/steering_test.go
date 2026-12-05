@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,7 +35,6 @@ func testConfig() Config {
 		InternalIface:   "enmwanbr0",
 		InternalNetV4:   "10.250.250.0/29",
 		InternalPrefix:  "3d06:bad:b01::/60",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		HashMode:        "random",
 		HealthStateFile: "/run/mwan-health.state",
 		Members:         membersForTest(),
@@ -78,6 +78,13 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 	}
 	typed.Log = slog.Default()
 	typed.readHealth = func(string) (netif.HealthStates, error) { return health, nil }
+	typed.readConnected = func(
+		context.Context,
+		*slog.Logger,
+		string,
+	) (map[netip.Prefix]netif.CurrentRoute, error) {
+		return nil, nil
+	}
 	applier := &fakeApplier{calls: 0, last: nil, err: nil}
 	typed.apply = applier
 
@@ -85,7 +92,7 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 }
 
 // TestReconcileProgramsTheActiveTierSplit is the happy path: both first-tier
-// providers are healthy, so one reconcile hands the applier three rules whose
+// providers are healthy, so one reconcile hands the applier two rules whose
 // map spreads across both marks.
 func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 	t.Parallel()
@@ -121,8 +128,8 @@ func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 		}
 	}
 
-	if assignments != 3 {
-		t.Fatalf("assignment count = %d, want 3", assignments)
+	if assignments != 2 {
+		t.Fatalf("assignment count = %d, want 2", assignments)
 	}
 }
 
@@ -301,7 +308,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 		},
 	}
 	store.SetTranslation(translations)
-	rules := m.desiredRules(netif.HealthStates{})
+	rules := m.desiredRules(netif.HealthStates{}, nil)
 	v6Assignments := 0
 
 	for _, rule := range rules {
@@ -330,7 +337,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 	store.SetTranslation(translations)
 
-	rules = m.desiredRules(netif.HealthStates{})
+	rules = m.desiredRules(netif.HealthStates{}, nil)
 	for _, rule := range rules {
 		if rule.DropIface == "" && rule.Source.Addr().Is6() {
 			t.Fatalf("IPv6 readiness loss kept assignment: %v", rule)

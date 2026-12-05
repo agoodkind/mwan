@@ -1,6 +1,7 @@
 package netif
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -17,6 +18,8 @@ import (
 )
 
 const nptEdgeScope = "npt-edge"
+
+var errNPTAddressNotReady = errors.New("NPT address is not ready")
 
 // NPTEdgeRequest selects one configured provider edge without acquiring ordinary addresses.
 type NPTEdgeRequest struct {
@@ -146,6 +149,10 @@ func (r *OwnedStaticReconciler) EnsureNPTEdge(
 		}
 	}
 
+	if ordinary, found := r.ordinaryNPTAddress(value); found {
+		return NPTEdgeRecord{}, VerifyNPTLocalAddress(link, ordinary)
+	}
+
 	if err := r.ensureAddress(
 		link,
 		nptEdgeObject(record),
@@ -154,23 +161,49 @@ func (r *OwnedStaticReconciler) EnsureNPTEdge(
 		return NPTEdgeRecord{}, err
 	}
 
+	if err := VerifyNPTLocalAddress(link, request.Prefix); err != nil {
+		return NPTEdgeRecord{}, err
+	}
+
+	return record, nil
+}
+
+// VerifyNPTLocalAddress checks that a configured address completed DAD.
+func VerifyNPTLocalAddress(link netlink.Link, prefix netip.Prefix) error {
 	addresses, err := netlink.AddrList(link, unix.AF_INET6)
 	if err != nil {
-		return NPTEdgeRecord{}, fmt.Errorf("read NPT edge %s: %w", request.Prefix, err)
+		slog.Warn("verify NPT address", "prefix", prefix, "err", err)
+
+		return fmt.Errorf("read NPT address %s: %w", prefix, err)
 	}
 
 	for _, address := range addresses {
-		if addressMatches(address, request.Prefix) &&
+		if addressMatches(address, prefix) &&
 			address.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 {
-			return record, nil
+			return nil
 		}
 	}
 
-	return NPTEdgeRecord{}, fmt.Errorf(
-		"NPT edge %s is not ready on %s",
-		request.Prefix,
-		request.Interface,
-	)
+	return fmt.Errorf("%w: %s on %s", errNPTAddressNotReady, prefix, link.Attrs().Name)
+}
+
+func (r *OwnedStaticReconciler) ordinaryNPTAddress(value ownedStaticObject) (netip.Prefix, bool) {
+	want, _ := netip.ParsePrefix(value.Prefix)
+
+	for _, owned := range r.journal.Objects {
+		if owned.Scope != "" || owned.ConnectionID != value.ConnectionID ||
+			owned.LinkName != value.LinkName || owned.LinkIndex != value.LinkIndex ||
+			owned.LinkIdentity != value.LinkIdentity {
+			continue
+		}
+
+		prefix, err := netip.ParsePrefix(owned.Prefix)
+		if err == nil && prefix.Addr() == want.Addr() {
+			return prefix, true
+		}
+	}
+
+	return netip.Prefix{}, false
 }
 
 // RecordedNPTEdges excludes ordinary acquisition receipts.

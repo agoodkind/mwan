@@ -27,7 +27,8 @@ const (
 		"The source value is route for a route-list entry or gateway for an interface gateway represented as the family default route."
 	providerDefaultsDescription = "The map contains one provider table entry per provider family with a translation policy. Each key uses the entry's values in the format " +
 		"<connection-id>|<family>|<table-id>. The connection_id value is the derived connection identifier. Each entry contains interface, family, and table_id values. " +
-		"The family value is ipv4 or ipv6. The internal_destination value is internal-net-v4 for IPv4 or opnsense-edge-v6/128 for IPv6. The internal_interface value is internal-iface. The map omits the default gateway learned at runtime."
+		"The family value is ipv4 or ipv6. The internal_destination value is internal-net-v4 for IPv4 and null for IPv6. " +
+		"The internal_interface value is internal-iface. The map omits the default gateway learned at runtime."
 	policyRulesDescription = "The map contains provider policy rules derived from the network configuration. " +
 		"Each key uses the entry's values in the format <connection-id>|<family>|<kind>. " +
 		"Key encoding replaces % with %25 and | with %7C inside each value. " +
@@ -471,7 +472,7 @@ func newNetworkProviderDefault(
 		Interface:           types.StringValue(value.Interface),
 		Family:              types.StringValue(string(value.Family)),
 		TableID:             types.Int64Value(int64(value.TableID)),
-		InternalDestination: types.StringValue(value.InternalDestination.String()),
+		InternalDestination: networkPrefix(value.InternalDestination),
 		InternalInterface:   types.StringValue(value.InternalInterface),
 	}
 }

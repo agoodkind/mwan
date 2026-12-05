@@ -2,6 +2,7 @@ package steering
 
 import (
 	"cmp"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -47,8 +48,6 @@ type balancer struct {
 // guards provider egress.
 type steerRule struct {
 	// IifName is the incoming link the rule matches, or empty for no match.
-	// The IPv6 rules carry none, because a hairpinned reply the router sources
-	// from its own edge address does not arrive on the internal link.
 	IifName string
 	// Source is the source prefix the rule matches. Its family decides which
 	// header offsets the rule reads.
@@ -111,7 +110,7 @@ type ruleInput struct {
 	InternalIface  string
 	InternalNetV4  netip.Prefix
 	InternalPrefix netip.Prefix
-	OpnsenseEdgeV6 netip.Addr
+	ConnectedV6    map[netip.Prefix]netif.CurrentRoute
 	Mode           hashMode
 	AssignV4       balancer
 	AssignV6       balancer
@@ -163,10 +162,7 @@ func buildRules(in ruleInput) []steerRule {
 	}
 
 	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
-	for _, source := range []netip.Prefix{
-		netip.PrefixFrom(in.OpnsenseEdgeV6, 128),
-		in.InternalPrefix,
-	} {
+	for _, source := range ipv6SteeringSources(in) {
 		base := steerRule{
 			IifName:       "",
 			Source:        source,
@@ -177,6 +173,10 @@ func buildRules(in ruleInput) []steerRule {
 			AllowedMarks:  nil,
 			ReturnTraffic: 0,
 		}
+		if source != in.InternalPrefix {
+			base.IifName = in.InternalIface
+		}
+
 		if hasV6Assignment {
 			rules = append(rules, base)
 		}
@@ -234,6 +234,40 @@ func buildRules(in ruleInput) []steerRule {
 	}
 
 	return rules
+}
+
+func ipv6SteeringSources(input ruleInput) []netip.Prefix {
+	sources := []netip.Prefix{input.InternalPrefix}
+	for _, connected := range slices.SortedFunc(
+		maps.Keys(input.ConnectedV6),
+		netip.Prefix.Compare,
+	) {
+		if input.InternalPrefix.Bits() > connected.Bits() ||
+			!input.InternalPrefix.Contains(connected.Addr()) {
+			sources = append(sources, connected)
+		}
+	}
+
+	for _, member := range input.Members {
+		policy := member.TranslationV6
+		if policy == nil || policy.NPT == nil {
+			continue
+		}
+
+		for _, mapping := range policy.NPT.AddressMappings {
+			if mapping.Direction == config.AddressMappingInbound ||
+				slices.ContainsFunc(
+					sources,
+					func(source netip.Prefix) bool { return source.Contains(mapping.Internal) },
+				) {
+				continue
+			}
+
+			sources = append(sources, netip.PrefixFrom(mapping.Internal, mapping.Internal.BitLen()))
+		}
+	}
+
+	return sources
 }
 
 func eligibleMarks(eligible map[uint32]bool) []uint32 {

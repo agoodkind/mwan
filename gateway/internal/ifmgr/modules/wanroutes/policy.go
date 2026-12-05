@@ -324,21 +324,6 @@ func appendWANInternalRoutes(routes []netif.RouteSpec, cfg Config, wan WAN) []ne
 		)
 	}
 
-	if wan.TranslationV6 != nil {
-		routes = append(
-			routes,
-			netif.RouteSpec{
-				Family:   familyV6,
-				Dest:     withPrefix(cfg.OpnsenseEdgeV6, "128"),
-				Via:      "",
-				Dev:      cfg.InternalIface,
-				TableID:  wan.TableID,
-				Metric:   0,
-				Protocol: 0,
-			},
-		)
-	}
-
 	return routes
 }
 

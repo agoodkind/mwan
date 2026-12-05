@@ -71,8 +71,6 @@ func (r *recordingNotifier) Active(_, _ string) bool { return false }
 func testConfig() Config {
 	return Config{
 		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WANs: []WAN{
 			{
 				WANRef:      ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"},
@@ -167,10 +165,6 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 	}
 	var steps []string
 	m.translator = &recordingTranslator{steps: &steps}
-	m.removeDNAT = func(_ context.Context, _ *slog.Logger, _ string, _ []netip.Addr) error {
-		steps = append(steps, "nft")
-		return nil
-	}
 	if err := m.prepareLocalIPv6(
 		context.Background(),
 		slog.Default(),
@@ -180,12 +174,12 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 		t.Fatalf("prepareLocalIPv6: %v", err)
 	}
 
-	if !reflect.DeepEqual(steps, []string{"bpf", "nft"}) {
+	if !reflect.DeepEqual(steps, []string{"bpf"}) {
 		t.Fatalf("preparation order = %v", steps)
 	}
 }
 
-func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
+func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 	t.Parallel()
 
 	cfg := testConfig()
@@ -208,10 +202,6 @@ func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
 	}
 	var steps []string
 	m.translator = &recordingTranslator{steps: &steps, err: errors.New("BPF failed")}
-	m.removeDNAT = func(_ context.Context, _ *slog.Logger, _ string, _ []netip.Addr) error {
-		steps = append(steps, "nft")
-		return nil
-	}
 
 	err := m.prepareLocalIPv6(
 		context.Background(),
@@ -225,21 +215,6 @@ func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
 
 	if !reflect.DeepEqual(steps, []string{"bpf"}) {
 		t.Fatalf("preparation steps = %v, want BPF only", steps)
-	}
-
-	steps = nil
-	err = m.prepareLocalIPv6(
-		context.Background(),
-		slog.Default(),
-		"enatt0.3242",
-		[]netip.Addr{netip.MustParseAddr("2600:1700:2f71:c80::1")},
-	)
-	if err == nil || !strings.Contains(err.Error(), "conflicts with the NPT edge address") {
-		t.Fatalf("edge address preparation error = %v", err)
-	}
-
-	if len(steps) != 0 {
-		t.Fatalf("edge conflict changed translation: %v", steps)
 	}
 }
 

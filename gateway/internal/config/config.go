@@ -194,13 +194,8 @@ type IfMgrSection struct {
 	LogFile                string          `toml:"log_file"`
 	JSONLogFile            string          `toml:"json_log_file"`
 	Debug                  bool            `toml:"debug"`
-	// These three translation values and the WAN map below come from
-	// /etc/mwan/network.json. The skip tag stops the decoder reading a
-	// stale key out of a config.toml that still contains one. Exactly one
-	// file owns them at every moment.
+	// The internal prefix and WAN map come from network.json.
 	InternalPrefix string `toml:"-"`
-	OpnsenseEdgeV6 string `toml:"-"`
-	MwanbrEdgeV6   string `toml:"-"`
 	// HashMode and ReservedTables come from network.json's steering group
 	// beside the WAN map. The same skip tag keeps a stale config.toml key
 	// out of them. HashMode decides how the steering module assigns a new

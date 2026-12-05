@@ -278,7 +278,7 @@ func WriteMappedRuntimeProvider(t *testing.T, directory, externalV4, externalV6 
 		)
 		entry["ietf-ip:ipv6"] = json.RawMessage(
 			fmt.Sprintf(
-				`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q}}}`,
+				`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q,`+RuntimeIPv6LocalMapping+`}}}`,
 				externalV6,
 			),
 		)

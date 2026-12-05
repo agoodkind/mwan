@@ -255,8 +255,6 @@ type steeringGroup struct {
 
 type translation struct {
 	InternalPrefix string `json:"internal-prefix"`
-	OpnsenseEdgeV6 string `json:"opnsense-edge-v6"`
-	MwanbrEdgeV6   string `json:"mwanbr-edge-v6"`
 }
 
 type routes struct {
@@ -274,8 +272,6 @@ type Config struct {
 	Firewall              firewall.Config
 	PinnedConnectionID    string
 	InternalPrefix        string
-	OpnsenseEdgeV6        string
-	MwanbrEdgeV6          string
 	InternalIface         string
 	InternalNetV4         string
 	HashMode              string
@@ -322,8 +318,6 @@ func build(doc *document) (*Config, error) {
 		value string
 	}{
 		{leaf: "steering-group/translation/internal-prefix", value: loaded.InternalPrefix},
-		{leaf: "steering-group/translation/opnsense-edge-v6", value: loaded.OpnsenseEdgeV6},
-		{leaf: "steering-group/translation/mwanbr-edge-v6", value: loaded.MwanbrEdgeV6},
 		{leaf: "steering-group/routes/internal-iface", value: loaded.InternalIface},
 		{leaf: "steering-group/routes/internal-net-v4", value: loaded.InternalNetV4},
 		{leaf: "steering-group/hash-mode", value: loaded.HashMode},
@@ -437,8 +431,6 @@ func newWANNetworkConfig(doc *document) *Config {
 		Firewall:           zeroFirewall,
 		PinnedConnectionID: pinnedConnectionID(group.Firewall),
 		InternalPrefix:     group.Translation.InternalPrefix,
-		OpnsenseEdgeV6:     group.Translation.OpnsenseEdgeV6,
-		MwanbrEdgeV6:       group.Translation.MwanbrEdgeV6,
 		InternalIface:      group.Routes.InternalIface,
 		InternalNetV4:      group.Routes.InternalNetV4,
 		HashMode:           group.HashMode,

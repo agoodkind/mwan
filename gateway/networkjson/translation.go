@@ -2,11 +2,13 @@ package networkjson
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 )
 
@@ -17,10 +19,20 @@ type familyTranslation struct {
 }
 
 type nptTranslation struct {
-	InternalPrefix string              `json:"internal-prefix"`
-	ExternalSource config.PrefixSource `json:"external-source"`
-	ExternalPrefix string              `json:"external-prefix"`
-	ExpectedPrefix string              `json:"expected-prefix"`
+	InternalPrefix  string               `json:"internal-prefix"`
+	ExternalSource  config.PrefixSource  `json:"external-source"`
+	ExternalPrefix  string               `json:"external-prefix"`
+	ExpectedPrefix  string               `json:"expected-prefix"`
+	AddressMappings []ipv6AddressMapping `json:"address-mapping"`
+}
+
+type ipv6AddressMapping struct {
+	Name            string                          `json:"name"`
+	Internal        string                          `json:"internal"`
+	ExternalAddress *string                         `json:"external-address"`
+	ExternalHost    *string                         `json:"external-host"`
+	Direction       config.AddressMappingDirection  `json:"direction"`
+	Delivery        interfaceintent.AddressDelivery `json:"delivery"`
 }
 
 func handAuthoredAddressing(entry ifaceEntry) bool {
@@ -145,10 +157,11 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 	}
 
 	npt := &config.NPTv6Translation{
-		InternalPrefix: internal,
-		ExternalSource: wire.ExternalSource,
-		ExternalPrefix: netip.Prefix{},
-		ExpectedPrefix: netip.Prefix{},
+		InternalPrefix:  internal,
+		ExternalSource:  wire.ExternalSource,
+		ExternalPrefix:  netip.Prefix{},
+		ExpectedPrefix:  netip.Prefix{},
+		AddressMappings: nil,
 	}
 	switch wire.ExternalSource {
 	case config.PrefixConfigured:
@@ -186,7 +199,99 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 		return nil, fmt.Errorf("%s: NPTv6 external-source must be configured or delegated", label)
 	}
 
+	npt.AddressMappings, err = buildIPv6AddressMappings(
+		label,
+		wire.AddressMappings,
+		npt.ExternalPrefix,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &config.IPv6Translation{Mode: policy.Mode, NPT: npt}, nil
+}
+
+func buildIPv6AddressMappings(
+	label string,
+	entries []ipv6AddressMapping,
+	externalPrefix netip.Prefix,
+) ([]config.IPv6AddressMapping, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	mappings := make([]config.IPv6AddressMapping, 0, len(entries))
+	for _, entry := range entries {
+		mapping, err := entry.parse()
+		if err != nil {
+			slog.Warn(
+				"networkjson: invalid IPv6 mapping address",
+				"wan",
+				label,
+				"mapping",
+				entry.Name,
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("address-mapping %q: %w", entry.Name, err)
+		}
+
+		mappings = append(mappings, mapping)
+	}
+
+	if err := config.ValidateIPv6AddressMappings(mappings, externalPrefix); err != nil {
+		slog.Warn("networkjson: IPv6 address mappings rejected", "wan", label, "err", err)
+
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+
+	return mappings, nil
+}
+
+func (entry ipv6AddressMapping) parse() (config.IPv6AddressMapping, error) {
+	internal, err := parseMappingAddress("internal", entry.Internal)
+	if err != nil {
+		return config.IPv6AddressMapping{}, err
+	}
+
+	mapping := config.IPv6AddressMapping{
+		Name:            entry.Name,
+		Internal:        internal,
+		ExternalAddress: netip.Addr{},
+		ExternalHost:    netip.Addr{},
+		Direction:       entry.Direction,
+		Delivery:        entry.Delivery,
+	}
+	if entry.ExternalAddress != nil {
+		mapping.ExternalAddress, err = parseMappingAddress(
+			"external-address",
+			*entry.ExternalAddress,
+		)
+		if err != nil {
+			return config.IPv6AddressMapping{}, err
+		}
+	}
+
+	if entry.ExternalHost != nil {
+		mapping.ExternalHost, err = parseMappingAddress("external-host", *entry.ExternalHost)
+		if err != nil {
+			return config.IPv6AddressMapping{}, err
+		}
+	}
+
+	return mapping, nil
+}
+
+func parseMappingAddress(field, value string) (netip.Addr, error) {
+	address, err := netip.ParseAddr(value)
+	if err != nil {
+		slog.Warn("networkjson: invalid IPv6 mapping field", "field", field, "err", err)
+
+		return netip.Addr{}, fmt.Errorf("%s: %w", field, err)
+	}
+
+	return address, nil
 }
 
 func translationPrefix(label, leaf, value string) (netip.Prefix, error) {

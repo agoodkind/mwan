@@ -19,7 +19,7 @@ const (
 	tunnelProviderTargets  = `"targets-v6": ["2001:db8:53::1"]`
 	tunnelProviderUnderlay = `"underlay": "enisp0",`
 	tunnelProviderPinSets  = `"pinned-set-v4-name": "isp_pinned_v4",`
-	tunnelProviderPin      = `"pinned-source-v4": "192.0.2.2", "pinned-source-port": 51820, ` +
+	tunnelProviderPin      = `"pinned-source-v4": "192.0.2.2", "pinned-source-v6": "2001:db8:b01:fe::2", "pinned-source-port": 51820, ` +
 		`"pinned-destination-port": 51821, ` + tunnelProviderPinSets
 )
 

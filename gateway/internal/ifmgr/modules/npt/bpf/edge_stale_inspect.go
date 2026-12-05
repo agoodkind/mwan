@@ -105,7 +105,7 @@ func verifySurvivingEdgePolicy(
 		}
 	}()
 	if expected, configured := desired[index]; configured && policy == expected.value {
-		return policyDoesNotUseEdge(policy, address)
+		return nil
 	}
 
 	if err := policyDoesNotUseEdge(policy, address); err != nil {

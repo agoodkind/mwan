@@ -56,12 +56,12 @@ type networkRoute struct {
 }
 
 type networkProviderDefault struct {
-	ConnectionID        string `json:"connection_id"`
-	Interface           string `json:"interface"`
-	Family              string `json:"family"`
-	TableID             int64  `json:"table_id"`
-	InternalDestination string `json:"internal_destination"`
-	InternalInterface   string `json:"internal_interface"`
+	ConnectionID        string  `json:"connection_id"`
+	Interface           string  `json:"interface"`
+	Family              string  `json:"family"`
+	TableID             int64   `json:"table_id"`
+	InternalDestination *string `json:"internal_destination"`
+	InternalInterface   string  `json:"internal_interface"`
 }
 
 func newNetworkServer(t *testing.T) *networkServer {
@@ -268,7 +268,7 @@ func decodeNetworkProviderDefaults(
 			Interface:           text(t, value, "interface"),
 			Family:              text(t, value, "family"),
 			TableID:             integer(t, value, "table_id"),
-			InternalDestination: text(t, value, "internal_destination"),
+			InternalDestination: nullableText(t, value, "internal_destination"),
 			InternalInterface:   text(t, value, "internal_interface"),
 		}
 	}
@@ -322,9 +322,9 @@ func internalProviderDefault(
 	family string,
 	tableID int64,
 ) networkProviderDefault {
-	destination := "192.0.2.0/29"
+	destination := pointerTo("192.0.2.0/29")
 	if family == "ipv6" {
-		destination = "2001:db8:b01:fe::2/128"
+		destination = nil
 	}
 
 	return networkProviderDefault{
