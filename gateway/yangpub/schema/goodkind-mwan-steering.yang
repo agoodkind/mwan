@@ -1554,7 +1554,7 @@ module goodkind-mwan-steering {
           leaf selection-method {
             when "../type = 'select'";
             type string { length "1..15"; }
-            description "OVS selection method, such as hash or dp_hash.";
+            description "OVS selection method, such as hash.";
           }
           leaf selection-parameter {
             when "../selection-method";
