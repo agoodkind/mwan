@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	errOpenFlowTimeout = errors.New("openflow/update-timeout-millis must be at least 1")
 	errUnknownOVSWAN   = errors.New("unknown WAN connection")
 	errConditionProbe  = errors.New("health condition requires an enabled WAN health probe")
 	errConditionChoice = errors.New(
@@ -172,6 +173,10 @@ func validateOVSConditions(loaded *Config) error {
 	settings := loaded.OVS.OpenFlow
 	if settings == nil {
 		return nil
+	}
+
+	if settings.UpdateTimeoutMillis == 0 {
+		return errOpenFlowTimeout
 	}
 
 	for _, flow := range settings.Flows {

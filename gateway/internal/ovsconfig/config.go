@@ -18,10 +18,11 @@ type Config struct {
 
 // OpenFlowConfig specifies a local management socket and forwarding rules.
 type OpenFlowConfig struct {
-	Mappings map[string]config.NPTv6Translation `json:"-"`
-	Socket   string                             `json:"socket"`
-	Flows    []Flow                             `json:"flow"`
-	Groups   []Group                            `json:"group"`
+	UpdateTimeoutMillis uint32                             `json:"update-timeout-millis"`
+	Mappings            map[string]config.NPTv6Translation `json:"-"`
+	Socket              string                             `json:"socket"`
+	Flows               []Flow                             `json:"flow"`
+	Groups              []Group                            `json:"group"`
 }
 
 // Flow matches packets in one OpenFlow table and defines their actions.
