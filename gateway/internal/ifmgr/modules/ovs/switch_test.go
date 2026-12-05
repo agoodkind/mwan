@@ -1,5 +1,8 @@
 package ovs
 
+// A fake OVSDB record supplies DOCA settings. The tests check whether
+// readiness calls the injected multiport check and returns its errors.
+
 import (
 	"context"
 	"errors"
@@ -26,6 +29,9 @@ func (db readinessDatabase) List(_ context.Context, result any) error {
 
 func TestReadSwitchDOCAReadiness(t *testing.T) {
 	const udpKey = "hw-offload-ct-unidir-udp-enabled"
+
+	physicalPortErr := errors.New("physical port required")
+	runtimeMultiportErr := errors.New("runtime multiport check failed")
 
 	for _, test := range []struct {
 		name         string
@@ -111,8 +117,8 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "none",
 			docaInit:     "true",
 			hwOffload:    "true",
-			multiportErr: errPhysicalPortRequired,
-			want:         errPhysicalPortRequired,
+			multiportErr: physicalPortErr,
+			want:         physicalPortErr,
 			wantCheck:    true,
 		},
 		{
@@ -121,8 +127,8 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "doca",
 			docaInit:     "true",
 			hwOffload:    "true",
-			multiportErr: errMultiportRuntime,
-			want:         errMultiportRuntime,
+			multiportErr: runtimeMultiportErr,
+			want:         runtimeMultiportErr,
 			wantCheck:    true,
 		},
 		{
@@ -131,8 +137,8 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "doca",
 			docaInit:     "true",
 			hwOffload:    "true",
-			multiportErr: errMultiportRuntime,
-			want:         errMultiportRuntime,
+			multiportErr: runtimeMultiportErr,
+			want:         runtimeMultiportErr,
 			wantCheck:    true,
 		},
 		{
@@ -141,8 +147,8 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "none",
 			docaInit:     "true",
 			hwOffload:    "true",
-			multiportErr: errMultiportRuntime,
-			want:         errMultiportRuntime,
+			multiportErr: runtimeMultiportErr,
+			want:         runtimeMultiportErr,
 			wantCheck:    true,
 		},
 		{
