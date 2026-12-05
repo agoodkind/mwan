@@ -4,6 +4,7 @@ package protocol_test
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 )
 
 type dhcpv6TimerMode int
@@ -46,6 +48,7 @@ type dhcpv6TimerLog struct {
 	mu      sync.Mutex
 	entries []dhcpv6TimerObservation
 	changed chan struct{}
+	failed  chan error
 }
 
 func (log *dhcpv6TimerLog) add(observation dhcpv6TimerObservation) int {
@@ -60,8 +63,17 @@ func (log *dhcpv6TimerLog) add(observation dhcpv6TimerObservation) int {
 func (log *dhcpv6TimerLog) markReplied(index int, replied time.Time) {
 	log.mu.Lock()
 	log.entries[index].replied = replied
+	log.entries[index].answered = true
+	log.entries[index].validUntil = replied.Add(dhcpv6TimerValid)
 	log.mu.Unlock()
 	log.notify()
+}
+
+func (log *dhcpv6TimerLog) fail(err error) {
+	select {
+	case log.failed <- err:
+	default:
+	}
 }
 
 func (log *dhcpv6TimerLog) notify() {
@@ -93,6 +105,8 @@ func (log *dhcpv6TimerLog) wait(
 		}
 		select {
 		case <-log.changed:
+		case err := <-log.failed:
+			t.Fatal(err)
 		case <-timer.C:
 			t.Fatalf(
 				"expected DHCPv6 message did not arrive within %s: messages=%v",
@@ -107,11 +121,12 @@ func (log *dhcpv6TimerLog) wait(
 // silent mode, ignore both and the first Solicit after expiry.
 func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog {
 	t.Helper()
-	listener, err := net.ListenPacket("udp6", "[::]:547")
+	listener, err := net.ListenUDP("udp6", &net.UDPAddr{Port: 547})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
+	enableDHCPv6TimerTimestamps(t, listener)
 	link, err := net.InterfaceByName("wan-vlan")
 	if err != nil {
 		t.Fatal(err)
@@ -130,27 +145,37 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 	if err != nil {
 		t.Fatal(err)
 	}
-	observations := &dhcpv6TimerLog{mu: sync.Mutex{}, entries: nil, changed: make(chan struct{}, 1)}
+	observations := &dhcpv6TimerLog{
+		changed: make(chan struct{}, 1),
+		failed:  make(chan error, 1),
+	}
 	go func() {
 		var expiry time.Time
 		ignoredAfterExpiry := false
 		buffer := make([]byte, 1500)
+		control := make([]byte, unix.CmsgSpace(dhcpv6TimerTimespecSize))
 		for {
-			count, peer, err := listener.ReadFrom(buffer)
+			count, controlCount, flags, peer, err := listener.ReadMsgUDP(buffer, control)
 			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					observations.fail(err)
+				}
+				return
+			}
+			received, err := dhcpv6TimerReceiveTimestamp(control[:controlCount], flags)
+			if err != nil {
+				observations.fail(err)
 				return
 			}
 			request, err := dhcpv6.MessageFromBytes(buffer[:count])
 			if err != nil || request.Options.ClientID() == nil || len(request.Options.IAPD()) != 1 {
 				continue
 			}
-			received := time.Now()
 			observation := dhcpv6TimerObservation{
 				messageType:   request.MessageType,
 				transactionID: request.TransactionID,
 				elapsed:       dhcpv6TimerElapsed(request),
 				received:      received,
-				answered:      false,
 				validUntil:    time.Time{},
 			}
 			delay := time.Duration(0)
@@ -164,7 +189,6 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 					continue
 				}
 			case dhcpv6.MessageTypeRequest:
-				expiry = received.Add(dhcpv6TimerValid)
 				ignoredAfterExpiry = false
 			case dhcpv6.MessageTypeRenew, dhcpv6.MessageTypeRebind:
 				if mode == dhcpv6TimerSilentUntilExpiry {
@@ -176,17 +200,27 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 				continue
 			}
 			response := dhcpv6TimerResponse(request, serverID, prefix)
-			observation.answered = true
-			observation.validUntil = received.Add(delay + dhcpv6TimerValid)
 			index := observations.add(observation)
-			time.AfterFunc(
-				delay,
-				func() {
-					if _, err := listener.WriteTo(response.ToBytes(), peer); err == nil {
-						observations.markReplied(index, time.Now())
+			bytes := response.ToBytes()
+			write := func() time.Time {
+				replied := time.Now().Round(0)
+				if _, err := listener.WriteToUDP(bytes, peer); err != nil {
+					if !errors.Is(err, net.ErrClosed) {
+						observations.fail(err)
 					}
-				},
-			)
+					return time.Time{}
+				}
+				observations.markReplied(index, replied)
+				return replied
+			}
+			if delay != 0 {
+				time.AfterFunc(delay, func() { write() })
+				continue
+			}
+			replied := write()
+			if request.MessageType == dhcpv6.MessageTypeRequest && !replied.IsZero() {
+				expiry = replied.Add(dhcpv6TimerValid)
+			}
 		}
 	}()
 	return observations

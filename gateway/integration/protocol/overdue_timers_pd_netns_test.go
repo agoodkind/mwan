@@ -87,7 +87,7 @@ func assertDHCPv6TimerLeaseHeld(
 	observations *dhcpv6TimerLog,
 ) {
 	t.Helper()
-	started := time.Now()
+	started := time.Now().Round(0)
 	timer := time.NewTimer(2*dhcpv6TimerValid + dhcpv6TimerT1)
 	defer timer.Stop()
 	addresses := make(chan netlink.AddrUpdate)
@@ -139,6 +139,8 @@ observe:
 			if !open {
 				t.Fatal("route subscription closed")
 			}
+		case err := <-observations.failed:
+			t.Fatal(err)
 		case <-timer.C:
 			break observe
 		}
@@ -181,7 +183,7 @@ func assertDHCPv6TimerSolicitAfterExpiry(
 		t,
 		dhcpv6TimerValid,
 		func(observation dhcpv6TimerObservation) bool {
-			return observation.messageType == dhcpv6.MessageTypeRequest && observation.answered
+			return observation.messageType == dhcpv6.MessageTypeRequest && !observation.replied.IsZero()
 		},
 	)
 	expiry := request.validUntil
@@ -218,7 +220,7 @@ func assertDHCPv6TimerSolicitAfterExpiry(
 		t,
 		dhcpv6TimerSolicitMaxRT+dhcpv6TimerScheduleMargin,
 		func(observation dhcpv6TimerObservation) bool {
-			return observation.messageType == dhcpv6.MessageTypeRequest && observation.answered &&
+			return observation.messageType == dhcpv6.MessageTypeRequest && !observation.replied.IsZero() &&
 				observation.received.After(second.received)
 		},
 	)
