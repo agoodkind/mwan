@@ -119,7 +119,7 @@ func replaceEntries(
 		openflow15.BCT_OPEN_REQUEST,
 		openflow15.BCT_OPEN_REPLY,
 	); err != nil {
-		return bundleError("open", err, nil, nil)
+		return bundleError(ctx, "open", err, nil, nil)
 	}
 
 	staged := make(map[uint32]util.Message, len(flows)+len(groups))
@@ -136,7 +136,7 @@ func replaceEntries(
 	}
 
 	if err != nil {
-		rejection := bundleError(phase, err, staged, ruleNames)
+		rejection := bundleError(ctx, phase, err, staged, ruleNames)
 		// Closing this connection discards its pending bundle if OVS cannot confirm a discard.
 		if errors.Is(err, errOpenFlowRejected) {
 			discardErr := exchangeBundleControl(
@@ -146,9 +146,7 @@ func replaceEntries(
 				openflow15.BCT_DISCARD_REPLY,
 			)
 			if discardErr != nil {
-				slog.WarnContext(ctx, "OpenFlow bundle discard failed", "err", discardErr)
-
-				return errors.Join(rejection, bundleError("discard", discardErr, nil, nil))
+				return errors.Join(rejection, bundleError(ctx, "discard", discardErr, nil, nil))
 			}
 		}
 
@@ -161,7 +159,7 @@ func replaceEntries(
 		openflow15.BCT_COMMIT_REQUEST,
 		openflow15.BCT_COMMIT_REPLY,
 	); err != nil {
-		return bundleError("commit", err, staged, ruleNames)
+		return bundleError(ctx, "commit", err, staged, ruleNames)
 	}
 
 	return nil
@@ -218,34 +216,28 @@ func stageBundle(
 }
 
 func bundleError(
+	ctx context.Context,
 	phase string,
 	err error,
 	staged map[uint32]util.Message,
 	ruleNames map[uint64]string,
 ) error {
+	detail := fmt.Sprintf("OpenFlow bundle %d %s", bundleID, phase)
+
 	var rejection *openFlowRejection
 	if errors.As(err, &rejection) {
 		switch entry := staged[rejection.xid].(type) {
 		case *openflow15.FlowMod:
-			return fmt.Errorf(
-				"OpenFlow bundle %d %s for %s: %w",
-				bundleID,
-				phase,
-				flowLabel(entry, ruleNames),
-				err,
-			)
+			detail += " for " + flowLabel(entry, ruleNames)
 		case *openflow15.GroupMod:
-			return fmt.Errorf(
-				"OpenFlow bundle %d %s for group %d: %w",
-				bundleID,
-				phase,
-				entry.GroupId&maxGroupID,
-				err,
-			)
+			detail += fmt.Sprintf(" for group %d", entry.GroupId&maxGroupID)
 		}
 	}
 
-	return fmt.Errorf("OpenFlow bundle %d %s: %w", bundleID, phase, err)
+	failure := fmt.Errorf("%s: %w", detail, err)
+	slog.ErrorContext(ctx, "OpenFlow bundle failed", "err", failure)
+
+	return failure
 }
 
 func flowLabel(flow *openflow15.FlowMod, ruleNames map[uint64]string) string {

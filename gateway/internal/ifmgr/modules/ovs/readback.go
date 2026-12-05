@@ -353,9 +353,11 @@ func checkForeignFlowConflicts(
 			filter,
 			flowDescriptionLength,
 			func(record []byte) error {
-				if record[flowDescriptionTable] != flow.TableId ||
-					binary.BigEndian.Uint16(record[flowDescriptionPriority:]) != flow.Priority ||
-					binary.BigEndian.Uint64(record[flowDescriptionCookie:])&mwanFlowMask == mwanFlowCookie {
+				table := record[flowDescriptionTable]
+				priority := binary.BigEndian.Uint16(record[flowDescriptionPriority:])
+				cookie := binary.BigEndian.Uint64(record[flowDescriptionCookie:])
+				if table != flow.TableId || priority != flow.Priority ||
+					cookie&mwanFlowMask == mwanFlowCookie {
 					return nil
 				}
 
