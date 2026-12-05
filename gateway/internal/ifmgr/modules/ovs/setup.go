@@ -1,8 +1,7 @@
 package ovs
 
 // ifmgr invokes Setup after the OVS module loads settings and binds any lease
-// values. One deadline covers both the OVSDB bridge reconciliation and the
-// optional OpenFlow update.
+// values. Bridge startup and rule updates use independent deadlines.
 
 import (
 	"context"
@@ -49,5 +48,11 @@ func Setup(
 		return nil
 	}
 
-	return installOpenFlow(ctx, database, config, health)
+	update, cancelUpdate := context.WithTimeout(
+		parent,
+		time.Duration(config.OpenFlow.UpdateTimeoutMillis)*time.Millisecond,
+	)
+	defer cancelUpdate()
+
+	return installOpenFlow(update, database, config, health)
 }
