@@ -5,9 +5,11 @@ package ovs
 // for example, marks that table as reserved for existing traffic.
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"antrea.io/libOpenflow/openflow15"
 )
@@ -15,6 +17,7 @@ import (
 var errReferencedGroup = errors.New("cannot delete an OpenFlow group referenced by a retained flow")
 
 func checkRetainedGroupReferences(
+	ctx context.Context,
 	flows []*openflow15.FlowMod,
 	groups []*openflow15.GroupMod,
 	ruleNames map[uint64]string,
@@ -26,6 +29,7 @@ func checkRetainedGroupReferences(
 			removed = append(removed, group.GroupId)
 		}
 	}
+
 	if len(removed) == 0 {
 		return nil
 	}
@@ -42,12 +46,12 @@ func checkRetainedGroupReferences(
 		}
 
 		if group != 0 {
-			return fmt.Errorf(
-				"%w: group %d, %s",
-				errReferencedGroup,
-				group&maxGroupID,
-				flowLabel(flow, ruleNames),
-			)
+			id := group & maxGroupID
+			label := flowLabel(flow, ruleNames)
+			err := fmt.Errorf("%w: group %d, %s", errReferencedGroup, id, label)
+			slog.ErrorContext(ctx, "OpenFlow group still in use", "err", err)
+
+			return err
 		}
 	}
 
