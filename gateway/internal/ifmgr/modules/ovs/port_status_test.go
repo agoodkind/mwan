@@ -79,6 +79,7 @@ func TestWaitForPorts(t *testing.T) {
 		{Name: "first", Type: "internal"},
 		{Name: "second", Type: "internal"},
 	}
+
 	for _, test := range []struct {
 		name           string
 		statuses       []bridgeStatus
@@ -110,32 +111,42 @@ func TestWaitForPorts(t *testing.T) {
 			interfaceReads: 2,
 		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			db := &bridgeStatusDatabase{test: t, statuses: test.statuses}
-			poll := make(chan time.Time)
-			close(poll)
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				db := &bridgeStatusDatabase{test: t, statuses: test.statuses}
+				poll := make(chan time.Time)
+				close(poll)
 
-			err := waitForPorts(
-				t.Context(),
-				databaseClient{Client: db},
-				switchRow{UUID: "switch", NextConfig: requestedRevision},
-				ports,
-				poll,
-			)
-			if !errors.Is(err, test.want) {
-				t.Fatalf("wait for ports: got %v, want %v", err, test.want)
-			}
+				err := waitForPorts(
+					t.Context(),
+					databaseClient{Client: db},
+					switchRow{UUID: "switch", NextConfig: requestedRevision},
+					ports,
+					poll,
+				)
+				if !errors.Is(err, test.want) {
+					t.Fatalf("wait for ports: got %v, want %v", err, test.want)
+				}
 
-			if test.want != nil &&
-				(errors.Is(err, context.DeadlineExceeded) ||
-					!strings.Contains(err.Error(), `interface "second"`) ||
-					!strings.Contains(err.Error(), diagnostic)) {
-				t.Fatalf("expected immediate interface rejection with switch diagnostic, got %v", err)
-			}
+				if test.want != nil &&
+					(errors.Is(err, context.DeadlineExceeded) ||
+						!strings.Contains(err.Error(), `interface "second"`) ||
+						!strings.Contains(err.Error(), diagnostic)) {
+					t.Fatalf(
+						"expected immediate interface rejection with switch diagnostic, got %v",
+						err,
+					)
+				}
 
-			if db.interfaceReads != test.interfaceReads {
-				t.Errorf("read interface status %d times, want %d", db.interfaceReads, test.interfaceReads)
-			}
-		})
+				if db.interfaceReads != test.interfaceReads {
+					t.Errorf(
+						"read interface status %d times, want %d",
+						db.interfaceReads,
+						test.interfaceReads,
+					)
+				}
+			},
+		)
 	}
 }
