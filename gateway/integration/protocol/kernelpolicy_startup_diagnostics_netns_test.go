@@ -28,6 +28,7 @@ func waitKernelPolicyStartup(
 		t.Logf("baseline state after forced shutdown:\n%s", baselineState)
 		t.Logf("configured startup state:\n%s", describeKernelPolicyState(root))
 		t.Logf("configured startup intent: %s", describeKernelPolicyIntent(networkDir, schemaDir))
+		t.Log("configured daemon owned-link apply result is unavailable: this fixture disables WANCONFIG operational publication with publish = false")
 		t.Logf("baseline daemon log:\n%s", testenv.RuntimeDaemonLog(t, baseline))
 		t.Logf("configured daemon log:\n%s", testenv.RuntimeDaemonLog(t, configured))
 	}()

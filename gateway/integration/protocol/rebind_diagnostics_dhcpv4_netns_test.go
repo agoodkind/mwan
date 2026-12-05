@@ -20,12 +20,15 @@ func logDHCPv4RebindFailure(
 	service testenv.ProtocolService,
 	gateway netns.NsHandle,
 	root string,
+	initialKeaLog string,
+	initialExpiry time.Time,
 ) {
 	t.Helper()
 	if !t.Failed() {
 		return
 	}
-	t.Logf("DHCPv4 failure state at %s", time.Now().UTC().Format(time.RFC3339Nano))
+	t.Logf("DHCPv4 failure state observed_at=%s original_lease_expiry=%s",
+		time.Now().UTC().Format(time.RFC3339Nano), initialExpiry.UTC().Format(time.RFC3339Nano))
 	if err := netns.Set(gateway); err != nil {
 		t.Logf("inspect gateway network namespace: %v", err)
 	} else {
@@ -43,6 +46,7 @@ func logDHCPv4RebindFailure(
 		logDHCPv4RebindFile(t, filepath.Join(root, journal))
 	}
 	logDHCPv4RebindFile(t, "/var/lib/kea/leases4.csv")
+	logDHCPv4RebindFile(t, initialKeaLog)
 	logDHCPv4RebindFile(t, service.LogPath)
 	logDHCPv4RebindFile(t, daemon.LogPath)
 }

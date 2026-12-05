@@ -35,13 +35,13 @@ const (
 )
 
 type dhcpv6TimerObservation struct {
-	messageType   dhcpv6.MessageType
-	transactionID dhcpv6.TransactionID
-	elapsed       time.Duration
-	received      time.Time
-	answered      bool
-	validUntil    time.Time
-	replied       time.Time
+	messageType         dhcpv6.MessageType
+	transactionID       dhcpv6.TransactionID
+	elapsed             time.Duration
+	received            time.Time
+	answered            bool
+	replyWriteStarted   time.Time
+	replyWriteCompleted time.Time
 }
 
 type dhcpv6TimerLog struct {
@@ -60,11 +60,11 @@ func (log *dhcpv6TimerLog) add(observation dhcpv6TimerObservation) int {
 	return index
 }
 
-func (log *dhcpv6TimerLog) markReplied(index int, replied time.Time) {
+func (log *dhcpv6TimerLog) markReplied(index int, started, completed time.Time) {
 	log.mu.Lock()
-	log.entries[index].replied = replied
+	log.entries[index].replyWriteStarted = started
+	log.entries[index].replyWriteCompleted = completed
 	log.entries[index].answered = true
-	log.entries[index].validUntil = replied.Add(dhcpv6TimerValid)
 	log.mu.Unlock()
 	log.notify()
 }
@@ -150,7 +150,7 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 		failed:  make(chan error, 1),
 	}
 	go func() {
-		var expiry time.Time
+		var earliestExpiry time.Time
 		ignoredAfterExpiry := false
 		buffer := make([]byte, 1500)
 		control := make([]byte, unix.CmsgSpace(dhcpv6TimerTimespecSize))
@@ -176,13 +176,12 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 				transactionID: request.TransactionID,
 				elapsed:       dhcpv6TimerElapsed(request),
 				received:      received,
-				validUntil:    time.Time{},
 			}
 			delay := time.Duration(0)
 			switch request.MessageType {
 			case dhcpv6.MessageTypeSolicit:
-				if mode == dhcpv6TimerSilentUntilExpiry && !expiry.IsZero() &&
-					received.After(expiry) &&
+				if mode == dhcpv6TimerSilentUntilExpiry && !earliestExpiry.IsZero() &&
+					!received.Before(earliestExpiry) &&
 					!ignoredAfterExpiry {
 					ignoredAfterExpiry = true
 					observations.add(observation)
@@ -203,23 +202,25 @@ func startDHCPv6TimerServer(t *testing.T, mode dhcpv6TimerMode) *dhcpv6TimerLog 
 			index := observations.add(observation)
 			bytes := response.ToBytes()
 			write := func() time.Time {
-				replied := time.Now().Round(0)
-				if _, err := listener.WriteToUDP(bytes, peer); err != nil {
+				started := time.Now().Round(0)
+				_, err := listener.WriteToUDP(bytes, peer)
+				completed := time.Now().Round(0)
+				if err != nil {
 					if !errors.Is(err, net.ErrClosed) {
 						observations.fail(err)
 					}
 					return time.Time{}
 				}
-				observations.markReplied(index, replied)
-				return replied
+				observations.markReplied(index, started, completed)
+				return started
 			}
 			if delay != 0 {
 				time.AfterFunc(delay, func() { write() })
 				continue
 			}
-			replied := write()
-			if request.MessageType == dhcpv6.MessageTypeRequest && !replied.IsZero() {
-				expiry = replied.Add(dhcpv6TimerValid)
+			started := write()
+			if request.MessageType == dhcpv6.MessageTypeRequest && !started.IsZero() {
+				earliestExpiry = started.Add(dhcpv6TimerValid)
 			}
 		}
 	}()

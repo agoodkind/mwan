@@ -328,6 +328,10 @@ func runOwnedDHCPv4DaemonRuntime(
 				if replaceAddress {
 					reserved = "198.51.100.101"
 				}
+				initialKeaLog := filepath.Join(root, "kea-dhcp4-initial.log")
+				if err := os.Rename(service.LogPath, initialKeaLog); err != nil {
+					t.Fatalf("preserve initial Kea log: %v", err)
+				}
 				service = testenv.StartDHCPv4RuntimeKea(
 					t,
 					root,
@@ -339,7 +343,7 @@ func runOwnedDHCPv4DaemonRuntime(
 				)
 				serviceRunning = true
 				testenv.SetRuntimeNamespace(t, gateway)
-				defer logDHCPv4RebindFailure(t, daemon, service, gateway, root)
+				defer logDHCPv4RebindFailure(t, daemon, service, gateway, root, initialKeaLog, initialExpiry)
 				if replaceAddress {
 					waitDHCPv4RuntimeState(t, daemon, `"type":"NAK"`, 10*time.Second)
 					testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)

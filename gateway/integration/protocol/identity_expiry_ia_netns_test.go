@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	dhcpv6ExpiryShortAddress = "2001:db8:30::100/128"
-	dhcpv6ExpiryValidAfter   = 6 * time.Second
-	dhcpv6ExpirySettleAfter  = 3 * time.Second
+	dhcpv6ExpiryShortAddress     = "2001:db8:30::100/128"
+	dhcpv6ExpiryDelegatedAddress = "2001:db8:30::1/128"
+	dhcpv6ExpiryValidAfter       = 6 * time.Second
+	dhcpv6ExpirySettleAfter      = 3 * time.Second
 )
 
 func TestOwnedDHCPv6IAShortAddressExpiryKeepsRoutesRuntime(t *testing.T) {
@@ -157,7 +158,7 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	waitDHCPv6IAReply(t, replies, "Request")
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryShortAddress, true)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryDelegatedAddress, true)
 	waitDHCPv6ExpiryRouting(t, daemon)
 	link, err := netlink.LinkByName("enatt0")
 	if err != nil {
@@ -178,7 +179,7 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 	stopServer()
 	until := replied.Add(dhcpv6ExpiryValidAfter + dhcpv6ExpirySettleAfter)
 	assertDHCPv6ExpiryRoutingHeld(t, daemon, until, link.Attrs().Index, updates)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryDelegatedAddress, true)
 }
 
 func waitDHCPv6ExpiryRouting(t *testing.T, daemon *testenv.RuntimeDaemon) {
@@ -248,13 +249,35 @@ func assertDHCPv6ExpiryRoutingHeld(
 			if !ok {
 				t.Fatal("DHCPv6 expiry address subscription closed")
 			}
-			if update.LinkIndex == linkIndex && update.NewAddr &&
-				update.LinkAddress.String() == dhcpv6ExpiryShortAddress &&
-				update.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 &&
-				update.ValidLft > 0 && time.Duration(update.ValidLft)*time.Second <= dhcpv6ExpiryValidAfter {
+			if observeDHCPv6ExpiryAddress(t, daemon, linkIndex, update) {
 				shortLifetimeApplied = true
 			}
 		case <-poll.C:
 		}
 	}
+	for range len(updates) {
+		observeDHCPv6ExpiryAddress(t, daemon, linkIndex, <-updates)
+	}
+}
+
+func observeDHCPv6ExpiryAddress(
+	t *testing.T,
+	daemon *testenv.RuntimeDaemon,
+	linkIndex int,
+	update netlink.AddrUpdate,
+) bool {
+	t.Helper()
+	if update.LinkIndex != linkIndex {
+		return false
+	}
+	address := update.LinkAddress.String()
+	if address == dhcpv6ExpiryDelegatedAddress && !update.NewAddr {
+		t.Fatalf(
+			"delegated address %s was deleted from enatt0 during IA_NA expiry: %s",
+			address, testenv.RuntimeLogTail(t, daemon, 60),
+		)
+	}
+	return address == dhcpv6ExpiryShortAddress && update.NewAddr &&
+		update.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 &&
+		update.ValidLft > 0 && time.Duration(update.ValidLft)*time.Second <= dhcpv6ExpiryValidAfter
 }
