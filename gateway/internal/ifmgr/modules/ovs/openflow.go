@@ -199,7 +199,10 @@ func installOnSwitch(
 
 	ruleNames, err := ovsconfig.RuleCookies(config.Flows)
 	if err != nil {
-		return err
+		failure := fmt.Errorf("identify configured OpenFlow rules: %w", err)
+		slog.ErrorContext(ctx, "OpenFlow rule identification failed", "err", failure)
+
+		return failure
 	}
 
 	if same {
