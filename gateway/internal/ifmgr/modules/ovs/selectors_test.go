@@ -25,21 +25,24 @@ func TestManagedFlowReadUsesCookieNamespace(t *testing.T) {
 	flow := openflow15.NewFlowDesc()
 	flow.TableId, flow.Priority, flow.Cookie = 8, 25, mwanFlowCookie|10
 
-	conn := scriptedOpenFlow(t, func(peer net.Conn) error {
-		xid, filter, err := receiveFlowFilter(ctx, peer)
-		if err != nil {
-			return err
-		}
+	conn := scriptedOpenFlow(
+		t,
+		func(peer net.Conn) error {
+			xid, filter, err := receiveFlowFilter(ctx, peer)
+			if err != nil {
+				return err
+			}
 
-		if filter.TableId != openflow15.OFPTT_ALL ||
-			filter.Cookie != mwanFlowCookie || filter.CookieMask != mwanFlowMask ||
-			len(filter.Match.Fields) != 0 ||
-			filter.OutGroup != openflow15.OFPG_ANY || filter.OutPort != openflow15.P_ANY {
-			return fmt.Errorf("%w: managed flow filter %+v", errTestOpenFlow, filter)
-		}
+			if filter.TableId != openflow15.OFPTT_ALL ||
+				filter.Cookie != mwanFlowCookie || filter.CookieMask != mwanFlowMask ||
+				len(filter.Match.Fields) != 0 ||
+				filter.OutGroup != openflow15.OFPG_ANY || filter.OutPort != openflow15.P_ANY {
+				return fmt.Errorf("%w: managed flow filter %+v", errTestOpenFlow, filter)
+			}
 
-		return sendFlowDescriptions(ctx, peer, xid, flow)
-	})
+			return sendFlowDescriptions(ctx, peer, xid, flow)
+		},
+	)
 
 	current, err := readManagedFlows(ctx, conn)
 	if err != nil {
@@ -54,69 +57,82 @@ func TestManagedFlowReadUsesCookieNamespace(t *testing.T) {
 
 func TestForeignFlowChecksExactIdentity(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
-		t.Run(fmt.Sprintf("conflict=%t", conflict), func(t *testing.T) {
-			ctx := t.Context()
-			unchanged := openflow15.NewFlowMod()
-			unchanged.TableId, unchanged.Priority, unchanged.Cookie = 3, 12, mwanFlowCookie|1
-			current := map[flowIdentity]flowContents{
-				{table: unchanged.TableId, priority: unchanged.Priority}: {
-					cookie: unchanged.Cookie,
-				},
-			}
-			candidate := openflow15.NewFlowMod()
-			candidate.TableId, candidate.Priority, candidate.Cookie = 9, 18, mwanFlowCookie|2
-			candidate.Match.AddField(*openflow15.NewInPortField(7))
-
-			conn := scriptedOpenFlow(t, func(peer net.Conn) error {
-				xid, filter, err := receiveFlowFilter(ctx, peer)
-				if err != nil {
-					return err
+		t.Run(
+			fmt.Sprintf("conflict=%t", conflict),
+			func(t *testing.T) {
+				ctx := t.Context()
+				unchanged := openflow15.NewFlowMod()
+				unchanged.TableId, unchanged.Priority, unchanged.Cookie = 3, 12, mwanFlowCookie|1
+				current := map[flowIdentity]flowContents{
+					{table: unchanged.TableId, priority: unchanged.Priority}: {
+						cookie: unchanged.Cookie,
+					},
 				}
+				candidate := openflow15.NewFlowMod()
+				candidate.TableId, candidate.Priority, candidate.Cookie = 9, 18, mwanFlowCookie|2
+				candidate.Match.AddField(*openflow15.NewInPortField(7))
 
-				match, err := filter.Match.MarshalBinary()
-				if err != nil {
-					return err
-				}
+				conn := scriptedOpenFlow(
+					t,
+					func(peer net.Conn) error {
+						xid, filter, err := receiveFlowFilter(ctx, peer)
+						if err != nil {
+							return err
+						}
 
-				expected, err := candidate.Match.MarshalBinary()
-				if err != nil {
-					return err
-				}
+						match, err := filter.Match.MarshalBinary()
+						if err != nil {
+							return err
+						}
 
-				if filter.TableId != candidate.TableId || filter.Cookie != 0 ||
-					filter.CookieMask != 0 || !bytes.Equal(match, expected) {
-					return fmt.Errorf("%w: prospective flow filter %+v", errTestOpenFlow, filter)
-				}
+						expected, err := candidate.Match.MarshalBinary()
+						if err != nil {
+							return err
+						}
 
-				otherPriority := testFlowDesc(candidate, 42)
-				otherPriority.Priority++
-				narrowerMatch := testFlowDesc(candidate, 43)
-				narrowerMatch.Match = *openflow15.NewMatch()
-				narrowerMatch.Match.AddField(*openflow15.NewInPortField(7))
-				narrowerMatch.Match.AddField(*openflow15.NewEthTypeField(0x0800))
-				reply := []util.Message{otherPriority, narrowerMatch}
+						if filter.TableId != candidate.TableId || filter.Cookie != 0 ||
+							filter.CookieMask != 0 || !bytes.Equal(match, expected) {
+							return fmt.Errorf(
+								"%w: prospective flow filter %+v",
+								errTestOpenFlow,
+								filter,
+							)
+						}
+
+						otherPriority := testFlowDesc(candidate, 42)
+						otherPriority.Priority++
+						narrowerMatch := testFlowDesc(candidate, 43)
+						narrowerMatch.Match = *openflow15.NewMatch()
+						narrowerMatch.Match.AddField(*openflow15.NewInPortField(7))
+						narrowerMatch.Match.AddField(*openflow15.NewEthTypeField(0x0800))
+						reply := []util.Message{otherPriority, narrowerMatch}
+						if conflict {
+							reply = append(reply, testFlowDesc(candidate, 44))
+						}
+
+						return sendFlowDescriptions(ctx, peer, xid, reply...)
+					},
+				)
+
+				err := checkForeignFlowConflicts(
+					ctx,
+					conn,
+					current,
+					[]*openflow15.FlowMod{unchanged, candidate},
+				)
 				if conflict {
-					reply = append(reply, testFlowDesc(candidate, 44))
+					if !errors.Is(err, errForeignFlow) {
+						t.Fatalf("expected a foreign flow conflict, got %v", err)
+					}
+
+					return
 				}
 
-				return sendFlowDescriptions(ctx, peer, xid, reply...)
-			})
-
-			err := checkForeignFlowConflicts(
-				ctx, conn, current, []*openflow15.FlowMod{unchanged, candidate},
-			)
-			if conflict {
-				if !errors.Is(err, errForeignFlow) {
-					t.Fatalf("expected a foreign flow conflict, got %v", err)
+				if err != nil {
+					t.Fatal(err)
 				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatal(err)
-			}
-		})
+			},
+		)
 	}
 }
 
