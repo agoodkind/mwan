@@ -45,6 +45,18 @@ func (p packetTuple) ethernetType() layers.EthernetType {
 
 func sendOVSUDP(t *testing.T, sender int, packet packetTuple, payload string) {
 	t.Helper()
+	sendOVSUDPWithFields(t, sender, packet, payload, 0, 64)
+}
+
+func sendOVSUDPWithFields(
+	t *testing.T,
+	sender int,
+	packet packetTuple,
+	payload string,
+	trafficClass uint8,
+	hopLimit uint8,
+) {
+	t.Helper()
 	family := packet.ethernetType()
 	src, dst := packet.source.Addr().AsSlice(), packet.destination.Addr().AsSlice()
 	var network interface {
@@ -54,18 +66,20 @@ func sendOVSUDP(t *testing.T, sender int, packet packetTuple, payload string) {
 	if family == layers.EthernetTypeIPv4 {
 		network = &layers.IPv4{
 			Version:  4,
-			TTL:      64,
+			TOS:      trafficClass,
+			TTL:      hopLimit,
 			Protocol: layers.IPProtocolUDP,
 			SrcIP:    src,
 			DstIP:    dst,
 		}
 	} else {
 		network = &layers.IPv6{
-			Version:    6,
-			HopLimit:   64,
-			NextHeader: layers.IPProtocolUDP,
-			SrcIP:      src,
-			DstIP:      dst,
+			Version:      6,
+			TrafficClass: trafficClass,
+			HopLimit:     hopLimit,
+			NextHeader:   layers.IPProtocolUDP,
+			SrcIP:        src,
+			DstIP:        dst,
 		}
 	}
 	send := ovsPacketSocket(t, sender, uint16(family))
