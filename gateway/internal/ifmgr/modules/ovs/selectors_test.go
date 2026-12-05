@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"antrea.io/libOpenflow/common"
@@ -130,6 +131,84 @@ func TestForeignFlowChecksExactIdentity(t *testing.T) {
 
 				if err != nil {
 					t.Fatal(err)
+				}
+			},
+		)
+	}
+}
+
+func TestGroupDeletionReadsReferencesToTheRemovedGroup(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		t.Run(
+			fmt.Sprintf("foreign=%t", foreign),
+			func(t *testing.T) {
+				ctx := t.Context()
+				modify := openflow15.NewGroupMod()
+				modify.Command, modify.GroupId = openflow15.OFPGC_MODIFY, groupNamespace|3
+				remove := openflow15.NewGroupMod()
+				remove.Command, remove.GroupId = openflow15.OFPGC_DELETE, groupNamespace|4
+
+				conn := scriptedOpenFlow(
+					t,
+					func(peer net.Conn) error {
+						xid, filter, err := receiveFlowFilter(ctx, peer)
+						if err != nil {
+							return err
+						}
+
+						if filter.OutGroup != remove.GroupId ||
+							filter.OutPort != openflow15.P_ANY ||
+							filter.TableId != openflow15.OFPTT_ALL ||
+							filter.Cookie != 0 ||
+							filter.CookieMask != 0 ||
+							len(filter.Match.Fields) != 0 {
+							return fmt.Errorf(
+								"%w: group reference filter %+v",
+								errTestOpenFlow,
+								filter,
+							)
+						}
+
+						managed := openflow15.NewFlowDesc()
+						managed.Cookie = mwanFlowCookie | 9
+						if !foreign {
+							return sendFlowDescriptions(ctx, peer, xid, managed)
+						}
+
+						other := openflow15.NewFlowDesc()
+						other.TableId, other.Priority, other.Cookie = 17, 90, 0x91
+
+						return sendFlowDescriptions(ctx, peer, xid, managed, other)
+					},
+				)
+
+				err := checkGroupDeletionReferences(
+					ctx,
+					conn,
+					nil,
+					[]*openflow15.GroupMod{modify, remove},
+					nil,
+				)
+				if foreign {
+					if !errors.Is(err, errReferencedGroup) ||
+						!strings.Contains(
+							err.Error(),
+							"group 4, foreign flow in table 17 with priority 90 and cookie 0x91",
+						) {
+						t.Fatalf(
+							"expected the group deletion to identify the foreign flow, got %v",
+							err,
+						)
+					}
+
+					return
+				}
+
+				if err != nil {
+					t.Fatalf(
+						"expected the group deletion to allow removal of a managed flow, got %v",
+						err,
+					)
 				}
 			},
 		)
