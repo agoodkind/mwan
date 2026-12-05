@@ -40,97 +40,158 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 		wantCheck    bool
 	}{
 		{
-			name: "datapath rejects mixed case UDP true", datapath: "doca", offload: "none",
-			udp: "True", want: errUnidirectionalUDP,
+			name:     "datapath rejects mixed case UDP true",
+			datapath: "doca",
+			offload:  "none",
+			udp:      "True",
+			want:     errUnidirectionalUDP,
 		},
 		{
-			name: "offload rejects uppercase UDP true", datapath: "netdev", offload: "doca",
-			udp: "TRUE", want: errUnidirectionalUDP,
+			name:     "offload rejects uppercase UDP true",
+			datapath: "netdev",
+			offload:  "doca",
+			udp:      "TRUE",
+			want:     errUnidirectionalUDP,
 		},
 		{
-			name:     "datapath accepts false UDP and mixed case required values",
-			datapath: "doca", offload: "none", udp: "False", docaInit: "True", hwOffload: "TRUE",
+			name:      "datapath accepts false UDP and mixed case required values",
+			datapath:  "doca",
+			offload:   "none",
+			udp:       "False",
+			docaInit:  "True",
+			hwOffload: "TRUE",
 			wantCheck: true,
 		},
 		{
-			name: "offload accepts absent UDP", datapath: "netdev", offload: "doca",
-			docaInit: "true", hwOffload: "true", wantCheck: true,
+			name:      "offload accepts absent UDP",
+			datapath:  "netdev",
+			offload:   "doca",
+			docaInit:  "true",
+			hwOffload: "true",
+			wantCheck: true,
 		},
 		{
-			name:     "Go-only UDP truth spelling does not enable UDP",
-			datapath: "doca", offload: "none",
-			udp: "1", docaInit: "true", hwOffload: "true", wantCheck: true,
+			name:      "Go-only UDP truth spelling does not enable UDP",
+			datapath:  "doca",
+			offload:   "none",
+			udp:       "1",
+			docaInit:  "true",
+			hwOffload: "true",
+			wantCheck: true,
 		},
 		{
-			name: "datapath requires doca-init", datapath: "doca", offload: "none",
-			docaInit: "FALSE", hwOffload: "true", want: errDOCASettings, wantKey: "doca-init",
+			name:      "datapath requires doca-init",
+			datapath:  "doca",
+			offload:   "none",
+			docaInit:  "FALSE",
+			hwOffload: "true",
+			want:      errDOCASettings,
+			wantKey:   "doca-init",
 		},
 		{
-			name: "offload requires hw-offload", datapath: "netdev", offload: "doca",
-			docaInit: "true", want: errDOCASettings, wantKey: "hw-offload",
+			name:     "offload requires hw-offload",
+			datapath: "netdev",
+			offload:  "doca",
+			docaInit: "true",
+			want:     errDOCASettings,
+			wantKey:  "hw-offload",
 		},
 		{
-			name: "Go-only required truth spelling fails", datapath: "doca", offload: "doca",
-			docaInit: "true", hwOffload: "t", want: errDOCASettings, wantKey: "hw-offload",
+			name:      "Go-only required truth spelling fails",
+			datapath:  "doca",
+			offload:   "doca",
+			docaInit:  "true",
+			hwOffload: "t",
+			want:      errDOCASettings,
+			wantKey:   "hw-offload",
 		},
 		{
-			name: "datapath requires a physical port", datapath: "doca", offload: "none",
-			docaInit: "true", hwOffload: "true", multiportErr: errPhysicalPortRequired,
-			want: errPhysicalPortRequired, wantCheck: true,
+			name:         "datapath requires a physical port",
+			datapath:     "doca",
+			offload:      "none",
+			docaInit:     "true",
+			hwOffload:    "true",
+			multiportErr: errPhysicalPortRequired,
+			want:         errPhysicalPortRequired,
+			wantCheck:    true,
 		},
 		{
-			name: "offload requires runtime multiport", datapath: "netdev", offload: "doca",
-			docaInit: "true", hwOffload: "true", multiportErr: errMultiportRuntime,
-			want: errMultiportRuntime, wantCheck: true,
+			name:         "offload requires runtime multiport",
+			datapath:     "netdev",
+			offload:      "doca",
+			docaInit:     "true",
+			hwOffload:    "true",
+			multiportErr: errMultiportRuntime,
+			want:         errMultiportRuntime,
+			wantCheck:    true,
 		},
 		{
-			name: "both selectors require runtime multiport", datapath: "doca", offload: "doca",
-			docaInit: "true", hwOffload: "true", multiportErr: errMultiportRuntime,
-			want: errMultiportRuntime, wantCheck: true,
+			name:         "both selectors require runtime multiport",
+			datapath:     "doca",
+			offload:      "doca",
+			docaInit:     "true",
+			hwOffload:    "true",
+			multiportErr: errMultiportRuntime,
+			want:         errMultiportRuntime,
+			wantCheck:    true,
 		},
 		{
-			name: "datapath requires runtime multiport", datapath: "doca", offload: "none",
-			docaInit: "true", hwOffload: "true", multiportErr: errMultiportRuntime,
-			want: errMultiportRuntime, wantCheck: true,
+			name:         "datapath requires runtime multiport",
+			datapath:     "doca",
+			offload:      "none",
+			docaInit:     "true",
+			hwOffload:    "true",
+			multiportErr: errMultiportRuntime,
+			want:         errMultiportRuntime,
+			wantCheck:    true,
 		},
 		{
-			name: "software skips DOCA requirements", datapath: "netdev", offload: "none",
-			udp: "true",
+			name:     "software skips DOCA requirements",
+			datapath: "netdev",
+			offload:  "none",
+			udp:      "true",
 		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			settings := make(map[string]string)
-			for key, value := range map[string]string{
-				udpKey: test.udp, "doca-init": test.docaInit, "hw-offload": test.hwOffload,
-			} {
-				if value != "" {
-					settings[key] = value
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				settings := make(map[string]string)
+
+				for key, value := range map[string]string{
+					udpKey:       test.udp,
+					"doca-init":  test.docaInit,
+					"hw-offload": test.hwOffload,
+				} {
+					if value != "" {
+						settings[key] = value
+					}
 				}
-			}
 
-			database := databaseClient{Client: readinessDatabase{settings: settings}}
-			config := ovsconfig.Config{DatapathType: test.datapath, Offload: test.offload}
-			checked := false
-			_, err := readSwitch(
-				t.Context(),
-				database,
-				config,
-				func(context.Context, []ovsconfig.Port) error {
-					checked = true
-					return test.multiportErr
-				},
-			)
-			if !errors.Is(err, test.want) {
-				t.Fatalf("switch readiness: got %v, want %v", err, test.want)
-			}
+				database := databaseClient{Client: readinessDatabase{settings: settings}}
+				config := ovsconfig.Config{DatapathType: test.datapath, Offload: test.offload}
+				checked := false
+				_, err := readSwitch(
+					t.Context(),
+					database,
+					config,
+					func(context.Context, []ovsconfig.Port) error {
+						checked = true
 
-			if test.wantKey != "" && !strings.Contains(err.Error(), test.wantKey+"=true") {
-				t.Errorf("switch readiness error does not identify %s: %v", test.wantKey, err)
-			}
+						return test.multiportErr
+					},
+				)
+				if !errors.Is(err, test.want) {
+					t.Fatalf("switch readiness: got %v, want %v", err, test.want)
+				}
 
-			if checked != test.wantCheck {
-				t.Errorf("called multiport check = %t, want %t", checked, test.wantCheck)
-			}
-		})
+				if test.wantKey != "" && !strings.Contains(err.Error(), test.wantKey+"=true") {
+					t.Errorf("switch readiness error does not identify %s: %v", test.wantKey, err)
+				}
+
+				if checked != test.wantCheck {
+					t.Errorf("called multiport check = %t, want %t", checked, test.wantCheck)
+				}
+			},
+		)
 	}
 }
