@@ -77,10 +77,12 @@ func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 
 	log = log.With("session", validated.Name)
 	fibConfig := FIBConfig{
-		Tables:         validated.Tables,
-		InternalIface:  validated.Interface,
-		Metric:         validated.RouteMetric,
-		ResolveNextHop: true,
+		Tables:              validated.Tables,
+		InternalIface:       validated.Interface,
+		Metric:              validated.RouteMetric,
+		ResolveNextHop:      true,
+		ProviderNextHops:    false,
+		ProtectedMainRoutes: nil,
 	}
 
 	return &Session{
