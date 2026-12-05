@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/gateway/installspec"
+	"goodkind.io/mwan/gateway/networkjson"
 )
 
 const (
@@ -105,6 +106,32 @@ func TestProviderRoleMatchesMwanInstall(t *testing.T) {
 				checkRoleMatchesInstall(t, provider, binary, role)
 			},
 		)
+	}
+}
+
+func TestProviderPreservesIPv6AddressMappings(t *testing.T) {
+	const instance = "../../../gateway/yang/instances/network-min.json"
+	document, err := os.ReadFile(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newNetworkServer(t)
+	state := server.mustReadNetwork(t, string(document))
+	canonical := text(t, state, "canonical_content")
+	loaded, err := networkjson.Decode([]byte(canonical))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wan := loaded.WAN["webpass"]
+	if wan.TranslationV6 == nil || wan.TranslationV6.NPT == nil {
+		t.Fatal("provider removed the webpass NPTv6 policy")
+	}
+	mappings := wan.TranslationV6.NPT.AddressMappings
+	if len(mappings) != 2 || mappings[0].Name != "service" ||
+		mappings[0].ExternalHost.String() != "::1" || mappings[0].Delivery != "local" ||
+		mappings[1].Name != "fixed-service" || mappings[1].ExternalAddress.String() != "2001:db8:beef:200::102" ||
+		mappings[1].Delivery != "routed" {
+		t.Fatalf("provider IPv6 address mappings = %+v", mappings)
 	}
 }
 
