@@ -1,8 +1,6 @@
 package bgpsessions
 
-// BGP advertisements normally follow the connection's IPv6 forwarding
-// readiness. On OVS gateways, the session can advertise without a Linux
-// forwarding readiness verdict.
+// Each session advertises its configured IPv6 prefixes when its provider can forward IPv6 packets.
 
 import (
 	"context"
@@ -70,7 +68,7 @@ func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 			continue
 		}
 
-		eligible := m.cfg.OVSDataplane || ipv6Ready(snapshot, entry.cfg.Key())
+		eligible := ipv6Ready(snapshot, entry.cfg.Key())
 
 		backupActive := make(map[netip.Prefix]bool, len(entry.cfg.BackupFor))
 		for prefix, connections := range entry.cfg.BackupFor {

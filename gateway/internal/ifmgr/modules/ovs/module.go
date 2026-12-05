@@ -41,8 +41,12 @@ type module struct {
 	ifmgr.BaseModule
 
 	load      Loader
+	setup     func(context.Context, ovsconfig.Config, map[string]wanstate.MemberHealth) error
 	clock     clock.Clock
 	lastError error
+	monitor   *switchMonitor
+	after     func(time.Duration) <-chan time.Time
+	listen    func(monitorTarget, context.Context, func()) error
 }
 
 func newModule(settings ifmgr.ModuleConfig) (*module, error) {
@@ -62,8 +66,12 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	return &module{
 		BaseModule: ifmgr.NewBaseModule(moduleName),
 		load:       load,
+		setup:      Setup,
 		clock:      clock.Real{},
 		lastError:  nil,
+		monitor:    nil,
+		after:      time.After,
+		listen:     monitorTarget.listen,
 	}, nil
 }
 
@@ -83,33 +91,14 @@ func (m *module) Init(_ context.Context, env *ifmgr.Env) error {
 }
 
 func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
-	m.Lock()
-	defer m.Unlock()
-
 	settings, err := m.load()
-	var health map[string]wanstate.MemberHealth
-
 	if err == nil {
-		var snapshot wanstate.Snapshot
-		bind := hasLeaseValues(settings.OpenFlow)
-		if m.Env.LiveState != nil && (bind || hasConditions(settings)) {
-			snapshot = m.Env.LiveState.Snapshot()
-			health = snapshot.Health
-		}
-
-		if bind {
-			values := leaseValues{connections: snapshot.Connections, now: m.clock.Now()}
-			var rules ovsconfig.OpenFlowConfig
-			rules, err = values.openFlow(ctx, *settings.OpenFlow)
-			settings.OpenFlow = &rules
-		}
-
-		if err == nil {
-			err = Setup(ctx, settings, health)
-		}
+		err = m.apply(ctx, settings)
 	}
 
+	m.Lock()
 	m.lastError = err
+	m.Unlock()
 	if err != nil {
 		log.ErrorContext(ctx, "OVS reconciliation failed", "err", err)
 
@@ -187,4 +176,42 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 		m.Env.Iface,
 		"OVS configuration recovered",
 	)
+}
+
+func (m *module) apply(ctx context.Context, settings ovsconfig.Config) error {
+	monitor := m.configureMonitor(ctx, settings)
+	var snapshot wanstate.Snapshot
+	if m.Env.LiveState != nil {
+		snapshot = m.Env.LiveState.Snapshot()
+	}
+
+	if monitor == nil {
+		return m.setup(ctx, settings, snapshot.Health)
+	}
+
+	generation, disconnected := monitor.begin()
+	if disconnected {
+		if m.Env.RequestReconcile != nil {
+			m.Env.RequestReconcile("reapply OpenFlow after switch loss")
+		}
+
+		return errMonitorDisconnected
+	}
+
+	if hasLeaseValues(settings.OpenFlow) {
+		values := leaseValues{connections: snapshot.Connections, now: m.clock.Now()}
+		rules, err := values.openFlow(ctx, *settings.OpenFlow)
+		if err != nil {
+			monitor.finish(generation, nil, false)
+
+			return err
+		}
+
+		settings.OpenFlow = &rules
+	}
+
+	err := m.setup(ctx, settings, snapshot.Health)
+	monitor.finish(generation, snapshot.Health, err == nil)
+
+	return err
 }
