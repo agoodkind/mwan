@@ -64,7 +64,8 @@ func TestReconcileLeaseOperands(t *testing.T) {
 						{
 							ID: 1,
 							Actions: []ovsconfig.Action{
-								{Name: "set_field", Argument: "${dhcpv4:uplink}->ip_src"},
+								{ID: 1, Name: "set_field", Argument: "${dhcpv4:uplink}->ip_src"},
+								{ID: 2, Name: "output", Argument: "LOCAL"},
 							},
 						},
 						{ID: 2, Actions: []ovsconfig.Action{{Name: "drop"}}},
