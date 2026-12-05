@@ -1,6 +1,7 @@
 package networkjson
 
-// Connection compilation checks dependencies across interfaces. For example, a VLAN needs its parent interface:
+// Connection compilation checks dependencies across interfaces before either
+// dataplane uses them. For example, a VLAN needs its parent interface:
 //
 //	wan.20 (VLAN) -> wan (parent)
 
@@ -228,7 +229,7 @@ func validateNetworkdVLANParents(
 }
 
 func validateRequiredRoles(indexes map[string]int, internal string, firewall *firewallWire) error {
-	if _, ok := indexes[internal]; !ok {
+	if _, ok := indexes[internal]; internal != "" && !ok {
 		slog.Error(
 			"networkjson: internal interface failed validation",
 			"interface",

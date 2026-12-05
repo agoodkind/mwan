@@ -14,6 +14,7 @@ import (
 //
 //	loaded.Apply(&cfg)
 func (c *Config) Apply(cfg *config.Config) {
+	cfg.IfMgr.OVSDataplane = c.OVS != nil
 	cfg.IfMgr.Firewall = c.Firewall
 	cfg.IfMgr.PinnedConnectionID = c.PinnedConnectionID
 	cfg.IfMgr.InternalPrefix = c.InternalPrefix
