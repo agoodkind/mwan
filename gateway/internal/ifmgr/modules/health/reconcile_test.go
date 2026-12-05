@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -82,4 +83,50 @@ func TestReconcileRequestReadsCommittedConnectionHealth(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInitPublishesPendingWANHealth(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			wans := []WAN{
+				{WANRef: ifmgr.WANRef{ID: "first", Iface: "eth0"}},
+				{WANRef: ifmgr.WANRef{ID: "second", Iface: "eth1"}},
+			}
+			module, err := New(Config{
+				StateFile: filepath.Join(t.TempDir(), "health.state"),
+				WANs:      wans,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			store := wanstate.New()
+			if err := module.Init(
+				ctx,
+				&ifmgr.Env{Log: slog.New(slog.DiscardHandler), LiveState: store},
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			members := store.Snapshot().Health
+
+			for _, wan := range wans {
+				member, found := members[wan.Key()]
+				if !found || member.Verdict != wanstate.HealthUnknown ||
+					member.V4Verdict != wanstate.HealthUnknown ||
+					member.V6Verdict != wanstate.HealthUnknown {
+					t.Fatalf(
+						"health after Init for %s: present=%t, member=%+v",
+						wan.ID,
+						found,
+						member,
+					)
+				}
+			}
+		},
+	)
 }
