@@ -164,14 +164,16 @@ func (target monitorTarget) listen(ctx context.Context, connected func()) error 
 	defer stop()
 	deadline, _ := setup.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
-		slog.ErrorContext(
-			ctx,
-			"OpenFlow monitor deadline failed",
-			"socket",
-			target.socket,
-			"err",
-			err,
-		)
+		if !canceledOpenFlowIO(ctx, err) {
+			slog.ErrorContext(
+				ctx,
+				"OpenFlow monitor deadline failed",
+				"socket",
+				target.socket,
+				"err",
+				err,
+			)
+		}
 
 		return fmt.Errorf("set OpenFlow monitor handshake deadline: %w", err)
 	}
@@ -182,14 +184,16 @@ func (target monitorTarget) listen(ctx context.Context, connected func()) error 
 
 	cancel()
 	if err := conn.SetDeadline(time.Time{}); err != nil {
-		slog.ErrorContext(
-			ctx,
-			"OpenFlow monitor deadline failed",
-			"socket",
-			target.socket,
-			"err",
-			err,
-		)
+		if !canceledOpenFlowIO(ctx, err) {
+			slog.ErrorContext(
+				ctx,
+				"OpenFlow monitor deadline failed",
+				"socket",
+				target.socket,
+				"err",
+				err,
+			)
+		}
 
 		return fmt.Errorf("clear OpenFlow monitor handshake deadline: %w", err)
 	}
