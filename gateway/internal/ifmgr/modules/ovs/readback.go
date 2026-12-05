@@ -399,7 +399,7 @@ func readDescriptions(
 	}
 
 	for {
-		frame, err := receiveOpenFlow(ctx, conn, openflow15.Type_MultiPartReply, request.Xid)
+		frame, err := receiveOpenFlow(ctx, conn, openflow15.Type_MultiPartReply, request.Xid, nil)
 		if err != nil {
 			return err
 		}
