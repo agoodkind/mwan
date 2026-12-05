@@ -1,11 +1,12 @@
 package networkjson
 
 // WANCONFIG supplies the inputs for the gateway firewall. When it selects OVS,
-// the host keeps management and local protocol permits, including a permit
-// for packets from a configured 6in4 tunnel peer.
+// the host keeps management and local protocol permits, including permits
+// for packets from configured Linux tunnel peers.
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -15,6 +16,11 @@ import (
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
+)
+
+var (
+	errVXLANPermitPort      = errors.New("VXLAN firewall permit requires a destination UDP port")
+	errTunnelPermitProtocol = errors.New("firewall does not support tunnel protocol")
 )
 
 type firewallWire struct {
@@ -139,6 +145,7 @@ func buildBaseline(
 		ManagementServices:  services,
 		InternalInterface:   internalInterface,
 		ProviderInterfaces:  nil,
+		KnownInterfaces:     declared,
 		LocalPermits:        nil,
 	}
 	seen := make(map[string]bool)
@@ -297,11 +304,13 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		return none, err
 	}
 
-	if loaded.OVS != nil {
-		for _, tunnel := range tunnelLinks(loaded.Connections) {
-			baseline.LocalPermits = append(baseline.LocalPermits, tunnelPermit(tunnel))
-		}
+	permits, err := buildTunnelPermits(loaded.Connections, loaded.OVS == nil)
+	if err != nil {
+		return none, err
+	}
 
+	baseline.LocalPermits = append(baseline.LocalPermits, permits...)
+	if loaded.OVS != nil {
 		none.Enabled = true
 		none.HostBaseline = &baseline
 
@@ -332,13 +341,10 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 	cfg.InternalNetworkIPv4 = network
 	cfg.ManagementInterface = baseline.ManagementInterface
 	cfg.ManagementServices = baseline.ManagementServices
+	cfg.KnownInterfaces = baseline.KnownInterfaces
 	cfg.LocalPermits = baseline.LocalPermits
 	cfg.PinnedSetV4Name = group.Firewall.PinnedSetV4Name
 	cfg.PinnedSetV6Name = group.Firewall.PinnedSetV6Name
-
-	for _, entry := range doc.Interfaces.Interface {
-		cfg.KnownInterfaces = append(cfg.KnownInterfaces, entry.Name)
-	}
 
 	if err := populateFirewallProviders(&cfg, doc, loaded, group.Firewall); err != nil {
 		return none, err
@@ -433,10 +439,6 @@ func populateFirewallProviders(
 				IPv6:              true,
 			},
 		)
-		if tunnel != nil {
-			cfg.LocalPermits = append(cfg.LocalPermits, tunnelPermit(tunnel))
-		}
-
 		if pinned {
 			cfg.PinnedProvider = wan.Iface
 			matches++
@@ -464,11 +466,78 @@ func tunnelLinks(connections []interfaceintent.Connection) map[string]*interface
 	return tunnels
 }
 
-func tunnelPermit(tunnel *interfaceintent.Tunnel) firewall.TransportPermit {
-	permit := newPermit(tunnel.Underlay, firewall.IPv4, firewall.ProtocolIPv6InIPv4, 0, 0)
-	permit.Source = netip.PrefixFrom(tunnel.Remote, tunnel.Remote.BitLen())
+func buildTunnelPermits(
+	connections []interfaceintent.Connection,
+	providerOnly bool,
+) ([]firewall.TransportPermit, error) {
+	var permits []firewall.TransportPermit
 
-	return permit
+	for _, connection := range connections {
+		if connection.Link == nil || connection.Link.Tunnel == nil {
+			continue
+		}
+
+		if providerOnly && connection.Roles&interfaceintent.RoleProvider == 0 {
+			continue
+		}
+
+		permit, err := tunnelPermit(connection.Name, connection.Link.Tunnel)
+		if err != nil {
+			return nil, err
+		}
+
+		permits = append(permits, permit)
+	}
+
+	return permits, nil
+}
+
+func tunnelPermit(name string, tunnel *interfaceintent.Tunnel) (firewall.TransportPermit, error) {
+	var protocol string
+	var port uint16
+
+	switch tunnel.Protocol {
+	case interfaceintent.TunnelProtocol6in4:
+		protocol = firewall.ProtocolIPv6InIPv4
+	case interfaceintent.TunnelProtocolVXLAN:
+		if tunnel.VXLAN == nil || tunnel.VXLAN.DestinationPort == 0 {
+			slog.Warn("invalid VXLAN firewall permit", "interface", name, "err", errVXLANPermitPort)
+
+			return firewall.TransportPermit{}, fmt.Errorf(
+				"interface %s: %w",
+				name,
+				errVXLANPermitPort,
+			)
+		}
+
+		protocol = "udp"
+		port = tunnel.VXLAN.DestinationPort
+	default:
+		slog.Warn(
+			"invalid tunnel firewall permit",
+			"interface",
+			name,
+			"protocol",
+			tunnel.Protocol,
+			"err",
+			errTunnelPermitProtocol,
+		)
+
+		return firewall.TransportPermit{}, fmt.Errorf(
+			"interface %s: %w %q",
+			name,
+			errTunnelPermitProtocol,
+			tunnel.Protocol,
+		)
+	}
+
+	permit := newPermit(tunnel.Underlay, firewall.IPv4, protocol, 0, port)
+	permit.Source = netip.PrefixFrom(tunnel.Remote, tunnel.Remote.BitLen())
+	if tunnel.Local.IsValid() {
+		permit.Destination = netip.PrefixFrom(tunnel.Local, tunnel.Local.BitLen())
+	}
+
+	return permit, nil
 }
 
 func populateFirewallPins(cfg *firewall.Config, wire *firewallWire, opnsenseEdgeV6 string) error {
