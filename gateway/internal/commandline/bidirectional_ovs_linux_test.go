@@ -36,21 +36,22 @@ type packetTuple struct {
 
 func (p packetTuple) reply() packetTuple { return packetTuple{p.destination, p.source} }
 
-func sendReceiveUDP(
-	t *testing.T,
-	sender int,
-	receiver int,
-	packet packetTuple,
-	payload string,
-) packetTuple {
+func (p packetTuple) ethernetType() layers.EthernetType {
+	if p.source.Addr().Is4() {
+		return layers.EthernetTypeIPv4
+	}
+	return layers.EthernetTypeIPv6
+}
+
+func sendOVSUDP(t *testing.T, sender int, packet packetTuple, payload string) {
 	t.Helper()
-	family := layers.EthernetTypeIPv4
+	family := packet.ethernetType()
 	src, dst := packet.source.Addr().AsSlice(), packet.destination.Addr().AsSlice()
 	var network interface {
 		gopacket.NetworkLayer
 		gopacket.SerializableLayer
 	}
-	if packet.source.Addr().Is4() {
+	if family == layers.EthernetTypeIPv4 {
 		network = &layers.IPv4{
 			Version:  4,
 			TTL:      64,
@@ -59,7 +60,6 @@ func sendReceiveUDP(
 			DstIP:    dst,
 		}
 	} else {
-		family = layers.EthernetTypeIPv6
 		network = &layers.IPv6{
 			Version:    6,
 			HopLimit:   64,
@@ -69,7 +69,6 @@ func sendReceiveUDP(
 		}
 	}
 	send := ovsPacketSocket(t, sender, uint16(family))
-	receive := ovsPacketSocket(t, receiver, uint16(family))
 	ethernet := &layers.Ethernet{
 		SrcMAC:       net.HardwareAddr{2, 0, 0, 0, 0, 1},
 		DstMAC:       net.HardwareAddr{2, 0, 0, 0, 0, 2},
@@ -101,34 +100,54 @@ func sendReceiveUDP(
 	if err := unix.Sendto(send, data.Bytes(), 0, target); err != nil {
 		t.Fatal(err)
 	}
-	poll := []unix.PollFd{{Fd: int32(receive), Events: unix.POLLIN}}
+}
+
+func readOVSUDPTuple(t *testing.T, socket int, marker []byte) (packetTuple, bool) {
+	t.Helper()
 	var buffer [2048]byte
+	length, _, err := unix.Recvfrom(socket, buffer[:], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := gopacket.NewPacket(buffer[:length], layers.LayerTypeEthernet, gopacket.Default)
+	transport, ok := frame.TransportLayer().(*layers.UDP)
+	if !ok || !bytes.Equal(transport.Payload, marker) {
+		return packetTuple{}, false
+	}
+	ips := frame.NetworkLayer().NetworkFlow()
+	source, ok := netip.AddrFromSlice(ips.Src().Raw())
+	if !ok {
+		t.Fatalf("invalid captured source %v", ips.Src())
+	}
+	destination, ok := netip.AddrFromSlice(ips.Dst().Raw())
+	if !ok {
+		t.Fatalf("invalid captured destination %v", ips.Dst())
+	}
+	return packetTuple{
+		netip.AddrPortFrom(source.Unmap(), uint16(transport.SrcPort)),
+		netip.AddrPortFrom(destination.Unmap(), uint16(transport.DstPort)),
+	}, true
+}
+
+func sendReceiveUDP(
+	t *testing.T,
+	sender int,
+	receiver int,
+	packet packetTuple,
+	payload string,
+) packetTuple {
+	t.Helper()
+	receive := ovsPacketSocket(t, receiver, uint16(packet.ethernetType()))
+	sendOVSUDP(t, sender, packet, payload)
+	poll := []unix.PollFd{{Fd: int32(receive), Events: unix.POLLIN}}
+	marker := []byte(payload)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if pollOVSPackets(t, poll, 100) == 0 {
 			continue
 		}
-		length, _, err := unix.Recvfrom(receive, buffer[:], 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		frame := gopacket.NewPacket(buffer[:length], layers.LayerTypeEthernet, gopacket.Default)
-		transport, ok := frame.TransportLayer().(*layers.UDP)
-		if !ok || !bytes.Equal(transport.Payload, []byte(payload)) {
-			continue
-		}
-		ips := frame.NetworkLayer().NetworkFlow()
-		source, ok := netip.AddrFromSlice(ips.Src().Raw())
-		if !ok {
-			t.Fatalf("invalid captured source %v", ips.Src())
-		}
-		destination, ok := netip.AddrFromSlice(ips.Dst().Raw())
-		if !ok {
-			t.Fatalf("invalid captured destination %v", ips.Dst())
-		}
-		return packetTuple{
-			netip.AddrPortFrom(source.Unmap(), uint16(transport.SrcPort)),
-			netip.AddrPortFrom(destination.Unmap(), uint16(transport.DstPort)),
+		if tuple, ok := readOVSUDPTuple(t, receive, marker); ok {
+			return tuple
 		}
 	}
 	t.Fatalf(
