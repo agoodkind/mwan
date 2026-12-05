@@ -26,3 +26,5 @@ const char *mwan_validate_flow(const uint8_t *wire);
 void mwan_string_free(char *);
 
 struct mwan_wire mwan_inspect(const uint8_t *, size_t, int actions, uint8_t *tables);
+const char *mwan_find_group(const uint8_t *, size_t, const uint32_t *groups,
+                            size_t group_count, uint32_t *match);
