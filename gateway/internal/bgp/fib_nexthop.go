@@ -85,12 +85,16 @@ func (f *FIB) installedCounts(ctx context.Context) (map[string]int, error) {
 			}
 
 			for _, route := range routes {
-				if route.Dev != f.cfg.InternalIface || route.Metric != int(f.cfg.Metric) {
+				if route.Dev != f.cfg.InternalIface || route.Metric != f.kernelMetric(family) {
 					continue
 				}
 
 				if route.Dest == listedDefaultRoute {
 					route.Dest = defaultPrefix(family)
+				}
+
+				if f.protectedMainRoute(tableID, family, route.Dest, route.Metric) {
+					continue
 				}
 
 				counts[route.Dest]++
@@ -113,6 +117,10 @@ func (f *FIB) Refresh(ctx context.Context) (map[netip.Prefix]error, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rejected := make(map[netip.Prefix]error)
+	if f.cfg.ProviderNextHops {
+		return rejected, f.refreshProviderPaths(ctx)
+	}
+
 	if !f.cfg.ResolveNextHop || len(f.desired) == 0 {
 		return rejected, nil
 	}
@@ -153,7 +161,7 @@ func (f *FIB) Refresh(ctx context.Context) (map[netip.Prefix]error, error) {
 			"tables",
 			installed[key],
 		)
-		installErr := f.installGateway(ctx, prefix, desired.nextHop, gateway)
+		installErr := f.installGateway(ctx, prefix, gateway)
 		if installErr != nil && kernelRejected(installErr) {
 			rejected[prefix] = installErr
 		} else if installErr != nil {
