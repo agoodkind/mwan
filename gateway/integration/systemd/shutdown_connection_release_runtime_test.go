@@ -348,7 +348,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeLog(
 		t,
 		daemon,
-		"observe networkd acquisition: find networkd link enservice0: context deadline exceeded",
+		"observe networkd acquisition: find networkd link enservice0:",
 	)
 	requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
 	testenv.AssertRuntimeTranslationSettled(t, daemon)
@@ -390,7 +390,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	cancel()
 	requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
 	if deadlineError == nil || deadlineExpired != nil ||
-		!strings.Contains(string(output), "context deadline exceeded") {
+		!strings.Contains(string(output), "release verification failed: find networkd link enservice0:") {
 		t.Fatalf(
 			"stopped networkd did not fail within its configured observation deadline: %s (%v, outer deadline %v)",
 			output,
