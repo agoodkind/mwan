@@ -41,7 +41,8 @@ func TestReconcileLeaseOperands(t *testing.T) {
 		Socket:        socket,
 		TimeoutMillis: 5000,
 		OpenFlow: &ovsconfig.OpenFlowConfig{
-			Socket: bridge,
+			UpdateTimeoutMillis: 2500,
+			Socket:              bridge,
 			Flows: []ovsconfig.Flow{
 				{
 					Name:     "delegation",

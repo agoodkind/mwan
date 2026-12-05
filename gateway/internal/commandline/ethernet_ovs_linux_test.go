@@ -432,6 +432,11 @@ func startOVSPacketService(
 ) ovsPacketService {
 	t.Helper()
 
+	return launchOVSPacketService(t, networkPath, writeOVSPacketConfig(t, iface, interval, ""))
+}
+
+func writeOVSPacketConfig(t *testing.T, iface string, interval time.Duration, extra string) string {
+	t.Helper()
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
@@ -456,11 +461,11 @@ state_file = %q
 		filepath.Join(root, "policy.json"),
 		filepath.Join(root, "health.state"),
 	)
-	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(configuration+extra), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	return launchOVSPacketService(t, networkPath, configPath)
+	return configPath
 }
 
 func launchOVSPacketService(t *testing.T, networkPath, configPath string) ovsPacketService {

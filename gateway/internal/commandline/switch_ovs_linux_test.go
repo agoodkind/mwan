@@ -2,12 +2,12 @@
 
 package commandline_test
 
-// This test restarts OVS in a private Linux network namespace while mwan keeps
-// running. Before the restart, probes select WAN B. While OVS is down, the test
-// reverses probe availability. After restart, mwan installs rules that send
-// traffic to WAN A. A foreign flow disappears when the switch restarts.
+// The WAN daemon must withdraw readiness when ovs-vswitchd exits and restore
+// forwarding when it restarts. OVSDB, the daemon, and WAN health stay active
+// throughout the test. A foreign rule distinguishes a restart from retained state.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +17,8 @@ import (
 
 	"github.com/gopacket/gopacket/layers"
 	"github.com/vishvananda/netlink"
+
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 )
 
 func TestOVSRestartRecovery(t *testing.T) {
@@ -55,22 +57,30 @@ func TestOVSRestartRecovery(t *testing.T) {
 		return string(output)
 	}
 	run("ovsdb-tool", "create", db, "/usr/share/openvswitch/vswitch.ovsschema")
-	start := func() func() {
-		stopDB := startOVSTestDaemon(t, dir, "ovsdb-server", "--remote=punix:"+socket, db)
-		run("ovs-vsctl", "--retry", "--timeout=5", "--db=unix:"+socket, "--no-wait", "init")
-		stopSwitch := startOVSTestDaemon(t, dir, "ovs-vswitchd", "unix:"+socket)
-		return func() {
-			stopSwitch()
-			stopDB()
-		}
+	stopDB := startOVSTestDaemon(t, dir, "ovsdb-server", "--remote=punix:"+socket, db)
+	run("ovs-vsctl", "--retry", "--timeout=5", "--db=unix:"+socket, "--no-wait", "init")
+	startSwitch := func() func() {
+		return startOVSTestDaemon(t, dir, "ovs-vswitchd", "unix:"+socket)
 	}
-	stop := start()
+	stopSwitch := startSwitch()
 	changeOVSBlockedProbe(t, "add", firstTarget)
-	service := startOVSPacketService(t, path, "hc-in", 100*time.Millisecond)
+	readiness := filepath.Join(dir, "ready.sock")
+	extra := fmt.Sprintf(
+		`[bgp]
+enabled = true
+[bgp.forwarding_readiness]
+socket_path = %q
+poll_interval_milliseconds = 100
+read_timeout_milliseconds = 500
+`,
+		readiness,
+	)
+	service := launchOVSPacketService(t, path, writeOVSPacketConfig(t, "hc-in", time.Hour, extra))
 	state := filepath.Join(filepath.Dir(service.config), "health.state")
 	before := [2]bool{false, true}
 	waitForOVSHealth(t, bridge, before)
 	checkOVSProbeState(t, state, "unhealthy", "healthy")
+	waitForOVSReadiness(t, readiness, true)
 	checkOVSHealthPackets(
 		t,
 		input,
@@ -100,13 +110,12 @@ func TestOVSRestartRecovery(t *testing.T) {
 	if !hasForeignFlow() {
 		t.Fatal("OVS did not install the independent flow before restart")
 	}
-	stop()
-	changeOVSBlockedProbe(t, "add", secondTarget)
-	changeOVSBlockedProbe(t, "delete", firstTarget)
-	checkOVSProbeState(t, state, "healthy", "unhealthy")
-	stop = start()
-	after := [2]bool{true, false}
-	waitForOVSHealth(t, bridge, after)
+	stopSwitch()
+	waitForOVSReadiness(t, readiness, false)
+	stopSwitch = startSwitch()
+	waitForOVSReadiness(t, readiness, true)
+	checkOVSProbeState(t, state, "unhealthy", "healthy")
+	waitForOVSHealth(t, bridge, before)
 	if hasForeignFlow() {
 		t.Fatal("OVS retained the independent flow after restart")
 	}
@@ -116,7 +125,7 @@ func TestOVSRestartRecovery(t *testing.T) {
 		outputs,
 		layers.EthernetTypeIPv4,
 		23000,
-		after,
+		before,
 		"after OVS restart",
 	)
 	checkOVSHealthPackets(
@@ -125,11 +134,65 @@ func TestOVSRestartRecovery(t *testing.T) {
 		outputs,
 		layers.EthernetTypeIPv6,
 		24000,
-		after,
+		before,
 		"after OVS restart",
 	)
+	stopSwitch()
+	stopDB()
+	changeOVSBlockedProbe(t, "add", secondTarget)
+	changeOVSBlockedProbe(t, "delete", firstTarget)
+	checkOVSProbeState(t, state, "healthy", "unhealthy")
+	stopDB = startOVSTestDaemon(t, dir, "ovsdb-server", "--remote=punix:"+socket, db)
+	run("ovs-vsctl", "--retry", "--timeout=5", "--db=unix:"+socket, "--no-wait", "init")
+	stopSwitch = startSwitch()
+	after := [2]bool{true, false}
+	waitForOVSHealth(t, bridge, after)
+	checkOVSHealthPackets(
+		t,
+		input,
+		outputs,
+		layers.EthernetTypeIPv4,
+		25000,
+		after,
+		"after OVSDB and switch restart",
+	)
+	checkOVSHealthPackets(
+		t,
+		input,
+		outputs,
+		layers.EthernetTypeIPv6,
+		26000,
+		after,
+		"after OVSDB and switch restart",
+	)
 	service.stop()
-	stop()
+	stopSwitch()
+	stopDB()
+}
+
+func waitForOVSReadiness(t *testing.T, socket string, ready bool) {
+	t.Helper()
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		state, err := forwardingready.Read(t.Context(), socket, 500*time.Millisecond)
+		if err == nil && state.IPv4 == ready && !state.IPv6 {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf(
+				"readiness IPv4=%t IPv6=%t error=%v, want %t/false",
+				state.IPv4,
+				state.IPv6,
+				err,
+				ready,
+			)
+		case <-poll.C:
+		}
+	}
 }
 
 func startOVSTestDaemon(t *testing.T, dir, name string, args ...string) func() {

@@ -5,6 +5,7 @@
       {
         "name": "hc-a", "type": "iana-if-type:other",
         "goodkind-mwan-steering:link-files": "hand-authored",
+        "ietf-ip:ipv4": {"enabled": true},
         "goodkind-mwan-steering:connection-id": "wan-a",
         "goodkind-mwan-steering:wan": {
           "name": "provider-a",
@@ -18,6 +19,7 @@
       {
         "name": "hc-b", "type": "iana-if-type:other",
         "goodkind-mwan-steering:link-files": "hand-authored",
+        "ietf-ip:ipv4": {"enabled": true},
         "goodkind-mwan-steering:connection-id": "wan-b",
         "goodkind-mwan-steering:wan": {
           "name": "provider-b",
@@ -51,6 +53,7 @@
         {"name": "hc-b", "type": "system"}
       ],
       "openflow": {
+        "update-timeout-millis": 2500,
         "socket": "/run/openvswitch/br-hc.mgmt",
         "group": [{
           "id": 7, "type": "select",
