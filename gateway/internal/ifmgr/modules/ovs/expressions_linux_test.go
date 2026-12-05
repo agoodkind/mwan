@@ -48,6 +48,16 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 	}{
 		{"missing IPv4 protocol", []ovsconfig.Match{destination}, "nw_dst"},
 		{
+			"transport alias without transport protocol",
+			[]ovsconfig.Match{{Field: "ip"}, {Field: "tp_dst", Value: "8053"}},
+			"tp_dst",
+		},
+		{
+			"transport alias without IP version",
+			[]ovsconfig.Match{{Field: "nw_proto", Value: "17"}, {Field: "tp_src", Value: "8053"}},
+			"nw_proto",
+		},
+		{
 			"incompatible transport",
 			[]ovsconfig.Match{
 				{Field: "udp"},
@@ -110,6 +120,56 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 	}
 }
 
+func TestFlowTransportPortAliases(t *testing.T) {
+	for _, test := range []struct {
+		protocol string
+		source   string
+		target   string
+	}{
+		{"udp", "udp_src", "udp_dst"},
+		{"udp6", "udp_src", "udp_dst"},
+		{"sctp", "sctp_src", "sctp_dst"},
+	} {
+		t.Run(test.protocol, func(t *testing.T) {
+			canonical := ovsconfig.Flow{
+				Name: "transport",
+				Match: []ovsconfig.Match{
+					{Field: test.protocol},
+					{Field: test.source, Value: "8053"},
+					{Field: test.target, Value: "8054"},
+				},
+			}
+			aliases := canonical
+			aliases.Match = []ovsconfig.Match{
+				{Field: test.protocol},
+				{Field: "tp_src", Value: "8053"},
+				{Field: "tp_dst", Value: "8054"},
+			}
+
+			expected, err := marshalFlow(t.Context(), canonical, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := marshalFlow(t.Context(), aliases, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedWire, err := expected.MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			actualWire, err := actual.MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:]) {
+				t.Fatalf("transport aliases encoded match %x, want %x",
+					actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:])
+			}
+		})
+	}
+}
+
 func TestBucketActionSet(t *testing.T) {
 	ct := ovsconfig.Action{ID: 1, Name: "ct", Argument: "commit,nat(src=192.0.2.1)"}
 	output := ovsconfig.Action{ID: 2, Name: "output", Argument: "wan0"}
@@ -147,6 +207,7 @@ func TestBucketActionSet(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+
 				if got := len(compiled.Buckets[0].Actions); got != len(test.actions) {
 					t.Fatalf("compileGroup encoded %d actions, want %d", got, len(test.actions))
 				}
