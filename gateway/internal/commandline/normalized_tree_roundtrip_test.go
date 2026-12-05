@@ -1,5 +1,9 @@
 package commandline
 
+// This test loads each bundled network document and generates the values
+// that the gateway would publish. It compares the input and published
+// values by YANG list key and allows fields that the gateway derives.
+
 import (
 	"bytes"
 	"encoding/json"
@@ -22,6 +26,7 @@ const networkInstanceGlob = "../../yang/instances/*.json"
 // Use each YANG list's key in the flattened path. Reject lists without a known key.
 var networkListKeys = map[string][]string{
 	"interface":          {"name"},
+	"options":            {"name"},
 	"static-mapping":     {"external"},
 	"address":            {"ip"},
 	"forwarding-address": {"address"},
