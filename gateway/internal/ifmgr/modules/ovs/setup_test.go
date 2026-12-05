@@ -9,10 +9,12 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/ovn-kubernetes/libovsdb/client"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
 
@@ -54,9 +56,25 @@ func TestSetupWithOVS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var bridges []bridgeRow
-	if err := db.List(ctx, &bridges); err != nil || len(bridges) != 0 {
-		t.Fatalf("rejected configuration created bridges %v: %v", bridges, err)
+	bridge := bridgeRow{Name: settings.Bridge}
+	if err := db.Get(ctx, &bridge); !errors.Is(err, client.ErrNotFound) {
+		t.Fatalf(
+			"bridge %q lookup after rejected setup returned %v, want %v",
+			bridge.Name,
+			err,
+			client.ErrNotFound,
+		)
+	}
+	for _, port := range settings.Ports {
+		row := portRow{Name: port.Name}
+		if err := db.Get(ctx, &row); !errors.Is(err, client.ErrNotFound) {
+			t.Fatalf(
+				"port %q lookup after rejected setup returned %v, want %v",
+				port.Name,
+				err,
+				client.ErrNotFound,
+			)
+		}
 	}
 
 	root, err := readSwitch(ctx, db, settings, requireMultiport)

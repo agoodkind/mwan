@@ -14,5 +14,6 @@ ovs-vsctl --db="unix:$MWAN_TEST_OVS_SOCKET" --no-wait init
 ovs-vswitchd --detach --pidfile "unix:$MWAN_TEST_OVS_SOCKET"
 
 go test -tags ovs -count=1 -v -exec 'unshare --net' -run '^TestOVSRestartRecovery$' ./internal/commandline
-go test -tags ovs -count=1 -v ./internal/ifmgr/modules/ovs
-go test -tags ovs -count=1 -v -run '^TestOVS(RuleUpdateMovesPackets|HealthConditions|Readable.*)$' ./internal/commandline
+
+# Packages share the database and can change switch settings.
+go test -tags ovs -count=1 -p 1 -v -skip '^TestOVSRestartRecovery$' ./...
