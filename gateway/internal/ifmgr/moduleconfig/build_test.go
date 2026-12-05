@@ -582,16 +582,18 @@ func TestBuildSteeringConfig(t *testing.T) {
 		HealthStateFile: "/var/run/mwan-health.state",
 		Members: []steering.Member{
 			{
-				WANRef: ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
-				Mark:   1,
-				Tier:   0,
-				Weight: 1,
+				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				Mark:          1,
+				Tier:          0,
+				Weight:        1,
+				TranslationV6: ifmgrCfg.WAN["att"].TranslationV6,
 			},
 			{
-				WANRef: ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
-				Mark:   2,
-				Tier:   1,
-				Weight: 3,
+				WANRef:        ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				Mark:          2,
+				Tier:          1,
+				Weight:        3,
+				TranslationV6: ifmgrCfg.WAN["webpass"].TranslationV6,
 			},
 		},
 	}

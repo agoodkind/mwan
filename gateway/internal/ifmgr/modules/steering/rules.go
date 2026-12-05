@@ -63,13 +63,18 @@ type steerRule struct {
 	// DropIface selects a provider egress guard. The guard accepts every
 	// family-eligible mark because a priority-50 fallback rule precedes the
 	// fwmark policy rules.
-	DropIface    string
-	AllowedMarks []uint32
+	DropIface     string
+	AllowedMarks  []uint32
+	ReturnTraffic returnTrafficMatch
 }
 
 // String renders one rule the way the ruleset file wrote its equivalent, for
 // error messages and debug logging.
 func (r steerRule) String() string {
+	if r.ReturnTraffic != 0 {
+		return "iif " + r.IifName + " oif outside " + r.DropIface + " drop translated IPv6 traffic"
+	}
+
 	if r.DropIface != "" {
 		marks := make([]string, 0, len(r.AllowedMarks))
 		for _, mark := range r.AllowedMarks {
@@ -132,13 +137,14 @@ func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool
 func buildRules(in ruleInput) []steerRule {
 	var rules []steerRule
 	v4 := steerRule{
-		IifName:      in.InternalIface,
-		Source:       in.InternalNetV4,
-		Mode:         in.Mode,
-		Assign:       in.AssignV4,
-		MatchMark:    0,
-		DropIface:    "",
-		AllowedMarks: nil,
+		IifName:       in.InternalIface,
+		Source:        in.InternalNetV4,
+		Mode:          in.Mode,
+		Assign:        in.AssignV4,
+		MatchMark:     0,
+		DropIface:     "",
+		AllowedMarks:  nil,
+		ReturnTraffic: 0,
 	}
 	hasV4Assignment := in.AssignV4.Mark != 0 || len(in.AssignV4.Slots) != 0
 	if hasV4Assignment {
@@ -162,13 +168,14 @@ func buildRules(in ruleInput) []steerRule {
 		in.InternalPrefix,
 	} {
 		base := steerRule{
-			IifName:      "",
-			Source:       source,
-			Mode:         in.Mode,
-			Assign:       in.AssignV6,
-			MatchMark:    0,
-			DropIface:    "",
-			AllowedMarks: nil,
+			IifName:       "",
+			Source:        source,
+			Mode:          in.Mode,
+			Assign:        in.AssignV6,
+			MatchMark:     0,
+			DropIface:     "",
+			AllowedMarks:  nil,
+			ReturnTraffic: 0,
 		}
 		if hasV6Assignment {
 			rules = append(rules, base)
@@ -203,24 +210,27 @@ func buildRules(in ruleInput) []steerRule {
 		rules = append(
 			rules,
 			steerRule{
-				IifName:      in.InternalIface,
-				Source:       netip.MustParsePrefix("0.0.0.0/0"),
-				Mode:         "",
-				Assign:       balancer{Mark: 0, Modulus: 0, Slots: nil},
-				MatchMark:    0,
-				DropIface:    member.Iface,
-				AllowedMarks: allowedV4,
+				IifName:       in.InternalIface,
+				Source:        netip.MustParsePrefix("0.0.0.0/0"),
+				Mode:          "",
+				Assign:        balancer{Mark: 0, Modulus: 0, Slots: nil},
+				MatchMark:     0,
+				DropIface:     member.Iface,
+				AllowedMarks:  allowedV4,
+				ReturnTraffic: 0,
 			},
 			steerRule{
-				IifName:      in.InternalIface,
-				Source:       netip.MustParsePrefix("::/0"),
-				Mode:         "",
-				Assign:       balancer{Mark: 0, Modulus: 0, Slots: nil},
-				MatchMark:    0,
-				DropIface:    member.Iface,
-				AllowedMarks: allowedV6,
+				IifName:       in.InternalIface,
+				Source:        netip.MustParsePrefix("::/0"),
+				Mode:          "",
+				Assign:        balancer{Mark: 0, Modulus: 0, Slots: nil},
+				MatchMark:     0,
+				DropIface:     member.Iface,
+				AllowedMarks:  allowedV6,
+				ReturnTraffic: 0,
 			},
 		)
+		rules = appendReturnTrafficGuards(rules, member, in.InternalIface)
 	}
 
 	return rules
