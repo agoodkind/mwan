@@ -3,6 +3,7 @@ package npt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
@@ -246,5 +248,98 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("Init error = %v, want the disabled sentinel", err)
+	}
+}
+
+func TestDelegatedAddressMappingsRenumber(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	wan := cfg.WANs[0]
+	wan.Translation.NPT.AddressMappings = []config.IPv6AddressMapping{
+		{
+			Name:         "delegated",
+			Internal:     netip.MustParseAddr("fd00:10:1::10"),
+			ExternalHost: netip.MustParseAddr("::101"),
+			Direction:    config.AddressMappingBoth,
+			Delivery:     interfaceintent.DeliveryLocal,
+		},
+		{
+			Name:            "fixed",
+			Internal:        netip.MustParseAddr("fd00:10:2::10"),
+			ExternalAddress: netip.MustParseAddr("2001:db8:100::101"),
+			Direction:       config.AddressMappingOutbound,
+			Delivery:        interfaceintent.DeliveryRouted,
+		},
+	}
+	module, _ := newTestModule(t, cfg)
+	source := &fakeSource{
+		prefixes: map[string]netip.Prefix{wan.Iface: netip.MustParsePrefix("2001:db8:200::/56")},
+		ok:       map[string]bool{wan.Iface: true},
+	}
+	module.src = source
+	module.listAddrs = func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error) {
+		return []netif.CurrentAddr{{CIDR: "2001:db8:200::20/128", Family: "inet6"}}, nil
+	}
+	first, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if err != nil || !present {
+		t.Fatalf("build initial mapping plan: %v", err)
+	}
+
+	if first.mappings[0].External.String() != "2001:db8:200::101" ||
+		first.mappings[1].External.String() != "2001:db8:100::101" ||
+		len(first.rules) != 5 || len(first.pair.DestinationExceptions) != 3 {
+		t.Fatalf("initial mapping plan = %+v", first)
+	}
+
+	source.prefixes[wan.Iface] = netip.MustParsePrefix("2001:db8:100::/56")
+	second, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if err != nil || !present || len(second.pair.DestinationExceptions) != 1 ||
+		second.mappings[0].Internal != first.mappings[0].Internal ||
+		second.mappings[0].External != first.mappings[1].External {
+		t.Fatalf("renumbered mapping plan = %+v, err=%v", second, err)
+	}
+
+	wan.Translation.NPT.AddressMappings[1].Direction = config.AddressMappingInbound
+	if _, present, err := module.buildWANDesired(
+		t.Context(),
+		slog.Default(),
+		wan,
+	); err == nil || present {
+		t.Fatalf(
+			"resolved inbound collision produced a mapping plan: present=%t err=%v",
+			present,
+			err,
+		)
+	}
+}
+
+func TestAddressMappingExceptionLimitRejectsDesiredSet(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	wan := cfg.WANs[0]
+	policy := wan.Translation.NPT
+	policy.ExternalSource = config.PrefixConfigured
+	policy.ExternalPrefix = netip.MustParsePrefix("2001:db8:100::/60")
+
+	for number := 1; number <= nptpolicy.MaxExceptions; number++ {
+		policy.AddressMappings = append(
+			policy.AddressMappings,
+			config.IPv6AddressMapping{
+				Name:         fmt.Sprintf("service-%d", number),
+				Internal:     netip.MustParseAddr("fd00:10::10"),
+				ExternalHost: netip.MustParseAddr(fmt.Sprintf("::%x", number)),
+				Direction:    config.AddressMappingInbound,
+				Delivery:     interfaceintent.DeliveryRouted,
+			},
+		)
+	}
+
+	module, _ := newTestModule(t, cfg)
+	module.listAddrs = func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error) {
+		return []netif.CurrentAddr{{CIDR: "2001:db8:100::100/128", Family: "inet6"}}, nil
+	}
+	_, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if present || err == nil || !strings.Contains(err.Error(), "exceeds 16 exceptions") {
+		t.Fatalf("oversized mapping policy: present=%t err=%v", present, err)
 	}
 }

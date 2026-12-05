@@ -33,11 +33,28 @@ func TunnelRuntimeTransfer(
 	size int,
 ) (netip.Addr, error) {
 	t.Helper()
+	return TunnelRuntimeTransferTo(
+		t, topology, destinationNamespace, sourceNamespace, network, destination, destination, source, size,
+	)
+}
+
+func TunnelRuntimeTransferTo(
+	t *testing.T,
+	topology TunnelRuntimeTopology,
+	destinationNamespace netns.NsHandle,
+	sourceNamespace netns.NsHandle,
+	network string,
+	listen string,
+	destination string,
+	source string,
+	size int,
+) (netip.Addr, error) {
+	t.Helper()
 	defer SetRuntimeNamespace(t, topology.Gateway)
 	SetRuntimeNamespace(t, destinationNamespace)
-	listener, err := net.Listen(network, destination)
+	listener, err := net.Listen(network, listen)
 	if err != nil {
-		t.Fatalf("listen on %s: %v", destination, err)
+		t.Fatalf("listen on %s: %v", listen, err)
 	}
 	defer func() { _ = listener.Close() }()
 	type served struct {

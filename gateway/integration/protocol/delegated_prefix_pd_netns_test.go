@@ -183,10 +183,24 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	waitDHCPv6RuntimeSourceRule(t, daemon, false)
 	testenv.SetRuntimeNamespace(t, provider)
 	service = startDHCPv6PDRuntimeKea(t, root, "2001:db8:40::", 60)
+	testenv.AddMappedRuntimeRoute(t, "2001:db8:40::/60", "2001:db8:2::1", "wan-vlan")
 	serviceRunning = true
 	testenv.SetRuntimeNamespace(t, gateway)
 	waitDHCPv6RuntimeAddress(t, daemon, "2001:db8:40::1/128")
 	waitDHCPv6RuntimeNPTRule(t, daemon, false)
+	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, "2001:db8:40::1", 5*time.Second)
+	waitDHCPv6RuntimeSteering(t, daemon)
+	testenv.AssertMappedRuntimeReply(
+		t,
+		daemon,
+		gateway,
+		provider,
+		downstream,
+		"udp6",
+		"[2001:db8:40::1]:52227",
+		"[2001:db8:b01:fe::2]:52227",
+	)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:2::1/64", true)
 	testenv.SetRuntimeNamespace(t, provider)
 	serviceRunning = false
 	testenv.CrashProtocolService(t, service)
