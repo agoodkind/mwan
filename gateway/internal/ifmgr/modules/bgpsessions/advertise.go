@@ -1,5 +1,7 @@
 package bgpsessions
 
+// Each session advertises its configured IPv6 prefixes when its provider can forward IPv6 packets.
+
 import (
 	"context"
 	"log/slog"
@@ -101,8 +103,8 @@ func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 		// interface does not return an error. OnFamilyReadiness only logs the
 		// failure.
 		if advertiseErr == nil && !entry.connectBy.IsZero() &&
-			ipv6PathEvaluated(snapshot, entry.cfg.Key()) {
-			if err := m.connectLocked(ctx, log, entry, "the ipv6 path has a verdict"); err != nil {
+			(m.cfg.OVSDataplane || ipv6PathEvaluated(snapshot, entry.cfg.Key())) {
+			if err := m.connectLocked(ctx, log, entry, "BGP export rules are ready"); err != nil {
 				log.DebugContext(
 					ctx,
 					"bgp_sessions: the next reconcile pass retries the peer connection",
