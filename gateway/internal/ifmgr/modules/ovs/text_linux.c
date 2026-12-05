@@ -197,14 +197,37 @@ struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
     return result;
 }
 
-struct mwan_wire mwan_inspect(const uint8_t *data, size_t size, int actions, uint8_t *tables) {
-    struct ofpbuf wire, unpacked, ordered, encoded;
-    struct mwan_wire result = {0};
+static enum ofperr decode_actions(const uint8_t *data, size_t size, int actions,
+                                  struct ofpbuf *unpacked) {
+    struct ofpbuf wire;
     ofpbuf_use_const(&wire, data, size);
+    return actions
+        ? ofpacts_pull_openflow_actions(&wire, size, OFP15_VERSION, NULL, NULL, unpacked)
+        : ofpacts_pull_openflow_instructions(&wire, size, OFP15_VERSION, NULL, NULL, unpacked);
+}
+
+const char *mwan_find_group(const uint8_t *data, size_t size, const uint32_t *groups,
+                            size_t group_count, uint32_t *match) {
+    struct ofpbuf unpacked;
     ofpbuf_init(&unpacked, size);
-    enum ofperr error = actions
-        ? ofpacts_pull_openflow_actions(&wire, size, OFP15_VERSION, NULL, NULL, &unpacked)
-        : ofpacts_pull_openflow_instructions(&wire, size, OFP15_VERSION, NULL, NULL, &unpacked);
+    enum ofperr error = decode_actions(data, size, 0, &unpacked);
+    if (!error) {
+        for (size_t i = 0; i < group_count; i++) {
+            if (ofpacts_output_to_group(unpacked.data, unpacked.size, groups[i])) {
+                *match = groups[i];
+                break;
+            }
+        }
+    }
+    ofpbuf_uninit(&unpacked);
+    return error ? ofperr_get_name(error) : NULL;
+}
+
+struct mwan_wire mwan_inspect(const uint8_t *data, size_t size, int actions, uint8_t *tables) {
+    struct ofpbuf unpacked, ordered, encoded;
+    struct mwan_wire result = {0};
+    ofpbuf_init(&unpacked, size);
+    enum ofperr error = decode_actions(data, size, actions, &unpacked);
     if (error) {
         result.error = xstrdup(ofperr_get_name(error));
     } else {

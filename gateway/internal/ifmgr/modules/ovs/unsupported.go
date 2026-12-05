@@ -18,6 +18,10 @@ func marshalText(_ expressionType, _ string, _ map[string]uint32) ([]byte, error
 	return nil, errTextPlatform
 }
 
+func findGroupReference(_ []byte, _ []uint32) (uint32, error) {
+	return 0, errTextPlatform
+}
+
 func inspectActions(_ []byte, _ bool, _ *[256]byte) (bucketProgram, error) {
 	return bucketProgram{}, errTextPlatform
 }

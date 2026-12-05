@@ -81,6 +81,27 @@ func marshalText(
 	return slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(wire.data)), int(wire.size))), nil
 }
 
+func findGroupReference(data []byte, groups []uint32) (uint32, error) {
+	if len(data) == 0 || len(groups) == 0 {
+		return 0, nil
+	}
+
+	var match C.uint32_t
+
+	message := C.mwan_find_group(
+		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))),
+		C.size_t(len(data)),
+		(*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(groups))),
+		C.size_t(len(groups)),
+		&match,
+	)
+	if message != nil {
+		return 0, fmt.Errorf("%w: %s", errExpression, C.GoString(message))
+	}
+
+	return uint32(match), nil
+}
+
 func inspectActions(data []byte, bucket bool, tables *[256]byte) (bucketProgram, error) {
 	if len(data) == 0 {
 		var empty bucketProgram
