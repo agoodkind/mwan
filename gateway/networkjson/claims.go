@@ -341,11 +341,6 @@ func claimProviderResources(
 		addressWriter = interfaceintent.WriterExternal
 	}
 
-	nptWriter := interfaceintent.WriterNPT
-	if connection.Owner == interfaceintent.OwnerMWAN {
-		nptWriter = interfaceintent.WriterMWANAddress
-	}
-
 	if err := add(interfaceintent.Claim{
 		ConnectionID: connection.ID,
 		Kind:         interfaceintent.ResourceProviderRoute,
@@ -387,21 +382,7 @@ func claimProviderResources(
 	}
 
 	if provider.TranslationV6 != nil && provider.TranslationV6.NPT != nil {
-		prefix := provider.TranslationV6.NPT.ExternalPrefix
-		key := connection.Name + "/dynamic-prefix"
-		if prefix.IsValid() {
-			key = prefix.String()
-		}
-
-		if err := add(interfaceintent.Claim{
-			ConnectionID: connection.ID,
-			Kind:         interfaceintent.ResourceNPTExternalAddress,
-			Family:       string(FamilyIPv6),
-			Key:          key + "/::1/128",
-			Writer:       nptWriter,
-		}); err != nil {
-			return err
-		}
+		return claimNPTAddresses(connection, provider.TranslationV6.NPT, add)
 	}
 
 	return nil

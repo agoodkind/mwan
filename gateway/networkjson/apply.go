@@ -17,8 +17,6 @@ func (c *Config) Apply(cfg *config.Config) {
 	cfg.IfMgr.Firewall = c.Firewall
 	cfg.IfMgr.PinnedConnectionID = c.PinnedConnectionID
 	cfg.IfMgr.InternalPrefix = c.InternalPrefix
-	cfg.IfMgr.OpnsenseEdgeV6 = c.OpnsenseEdgeV6
-	cfg.IfMgr.MwanbrEdgeV6 = c.MwanbrEdgeV6
 	cfg.IfMgr.HashMode = c.HashMode
 	cfg.IfMgr.ReservedTables = c.ReservedTables
 	cfg.IfMgr.WAN = c.WAN

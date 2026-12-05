@@ -162,9 +162,7 @@ const gatewayNetworkJSON = `{
     "goodkind-mwan-steering:steering-group": {
       "hash-mode": "source",
       "translation": {
-        "internal-prefix": "2001:db8:b01::/60",
-        "opnsense-edge-v6": "2001:db8:b01:fe::2",
-        "mwanbr-edge-v6": "2001:db8:b01:fe::3"
+        "internal-prefix": "2001:db8:b01::/60"
       },
       "routes": {
         "internal-iface": "enmwanbr0",

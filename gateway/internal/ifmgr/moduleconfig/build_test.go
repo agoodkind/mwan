@@ -22,8 +22,6 @@ import (
 func sharedWANForTest() config.IfMgrSection {
 	return config.IfMgrSection{
 		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WAN: map[string]config.IfMgrWANEntry{
 			"att": {
 				Iface:         "att0",
@@ -77,8 +75,6 @@ func TestBuildWANRefs(t *testing.T) {
 	got := WANRefs(sharedWANForTest())
 	want := WANInputs{
 		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WANs: []sharedWAN{
 			{
 				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
@@ -140,7 +136,6 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 	// WAN route configuration reads provider routing data from the shared WAN map.
 	want := wanroutes.Config{
 		InternalIface:   "vmbr250",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		InternalNetV4:   "10.250.250.0/29",
 		HealthStateFile: "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{
@@ -577,7 +572,6 @@ func TestBuildSteeringConfig(t *testing.T) {
 		InternalIface:   "vmbr250",
 		InternalNetV4:   "10.250.250.0/29",
 		InternalPrefix:  "3d06:bad:b01::/60",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		HashMode:        "source",
 		HealthStateFile: "/var/run/mwan-health.state",
 		Members: []steering.Member{
@@ -637,8 +631,6 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 [ifmgr]
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
-opnsense_edge_v6 = "3d06:bad:b01:999::2"
-mwanbr_edge_v6 = "3d06:bad:b01:999::3"
 
 [ifmgr.iface.enmbrains0]
 name = "enmbrains0"
@@ -702,8 +694,6 @@ ping_count = 99
 
 	network := networkjson.Config{
 		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
-		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
 		ProbeTimeoutMillis: 2000,
@@ -832,8 +822,6 @@ state_file = "/run/mwan-health.state"
 
 	network := networkjson.Config{
 		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
-		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
 		ProbeTimeoutMillis: 2000,

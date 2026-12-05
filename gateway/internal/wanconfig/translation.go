@@ -70,6 +70,22 @@ func nptIntentItems(path string, prefix *config.NPTv6Translation) []Item {
 		)
 	}
 
+	for _, mapping := range prefix.AddressMappings {
+		mappingPath := path + "/address-mapping[name='" + mapping.Name + "']"
+		selector, address := "/external-host", mapping.ExternalHost
+		if mapping.ExternalAddress.IsValid() {
+			selector, address = "/external-address", mapping.ExternalAddress
+		}
+
+		items = append(
+			items,
+			Item{Path: mappingPath + "/internal", Value: mapping.Internal.String()},
+			Item{Path: mappingPath + "/direction", Value: string(mapping.Direction)},
+			Item{Path: mappingPath + "/delivery", Value: string(mapping.Delivery)},
+			Item{Path: mappingPath + selector, Value: address.String()},
+		)
+	}
+
 	return items
 }
 
@@ -200,6 +216,13 @@ func validateNPT(name string, prefix *config.NPTv6Translation) error {
 		}
 	default:
 		return invalid("member " + name + " has unsupported NPT prefix source")
+	}
+
+	if err := config.ValidateIPv6AddressMappings(
+		prefix.AddressMappings,
+		prefix.ExternalPrefix,
+	); err != nil {
+		return invalid("member " + name + " " + err.Error())
 	}
 
 	return nil

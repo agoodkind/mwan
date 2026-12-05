@@ -271,7 +271,7 @@ func TestLoadReturnsPathQualifiedErrors(t *testing.T) {
 	absentSchemaDir := filepath.Join(t.TempDir(), "absent")
 	unknownPath := writeDocument(t, replaceOnce(t, base, managementLink, unknownMember))
 	duplicatePath := writeDocument(t, replaceOnce(t, base, managementLink, duplicateName))
-	truncatedPath := writeDocument(t, base[:len(base)/2])
+	truncatedPath := writeDocument(t, []byte(`{"ietf-interfaces:interf`))
 	semanticPath := writeDocument(t, replaceOnce(t, base, uniqueTable, duplicateTable))
 
 	cases := []struct {

@@ -412,8 +412,6 @@ func groupSettings(
 	group := wanconfig.GroupSettings{
 		ReservedTables:     reservedTablesFromConfig(cfg),
 		InternalPrefix:     netip.Prefix{},
-		OpnsenseEdgeV6:     netip.Addr{},
-		MwanbrEdgeV6:       netip.Addr{},
 		InternalNetV4:      netip.Prefix{},
 		ProbeTimeoutMillis: 0,
 	}
@@ -425,20 +423,6 @@ func groupSettings(
 		); err != nil {
 			return none, err
 		}
-
-		if group.MwanbrEdgeV6, err = parseGroupAddr(
-			"mwanbr edge address",
-			nptCfg.MwanbrEdgeV6,
-		); err != nil {
-			return none, err
-		}
-	}
-
-	if group.OpnsenseEdgeV6, err = parseGroupAddr(
-		"router edge address",
-		routesCfg.OpnsenseEdgeV6,
-	); err != nil {
-		return none, err
 	}
 
 	if group.InternalNetV4, err = parseGroupPrefix(
@@ -469,21 +453,6 @@ func parseGroupPrefix(what string, value string) (netip.Prefix, error) {
 	}
 
 	return prefix, nil
-}
-
-func parseGroupAddr(what string, value string) (netip.Addr, error) {
-	if value == "" {
-		return netip.Addr{}, nil
-	}
-
-	address, err := netip.ParseAddr(value)
-	if err != nil {
-		slog.Warn("wanconfig: group address unparsable", "leaf", what, "value", value, "err", err)
-
-		return netip.Addr{}, fmt.Errorf("wanconfig: %s %q: %w", what, value, err)
-	}
-
-	return address, nil
 }
 
 // Copy table reservations from the validated network configuration.

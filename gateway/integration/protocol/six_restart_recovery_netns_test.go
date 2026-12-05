@@ -441,7 +441,7 @@ func withdrawDHCPv6RestartNPT(t *testing.T, directory string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := `"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60"}`
+	policy := `"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60",` + testenv.RuntimeIPv6LocalMapping + `}`
 	if !strings.Contains(string(document), policy) {
 		t.Fatal("delegated NPT configuration is absent")
 	}

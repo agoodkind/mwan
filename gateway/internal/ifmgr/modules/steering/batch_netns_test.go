@@ -68,7 +68,6 @@ func TestApplyCommitsBatchLargerThanDefaultReceiveBuffer(t *testing.T) {
 		InternalIface:  "lan",
 		InternalNetV4:  netip.MustParsePrefix("10.0.0.0/24"),
 		InternalPrefix: netip.MustParsePrefix("fd00::/64"),
-		OpnsenseEdgeV6: netip.MustParseAddr("fd00::1"),
 		Mode:           hashModeRandom,
 		AssignV4:       slots,
 		AssignV6:       slots,

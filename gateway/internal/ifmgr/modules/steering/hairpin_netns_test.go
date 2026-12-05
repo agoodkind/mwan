@@ -114,7 +114,6 @@ func TestHairpinPacketKeepsInternalRoute(t *testing.T) {
 		InternalIface:  "lan",
 		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
 		InternalPrefix: pair.Internal,
-		OpnsenseEdgeV6: netip.MustParseAddr("fd01:203:405::1"),
 		Mode:           hashModeRandom,
 		AssignV6:       balancer{Mark: 2},
 	})

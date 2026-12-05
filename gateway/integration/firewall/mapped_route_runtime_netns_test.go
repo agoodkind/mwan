@@ -279,7 +279,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		"webpass",
 		"ietf-ip:ipv6",
 		json.RawMessage(
-			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:beef:200::/60"}}}`,
+			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:beef:200::/60",`+testenv.RuntimeIPv6LocalMapping+`}}}`,
 		),
 	)
 	legacyMappings := testenv.StartRuntimeDaemon(
@@ -863,19 +863,19 @@ func mappedRuntimeKernelForwardingReady() (bool, string) {
 	if err != nil {
 		return false, fmt.Sprintf("list IPv6 routes in table 398: %v", err)
 	}
-	defaultReady, edgeReady := false, false
+	defaultReady, internalReady := false, false
 	for _, route := range routes {
 		if route.LinkIndex == wan.Attrs().Index && route.Gw.Equal(net.ParseIP("fd39:7::2")) &&
 			(route.Dst == nil || route.Dst.String() == "::/0") {
 			defaultReady = true
 		}
 		if route.LinkIndex == lan.Attrs().Index && route.Dst != nil &&
-			route.Dst.String() == "2001:db8:b01:fe::2/128" {
-			edgeReady = true
+			route.Dst.String() == "2001:db8:b01:fe::/64" {
+			internalReady = true
 		}
 	}
-	if !defaultReady || !edgeReady {
-		return false, fmt.Sprintf("IPv6 default or edge route missing in table 398: %v", routes)
+	if !defaultReady || !internalReady {
+		return false, fmt.Sprintf("IPv6 default or connected internal route missing in table 398: %v", routes)
 	}
 	return true, ""
 }

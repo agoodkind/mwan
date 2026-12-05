@@ -23,6 +23,7 @@ const networkInstanceGlob = "../../yang/instances/*.json"
 var networkListKeys = map[string][]string{
 	"interface":          {"name"},
 	"static-mapping":     {"external"},
+	"address-mapping":    {"name"},
 	"address":            {"ip"},
 	"forwarding-address": {"address"},
 	"goodkind-mwan-steering:forwarding-address": {"address"},

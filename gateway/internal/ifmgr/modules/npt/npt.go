@@ -1,5 +1,5 @@
-// Package npt configures RFC 6296 prefix translation and the IPv6 edge address
-// exceptions. Each WAN resolves its configured or delegated external prefix.
+// Package npt configures RFC 6296 prefix translation and explicit IPv6 address
+// mappings. Each WAN resolves its configured or delegated external prefix.
 package npt
 
 import (
@@ -9,13 +9,10 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"maps"
-	"net"
 	"net/netip"
-	"slices"
 	"time"
 
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -45,14 +42,11 @@ func (w WAN) expectsDelegation() bool {
 		w.Translation.NPT != nil && w.Translation.NPT.ExternalSource == config.PrefixDelegated
 }
 
-// Config is the runtime config for the npt module. The WAN list, internal
-// prefix, and edge addresses come from the shared [ifmgr.wan] section.
+// Config supplies WAN translation policies and the internal interface.
 type Config struct {
 	InternalIface  string
 	InternalNetV4  string
 	InternalPrefix string
-	OpnsenseEdgeV6 string
-	MwanbrEdgeV6   string
 	WANs           []WAN
 }
 
@@ -65,16 +59,10 @@ type Module struct {
 
 	cfg Config
 
-	// Parsed once at Init from cfg.
-	internal     netip.Prefix
-	opnsenseEdge netip.Addr
-	mwanbrEdge   netip.Addr
-
 	// Injectable seams (real implementations wired at Init when nil).
 	src             pd.Source
 	listAddrs       listAddrsFunc
 	apply           applier
-	removeDNAT      func(context.Context, *slog.Logger, string, []netip.Addr) error
 	preparePolicies func(context.Context, *slog.Logger, map[string]nptpolicy.PrefixPair) (
 		[]bpf.InterfacePolicy,
 		error,
@@ -85,10 +73,9 @@ type Module struct {
 
 	// pdMissing records which WAN ifaces had no delegated prefix on the last
 	// reconcile, read by EvaluateAlerts. Guarded by the embedded mutex.
-	pdMissing     map[string]bool
-	previousLocal map[string]map[netip.Addr]bool
-	activePairs   map[string]nptpolicy.PrefixPair
-	activeRules   map[string][]natRule
+	pdMissing   map[string]bool
+	activePairs map[string]nptpolicy.PrefixPair
+	activeRules map[string][]natRule
 }
 
 // Init enables cleanup when the final configured WAN leaves journaled edges.
@@ -117,10 +104,6 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	if m.apply == nil {
 		m.apply = newNFTApplier()
-	}
-
-	if m.removeDNAT == nil {
-		m.removeDNAT = removeReverseDNAT
 	}
 
 	if m.translator == nil {
@@ -174,35 +157,8 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-// parse validates and stores the shared prefixes and edge addresses.
 func (m *Module) parse() error {
-	if err := validateWANs(m.cfg.WANs); err != nil {
-		return err
-	}
-
-	internal, err := netip.ParsePrefix(m.cfg.InternalPrefix)
-	if err != nil {
-		slog.Warn("npt: invalid internal_prefix", "value", m.cfg.InternalPrefix, "err", err)
-		return fmt.Errorf("npt: internal_prefix %q: %w", m.cfg.InternalPrefix, err)
-	}
-
-	edge, err := netip.ParseAddr(m.cfg.OpnsenseEdgeV6)
-	if err != nil {
-		slog.Warn("npt: invalid opnsense_edge_v6", "value", m.cfg.OpnsenseEdgeV6, "err", err)
-		return fmt.Errorf("npt: opnsense_edge_v6 %q: %w", m.cfg.OpnsenseEdgeV6, err)
-	}
-
-	mwanbr, err := netip.ParseAddr(m.cfg.MwanbrEdgeV6)
-	if err != nil {
-		slog.Warn("npt: invalid mwanbr_edge_v6", "value", m.cfg.MwanbrEdgeV6, "err", err)
-		return fmt.Errorf("npt: mwanbr_edge_v6 %q: %w", m.cfg.MwanbrEdgeV6, err)
-	}
-
-	m.internal = internal.Masked()
-	m.opnsenseEdge = edge
-	m.mwanbrEdge = mwanbr
-
-	return nil
+	return validateWANs(m.cfg.WANs)
 }
 
 func validateWANs(wans []WAN) error {
@@ -237,109 +193,62 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 
-	var desired desiredRules
-	missing := make(map[string]bool, len(m.cfg.WANs))
-	delegated := make(map[string]netip.Prefix, len(m.cfg.WANs))
-	pairs := make(map[string]nptpolicy.PrefixPair, len(m.cfg.WANs))
-	rules := make(map[string][]natRule, len(m.cfg.WANs))
-	var reconcileErr error
-	desiredEdges := make(map[ifmgr.NPTEdgeRecord]bool)
+	plan, reconcileErr := m.selectTranslation(ctx, log)
+	m.pdMissing = plan.missing
 
-	for _, wan := range m.cfg.WANs {
-		if addMasqueradeRules(wan, &desired, rules) {
-			continue
-		}
-
-		if m.addressesNotApplied(wan) {
-			m.retainCurrentTranslation(wan, desiredEdges, &desired, rules, pairs, delegated)
-			reconcileErr = errors.Join(
-				reconcileErr,
-				fmt.Errorf(
-					"npt: %s IPv6 addresses are not ready; retaining current translation",
-					wan.Key(),
-				),
-			)
-			continue
-		}
-
-		built, present, err := m.buildWANDesired(ctx, log, wan, true)
-		if err != nil {
-			// A hard address-op error follows the same skip-and-alert contract
-			// as a PD miss: exclude the WAN from the union and mark it missing so
-			// EvaluateAlerts fires rather than falsely resolving it.
-			reconcileErr = errors.Join(reconcileErr, err)
-			missing[wan.Iface] = true
-			continue
-		}
-
-		if !present {
-			if wan.expectsDelegation() {
-				m.markRecoveringEdges(desiredEdges, wan)
-				missing[wan.Iface] = true
-			}
-
-			continue
-		}
-
-		ensureErr := m.ensureExternalAddress(ctx, log, wan, built.ensure[0])
-		if errors.Is(ensureErr, ifmgr.ErrOwnedLinkPending) {
-			m.retainCurrentTranslation(wan, desiredEdges, &desired, rules, pairs, delegated)
-			reconcileErr = errors.Join(
-				reconcileErr,
-				fmt.Errorf(
-					"npt: %s owned link result is pending; retaining current translation: %w",
-					wan.Key(),
-					ensureErr,
-				),
-			)
-			continue
-		}
-
-		m.markDesiredEdges(desiredEdges, wan, built.ensure[0].CIDR)
-		if ensureErr != nil {
-			reconcileErr = errors.Join(
-				reconcileErr,
-				fmt.Errorf("ensure %s on %s: %w", built.ensure[0].CIDR, wan.Iface, ensureErr),
-			)
-			missing[wan.Iface] = true
-			continue
-		}
-
-		delegated[wan.Key()] = built.externalPrefix
-		pairs[wan.Key()] = built.pair
-		rules[wan.Key()] = built.rules
-		desired.add(built.rules)
-	}
-
-	m.pdMissing = missing
-
-	changed, finish, guardErr := m.beginPolicyChange(ctx, log, pairs)
+	changed, finish, guardErr := m.beginPolicyChange(ctx, log, plan.pairs)
 	if guardErr != nil {
 		return guardErr
 	}
 
 	published := false
 	defer m.finishPolicyChange(changed, finish, &published)
-	applyErr := m.apply.Apply(ctx, log, desired)
+	applyErr := m.apply.Apply(ctx, log, plan.ruleset)
 	if applyErr != nil {
-		reconcileErr = errors.Join(reconcileErr, fmt.Errorf("apply: %w", applyErr))
-	} else {
-		m.activeRules = rules
+		log.WarnContext(ctx, "IPv6 translation rules did not apply", "err", applyErr)
+		published = true
+
+		recoveryErr := m.handleNATApplyFailure(
+			ctx,
+			log,
+			plan.external,
+			plan.ruleset,
+			plan.pairs,
+			applyErr,
+		)
+
+		return errors.Join(reconcileErr, recoveryErr)
 	}
 
-	bpfReady, nativeReady, desiredPolicies, policyErr := m.reconcileTranslator(ctx, log, pairs)
+	m.activeRules = plan.rules
+
+	bpfReady, nativeReady, desiredPolicies, policyErr := m.reconcileTranslator(ctx, log, plan.pairs)
 	reconcileErr = errors.Join(reconcileErr, policyErr)
 	if err := m.releaseObsoleteEdges(
 		ctx,
 		log,
-		desiredEdges,
+		plan.addresses,
 		bpfReady,
 		desiredPolicies,
+		plan.mappings,
+		plan.ruleset,
 	); err != nil {
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
 
-	m.publishLiveState(ctx, log, delegated, desired, applyErr == nil, bpfReady, nativeReady, pairs)
+	reconcileErr = errors.Join(
+		reconcileErr,
+		m.publishLiveState(
+			ctx,
+			log,
+			plan.external,
+			plan.ruleset,
+			true,
+			bpfReady,
+			nativeReady,
+			plan.pairs,
+		),
+	)
 	published = true
 
 	return reconcileErr
@@ -408,40 +317,6 @@ func (m *Module) prepareLocalIPv6(
 	}
 
 	m.activePairs = maps.Clone(pairs)
-	m.rememberLocal(iface, local)
-	if err := m.removeDNAT(ctx, log, iface, local); err != nil {
-		for _, wan := range m.cfg.WANs {
-			if wan.Iface == iface {
-				delete(m.activeRules, wan.Key())
-			}
-		}
-
-		log.ErrorContext(ctx, "npt: prepare reverse DNAT failed", "iface", iface, "err", err)
-
-		return fmt.Errorf("prepare reverse DNAT for %s: %w", iface, err)
-	}
-
-	for _, wan := range m.cfg.WANs {
-		if wan.Iface != iface {
-			continue
-		}
-
-		previous, known := m.activeRules[wan.Key()]
-		if !known {
-			break
-		}
-
-		retained := make([]natRule, 0, len(previous))
-		for _, rule := range previous {
-			if rule.Op != opDNAT || !slices.Contains(local, rule.Match.Addr()) {
-				retained = append(retained, rule)
-			}
-		}
-
-		m.activeRules[wan.Key()] = retained
-		break
-	}
-
 	m.publishPreparedPolicy(iface, pairs, changed)
 	published = true
 
@@ -467,7 +342,12 @@ func (m *Module) preparationPairs(
 ) (map[string]nptpolicy.PrefixPair, error) {
 	pairs := make(map[string]nptpolicy.PrefixPair, len(m.cfg.WANs))
 	for _, wan := range m.cfg.WANs {
-		built, present, err := m.buildWANDesired(ctx, log, wan, false)
+		if previous, ok := m.activePairs[wan.Key()]; ok && wan.Iface != iface {
+			pairs[wan.Key()] = previous
+			continue
+		}
+
+		built, present, err := m.buildWANDesired(ctx, log, wan)
 		if err != nil {
 			return nil, err
 		}
@@ -523,59 +403,16 @@ func addPendingExceptions(
 			return pair, fmt.Errorf("npt: invalid local IPv6 address %s", address)
 		}
 
-		if address == externalHostOne(pair.External) {
-			return pair, fmt.Errorf(
-				"npt: local IPv6 address %s conflicts with the NPT edge address",
-				address,
-			)
+		if pair.External.Contains(address) {
+			pair.DestinationExceptions = appendUnique(pair.DestinationExceptions, address)
 		}
 
-		if pair.External.Contains(address) &&
-			!slices.Contains(pair.DestinationExceptions, address) {
-			pair.DestinationExceptions = append(pair.DestinationExceptions, address)
+		if pair.Internal.Contains(address) {
+			pair.SourceExceptions = appendUnique(pair.SourceExceptions, address)
 		}
 	}
 
 	return pair, nil
-}
-
-func (m *Module) ensureExternalAddress(
-	ctx context.Context,
-	log *slog.Logger,
-	wan WAN,
-	desired netif.AddrSpec,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.WarnContext(
-				ctx,
-				"NPT edge authorization failed",
-				"connection",
-				wan.ID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
-	if m.Env == nil || m.Env.NPTAddresses == nil {
-		return fmt.Errorf("NPT edge address authority is unavailable")
-	}
-
-	prefix, err := netip.ParsePrefix(desired.CIDR)
-	if err != nil {
-		return fmt.Errorf("parse NPT edge: %w", err)
-	}
-
-	_, err = m.Env.NPTAddresses.Ensure(
-		ctx,
-		log,
-		ifmgr.NPTEdgeRequest{ConnectionID: wan.ID, Interface: wan.Iface, Prefix: prefix},
-	)
-	if err != nil {
-		return fmt.Errorf("ensure authorized NPT edge: %w", err)
-	}
-
-	return nil
 }
 
 func (m *Module) interfacePolicies(
@@ -630,14 +467,6 @@ func (m *Module) interfacePolicies(
 		}
 
 		identities[pair.ID] = wan.Key()
-		if err := internalPrefixRouteReady(pair.Internal, internal.Attrs().Index); err != nil {
-			failures = errors.Join(
-				failures,
-				fmt.Errorf("npt: %s hairpin route: %w", wan.Key(), err),
-			)
-			continue
-		}
-
 		link, err := netlink.LinkByName(wan.Iface)
 		if err != nil {
 			failures = errors.Join(
@@ -666,61 +495,17 @@ func (m *Module) interfacePolicies(
 	return policies, indices, internal.Attrs().Index, failures
 }
 
-func internalPrefixRouteReady(prefix netip.Prefix, internalIndex int) error {
-	address := prefix.Masked().Addr().As16()
-	destination := &net.IPNet{IP: net.IP(address[:]), Mask: net.CIDRMask(prefix.Bits(), 128)}
-	filter := &netlink.Route{Dst: destination, Table: unix.RT_TABLE_MAIN}
-	routes, err := netlink.RouteListFiltered(
-		netlink.FAMILY_V6,
-		filter,
-		netlink.RT_FILTER_DST|netlink.RT_FILTER_TABLE,
-	)
-	if err != nil {
-		slog.Warn(
-			"npt: read internal IPv6 prefix route failed",
-			"prefix",
-			prefix,
-			"interface_index",
-			internalIndex,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("list IPv6 routes for %s: %w", prefix, err)
-	}
-
-	for _, route := range routes {
-		if route.LinkIndex == internalIndex {
-			return nil
-		}
-	}
-
-	return fmt.Errorf(
-		"main-table route for %s does not use internal interface index %d",
-		prefix,
-		internalIndex,
-	)
-}
-
-// wanDesired contains one WAN's edge rules, prefix pair, and address to ensure.
 type wanDesired struct {
-	rules  []natRule
-	ensure []netif.AddrSpec
-	pair   nptpolicy.PrefixPair
-	// externalPrefix is the resolved provider prefix, retained for the management
-	// surface.
+	rules          []natRule
+	mappings       []resolvedAddressMapping
+	pair           nptpolicy.PrefixPair
 	externalPrefix netip.Prefix
 }
 
-// buildWANDesired resolves one WAN's external prefix and returns its reconcile plan.
-// The caller performs the address write. present is false (skip + alert, no static
-// fallback) when the PD source has no prefix or errors; err is returned only
-// for a hard address-op read failure.
 func (m *Module) buildWANDesired(
 	ctx context.Context,
 	log *slog.Logger,
 	wan WAN,
-	finalized bool,
 ) (wanDesired, bool, error) {
 	var empty wanDesired
 	if wan.Translation == nil || wan.Translation.Mode == config.TranslationNative {
@@ -763,10 +548,7 @@ func (m *Module) buildWANDesired(
 			return empty, false, nil
 		}
 
-		bits := policy.InternalPrefix.Bits()
-		if policy.ExpectedPrefix.IsValid() {
-			bits = policy.ExpectedPrefix.Bits()
-		}
+		bits := policy.DelegatedPrefixBits()
 
 		if bits < pfx.Bits() {
 			return empty, false, fmt.Errorf(
@@ -780,45 +562,33 @@ func (m *Module) buildWANDesired(
 		externalPrefix = netip.PrefixFrom(pfx.Addr(), bits).Masked()
 	}
 
-	pd1 := externalHostOne(externalPrefix)
-
-	ensure := []netif.AddrSpec{{CIDR: netip.PrefixFrom(pd1, 128).String(), Family: "inet6"}}
-
-	extra, local, err := m.extraGlobal128s(ctx, log, wan, pd1, finalized)
+	mappings, err := resolveAddressMappings(policy.AddressMappings, externalPrefix)
 	if err != nil {
-		return empty, false,
-			fmt.Errorf("enumerate extra /128 on %s: %w", wan.Iface, err)
-	}
-
-	rules := buildWANRules(wanRuleInput{
-		Iface:        wan.Iface,
-		External:     externalPrefix,
-		OpnsenseEdge: m.opnsenseEdge,
-		MwanbrEdge:   m.mwanbrEdge,
-		ExtraDNAT:    extra,
-	})
-	destinationExceptions := append([]netip.Addr{pd1}, extra...)
-
-	for _, addr := range local {
-		if externalPrefix.Contains(addr) {
-			destinationExceptions = append(destinationExceptions, addr)
-		}
+		return empty, false, fmt.Errorf("npt: %s: %w", wan.Key(), err)
 	}
 
 	pair := nptpolicy.PrefixPair{
 		ID:                    pairID(wan.Key()),
 		Internal:              policy.InternalPrefix.Masked(),
 		External:              externalPrefix,
-		SourceExceptions:      []netip.Addr{m.opnsenseEdge, m.mwanbrEdge},
-		DestinationExceptions: destinationExceptions,
+		SourceExceptions:      nil,
+		DestinationExceptions: nil,
 	}
+	mappingExceptions(&pair, mappings)
+	if err := m.localWANExceptions(ctx, log, wan, &pair); err != nil {
+		return empty, false, err
+	}
+
 	if err := nptpolicy.ValidatePair(pair); err != nil {
 		return empty, false, fmt.Errorf("npt: %s: %w", wan.Key(), err)
 	}
 
 	return wanDesired{
-		rules:          rules,
-		ensure:         ensure,
+		rules: buildWANRules(wanRuleInput{
+			Iface:    wan.Iface,
+			Mappings: mappings,
+		}),
+		mappings:       mappings,
 		pair:           pair,
 		externalPrefix: externalPrefix,
 	}, true, nil
@@ -901,6 +671,23 @@ func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	}
 }
 
+func (m *Module) handleNATApplyFailure(
+	ctx context.Context,
+	log *slog.Logger,
+	delegated map[string]netip.Prefix,
+	desired desiredRules,
+	pairs map[string]nptpolicy.PrefixPair,
+	applyErr error,
+) error {
+	_, nativeReady, _, policyErr := m.reconcileTranslator(ctx, log, m.activePairs)
+	readErr := m.publishLiveState(ctx, log, delegated, desired, false, nil, nativeReady, pairs)
+	if recoveryErr := errors.Join(policyErr, readErr); recoveryErr != nil {
+		log.WarnContext(ctx, "IPv6 translation recovery verification failed", "err", recoveryErr)
+	}
+
+	return errors.Join(applyErr, policyErr, readErr)
+}
+
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if !isAddrEvent(event) {
 		return
@@ -941,8 +728,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		InternalIface:  "",
 		InternalNetV4:  "",
 		InternalPrefix: "",
-		OpnsenseEdgeV6: "",
-		MwanbrEdgeV6:   "",
 		WANs:           nil,
 	}
 	if cfg != nil {
@@ -957,17 +742,12 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	return &Module{
 		BaseModule:      ifmgr.NewBaseModule(moduleName),
 		cfg:             c,
-		internal:        netip.Prefix{},
-		opnsenseEdge:    netip.Addr{},
-		mwanbrEdge:      netip.Addr{},
 		src:             nil,
 		listAddrs:       nil,
 		apply:           nil,
-		removeDNAT:      nil,
 		preparePolicies: nil,
 		translator:      nil,
 		pdMissing:       nil,
-		previousLocal:   nil,
 		activePairs:     nil,
 		activeRules:     nil,
 	}, nil

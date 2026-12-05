@@ -120,7 +120,6 @@ func newNamespaceModule(t *testing.T, store *wanstate.Store) *Module {
 	store.SetTranslation(readyTranslations(cfg))
 	module := &Module{cfg: cfg}
 	module.InitBase(testEnvWithStore(store), "module", moduleName)
-	module.resolveNextHop = netif.NextHopResolves
 	return module
 }
 

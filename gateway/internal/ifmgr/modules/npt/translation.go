@@ -9,11 +9,8 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/nptpolicy"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
@@ -49,35 +46,14 @@ func (m *Module) reconcileTranslator(
 	return ready, err == nil, policies, policyErr
 }
 
-func (m *Module) retainCurrentTranslation(
-	wan WAN,
-	desiredEdges map[ifmgr.NPTEdgeRecord]bool,
-	desired *desiredRules,
-	rules map[string][]natRule,
-	pairs map[string]nptpolicy.PrefixPair,
-	delegated map[string]netip.Prefix,
-) {
-	m.markDesiredEdges(desiredEdges, wan, "")
+func (m *Module) retainCurrentTranslation(wan WAN, plan *translationPlan) {
+	m.markDesiredEdges(plan.addresses, wan, "")
 	previous := m.activeRules[wan.Key()]
-	rules[wan.Key()] = previous
-	desired.add(previous)
+	plan.rules[wan.Key()] = previous
+	plan.ruleset.add(previous)
 	if pair, hasPair := m.activePairs[wan.Key()]; hasPair {
-		pairs[wan.Key()] = pair
-		delegated[wan.Key()] = pair.External
-	}
-}
-
-func (m *Module) rememberLocal(iface string, addresses []netip.Addr) {
-	if m.previousLocal == nil {
-		m.previousLocal = make(map[string]map[netip.Addr]bool)
-	}
-
-	if m.previousLocal[iface] == nil {
-		m.previousLocal[iface] = make(map[netip.Addr]bool)
-	}
-
-	for _, address := range addresses {
-		m.previousLocal[iface][address] = true
+		plan.pairs[wan.Key()] = pair
+		plan.external[wan.Key()] = pair.External
 	}
 }
 
@@ -116,9 +92,9 @@ func (m *Module) publishLiveState(
 	bpfReady map[string]bool,
 	nativeReady bool,
 	pairs map[string]nptpolicy.PrefixPair,
-) {
+) error {
 	if m.Env == nil || m.Env.LiveState == nil {
-		return
+		return nil
 	}
 
 	// The intended ruleset is this pass's desired rules rendered in the
@@ -132,31 +108,26 @@ func (m *Module) publishLiveState(
 
 	members := make(map[string]wanstate.MemberTranslation, len(m.cfg.WANs))
 	verifiedPairs := make(map[string]nptpolicy.PrefixPair, len(pairs))
+	var readbackErr error
 
-	internalV4, internalV4Err := netip.ParsePrefix(m.cfg.InternalNetV4)
 	for _, wan := range m.cfg.WANs {
 		var member wanstate.MemberTranslation
-		if wan.TranslationV4 != nil {
-			member.V4 = IPv4TranslationReadiness(ctx, wan, internalV4)
-			if internalV4Err != nil && wan.TranslationV4.Mode == config.TranslationNAPT44 {
-				member.V4.Ready = false
-				member.V4.Reason = "internal IPv4 source network is unavailable"
-			}
+		member.V4 = m.ipv4Status(ctx, wan)
 
-			if wan.Owned &&
-				(m.Env.OwnedAddresses == nil || !m.Env.OwnedAddresses.FamilyReady(
-					wan.Key(),
-					"ipv4",
-				)) {
-				member.V4.Ready = false
-				member.V4.Reason = "MWAN-owned IPv4 addresses are not verified"
-			}
+		rulesMatch := rendered.matchesMappingRules(wan.Iface, desired)
+		applyVerified := applied && inspectErr == nil
+		mappingReady := applyVerified && rulesMatch
+		if _, present := pairs[wan.Key()]; present && applyVerified && !rulesMatch {
+			readbackErr = errors.Join(
+				readbackErr,
+				fmt.Errorf("%s: %w", wan.Key(), errMappingReadback),
+			)
 		}
 
 		member.V6 = ipv6TranslationReadiness(
 			wan,
 			delegated[wan.Key()],
-			applied && rendered.HasInterface(wan.Iface),
+			mappingReady,
 			bpfReady[wan.Key()],
 			nativeReady && inspectErr == nil && rendered.interfaceAbsent(wan.Iface),
 		)
@@ -182,6 +153,39 @@ func (m *Module) publishLiveState(
 	if m.Env.LiveState.SetNPTTranslation(members, verifiedPairs) && m.Env.RequestReconcile != nil {
 		m.Env.RequestReconcile("NPT translation readiness changed")
 	}
+
+	if inspectErr != nil {
+		return fmt.Errorf("verify IPv6 translation rules: %w", inspectErr)
+	}
+
+	return readbackErr
+}
+
+var errMappingReadback = errors.New("IPv6 address mapping rules differ from the verified ruleset")
+
+func (m *Module) ipv4Status(ctx context.Context, wan WAN) wanstate.FamilyTranslation {
+	if wan.TranslationV4 == nil {
+		var empty wanstate.FamilyTranslation
+
+		return empty
+	}
+
+	internal, _ := netip.ParsePrefix(m.cfg.InternalNetV4)
+	status := IPv4TranslationReadiness(ctx, wan, internal)
+	if !internal.IsValid() && wan.TranslationV4.Mode == config.TranslationNAPT44 {
+		status.Ready = false
+		status.Reason = "internal IPv4 source network is unavailable"
+	}
+
+	if wan.Owned && (m.Env.OwnedAddresses == nil || !m.Env.OwnedAddresses.FamilyReady(
+		wan.Key(),
+		"ipv4",
+	)) {
+		status.Ready = false
+		status.Reason = "MWAN-owned IPv4 addresses are not verified"
+	}
+
+	return status
 }
 
 func isMasquerade(wan WAN) bool {
@@ -268,96 +272,4 @@ func ipv6TranslationReadiness(
 	}
 
 	return result
-}
-
-// extraGlobal128s separates current local IA_NA addresses from addresses that
-// require reverse DNAT. Legacy WANs retain the global /128 classification.
-func (m *Module) extraGlobal128s(
-	ctx context.Context,
-	log *slog.Logger,
-	wan WAN,
-	pd1 netip.Addr,
-	finalized bool,
-) ([]netip.Addr, []netip.Addr, error) {
-	addrs, err := m.listAddrs(ctx, log, wan.Iface)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	localAssignments := m.localAssignmentSet(wan)
-	forward := make([]netip.Addr, 0, len(addrs))
-	local := make([]netip.Addr, 0, len(localAssignments))
-
-	for _, current := range addrs {
-		addr, eligible := global128Address(current, pd1)
-		if !eligible {
-			continue
-		}
-
-		if m.journaledEdge(wan.Iface, addr) {
-			continue
-		}
-
-		if localAssignments[addr] {
-			local = append(local, addr)
-
-			continue
-		}
-
-		forward = append(forward, addr)
-	}
-
-	if finalized && wan.Owned {
-		if m.previousLocal == nil {
-			m.previousLocal = make(map[string]map[netip.Addr]bool)
-		}
-
-		m.previousLocal[wan.Iface] = make(map[netip.Addr]bool, len(local))
-		for _, address := range local {
-			m.previousLocal[wan.Iface][address] = true
-		}
-	}
-
-	return forward, local, nil
-}
-
-func (m *Module) localAssignmentSet(wan WAN) map[netip.Addr]bool {
-	local := make(map[netip.Addr]bool)
-
-	for address := range m.previousLocal[wan.Iface] {
-		local[address] = true
-	}
-
-	if !wan.Owned || m.Env == nil || m.Env.Delegations == nil {
-		return local
-	}
-
-	lease, ok := m.Env.Delegations.Get(wan.Iface)
-	if !ok {
-		return local
-	}
-
-	now := (clock.Real{}).Now()
-
-	for _, address := range lease.Addresses {
-		if now.Before(address.ValidUntil) {
-			local[address.Address] = true
-		}
-	}
-
-	return local
-}
-
-func global128Address(current netif.CurrentAddr, pd1 netip.Addr) (netip.Addr, bool) {
-	if current.Family != "inet6" {
-		return netip.Addr{}, false
-	}
-
-	prefix, err := netip.ParsePrefix(current.CIDR)
-	if err != nil || prefix.Bits() != 128 || !prefix.Addr().IsGlobalUnicast() ||
-		prefix.Addr() == pd1 {
-		return netip.Addr{}, false
-	}
-
-	return prefix.Addr(), true
 }

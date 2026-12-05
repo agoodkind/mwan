@@ -109,10 +109,6 @@ type GroupSettings struct {
 	ReservedTables []uint32
 	// InternalPrefix is the internal prefix used by every member's translation.
 	InternalPrefix netip.Prefix
-	// OpnsenseEdgeV6 and MwanbrEdgeV6 are the router and gateway addresses on
-	// the internal link.
-	OpnsenseEdgeV6 netip.Addr
-	MwanbrEdgeV6   netip.Addr
 	// InternalNetV4 is the internal IPv4 network routed through every member.
 	InternalNetV4 netip.Prefix
 	// ProbeTimeoutMillis limits one probe attempt. Zero omits the model leaf.
@@ -751,9 +747,7 @@ func freeFormItems(base string, files []interfaceintent.UnitFile) []Item {
 	return items
 }
 
-// steeringGroupItems projects settings shared by the provider set. Zero values
-// omit optional leaves. The internal link identifies the route toward the
-// router.
+// Zero values omit optional leaves.
 func steeringGroupItems(g Gateway) []Item {
 	group := g.Group
 	items := make([]Item, 0, itemsForGroup+len(group.ReservedTables))
@@ -773,20 +767,6 @@ func steeringGroupItems(g Gateway) []Item {
 		items = append(
 			items,
 			Item{Path: translation + "/internal-prefix", Value: group.InternalPrefix.String()},
-		)
-	}
-
-	if group.OpnsenseEdgeV6.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/opnsense-edge-v6", Value: group.OpnsenseEdgeV6.String()},
-		)
-	}
-
-	if group.MwanbrEdgeV6.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/mwanbr-edge-v6", Value: group.MwanbrEdgeV6.String()},
 		)
 	}
 
@@ -977,14 +957,6 @@ func validateProbe(name string, probe *ProbeSettings) error {
 func validateGroup(group GroupSettings) error {
 	if group.InternalPrefix.IsValid() && !group.InternalPrefix.Addr().Is6() {
 		return invalid(fmt.Sprintf("internal prefix %q is not IPv6", group.InternalPrefix))
-	}
-
-	if group.OpnsenseEdgeV6.IsValid() && !group.OpnsenseEdgeV6.Is6() {
-		return invalid(fmt.Sprintf("router edge address %q is not IPv6", group.OpnsenseEdgeV6))
-	}
-
-	if group.MwanbrEdgeV6.IsValid() && !group.MwanbrEdgeV6.Is6() {
-		return invalid(fmt.Sprintf("gateway edge address %q is not IPv6", group.MwanbrEdgeV6))
 	}
 
 	if group.InternalNetV4.IsValid() && !group.InternalNetV4.Addr().Is4() {

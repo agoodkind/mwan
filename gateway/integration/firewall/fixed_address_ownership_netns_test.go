@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -797,13 +796,8 @@ func waitStaticRuntimeSelection(t *testing.T, daemon *testenv.RuntimeDaemon, rea
 			"mwan_steer",
 			"prerouting",
 		).CombinedOutput()
-		if err == nil {
-			for _, line := range strings.Split(string(selection), "\n") {
-				if strings.Contains(line, "ip6 saddr 2001:db8:b01:fe::2 ") &&
-					strings.Contains(line, "meta mark set 0x00000004") {
-					return
-				}
-			}
+		if err == nil && testenv.MappedRuntimeHasLine(string(selection), []string{"ip6 saddr 2001:db8:b01:fe::/64 ", "meta mark set 0x00000004"}) {
+			return
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		time.Sleep(50 * time.Millisecond)

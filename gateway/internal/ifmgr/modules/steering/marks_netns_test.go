@@ -148,7 +148,6 @@ func markProofPolicy(t *testing.T, mode hashMode, input, first, second netlink.L
 		InternalIface:   input.Attrs().Name,
 		InternalNetV4:   "10.0.0.0/16",
 		InternalPrefix:  "fd00::/64",
-		OpnsenseEdgeV6:  "fd00::1",
 		HashMode:        string(mode),
 		HealthStateFile: healthPath,
 		Members: []Member{

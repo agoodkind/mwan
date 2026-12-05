@@ -127,9 +127,7 @@
       "hash-mode": "source",
       "reserved-tables": [400],
       "translation": {
-        "internal-prefix": "2001:db8:b01::/60",
-        "opnsense-edge-v6": "2001:db8:b01:fe::2",
-        "mwanbr-edge-v6": "2001:db8:b01:fe::3"
+        "internal-prefix": "2001:db8:b01::/60"
       },
       "routes": {
         "internal-iface": "enmwanbr0",
@@ -143,6 +141,7 @@
         ],
         "pinned-provider": "att",
         "pinned-source-v4": "192.0.2.1",
+        "pinned-source-v6": "2001:db8:b01:fe::2",
         "pinned-source-port": 51820,
         "pinned-destination-port": 51821,
         "pinned-set-v4-name": "att_pinned_v4",

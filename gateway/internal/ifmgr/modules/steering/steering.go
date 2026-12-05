@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net/netip"
 
+	"golang.org/x/sys/unix"
+
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/netif"
@@ -46,16 +48,11 @@ type Member struct {
 	Weight           int
 }
 
-// Config is the runtime config for the steering module. The provider list, the
-// translation prefix, and the edge address come from the shared network
-// configuration; the internal link and network come from the same wan.routes
-// section the routing module reads, so the rules that set a mark and the rules
-// that act on it name one link.
+// Config uses provider and network settings from the shared configuration.
 type Config struct {
 	InternalIface   string
 	InternalNetV4   string
 	InternalPrefix  string
-	OpnsenseEdgeV6  string
 	HashMode        string
 	HealthStateFile string
 	Members         []Member
@@ -73,12 +70,15 @@ type Module struct {
 	// Parsed once at Init from cfg.
 	internalNetV4  netip.Prefix
 	internalPrefix netip.Prefix
-	opnsenseEdge   netip.Addr
 	mode           hashMode
 
 	// Injectable seams (real implementations wired at Init when nil).
-	apply      applier
-	readHealth readHealthFunc
+	apply         applier
+	readHealth    readHealthFunc
+	readConnected func(context.Context, *slog.Logger, string) (
+		map[netip.Prefix]netif.CurrentRoute,
+		error,
+	)
 }
 
 // Init implements ifmgr.Module. It self-disables when the provider list is
@@ -114,6 +114,10 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		m.readHealth = netif.ReadHealthState
 	}
 
+	if m.readConnected == nil {
+		m.readConnected = netif.ListConnectedIPv6Routes
+	}
+
 	// The rules match on the internal link by name, so a link that comes back
 	// with a new index needs the chain rewritten. The provider links are not
 	// watched: a provider going away is a health verdict, which the health
@@ -140,8 +144,6 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-// parse validates the configuration and stores the parsed prefixes, the edge
-// address, and the hash mode.
 func (m *Module) parse() error {
 	if err := validateConfig(m.cfg); err != nil {
 		return err
@@ -167,19 +169,8 @@ func (m *Module) parse() error {
 		return fmt.Errorf("steering: internal_prefix %q is not IPv6", m.cfg.InternalPrefix)
 	}
 
-	edge, err := netip.ParseAddr(m.cfg.OpnsenseEdgeV6)
-	if err != nil {
-		slog.Warn("steering: invalid opnsense_edge_v6", "value", m.cfg.OpnsenseEdgeV6, "err", err)
-		return fmt.Errorf("steering: opnsense_edge_v6 %q: %w", m.cfg.OpnsenseEdgeV6, err)
-	}
-
-	if edge.Is4() {
-		return fmt.Errorf("steering: opnsense_edge_v6 %q is not IPv6", m.cfg.OpnsenseEdgeV6)
-	}
-
 	m.internalNetV4 = internalNetV4.Masked()
 	m.internalPrefix = internalPrefix.Masked()
-	m.opnsenseEdge = edge
 	m.mode = hashMode(m.cfg.HashMode)
 
 	return nil
@@ -263,7 +254,14 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err)
 	}
 
-	desired := m.desiredRules(health)
+	connected, err := m.readConnected(ctx, log, m.cfg.InternalIface)
+	if err != nil {
+		log.WarnContext(ctx, "steering: read connected IPv6 networks", "error", err)
+
+		return fmt.Errorf("read connected IPv6 networks: %w", err)
+	}
+
+	desired := m.desiredRules(health, connected)
 	if applyErr := m.apply.Apply(ctx, log, desired); applyErr != nil {
 		return fmt.Errorf("apply: %w", applyErr)
 	}
@@ -272,19 +270,23 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 }
 
 // desiredRules selects each family's active tier from the routing module's ready providers.
-func (m *Module) desiredRules(health netif.HealthStates) []steerRule {
+func (m *Module) desiredRules(
+	health netif.HealthStates,
+	connected map[netip.Prefix]netif.CurrentRoute,
+) []steerRule {
 	if m.Env == nil || m.Env.LiveState == nil {
 		return nil
 	}
 
 	snapshot := m.Env.LiveState.Snapshot()
 
-	return m.rulesForSnapshot(health, snapshot)
+	return m.rulesForSnapshot(health, snapshot, connected)
 }
 
 func (m *Module) rulesForSnapshot(
 	health netif.HealthStates,
 	snapshot wanstate.Snapshot,
+	connected map[netip.Prefix]netif.CurrentRoute,
 ) []steerRule {
 	v4 := make([]Member, 0, len(m.cfg.Members))
 	v6 := make([]Member, 0, len(m.cfg.Members))
@@ -319,7 +321,7 @@ func (m *Module) rulesForSnapshot(
 		InternalIface:  m.cfg.InternalIface,
 		InternalNetV4:  m.internalNetV4,
 		InternalPrefix: m.internalPrefix,
-		OpnsenseEdgeV6: m.opnsenseEdge,
+		ConnectedV6:    connected,
 		Mode:           m.mode,
 		AssignV4:       assignV4,
 		AssignV6:       assignV6,
@@ -333,14 +335,23 @@ func (m *Module) rulesForSnapshot(
 // match that link by name, so a link that goes down and comes back needs the
 // chain rewritten against its new index.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
-	if event.Kind != netif.EvLinkUp && event.Kind != netif.EvLinkDown {
+	linkChanged := event.Kind == netif.EvLinkUp || event.Kind == netif.EvLinkDown ||
+		event.Kind == netif.EvResync
+	connectedChanged := event.Family == "inet6" && event.TableID == unix.RT_TABLE_MAIN &&
+		event.Via == "" && (event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted)
+	if !linkChanged && !connectedChanged {
 		return
 	}
 
 	eventLog := log.With("kind", event.Kind.String(), "iface", event.Iface)
 	eventLog.DebugContext(ctx, "steering: internal link event, reconciling")
 	if err := m.Reconcile(ctx, eventLog); err != nil {
-		eventLog.WarnContext(ctx, "steering: reconcile after link event failed", "err", err)
+		eventLog.WarnContext(
+			ctx,
+			"steering: reconcile after internal network change failed",
+			"err",
+			err,
+		)
 	}
 }
 
@@ -350,7 +361,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		InternalIface:   "",
 		InternalNetV4:   "",
 		InternalPrefix:  "",
-		OpnsenseEdgeV6:  "",
 		HashMode:        "",
 		HealthStateFile: "",
 		Members:         nil,
@@ -377,10 +387,10 @@ func newConfiguredModule(configuration Config) *Module {
 		cfg:            configuration,
 		internalNetV4:  netip.Prefix{},
 		internalPrefix: netip.Prefix{},
-		opnsenseEdge:   netip.Addr{},
 		mode:           "",
 		apply:          nil,
 		readHealth:     nil,
+		readConnected:  nil,
 	}
 }
 

@@ -359,8 +359,6 @@ func selftestGateway() wanconfig.Gateway {
 		Group: wanconfig.GroupSettings{
 			ReservedTables:     []uint32{400},
 			InternalPrefix:     netip.MustParsePrefix("3d06:bad:b01:210::/60"),
-			OpnsenseEdgeV6:     netip.MustParseAddr("2001:db8:fe::2"),
-			MwanbrEdgeV6:       netip.MustParseAddr("2001:db8:fe::3"),
 			InternalNetV4:      netip.MustParsePrefix("192.0.2.0/29"),
 			ProbeTimeoutMillis: selftestProbeTimeoutMillis,
 		},
@@ -376,10 +374,11 @@ func selftestGateway() wanconfig.Gateway {
 				TranslationV6: &config.IPv6Translation{
 					Mode: config.TranslationNPTv6,
 					NPT: &config.NPTv6Translation{
-						InternalPrefix: netip.MustParsePrefix("3d06:bad:b01:210::/60"),
-						ExternalSource: config.PrefixDelegated,
-						ExternalPrefix: netip.Prefix{},
-						ExpectedPrefix: netip.MustParsePrefix("2001:db8:a::/60"),
+						InternalPrefix:  netip.MustParsePrefix("3d06:bad:b01:210::/60"),
+						ExternalSource:  config.PrefixDelegated,
+						ExternalPrefix:  netip.Prefix{},
+						ExpectedPrefix:  netip.MustParsePrefix("2001:db8:a::/60"),
+						AddressMappings: nil,
 					},
 				},
 				TranslationIDV4: wanconfig.TranslationInstanceID(selftestProviderName, "ipv4"),

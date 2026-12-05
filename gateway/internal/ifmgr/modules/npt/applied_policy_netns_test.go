@@ -15,7 +15,6 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -79,6 +78,22 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 			InternalPrefix: netip.MustParsePrefix(policyInternal),
 			ExternalSource: config.PrefixConfigured,
 			ExternalPrefix: netip.MustParsePrefix(policyExternal),
+			AddressMappings: []config.IPv6AddressMapping{
+				{
+					Name:         "service",
+					Internal:     netip.MustParseAddr("fd01:203:405::2"),
+					ExternalHost: netip.MustParseAddr("::1"),
+					Direction:    config.AddressMappingBoth,
+					Delivery:     interfaceintent.DeliveryLocal,
+				},
+				{
+					Name:         "outbound",
+					Internal:     netip.MustParseAddr("fd01:203:405::3"),
+					ExternalHost: netip.MustParseAddr("::1"),
+					Direction:    config.AddressMappingOutbound,
+					Delivery:     interfaceintent.DeliveryRouted,
+				},
+			},
 		},
 	}
 	connection := interfaceintent.Connection{
@@ -125,8 +140,6 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 	created, err := New(Config{
 		InternalIface:  policyLANName,
 		InternalPrefix: policyInternal,
-		OpnsenseEdgeV6: "fd01:203:405::2",
-		MwanbrEdgeV6:   "fd01:203:405::3",
 		WANs: []WAN{
 			{
 				WANRef: ifmgr.WANRef{
@@ -222,18 +235,6 @@ func policyMapBytes(t *testing.T, link netlink.Link) []byte {
 	return nil
 }
 
-func addPolicyAddress(t *testing.T, link netlink.Link, address string) {
-	t.Helper()
-	value, err := netlink.ParseAddr(address + "/128")
-	if err != nil {
-		t.Fatal(err)
-	}
-	value.Flags = unix.IFA_F_NODAD
-	if err := netlink.AddrAdd(link, value); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestAppliedNPTPolicySnapshotKernel(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	before := fixture.store.Snapshot()
@@ -290,7 +291,11 @@ func TestNPTPartialFailure(t *testing.T) {
 	if err := fixture.module.translator.(*bpf.Translator).Close(); err != nil {
 		t.Fatal(err)
 	}
-	addPolicyAddress(t, fixture.wan, "2001:db8:1::30")
+	fixture.module.Lock()
+	fixture.module.cfg.WANs[0].Translation.NPT.AddressMappings[0].Internal = netip.MustParseAddr(
+		"fd01:203:405::20",
+	)
+	fixture.module.Unlock()
 	if err := fixture.module.Reconcile(fixture.ctx, slog.Default()); err == nil {
 		t.Fatal("closed BPF descriptors unexpectedly reconciled")
 	}

@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-05 {
+    description "Configure IPv6 address mappings on each WAN connection.";
+  }
+
   revision 2026-11-21;
 
   revision 2026-11-15;
@@ -1091,6 +1095,55 @@ module goodkind-mwan-steering {
         }
         leaf external-prefix { type inet:ipv6-prefix; }
         leaf expected-prefix { type inet:ipv6-prefix; }
+        list address-mapping {
+          key "name";
+          ordered-by user;
+          description "Address translations alongside NPTv6 prefix translation.";
+          leaf name {
+            type string {
+              length "1..max";
+              pattern "[^'\"/\\[\\]]+";
+            }
+            description "The mapping identifier within this connection.";
+          }
+          leaf internal {
+            mandatory true;
+            type inet:ipv6-address-no-zone;
+            description "The internal destination or source address.";
+          }
+          choice external-selector {
+            mandatory true;
+            leaf external-address {
+              type inet:ipv6-address-no-zone;
+              description "The complete external address.";
+            }
+            leaf external-host {
+              type inet:ipv6-address-no-zone;
+              description
+                "The host bits to combine with the current NPTv6 external
+                 prefix. All bits in the prefix positions must be zero.";
+            }
+          }
+          leaf direction {
+            mandatory true;
+            type enumeration {
+              enum inbound;
+              enum outbound;
+              enum both;
+            }
+            description "The packet directions that use this mapping.";
+          }
+          leaf delivery {
+            mandatory true;
+            type enumeration {
+              enum local;
+              enum routed;
+            }
+            description
+              "The gateway assigns a local address to the WAN interface.
+               The upstream network delivers a routed address to the gateway.";
+          }
+        }
         description "Configured prefixes or a live DHCP delegated prefix.";
       }
     }
@@ -1418,18 +1471,6 @@ module goodkind-mwan-steering {
             "The IPv6 prefix the internal network holds. It is the
              internal half of every member's translation.";
         }
-        leaf opnsense-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The router's address on the internal link. Routes toward
-             the internal network are installed via it, so a member's
-             routing table reaches the router.";
-        }
-        leaf mwanbr-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The gateway's own address on the internal link.";
-        }
       }
       container routes {
         description
@@ -1487,6 +1528,10 @@ module goodkind-mwan-steering {
         }
         leaf pinned-source-v4 {
           type inet:ipv4-address;
+        }
+        leaf pinned-source-v6 {
+          type inet:ipv6-address-no-zone;
+          description "The IPv6 source address for the control-plane pin.";
         }
         leaf pinned-source-port {
           type inet:port-number;

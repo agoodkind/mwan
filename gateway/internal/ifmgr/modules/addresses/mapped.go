@@ -63,7 +63,7 @@ func (module *Module) reconcileLegacyMappings(
 
 		for _, address := range observed {
 			if address.Prefix.Addr().Is4() && address.ConfigSource == "DHCPv4" &&
-				address.ConfigState == "configured" {
+				address.ConfigState == networkd.ConfiguredAddressState {
 				acquired[address.Prefix.Addr()] = true
 			}
 		}
