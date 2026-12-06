@@ -685,6 +685,7 @@ func writeOwnedRoleNetwork(t *testing.T, directory string, forwarding *bool) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	delete(group, "policy")
 	group["firewall"] = json.RawMessage(
 		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}]}`,
 	)

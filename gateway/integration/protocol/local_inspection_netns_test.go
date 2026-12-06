@@ -46,6 +46,7 @@ func runDebugInspectionPublicNamespace(t *testing.T, binary string) {
 		[]byte(`"name": "enatt0",`),
 		[]byte(`"name": "enatt0", "goodkind-mwan-steering:connection-id": "att-line",`),
 	)
+	fixture = bytes.ReplaceAll(fixture, []byte(`"connection-id": "att"`), []byte(`"connection-id": "att-line"`))
 	if err := os.WriteFile(filepath.Join(networkDir, "network.json"), fixture, 0o600); err != nil {
 		t.Fatal(err)
 	}

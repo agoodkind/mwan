@@ -165,6 +165,7 @@ func (fixture *healthFixture) save(t *testing.T, timeoutMillis int) {
 		t.Fatal(err)
 	}
 	var err error
+	delete(group, "policy")
 	group["health"], err = json.Marshal(map[string]int{"probe-timeout": timeoutMillis})
 	if err != nil {
 		t.Fatal(err)
