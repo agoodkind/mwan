@@ -104,7 +104,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 	defer m.Unlock()
 	previous := []string{m.cfg.InternalIface}
 	old := m.cfg
-	m.cfg = cfg
+	m.cfg = cfg.withDefaults()
 	if err := m.parse(); err != nil {
 		m.cfg = old
 		return err
@@ -419,14 +419,10 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 }
 
 func newConfiguredModule(configuration Config) *Module {
-	if configuration.HealthStateFile == "" && len(configuration.Members) > 0 {
-		configuration.HealthStateFile = netif.DefaultHealthStatePath
-	}
-
 	return &Module{
 		stopMonitors:   nil,
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
-		cfg:            configuration,
+		cfg:            configuration.withDefaults(),
 		internalNetV4:  netip.Prefix{},
 		internalPrefix: netip.Prefix{},
 		mode:           "",
@@ -434,6 +430,14 @@ func newConfiguredModule(configuration Config) *Module {
 		readHealth:     nil,
 		readConnected:  nil,
 	}
+}
+
+func (c Config) withDefaults() Config {
+	if c.HealthStateFile == "" && len(c.Members) > 0 {
+		c.HealthStateFile = netif.DefaultHealthStatePath
+	}
+
+	return c
 }
 
 func init() { ifmgr.Register(moduleName, New) }

@@ -145,7 +145,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 		return err
 	}
 
-	m.cfg = cfg
+	m.cfg = cfg.withDefaults()
 	if !slices.Equal(previous, watchedIfaces(cfg)) {
 		m.stopMonitors()
 		m.startMonitors(ctx)
@@ -903,20 +903,24 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		c = typedConfig
 	}
 
-	if c.HealthStateFile == "" && len(c.WANs) > 0 {
-		c.HealthStateFile = netif.DefaultHealthStatePath
-	}
-
 	return &Module{
 		stopMonitors:   nil,
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
-		cfg:            c,
+		cfg:            c.withDefaults(),
 		ownedAddresses: nil,
 		endpointRoutes: nil,
 		endpointWatch:  nil,
 		tunnelReasons:  nil,
 		probeReasons:   nil,
 	}, nil
+}
+
+func (c Config) withDefaults() Config {
+	if c.HealthStateFile == "" && len(c.WANs) > 0 {
+		c.HealthStateFile = netif.DefaultHealthStatePath
+	}
+
+	return c
 }
 
 func init() { ifmgr.Register(moduleName, New) }

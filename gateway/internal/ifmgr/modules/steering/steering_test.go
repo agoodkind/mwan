@@ -45,6 +45,29 @@ func testConfig() Config {
 	}
 }
 
+func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	cfg.HealthStateFile = ""
+	module, _ := newTestModule(t, cfg, nil)
+	if err := module.Reconfigure(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	module.readHealth = func(path string) (netif.HealthStates, error) {
+		if path != netif.DefaultHealthStatePath {
+			t.Fatalf("read health from %q, want %q", path, netif.DefaultHealthStatePath)
+		}
+
+		return nil, nil
+	}
+
+	if err := module.Reconcile(t.Context(), slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module, *fakeApplier) {
 	t.Helper()
 	module, err := New(cfg)

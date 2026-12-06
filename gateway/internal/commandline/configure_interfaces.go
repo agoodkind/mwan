@@ -65,6 +65,9 @@ func runIfMgrPath(
 	options commandopts.Ifmgr,
 	output io.Writer,
 ) error {
+	reloadSignals, stopReloadSignals := subscribeIfMgrReload()
+	defer stopReloadSignals()
+
 	if options.Role == ifMgrWANRole {
 		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
 			slog.Error("ifmgr firewall bootstrap failed", "err", err)
@@ -77,7 +80,7 @@ func runIfMgrPath(
 		commandPath,
 		path,
 		func(cfg *config.Config) error {
-			return RunIfMgr(ctx, cfg, options, output, netif.StartDHCPClient)
+			return RunIfMgr(ctx, cfg, options, output, netif.StartDHCPClient, reloadSignals)
 		},
 	)
 	if err != nil {
@@ -87,19 +90,26 @@ func runIfMgrPath(
 	return nil
 }
 
-// RunIfMgr expects the caller to load the configuration for the chosen role.
+// RunIfMgr runs an interface manager for a loaded role configuration.
 //
-// The WAN command installs firewall bootstrap rules before it calls RunIfMgr.
-// It passes the production DHCPv4 starter to acquire and renew leases.
+// A caller can subscribe to SIGHUP before reading its configuration.
+// When reloadSignals is nil, RunIfMgr subscribes before initializing a role.
 //
-//	RunIfMgr(ctx, cfg, flags, output, netif.StartDHCPClient)
+//	systemctl reload mwan-ifmgr@wan
 func RunIfMgr(
 	parent context.Context,
 	cfg *config.Config,
 	flags commandopts.Ifmgr,
 	output io.Writer,
 	startDHCPv4 addresses.DHCPv4Starter,
+	reloadSignals <-chan os.Signal,
 ) error {
+	if reloadSignals == nil {
+		signals, stop := subscribeIfMgrReload()
+		defer stop()
+		reloadSignals = signals
+	}
+
 	role, err := ifMgrRole(cfg, flags)
 	if err != nil {
 		return err
@@ -124,9 +134,6 @@ func RunIfMgr(
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	reloadSignals := make(chan os.Signal, 1)
-	signal.Notify(reloadSignals, syscall.SIGHUP)
-	defer signal.Stop(reloadSignals)
 	if role == ifMgrWANRole {
 		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
 			return err
@@ -184,6 +191,13 @@ func RunIfMgr(
 		reloadSignals,
 		reload,
 	)
+}
+
+func subscribeIfMgrReload() (<-chan os.Signal, func()) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP)
+
+	return signals, func() { signal.Stop(signals) }
 }
 
 type publishReload func(*config.Config, ifmgr.ModuleConfigSet, []networkjson.Rejection)

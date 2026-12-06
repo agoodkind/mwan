@@ -450,6 +450,34 @@ func testConfig() Config {
 	}
 }
 
+func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	cfg.HealthStateFile = ""
+	created, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	module, ok := created.(*Module)
+	if !ok {
+		t.Fatalf("New returned %T, want *Module", created)
+	}
+
+	if err := module.Reconfigure(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if module.cfg.HealthStateFile != netif.DefaultHealthStatePath {
+		t.Fatalf(
+			"health path after reload = %q, want %q",
+			module.cfg.HealthStateFile,
+			netif.DefaultHealthStatePath,
+		)
+	}
+}
+
 func testGateways() gateways {
 	return gateways{
 		"att":          {V4: "192.0.2.1", V6: "fe80::a"},
