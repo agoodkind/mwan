@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -57,7 +58,8 @@ func (Config) ModuleConfigName() string { return moduleName }
 type Module struct {
 	ifmgr.BaseModule
 
-	cfg Config
+	cfg          Config
+	stopMonitors context.CancelFunc
 
 	// Injectable seams (real implementations wired at Init when nil).
 	src             pd.Source
@@ -76,6 +78,38 @@ type Module struct {
 	pdMissing   map[string]bool
 	activePairs map[string]nptpolicy.PrefixPair
 	activeRules map[string][]natRule
+}
+
+// Reconfigure applies validated settings before the next reconcile pass.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: npt received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	previous := watchedIfaces(m.cfg)
+	if err := validateWANs(cfg.WANs); err != nil {
+		return err
+	}
+
+	m.cfg = cfg
+	if !slices.Equal(previous, watchedIfaces(cfg)) {
+		m.stopMonitors()
+		m.startMonitors(ctx)
+	}
+
+	return nil
 }
 
 // Init enables cleanup when the final configured WAN leaves journaled edges.
@@ -133,14 +167,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	env.PrepareLocalIPv6 = m.prepareLocalIPv6
 
-	ifmgr.StartIfaceMonitors(
-		ctx,
-		log,
-		moduleName,
-		watchedIfaces(m.cfg),
-		env.Connections,
-		m.onMonitorEvent,
-	)
+	m.startMonitors(ctx)
 
 	// The watcher requests reconciliation after table or chain deletion.
 	// The applier recreates missing structures and rules.
@@ -740,6 +767,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
+		stopMonitors:    nil,
 		BaseModule:      ifmgr.NewBaseModule(moduleName),
 		cfg:             c,
 		src:             nil,
@@ -754,3 +782,16 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 }
 
 func init() { ifmgr.Register(moduleName, New) }
+
+func (m *Module) startMonitors(ctx context.Context) {
+	monitorCtx, cancel := context.WithCancel(ctx)
+	m.stopMonitors = cancel
+	ifmgr.StartIfaceMonitors(
+		monitorCtx,
+		m.Log,
+		moduleName,
+		watchedIfaces(m.cfg),
+		m.Env.Connections,
+		m.onMonitorEvent,
+	)
+}

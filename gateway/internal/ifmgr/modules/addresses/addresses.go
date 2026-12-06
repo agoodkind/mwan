@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -991,3 +992,16 @@ func familyV6(value *interfaceintent.IPv6) *interfaceintent.Family {
 }
 
 func init() { ifmgr.Register(moduleName, New) }
+
+// EqualSettings excludes the DHCP client that startup supplies.
+func (cfg Config) EqualSettings(other ifmgr.ModuleConfig) bool {
+	current, ok := other.(Config)
+	if !ok {
+		return false
+	}
+
+	cfg.StartDHCPv4 = nil
+	current.StartDHCPv4 = nil
+
+	return reflect.DeepEqual(cfg, current)
+}

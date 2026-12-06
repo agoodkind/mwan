@@ -26,6 +26,7 @@ const wanconfigPublishTimeout = 10 * time.Second
 type wanconfigSurface struct {
 	store     *wanstate.Store
 	log       *slog.Logger
+	done      chan struct{}
 	stop      context.CancelFunc
 	unobserve func()
 }
@@ -40,6 +41,7 @@ type wanconfigSurface struct {
 func (s *wanconfigSurface) Close() {
 	if s.stop != nil {
 		s.stop()
+		<-s.done
 	}
 
 	if s.unobserve != nil {
@@ -81,6 +83,7 @@ func startWanconfigSurface(
 		store:     store,
 		log:       log,
 		stop:      stopSurface,
+		done:      make(chan struct{}),
 		unobserve: nil,
 	}
 	var notifier *surfaceNotifier
@@ -90,6 +93,7 @@ func startWanconfigSurface(
 	}
 
 	go func() {
+		defer close(surface.done)
 		if surface.unobserve != nil {
 			defer surface.unobserve()
 		}

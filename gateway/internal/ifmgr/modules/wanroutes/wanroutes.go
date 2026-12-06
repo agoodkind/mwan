@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -99,7 +100,8 @@ type ruleSlot struct {
 type Module struct {
 	ifmgr.BaseModule
 
-	cfg Config
+	cfg          Config
+	stopMonitors context.CancelFunc
 
 	// The mutex protects the verified mapping snapshot published by addresses.
 	ownedAddresses map[string][]netip.Addr
@@ -117,6 +119,38 @@ type Module struct {
 type gatewayDiscovery struct {
 	gateways     gateways
 	missingLinks error
+}
+
+// Reconfigure applies validated settings before the next reconcile pass.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: wanroutes received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	previous := watchedIfaces(m.cfg)
+	if err := validateConfig(cfg); err != nil {
+		return err
+	}
+
+	m.cfg = cfg
+	if !slices.Equal(previous, watchedIfaces(cfg)) {
+		m.stopMonitors()
+		m.startMonitors(ctx)
+	}
+
+	return nil
 }
 
 // Init implements ifmgr.Module.
@@ -171,14 +205,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return fmt.Errorf("start policy-rule monitor: %w", err)
 	}
 
-	ifmgr.StartIfaceMonitors(
-		ctx,
-		log,
-		moduleName,
-		watchedIfaces(m.cfg),
-		env.Connections,
-		m.onMonitorEvent,
-	)
+	m.startMonitors(ctx)
 
 	return nil
 }
@@ -338,7 +365,10 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 		return
 	}
 
-	if event.Iface == m.cfg.InternalIface && event.Family == familyV6 &&
+	m.Lock()
+	internalIface := m.cfg.InternalIface
+	m.Unlock()
+	if event.Iface == internalIface && event.Family == familyV6 &&
 		(event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted) &&
 		((event.TableID == unix.RT_TABLE_MAIN && event.Via == "") ||
 			(event.Kind == netif.EvRouteDeleted && event.Protocol == internalConnectedProtocol)) {
@@ -402,6 +432,8 @@ func (m *Module) requestRepair(reason string) {
 }
 
 func (m *Module) ownsInternalRouteDeletion(event netif.Event) bool {
+	m.Lock()
+	defer m.Unlock()
 	if event.Iface != m.cfg.InternalIface || event.Dest == "default" {
 		return false
 	}
@@ -429,6 +461,8 @@ func (m *Module) ownsDesiredRuleDeletion(
 	log *slog.Logger,
 	event netif.RuleEvent,
 ) bool {
+	m.Lock()
+	defer m.Unlock()
 	discovery, err := m.discoverGateways(ctx, log)
 	if err != nil {
 		log.WarnContext(ctx, "wan.routes: rule deletion gateway read failed", "err", err)
@@ -446,9 +480,7 @@ func (m *Module) ownsDesiredRuleDeletion(
 		discovery.gateways,
 		probeExclusions(m.cfg.WANs, m.familyHealth()),
 	)
-	m.Lock()
 	m.excludeUnreadyTunnelFamilies(discovery.gateways, health, translations)
-	m.Unlock()
 
 	rules, _ := desiredState(discovery.gateways, health, m.cfg, translations)
 	for _, desired := range rules {
@@ -875,6 +907,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
+		stopMonitors:   nil,
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
 		cfg:            c,
 		ownedAddresses: nil,
@@ -886,3 +919,16 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 }
 
 func init() { ifmgr.Register(moduleName, New) }
+
+func (m *Module) startMonitors(ctx context.Context) {
+	monitorCtx, cancel := context.WithCancel(ctx)
+	m.stopMonitors = cancel
+	ifmgr.StartIfaceMonitors(
+		monitorCtx,
+		m.Log,
+		moduleName,
+		watchedIfaces(m.cfg),
+		m.Env.Connections,
+		m.onMonitorEvent,
+	)
+}

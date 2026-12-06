@@ -23,6 +23,39 @@ type Module struct {
 	refreshPending bool
 }
 
+// Reconfigure applies validated settings before the next reconcile pass.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(firewall.Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: firewall received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	if !cfg.Enabled {
+		m.Log.WarnContext(ctx, "firewall ownership requires a restart")
+		return fmt.Errorf("%w: firewall.enabled", ifmgr.ErrModuleDisabled)
+	}
+
+	if _, err := firewall.Compile(cfg); err != nil {
+		m.Log.WarnContext(ctx, "invalid firewall policy", "err", err)
+		return fmt.Errorf("compile firewall policy: %w", err)
+	}
+
+	m.cfg = cfg
+
+	return nil
+}
+
 // Init validates the policy before the daemon starts reconciliation.
 func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	log := m.InitBase(env, "module", moduleName)

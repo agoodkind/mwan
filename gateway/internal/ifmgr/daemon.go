@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -46,7 +47,9 @@ type Daemon struct {
 
 	// reconcileReq lets a module request a prompt reconcile pass. The channel
 	// has capacity one, so queued requests coalesce into one pass.
-	reconcileReq chan struct{}
+	reconcileReq  chan struct{}
+	reloadSignals <-chan os.Signal
+	reload        func(context.Context) error
 
 	mu              sync.Mutex
 	startedAt       time.Time
@@ -113,25 +116,9 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		return nil, fmt.Errorf("ifmgr.NewDaemon: cfg.Iface is required")
 	}
 
-	var primaryConnection *interfaceintent.Connection
-
-	for i := range cfg.Connections {
-		if cfg.Connections[i].Name != cfg.Iface {
-			continue
-		}
-
-		if primaryConnection != nil {
-			return nil, fmt.Errorf(
-				"ifmgr.NewDaemon: multiple connections use interface %q",
-				cfg.Iface,
-			)
-		}
-
-		primaryConnection = &cfg.Connections[i]
-	}
-
-	if primaryConnection != nil && primaryConnection.Link == nil {
-		primaryConnection = nil
+	primaryConnection, err := primaryInterface(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	if cfg.ReconcileInterval == 0 {
@@ -198,6 +185,8 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		clock:             nil,
 		env:               nil,
 		primaryConnection: primaryConnection,
+		reloadSignals:     nil,
+		reload:            nil,
 		reconcileReq:      make(chan struct{}, 1),
 		mu:                sync.Mutex{},
 		startedAt:         time.Time{},
@@ -206,6 +195,95 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 	dlog.Info("ifmgr: Daemon ready", "module_count", len(modules))
 
 	return d, nil
+}
+
+// ErrReloadSettings identifies settings a module cannot apply.
+var ErrReloadSettings = errors.New("invalid module settings for reload")
+
+// ModuleReconfigure allows a running module to replace its settings.
+type ModuleReconfigure interface {
+	Reconfigure(ctx context.Context, settings ModuleConfig) error
+}
+
+// SetReloadHandler registers the signal source before Run starts.
+func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context.Context) error) {
+	d.reloadSignals = signals
+	d.reload = handler
+}
+
+// Reconfigure updates modules that accepted initialization at startup.
+func (d *Daemon) Reconfigure(ctx context.Context, settings ModuleConfigSet) error {
+	for _, attempted := range d.attemptedModules {
+		name := attempted.Name()
+		next := settings[name]
+		if equalModuleSettings(next, d.cfg.ModuleConfigs[name]) {
+			d.env.Alerts.ResolveContext(
+				ctx,
+				d.clock.Now(),
+				"reload-field",
+				name,
+				"module settings match running configuration",
+			)
+			continue
+		}
+
+		mod, supported := attempted.(ModuleReconfigure)
+		if !supported || !slices.Contains(d.modules, attempted) {
+			d.env.Alerts.NotifyContext(
+				ctx,
+				d.clock.Now(),
+				slog.LevelWarn,
+				"reload-field",
+				name,
+				"module settings require restart",
+				slog.String("field", name),
+			)
+			settings[name] = d.cfg.ModuleConfigs[name]
+			continue
+		}
+
+		if err := mod.Reconfigure(ctx, next); err != nil {
+			d.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
+			return fmt.Errorf("reconfigure %s: %w", name, err)
+		}
+
+		d.cfg.ModuleConfigs[name] = next
+	}
+
+	return nil
+}
+
+func equalModuleSettings(next, current ModuleConfig) bool {
+	if comparison, ok := next.(interface{ EqualSettings(other ModuleConfig) bool }); ok {
+		return comparison.EqualSettings(current)
+	}
+
+	return reflect.DeepEqual(next, current)
+}
+
+func primaryInterface(cfg DaemonConfig) (*interfaceintent.Connection, error) {
+	var primaryConnection *interfaceintent.Connection
+
+	for i := range cfg.Connections {
+		if cfg.Connections[i].Name != cfg.Iface {
+			continue
+		}
+
+		if primaryConnection != nil {
+			return nil, fmt.Errorf(
+				"ifmgr.NewDaemon: multiple connections use interface %q",
+				cfg.Iface,
+			)
+		}
+
+		primaryConnection = &cfg.Connections[i]
+	}
+
+	if primaryConnection != nil && primaryConnection.Link == nil {
+		primaryConnection = nil
+	}
+
+	return primaryConnection, nil
 }
 
 // Run starts the kernel monitor, optional DHCP+RA clients, calls Init on
@@ -650,6 +728,9 @@ func (d *Daemon) runLoop(
 			d.reconcileAll(tickCtx, tlog)
 			d.evaluateAlertsAll(tickCtx, tlog, d.clock.Now())
 
+		case <-d.reloadSignals:
+			d.reloadDocument(ctx)
+
 		case <-d.reconcileReq:
 			reqCtx := tracing.WithOperation(ctx, "requested_reconcile")
 			reqCtx, _ = tracing.StartTrace(reqCtx, "", "requested_reconcile")
@@ -659,6 +740,31 @@ func (d *Daemon) runLoop(
 			d.evaluateAlertsAll(reqCtx, rlog, d.clock.Now())
 		}
 	}
+}
+
+func (d *Daemon) reloadDocument(ctx context.Context) {
+	if err := d.reload(ctx); err != nil {
+		d.log.ErrorContext(ctx, "ifmgr: network document reload failed", "err", err)
+		d.env.Alerts.NotifyContext(
+			ctx,
+			d.clock.Now(),
+			slog.LevelError,
+			"network_reload",
+			d.role,
+			err.Error(),
+		)
+
+		return
+	}
+
+	d.env.Alerts.ResolveContext(
+		ctx,
+		d.clock.Now(),
+		"network_reload",
+		d.role,
+		"network document reloaded",
+	)
+	d.reconcileAll(ctx, d.log)
 }
 
 func (d *Daemon) persistDHCPLease(

@@ -124,19 +124,145 @@ func RunIfMgr(
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	reloadSignals := make(chan os.Signal, 1)
+	signal.Notify(reloadSignals, syscall.SIGHUP)
+	defer signal.Stop(reloadSignals)
+	if role == ifMgrWANRole {
+		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
+			return err
+		}
+	}
+
+	store, err := parseNetworkConfig(ctx, logger, role)
+	if err != nil {
+		return err
+	}
+
+	var loaded *networkjson.Config
+	if store != nil {
+		loaded = store.Current()
+	}
+
+	baseConfig := *cfg
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+	if err != nil {
+		return err
+	}
+
+	cfg = &applied
 	daemon, daemonConfig, rejections, err := prepareIfMgrDaemon(
 		ctx,
 		cfg,
 		role,
 		logger,
 		runID,
-		startDHCPv4,
+		loaded,
+		settings,
 	)
 	if err != nil {
 		return err
 	}
 
-	return runIfMgrService(ctx, cfg, role, logger, daemon, daemonConfig, rejections)
+	reload := documentReload(
+		store,
+		baseConfig,
+		role,
+		startDHCPv4,
+		logger,
+		daemon,
+		daemonConfig.LiveState,
+	)
+
+	return runIfMgrService(
+		ctx,
+		cfg,
+		role,
+		logger,
+		daemon,
+		daemonConfig,
+		rejections,
+		reloadSignals,
+		reload,
+	)
+}
+
+type publishReload func(*config.Config, ifmgr.ModuleConfigSet, []networkjson.Rejection)
+
+func documentReload(
+	store *networkload.Store,
+	baseConfig config.Config,
+	role string,
+	startDHCPv4 addresses.DHCPv4Starter,
+	logger *slog.Logger,
+	daemon *ifmgr.Daemon,
+	liveState *wanstate.Store,
+) func(context.Context, publishReload) error {
+	return func(
+		ctx context.Context,
+		publish publishReload,
+	) error {
+		if store == nil {
+			return nil
+		}
+
+		if _, err := store.Reload(); err != nil {
+			logger.WarnContext(ctx, "document reload failed", "err", err)
+
+			return fmt.Errorf("reload network document: %w", err)
+		}
+
+		loaded := store.Current()
+		applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+		if err != nil {
+			return err
+		}
+
+		err = daemon.Reconfigure(ctx, settings.ModuleConfigs)
+		if err != nil {
+			logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
+
+			return fmt.Errorf("apply new module settings: %w", err)
+		}
+
+		rejected, err := writeInterfaceConfig(ctx, logger, loaded)
+		if err != nil {
+			return err
+		}
+
+		if role == ifMgrWANRole {
+			if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
+				return err
+			}
+		}
+
+		liveState.SetConnections(loaded.Connections)
+		publish(&applied, settings.ModuleConfigs, rejected)
+
+		return nil
+	}
+}
+
+func buildModuleSettings(
+	cfg config.Config,
+	loaded *networkjson.Config,
+	role string,
+	startDHCPv4 addresses.DHCPv4Starter,
+) (config.Config, ifmgr.DaemonConfig, error) {
+	if loaded != nil {
+		loaded.Apply(&cfg)
+	}
+
+	dcfg, err := buildIfMgrDaemonConfig(&cfg, role, cfg.IfMgr.NetworkdTimeout())
+	if err != nil {
+		return cfg, dcfg, err
+	}
+
+	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
+		settings.StartDHCPv4 = startDHCPv4
+		dcfg.ModuleConfigs["addresses"] = settings
+	}
+
+	return cfg, dcfg, nil
 }
 
 func prepareIfMgrDaemon(
@@ -145,33 +271,9 @@ func prepareIfMgrDaemon(
 	role string,
 	logger *slog.Logger,
 	runID string,
-	startDHCPv4 addresses.DHCPv4Starter,
+	loaded *networkjson.Config,
+	dcfg ifmgr.DaemonConfig,
 ) (*ifmgr.Daemon, ifmgr.DaemonConfig, []networkjson.Rejection, error) {
-	if role == ifMgrWANRole {
-		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
-			return nil, ifmgr.DaemonConfig{}, nil, err
-		}
-	}
-
-	loaded, err := parseNetworkConfig(ctx, logger, cfg, role)
-	if err != nil {
-		logger.Error("ifmgr: network configuration unusable", "err", err)
-
-		return nil, ifmgr.DaemonConfig{}, nil, err
-	}
-
-	dcfg, err := buildIfMgrDaemonConfig(cfg, role, cfg.IfMgr.NetworkdTimeout())
-	if err != nil {
-		logger.Warn("ifmgr: build daemon config failed", "err", err)
-
-		return nil, ifmgr.DaemonConfig{}, nil, fmt.Errorf("build daemon config: %w", err)
-	}
-
-	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
-		settings.StartDHCPv4 = startDHCPv4
-		dcfg.ModuleConfigs["addresses"] = settings
-	}
-
 	dcfg.Notifier = notify.FromConfig(cfg.Email, cfg.NotifyConfig(), logger, "mwan-ifmgr")
 	dcfg.LiveState = wanstate.New()
 	dcfg.LiveState.SetTransitionLogger(runID, logger)
@@ -204,6 +306,8 @@ func runIfMgrService(
 	daemon *ifmgr.Daemon,
 	daemonConfig ifmgr.DaemonConfig,
 	rejections []networkjson.Rejection,
+	signals <-chan os.Signal,
+	reload func(context.Context, publishReload) error,
 ) error {
 	ctx, cancelObserver := context.WithCancelCause(ctx)
 	defer cancelObserver(nil)
@@ -224,9 +328,37 @@ func runIfMgrService(
 		rejections,
 		daemonConfig.LiveState,
 	)
-	if surface != nil {
-		defer surface.Close()
-	}
+	defer func() {
+		if surface != nil {
+			surface.Close()
+		}
+	}()
+	daemon.SetReloadHandler(
+		signals,
+		func(ctx context.Context) error {
+			return reload(
+				ctx,
+				func(
+					applied *config.Config,
+					settings ifmgr.ModuleConfigSet,
+					rejected []networkjson.Rejection,
+				) {
+					if surface != nil {
+						surface.Close()
+					}
+
+					surface = startWanconfigSurface(
+						ctx,
+						logger,
+						applied,
+						settings,
+						rejected,
+						daemonConfig.LiveState,
+					)
+				},
+			)
+		},
+	)
 
 	if role == ifMgrWANRole {
 		if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
@@ -462,9 +594,8 @@ func parseIfMgrBackoff(
 func parseNetworkConfig(
 	ctx context.Context,
 	log *slog.Logger,
-	cfg *config.Config,
 	role string,
-) (*networkjson.Config, error) {
+) (*networkload.Store, error) {
 	steers, err := roleSteersProviders(role)
 	if err != nil {
 		return nil, err
@@ -474,7 +605,7 @@ func parseNetworkConfig(
 		return nil, nil
 	}
 
-	loaded, err := networkload.Load(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
+	loaded, err := networkload.NewStore(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
 	if err != nil {
 		log.ErrorContext(
 			ctx,
@@ -490,7 +621,7 @@ func parseNetworkConfig(
 		return nil, fmt.Errorf("load network configuration: %w", err)
 	}
 
-	for _, rejected := range loaded.Rejected {
+	for _, rejected := range loaded.Current().Rejected {
 		log.ErrorContext(
 			ctx,
 			"ifmgr: provider entry rejected; steering the remaining providers",
@@ -504,8 +635,6 @@ func parseNetworkConfig(
 			rejected.Err,
 		)
 	}
-
-	loaded.Apply(cfg)
 
 	return loaded, nil
 }

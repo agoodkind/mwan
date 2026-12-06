@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -65,7 +66,8 @@ func (Config) ModuleConfigName() string { return moduleName }
 type Module struct {
 	ifmgr.BaseModule
 
-	cfg Config
+	cfg          Config
+	stopMonitors context.CancelFunc
 
 	// Parsed once at Init from cfg.
 	internalNetV4  netip.Prefix
@@ -79,6 +81,40 @@ type Module struct {
 		map[netip.Prefix]netif.CurrentRoute,
 		error,
 	)
+}
+
+// Reconfigure applies validated settings before the next reconcile pass.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: steering received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	previous := []string{m.cfg.InternalIface}
+	old := m.cfg
+	m.cfg = cfg
+	if err := m.parse(); err != nil {
+		m.cfg = old
+		return err
+	}
+
+	if !slices.Equal(previous, []string{cfg.InternalIface}) {
+		m.stopMonitors()
+		m.startMonitors(ctx)
+	}
+
+	return nil
 }
 
 // Init implements ifmgr.Module. It self-disables when the provider list is
@@ -122,14 +158,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	// with a new index needs the chain rewritten. The provider links are not
 	// watched: a provider going away is a health verdict, which the health
 	// module owns and which already drives a reconcile.
-	ifmgr.StartIfaceMonitors(
-		ctx,
-		log,
-		moduleName,
-		[]string{m.cfg.InternalIface},
-		env.Connections,
-		m.onMonitorEvent,
-	)
+	m.startMonitors(ctx)
 
 	// The recover keeps a monitor panic from taking down the daemon.
 	go func() {
@@ -394,6 +423,7 @@ func newConfiguredModule(configuration Config) *Module {
 	}
 
 	return &Module{
+		stopMonitors:   nil,
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
 		cfg:            configuration,
 		internalNetV4:  netip.Prefix{},
@@ -406,3 +436,16 @@ func newConfiguredModule(configuration Config) *Module {
 }
 
 func init() { ifmgr.Register(moduleName, New) }
+
+func (m *Module) startMonitors(ctx context.Context) {
+	monitorCtx, cancel := context.WithCancel(ctx)
+	m.stopMonitors = cancel
+	ifmgr.StartIfaceMonitors(
+		monitorCtx,
+		m.Log,
+		moduleName,
+		[]string{m.cfg.InternalIface},
+		m.Env.Connections,
+		m.onMonitorEvent,
+	)
+}
