@@ -32,6 +32,7 @@ type Module struct {
 	ifmgr.BaseModule
 	mu          sync.Mutex
 	connections []interfaceintent.Connection
+	stateFile   string
 	ownership   *resolved.Ownership
 	ra          map[string]*raSession
 	clock       clock.Clock
@@ -52,6 +53,7 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		BaseModule:  ifmgr.NewBaseModule(moduleName),
 		mu:          sync.Mutex{},
 		connections: settings.Connections,
+		stateFile:   settings.StateFile,
 		ownership:   nil,
 		ra:          map[string]*raSession{},
 		clock:       clock.Real{},
@@ -69,6 +71,32 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	module.ownership = ownership
 
 	return module, nil
+}
+
+// Reconfigure replaces DNS intent. Reconciliation retires observers for
+// removed WANs and starts observers for newly configured links.
+func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+	settings, ok := config.(Config)
+	if !ok {
+		module.Log.WarnContext(ctx, "invalid resolver settings", "err", ifmgr.ErrReloadSettings)
+
+		return fmt.Errorf("%w: resolver received %T", ifmgr.ErrReloadSettings, config)
+	}
+
+	if settings.StateFile != module.stateFile {
+		module.Log.WarnContext(ctx, "resolver journal path requires restart")
+		return fmt.Errorf("%w: resolver journal path requires a restart", ifmgr.ErrReloadSettings)
+	}
+
+	if err := validateOwnedLinks(module.Env, settings.Connections); err != nil {
+		return err
+	}
+
+	module.mu.Lock()
+	defer module.mu.Unlock()
+	module.connections = settings.Connections
+
+	return nil
 }
 
 func hasStaticSettings(connections []interfaceintent.Connection) bool {
@@ -96,22 +124,22 @@ func (module *Module) Init(_ context.Context, env *ifmgr.Env) error {
 		return ifmgr.ErrModuleDisabled
 	}
 
-	if env.OwnedLinks == nil && hasOwnedConnections(module.connections) {
-		return fmt.Errorf("resolver: owned link results are required")
-	}
-
-	return nil
+	return validateOwnedLinks(env, module.connections)
 }
 
-func hasOwnedConnections(connections []interfaceintent.Connection) bool {
+func validateOwnedLinks(env *ifmgr.Env, connections []interfaceintent.Connection) error {
+	if env.OwnedLinks != nil {
+		return nil
+	}
+
 	for _, connection := range connections {
 		if connection.Owner == interfaceintent.OwnerMWAN &&
 			(connection.Enabled == nil || *connection.Enabled) {
-			return true
+			return fmt.Errorf("resolver: owned link results are required")
 		}
 	}
 
-	return false
+	return nil
 }
 
 // Reconcile applies current resolver contributions or restores removed fields.

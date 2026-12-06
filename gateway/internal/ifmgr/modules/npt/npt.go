@@ -130,7 +130,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	if m.src == nil {
 		m.src = pd.NewAssignmentSource(
-			env.Connections,
+			env.ConfiguredConnections(),
 			env.Delegations,
 			pd.New(env.Log),
 			clock.Real{},
@@ -792,7 +792,7 @@ func (m *Module) startMonitors(ctx context.Context) {
 		m.Log,
 		moduleName,
 		watchedIfaces(m.cfg),
-		m.Env.Connections,
+		m.Env.ConfiguredConnections(),
 		m.onMonitorEvent,
 	)
 }

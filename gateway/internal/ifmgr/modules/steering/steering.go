@@ -450,7 +450,7 @@ func (m *Module) startMonitors(ctx context.Context) {
 		m.Log,
 		moduleName,
 		[]string{m.cfg.InternalIface},
-		m.Env.Connections,
+		m.Env.ConfiguredConnections(),
 		m.onMonitorEvent,
 	)
 }

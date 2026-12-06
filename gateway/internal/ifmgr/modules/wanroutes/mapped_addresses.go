@@ -13,7 +13,7 @@ func (m *Module) ownMappedAddressesLocked() {
 	for _, wan := range m.cfg.WANs {
 		if m.Env != nil &&
 			slices.ContainsFunc(
-				m.Env.Connections,
+				m.Env.ConfiguredConnections(),
 				func(connection interfaceintent.Connection) bool {
 					return connection.ID.String() == wan.Key() &&
 						connection.Owner == interfaceintent.OwnerExternal

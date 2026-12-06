@@ -40,12 +40,13 @@ func (module *Module) Ensure(
 		return ifmgr.NPTEdgeRecord{}, fmt.Errorf("ensure NPT edge: %w", err)
 	}
 
-	for _, connection := range module.connections {
+	connections, providers := module.connectionIntent()
+	for _, connection := range connections {
 		if connection.ID != request.ConnectionID || connection.Name != request.Interface {
 			continue
 		}
 
-		provider := module.providers[connection.ID.String()]
+		provider := providers[connection.ID.String()]
 		if provider.IPv6 == nil || provider.IPv6.Mode != config.TranslationNPTv6 {
 			return ifmgr.NPTEdgeRecord{}, fmt.Errorf(
 				"connection %s has no NPT intent",
@@ -137,13 +138,14 @@ func (module *Module) Recorded() []ifmgr.NPTEdgeRecord {
 
 // RetainDuringRecovery authorizes an existing edge while its own cached delegation remains valid.
 func (module *Module) RetainDuringRecovery(record ifmgr.NPTEdgeRecord) bool {
-	for _, connection := range module.connections {
+	connections, providers := module.connectionIntent()
+	for _, connection := range connections {
 		if connection.ID != record.ConnectionID || connection.Name != record.Interface ||
 			connection.Owner != interfaceintent.OwnerMWAN {
 			continue
 		}
 
-		provider := module.providers[connection.ID.String()]
+		provider := providers[connection.ID.String()]
 		if provider.IPv6 == nil || provider.IPv6.Mode != config.TranslationNPTv6 ||
 			provider.IPv6.NPT == nil ||
 			provider.IPv6.NPT.ExternalSource != config.PrefixDelegated {

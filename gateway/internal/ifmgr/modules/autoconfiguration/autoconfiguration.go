@@ -3,6 +3,7 @@ package autoconfiguration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -12,6 +13,8 @@ import (
 )
 
 const moduleName = "autoconfiguration"
+
+var errOwnedLinksRequired = errors.New("autoconfiguration: owned links are required")
 
 // Config supplies MWAN connection policies to the autoconfiguration module.
 type Config struct {
@@ -47,7 +50,68 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		return nil, fmt.Errorf("autoconfiguration: invalid config type %T", config)
 	}
 
-	for _, connection := range settings.Connections {
+	owned, err := ownedConnections(settings.Connections)
+	if err != nil {
+		return nil, err
+	}
+
+	module.connections = owned
+	module.stateFile = settings.StateFile
+	if len(module.connections) != 0 || module.stateFile != "" {
+		if err := netif.ValidateOwnedKernelPolicyJournal(module.stateFile); err != nil {
+			slog.Warn("autoconfiguration: kernel policy validation failed", "err", err)
+			return nil, fmt.Errorf("validate autoconfiguration kernel policy: %w", err)
+		}
+	}
+
+	return module, nil
+}
+
+// Reconfigure updates router discovery and forwarding policy for owned links.
+func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+	settings, ok := config.(Config)
+	if !ok {
+		module.Log.WarnContext(
+			ctx,
+			"invalid kernel policy settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+		)
+
+		return fmt.Errorf("%w: autoconfiguration received %T", ifmgr.ErrReloadSettings, config)
+	}
+
+	if settings.StateFile != module.stateFile {
+		module.Log.WarnContext(ctx, "kernel policy journal path requires restart")
+
+		return fmt.Errorf(
+			"%w: autoconfiguration journal path requires a restart",
+			ifmgr.ErrReloadSettings,
+		)
+	}
+
+	owned, err := ownedConnections(settings.Connections)
+	if err != nil {
+		return err
+	}
+
+	if len(owned) != 0 && module.Env.OwnedLinks == nil {
+		return errOwnedLinksRequired
+	}
+
+	module.Lock()
+	defer module.Unlock()
+	module.connections = owned
+
+	return nil
+}
+
+func ownedConnections(
+	connections []interfaceintent.Connection,
+) ([]interfaceintent.Connection, error) {
+	var owned []interfaceintent.Connection
+
+	for _, connection := range connections {
 		if connection.Owner != interfaceintent.OwnerMWAN {
 			continue
 		}
@@ -58,18 +122,10 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 			}
 		}
 
-		module.connections = append(module.connections, connection)
+		owned = append(owned, connection)
 	}
 
-	module.stateFile = settings.StateFile
-	if len(module.connections) != 0 || module.stateFile != "" {
-		if err := netif.ValidateOwnedKernelPolicyJournal(module.stateFile); err != nil {
-			slog.Warn("autoconfiguration: kernel policy validation failed", "err", err)
-			return nil, fmt.Errorf("validate autoconfiguration kernel policy: %w", err)
-		}
-	}
-
-	return module, nil
+	return owned, nil
 }
 
 func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
@@ -127,7 +183,10 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("prepare kernel forwarding policy change: %w", err)
 	}
 
+	module.Lock()
+	defer module.Unlock()
 	results := make([]netif.OwnedLinkResult, 0, len(module.connections))
+
 	for _, connection := range module.connections {
 		if result, found := module.Env.OwnedLinks.Get(connection.ID.String()); found {
 			results = append(results, result)

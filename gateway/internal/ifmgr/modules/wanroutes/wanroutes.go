@@ -933,7 +933,7 @@ func (m *Module) startMonitors(ctx context.Context) {
 		m.Log,
 		moduleName,
 		watchedIfaces(m.cfg),
-		m.Env.Connections,
+		m.Env.ConfiguredConnections(),
 		m.onMonitorEvent,
 	)
 }

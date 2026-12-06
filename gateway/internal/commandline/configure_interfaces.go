@@ -224,7 +224,7 @@ func documentReload(
 		var rejected []networkjson.Rejection
 		err = daemon.Reconfigure(
 			ctx,
-			settings.ModuleConfigs,
+			settings,
 			func() error {
 				var applyErr error
 				rejected, applyErr = writeInterfaceConfig(ctx, logger, loaded)

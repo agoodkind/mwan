@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
@@ -75,7 +76,8 @@ type Env struct {
 	monitorDispatch chan func()
 
 	// Connections are the configured interface identities available to modules.
-	Connections []interfaceintent.Connection
+	Connections         []interfaceintent.Connection
+	reloadedConnections atomic.Pointer[[]interfaceintent.Connection]
 	// Sysctl exposes /proc/sys read+write. Writes require systemd
 	// ReadWritePaths or relaxed ProtectKernelTunables; the daemon
 	// surfaces EACCES with a helpful message.
@@ -115,6 +117,15 @@ type Env struct {
 	OwnedLinkUp *OwnedLinkUpHandler
 	// VerifyDHCPv4 asks the named interface's DHCPv4 client to verify its lease.
 	VerifyDHCPv4 *OwnedLinkUpHandler
+}
+
+// ConfiguredConnections returns a read-only snapshot of WAN connection intent.
+func (env *Env) ConfiguredConnections() []interfaceintent.Connection {
+	if current := env.reloadedConnections.Load(); current != nil {
+		return *current
+	}
+
+	return env.Connections
 }
 
 // OwnedLinkUpHandler stores one link-up handler. The links module starts its

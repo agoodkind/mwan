@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
@@ -39,6 +40,8 @@ type Daemon struct {
 	reconcileReq  chan struct{}
 	reloadSignals <-chan os.Signal
 	reload        func(context.Context) error
+	monitorEvents <-chan netif.Event
+	stopMonitors  context.CancelFunc
 
 	mu              sync.Mutex
 	startedAt       time.Time
@@ -160,6 +163,8 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		reloadSignals:    nil,
 		reload:           nil,
 		reconcileReq:     make(chan struct{}, 1),
+		monitorEvents:    nil,
+		stopMonitors:     nil,
 		mu:               sync.Mutex{},
 		startedAt:        time.Time{},
 		forwardingState:  forwardingready.State{IPv4: false, IPv6: false},
@@ -188,21 +193,25 @@ func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context
 // and requests reconciliation.
 func (d *Daemon) Reconfigure(
 	ctx context.Context,
-	settings ModuleConfigSet,
+	settings DaemonConfig,
 	apply func() error,
 ) error {
 	previous := maps.Clone(d.cfg.ModuleConfigs)
-	requested := maps.Clone(settings)
-	err := d.configureModules(ctx, settings, false)
+	requested := maps.Clone(settings.ModuleConfigs)
+	previousConnections := d.env.reloadedConnections.Load()
+	d.env.reloadedConnections.Store(&settings.Connections)
+	err := d.configureModules(ctx, settings.ModuleConfigs, false)
 	if err == nil {
 		err = apply()
 	}
 
 	if err == nil {
 		d.reportReloadFields(ctx, requested)
+		d.replaceConnectionMonitors(ctx, settings.Connections)
 		return nil
 	}
 
+	d.env.reloadedConnections.Store(previousConnections)
 	rollbackErr := d.configureModules(ctx, previous, true)
 	if rollbackErr != nil {
 		d.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
@@ -282,13 +291,13 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 		}()
 	}
 
-	monitorCtx, stopMonitors := context.WithCancel(ctx)
-	defer stopMonitors()
+	d.startConnectionMonitors(ctx)
+	defer func() { d.stopMonitors() }()
 
-	events := d.monitorConnections(monitorCtx)
 	d.env = &Env{
 		monitorDispatch:      make(chan func()),
 		Connections:          d.cfg.Connections,
+		reloadedConnections:  atomic.Pointer[[]interfaceintent.Connection]{},
 		Sysctl:               netif.NewProcSysctlRunner(d.log, false),
 		Log:                  d.log,
 		Alerts:               WrapNotifier(d.cfg.Notifier),
@@ -310,7 +319,7 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 		return err
 	}
 
-	return d.runLoop(ctx, events, readinessDone, &readinessError)
+	return d.runLoop(ctx, readinessDone, &readinessError)
 }
 
 // ForwardingReadiness reports the latest forwarding state for each IP family.
@@ -411,6 +420,25 @@ func (d *Daemon) monitorConnections(ctx context.Context) <-chan netif.Event {
 	return events
 }
 
+func (d *Daemon) startConnectionMonitors(ctx context.Context) {
+	monitorCtx, stop := context.WithCancel(ctx)
+	d.stopMonitors = stop
+	d.monitorEvents = d.monitorConnections(monitorCtx)
+}
+
+func (d *Daemon) replaceConnectionMonitors(
+	ctx context.Context,
+	connections []interfaceintent.Connection,
+) {
+	if reflect.DeepEqual(d.cfg.Connections, connections) {
+		return
+	}
+
+	d.stopMonitors()
+	d.cfg.Connections = connections
+	d.startConnectionMonitors(ctx)
+}
+
 func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
 	d.mu.Lock()
 	d.forwardingState = state
@@ -478,7 +506,6 @@ func (d *Daemon) shutdownModules(ctx context.Context) error {
 
 func (d *Daemon) runLoop(
 	ctx context.Context,
-	events <-chan netif.Event,
 	readinessDone <-chan struct{},
 	readinessError *error,
 ) error {
@@ -511,7 +538,7 @@ func (d *Daemon) runLoop(
 		case <-ctx.Done():
 			d.log.DebugContext(ctx, "ifmgr: ctx cancelled; exiting (kernel state preserved)")
 			return nil
-		case ev := <-events:
+		case ev := <-d.monitorEvents:
 			eventCtx := tracing.WithOperation(ctx, "kernel_event")
 			eventCtx = tracing.WithEvent(eventCtx, ev.Kind.String())
 			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", ev.Iface))

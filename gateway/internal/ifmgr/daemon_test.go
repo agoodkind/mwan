@@ -15,6 +15,7 @@ import (
 
 	"goodkind.io/mwan/gateway/interfaceintent"
 	internalclock "goodkind.io/mwan/gateway/internal/clock"
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/tracing"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -63,17 +64,26 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 	)
 	moduleName := current.ModuleConfigName()
 	module := &reconfigurableModule{fakeModule: fakeModule{name: moduleName}, settings: current}
+	oldConnections := []interfaceintent.Connection{{ID: "wan-a", Name: "wan0"}}
+	newConnections := []interfaceintent.Connection{{ID: "wan-b", Name: "wan1"}}
 	daemon := &Daemon{
-		cfg:              DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+		cfg: DaemonConfig{
+			ModuleConfigs: ModuleConfigSet{moduleName: current},
+			Connections:   oldConnections,
+		},
 		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		modules:          []Module{module},
 		attemptedModules: []Module{module},
+		env:              &Env{Connections: oldConnections},
 		reconcileReq:     make(chan struct{}, 1),
 	}
 
 	err := daemon.Reconfigure(
 		t.Context(),
-		ModuleConfigSet{moduleName: next},
+		DaemonConfig{
+			ModuleConfigs: ModuleConfigSet{moduleName: next},
+			Connections:   newConnections,
+		},
 		func() error {
 			if module.settings != next {
 				t.Fatalf("settings before applying document = %v, want next", module.settings)
@@ -82,6 +92,11 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 			return io.ErrClosedPipe
 		},
 	)
+
+	if got := daemon.env.ConfiguredConnections(); len(got) != 1 || got[0].ID != "wan-a" {
+		t.Fatalf("connections after failed reload = %+v, want wan-a", got)
+	}
+
 	if !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("reload error = %v, want %v", err, io.ErrClosedPipe)
 	}
@@ -190,7 +205,7 @@ func testReloadMonitorEvents(
 		func(ctx context.Context) error {
 			err := daemon.Reconfigure(
 				ctx,
-				ModuleConfigSet{moduleName: next},
+				DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: next}},
 				func() error {
 					applying <- module.settings
 					<-finishApply
@@ -205,7 +220,7 @@ func testReloadMonitorEvents(
 	)
 	loopResult := make(chan error, 1)
 	go func() {
-		loopResult <- daemon.runLoop(ctx, nil, nil, nil)
+		loopResult <- daemon.runLoop(ctx, nil, nil)
 	}()
 	reloadSignals <- syscall.SIGHUP
 	synctest.Wait()
@@ -363,12 +378,15 @@ func TestReconfigureContinuesAfterRestoreFailure(t *testing.T) {
 	}
 	modules := []Module{first, second}
 	previous := ModuleConfigSet{first.Name(): current, second.Name(): current}
-	requested := ModuleConfigSet{first.Name(): next, second.Name(): next}
+	requested := DaemonConfig{
+		ModuleConfigs: ModuleConfigSet{first.Name(): next, second.Name(): next},
+	}
 	daemon := &Daemon{
 		cfg:              DaemonConfig{ModuleConfigs: previous},
 		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		modules:          modules,
 		attemptedModules: modules,
+		env:              &Env{},
 		reconcileReq:     make(chan struct{}, 1),
 	}
 	failApply := func() error { return io.ErrClosedPipe }
@@ -410,7 +428,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	apply := func() error { return nil }
 	if err := daemon.Reconfigure(
 		t.Context(),
-		ModuleConfigSet{moduleName: next},
+		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: next}},
 		apply,
 	); err != nil {
 		t.Fatal(err)
@@ -423,7 +441,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	applyFailed := func() error { return io.ErrClosedPipe }
 	if err := daemon.Reconfigure(
 		t.Context(),
-		ModuleConfigSet{moduleName: current},
+		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		applyFailed,
 	); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("reload error = %v, want %v", err, io.ErrClosedPipe)
@@ -435,7 +453,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 
 	if err := daemon.Reconfigure(
 		t.Context(),
-		ModuleConfigSet{moduleName: current},
+		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		apply,
 	); err != nil {
 		t.Fatal(err)
@@ -443,6 +461,48 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 
 	if alerts.Active(alertKind, moduleName) {
 		t.Fatal("successful reload did not clear a restart-required alert")
+	}
+}
+
+func TestSuccessfulReloadStopsMonitoringRemovedConnection(t *testing.T) {
+	t.Parallel()
+
+	connections := []interfaceintent.Connection{
+		{
+			ID:    "internal-a",
+			Name:  "lan0",
+			Owner: interfaceintent.OwnerMWAN,
+			Roles: interfaceintent.RoleInternal,
+			IPv4:  &interfaceintent.IPv4{},
+		},
+	}
+	oldEvents := make(chan netif.Event)
+	stopped := false
+	daemon := &Daemon{
+		cfg:           DaemonConfig{Connections: connections},
+		log:           slog.Default(),
+		clock:         internalclock.Real{},
+		env:           &Env{Connections: connections},
+		monitorEvents: oldEvents,
+		stopMonitors:  func() { stopped = true },
+	}
+	ready := forwardingready.State{IPv4: true}
+	if daemon.internalForwardingReadiness(ready).IPv4 {
+		t.Fatal("missing owned internal link did not suppress IPv4 readiness")
+	}
+
+	apply := func() error { return nil }
+	if err := daemon.Reconfigure(t.Context(), DaemonConfig{}, apply); err != nil {
+		t.Fatal(err)
+	}
+
+	if !stopped || daemon.monitorEvents == oldEvents {
+		t.Fatal("successful reload did not replace previous monitor subscription")
+	}
+
+	if len(daemon.env.ConfiguredConnections()) != 0 ||
+		!daemon.internalForwardingReadiness(ready).IPv4 {
+		t.Fatal("removed connection still affects forwarding readiness")
 	}
 }
 

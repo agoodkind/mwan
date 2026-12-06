@@ -178,7 +178,7 @@ func (m *Module) publishProtection(verdict string) {
 		return
 	}
 
-	for _, connection := range m.Env.Connections {
+	for _, connection := range m.Env.ConfiguredConnections() {
 		if connection.IPv4 != nil {
 			m.Env.LiveState.SetFirewallProtection(connection.ID.String(), "ipv4", verdict)
 		}
