@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"sync"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/netif"
@@ -13,14 +15,38 @@ import (
 
 var errOwnershipObserverPanicked = errors.New("ownership observer panicked")
 
+func manageOwnershipObservers(
+	ctx context.Context,
+	log *slog.Logger,
+	store *wanstate.Store,
+	connections []interfaceintent.Connection,
+	cancel context.CancelCauseFunc,
+) (func([]interfaceintent.Connection), func()) {
+	stop := startOwnershipObservers(ctx, log, store, connections, cancel)
+	replace := func(next []interfaceintent.Connection) {
+		if reflect.DeepEqual(connections, next) {
+			return
+		}
+
+		stop()
+		connections = next
+		stop = startOwnershipObservers(ctx, log, store, connections, cancel)
+	}
+
+	return replace, func() { stop() }
+}
+
 func startOwnershipObservers(
 	ctx context.Context,
 	log *slog.Logger,
 	store *wanstate.Store,
 	connections []interfaceintent.Connection,
 	cancel context.CancelCauseFunc,
-) {
+) func() {
+	ctx, stop := context.WithCancel(ctx)
 	store.SetConnections(connections)
+
+	var observers sync.WaitGroup
 
 	for i := range connections {
 		connection := connections[i]
@@ -34,7 +60,7 @@ func startOwnershipObservers(
 		}
 
 		monitor := netif.NewMonitor(ctx, log, config)
-		go func() {
+		observers.Go(func() {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					err := fmt.Errorf(
@@ -64,6 +90,11 @@ func startOwnershipObservers(
 					store.RecordObservation(event)
 				}
 			}
-		}()
+		})
+	}
+
+	return func() {
+		stop()
+		observers.Wait()
 	}
 }

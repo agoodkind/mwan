@@ -170,15 +170,7 @@ func RunIfMgr(
 		return err
 	}
 
-	reload := documentReload(
-		store,
-		baseConfig,
-		role,
-		startDHCPv4,
-		logger,
-		daemon,
-		daemonConfig.LiveState,
-	)
+	reload := documentReload(store, baseConfig, role, startDHCPv4, logger, daemon)
 
 	return runIfMgrService(
 		ctx,
@@ -209,7 +201,6 @@ func documentReload(
 	startDHCPv4 addresses.DHCPv4Starter,
 	logger *slog.Logger,
 	daemon *ifmgr.Daemon,
-	liveState *wanstate.Store,
 ) func(context.Context, publishReload) error {
 	return func(
 		ctx context.Context,
@@ -261,7 +252,6 @@ func documentReload(
 			return fmt.Errorf("apply new module settings: %w", err)
 		}
 
-		liveState.SetConnections(loaded.Connections)
 		publish(&applied, settings.ModuleConfigs, rejected)
 
 		return nil
@@ -337,13 +327,14 @@ func runIfMgrService(
 ) error {
 	ctx, cancelObserver := context.WithCancelCause(ctx)
 	defer cancelObserver(nil)
-	startOwnershipObservers(
+	replaceObservers, stopObservers := manageOwnershipObservers(
 		ctx,
 		logger,
 		daemonConfig.LiveState,
 		daemonConfig.Connections,
 		cancelObserver,
 	)
+	defer stopObservers()
 
 	// Forwarding readiness uses the live store when management publication is unavailable.
 	surface := startWanconfigSurface(
@@ -361,14 +352,15 @@ func runIfMgrService(
 	}()
 	daemon.SetReloadHandler(
 		signals,
-		func(ctx context.Context) error {
+		func(reloadCtx context.Context) error {
 			return reload(
-				ctx,
+				reloadCtx,
 				func(
 					applied *config.Config,
 					settings ifmgr.ModuleConfigSet,
 					rejected []networkjson.Rejection,
 				) {
+					replaceObservers(applied.IfMgr.Connections)
 					if surface != nil {
 						surface.Close()
 					}
