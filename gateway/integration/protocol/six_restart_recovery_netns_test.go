@@ -762,6 +762,12 @@ func watchDHCPv6RestartAddress(t *testing.T) func() {
 		done,
 		netlink.AddrSubscribeOptions{
 			ErrorCallback: func(subscriptionErr error) {
+				// Closing an idle netlink socket can interrupt its read with EAGAIN.
+				select {
+				case <-done:
+					return
+				default:
+				}
 				select {
 				case errors <- subscriptionErr:
 				default:
@@ -775,19 +781,17 @@ func watchDHCPv6RestartAddress(t *testing.T) func() {
 	return func() {
 		time.Sleep(300 * time.Millisecond)
 		close(done)
-		for {
-			select {
-			case update := <-updates:
-				if update.LinkIndex == link.Attrs().Index &&
-					update.LinkAddress.String() == address &&
-					!update.NewAddr {
-					t.Fatal("validated Rebind removed the saved NPT address")
-				}
-			case err := <-errors:
-				t.Fatalf("IPv6 address observation failed: %v", err)
-			default:
-				return
+		for update := range updates {
+			if update.LinkIndex == link.Attrs().Index &&
+				update.LinkAddress.String() == address &&
+				!update.NewAddr {
+				t.Fatal("validated Rebind removed the saved NPT address")
 			}
+		}
+		select {
+		case err := <-errors:
+			t.Fatalf("IPv6 address observation failed: %v", err)
+		default:
 		}
 	}
 }
