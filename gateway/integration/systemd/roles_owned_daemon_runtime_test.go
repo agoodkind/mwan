@@ -686,8 +686,7 @@ func writeOwnedRoleNetwork(t *testing.T, directory string, forwarding *bool) {
 		t.Fatal(err)
 	}
 	group["firewall"] = json.RawMessage(
-		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],` +
-			`}`,
+		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}]}`,
 	)
 	interfaces["goodkind-mwan-steering:steering-group"], err = json.Marshal(group)
 	if err != nil {
