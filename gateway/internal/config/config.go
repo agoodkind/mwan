@@ -90,14 +90,12 @@ func (r BGPForwardingReadiness) ReadTimeout() time.Duration {
 }
 
 // BGPGracefulRestart configures Graceful Restart (RFC 4724) for GoBGP.
-// When Enabled is true, the speaker negotiates Graceful Restart with each
-// peer. A downstream router can retain the gateway's routes during an
-// agent restart.
+// When Enabled is true, GoBGP negotiates Graceful Restart with each peer.
+// A downstream router can retain mwan's routes during an agent restart.
 //
-// The speaker advertises RestartTime as the maximum number of seconds a
-// peer should keep those routes after the session drops. With
-// NotificationEnabled, Graceful Restart also applies when a BGP
-// Notification resets the session (RFC 8538).
+// GoBGP advertises RestartTime to tell peers how many seconds they may
+// keep routes after a session drops. With NotificationEnabled, Graceful
+// Restart also applies when a BGP Notification resets a session (RFC 8538).
 type BGPGracefulRestart struct {
 	Enabled             bool   `toml:"enabled"`
 	RestartTime         uint32 `toml:"restart_time"`

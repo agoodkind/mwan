@@ -176,9 +176,9 @@ func Run(cfg *config.Config, options config.AgentSection) error {
 	case sig := <-sigCh:
 		logger.Info("shutdown signal", "signal", sig.String())
 		if bgpSpeaker != nil {
-			// With Graceful Restart, leave the advertised routes in place when
-			// the agent shuts down. A withdrawal would remove them immediately
-			// from the downstream router.
+			// With Graceful Restart, leave advertised routes in place when
+			// mwan-agent shuts down. Withdrawing those routes would cause a
+			// downstream router to delete them immediately.
 			if !cfg.BGP.GracefulRestart.Enabled {
 				_ = bgpSpeaker.WithdrawDefault()
 			}

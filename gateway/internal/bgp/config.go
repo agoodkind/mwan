@@ -1,9 +1,9 @@
-// Package bgp runs the gateway's GoBGP speaker and reads its forwarding
-// table. The speaker advertises gateway prefixes to the downstream router,
-// which uses BGP to select a next hop.
+// Package bgp runs mwan's GoBGP speaker and reads its forwarding table.
+// GoBGP advertises gateway prefixes to downstream routers. A downstream
+// router uses these advertisements to select a next hop.
 //
-// The speaker uses its own configuration types. The main configuration
-// package reads TOML and supplies the settings the speaker needs.
+// Package config reads TOML and passes BGP settings to package bgp through
+// speaker-specific configuration types.
 package bgp
 
 import "net/netip"
