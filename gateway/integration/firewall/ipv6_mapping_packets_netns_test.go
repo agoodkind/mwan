@@ -1,4 +1,4 @@
-//go:build linux && (firewall || netns)
+//go:build linux && firewall
 
 package firewall_test
 
