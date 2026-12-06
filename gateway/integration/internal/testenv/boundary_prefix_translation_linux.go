@@ -83,7 +83,7 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	if err := json.Unmarshal(interfaces["interface"], &entries); err != nil {
 		t.Fatal(err)
 	}
-	removeRuntimeSteeringPolicies(t, interfaces)
+	RemoveRuntimeSteeringPolicies(t, interfaces)
 
 	var retained []map[string]json.RawMessage
 	for _, entry := range entries {
@@ -126,7 +126,8 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	}
 }
 
-func removeRuntimeSteeringPolicies(t *testing.T, interfaces map[string]json.RawMessage) {
+// A DHCPv4 fixture can replace all WANs with enatt0 and discard inherited IPv6 policies.
+func RemoveRuntimeSteeringPolicies(t *testing.T, interfaces map[string]json.RawMessage) {
 	t.Helper()
 
 	const group = "goodkind-mwan-steering:steering-group"
