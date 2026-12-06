@@ -1,4 +1,4 @@
-//go:build linux && (firewall || protocol || systemd)
+//go:build linux && (firewall || netns || protocol || systemd)
 
 package testenv
 

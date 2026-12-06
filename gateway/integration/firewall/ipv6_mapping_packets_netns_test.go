@@ -1,4 +1,4 @@
-//go:build linux && firewall
+//go:build linux && (firewall || netns)
 
 package firewall_test
 
@@ -71,7 +71,7 @@ func assertMappingPackets(t *testing.T, daemon *testenv.RuntimeDaemon, topology 
 	source := netip.MustParseAddr(mappingISPAddress)
 	peer, err := testenv.TunnelRuntimeTransferTo(
 		t, topology.TunnelRuntimeTopology, topology.Remote, topology.Isp,
-		"tcp6", listen, destination, netip.AddrPortFrom(source, 0).String(), testenv.TunnelRuntimeTransferSize,
+		"tcp6", listen, destination, netip.AddrPortFrom(source, 0).String(), testenv.TunnelRuntimeTransferSize, 5*time.Second,
 	)
 	if err != nil || peer != source {
 		t.Fatalf("TCP transfer to %s mapped to %s: source=%s, error=%v", destination, listen, peer, err)
@@ -117,7 +117,7 @@ func exchangeMappingUDP(t *testing.T, client, listener *net.UDPConn, expectedSou
 	}
 	var received [64]byte
 	count, peer, err := listener.ReadFromUDPAddrPort(received[:])
-	if err != nil || peer.Addr().String() != expectedSource || string(received[:count]) != string(request) {
+	if err != nil || peer.Addr().Unmap().String() != expectedSource || string(received[:count]) != string(request) {
 		t.Fatalf("UDP request at %s: from %s, %q, %v; want source %s", listener.LocalAddr(), peer, received[:count], err, expectedSource)
 	}
 	replyMappingUDP(t, client, listener, peer, "mapped UDP reply")

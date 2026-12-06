@@ -1,4 +1,4 @@
-//go:build linux && firewall
+//go:build linux && (firewall || netns)
 
 package firewall_test
 
@@ -94,11 +94,11 @@ tcp_addr = "127.0.0.1:0"
 		topology.addresses[0],
 		topology.addresses[1],
 	)
-	config = []byte(strings.ReplaceAll(string(config), "[ifmgr.iface.enmwanbr0]", "[ifmgr.iface."+mappingLAN+"]"))
 	if err := os.WriteFile(run.ConfigPath, config, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	daemon := run.Start(t, "mapping-initial")
+	daemonPID := daemon.Command.Process.Pid
 	agent := testenv.StartRuntimeDaemonProcess(
 		t, run.Binary, filepath.Join(run.Root, "mapping-agent.log"), nil, "agent", "--config", run.ConfigPath,
 	)
@@ -132,28 +132,27 @@ tcp_addr = "127.0.0.1:0"
 	requireMappingPacketBlocked(t, topology, mappingPublicA, mappingInternalA)
 	assertMappingPackets(t, daemon, topology, mappingPublicB, mappingInternalB)
 
-	testenv.KillOwnedRuntimeDaemon(t, daemon)
-	writeMappingPacketNetwork(
-		t, run,
-		`{"name":"service-a","internal":"`+mappingRetarget+`","external-host":"::101","direction":"both","delivery":"routed"},`+outboundOnly,
-	)
-	retargeted := run.Start(t, "mapping-retargeted")
-	testenv.WaitMappedRuntimeRule(t, retargeted, "ip6", testenv.RuntimeNPTTable, "dnat to "+mappingRetarget, 10*time.Second)
+	retargeted := `{"name":"service-a","internal":"` + mappingRetarget +
+		`","external-host":"::101","direction":"both","delivery":"routed"},` + outboundOnly
+	writeMappingPacketNetwork(t, run, retargeted)
+	reloadMappingPacketNetwork(t, daemon)
+	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, "dnat to "+mappingRetarget, 10*time.Second)
+	assertMappingDaemonPID(t, daemon, daemonPID)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, mappingPublicB)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, mappingInternalA)
-	testenv.WaitBGPRuntime(t, retargeted, run.Read, "readiness of the retargeted mapping", 10*time.Second, func() bool {
+	testenv.WaitBGPRuntime(t, daemon, run.Read, "readiness of the retargeted mapping", 10*time.Second, func() bool {
 		document := run.Read()
 		entry, found := testenv.ReadBGPRuntimeInterface(func() string { return document }, mappingWAN)
 		return found && entry.V6.Ownership.Readiness == "ready" && strings.Contains(document, "dnat to "+mappingRetarget)
 	})
 	replyMappingUDP(t, client, server, outboundPeer, "reply to the existing outbound connection")
-	assertMappingPackets(t, retargeted, topology, mappingPublicA, mappingRetarget)
+	assertMappingPackets(t, daemon, topology, mappingPublicA, mappingRetarget)
 	requireMappingPacketBlocked(t, topology, mappingPublicB, mappingInternalB)
 	assertUnrelatedMappingNAT(t, unrelatedRules)
 
-	testenv.KillOwnedRuntimeDaemon(t, retargeted)
+	assertInvalidMappingReload(t, run, daemon, daemonPID, retargeted)
 	writeMappingPacketNetwork(t, run, "")
-	empty := run.Start(t, "mapping-empty")
+	reloadMappingPacketNetwork(t, daemon)
 	pair := nptpolicy.PrefixPair{
 		ID:       1,
 		Internal: netip.MustParsePrefix(mappingInternal),
@@ -163,22 +162,69 @@ tcp_addr = "127.0.0.1:0"
 	if err != nil {
 		t.Fatal(err)
 	}
-	testenv.WaitRuntimeTable(t, empty, "inet", "filter", 10*time.Second)
-	testenv.WaitBGPRuntime(t, empty, run.Read, "removal of the explicit NAT rules", 10*time.Second, func() bool {
+	testenv.WaitBGPRuntime(t, daemon, run.Read, "removal of the explicit NAT rules", 10*time.Second, func() bool {
 		output, err := exec.Command("nft", "list", "table", "ip6", testenv.RuntimeNPTTable).CombinedOutput()
 		return err == nil && !strings.Contains(string(output), mappingPublicA) &&
 			!strings.Contains(string(output), mappingPublicB) && !strings.Contains(string(output), mappingOutboundOnly)
 	})
-	testenv.WaitStaticRuntimeAddress(t, empty, mappingWAN, mappingPrefixOne+"/128", false)
-	testenv.WaitStaticRuntimeAddress(t, empty, mappingWAN, mappingWANLocal+"/128", true)
+	testenv.WaitBGPRuntime(t, daemon, run.Read, "resolution of the network reload alert", 10*time.Second, func() bool {
+		return testenv.MappedRuntimeHasLine(testenv.RuntimeDaemonLog(t, daemon), []string{
+			`"alert_kind":"network_reload"`, `"resolved":true`,
+		})
+	})
+	assertMappingDaemonPID(t, daemon, daemonPID)
+	testenv.WaitStaticRuntimeAddress(t, daemon, mappingWAN, mappingPrefixOne+"/128", false)
+	testenv.WaitStaticRuntimeAddress(t, daemon, mappingWAN, mappingWANLocal+"/128", true)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "ip6 daddr "+mappingPrefixOne+" ")
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "ip6 daddr "+mappingWANLocal+" ")
-	testenv.WaitTunnelRuntimeFamily(t, empty, run.Read, mappingWAN, "ipv6", "ready", "ready", 10*time.Second)
+	testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, mappingWAN, "ipv6", "ready", "ready", 10*time.Second)
 	waitMappingPacketRoute(t, run, agent, ordinaryPrefix, topology.addresses[1])
-	assertMappingPackets(t, empty, topology, ordinary.String(), mappingOrdinary)
+	assertMappingPackets(t, daemon, topology, ordinary.String(), mappingOrdinary)
 	requireMappingPacketBlocked(t, topology, mappingPrefixOne, mappingInternalB)
 	requireMappingPacketBlocked(t, topology, mappingWANLocal, mappingInternalB)
 	assertUnrelatedMappingNAT(t, unrelatedRules)
+}
+
+func reloadMappingPacketNetwork(t *testing.T, daemon *testenv.RuntimeDaemon) {
+	t.Helper()
+	if err := daemon.Command.Process.Signal(unix.SIGHUP); err != nil {
+		t.Fatalf("send SIGHUP to mwan ifmgr: %v", err)
+	}
+}
+
+func assertMappingDaemonPID(t *testing.T, daemon *testenv.RuntimeDaemon, want int) {
+	t.Helper()
+	testenv.AssertRuntimeDaemonRunning(t, daemon)
+	if got := daemon.Command.Process.Pid; got != want {
+		t.Fatalf("mwan ifmgr PID after reload = %d, want %d", got, want)
+	}
+}
+
+func assertInvalidMappingReload(t *testing.T, run *testenv.BgpRuntimeRun, daemon *testenv.RuntimeDaemon, pid int, mappings string) {
+	t.Helper()
+	const invalidDirection = "invalid-direction"
+	rules := readMappingRules(t)
+	invalid := strings.Replace(mappings, `"direction":"both"`, `"direction":"`+invalidDirection+`"`, 1)
+	writeMappingPacketNetwork(t, run, invalid)
+	reloadMappingPacketNetwork(t, daemon)
+	testenv.WaitBGPRuntime(t, daemon, run.Read, "network reload alert for the invalid mapping direction", 10*time.Second, func() bool {
+		return testenv.MappedRuntimeHasLine(testenv.RuntimeDaemonLog(t, daemon), []string{
+			`"alert_kind":"network_reload"`, invalidDirection,
+		})
+	})
+	assertMappingDaemonPID(t, daemon, pid)
+	if got := readMappingRules(t); got != rules {
+		t.Fatalf("invalid reload changed IPv6 NPT rules:\ngot:\n%s\nwant:\n%s", got, rules)
+	}
+}
+
+func readMappingRules(t *testing.T) string {
+	t.Helper()
+	output, err := exec.Command("nft", "-s", "list", "table", "ip6", testenv.RuntimeNPTTable).CombinedOutput()
+	if err != nil {
+		t.Fatalf("read IPv6 NPT rules: %v: %s", err, output)
+	}
+	return string(output)
 }
 
 func seedUnrelatedMappingNAT(t *testing.T) string {
@@ -294,12 +340,11 @@ func writeMappingPacketNetwork(t *testing.T, run *testenv.BgpRuntimeRun, mapping
      "goodkind-mwan-steering:steering":{"tier":0,"weight":1}},
     {"name":%q,"type":"iana-if-type:bridge"},{"name":"enmgmt0","type":"iana-if-type:other"}],
   "goodkind-mwan-steering:steering-group":{
-    "hash-mode":"source","translation":{"internal-prefix":%q},
-    "routes":{"internal-iface":%q,"internal-net-v4":"192.0.2.0/29"},
-    "firewall":{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],
-      "pinned-set-v4-name":"isp_pinned_v4","pinned-set-v6-name":"isp_pinned_v6"},
+    "hash-mode":"source",
+    "routes":{"internal-interface":[%q],"internal-network-v4":["192.0.2.0/29"]},
+    "firewall":{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}]},
     "health":{"probe-timeout":500}}}}`,
-		mappingWAN, mappingWANAddress, mappingISPAddress, mappingInternal, mappingExternal, mappings, mappingTable, mappingLAN, mappingInternal, mappingLAN,
+		mappingWAN, mappingWANAddress, mappingISPAddress, mappingInternal, mappingExternal, mappings, mappingTable, mappingLAN, mappingLAN,
 	)
 	if err := os.WriteFile(filepath.Join(run.NetworkDir, "network.json"), []byte(document), 0o600); err != nil {
 		t.Fatal(err)

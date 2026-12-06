@@ -1,4 +1,4 @@
-//go:build linux && (firewall || protocol || systemd)
+//go:build linux && (firewall || netns || protocol || systemd)
 
 package testenv
 
@@ -34,7 +34,7 @@ func TunnelRuntimeTransfer(
 ) (netip.Addr, error) {
 	t.Helper()
 	return TunnelRuntimeTransferTo(
-		t, topology, destinationNamespace, sourceNamespace, network, destination, destination, source, size,
+		t, topology, destinationNamespace, sourceNamespace, network, destination, destination, source, size, time.Second,
 	)
 }
 
@@ -48,6 +48,7 @@ func TunnelRuntimeTransferTo(
 	destination string,
 	source string,
 	size int,
+	dialTimeout time.Duration,
 ) (netip.Addr, error) {
 	t.Helper()
 	defer SetRuntimeNamespace(t, topology.Gateway)
@@ -88,7 +89,7 @@ func TunnelRuntimeTransferTo(
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialer := net.Dialer{LocalAddr: local, Timeout: time.Second}
+	dialer := net.Dialer{LocalAddr: local, Timeout: dialTimeout}
 	connection, err := dialer.Dial(network, destination)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("dial %s from %s: %w", destination, source, err)
