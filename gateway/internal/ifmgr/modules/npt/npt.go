@@ -130,7 +130,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	if m.src == nil {
 		m.src = pd.NewAssignmentSource(
-			env.ConfiguredConnections(),
+			env.ConfiguredConnections,
 			env.Delegations,
 			pd.New(env.Log),
 			clock.Real{},

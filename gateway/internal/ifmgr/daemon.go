@@ -208,6 +208,7 @@ func (d *Daemon) Reconfigure(
 	if err == nil {
 		d.reportReloadFields(ctx, requested)
 		d.replaceConnectionMonitors(ctx, settings.Connections)
+
 		return nil
 	}
 
