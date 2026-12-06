@@ -123,7 +123,7 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 	}
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),

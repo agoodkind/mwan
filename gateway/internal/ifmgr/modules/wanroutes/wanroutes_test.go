@@ -635,7 +635,6 @@ func testEnv() *ifmgr.Env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	return &ifmgr.Env{
-		Iface: "vmbr250",
 		Log: slog.New(
 			slog.NewTextHandler(
 				io.Discard,

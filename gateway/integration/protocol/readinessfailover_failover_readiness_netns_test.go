@@ -120,7 +120,6 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 		`[ifmgr]
 role = "wan"
 reconcile_interval = "200ms"
-[ifmgr.iface.enmwanbr0]
 [ifmgr.modules.links]
 state_file = %q
 [ifmgr.modules.addresses]

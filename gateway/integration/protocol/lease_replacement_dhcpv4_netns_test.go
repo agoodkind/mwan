@@ -111,7 +111,7 @@ func startDHCPOwnedRuntime(t *testing.T, gateway netns.NsHandle) *dhcpOwnedRunti
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	writeDHCPOwnedRuntimeNetwork(t, networkDir)
 	configPath := filepath.Join(root, "config.toml")
-	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n" +
+	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n" +
 		"[ifmgr.modules.links]\nstate_file = \"" + filepath.Join(
 		root,
 		"owned-links.json",

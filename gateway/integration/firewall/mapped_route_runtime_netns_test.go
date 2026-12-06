@@ -72,7 +72,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -516,7 +516,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.KillOwnedRuntimeDaemon(t, conflict)
 	testenv.WriteRuntimeLegacyNPT(t, networkDir, "2001:db8:beef:200::/60", false)
 	legacyConfig := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.addresses]\nstate_file = %q\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.addresses]\nstate_file = %q\n",
 		filepath.Join(root, "owned-addresses.json"),
 	)
 	if err := os.WriteFile(configPath, []byte(legacyConfig), 0o600); err != nil {

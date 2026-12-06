@@ -195,7 +195,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	requireSystemdOutput(t, "systemctl", "restart", "systemd-networkd")
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nnetworkd_timeout_seconds = 1\nreconcile_interval = \"100ms\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n",
+		"[ifmgr]\nrole = \"wan\"\nnetworkd_timeout_seconds = 1\nreconcile_interval = \"100ms\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),

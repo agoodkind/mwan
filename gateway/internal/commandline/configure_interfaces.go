@@ -52,11 +52,7 @@ var errIfMgrRoleRequired = errors.New(
 	"ifmgr: role required (set [ifmgr].role in config or pass --role)",
 )
 
-var (
-	errIfMgrMultipleInterfaces = errors.New("ifmgr: multi-iface not supported yet")
-	errIfMgrInterfaceRequired  = errors.New("ifmgr: no [ifmgr.iface.<name>] section found")
-	errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
-)
+var errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
 
 func runIfMgrPath(
 	ctx context.Context,
@@ -459,7 +455,8 @@ func buildIfMgrDaemonConfig(
 	timeout time.Duration,
 ) (ifmgr.DaemonConfig, error) {
 	logger := slog.Default().With("component", "ifmgr")
-	interfaceConfig, err := readIfMgrInterfaceConfig(cfg.IfMgr, logger)
+
+	interval, err := ifMgrReconcileInterval(cfg.IfMgr.ReconcileInterval)
 	if err != nil {
 		return ifmgr.DaemonConfig{}, err
 	}
@@ -487,14 +484,8 @@ func buildIfMgrDaemonConfig(
 
 	return ifmgr.DaemonConfig{
 		Role:                   role,
-		Iface:                  interfaceConfig.name,
 		Connections:            cfg.IfMgr.Connections,
-		ReconcileInterval:      interfaceConfig.reconcileInterval,
-		LeaseDirectory:         cfg.IfMgr.LeaseDirectory,
-		EnableDHCP:             interfaceConfig.enableDHCP,
-		DHCPInitial:            interfaceConfig.dhcpInitial,
-		DHCPMax:                interfaceConfig.dhcpMax,
-		EnableRA:               interfaceConfig.enableRA,
+		ReconcileInterval:      interval,
 		Notifier:               nil,
 		ModuleConfigs:          moduleConfigs,
 		LiveState:              nil,
@@ -503,109 +494,25 @@ func buildIfMgrDaemonConfig(
 	}, nil
 }
 
-type ifMgrInterfaceConfig struct {
-	name              string
-	enableDHCP        bool
-	enableRA          bool
-	dhcpInitial       time.Duration
-	dhcpMax           time.Duration
-	reconcileInterval time.Duration
-}
+var errReconcileInterval = errors.New("ifmgr.reconcile_interval must be positive")
 
-func readIfMgrInterfaceConfig(
-	settings config.IfMgrSection,
-	logger *slog.Logger,
-) (ifMgrInterfaceConfig, error) {
-	result := ifMgrInterfaceConfig{
-		name:              "",
-		enableDHCP:        false,
-		enableRA:          false,
-		dhcpInitial:       0,
-		dhcpMax:           0,
-		reconcileInterval: defaultIfMgrReconcileInterval,
-	}
-
-	for name, iface := range settings.Iface {
-		if result.name != "" {
-			return ifMgrInterfaceConfig{}, fmt.Errorf(
-				"%w (saw %q and %q)",
-				errIfMgrMultipleInterfaces,
-				result.name,
-				name,
-			)
-		}
-
-		result.name = iface.Name
-		if result.name == "" {
-			result.name = name
-		}
-
-		result.enableDHCP = iface.DHCPv4
-		result.enableRA = iface.RASolicit
-		initial, err := parseIfMgrBackoff(
-			logger,
-			name,
-			"dhcp_initial_backoff",
-			iface.DHCPInitialBackoff,
-		)
-		if err != nil {
-			return ifMgrInterfaceConfig{}, err
-		}
-
-		result.dhcpInitial = initial
-
-		maximum, err := parseIfMgrBackoff(logger, name, "dhcp_max_backoff", iface.DHCPMaxBackoff)
-		if err != nil {
-			return ifMgrInterfaceConfig{}, err
-		}
-
-		result.dhcpMax = maximum
-	}
-
-	if result.name == "" {
-		return ifMgrInterfaceConfig{}, errIfMgrInterfaceRequired
-	}
-
-	if settings.ReconcileInterval == "" {
-		return result, nil
-	}
-
-	interval, err := time.ParseDuration(settings.ReconcileInterval)
-	if err != nil {
-		logger.Warn(
-			"ifmgr: invalid reconcile_interval",
-			"value",
-			settings.ReconcileInterval,
-			"err",
-			err,
-		)
-
-		return ifMgrInterfaceConfig{}, fmt.Errorf("ifmgr.reconcile_interval: %w", err)
-	}
-
-	result.reconcileInterval = interval
-
-	return result, nil
-}
-
-func parseIfMgrBackoff(
-	logger *slog.Logger,
-	name string,
-	setting string,
-	value string,
-) (time.Duration, error) {
+func ifMgrReconcileInterval(value string) (time.Duration, error) {
 	if value == "" {
-		return 0, nil
+		return defaultIfMgrReconcileInterval, nil
 	}
 
-	backoff, err := time.ParseDuration(value)
+	interval, err := time.ParseDuration(value)
 	if err != nil {
-		logger.Warn("ifmgr: invalid "+setting, "iface", name, "value", value, "err", err)
+		slog.Warn("invalid ifmgr reconcile interval", "value", value, "err", err)
 
-		return 0, fmt.Errorf("ifmgr.iface.%s.%s: %w", name, setting, err)
+		return 0, fmt.Errorf("ifmgr.reconcile_interval: %w", err)
 	}
 
-	return backoff, nil
+	if interval <= 0 {
+		return 0, errReconcileInterval
+	}
+
+	return interval, nil
 }
 
 // Provider settings must validate before the function writes networkd files.

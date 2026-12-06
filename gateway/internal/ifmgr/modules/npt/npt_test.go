@@ -113,13 +113,9 @@ func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 
 	notifier := &recordingNotifier{mu: sync.Mutex{}, notifies: nil, resolves: nil}
 	m.Env = &ifmgr.Env{
-		Iface:   "",
-		Sysctl:  nil,
-		Log:     slog.Default(),
-		Alerts:  ifmgr.WrapNotifier(notifier),
-		Monitor: nil,
-		DHCP:    nil,
-		RA:      nil,
+		Sysctl: nil,
+		Log:    slog.Default(),
+		Alerts: ifmgr.WrapNotifier(notifier),
 	}
 	m.Log = slog.Default()
 
@@ -231,13 +227,9 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 	}
 
 	env := &ifmgr.Env{
-		Iface:   "",
-		Sysctl:  nil,
-		Log:     slog.Default(),
-		Alerts:  ifmgr.WrapNotifier(notify.NullNotifier{}),
-		Monitor: nil,
-		DHCP:    nil,
-		RA:      nil,
+		Sysctl: nil,
+		Log:    slog.Default(),
+		Alerts: ifmgr.WrapNotifier(notify.NullNotifier{}),
 	}
 	err = mod.Init(context.Background(), env)
 	if err == nil {

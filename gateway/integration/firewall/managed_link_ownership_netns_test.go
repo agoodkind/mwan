@@ -73,7 +73,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "kernel-policy.json"),
 	)
@@ -120,7 +120,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, true, true)
 	binary := os.Getenv(ownedRuntimeBinaryEnv)
 	invalidConfigPath := filepath.Join(root, "invalid-config.toml")
-	invalidConfig := "[ifmgr]\nrole = \"wan\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = false\n"
+	invalidConfig := "[ifmgr]\nrole = \"wan\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(invalidConfigPath, []byte(invalidConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}

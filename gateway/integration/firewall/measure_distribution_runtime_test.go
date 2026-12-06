@@ -243,7 +243,7 @@ func runDistributionObservationRuntime(t *testing.T) {
 	if err := os.WriteFile(
 		configuration,
 		[]byte(
-			"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = false\n",
+			"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n",
 		),
 		0o600,
 	); err != nil {

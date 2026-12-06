@@ -25,12 +25,11 @@ import (
 //
 // Capabilities required: CAP_NET_RAW (raw ICMPv6 socket).
 type RAClient struct {
-	iface   *net.Interface
-	conn    *ndp.Conn
-	linkLoc netip.Addr
-	log     *slog.Logger
-	clock   clock
-	mu      sync.Mutex // serialises SolicitRA so concurrent callers don't fight on the conn
+	iface *net.Interface
+	conn  *ndp.Conn
+	log   *slog.Logger
+	clock clock
+	mu    sync.Mutex // serialises SolicitRA so concurrent callers don't fight on the conn
 }
 
 // NewRAClient opens a raw ICMPv6 connection on iface, finds (or waits for)
@@ -84,12 +83,11 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	}
 
 	return &RAClient{
-		iface:   netIface,
-		conn:    conn,
-		linkLoc: ll,
-		log:     log,
-		clock:   realClock{},
-		mu:      sync.Mutex{},
+		iface: netIface,
+		conn:  conn,
+		log:   log,
+		clock: realClock{},
+		mu:    sync.Mutex{},
 	}, nil
 }
 
@@ -212,10 +210,6 @@ func (c *RAClient) ReceiveRA(
 		return ra, from.WithZone(""), nil
 	}
 }
-
-// LinkLocal returns the link-local source address bound to this client.
-// Diagnostic accessor for callers that want to log or report it.
-func (c *RAClient) LinkLocal() netip.Addr { return c.linkLoc }
 
 // Close releases the underlying ICMPv6 socket. Idempotent.
 func (c *RAClient) Close() error {

@@ -106,7 +106,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	}
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
-	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = false\n"
+	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -73,7 +73,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	testenv.BindStartupDirectory(t, schemaDir, "/usr/local/share/wanconfig/yang")
 	configPath := filepath.Join(root, "config.toml")
-	configuration := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = true\n"
+	configuration := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = true\n"
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {
 		t.Fatal(err)
 	}

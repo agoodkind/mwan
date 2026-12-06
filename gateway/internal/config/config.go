@@ -163,7 +163,6 @@ type IfMgrSection struct {
 	// connection; ReservedTables is the set no provider may route into.
 	HashMode              string                       `toml:"-"`
 	ReservedTables        []int                        `toml:"-"`
-	Iface                 map[string]IfMgrIfaceSection `toml:"iface"`
 	Modules               IfMgrModulesSection          `toml:"modules"`
 	Alerts                IfMgrAlertsSection           `toml:"alerts"`
 	WAN                   map[string]IfMgrWANEntry     `toml:"-"`
@@ -175,17 +174,6 @@ type IfMgrSection struct {
 // NetworkdTimeout returns the configured wait for networkd operations.
 func (section IfMgrSection) NetworkdTimeout() time.Duration {
 	return time.Duration(section.NetworkdTimeoutSeconds) * time.Second
-}
-
-// IfMgrIfaceSection stores one [ifmgr.iface.<name>] sub-table. The map
-// key is the conventional iface name (mbrains, eth0, ...); Name overrides
-// it when set explicitly.
-type IfMgrIfaceSection struct {
-	Name               string `toml:"name"`
-	DHCPv4             bool   `toml:"dhcp_v4"`
-	RASolicit          bool   `toml:"ra_solicit"`
-	DHCPInitialBackoff string `toml:"dhcp_initial_backoff"`
-	DHCPMaxBackoff     string `toml:"dhcp_max_backoff"`
 }
 
 func defaultConfig() Config {

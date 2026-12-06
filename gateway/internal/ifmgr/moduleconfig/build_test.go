@@ -632,9 +632,6 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
 
-[ifmgr.iface.enmbrains0]
-name = "enmbrains0"
-
 [ifmgr.wan.att]
 iface = "stale0"
 table_id = 999
@@ -805,9 +802,6 @@ func TestGatewayLoadWithoutNetworkTOML(t *testing.T) {
 	const configTOML = `
 [ifmgr]
 role = "wan"
-
-[ifmgr.iface.enmbrains0]
-name = "enmbrains0"
 
 [ifmgr.modules.wan.routes]
 health_state_file = "/run/mwan-health.state"

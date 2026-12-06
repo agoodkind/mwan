@@ -546,7 +546,6 @@ func prepareDHCPv4WAN(t *testing.T, root string, enabled, publish bool) string {
 role = "wan"
 reconcile_interval = "1h"
 lease_directory = %q
-[ifmgr.iface.enmwanbr0]
 [ifmgr.modules.links]
 state_file = %q
 [ifmgr.modules.addresses]

@@ -403,7 +403,6 @@ read_timeout_milliseconds = 200
 [ifmgr]
 role = "wan"
 reconcile_interval = "1s"
-[ifmgr.iface.enmwanbr0]
 [ifmgr.modules.links]
 state_file = %q
 [ifmgr.modules.addresses]

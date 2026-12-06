@@ -161,7 +161,7 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	}
 	requireSystemdOutput(t, "systemctl", "restart", "systemd-networkd")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"100ms\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.addresses]\nstate_file = %q\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"100ms\"\n[ifmgr.modules.addresses]\nstate_file = %q\n",
 		filepath.Join(root, "addresses.json"),
 	)
 	configPath := filepath.Join(root, "config.toml")

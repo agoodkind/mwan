@@ -28,7 +28,6 @@ type fakeModule struct {
 	initCount int32
 	reconcile int32
 	kernelEv  int32
-	dhcpEv    int32
 	alertEv   int32
 	traceSeen int32
 	mu        sync.Mutex
@@ -206,8 +205,7 @@ func testReloadMonitorEvents(
 	)
 	loopResult := make(chan error, 1)
 	go func() {
-		monitor := &netif.Monitor{Events: make(chan netif.Event)}
-		loopResult <- daemon.runLoop(ctx, monitor, nil, nil, nil, nil, nil, "")
+		loopResult <- daemon.runLoop(ctx, nil, nil, nil)
 	}()
 	reloadSignals <- syscall.SIGHUP
 	synctest.Wait()
@@ -473,11 +471,6 @@ func (f *fakeModule) OnKernelEvent(_ context.Context, _ *slog.Logger, _ netif.Ev
 	return nil
 }
 
-func (f *fakeModule) OnDHCPLease(_ context.Context, _ *slog.Logger, _ netif.LeaseInfo) error {
-	atomic.AddInt32(&f.dhcpEv, 1)
-	return nil
-}
-
 func (f *fakeModule) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {
 	atomic.AddInt32(&f.alertEv, 1)
 }
@@ -523,7 +516,6 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 		log,
 		DaemonConfig{
 			Role:              "test-role",
-			Iface:             "lo", // exists on every Linux box
 			Connections:       []interfaceintent.Connection{{ID: "loopback", Name: "lo"}},
 			ReconcileInterval: 50 * time.Millisecond,
 		},
@@ -560,10 +552,6 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 		t.Fatal("Env not provided to module Init")
 	}
 
-	if mod.lastEnv.Iface != "lo" {
-		t.Errorf("env.Iface=%q want lo", mod.lastEnv.Iface)
-	}
-
 	if len(mod.lastEnv.Connections) != 1 || mod.lastEnv.Connections[0].ID != "loopback" {
 		t.Errorf("env.Connections=%+v, want loopback", mod.lastEnv.Connections)
 	}
@@ -574,10 +562,6 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 
 	if mod.lastEnv.Sysctl == nil {
 		t.Error("env.Sysctl is nil")
-	}
-
-	if mod.lastEnv.Monitor == nil {
-		t.Error("env.Monitor is nil")
 	}
 }
 
@@ -737,8 +721,7 @@ func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 	_, err := NewDaemon(
 		log,
 		DaemonConfig{
-			Role:  "test-role",
-			Iface: "enwan0",
+			Role: "test-role",
 			Connections: []interfaceintent.Connection{
 				{ID: "first", Name: "enwan0"},
 				{ID: "second", Name: "enwan0"},
@@ -761,7 +744,6 @@ func TestUnknownRoleErrors(t *testing.T) {
 		log,
 		DaemonConfig{
 			Role:              "no-such-role",
-			Iface:             "lo",
 			ReconcileInterval: 50 * time.Millisecond,
 		},
 	)
@@ -789,7 +771,6 @@ func TestUnknownModuleErrors(t *testing.T) {
 		log,
 		DaemonConfig{
 			Role:              "test-role-with-missing",
-			Iface:             "lo",
 			ReconcileInterval: 50 * time.Millisecond,
 		},
 	)

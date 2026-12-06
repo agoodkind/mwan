@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -23,28 +21,18 @@ import (
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
-// Daemon is the long-lived ifmgr process. One Daemon serves one role on
-// one interface. Multiple roles on multiple interfaces would be multiple
-// Daemons (or, future work, a multi-iface Daemon).
+// Daemon runs the modules for one gateway role.
 //
-// Lifecycle:
-//  1. NewDaemon constructs the Daemon and instantiates each role module
-//     via the registry. Init is called in dependency order.
-//  2. Run starts the netif Monitor (and DHCP/RA clients if requested),
-//     runs an initial Reconcile pass, then enters the main loop.
-//  3. Main loop selects on ctx.Done, monitor events, DHCP lease events,
-//     and a periodic ticker. Each tick: Reconcile every module then
-//     EvaluateAlerts every module.
-//  4. Cancellation requests worker shutdown. Shutdown hooks release process-owned resources.
+// For example, a WAN role can watch wan0 and wan1. If wan1 loses its
+// link, the daemon sends the kernel event to each module to handle.
 type Daemon struct {
-	cfg               DaemonConfig
-	log               *slog.Logger
-	role              string
-	modules           []Module
-	attemptedModules  []Module
-	clock             internalclock.Clock
-	env               *Env
-	primaryConnection *interfaceintent.Connection
+	cfg              DaemonConfig
+	log              *slog.Logger
+	role             string
+	modules          []Module
+	attemptedModules []Module
+	clock            internalclock.Clock
+	env              *Env
 
 	// reconcileReq lets a module request a prompt reconcile pass. The channel
 	// has capacity one, so queued requests coalesce into one pass.
@@ -57,28 +45,13 @@ type Daemon struct {
 	forwardingState forwardingready.State
 }
 
-// DaemonConfig captures the subset of cfg.IfMgr that the daemon needs.
-// It is built by main.go from the parsed TOML, after the explicit config
-// schema has been adapted into typed runtime module configs.
+// DaemonConfig supplies a role, its connections, and its module settings.
+// For example, the WAN role uses network document connections for kernel
+// events and the TOML reconcile interval for periodic checks.
 type DaemonConfig struct {
 	Role              string
-	Iface             string
 	Connections       []interfaceintent.Connection
 	ReconcileInterval time.Duration
-	LeaseDirectory    string
-
-	// EnableDHCP causes the daemon to start a DHCPv4 client on Iface.
-	// The client emits LeaseInfo events the daemon fans out to all
-	// modules via OnDHCPLease.
-	EnableDHCP  bool
-	DHCPInitial time.Duration
-	DHCPMax     time.Duration
-
-	// EnableRA causes the daemon to open a Router Solicitation client
-	// (mdlayher/ndp) and pass it to modules via env.RA. Without this,
-	// modules that want to send RS get env.RA == nil and must operate
-	// in passive (RA-monitoring-only) mode.
-	EnableRA bool
 
 	// Notifier is the boundary every email exits through. The daemon wires
 	// it into env.Alerts via WrapNotifier so existing module call sites
@@ -100,10 +73,11 @@ type DaemonConfig struct {
 	ForwardingReadyTimeout time.Duration
 }
 
-// NewDaemon constructs a Daemon for the given config and role. Resolves
-// the role to a list of module names, looks up each constructor, and
-// instantiates the modules. Returns an error if any module is missing
-// from the registry or any constructor fails.
+var errDuplicateInterface = errors.New("ifmgr.NewDaemon: multiple connections use interface")
+
+// NewDaemon constructs the modules registered for the configured role.
+// If a WAN configuration assigns wan0 to two connections, NewDaemon
+// rejects it before starting any workers.
 func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 	if log == nil {
 		return nil, fmt.Errorf("ifmgr.NewDaemon: log is required")
@@ -113,28 +87,24 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		return nil, fmt.Errorf("ifmgr.NewDaemon: cfg.Role is required")
 	}
 
-	if cfg.Iface == "" {
-		return nil, fmt.Errorf("ifmgr.NewDaemon: cfg.Iface is required")
-	}
+	seen := make(map[string]bool, len(cfg.Connections))
+	for _, connection := range cfg.Connections {
+		if seen[connection.Name] {
+			return nil, fmt.Errorf("%w %q", errDuplicateInterface, connection.Name)
+		}
 
-	primaryConnection, err := primaryInterface(cfg)
-	if err != nil {
-		return nil, err
+		seen[connection.Name] = true
 	}
 
 	if cfg.ReconcileInterval == 0 {
 		cfg.ReconcileInterval = 60 * time.Second
 	}
 
-	dlog := log.With("daemon", "ifmgr", "role", cfg.Role, "iface", cfg.Iface)
+	dlog := log.With("daemon", "ifmgr", "role", cfg.Role)
 	dlog.Info(
 		"ifmgr: NewDaemon entry",
 		"reconcile_interval",
 		cfg.ReconcileInterval.String(),
-		"enable_dhcp",
-		cfg.EnableDHCP,
-		"enable_ra",
-		cfg.EnableRA,
 		"registered_modules",
 		RegisteredNames(),
 	)
@@ -180,20 +150,19 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 	}
 
 	d := &Daemon{
-		cfg:               cfg,
-		log:               dlog,
-		role:              cfg.Role,
-		modules:           modules,
-		attemptedModules:  nil,
-		clock:             nil,
-		env:               nil,
-		primaryConnection: primaryConnection,
-		reloadSignals:     nil,
-		reload:            nil,
-		reconcileReq:      make(chan struct{}, 1),
-		mu:                sync.Mutex{},
-		startedAt:         time.Time{},
-		forwardingState:   forwardingready.State{IPv4: false, IPv6: false},
+		cfg:              cfg,
+		log:              dlog,
+		role:             cfg.Role,
+		modules:          modules,
+		attemptedModules: nil,
+		clock:            nil,
+		env:              nil,
+		reloadSignals:    nil,
+		reload:           nil,
+		reconcileReq:     make(chan struct{}, 1),
+		mu:               sync.Mutex{},
+		startedAt:        time.Time{},
+		forwardingState:  forwardingready.State{IPv4: false, IPv6: false},
 	}
 	dlog.Info("ifmgr: Daemon ready", "module_count", len(modules))
 
@@ -252,42 +221,19 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 	return reflect.DeepEqual(next, current)
 }
 
-func primaryInterface(cfg DaemonConfig) (*interfaceintent.Connection, error) {
-	var primaryConnection *interfaceintent.Connection
-
-	for i := range cfg.Connections {
-		if cfg.Connections[i].Name != cfg.Iface {
-			continue
-		}
-
-		if primaryConnection != nil {
-			return nil, fmt.Errorf(
-				"ifmgr.NewDaemon: multiple connections use interface %q",
-				cfg.Iface,
-			)
-		}
-
-		primaryConnection = &cfg.Connections[i]
-	}
-
-	if primaryConnection != nil && primaryConnection.Link == nil {
-		primaryConnection = nil
-	}
-
-	return primaryConnection, nil
-}
-
-// Run starts the kernel monitor, optional DHCP+RA clients, calls Init on
-// every module, runs an initial Reconcile, then enters the main loop.
-// Run joins initialization, loop, and final shutdown errors. Transient
-// Reconcile errors do not stop the daemon.
+// Run starts the gateway modules and monitors their configured links.
+// When the daemon shuts down, each module releases the resources it owns.
+// For example, the addresses module stops each connection's DHCPv4 client.
 func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	d.attemptedModules = nil
+
 	defer func() {
 		cancel()
+
 		resultErr = errors.Join(resultErr, d.shutdownModules(context.WithoutCancel(ctx)))
 	}()
+
 	if d.clock == nil {
 		d.clock = internalclock.Real{}
 	}
@@ -297,10 +243,15 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	d.mu.Unlock()
 
 	d.log.InfoContext(ctx, "ifmgr: Run entry")
-	var readinessDone chan struct{}
-	var readinessError error
+
+	var (
+		readinessDone  chan struct{}
+		readinessError error
+	)
+
 	if d.cfg.ForwardingReadySocket != "" {
 		readinessCtx, cancelReadiness := context.WithCancel(ctx)
+
 		readinessDone = make(chan struct{})
 		go func() {
 			defer close(readinessDone)
@@ -312,6 +263,7 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 					)
 				}
 			}()
+
 			readinessError = forwardingready.Serve(
 				readinessCtx,
 				d.cfg.ForwardingReadySocket,
@@ -319,6 +271,7 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 				d.ForwardingReadiness,
 			)
 		}()
+
 		defer func() {
 			d.setForwardingReadiness(forwardingready.State{
 				IPv4: false,
@@ -329,212 +282,16 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 		}()
 	}
 
-	// Start the kernel event monitor first so any module Init that
-	// triggers a netlink change (rare but possible) sees its own event.
-	mon := netif.NewMonitor(
-		ctx,
-		d.log,
-		netif.MonitorConfig{Iface: d.cfg.Iface, Connection: d.primaryConnection, ConnectionID: ""},
-	)
-	d.log.DebugContext(ctx, "ifmgr: monitor started")
+	monitorCtx, stopMonitors := context.WithCancel(ctx)
+	defer stopMonitors()
 
-	dhcp, err := d.startDHCP(ctx)
-	if err != nil {
-		return err
-	}
-
-	// Open RA client if requested. Failure to open is non-fatal; modules
-	// receive env.RA == nil and degrade to passive RA monitoring.
-	var raClient *netif.RAClient
-	if d.cfg.EnableRA {
-		ra, err := netif.NewRAClient(d.cfg.Iface, d.log)
-		if err != nil {
-			d.log.WarnContext(
-				ctx,
-				"ifmgr: RAClient open failed; modules will operate in passive RA mode",
-				"err",
-				err,
-			)
-		} else {
-			raClient = ra
-			d.log.DebugContext(
-				ctx,
-				"ifmgr: RA client opened",
-				"link_local",
-				ra.LinkLocal().String(),
-			)
-		}
-	}
-
-	d.setModuleEnvironment(mon, dhcp, raClient)
-
-	d.publishStartingPaths()
-	if err := d.initModules(ctx); err != nil {
-		return err
-	}
-
-	return d.runLoop(
-		ctx,
-		mon,
-		dhcp.client,
-		raClient,
-		readinessDone,
-		&readinessError,
-		dhcp.store,
-		dhcp.connectionID,
-	)
-}
-
-type dhcpStartup struct {
-	client       *netif.DHCPClient
-	store        *netif.LeaseRecoveryStore
-	connectionID string
-	cached       bool
-}
-
-func (d *Daemon) startDHCP(ctx context.Context) (dhcpStartup, error) {
-	var empty dhcpStartup
-	if !d.cfg.EnableDHCP {
-		return empty, d.retireDisabledDHCPLease(ctx)
-	}
-
-	var startup dhcpStartup
-	recoveryLoader, err := d.prepareRoleDHCPRecovery(ctx, &startup)
-	if err != nil {
-		return empty, err
-	}
-
-	dhcpConfig := netif.DHCPConfig{
-		Iface:              d.cfg.Iface,
-		InitialBackoff:     d.cfg.DHCPInitial,
-		MaxBackoff:         d.cfg.DHCPMax,
-		DiscoverTimeout:    0,
-		RequestTimeout:     0,
-		RenewTimeout:       0,
-		MinimumRenewalWait: 0,
-		ClientID:           nil,
-		CachedLease:        nil,
-		RestartWindow:      0,
-	}
-	if recoveryLoader != nil {
-		startup.client = netif.StartDHCPClientWithRecovery(ctx, d.log, dhcpConfig, recoveryLoader)
-	} else {
-		startup.client = netif.StartDHCPClient(ctx, d.log, dhcpConfig)
-	}
-
-	d.log.DebugContext(ctx, "ifmgr: DHCP client started")
-
-	return startup, nil
-}
-
-func (d *Daemon) retireDisabledDHCPLease(ctx context.Context) error {
-	if d.cfg.LeaseDirectory == "" {
-		return nil
-	}
-
-	store, err := netif.NewLeaseRecoveryStore(filepath.Join(d.cfg.LeaseDirectory, "roles"))
-	if err != nil {
-		return fmt.Errorf("configure DHCP lease recovery: %w", err)
-	}
-
-	if err := store.Delete(d.role+"/"+d.cfg.Iface, netif.LeaseProtocolDHCPv4); err != nil &&
-		!errors.Is(err, os.ErrNotExist) {
-		d.log.WarnContext(ctx, "ifmgr: retire disabled DHCP lease failed", "err", err)
-	}
-
-	return nil
-}
-
-func (d *Daemon) prepareRoleDHCPRecovery(
-	ctx context.Context,
-	startup *dhcpStartup,
-) (func(context.Context) (*netif.LeaseInfo, error), error) {
-	if d.cfg.LeaseDirectory == "" {
-		return nil, nil
-	}
-
-	store, err := netif.NewLeaseRecoveryStore(filepath.Join(d.cfg.LeaseDirectory, "roles"))
-	if err != nil {
-		return nil, fmt.Errorf("configure DHCP lease recovery: %w", err)
-	}
-
-	startup.store = store
-	startup.connectionID = d.role + "/" + d.cfg.Iface
-	startup.cached, err = store.Has(startup.connectionID, netif.LeaseProtocolDHCPv4)
-	if err != nil {
-		d.log.WarnContext(ctx, "ifmgr: saved DHCP lease rejected", "iface", d.cfg.Iface, "err", err)
-		startup.cached = false
-	}
-
-	if !startup.cached {
-		return nil, nil
-	}
-
-	return func(loadContext context.Context) (*netif.LeaseInfo, error) {
-		link, linkErr := waitForDHCPInterface(loadContext, d.log, d.cfg.Iface)
-		if linkErr != nil {
-			return nil, linkErr
-		}
-
-		return store.LoadDHCPv4(startup.connectionID, link, nil)
-	}, nil
-}
-
-func waitForDHCPInterface(
-	ctx context.Context,
-	log *slog.Logger,
-	iface string,
-) (*net.Interface, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		link, err := net.InterfaceByName(iface)
-		if err == nil {
-			return link, nil
-		}
-
-		select {
-		case <-ctx.Done():
-			log.WarnContext(
-				ctx,
-				"ifmgr: DHCP recovery interface unavailable",
-				"iface",
-				iface,
-				"err",
-				ctx.Err(),
-			)
-
-			return nil, fmt.Errorf("wait for interface %s: %w", iface, ctx.Err())
-		case <-ticker.C:
-		}
-	}
-}
-
-// ForwardingReadiness reports the last complete WAN reconcile result.
-func (d *Daemon) ForwardingReadiness() forwardingready.State {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.forwardingState
-}
-
-func (d *Daemon) setModuleEnvironment(
-	mon *netif.Monitor,
-	dhcp dhcpStartup,
-	raClient *netif.RAClient,
-) {
+	events := d.monitorConnections(monitorCtx)
 	d.env = &Env{
 		monitorDispatch:      make(chan func()),
-		Iface:                d.cfg.Iface,
 		Connections:          d.cfg.Connections,
 		Sysctl:               netif.NewProcSysctlRunner(d.log, false),
 		Log:                  d.log,
 		Alerts:               WrapNotifier(d.cfg.Notifier),
-		Monitor:              mon,
-		DHCP:                 dhcp.client,
-		DHCPRecoveryPending:  dhcp.cached,
-		RA:                   raClient,
 		RequestReconcile:     d.requestReconcile,
 		LiveState:            d.cfg.LiveState,
 		OwnedLinks:           nil,
@@ -547,13 +304,21 @@ func (d *Daemon) setModuleEnvironment(
 		OwnedLinkUp:          &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
 		VerifyDHCPv4:         &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
 	}
-	if dhcp.client != nil {
-		d.env.VerifyDHCPv4.Set(func(iface string) {
-			if iface == d.cfg.Iface {
-				dhcp.client.VerifyLease()
-			}
-		})
+	d.publishStartingPaths()
+
+	if err := d.initModules(ctx); err != nil {
+		return err
 	}
+
+	return d.runLoop(ctx, events, readinessDone, &readinessError)
+}
+
+// ForwardingReadiness reports the latest forwarding state for each IP family.
+func (d *Daemon) ForwardingReadiness() forwardingready.State {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.forwardingState
 }
 
 func (d *Daemon) configureModules(
@@ -621,6 +386,31 @@ func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigS
 	}
 }
 
+func (d *Daemon) monitorConnections(ctx context.Context) <-chan netif.Event {
+	events := make(chan netif.Event)
+
+	interfaces := make([]string, 0, len(d.cfg.Connections))
+	for _, connection := range d.cfg.Connections {
+		interfaces = append(interfaces, connection.Name)
+	}
+
+	StartIfaceMonitors(
+		ctx,
+		d.log,
+		"ifmgr",
+		interfaces,
+		d.cfg.Connections,
+		func(ctx context.Context, _ *slog.Logger, event netif.Event) {
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+		},
+	)
+
+	return events
+}
+
 func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
 	d.mu.Lock()
 	d.forwardingState = state
@@ -686,36 +476,11 @@ func (d *Daemon) shutdownModules(ctx context.Context) error {
 	return failures
 }
 
-func signalDHCPClient(client *netif.DHCPClient, ev netif.Event) {
-	if client == nil {
-		return
-	}
-
-	if ev.Kind == netif.EvUplinkReturned {
-		client.VerifyLease()
-		return
-	}
-
-	if ev.Kind != netif.EvLinkUp && ev.Kind != netif.EvLinkDown && ev.Kind != netif.EvResync {
-		return
-	}
-
-	if ev.Kind == netif.EvLinkDown || (ev.Kind == netif.EvResync && !ev.Snapshot.LinkUp) {
-		client.LinkDown()
-	}
-
-	client.LinkChanged()
-}
-
 func (d *Daemon) runLoop(
 	ctx context.Context,
-	mon *netif.Monitor,
-	dhcpClient *netif.DHCPClient,
-	raClient *netif.RAClient,
+	events <-chan netif.Event,
 	readinessDone <-chan struct{},
 	readinessError *error,
-	recoveryStore *netif.LeaseRecoveryStore,
-	recoveryConnectionID string,
 ) error {
 	// Initial reconcile pass.
 	initialCtx := tracing.WithOperation(ctx, "initial_reconcile")
@@ -732,24 +497,21 @@ func (d *Daemon) runLoop(
 		select {
 		case <-readinessDone:
 			if *readinessError != nil {
+				d.log.ErrorContext(
+					ctx,
+					"forwarding readiness socket failed",
+					"err",
+					*readinessError,
+				)
+
 				return fmt.Errorf("forwarding readiness socket: %w", *readinessError)
 			}
 
 			readinessDone = nil
 		case <-ctx.Done():
 			d.log.DebugContext(ctx, "ifmgr: ctx cancelled; exiting (kernel state preserved)")
-			if raClient != nil {
-				_ = raClient.Close()
-			}
-
 			return nil
-
-		case ev, ok := <-mon.Events:
-			if !ok {
-				d.log.WarnContext(ctx, "ifmgr: monitor events channel closed")
-				continue
-			}
-
+		case ev := <-events:
 			eventCtx := tracing.WithOperation(ctx, "kernel_event")
 			eventCtx = tracing.WithEvent(eventCtx, ev.Kind.String())
 			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", ev.Iface))
@@ -763,27 +525,10 @@ func (d *Daemon) runLoop(
 				ev.Iface,
 			)
 			d.dispatchEvent(eventCtx, elog, ev)
-			signalDHCPClient(dhcpClient, ev)
+
 			if ev.Kind == netif.EvResync {
 				d.reconcileAll(eventCtx, elog)
 			}
-
-		case lease, ok := <-dhcpEvents(dhcpClient):
-			if !ok {
-				continue
-			}
-
-			leaseCtx := tracing.WithOperation(ctx, "dhcp_event")
-			leaseCtx = tracing.WithEvent(leaseCtx, lease.State.String())
-			leaseCtx, _ = tracing.StartTrace(leaseCtx, "", "dhcp_event")
-			llog := tracing.Logger(leaseCtx, d.log).With(
-				"phase",
-				"dhcp-event",
-				"state",
-				lease.State.String(),
-			)
-			d.persistDHCPLease(leaseCtx, llog, recoveryStore, recoveryConnectionID, lease)
-			d.dispatchLease(leaseCtx, llog, lease)
 
 		case <-tick.C:
 			tickCtx := tracing.WithOperation(ctx, "periodic_reconcile")
@@ -837,67 +582,6 @@ func (d *Daemon) reloadDocument(ctx context.Context) {
 	d.reconcileAll(ctx, d.log)
 }
 
-func (d *Daemon) persistDHCPLease(
-	ctx context.Context,
-	log *slog.Logger,
-	store *netif.LeaseRecoveryStore,
-	connectionID string,
-	lease netif.LeaseInfo,
-) {
-	if store == nil {
-		return
-	}
-
-	switch lease.State {
-	case netif.LeaseBound:
-		if err := store.SaveDHCPv4(connectionID, d.cfg.Iface, nil, lease); err != nil {
-			log.WarnContext(
-				ctx,
-				"ifmgr: save DHCP lease failed",
-				"operation",
-				"persist-lease",
-				"dependency",
-				"storage",
-				"result",
-				"failed",
-				"role",
-				d.role,
-				"iface",
-				d.cfg.Iface,
-				"err",
-				err,
-			)
-		}
-	case netif.LeaseExpired:
-		if err := store.Delete(connectionID, netif.LeaseProtocolDHCPv4); err != nil &&
-			!errors.Is(err, os.ErrNotExist) {
-			log.WarnContext(
-				ctx,
-				"ifmgr: delete expired DHCP lease failed",
-				"operation",
-				"persist-lease",
-				"dependency",
-				"storage",
-				"result",
-				"failed",
-				"role",
-				d.role,
-				"iface",
-				d.cfg.Iface,
-				"err",
-				err,
-			)
-		}
-	case netif.LeaseInit,
-		netif.LeaseSelecting,
-		netif.LeaseRequesting,
-		netif.LeaseRenewing,
-		netif.LeaseRebinding:
-	}
-}
-
-// A health transition can require failover before the next tick.
-// The buffered channel combines concurrent requests without blocking callers.
 func (d *Daemon) requestReconcile(reason string) {
 	select {
 	case d.reconcileReq <- struct{}{}:
@@ -1055,17 +739,6 @@ func (d *Daemon) dispatchEvent(ctx context.Context, log *slog.Logger, ev netif.E
 	}
 }
 
-// dispatchLease fans out one DHCP lease event to every module.
-func (d *Daemon) dispatchLease(ctx context.Context, log *slog.Logger, lease netif.LeaseInfo) {
-	for _, m := range d.modules {
-		mlog := log.With("module", m.Name())
-		if err := m.OnDHCPLease(ctx, mlog, lease); err != nil {
-			mlog.WarnContext(ctx, "ifmgr: module OnDHCPLease failed", "err", err)
-		}
-	}
-}
-
-// evaluateAlertsAll runs EvaluateAlerts on every module.
 func (d *Daemon) evaluateAlertsAll(ctx context.Context, log *slog.Logger, now time.Time) {
 	for _, m := range d.modules {
 		mlog := log.With("module", m.Name())
@@ -1073,19 +746,6 @@ func (d *Daemon) evaluateAlertsAll(ctx context.Context, log *slog.Logger, now ti
 	}
 }
 
-// dhcpEvents returns the lease events channel of c, or a nil channel
-// (which blocks forever in select) when c is nil. Lets us write a single
-// select arm regardless of whether DHCP is enabled.
-func dhcpEvents(c *netif.DHCPClient) <-chan netif.LeaseInfo {
-	if c == nil {
-		return nil
-	}
-
-	return c.Events
-}
-
-// mapKeys returns the sorted key set of m. Used for diagnostic logging
-// of module config trees without dumping potentially-large values.
 func moduleConfigType(cfg ModuleConfig) string {
 	if cfg == nil {
 		return "<nil>"

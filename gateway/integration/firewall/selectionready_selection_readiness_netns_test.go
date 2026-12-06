@@ -75,7 +75,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 	socket := filepath.Join(root, "forwarding.sock")
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
 		socket,
 	)
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {

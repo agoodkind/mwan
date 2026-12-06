@@ -1212,13 +1212,9 @@ func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
 	}
 	module.InitBase(
 		&ifmgr.Env{
-			Iface:   "",
-			Sysctl:  nil,
-			Log:     log,
-			Alerts:  ifmgr.WrapNotifier(notifier),
-			Monitor: nil,
-			DHCP:    nil,
-			RA:      nil,
+			Sysctl: nil,
+			Log:    log,
+			Alerts: ifmgr.WrapNotifier(notifier),
 		},
 		"module",
 		moduleName,

@@ -102,7 +102,7 @@ func PrepareRuntimeDirectories(t *testing.T) (root, networkDir, configPath strin
 	BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath = filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n"+
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n"+
 			"[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n"+
 			"[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[ifmgr.modules.bgp_sessions]\nstate_file = %q\n"+
 			"[wanconfig]\npublish = true\n[bgp]\nrouter_id = \"192.0.2.1\"\n",

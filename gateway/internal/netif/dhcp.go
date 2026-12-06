@@ -148,19 +148,18 @@ func (l LeaseInfo) matchesLink(
 // DHCPClient runs a long-lived DHCPv4 state machine in its own goroutine.
 // Events publishes the current assignment or its withdrawal.
 type DHCPClient struct {
-	cfg            DHCPConfig
-	log            *slog.Logger
-	clock          clock
-	mu             sync.Mutex
-	last           LeaseInfo
-	origin         LeaseInfo
-	epoch          uint64
-	expiryPending  bool
-	linkDownSeen   bool
-	linkChanged    chan struct{}
-	recoveryLoader func(context.Context) (*LeaseInfo, error)
-	lookupLink     func(string) (*net.Interface, error)
-	openClient     func(*LeaseInfo, ...nclient4.ClientOpt) (*nclient4.Client, error)
+	cfg           DHCPConfig
+	log           *slog.Logger
+	clock         clock
+	mu            sync.Mutex
+	last          LeaseInfo
+	origin        LeaseInfo
+	epoch         uint64
+	expiryPending bool
+	linkDownSeen  bool
+	linkChanged   chan struct{}
+	lookupLink    func(string) (*net.Interface, error)
+	openClient    func(*LeaseInfo, ...nclient4.ClientOpt) (*nclient4.Client, error)
 
 	Events chan LeaseInfo
 }
@@ -179,25 +178,6 @@ func StartDHCPClient(
 	ctx context.Context,
 	log *slog.Logger,
 	cfg DHCPConfig,
-) *DHCPClient {
-	return startDHCPClient(ctx, log, cfg, nil)
-}
-
-// StartDHCPClientWithRecovery loads a saved lease asynchronously before the first acquisition.
-func StartDHCPClientWithRecovery(
-	ctx context.Context,
-	log *slog.Logger,
-	cfg DHCPConfig,
-	loader func(context.Context) (*LeaseInfo, error),
-) *DHCPClient {
-	return startDHCPClient(ctx, log, cfg, loader)
-}
-
-func startDHCPClient(
-	ctx context.Context,
-	log *slog.Logger,
-	cfg DHCPConfig,
-	loader func(context.Context) (*LeaseInfo, error),
 ) *DHCPClient {
 	if cfg.InitialBackoff == 0 {
 		cfg.InitialBackoff = 5 * time.Second
@@ -251,20 +231,19 @@ func startDHCPClient(
 	}
 
 	c := &DHCPClient{
-		cfg:            cfg,
-		log:            log.With("component", "dhcp", "iface", cfg.Iface),
-		clock:          realClock{},
-		mu:             sync.Mutex{},
-		last:           leaseState(LeaseInit, time.Time{}, nil),
-		origin:         leaseState(LeaseInit, time.Time{}, nil),
-		epoch:          0,
-		expiryPending:  false,
-		linkDownSeen:   false,
-		linkChanged:    make(chan struct{}, 1),
-		recoveryLoader: loader,
-		lookupLink:     net.InterfaceByName,
-		openClient:     dhcpPacketClient(cfg.Iface),
-		Events:         make(chan LeaseInfo, 1),
+		cfg:           cfg,
+		log:           log.With("component", "dhcp", "iface", cfg.Iface),
+		clock:         realClock{},
+		mu:            sync.Mutex{},
+		last:          leaseState(LeaseInit, time.Time{}, nil),
+		origin:        leaseState(LeaseInit, time.Time{}, nil),
+		epoch:         0,
+		expiryPending: false,
+		linkDownSeen:  false,
+		linkChanged:   make(chan struct{}, 1),
+		lookupLink:    net.InterfaceByName,
+		openClient:    dhcpPacketClient(cfg.Iface),
+		Events:        make(chan LeaseInfo, 1),
 	}
 
 	go func() {
@@ -391,15 +370,6 @@ func (c *DHCPClient) run(ctx context.Context) {
 	logger := c.log.With("goroutine", "dhcp")
 	backoff := c.cfg.InitialBackoff
 	cached := c.cfg.CachedLease
-	if c.recoveryLoader != nil {
-		var err error
-		cached, err = c.recoveryLoader(ctx)
-		if err != nil && ctx.Err() == nil {
-			logger.WarnContext(ctx, "dhcp: saved lease unavailable", "err", err)
-			c.refreshExpiryOrigin(ctx)
-			c.emit(leaseState(LeaseExpired, time.Time{}, err))
-		}
-	}
 
 	if cached != nil {
 		if lease := c.recoverLease(ctx, *cached); lease != nil {
