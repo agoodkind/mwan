@@ -23,8 +23,8 @@ import (
 
 // Daemon runs the modules for one gateway role.
 //
-// For example, a WAN role can watch wan0 and wan1. If wan1 loses its
-// link, the daemon sends the kernel event to each module to handle.
+// For example, if wan1 loses its link, the WAN daemon passes the kernel
+// event to each module.
 type Daemon struct {
 	cfg              DaemonConfig
 	log              *slog.Logger
@@ -45,9 +45,9 @@ type Daemon struct {
 	forwardingState forwardingready.State
 }
 
-// DaemonConfig supplies a role, its connections, and its module settings.
-// For example, the WAN role uses network document connections for kernel
-// events and the TOML reconcile interval for periodic checks.
+// DaemonConfig supplies the links to monitor and the interval between checks.
+// For example, if the network document lists wan0 and wan1, the daemon
+// monitors both links. TOML sets the interval for periodic reconciliation.
 type DaemonConfig struct {
 	Role              string
 	Connections       []interfaceintent.Connection
@@ -222,8 +222,8 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 }
 
 // Run starts the gateway modules and monitors their configured links.
-// When the daemon shuts down, each module releases the resources it owns.
-// For example, the addresses module stops each connection's DHCPv4 client.
+// On shutdown, the addresses module stops the DHCPv4 clients it started
+// for the active WAN connections.
 func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	d.attemptedModules = nil
