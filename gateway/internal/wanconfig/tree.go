@@ -107,8 +107,6 @@ type ProbeSettings struct {
 type GroupSettings struct {
 	// ReservedTables lists routing tables that providers cannot use.
 	ReservedTables []uint32
-	// InternalPrefix is the internal prefix used by every member's translation.
-	InternalPrefix netip.Prefix
 	// InternalNetV4 is the internal IPv4 network routed through every member.
 	InternalNetV4 netip.Prefix
 	// ProbeTimeoutMillis limits one probe attempt. Zero omits the model leaf.
@@ -762,14 +760,6 @@ func steeringGroupItems(g Gateway) []Item {
 		)
 	}
 
-	translation := steeringGroupPath + "/translation"
-	if group.InternalPrefix.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/internal-prefix", Value: group.InternalPrefix.String()},
-		)
-	}
-
 	routes := steeringGroupPath + "/routes"
 	items = append(items, Item{Path: routes + "/internal-iface", Value: g.InternalIface})
 	if group.InternalNetV4.IsValid() {
@@ -955,10 +945,6 @@ func validateProbe(name string, probe *ProbeSettings) error {
 
 // validateGroup rejects values outside their configured address families.
 func validateGroup(group GroupSettings) error {
-	if group.InternalPrefix.IsValid() && !group.InternalPrefix.Addr().Is6() {
-		return invalid(fmt.Sprintf("internal prefix %q is not IPv6", group.InternalPrefix))
-	}
-
 	if group.InternalNetV4.IsValid() && !group.InternalNetV4.Addr().Is4() {
 		return invalid(fmt.Sprintf("internal IPv4 network %q is not IPv4", group.InternalNetV4))
 	}

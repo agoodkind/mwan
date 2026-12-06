@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-06 {
+    description "Derive IPv6 steering sources from WAN prefixes and internal routes.";
+  }
+
   revision 2026-12-05 {
     description "Remove downstream router and gateway edge address fields.";
   }
@@ -1466,19 +1470,6 @@ module goodkind-mwan-steering {
           "Routing tables that providers cannot use. The gateway rejects
            providers that use a table in this list. The gateway also rejects
            Linux kernel tables independently of this list.";
-      }
-      container translation {
-        description
-          "The prefix translation the gateway applies on the way out.
-           One internal prefix is translated onto whichever provider
-           carries the traffic, so the internal network keeps one set
-           of addresses across a provider change.";
-        leaf internal-prefix {
-          type inet:ipv6-prefix;
-          description
-            "The IPv6 prefix the internal network holds. It is the
-             internal half of every member's translation.";
-        }
       }
       container routes {
         description

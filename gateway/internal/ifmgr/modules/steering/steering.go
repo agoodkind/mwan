@@ -53,7 +53,6 @@ type Member struct {
 type Config struct {
 	InternalIface   string
 	InternalNetV4   string
-	InternalPrefix  string
 	HashMode        string
 	HealthStateFile string
 	Members         []Member
@@ -70,14 +69,13 @@ type Module struct {
 	stopMonitors context.CancelFunc
 
 	// Parsed once at Init from cfg.
-	internalNetV4  netip.Prefix
-	internalPrefix netip.Prefix
-	mode           hashMode
+	internalNetV4 netip.Prefix
+	mode          hashMode
 
 	// Injectable seams (real implementations wired at Init when nil).
-	apply         applier
-	readHealth    readHealthFunc
-	readConnected func(context.Context, *slog.Logger, string) (
+	apply              applier
+	readHealth         readHealthFunc
+	readInternalRoutes func(context.Context, *slog.Logger, string) (
 		map[netip.Prefix]netif.CurrentRoute,
 		error,
 	)
@@ -151,8 +149,8 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		m.readHealth = netif.ReadHealthState
 	}
 
-	if m.readConnected == nil {
-		m.readConnected = netif.ListConnectedIPv6Routes
+	if m.readInternalRoutes == nil {
+		m.readInternalRoutes = netif.ListInternalIPv6Routes
 	}
 
 	// The rules match on the internal link by name, so a link that comes back
@@ -189,18 +187,7 @@ func (m *Module) parse() error {
 		return fmt.Errorf("steering: internal_net_v4 %q is not IPv4", m.cfg.InternalNetV4)
 	}
 
-	internalPrefix, err := netip.ParsePrefix(m.cfg.InternalPrefix)
-	if err != nil {
-		slog.Warn("steering: invalid internal_prefix", "value", m.cfg.InternalPrefix, "err", err)
-		return fmt.Errorf("steering: internal_prefix %q: %w", m.cfg.InternalPrefix, err)
-	}
-
-	if internalPrefix.Addr().Is4() {
-		return fmt.Errorf("steering: internal_prefix %q is not IPv6", m.cfg.InternalPrefix)
-	}
-
 	m.internalNetV4 = internalNetV4.Masked()
-	m.internalPrefix = internalPrefix.Masked()
 	m.mode = hashMode(m.cfg.HashMode)
 
 	return nil
@@ -284,7 +271,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err)
 	}
 
-	connected, ipv6RouteErrors := m.readConnected(ctx, log, m.cfg.InternalIface)
+	connected, ipv6RouteErrors := m.readInternalRoutes(ctx, log, m.cfg.InternalIface)
 	if ipv6RouteErrors != nil {
 		ipv6RouteErrors = fmt.Errorf(
 			"read internal IPv6 routes on %s: %w",
@@ -355,28 +342,26 @@ func (m *Module) rulesForSnapshot(
 	assignV6, _ := balancerFor(v6, health)
 
 	return buildRules(ruleInput{
-		InternalIface:  m.cfg.InternalIface,
-		InternalNetV4:  m.internalNetV4,
-		InternalPrefix: m.internalPrefix,
-		ConnectedV6:    connected,
-		Mode:           m.mode,
-		AssignV4:       assignV4,
-		AssignV6:       assignV6,
-		Members:        m.cfg.Members,
-		EligibleV4:     eligibleV4,
-		EligibleV6:     eligibleV6,
+		InternalIface:    m.cfg.InternalIface,
+		InternalNetV4:    m.internalNetV4,
+		InternalRoutesV6: connected,
+		Mode:             m.mode,
+		AssignV4:         assignV4,
+		AssignV6:         assignV6,
+		Members:          m.cfg.Members,
+		EligibleV4:       eligibleV4,
+		EligibleV6:       eligibleV6,
 	})
 }
 
-// onMonitorEvent reconciles when the internal link changes state. The rules
-// match that link by name, so a link that goes down and comes back needs the
-// chain rewritten against its new index.
+// If the route to 2001:db8:c::/64 moves from lan0 to another link,
+// reconcile to stop treating that network as an internal source on lan0.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	linkChanged := event.Kind == netif.EvLinkUp || event.Kind == netif.EvLinkDown ||
 		event.Kind == netif.EvResync
-	connectedChanged := event.Family == "inet6" && event.TableID == unix.RT_TABLE_MAIN &&
-		event.Via == "" && (event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted)
-	if !linkChanged && !connectedChanged {
+	routeChanged := event.Family == "inet6" && event.TableID == unix.RT_TABLE_MAIN &&
+		(event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted)
+	if !linkChanged && !routeChanged {
 		return
 	}
 
@@ -401,7 +386,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
 		InternalIface:   "",
 		InternalNetV4:   "",
-		InternalPrefix:  "",
 		HashMode:        "",
 		HealthStateFile: "",
 		Members:         nil,
@@ -420,15 +404,14 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 func newConfiguredModule(configuration Config) *Module {
 	return &Module{
-		stopMonitors:   nil,
-		BaseModule:     ifmgr.NewBaseModule(moduleName),
-		cfg:            configuration.withDefaults(),
-		internalNetV4:  netip.Prefix{},
-		internalPrefix: netip.Prefix{},
-		mode:           "",
-		apply:          nil,
-		readHealth:     nil,
-		readConnected:  nil,
+		stopMonitors:       nil,
+		BaseModule:         ifmgr.NewBaseModule(moduleName),
+		cfg:                configuration.withDefaults(),
+		internalNetV4:      netip.Prefix{},
+		mode:               "",
+		apply:              nil,
+		readHealth:         nil,
+		readInternalRoutes: nil,
 	}
 }
 

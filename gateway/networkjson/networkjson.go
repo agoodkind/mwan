@@ -247,14 +247,9 @@ type health struct {
 type steeringGroup struct {
 	HashMode       string        `json:"hash-mode"`
 	ReservedTables []int         `json:"reserved-tables"`
-	Translation    translation   `json:"translation"`
 	Routes         routes        `json:"routes"`
 	Firewall       *firewallWire `json:"firewall"`
 	Health         groupHealth   `json:"health"`
-}
-
-type translation struct {
-	InternalPrefix string `json:"internal-prefix"`
 }
 
 type routes struct {
@@ -271,7 +266,6 @@ type groupHealth struct {
 type Config struct {
 	Firewall              firewall.Config
 	PinnedConnectionID    string
-	InternalPrefix        string
 	InternalIface         string
 	InternalNetV4         string
 	HashMode              string
@@ -304,10 +298,7 @@ var kernelReservedTables = []int{0, 253, 254, 255}
 // the schema cannot require. The schema makes a provider's name mandatory and
 // bounds the table id and firewall mark; it leaves the rest optional, because a
 // leaf's type cannot see its siblings. The daemon needs every routing number
-// and every group-wide value, so those checks live here. It does not need a
-// translation prefix: a provider that delegates nothing carries none, and
-// every module that reads one already treats an absent prefix as no
-// translation.
+// and the group settings checked below. Each WAN owns its translation prefix.
 func build(doc *document) (*Config, error) {
 	loaded := newWANNetworkConfig(doc)
 
@@ -317,7 +308,6 @@ func build(doc *document) (*Config, error) {
 		leaf  string
 		value string
 	}{
-		{leaf: "steering-group/translation/internal-prefix", value: loaded.InternalPrefix},
 		{leaf: "steering-group/routes/internal-iface", value: loaded.InternalIface},
 		{leaf: "steering-group/routes/internal-net-v4", value: loaded.InternalNetV4},
 		{leaf: "steering-group/hash-mode", value: loaded.HashMode},
@@ -430,7 +420,6 @@ func newWANNetworkConfig(doc *document) *Config {
 	return &Config{
 		Firewall:           zeroFirewall,
 		PinnedConnectionID: pinnedConnectionID(group.Firewall),
-		InternalPrefix:     group.Translation.InternalPrefix,
 		InternalIface:      group.Routes.InternalIface,
 		InternalNetV4:      group.Routes.InternalNetV4,
 		HashMode:           group.HashMode,

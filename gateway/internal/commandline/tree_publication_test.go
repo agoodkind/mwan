@@ -93,8 +93,7 @@ func wanconfigTestModuleConfigs() ifmgr.ModuleConfigSet {
 	}
 
 	nptCfg := npt.Config{
-		InternalPrefix: "3d06:bad:b01:210::/60",
-		WANs:           []npt.WAN{},
+		WANs: []npt.WAN{},
 	}
 
 	return ifmgr.ModuleConfigSet{
@@ -127,10 +126,8 @@ func TestGatewayFromModuleConfigs_ProjectsTheWANRole(t *testing.T) {
 		t.Fatalf("HashMode = %q, want source", gateway.HashMode)
 	}
 
-	internal := netip.MustParsePrefix("3d06:bad:b01:210::/60")
 	wantGroup := wanconfig.GroupSettings{
 		ReservedTables:     []uint32{400},
-		InternalPrefix:     internal,
 		InternalNetV4:      netip.MustParsePrefix("192.0.2.0/29"),
 		ProbeTimeoutMillis: 2000,
 	}

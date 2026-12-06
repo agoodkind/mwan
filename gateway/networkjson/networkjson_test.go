@@ -120,9 +120,6 @@ const validDocument = `{
     "goodkind-mwan-steering:steering-group": {
       "hash-mode": "source",
       "reserved-tables": [400],
-      "translation": {
-        "internal-prefix": "2001:db8:b01::/60"
-      },
       "routes": {
         "internal-iface": "enmwanbr0",
         "internal-net-v4": "192.0.2.0/29"
@@ -252,10 +249,6 @@ func TestLoadValidFile(t *testing.T) {
 
 	if got := loaded.ProbeTimeoutMillis; got != 2000 {
 		t.Fatalf("probe timeout = %d, want 2000", got)
-	}
-
-	if got := loaded.InternalPrefix; got != "2001:db8:b01::/60" {
-		t.Fatalf("internal prefix = %q, want 2001:db8:b01::/60", got)
 	}
 
 	if got := loaded.InternalIface; got != "enmwanbr0" {

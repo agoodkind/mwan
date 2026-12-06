@@ -103,7 +103,6 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 		"enatt0",
 		"enmwanbr0",
 		"192.0.2.0/29",
-		"2001:db8:b01::/60",
 		"198.51.100.2",
 		failoverPeerIPv6Address,
 		!ipv4Only,
@@ -249,7 +248,6 @@ func writeForwardingWANNetwork(
 	iface string,
 	internalIface string,
 	internalNetV4 string,
-	internalPrefixV6 string,
 	targetV4 string,
 	targetV6 string,
 	ipv6Enabled bool,
@@ -354,18 +352,6 @@ func writeForwardingWANNetwork(
 		t.Fatal(err)
 	}
 	steeringGroup["routes"], err = json.Marshal(routes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var translation map[string]json.RawMessage
-	if err := json.Unmarshal(steeringGroup["translation"], &translation); err != nil {
-		t.Fatal(err)
-	}
-	translation["internal-prefix"], err = json.Marshal(internalPrefixV6)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steeringGroup["translation"], err = json.Marshal(translation)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
@@ -291,26 +293,16 @@ func debugSimulationInputs(
 	family string,
 ) (string, string, string, bool, error) {
 	if family == debugFamilyV6 {
-		const field = "steering-group/translation/internal-prefix"
-		rawPrefix := strings.TrimSpace(cfg.IfMgr.InternalPrefix)
-		if rawPrefix == "" {
-			return debugTargetV6, "", field, false, nil
+		const field = "ipv6/translation/nptv6/internal-prefix"
+
+		for _, id := range slices.Sorted(maps.Keys(cfg.IfMgr.WAN)) {
+			policy := cfg.IfMgr.WAN[id].TranslationV6
+			if policy != nil && policy.NPT != nil && policy.NPT.InternalPrefix.IsValid() {
+				return debugTargetV6, policy.NPT.InternalPrefix.Masked().Addr().Next().String(), field, true, nil
+			}
 		}
 
-		prefix, err := netip.ParsePrefix(rawPrefix)
-		if err != nil {
-			logger.Warn("invalid IPv6 simulation prefix", "prefix", rawPrefix, "err", err)
-
-			return "", "", field, false, fmt.Errorf(
-				"parse IPv6 simulation prefix %q: %w",
-				rawPrefix,
-				err,
-			)
-		}
-
-		source := prefix.Masked().Addr().Next()
-
-		return debugTargetV6, source.String(), field, true, nil
+		return debugTargetV6, "", field, false, nil
 	}
 
 	rawPrefix := ""

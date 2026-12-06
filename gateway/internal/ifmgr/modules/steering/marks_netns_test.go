@@ -96,6 +96,16 @@ func testSteeringMapRoutes(t *testing.T, mode hashMode, family int) {
 	destination := netip.MustParseAddr("198.51.100.8")
 	if family == unix.AF_INET6 {
 		destination = netip.MustParseAddr("2001:db8:2::8")
+		internal := netip.MustParsePrefix("fd00::/64")
+		if err := netlink.RouteAdd(&netlink.Route{
+			LinkIndex: input.Attrs().Index,
+			Dst: &net.IPNet{
+				IP:   internal.Addr().AsSlice(),
+				Mask: net.CIDRMask(internal.Bits(), internal.Addr().BitLen()),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	markProofRoutes(
 		t,
@@ -147,7 +157,6 @@ func markProofPolicy(t *testing.T, mode hashMode, input, first, second netlink.L
 	return Config{
 		InternalIface:   input.Attrs().Name,
 		InternalNetV4:   "10.0.0.0/16",
-		InternalPrefix:  "fd00::/64",
 		HashMode:        string(mode),
 		HealthStateFile: healthPath,
 		Members: []Member{

@@ -107,7 +107,6 @@ func buildSteeringConfig(
 	cfg := steering.Config{
 		InternalIface:   "",
 		InternalNetV4:   "",
-		InternalPrefix:  shared.InternalPrefix,
 		HashMode:        ifmgrCfg.HashMode,
 		HealthStateFile: "",
 		Members:         nil,
@@ -145,10 +144,9 @@ func buildSteeringConfig(
 
 func buildNPTConfig(shared WANInputs) npt.Config {
 	return npt.Config{
-		InternalIface:  shared.InternalIface,
-		InternalNetV4:  shared.InternalNetV4,
-		InternalPrefix: shared.InternalPrefix,
-		WANs:           shared.nptWANs(),
+		InternalIface: shared.InternalIface,
+		InternalNetV4: shared.InternalNetV4,
+		WANs:          shared.nptWANs(),
 	}
 }
 
@@ -172,14 +170,14 @@ type sharedWAN struct {
 
 // WANInputs contains the settings common to WAN routing, health, and steering.
 //
-// WANRefs builds these inputs from the configured providers and connections.
+// Each WAN keeps the IPv6 translation policy from its own connection.
 //
-//	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	isp-a uses fd00:1::/48 for NPTv6
+//	isp-b uses fd00:2::/48 for NPTv6
 type WANInputs struct {
-	InternalIface  string
-	InternalNetV4  string
-	WANs           []sharedWAN
-	InternalPrefix string
+	InternalIface string
+	InternalNetV4 string
+	WANs          []sharedWAN
 }
 
 func (s WANInputs) nptWANs() []npt.WAN {
@@ -201,15 +199,16 @@ func (s WANInputs) nptWANs() []npt.WAN {
 
 // WANRefs returns providers in connection ID order for the role modules.
 //
-// It matches each provider to its connection for link and ownership settings.
+// A provider using a VLAN can have a connection ID distinct from the
+// interface name. The role modules can then use the ID as a stable key.
 //
-//	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	isp-a uses interface wan.100
+//	isp-b uses interface wan.200
 func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 	inputs := WANInputs{
-		InternalIface:  "",
-		InternalNetV4:  "",
-		WANs:           make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
-		InternalPrefix: ifmgrCfg.InternalPrefix,
+		InternalIface: "",
+		InternalNetV4: "",
+		WANs:          make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
 	}
 	if ifmgrCfg.Modules.WAN != nil && ifmgrCfg.Modules.WAN.Routes != nil {
 		inputs.InternalIface = ifmgrCfg.Modules.WAN.Routes.InternalIface

@@ -185,8 +185,7 @@ func newNativeReadinessModule(
 ) (*Module, *wanstate.Store, context.Context) {
 	t.Helper()
 	cfg := Config{
-		InternalIface:  "absentlan",
-		InternalPrefix: "fd01:203:405::/48",
+		InternalIface: "absentlan",
 		WANs: append(
 			[]WAN{
 				{

@@ -21,7 +21,6 @@ import (
 // sharedWANForTest supplies providers and shared network settings to builder tests.
 func sharedWANForTest() config.IfMgrSection {
 	return config.IfMgrSection{
-		InternalPrefix: "3d06:bad:b01::/60",
 		WAN: map[string]config.IfMgrWANEntry{
 			"att": {
 				Iface:         "att0",
@@ -74,7 +73,6 @@ func TestBuildWANRefs(t *testing.T) {
 
 	got := WANRefs(sharedWANForTest())
 	want := WANInputs{
-		InternalPrefix: "3d06:bad:b01::/60",
 		WANs: []sharedWAN{
 			{
 				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
@@ -571,7 +569,6 @@ func TestBuildSteeringConfig(t *testing.T) {
 	want := steering.Config{
 		InternalIface:   "vmbr250",
 		InternalNetV4:   "10.250.250.0/29",
-		InternalPrefix:  "3d06:bad:b01::/60",
 		HashMode:        "source",
 		HealthStateFile: "/var/run/mwan-health.state",
 		Members: []steering.Member{
@@ -630,7 +627,6 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 	const configTOML = `
 [ifmgr]
 role = "wan"
-internal_prefix = "3d06:bad:b01:999::/60"
 
 [ifmgr.wan.att]
 iface = "stale0"
@@ -657,10 +653,6 @@ ping_count = 99
 
 	if len(cfg.IfMgr.WAN) != 0 {
 		t.Fatalf("[ifmgr.wan] still decodes from TOML: %#v", cfg.IfMgr.WAN)
-	}
-
-	if cfg.IfMgr.InternalPrefix != "" {
-		t.Fatalf("internal_prefix still decodes from TOML: %q", cfg.IfMgr.InternalPrefix)
 	}
 
 	if cfg.IfMgr.Modules.WAN.Routes.InternalIface != "" {
@@ -690,7 +682,6 @@ ping_count = 99
 	}
 
 	network := networkjson.Config{
-		InternalPrefix:     "3d06:bad:b01:210::/60",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
 		ProbeTimeoutMillis: 2000,
@@ -815,7 +806,6 @@ state_file = "/run/mwan-health.state"
 	}
 
 	network := networkjson.Config{
-		InternalPrefix:     "3d06:bad:b01:210::/60",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
 		ProbeTimeoutMillis: 2000,
@@ -854,13 +844,6 @@ state_file = "/run/mwan-health.state"
 	nptConfig, ok := set["npt"].(npt.Config)
 	if !ok {
 		t.Fatalf("npt config missing or wrong type: %T", set["npt"])
-	}
-
-	if nptConfig.InternalPrefix != "3d06:bad:b01:210::/60" {
-		t.Fatalf(
-			"npt internal prefix = %q, want the network file's value",
-			nptConfig.InternalPrefix,
-		)
 	}
 
 	if len(nptConfig.WANs) != 1 || nptConfig.WANs[0].Iface != "enatt0" {

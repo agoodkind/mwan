@@ -45,10 +45,9 @@ func (w WAN) expectsDelegation() bool {
 
 // Config supplies WAN translation policies and the internal interface.
 type Config struct {
-	InternalIface  string
-	InternalNetV4  string
-	InternalPrefix string
-	WANs           []WAN
+	InternalIface string
+	InternalNetV4 string
+	WANs          []WAN
 }
 
 // ModuleConfigName returns the registry key for this module's config block.
@@ -753,10 +752,9 @@ func watchedIfaces(cfg Config) []string {
 // New is the Constructor registered with ifmgr.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
-		InternalIface:  "",
-		InternalNetV4:  "",
-		InternalPrefix: "",
-		WANs:           nil,
+		InternalIface: "",
+		InternalNetV4: "",
+		WANs:          nil,
 	}
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)

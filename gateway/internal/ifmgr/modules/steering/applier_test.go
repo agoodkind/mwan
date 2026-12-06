@@ -12,6 +12,8 @@ import (
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
+
+	"goodkind.io/mwan/gateway/internal/netif"
 )
 
 // exprIndex returns the index of the first expression in exprs matching pred,
@@ -131,12 +133,14 @@ func newFakeApplier() (*fakeConn, *nftApplier) {
 
 func spreadRulesForTest(mode hashMode) []steerRule {
 	return buildRules(ruleInput{
-		InternalIface:  "enmwanbr0",
-		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
-		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		Mode:           mode,
-		AssignV4:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
-		AssignV6:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
+		InternalIface: "enmwanbr0",
+		InternalNetV4: netip.MustParsePrefix("10.250.250.0/29"),
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {},
+		},
+		Mode:     mode,
+		AssignV4: balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
+		AssignV6: balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
 	})
 }
 
@@ -429,12 +433,14 @@ func TestApplierSingleMemberSetsTheMarkOutright(t *testing.T) {
 
 	fake, app := newFakeApplier()
 	rules := buildRules(ruleInput{
-		InternalIface:  "enmwanbr0",
-		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
-		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		Mode:           hashModeRandom,
-		AssignV4:       balancer{Mark: 3, Modulus: 0, Slots: nil},
-		AssignV6:       balancer{Mark: 3, Modulus: 0, Slots: nil},
+		InternalIface: "enmwanbr0",
+		InternalNetV4: netip.MustParsePrefix("10.250.250.0/29"),
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {},
+		},
+		Mode:     hashModeRandom,
+		AssignV4: balancer{Mark: 3, Modulus: 0, Slots: nil},
+		AssignV6: balancer{Mark: 3, Modulus: 0, Slots: nil},
 	})
 	if err := app.Apply(context.Background(), slog.Default(), rules); err != nil {
 		t.Fatalf("Apply returned error: %v", err)

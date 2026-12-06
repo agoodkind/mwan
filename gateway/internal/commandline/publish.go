@@ -13,7 +13,6 @@ import (
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/health"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/wanroutes"
 	"goodkind.io/mwan/gateway/internal/wanconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -415,26 +414,15 @@ func groupSettings(
 	var none wanconfig.GroupSettings
 	group := wanconfig.GroupSettings{
 		ReservedTables:     reservedTablesFromConfig(cfg),
-		InternalPrefix:     netip.Prefix{},
 		InternalNetV4:      netip.Prefix{},
 		ProbeTimeoutMillis: 0,
 	}
-	var err error
-	if nptCfg, isNPT := configs["npt"].(npt.Config); isNPT {
-		if group.InternalPrefix, err = parseGroupPrefix(
-			"internal prefix",
-			nptCfg.InternalPrefix,
-		); err != nil {
-			return none, err
-		}
-	}
-
-	if group.InternalNetV4, err = parseGroupPrefix(
-		"internal IPv4 network",
-		routesCfg.InternalNetV4,
-	); err != nil {
+	internalNetwork, err := parseGroupPrefix("internal IPv4 network", routesCfg.InternalNetV4)
+	if err != nil {
 		return none, err
 	}
+
+	group.InternalNetV4 = internalNetwork
 
 	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
 		group.ProbeTimeoutMillis = clampUint32(int(healthCfg.Timeout / time.Millisecond))

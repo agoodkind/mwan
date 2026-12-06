@@ -719,9 +719,6 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 				TargetsV6: []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 			}
 		}),
-		"ipv4 internal prefix": withGroup(func(group *GroupSettings) {
-			group.InternalPrefix = netip.MustParsePrefix("10.0.0.0/8")
-		}),
 		"ipv6 internal network": withGroup(func(group *GroupSettings) {
 			group.InternalNetV4 = netip.MustParsePrefix("2001:db8::/64")
 		}),

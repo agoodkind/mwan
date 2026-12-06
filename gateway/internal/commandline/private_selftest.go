@@ -358,7 +358,6 @@ func selftestGateway() wanconfig.Gateway {
 		HashMode:           "random",
 		Group: wanconfig.GroupSettings{
 			ReservedTables:     []uint32{400},
-			InternalPrefix:     netip.MustParsePrefix("3d06:bad:b01:210::/60"),
 			InternalNetV4:      netip.MustParsePrefix("192.0.2.0/29"),
 			ProbeTimeoutMillis: selftestProbeTimeoutMillis,
 		},

@@ -22,6 +22,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
+
+	"goodkind.io/mwan/gateway/internal/netif"
 )
 
 func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
@@ -99,11 +101,13 @@ func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
 	installLatePin(t, "lan", 1)
 	installLegacySteeringChain(t)
 	input := ruleInput{
-		InternalIface:  "lan",
-		InternalNetV4:  netip.MustParsePrefix("10.0.0.0/24"),
-		InternalPrefix: netip.MustParsePrefix("fd00::/64"),
-		Mode:           hashModeRandom,
-		AssignV4:       balancer{Mark: 2},
+		InternalIface: "lan",
+		InternalNetV4: netip.MustParsePrefix("10.0.0.0/24"),
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("fd00::/64"): {},
+		},
+		Mode:     hashModeRandom,
+		AssignV4: balancer{Mark: 2},
 		Members: []Member{
 			{WANRef: ifmgr.WANRef{Name: "bad", Iface: "badwan"}, Mark: 1},
 			{WANRef: ifmgr.WANRef{Name: "good", Iface: "goodwan"}, Mark: 2},

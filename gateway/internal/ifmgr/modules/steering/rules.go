@@ -107,16 +107,15 @@ func (r steerRule) String() string {
 
 // ruleInput is everything the rule builder needs for one pass.
 type ruleInput struct {
-	InternalIface  string
-	InternalNetV4  netip.Prefix
-	InternalPrefix netip.Prefix
-	ConnectedV6    map[netip.Prefix]netif.CurrentRoute
-	Mode           hashMode
-	AssignV4       balancer
-	AssignV6       balancer
-	Members        []Member
-	EligibleV4     map[uint32]bool
-	EligibleV6     map[uint32]bool
+	InternalIface    string
+	InternalNetV4    netip.Prefix
+	InternalRoutesV6 map[netip.Prefix]netif.CurrentRoute
+	Mode             hashMode
+	AssignV4         balancer
+	AssignV6         balancer
+	Members          []Member
+	EligibleV4       map[uint32]bool
+	EligibleV6       map[uint32]bool
 }
 
 func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool {
@@ -164,7 +163,7 @@ func buildRules(in ruleInput) []steerRule {
 	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
 	for _, source := range ipv6SteeringSources(in) {
 		base := steerRule{
-			IifName:       "",
+			IifName:       in.InternalRoutesV6[source].Dev,
 			Source:        source,
 			Mode:          in.Mode,
 			Assign:        in.AssignV6,
@@ -173,10 +172,6 @@ func buildRules(in ruleInput) []steerRule {
 			AllowedMarks:  nil,
 			ReturnTraffic: 0,
 		}
-		if source != in.InternalPrefix {
-			base.IifName = in.InternalIface
-		}
-
 		if hasV6Assignment {
 			rules = append(rules, base)
 		}
@@ -237,14 +232,28 @@ func buildRules(in ruleInput) []steerRule {
 }
 
 func ipv6SteeringSources(input ruleInput) []netip.Prefix {
-	sources := []netip.Prefix{input.InternalPrefix}
-	for _, connected := range slices.SortedFunc(
-		maps.Keys(input.ConnectedV6),
+	var sources []netip.Prefix
+
+	for _, member := range input.Members {
+		if policy := member.TranslationV6; policy != nil && policy.NPT != nil {
+			prefix := policy.NPT.InternalPrefix.Masked()
+			if prefix.IsValid() && !slices.Contains(sources, prefix) {
+				sources = append(sources, prefix)
+			}
+		}
+	}
+
+	for _, network := range slices.SortedFunc(
+		maps.Keys(input.InternalRoutesV6),
 		netip.Prefix.Compare,
 	) {
-		if input.InternalPrefix.Bits() > connected.Bits() ||
-			!input.InternalPrefix.Contains(connected.Addr()) {
-			sources = append(sources, connected)
+		if !slices.ContainsFunc(
+			sources,
+			func(prefix netip.Prefix) bool {
+				return prefix.Bits() <= network.Bits() && prefix.Contains(network.Addr())
+			},
+		) {
+			sources = append(sources, network)
 		}
 	}
 

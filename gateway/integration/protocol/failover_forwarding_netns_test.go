@@ -126,7 +126,6 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 		"wan",
 		"toroute",
 		"192.0.2.32/29",
-		"2001:db8:c::/64",
 		forwardingTarget4,
 		forwardingTarget6,
 		true,

@@ -51,7 +51,6 @@ func TunnelRuntimeNetwork(withTunnel bool) string {
 	)
 	return `{"ietf-interfaces:interfaces":{"interface":[` + strings.Join(entries, ",") + `],` +
 		`"goodkind-mwan-steering:steering-group":{"hash-mode":"source","reserved-tables":[400],` +
-		`"translation":{"internal-prefix":"2001:db8:b01::/60"},` +
 		`"routes":{"internal-iface":"enmwanbr0","internal-net-v4":"192.0.2.0/29"},` +
 		`"firewall":{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],` +
 		`"pinned-set-v4-name":"isp_pinned_v4","pinned-set-v6-name":"isp_pinned_v6"},` +

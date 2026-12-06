@@ -70,7 +70,6 @@ func (r *recordingNotifier) Active(_, _ string) bool { return false }
 // so each one's missing delegation is a fault npt alerts on.
 func testConfig() Config {
 	return Config{
-		InternalPrefix: "3d06:bad:b01::/60",
 		WANs: []WAN{
 			{
 				WANRef:      ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"},
