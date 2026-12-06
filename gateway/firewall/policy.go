@@ -27,7 +27,9 @@ var (
 	)
 )
 
-// Policy selects a connection for new flows that match every supplied field.
+// Policy selects a WAN for new flows that match every configured
+// condition. For example, a policy can assign UDP traffic to port 28417
+// on 203.0.113.41 to isp-b.
 type Policy struct {
 	Name                string
 	ConnectionID        string
