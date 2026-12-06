@@ -101,6 +101,7 @@ type LeaseInfo struct {
 
 func leaseState(state LeaseState, acquired time.Time, err error) LeaseInfo {
 	var info LeaseInfo
+
 	info.State = state
 	info.AcquiredAt = acquired
 	info.Err = err
@@ -265,6 +266,7 @@ func startDHCPClient(
 		openClient:     dhcpPacketClient(cfg.Iface),
 		Events:         make(chan LeaseInfo, 1),
 	}
+
 	go func() {
 		defer func() {
 			recovered := recover()
@@ -274,6 +276,7 @@ func startDHCPClient(
 
 			c.log.ErrorContext(ctx, "dhcp: run panicked", "err", fmt.Sprint(recovered))
 		}()
+
 		c.run(ctx)
 	}()
 
@@ -285,6 +288,7 @@ func startDHCPClient(
 func (c *DHCPClient) LastLease() LeaseInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	last := c.last
 	last.LinkHardwareAddr = append(net.HardwareAddr(nil), last.LinkHardwareAddr...)
 	last.DNS = slices.Clone(last.DNS)
@@ -318,6 +322,7 @@ func (c *DHCPClient) VerifyLease() {
 func (c *DHCPClient) takeLinkDown() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	linkDownSeen := c.linkDownSeen
 	c.linkDownSeen = false
 
@@ -335,6 +340,7 @@ func (c *DHCPClient) emit(info LeaseInfo) {
 	info.LinkHardwareAddr = append(net.HardwareAddr(nil), c.origin.LinkHardwareAddr...)
 	info.DNS = slices.Clone(info.DNS)
 	c.last = info
+
 	info.DNS = slices.Clone(info.DNS)
 	if info.State == LeaseBound || info.State == LeaseRenewing ||
 		info.State == LeaseRebinding || info.State == LeaseExpired {
@@ -412,6 +418,7 @@ func (c *DHCPClient) run(ctx context.Context) {
 		}
 
 		c.takeLinkDown()
+
 		lease, err := c.acquire(ctx)
 		if err != nil {
 			logger.WarnContext(
@@ -425,6 +432,7 @@ func (c *DHCPClient) run(ctx context.Context) {
 			c.emit(leaseState(LeaseSelecting, time.Time{}, err))
 			c.waitForAcquireRetry(ctx, backoff)
 			backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
+
 			continue
 		}
 
@@ -442,6 +450,7 @@ func (c *DHCPClient) linkReady() bool {
 func (c *DHCPClient) waitForAcquireRetry(ctx context.Context, wait time.Duration) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+
 	linkWasDown := !c.linkReady()
 
 	for {
@@ -486,6 +495,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 	matches := len(cached.LinkHardwareAddr) > 0 &&
 		bytes.Equal(cached.LinkHardwareAddr, c.origin.LinkHardwareAddr)
 	c.mu.Unlock()
+
 	if !matches {
 		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errDHCPInterfaceChanged))
 		return nil
@@ -502,6 +512,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 		if !c.clock.Now().Before(discoverAt) {
 			discoverStarted = true
 			attemptDeadline = cached.ExpiresAt
+
 			acquired, finished := c.recoveryAcquire(ctx, cached)
 			if finished {
 				return acquired
@@ -510,7 +521,9 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 
 		attemptCtx, cancelAttempt := context.WithDeadline(ctx, attemptDeadline)
 		lease, err := c.restartAttempt(attemptCtx, cached)
+
 		cancelAttempt()
+
 		if err == nil {
 			return lease
 		}
@@ -529,12 +542,14 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 
 		c.log.WarnContext(ctx, "dhcp: restart request failed", "err", err)
 		c.emit(leaseState(LeaseRequesting, cached.AcquiredAt, err))
+
 		wait := min(backoff, max(cached.ExpiresAt.Sub(c.clock.Now()), 0))
 		if !discoverStarted {
 			wait = min(wait, max(discoverAt.Sub(c.clock.Now()), 0))
 		}
 
 		sleepOrCancel(ctx, wait)
+
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 	}
 
@@ -553,13 +568,16 @@ func (c *DHCPClient) recoveryAcquire(ctx context.Context, cached LeaseInfo) (*dh
 	c.mu.Lock()
 	recoveryOrigin := c.origin
 	c.mu.Unlock()
+
 	acquireCtx, cancel := context.WithDeadline(ctx, cached.ExpiresAt)
 	defer cancel()
+
 	acquired, err := c.acquire(acquireCtx)
 	c.mu.Lock()
 	sameLink := c.origin.LinkIndex == recoveryOrigin.LinkIndex &&
 		bytes.Equal(c.origin.LinkHardwareAddr, recoveryOrigin.LinkHardwareAddr)
 	c.mu.Unlock()
+
 	if !sameLink || !c.originMatches() {
 		c.refreshExpiryOrigin(ctx)
 		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errDHCPInterfaceChanged))
@@ -608,6 +626,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 		return nil, fmt.Errorf("open DHCP restart client: %w", err)
 	}
 	defer client.Close()
+
 	if !c.originMatches() || !bytes.Equal(client.InterfaceAddr(), cached.LinkHardwareAddr) {
 		return nil, errDHCPInterfaceChanged
 	}
@@ -618,8 +637,10 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 	}
 
 	deadline := earlier(c.clock.Now().Add(c.cfg.RequestTimeout), cached.ExpiresAt)
+
 	rctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+
 	requestedAt := c.clock.Now()
 	response, err := client.SendAndRead(
 		rctx,
@@ -627,6 +648,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 		request,
 		nclient4.IsMessageType(dhcpv4.MessageTypeAck, dhcpv4.MessageTypeNak),
 	)
+
 	if !c.originMatches() {
 		return nil, errDHCPInterfaceChanged
 	}
@@ -683,6 +705,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	c.mu.Lock()
 	c.origin = leaseState(LeaseInit, time.Time{}, nil)
 	c.mu.Unlock()
+
 	if err := c.captureOrigin(); err != nil {
 		return nil, fmt.Errorf("DHCP interface: %w", err)
 	}
@@ -691,6 +714,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	expiryPending := c.expiryPending
 	c.expiryPending = false
 	c.mu.Unlock()
+
 	if expiryPending {
 		c.emit(leaseState(LeaseExpired, time.Time{}, errDHCPInterfaceChanged))
 	}
@@ -707,6 +731,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 		return nil, fmt.Errorf("nclient4.New: %w", err)
 	}
 	defer client.Close()
+
 	if !c.originMatches() || !bytes.Equal(client.InterfaceAddr(), c.origin.LinkHardwareAddr) {
 		return nil, errors.New("DHCP interface changed during socket open")
 	}
@@ -716,7 +741,9 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 
 	dctx, cancel := context.WithTimeout(ctx, c.cfg.DiscoverTimeout)
 	offer, err := client.DiscoverOffer(dctx, c.requestModifiers()...)
+
 	cancel()
+
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: DiscoverOffer failed", "err", err)
 		return nil, fmt.Errorf("DiscoverOffer: %w", err)
@@ -735,7 +762,9 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	rctx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
 	requestedAt := c.clock.Now()
 	lease, err := client.RequestFromOffer(rctx, offer, c.requestModifiers()...)
+
 	cancel()
+
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: RequestFromOffer failed", "err", err)
 		return nil, fmt.Errorf("RequestFromOffer: %w", err)
@@ -773,6 +802,7 @@ func (c *DHCPClient) renewAttempt(
 		nclient4.WithRetry(1),
 		nclient4.WithLogger(newSlogDHCPLogger(c.log)),
 	}
+
 	var unicast *LeaseInfo
 	if state == LeaseRenewing {
 		unicast = &current
@@ -784,6 +814,7 @@ func (c *DHCPClient) renewAttempt(
 		return nil, fmt.Errorf("open DHCP renewal client: %w", err)
 	}
 	defer client.Close()
+
 	if !c.originMatches() || !bytes.Equal(client.InterfaceAddr(), current.LinkHardwareAddr) {
 		return nil, errDHCPInterfaceChanged
 	}
@@ -795,7 +826,9 @@ func (c *DHCPClient) renewAttempt(
 
 	rctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+
 	var renewed *nclient4.Lease
+
 	requestedAt := c.clock.Now()
 	if state == LeaseRebinding {
 		renewed, err = c.rebind(rctx, client, lease.lease)
@@ -854,6 +887,7 @@ func (c *DHCPClient) rebind(
 	lease *nclient4.Lease,
 ) (*nclient4.Lease, error) {
 	modifiers := append([]dhcpv4.Modifier{dhcpv4.WithBroadcast(true)}, c.requestModifiers()...)
+
 	request, err := dhcpv4.NewRenewFromAck(lease.ACK, modifiers...)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: rebinding request build failed", "err", err)

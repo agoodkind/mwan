@@ -39,6 +39,7 @@ type RAClient struct {
 func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	log = log.With("component", "ra", "iface", iface)
 	log.Debug("ra: NewRAClient entry")
+
 	defer func() {
 		if err != nil {
 			log.Warn("ra: listener setup failed", "operation", "listen", "result", "failed")
@@ -61,6 +62,7 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	}
 
 	log.Debug("ra: ndp.Listen ok", "link_local", ll.String())
+
 	if err := conn.SetControlMessage(ipv6.FlagHopLimit, true); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("observe RA hop limit: %w", err)
@@ -75,6 +77,7 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	}
 
 	log.Debug("ra: joined all-routers multicast group")
+
 	if err := conn.JoinGroup(netip.MustParseAddr("ff02::1")); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("JoinGroup(ff02::1): %w", err)
@@ -118,6 +121,7 @@ func (c *RAClient) ReceiveRA(
 	op.DebugContext(ctx, "ra: SolicitRA entry")
 
 	startTime := c.clock.Now()
+
 	deadline := startTime.Add(timeout)
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		return nil, netip.Addr{}, fmt.Errorf("SetReadDeadline: %w", err)
@@ -151,6 +155,7 @@ func (c *RAClient) ReceiveRA(
 
 		msg, control, from, err := c.conn.ReadFrom()
 		dur := c.clock.Now().Sub(startTime)
+
 		if err != nil {
 			// Treat netConn timeout as DeadlineExceeded for the caller.
 			var nerr net.Error
@@ -184,6 +189,7 @@ func (c *RAClient) ReceiveRA(
 			"waited_ms",
 			dur.Milliseconds(),
 		)
+
 		ra, ok := msg.(*ndp.RouterAdvertisement)
 		if !ok || !from.IsLinkLocalUnicast() || control == nil || control.HopLimit != ndp.HopLimit {
 			op.DebugContext(ctx, "ra: not a RA, continuing wait")
@@ -215,12 +221,14 @@ func (c *RAClient) LinkLocal() netip.Addr { return c.linkLoc }
 func (c *RAClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	if c.conn == nil {
 		return nil
 	}
 
 	c.log.Debug("ra: Close entry")
 	err := c.conn.Close()
+
 	c.conn = nil
 	if err != nil {
 		c.log.Warn("ra: Close failed", "err", err)

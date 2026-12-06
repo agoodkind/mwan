@@ -161,6 +161,7 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		}
 
 		mcfg := cfg.ModuleConfigs[name]
+
 		mod, err := ctor(mcfg)
 		if err != nil {
 			dlog.Warn("ifmgr: construct module failed", "module", name, "err", err)
@@ -174,6 +175,7 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 			"config_type",
 			moduleConfigType(mcfg),
 		)
+
 		modules = append(modules, mod)
 	}
 
@@ -912,14 +914,18 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 		routingGeneration = d.cfg.LiveState.Snapshot().RoutingGeneration
 	}
 
-	var failed forwardingready.State
-	var routingFailure error
+	var (
+		failed         forwardingready.State
+		routingFailure error
+	)
 
 	for _, m := range d.modules {
 		mlog := log.With("module", m.Name())
 		mlog.DebugContext(ctx, "ifmgr: Reconcile")
+
 		if err := m.Reconcile(ctx, mlog); err != nil {
 			mlog.WarnContext(ctx, "ifmgr: module Reconcile failed", "err", err)
+
 			if m.Name() == "wan.routes" {
 				routingFailure = err
 			} else {

@@ -518,6 +518,7 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 	withFakeRole(t, "test-role", "fake1", mod)
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
 	d, err := NewDaemon(
 		log,
 		DaemonConfig{
@@ -533,6 +534,7 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
+
 	if err := d.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -553,6 +555,7 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 	// Env was populated.
 	mod.mu.Lock()
 	defer mod.mu.Unlock()
+
 	if mod.lastEnv == nil {
 		t.Fatal("Env not provided to module Init")
 	}
@@ -730,6 +733,7 @@ func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
 
 func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
 	_, err := NewDaemon(
 		log,
 		DaemonConfig{
@@ -752,6 +756,7 @@ func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 
 func TestUnknownRoleErrors(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
 	_, err := NewDaemon(
 		log,
 		DaemonConfig{
@@ -779,6 +784,7 @@ func TestUnknownModuleErrors(t *testing.T) {
 	})
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
 	_, err := NewDaemon(
 		log,
 		DaemonConfig{
