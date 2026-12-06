@@ -1530,8 +1530,8 @@ module goodkind-mwan-steering {
           error-message "Steering policy requires firewall ownership.";
         }
         description
-          "The gateway uses the last matching policy to select a WAN for
-           each new connection. For example, a policy can select isp-b
+          "Mwan uses its last matching policy to select a WAN for each
+           new connection. For example, a policy can select isp-b
            for UDP packets addressed to port 28417 on 203.0.113.41.";
 
         leaf name {
