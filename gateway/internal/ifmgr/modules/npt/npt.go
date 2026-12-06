@@ -477,6 +477,7 @@ func (m *Module) interfacePolicies(
 	}
 	policies := make([]bpf.InterfacePolicy, 0, len(pairs)+1)
 	identities := make(map[uint16]string, len(pairs))
+
 	var failures error
 
 	for _, wan := range m.cfg.WANs {
@@ -490,16 +491,19 @@ func (m *Module) interfacePolicies(
 				failures,
 				fmt.Errorf("npt: %s and %s have colliding prefix-pair IDs", previous, wan.Key()),
 			)
+
 			continue
 		}
 
 		identities[pair.ID] = wan.Key()
+
 		link, err := netlink.LinkByName(wan.Iface)
 		if err != nil {
 			failures = errors.Join(
 				failures,
 				fmt.Errorf("npt: WAN interface %s: %w", wan.Iface, err),
 			)
+
 			continue
 		}
 

@@ -323,6 +323,7 @@ func build(doc *document) (*Config, error) {
 	}
 
 	loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
+
 	ids, explicitIDs, err := normalizeConnectionIDs(doc.Interfaces.Interface)
 	if err != nil {
 		return nil, err
@@ -330,6 +331,7 @@ func build(doc *document) (*Config, error) {
 
 	loaded.ConnectionIDs = ids
 	loaded.ExplicitConnectionIDs = explicitIDs
+
 	connections, rejected, err := compileConnections(
 		doc.Interfaces.Interface,
 		ids,
@@ -415,6 +417,7 @@ func acceptedConnections(
 
 func newWANNetworkConfig(doc *document) *Config {
 	group := doc.Interfaces.SteeringGroup
+
 	var zeroFirewall firewall.Config
 
 	return &Config{
@@ -455,6 +458,7 @@ func compileProviderProjections(
 		}
 
 		id := loaded.ConnectionIDs[entry.Name].String()
+
 		routing, probe, err := buildProvider(entry)
 		if err != nil {
 			if entry.Owner == string(interfaceintent.OwnerMWAN) {
@@ -470,10 +474,12 @@ func compileProviderProjections(
 			}
 
 			loaded.Rejected = append(loaded.Rejected, rejectEntry(entry, err))
+
 			continue
 		}
 
 		routing.V4Source = staticV4Source(connection)
+
 		if entry.WAN.ForcedDSCP != nil {
 			value := *entry.WAN.ForcedDSCP
 			if owner, taken := dscpOwners[value]; taken {
@@ -489,6 +495,7 @@ func compileProviderProjections(
 		}
 
 		routing.ProviderName = entry.WAN.Name
+
 		loaded.WAN[id] = routing
 		if probe != nil {
 			loaded.Health[id] = *probe
@@ -528,19 +535,7 @@ func rejectEntry(entry ifaceEntry, err error) Rejection {
 // A failure here stops the daemon before it writes anything to the kernel,
 // which is the existing failure contract for a bad configuration.
 func checkProviderSet(loaded *Config) error {
-	reserved := make(map[int]string, len(loaded.ReservedTables)+len(kernelReservedTables))
-	for _, table := range kernelReservedTables {
-		reserved[table] = "the kernel"
-	}
-
-	for _, table := range loaded.ReservedTables {
-		// The kernel's own reservation is the true reason a table is off limits,
-		// so inventory redundantly listing it must not overwrite that label with
-		// a less accurate one.
-		if _, alreadyReserved := reserved[table]; !alreadyReserved {
-			reserved[table] = "steering-group/reserved-tables"
-		}
-	}
+	reserved := reservedProviderTables(loaded.ReservedTables)
 
 	names := make([]string, 0, len(loaded.WAN))
 	for name := range loaded.WAN {
@@ -584,6 +579,7 @@ func checkProviderSet(loaded *Config) error {
 		provider string
 		leaf     string
 	}
+
 	priorityLeaves := []struct {
 		leaf  string
 		value func(entry config.IfMgrWANEntry) int
@@ -898,4 +894,23 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 	}
 
 	return section, nil
+}
+
+func reservedProviderTables(tables []int) map[int]string {
+	reserved := make(map[int]string, len(tables)+len(kernelReservedTables))
+
+	for _, table := range kernelReservedTables {
+		reserved[table] = "the kernel"
+	}
+
+	for _, table := range tables {
+		// The kernel's own reservation is the true reason a table is off limits,
+		// so inventory redundantly listing it must not overwrite that label with
+		// a less accurate one.
+		if _, alreadyReserved := reserved[table]; !alreadyReserved {
+			reserved[table] = "steering-group/reserved-tables"
+		}
+	}
+
+	return reserved
 }

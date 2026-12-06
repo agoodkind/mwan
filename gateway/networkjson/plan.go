@@ -164,6 +164,7 @@ func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, err
 		}
 
 		tableID := uint32(provider.TableID)
+
 		var families []Family
 		if provider.TranslationV4 != nil {
 			families = append(families, FamilyIPv4)

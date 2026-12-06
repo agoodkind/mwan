@@ -36,6 +36,7 @@ func compileConnections(
 	firewall *firewallWire,
 ) ([]interfaceintent.Connection, []Rejection, error) {
 	connections := make([]interfaceintent.Connection, 0, len(entries))
+
 	var rejected []Rejection
 
 	declared := make(map[string]bool, len(entries))
@@ -369,6 +370,7 @@ func checkParentCycle(
 	}
 
 	state[name] = parentCycleVisiting
+
 	connection := connections[indexes[name]]
 	if connection.Link != nil {
 		for _, parent := range linkDependencies(connection.Link) {

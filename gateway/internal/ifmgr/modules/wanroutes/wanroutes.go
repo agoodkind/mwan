@@ -308,7 +308,7 @@ func (m *Module) reconcilePolicyRoutes(
 	var reconcileErr error
 
 	for _, route := range routes {
-		if route.Dest == "default" {
+		if route.Dest == defaultDestination {
 			if err := reconcileTableDefault(ctx, log, route); err != nil {
 				m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
 				reconcileErr = errors.Join(
@@ -416,6 +416,7 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 
 	eventLog := log.With("kind", event.Kind.String(), "family", event.Family, "via", event.Via)
 	eventLog.DebugContext(ctx, "wan.routes: default route event, reconciling")
+
 	if err := m.Reconcile(ctx, eventLog); err != nil {
 		eventLog.WarnContext(ctx, "wan.routes: reconcile after route event failed", "err", err)
 	}
@@ -435,7 +436,7 @@ func (m *Module) requestRepair(reason string) {
 func (m *Module) ownsInternalRouteDeletion(event netif.Event) bool {
 	m.Lock()
 	defer m.Unlock()
-	if event.Iface != m.cfg.InternalIface || event.Dest == "default" {
+	if event.Iface != m.cfg.InternalIface || event.Dest == defaultDestination {
 		return false
 	}
 
@@ -560,7 +561,7 @@ func appendWANDefaultRoutes(
 			routes,
 			netif.RouteSpec{
 				Family:   family,
-				Dest:     "default",
+				Dest:     defaultDestination,
 				Via:      via,
 				Dev:      wan.Iface,
 				TableID:  wan.TableID,
@@ -609,7 +610,7 @@ func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.
 	matched := false
 
 	for _, route := range routes {
-		if route.Dest != "default" {
+		if route.Dest != defaultDestination {
 			continue
 		}
 
@@ -756,9 +757,12 @@ func ownedRuleSlots(cfg Config) []ruleSlot {
 	return slots
 }
 
+const defaultDestination = "default"
+
 func watchedIfaces(cfg Config) []string {
 	seenIfaces := map[string]bool{}
 	ifaces := make([]string, 0, len(cfg.WANs)+1)
+
 	appendIface := func(iface string) {
 		if iface == "" || seenIfaces[iface] {
 			return
@@ -879,7 +883,7 @@ func wanRuleSlots(wan WAN) []ruleSlot {
 }
 
 func isDefaultRouteEvent(event netif.Event) bool {
-	if event.Dest != "default" {
+	if event.Dest != defaultDestination {
 		return false
 	}
 
@@ -894,6 +898,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		HealthStateFile: "",
 		WANs:            nil,
 	}
+
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {

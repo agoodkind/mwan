@@ -222,6 +222,7 @@ func validateManagementServiceCount(count int) error {
 
 func (c Config) validateProviders() (map[string]bool, error) {
 	providerNames := make(map[string]bool, len(c.Providers))
+
 	providerMarks := make(map[uint32]bool, len(c.Providers))
 	if len(c.Providers) == 0 {
 		return nil, fmt.Errorf("at least one provider is required")

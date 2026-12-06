@@ -147,6 +147,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		Family: nftables.TableFamilyINet,
 	}
 	conn.AddTable(table)
+
 	existing, err := conn.ListChainsOfTableFamily(nftables.TableFamilyINet)
 	if err != nil {
 		return fmt.Errorf("list inet chains: %w", err)
@@ -177,6 +178,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		Device:   "",
 	}
 	conn.AddChain(chain)
+
 	guardPriority := guardChainPriority
 	guard := &nftables.Chain{
 		Name:     guardChainName,

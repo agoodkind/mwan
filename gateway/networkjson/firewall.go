@@ -94,8 +94,10 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 		return nil, nil
 	}
 
-	var providers []baselineProvider
-	var declared []string
+	var (
+		providers []baselineProvider
+		declared  []string
+	)
 
 	for _, entry := range doc.Interfaces.Interface {
 		declared = append(declared, entry.Name)
@@ -151,6 +153,7 @@ func buildBaseline(
 
 		seen[name] = true
 		baseline.ProviderInterfaces = append(baseline.ProviderInterfaces, name)
+
 		if provider.tunnel {
 			continue
 		}
@@ -261,13 +264,16 @@ func newPermit(
 
 func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 	var none firewall.Config
+
 	group := doc.Interfaces.SteeringGroup
 	if group.Firewall == nil {
 		return none, nil
 	}
 
-	var providerInterfaces []baselineProvider
-	var declared []string
+	var (
+		providerInterfaces []baselineProvider
+		declared           []string
+	)
 
 	for _, entry := range doc.Interfaces.Interface {
 		declared = append(declared, entry.Name)
@@ -284,6 +290,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		ManagementInterface: group.Firewall.ManagementInterface,
 		ManagementServices:  group.Firewall.ManagementServices,
 	}
+
 	baseline, err := buildBaseline(
 		baselineWire,
 		group.Routes.InternalIface,
@@ -356,6 +363,7 @@ func populateFirewallProviders(
 		}
 
 		id := loaded.ConnectionIDs[entry.Name].String()
+
 		wan, accepted := loaded.WAN[id]
 		if !accepted {
 			continue
@@ -385,9 +393,11 @@ func populateFirewallProviders(
 		}
 
 		var provider firewall.Provider
+
 		provider.Interface = wan.Iface
 		provider.Mark = uint32(wan.FwMark)
 		provider.ForcedDSCP = uint8(wan.ForcedDSCP)
+
 		provider.ReducedMTU = tunnel != nil
 		if policy := wan.TranslationV4; policy != nil && policy.Mode == config.TranslationNAPT44 {
 			provider.MasqueradeIPv4 = true
@@ -410,6 +420,7 @@ func populateFirewallProviders(
 				IPv6:              true,
 			},
 		)
+
 		if tunnel != nil {
 			cfg.LocalPermits = append(cfg.LocalPermits, tunnelPermit(tunnel))
 		}
@@ -468,6 +479,7 @@ func populateFirewallPins(cfg *firewall.Config, wire *firewallWire) error {
 		}
 
 		cfg.PinnedSourceIPv4 = sourceV4
+
 		sourceV6, err := netip.ParseAddr(wire.PinnedSourceV6)
 		if err != nil {
 			slog.Warn(
@@ -482,6 +494,7 @@ func populateFirewallPins(cfg *firewall.Config, wire *firewallWire) error {
 		}
 
 		cfg.PinnedSourceIPv6 = sourceV6
+
 		if wire.PinnedSourcePort == nil || wire.PinnedDestinationPort == nil {
 			return fmt.Errorf("firewall pinned UDP ports are required")
 		}
