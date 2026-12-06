@@ -89,15 +89,15 @@ func (r BGPForwardingReadiness) ReadTimeout() time.Duration {
 	return time.Duration(r.ReadTimeoutMilliseconds) * time.Millisecond
 }
 
-// BGPGracefulRestart configures BGP Graceful Restart (RFC 4724) on the
-// embedded GoBGP speaker. When Enabled is true, the speaker negotiates
-// the GR capability with each peer. Planned restarts of mwan-agent then
-// let the downstream router keep the routes during a session restart.
+// BGPGracefulRestart configures Graceful Restart (RFC 4724) for GoBGP.
+// When Enabled is true, the speaker negotiates Graceful Restart with each
+// peer. A downstream router can retain the gateway's routes during an
+// agent restart.
 //
-// RestartTime is advertised to the helper as the maximum number of seconds
-// the helper should keep our routes after the BGP session drops.
-// NotificationEnabled mirrors the "N" bit (RFC 8538). A
-// NOTIFICATION-triggered session reset then preserves the GR semantics.
+// The speaker advertises RestartTime as the maximum number of seconds a
+// peer should keep those routes after the session drops. With
+// NotificationEnabled, Graceful Restart also applies when a BGP
+// Notification resets the session (RFC 8538).
 type BGPGracefulRestart struct {
 	Enabled             bool   `toml:"enabled"`
 	RestartTime         uint32 `toml:"restart_time"`
@@ -200,9 +200,6 @@ func AgentDefaults() AgentSection {
 }
 
 func defaultConfigBase() Config {
-	// Assign field-by-field instead of via a struct literal. The
-	// exhaustruct lint then does not require enumerating every zero-value
-	// sub-section of IfMgr.
 	var cfg Config
 	cfg.Email.MinLevel = "ERROR"
 	cfg.Email.Cooldown = "5m"
@@ -277,7 +274,6 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
-	// SMTP2GO_API_KEY overrides the configured API key.
 	if value := strings.TrimSpace(os.Getenv("SMTP2GO_API_KEY")); value != "" {
 		cfg.Email.SMTP2GOAPIKey = value
 	}

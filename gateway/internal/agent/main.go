@@ -176,8 +176,9 @@ func Run(cfg *config.Config, options config.AgentSection) error {
 	case sig := <-sigCh:
 		logger.Info("shutdown signal", "signal", sig.String())
 		if bgpSpeaker != nil {
-			// With Graceful Restart enabled, the downstream router keeps the
-			// routes during the session restart unless the speaker withdraws them.
+			// With Graceful Restart, leave the advertised routes in place when
+			// the agent shuts down. A withdrawal would remove them immediately
+			// from the downstream router.
 			if !cfg.BGP.GracefulRestart.Enabled {
 				_ = bgpSpeaker.WithdrawDefault()
 			}
