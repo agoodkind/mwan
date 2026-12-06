@@ -16,6 +16,7 @@ Type=simple
 # The secrets file is optional when email delivery is not configured.
 EnvironmentFile=-/etc/mwan/secrets.env
 ExecStart=/usr/local/bin/mwan ifmgr --role %i
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=10s
 StandardOutput=journal
