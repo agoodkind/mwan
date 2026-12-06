@@ -9,11 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ListConnectedIPv6Routes reads IPv6 routes to networks that connect
-// directly to the selected interface.
+// ListConnectedIPv6Routes reads IPv6 routes for networks that connect
+// directly to a selected interface.
 //
-// With the main table below, WAN routing copies 2001:db8:10::/64 to the
-// provider tables. The route through fe80::2 stays in the main table.
+// WAN routing copies 2001:db8:10::/64 into provider tables. A route
+// through fe80::2 stays in Linux's main table.
 //
 //	2001:db8:10::/64 dev lan0
 //	2001:db8:c::/64 via fe80::2 dev lan0
@@ -25,11 +25,11 @@ func ListConnectedIPv6Routes(
 	return listIPv6Routes(ctx, log, iface, true)
 }
 
-// ListInternalIPv6Routes reads routes to networks on the internal link
+// ListInternalIPv6Routes reads routes to networks on an internal link
 // or behind a router on that link. It skips default and link-local routes.
 //
-// Steering uses the two routes below to classify packets from
-// 2001:db8:10::2 on lan0 and 2001:db8:c::2 behind the router.
+// Mwan classifies packets from 2001:db8:10::2 on lan0 and from
+// 2001:db8:c::2 behind fe80::2 using these two routes.
 //
 //	2001:db8:10::/64 dev lan0
 //	2001:db8:c::/64 via fe80::2 dev lan0
