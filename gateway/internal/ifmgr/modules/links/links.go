@@ -202,7 +202,6 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("prepare owned link change: %w", err)
 	}
 
-	module.Env.OwnedLinks.Replace(nil)
 	results, err := module.reconciler.Reconcile(
 		ctx,
 		log,
@@ -210,7 +209,9 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		module.Env.PrepareOwnedLink,
 	)
 	if err != nil {
+		module.Env.OwnedLinks.Replace(nil)
 		log.ErrorContext(ctx, "links: reconcile pass failed", "err", err)
+
 		return fmt.Errorf("links: reconcile: %w", err)
 	}
 
