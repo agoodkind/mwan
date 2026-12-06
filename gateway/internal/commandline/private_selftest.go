@@ -346,14 +346,12 @@ func selftestFirewallConfig() firewall.Config {
 			IPv6:              true,
 		},
 	}
-	firewallConfig.PinnedSetV4Name, firewallConfig.PinnedSetV6Name = "selftest_pinned_v4", "selftest_pinned_v6"
 
 	return firewallConfig
 }
 
 func selftestGateway() wanconfig.Gateway {
 	return wanconfig.Gateway{
-		PinnedConnectionID: "",
 		ConnectionIDs:      nil,
 		Connections:        selftestConnections(),
 		InternalInterfaces: []string{selftestInternalIface},

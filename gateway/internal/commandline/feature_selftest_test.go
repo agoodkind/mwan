@@ -77,8 +77,8 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 		},
 		networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
 		networkReplacement{
-			old: `"pinned-provider": "att"`,
-			new: `"pinned-connection-id": "sonic-b"`,
+			old: `"connection-id": "att"`,
+			new: `"connection-id": "sonic-b"`,
 		},
 	)
 	intentRoundtrip := modifiedNetwork(

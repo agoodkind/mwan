@@ -126,7 +126,7 @@ func BgpRuntimeNetwork(providers ...BgpRuntimeProvider) string {
 		`"goodkind-mwan-steering:steering-group":{"hash-mode":"source","reserved-tables":[400],` +
 		`"routes":{"internal-interface":["enmwanbr0"],"internal-network-v4":["192.0.2.0/29"]},` +
 		`"firewall":{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],` +
-		`"pinned-set-v4-name":"isp_pinned_v4","pinned-set-v6-name":"isp_pinned_v6"},` +
+		`},` +
 		`"health":{"probe-timeout":500}}}}`
 }
 

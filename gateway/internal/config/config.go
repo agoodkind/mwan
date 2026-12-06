@@ -147,7 +147,6 @@ type WanconfigSection struct {
 // module config schema is explicitly modeled in IfMgrModulesSection.
 type IfMgrSection struct {
 	Firewall               firewall.Config `toml:"-"`
-	PinnedConnectionID     string          `toml:"-"`
 	Role                   string          `toml:"role"`
 	ReconcileInterval      string          `toml:"reconcile_interval"`
 	NetworkdTimeoutSeconds int             `toml:"networkd_timeout_seconds"`

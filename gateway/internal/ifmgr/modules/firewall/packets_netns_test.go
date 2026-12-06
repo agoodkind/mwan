@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -175,11 +174,7 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	if err := selected.Init(ctx, &ifmgr.Env{Log: logger}); err != nil {
 		t.Fatal(err)
 	}
-	if err := selected.Reconcile(ctx, logger); err != nil &&
-		!strings.Contains(
-			err.Error(),
-			"request destination refresh: start "+destinationRefreshService,
-		) {
+	if err := selected.Reconcile(ctx, logger); err != nil {
 		t.Fatalf("reconcile firewall policy: %v", err)
 	}
 	desired, err := firewall.Compile(policy)

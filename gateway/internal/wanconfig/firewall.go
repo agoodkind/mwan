@@ -1,5 +1,7 @@
 package wanconfig
 
+import "goodkind.io/mwan/gateway/firewall"
+
 func firewallItems(g Gateway) []Item {
 	cfg := g.Firewall
 	if !cfg.Enabled {
@@ -15,11 +17,6 @@ func firewallItems(g Gateway) []Item {
 		)
 	}
 
-	items = append(
-		items,
-		Item{Path: base + "/pinned-set-v4-name", Value: cfg.PinnedSetV4Name},
-		Item{Path: base + "/pinned-set-v6-name", Value: cfg.PinnedSetV6Name},
-	)
 	for _, service := range cfg.ManagementServices {
 		path := base + "/management-service[protocol='" + service.Protocol +
 			"'][port='" + uintValue(uint64(service.Port)) + "']"
@@ -30,57 +27,44 @@ func firewallItems(g Gateway) []Item {
 		}
 	}
 
-	items = append(items, firewallPinItems(g, base)...)
-
-	for _, prefix := range cfg.PinnedIPv4 {
-		items = append(items, Item{Path: base + "/pinned-v4", Value: prefix.String()})
-	}
-
-	for _, prefix := range cfg.PinnedIPv6 {
-		items = append(items, Item{Path: base + "/pinned-v6", Value: prefix.String()})
-	}
-
 	return items
 }
 
-func firewallPinItems(g Gateway, base string) []Item {
-	cfg := g.Firewall
-	if cfg.PinnedProvider == "" {
-		return nil
-	}
+func policyItems(policies []firewall.Policy) []Item {
+	var items []Item
 
-	items := make([]Item, 0, 4)
-
-	for _, member := range g.Members {
-		if member.Iface != cfg.PinnedProvider {
-			continue
+	for _, policy := range policies {
+		path := steeringGroupPath + "/policy[name='" + policy.Name + "']"
+		items = append(items, Item{Path: path + "/connection-id", Value: policy.ConnectionID})
+		if policy.Protocol != "" {
+			items = append(items, Item{Path: path + "/protocol", Value: policy.Protocol})
 		}
 
-		if g.PinnedConnectionID != "" {
+		if policy.SourcePort != 0 {
 			items = append(
 				items,
-				Item{Path: base + "/pinned-connection-id", Value: g.PinnedConnectionID},
+				Item{Path: path + "/source-port", Value: uintValue(uint64(policy.SourcePort))},
 			)
-		} else {
-			providerName := member.ProviderName
-			if providerName == "" {
-				providerName = member.Name
-			}
-
-			items = append(items, Item{Path: base + "/pinned-provider", Value: providerName})
 		}
 
-		break
+		if policy.DestinationPort != 0 {
+			items = append(
+				items,
+				Item{
+					Path:  path + "/destination-port",
+					Value: uintValue(uint64(policy.DestinationPort)),
+				},
+			)
+		}
+
+		for _, address := range policy.SourceAddresses {
+			items = append(items, Item{Path: path + "/source-address", Value: address.String()})
+		}
+
+		for _, prefix := range policy.DestinationPrefixes {
+			items = append(items, Item{Path: path + "/destination-prefix", Value: prefix.String()})
+		}
 	}
 
-	return append(
-		items,
-		Item{Path: base + "/pinned-source-v4", Value: cfg.PinnedSourceIPv4.String()},
-		Item{Path: base + "/pinned-source-v6", Value: cfg.PinnedSourceIPv6.String()},
-		Item{Path: base + "/pinned-source-port", Value: uintValue(uint64(cfg.PinnedSourcePort))},
-		Item{
-			Path:  base + "/pinned-destination-port",
-			Value: uintValue(uint64(cfg.PinnedDestinationPort)),
-		},
-	)
+	return items
 }

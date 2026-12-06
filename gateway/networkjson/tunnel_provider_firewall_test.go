@@ -128,10 +128,18 @@ func TestCompileWritesNoIPv4MarkRuleForTheTunnelProvider(t *testing.T) {
 		configuration.Providers[index].ForcedDSCP = uint8(8 + index)
 	}
 
-	configuration.PinnedProvider = "tun6in4"
-	configuration.PinnedSourceIPv4 = netip.MustParseAddr("192.0.2.2")
-	configuration.PinnedSourceIPv6 = netip.MustParseAddr("2001:db8:b01:fe::2")
-	configuration.PinnedSourcePort, configuration.PinnedDestinationPort = 51820, 51821
+	configuration.Policies = []firewall.Policy{
+		{
+			Name:                "tunnel",
+			ConnectionID:        "tunnel-6in4",
+			ProviderInterface:   "tun6in4",
+			Protocol:            "udp",
+			SourceAddresses:     []netip.Addr{netip.MustParseAddr("2001:db8:b01:fe::2")},
+			SourcePort:          51820,
+			DestinationPort:     51821,
+			DestinationPrefixes: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")},
+		},
+	}
 	rules, err := firewall.Compile(configuration)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -150,8 +158,7 @@ func TestCompileWritesNoIPv4MarkRuleForTheTunnelProvider(t *testing.T) {
 		`iifname "enmwanbr0" ip dscp 8 ct state new meta mark set 1`,
 		`iifname "enmwanbr0" ip6 dscp 8 ct state new meta mark set 1`,
 		`iifname "enmwanbr0" ip6 dscp 9 ct state new meta mark set 2`,
-		`ip6 daddr @isp_pinned_v6 meta mark set 2`,
-		`ip6 saddr 2001:db8:b01:fe::2/128 udp sport 51820 udp dport 51821 ct state new meta mark set 2`,
+		`iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_tunnel_v6 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 2`,
 	} {
 		if !strings.Contains(text, "  "+want+"\n") {
 			t.Fatalf("the ruleset lacks %q:\n%s", want, text)

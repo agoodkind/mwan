@@ -386,17 +386,8 @@ func waitSelectionRuntimeState(
 					entry.V4.Translation.State.Ready &&
 					entry.V6.Translation.State.Ready &&
 					entry.V4.Ownership.Protection == "ready" &&
-					entry.V6.Ownership.Protection == "ready" &&
-					entry.V4.Ownership.Readiness == "not-ready" &&
-					entry.V6.Ownership.Readiness == "not-ready" {
-					if failure := selectionRuntimeRefreshFailure(t, daemon); failure != "" {
-						t.Logf(
-							"provider %s protection=ready readiness=not-ready; firewall reconciliation failed: %s",
-							name,
-							failure,
-						)
-						return
-					}
+					entry.V6.Ownership.Protection == "ready" {
+					return
 				}
 			}
 		}
@@ -404,33 +395,13 @@ func waitSelectionRuntimeState(
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf(
-		"provider %s administratively enabled=%t carrying=%t with routing, translation, protection ready and readiness not-ready after destination-refresh failure absent: %s; daemon=%s",
+		"provider %s administratively enabled=%t carrying=%t with routing, translation, and firewall protection ready did not appear: %s; daemon=%s",
 		name,
 		enabled,
 		carrying,
 		read(),
 		testenv.RuntimeLogTail(t, daemon, 100),
 	)
-}
-
-func selectionRuntimeRefreshFailure(t *testing.T, daemon *testenv.RuntimeDaemon) string {
-	t.Helper()
-	for _, line := range strings.Split(testenv.RuntimeDaemonLog(t, daemon), "\n") {
-		var event struct {
-			Module  string `json:"module"`
-			Message string `json:"msg"`
-			Error   string `json:"err"`
-		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Module == "firewall" &&
-			event.Message == "ifmgr: module Reconcile failed" &&
-			strings.HasPrefix(
-				event.Error,
-				"request destination refresh: start mwan-update-att-pinned-dests.service:",
-			) {
-			return event.Error
-		}
-	}
-	return ""
 }
 
 type selectionRuntimeFamily struct {

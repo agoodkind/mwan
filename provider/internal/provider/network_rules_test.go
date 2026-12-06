@@ -16,17 +16,17 @@ const (
         "management-service": [
           { "protocol": "tcp", "port": 22 },
           { "protocol": "tcp", "port": 50052, "allowed-source": ["192.0.2.0/24"] }
-        ],
-        "pinned-provider": "att",
-        "pinned-source-v4": "192.0.2.1",
-        "pinned-source-v6": "2001:db8:b01:fe::2",
-        "pinned-source-port": 51820,
-        "pinned-destination-port": 51821,
-        "pinned-set-v4-name": "att_pinned_v4",
-        "pinned-set-v6-name": "att_pinned_v6",
-        "pinned-v4": ["198.51.100.0/24"],
-        "pinned-v6": ["2001:db8:100::/48"]
+        ]
       },
+      "policy": [{
+        "name": "att",
+        "connection-id": "att",
+        "protocol": "udp",
+        "source-address": ["192.0.2.1", "2001:db8:b01:fe::2"],
+        "source-port": 51820,
+        "destination-port": 51821,
+        "destination-prefix": ["198.51.100.0/24", "2001:db8:100::/48"]
+      }],
 `
 	delegatedPrefixRequest = `"goodkind-mwan-steering:dhcp": true, ` +
 		`"goodkind-mwan-steering:delegation": { "duid-type": "link-layer-time", ` +
@@ -34,7 +34,8 @@ const (
 
 	natPreroutingChain     = "ip|nat|prerouting"
 	manglePostroutingKey   = "inet|mangle|postrouting"
-	pinnedSourceRuleKey    = "ip|nat|prerouting|pinned-source-mark|enmwanbr0,ipv4"
+	policyMarkRuleKey      = "inet|mangle|prerouting|policy-mark|att,ipv4"
+	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|att,ipv6"
 	firstDNATRuleKey       = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
 	secondDNATRuleKey      = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
 	saveMarkRuleKey        = "inet|mangle|postrouting|save-mark|all"
@@ -250,19 +251,35 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		natPreroutingChain,
 	}
 	wantRules := map[string]networkFirewallRule{
-		pinnedSourceRuleKey: {
-			Key:     pinnedSourceRuleKey,
-			Family:  "ip",
-			Table:   "nat",
+		policyMarkRuleKey: {
+			Key:     policyMarkRuleKey,
+			Family:  "inet",
+			Table:   "mangle",
 			Chain:   "prerouting",
-			Purpose: "pinned-source-mark",
-			Scope:   "enmwanbr0,ipv4",
+			Purpose: "policy-mark",
+			Scope:   "att,ipv4",
 			Action:  "mark",
-			Expression: `iifname "enmwanbr0" ip saddr 192.0.2.1 udp sport 51820 udp dport 51821 ` +
+			Expression: `iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_att_v4 meta l4proto udp udp sport 51820 udp dport 51821 ` +
 				`ct state new meta mark set 1`,
-			Source:          pointerTo("192.0.2.1/32"),
+			Source:          nil,
 			Destination:     nil,
-			Interface:       pointerTo("enmwanbr0"),
+			Interface:       nil,
+			OutputInterface: nil,
+			Mark:            pointerTo(int64(1)),
+		},
+		policyMarkV6RuleKey: {
+			Key:     policyMarkV6RuleKey,
+			Family:  "inet",
+			Table:   "mangle",
+			Chain:   "prerouting",
+			Purpose: "policy-mark",
+			Scope:   "att,ipv6",
+			Action:  "mark",
+			Expression: `iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr 2001:db8:100::/48 meta l4proto udp udp sport 51820 udp dport 51821 ` +
+				`ct state new meta mark set 1`,
+			Source:          nil,
+			Destination:     nil,
+			Interface:       nil,
 			OutputInterface: nil,
 			Mark:            pointerTo(int64(1)),
 		},
@@ -343,19 +360,12 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		},
 	}
 	wantSets := map[string]networkFirewallSet{
-		"inet|mangle|att_pinned_v4": {
+		"inet|mangle|mwan_policy_att_v4": {
 			Family:   "inet",
 			Table:    "mangle",
-			Set:      "att_pinned_v4",
+			Set:      "mwan_policy_att_v4",
 			KeyType:  "ipv4_addr",
 			Elements: []string{"198.51.100.0/24"},
-		},
-		"inet|mangle|att_pinned_v6": {
-			Family:   "inet",
-			Table:    "mangle",
-			Set:      "att_pinned_v6",
-			KeyType:  "ipv6_addr",
-			Elements: []string{"2001:db8:100::/48"},
 		},
 	}
 
@@ -425,7 +435,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 					)
 				}
 
-				wantNATOrder := []string{pinnedSourceRuleKey, firstDNATRuleKey, secondDNATRuleKey}
+				wantNATOrder := []string{firstDNATRuleKey, secondDNATRuleKey}
 				if got := chains[natPreroutingChain].RuleOrder; !slices.Equal(got, wantNATOrder) {
 					t.Errorf("%s rule_order = %v, want %v", natPreroutingChain, got, wantNATOrder)
 				}
@@ -578,7 +588,7 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 	}
 	const (
 		policyKey = "att|ipv4|fwmark"
-		setKey    = "inet|mangle|att_pinned_v4"
+		setKey    = "inet|mangle|mwan_policy_att_v4"
 	)
 
 	cases := []struct {
@@ -701,9 +711,9 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"firewall_rules",
 				func(rules map[string]tftypes.Value) {
-					rules[pinnedSourceRuleKey] = replaceAttribute(
+					rules[policyMarkRuleKey] = replaceAttribute(
 						t,
-						rules[pinnedSourceRuleKey],
+						rules[policyMarkRuleKey],
 						"mark",
 						number(-1),
 					)
@@ -729,7 +739,7 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				t,
 				config,
 				natPreroutingChain,
-				[]string{pinnedSourceRuleKey, firstDNATRuleKey},
+				[]string{firstDNATRuleKey},
 			),
 			want: `The rule_order list of the chain "` + natPreroutingChain + `" must contain the rule key "` +
 				secondDNATRuleKey + `".`,
@@ -741,7 +751,6 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				natPreroutingChain,
 				[]string{
-					pinnedSourceRuleKey,
 					firstDNATRuleKey,
 					secondDNATRuleKey,
 					firstDNATRuleKey,
@@ -813,7 +822,7 @@ func TestNetworkConfigReordersRulesInPlace(t *testing.T) {
 		t,
 		created,
 		natPreroutingChain,
-		[]string{secondDNATRuleKey, firstDNATRuleKey, pinnedSourceRuleKey},
+		[]string{secondDNATRuleKey, firstDNATRuleKey},
 	)
 	if diagnostics := server.validateConfig(t, reordered); len(diagnostics) > 0 {
 		t.Fatalf("validate the reordered chain: %s", diagnosticText(diagnostics))
@@ -830,7 +839,7 @@ func TestNetworkConfigReordersRulesInPlace(t *testing.T) {
 		t.Errorf("firewall_rules changed after a reorder:\ngot  %s\nwant %s", got, want)
 	}
 
-	wantOrder := []string{secondDNATRuleKey, firstDNATRuleKey, pinnedSourceRuleKey}
+	wantOrder := []string{secondDNATRuleKey, firstDNATRuleKey}
 	if got := decodeNetworkFirewallChains(t, state)[natPreroutingChain].RuleOrder; !slices.Equal(
 		got,
 		wantOrder,

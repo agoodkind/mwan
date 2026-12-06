@@ -5,19 +5,6 @@
 				"probe-timeout": 2000
 			},
 			"firewall": {
-				"pinned-v6": [
-					"2001:db8:100::/48"
-				],
-				"pinned-v4": [
-					"198.51.100.0/24"
-				],
-				"pinned-set-v6-name": "att_pinned_v6",
-				"pinned-set-v4-name": "att_pinned_v4",
-				"pinned-destination-port": 51821,
-				"pinned-source-port": 51820,
-				"pinned-source-v4": "192.0.2.1",
-				"pinned-source-v6": "2001:db8:b01:fe::2",
-				"pinned-provider": "att",
 				"management-service": [
 					{
 						"port": 22,
@@ -40,7 +27,24 @@
 			"reserved-tables": [
 				400
 			],
-			"hash-mode": "source"
+			"hash-mode": "source",
+			"policy": [
+				{
+					"name": "att",
+					"connection-id": "att",
+					"protocol": "udp",
+					"source-address": [
+						"192.0.2.1",
+						"2001:db8:b01:fe::2"
+					],
+					"source-port": 51820,
+					"destination-port": 51821,
+					"destination-prefix": [
+						"198.51.100.0/24",
+						"2001:db8:100::/48"
+					]
+				}
+			]
 		},
 		"interface": [
 			{

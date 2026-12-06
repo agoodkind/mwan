@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-08 {
+    description "Add steering policies and remove the firewall pin.";
+  }
+
   revision 2026-12-07 {
     description "Support multiple internal interfaces and IPv4 networks.";
   }
@@ -1494,7 +1498,7 @@ module goodkind-mwan-steering {
           "The gateway daemon owns its firewall tables.";
         description
           "The gateway daemon configures management access and
-           control-plane packet pins from these settings.";
+           forwarding from these settings.";
         leaf management-interface {
           type if:interface-ref;
           description "The interface accepting management services.";
@@ -1518,40 +1522,50 @@ module goodkind-mwan-steering {
                on the management interface.";
           }
         }
-        leaf pinned-provider {
-          type string;
-          description "This field selects a provider by name for the control-plane pin.";
+      }
+      list policy {
+        key "name";
+        ordered-by user;
+        must "../firewall" {
+          error-message "Steering policy requires firewall ownership.";
         }
-        leaf pinned-connection-id {
-          type string;
-          description "This field selects a connection by ID for the control-plane pin.";
+        description
+          "Select a connection for new flows that match every supplied
+           field. The last matching policy takes precedence.";
+
+        leaf name {
+          type string {
+            length "1..64";
+            pattern '[a-zA-Z0-9_]+';
+          }
         }
-        leaf pinned-source-v4 {
-          type inet:ipv4-address;
-        }
-        leaf pinned-source-v6 {
-          type inet:ipv6-address-no-zone;
-          description "Match packets from this IPv6 address in control-plane pin rules.";
-        }
-        leaf pinned-source-port {
-          type inet:port-number;
-        }
-        leaf pinned-destination-port {
-          type inet:port-number;
-        }
-        leaf pinned-set-v4-name {
+        leaf connection-id {
           type string;
           mandatory true;
         }
-        leaf pinned-set-v6-name {
-          type string;
-          mandatory true;
+        leaf protocol {
+          type enumeration {
+            enum tcp;
+            enum udp;
+          }
         }
-        leaf-list pinned-v4 {
-          type inet:ipv4-prefix;
+        leaf-list source-address {
+          type inet:ip-address-no-zone;
         }
-        leaf-list pinned-v6 {
-          type inet:ipv6-prefix;
+        leaf source-port {
+          when "../protocol";
+          type inet:port-number {
+            range "1..65535";
+          }
+        }
+        leaf destination-port {
+          when "../protocol";
+          type inet:port-number {
+            range "1..65535";
+          }
+        }
+        leaf-list destination-prefix {
+          type inet:ip-prefix;
         }
       }
       container health {

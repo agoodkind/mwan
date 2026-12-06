@@ -10,23 +10,11 @@ import (
 	"strings"
 )
 
-// Apply installs the desired chains in one nftables transaction. It creates
-// missing structures and preserves existing destination-set elements.
+// Apply installs the desired chains and sets in one nftables transaction.
 func Apply(ctx context.Context, desired Ruleset) error {
-	_, err := ApplyWithReport(ctx, desired)
-	return err
-}
-
-// ApplyResult records destination sets created by a successful transaction.
-type ApplyResult struct {
-	CreatedSets []Set
-}
-
-// ApplyWithReport installs the desired ruleset and returns the sets it created.
-func ApplyWithReport(ctx context.Context, desired Ruleset) (ApplyResult, error) {
 	readback, err := readKernel(ctx)
 	if err != nil {
-		return ApplyResult{}, err
+		return err
 	}
 
 	for _, chain := range desired.Chains {
@@ -35,7 +23,7 @@ func ApplyWithReport(ctx context.Context, desired Ruleset) (ApplyResult, error) 
 				kernelRuleset{Items: []kernelItem{item}},
 				Ruleset{Chains: []Chain{chain}, Sets: nil},
 			); err != nil {
-				return ApplyResult{}, err
+				return err
 			}
 		}
 	}
@@ -46,12 +34,11 @@ func ApplyWithReport(ctx context.Context, desired Ruleset) (ApplyResult, error) 
 				kernelRuleset{Items: []kernelItem{item}},
 				Ruleset{Chains: nil, Sets: []Set{set}},
 			); err != nil {
-				return ApplyResult{}, err
+				return err
 			}
 		}
 	}
 
-	result := ApplyResult{CreatedSets: nil}
 	var script strings.Builder
 	tables := make(map[Table]bool)
 
@@ -80,9 +67,7 @@ func ApplyWithReport(ctx context.Context, desired Ruleset) (ApplyResult, error) 
 			tables[set.Table] = true
 		}
 
-		if writeSet(&script, set, readback.Items) {
-			result.CreatedSets = append(result.CreatedSets, set)
-		}
+		writeSet(&script, set, readback.Items)
 	}
 
 	for _, chain := range desired.Chains {
@@ -106,15 +91,17 @@ func ApplyWithReport(ctx context.Context, desired Ruleset) (ApplyResult, error) 
 		}
 	}
 
+	deleteObsoletePolicySets(&script, readback.Items, desired.Sets, tables[mangleTable()])
+
 	if _, err := runNFT(ctx, []byte(script.String()), "-f", "-"); err != nil {
 		slog.ErrorContext(ctx, "apply firewall rules failed", "err", err)
-		return ApplyResult{}, fmt.Errorf("apply firewall rules: %w", err)
+		return fmt.Errorf("apply firewall rules: %w", err)
 	}
 
-	return result, nil
+	return nil
 }
 
-func writeSet(script *strings.Builder, set Set, existing []kernelItem) bool {
+func writeSet(script *strings.Builder, set Set, existing []kernelItem) {
 	fmt.Fprintf(
 		script,
 		"add set %s %s %s { type %s; flags interval; auto-merge; }\n",
@@ -124,11 +111,11 @@ func writeSet(script *strings.Builder, set Set, existing []kernelItem) bool {
 		set.KeyType,
 	)
 	if _, found := kernelSet(existing, set); found {
-		return false
+		fmt.Fprintf(script, "flush set %s %s %s\n", set.Table.Family, set.Table.Name, set.Name)
 	}
 
 	if len(set.Elements) == 0 {
-		return true
+		return
 	}
 
 	values := make([]string, 0, len(set.Elements))
@@ -144,6 +131,30 @@ func writeSet(script *strings.Builder, set Set, existing []kernelItem) bool {
 		set.Name,
 		strings.Join(values, ", "),
 	)
+}
 
-	return true
+func deleteObsoletePolicySets(
+	script *strings.Builder,
+	existing []kernelItem,
+	desired []Set,
+	ownsMangle bool,
+) {
+	if !ownsMangle {
+		return
+	}
+
+	table := mangleTable()
+	names := make(map[string]bool, len(desired))
+
+	for _, set := range desired {
+		names[set.Name] = true
+	}
+
+	for _, item := range existing {
+		set := item.Set
+		if set != nil && set.Family == table.Family && set.Table == table.Name &&
+			strings.HasPrefix(set.Name, policySetPrefix) && !names[set.Name] {
+			fmt.Fprintf(script, "delete set %s %s %s\n", table.Family, table.Name, set.Name)
+		}
+	}
 }

@@ -806,11 +806,10 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 		"inet|mangle|prerouting|provider-mark|enwebpass0",
 		"inet|mangle|prerouting|provider-mark|enatt0",
 		"inet|mangle|prerouting|provider-mark|enmbrains0",
-		"inet|mangle|prerouting|pinned-destination-mark|ipv4",
-		"inet|mangle|prerouting|pinned-destination-mark|ipv6",
-		"inet|mangle|prerouting|pinned-source-mark|ipv6",
 		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
 		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
+		"inet|mangle|prerouting|policy-mark|att,ipv4",
+		"inet|mangle|prerouting|policy-mark|att,ipv6",
 		"inet|mangle|prerouting|restore-mark|new",
 		"inet|mangle|prerouting|restore-mark|established",
 	}
@@ -874,8 +873,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantSets := map[string][]netip.Prefix{
-		"inet|mangle|att_pinned_v4": {netip.MustParsePrefix("198.51.100.0/24")},
-		"inet|mangle|att_pinned_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
+		"inet|mangle|mwan_policy_att_v4": {netip.MustParsePrefix("198.51.100.0/24")},
 	}
 
 	gotSets := make(map[string][]netip.Prefix, len(plan.Sets))
@@ -896,8 +894,8 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 			t,
 			planEdit{old: `"fw-mark": 1,`, replacement: `"fw-mark": 9,`},
 			planEdit{
-				old:         `"pinned-v4": ["198.51.100.0/24"]`,
-				replacement: `"pinned-v4": ["198.51.100.0/24", "203.0.113.128/25"]`,
+				old:         `"destination-prefix": ["198.51.100.0/24", "2001:db8:100::/48"]`,
+				replacement: `"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25", "2001:db8:100::/48"]`,
 			},
 		),
 	)
@@ -920,7 +918,7 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule %s changed: %+v", untouched, changed[untouched])
 	}
 
-	setKey := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_pinned_v4"}
+	setKey := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "mwan_policy_att_v4"}
 	wantElements := []netip.Prefix{
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.128/25"),
@@ -942,8 +940,8 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 				replacement: `"from-prio": 55`,
 			},
 			planEdit{
-				old:         `"pinned-set-v4-name": "att_pinned_v4"`,
-				replacement: `"pinned-set-v4-name": "att_routes_v4"`,
+				old:         `"name": "att",` + "\n" + `        "connection-id": "att"`,
+				replacement: `"name": "att_routes",` + "\n" + `        "connection-id": "att"`,
 			},
 		),
 	)
@@ -951,6 +949,10 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 	want := make([]string, 0, len(base))
 	for _, key := range base {
 		switch key {
+		case "inet|mangle|prerouting|policy-mark|att,ipv4":
+			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv4")
+		case "inet|mangle|prerouting|policy-mark|att,ipv6":
+			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv6")
 		case "inet|filter|input|management-service|tcp,22,ipv4":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv6":
@@ -968,9 +970,16 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 		t.Fatalf("rule keys:\ngot  %q\nwant %q", got, want)
 	}
 
-	renamed := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_routes_v4"}
-	removed := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_pinned_v4"}
-
+	renamed := networkjson.FirewallSetKey{
+		Family: "inet",
+		Table:  "mangle",
+		Set:    "mwan_policy_att_routes_v4",
+	}
+	removed := networkjson.FirewallSetKey{
+		Family: "inet",
+		Table:  "mangle",
+		Set:    "mwan_policy_att_v4",
+	}
 	if _, found := plan.Sets[renamed]; !found {
 		t.Fatalf("sets omit %s: %+v", renamed, plan.Sets)
 	}
@@ -1017,7 +1026,6 @@ func TestFirewallPlanReorderChangesOnlyRuleOrder(t *testing.T) {
 	}
 
 	wantNAT := []string{
-		"ip|nat|prerouting|pinned-source-mark|enmwanbr0,ipv4",
 		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
 		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
 	}

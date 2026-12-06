@@ -97,24 +97,14 @@ func TestDecodeRejectsInvalidTunnelProviders(t *testing.T) {
 			want:  "wan tunnel-6in4: from-prio 100 is already taken by wan isp's fw-mark-prio",
 		},
 		{
-			name: "tunnel provider as the pinned provider",
+			name: "IPv4 steering policy selects an IPv6 tunnel",
 			edits: []planEdit{
 				{
-					old:         tunnelProviderPinSets,
-					replacement: `"pinned-provider": "tunnel", ` + tunnelProviderPin,
+					old:         `"firewall": {`,
+					replacement: `"policy": [{"name": "tunnel", "connection-id": "tunnel-6in4", "source-address": ["192.0.2.2"]}], "firewall": {`,
 				},
 			},
-			want: "firewall pin target tunnel has no ipv4 family",
-		},
-		{
-			name: "tunnel provider as the pinned connection",
-			edits: []planEdit{
-				{
-					old:         tunnelProviderPinSets,
-					replacement: `"pinned-connection-id": "tunnel-6in4", ` + tunnelProviderPin,
-				},
-			},
-			want: "firewall pin target tunnel has no ipv4 family",
+			want: `steering-group/firewall: steering policy "tunnel": selects IPv4 traffic for a connection without IPv4`,
 		},
 	}
 	for _, testCase := range cases {

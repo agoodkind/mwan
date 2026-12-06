@@ -362,7 +362,7 @@ func writeForwardingWANNetwork(
 	}
 	steeringGroup["firewall"] = json.RawMessage(
 		fmt.Sprintf(
-			`{"management-interface":%q,"management-service":[{"protocol":"tcp","port":22},{"protocol":"tcp","port":%d,"allowed-source":[%q,%q]}],"pinned-set-v4-name":"att_pinned_v4","pinned-set-v6-name":"att_pinned_v6"}`,
+			`{"management-interface":%q,"management-service":[{"protocol":"tcp","port":22},{"protocol":"tcp","port":%d,"allowed-source":[%q,%q]}]}`,
 			internalIface,
 			failoverReadinessAgentPort,
 			managementNetV4,

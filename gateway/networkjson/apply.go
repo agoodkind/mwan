@@ -15,7 +15,7 @@ import (
 //	loaded.Apply(&cfg)
 func (c *Config) Apply(cfg *config.Config) {
 	cfg.IfMgr.Firewall = c.Firewall
-	cfg.IfMgr.PinnedConnectionID = c.PinnedConnectionID
+
 	cfg.IfMgr.HashMode = c.HashMode
 	cfg.IfMgr.ReservedTables = c.ReservedTables
 	cfg.IfMgr.WAN = c.WAN

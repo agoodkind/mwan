@@ -83,9 +83,7 @@
       },
       "firewall": {
         "management-interface": "enmgmt0",
-        "management-service": [{ "protocol": "tcp", "port": 22 }],
-        "pinned-set-v4-name": "isp_pinned_v4",
-        "pinned-set-v6-name": "isp_pinned_v6"
+        "management-service": [{ "protocol": "tcp", "port": 22 }]
       },
       "health": { "probe-timeout": 2000 }
     }

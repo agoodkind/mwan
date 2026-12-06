@@ -24,7 +24,7 @@ type Chain struct {
 	Rules    []Rule
 }
 
-// Set defines a named nftables set. The destination refresher updates its elements.
+// Set defines a named nftables destination set.
 type Set struct {
 	Table    Table
 	Name     string
@@ -33,7 +33,6 @@ type Set struct {
 }
 
 // Ruleset is the complete desired content of the firewall-owned chains.
-// Existing set elements remain under the destination refresher's control.
 type Ruleset struct {
 	Chains []Chain
 	Sets   []Set
@@ -123,11 +122,12 @@ func Compile(config Config) (Ruleset, error) {
 	)
 	forward.Rules = forwardRules(config)
 
-	pinMark := pinnedProviderMark(config)
-	appendInternalRules(config, pinMark, &preNAT, &preMangle)
+	appendInternalRules(config, &preMangle)
 	appendProviderRules(config, &preNAT, &postNAT, &preMangle)
-	appendPinnedDestinationRules(config, pinMark, &preMangle)
+
+	policyRules, sets := compilePolicies(config)
 	preMangle.Rules = append(preMangle.Rules, forcedDSCPRules(config)...)
+	preMangle.Rules = append(preMangle.Rules, policyRules...)
 	preMangle.Rules = append(
 		preMangle.Rules,
 		newRule(
@@ -171,23 +171,7 @@ func Compile(config Config) (Ruleset, error) {
 
 	rules := Ruleset{
 		Chains: []Chain{input, forward, output, preNAT, postNAT, preMangle, postMangle},
-		Sets:   nil,
-	}
-	if config.PinnedProvider != "" {
-		rules.Sets = []Set{
-			{
-				Table:    mangleTable(),
-				Name:     config.PinnedSetV4Name,
-				KeyType:  "ipv4_addr",
-				Elements: config.PinnedIPv4,
-			},
-			{
-				Table:    mangleTable(),
-				Name:     config.PinnedSetV6Name,
-				KeyType:  "ipv6_addr",
-				Elements: config.PinnedIPv6,
-			},
-		}
+		Sets:   sets,
 	}
 
 	return finishRuleset(rules), nil
@@ -205,52 +189,9 @@ func baseChain(table Table, name, kind, priority, policy string) Chain {
 	}
 }
 
-func pinnedProviderMark(config Config) uint32 {
-	pinMark := uint32(0)
-
-	for _, provider := range config.Providers {
-		if provider.Interface == config.PinnedProvider {
-			pinMark = provider.Mark
-		}
-	}
-
-	return pinMark
-}
-
-func pinnedPorts(config Config) string {
-	return "udp sport " + strconv.Itoa(
-		int(config.PinnedSourcePort),
-	) + " udp dport " + strconv.Itoa(int(config.PinnedDestinationPort))
-}
-
-func appendInternalRules(config Config, pinMark uint32, preNAT, preMangle *Chain) {
-	pinPorts := pinnedPorts(config)
-	pinMarkText := strconv.FormatUint(uint64(pinMark), 10)
-
-	pinIPv4 := config.PinnedProvider != "" && config.forwardsIPv4(config.PinnedProvider)
+func appendInternalRules(config Config, preMangle *Chain) {
 	for _, iface := range config.InternalInterfaces {
 		internal := strconv.Quote(iface)
-		if pinIPv4 {
-			expression := "iifname " + internal + " ip saddr " + config.PinnedSourceIPv4.String() +
-				" " + pinPorts + " ct state new meta mark set " + pinMarkText
-			preNAT.Rules = append(
-				preNAT.Rules,
-				newRule(
-					PurposePinnedSourceMark,
-					ruleScope(iface, string(IPv4)),
-					ActionMark,
-					expression,
-				).
-					in(
-						iface,
-					).from(
-					hostPrefix(config.PinnedSourceIPv4),
-				).marked(
-					pinMark,
-				),
-			)
-		}
-
 		preMangle.Rules = append(
 			preMangle.Rules,
 			newRule(
@@ -340,51 +281,6 @@ func appendProviderRules(config Config, preNAT, postNAT, preMangle *Chain) {
 				)
 			}
 		}
-	}
-}
-
-func appendPinnedDestinationRules(config Config, pinMark uint32, preMangle *Chain) {
-	pinPorts := pinnedPorts(config)
-	pinMarkText := strconv.FormatUint(uint64(pinMark), 10)
-
-	pinIPv4 := config.PinnedProvider != "" && config.forwardsIPv4(config.PinnedProvider)
-	if pinIPv4 {
-		preMangle.Rules = append(
-			preMangle.Rules,
-			newRule(
-				PurposePinnedDestinationMark,
-				string(IPv4),
-				ActionMark,
-				"ip daddr @"+config.PinnedSetV4Name+" meta mark set "+pinMarkText,
-			).marked(
-				pinMark,
-			),
-		)
-	}
-
-	if config.PinnedProvider != "" {
-		preMangle.Rules = append(
-			preMangle.Rules,
-			newRule(
-				PurposePinnedDestinationMark,
-				string(IPv6),
-				ActionMark,
-				"ip6 daddr @"+config.PinnedSetV6Name+" meta mark set "+pinMarkText,
-			).marked(
-				pinMark,
-			),
-			newRule(
-				PurposePinnedSourceMark,
-				string(IPv6),
-				ActionMark,
-				"ip6 saddr "+config.PinnedSourceIPv6.String()+"/128 "+pinPorts+" ct state new meta mark set "+pinMarkText,
-			).
-				from(
-					hostPrefix(config.PinnedSourceIPv6),
-				).marked(
-				pinMark,
-			),
-		)
 	}
 }
 

@@ -79,24 +79,16 @@ type Service struct {
 // Config contains only inputs that affect the three firewall-owned tables.
 // Routing and tunnel configuration are projected into permits and paths.
 type Config struct {
-	Enabled               bool
-	InternalInterfaces    []string
-	InternalNetworksIPv4  []netip.Prefix
-	ManagementInterface   string
-	ManagementServices    []Service
-	KnownInterfaces       []string
-	LocalPermits          []TransportPermit
-	Paths                 []ForwardingPath
-	Providers             []Provider
-	PinnedProvider        string
-	PinnedSourceIPv4      netip.Addr
-	PinnedSourceIPv6      netip.Addr
-	PinnedSourcePort      uint16
-	PinnedDestinationPort uint16
-	PinnedIPv4            []netip.Prefix
-	PinnedIPv6            []netip.Prefix
-	PinnedSetV4Name       string
-	PinnedSetV6Name       string
+	Enabled              bool
+	InternalInterfaces   []string
+	InternalNetworksIPv4 []netip.Prefix
+	ManagementInterface  string
+	ManagementServices   []Service
+	KnownInterfaces      []string
+	LocalPermits         []TransportPermit
+	Paths                []ForwardingPath
+	Providers            []Provider
+	Policies             []Policy
 }
 
 // ModuleConfigName identifies the ifmgr module configuration.
@@ -221,7 +213,7 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	if err := c.validatePin(providerNames); err != nil {
+	if err := c.validatePolicies(providerNames); err != nil {
 		return err
 	}
 
@@ -275,56 +267,6 @@ func (c Config) validateProviders() (map[string]bool, error) {
 	}
 
 	return providerNames, nil
-}
-
-func (c Config) validatePin(providerNames map[string]bool) error {
-	if c.PinnedProvider != "" {
-		if err := c.validatePinSettings(providerNames); err != nil {
-			return err
-		}
-	}
-
-	for _, prefix := range c.PinnedIPv4 {
-		if !prefix.IsValid() || !prefix.Addr().Is4() {
-			return fmt.Errorf("pinned IPv4 set contains an invalid prefix")
-		}
-	}
-
-	for _, prefix := range c.PinnedIPv6 {
-		if !prefix.IsValid() || !prefix.Addr().Is6() {
-			return fmt.Errorf("pinned IPv6 set contains an invalid prefix")
-		}
-	}
-
-	return nil
-}
-
-func (c Config) validatePinSettings(providerNames map[string]bool) error {
-	if c.PinnedSetV4Name == "" || c.PinnedSetV6Name == "" {
-		return fmt.Errorf("pinned destination set names are required")
-	}
-
-	if err := validSetName(c.PinnedSetV4Name); err != nil {
-		return err
-	}
-
-	if err := validSetName(c.PinnedSetV6Name); err != nil {
-		return err
-	}
-
-	if !providerNames[c.PinnedProvider] {
-		return fmt.Errorf("pinned provider interface %q is not configured", c.PinnedProvider)
-	}
-
-	if !c.PinnedSourceIPv4.Is4() || !c.PinnedSourceIPv6.Is6() {
-		return fmt.Errorf("pinned source addresses must include IPv4 and IPv6")
-	}
-
-	if c.PinnedSourcePort == 0 || c.PinnedDestinationPort == 0 {
-		return fmt.Errorf("pinned UDP ports are required")
-	}
-
-	return nil
 }
 
 func (c Config) validateReferences() error {

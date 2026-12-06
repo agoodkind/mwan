@@ -114,8 +114,8 @@ type GroupSettings struct {
 
 // Gateway stores configuration for the management surface.
 type Gateway struct {
-	Firewall           firewall.Config
-	PinnedConnectionID string
+	Firewall firewall.Config
+
 	ConnectionIDs      map[string]connectionid.ID
 	Connections        []interfaceintent.Connection
 	InternalInterfaces []string
@@ -189,6 +189,8 @@ func ConfigItems(g Gateway) ([]Item, error) {
 	items = append(items, steeringGroupItems(g)...)
 
 	items = append(items, firewallItems(g)...)
+	items = append(items, policyItems(g.Firewall.Policies)...)
+
 	for _, member := range g.Members {
 		items = append(items, natInstanceItems(member)...)
 	}

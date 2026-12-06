@@ -337,25 +337,20 @@ func gatewayFromModuleConfigs(
 		}
 	}
 
-	var (
-		pinnedConnectionID    string
-		explicitConnectionIDs map[string]connectionid.ID
-	)
-
+	var explicitConnectionIDs map[string]connectionid.ID
 	if cfg != nil {
-		pinnedConnectionID = cfg.IfMgr.PinnedConnectionID
 		explicitConnectionIDs = cfg.IfMgr.ExplicitConnectionIDs
 	}
 
 	gateway := wanconfig.Gateway{
 		InternalInterfaces: routesCfg.InternalInterfaces,
 		Firewall:           firewallFromConfig(cfg),
-		PinnedConnectionID: pinnedConnectionID,
-		ConnectionIDs:      explicitConnectionIDs,
-		Connections:        connectionsFromConfig(cfg),
-		HashMode:           hashModeFromConfig(cfg),
-		Group:              group,
-		Members:            make([]wanconfig.Member, 0, len(routesCfg.WANs)),
+
+		ConnectionIDs: explicitConnectionIDs,
+		Connections:   connectionsFromConfig(cfg),
+		HashMode:      hashModeFromConfig(cfg),
+		Group:         group,
+		Members:       make([]wanconfig.Member, 0, len(routesCfg.WANs)),
 	}
 	for _, wan := range routesCfg.WANs {
 		member, err := memberFromWAN(cfg, wan, probed[wan.Key()])

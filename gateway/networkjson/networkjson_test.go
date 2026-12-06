@@ -1754,13 +1754,7 @@ func TestLoadBaselineKeepsProtectiveInputsIndependentOfProviderValidation(t *tes
 	}
 
 	body := strings.Replace(string(raw), `"table-id": 200`, `"table-id": "invalid"`, 1)
-
-	body = strings.Replace(
-		body,
-		`"pinned-source-port": 51820`,
-		`"pinned-source-port": "invalid"`,
-		1,
-	)
+	body = strings.Replace(body, `"source-port": 51820`, `"source-port": "invalid"`, 1)
 	if body == string(raw) {
 		t.Fatal("network instance mutations did not match")
 	}

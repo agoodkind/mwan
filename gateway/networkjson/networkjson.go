@@ -248,6 +248,7 @@ type steeringGroup struct {
 	HashMode       string        `json:"hash-mode"`
 	ReservedTables []int         `json:"reserved-tables"`
 	Routes         routes        `json:"routes"`
+	Policies       []policyWire  `json:"policy"`
 	Firewall       *firewallWire `json:"firewall"`
 	Health         groupHealth   `json:"health"`
 }
@@ -264,8 +265,8 @@ type groupHealth struct {
 // Config is the network tree from one file, in the shape the daemon's
 // configuration struct stores.
 type Config struct {
-	Firewall              firewall.Config
-	PinnedConnectionID    string
+	Firewall firewall.Config
+
 	InternalInterfaces    []string
 	InternalNetworksV4    []string
 	HashMode              string
@@ -432,8 +433,8 @@ func newWANNetworkConfig(doc *document) *Config {
 	var zeroFirewall firewall.Config
 
 	return &Config{
-		Firewall:           zeroFirewall,
-		PinnedConnectionID: pinnedConnectionID(group.Firewall),
+		Firewall: zeroFirewall,
+
 		InternalInterfaces: group.Routes.InternalInterfaces,
 		InternalNetworksV4: group.Routes.InternalNetworksV4,
 		HashMode:           group.HashMode,
