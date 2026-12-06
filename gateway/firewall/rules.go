@@ -126,8 +126,8 @@ func Compile(config Config) (Ruleset, error) {
 	appendProviderRules(config, &preNAT, &postNAT, &preMangle)
 
 	policyRules, sets := compilePolicies(config)
-	preMangle.Rules = append(preMangle.Rules, forcedDSCPRules(config)...)
 	preMangle.Rules = append(preMangle.Rules, policyRules...)
+	preMangle.Rules = append(preMangle.Rules, forcedDSCPRules(config)...)
 	preMangle.Rules = append(
 		preMangle.Rules,
 		newRule(

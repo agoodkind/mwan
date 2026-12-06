@@ -56,6 +56,12 @@ func forcedDSCPNetwork(t *testing.T) string {
 	tunnelTier := `"targets-v6":["` + testenv.TunnelRuntimeRemoteClient + `"]}},` + forcedDSCPTierLeaf
 	underlayTier := `"targets-v6":[]}},` + forcedDSCPTierLeaf
 	gateway := `"goodkind-mwan-steering:gateway":"` + testenv.TunnelRuntimeInnerRemote + `",`
+	const firewall = `"firewall":{`
+	policy := fmt.Sprintf(
+		`"policy":[{"name":"ordinary_tcp","connection-id":"ord","protocol":"tcp","destination-port":%d,"destination-prefix":[%q]}],`,
+		forcedDSCPPort,
+		testenv.CombinedDestination+"/128",
+	)
 	edits := []struct {
 		old, replacement string
 		count            int
@@ -80,6 +86,7 @@ func forcedDSCPNetwork(t *testing.T) string {
 			testenv.CombinedOrdinaryEntry() + testenv.CombinedInternalEntry,
 			1,
 		},
+		{firewall, policy + firewall, 1},
 	}
 	network := testenv.TunnelRuntimeNetwork(true)
 	for _, edit := range edits {

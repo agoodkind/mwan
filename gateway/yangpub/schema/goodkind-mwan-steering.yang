@@ -1534,8 +1534,10 @@ module goodkind-mwan-steering {
         }
         description
           "Mwan uses its last matching policy to select a WAN for each
-           new connection. For example, a policy can select isp-b
-           for UDP packets addressed to port 28417 on 203.0.113.41.
+           new connection. A matching forced-dscp setting overrides that
+           policy. For example, a policy can select isp-b for UDP packets
+           addressed to port 28417 on 203.0.113.41. If isp-a forces DSCP 8,
+           matching packets with DSCP 8 use isp-a.
            Source addresses and destination prefixes within one policy
            must use one address family. A protocol policy without
            addresses applies to any family supported by its WAN.";

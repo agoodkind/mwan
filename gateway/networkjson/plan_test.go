@@ -806,10 +806,10 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 		"inet|mangle|prerouting|provider-mark|enwebpass0",
 		"inet|mangle|prerouting|provider-mark|enatt0",
 		"inet|mangle|prerouting|provider-mark|enmbrains0",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
 		"inet|mangle|prerouting|policy-mark|att,ipv4",
 		"inet|mangle|prerouting|policy-mark|att_v6,ipv6",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
 		"inet|mangle|prerouting|restore-mark|new",
 		"inet|mangle|prerouting|restore-mark|established",
 	}
