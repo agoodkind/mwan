@@ -62,3 +62,15 @@ func (s *Store) Reload() (bool, error) {
 
 	return true, nil
 }
+
+// Restore reinstates a previously validated snapshot.
+//
+// The daemon calls Restore when it cannot apply a reloaded document.
+//
+//	store.Restore(previous)
+func (s *Store) Restore(previous *networkjson.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.current = previous
+}

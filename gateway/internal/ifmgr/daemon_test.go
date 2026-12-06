@@ -31,6 +31,68 @@ type fakeModule struct {
 	lastEnv   *Env
 }
 
+type reconfigurableModule struct {
+	fakeModule
+	settings ModuleConfig
+}
+
+type reloadTestConfig string
+
+func (reloadTestConfig) ModuleConfigName() string { return "reload" }
+
+func (m *reconfigurableModule) Reconfigure(_ context.Context, settings ModuleConfig) error {
+	m.settings = settings
+
+	return nil
+}
+
+func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
+	t.Parallel()
+
+	const (
+		current = reloadTestConfig("current")
+		next    = reloadTestConfig("next")
+	)
+	moduleName := current.ModuleConfigName()
+	module := &reconfigurableModule{fakeModule: fakeModule{name: moduleName}, settings: current}
+	daemon := &Daemon{
+		cfg:              DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		modules:          []Module{module},
+		attemptedModules: []Module{module},
+		reconcileReq:     make(chan struct{}, 1),
+	}
+
+	err := daemon.Reconfigure(
+		t.Context(),
+		ModuleConfigSet{moduleName: next},
+		func() error {
+			if module.settings != next {
+				t.Fatalf("settings before applying document = %v, want next", module.settings)
+			}
+
+			return io.ErrClosedPipe
+		},
+	)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("reload error = %v, want %v", err, io.ErrClosedPipe)
+	}
+
+	if module.settings != current || daemon.cfg.ModuleConfigs[moduleName] != current {
+		t.Fatalf(
+			"failed reload retained settings %v in module and %v in daemon",
+			module.settings,
+			daemon.cfg.ModuleConfigs[moduleName],
+		)
+	}
+
+	select {
+	case <-daemon.reconcileReq:
+	default:
+		t.Fatal("failed reload did not request reconciliation of the restored settings")
+	}
+}
+
 func (f *fakeModule) Name() string { return f.name }
 
 func (f *fakeModule) Init(_ context.Context, env *Env) error {

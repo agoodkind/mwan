@@ -205,6 +205,7 @@ func documentReload(
 			return nil
 		}
 
+		previous := store.Current()
 		if _, err := store.Reload(); err != nil {
 			logger.WarnContext(ctx, "document reload failed", "err", err)
 
@@ -214,25 +215,36 @@ func documentReload(
 		loaded := store.Current()
 		applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
 		if err != nil {
+			store.Restore(previous)
+
 			return err
 		}
 
-		err = daemon.Reconfigure(ctx, settings.ModuleConfigs)
+		var rejected []networkjson.Rejection
+		err = daemon.Reconfigure(
+			ctx,
+			settings.ModuleConfigs,
+			func() error {
+				var applyErr error
+				rejected, applyErr = writeInterfaceConfig(ctx, logger, loaded)
+				if applyErr == nil && role == ifMgrWANRole {
+					applyErr = bootstrapWANFirewall(ctx, networkjson.DefaultPath)
+				}
+
+				if applyErr == nil {
+					return nil
+				}
+
+				_, restoreErr := writeInterfaceConfig(context.WithoutCancel(ctx), logger, previous)
+
+				return errors.Join(applyErr, restoreErr)
+			},
+		)
 		if err != nil {
+			store.Restore(previous)
 			logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
 
 			return fmt.Errorf("apply new module settings: %w", err)
-		}
-
-		rejected, err := writeInterfaceConfig(ctx, logger, loaded)
-		if err != nil {
-			return err
-		}
-
-		if role == ifMgrWANRole {
-			if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
-				return err
-			}
 		}
 
 		liveState.SetConnections(loaded.Connections)

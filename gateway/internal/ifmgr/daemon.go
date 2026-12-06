@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -211,46 +212,31 @@ func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context
 	d.reload = handler
 }
 
-// Reconfigure updates modules that accepted initialization at startup.
-func (d *Daemon) Reconfigure(ctx context.Context, settings ModuleConfigSet) error {
-	for _, attempted := range d.attemptedModules {
-		name := attempted.Name()
-		next := settings[name]
-		if equalModuleSettings(next, d.cfg.ModuleConfigs[name]) {
-			d.env.Alerts.ResolveContext(
-				ctx,
-				d.clock.Now(),
-				"reload-field",
-				name,
-				"module settings match running configuration",
-			)
-			continue
-		}
-
-		mod, supported := attempted.(ModuleReconfigure)
-		if !supported || !slices.Contains(d.modules, attempted) {
-			d.env.Alerts.NotifyContext(
-				ctx,
-				d.clock.Now(),
-				slog.LevelWarn,
-				"reload-field",
-				name,
-				"module settings require restart",
-				slog.String("field", name),
-			)
-			settings[name] = d.cfg.ModuleConfigs[name]
-			continue
-		}
-
-		if err := mod.Reconfigure(ctx, next); err != nil {
-			d.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
-			return fmt.Errorf("reconfigure %s: %w", name, err)
-		}
-
-		d.cfg.ModuleConfigs[name] = next
+// Reconfigure updates the running modules.
+// If applying the document fails, it restores their previous settings.
+func (d *Daemon) Reconfigure(
+	ctx context.Context,
+	settings ModuleConfigSet,
+	apply func() error,
+) error {
+	previous := maps.Clone(d.cfg.ModuleConfigs)
+	err := d.configureModules(ctx, settings)
+	if err == nil {
+		err = apply()
 	}
 
-	return nil
+	if err == nil {
+		return nil
+	}
+
+	rollbackErr := d.configureModules(context.WithoutCancel(ctx), previous)
+	if rollbackErr != nil {
+		d.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
+	}
+
+	d.requestReconcile("restore dataplane after failed reload")
+
+	return errors.Join(err, rollbackErr)
 }
 
 func equalModuleSettings(next, current ModuleConfig) bool {
@@ -554,6 +540,47 @@ func (d *Daemon) ForwardingReadiness() forwardingready.State {
 	defer d.mu.Unlock()
 
 	return d.forwardingState
+}
+
+func (d *Daemon) configureModules(ctx context.Context, settings ModuleConfigSet) error {
+	for _, attempted := range d.attemptedModules {
+		name := attempted.Name()
+		next := settings[name]
+		if equalModuleSettings(next, d.cfg.ModuleConfigs[name]) {
+			d.env.Alerts.ResolveContext(
+				ctx,
+				d.clock.Now(),
+				"reload-field",
+				name,
+				"module settings match running configuration",
+			)
+			continue
+		}
+
+		mod, supported := attempted.(ModuleReconfigure)
+		if !supported || !slices.Contains(d.modules, attempted) {
+			d.env.Alerts.NotifyContext(
+				ctx,
+				d.clock.Now(),
+				slog.LevelWarn,
+				"reload-field",
+				name,
+				"module settings require restart",
+				slog.String("field", name),
+			)
+			settings[name] = d.cfg.ModuleConfigs[name]
+			continue
+		}
+
+		if err := mod.Reconfigure(ctx, next); err != nil {
+			d.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
+			return fmt.Errorf("reconfigure %s: %w", name, err)
+		}
+
+		d.cfg.ModuleConfigs[name] = next
+	}
+
+	return nil
 }
 
 func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
