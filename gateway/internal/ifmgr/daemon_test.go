@@ -35,6 +35,7 @@ type fakeModule struct {
 type reconfigurableModule struct {
 	fakeModule
 	settings ModuleConfig
+	reject   reloadTestConfig
 }
 
 type reloadTestConfig string
@@ -42,6 +43,10 @@ type reloadTestConfig string
 func (reloadTestConfig) ModuleConfigName() string { return "reload" }
 
 func (m *reconfigurableModule) Reconfigure(_ context.Context, settings ModuleConfig) error {
+	if settings == m.reject {
+		return io.ErrUnexpectedEOF
+	}
+
 	m.settings = settings
 
 	return nil
@@ -91,6 +96,47 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 	case <-daemon.reconcileReq:
 	default:
 		t.Fatal("failed reload did not request reconciliation of the restored settings")
+	}
+}
+
+func TestReconfigureContinuesAfterRestoreFailure(t *testing.T) {
+	t.Parallel()
+
+	const (
+		current = reloadTestConfig("current")
+		next    = reloadTestConfig("next")
+	)
+	first := &reconfigurableModule{
+		fakeModule: fakeModule{name: "first"},
+		settings:   current,
+		reject:     current,
+	}
+	second := &reconfigurableModule{
+		fakeModule: fakeModule{name: "second"},
+		settings:   current,
+	}
+	modules := []Module{first, second}
+	previous := ModuleConfigSet{first.Name(): current, second.Name(): current}
+	requested := ModuleConfigSet{first.Name(): next, second.Name(): next}
+	daemon := &Daemon{
+		cfg:              DaemonConfig{ModuleConfigs: previous},
+		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		modules:          modules,
+		attemptedModules: modules,
+		reconcileReq:     make(chan struct{}, 1),
+	}
+	failApply := func() error { return io.ErrClosedPipe }
+	err := daemon.Reconfigure(t.Context(), requested, failApply)
+	if !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("reload error = %v, want apply and restore errors", err)
+	}
+
+	if first.settings != next || daemon.cfg.ModuleConfigs[first.Name()] != next {
+		t.Fatal("daemon discarded settings for a module that could not restore")
+	}
+
+	if second.settings != current || daemon.cfg.ModuleConfigs[second.Name()] != current {
+		t.Fatal("daemon skipped restoring a later module")
 	}
 }
 

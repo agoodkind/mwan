@@ -29,7 +29,12 @@ func NewStore(path, schemaDir string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{path: path, schemaDir: schemaDir, current: current}, nil
+	return &Store{
+		path:      path,
+		schemaDir: schemaDir,
+		mu:        sync.RWMutex{},
+		current:   current,
+	}, nil
 }
 
 // Current returns a validated document. A caller can keep reading its

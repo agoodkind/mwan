@@ -222,7 +222,7 @@ func (d *Daemon) Reconfigure(
 ) error {
 	previous := maps.Clone(d.cfg.ModuleConfigs)
 	requested := maps.Clone(settings)
-	err := d.configureModules(ctx, settings)
+	err := d.configureModules(ctx, settings, false)
 	if err == nil {
 		err = apply()
 	}
@@ -232,7 +232,7 @@ func (d *Daemon) Reconfigure(
 		return nil
 	}
 
-	rollbackErr := d.configureModules(ctx, previous)
+	rollbackErr := d.configureModules(ctx, previous, true)
 	if rollbackErr != nil {
 		d.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
 	}
@@ -545,7 +545,13 @@ func (d *Daemon) ForwardingReadiness() forwardingready.State {
 	return d.forwardingState
 }
 
-func (d *Daemon) configureModules(ctx context.Context, settings ModuleConfigSet) error {
+func (d *Daemon) configureModules(
+	ctx context.Context,
+	settings ModuleConfigSet,
+	restoring bool,
+) error {
+	var failures error
+
 	for _, attempted := range d.attemptedModules {
 		name := attempted.Name()
 		next := settings[name]
@@ -561,13 +567,20 @@ func (d *Daemon) configureModules(ctx context.Context, settings ModuleConfigSet)
 
 		if err := mod.Reconfigure(ctx, next); err != nil {
 			d.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
-			return fmt.Errorf("reconfigure %s: %w", name, err)
+			failure := fmt.Errorf("reconfigure %s: %w", name, err)
+			if !restoring {
+				return failure
+			}
+
+			failures = errors.Join(failures, failure)
+
+			continue
 		}
 
 		d.cfg.ModuleConfigs[name] = next
 	}
 
-	return nil
+	return failures
 }
 
 func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigSet) {
