@@ -7,8 +7,8 @@ import (
 	"goodkind.io/mwan/gateway/networkjson"
 )
 
-// Store retains the current validated network document. Callers must
-// treat returned snapshots as read only.
+// Store retains a validated network document. Callers must treat
+// returned snapshots as read only.
 type Store struct {
 	path      string
 	schemaDir string
@@ -16,8 +16,8 @@ type Store struct {
 	current   *networkjson.Config
 }
 
-// NewStore validates the initial network document. Later reloads use the
-// same document path and schema directory.
+// NewStore validates an initial network document. Reloads reuse its
+// document path and schema directory.
 //
 // A gateway installation uses these paths.
 //
@@ -32,14 +32,14 @@ func NewStore(path, schemaDir string) (*Store, error) {
 	return &Store{path: path, schemaDir: schemaDir, current: current}, nil
 }
 
-// Current returns the current validated document. Callers may continue
-// reading a snapshot while the daemon validates an edit.
+// Current returns a validated document. A caller can keep reading its
+// snapshot while mwan ifmgr validates an edit.
 //
-// A module reading the first snapshot can finish reconciling its mapping
-// after a reload. The next read returns the replacement mapping.
+// A module can finish reconciling an earlier mapping after a reload.
+// Its next read returns a snapshot with an updated mapping.
 //
-//	Destination in the first snapshot   fd00:10:1::10
-//	Destination after the reload        fd00:10:2::12
+//	Destination in first snapshot  fd00:10:1::10
+//	Destination after reload       fd00:10:2::12
 func (s *Store) Current() *networkjson.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -47,11 +47,11 @@ func (s *Store) Current() *networkjson.Config {
 	return s.current
 }
 
-// Reload replaces the current document when a valid edit changes its settings.
-// An invalid edit leaves the current document in use.
+// Reload replaces its current document when a valid edit changes settings.
+// An invalid edit leaves existing settings in use.
 //
-// For example, the daemon accepts an edit that assigns a different IPv6
-// address to an NPTv6 mapping. It rejects an edit with an invalid address.
+// Mwan ifmgr accepts a different valid IPv6 address for an NPTv6 mapping.
+// It rejects an invalid address.
 //
 //	Current mapping destination    fd00:10:1::10
 //	Accepted mapping destination:  fd00:10:2::12
@@ -73,11 +73,11 @@ func (s *Store) Reload() (bool, error) {
 	return true, nil
 }
 
-// Restore reinstates the previous document when the daemon cannot apply
+// Restore reinstates a previous document when mwan ifmgr cannot apply
 // a valid edit.
 //
-// For example, a read-only networkd directory can prevent the daemon
-// from writing new settings. The daemon restores the previous document.
+// A read-only networkd directory can prevent mwan ifmgr from writing
+// new settings. Mwan ifmgr then restores its previous document.
 //
 //	Before reload        fd00:10:1::10
 //	Validated edit       fd00:10:2::12

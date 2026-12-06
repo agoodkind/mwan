@@ -80,8 +80,8 @@ type Module struct {
 	activeRules map[string][]natRule
 }
 
-// Reconfigure replaces the NPT settings for the next reconcile.
-// Changing the WAN interface from wan0 to wan1 restarts the link monitors.
+// Reconfigure replaces NPT settings for future reconciliation.
+// Changing a WAN interface from wan0 to wan1 restarts link monitors.
 func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {

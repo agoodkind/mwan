@@ -121,8 +121,8 @@ type gatewayDiscovery struct {
 	missingLinks error
 }
 
-// Reconfigure validates the routing settings for the next reconcile. If
-// the interface list changes, WAN routing starts monitors for the new list.
+// Reconfigure validates replacement routing settings. A change to
+// monitored interfaces makes WAN routing restart its link monitors.
 func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {

@@ -212,9 +212,9 @@ func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context
 	d.reload = handler
 }
 
-// Reconfigure applies settings to the running modules. If writing the
-// networkd files fails, it restores the previous module settings and
-// requests reconciliation.
+// Reconfigure applies settings to running modules. If a networkd write
+// fails, Reconfigure restores previous module settings and requests
+// reconciliation.
 func (d *Daemon) Reconfigure(
 	ctx context.Context,
 	settings ModuleConfigSet,
@@ -757,7 +757,8 @@ func (d *Daemon) runLoop(
 			d.evaluateAlertsAll(tickCtx, tlog, d.clock.Now())
 
 		case <-d.reloadSignals:
-			// Give replacement link monitors the same lifetime as the daemon.
+			// Use daemon context for replacement link monitors so those
+			// monitors continue running after reload.
 			d.reloadDocument(ctx)
 
 		case <-d.reconcileReq:
