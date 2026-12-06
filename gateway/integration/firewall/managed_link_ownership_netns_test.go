@@ -4,6 +4,7 @@ package firewall_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -177,7 +178,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	}
 	testenv.AssertRuntimeDaemonRunning(t, first)
 	testenv.KillOwnedRuntimeDaemon(t, first)
-	second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-second")
+	second := startOwnedRuntimeWithPendingReload(t, binary, root, []byte(config))
 	defer testenv.KillOwnedRuntimeDaemon(t, second)
 	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
 	if got := testenv.WaitOwnedRuntimeLink(
@@ -248,4 +249,40 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 			t.Fatalf("removing final owned link changed %s: %v", name, err)
 		}
 	}
+}
+
+func startOwnedRuntimeWithPendingReload(t *testing.T, binary, root string, config []byte) *testenv.RuntimeDaemon {
+	t.Helper()
+	path := filepath.Join(root, "startup-config")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	daemon := testenv.StartRuntimeDaemon(t, binary, path, root, "owned-second")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENXIO) {
+			testenv.AssertRuntimeDaemonRunning(t, daemon)
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writer := os.NewFile(uintptr(fd), path)
+		defer writer.Close()
+
+		// Queue a reload while ifmgr waits to read its startup configuration.
+		reloadRuntimeNetwork(t, daemon)
+		if _, err := writer.Write(config); err != nil {
+			t.Fatal(err)
+		}
+
+		return daemon
+	}
+
+	t.Fatalf("mwan did not open its startup configuration: %s", testenv.RuntimeLogTail(t, daemon, 30))
+	return nil
 }
