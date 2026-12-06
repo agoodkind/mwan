@@ -18,12 +18,16 @@ var (
 	errPolicyIPv4Unavailable       = errors.New(
 		"selects IPv4 traffic for a connection without IPv4",
 	)
-	errPolicyPortProtocol = errors.New("source-port and destination-port require protocol")
-	errPolicyProtocol     = errors.New("invalid protocol")
-	errPolicySource       = errors.New("invalid source-address")
-	errPolicyDestination  = errors.New("invalid destination-prefix")
-	errPolicyFamily       = errors.New(
-		"source-address and destination-prefix must share an address family",
+	errPolicyIPv6Unavailable = errors.New(
+		"selects IPv6 traffic for a connection without IPv6",
+	)
+	errPolicyMatchRequired = errors.New("requires at least one match field")
+	errPolicyPortProtocol  = errors.New("source-port and destination-port require protocol")
+	errPolicyProtocol      = errors.New("invalid protocol")
+	errPolicySource        = errors.New("invalid source-address")
+	errPolicyDestination   = errors.New("invalid destination-prefix")
+	errPolicyFamily        = errors.New(
+		"source-address and destination-prefix must use one address family",
 	)
 )
 
@@ -34,6 +38,7 @@ type Policy struct {
 	Name                string
 	ConnectionID        string
 	ProviderInterface   string
+	WANFamilies         []Family
 	Protocol            string
 	SourceAddresses     []netip.Addr
 	SourcePort          uint16
@@ -68,8 +73,13 @@ func (c Config) validatePolicies(providers map[string]bool) error {
 			return fmt.Errorf("steering policy %q: %w", policy.Name, err)
 		}
 
-		if !c.forwardsIPv4(policy.ProviderInterface) && policy.matchesFamily(true) {
+		family := policy.addressFamily()
+		if family == IPv4 && !policy.supportsFamily(c, IPv4) {
 			return fmt.Errorf("steering policy %q: %w", policy.Name, errPolicyIPv4Unavailable)
+		}
+
+		if family == IPv6 && !policy.supportsFamily(c, IPv6) {
+			return fmt.Errorf("steering policy %q: %w", policy.Name, errPolicyIPv6Unavailable)
 		}
 	}
 
@@ -87,11 +97,20 @@ func (policy Policy) validateMatch() error {
 		return fmt.Errorf("%w %q", errPolicyProtocol, policy.Protocol)
 	}
 
+	family := policy.addressFamily()
+	if policy.Protocol == "" && family == "" {
+		return errPolicyMatchRequired
+	}
+
 	for _, address := range policy.SourceAddresses {
 		if !address.IsValid() || address.Is4In6() || address.Zone() != "" {
 			slog.Warn("invalid steering policy source address", "address", address)
 
 			return fmt.Errorf("%w %q", errPolicySource, address)
+		}
+
+		if address.Is4() != (family == IPv4) {
+			return errPolicyFamily
 		}
 	}
 
@@ -101,32 +120,37 @@ func (policy Policy) validateMatch() error {
 
 			return fmt.Errorf("%w %q", errPolicyDestination, prefix)
 		}
-	}
 
-	if !policy.matchesFamily(true) && !policy.matchesFamily(false) {
-		return errPolicyFamily
+		if familyOf(prefix) != family {
+			return errPolicyFamily
+		}
 	}
 
 	return nil
 }
 
-func (policy Policy) matchesFamily(ipv4 bool) bool {
-	sources := len(policy.SourceAddresses) == 0 ||
-		slices.ContainsFunc(
-			policy.SourceAddresses,
-			func(address netip.Addr) bool {
-				return address.Is4() == ipv4
-			},
-		)
-	destinations := len(policy.DestinationPrefixes) == 0 ||
-		slices.ContainsFunc(
-			policy.DestinationPrefixes,
-			func(prefix netip.Prefix) bool {
-				return prefix.Addr().Is4() == ipv4
-			},
-		)
+func (policy Policy) addressFamily() Family {
+	if len(policy.SourceAddresses) != 0 {
+		if policy.SourceAddresses[0].Is4() {
+			return IPv4
+		}
 
-	return sources && destinations
+		return IPv6
+	}
+
+	if len(policy.DestinationPrefixes) != 0 {
+		return familyOf(policy.DestinationPrefixes[0])
+	}
+
+	return ""
+}
+
+func (policy Policy) supportsFamily(config Config, family Family) bool {
+	if policy.WANFamilies != nil {
+		return slices.Contains(policy.WANFamilies, family)
+	}
+
+	return config.forwardsFamily(policy.ProviderInterface, family)
 }
 
 func compilePolicies(config Config) ([]Rule, []Set) {
@@ -149,21 +173,20 @@ func compilePolicies(config Config) ([]Rule, []Set) {
 	var sets []Set
 
 	for _, policy := range config.Policies {
-		var namedSet bool
+		matchFamily := policy.addressFamily()
 
 		for _, family := range []Family{IPv4, IPv6} {
-			if !policy.matchesFamily(family == IPv4) {
+			if matchFamily != "" && matchFamily != family {
+				continue
+			}
+
+			if !policy.supportsFamily(config, family) {
 				continue
 			}
 
 			set := policy.destinationSet(family)
-			if namedSet {
-				set.Name = ""
-			}
-
-			if set.Name != "" && len(set.Elements) != 0 {
+			if len(set.Elements) != 0 {
 				sets = append(sets, set)
-				namedSet = true
 			}
 
 			rules = append(
@@ -188,9 +211,7 @@ func (policy Policy) destinationSet(family Family) Set {
 	}
 
 	for _, prefix := range policy.DestinationPrefixes {
-		if prefix.Addr().Is4() == (family == IPv4) {
-			set.Elements = append(set.Elements, prefix.Masked())
-		}
+		set.Elements = append(set.Elements, prefix.Masked())
 	}
 
 	return set
@@ -203,20 +224,18 @@ func (policy Policy) markRule(internal string, family Family, set Set, mark uint
 	}
 
 	parts := []string{"iifname " + internal, "meta nfproto " + string(family)}
-	var sources []string
+	sources := make([]string, 0, len(policy.SourceAddresses))
 
 	for _, address := range policy.SourceAddresses {
-		if address.Is4() == (family == IPv4) {
-			sources = append(sources, address.String())
-		}
+		sources = append(sources, address.String())
 	}
 
 	if len(sources) != 0 {
 		parts = append(parts, header+" saddr "+policyValues(sources))
 	}
 
-	if match := policyDestinations(set); match != "" {
-		parts = append(parts, header+" daddr "+match)
+	if len(set.Elements) != 0 {
+		parts = append(parts, header+" daddr @"+set.Name)
 	}
 
 	if policy.Protocol != "" {
@@ -241,23 +260,6 @@ func (policy Policy) markRule(internal string, family Family, set Set, mark uint
 	).marked(
 		mark,
 	)
-}
-
-func policyDestinations(set Set) string {
-	if len(set.Elements) == 0 {
-		return ""
-	}
-
-	if set.Name != "" {
-		return "@" + set.Name
-	}
-
-	prefixes := make([]string, 0, len(set.Elements))
-	for _, prefix := range set.Elements {
-		prefixes = append(prefixes, prefix.String())
-	}
-
-	return policyValues(prefixes)
 }
 
 func policyValues(values []string) string {

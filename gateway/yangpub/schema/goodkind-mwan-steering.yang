@@ -1529,10 +1529,16 @@ module goodkind-mwan-steering {
         must "../firewall" {
           error-message "Steering policy requires firewall ownership.";
         }
+        must "protocol or source-address or destination-prefix" {
+          error-message "Steering policy requires at least one match field.";
+        }
         description
           "Mwan uses its last matching policy to select a WAN for each
            new connection. For example, a policy can select isp-b
-           for UDP packets addressed to port 28417 on 203.0.113.41.";
+           for UDP packets addressed to port 28417 on 203.0.113.41.
+           Source addresses and destination prefixes within one policy
+           must use one address family. A protocol policy without
+           addresses applies to any family supported by its WAN.";
 
         leaf name {
           type string {

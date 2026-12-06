@@ -191,6 +191,10 @@ func TestCheckNetwork(t *testing.T) {
 						old: `"connection-id": "att"`,
 						new: `"connection-id": "sonic-b"`,
 					},
+					networkReplacement{
+						old: `"connection-id": "att"`,
+						new: `"connection-id": "sonic-b"`,
+					},
 				)
 			},
 			want:   exitCheckOK,

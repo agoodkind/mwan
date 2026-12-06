@@ -801,6 +801,7 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 		},
 		{`"name": "att",`, `"name": "webpass",`},
 		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
+		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
 	} {
 		updated := strings.Replace(document, replacement.old, replacement.new, 1)
 		if updated == document {

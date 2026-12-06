@@ -1,6 +1,7 @@
 package networkjson_test
 
 import (
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -10,6 +11,66 @@ import (
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/networkjson"
 )
+
+func TestCompileProtocolPolicyForWANFamilies(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		connection string
+		edits      []planEdit
+		want       []string
+	}{
+		{name: "IPv4 WAN", connection: "isp", want: []string{"dns,ipv4"}},
+		{name: "IPv6 tunnel", connection: "tunnel-6in4", want: []string{"dns,ipv6"}},
+		{
+			name:       "dual stack WAN",
+			connection: "isp",
+			edits: []planEdit{
+				{
+					old: `"ietf-ip:ipv4": {`,
+					replacement: `"ietf-ip:ipv6": {"goodkind-mwan-steering:translation": {"mode": "native"}},` +
+						`"ietf-ip:ipv4": {`,
+				},
+			},
+			want: []string{"dns,ipv4", "dns,ipv6"},
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				policy := planEdit{
+					old: `"firewall": {`,
+					replacement: fmt.Sprintf(
+						`"policy": [{"name": "dns", "connection-id": %q, "protocol": "udp", "destination-port": 53}], "firewall": {`,
+						tc.connection,
+					),
+				}
+				loaded := decodeTunnelProvider(t, append(tc.edits, policy)...)
+				rules, err := firewall.Compile(loaded.Firewall)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var scopes []string
+
+				for _, chain := range rules.Chains {
+					for _, rule := range chain.Rules {
+						if rule.Purpose == firewall.PurposePolicyMark {
+							scopes = append(scopes, rule.Scope)
+						}
+					}
+				}
+
+				if !slices.Equal(scopes, tc.want) {
+					t.Fatalf("policy rule scopes = %v, want %v", scopes, tc.want)
+				}
+			},
+		)
+	}
+}
 
 func TestTunnelProviderFirewallProjection(t *testing.T) {
 	loaded := decodeTunnelProvider(t)
@@ -133,6 +194,7 @@ func TestCompileWritesNoIPv4MarkRuleForTheTunnelProvider(t *testing.T) {
 			Name:                "tunnel",
 			ConnectionID:        "tunnel-6in4",
 			ProviderInterface:   "tun6in4",
+			WANFamilies:         []firewall.Family{firewall.IPv6},
 			Protocol:            "udp",
 			SourceAddresses:     []netip.Addr{netip.MustParseAddr("2001:db8:b01:fe::2")},
 			SourcePort:          51820,

@@ -80,6 +80,10 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 			old: `"connection-id": "att"`,
 			new: `"connection-id": "sonic-b"`,
 		},
+		networkReplacement{
+			old: `"connection-id": "att"`,
+			new: `"connection-id": "sonic-b"`,
+		},
 	)
 	intentRoundtrip := modifiedNetwork(
 		t,

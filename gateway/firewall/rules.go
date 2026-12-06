@@ -298,7 +298,7 @@ func forcedDSCPRules(config Config) []Rule {
 			dscp := strconv.Itoa(int(provider.ForcedDSCP))
 
 			mark := strconv.FormatUint(uint64(provider.Mark), 10)
-			if config.forwardsIPv4(provider.Interface) {
+			if config.forwardsFamily(provider.Interface, IPv4) {
 				rules = append(
 					rules,
 					newRule(
@@ -335,7 +335,7 @@ func forcedDSCPRules(config Config) []Rule {
 	return rules
 }
 
-func (c Config) forwardsIPv4(providerInterface string) bool {
+func (c Config) forwardsFamily(providerInterface string, family Family) bool {
 	restricted := false
 
 	for _, path := range c.Paths {
@@ -343,7 +343,7 @@ func (c Config) forwardsIPv4(providerInterface string) bool {
 			continue
 		}
 
-		if path.IPv4 {
+		if family == IPv4 && path.IPv4 || family == IPv6 && path.IPv6 {
 			return true
 		}
 

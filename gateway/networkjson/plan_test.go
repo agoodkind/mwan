@@ -809,7 +809,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
 		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
 		"inet|mangle|prerouting|policy-mark|att,ipv4",
-		"inet|mangle|prerouting|policy-mark|att,ipv6",
+		"inet|mangle|prerouting|policy-mark|att_v6,ipv6",
 		"inet|mangle|prerouting|restore-mark|new",
 		"inet|mangle|prerouting|restore-mark|established",
 	}
@@ -873,7 +873,8 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantSets := map[string][]netip.Prefix{
-		"inet|mangle|mwan_policy_att_v4": {netip.MustParsePrefix("198.51.100.0/24")},
+		"inet|mangle|mwan_policy_att_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
+		"inet|mangle|mwan_policy_att_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
 	}
 
 	gotSets := make(map[string][]netip.Prefix, len(plan.Sets))
@@ -894,8 +895,8 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 			t,
 			planEdit{old: `"fw-mark": 1,`, replacement: `"fw-mark": 9,`},
 			planEdit{
-				old:         `"destination-prefix": ["198.51.100.0/24", "2001:db8:100::/48"]`,
-				replacement: `"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25", "2001:db8:100::/48"]`,
+				old:         `"destination-prefix": ["198.51.100.0/24"]`,
+				replacement: `"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25"]`,
 			},
 		),
 	)
@@ -951,8 +952,6 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 		switch key {
 		case "inet|mangle|prerouting|policy-mark|att,ipv4":
 			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv4")
-		case "inet|mangle|prerouting|policy-mark|att,ipv6":
-			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv6")
 		case "inet|filter|input|management-service|tcp,22,ipv4":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv6":

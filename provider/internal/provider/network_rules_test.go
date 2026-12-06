@@ -22,10 +22,18 @@ const (
         "name": "att",
         "connection-id": "att",
         "protocol": "udp",
-        "source-address": ["192.0.2.1", "2001:db8:b01:fe::2"],
+        "source-address": ["192.0.2.1"],
         "source-port": 51820,
         "destination-port": 51821,
-        "destination-prefix": ["198.51.100.0/24", "2001:db8:100::/48"]
+        "destination-prefix": ["198.51.100.0/24"]
+      }, {
+        "name": "att_v6",
+        "connection-id": "att",
+        "protocol": "udp",
+        "source-address": ["2001:db8:b01:fe::2"],
+        "source-port": 51820,
+        "destination-port": 51821,
+        "destination-prefix": ["2001:db8:100::/48"]
       }],
 `
 	delegatedPrefixRequest = `"goodkind-mwan-steering:dhcp": true, ` +
@@ -35,7 +43,7 @@ const (
 	natPreroutingChain     = "ip|nat|prerouting"
 	manglePostroutingKey   = "inet|mangle|postrouting"
 	policyMarkRuleKey      = "inet|mangle|prerouting|policy-mark|att,ipv4"
-	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|att,ipv6"
+	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|att_v6,ipv6"
 	firstDNATRuleKey       = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
 	secondDNATRuleKey      = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
 	saveMarkRuleKey        = "inet|mangle|postrouting|save-mark|all"
@@ -273,9 +281,9 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:   "mangle",
 			Chain:   "prerouting",
 			Purpose: "policy-mark",
-			Scope:   "att,ipv6",
+			Scope:   "att_v6,ipv6",
 			Action:  "mark",
-			Expression: `iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr 2001:db8:100::/48 meta l4proto udp udp sport 51820 udp dport 51821 ` +
+			Expression: `iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_att_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ` +
 				`ct state new meta mark set 1`,
 			Source:          nil,
 			Destination:     nil,
@@ -366,6 +374,13 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Set:      "mwan_policy_att_v4",
 			KeyType:  "ipv4_addr",
 			Elements: []string{"198.51.100.0/24"},
+		},
+		"inet|mangle|mwan_policy_att_v6_v6": {
+			Family:   "inet",
+			Table:    "mangle",
+			Set:      "mwan_policy_att_v6_v6",
+			KeyType:  "ipv6_addr",
+			Elements: []string{"2001:db8:100::/48"},
 		},
 	}
 

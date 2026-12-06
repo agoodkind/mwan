@@ -1,10 +1,60 @@
 package networkjson_test
 
 import (
+	"strings"
 	"testing"
 
 	"goodkind.io/mwan/gateway/networkjson"
 )
+
+func TestDecodeRejectsEmptyAndMixedFamilyPolicies(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		match string
+		want  string
+	}{
+		{name: "empty match", match: "", want: "requires at least one match field"},
+		{
+			name:  "mixed sources with IPv4 destination",
+			match: `, "source-address": ["192.0.2.2", "2001:db8::2"], "destination-prefix": ["198.51.100.0/24"]`,
+			want:  "must use one address family",
+		},
+		{
+			name:  "mixed destinations with IPv6 source",
+			match: `, "source-address": ["2001:db8::2"], "destination-prefix": ["198.51.100.0/24", "2001:db8:1::/48"]`,
+			want:  "must use one address family",
+		},
+		{
+			name:  "IPv4 source with IPv6 destination",
+			match: `, "source-address": ["192.0.2.2"], "destination-prefix": ["2001:db8:1::/48"]`,
+			want:  "must use one address family",
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				policy := `"policy": [{"name": "sample", "connection-id": "isp"` + tc.match + `}], `
+				document := tunnelProviderDocument(
+					t,
+					planEdit{
+						old:         `"firewall": {`,
+						replacement: policy + `"firewall": {`,
+					},
+				)
+
+				if _, err := networkjson.Decode(
+					document,
+				); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Decode error = %v, want %q", err, tc.want)
+				}
+			},
+		)
+	}
+}
 
 func TestDecodeRejectsInvalidTunnelProviders(t *testing.T) {
 	plainLink := `{ "name": "enmgmt0", "type": "iana-if-type:other" }`

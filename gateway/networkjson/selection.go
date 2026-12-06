@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"goodkind.io/mwan/gateway/firewall"
+	"goodkind.io/mwan/gateway/internal/config"
 )
 
 type policyWire struct {
@@ -22,7 +23,7 @@ func populateFirewallPolicies(cfg *firewall.Config, loaded *Config, entries []po
 	for _, entry := range entries {
 		wan := loaded.WAN[entry.ConnectionID]
 
-		policy, err := decodeFirewallPolicy(entry, wan.Iface)
+		policy, err := decodeFirewallPolicy(entry, wan)
 		if err != nil {
 			slog.Warn("invalid steering policy", "name", entry.Name, "err", err)
 
@@ -35,11 +36,12 @@ func populateFirewallPolicies(cfg *firewall.Config, loaded *Config, entries []po
 	return nil
 }
 
-func decodeFirewallPolicy(entry policyWire, iface string) (firewall.Policy, error) {
+func decodeFirewallPolicy(entry policyWire, wan config.IfMgrWANEntry) (firewall.Policy, error) {
 	policy := firewall.Policy{
 		Name:              entry.Name,
 		ConnectionID:      entry.ConnectionID,
-		ProviderInterface: iface,
+		ProviderInterface: wan.Iface,
+		WANFamilies:       policyWANFamilies(wan),
 		Protocol:          entry.Protocol,
 		SourcePort:        entry.SourcePort,
 		DestinationPort:   entry.DestinationPort,
@@ -67,4 +69,17 @@ func decodeFirewallPolicy(entry policyWire, iface string) (firewall.Policy, erro
 	}
 
 	return policy, nil
+}
+
+func policyWANFamilies(wan config.IfMgrWANEntry) []firewall.Family {
+	families := []firewall.Family{}
+	if wan.TranslationV4 != nil {
+		families = append(families, firewall.IPv4)
+	}
+
+	if wan.TranslationV6 != nil {
+		families = append(families, firewall.IPv6)
+	}
+
+	return families
 }

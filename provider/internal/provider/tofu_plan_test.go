@@ -256,8 +256,10 @@ func tofuEdits() map[string][]string {
 		"policyrenamed.json": {
 			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "att",`,
 			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "attfiber",`,
-			`"connection-id": "att",`,
-			`"connection-id": "attfiber",`,
+			`"name": "att",` + "\n" + `        "connection-id": "att",`,
+			`"name": "att",` + "\n" + `        "connection-id": "attfiber",`,
+			`"name": "att_v6",` + "\n" + `        "connection-id": "att",`,
+			`"name": "att_v6",` + "\n" + `        "connection-id": "attfiber",`,
 		},
 		"ruleadded.json": {
 			`{ "protocol": "tcp", "port": 22 },`,
@@ -276,8 +278,8 @@ func tofuEdits() map[string][]string {
 				`              { "external": "203.0.113.2", "internal": "192.0.2.2" }`,
 		},
 		"setchanged.json": {
-			`"destination-prefix": ["198.51.100.0/24", "2001:db8:100::/48"]`,
-			`"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25", "2001:db8:100::/48"]`,
+			`"destination-prefix": ["198.51.100.0/24"]`,
+			`"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25"]`,
 		},
 	}
 }

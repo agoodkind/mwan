@@ -52,9 +52,10 @@ inet mangle prerouting: filter/prerouting/mangle policy accept
   iifname "enmwanbr0" ip dscp 8 ct state new meta mark set 1
   iifname "enmwanbr0" ip6 dscp 8 ct state new meta mark set 1
   iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_att_v4 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
-  iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr 2001:db8:100::/48 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
+  iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_att_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
   ct state new ct mark != 0x00000000 meta mark set ct mark
   ct state established,related meta mark set ct mark
 inet mangle postrouting: filter/postrouting/mangle policy accept
   ct mark set meta mark
 inet mangle set mwan_policy_att_v4: ipv4_addr interval auto-merge
+inet mangle set mwan_policy_att_v6_v6: ipv6_addr interval auto-merge
