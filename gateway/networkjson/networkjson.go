@@ -904,9 +904,8 @@ func reservedProviderTables(tables []int) map[int]string {
 	}
 
 	for _, table := range tables {
-		// The kernel's own reservation is the true reason a table is off limits,
-		// so inventory redundantly listing it must not overwrite that label with
-		// a less accurate one.
+		// Report the kernel reservation when the network document also reserves
+		// the same table.
 		if _, alreadyReserved := reserved[table]; !alreadyReserved {
 			reserved[table] = "steering-group/reserved-tables"
 		}
