@@ -229,7 +229,7 @@ func (d *Daemon) Reconfigure(
 		return nil
 	}
 
-	rollbackErr := d.configureModules(context.WithoutCancel(ctx), previous)
+	rollbackErr := d.configureModules(ctx, previous)
 	if rollbackErr != nil {
 		d.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
 	}
@@ -756,6 +756,7 @@ func (d *Daemon) runLoop(
 			d.evaluateAlertsAll(tickCtx, tlog, d.clock.Now())
 
 		case <-d.reloadSignals:
+			// Reconfigured interface monitors use the daemon's context.
 			d.reloadDocument(ctx)
 
 		case <-d.reconcileReq:
