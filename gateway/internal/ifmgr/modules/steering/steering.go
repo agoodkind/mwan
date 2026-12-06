@@ -83,7 +83,8 @@ type Module struct {
 	)
 }
 
-// Reconfigure applies validated settings before the next reconcile pass.
+// Reconfigure validates the new steering settings. For example, changing
+// the internal interface from lan0 to lan1 restarts the link monitors.
 func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {

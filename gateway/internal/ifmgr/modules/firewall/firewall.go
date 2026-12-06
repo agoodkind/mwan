@@ -23,7 +23,8 @@ type Module struct {
 	refreshPending bool
 }
 
-// Reconfigure applies validated settings before the next reconcile pass.
+// Reconfigure validates a replacement firewall configuration before the
+// next reconcile. Disabling firewall ownership requires a daemon restart.
 func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
 	cfg, ok := settings.(firewall.Config)
 	if !ok {

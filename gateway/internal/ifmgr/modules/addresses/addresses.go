@@ -993,7 +993,8 @@ func familyV6(value *interfaceintent.IPv6) *interfaceintent.Family {
 
 func init() { ifmgr.Register(moduleName, New) }
 
-// EqualSettings excludes the DHCP client that startup supplies.
+// EqualSettings compares address settings without the function that starts
+// the DHCPv4 client. Go cannot compare non-nil function values for equality.
 func (cfg Config) EqualSettings(other ifmgr.ModuleConfig) bool {
 	current, ok := other.(Config)
 	if !ok {
