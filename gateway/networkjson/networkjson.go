@@ -904,8 +904,7 @@ func reservedProviderTables(tables []int) map[int]string {
 	}
 
 	for _, table := range tables {
-		// Report the kernel reservation when the network document also reserves
-		// the same table.
+		// Report a kernel reservation when WANCONFIG also reserves that table.
 		if _, alreadyReserved := reserved[table]; !alreadyReserved {
 			reserved[table] = "steering-group/reserved-tables"
 		}
