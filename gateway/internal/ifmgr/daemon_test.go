@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
+	internalclock "goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/tracing"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -90,6 +91,66 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 	case <-daemon.reconcileReq:
 	default:
 		t.Fatal("failed reload did not request reconciliation of the restored settings")
+	}
+}
+
+func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
+	t.Parallel()
+
+	const (
+		current   = reloadTestConfig("current")
+		next      = reloadTestConfig("next")
+		alertKind = "reload-field"
+	)
+	moduleName := current.ModuleConfigName()
+	module := &fakeModule{name: moduleName}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	alerts := NewAlertManager(logger, AlertConfig{})
+	daemon := &Daemon{
+		cfg:              DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+		log:              logger,
+		clock:            internalclock.Real{},
+		env:              &Env{Alerts: alerts},
+		modules:          []Module{module},
+		attemptedModules: []Module{module},
+		reconcileReq:     make(chan struct{}, 1),
+	}
+	apply := func() error { return nil }
+	if err := daemon.Reconfigure(
+		t.Context(),
+		ModuleConfigSet{moduleName: next},
+		apply,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if !alerts.Active(alertKind, moduleName) {
+		t.Fatal("successful reload did not report settings that require a restart")
+	}
+
+	applyFailed := func() error { return io.ErrClosedPipe }
+	if err := daemon.Reconfigure(
+		t.Context(),
+		ModuleConfigSet{moduleName: current},
+		applyFailed,
+	); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("reload error = %v, want %v", err, io.ErrClosedPipe)
+	}
+
+	if !alerts.Active(alertKind, moduleName) {
+		t.Fatal("failed reload cleared an active restart-required alert")
+	}
+
+	if err := daemon.Reconfigure(
+		t.Context(),
+		ModuleConfigSet{moduleName: current},
+		apply,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if alerts.Active(alertKind, moduleName) {
+		t.Fatal("successful reload did not clear a restart-required alert")
 	}
 }
 

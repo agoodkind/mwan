@@ -221,12 +221,14 @@ func (d *Daemon) Reconfigure(
 	apply func() error,
 ) error {
 	previous := maps.Clone(d.cfg.ModuleConfigs)
+	requested := maps.Clone(settings)
 	err := d.configureModules(ctx, settings)
 	if err == nil {
 		err = apply()
 	}
 
 	if err == nil {
+		d.reportReloadFields(ctx, requested)
 		return nil
 	}
 
@@ -548,27 +550,11 @@ func (d *Daemon) configureModules(ctx context.Context, settings ModuleConfigSet)
 		name := attempted.Name()
 		next := settings[name]
 		if equalModuleSettings(next, d.cfg.ModuleConfigs[name]) {
-			d.env.Alerts.ResolveContext(
-				ctx,
-				d.clock.Now(),
-				"reload-field",
-				name,
-				"module settings match running configuration",
-			)
 			continue
 		}
 
 		mod, supported := attempted.(ModuleReconfigure)
 		if !supported || !slices.Contains(d.modules, attempted) {
-			d.env.Alerts.NotifyContext(
-				ctx,
-				d.clock.Now(),
-				slog.LevelWarn,
-				"reload-field",
-				name,
-				"module settings require restart",
-				slog.String("field", name),
-			)
 			settings[name] = d.cfg.ModuleConfigs[name]
 			continue
 		}
@@ -582,6 +568,33 @@ func (d *Daemon) configureModules(ctx context.Context, settings ModuleConfigSet)
 	}
 
 	return nil
+}
+
+func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigSet) {
+	now := d.clock.Now()
+	for _, attempted := range d.attemptedModules {
+		name := attempted.Name()
+		if equalModuleSettings(requested[name], d.cfg.ModuleConfigs[name]) {
+			d.env.Alerts.ResolveContext(
+				ctx,
+				now,
+				"reload-field",
+				name,
+				"module settings match running configuration",
+			)
+			continue
+		}
+
+		d.env.Alerts.NotifyContext(
+			ctx,
+			now,
+			slog.LevelWarn,
+			"reload-field",
+			name,
+			"module settings require restart",
+			slog.String("field", name),
+		)
+	}
 }
 
 func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
