@@ -57,8 +57,8 @@ func TestIPv6AddressMappingsDecodeAndPublish(t *testing.T) {
 	}
 
 	gateway := wanconfig.Gateway{
-		InternalIface: loaded.InternalIface,
-		Connections:   cfg.IfMgr.Connections,
+		InternalInterfaces: loaded.InternalInterfaces,
+		Connections:        cfg.IfMgr.Connections,
 		Members: []wanconfig.Member{
 			{
 				Name:            "webpass",

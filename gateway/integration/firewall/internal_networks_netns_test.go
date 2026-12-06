@@ -88,6 +88,15 @@ func setupPolicyPacketNetwork(t *testing.T, run *testenv.BgpRuntimeRun) policyPa
 	}
 	testenv.WriteTunnelRuntimeSetting(t, "/proc/sys/net/ipv4/ip_forward", "1")
 	testenv.WriteTunnelRuntimeSetting(t, "/proc/sys/net/ipv6/conf/all/forwarding", "1")
+	for i, isp := range packetISPs {
+		testenv.WaitAutoconfigurationLinkLocal(t, isp.name)
+		testenv.WaitAutoconfigurationLinkLocal(t, packetLANs[i].name)
+		testenv.SetRuntimeNamespace(t, topology.providers[i])
+		testenv.WaitAutoconfigurationLinkLocal(t, "upstream")
+		testenv.SetRuntimeNamespace(t, topology.clients[i])
+		testenv.WaitAutoconfigurationLinkLocal(t, "client")
+		testenv.SetRuntimeNamespace(t, run.Gateway)
+	}
 	return topology
 }
 
@@ -142,10 +151,13 @@ func TestInternalInterfacesReturnTranslatedTraffic(t *testing.T) {
 		}
 		writePolicyPacketNetwork(t, run, nil)
 		daemon := run.Start(t, "two-internal-interfaces")
-		for i, lan := range packetLANs {
-			isp := packetISPs[i]
+		for i, isp := range packetISPs {
 			testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, isp.name, "ipv6", "ready", "ready", 10*time.Second)
 			testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, isp.name, "ipv4", "ready", "ready", 10*time.Second)
+			testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_steer", "ip6 saddr "+packetLANs[i].internal, 10*time.Second)
+		}
+		for i, lan := range packetLANs {
+			isp := packetISPs[i]
 			pair := nptpolicy.PrefixPair{ID: 1, Internal: netip.MustParsePrefix(lan.internal), External: netip.MustParsePrefix(isp.external)}
 			expected, err := nptpolicy.TranslateAddress(pair, netip.MustParseAddr(lan.client6), true)
 			if err != nil {
