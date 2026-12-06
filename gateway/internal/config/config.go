@@ -48,42 +48,6 @@ type IfMgrAlertsSection struct {
 	PerModule   map[string]string `toml:"per_module"`
 }
 
-// OPNsenseSection stores OPNsense API credentials, endpoint, and BGP peer settings.
-// OPNsense is a BGP peer. This process does not control its speaker. Its BGP
-// settings invert the agent settings: a different router-id and a different
-// neighbor list.
-type OPNsenseSection struct {
-	URL                string      `toml:"url"`
-	APIKey             string      `toml:"api_key"`
-	APISecret          string      `toml:"api_secret"`
-	Insecure           bool        `toml:"insecure"`
-	NPTv6HairpinAlias  string      `toml:"nptv6_hairpin_alias"`
-	NPTv6HairpinCAFile string      `toml:"nptv6_hairpin_ca_file"`
-	GatewayNames       []string    `toml:"gateway_names"`
-	BGP                OPNsenseBGP `toml:"bgp"`
-
-	// SSHUser is the SSH login on OPNsense. OPNsense disables root SSH by
-	// default and ships with an admin user that has wheel + NOPASSWD sudo.
-	// Defaults to "agoodkind". OPNsense operations that need root are
-	// wrapped with "sudo" automatically.
-	SSHUser string `toml:"ssh_user"`
-}
-
-// OPNsenseBGP is the BGP configuration written to OPNsense through its API.
-type OPNsenseBGP struct {
-	RouterID         string                `toml:"router_id"`
-	Neighbors        []OPNsenseBGPNeighbor `toml:"neighbors"`
-	FirewallSourceV4 string                `toml:"firewall_source_v4"` // e.g. "10.250.250.0/29"
-	FirewallSourceV6 string                `toml:"firewall_source_v6"` // e.g. "3d06:bad:b01:201::/64"
-}
-
-// OPNsenseBGPNeighbor is a BGP peer from OPNsense's perspective.
-type OPNsenseBGPNeighbor struct {
-	Address     string `toml:"address"`
-	Description string `toml:"description"`
-	Preference  string `toml:"preference"` // "primary" or "backup"
-}
-
 // BGPSection stores embedded GoBGP speaker configuration.
 type BGPSection struct {
 	Enabled  bool   `toml:"enabled"`
@@ -128,7 +92,7 @@ func (r BGPForwardingReadiness) ReadTimeout() time.Duration {
 // BGPGracefulRestart configures BGP Graceful Restart (RFC 4724) on the
 // embedded GoBGP speaker. When Enabled is true, the speaker negotiates
 // the GR capability with each peer. Planned restarts of mwan-agent then
-// leave the helper (OPNsense FRR) without an immediate route withdrawal.
+// let the downstream router keep the routes during a session restart.
 //
 // RestartTime is advertised to the helper as the maximum number of seconds
 // the helper should keep our routes after the BGP session drops.
@@ -168,7 +132,6 @@ type Config struct {
 
 	Agent     AgentSection     `toml:"agent"`
 	BGP       BGPSection       `toml:"bgp"`
-	OPNsense  OPNsenseSection  `toml:"opnsense"`
 	IfMgr     IfMgrSection     `toml:"ifmgr"`
 	Notify    NotifySection    `toml:"notify"`
 	Wanconfig WanconfigSection `toml:"wanconfig"`
@@ -239,7 +202,7 @@ func AgentDefaults() AgentSection {
 func defaultConfigBase() Config {
 	// Assign field-by-field instead of via a struct literal. The
 	// exhaustruct lint then does not require enumerating every zero-value
-	// sub-section (OPNsense, IfMgr, and their many nested sub-structs).
+	// sub-section of IfMgr.
 	var cfg Config
 	cfg.Email.MinLevel = "ERROR"
 	cfg.Email.Cooldown = "5m"
@@ -314,13 +277,9 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
-	// Environment variables override configured API secrets.
+	// SMTP2GO_API_KEY overrides the configured API key.
 	if value := strings.TrimSpace(os.Getenv("SMTP2GO_API_KEY")); value != "" {
 		cfg.Email.SMTP2GOAPIKey = value
-	}
-
-	if v := strings.TrimSpace(os.Getenv("OPNSENSE_API_SECRET")); v != "" {
-		cfg.OPNsense.APISecret = v
 	}
 
 	if cfg.IfMgr.NetworkdTimeoutSeconds <= 0 {

@@ -2,18 +2,13 @@ package commandline
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -51,23 +46,16 @@ import (
 
 const ifMgrWANRole = "wan"
 
-const (
-	defaultIfMgrReconcileInterval = 60 * time.Second
-	hairpinAliasRequestTimeout    = 5 * time.Second
-)
+const defaultIfMgrReconcileInterval = 60 * time.Second
 
 var errIfMgrRoleRequired = errors.New(
 	"ifmgr: role required (set [ifmgr].role in config or pass --role)",
 )
 
 var (
-	errUnsupportedHTTPTransport = errors.New("HTTP transport is")
-	errMissingCertificatePEM    = errors.New("no PEM block found in certificate file")
-	errRejectedCertificatePEM   = errors.New("certificate pool rejected PEM data")
-	errCertificateHasNoDNSName  = errors.New("certificate has no DNS SAN")
-	errIfMgrMultipleInterfaces  = errors.New("ifmgr: multi-iface not supported yet")
-	errIfMgrInterfaceRequired   = errors.New("ifmgr: no [ifmgr.iface.<name>] section found")
-	errWANFirewallPolicyAbsent  = errors.New("WAN firewall policy is absent")
+	errIfMgrMultipleInterfaces = errors.New("ifmgr: multi-iface not supported yet")
+	errIfMgrInterfaceRequired  = errors.New("ifmgr: no [ifmgr.iface.<name>] section found")
+	errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
 )
 
 func runIfMgrPath(
@@ -134,11 +122,7 @@ func RunIfMgr(
 	)
 
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	var aliasSync sync.WaitGroup
-	defer func() {
-		cancel()
-		aliasSync.Wait()
-	}()
+	defer cancel()
 
 	daemon, daemonConfig, rejections, err := prepareIfMgrDaemon(
 		ctx,
@@ -147,7 +131,6 @@ func RunIfMgr(
 		logger,
 		runID,
 		startDHCPv4,
-		&aliasSync,
 	)
 	if err != nil {
 		return err
@@ -163,7 +146,6 @@ func prepareIfMgrDaemon(
 	logger *slog.Logger,
 	runID string,
 	startDHCPv4 addresses.DHCPv4Starter,
-	aliasSync *sync.WaitGroup,
 ) (*ifmgr.Daemon, ifmgr.DaemonConfig, []networkjson.Rejection, error) {
 	if role == ifMgrWANRole {
 		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
@@ -209,28 +191,6 @@ func prepareIfMgrDaemon(
 	rejections, err := writeInterfaceConfig(ctx, logger, loaded)
 	if err != nil {
 		return nil, ifmgr.DaemonConfig{}, nil, err
-	}
-
-	if role == ifMgrWANRole && cfg.OPNsense.NPTv6HairpinAlias != "" {
-		base, ok := http.DefaultTransport.(*http.Transport)
-		if !ok {
-			logger.ErrorContext(
-				ctx,
-				"npt: unsupported HTTP transport",
-				"err",
-				fmt.Errorf("%w %T", errUnsupportedHTTPTransport, http.DefaultTransport),
-			)
-		} else {
-			startNPTv6HairpinAlias(
-				ctx,
-				logger,
-				cfg.OPNsense,
-				dcfg.LiveState,
-				aliasSync,
-				base,
-				hairpinAliasInterval,
-			)
-		}
 	}
 
 	return daemon, dcfg, rejections, nil
@@ -287,72 +247,6 @@ func runIfMgrService(
 	logShutdownReason(ctx, logger)
 
 	return nil
-}
-
-func startNPTv6HairpinAlias(
-	ctx context.Context,
-	log *slog.Logger,
-	cfg config.OPNsenseSection,
-	state *wanstate.Store,
-	aliasSync *sync.WaitGroup,
-	base *http.Transport,
-	interval time.Duration,
-) {
-	certificate, err := os.ReadFile(cfg.NPTv6HairpinCAFile)
-	if err != nil {
-		log.ErrorContext(ctx, "npt: read OPNsense certificate failed", "err", err)
-
-		return
-	}
-
-	roots := x509.NewCertPool()
-	block, _ := pem.Decode(certificate)
-	if block == nil {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate configuration invalid",
-			"err",
-			errMissingCertificatePEM,
-		)
-
-		return
-	}
-
-	if !roots.AppendCertsFromPEM(certificate) {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate configuration invalid",
-			"err",
-			errRejectedCertificatePEM,
-		)
-
-		return
-	}
-
-	parsed, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		log.ErrorContext(ctx, "npt: parse OPNsense certificate failed", "err", err)
-
-		return
-	}
-
-	if len(parsed.DNSNames) == 0 {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate has no DNS name",
-			"err",
-			errCertificateHasNoDNSName,
-		)
-
-		return
-	}
-
-	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: parsed.DNSNames[0]}
-	client := &http.Client{Transport: transport, Timeout: hairpinAliasRequestTimeout}
-	aliasSync.Go(func() {
-		syncNPTv6HairpinAlias(ctx, client, cfg, state, interval)
-	})
 }
 
 func ifMgrRole(cfg *config.Config, flags commandopts.Ifmgr) (string, error) {
