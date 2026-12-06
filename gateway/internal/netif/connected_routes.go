@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -57,8 +58,24 @@ func listIPv6Routes(
 	connected := make(map[netip.Prefix]CurrentRoute)
 
 	for _, route := range main {
-		if route.Dev != iface || len(route.NextHops) > 1 ||
-			route.Type != unix.RTN_UNICAST || (onLinkOnly && route.Via != "") {
+		if route.Type != unix.RTN_UNICAST {
+			continue
+		}
+
+		if len(route.NextHops) > 1 {
+			hop := slices.IndexFunc(
+				route.NextHops,
+				func(hop RouteNextHop) bool {
+					return hop.Dev == iface
+				},
+			)
+			if onLinkOnly || hop < 0 {
+				continue
+			}
+
+			route.Dev = iface
+			route.Via = route.NextHops[hop].Via
+		} else if route.Dev != iface || (onLinkOnly && route.Via != "") {
 			continue
 		}
 
