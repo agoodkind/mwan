@@ -201,9 +201,10 @@ func compilePolicies(config Config) ([]Rule, []Set) {
 
 func (policy Policy) destinationSet(family Family) Set {
 	set := Set{
-		Table:   mangleTable(),
-		Name:    policySetPrefix + policy.Name + "_v6",
-		KeyType: "ipv6_addr",
+		Table:    mangleTable(),
+		Name:     policySetPrefix + policy.Name + "_v6",
+		KeyType:  "ipv6_addr",
+		Elements: nil,
 	}
 	if family == IPv4 {
 		set.Name = policySetPrefix + policy.Name + "_v4"

@@ -38,13 +38,15 @@ func populateFirewallPolicies(cfg *firewall.Config, loaded *Config, entries []po
 
 func decodeFirewallPolicy(entry policyWire, wan config.IfMgrWANEntry) (firewall.Policy, error) {
 	policy := firewall.Policy{
-		Name:              entry.Name,
-		ConnectionID:      entry.ConnectionID,
-		ProviderInterface: wan.Iface,
-		WANFamilies:       policyWANFamilies(wan),
-		Protocol:          entry.Protocol,
-		SourcePort:        entry.SourcePort,
-		DestinationPort:   entry.DestinationPort,
+		Name:                entry.Name,
+		ConnectionID:        entry.ConnectionID,
+		ProviderInterface:   wan.Iface,
+		WANFamilies:         policyWANFamilies(wan),
+		Protocol:            entry.Protocol,
+		SourceAddresses:     nil,
+		SourcePort:          entry.SourcePort,
+		DestinationPort:     entry.DestinationPort,
+		DestinationPrefixes: nil,
 	}
 	for _, value := range entry.SourceAddresses {
 		address, err := netip.ParseAddr(value)
