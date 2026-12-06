@@ -343,6 +343,7 @@ func writeForwardingWANNetwork(
 	); err != nil {
 		t.Fatal(err)
 	}
+	delete(steeringGroup, "policy")
 	steeringGroup["health"] = json.RawMessage(`{"probe-timeout":100}`)
 	var routes map[string]json.RawMessage
 	if err := json.Unmarshal(steeringGroup["routes"], &routes); err != nil {

@@ -83,6 +83,8 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	if err := json.Unmarshal(interfaces["interface"], &entries); err != nil {
 		t.Fatal(err)
 	}
+	removeRuntimeSteeringPolicies(t, interfaces)
+
 	var retained []map[string]json.RawMessage
 	for _, entry := range entries {
 		if string(entry["goodkind-mwan-steering:owner"]) == `"mwan"` {
@@ -122,6 +124,25 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func removeRuntimeSteeringPolicies(t *testing.T, interfaces map[string]json.RawMessage) {
+	t.Helper()
+
+	const group = "goodkind-mwan-steering:steering-group"
+	var steering map[string]json.RawMessage
+	if err := json.Unmarshal(interfaces[group], &steering); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(steering, "policy")
+
+	encoded, err := json.Marshal(steering)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interfaces[group] = encoded
 }
 
 // Read the ownership journal after the kernel update. The daemon saves the journal last.
