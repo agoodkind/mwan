@@ -19,6 +19,11 @@ var (
 type Family string
 
 const (
+	protocolTCP = "tcp"
+	protocolUDP = "udp"
+)
+
+const (
 	// IPv4 selects the IPv4 header.
 	IPv4 Family = "ipv4"
 	// IPv6 selects the IPv6 header.
@@ -122,7 +127,7 @@ func (c BaselineConfig) Validate() error {
 	}
 
 	for _, service := range c.ManagementServices {
-		if service.Protocol != "tcp" && service.Protocol != "udp" || service.Port == 0 {
+		if service.Protocol != protocolTCP && service.Protocol != protocolUDP || service.Port == 0 {
 			return fmt.Errorf(
 				"invalid management service %q port %d",
 				service.Protocol,
@@ -196,7 +201,7 @@ func (c Config) Validate() error {
 	}
 
 	for _, service := range c.ManagementServices {
-		if service.Protocol != "tcp" && service.Protocol != "udp" {
+		if service.Protocol != protocolTCP && service.Protocol != protocolUDP {
 			return fmt.Errorf("management service protocol %q is not TCP or UDP", service.Protocol)
 		}
 
@@ -403,7 +408,8 @@ func validatePermit(permit TransportPermit) error {
 		return fmt.Errorf("local permit destination has the wrong family")
 	}
 
-	if permit.Protocol != "tcp" && permit.Protocol != "udp" && permit.Protocol != "icmp" &&
+	if permit.Protocol != protocolTCP && permit.Protocol != protocolUDP &&
+		permit.Protocol != "icmp" &&
 		permit.Protocol != "icmpv6" &&
 		permit.Protocol != "gre" &&
 		permit.Protocol != "ipip" &&
@@ -415,7 +421,7 @@ func validatePermit(permit TransportPermit) error {
 		return fmt.Errorf("local permit protocol %s requires the IPv4 family", permit.Protocol)
 	}
 
-	if (permit.Protocol != "tcp" && permit.Protocol != "udp") &&
+	if (permit.Protocol != protocolTCP && permit.Protocol != protocolUDP) &&
 		(permit.SourcePort != 0 || permit.DestinationPort != 0) {
 		return fmt.Errorf("local permit %s cannot use ports", permit.Protocol)
 	}
