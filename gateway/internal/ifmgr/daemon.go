@@ -21,10 +21,10 @@ import (
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
-// Daemon runs the modules for one gateway role.
+// Daemon runs modules for one gateway role.
 //
-// For example, if wan1 loses its link, the WAN daemon passes the kernel
-// event to each module.
+// When wan1 loses its link, mwan ifmgr passes a kernel event to each
+// module in its WAN role.
 type Daemon struct {
 	cfg              DaemonConfig
 	log              *slog.Logger
@@ -45,9 +45,9 @@ type Daemon struct {
 	forwardingState forwardingready.State
 }
 
-// DaemonConfig supplies the links to monitor and the interval between checks.
-// For example, if the network document lists wan0 and wan1, the daemon
-// monitors both links. TOML sets the interval for periodic reconciliation.
+// DaemonConfig supplies links to monitor and a reconciliation interval.
+// For example, listing wan0 and wan1 in WANCONFIG makes mwan ifmgr monitor
+// both links. TOML sets how often mwan ifmgr reconciles.
 type DaemonConfig struct {
 	Role              string
 	Connections       []interfaceintent.Connection
@@ -221,9 +221,9 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 	return reflect.DeepEqual(next, current)
 }
 
-// Run starts the gateway modules and monitors their configured links.
-// On shutdown, the addresses module stops the DHCPv4 clients it started
-// for the active WAN connections.
+// Run starts gateway modules and monitors their configured links.
+// On shutdown, mwan's addresses module stops its DHCPv4 clients for
+// active WAN connections.
 func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	d.attemptedModules = nil
