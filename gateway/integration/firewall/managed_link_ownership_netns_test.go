@@ -196,12 +196,11 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	); got.Attrs().Index != vlanIndex {
 		t.Fatalf("restart recreated VLAN: index %d, want %d", got.Attrs().Index, vlanIndex)
 	}
-	testenv.KillOwnedRuntimeDaemon(t, second)
+	pid := second.Command.Process.Pid
+	testenv.WaitStaticRuntimeLog(t, second, "ifmgr: entering main loop")
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, true)
-	third := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-third")
-	defer testenv.KillOwnedRuntimeDaemon(t, third)
-	testenv.WaitRuntimeTable(t, third, "inet", "filter", 10*time.Second)
-	testenv.WaitOwnedRuntimeAbsent(t, third, "owned398", 10*time.Second)
+	reloadRuntimeNetwork(t, second)
+	testenv.WaitOwnedRuntimeAbsent(t, second, "owned398", 10*time.Second)
 	for _, name := range []string{
 		"owned-br",
 		"owned397",
@@ -225,8 +224,8 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	)
 	defer latePeer.Namespace.Close()
 	testenv.SetRuntimeNamespace(t, gateway)
-	lateParent := testenv.WaitOwnedRuntimeLink(t, third, "latephys0", 10*time.Second)
-	lateVLAN := testenv.WaitOwnedRuntimeLink(t, third, "late397", 10*time.Second)
+	lateParent := testenv.WaitOwnedRuntimeLink(t, second, "latephys0", 10*time.Second)
+	lateVLAN := testenv.WaitOwnedRuntimeLink(t, second, "late397", 10*time.Second)
 	if lateVLAN.Attrs().ParentIndex != lateParent.Attrs().Index {
 		t.Fatalf(
 			"late VLAN parent index %d, want %d",
@@ -234,14 +233,16 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 			lateParent.Attrs().Index,
 		)
 	}
-	testenv.KillOwnedRuntimeDaemon(t, third)
+	testenv.WriteOwnedRuntimeNetwork(t, networkDir, true, true)
+	reloadRuntimeNetwork(t, second)
+	testenv.WaitOwnedRuntimeLink(t, second, "owned398", 10*time.Second)
+
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, false)
-	fourth := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-fourth")
-	defer testenv.KillOwnedRuntimeDaemon(t, fourth)
-	testenv.WaitRuntimeTable(t, fourth, "inet", "filter", 10*time.Second)
-	for _, name := range []string{"owned-br", "owned397", "late397"} {
-		testenv.WaitOwnedRuntimeAbsent(t, fourth, name, 10*time.Second)
+	reloadRuntimeNetwork(t, second)
+	for _, name := range []string{"owned-br", "owned397", "owned398", "late397"} {
+		testenv.WaitOwnedRuntimeAbsent(t, second, name, 10*time.Second)
 	}
+	assertRuntimeDaemonPID(t, second, pid)
 	for _, name := range []string{"ownphys0", "latephys0", "foreign-br", "enmgmt0", "enmwanbr0"} {
 		if _, err := netlink.LinkByName(name); err != nil {
 			t.Fatalf("removing final owned link changed %s: %v", name, err)

@@ -135,9 +135,9 @@ tcp_addr = "127.0.0.1:0"
 	retargeted := `{"name":"service-a","internal":"` + mappingRetarget +
 		`","external-host":"::101","direction":"both","delivery":"routed"},` + outboundOnly
 	writeMappingPacketNetwork(t, run, retargeted)
-	reloadMappingPacketNetwork(t, daemon)
+	reloadRuntimeNetwork(t, daemon)
 	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, "dnat to "+mappingRetarget, 10*time.Second)
-	assertMappingDaemonPID(t, daemon, daemonPID)
+	assertRuntimeDaemonPID(t, daemon, daemonPID)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, mappingPublicB)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, mappingInternalA)
 	testenv.WaitBGPRuntime(t, daemon, run.Read, "readiness of the retargeted mapping", 10*time.Second, func() bool {
@@ -152,7 +152,7 @@ tcp_addr = "127.0.0.1:0"
 
 	assertInvalidMappingReload(t, run, daemon, daemonPID, retargeted)
 	writeMappingPacketNetwork(t, run, "")
-	reloadMappingPacketNetwork(t, daemon)
+	reloadRuntimeNetwork(t, daemon)
 	pair := nptpolicy.PrefixPair{
 		ID:       1,
 		Internal: netip.MustParsePrefix(mappingInternal),
@@ -172,7 +172,7 @@ tcp_addr = "127.0.0.1:0"
 			`"alert_kind":"network_reload"`, `"resolved":true`,
 		})
 	})
-	assertMappingDaemonPID(t, daemon, daemonPID)
+	assertRuntimeDaemonPID(t, daemon, daemonPID)
 	testenv.WaitStaticRuntimeAddress(t, daemon, mappingWAN, mappingPrefixOne+"/128", false)
 	testenv.WaitStaticRuntimeAddress(t, daemon, mappingWAN, mappingWANLocal+"/128", true)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "ip6 daddr "+mappingPrefixOne+" ")
@@ -185,14 +185,14 @@ tcp_addr = "127.0.0.1:0"
 	assertUnrelatedMappingNAT(t, unrelatedRules)
 }
 
-func reloadMappingPacketNetwork(t *testing.T, daemon *testenv.RuntimeDaemon) {
+func reloadRuntimeNetwork(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
 	if err := daemon.Command.Process.Signal(unix.SIGHUP); err != nil {
 		t.Fatalf("send SIGHUP to mwan ifmgr: %v", err)
 	}
 }
 
-func assertMappingDaemonPID(t *testing.T, daemon *testenv.RuntimeDaemon, want int) {
+func assertRuntimeDaemonPID(t *testing.T, daemon *testenv.RuntimeDaemon, want int) {
 	t.Helper()
 	testenv.AssertRuntimeDaemonRunning(t, daemon)
 	if got := daemon.Command.Process.Pid; got != want {
@@ -206,13 +206,13 @@ func assertInvalidMappingReload(t *testing.T, run *testenv.BgpRuntimeRun, daemon
 	rules := readMappingRules(t)
 	invalid := strings.Replace(mappings, `"direction":"both"`, `"direction":"`+invalidDirection+`"`, 1)
 	writeMappingPacketNetwork(t, run, invalid)
-	reloadMappingPacketNetwork(t, daemon)
+	reloadRuntimeNetwork(t, daemon)
 	testenv.WaitBGPRuntime(t, daemon, run.Read, "network reload alert for the invalid mapping direction", 10*time.Second, func() bool {
 		return testenv.MappedRuntimeHasLine(testenv.RuntimeDaemonLog(t, daemon), []string{
 			`"alert_kind":"network_reload"`, invalidDirection,
 		})
 	})
-	assertMappingDaemonPID(t, daemon, pid)
+	assertRuntimeDaemonPID(t, daemon, pid)
 	if got := readMappingRules(t); got != rules {
 		t.Fatalf("invalid reload changed IPv6 NPT rules:\ngot:\n%s\nwant:\n%s", got, rules)
 	}
