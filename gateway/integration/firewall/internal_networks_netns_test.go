@@ -132,8 +132,8 @@ func TestInternalInterfacesReturnTranslatedTraffic(t *testing.T) {
 	testenv.RunBGPRuntimeIsolated(t, func(t *testing.T, run *testenv.BgpRuntimeRun) {
 		topology := setupPolicyPacketNetwork(t, run)
 		// Send requests from lan-a to isp-a and from lan-b to isp-b. Select
-		// each provider table by destination. The daemon installs the return
-		// routes and firewall rules that the replies use.
+		// each provider table by destination. Mwan installs return routes
+		// and firewall rules for replies.
 		for _, isp := range packetISPs {
 			for _, destination := range []string{isp.peer4 + "/32", isp.peer6 + "/128"} {
 				_, network, err := net.ParseCIDR(destination)
