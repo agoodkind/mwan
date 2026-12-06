@@ -97,6 +97,7 @@ func (module *Module) reconcileLegacyMappings(
 		Enabled:       nil,
 		Forwarding:    nil,
 		Addresses:     addresses,
+		DHCP:          nil,
 		Gateway:       netip.Addr{},
 		RouteMetric:   nil,
 		Routes:        nil,
