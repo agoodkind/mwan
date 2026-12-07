@@ -248,6 +248,11 @@ func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resul
 				)
 			}
 
+			// Masquerade selects a source from current interface addresses.
+			if decoded.Op == opMasquerade {
+				continue
+			}
+
 			address := record.Prefix.Addr()
 			if decoded.Match.Contains(address) || decoded.ToAddr == address ||
 				decoded.ToPfx.Contains(address) {

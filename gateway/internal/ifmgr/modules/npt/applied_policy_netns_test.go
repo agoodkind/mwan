@@ -15,6 +15,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -355,5 +356,65 @@ func TestNPTPreparedFailureWithdrawsPolicy(t *testing.T) {
 	if rules != runNFT(t, "list", "table", "ip6", NATTableName) ||
 		!bytes.Equal(kernel, policyMapBytes(t, fixture.wan)) {
 		t.Fatal("failed local-address preparation changed the kernel policy")
+	}
+}
+
+func TestNPTReconfigureToMasqueradeReleasesMappedAddress(t *testing.T) {
+	fixture := newPolicyKernelFixture(t)
+	module := fixture.module
+	edge := netip.MustParsePrefix("2001:db8:1::1/128")
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+		t.Fatal(err)
+	}
+
+	ordinary, err := netlink.ParseAddr("2001:db8:2::2/64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary.Flags = unix.IFA_F_NODAD
+	if err := netlink.AddrAdd(fixture.wan, ordinary); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := module.cfg
+	settings.WANs = slices.Clone(settings.WANs)
+	settings.WANs[0].Translation = &config.IPv6Translation{
+		Mode: config.TranslationMasquerade,
+		NPT:  nil,
+	}
+	if err := module.Reconfigure(fixture.ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatalf("reconcile after switching to masquerade: %v", err)
+	}
+
+	assigned, err := netlink.AddrList(fixture.wan, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(
+		assigned,
+		func(address netlink.Addr) bool { return address.IP.Equal(edge.Addr().AsSlice()) },
+	) {
+		t.Fatalf("masquerade still owns mapped address %s", edge)
+	}
+	if !slices.ContainsFunc(
+		assigned,
+		func(address netlink.Addr) bool { return address.IP.Equal(ordinary.IP) },
+	) {
+		t.Fatalf("release removed ordinary WAN address %s", ordinary)
+	}
+	if records := module.Env.NPTAddresses.Recorded(); len(records) != 0 {
+		t.Fatalf("released address remains in journal: %v", records)
+	}
+
+	rendered, err := RenderTable(fixture.ctx, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`oif "policywan" ip6 saddr ::/0 masquerade`}
+	if !slices.Equal(rendered.Postrouting, want) {
+		t.Fatalf("postrouting rules = %v, want %v", rendered.Postrouting, want)
 	}
 }
