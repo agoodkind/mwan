@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/netif"
@@ -78,6 +82,13 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 	}
 	typed.Log = slog.Default()
 	typed.readHealth = func(string) (netif.HealthStates, error) { return health, nil }
+	typed.readConnected = func(
+		context.Context,
+		*slog.Logger,
+		string,
+	) (map[netip.Prefix]netif.CurrentRoute, error) {
+		return nil, nil
+	}
 	applier := &fakeApplier{calls: 0, last: nil, err: nil}
 	typed.apply = applier
 
@@ -123,6 +134,68 @@ func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 
 	if assignments != 3 {
 		t.Fatalf("assignment count = %d, want 3", assignments)
+	}
+}
+
+func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	module, applier := newTestModule(t, cfg, netif.HealthStates{})
+	prefix := netip.MustParsePrefix("2001:db8:42::/64")
+	connected := map[netip.Prefix]netif.CurrentRoute{prefix: {}}
+	module.readConnected = func(
+		_ context.Context,
+		_ *slog.Logger,
+		iface string,
+	) (map[netip.Prefix]netif.CurrentRoute, error) {
+		if iface != cfg.InternalIface {
+			t.Fatalf("read connected routes on %q, want %q", iface, cfg.InternalIface)
+		}
+
+		return connected, nil
+	}
+
+	ctx := t.Context()
+	log := slog.Default()
+	event := netif.Event{
+		Kind:    netif.EvRouteAdded,
+		Family:  "inet6",
+		Iface:   cfg.InternalIface,
+		Dest:    prefix.String(),
+		TableID: unix.RT_TABLE_MAIN,
+	}
+	module.onMonitorEvent(ctx, log, event)
+
+	assignmentIndex := slices.IndexFunc(
+		applier.last,
+		func(rule steerRule) bool {
+			return rule.Source == prefix && rule.DropIface == ""
+		},
+	)
+	if assignmentIndex == -1 {
+		t.Fatalf("missing IPv6 assignment for %s", prefix)
+	}
+
+	assignment := applier.last[assignmentIndex]
+	if assignment.IifName != cfg.InternalIface {
+		t.Fatalf(
+			"assignment for %s matches ingress %q, want %q",
+			prefix,
+			assignment.IifName,
+			cfg.InternalIface,
+		)
+	}
+
+	delete(connected, prefix)
+	event.Kind = netif.EvRouteDeleted
+	module.onMonitorEvent(ctx, log, event)
+
+	if slices.ContainsFunc(
+		applier.last,
+		func(rule steerRule) bool { return rule.Source == prefix },
+	) {
+		t.Fatalf("IPv6 assignment for %s remained after route deletion", prefix)
 	}
 }
 
@@ -301,7 +374,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 		},
 	}
 	store.SetTranslation(translations)
-	rules := m.desiredRules(netif.HealthStates{})
+	rules := m.desiredRules(netif.HealthStates{}, nil)
 	v6Assignments := 0
 
 	for _, rule := range rules {
@@ -330,7 +403,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 	store.SetTranslation(translations)
 
-	rules = m.desiredRules(netif.HealthStates{})
+	rules = m.desiredRules(netif.HealthStates{}, nil)
 	for _, rule := range rules {
 		if rule.DropIface == "" && rule.Source.Addr().Is6() {
 			t.Fatalf("IPv6 readiness loss kept assignment: %v", rule)
