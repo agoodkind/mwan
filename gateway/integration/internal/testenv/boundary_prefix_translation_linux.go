@@ -26,6 +26,8 @@ const RuntimeIPv6LocalMapping = `"address-mapping":[{"name":"service","internal"
 func AssertRuntimeTranslationSettled(t *testing.T, daemon *RuntimeDaemon) {
 	t.Helper()
 	const reason = "NPT translation readiness changed"
+
+	WaitStaticRuntimeLog(t, daemon, reason)
 	before := strings.Count(RuntimeDaemonLog(t, daemon), reason)
 	time.Sleep(500 * time.Millisecond)
 	AssertRuntimeDaemonRunning(t, daemon)
