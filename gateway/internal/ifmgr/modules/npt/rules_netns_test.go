@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	renderedGuardLine  = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
-	renderedSNATLine   = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
-	renderedMwanbrLine = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
-	renderedDNATLine   = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
-	renderedExtraLine  = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:201::1`
+	renderedGuardLine     = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
+	renderedSNATLine      = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
+	renderedOutboundLine  = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
+	renderedDNATLine      = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
+	renderedExtraLine     = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:200::1`
+	renderedOutboundGuard = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 ct status dnat return`
 )
 
 func desiredForTest() desiredRules {
@@ -107,7 +108,12 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 				t,
 				renderFromKernel(t),
 				[]string{renderedDNATLine, renderedExtraLine},
-				[]string{renderedGuardLine, renderedSNATLine, renderedMwanbrLine},
+				[]string{
+					renderedGuardLine,
+					renderedSNATLine,
+					renderedOutboundGuard,
+					renderedOutboundLine,
+				},
 			)
 		},
 	)

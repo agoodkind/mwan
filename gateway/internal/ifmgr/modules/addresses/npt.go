@@ -178,12 +178,40 @@ func (module *Module) RetainDuringRecovery(record ifmgr.NPTEdgeRecord) bool {
 		now := module.clock.Now()
 
 		for _, prefix := range session.cachedLease.Prefixes {
-			if prefix.Prefix.Contains(record.Prefix.Addr()) && now.Before(prefix.ValidUntil) {
-				return true
+			bits := provider.IPv6.NPT.DelegatedPrefixBits()
+			if !now.Before(prefix.ValidUntil) || bits < prefix.Prefix.Bits() {
+				continue
 			}
+
+			external := netip.PrefixFrom(prefix.Prefix.Addr(), bits).Masked()
+
+			return retainsLocalMapping(
+				provider.IPv6.NPT.AddressMappings,
+				external,
+				record.Prefix.Addr(),
+			)
 		}
 
 		return false
+	}
+
+	return false
+}
+
+func retainsLocalMapping(
+	mappings []config.IPv6AddressMapping,
+	prefix netip.Prefix,
+	address netip.Addr,
+) bool {
+	for _, mapping := range mappings {
+		if mapping.Delivery != interfaceintent.DeliveryLocal {
+			continue
+		}
+
+		resolved, err := mapping.ResolveExternal(prefix)
+		if err == nil && resolved == address {
+			return true
+		}
 	}
 
 	return false

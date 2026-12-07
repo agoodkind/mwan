@@ -198,6 +198,13 @@ func PrepareRuntimeRelocationEdge(t *testing.T, original *RuntimeDaemon, root st
 						InternalPrefix: netip.MustParsePrefix("2001:db8:b01::/60"),
 						ExternalSource: config.PrefixConfigured,
 						ExternalPrefix: netip.MustParsePrefix("2001:db8:beef:a00::/60"),
+						AddressMappings: []config.IPv6AddressMapping{{
+							Name:         "service",
+							Internal:     netip.MustParseAddr(TunnelRuntimeClientV6),
+							ExternalHost: netip.MustParseAddr("::1"),
+							Direction:    config.AddressMappingBoth,
+							Delivery:     interfaceintent.DeliveryLocal,
+						}},
 					},
 				},
 			},

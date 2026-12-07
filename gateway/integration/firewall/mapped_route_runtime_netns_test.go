@@ -279,7 +279,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		"webpass",
 		"ietf-ip:ipv6",
 		json.RawMessage(
-			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:beef:200::/60"}}}`,
+			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:beef:200::/60",`+testenv.RuntimeIPv6LocalMapping+`}}}`,
 		),
 	)
 	legacyMappings := testenv.StartRuntimeDaemon(

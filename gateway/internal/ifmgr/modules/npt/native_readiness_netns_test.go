@@ -10,10 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -169,28 +167,6 @@ func TestNativeIPv6ReadinessIgnoresOtherWANPolicyError(t *testing.T) {
 		},
 	}
 	module, store, ctx := newNativeReadinessModule(t, []WAN{other})
-	t.Logf("initial NPT acquisition: %v", module.Reconcile(ctx, slog.Default()))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		acquired, err := netlink.AddrList(wan, netlink.FAMILY_V6)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ready := false
-		for _, address := range acquired {
-			if address.IP.String() == "2001:db8:1::1" &&
-				address.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 {
-				ready = true
-			}
-		}
-		if ready {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("NPT edge acquisition did not complete")
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 	if err := module.Reconcile(ctx, slog.Default()); err == nil ||
 		!strings.Contains(err.Error(), "internal interface") {
 		t.Fatalf("missing internal interface policy error = %v", err)
@@ -211,8 +187,6 @@ func newNativeReadinessModule(
 	cfg := Config{
 		InternalIface:  "absentlan",
 		InternalPrefix: "fd01:203:405::/48",
-		OpnsenseEdgeV6: "fd01:203:405::2",
-		MwanbrEdgeV6:   "fd01:203:405::3",
 		WANs: append(
 			[]WAN{
 				{

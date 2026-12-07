@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/google/nftables"
@@ -56,6 +57,37 @@ func (table RenderedTable) HasInterface(iface string) bool {
 	}
 
 	return false
+}
+
+func (table RenderedTable) matchesMappingRules(iface string, desired desiredRules) bool {
+	if slices.Contains(
+		table.unrecognizedIfaces,
+		iface,
+	) || slices.Contains(table.unrecognizedIfaces, "") {
+		return false
+	}
+
+	return matchingInterfaceRules(table.Prerouting, desired.Prerouting, iface, "iif") &&
+		matchingInterfaceRules(table.Postrouting, desired.Postrouting, iface, "oif")
+}
+
+func matchingInterfaceRules(live []string, desired []natRule, iface, selector string) bool {
+	token := fmt.Sprintf(`%s %q`, selector, iface)
+	var actual, expected []string
+
+	for _, rule := range live {
+		if strings.HasPrefix(rule, token+" ") {
+			actual = append(actual, rule)
+		}
+	}
+
+	for _, rule := range desired {
+		if rule.Iface == iface {
+			expected = append(expected, formatRule(rule))
+		}
+	}
+
+	return slices.Equal(actual, expected)
 }
 
 type nftReadConn interface {

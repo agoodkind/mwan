@@ -259,6 +259,25 @@ func ipv6SteeringSources(input ruleInput, edgePrefix netip.Prefix) []netip.Prefi
 		}
 	}
 
+	for _, member := range input.Members {
+		policy := member.TranslationV6
+		if policy == nil || policy.NPT == nil {
+			continue
+		}
+
+		for _, mapping := range policy.NPT.AddressMappings {
+			if mapping.Direction == config.AddressMappingInbound ||
+				slices.ContainsFunc(
+					sources,
+					func(source netip.Prefix) bool { return source.Contains(mapping.Internal) },
+				) {
+				continue
+			}
+
+			sources = append(sources, netip.PrefixFrom(mapping.Internal, mapping.Internal.BitLen()))
+		}
+	}
+
 	return sources
 }
 

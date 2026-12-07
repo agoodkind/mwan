@@ -25,7 +25,23 @@
             "nptv6": {
               "internal-prefix": "2001:db8:b01::/60",
               "external-source": "configured",
-              "external-prefix": "2001:db8:beef:200::/60"
+              "external-prefix": "2001:db8:beef:200::/60",
+              "address-mapping": [
+                {
+                  "name": "service",
+                  "internal": "2001:db8:b01:fe::2",
+                  "external-host": "::1",
+                  "direction": "both",
+                  "delivery": "local"
+                },
+                {
+                  "name": "fixed-service",
+                  "internal": "2001:db8:b01:2::10",
+                  "external-address": "2001:db8:beef:200::102",
+                  "direction": "inbound",
+                  "delivery": "routed"
+                }
+              ]
             }
           }
         },
