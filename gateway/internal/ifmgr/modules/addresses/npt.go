@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/gateway/interfaceintent"
@@ -175,24 +176,34 @@ func (module *Module) RetainDuringRecovery(record ifmgr.NPTEdgeRecord) bool {
 			return false
 		}
 
-		now := module.clock.Now()
+		return retainsDelegatedMapping(
+			provider.IPv6.NPT,
+			session.cachedLease.Prefixes,
+			module.clock.Now(),
+			record.Prefix.Addr(),
+		)
+	}
 
-		for _, prefix := range session.cachedLease.Prefixes {
-			bits := provider.IPv6.NPT.DelegatedPrefixBits()
-			if !now.Before(prefix.ValidUntil) || bits < prefix.Prefix.Bits() {
-				continue
-			}
+	return false
+}
 
-			external := netip.PrefixFrom(prefix.Prefix.Addr(), bits).Masked()
+func retainsDelegatedMapping(
+	policy *config.NPTv6Translation,
+	prefixes []netif.DelegatedPrefix,
+	now time.Time,
+	address netip.Addr,
+) bool {
+	bits := policy.DelegatedPrefixBits()
 
-			return retainsLocalMapping(
-				provider.IPv6.NPT.AddressMappings,
-				external,
-				record.Prefix.Addr(),
-			)
+	for _, prefix := range prefixes {
+		if !now.Before(prefix.ValidUntil) || bits < prefix.Prefix.Bits() {
+			continue
 		}
 
-		return false
+		external := netip.PrefixFrom(prefix.Prefix.Addr(), bits).Masked()
+		if retainsLocalMapping(policy.AddressMappings, external, address) {
+			return true
+		}
 	}
 
 	return false
