@@ -77,6 +77,8 @@ type Constructor func(cfg ModuleConfig) (Module, error)
 //
 // Modules must check optional role capabilities before using them.
 type Env struct {
+	monitorDispatch chan func()
+
 	// Iface is the interface name the role manages. Modules that operate
 	// on multiple ifaces (future) will get a per-iface Env.
 	Iface string

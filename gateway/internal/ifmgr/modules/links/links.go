@@ -135,7 +135,7 @@ func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	}
 
 	sort.Strings(names)
-	ifmgr.StartIfaceMonitors(ctx, log, moduleName, names, env.Connections, module.onObservedEvent)
+	env.StartModuleMonitors(ctx, log, moduleName, names, env.Connections, module.onObservedEvent)
 
 	return nil
 }

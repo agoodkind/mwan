@@ -928,7 +928,7 @@ func init() { ifmgr.Register(moduleName, New) }
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)
 	m.stopMonitors = cancel
-	ifmgr.StartIfaceMonitors(
+	m.Env.StartModuleMonitors(
 		monitorCtx,
 		m.Log,
 		moduleName,

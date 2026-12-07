@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
@@ -97,6 +100,251 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 	default:
 		t.Fatal("failed reload did not request reconciliation of the restored settings")
 	}
+}
+
+type reloadMonitorTestModule struct {
+	reconfigurableModule
+	beforeConfigure func(ModuleConfig)
+}
+
+func (m *reloadMonitorTestModule) Reconfigure(ctx context.Context, settings ModuleConfig) error {
+	m.beforeConfigure(settings)
+	return m.reconfigurableModule.Reconfigure(ctx, settings)
+}
+
+func TestReconfigureDeliversMonitorEventsAfterApplyOrRollback(t *testing.T) {
+	t.Parallel()
+
+	const (
+		current = reloadTestConfig("current")
+		next    = reloadTestConfig("next")
+	)
+	for _, tc := range []struct {
+		name     string
+		applyErr error
+		want     reloadTestConfig
+	}{
+		{"apply succeeds", nil, next},
+		{"apply fails", io.ErrClosedPipe, current},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				synctest.Test(
+					t,
+					func(t *testing.T) {
+						testReloadMonitorEvents(t, current, next, tc.want, tc.applyErr)
+					},
+				)
+			},
+		)
+	}
+}
+
+func testReloadMonitorEvents(
+	t *testing.T,
+	current reloadTestConfig,
+	next reloadTestConfig,
+	want reloadTestConfig,
+	applyErr error,
+) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	moduleName := current.ModuleConfigName()
+	restoring := make(chan struct{})
+	finishRestore := make(chan struct{})
+	module := &reloadMonitorTestModule{
+		reconfigurableModule: reconfigurableModule{
+			fakeModule: fakeModule{name: moduleName},
+			settings:   current,
+		},
+		beforeConfigure: func(settings ModuleConfig) {
+			if settings == current {
+				close(restoring)
+				<-finishRestore
+			}
+		},
+	}
+	env := &Env{
+		Alerts:          NewAlertManager(logger, AlertConfig{}),
+		monitorDispatch: make(chan func(), 2),
+	}
+	daemon := &Daemon{
+		cfg: DaemonConfig{
+			ModuleConfigs:     ModuleConfigSet{moduleName: current},
+			ReconcileInterval: time.Hour,
+		},
+		log:              logger,
+		clock:            internalclock.Real{},
+		env:              env,
+		modules:          []Module{module},
+		attemptedModules: []Module{module},
+		reconcileReq:     make(chan struct{}, 1),
+	}
+	applying := make(chan ModuleConfig, 1)
+	finishApply := make(chan struct{})
+	reloadSignals := make(chan os.Signal, 1)
+	reloadResult := make(chan error, 1)
+	daemon.SetReloadHandler(
+		reloadSignals,
+		func(ctx context.Context) error {
+			err := daemon.Reconfigure(
+				ctx,
+				ModuleConfigSet{moduleName: next},
+				func() error {
+					applying <- module.settings
+					<-finishApply
+
+					return applyErr
+				},
+			)
+			reloadResult <- err
+
+			return err
+		},
+	)
+	loopResult := make(chan error, 1)
+	go func() {
+		monitor := &netif.Monitor{Events: make(chan netif.Event)}
+		loopResult <- daemon.runLoop(ctx, monitor, nil, nil, nil, nil, nil, "")
+	}()
+	reloadSignals <- syscall.SIGHUP
+	synctest.Wait()
+	select {
+	case got := <-applying:
+		if got != next {
+			t.Errorf("module settings during apply = %v, want %v", got, next)
+		}
+	default:
+		t.Fatal("reload did not enter apply")
+	}
+
+	type observation struct {
+		iface    string
+		settings ModuleConfig
+	}
+	observed := make(chan observation, 2)
+	handle := func(_ context.Context, _ *slog.Logger, event netif.Event) {
+		observed <- observation{iface: event.Iface, settings: module.settings}
+	}
+	const activeIface = "lan0"
+	staleCtx, cancelStale := context.WithCancel(ctx)
+	activeDone := make(chan struct{})
+	go func() {
+		defer close(activeDone)
+		env.dispatchMonitorEvent(
+			ctx,
+			logger,
+			netif.Event{Kind: netif.EvLinkUp, Iface: activeIface},
+			handle,
+		)
+	}()
+	go env.dispatchMonitorEvent(
+		staleCtx,
+		logger,
+		netif.Event{Kind: netif.EvLinkUp, Iface: "lan1"},
+		handle,
+	)
+	synctest.Wait()
+	cancelStale()
+	if len(observed) != 0 {
+		t.Error("a monitor callback ran while reload apply was pending")
+	}
+
+	select {
+	case <-activeDone:
+		t.Error("active monitor dispatch returned before its callback ran")
+	default:
+	}
+
+	close(finishApply)
+	if applyErr != nil {
+		synctest.Wait()
+		select {
+		case <-restoring:
+		default:
+			t.Error("failed reload did not start restoring module settings")
+		}
+
+		if len(observed) != 0 {
+			t.Error("a monitor callback ran while reload rollback was pending")
+		}
+
+		close(finishRestore)
+	}
+
+	synctest.Wait()
+	if err := <-reloadResult; !errors.Is(err, applyErr) {
+		t.Errorf("reload error = %v, want %v", err, applyErr)
+	}
+
+	if len(observed) != 1 {
+		t.Fatalf(
+			"monitor callback count after reload = %d, want one active callback",
+			len(observed),
+		)
+	}
+
+	if got := <-observed; got.iface != activeIface || got.settings != want {
+		t.Errorf(
+			"monitor callback = %+v, want interface %s with settings %v",
+			got,
+			activeIface,
+			want,
+		)
+	}
+
+	select {
+	case <-activeDone:
+	default:
+		t.Error("active monitor dispatch did not return after its callback ran")
+	}
+
+	cancel()
+	if err := <-loopResult; err != nil {
+		t.Fatalf("daemon loop stopped with an error: %v", err)
+	}
+}
+
+func TestMonitorDispatchReturnsHandlerPanicToCaller(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			env := &Env{monitorDispatch: make(chan func())}
+			panicValue := errors.New("monitor handler panic")
+			handle := func(context.Context, *slog.Logger, netif.Event) {
+				panic(panicValue)
+			}
+			result := make(chan error, 1)
+			go func() {
+				result <- env.dispatchMonitorEvent(ctx, slog.Default(), netif.Event{}, handle)
+			}()
+
+			synctest.Wait()
+			select {
+			case dispatch := <-env.monitorDispatch:
+				dispatch()
+			default:
+				t.Fatal("monitor handler did not queue for dispatch")
+			}
+
+			synctest.Wait()
+			select {
+			case got := <-result:
+				want := errMonitorCallbackPanic.Error() + ": " + panicValue.Error()
+				if !errors.Is(got, errMonitorCallbackPanic) || got.Error() != want {
+					t.Errorf("monitor dispatch returned %v, want %q", got, want)
+				}
+			default:
+				t.Error("monitor dispatch did not return the panic to its caller")
+			}
+		},
+	)
 }
 
 func TestReconfigureContinuesAfterRestoreFailure(t *testing.T) {

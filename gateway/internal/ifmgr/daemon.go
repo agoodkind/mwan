@@ -212,9 +212,9 @@ func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context
 	d.reload = handler
 }
 
-// Reconfigure applies settings to running modules. If a networkd write
-// fails, Reconfigure restores previous module settings and requests
-// reconciliation.
+// Reconfigure applies module settings from Run's reload handler.
+// If a networkd write fails, Reconfigure restores previous module settings
+// and requests reconciliation.
 func (d *Daemon) Reconfigure(
 	ctx context.Context,
 	settings ModuleConfigSet,
@@ -364,35 +364,7 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 		}
 	}
 
-	d.env = &Env{
-		Iface:                d.cfg.Iface,
-		Connections:          d.cfg.Connections,
-		Sysctl:               netif.NewProcSysctlRunner(d.log, false),
-		Log:                  d.log,
-		Alerts:               WrapNotifier(d.cfg.Notifier),
-		Monitor:              mon,
-		DHCP:                 dhcp.client,
-		DHCPRecoveryPending:  dhcp.cached,
-		RA:                   raClient,
-		RequestReconcile:     d.requestReconcile,
-		LiveState:            d.cfg.LiveState,
-		OwnedLinks:           nil,
-		OwnedAddresses:       nil,
-		NPTAddresses:         nil,
-		Delegations:          nil,
-		TunnelEndpointRoutes: nil,
-		PrepareLocalIPv6:     nil,
-		PrepareOwnedLink:     nil,
-		OwnedLinkUp:          &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
-		VerifyDHCPv4:         &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
-	}
-	if dhcp.client != nil {
-		d.env.VerifyDHCPv4.Set(func(iface string) {
-			if iface == d.cfg.Iface {
-				dhcp.client.VerifyLease()
-			}
-		})
-	}
+	d.setModuleEnvironment(mon, dhcp, raClient)
 
 	d.publishStartingPaths()
 	if err := d.initModules(ctx); err != nil {
@@ -543,6 +515,43 @@ func (d *Daemon) ForwardingReadiness() forwardingready.State {
 	defer d.mu.Unlock()
 
 	return d.forwardingState
+}
+
+func (d *Daemon) setModuleEnvironment(
+	mon *netif.Monitor,
+	dhcp dhcpStartup,
+	raClient *netif.RAClient,
+) {
+	d.env = &Env{
+		monitorDispatch:      make(chan func()),
+		Iface:                d.cfg.Iface,
+		Connections:          d.cfg.Connections,
+		Sysctl:               netif.NewProcSysctlRunner(d.log, false),
+		Log:                  d.log,
+		Alerts:               WrapNotifier(d.cfg.Notifier),
+		Monitor:              mon,
+		DHCP:                 dhcp.client,
+		DHCPRecoveryPending:  dhcp.cached,
+		RA:                   raClient,
+		RequestReconcile:     d.requestReconcile,
+		LiveState:            d.cfg.LiveState,
+		OwnedLinks:           nil,
+		OwnedAddresses:       nil,
+		NPTAddresses:         nil,
+		Delegations:          nil,
+		TunnelEndpointRoutes: nil,
+		PrepareLocalIPv6:     nil,
+		PrepareOwnedLink:     nil,
+		OwnedLinkUp:          &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
+		VerifyDHCPv4:         &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
+	}
+	if dhcp.client != nil {
+		d.env.VerifyDHCPv4.Set(func(iface string) {
+			if iface == d.cfg.Iface {
+				dhcp.client.VerifyLease()
+			}
+		})
+	}
 }
 
 func (d *Daemon) configureModules(
@@ -786,6 +795,9 @@ func (d *Daemon) runLoop(
 			// Use daemon context for replacement link monitors so those
 			// monitors continue running after reload.
 			d.reloadDocument(ctx)
+
+		case dispatch := <-d.env.monitorDispatch:
+			dispatch()
 
 		case <-d.reconcileReq:
 			reqCtx := tracing.WithOperation(ctx, "requested_reconcile")
