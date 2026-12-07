@@ -40,8 +40,8 @@ func TestMonitorRebindsConfiguredLinkAfterRenameAndRecreation(t *testing.T) {
 			},
 		},
 	)
-	if monitor.watchedIndex() != link.Attrs().Index {
-		t.Fatalf("initial index = %d, want %d", monitor.watchedIndex(), link.Attrs().Index)
+	if monitor.IfIndex() != link.Attrs().Index {
+		t.Fatalf("initial index = %d, want %d", monitor.IfIndex(), link.Attrs().Index)
 	}
 	if err := netlink.LinkSetName(link, "obs-renamed"); err != nil {
 		t.Fatal(err)
@@ -186,8 +186,8 @@ func TestMonitorRebindsPhysicalLinkAfterIndexReuse(t *testing.T) {
 				t.Fatalf("unrelated link attributed to configured connection: %+v", event)
 			}
 		case <-unrelatedDeadline.C:
-			if monitor.watchedIndex() != 0 {
-				t.Fatalf("unrelated link bound at index %d", monitor.watchedIndex())
+			if monitor.IfIndex() != 0 {
+				t.Fatalf("unrelated link bound at index %d", monitor.IfIndex())
 			}
 			watchingUnrelated = false
 		}
@@ -454,8 +454,8 @@ func TestMonitorRebindsTypedBridgeAfterRename(t *testing.T) {
 			return snapshot.IfIndex == 0
 		},
 	)
-	if monitor.watchedIndex() != 0 {
-		t.Fatalf("renamed bridge remains bound at index %d", monitor.watchedIndex())
+	if monitor.IfIndex() != 0 {
+		t.Fatalf("renamed bridge remains bound at index %d", monitor.IfIndex())
 	}
 	addObservedAddress(t, old, "192.0.2.86/32")
 	_, oldDestination, err := net.ParseCIDR("203.0.113.86/32")
@@ -1212,8 +1212,8 @@ func TestMonitorRejectsAmbiguousPhysicalAndWrongVirtualLinks(t *testing.T) {
 			},
 		},
 	)
-	if physical.watchedIndex() != 0 {
-		t.Fatalf("ambiguous physical match selected index %d", physical.watchedIndex())
+	if physical.IfIndex() != 0 {
+		t.Fatalf("ambiguous physical match selected index %d", physical.IfIndex())
 	}
 	if err := netlink.LinkDel(second); err != nil {
 		t.Fatal(err)
@@ -1259,8 +1259,8 @@ func TestMonitorRejectsAmbiguousPhysicalAndWrongVirtualLinks(t *testing.T) {
 			},
 		},
 	)
-	if wrong.watchedIndex() != 0 {
-		t.Fatalf("wrong VLAN tag selected index %d", wrong.watchedIndex())
+	if wrong.IfIndex() != 0 {
+		t.Fatalf("wrong VLAN tag selected index %d", wrong.IfIndex())
 	}
 	correct := NewMonitor(
 		ctx,
@@ -1277,12 +1277,8 @@ func TestMonitorRejectsAmbiguousPhysicalAndWrongVirtualLinks(t *testing.T) {
 			},
 		},
 	)
-	if correct.watchedIndex() != vlanLink.Attrs().Index {
-		t.Fatalf(
-			"valid VLAN selected index %d, want %d",
-			correct.watchedIndex(),
-			vlanLink.Attrs().Index,
-		)
+	if correct.IfIndex() != vlanLink.Attrs().Index {
+		t.Fatalf("valid VLAN selected index %d, want %d", correct.IfIndex(), vlanLink.Attrs().Index)
 	}
 	bridge := NewMonitor(
 		ctx,
@@ -1296,8 +1292,8 @@ func TestMonitorRejectsAmbiguousPhysicalAndWrongVirtualLinks(t *testing.T) {
 			},
 		},
 	)
-	if bridge.watchedIndex() != 0 {
-		t.Fatalf("VLAN was accepted as a bridge at index %d", bridge.watchedIndex())
+	if bridge.IfIndex() != 0 {
+		t.Fatalf("VLAN was accepted as a bridge at index %d", bridge.IfIndex())
 	}
 }
 
@@ -1515,7 +1511,8 @@ func waitObservedAddress(t *testing.T, events <-chan Event, address string) Even
 	}
 }
 
-func (m *Monitor) watchedIndex() int {
+// IfIndex returns zero after a watched link disappears.
+func (m *Monitor) IfIndex() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
