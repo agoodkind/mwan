@@ -434,11 +434,13 @@ func groupSettings(
 		}
 	}
 
-	if group.OpnsenseEdgeV6, err = parseGroupAddr(
-		"router edge address",
-		routesCfg.OpnsenseEdgeV6,
-	); err != nil {
-		return none, err
+	if cfg != nil {
+		if group.OpnsenseEdgeV6, err = parseGroupAddr(
+			"router edge address",
+			cfg.IfMgr.OpnsenseEdgeV6,
+		); err != nil {
+			return none, err
+		}
 	}
 
 	if group.InternalNetV4, err = parseGroupPrefix(

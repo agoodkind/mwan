@@ -279,7 +279,6 @@ func buildWANRoutesConfig(
 ) (wanroutes.Config, error) {
 	cfg := wanroutes.Config{
 		InternalIface:   "",
-		OpnsenseEdgeV6:  "",
 		InternalNetV4:   "",
 		HealthStateFile: "",
 		WANs:            nil,
@@ -289,7 +288,6 @@ func buildWANRoutesConfig(
 	}
 
 	cfg.InternalIface = section.InternalIface
-	cfg.OpnsenseEdgeV6 = shared.OpnsenseEdgeV6
 	cfg.InternalNetV4 = section.InternalNetV4
 	cfg.HealthStateFile = section.HealthStateFile
 

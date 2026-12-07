@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -568,13 +569,9 @@ func tofuRuleVariants() []tofuVariant {
 					"ipv4",
 					"192.0.2.0/29",
 				),
-				"provider_defaults[attfiber|ipv6|100]": tofuProviderDefault(
-					"attfiber",
-					"ipv6",
-					"2001:db8:b01:fe::2/128",
-				),
-				"policy_rules[att|ipv4|fwmark]": "",
-				"policy_rules[att|ipv6|fwmark]": "",
+				"provider_defaults[attfiber|ipv6|100]": tofuProviderDefault("attfiber", "ipv6", ""),
+				"policy_rules[att|ipv4|fwmark]":        "",
+				"policy_rules[att|ipv6|fwmark]":        "",
 				"policy_rules[attfiber|ipv4|fwmark]": tofuFwmarkRule(
 					"attfiber",
 					"ipv4",
@@ -729,8 +726,12 @@ func tofuRuleVariants() []tofuVariant {
 }
 
 func tofuProviderDefault(connectionID string, family string, destination string) string {
+	internal := strconv.Quote(destination)
+	if destination == "" {
+		internal = "null"
+	}
 	return `{"connection_id":"` + connectionID + `","family":"` + family + `","interface":"enatt0",` +
-		`"internal_destination":"` + destination + `","internal_interface":"enmwanbr0","table_id":100}`
+		`"internal_destination":` + internal + `,"internal_interface":"enmwanbr0","table_id":100}`
 }
 
 func tofuGatewayRoute(metric string) string {

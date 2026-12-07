@@ -140,7 +140,6 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 	// WAN route configuration reads provider routing data from the shared WAN map.
 	want := wanroutes.Config{
 		InternalIface:   "vmbr250",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		InternalNetV4:   "10.250.250.0/29",
 		HealthStateFile: "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{

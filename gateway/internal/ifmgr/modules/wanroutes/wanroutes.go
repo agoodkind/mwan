@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -29,14 +28,6 @@ const (
 	// it is consulted only after those miss.
 	catchAllPriority = 50
 
-	// alertKindNextHopUnresolved is the alert kind for an internal next hop
-	// with no usable neighbour entry.
-	alertKindNextHopUnresolved = "wan_routes_next_hop_unresolved"
-	// nextHopAlertThreshold is how many consecutive reconciles the next hop
-	// must fail to resolve before the alert fires. Two ticks tolerate one
-	// in-flight NDP resolution without a false alert.
-	nextHopAlertThreshold = 2
-
 	// hostPrefixBitsV4 is the prefix length of a single IPv4 address.
 	hostPrefixBitsV4 = 32
 )
@@ -44,7 +35,6 @@ const (
 // Config is the parsed [ifmgr.modules.wan.routes] runtime config.
 type Config struct {
 	InternalIface   string
-	OpnsenseEdgeV6  string
 	InternalNetV4   string
 	HealthStateFile string
 	WANs            []WAN
@@ -111,21 +101,6 @@ type Module struct {
 
 	cfg Config
 
-	// resolveNextHop checks whether the internal next hop resolves in the
-	// neighbour table. Injectable for tests; defaults to netif.NextHopResolves.
-	resolveNextHop func(
-		ctx context.Context,
-		log *slog.Logger,
-		dev string,
-		addr string,
-	) (bool, error)
-
-	// nextHopMisses counts consecutive reconciles on which the internal next
-	// hop did not resolve. Guarded by the embedded mutex; read by
-	// EvaluateAlerts, which fires once the count reaches
-	// nextHopAlertThreshold so one in-flight NDP resolution never alerts.
-	nextHopMisses int
-
 	// The mutex protects the verified mapping snapshot published by addresses.
 	ownedAddresses map[string][]netip.Addr
 
@@ -184,10 +159,6 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 				wan.Key(),
 			)
 		}
-	}
-
-	if m.resolveNextHop == nil {
-		m.resolveNextHop = netif.NextHopResolves
 	}
 
 	if err := netif.StartRuleMonitor(
@@ -292,99 +263,9 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
 
-	m.checkNextHopLocked(ctx, log)
 	m.publishLiveState(currentGateways, health, translations)
 
 	return reconcileErr
-}
-
-func (m *Module) desiredStateForPass(
-	currentGateways gateways,
-	health netif.HealthStates,
-	translations map[string]wanstate.MemberTranslation,
-) ([]netif.DesiredRule, []netif.RouteSpec) {
-	m.tunnelReasons = m.excludeUnreadyTunnelFamilies(currentGateways, health, translations)
-	return desiredState(currentGateways, health, m.cfg, translations)
-}
-
-// checkNextHopLocked probes the internal next hop's neighbour entry and
-// updates the consecutive-miss counter EvaluateAlerts reads. The internal
-// prefix routes just installed use this address as their Via, so an
-// unresolvable entry means they black-hole. A check error changes nothing:
-// unknown is not evidence in either direction. Callers hold the module lock.
-func (m *Module) checkNextHopLocked(ctx context.Context, log *slog.Logger) {
-	resolved, err := m.resolveNextHop(ctx, log, m.cfg.InternalIface, m.cfg.OpnsenseEdgeV6)
-	if err != nil {
-		log.WarnContext(
-			ctx,
-			"wan.routes: next hop check failed",
-			"iface",
-			m.cfg.InternalIface,
-			"next_hop",
-			m.cfg.OpnsenseEdgeV6,
-			"err",
-			err,
-		)
-
-		return
-	}
-
-	if resolved {
-		m.nextHopMisses = 0
-		return
-	}
-
-	m.nextHopMisses++
-	log.WarnContext(
-		ctx,
-		"wan.routes: internal next hop did not resolve",
-		"iface",
-		m.cfg.InternalIface,
-		"next_hop",
-		m.cfg.OpnsenseEdgeV6,
-		"consecutive_misses",
-		m.nextHopMisses,
-	)
-}
-
-// EvaluateAlerts implements ifmgr.Module. It raises a standing alert once the
-// internal next hop has failed to resolve on nextHopAlertThreshold
-// consecutive reconciles, and resolves it when resolution returns.
-func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
-	if m.Env == nil || m.Env.Alerts == nil {
-		return
-	}
-
-	m.Lock()
-	misses := m.nextHopMisses
-	m.Unlock()
-
-	fields := []slog.Attr{
-		slog.String("iface", m.cfg.InternalIface),
-		slog.String("next_hop", m.cfg.OpnsenseEdgeV6),
-	}
-	if misses >= nextHopAlertThreshold {
-		m.Env.Alerts.NotifyContext(
-			ctx,
-			now,
-			slog.LevelWarn,
-			alertKindNextHopUnresolved,
-			m.cfg.OpnsenseEdgeV6,
-			"wan.routes: internal next hop does not resolve; routes via it black-hole",
-			fields...,
-		)
-
-		return
-	}
-
-	m.Env.Alerts.ResolveContext(
-		ctx,
-		now,
-		alertKindNextHopUnresolved,
-		m.cfg.OpnsenseEdgeV6,
-		"wan.routes: internal next hop resolves again",
-		fields...,
-	)
 }
 
 func (m *Module) reconcilePolicyRoutes(
@@ -440,6 +321,15 @@ func (m *Module) reconcilePolicyRoutes(
 	}
 
 	return reconcileErr
+}
+
+func (m *Module) desiredStateForPass(
+	currentGateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+) ([]netif.DesiredRule, []netif.RouteSpec) {
+	m.tunnelReasons = m.excludeUnreadyTunnelFamilies(currentGateways, health, translations)
+	return desiredState(currentGateways, health, m.cfg, translations)
 }
 
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
@@ -859,11 +749,6 @@ func validateConfig(cfg Config) error {
 		return fmt.Errorf("wan.routes: internal_iface is required")
 	}
 
-	if cfg.OpnsenseEdgeV6 == "" {
-		slog.Warn("wan.routes: missing opnsense_edge_v6")
-		return fmt.Errorf("wan.routes: opnsense_edge_v6 is required")
-	}
-
 	if cfg.InternalNetV4 == "" {
 		slog.Warn("wan.routes: missing internal_net_v4")
 		return fmt.Errorf("wan.routes: internal_net_v4 is required")
@@ -968,21 +853,10 @@ func isDefaultRouteEvent(event netif.Event) bool {
 	return event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted
 }
 
-func withPrefix(value string, prefix string) string {
-	for _, char := range value {
-		if char == '/' {
-			return value
-		}
-	}
-
-	return value + "/" + prefix
-}
-
 // New is the Constructor registered with ifmgr.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
 		InternalIface:   "",
-		OpnsenseEdgeV6:  "",
 		InternalNetV4:   "",
 		HealthStateFile: "",
 		WANs:            nil,
@@ -1003,8 +877,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	return &Module{
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
 		cfg:            c,
-		resolveNextHop: nil,
-		nextHopMisses:  0,
 		ownedAddresses: nil,
 		endpointRoutes: nil,
 		endpointWatch:  nil,

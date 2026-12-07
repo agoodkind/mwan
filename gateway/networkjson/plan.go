@@ -81,8 +81,8 @@ func (k ProviderDefaultKey) String() string {
 }
 
 // ProviderDefault projects the default and internal routes in a provider table.
-// The daemon reads the default gateway from the kernel at runtime.
-// The internal destination is internal-net-v4 or opnsense-edge-v6/128.
+// mwan reads default gateways and connected IPv6 routes at runtime.
+// ProviderDefault records internal-net-v4 for IPv4.
 type ProviderDefault struct {
 	Interface           string
 	Family              Family
@@ -219,22 +219,5 @@ func (c *Config) internalDestination(family Family) (netip.Prefix, error) {
 		return destination, nil
 	}
 
-	edge, err := netip.ParseAddr(c.OpnsenseEdgeV6)
-	if err != nil {
-		slog.Error(
-			"networkjson: opnsense-edge-v6 unparsable",
-			"value",
-			c.OpnsenseEdgeV6,
-			"err",
-			err,
-		)
-
-		return netip.Prefix{}, fmt.Errorf(
-			"steering-group/translation/opnsense-edge-v6 %q: %w",
-			c.OpnsenseEdgeV6,
-			err,
-		)
-	}
-
-	return netip.PrefixFrom(edge, edge.BitLen()), nil
+	return netip.Prefix{}, nil
 }

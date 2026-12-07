@@ -75,7 +75,6 @@ func restartTunnelRouteModule(
 	env.OwnedLinks = fixture.links
 	env.TunnelEndpointRoutes = journal
 	module.InitBase(env, "module", moduleName)
-	module.resolveNextHop = netif.NextHopResolves
 	return module
 }
 

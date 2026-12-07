@@ -395,36 +395,18 @@ func TestDesiredStateOmitsStaticInternalRoute(t *testing.T) {
 		t.Fatalf("routes mismatch\ngot:  %#v\nwant: %#v", got, want)
 	}
 
-	for _, gotRoute := range got {
-		if gotRoute.Via == cfg.OpnsenseEdgeV6 {
-			t.Fatalf("static internal route via the edge address remains: %#v", gotRoute)
-		}
-	}
-
 	for _, wan := range cfg.WANs {
 		wantTransit := route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0)
-		wantEdge := route(
-			familyV6,
-			withPrefix(cfg.OpnsenseEdgeV6, "128"),
-			"",
-			cfg.InternalIface,
-			wan.TableID,
-			0,
-		)
 		if !containsRoute(got, wantTransit) {
 			t.Fatalf("missing transit route: %#v", wantTransit)
 		}
 
-		if !containsRoute(got, wantEdge) {
-			t.Fatalf("missing edge route: %#v", wantEdge)
-		}
 	}
 }
 
 func testConfig() Config {
 	return Config{
 		InternalIface:   "vmbr250",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		InternalNetV4:   "10.250.250.0/29",
 		HealthStateFile: "/run/mwan-health.state",
 		WANs: []WAN{
@@ -517,14 +499,6 @@ func routesForGateways(cfg Config, currentGateways gateways) []netif.RouteSpec {
 		routes = append(
 			routes,
 			route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0),
-			route(
-				familyV6,
-				withPrefix(cfg.OpnsenseEdgeV6, "128"),
-				"",
-				cfg.InternalIface,
-				wan.TableID,
-				0,
-			),
 		)
 	}
 
