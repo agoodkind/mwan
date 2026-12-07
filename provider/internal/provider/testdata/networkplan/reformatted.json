@@ -38,8 +38,6 @@
 				"internal-iface": "enmwanbr0"
 			},
 			"translation": {
-				"mwanbr-edge-v6": "2001:db8:b01:fe::3",
-				"opnsense-edge-v6": "2001:db8:b01:fe::2",
 				"internal-prefix": "2001:db8:b01::/60"
 			},
 			"reserved-tables": [

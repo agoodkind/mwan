@@ -47,7 +47,7 @@ type balancer struct {
 // steerRule assigns a new-flow mark when DropIface is empty. Otherwise it
 // guards provider egress.
 type steerRule struct {
-	// An IPv6 reply from a router edge address can arrive on a WAN link.
+	// IifName is the incoming link the rule matches, or empty for no match.
 	IifName string
 	// Source is the source prefix the rule matches. Its family decides which
 	// header offsets the rule reads.
@@ -110,7 +110,6 @@ type ruleInput struct {
 	InternalIface  string
 	InternalNetV4  netip.Prefix
 	InternalPrefix netip.Prefix
-	OpnsenseEdgeV6 netip.Addr
 	ConnectedV6    map[netip.Prefix]netif.CurrentRoute
 	Mode           hashMode
 	AssignV4       balancer
@@ -163,11 +162,9 @@ func buildRules(in ruleInput) []steerRule {
 	}
 
 	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
-	edgePrefix := netip.PrefixFrom(in.OpnsenseEdgeV6, 128)
-
-	for _, source := range ipv6SteeringSources(in, edgePrefix) {
+	for _, source := range ipv6SteeringSources(in) {
 		base := steerRule{
-			IifName:       ipv6AssignmentInterface(in, source, edgePrefix),
+			IifName:       "",
 			Source:        source,
 			Mode:          in.Mode,
 			Assign:        in.AssignV6,
@@ -176,6 +173,10 @@ func buildRules(in ruleInput) []steerRule {
 			AllowedMarks:  nil,
 			ReturnTraffic: 0,
 		}
+		if source != in.InternalPrefix {
+			base.IifName = in.InternalIface
+		}
+
 		if hasV6Assignment {
 			rules = append(rules, base)
 		}
@@ -235,24 +236,12 @@ func buildRules(in ruleInput) []steerRule {
 	return rules
 }
 
-func ipv6AssignmentInterface(input ruleInput, source, edgePrefix netip.Prefix) string {
-	if source == input.InternalPrefix || source == edgePrefix {
-		return ""
-	}
-
-	return input.InternalIface
-}
-
-func ipv6SteeringSources(input ruleInput, edgePrefix netip.Prefix) []netip.Prefix {
-	sources := []netip.Prefix{edgePrefix, input.InternalPrefix}
+func ipv6SteeringSources(input ruleInput) []netip.Prefix {
+	sources := []netip.Prefix{input.InternalPrefix}
 	for _, connected := range slices.SortedFunc(
 		maps.Keys(input.ConnectedV6),
 		netip.Prefix.Compare,
 	) {
-		if connected == edgePrefix {
-			continue
-		}
-
 		if input.InternalPrefix.Bits() > connected.Bits() ||
 			!input.InternalPrefix.Contains(connected.Addr()) {
 			sources = append(sources, connected)

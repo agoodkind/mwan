@@ -108,7 +108,6 @@ func buildSteeringConfig(
 		InternalIface:   "",
 		InternalNetV4:   "",
 		InternalPrefix:  shared.InternalPrefix,
-		OpnsenseEdgeV6:  shared.OpnsenseEdgeV6,
 		HashMode:        ifmgrCfg.HashMode,
 		HealthStateFile: "",
 		Members:         nil,
@@ -149,8 +148,6 @@ func buildNPTConfig(shared WANInputs) npt.Config {
 		InternalIface:  shared.InternalIface,
 		InternalNetV4:  shared.InternalNetV4,
 		InternalPrefix: shared.InternalPrefix,
-		OpnsenseEdgeV6: shared.OpnsenseEdgeV6,
-		MwanbrEdgeV6:   shared.MwanbrEdgeV6,
 		WANs:           shared.nptWANs(),
 	}
 }
@@ -183,8 +180,6 @@ type WANInputs struct {
 	InternalNetV4  string
 	WANs           []sharedWAN
 	InternalPrefix string
-	OpnsenseEdgeV6 string
-	MwanbrEdgeV6   string
 }
 
 func (s WANInputs) nptWANs() []npt.WAN {
@@ -215,8 +210,6 @@ func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 		InternalNetV4:  "",
 		WANs:           make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
 		InternalPrefix: ifmgrCfg.InternalPrefix,
-		OpnsenseEdgeV6: ifmgrCfg.OpnsenseEdgeV6,
-		MwanbrEdgeV6:   ifmgrCfg.MwanbrEdgeV6,
 	}
 	if ifmgrCfg.Modules.WAN != nil && ifmgrCfg.Modules.WAN.Routes != nil {
 		inputs.InternalIface = ifmgrCfg.Modules.WAN.Routes.InternalIface

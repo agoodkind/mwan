@@ -47,8 +47,6 @@ type Config struct {
 	InternalIface  string
 	InternalNetV4  string
 	InternalPrefix string
-	OpnsenseEdgeV6 string
-	MwanbrEdgeV6   string
 	WANs           []WAN
 }
 
@@ -730,8 +728,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		InternalIface:  "",
 		InternalNetV4:  "",
 		InternalPrefix: "",
-		OpnsenseEdgeV6: "",
-		MwanbrEdgeV6:   "",
 		WANs:           nil,
 	}
 	if cfg != nil {

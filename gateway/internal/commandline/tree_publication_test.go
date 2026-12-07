@@ -94,8 +94,6 @@ func wanconfigTestModuleConfigs() ifmgr.ModuleConfigSet {
 
 	nptCfg := npt.Config{
 		InternalPrefix: "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6: "2001:db8:fe::2",
-		MwanbrEdgeV6:   "2001:db8:fe::3",
 		WANs:           []npt.WAN{},
 	}
 
@@ -112,7 +110,6 @@ func TestGatewayFromModuleConfigs_ProjectsTheWANRole(t *testing.T) {
 	cfg.IfMgr.Connections = wanconfigTestConnections()
 	cfg.IfMgr.HashMode = "source"
 	cfg.IfMgr.ReservedTables = []int{400}
-	cfg.IfMgr.OpnsenseEdgeV6 = "2001:db8:fe::2"
 	gateway, ok, err := gatewayFromModuleConfigs(cfg, wanconfigTestModuleConfigs())
 	if err != nil {
 		t.Fatalf("gatewayFromModuleConfigs: %v", err)
@@ -134,8 +131,6 @@ func TestGatewayFromModuleConfigs_ProjectsTheWANRole(t *testing.T) {
 	wantGroup := wanconfig.GroupSettings{
 		ReservedTables:     []uint32{400},
 		InternalPrefix:     internal,
-		OpnsenseEdgeV6:     netip.MustParseAddr("2001:db8:fe::2"),
-		MwanbrEdgeV6:       netip.MustParseAddr("2001:db8:fe::3"),
 		InternalNetV4:      netip.MustParsePrefix("192.0.2.0/29"),
 		ProbeTimeoutMillis: 2000,
 	}
@@ -352,14 +347,6 @@ func TestGatewayFromModuleConfigs_RejectsAnUnparsableNetworkValue(t *testing.T) 
 			routesCfg, _ := configs["wan.routes"].(wanroutes.Config)
 			routesCfg.InternalNetV4 = "not-a-prefix"
 			configs["wan.routes"] = routesCfg
-		},
-		"router edge address": func(cfg *config.Config, _ ifmgr.ModuleConfigSet) {
-			cfg.IfMgr.OpnsenseEdgeV6 = "not-an-address"
-		},
-		"gateway edge address": func(_ *config.Config, configs ifmgr.ModuleConfigSet) {
-			nptCfg, _ := configs["npt"].(npt.Config)
-			nptCfg.MwanbrEdgeV6 = "not-an-address"
-			configs["npt"] = nptCfg
 		},
 		"disabled probe target": func(cfg *config.Config, _ ifmgr.ModuleConfigSet) {
 			cfg.IfMgr.Modules.Health = &config.IfMgrHealthSection{

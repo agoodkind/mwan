@@ -145,9 +145,6 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 	}
 }
 
-// TestBuildRulesCoversBothFamilies pins the three rules the module programs:
-// internal IPv4 arriving on the internal link, the router's own IPv6 edge
-// address, and the internal IPv6 prefix.
 func TestBuildRulesCoversBothFamilies(t *testing.T) {
 	t.Parallel()
 
@@ -156,7 +153,6 @@ func TestBuildRulesCoversBothFamilies(t *testing.T) {
 		InternalIface:  "enmwanbr0",
 		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
 		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
 		Mode:           hashModeRandom,
 		AssignV4:       assign,
 		AssignV6:       assign,
@@ -166,12 +162,6 @@ func TestBuildRulesCoversBothFamilies(t *testing.T) {
 		{
 			IifName: "enmwanbr0",
 			Source:  netip.MustParsePrefix("10.250.250.0/29"),
-			Mode:    hashModeRandom,
-			Assign:  assign,
-		},
-		{
-			IifName: "",
-			Source:  netip.MustParsePrefix("3d06:bad:b01:201::1/128"),
 			Mode:    hashModeRandom,
 			Assign:  assign,
 		},

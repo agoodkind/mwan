@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-05 {
+    description "Remove downstream router and gateway edge address fields.";
+  }
+
   revision 2026-12-04 {
     description "Configure IPv6 address mappings per WAN connection.";
   }
@@ -1474,18 +1478,6 @@ module goodkind-mwan-steering {
           description
             "The IPv6 prefix the internal network holds. It is the
              internal half of every member's translation.";
-        }
-        leaf opnsense-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The router's address on the internal link. Routes toward
-             the internal network are installed via it, so a member's
-             routing table reaches the router.";
-        }
-        leaf mwanbr-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The gateway's own address on the internal link.";
         }
       }
       container routes {

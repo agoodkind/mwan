@@ -291,9 +291,26 @@ func debugSimulationInputs(
 	family string,
 ) (string, string, string, bool, error) {
 	if family == debugFamilyV6 {
-		rawSource := strings.TrimSpace(cfg.IfMgr.OpnsenseEdgeV6)
+		const field = "steering-group/translation/internal-prefix"
+		rawPrefix := strings.TrimSpace(cfg.IfMgr.InternalPrefix)
+		if rawPrefix == "" {
+			return debugTargetV6, "", field, false, nil
+		}
 
-		return debugTargetV6, rawSource, "ifmgr.opnsense_edge_v6", rawSource != "", nil
+		prefix, err := netip.ParsePrefix(rawPrefix)
+		if err != nil {
+			logger.Warn("invalid IPv6 simulation prefix", "prefix", rawPrefix, "err", err)
+
+			return "", "", field, false, fmt.Errorf(
+				"parse IPv6 simulation prefix %q: %w",
+				rawPrefix,
+				err,
+			)
+		}
+
+		source := prefix.Masked().Addr().Next()
+
+		return debugTargetV6, source.String(), field, true, nil
 	}
 
 	rawPrefix := ""

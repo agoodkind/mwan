@@ -134,7 +134,6 @@ func spreadRulesForTest(mode hashMode) []steerRule {
 		InternalIface:  "enmwanbr0",
 		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
 		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
 		Mode:           mode,
 		AssignV4:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
 		AssignV6:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
@@ -166,8 +165,6 @@ func TestApplierCreatesOwnsAndCommitsInOneTransaction(t *testing.T) {
 		"addchain:forward",
 		"flushchain:prerouting",
 		"flushchain:forward",
-		"addset",
-		"addrule:prerouting",
 		"addset",
 		"addrule:prerouting",
 		"addset",
@@ -435,7 +432,6 @@ func TestApplierSingleMemberSetsTheMarkOutright(t *testing.T) {
 		InternalIface:  "enmwanbr0",
 		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
 		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
 		Mode:           hashModeRandom,
 		AssignV4:       balancer{Mark: 3, Modulus: 0, Slots: nil},
 		AssignV6:       balancer{Mark: 3, Modulus: 0, Slots: nil},
@@ -543,7 +539,7 @@ func TestApplierSourceDestinationHashReadsBothAddresses(t *testing.T) {
 	var hash *expr.Hash
 	daddrLoads := 0
 
-	for _, e := range fake.rules[2].Exprs {
+	for _, e := range fake.rules[1].Exprs {
 		switch value := e.(type) {
 		case *expr.Hash:
 			hash = value

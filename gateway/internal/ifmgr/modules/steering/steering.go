@@ -48,16 +48,11 @@ type Member struct {
 	Weight           int
 }
 
-// Config is the runtime config for the steering module. The provider list, the
-// translation prefix, and the edge address come from the shared network
-// configuration; the internal link and network come from the same wan.routes
-// section the routing module reads, so the rules that set a mark and the rules
-// that act on it name one link.
+// Config uses provider and network settings from the shared configuration.
 type Config struct {
 	InternalIface   string
 	InternalNetV4   string
 	InternalPrefix  string
-	OpnsenseEdgeV6  string
 	HashMode        string
 	HealthStateFile string
 	Members         []Member
@@ -75,7 +70,6 @@ type Module struct {
 	// Parsed once at Init from cfg.
 	internalNetV4  netip.Prefix
 	internalPrefix netip.Prefix
-	opnsenseEdge   netip.Addr
 	mode           hashMode
 
 	// Injectable seams (real implementations wired at Init when nil).
@@ -150,8 +144,6 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-// parse validates the configuration and stores the parsed prefixes, the edge
-// address, and the hash mode.
 func (m *Module) parse() error {
 	if err := validateConfig(m.cfg); err != nil {
 		return err
@@ -177,19 +169,8 @@ func (m *Module) parse() error {
 		return fmt.Errorf("steering: internal_prefix %q is not IPv6", m.cfg.InternalPrefix)
 	}
 
-	edge, err := netip.ParseAddr(m.cfg.OpnsenseEdgeV6)
-	if err != nil {
-		slog.Warn("steering: invalid opnsense_edge_v6", "value", m.cfg.OpnsenseEdgeV6, "err", err)
-		return fmt.Errorf("steering: opnsense_edge_v6 %q: %w", m.cfg.OpnsenseEdgeV6, err)
-	}
-
-	if edge.Is4() {
-		return fmt.Errorf("steering: opnsense_edge_v6 %q is not IPv6", m.cfg.OpnsenseEdgeV6)
-	}
-
 	m.internalNetV4 = internalNetV4.Masked()
 	m.internalPrefix = internalPrefix.Masked()
-	m.opnsenseEdge = edge
 	m.mode = hashMode(m.cfg.HashMode)
 
 	return nil
@@ -347,7 +328,6 @@ func (m *Module) rulesForSnapshot(
 		InternalIface:  m.cfg.InternalIface,
 		InternalNetV4:  m.internalNetV4,
 		InternalPrefix: m.internalPrefix,
-		OpnsenseEdgeV6: m.opnsenseEdge,
 		ConnectedV6:    connected,
 		Mode:           m.mode,
 		AssignV4:       assignV4,
@@ -358,6 +338,9 @@ func (m *Module) rulesForSnapshot(
 	})
 }
 
+// onMonitorEvent reconciles when the internal link changes state. The rules
+// match that link by name, so a link that goes down and comes back needs the
+// chain rewritten against its new index.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	linkChanged := event.Kind == netif.EvLinkUp || event.Kind == netif.EvLinkDown ||
 		event.Kind == netif.EvResync
@@ -368,7 +351,7 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 
 	eventLog := log.With("kind", event.Kind.String(), "iface", event.Iface)
-	eventLog.DebugContext(ctx, "steering: internal network event, reconciling")
+	eventLog.DebugContext(ctx, "steering: internal link event, reconciling")
 	if err := m.Reconcile(ctx, eventLog); err != nil {
 		if m.Env.RequestReconcile != nil {
 			m.Env.RequestReconcile("steering: internal network update failed")
@@ -389,7 +372,6 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		InternalIface:   "",
 		InternalNetV4:   "",
 		InternalPrefix:  "",
-		OpnsenseEdgeV6:  "",
 		HashMode:        "",
 		HealthStateFile: "",
 		Members:         nil,
@@ -416,7 +398,6 @@ func newConfiguredModule(configuration Config) *Module {
 		cfg:            configuration,
 		internalNetV4:  netip.Prefix{},
 		internalPrefix: netip.Prefix{},
-		opnsenseEdge:   netip.Addr{},
 		mode:           "",
 		apply:          nil,
 		readHealth:     nil,

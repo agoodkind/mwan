@@ -39,7 +39,6 @@ func testConfig() Config {
 		InternalIface:   "enmwanbr0",
 		InternalNetV4:   "10.250.250.0/29",
 		InternalPrefix:  "3d06:bad:b01::/60",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
 		HashMode:        "random",
 		HealthStateFile: "/run/mwan-health.state",
 		Members:         membersForTest(),
@@ -97,7 +96,7 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 }
 
 // TestReconcileProgramsTheActiveTierSplit is the happy path: both first-tier
-// providers are healthy, so one reconcile hands the applier three rules whose
+// providers are healthy, so one reconcile hands the applier two rules whose
 // map spreads across both marks.
 func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 	t.Parallel()
@@ -133,8 +132,8 @@ func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 		}
 	}
 
-	if assignments != 3 {
-		t.Fatalf("assignment count = %d, want 3", assignments)
+	if assignments != 2 {
+		t.Fatalf("assignment count = %d, want 2", assignments)
 	}
 }
 
