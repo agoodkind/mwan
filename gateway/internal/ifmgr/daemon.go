@@ -749,7 +749,7 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 			if m.Name() == "wan.routes" {
 				routingFailure = err
 			} else {
-				impact := forwardingFailureImpact(m)
+				impact := forwardingFailureImpact(m, err)
 				failed.IPv4 = failed.IPv4 || impact.IPv4
 				failed.IPv6 = failed.IPv6 || impact.IPv6
 			}

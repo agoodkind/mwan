@@ -164,9 +164,10 @@ func buildRules(in ruleInput) []steerRule {
 
 	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
 	edgePrefix := netip.PrefixFrom(in.OpnsenseEdgeV6, 128)
+
 	for _, source := range ipv6SteeringSources(in, edgePrefix) {
 		base := steerRule{
-			IifName:       "",
+			IifName:       ipv6AssignmentInterface(in, source, edgePrefix),
 			Source:        source,
 			Mode:          in.Mode,
 			Assign:        in.AssignV6,
@@ -174,9 +175,6 @@ func buildRules(in ruleInput) []steerRule {
 			DropIface:     "",
 			AllowedMarks:  nil,
 			ReturnTraffic: 0,
-		}
-		if source != in.InternalPrefix && source != edgePrefix {
-			base.IifName = in.InternalIface
 		}
 		if hasV6Assignment {
 			rules = append(rules, base)
@@ -195,6 +193,7 @@ func buildRules(in ruleInput) []steerRule {
 	}
 
 	v4Marks := eligibleMarks(in.EligibleV4)
+
 	v6Marks := eligibleMarks(in.EligibleV6)
 	for _, member := range in.Members {
 		var allowedV4 []uint32
@@ -234,6 +233,14 @@ func buildRules(in ruleInput) []steerRule {
 	}
 
 	return rules
+}
+
+func ipv6AssignmentInterface(input ruleInput, source, edgePrefix netip.Prefix) string {
+	if source == input.InternalPrefix || source == edgePrefix {
+		return ""
+	}
+
+	return input.InternalIface
 }
 
 func ipv6SteeringSources(input ruleInput, edgePrefix netip.Prefix) []netip.Prefix {

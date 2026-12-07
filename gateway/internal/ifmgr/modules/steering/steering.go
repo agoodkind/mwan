@@ -273,16 +273,23 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err)
 	}
 
-	connected, err := m.readConnected(ctx, log, m.cfg.InternalIface)
-	if err != nil {
-		log.WarnContext(ctx, "steering: read connected IPv6 networks", "error", err)
-
-		return fmt.Errorf("read connected IPv6 networks: %w", err)
+	connected, ipv6RouteErrors := m.readConnected(ctx, log, m.cfg.InternalIface)
+	if ipv6RouteErrors != nil {
+		ipv6RouteErrors = fmt.Errorf(
+			"read internal IPv6 routes on %s: %w",
+			m.cfg.InternalIface,
+			ipv6RouteErrors,
+		)
+		connected = nil
 	}
 
 	desired := m.desiredRules(health, connected)
 	if applyErr := m.apply.Apply(ctx, log, desired); applyErr != nil {
 		return fmt.Errorf("apply: %w", applyErr)
+	}
+
+	if ipv6RouteErrors != nil {
+		return fmt.Errorf("update IPv6 steering: %w", ifmgr.IPv6ForwardingFailure(ipv6RouteErrors))
 	}
 
 	return nil
@@ -363,6 +370,10 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	eventLog := log.With("kind", event.Kind.String(), "iface", event.Iface)
 	eventLog.DebugContext(ctx, "steering: internal network event, reconciling")
 	if err := m.Reconcile(ctx, eventLog); err != nil {
+		if m.Env.RequestReconcile != nil {
+			m.Env.RequestReconcile("steering: internal network update failed")
+		}
+
 		eventLog.WarnContext(
 			ctx,
 			"steering: reconcile after internal network change failed",

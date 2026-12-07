@@ -230,6 +230,87 @@ func TestReconcileRoutingFailureDuringShutdown(t *testing.T) {
 	}
 }
 
+type reconcileFuncModule struct {
+	Module
+	reconcile func() error
+}
+
+func (m reconcileFuncModule) Reconcile(context.Context, *slog.Logger) error {
+	return m.reconcile()
+}
+
+func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
+	t.Parallel()
+
+	const provider = "transit"
+	connections := []interfaceintent.Connection{
+		{
+			ID:    provider,
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  &interfaceintent.IPv4{},
+			IPv6:  &interfaceintent.IPv6{},
+		},
+	}
+	store := wanstate.New()
+	store.SetConnections(connections)
+	store.SetFirewallProtection(provider, "ipv4", firewallReady)
+	store.SetFirewallProtection(provider, "ipv6", firewallReady)
+	routes := reconcileFuncModule{
+		Module: &fakeModule{name: "wan.routes"},
+		reconcile: func() error {
+			store.SetRouting(
+				1,
+				map[string]wanstate.MemberRouting{
+					provider: {V4Ready: true, V6Ready: true},
+				},
+			)
+
+			return nil
+		},
+	}
+	var steeringError error
+	steering := reconcileFuncModule{
+		Module:    &fakeModule{name: "steering"},
+		reconcile: func() error { return steeringError },
+	}
+	daemon := &Daemon{
+		role:    "wan",
+		modules: []Module{routes, steering},
+		cfg:     DaemonConfig{Connections: connections, LiveState: store},
+	}
+
+	for _, pass := range []struct {
+		name      string
+		err       error
+		ipv4Ready bool
+		ipv6Ready bool
+	}{
+		{"IPv6 route read fails", IPv6ForwardingFailure(io.ErrUnexpectedEOF), true, false},
+		{"nftables apply fails", io.ErrClosedPipe, false, false},
+		{"steering recovers", nil, true, true},
+	} {
+		t.Run(
+			pass.name,
+			func(t *testing.T) {
+				steeringError = pass.err
+				daemon.reconcileAll(t.Context(), slog.Default())
+
+				state := store.Snapshot().Connections[provider]
+				if state.IPv4.Readiness != readinessVerdict(pass.ipv4Ready) ||
+					state.IPv6.Readiness != readinessVerdict(pass.ipv6Ready) {
+					t.Fatalf(
+						"readiness = IPv4 %s, IPv6 %s, want IPv4 %s, IPv6 %s",
+						state.IPv4.Readiness,
+						state.IPv6.Readiness,
+						readinessVerdict(pass.ipv4Ready),
+						readinessVerdict(pass.ipv6Ready),
+					)
+				}
+			},
+		)
+	}
+}
+
 func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	_, err := NewDaemon(

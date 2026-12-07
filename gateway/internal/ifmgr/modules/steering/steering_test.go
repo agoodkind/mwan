@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/notify"
@@ -143,7 +144,7 @@ func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
 	cfg := testConfig()
 	module, applier := newTestModule(t, cfg, netif.HealthStates{})
 	prefix := netip.MustParsePrefix("2001:db8:42::/64")
-	connected := map[netip.Prefix]netif.CurrentRoute{prefix: {}}
+	connected := map[netip.Prefix]netif.CurrentRoute{prefix: {Dev: cfg.InternalIface}}
 	module.readConnected = func(
 		_ context.Context,
 		_ *slog.Logger,
@@ -196,6 +197,58 @@ func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
 		func(rule steerRule) bool { return rule.Source == prefix },
 	) {
 		t.Fatalf("IPv6 assignment for %s remained after route deletion", prefix)
+	}
+}
+
+func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	module, applier := newTestModule(
+		t,
+		cfg,
+		netif.HealthStates{
+			"att":     netif.HealthStateHealthy,
+			"webpass": netif.HealthStateUnhealthy,
+		},
+	)
+	readErr := errors.New("cannot read IPv6 routes")
+	module.readConnected = func(
+		context.Context,
+		*slog.Logger,
+		string,
+	) (map[netip.Prefix]netif.CurrentRoute, error) {
+		return nil, readErr
+	}
+
+	err := module.Reconcile(t.Context(), slog.Default())
+	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), cfg.InternalIface) {
+		t.Fatalf(
+			"reconcile error = %v, want an IPv6 route read error for %s",
+			err,
+			cfg.InternalIface,
+		)
+	}
+
+	var impact interface{ ForwardingFailureImpact() forwardingready.State }
+	wantImpact := forwardingready.State{IPv4: false, IPv6: true}
+	if !errors.As(err, &impact) || impact.ForwardingFailureImpact() != wantImpact {
+		t.Fatalf("reconcile error %v must report an IPv6 forwarding failure", err)
+	}
+
+	if !slices.ContainsFunc(
+		applier.last,
+		func(rule steerRule) bool {
+			return rule.DropIface == "" && rule.Source.Addr().Is4() && rule.Assign.Mark == 1
+		},
+	) {
+		t.Fatal("missing IPv4 assignment for healthy provider")
+	}
+
+	applier.err = errors.New("apply rejected")
+	err = module.Reconcile(t.Context(), slog.Default())
+	if !errors.Is(err, applier.err) || errors.As(err, &impact) {
+		t.Fatalf("reconcile error = %v, want an apply failure that affects both families", err)
 	}
 }
 
