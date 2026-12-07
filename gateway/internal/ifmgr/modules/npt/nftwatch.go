@@ -16,7 +16,7 @@ import (
 const nftMonitorRetryDelay = 2 * time.Second
 
 // watchNFTChanges runs for the module's lifetime and asks the daemon to
-// reconcile whenever the ip6 nat table or its chains are deleted. This is the
+// reconcile whenever the NPT table or its chains are deleted. This is the
 // fix for a ruleset wipe: without an event npt would recreate its table and
 // rules only on the periodic tick. The nftables kernel subsystem emits netlink
 // notifications, so npt reacts to table deletion within a cycle. The classifier
@@ -55,7 +55,7 @@ func (m *Module) watchNFTChanges(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-// runNFTMonitor opens one nftables ruleset monitor and forwards ip6 nat wipes
+// runNFTMonitor opens one nftables ruleset monitor and forwards NPT table wipes
 // to the daemon as reconcile requests until the socket closes or ctx is done.
 // A dedicated netlink connection is used so the monitor's long-lived socket is
 // independent of the applier's programming connection.
@@ -107,9 +107,8 @@ func (m *Module) runNFTMonitor(ctx context.Context, log *slog.Logger) error {
 	}
 }
 
-// handleNFTEvent requests a reconcile when event deleted part of the ip6 nat
-// table. Kept out of the monitor loop body so its info log is a per-flush state
-// change, not a per-iteration emission.
+// handleNFTEvent requests a reconcile when an event reports a delete in the
+// NPT table.
 func (m *Module) handleNFTEvent(
 	ctx context.Context,
 	log *slog.Logger,
@@ -124,31 +123,26 @@ func (m *Module) handleNFTEvent(
 		return
 	}
 
-	log.InfoContext(
-		ctx,
-		"npt: ip6 nat table change detected; requesting reconcile",
-		"event_type",
-		int(event.Type),
-	)
+	log.InfoContext(ctx, "npt: ip6 "+NATTableName+" table changed", "event_type", int(event.Type))
 	if m.Env != nil && m.Env.RequestReconcile != nil {
-		m.Env.RequestReconcile("npt: ip6 nat table change")
+		m.Env.RequestReconcile("npt: ip6 " + NATTableName + " table change")
 	}
 }
 
-// nftEventWipesNAT reports whether a monitor event removed the ip6 nat table or
+// nftEventWipesNAT reports whether a monitor event removed the NPT table or
 // one of its chains, the structural wipes npt must repair. It matches a delete
-// of the table or a chain in family IPv6 table "nat", and deliberately does NOT
+// of the table or a chain in the IPv6 table "mwan_npt", and does not
 // match a rule delete.
 //
 // Rule deletes are excluded to avoid a feedback loop: npt's own applier flushes
 // both managed chains on every reconcile (applier.go Apply calls FlushChain),
-// which emits DelRule events for the ip6 nat table. Matching DelRule would make
+// which emits DelRule events for the NPT table. Matching DelRule would make
 // each reconcile request another reconcile and spin. FlushChain removes rules
 // but never the chain or table, so DelChain and DelTable never come from npt's
 // own reconcile and are safe wipe signals.
 //
-// A `flush ruleset` deletes the ip6 nat table. A DelTable event drives its
-// recreation. A targeted `nft flush table ip6 nat` removes the rules but
+// A `flush ruleset` deletes the NPT table. A DelTable event drives its
+// recreation. A targeted `nft flush table ip6 mwan_npt` removes the rules but
 // preserves the table. The periodic reconcile tick restores those rules.
 func nftEventWipesNAT(event *nftables.MonitorEvent) bool {
 	if event == nil {
@@ -156,7 +150,7 @@ func nftEventWipesNAT(event *nftables.MonitorEvent) bool {
 	}
 
 	// Switch on the payload type rather than the event-type enum: only a delete
-	// of the ip6 nat table or of a chain inside it is a structural wipe. A
+	// of the NPT table or of a chain inside it is a structural wipe. A
 	// create event carries the same payload types, so the event type is checked
 	// too.
 	switch data := event.Data.(type) {
@@ -169,9 +163,9 @@ func nftEventWipesNAT(event *nftables.MonitorEvent) bool {
 	}
 }
 
-// isNATTable reports whether table is the IPv6 nat table npt owns.
+// isNATTable reports whether the table belongs to the IPv6 NPT module.
 func isNATTable(table *nftables.Table) bool {
 	return table != nil &&
 		table.Family == nftables.TableFamilyIPv6 &&
-		table.Name == natTableName
+		table.Name == NATTableName
 }

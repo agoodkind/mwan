@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/clock"
@@ -14,29 +15,24 @@ import (
 // AssignmentSource selects negotiated leases for owned links and the legacy
 // observer for links still managed by networkd.
 type AssignmentSource struct {
-	owners   map[string]interfaceintent.Owner
-	leases   *netif.DHCPv6PDStore
-	fallback Source
-	clock    clock.Clock
+	connections func() []interfaceintent.Connection
+	leases      *netif.DHCPv6PDStore
+	fallback    Source
+	clock       clock.Clock
 }
 
-// NewAssignmentSource routes reads by connection owner.
+// NewAssignmentSource checks current ownership for each delegated prefix read.
 func NewAssignmentSource(
-	connections []interfaceintent.Connection,
+	connections func() []interfaceintent.Connection,
 	leases *netif.DHCPv6PDStore,
 	fallback Source,
 	currentClock clock.Clock,
 ) *AssignmentSource {
-	owners := make(map[string]interfaceintent.Owner, len(connections))
-	for _, connection := range connections {
-		owners[connection.Name] = connection.Owner
-	}
-
 	return &AssignmentSource{
-		owners:   owners,
-		leases:   leases,
-		fallback: fallback,
-		clock:    currentClock,
+		connections: connections,
+		leases:      leases,
+		fallback:    fallback,
+		clock:       currentClock,
 	}
 }
 
@@ -45,7 +41,7 @@ func (source *AssignmentSource) Prefix(
 	ctx context.Context,
 	iface string,
 ) (netip.Prefix, bool, error) {
-	if source.owners[iface] != interfaceintent.OwnerMWAN {
+	if !source.owns(iface) {
 		prefix, ok, err := source.fallback.Prefix(ctx, iface)
 		if err != nil {
 			slog.WarnContext(
@@ -81,4 +77,13 @@ func (source *AssignmentSource) Prefix(
 	}
 
 	return netip.Prefix{}, false, nil
+}
+
+func (source *AssignmentSource) owns(iface string) bool {
+	return slices.ContainsFunc(
+		source.connections(),
+		func(connection interfaceintent.Connection) bool {
+			return connection.Name == iface && connection.Owner == interfaceintent.OwnerMWAN
+		},
+	)
 }

@@ -1,10 +1,60 @@
 package networkjson_test
 
 import (
+	"strings"
 	"testing"
 
 	"goodkind.io/mwan/gateway/networkjson"
 )
+
+func TestDecodeRejectsEmptyAndMixedFamilyPolicies(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		match string
+		want  string
+	}{
+		{name: "empty match", match: "", want: "requires at least one match field"},
+		{
+			name:  "mixed sources with IPv4 destination",
+			match: `, "source-address": ["192.0.2.2", "2001:db8::2"], "destination-prefix": ["198.51.100.0/24"]`,
+			want:  "must use one address family",
+		},
+		{
+			name:  "mixed destinations with IPv6 source",
+			match: `, "source-address": ["2001:db8::2"], "destination-prefix": ["198.51.100.0/24", "2001:db8:1::/48"]`,
+			want:  "must use one address family",
+		},
+		{
+			name:  "IPv4 source with IPv6 destination",
+			match: `, "source-address": ["192.0.2.2"], "destination-prefix": ["2001:db8:1::/48"]`,
+			want:  "must use one address family",
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				policy := `"policy": [{"name": "sample", "connection-id": "isp"` + tc.match + `}], `
+				document := tunnelProviderDocument(
+					t,
+					planEdit{
+						old:         `"firewall": {`,
+						replacement: policy + `"firewall": {`,
+					},
+				)
+
+				if _, err := networkjson.Decode(
+					document,
+				); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Decode error = %v, want %q", err, tc.want)
+				}
+			},
+		)
+	}
+}
 
 func TestDecodeRejectsInvalidTunnelProviders(t *testing.T) {
 	plainLink := `{ "name": "enmgmt0", "type": "iana-if-type:other" }`
@@ -97,24 +147,14 @@ func TestDecodeRejectsInvalidTunnelProviders(t *testing.T) {
 			want:  "wan tunnel-6in4: from-prio 100 is already taken by wan isp's fw-mark-prio",
 		},
 		{
-			name: "tunnel provider as the pinned provider",
+			name: "IPv4 steering policy selects an IPv6 tunnel",
 			edits: []planEdit{
 				{
-					old:         tunnelProviderPinSets,
-					replacement: `"pinned-provider": "tunnel", ` + tunnelProviderPin,
+					old:         `"firewall": {`,
+					replacement: `"policy": [{"name": "tunnel", "connection-id": "tunnel-6in4", "source-address": ["192.0.2.2"]}], "firewall": {`,
 				},
 			},
-			want: "firewall pin target tunnel has no ipv4 family",
-		},
-		{
-			name: "tunnel provider as the pinned connection",
-			edits: []planEdit{
-				{
-					old:         tunnelProviderPinSets,
-					replacement: `"pinned-connection-id": "tunnel-6in4", ` + tunnelProviderPin,
-				},
-			},
-			want: "firewall pin target tunnel has no ipv4 family",
+			want: `steering-group/firewall: steering policy "tunnel": selects IPv4 traffic for a connection without IPv4`,
 		},
 	}
 	for _, testCase := range cases {

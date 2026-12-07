@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/netip"
-	"strings"
+	"slices"
 
 	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
 	"goodkind.io/mwan/gateway/internal/config"
@@ -80,7 +81,7 @@ type debugSimulationResult struct {
 func collectDebugNPT(ctx context.Context, logger *slog.Logger) (npt.RenderedTable, error) {
 	table, err := npt.RenderTable(ctx, logger)
 	if err != nil {
-		return table, debugWrappedError(logger, "read ip6 nat table", err)
+		return table, debugWrappedError(logger, "read ip6 "+npt.NATTableName+" table", err)
 	}
 
 	return table, nil
@@ -291,18 +292,27 @@ func debugSimulationInputs(
 	family string,
 ) (string, string, string, bool, error) {
 	if family == debugFamilyV6 {
-		rawSource := strings.TrimSpace(cfg.IfMgr.OpnsenseEdgeV6)
+		const field = "ipv6/translation/nptv6/internal-prefix"
 
-		return debugTargetV6, rawSource, "ifmgr.opnsense_edge_v6", rawSource != "", nil
+		for _, id := range slices.Sorted(maps.Keys(cfg.IfMgr.WAN)) {
+			policy := cfg.IfMgr.WAN[id].TranslationV6
+			if policy != nil && policy.NPT != nil && policy.NPT.InternalPrefix.IsValid() {
+				return debugTargetV6, policy.NPT.InternalPrefix.Masked().Addr().Next().String(), field, true, nil
+			}
+		}
+
+		return debugTargetV6, "", field, false, nil
 	}
 
 	rawPrefix := ""
-	if cfg.IfMgr.Modules.WAN != nil && cfg.IfMgr.Modules.WAN.Routes != nil {
-		rawPrefix = strings.TrimSpace(cfg.IfMgr.Modules.WAN.Routes.InternalNetV4)
+	if cfg.IfMgr.Modules.WAN != nil && cfg.IfMgr.Modules.WAN.Routes != nil && len(
+		cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4,
+	) != 0 {
+		rawPrefix = cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4[0]
 	}
 
 	if rawPrefix == "" {
-		return debugTargetV4, "", "ifmgr.modules.wan.routes.internal_net_v4", false, nil
+		return debugTargetV4, "", "steering-group/routes/internal-network-v4", false, nil
 	}
 
 	source, err := debugIPv4Source(logger, rawPrefix)
@@ -310,7 +320,7 @@ func debugSimulationInputs(
 		return "", "", "", false, err
 	}
 
-	return debugTargetV4, source, "ifmgr.modules.wan.routes.internal_net_v4", true, nil
+	return debugTargetV4, source, "steering-group/routes/internal-network-v4", true, nil
 }
 
 func runDebugInspection(

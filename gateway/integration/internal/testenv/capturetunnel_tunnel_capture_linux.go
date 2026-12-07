@@ -3,6 +3,7 @@
 package testenv
 
 import (
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"testing"
@@ -16,6 +17,11 @@ type TunnelRuntimeFrame struct {
 	EtherType        uint16
 	Length           int
 	Protocol         uint8
+	Outgoing         bool
+	SourcePort       uint16
+	DestinationPort  uint16
+	ValidChecksum    bool
+	UDPPayload       string
 	Source           netip.Addr
 	Destination      netip.Addr
 	InnerSource      netip.Addr
@@ -69,9 +75,9 @@ func ReadTunnelRuntimeCapture(t *testing.T, fd int) []TunnelRuntimeFrame {
 		t.Fatalf("the ISP link capture dropped %d frames", statistics.Drops)
 	}
 	var frames []TunnelRuntimeFrame
-	buffer := make([]byte, 128)
+	buffer := make([]byte, 1<<16)
 	for {
-		length, _, err := unix.Recvfrom(fd, buffer, unix.MSG_TRUNC)
+		length, from, err := unix.Recvfrom(fd, buffer, unix.MSG_TRUNC)
 		if errors.Is(err, unix.EAGAIN) {
 			return frames
 		}
@@ -89,6 +95,9 @@ func ReadTunnelRuntimeCapture(t *testing.T, fd int) []TunnelRuntimeFrame {
 			EtherType: uint16(buffer[12])<<8 | uint16(buffer[13]),
 			Length:    length,
 		}
+		if source, ok := from.(*unix.SockaddrLinklayer); ok {
+			frame.Outgoing = source.Pkttype == unix.PACKET_OUTGOING
+		}
 		if frame.EtherType == TunnelRuntimeEtherIPv4 && captured >= ethernetHeader+ipv4Header {
 			header := buffer[ethernetHeader:captured]
 			frame.Protocol = header[9]
@@ -101,6 +110,46 @@ func ReadTunnelRuntimeCapture(t *testing.T, fd int) []TunnelRuntimeFrame {
 				frame.InnerDestination, _ = netip.AddrFromSlice(inner[24:40])
 			}
 		}
+		if frame.EtherType == TunnelRuntimeEtherIPv6 && captured >= ethernetHeader+ipv6Header {
+			header := buffer[ethernetHeader:captured]
+			frame.Protocol = header[6]
+			frame.Source, _ = netip.AddrFromSlice(header[8:24])
+			frame.Destination, _ = netip.AddrFromSlice(header[24:40])
+			frame.readIPv6Transport(header[ipv6Header:], int(binary.BigEndian.Uint16(header[4:6])))
+		}
 		frames = append(frames, frame)
 	}
+}
+
+func (frame *TunnelRuntimeFrame) readIPv6Transport(payload []byte, length int) {
+	const udpHeader, tcpHeader, capturePayloadLimit = 8, 20, 32
+	switch frame.Protocol {
+	case unix.IPPROTO_UDP:
+		if length < udpHeader || length > len(payload) {
+			return
+		}
+		frame.UDPPayload = string(payload[udpHeader:min(length, udpHeader+capturePayloadLimit)])
+	case unix.IPPROTO_TCP:
+		if length < tcpHeader || length > len(payload) {
+			return
+		}
+	default:
+		return
+	}
+	frame.SourcePort = binary.BigEndian.Uint16(payload[:2])
+	frame.DestinationPort = binary.BigEndian.Uint16(payload[2:4])
+	checksum := uint32(length) + uint32(frame.Protocol)
+	for _, data := range [][]byte{frame.Source.AsSlice(), frame.Destination.AsSlice(), payload[:length]} {
+		for len(data) >= 2 {
+			checksum += uint32(binary.BigEndian.Uint16(data[:2]))
+			data = data[2:]
+		}
+		if len(data) == 1 {
+			checksum += uint32(data[0]) << 8
+		}
+	}
+	for checksum > 0xffff {
+		checksum = checksum>>16 + checksum&0xffff
+	}
+	frame.ValidChecksum = checksum == 0xffff
 }

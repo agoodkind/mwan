@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,6 +20,52 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/interfaceintent"
 )
+
+func TestInternalIPv6RoutesIncludeMultipathNextHops(t *testing.T) {
+	const destination = "2001:db8:90::/64"
+	first := addObservedVeth(t, "multi-lan1", "multi-peer1", "02:00:5e:00:53:91")
+	second := addObservedVeth(t, "multi-lan2", "multi-peer2", "02:00:5e:00:53:92")
+	_, prefix, err := net.ParseCIDR(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	route := &netlink.Route{
+		Dst:    prefix,
+		Family: netlink.FAMILY_V6,
+		Table:  unix.RT_TABLE_MAIN,
+		MultiPath: []*netlink.NexthopInfo{
+			{LinkIndex: first.Attrs().Index, Gw: net.ParseIP("fe80::1"), Flags: unix.RTNH_F_ONLINK},
+			{
+				LinkIndex: second.Attrs().Index,
+				Gw:        net.ParseIP("fe80::2"),
+				Flags:     unix.RTNH_F_ONLINK,
+			},
+		},
+	}
+	if err := netlink.RouteAdd(route); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netlink.RouteDel(route) })
+
+	network := netip.MustParsePrefix(destination)
+	for _, link := range []netlink.Link{first, second} {
+		iface := link.Attrs().Name
+		internal, err := ListInternalIPv6Routes(t.Context(), slog.Default(), iface)
+		if err != nil || internal[network].Dev != iface || len(internal[network].NextHops) != 2 {
+			t.Fatalf("internal route on %s = %+v, err = %v", iface, internal[network], err)
+		}
+
+		connected, err := ListConnectedRoutes(t.Context(), slog.Default(), "inet6", []string{iface})
+		if _, found := connected[network]; err != nil || found {
+			t.Fatalf(
+				"multipath route appeared among directly connected routes: %v, err = %v",
+				found,
+				err,
+			)
+		}
+	}
+}
 
 func TestMonitorRebindsConfiguredLinkAfterRenameAndRecreation(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1509,4 +1556,12 @@ func waitObservedAddress(t *testing.T, events <-chan Event, address string) Even
 			t.Fatalf("address %s was not observed; recent monitor events: %v", address, recent)
 		}
 	}
+}
+
+// IfIndex returns zero after a watched link disappears.
+func (m *Monitor) IfIndex() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return m.ifIndex
 }

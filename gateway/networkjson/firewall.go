@@ -2,6 +2,7 @@ package networkjson
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -13,26 +14,11 @@ import (
 	"goodkind.io/mwan/gateway/internal/config"
 )
 
+var errPolicyFirewall = errors.New("steering-group/policy requires firewall ownership")
+
 type firewallWire struct {
-	ManagementInterface   string                  `json:"management-interface"`
-	ManagementServices    []managementServiceWire `json:"management-service"`
-	PinnedProvider        string                  `json:"pinned-provider"`
-	PinnedConnectionID    string                  `json:"pinned-connection-id"`
-	PinnedSourceV4        string                  `json:"pinned-source-v4"`
-	PinnedSourcePort      *uint16                 `json:"pinned-source-port"`
-	PinnedDestinationPort *uint16                 `json:"pinned-destination-port"`
-	PinnedSetV4Name       string                  `json:"pinned-set-v4-name"`
-	PinnedSetV6Name       string                  `json:"pinned-set-v6-name"`
-	PinnedV4              []string                `json:"pinned-v4"`
-	PinnedV6              []string                `json:"pinned-v6"`
-}
-
-func pinnedConnectionID(wire *firewallWire) string {
-	if wire == nil {
-		return ""
-	}
-
-	return wire.PinnedConnectionID
+	ManagementInterface string                  `json:"management-interface"`
+	ManagementServices  []managementServiceWire `json:"management-service"`
 }
 
 type managementServiceWire struct {
@@ -52,7 +38,7 @@ type baselineDocument struct {
 		} `json:"interface"`
 		SteeringGroup struct {
 			Routes struct {
-				InternalIface string `json:"internal-iface"`
+				InternalInterfaces []string `json:"internal-interface"`
 			} `json:"routes"`
 			Firewall *baselineFirewallWire `json:"firewall"`
 		} `json:"goodkind-mwan-steering:steering-group"`
@@ -93,8 +79,10 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 		return nil, nil
 	}
 
-	var providers []baselineProvider
-	var declared []string
+	var (
+		providers []baselineProvider
+		declared  []string
+	)
 
 	for _, entry := range doc.Interfaces.Interface {
 		declared = append(declared, entry.Name)
@@ -106,7 +94,12 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 		}
 	}
 
-	baseline, err := buildBaseline(group.Firewall, group.Routes.InternalIface, declared, providers)
+	baseline, err := buildBaseline(
+		group.Firewall,
+		group.Routes.InternalInterfaces,
+		declared,
+		providers,
+	)
 	if err != nil {
 		slog.Error("networkjson: firewall baseline rejected", "path", path, "err", err)
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -117,7 +110,7 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 
 func buildBaseline(
 	wire *baselineFirewallWire,
-	internalInterface string,
+	internalInterfaces []string,
 	declared []string,
 	providers []baselineProvider,
 ) (firewall.BaselineConfig, error) {
@@ -133,7 +126,7 @@ func buildBaseline(
 	baseline := firewall.BaselineConfig{
 		ManagementInterface: wire.ManagementInterface,
 		ManagementServices:  services,
-		InternalInterface:   internalInterface,
+		InternalInterfaces:  internalInterfaces,
 		ProviderInterfaces:  nil,
 		LocalPermits:        nil,
 	}
@@ -150,6 +143,7 @@ func buildBaseline(
 
 		seen[name] = true
 		baseline.ProviderInterfaces = append(baseline.ProviderInterfaces, name)
+
 		if provider.tunnel {
 			continue
 		}
@@ -161,13 +155,15 @@ func buildBaseline(
 		)
 	}
 
-	for _, family := range []firewall.Family{firewall.IPv4, firewall.IPv6} {
-		baseline.LocalPermits = append(
-			baseline.LocalPermits,
-			newPermit(baseline.InternalInterface, family, "tcp", 0, 179),
-			newPermit(baseline.InternalInterface, family, "udp", 0, 3784),
-			newPermit(baseline.InternalInterface, family, "udp", 0, 3785),
-		)
+	for _, iface := range internalInterfaces {
+		for _, family := range []firewall.Family{firewall.IPv4, firewall.IPv6} {
+			baseline.LocalPermits = append(
+				baseline.LocalPermits,
+				newPermit(iface, family, "tcp", 0, 179),
+				newPermit(iface, family, "udp", 0, 3784),
+				newPermit(iface, family, "udp", 0, 3785),
+			)
+		}
 	}
 
 	if err := baseline.Validate(); err != nil {
@@ -184,7 +180,17 @@ func buildBaseline(
 		known[name] = true
 	}
 
-	if !known[baseline.ManagementInterface] || !known[baseline.InternalInterface] {
+	for _, iface := range internalInterfaces {
+		if !known[iface] {
+			return firewall.BaselineConfig{}, fmt.Errorf(
+				"internal interface %q %w",
+				iface,
+				errUndeclaredInterface,
+			)
+		}
+	}
+
+	if !known[baseline.ManagementInterface] {
 		return firewall.BaselineConfig{}, fmt.Errorf(
 			"firewall management or internal interface is not declared",
 		)
@@ -260,13 +266,20 @@ func newPermit(
 
 func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 	var none firewall.Config
+
 	group := doc.Interfaces.SteeringGroup
 	if group.Firewall == nil {
+		if len(group.Policies) != 0 {
+			return none, errPolicyFirewall
+		}
+
 		return none, nil
 	}
 
-	var providerInterfaces []baselineProvider
-	var declared []string
+	var (
+		providerInterfaces []baselineProvider
+		declared           []string
+	)
 
 	for _, entry := range doc.Interfaces.Interface {
 		declared = append(declared, entry.Name)
@@ -283,9 +296,10 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		ManagementInterface: group.Firewall.ManagementInterface,
 		ManagementServices:  group.Firewall.ManagementServices,
 	}
+
 	baseline, err := buildBaseline(
 		baselineWire,
-		group.Routes.InternalIface,
+		group.Routes.InternalInterfaces,
 		declared,
 		providerInterfaces,
 	)
@@ -293,42 +307,33 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		return none, err
 	}
 
-	network, err := netip.ParsePrefix(group.Routes.InternalNetV4)
-	if err != nil {
-		slog.Warn(
-			"networkjson: firewall internal network invalid",
-			"value",
-			group.Routes.InternalNetV4,
-			"err",
-			err,
-		)
+	var cfg firewall.Config
 
-		return none, fmt.Errorf("firewall internal-net-v4: %w", err)
+	cfg.Enabled = true
+	cfg.InternalInterfaces = baseline.InternalInterfaces
+
+	for _, raw := range group.Routes.InternalNetworksV4 {
+		network, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return none, fmt.Errorf("firewall internal-network-v4 %q: %w", raw, err)
+		}
+
+		cfg.InternalNetworksIPv4 = append(cfg.InternalNetworksIPv4, network)
 	}
 
-	var cfg firewall.Config
-	cfg.Enabled = true
-	cfg.InternalInterface = baseline.InternalInterface
-	cfg.InternalNetworkIPv4 = network
 	cfg.ManagementInterface = baseline.ManagementInterface
 	cfg.ManagementServices = baseline.ManagementServices
 	cfg.LocalPermits = baseline.LocalPermits
-	cfg.PinnedSetV4Name = group.Firewall.PinnedSetV4Name
-	cfg.PinnedSetV6Name = group.Firewall.PinnedSetV6Name
 
 	for _, entry := range doc.Interfaces.Interface {
 		cfg.KnownInterfaces = append(cfg.KnownInterfaces, entry.Name)
 	}
 
-	if err := populateFirewallProviders(&cfg, doc, loaded, group.Firewall); err != nil {
+	if err := populateFirewallProviders(&cfg, doc, loaded); err != nil {
 		return none, err
 	}
 
-	if err := populateFirewallPins(
-		&cfg,
-		group.Firewall,
-		group.Translation.OpnsenseEdgeV6,
-	); err != nil {
+	if err := populateFirewallPolicies(&cfg, loaded, group.Policies); err != nil {
 		return none, err
 	}
 
@@ -344,14 +349,8 @@ func populateFirewallProviders(
 	cfg *firewall.Config,
 	doc *document,
 	loaded *Config,
-	wire *firewallWire,
 ) error {
-	if wire.PinnedProvider != "" && wire.PinnedConnectionID != "" {
-		return fmt.Errorf("firewall must select one of pinned-provider or pinned-connection-id")
-	}
-
 	tunnels := tunnelLinks(loaded.Connections)
-	matches := 0
 
 	for _, entry := range doc.Interfaces.Interface {
 		if entry.WAN == nil {
@@ -359,6 +358,7 @@ func populateFirewallProviders(
 		}
 
 		id := loaded.ConnectionIDs[entry.Name].String()
+
 		wan, accepted := loaded.WAN[id]
 		if !accepted {
 			continue
@@ -381,16 +381,12 @@ func populateFirewallProviders(
 			)
 		}
 
-		pinned := (wire.PinnedConnectionID != "" && id == wire.PinnedConnectionID) ||
-			(wire.PinnedProvider != "" && entry.WAN.Name == wire.PinnedProvider)
-		if pinned && tunnel != nil {
-			return fmt.Errorf("firewall pin target %s has no ipv4 family", entry.WAN.Name)
-		}
-
 		var provider firewall.Provider
+
 		provider.Interface = wan.Iface
 		provider.Mark = uint32(wan.FwMark)
 		provider.ForcedDSCP = uint8(wan.ForcedDSCP)
+
 		provider.ReducedMTU = tunnel != nil
 		if policy := wan.TranslationV4; policy != nil && policy.Mode == config.TranslationNAPT44 {
 			provider.MasqueradeIPv4 = true
@@ -404,33 +400,28 @@ func populateFirewallProviders(
 		}
 
 		cfg.Providers = append(cfg.Providers, provider)
-		cfg.Paths = append(
-			cfg.Paths,
-			firewall.ForwardingPath{
-				InternalInterface: cfg.InternalInterface,
-				ExternalInterface: wan.Iface,
-				IPv4:              tunnel == nil,
-				IPv6:              true,
-			},
-		)
+		appendForwardingPaths(cfg, wan.Iface, tunnel == nil)
+
 		if tunnel != nil {
 			cfg.LocalPermits = append(cfg.LocalPermits, tunnelPermit(tunnel))
 		}
-
-		if pinned {
-			cfg.PinnedProvider = wan.Iface
-			matches++
-		}
-	}
-
-	if matches > 1 {
-		return fmt.Errorf(
-			"firewall pinned-provider %q matches multiple connections; use pinned-connection-id",
-			wire.PinnedProvider,
-		)
 	}
 
 	return nil
+}
+
+func appendForwardingPaths(cfg *firewall.Config, provider string, ipv4 bool) {
+	for _, iface := range cfg.InternalInterfaces {
+		cfg.Paths = append(
+			cfg.Paths,
+			firewall.ForwardingPath{
+				InternalInterface: iface,
+				ExternalInterface: provider,
+				IPv4:              ipv4,
+				IPv6:              true,
+			},
+		)
+	}
 }
 
 func tunnelLinks(connections []interfaceintent.Connection) map[string]*interfaceintent.Tunnel {
@@ -449,69 +440,4 @@ func tunnelPermit(tunnel *interfaceintent.Tunnel) firewall.TransportPermit {
 	permit.Source = netip.PrefixFrom(tunnel.Remote, tunnel.Remote.BitLen())
 
 	return permit
-}
-
-func populateFirewallPins(cfg *firewall.Config, wire *firewallWire, opnsenseEdgeV6 string) error {
-	if wire.PinnedProvider != "" || wire.PinnedConnectionID != "" {
-		if cfg.PinnedProvider == "" {
-			return fmt.Errorf("firewall pin target is not an accepted connection")
-		}
-
-		sourceV4, err := netip.ParseAddr(wire.PinnedSourceV4)
-		if err != nil {
-			slog.Warn(
-				"networkjson: firewall pinned IPv4 source invalid",
-				"value",
-				wire.PinnedSourceV4,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("firewall pinned-source-v4: %w", err)
-		}
-
-		cfg.PinnedSourceIPv4 = sourceV4
-		sourceV6, err := netip.ParseAddr(opnsenseEdgeV6)
-		if err != nil {
-			slog.Warn(
-				"networkjson: firewall pinned IPv6 source invalid",
-				"value",
-				opnsenseEdgeV6,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("firewall opnsense-edge-v6: %w", err)
-		}
-
-		cfg.PinnedSourceIPv6 = sourceV6
-		if wire.PinnedSourcePort == nil || wire.PinnedDestinationPort == nil {
-			return fmt.Errorf("firewall pinned UDP ports are required")
-		}
-
-		cfg.PinnedSourcePort = *wire.PinnedSourcePort
-		cfg.PinnedDestinationPort = *wire.PinnedDestinationPort
-	}
-
-	for _, raw := range wire.PinnedV4 {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			slog.Warn("networkjson: firewall pinned IPv4 network invalid", "value", raw, "err", err)
-			return fmt.Errorf("firewall pinned-v4 %q: %w", raw, err)
-		}
-
-		cfg.PinnedIPv4 = append(cfg.PinnedIPv4, prefix)
-	}
-
-	for _, raw := range wire.PinnedV6 {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			slog.Warn("networkjson: firewall pinned IPv6 network invalid", "value", raw, "err", err)
-			return fmt.Errorf("firewall pinned-v6 %q: %w", raw, err)
-		}
-
-		cfg.PinnedIPv6 = append(cfg.PinnedIPv6, prefix)
-	}
-
-	return nil
 }

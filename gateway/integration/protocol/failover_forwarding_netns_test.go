@@ -37,6 +37,8 @@ const (
 	forwardingRPCTimeout   = 10 * time.Second
 	forwardingStopTimeout  = 5 * time.Second
 	forwardingASN          = 65000
+	forwardingTransitV4    = "192.0.2.8/30"
+	forwardingDSCP         = 8
 	forwardingFailoverNH4  = "192.0.2.10"
 	forwardingPrimaryNH4   = "192.0.2.18"
 	forwardingFailoverNH6  = "2001:db8:10::2"
@@ -48,6 +50,7 @@ const (
 	forwardingTarget4      = "203.0.113.2"
 	forwardingTarget6      = "2001:db8:f::2"
 	forwardingClient4      = "192.0.2.34"
+	forwardingClientNetV4  = "192.0.2.32/29"
 	forwardingClient6      = "2001:db8:c::2"
 	forwardingPort         = 30611
 	forwardingAgentPort    = 50052
@@ -125,8 +128,8 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 		networkDir,
 		"wan",
 		"toroute",
-		"192.0.2.32/29",
-		"2001:db8:c::/64",
+		forwardingTransitV4,
+		forwardingClientNetV4,
 		forwardingTarget4,
 		forwardingTarget6,
 		true,
@@ -253,7 +256,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 			"tcp4",
 			forwardingTarget4,
 			"198.51.100.2/30",
-			"192.0.2.32/29",
+			forwardingClientNetV4,
 			"198.51.100.1",
 			"198.51.100.5",
 			forwardingFailoverNH4,
@@ -317,7 +320,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 		func() {
 			setForwardingUpstreamAddress(t, "198.51.100.2/30", false)
 			setForwardingUpstreamAddress(t, "2001:db8:f1::2/64", false)
-			forwardingRoute(t, "192.0.2.32/29", "198.51.100.5")
+			forwardingRoute(t, forwardingClientNetV4, "198.51.100.5")
 			forwardingRoute(t, "2001:db8:c::/64", "2001:db8:f2::1")
 		},
 	)
@@ -403,7 +406,6 @@ read_timeout_milliseconds = 200
 [ifmgr]
 role = "wan"
 reconcile_interval = "1s"
-[ifmgr.iface.enmwanbr0]
 [ifmgr.modules.links]
 state_file = %q
 [ifmgr.modules.addresses]
@@ -524,7 +526,7 @@ func wireForwardingTopology(t *testing.T, namespaces forwardingNamespaces) {
 					t.Fatal(err)
 				}
 			}
-			forwardingRoute(t, "192.0.2.32/29", "198.51.100.1")
+			forwardingRoute(t, forwardingClientNetV4, "198.51.100.1")
 			forwardingRoute(t, "2001:db8:c::/64", "2001:db8:f1::1")
 		},
 	)
@@ -544,7 +546,7 @@ func wireForwardingTopology(t *testing.T, namespaces forwardingNamespaces) {
 		func() {
 			forwardingRoute(t, "0.0.0.0/0", "198.51.100.2")
 			forwardingRoute(t, "::/0", "2001:db8:f1::2")
-			forwardingRoute(t, "192.0.2.32/29", forwardingRouter4A)
+			forwardingRoute(t, forwardingClientNetV4, forwardingRouter4A)
 			forwardingRoute(t, "2001:db8:c::/64", forwardingRouter6A)
 		},
 	)
@@ -555,7 +557,7 @@ func wireForwardingTopology(t *testing.T, namespaces forwardingNamespaces) {
 		func() {
 			forwardingRoute(t, "0.0.0.0/0", "198.51.100.6")
 			forwardingRoute(t, "::/0", "2001:db8:f2::2")
-			forwardingRoute(t, "192.0.2.32/29", forwardingRouter4B)
+			forwardingRoute(t, forwardingClientNetV4, forwardingRouter4B)
 			forwardingRoute(t, "2001:db8:c::/64", forwardingRouter6B)
 		},
 	)
@@ -1112,13 +1114,18 @@ func assertForwardingDial(t *testing.T, namespaces forwardingNamespaces, network
 		namespaces,
 		namespaces.client,
 		func() {
+			dialer := net.Dialer{Timeout: time.Second}
+			if network == "tcp4" {
+				// CS1 marks traffic from routed client 192.0.2.34.
+				dialer.Control = setForwardingIPv4DSCP
+			}
+
 			deadline := time.Now().Add(15 * time.Second)
 			var dialErr error
 			for time.Now().Before(deadline) {
-				conn, err := net.DialTimeout(
+				conn, err := dialer.Dial(
 					network,
 					net.JoinHostPort(target, fmt.Sprint(forwardingPort)),
-					time.Second,
 				)
 				if err == nil {
 					buffer := make([]byte, 2)
@@ -1136,6 +1143,15 @@ func assertForwardingDial(t *testing.T, namespaces forwardingNamespaces, network
 			t.Fatalf("client %s to %s: %v", network, target, dialErr)
 		},
 	)
+}
+
+func setForwardingIPv4DSCP(_, _ string, socket syscall.RawConn) error {
+	var setErr error
+	controlErr := socket.Control(func(fd uintptr) {
+		setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TOS, forwardingDSCP<<2)
+	})
+
+	return errors.Join(controlErr, setErr)
 }
 
 func logForwardingDialState(t *testing.T, namespaces forwardingNamespaces, target string) {

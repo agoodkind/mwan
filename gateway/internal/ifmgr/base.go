@@ -63,15 +63,6 @@ func (b *BaseModule) OnKernelEvent(
 	return nil
 }
 
-// OnDHCPLease is the default no-op DHCP lease hook.
-func (b *BaseModule) OnDHCPLease(
-	_ context.Context,
-	_ *slog.Logger,
-	_ netif.LeaseInfo,
-) error {
-	return nil
-}
-
 // EvaluateAlerts is the default no-op alert evaluation hook.
 func (b *BaseModule) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {
 }

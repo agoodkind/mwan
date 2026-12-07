@@ -437,6 +437,7 @@ func writeDHCPv4WANNetwork(t *testing.T, directory string, enabled bool) {
 	if err := json.Unmarshal(document["ietf-interfaces:interfaces"], &interfaces); err != nil {
 		t.Fatal(err)
 	}
+	testenv.RemoveRuntimeSteeringPolicies(t, interfaces)
 	dhcpOptions := ""
 	if enabled {
 		dhcpOptions = `,"goodkind-mwan-steering:route-metric":20,"goodkind-mwan-steering:dhcpv4":{"client-id":"hex:01aabb","use-dns":false,"use-routes":true}`
@@ -546,7 +547,6 @@ func prepareDHCPv4WAN(t *testing.T, root string, enabled, publish bool) string {
 role = "wan"
 reconcile_interval = "1h"
 lease_directory = %q
-[ifmgr.iface.enmwanbr0]
 [ifmgr.modules.links]
 state_file = %q
 [ifmgr.modules.addresses]

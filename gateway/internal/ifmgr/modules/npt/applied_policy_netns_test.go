@@ -40,7 +40,7 @@ type policyKernelFixture struct {
 	ctx    context.Context
 }
 
-func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
+func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) policyKernelFixture {
 	t.Helper()
 	inIPv4Namespace(t)
 	var wan, lan netlink.Link
@@ -79,6 +79,22 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 			InternalPrefix: netip.MustParsePrefix(policyInternal),
 			ExternalSource: config.PrefixConfigured,
 			ExternalPrefix: netip.MustParsePrefix(policyExternal),
+			AddressMappings: []config.IPv6AddressMapping{
+				{
+					Name:         "service",
+					Internal:     netip.MustParseAddr("fd01:203:405::2"),
+					ExternalHost: netip.MustParseAddr("::1"),
+					Direction:    config.AddressMappingBoth,
+					Delivery:     interfaceintent.DeliveryLocal,
+				},
+				{
+					Name:         "outbound",
+					Internal:     netip.MustParseAddr("fd01:203:405::3"),
+					ExternalHost: netip.MustParseAddr("::1"),
+					Direction:    config.AddressMappingOutbound,
+					Delivery:     interfaceintent.DeliveryRouted,
+				},
+			},
 		},
 	}
 	connection := interfaceintent.Connection{
@@ -86,7 +102,7 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 		Name:  policyWANName,
 		Owner: interfaceintent.OwnerMWAN,
 		Roles: interfaceintent.RoleProvider,
-		IPv6:  &interfaceintent.IPv6{},
+		IPv6:  &interfaceintent.IPv6{Family: interfaceintent.Family{Addresses: local}},
 	}
 	store := wanstate.New()
 	env := &ifmgr.Env{
@@ -123,10 +139,7 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 		t.Fatal(err)
 	}
 	created, err := New(Config{
-		InternalIface:  policyLANName,
-		InternalPrefix: policyInternal,
-		OpnsenseEdgeV6: "fd01:203:405::2",
-		MwanbrEdgeV6:   "fd01:203:405::3",
+		InternalInterfaces: []string{policyLANName},
 		WANs: []WAN{
 			{
 				WANRef: ifmgr.WANRef{
@@ -222,18 +235,6 @@ func policyMapBytes(t *testing.T, link netlink.Link) []byte {
 	return nil
 }
 
-func addPolicyAddress(t *testing.T, link netlink.Link, address string) {
-	t.Helper()
-	value, err := netlink.ParseAddr(address + "/128")
-	if err != nil {
-		t.Fatal(err)
-	}
-	value.Flags = unix.IFA_F_NODAD
-	if err := netlink.AddrAdd(link, value); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestAppliedNPTPolicySnapshotKernel(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	before := fixture.store.Snapshot()
@@ -286,15 +287,19 @@ func TestAppliedNPTPolicySnapshotKernel(t *testing.T) {
 func TestNPTPartialFailure(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	kernel := policyMapBytes(t, fixture.wan)
-	rules := runNFT(t, "list", "table", "ip6", "nat")
+	rules := runNFT(t, "list", "table", "ip6", NATTableName)
 	if err := fixture.module.translator.(*bpf.Translator).Close(); err != nil {
 		t.Fatal(err)
 	}
-	addPolicyAddress(t, fixture.wan, "2001:db8:1::30")
+	fixture.module.Lock()
+	fixture.module.cfg.WANs[0].Translation.NPT.AddressMappings[0].Internal = netip.MustParseAddr(
+		"fd01:203:405::20",
+	)
+	fixture.module.Unlock()
 	if err := fixture.module.Reconcile(fixture.ctx, slog.Default()); err == nil {
 		t.Fatal("closed BPF descriptors unexpectedly reconciled")
 	}
-	if rules == runNFT(t, "list", "table", "ip6", "nat") {
+	if rules == runNFT(t, "list", "table", "ip6", NATTableName) {
 		t.Fatal("the failure did not follow a real nftables update")
 	}
 	if !bytes.Equal(kernel, policyMapBytes(t, fixture.wan)) {
@@ -303,6 +308,66 @@ func TestNPTPartialFailure(t *testing.T) {
 	state := fixture.store.Snapshot()
 	if state.Translation[policyConnectionID].V6.Ready || len(state.NPTPolicies) != 0 {
 		t.Fatalf("partial failure preserved an admissible NPT policy: %+v", state)
+	}
+}
+
+func TestNPTMappingReusesAndReleasesOnlyOwnedAddresses(t *testing.T) {
+	ordinary := netip.MustParsePrefix("2001:db8:1::30/128")
+	fixture := newPolicyKernelFixture(
+		t,
+		interfaceintent.Address{
+			Prefix:  ordinary,
+			Purpose: interfaceintent.PurposeLocal,
+		},
+	)
+	module := fixture.module
+	edge := netip.MustParsePrefix("2001:db8:1::1/128")
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+		t.Fatal(err)
+	}
+	module.Lock()
+	policy := module.cfg.WANs[0].Translation.NPT
+	policy.AddressMappings[0].Delivery = interfaceintent.DeliveryRouted
+	policy.AddressMappings = append(
+		policy.AddressMappings,
+		config.IPv6AddressMapping{
+			Name:            "reuse",
+			Internal:        netip.MustParseAddr("fd01:203:405::4"),
+			ExternalAddress: ordinary.Addr(),
+			Direction:       config.AddressMappingInbound,
+			Delivery:        interfaceintent.DeliveryLocal,
+		},
+	)
+	module.Unlock()
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if records := module.Env.NPTAddresses.Recorded(); len(records) != 0 {
+		t.Fatalf(
+			"expected the mapping to release its address and reuse the configured one, got %v",
+			records,
+		)
+	}
+	addresses, err := netlink.AddrList(fixture.wan, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		if address.IP.Equal(edge.Addr().AsSlice()) {
+			t.Fatalf("routed mapping still owns %s", edge)
+		}
+	}
+	module.Lock()
+	policy.AddressMappings = policy.AddressMappings[:2]
+	module.Unlock()
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.store.Snapshot().Translation[policyConnectionID].V6.Ready {
+		t.Fatal("removing the reused mapping disabled NPTv6")
 	}
 }
 
@@ -329,7 +394,7 @@ func TestNPTPreparedExceptionsPublish(t *testing.T) {
 func TestNPTPreparedFailureWithdrawsPolicy(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	kernel := policyMapBytes(t, fixture.wan)
-	rules := runNFT(t, "list", "table", "ip6", "nat")
+	rules := runNFT(t, "list", "table", "ip6", NATTableName)
 	if err := fixture.module.translator.(*bpf.Translator).Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -347,8 +412,68 @@ func TestNPTPreparedFailureWithdrawsPolicy(t *testing.T) {
 	if state.Translation[policyConnectionID].V6.Ready || applied {
 		t.Error("failed local-address preparation released an admissible policy")
 	}
-	if rules != runNFT(t, "list", "table", "ip6", "nat") ||
+	if rules != runNFT(t, "list", "table", "ip6", NATTableName) ||
 		!bytes.Equal(kernel, policyMapBytes(t, fixture.wan)) {
 		t.Fatal("failed local-address preparation changed the kernel policy")
+	}
+}
+
+func TestNPTReconfigureToMasqueradeReleasesMappedAddress(t *testing.T) {
+	fixture := newPolicyKernelFixture(t)
+	module := fixture.module
+	edge := netip.MustParsePrefix("2001:db8:1::1/128")
+	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+		t.Fatal(err)
+	}
+
+	ordinary, err := netlink.ParseAddr("2001:db8:2::2/64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary.Flags = unix.IFA_F_NODAD
+	if err := netlink.AddrAdd(fixture.wan, ordinary); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := module.cfg
+	settings.WANs = slices.Clone(settings.WANs)
+	settings.WANs[0].Translation = &config.IPv6Translation{
+		Mode: config.TranslationMasquerade,
+		NPT:  nil,
+	}
+	if err := module.Reconfigure(fixture.ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
+		t.Fatalf("reconcile after switching to masquerade: %v", err)
+	}
+
+	assigned, err := netlink.AddrList(fixture.wan, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(
+		assigned,
+		func(address netlink.Addr) bool { return address.IP.Equal(edge.Addr().AsSlice()) },
+	) {
+		t.Fatalf("masquerade still owns mapped address %s", edge)
+	}
+	if !slices.ContainsFunc(
+		assigned,
+		func(address netlink.Addr) bool { return address.IP.Equal(ordinary.IP) },
+	) {
+		t.Fatalf("release removed ordinary WAN address %s", ordinary)
+	}
+	if records := module.Env.NPTAddresses.Recorded(); len(records) != 0 {
+		t.Fatalf("released address remains in journal: %v", records)
+	}
+
+	rendered, err := RenderTable(fixture.ctx, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`oif "policywan" ip6 saddr ::/0 masquerade`}
+	if !slices.Equal(rendered.Postrouting, want) {
+		t.Fatalf("postrouting rules = %v, want %v", rendered.Postrouting, want)
 	}
 }

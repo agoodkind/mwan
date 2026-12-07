@@ -10,15 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
+	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/nptpolicy"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
@@ -81,8 +80,8 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 			test.name,
 			func(t *testing.T) {
 				inIPv4Namespace(t)
-				loadIPv4Rules(t, fmt.Sprintf("table ip6 nat { %s %s }", test.pre, test.post))
-				before := runNFT(t, "list", "table", "ip6", "nat")
+				loadIPv4Rules(t, fmt.Sprintf("table ip6 mwan_npt { %s %s }", test.pre, test.post))
+				before := runNFT(t, "list", "table", "ip6", NATTableName)
 				wan := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "nativewan"}}
 				if err := netlink.LinkAdd(wan); err != nil {
 					t.Fatal(err)
@@ -109,7 +108,7 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 				if err := module.Reconcile(ctx, slog.Default()); err == nil {
 					t.Fatal("incompatible nft chain unexpectedly reconciled")
 				}
-				if after := runNFT(t, "list", "table", "ip6", "nat"); after != before {
+				if after := runNFT(t, "list", "table", "ip6", NATTableName); after != before {
 					t.Fatalf("failed apply changed nft rules: before=%s after=%s", before, after)
 				}
 				assertNativeFilters(t, wan, 0)
@@ -124,7 +123,7 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 				if !test.ready && state.Reason == "" {
 					t.Error("unverified native cleanup has no reason")
 				}
-				runNFT(t, "delete", "table", "ip6", "nat")
+				runNFT(t, "delete", "table", "ip6", NATTableName)
 				if err := module.Reconcile(ctx, slog.Default()); err != nil {
 					t.Fatal(err)
 				}
@@ -150,14 +149,63 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 
 func TestNativeIPv6ReadinessIgnoresOtherWANPolicyError(t *testing.T) {
 	inIPv4Namespace(t)
+	lan := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "lan0"}}
+	if err := netlink.LinkAdd(lan); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(lan); err != nil {
+		t.Fatal(err)
+	}
+	other := configuredNPTWAN()
+	module, store, ctx := newNativeReadinessModule(t, []WAN{other})
+	module.cfg.InternalInterfaces = []string{"lan0"}
+	module.listAddrs = func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error) {
+		return nil, nil
+	}
+	if err := module.Reconcile(ctx, slog.Default()); err == nil ||
+		!strings.Contains(err.Error(), "WAN interface otherwan") {
+		t.Fatalf("missing WAN interface policy error = %v", err)
+	}
+	if state := store.Snapshot().Translation["nativewan"].V6; !state.Ready || state.Reason != "" {
+		t.Fatalf("unrelated policy error blocked native readiness: %+v", state)
+	}
+	if state := store.Snapshot().Translation["otherwan"].V6; state.Ready {
+		t.Fatalf("failed NPT policy reported ready: %+v", state)
+	}
+}
+
+func TestReconcileRetainsNPTAttachmentsWhenInternalLinkIsMissing(t *testing.T) {
+	inIPv4Namespace(t)
 	wan := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "otherwan"}}
-	if err := netlink.LinkAdd(wan); err != nil {
+	lan := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "lan0"}}
+	for _, link := range []netlink.Link{wan, lan} {
+		if err := netlink.LinkAdd(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkSetUp(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	module, _, ctx := newNativeReadinessModule(t, []WAN{configuredNPTWAN()})
+	module.cfg.InternalInterfaces = []string{"lan0"}
+	if err := module.Reconcile(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
-	if err := netlink.LinkSetUp(wan); err != nil {
-		t.Fatal(err)
+	assertNativeFilters(t, wan, 1)
+	assertNativeFilters(t, lan, 1)
+
+	module.cfg.InternalInterfaces = append(module.cfg.InternalInterfaces, "absentlan")
+	if err := module.Reconcile(ctx, slog.Default()); err == nil ||
+		!strings.Contains(err.Error(), "internal interface absentlan") {
+		t.Fatalf("reconcile with absent internal link = %v", err)
 	}
-	other := WAN{
+	assertNativeFilters(t, wan, 1)
+	assertNativeFilters(t, lan, 1)
+}
+
+func configuredNPTWAN() WAN {
+	return WAN{
 		WANRef: ifmgr.WANRef{ID: "otherwan", Name: "otherwan", Iface: "otherwan"},
 		Translation: &config.IPv6Translation{
 			Mode: config.TranslationNPTv6,
@@ -168,39 +216,6 @@ func TestNativeIPv6ReadinessIgnoresOtherWANPolicyError(t *testing.T) {
 			},
 		},
 	}
-	module, store, ctx := newNativeReadinessModule(t, []WAN{other})
-	t.Logf("initial NPT acquisition: %v", module.Reconcile(ctx, slog.Default()))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		acquired, err := netlink.AddrList(wan, netlink.FAMILY_V6)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ready := false
-		for _, address := range acquired {
-			if address.IP.String() == "2001:db8:1::1" &&
-				address.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 {
-				ready = true
-			}
-		}
-		if ready {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("NPT edge acquisition did not complete")
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if err := module.Reconcile(ctx, slog.Default()); err == nil ||
-		!strings.Contains(err.Error(), "internal interface") {
-		t.Fatalf("missing internal interface policy error = %v", err)
-	}
-	if state := store.Snapshot().Translation["nativewan"].V6; !state.Ready || state.Reason != "" {
-		t.Fatalf("unrelated policy error blocked native readiness: %+v", state)
-	}
-	if state := store.Snapshot().Translation["otherwan"].V6; state.Ready {
-		t.Fatalf("failed NPT policy reported ready: %+v", state)
-	}
 }
 
 func newNativeReadinessModule(
@@ -209,10 +224,7 @@ func newNativeReadinessModule(
 ) (*Module, *wanstate.Store, context.Context) {
 	t.Helper()
 	cfg := Config{
-		InternalIface:  "absentlan",
-		InternalPrefix: "fd01:203:405::/48",
-		OpnsenseEdgeV6: "fd01:203:405::2",
-		MwanbrEdgeV6:   "fd01:203:405::3",
+		InternalInterfaces: []string{"absentlan"},
 		WANs: append(
 			[]WAN{
 				{

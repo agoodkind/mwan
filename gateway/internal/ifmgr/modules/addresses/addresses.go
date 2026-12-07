@@ -2,6 +2,7 @@
 package addresses
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -67,6 +69,8 @@ type Module struct {
 	clientIDs       map[string][]byte
 	reconciler      *netif.OwnedStaticReconciler
 	leaseStore      *netif.LeaseRecoveryStore
+	stateFile       string
+	leaseDirectory  string
 	clock           clock.Clock
 	networkdTimeout time.Duration
 	startDHCPv4     DHCPv4Starter
@@ -79,6 +83,7 @@ type Module struct {
 
 type dhcpSession struct {
 	client           *netif.DHCPClient
+	clientID         []byte
 	cancel           context.CancelFunc
 	ready            netif.OwnedLinkResult
 	identity         string
@@ -130,6 +135,8 @@ func newModule() *Module {
 		clientIDs:       nil,
 		reconciler:      nil,
 		leaseStore:      nil,
+		stateFile:       "",
+		leaseDirectory:  "",
 		clock:           clock.Real{},
 		networkdTimeout: 0,
 		startDHCPv4:     netif.StartDHCPClient,
@@ -142,6 +149,8 @@ func newModule() *Module {
 }
 
 func configure(module *Module, settings Config) error {
+	module.stateFile = settings.StateFile
+	module.leaseDirectory = settings.LeaseDirectory
 	module.connections = settings.Connections
 	module.providers = settings.Providers
 	module.clientIDs = settings.ClientIDs
@@ -243,12 +252,8 @@ func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return ifmgr.ErrModuleDisabled
 	}
 
-	for _, connection := range module.connections {
-		if connection.Owner == interfaceintent.OwnerMWAN &&
-			(connection.IPv4 != nil || connection.IPv6 != nil) &&
-			env.OwnedLinks == nil {
-			return fmt.Errorf("addresses: links module is required for owned address families")
-		}
+	if err := validateOwnedLinks(module.connections, env); err != nil {
+		return err
 	}
 
 	env.OwnedAddresses = &ifmgr.OwnedAddressResults{}
@@ -286,6 +291,7 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("prepare owned address change: %w", err)
 	}
 
+	module.stopRemovedClients()
 	module.Env.OwnedAddresses.Replace()
 	desiredFamilies := make(map[string]map[string]bool)
 	var mappingErr error
@@ -499,7 +505,8 @@ func (module *Module) currentDHCPClient(
 	}
 
 	if previous != nil && previous.ready.IfIndex == ready.IfIndex &&
-		previous.ready.ActualName == ready.ActualName && previous.identity == identity {
+		previous.ready.ActualName == ready.ActualName && previous.identity == identity &&
+		bytes.Equal(previous.clientID, module.clientIDs[id]) {
 		module.sessionMu.Unlock()
 		return previous
 	}
@@ -537,6 +544,7 @@ func (module *Module) currentDHCPClient(
 
 	session := &dhcpSession{
 		client:           client,
+		clientID:         slices.Clone(module.clientIDs[id]),
 		cancel:           cancel,
 		ready:            ready,
 		identity:         identity,
@@ -671,7 +679,7 @@ func (module *Module) handleDHCPv4Event(ctx context.Context, id string, session 
 			if err := module.leaseStore.SaveDHCPv4(
 				id,
 				session.ready.ActualName,
-				module.clientIDs[id],
+				session.clientID,
 				lease,
 			); err != nil {
 				module.Log.WarnContext(
@@ -991,3 +999,17 @@ func familyV6(value *interfaceintent.IPv6) *interfaceintent.Family {
 }
 
 func init() { ifmgr.Register(moduleName, New) }
+
+// EqualSettings compares address settings without comparing DHCPv4
+// startup functions. Go cannot compare non-nil function values.
+func (cfg Config) EqualSettings(other ifmgr.ModuleConfig) bool {
+	current, ok := other.(Config)
+	if !ok {
+		return false
+	}
+
+	cfg.StartDHCPv4 = nil
+	current.StartDHCPv4 = nil
+
+	return reflect.DeepEqual(cfg, current)
+}

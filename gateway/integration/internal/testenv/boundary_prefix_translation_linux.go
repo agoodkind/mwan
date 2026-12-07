@@ -18,9 +18,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const RuntimeNPTTable = "mwan_npt"
+
+const RuntimeIPv6LocalMapping = `"address-mapping":[{"name":"service","internal":"` +
+	TunnelRuntimeClientV6 + `","external-host":"::1","direction":"both","delivery":"local"}]`
+
 func AssertRuntimeTranslationSettled(t *testing.T, daemon *RuntimeDaemon) {
 	t.Helper()
 	const reason = "NPT translation readiness changed"
+
+	WaitStaticRuntimeLog(t, daemon, reason)
 	before := strings.Count(RuntimeDaemonLog(t, daemon), reason)
 	time.Sleep(500 * time.Millisecond)
 	AssertRuntimeDaemonRunning(t, daemon)
@@ -76,6 +83,8 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	if err := json.Unmarshal(interfaces["interface"], &entries); err != nil {
 		t.Fatal(err)
 	}
+	RemoveRuntimeSteeringPolicies(t, interfaces)
+
 	var retained []map[string]json.RawMessage
 	for _, entry := range entries {
 		if string(entry["goodkind-mwan-steering:owner"]) == `"mwan"` {
@@ -90,7 +99,7 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 			delete(entry, "goodkind-mwan-steering:link")
 			entry["ietf-ip:ipv6"] = json.RawMessage(
 				fmt.Sprintf(
-					`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q}}}`,
+					`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":%q,`+RuntimeIPv6LocalMapping+`}}}`,
 					prefix,
 				),
 			)
@@ -115,6 +124,26 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A DHCPv4 fixture can replace all WANs with enatt0 and discard inherited IPv6 policies.
+func RemoveRuntimeSteeringPolicies(t *testing.T, interfaces map[string]json.RawMessage) {
+	t.Helper()
+
+	const group = "goodkind-mwan-steering:steering-group"
+	var steering map[string]json.RawMessage
+	if err := json.Unmarshal(interfaces[group], &steering); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(steering, "policy")
+
+	encoded, err := json.Marshal(steering)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interfaces[group] = encoded
 }
 
 // Read the ownership journal after the kernel update. The daemon saves the journal last.
@@ -159,12 +188,12 @@ func AssertRuntimeNPTEdges(t *testing.T, path string, want ...string) {
 func SetMappedRuntimeIncompatibleChain(t *testing.T) {
 	t.Helper()
 	for _, arguments := range [][]string{
-		{"delete", "chain", "ip6", "nat", "postrouting"},
+		{"delete", "chain", "ip6", RuntimeNPTTable, "postrouting"},
 		{
 			"add",
 			"chain",
 			"ip6",
-			"nat",
+			RuntimeNPTTable,
 			"postrouting",
 			"{",
 			"type",

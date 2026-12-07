@@ -5,8 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os/exec"
-	"strings"
 
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
@@ -14,13 +12,44 @@ import (
 
 const moduleName = "firewall"
 
-const destinationRefreshService = "mwan-update-att-pinned-dests.service"
-
 // Module applies and inspects the configured gateway policy on each pass.
 type Module struct {
 	ifmgr.BaseModule
-	cfg            firewall.Config
-	refreshPending bool
+	cfg firewall.Config
+}
+
+// Reconfigure validates replacement firewall settings before accepting
+// them. Disabling firewall ownership requires a daemon restart.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(firewall.Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: firewall received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	if !cfg.Enabled {
+		m.Log.WarnContext(ctx, "firewall ownership requires a restart")
+		return fmt.Errorf("%w: firewall.enabled", ifmgr.ErrModuleDisabled)
+	}
+
+	if _, err := firewall.Compile(cfg); err != nil {
+		m.Log.WarnContext(ctx, "invalid firewall policy", "err", err)
+		return fmt.Errorf("compile firewall policy: %w", err)
+	}
+
+	m.cfg = cfg
+
+	return nil
 }
 
 // Init validates the policy before the daemon starts reconciliation.
@@ -63,16 +92,11 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("compile firewall policy: %w", err)
 	}
 
-	result, err := firewall.ApplyWithReport(ctx, desired)
-	if err != nil {
+	if err := firewall.Apply(ctx, desired); err != nil {
 		m.publish(desired.String(), err)
 		log.WarnContext(ctx, "firewall policy apply failed", "err", err)
 
 		return fmt.Errorf("apply firewall policy: %w", err)
-	}
-
-	if len(result.CreatedSets) > 0 {
-		m.refreshPending = true
 	}
 
 	if _, err := firewall.Inspect(ctx, desired); err != nil {
@@ -83,50 +107,8 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	protection = "ready"
-	if m.refreshPending {
-		if err := requestDestinationRefresh(ctx, log); err != nil {
-			m.publish(desired.String(), err)
-			return fmt.Errorf("request destination refresh: %w", err)
-		}
-
-		m.refreshPending = false
-	}
-
 	m.publish(desired.String(), nil)
 	log.DebugContext(ctx, "firewall policy reconciled")
-
-	return nil
-}
-
-func requestDestinationRefresh(ctx context.Context, log *slog.Logger) error {
-	// A synchronous start deadlocks reconciliation because the updater waits for daemon readiness.
-	command := exec.CommandContext(
-		ctx,
-		"systemctl",
-		"--no-block",
-		"start",
-		destinationRefreshService,
-	)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		log.WarnContext(
-			ctx,
-			"destination refresh request failed",
-			"service",
-			destinationRefreshService,
-			"err",
-			err,
-			"output",
-			strings.TrimSpace(string(output)),
-		)
-
-		return fmt.Errorf(
-			"start %s: %w: %s",
-			destinationRefreshService,
-			err,
-			strings.TrimSpace(string(output)),
-		)
-	}
 
 	return nil
 }
@@ -144,7 +126,7 @@ func (m *Module) publishProtection(verdict string) {
 		return
 	}
 
-	for _, connection := range m.Env.Connections {
+	for _, connection := range m.Env.ConfiguredConnections() {
 		if connection.IPv4 != nil {
 			m.Env.LiveState.SetFirewallProtection(connection.ID.String(), "ipv4", verdict)
 		}
@@ -166,11 +148,9 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		}
 	}
 
-	// Only a pinned provider creates the destination sets that the refresh service fills.
 	return &Module{
-		BaseModule:     ifmgr.NewBaseModule(moduleName),
-		cfg:            policy,
-		refreshPending: policy.PinnedProvider != "",
+		BaseModule: ifmgr.NewBaseModule(moduleName),
+		cfg:        policy,
 	}, nil
 }
 

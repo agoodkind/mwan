@@ -13,7 +13,6 @@ import (
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/health"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/wanroutes"
 	"goodkind.io/mwan/gateway/internal/wanconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -26,6 +25,7 @@ const wanconfigPublishTimeout = 10 * time.Second
 type wanconfigSurface struct {
 	store     *wanstate.Store
 	log       *slog.Logger
+	done      chan struct{}
 	stop      context.CancelFunc
 	unobserve func()
 }
@@ -40,6 +40,7 @@ type wanconfigSurface struct {
 func (s *wanconfigSurface) Close() {
 	if s.stop != nil {
 		s.stop()
+		<-s.done
 	}
 
 	if s.unobserve != nil {
@@ -81,6 +82,7 @@ func startWanconfigSurface(
 		store:     store,
 		log:       log,
 		stop:      stopSurface,
+		done:      make(chan struct{}),
 		unobserve: nil,
 	}
 	var notifier *surfaceNotifier
@@ -90,6 +92,7 @@ func startWanconfigSurface(
 	}
 
 	go func() {
+		defer close(surface.done)
 		if surface.unobserve != nil {
 			defer surface.unobserve()
 		}
@@ -315,6 +318,7 @@ func gatewayFromModuleConfigs(
 	configs ifmgr.ModuleConfigSet,
 ) (wanconfig.Gateway, bool, error) {
 	var none wanconfig.Gateway
+
 	routesCfg, isRoutes := configs["wan.routes"].(wanroutes.Config)
 	if !isRoutes || len(routesCfg.WANs) == 0 {
 		return none, false, nil
@@ -326,28 +330,27 @@ func gatewayFromModuleConfigs(
 	}
 
 	probed := map[string]bool{}
+
 	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
 		for _, wan := range healthCfg.WANs {
 			probed[wan.Key()] = true
 		}
 	}
 
-	var pinnedConnectionID string
 	var explicitConnectionIDs map[string]connectionid.ID
 	if cfg != nil {
-		pinnedConnectionID = cfg.IfMgr.PinnedConnectionID
 		explicitConnectionIDs = cfg.IfMgr.ExplicitConnectionIDs
 	}
 
 	gateway := wanconfig.Gateway{
-		InternalIface:      routesCfg.InternalIface,
+		InternalInterfaces: routesCfg.InternalInterfaces,
 		Firewall:           firewallFromConfig(cfg),
-		PinnedConnectionID: pinnedConnectionID,
-		ConnectionIDs:      explicitConnectionIDs,
-		Connections:        connectionsFromConfig(cfg),
-		HashMode:           hashModeFromConfig(cfg),
-		Group:              group,
-		Members:            make([]wanconfig.Member, 0, len(routesCfg.WANs)),
+
+		ConnectionIDs: explicitConnectionIDs,
+		Connections:   connectionsFromConfig(cfg),
+		HashMode:      hashModeFromConfig(cfg),
+		Group:         group,
+		Members:       make([]wanconfig.Member, 0, len(routesCfg.WANs)),
 	}
 	for _, wan := range routesCfg.WANs {
 		member, err := memberFromWAN(cfg, wan, probed[wan.Key()])
@@ -409,43 +412,19 @@ func groupSettings(
 	configs ifmgr.ModuleConfigSet,
 ) (wanconfig.GroupSettings, error) {
 	var none wanconfig.GroupSettings
+
 	group := wanconfig.GroupSettings{
 		ReservedTables:     reservedTablesFromConfig(cfg),
-		InternalPrefix:     netip.Prefix{},
-		OpnsenseEdgeV6:     netip.Addr{},
-		MwanbrEdgeV6:       netip.Addr{},
-		InternalNetV4:      netip.Prefix{},
+		InternalNetworksV4: nil,
 		ProbeTimeoutMillis: 0,
 	}
-	var err error
-	if nptCfg, isNPT := configs["npt"].(npt.Config); isNPT {
-		if group.InternalPrefix, err = parseGroupPrefix(
-			"internal prefix",
-			nptCfg.InternalPrefix,
-		); err != nil {
+	for _, network := range routesCfg.InternalNetworksV4 {
+		prefix, err := parseGroupPrefix("internal IPv4 network", network)
+		if err != nil {
 			return none, err
 		}
 
-		if group.MwanbrEdgeV6, err = parseGroupAddr(
-			"mwanbr edge address",
-			nptCfg.MwanbrEdgeV6,
-		); err != nil {
-			return none, err
-		}
-	}
-
-	if group.OpnsenseEdgeV6, err = parseGroupAddr(
-		"router edge address",
-		routesCfg.OpnsenseEdgeV6,
-	); err != nil {
-		return none, err
-	}
-
-	if group.InternalNetV4, err = parseGroupPrefix(
-		"internal IPv4 network",
-		routesCfg.InternalNetV4,
-	); err != nil {
-		return none, err
+		group.InternalNetworksV4 = append(group.InternalNetworksV4, prefix)
 	}
 
 	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
@@ -469,21 +448,6 @@ func parseGroupPrefix(what string, value string) (netip.Prefix, error) {
 	}
 
 	return prefix, nil
-}
-
-func parseGroupAddr(what string, value string) (netip.Addr, error) {
-	if value == "" {
-		return netip.Addr{}, nil
-	}
-
-	address, err := netip.ParseAddr(value)
-	if err != nil {
-		slog.Warn("wanconfig: group address unparsable", "leaf", what, "value", value, "err", err)
-
-		return netip.Addr{}, fmt.Errorf("wanconfig: %s %q: %w", what, value, err)
-	}
-
-	return address, nil
 }
 
 // Copy table reservations from the validated network configuration.

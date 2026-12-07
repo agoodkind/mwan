@@ -106,28 +106,19 @@ type ProbeSettings struct {
 // GroupSettings stores network values shared by all providers.
 type GroupSettings struct {
 	// ReservedTables lists routing tables that providers cannot use.
-	ReservedTables []uint32
-	// InternalPrefix is the internal prefix used by every member's translation.
-	InternalPrefix netip.Prefix
-	// OpnsenseEdgeV6 and MwanbrEdgeV6 are the router and gateway addresses on
-	// the internal link.
-	OpnsenseEdgeV6 netip.Addr
-	MwanbrEdgeV6   netip.Addr
-	// InternalNetV4 is the internal IPv4 network routed through every member.
-	InternalNetV4 netip.Prefix
+	ReservedTables     []uint32
+	InternalNetworksV4 []netip.Prefix
 	// ProbeTimeoutMillis limits one probe attempt. Zero omits the model leaf.
 	ProbeTimeoutMillis uint32
 }
 
 // Gateway stores configuration for the management surface.
 type Gateway struct {
-	Firewall           firewall.Config
-	PinnedConnectionID string
+	Firewall firewall.Config
+
 	ConnectionIDs      map[string]connectionid.ID
 	Connections        []interfaceintent.Connection
-	// InternalIface connects the gateway to the router. The model enables both
-	// address families on this interface.
-	InternalIface string
+	InternalInterfaces []string
 	// HashMode selects a provider for each new connection in the active tier.
 	// An empty value omits the leaf.
 	HashMode string
@@ -198,6 +189,8 @@ func ConfigItems(g Gateway) ([]Item, error) {
 	items = append(items, steeringGroupItems(g)...)
 
 	items = append(items, firewallItems(g)...)
+	items = append(items, policyItems(g.Firewall.Policies)...)
+
 	for _, member := range g.Members {
 		items = append(items, natInstanceItems(member)...)
 	}
@@ -751,11 +744,10 @@ func freeFormItems(base string, files []interfaceintent.UnitFile) []Item {
 	return items
 }
 
-// steeringGroupItems projects settings shared by the provider set. Zero values
-// omit optional leaves. The internal link identifies the route toward the
-// router.
+// Zero values omit optional leaves.
 func steeringGroupItems(g Gateway) []Item {
 	group := g.Group
+
 	items := make([]Item, 0, itemsForGroup+len(group.ReservedTables))
 	if g.HashMode != "" {
 		items = append(items, Item{Path: steeringGroupPath + "/hash-mode", Value: g.HashMode})
@@ -768,35 +760,14 @@ func steeringGroupItems(g Gateway) []Item {
 		)
 	}
 
-	translation := steeringGroupPath + "/translation"
-	if group.InternalPrefix.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/internal-prefix", Value: group.InternalPrefix.String()},
-		)
-	}
-
-	if group.OpnsenseEdgeV6.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/opnsense-edge-v6", Value: group.OpnsenseEdgeV6.String()},
-		)
-	}
-
-	if group.MwanbrEdgeV6.IsValid() {
-		items = append(
-			items,
-			Item{Path: translation + "/mwanbr-edge-v6", Value: group.MwanbrEdgeV6.String()},
-		)
-	}
-
 	routes := steeringGroupPath + "/routes"
-	items = append(items, Item{Path: routes + "/internal-iface", Value: g.InternalIface})
-	if group.InternalNetV4.IsValid() {
-		items = append(
-			items,
-			Item{Path: routes + "/internal-net-v4", Value: group.InternalNetV4.String()},
-		)
+
+	for _, iface := range g.InternalInterfaces {
+		items = append(items, Item{Path: routes + "/internal-interface", Value: iface})
+	}
+
+	for _, network := range group.InternalNetworksV4 {
+		items = append(items, Item{Path: routes + "/internal-network-v4", Value: network.String()})
 	}
 
 	if group.ProbeTimeoutMillis != 0 {
@@ -831,8 +802,14 @@ func invalid(reason string) error {
 
 // validate rejects gateway values that the model cannot express.
 func validate(g Gateway) error {
-	if err := validateKey("internal link", g.InternalIface); err != nil {
-		return err
+	if len(g.InternalInterfaces) == 0 {
+		return invalid("internal-interface is required")
+	}
+
+	for _, iface := range g.InternalInterfaces {
+		if err := validateKey("internal link", iface); err != nil {
+			return err
+		}
 	}
 
 	if err := validateFirewall(g); err != nil {
@@ -975,20 +952,10 @@ func validateProbe(name string, probe *ProbeSettings) error {
 
 // validateGroup rejects values outside their configured address families.
 func validateGroup(group GroupSettings) error {
-	if group.InternalPrefix.IsValid() && !group.InternalPrefix.Addr().Is6() {
-		return invalid(fmt.Sprintf("internal prefix %q is not IPv6", group.InternalPrefix))
-	}
-
-	if group.OpnsenseEdgeV6.IsValid() && !group.OpnsenseEdgeV6.Is6() {
-		return invalid(fmt.Sprintf("router edge address %q is not IPv6", group.OpnsenseEdgeV6))
-	}
-
-	if group.MwanbrEdgeV6.IsValid() && !group.MwanbrEdgeV6.Is6() {
-		return invalid(fmt.Sprintf("gateway edge address %q is not IPv6", group.MwanbrEdgeV6))
-	}
-
-	if group.InternalNetV4.IsValid() && !group.InternalNetV4.Addr().Is4() {
-		return invalid(fmt.Sprintf("internal IPv4 network %q is not IPv4", group.InternalNetV4))
+	for _, network := range group.InternalNetworksV4 {
+		if !network.IsValid() || !network.Addr().Is4() {
+			return invalid(fmt.Sprintf("internal IPv4 network %q is not IPv4", network))
+		}
 	}
 
 	return nil

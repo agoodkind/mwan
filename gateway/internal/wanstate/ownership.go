@@ -274,18 +274,23 @@ func (s *Store) SetFamilyApplyResult(id, family string, result ApplyResult) {
 	logOwnershipTransition(logger, id, transition)
 }
 
-// SetConnections initializes configured identity without interpreting kernel state as a lease.
+// SetConnections replaces configured identities and keeps state by ID.
 func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	next := make(map[string]ConnectionState, len(connections))
 	for _, connection := range connections {
 		id := connection.ID.String()
-		if _, exists := s.connections[id]; exists {
+		if current, exists := s.connections[id]; exists {
+			current.ConfiguredName = connection.Name
+			current.Owner = connection.Owner
+			next[id] = current
+
 			continue
 		}
 
-		s.connections[id] = ConnectionState{
+		next[id] = ConnectionState{
 			ID:                id,
 			ConfiguredName:    connection.Name,
 			Owner:             connection.Owner,
@@ -308,6 +313,8 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 			IPv6:   newFamilyState(),
 		}
 	}
+
+	s.connections = next
 }
 
 // SetAssignment records protocol evidence separately from observed kernel lifetimes.

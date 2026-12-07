@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -162,22 +163,21 @@ func ReconcileRules(
 	return nil
 }
 
-// RemoveRuleAtPriority deletes any rule(s) at the given (family, priority).
-// No-op if no rule exists at that slot. Used by modules that own a single
-// (family, priority) slot and need to vacate it (e.g. when the source
-// address that justified the rule disappears). Foreign rules at unrelated
-// priorities are not touched.
-func RemoveRuleAtPriority(
+// ReconcileRulesAtPriority updates rules in one owned family and priority.
+//
+// At priority 50, rules for lan-a and lan-b can select one WAN table.
+func ReconcileRulesAtPriority(
 	ctx context.Context,
 	log *slog.Logger,
 	family string,
 	priority int,
+	desired []DesiredRule,
 ) error {
 	log = log.With(
 		"component",
 		"rules",
 		"op",
-		"remove-at-priority",
+		"reconcile-at-priority",
 		"family",
 		family,
 		"priority",
@@ -189,25 +189,48 @@ func RemoveRuleAtPriority(
 		return fmt.Errorf("list %s rules: %w", family, err)
 	}
 
-	removed := 0
+	remaining := slices.Clone(desired)
 
-	for _, c := range current {
-		if c.Priority != priority {
+	for _, rule := range current {
+		if rule.Priority != priority {
 			continue
 		}
 
-		log.DebugContext(ctx, "rules: removing rule at priority", "rule", c)
-		if err := delRuleNetlink(ctx, log, family, c); err != nil {
+		index := slices.IndexFunc(
+			remaining,
+			func(want DesiredRule) bool { return rulesMatch(rule, want) },
+		)
+		if index >= 0 {
+			remaining = slices.Delete(remaining, index, index+1)
+
+			continue
+		}
+
+		log.DebugContext(ctx, "rules: removing rule at priority", "rule", rule)
+		if err := delRuleNetlink(ctx, log, family, rule); err != nil {
 			log.WarnContext(ctx, "rules: delRuleNetlink failed", "err", err)
 			return fmt.Errorf("del rule prio=%d: %w", priority, err)
 		}
-
-		removed++
 	}
 
-	log.DebugContext(ctx, "rules: remove-at-priority done", "removed", removed)
+	for _, rule := range remaining {
+		if err := addRuleNetlink(ctx, log, family, rule); err != nil {
+			log.WarnContext(ctx, "rules: addRuleNetlink failed", "err", err)
+			return fmt.Errorf("add rule prio=%d: %w", priority, err)
+		}
+	}
 
 	return nil
+}
+
+// RemoveRuleAtPriority clears an owned priority within one family.
+func RemoveRuleAtPriority(
+	ctx context.Context,
+	log *slog.Logger,
+	family string,
+	priority int,
+) error {
+	return ReconcileRulesAtPriority(ctx, log, family, priority, nil)
 }
 
 // rulesMatch returns true if a current rule equals a desired rule on the

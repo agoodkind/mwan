@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sort"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 
 	"goodkind.io/mwan/gateway/internal/bgp"
 	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/networkload"
 )
 
@@ -78,19 +81,90 @@ func configureBGPFIB(
 	if cfg.BGP.LearnedRouteIface == "" {
 		return nil
 	}
-	speaker.SetFIB(
-		bgp.NewFIB(
-			bgp.FIBConfig{
-				Tables:         tablesFromConfig(cfg),
-				InternalIface:  cfg.BGP.LearnedRouteIface,
-				Metric:         0,
-				ResolveNextHop: false,
-			},
-			log,
-		),
+	staticRoutes := configuredInternalRoutes(cfg)
+	fib := bgp.NewFIB(
+		bgp.FIBConfig{
+			Tables:              tablesFromConfig(cfg),
+			InternalIface:       cfg.BGP.LearnedRouteIface,
+			Metric:              0,
+			ResolveNextHop:      false,
+			ProviderNextHops:    true,
+			ProtectedMainRoutes: staticRoutes,
+		},
+		log,
+	)
+	speaker.SetFIB(fib)
+	ifmgr.StartIfaceMonitors(
+		ctx,
+		log,
+		"BGP next hops",
+		[]string{cfg.BGP.LearnedRouteIface},
+		cfg.IfMgr.Connections,
+		func(ctx context.Context, log *slog.Logger, event netif.Event) {
+			if !affectsBGPNextHops(event, staticRoutes) {
+				return
+			}
+
+			if _, err := fib.Refresh(ctx); err != nil {
+				log.WarnContext(ctx, "refresh BGP next hops", "error", err)
+			}
+		},
 	)
 	startStaleSweepReconciler(ctx, speaker, log, realStaleSweepClock{})
 	return nil
+}
+
+func affectsBGPNextHops(event netif.Event, staticRoutes []netif.OwnedRoute) bool {
+	switch event.Kind {
+	case netif.EvResync, netif.EvLinkUp, netif.EvLinkDown:
+		return true
+	case netif.EvRouteAdded, netif.EvRouteDeleted:
+		if event.Family != "inet6" || event.TableID != unix.RT_TABLE_MAIN {
+			return false
+		}
+
+		if event.Protocol != unix.RTPROT_BGP {
+			return true
+		}
+
+		for _, route := range staticRoutes {
+			if route.Destination.String() == event.Dest {
+				return true
+			}
+		}
+
+		return false
+	default:
+		return false
+	}
+}
+
+func configuredInternalRoutes(cfg *config.Config) []netif.OwnedRoute {
+	var routes []netif.OwnedRoute
+	for _, connection := range cfg.IfMgr.Connections {
+		if connection.Name != cfg.BGP.LearnedRouteIface || connection.IPv6 == nil {
+			continue
+		}
+
+		routes = append(routes, netif.OwnedRoutesFromIntent(connection.IPv6.Routes)...)
+		if connection.IPv6.Gateway.IsValid() {
+			var metric uint32
+			if connection.IPv6.RouteMetric != nil {
+				metric = *connection.IPv6.RouteMetric
+			}
+
+			routes = append(
+				routes,
+				netif.OwnedRoute{
+					Destination: netip.PrefixFrom(netip.IPv6Unspecified(), 0),
+					Gateway:     connection.IPv6.Gateway,
+					Metric:      metric,
+				},
+			)
+		}
+	}
+
+	return routes
 }
 
 func startStaleSweepReconciler(

@@ -24,7 +24,7 @@ type Chain struct {
 	Rules    []Rule
 }
 
-// Set defines a named nftables set. The destination refresher updates its elements.
+// Set defines a named nftables destination set.
 type Set struct {
 	Table    Table
 	Name     string
@@ -33,20 +33,20 @@ type Set struct {
 }
 
 // Ruleset is the complete desired content of the firewall-owned chains.
-// Existing set elements remain under the destination refresher's control.
 type Ruleset struct {
 	Chains []Chain
 	Sets   []Set
 }
 
 const (
+	filterName        = "filter"
 	loopbackInterface = "lo"
 	classMatch        = "meta priority & 0xffff0000 == 0x4e500000"
 	stateNew          = "new"
 	stateEstablished  = "established"
 )
 
-func filterTable() Table { return Table{Family: "inet", Name: "filter"} }
+func filterTable() Table { return Table{Family: "inet", Name: filterName} }
 func natTable() Table    { return Table{Family: "ip", Name: "nat"} }
 func mangleTable() Table { return Table{Family: "inet", Name: "mangle"} }
 
@@ -60,27 +60,27 @@ func CompileBaseline(config BaselineConfig) (Ruleset, error) {
 	input := Chain{
 		Table:    filterTable(),
 		Name:     "input",
-		Type:     "filter",
+		Type:     filterName,
 		Hook:     "input",
-		Priority: "filter",
+		Priority: filterName,
 		Policy:   "drop",
 		Rules:    nil,
 	}
 	forward := Chain{
 		Table:    filterTable(),
 		Name:     "forward",
-		Type:     "filter",
+		Type:     filterName,
 		Hook:     "forward",
-		Priority: "filter",
+		Priority: filterName,
 		Policy:   "drop",
 		Rules:    nil,
 	}
 	output := Chain{
 		Table:    filterTable(),
 		Name:     "output",
-		Type:     "filter",
+		Type:     filterName,
 		Hook:     "output",
-		Priority: "filter",
+		Priority: filterName,
 		Policy:   "accept",
 		Rules:    nil,
 	}
@@ -107,69 +107,13 @@ func Compile(config Config) (Ruleset, error) {
 		return Ruleset{Chains: nil, Sets: nil}, nil
 	}
 
-	input := Chain{
-		Table:    filterTable(),
-		Name:     "input",
-		Type:     "filter",
-		Hook:     "input",
-		Priority: "filter",
-		Policy:   "drop",
-		Rules:    nil,
-	}
-	forward := Chain{
-		Table:    filterTable(),
-		Name:     "forward",
-		Type:     "filter",
-		Hook:     "forward",
-		Priority: "filter",
-		Policy:   "drop",
-		Rules:    nil,
-	}
-	output := Chain{
-		Table:    filterTable(),
-		Name:     "output",
-		Type:     "filter",
-		Hook:     "output",
-		Priority: "filter",
-		Policy:   "accept",
-		Rules:    nil,
-	}
-	preNAT := Chain{
-		Table:    natTable(),
-		Name:     "prerouting",
-		Type:     "nat",
-		Hook:     "prerouting",
-		Priority: "dstnat",
-		Policy:   "accept",
-		Rules:    nil,
-	}
-	postNAT := Chain{
-		Table:    natTable(),
-		Name:     "postrouting",
-		Type:     "nat",
-		Hook:     "postrouting",
-		Priority: "srcnat",
-		Policy:   "accept",
-		Rules:    nil,
-	}
-	preMangle := Chain{
-		Table:    mangleTable(),
-		Name:     "prerouting",
-		Type:     "filter",
-		Hook:     "prerouting",
-		Priority: "mangle",
-		Policy:   "accept",
-		Rules:    nil,
-	}
-	postMangle := Chain{
-		Table:    mangleTable(),
-		Name:     "postrouting",
-		Type:     "filter",
-		Hook:     "postrouting",
-		Priority: "mangle",
-		Policy:   "accept",
-		Rules:    nil,
-	}
+	input := baseChain(filterTable(), "input", filterName, filterName, "drop")
+	forward := baseChain(filterTable(), "forward", filterName, filterName, "drop")
+	output := baseChain(filterTable(), "output", filterName, filterName, "accept")
+	preNAT := baseChain(natTable(), "prerouting", "nat", "dstnat", "accept")
+	postNAT := baseChain(natTable(), "postrouting", "nat", "srcnat", "accept")
+	preMangle := baseChain(mangleTable(), "prerouting", filterName, "mangle", "accept")
+	postMangle := baseChain(mangleTable(), "postrouting", filterName, "mangle", "accept")
 
 	input.Rules = inputRules(
 		config.ManagementInterface,
@@ -178,48 +122,93 @@ func Compile(config Config) (Ruleset, error) {
 	)
 	forward.Rules = forwardRules(config)
 
-	internal := strconv.Quote(config.InternalInterface)
-	pinMark := uint32(0)
+	appendInternalRules(config, &preMangle)
+	appendProviderRules(config, &preNAT, &postNAT, &preMangle)
 
-	for _, provider := range config.Providers {
-		if provider.Interface == config.PinnedProvider {
-			pinMark = provider.Mark
-		}
-	}
-
-	pinPorts := "udp sport " + strconv.Itoa(
-		int(config.PinnedSourcePort),
-	) + " udp dport " + strconv.Itoa(int(config.PinnedDestinationPort))
-	pinMarkText := strconv.FormatUint(uint64(pinMark), 10)
-	pinIPv4 := config.PinnedProvider != "" && config.forwardsIPv4(config.PinnedProvider)
-	if pinIPv4 {
-		expression := "iifname " + internal + " ip saddr " + config.PinnedSourceIPv4.String() + " " + pinPorts + " ct state new meta mark set " + pinMarkText
-		preNAT.Rules = append(
-			preNAT.Rules,
-			newRule(PurposePinnedSourceMark, string(IPv4), ActionMark, expression).
-				in(
-					config.InternalInterface,
-				).from(
-				hostPrefix(config.PinnedSourceIPv4),
-			).marked(
-				pinMark,
-			),
-		)
-	}
-
+	policyRules, sets := compilePolicies(config)
+	preMangle.Rules = append(preMangle.Rules, policyRules...)
+	preMangle.Rules = append(preMangle.Rules, forcedDSCPRules(config)...)
 	preMangle.Rules = append(
 		preMangle.Rules,
 		newRule(
-			PurposeInternalClassUnmark,
-			scopeAll,
-			ActionReturn,
-			"iifname "+internal+" "+classMatch+" meta mark set 0 return",
-		).in(
-			config.InternalInterface,
-		).marked(
-			0,
+			PurposeRestoreMark,
+			stateNew,
+			ActionMark,
+			"ct state new ct mark != 0x00000000 meta mark set ct mark",
+		),
+		newRule(
+			PurposeRestoreMark,
+			stateEstablished,
+			ActionMark,
+			"ct state established,related meta mark set ct mark",
 		),
 	)
+
+	for _, provider := range config.Providers {
+		if !provider.ReducedMTU {
+			continue
+		}
+
+		postMangle.Rules = append(
+			postMangle.Rules,
+			newRule(
+				PurposeKeepRelatedMark,
+				scopeAll,
+				ActionReturn,
+				"ct state related meta mark 0x00000000 return",
+			).marked(
+				0,
+			),
+		)
+
+		break
+	}
+
+	postMangle.Rules = append(
+		postMangle.Rules,
+		newRule(PurposeSaveMark, scopeAll, ActionSaveMark, "ct mark set meta mark"),
+	)
+
+	rules := Ruleset{
+		Chains: []Chain{input, forward, output, preNAT, postNAT, preMangle, postMangle},
+		Sets:   sets,
+	}
+
+	return finishRuleset(rules), nil
+}
+
+func baseChain(table Table, name, kind, priority, policy string) Chain {
+	return Chain{
+		Table:    table,
+		Name:     name,
+		Type:     kind,
+		Hook:     name,
+		Priority: priority,
+		Policy:   policy,
+		Rules:    nil,
+	}
+}
+
+func appendInternalRules(config Config, preMangle *Chain) {
+	for _, iface := range config.InternalInterfaces {
+		internal := strconv.Quote(iface)
+		preMangle.Rules = append(
+			preMangle.Rules,
+			newRule(
+				PurposeInternalClassUnmark,
+				ruleScope(iface),
+				ActionReturn,
+				"iifname "+internal+" "+classMatch+" meta mark set 0 return",
+			).in(
+				iface,
+			).marked(
+				0,
+			),
+		)
+	}
+}
+
+func appendProviderRules(config Config, preNAT, postNAT, preMangle *Chain) {
 	for _, provider := range config.Providers {
 		iface := strconv.Quote(provider.Interface)
 
@@ -273,177 +262,80 @@ func Compile(config Config) (Ruleset, error) {
 
 	for _, provider := range config.Providers {
 		if provider.MasqueradeIPv4 {
-			postNAT.Rules = append(
-				postNAT.Rules,
-				newRule(
-					PurposeMasquerade,
-					ruleScope(provider.Interface),
-					ActionMasquerade,
-					"oifname "+strconv.Quote(
-						provider.Interface,
-					)+" ip saddr "+config.InternalNetworkIPv4.String()+" masquerade",
-				).
-					out(
-						provider.Interface,
-					).from(
-					config.InternalNetworkIPv4,
-				),
-			)
+			for _, network := range config.InternalNetworksIPv4 {
+				postNAT.Rules = append(
+					postNAT.Rules,
+					newRule(
+						PurposeMasquerade,
+						ruleScope(provider.Interface, network.String()),
+						ActionMasquerade,
+						"oifname "+strconv.Quote(
+							provider.Interface,
+						)+" ip saddr "+network.String()+" masquerade",
+					).
+						out(
+							provider.Interface,
+						).from(
+						network,
+					),
+				)
+			}
 		}
 	}
-
-	if pinIPv4 {
-		preMangle.Rules = append(
-			preMangle.Rules,
-			newRule(
-				PurposePinnedDestinationMark,
-				string(IPv4),
-				ActionMark,
-				"ip daddr @"+config.PinnedSetV4Name+" meta mark set "+pinMarkText,
-			).marked(
-				pinMark,
-			),
-		)
-	}
-
-	if config.PinnedProvider != "" {
-		preMangle.Rules = append(
-			preMangle.Rules,
-			newRule(
-				PurposePinnedDestinationMark,
-				string(IPv6),
-				ActionMark,
-				"ip6 daddr @"+config.PinnedSetV6Name+" meta mark set "+pinMarkText,
-			).marked(
-				pinMark,
-			),
-			newRule(
-				PurposePinnedSourceMark,
-				string(IPv6),
-				ActionMark,
-				"ip6 saddr "+config.PinnedSourceIPv6.String()+"/128 "+pinPorts+" ct state new meta mark set "+pinMarkText,
-			).
-				from(
-					hostPrefix(config.PinnedSourceIPv6),
-				).marked(
-				pinMark,
-			),
-		)
-	}
-
-	preMangle.Rules = append(preMangle.Rules, forcedDSCPRules(config)...)
-	preMangle.Rules = append(
-		preMangle.Rules,
-		newRule(
-			PurposeRestoreMark,
-			stateNew,
-			ActionMark,
-			"ct state new ct mark != 0x00000000 meta mark set ct mark",
-		),
-		newRule(
-			PurposeRestoreMark,
-			stateEstablished,
-			ActionMark,
-			"ct state established,related meta mark set ct mark",
-		),
-	)
-
-	for _, provider := range config.Providers {
-		if !provider.ReducedMTU {
-			continue
-		}
-
-		postMangle.Rules = append(
-			postMangle.Rules,
-			newRule(
-				PurposeKeepRelatedMark,
-				scopeAll,
-				ActionReturn,
-				"ct state related meta mark 0x00000000 return",
-			).marked(
-				0,
-			),
-		)
-		break
-	}
-
-	postMangle.Rules = append(
-		postMangle.Rules,
-		newRule(PurposeSaveMark, scopeAll, ActionSaveMark, "ct mark set meta mark"),
-	)
-
-	rules := Ruleset{
-		Chains: []Chain{input, forward, output, preNAT, postNAT, preMangle, postMangle},
-		Sets:   nil,
-	}
-	if config.PinnedProvider != "" {
-		rules.Sets = []Set{
-			{
-				Table:    mangleTable(),
-				Name:     config.PinnedSetV4Name,
-				KeyType:  "ipv4_addr",
-				Elements: config.PinnedIPv4,
-			},
-			{
-				Table:    mangleTable(),
-				Name:     config.PinnedSetV6Name,
-				KeyType:  "ipv6_addr",
-				Elements: config.PinnedIPv6,
-			},
-		}
-	}
-
-	return finishRuleset(rules), nil
 }
 
 func forcedDSCPRules(config Config) []Rule {
-	internal := strconv.Quote(config.InternalInterface)
 	var rules []Rule
 
-	for _, provider := range config.Providers {
-		if provider.ForcedDSCP == 0 {
-			continue
-		}
+	for _, iface := range config.InternalInterfaces {
+		internal := strconv.Quote(iface)
 
-		dscp := strconv.Itoa(int(provider.ForcedDSCP))
-		mark := strconv.FormatUint(uint64(provider.Mark), 10)
-		if config.forwardsIPv4(provider.Interface) {
+		for _, provider := range config.Providers {
+			if provider.ForcedDSCP == 0 {
+				continue
+			}
+
+			dscp := strconv.Itoa(int(provider.ForcedDSCP))
+
+			mark := strconv.FormatUint(uint64(provider.Mark), 10)
+			if config.forwardsFamily(provider.Interface, IPv4) {
+				rules = append(
+					rules,
+					newRule(
+						PurposeForcedDSCPMark,
+						ruleScope(iface, provider.Interface, string(IPv4)),
+						ActionMark,
+						"iifname "+internal+" ip dscp "+dscp+" ct state new meta mark set "+mark,
+					).
+						in(
+							iface,
+						).marked(
+						provider.Mark,
+					),
+				)
+			}
+
 			rules = append(
 				rules,
 				newRule(
 					PurposeForcedDSCPMark,
-					ruleScope(provider.Interface, string(IPv4)),
+					ruleScope(iface, provider.Interface, string(IPv6)),
 					ActionMark,
-					"iifname "+internal+" ip dscp "+dscp+" ct state new meta mark set "+mark,
+					"iifname "+internal+" ip6 dscp "+dscp+" ct state new meta mark set "+mark,
 				).
 					in(
-						config.InternalInterface,
+						iface,
 					).marked(
 					provider.Mark,
 				),
 			)
 		}
-
-		rules = append(
-			rules,
-			newRule(
-				PurposeForcedDSCPMark,
-				ruleScope(provider.Interface, string(IPv6)),
-				ActionMark,
-				"iifname "+internal+" ip6 dscp "+dscp+" ct state new meta mark set "+mark,
-			).
-				in(
-					config.InternalInterface,
-				).marked(
-				provider.Mark,
-			),
-		)
 	}
 
 	return rules
 }
 
-func (c Config) forwardsIPv4(providerInterface string) bool {
+func (c Config) forwardsFamily(providerInterface string, family Family) bool {
 	restricted := false
 
 	for _, path := range c.Paths {
@@ -451,7 +343,7 @@ func (c Config) forwardsIPv4(providerInterface string) bool {
 			continue
 		}
 
-		if path.IPv4 {
+		if family == IPv4 && path.IPv4 || family == IPv6 && path.IPv6 {
 			return true
 		}
 
@@ -511,22 +403,29 @@ func inputRules(managementInterface string, services []Service, permits []Transp
 }
 
 func forwardRules(config Config) []Rule {
-	internal := strconv.Quote(config.InternalInterface)
+	rules := []Rule{establishedRule()}
 
-	rules := []Rule{
-		establishedRule(),
-		newRule(
-			PurposeInternalClassForward,
-			scopeAll,
-			ActionAccept,
-			"iifname "+internal+" oifname "+internal+" "+classMatch+" accept",
-		).
-			in(
-				config.InternalInterface,
-			).out(
-			config.InternalInterface,
-		),
+	for _, source := range config.InternalInterfaces {
+		for _, destination := range config.InternalInterfaces {
+			expression := "iifname " + strconv.Quote(
+				source,
+			) + " oifname " + strconv.Quote(destination) + " " + classMatch + " accept"
+			rules = append(
+				rules,
+				newRule(
+					PurposeInternalClassForward,
+					ruleScope(source, destination),
+					ActionAccept,
+					expression,
+				).in(
+					source,
+				).out(
+					destination,
+				),
+			)
+		}
 	}
+
 	for _, path := range config.Paths {
 		for _, family := range []struct {
 			active bool
@@ -539,7 +438,7 @@ func forwardRules(config Config) []Rule {
 				continue
 			}
 
-			scope := ruleScope(path.ExternalInterface, string(family.name))
+			scope := ruleScope(path.InternalInterface, path.ExternalInterface, string(family.name))
 			rules = append(
 				rules,
 				newRule(

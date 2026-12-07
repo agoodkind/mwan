@@ -48,42 +48,6 @@ type IfMgrAlertsSection struct {
 	PerModule   map[string]string `toml:"per_module"`
 }
 
-// OPNsenseSection stores OPNsense API credentials, endpoint, and BGP peer settings.
-// OPNsense is a BGP peer. This process does not control its speaker. Its BGP
-// settings invert the agent settings: a different router-id and a different
-// neighbor list.
-type OPNsenseSection struct {
-	URL                string      `toml:"url"`
-	APIKey             string      `toml:"api_key"`
-	APISecret          string      `toml:"api_secret"`
-	Insecure           bool        `toml:"insecure"`
-	NPTv6HairpinAlias  string      `toml:"nptv6_hairpin_alias"`
-	NPTv6HairpinCAFile string      `toml:"nptv6_hairpin_ca_file"`
-	GatewayNames       []string    `toml:"gateway_names"`
-	BGP                OPNsenseBGP `toml:"bgp"`
-
-	// SSHUser is the SSH login on OPNsense. OPNsense disables root SSH by
-	// default and ships with an admin user that has wheel + NOPASSWD sudo.
-	// Defaults to "agoodkind". OPNsense operations that need root are
-	// wrapped with "sudo" automatically.
-	SSHUser string `toml:"ssh_user"`
-}
-
-// OPNsenseBGP is the BGP configuration written to OPNsense through its API.
-type OPNsenseBGP struct {
-	RouterID         string                `toml:"router_id"`
-	Neighbors        []OPNsenseBGPNeighbor `toml:"neighbors"`
-	FirewallSourceV4 string                `toml:"firewall_source_v4"` // e.g. "10.250.250.0/29"
-	FirewallSourceV6 string                `toml:"firewall_source_v6"` // e.g. "3d06:bad:b01:201::/64"
-}
-
-// OPNsenseBGPNeighbor is a BGP peer from OPNsense's perspective.
-type OPNsenseBGPNeighbor struct {
-	Address     string `toml:"address"`
-	Description string `toml:"description"`
-	Preference  string `toml:"preference"` // "primary" or "backup"
-}
-
 // BGPSection stores embedded GoBGP speaker configuration.
 type BGPSection struct {
 	Enabled  bool   `toml:"enabled"`
@@ -125,15 +89,13 @@ func (r BGPForwardingReadiness) ReadTimeout() time.Duration {
 	return time.Duration(r.ReadTimeoutMilliseconds) * time.Millisecond
 }
 
-// BGPGracefulRestart configures BGP Graceful Restart (RFC 4724) on the
-// embedded GoBGP speaker. When Enabled is true, the speaker negotiates
-// the GR capability with each peer. Planned restarts of mwan-agent then
-// leave the helper (OPNsense FRR) without an immediate route withdrawal.
+// BGPGracefulRestart configures Graceful Restart (RFC 4724) for GoBGP.
+// When Enabled is true, GoBGP negotiates Graceful Restart with each peer.
+// A downstream router can retain mwan's routes during an agent restart.
 //
-// RestartTime is advertised to the helper as the maximum number of seconds
-// the helper should keep our routes after the BGP session drops.
-// NotificationEnabled mirrors the "N" bit (RFC 8538). A
-// NOTIFICATION-triggered session reset then preserves the GR semantics.
+// GoBGP advertises RestartTime to tell peers how many seconds they may
+// keep routes after a session drops. With NotificationEnabled, Graceful
+// Restart also applies when a BGP Notification resets a session (RFC 8538).
 type BGPGracefulRestart struct {
 	Enabled             bool   `toml:"enabled"`
 	RestartTime         uint32 `toml:"restart_time"`
@@ -168,7 +130,6 @@ type Config struct {
 
 	Agent     AgentSection     `toml:"agent"`
 	BGP       BGPSection       `toml:"bgp"`
-	OPNsense  OPNsenseSection  `toml:"opnsense"`
 	IfMgr     IfMgrSection     `toml:"ifmgr"`
 	Notify    NotifySection    `toml:"notify"`
 	Wanconfig WanconfigSection `toml:"wanconfig"`
@@ -186,7 +147,6 @@ type WanconfigSection struct {
 // module config schema is explicitly modeled in IfMgrModulesSection.
 type IfMgrSection struct {
 	Firewall               firewall.Config `toml:"-"`
-	PinnedConnectionID     string          `toml:"-"`
 	Role                   string          `toml:"role"`
 	ReconcileInterval      string          `toml:"reconcile_interval"`
 	NetworkdTimeoutSeconds int             `toml:"networkd_timeout_seconds"`
@@ -194,20 +154,12 @@ type IfMgrSection struct {
 	LogFile                string          `toml:"log_file"`
 	JSONLogFile            string          `toml:"json_log_file"`
 	Debug                  bool            `toml:"debug"`
-	// These three translation values and the WAN map below come from
-	// /etc/mwan/network.json. The skip tag stops the decoder reading a
-	// stale key out of a config.toml that still contains one. Exactly one
-	// file owns them at every moment.
-	InternalPrefix string `toml:"-"`
-	OpnsenseEdgeV6 string `toml:"-"`
-	MwanbrEdgeV6   string `toml:"-"`
 	// HashMode and ReservedTables come from network.json's steering group
 	// beside the WAN map. The same skip tag keeps a stale config.toml key
 	// out of them. HashMode decides how the steering module assigns a new
 	// connection; ReservedTables is the set no provider may route into.
 	HashMode              string                       `toml:"-"`
 	ReservedTables        []int                        `toml:"-"`
-	Iface                 map[string]IfMgrIfaceSection `toml:"iface"`
 	Modules               IfMgrModulesSection          `toml:"modules"`
 	Alerts                IfMgrAlertsSection           `toml:"alerts"`
 	WAN                   map[string]IfMgrWANEntry     `toml:"-"`
@@ -221,17 +173,6 @@ func (section IfMgrSection) NetworkdTimeout() time.Duration {
 	return time.Duration(section.NetworkdTimeoutSeconds) * time.Second
 }
 
-// IfMgrIfaceSection stores one [ifmgr.iface.<name>] sub-table. The map
-// key is the conventional iface name (mbrains, eth0, ...); Name overrides
-// it when set explicitly.
-type IfMgrIfaceSection struct {
-	Name               string `toml:"name"`
-	DHCPv4             bool   `toml:"dhcp_v4"`
-	RASolicit          bool   `toml:"ra_solicit"`
-	DHCPInitialBackoff string `toml:"dhcp_initial_backoff"`
-	DHCPMaxBackoff     string `toml:"dhcp_max_backoff"`
-}
-
 func defaultConfig() Config {
 	return defaultConfigBase()
 }
@@ -242,9 +183,6 @@ func AgentDefaults() AgentSection {
 }
 
 func defaultConfigBase() Config {
-	// Assign field-by-field instead of via a struct literal. The
-	// exhaustruct lint then does not require enumerating every zero-value
-	// sub-section (OPNsense, IfMgr, and their many nested sub-structs).
 	var cfg Config
 	cfg.Email.MinLevel = "ERROR"
 	cfg.Email.Cooldown = "5m"
@@ -319,13 +257,8 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
-	// Environment variables override configured API secrets.
 	if value := strings.TrimSpace(os.Getenv("SMTP2GO_API_KEY")); value != "" {
 		cfg.Email.SMTP2GOAPIKey = value
-	}
-
-	if v := strings.TrimSpace(os.Getenv("OPNSENSE_API_SECRET")); v != "" {
-		cfg.OPNsense.APISecret = v
 	}
 
 	if cfg.IfMgr.NetworkdTimeoutSeconds <= 0 {

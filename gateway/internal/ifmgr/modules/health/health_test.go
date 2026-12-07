@@ -800,7 +800,8 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 			`"name": "enatt0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
 		},
 		{`"name": "att",`, `"name": "webpass",`},
-		{`"pinned-provider": "att"`, `"pinned-connection-id": "sonic-b"`},
+		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
+		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
 	} {
 		updated := strings.Replace(document, replacement.old, replacement.new, 1)
 		if updated == document {
@@ -1212,13 +1213,9 @@ func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
 	}
 	module.InitBase(
 		&ifmgr.Env{
-			Iface:   "",
-			Sysctl:  nil,
-			Log:     log,
-			Alerts:  ifmgr.WrapNotifier(notifier),
-			Monitor: nil,
-			DHCP:    nil,
-			RA:      nil,
+			Sysctl: nil,
+			Log:    log,
+			Alerts: ifmgr.WrapNotifier(notifier),
 		},
 		"module",
 		moduleName,

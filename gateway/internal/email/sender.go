@@ -47,11 +47,18 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 	}
 
 	msg := mailer.Message{
-		To:      to,
-		From:    s.cfg.From,
-		Subject: subject,
-		Body:    body,
-		Caller:  s.cfg.Caller,
+		Content:     nil,
+		Preheader:   "",
+		To:          to,
+		Subject:     subject,
+		Body:        body,
+		From:        s.cfg.From,
+		Name:        "",
+		Caller:      s.cfg.Caller,
+		Tables:      nil,
+		HTML:        "",
+		Inlines:     nil,
+		Attachments: nil,
 	}
 
 	cfg := s.cfg.Mail

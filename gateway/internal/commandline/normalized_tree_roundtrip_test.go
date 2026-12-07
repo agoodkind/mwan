@@ -21,8 +21,10 @@ const networkInstanceGlob = "../../yang/instances/*.json"
 
 // Use each YANG list's key in the flattened path. Reject lists without a known key.
 var networkListKeys = map[string][]string{
+	"policy":             {"name"},
 	"interface":          {"name"},
 	"static-mapping":     {"external"},
+	"address-mapping":    {"name"},
 	"address":            {"ip"},
 	"forwarding-address": {"address"},
 	"goodkind-mwan-steering:forwarding-address": {"address"},

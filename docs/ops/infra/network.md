@@ -255,7 +255,7 @@ reach the public IPv6 internet:
 - **Webpass PD lease.** `mwan pd enwebpass0` shows the live delegation.
   The delegation renumbers, so the command output is the source of truth,
   never a stored value.
-- **NPT rules** in `nft list table ip6 nat`. The ifmgr npt module creates the
+- **NPT rules** in `nft list table ip6 mwan_npt`. The ifmgr npt module creates the
   table and programs its rules from the live delegation. `mwan debug npt`
   displays the current rules.
 - **Internal return route.** The internal prefix (`mwan_internal_prefix`

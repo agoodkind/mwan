@@ -1,11 +1,9 @@
-// Package bgp runs the gateway's embedded BGP speaker on top of GoBGP and
-// reads the resulting FIB. The speaker announces the gateway's prefixes to
-// OPNsense, which is how a failover moves traffic without touching static
-// routes.
+// Package bgp runs mwan's GoBGP speaker and reads its forwarding table.
+// GoBGP advertises gateway prefixes to downstream routers. A downstream
+// router uses these advertisements to select a next hop.
 //
-// The types here mirror the matching sections of internal/config rather than
-// reusing them, so the speaker depends on its own shape instead of on the
-// TOML schema.
+// Package config reads TOML and passes BGP settings to package bgp through
+// speaker-specific configuration types.
 package bgp
 
 import "net/netip"

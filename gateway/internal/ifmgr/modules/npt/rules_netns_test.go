@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	renderedGuardLine  = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
-	renderedSNATLine   = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
-	renderedMwanbrLine = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
-	renderedDNATLine   = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
-	renderedExtraLine  = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:201::1`
+	renderedGuardLine     = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
+	renderedSNATLine      = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
+	renderedOutboundLine  = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
+	renderedDNATLine      = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
+	renderedExtraLine     = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:200::1`
+	renderedOutboundGuard = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 ct status dnat return`
 )
 
 func desiredForTest() desiredRules {
@@ -107,7 +108,12 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 				t,
 				renderFromKernel(t),
 				[]string{renderedDNATLine, renderedExtraLine},
-				[]string{renderedGuardLine, renderedSNATLine, renderedMwanbrLine},
+				[]string{
+					renderedGuardLine,
+					renderedSNATLine,
+					renderedOutboundGuard,
+					renderedOutboundLine,
+				},
 			)
 		},
 	)
@@ -176,8 +182,8 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRendered(t, renderFromKernel(t), []string{}, []string{})
-			runNFT(t, "list", "chain", "ip6", "nat", preroutingChain)
-			runNFT(t, "list", "chain", "ip6", "nat", postroutingChain)
+			runNFT(t, "list", "chain", "ip6", NATTableName, preroutingChain)
+			runNFT(t, "list", "chain", "ip6", NATTableName, postroutingChain)
 		},
 	)
 
@@ -199,7 +205,7 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 			addDummyLink(t, "enatt0")
 			loadIPv4Rules(
 				t,
-				`table ip6 nat {
+				`table ip6 mwan_npt {
 chain prerouting { type nat hook prerouting priority dstnat; policy accept;
 iif "enatt0" ip6 daddr 3d06:bad:b01:2300::1 dnat to 3d06:bad:b01:201::2
 iif "enatt0" ip6 daddr 3d06:bad:b01:2300::/60 dnat prefix to 3d06:bad:b01:210::/60
@@ -235,7 +241,7 @@ oif "enatt0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/
 			index := link.Attrs().Index
 			loadIPv4Rules(
 				t,
-				`table ip6 nat {
+				`table ip6 mwan_npt {
 chain postrouting { type nat hook postrouting priority srcnat; policy accept;
 oif "gonewan" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1
 }
@@ -261,7 +267,7 @@ oif "gonewan" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1
 			inIPv4Namespace(t)
 			loadIPv4Rules(
 				t,
-				`table ip6 nat {
+				`table ip6 mwan_npt {
 chain prerouting { type nat hook prerouting priority dstnat; policy accept;
 counter
 }
@@ -283,7 +289,7 @@ chain postrouting { type nat hook postrouting priority srcnat; policy accept; }
 			inIPv4Namespace(t)
 			loadIPv4Rules(
 				t,
-				`table ip6 nat {
+				`table ip6 mwan_npt {
 chain prerouting { type nat hook prerouting priority dstnat; policy accept; }
 chain postrouting { type nat hook postrouting priority srcnat; policy accept;
 oifname "enatt0" ip6 saddr 3d06:bad:b01:fe::2 snat to 2600:1700:2f71:c80::1 random

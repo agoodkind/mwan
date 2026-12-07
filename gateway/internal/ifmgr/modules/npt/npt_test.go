@@ -3,6 +3,7 @@ package npt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
@@ -70,9 +72,6 @@ func (r *recordingNotifier) Active(_, _ string) bool { return false }
 // so each one's missing delegation is a fault npt alerts on.
 func testConfig() Config {
 	return Config{
-		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WANs: []WAN{
 			{
 				WANRef:      ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"},
@@ -99,6 +98,7 @@ func testDelegatedTranslation(expected string) *config.IPv6Translation {
 
 func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 	t.Helper()
+
 	mod, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -115,13 +115,9 @@ func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 
 	notifier := &recordingNotifier{mu: sync.Mutex{}, notifies: nil, resolves: nil}
 	m.Env = &ifmgr.Env{
-		Iface:   "",
-		Sysctl:  nil,
-		Log:     slog.Default(),
-		Alerts:  ifmgr.WrapNotifier(notifier),
-		Monitor: nil,
-		DHCP:    nil,
-		RA:      nil,
+		Sysctl: nil,
+		Log:    slog.Default(),
+		Alerts: ifmgr.WrapNotifier(notifier),
 	}
 	m.Log = slog.Default()
 
@@ -167,10 +163,6 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 	}
 	var steps []string
 	m.translator = &recordingTranslator{steps: &steps}
-	m.removeDNAT = func(_ context.Context, _ *slog.Logger, _ string, _ []netip.Addr) error {
-		steps = append(steps, "nft")
-		return nil
-	}
 	if err := m.prepareLocalIPv6(
 		context.Background(),
 		slog.Default(),
@@ -180,12 +172,12 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 		t.Fatalf("prepareLocalIPv6: %v", err)
 	}
 
-	if !reflect.DeepEqual(steps, []string{"bpf", "nft"}) {
+	if !reflect.DeepEqual(steps, []string{"bpf"}) {
 		t.Fatalf("preparation order = %v", steps)
 	}
 }
 
-func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
+func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 	t.Parallel()
 
 	cfg := testConfig()
@@ -208,10 +200,6 @@ func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
 	}
 	var steps []string
 	m.translator = &recordingTranslator{steps: &steps, err: errors.New("BPF failed")}
-	m.removeDNAT = func(_ context.Context, _ *slog.Logger, _ string, _ []netip.Addr) error {
-		steps = append(steps, "nft")
-		return nil
-	}
 
 	err := m.prepareLocalIPv6(
 		context.Background(),
@@ -226,21 +214,6 @@ func TestPrepareLocalIPv6StopsBeforeDNATOnBPFError(t *testing.T) {
 	if !reflect.DeepEqual(steps, []string{"bpf"}) {
 		t.Fatalf("preparation steps = %v, want BPF only", steps)
 	}
-
-	steps = nil
-	err = m.prepareLocalIPv6(
-		context.Background(),
-		slog.Default(),
-		"enatt0.3242",
-		[]netip.Addr{netip.MustParseAddr("2600:1700:2f71:c80::1")},
-	)
-	if err == nil || !strings.Contains(err.Error(), "conflicts with the NPT edge address") {
-		t.Fatalf("edge address preparation error = %v", err)
-	}
-
-	if len(steps) != 0 {
-		t.Fatalf("edge conflict changed translation: %v", steps)
-	}
 }
 
 // TestModuleDisablesWithoutWANs checks Init self-disables when the shared WAN
@@ -250,20 +223,18 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.WANs = nil
+
 	mod, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
 	env := &ifmgr.Env{
-		Iface:   "",
-		Sysctl:  nil,
-		Log:     slog.Default(),
-		Alerts:  ifmgr.WrapNotifier(notify.NullNotifier{}),
-		Monitor: nil,
-		DHCP:    nil,
-		RA:      nil,
+		Sysctl: nil,
+		Log:    slog.Default(),
+		Alerts: ifmgr.WrapNotifier(notify.NullNotifier{}),
 	}
+
 	err = mod.Init(context.Background(), env)
 	if err == nil {
 		t.Fatal("Init should disable when no WANs are configured")
@@ -271,5 +242,98 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("Init error = %v, want the disabled sentinel", err)
+	}
+}
+
+func TestDelegatedAddressMappingsRenumber(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	wan := cfg.WANs[0]
+	wan.Translation.NPT.AddressMappings = []config.IPv6AddressMapping{
+		{
+			Name:         "delegated",
+			Internal:     netip.MustParseAddr("fd00:10:1::10"),
+			ExternalHost: netip.MustParseAddr("::101"),
+			Direction:    config.AddressMappingBoth,
+			Delivery:     interfaceintent.DeliveryLocal,
+		},
+		{
+			Name:            "fixed",
+			Internal:        netip.MustParseAddr("fd00:10:2::10"),
+			ExternalAddress: netip.MustParseAddr("2001:db8:100::101"),
+			Direction:       config.AddressMappingOutbound,
+			Delivery:        interfaceintent.DeliveryRouted,
+		},
+	}
+	module, _ := newTestModule(t, cfg)
+	source := &fakeSource{
+		prefixes: map[string]netip.Prefix{wan.Iface: netip.MustParsePrefix("2001:db8:200::/56")},
+		ok:       map[string]bool{wan.Iface: true},
+	}
+	module.src = source
+	module.listAddrs = func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error) {
+		return []netif.CurrentAddr{{CIDR: "2001:db8:200::20/128", Family: "inet6"}}, nil
+	}
+	first, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if err != nil || !present {
+		t.Fatalf("build initial mapping plan: %v", err)
+	}
+
+	if first.mappings[0].External.String() != "2001:db8:200::101" ||
+		first.mappings[1].External.String() != "2001:db8:100::101" ||
+		len(first.rules) != 5 || len(first.pair.DestinationExceptions) != 3 {
+		t.Fatalf("initial mapping plan = %+v", first)
+	}
+
+	source.prefixes[wan.Iface] = netip.MustParsePrefix("2001:db8:100::/56")
+	second, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if err != nil || !present || len(second.pair.DestinationExceptions) != 1 ||
+		second.mappings[0].Internal != first.mappings[0].Internal ||
+		second.mappings[0].External != first.mappings[1].External {
+		t.Fatalf("renumbered mapping plan = %+v, err=%v", second, err)
+	}
+
+	wan.Translation.NPT.AddressMappings[1].Direction = config.AddressMappingInbound
+	if _, present, err := module.buildWANDesired(
+		t.Context(),
+		slog.Default(),
+		wan,
+	); err == nil || present {
+		t.Fatalf(
+			"resolved inbound collision produced a mapping plan: present=%t err=%v",
+			present,
+			err,
+		)
+	}
+}
+
+func TestAddressMappingExceptionLimitRejectsDesiredSet(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	wan := cfg.WANs[0]
+	policy := wan.Translation.NPT
+	policy.ExternalSource = config.PrefixConfigured
+	policy.ExternalPrefix = netip.MustParsePrefix("2001:db8:100::/60")
+
+	for number := 1; number <= nptpolicy.MaxExceptions; number++ {
+		policy.AddressMappings = append(
+			policy.AddressMappings,
+			config.IPv6AddressMapping{
+				Name:         fmt.Sprintf("service-%d", number),
+				Internal:     netip.MustParseAddr("fd00:10::10"),
+				ExternalHost: netip.MustParseAddr(fmt.Sprintf("::%x", number)),
+				Direction:    config.AddressMappingInbound,
+				Delivery:     interfaceintent.DeliveryRouted,
+			},
+		)
+	}
+
+	module, _ := newTestModule(t, cfg)
+	module.listAddrs = func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error) {
+		return []netif.CurrentAddr{{CIDR: "2001:db8:100::100/128", Family: "inet6"}}, nil
+	}
+	_, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
+	if present || err == nil || !strings.Contains(err.Error(), "exceeds 16 exceptions") {
+		t.Fatalf("oversized mapping policy: present=%t err=%v", present, err)
 	}
 }

@@ -147,6 +147,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		Family: nftables.TableFamilyINet,
 	}
 	conn.AddTable(table)
+
 	existing, err := conn.ListChainsOfTableFamily(nftables.TableFamilyINet)
 	if err != nil {
 		return fmt.Errorf("list inet chains: %w", err)
@@ -177,6 +178,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		Device:   "",
 	}
 	conn.AddChain(chain)
+
 	guardPriority := guardChainPriority
 	guard := &nftables.Chain{
 		Name:     guardChainName,
@@ -200,7 +202,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		}
 
 		target := chain
-		if rule.DropIface != "" {
+		if rule.DropIface != "" || rule.ReturnTraffic != 0 {
 			target = guard
 		}
 
@@ -229,6 +231,10 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 // chain lives in an inet table, where the network header layout is unknown
 // until the protocol has been compared.
 func ruleExprs(conn nftConn, table *nftables.Table, rule steerRule) ([]expr.Any, error) {
+	if rule.ReturnTraffic != 0 {
+		return returnTrafficGuardExprs(rule), nil
+	}
+
 	if rule.DropIface != "" {
 		return guardExprs(rule), nil
 	}
@@ -305,12 +311,16 @@ func familyMatchExprs(source netip.Prefix) []expr.Any {
 // is an exact compare; a shorter one masks the loaded address before comparing
 // it to the network.
 func sourceMatchExprs(source netip.Prefix) []expr.Any {
-	source = source.Masked()
 	offset, length, bits := ipv6SaddrOffset, ipv6AddrLen, ipv6AddrBits
 	if source.Addr().Is4() {
 		offset, length, bits = ipv4SaddrOffset, ipv4AddrLen, ipv4AddrBits
 	}
 
+	return prefixMatchExprs(source, offset, length, bits)
+}
+
+func prefixMatchExprs(source netip.Prefix, offset, length uint32, bits int) []expr.Any {
+	source = source.Masked()
 	load := &expr.Payload{
 		OperationType:  expr.PayloadLoad,
 		DestRegister:   1,

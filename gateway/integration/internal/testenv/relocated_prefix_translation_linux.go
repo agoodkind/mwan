@@ -59,7 +59,14 @@ func CheckRuntimeInternalNPTRelocation(
 		"mapped-original-internal",
 	)
 	defer KillOwnedRuntimeDaemon(t, original)
-	WaitMappedRuntimeRule(t, original, "ip6", "nat", "2001:db8:beef:900::1", 10*time.Second)
+	WaitMappedRuntimeRule(
+		t,
+		original,
+		"ip6",
+		RuntimeNPTTable,
+		"2001:db8:beef:900::1",
+		10*time.Second,
+	)
 	WaitRuntimeAttachedEdge(t, "enmwanbr0", "2001:db8:beef:900::1")
 	KillOwnedRuntimeDaemon(t, original)
 	PrepareRuntimeRelocationEdge(t, original, root)
@@ -130,7 +137,14 @@ func CheckRuntimeInternalNPTRelocation(
 			t.Logf("complete replacement internal daemon log: %s", RuntimeDaemonLog(t, current))
 		}
 	}()
-	WaitMappedRuntimeRule(t, current, "ip6", "nat", "2001:db8:beef:a00::1", 10*time.Second)
+	WaitMappedRuntimeRule(
+		t,
+		current,
+		"ip6",
+		RuntimeNPTTable,
+		"2001:db8:beef:a00::1",
+		10*time.Second,
+	)
 	WaitStaticRuntimeLog(t, current, "priority 45010 is already used")
 	WaitRuntimeAttachedEdge(t, "former-lan", "2001:db8:beef:900::1")
 	time.Sleep(500 * time.Millisecond)
@@ -184,6 +198,13 @@ func PrepareRuntimeRelocationEdge(t *testing.T, original *RuntimeDaemon, root st
 						InternalPrefix: netip.MustParsePrefix("2001:db8:b01::/60"),
 						ExternalSource: config.PrefixConfigured,
 						ExternalPrefix: netip.MustParsePrefix("2001:db8:beef:a00::/60"),
+						AddressMappings: []config.IPv6AddressMapping{{
+							Name:         "service",
+							Internal:     netip.MustParseAddr(TunnelRuntimeClientV6),
+							ExternalHost: netip.MustParseAddr("::1"),
+							Direction:    config.AddressMappingBoth,
+							Delivery:     interfaceintent.DeliveryLocal,
+						}},
 					},
 				},
 			},

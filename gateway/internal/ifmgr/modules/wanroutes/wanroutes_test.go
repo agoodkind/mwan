@@ -395,38 +395,26 @@ func TestDesiredStateOmitsStaticInternalRoute(t *testing.T) {
 		t.Fatalf("routes mismatch\ngot:  %#v\nwant: %#v", got, want)
 	}
 
-	for _, gotRoute := range got {
-		if gotRoute.Via == cfg.OpnsenseEdgeV6 {
-			t.Fatalf("static internal route via the edge address remains: %#v", gotRoute)
-		}
-	}
-
 	for _, wan := range cfg.WANs {
-		wantTransit := route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0)
-		wantEdge := route(
-			familyV6,
-			withPrefix(cfg.OpnsenseEdgeV6, "128"),
+		wantTransit := route(
+			familyV4,
+			cfg.InternalNetworksV4[0],
 			"",
-			cfg.InternalIface,
+			cfg.InternalInterfaces[0],
 			wan.TableID,
 			0,
 		)
-		if !containsRoute(got, wantTransit) {
-			t.Fatalf("missing transit route: %#v", wantTransit)
-		}
-
-		if !containsRoute(got, wantEdge) {
-			t.Fatalf("missing edge route: %#v", wantEdge)
+		if containsRoute(got, wantTransit) {
+			t.Fatalf("unexpected static transit route: %#v", wantTransit)
 		}
 	}
 }
 
 func testConfig() Config {
 	return Config{
-		InternalIface:   "vmbr250",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
-		InternalNetV4:   "10.250.250.0/29",
-		HealthStateFile: "/run/mwan-health.state",
+		InternalInterfaces: []string{"vmbr250"},
+		InternalNetworksV4: []string{"10.250.250.0/29"},
+		HealthStateFile:    "/run/mwan-health.state",
 		WANs: []WAN{
 			{
 				WANRef:        ifmgr.WANRef{Name: "att", Iface: "att0"},
@@ -465,6 +453,34 @@ func testConfig() Config {
 				Weight:        1,
 			},
 		},
+	}
+}
+
+func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	cfg.HealthStateFile = ""
+	created, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	module, ok := created.(*Module)
+	if !ok {
+		t.Fatalf("New returned %T, want *Module", created)
+	}
+
+	if err := module.Reconfigure(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if module.cfg.HealthStateFile != netif.DefaultHealthStatePath {
+		t.Fatalf(
+			"health path after reload = %q, want %q",
+			module.cfg.HealthStateFile,
+			netif.DefaultHealthStatePath,
+		)
 	}
 }
 
@@ -513,18 +529,6 @@ func routesForGateways(cfg Config, currentGateways gateways) []netif.RouteSpec {
 		routes = append(
 			routes,
 			route(familyV6, "default", wanGateways.V6, wan.Iface, wan.TableID, 0),
-		)
-		routes = append(
-			routes,
-			route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0),
-			route(
-				familyV6,
-				withPrefix(cfg.OpnsenseEdgeV6, "128"),
-				"",
-				cfg.InternalIface,
-				wan.TableID,
-				0,
-			),
 		)
 	}
 
@@ -633,7 +637,6 @@ func testEnv() *ifmgr.Env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	return &ifmgr.Env{
-		Iface: "vmbr250",
 		Log: slog.New(
 			slog.NewTextHandler(
 				io.Discard,
@@ -675,6 +678,7 @@ func readyTranslations(cfg Config) map[string]wanstate.MemberTranslation {
 
 func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 	t.Parallel()
+
 	cfg := testConfig()
 	translations := readyTranslations(cfg)
 	state := translations["att"]
@@ -682,6 +686,7 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 	translations["att"] = state
 	cfg.WANs[1].TranslationV6 = nil
 	health := netif.HealthStates{}
+
 	rules, routes := desiredState(testGateways(), health, cfg, translations)
 	if !slices.Contains(rules, fwmarkRule(familyV4, 100, 1, 100)) {
 		t.Fatal("unready IPv6 removed the provider's IPv4 rule")
@@ -697,11 +702,11 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 		}
 	}
 
-	if !slices.Contains(rules, catchAllRule(familyV6, cfg.InternalIface, 300)) {
+	if !slices.Contains(rules, catchAllRule(familyV6, cfg.InternalInterfaces[0], 300)) {
 		t.Fatal("IPv6 did not select the ready fallback tier")
 	}
 
-	if slices.Contains(rules, catchAllRule(familyV4, cfg.InternalIface, 300)) {
+	if slices.Contains(rules, catchAllRule(familyV4, cfg.InternalInterfaces[0], 300)) {
 		t.Fatal("IPv6 fallback changed the IPv4 tier")
 	}
 
@@ -709,6 +714,7 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 	module := &Module{cfg: cfg}
 	module.InitBase(testEnvWithStore(store), "module", moduleName)
 	module.publishLiveState(testGateways(), health, translations)
+
 	snapshot := store.Snapshot()
 	if !snapshot.Routing["att"].V4Ready || snapshot.Routing["att"].V6Ready ||
 		snapshot.Routing["webpass"].V6Ready ||

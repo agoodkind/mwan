@@ -124,6 +124,7 @@ func runDHCPRecoveryDaemon(t *testing.T, configPath string) {
 		commandopts.Ifmgr{Role: "wan", Debug: true},
 		os.Stderr,
 		startClient,
+		nil,
 	); err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"time"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -29,25 +29,16 @@ const (
 	// it is consulted only after those miss.
 	catchAllPriority = 50
 
-	// alertKindNextHopUnresolved is the alert kind for an internal next hop
-	// with no usable neighbour entry.
-	alertKindNextHopUnresolved = "wan_routes_next_hop_unresolved"
-	// nextHopAlertThreshold is how many consecutive reconciles the next hop
-	// must fail to resolve before the alert fires. Two ticks tolerate one
-	// in-flight NDP resolution without a false alert.
-	nextHopAlertThreshold = 2
-
 	// hostPrefixBitsV4 is the prefix length of a single IPv4 address.
 	hostPrefixBitsV4 = 32
 )
 
 // Config is the parsed [ifmgr.modules.wan.routes] runtime config.
 type Config struct {
-	InternalIface   string
-	OpnsenseEdgeV6  string
-	InternalNetV4   string
-	HealthStateFile string
-	WANs            []WAN
+	InternalInterfaces []string
+	InternalNetworksV4 []string
+	HealthStateFile    string
+	WANs               []WAN
 }
 
 // ModuleConfigName returns the registry key for this module's config block.
@@ -93,9 +84,10 @@ type WAN struct {
 }
 
 type gatewaySet struct {
-	V4       string
-	V6       string
-	V6Routed bool
+	V4                    string
+	V6                    string
+	V6Routed              bool
+	internalV4Unavailable bool
 }
 
 type gateways map[string]gatewaySet
@@ -109,22 +101,8 @@ type ruleSlot struct {
 type Module struct {
 	ifmgr.BaseModule
 
-	cfg Config
-
-	// resolveNextHop checks whether the internal next hop resolves in the
-	// neighbour table. Injectable for tests; defaults to netif.NextHopResolves.
-	resolveNextHop func(
-		ctx context.Context,
-		log *slog.Logger,
-		dev string,
-		addr string,
-	) (bool, error)
-
-	// nextHopMisses counts consecutive reconciles on which the internal next
-	// hop did not resolve. Guarded by the embedded mutex; read by
-	// EvaluateAlerts, which fires once the count reaches
-	// nextHopAlertThreshold so one in-flight NDP resolution never alerts.
-	nextHopMisses int
+	cfg          Config
+	stopMonitors context.CancelFunc
 
 	// The mutex protects the verified mapping snapshot published by addresses.
 	ownedAddresses map[string][]netip.Addr
@@ -142,6 +120,39 @@ type Module struct {
 type gatewayDiscovery struct {
 	gateways     gateways
 	missingLinks error
+}
+
+// Reconfigure validates replacement routing settings. A change to
+// monitored interfaces makes WAN routing restart its link monitors.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	cfg, ok := settings.(Config)
+	if !ok {
+		m.Log.ErrorContext(
+			ctx,
+			"invalid module settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+			"type",
+			fmt.Sprintf("%T", settings),
+		)
+
+		return fmt.Errorf("%w: wanroutes received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+	previous := watchedIfaces(m.cfg)
+	if err := validateConfig(cfg); err != nil {
+		return err
+	}
+
+	m.cfg = cfg.withDefaults()
+	if !slices.Equal(previous, watchedIfaces(cfg)) {
+		m.stopMonitors()
+		m.startMonitors(ctx)
+	}
+
+	return nil
 }
 
 // Init implements ifmgr.Module.
@@ -186,10 +197,6 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		}
 	}
 
-	if m.resolveNextHop == nil {
-		m.resolveNextHop = netif.NextHopResolves
-	}
-
 	if err := netif.StartRuleMonitor(
 		ctx,
 		log,
@@ -200,14 +207,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return fmt.Errorf("start policy-rule monitor: %w", err)
 	}
 
-	ifmgr.StartIfaceMonitors(
-		ctx,
-		log,
-		moduleName,
-		watchedIfaces(m.cfg),
-		env.Connections,
-		m.onMonitorEvent,
-	)
+	m.startMonitors(ctx)
 
 	return nil
 }
@@ -251,12 +251,56 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	translations := m.translationState()
 	endpointErr := m.reconcileEndpointRoutes(ctx, log, currentGateways)
+	reconcileErr := errors.Join(
+		discovery.missingLinks,
+		endpointErr,
+		m.reconcilePolicyRoutes(ctx, log, currentGateways, health, translations),
+	)
+
+	rules, _ := m.desiredStateForPass(currentGateways, health, translations)
+	for _, rule := range rules {
+		if rule.Priority == catchAllPriority {
+			continue
+		}
+
+		if err := netif.ReconcileRules(ctx, log, []netif.DesiredRule{rule}); err != nil {
+			m.excludeRouteFamily(currentGateways, rule.TableID, rule.Family)
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("reconcile rule: %w", err))
+		}
+	}
+
+	// Select fallback rules only after provider routes and rules have succeeded.
+	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
+	reconcileErr = errors.Join(
+		reconcileErr,
+		m.reconcileFallbackRules(ctx, log, rules, currentGateways),
+	)
+
+	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
+	if err := removeDisabledRuleSlots(ctx, log, m.cfg, rules); err != nil {
+		// A stale policy rule can override any provider selected by steering.
+		clear(currentGateways)
+		reconcileErr = errors.Join(reconcileErr, err)
+	}
+
+	m.publishLiveState(currentGateways, health, translations)
+
+	return reconcileErr
+}
+
+func (m *Module) reconcilePolicyRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	currentGateways gateways,
+	health netif.HealthStates,
+	translations map[string]wanstate.MemberTranslation,
+) error {
 	_, routes := m.desiredStateForPass(currentGateways, health, translations)
 
-	reconcileErr := errors.Join(discovery.missingLinks, endpointErr)
+	var reconcileErr error
 
 	for _, route := range routes {
-		if route.Dest == "default" {
+		if route.Dest == defaultDestination {
 			if err := reconcileTableDefault(ctx, log, route); err != nil {
 				m.excludeRouteFamily(currentGateways, route.TableID, route.Family)
 				reconcileErr = errors.Join(
@@ -292,43 +336,9 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
 
-	rules, _ := m.desiredStateForPass(currentGateways, health, translations)
-	for _, rule := range rules {
-		if rule.Priority == catchAllPriority {
-			continue
-		}
-
-		if err := netif.ReconcileRules(ctx, log, []netif.DesiredRule{rule}); err != nil {
-			m.excludeRouteFamily(currentGateways, rule.TableID, rule.Family)
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("reconcile rule: %w", err))
-		}
-	}
-
-	// Select fallback rules only after provider routes and rules have succeeded.
-	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
-	for _, rule := range rules {
-		if rule.Priority != catchAllPriority {
-			continue
-		}
-
-		if err := netif.ReconcileRules(ctx, log, []netif.DesiredRule{rule}); err != nil {
-			for _, wan := range m.cfg.WANs {
-				m.excludeRouteFamily(currentGateways, wan.TableID, rule.Family)
-			}
-
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("reconcile fallback rule: %w", err))
-		}
-	}
-
-	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
-	if err := removeDisabledRuleSlots(ctx, log, m.cfg, rules); err != nil {
-		// A stale policy rule can override any provider selected by steering.
-		clear(currentGateways)
+	if err := m.reconcileConnectedRoutes(ctx, log, currentGateways); err != nil {
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
-
-	m.checkNextHopLocked(ctx, log)
-	m.publishLiveState(currentGateways, health, translations)
 
 	return reconcileErr
 }
@@ -342,104 +352,21 @@ func (m *Module) desiredStateForPass(
 	return desiredState(currentGateways, health, m.cfg, translations)
 }
 
-// checkNextHopLocked probes the internal next hop's neighbour entry and
-// updates the consecutive-miss counter EvaluateAlerts reads. The internal
-// prefix routes just installed use this address as their Via, so an
-// unresolvable entry means they black-hole. A check error changes nothing:
-// unknown is not evidence in either direction. Callers hold the module lock.
-func (m *Module) checkNextHopLocked(ctx context.Context, log *slog.Logger) {
-	resolved, err := m.resolveNextHop(ctx, log, m.cfg.InternalIface, m.cfg.OpnsenseEdgeV6)
-	if err != nil {
-		log.WarnContext(
-			ctx,
-			"wan.routes: next hop check failed",
-			"iface",
-			m.cfg.InternalIface,
-			"next_hop",
-			m.cfg.OpnsenseEdgeV6,
-			"err",
-			err,
-		)
-
-		return
-	}
-
-	if resolved {
-		m.nextHopMisses = 0
-		return
-	}
-
-	m.nextHopMisses++
-	log.WarnContext(
-		ctx,
-		"wan.routes: internal next hop did not resolve",
-		"iface",
-		m.cfg.InternalIface,
-		"next_hop",
-		m.cfg.OpnsenseEdgeV6,
-		"consecutive_misses",
-		m.nextHopMisses,
-	)
-}
-
-// EvaluateAlerts implements ifmgr.Module. It raises a standing alert once the
-// internal next hop has failed to resolve on nextHopAlertThreshold
-// consecutive reconciles, and resolves it when resolution returns.
-func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
-	if m.Env == nil || m.Env.Alerts == nil {
-		return
-	}
-
-	m.Lock()
-	misses := m.nextHopMisses
-	m.Unlock()
-
-	fields := []slog.Attr{
-		slog.String("iface", m.cfg.InternalIface),
-		slog.String("next_hop", m.cfg.OpnsenseEdgeV6),
-	}
-	if misses >= nextHopAlertThreshold {
-		m.Env.Alerts.NotifyContext(
-			ctx,
-			now,
-			slog.LevelWarn,
-			alertKindNextHopUnresolved,
-			m.cfg.OpnsenseEdgeV6,
-			"wan.routes: internal next hop does not resolve; routes via it black-hole",
-			fields...,
-		)
-
-		return
-	}
-
-	m.Env.Alerts.ResolveContext(
-		ctx,
-		now,
-		alertKindNextHopUnresolved,
-		m.cfg.OpnsenseEdgeV6,
-		"wan.routes: internal next hop resolves again",
-		fields...,
-	)
-}
-
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if event.Kind == netif.EvResync {
 		m.requestRepair("interface monitor resubscribed")
 		return
 	}
 
-	if event.Kind == netif.EvRouteDeleted && m.ownsInternalRouteDeletion(event) {
-		log.WarnContext(
-			ctx,
-			"wan.routes: owned return route removed",
-			"family",
-			event.Family,
-			"table_id",
-			event.TableID,
-			"dest",
-			event.Dest,
-		)
-		m.requestRepair("owned return route deleted")
+	m.Lock()
+	internal := slices.Contains(m.cfg.InternalInterfaces, event.Iface)
+	m.Unlock()
+
+	if internal &&
+		(event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted) &&
+		((event.TableID == unix.RT_TABLE_MAIN && event.Via == "") ||
+			(event.Kind == netif.EvRouteDeleted && event.Protocol == internalConnectedProtocol)) {
+		m.requestRepair("internal connected route changed")
 
 		return
 	}
@@ -466,6 +393,7 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 
 	eventLog := log.With("kind", event.Kind.String(), "family", event.Family, "via", event.Via)
 	eventLog.DebugContext(ctx, "wan.routes: default route event, reconciling")
+
 	if err := m.Reconcile(ctx, eventLog); err != nil {
 		eventLog.WarnContext(ctx, "wan.routes: reconcile after route event failed", "err", err)
 	}
@@ -482,34 +410,13 @@ func (m *Module) requestRepair(reason string) {
 	}
 }
 
-func (m *Module) ownsInternalRouteDeletion(event netif.Event) bool {
-	if event.Iface != m.cfg.InternalIface || event.Dest == "default" {
-		return false
-	}
-
-	for _, wan := range m.cfg.WANs {
-		for _, desired := range appendWANInternalRoutes(nil, m.cfg, wan) {
-			protocol := desired.Protocol
-			if protocol == 0 {
-				protocol = unix.RTPROT_BOOT
-			}
-
-			if event.Family == desired.Family && event.Dest == desired.Dest &&
-				event.Via == desired.Via && event.TableID == desired.TableID &&
-				event.Metric == desired.Metric && event.Protocol == protocol {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
 func (m *Module) ownsDesiredRuleDeletion(
 	ctx context.Context,
 	log *slog.Logger,
 	event netif.RuleEvent,
 ) bool {
+	m.Lock()
+	defer m.Unlock()
 	discovery, err := m.discoverGateways(ctx, log)
 	if err != nil {
 		log.WarnContext(ctx, "wan.routes: rule deletion gateway read failed", "err", err)
@@ -527,9 +434,7 @@ func (m *Module) ownsDesiredRuleDeletion(
 		discovery.gateways,
 		probeExclusions(m.cfg.WANs, m.familyHealth()),
 	)
-	m.Lock()
 	m.excludeUnreadyTunnelFamilies(discovery.gateways, health, translations)
-	m.Unlock()
 
 	rules, _ := desiredState(discovery.gateways, health, m.cfg, translations)
 	for _, desired := range rules {
@@ -556,7 +461,6 @@ func desiredState(
 	for _, wan := range cfg.WANs {
 		wanGateways := currentGateways[wan.Key()]
 		routes = appendWANDefaultRoutes(routes, wan, wanGateways, health, translations[wan.Key()])
-		routes = appendWANInternalRoutes(routes, cfg, wan)
 
 		rules = appendWANRules(rules, wan, wanGateways, health, translations[wan.Key()])
 	}
@@ -569,19 +473,21 @@ func desiredState(
 			translations,
 			family,
 		); carrier != nil {
-			rules = append(
-				rules,
-				netif.DesiredRule{
-					Family:   family,
-					Priority: catchAllPriority,
-					From:     "",
-					Mark:     0,
-					IifName:  cfg.InternalIface,
-					UIDRange: "",
-					Table:    "",
-					TableID:  carrier.TableID,
-				},
-			)
+			for _, iface := range cfg.InternalInterfaces {
+				rules = append(
+					rules,
+					netif.DesiredRule{
+						Family:   family,
+						Priority: catchAllPriority,
+						From:     "",
+						Mark:     0,
+						IifName:  iface,
+						UIDRange: "",
+						Table:    "",
+						TableID:  carrier.TableID,
+					},
+				)
+			}
 		}
 	}
 
@@ -597,7 +503,7 @@ func appendWANDefaultRoutes(
 ) []netif.RouteSpec {
 	for _, family := range []string{familyV4, familyV6} {
 		via := ""
-		if familyReady(wan, gateways, health, translation, family) {
+		if gatewayReady(wan, gateways, health, translation, family) {
 			via = gateways.V4
 			if family == familyV6 {
 				via = gateways.V6
@@ -608,7 +514,7 @@ func appendWANDefaultRoutes(
 			routes,
 			netif.RouteSpec{
 				Family:   family,
-				Dest:     "default",
+				Dest:     defaultDestination,
 				Via:      via,
 				Dev:      wan.Iface,
 				TableID:  wan.TableID,
@@ -657,7 +563,7 @@ func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.
 	matched := false
 
 	for _, route := range routes {
-		if route.Dest != "default" {
+		if route.Dest != defaultDestination {
 			continue
 		}
 
@@ -693,9 +599,10 @@ func (m *Module) discoverGateways(ctx context.Context, log *slog.Logger) (gatewa
 
 	for _, wan := range m.cfg.WANs {
 		wanGateways := gatewaySet{
-			V4:       "",
-			V6:       "",
-			V6Routed: wan.requiresBGP() && bgpReason(m.bgpSessionStates(wan)) == "",
+			V4:                    "",
+			V6:                    "",
+			V6Routed:              wan.requiresBGP() && bgpReason(m.bgpSessionStates(wan)) == "",
+			internalV4Unavailable: false,
 		}
 
 		for _, family := range []string{familyV4, familyV6} {
@@ -804,9 +711,12 @@ func ownedRuleSlots(cfg Config) []ruleSlot {
 	return slots
 }
 
+const defaultDestination = "default"
+
 func watchedIfaces(cfg Config) []string {
 	seenIfaces := map[string]bool{}
 	ifaces := make([]string, 0, len(cfg.WANs)+1)
+
 	appendIface := func(iface string) {
 		if iface == "" || seenIfaces[iface] {
 			return
@@ -815,7 +725,9 @@ func watchedIfaces(cfg Config) []string {
 		seenIfaces[iface] = true
 		ifaces = append(ifaces, iface)
 	}
-	appendIface(cfg.InternalIface)
+	for _, iface := range cfg.InternalInterfaces {
+		appendIface(iface)
+	}
 
 	for _, wan := range cfg.WANs {
 		appendIface(wan.Iface)
@@ -824,20 +736,20 @@ func watchedIfaces(cfg Config) []string {
 	return ifaces
 }
 
+var (
+	errNoInternalInterface = errors.New("wan.routes: internal-interface is required")
+	errNoInternalNetwork   = errors.New("wan.routes: internal-network-v4 is required")
+)
+
 func validateConfig(cfg Config) error {
-	if cfg.InternalIface == "" {
-		slog.Warn("wan.routes: missing internal_iface")
-		return fmt.Errorf("wan.routes: internal_iface is required")
+	if len(cfg.InternalInterfaces) == 0 {
+		slog.Warn("wan.routes: missing internal-interface")
+		return errNoInternalInterface
 	}
 
-	if cfg.OpnsenseEdgeV6 == "" {
-		slog.Warn("wan.routes: missing opnsense_edge_v6")
-		return fmt.Errorf("wan.routes: opnsense_edge_v6 is required")
-	}
-
-	if cfg.InternalNetV4 == "" {
-		slog.Warn("wan.routes: missing internal_net_v4")
-		return fmt.Errorf("wan.routes: internal_net_v4 is required")
+	if len(cfg.InternalNetworksV4) == 0 {
+		slog.Warn("wan.routes: missing internal-network-v4")
+		return errNoInternalNetwork
 	}
 
 	seenIDs := make(map[string]bool, len(cfg.WANs))
@@ -932,32 +844,22 @@ func wanRuleSlots(wan WAN) []ruleSlot {
 }
 
 func isDefaultRouteEvent(event netif.Event) bool {
-	if event.Dest != "default" {
+	if event.Dest != defaultDestination {
 		return false
 	}
 
 	return event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted
 }
 
-func withPrefix(value string, prefix string) string {
-	for _, char := range value {
-		if char == '/' {
-			return value
-		}
-	}
-
-	return value + "/" + prefix
-}
-
 // New is the Constructor registered with ifmgr.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
-		InternalIface:   "",
-		OpnsenseEdgeV6:  "",
-		InternalNetV4:   "",
-		HealthStateFile: "",
-		WANs:            nil,
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HealthStateFile:    "",
+		WANs:               nil,
 	}
+
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {
@@ -967,15 +869,10 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		c = typedConfig
 	}
 
-	if c.HealthStateFile == "" && len(c.WANs) > 0 {
-		c.HealthStateFile = netif.DefaultHealthStatePath
-	}
-
 	return &Module{
+		stopMonitors:   nil,
 		BaseModule:     ifmgr.NewBaseModule(moduleName),
-		cfg:            c,
-		resolveNextHop: nil,
-		nextHopMisses:  0,
+		cfg:            c.withDefaults(),
 		ownedAddresses: nil,
 		endpointRoutes: nil,
 		endpointWatch:  nil,
@@ -984,4 +881,25 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}, nil
 }
 
+func (c Config) withDefaults() Config {
+	if c.HealthStateFile == "" && len(c.WANs) > 0 {
+		c.HealthStateFile = netif.DefaultHealthStatePath
+	}
+
+	return c
+}
+
 func init() { ifmgr.Register(moduleName, New) }
+
+func (m *Module) startMonitors(ctx context.Context) {
+	monitorCtx, cancel := context.WithCancel(ctx)
+	m.stopMonitors = cancel
+	m.Env.StartModuleMonitors(
+		monitorCtx,
+		m.Log,
+		moduleName,
+		watchedIfaces(m.cfg),
+		m.Env.ConfiguredConnections(),
+		m.onMonitorEvent,
+	)
+}

@@ -2,6 +2,7 @@ package ifmgr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -9,10 +10,79 @@ import (
 	"goodkind.io/mwan/gateway/internal/netif"
 )
 
-// MonitorEventHandler handles one kernel event drained from a per-iface
-// monitor. It runs in the monitor's goroutine, so it must return promptly and
-// must not block indefinitely.
+// MonitorEventHandler handles one kernel event from an interface monitor.
 type MonitorEventHandler func(ctx context.Context, log *slog.Logger, ev netif.Event)
+
+type monitorCallback func(context.Context, *slog.Logger, netif.Event) error
+
+var errMonitorCallbackPanic = errors.New("monitor callback panicked")
+
+// StartModuleMonitors dispatches link events through daemon reconciliation.
+// An address event during reload runs after settings apply or roll back.
+func (env *Env) StartModuleMonitors(
+	ctx context.Context,
+	log *slog.Logger,
+	moduleName string,
+	ifaces []string,
+	connections []interfaceintent.Connection,
+	handle MonitorEventHandler,
+) {
+	startIfaceMonitors(
+		ctx,
+		log,
+		moduleName,
+		ifaces,
+		connections,
+		func(eventCtx context.Context, eventLog *slog.Logger, event netif.Event) error {
+			return env.dispatchMonitorEvent(eventCtx, eventLog, event, handle)
+		},
+	)
+}
+
+func (env *Env) dispatchMonitorEvent(
+	ctx context.Context,
+	log *slog.Logger,
+	event netif.Event,
+	handle MonitorEventHandler,
+) error {
+	dispatch := func() {
+		if ctx.Err() == nil {
+			handle(ctx, log, event)
+		}
+	}
+	if env.monitorDispatch == nil {
+		dispatch()
+
+		return nil
+	}
+
+	completed := make(chan error, 1)
+	run := func() {
+		defer func() {
+			var failure error
+			if recovered := recover(); recovered != nil {
+				failure = fmt.Errorf("%w: %v", errMonitorCallbackPanic, recovered)
+			}
+
+			completed <- failure
+		}()
+
+		dispatch()
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case env.monitorDispatch <- run:
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case failure := <-completed:
+		return failure
+	}
+}
 
 // StartIfaceMonitors starts one netif.Monitor per interface in ifaces. Each
 // monitor is drained in its own panic-guarded goroutine that invokes handle for
@@ -27,6 +97,28 @@ func StartIfaceMonitors(
 	connections []interfaceintent.Connection,
 	handle MonitorEventHandler,
 ) {
+	startIfaceMonitors(
+		ctx,
+		log,
+		moduleName,
+		ifaces,
+		connections,
+		func(eventCtx context.Context, eventLog *slog.Logger, event netif.Event) error {
+			handle(eventCtx, eventLog, event)
+
+			return nil
+		},
+	)
+}
+
+func startIfaceMonitors(
+	ctx context.Context,
+	log *slog.Logger,
+	moduleName string,
+	ifaces []string,
+	connections []interfaceintent.Connection,
+	handle monitorCallback,
+) {
 	for _, iface := range ifaces {
 		monitor := netif.NewMonitor(
 			ctx,
@@ -38,9 +130,15 @@ func StartIfaceMonitors(
 			},
 		)
 		go func(monitoredIface string, monitored *netif.Monitor) {
+			var failure error
+
 			defer func() {
 				recovered := recover()
-				if recovered == nil {
+				if recovered != nil {
+					failure = fmt.Errorf("%w: %v", errMonitorCallbackPanic, recovered)
+				}
+
+				if failure == nil {
 					return
 				}
 
@@ -50,10 +148,11 @@ func StartIfaceMonitors(
 					"iface",
 					monitoredIface,
 					"err",
-					fmt.Sprint(recovered),
+					failure,
 				)
 			}()
-			drainIfaceMonitor(ctx, log, moduleName, monitoredIface, monitored, handle)
+
+			failure = drainIfaceMonitor(ctx, log, moduleName, monitoredIface, monitored, handle)
 		}(
 			iface,
 			monitor,
@@ -80,22 +179,24 @@ func drainIfaceMonitor(
 	moduleName string,
 	iface string,
 	monitor *netif.Monitor,
-	handle MonitorEventHandler,
-) {
+	handle monitorCallback,
+) error {
 	log = log.With("monitor_iface", iface)
 
 	for {
 		select {
 		case <-ctx.Done():
 			log.DebugContext(ctx, moduleName+": monitor drain exiting")
-			return
+			return nil
 		case event, ok := <-monitor.Events:
 			if !ok {
 				log.WarnContext(ctx, moduleName+": monitor event channel closed")
-				return
+				return nil
 			}
 
-			handle(ctx, log, event)
+			if failure := handle(ctx, log, event); failure != nil {
+				return failure
+			}
 		}
 	}
 }

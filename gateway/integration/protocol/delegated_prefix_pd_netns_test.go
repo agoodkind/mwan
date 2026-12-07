@@ -150,7 +150,14 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	}
 	testenv.SetRuntimeNamespace(t, gateway)
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 10*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		10*time.Second,
+	)
 	waitDHCPv6RuntimeSteering(t, daemon)
 	waitDHCPv6RuntimeSourceRule(t, daemon, true)
 	testenv.AssertMappedRuntimeReply(
@@ -176,10 +183,24 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	waitDHCPv6RuntimeSourceRule(t, daemon, false)
 	testenv.SetRuntimeNamespace(t, provider)
 	service = startDHCPv6PDRuntimeKea(t, root, "2001:db8:40::", 60)
+	testenv.AddMappedRuntimeRoute(t, "2001:db8:40::/60", "2001:db8:2::1", "wan-vlan")
 	serviceRunning = true
 	testenv.SetRuntimeNamespace(t, gateway)
 	waitDHCPv6RuntimeAddress(t, daemon, "2001:db8:40::1/128")
 	waitDHCPv6RuntimeNPTRule(t, daemon, false)
+	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, "2001:db8:40::1", 5*time.Second)
+	waitDHCPv6RuntimeSteering(t, daemon)
+	testenv.AssertMappedRuntimeReply(
+		t,
+		daemon,
+		gateway,
+		provider,
+		downstream,
+		"udp6",
+		"[2001:db8:40::1]:52227",
+		"[2001:db8:b01:fe::2]:52227",
+	)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:2::1/64", true)
 	testenv.SetRuntimeNamespace(t, provider)
 	serviceRunning = false
 	testenv.CrashProtocolService(t, service)
@@ -196,7 +217,14 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 		t.Fatal("DHCPv6 Request for unequal prefixes did not complete")
 	}
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		5*time.Second,
+	)
 	waitDHCPv6RuntimeSourceRule(t, daemon, true)
 	waitDHCPv6RuntimePreferredDeadline(t, daemon)
 	waitDHCPv6RuntimeAddressGone(t, daemon, "2001:db8:30::1/128")
@@ -243,7 +271,7 @@ func buildDHCPv6PDRuntime(t *testing.T, withoutRA string) dhcpv6PDRuntime {
 	writeDHCPv6PDRuntimeNetwork(t, networkDir, withoutRA)
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -434,7 +462,13 @@ func waitDHCPv6RuntimeNPTRule(t *testing.T, daemon *testenv.RuntimeDaemon, prese
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		output, err := exec.Command("nft", "list", "table", "ip6", "nat").CombinedOutput()
+		output, err := exec.Command(
+			"nft",
+			"list",
+			"table",
+			"ip6",
+			testenv.RuntimeNPTTable,
+		).CombinedOutput()
 		if err == nil && strings.Contains(string(output), "2001:db8:30::1") == present {
 			return
 		}
@@ -727,7 +761,8 @@ func writeDHCPv6PDRuntimeNetwork(t *testing.T, directory, withoutRA string) {
 	if err := json.Unmarshal(document["ietf-interfaces:interfaces"], &interfaces); err != nil {
 		t.Fatal(err)
 	}
-	owned := `{"name":"enatt0","type":"iana-if-type:l2vlan","enabled":true,"goodkind-mwan-steering:connection-id":"att","goodkind-mwan-steering:owner":"mwan","goodkind-mwan-steering:link":{"vlan":{"parent":"wan-under","id":101}},"ietf-ip:ipv6":{"address":[{"ip":"2001:db8:2::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":true,"goodkind-mwan-steering:accept-ra":true,"goodkind-mwan-steering:accept-ra-default-route":true,"goodkind-mwan-steering:delegation":{"hint":"::/56","duid-type":"link-layer-time","duid":"00:01:00:01:2a:5b:3c:4d:02:00:5e:00:53:01","without-ra":"solicit","iaid":227,"use-delegated-prefix":true,"router-lifetime-seconds":1800},"goodkind-mwan-steering:dhcpv6-client":{"prefix-iaid":227,"request-prefix":true,"use-dns":false},"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60"}}},"goodkind-mwan-steering:wan":{"name":"att","table-id":100,"fw-mark":1,"fw-mark-prio":100,"from-prio":55},"goodkind-mwan-steering:steering":{"tier":0,"weight":1}}`
+	testenv.RemoveRuntimeSteeringPolicies(t, interfaces)
+	owned := `{"name":"enatt0","type":"iana-if-type:l2vlan","enabled":true,"goodkind-mwan-steering:connection-id":"att","goodkind-mwan-steering:owner":"mwan","goodkind-mwan-steering:link":{"vlan":{"parent":"wan-under","id":101}},"ietf-ip:ipv6":{"address":[{"ip":"2001:db8:2::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":true,"goodkind-mwan-steering:accept-ra":true,"goodkind-mwan-steering:accept-ra-default-route":true,"goodkind-mwan-steering:delegation":{"hint":"::/56","duid-type":"link-layer-time","duid":"00:01:00:01:2a:5b:3c:4d:02:00:5e:00:53:01","without-ra":"solicit","iaid":227,"use-delegated-prefix":true,"router-lifetime-seconds":1800},"goodkind-mwan-steering:dhcpv6-client":{"prefix-iaid":227,"request-prefix":true,"use-dns":false},"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60",` + testenv.RuntimeIPv6LocalMapping + `}}},"goodkind-mwan-steering:wan":{"name":"att","table-id":100,"fw-mark":1,"fw-mark-prio":100,"from-prio":55},"goodkind-mwan-steering:steering":{"tier":0,"weight":1}}`
 	owned = strings.Replace(owned, `"without-ra":"solicit"`, `"without-ra":"`+withoutRA+`"`, 1)
 	interfaces["interface"] = json.RawMessage(
 		`[` + owned + `,{"name":"wan-under","type":"iana-if-type:ethernetCsmacd"},{"name":"enmwanbr0","type":"iana-if-type:other"},{"name":"enmgmt0","type":"iana-if-type:other"}]`,

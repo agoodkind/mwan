@@ -4,6 +4,7 @@ package firewall_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -73,7 +74,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "kernel-policy.json"),
 	)
@@ -120,7 +121,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, true, true)
 	binary := os.Getenv(ownedRuntimeBinaryEnv)
 	invalidConfigPath := filepath.Join(root, "invalid-config.toml")
-	invalidConfig := "[ifmgr]\nrole = \"wan\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = false\n"
+	invalidConfig := "[ifmgr]\nrole = \"wan\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(invalidConfigPath, []byte(invalidConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	}
 	testenv.AssertRuntimeDaemonRunning(t, first)
 	testenv.KillOwnedRuntimeDaemon(t, first)
-	second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-second")
+	second := startOwnedRuntimeWithPendingReload(t, binary, root, []byte(config))
 	defer testenv.KillOwnedRuntimeDaemon(t, second)
 	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
 	if got := testenv.WaitOwnedRuntimeLink(
@@ -196,12 +197,11 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	); got.Attrs().Index != vlanIndex {
 		t.Fatalf("restart recreated VLAN: index %d, want %d", got.Attrs().Index, vlanIndex)
 	}
-	testenv.KillOwnedRuntimeDaemon(t, second)
+	pid := second.Command.Process.Pid
+	testenv.WaitStaticRuntimeLog(t, second, "ifmgr: entering main loop")
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, true)
-	third := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-third")
-	defer testenv.KillOwnedRuntimeDaemon(t, third)
-	testenv.WaitRuntimeTable(t, third, "inet", "filter", 10*time.Second)
-	testenv.WaitOwnedRuntimeAbsent(t, third, "owned398", 10*time.Second)
+	reloadRuntimeNetwork(t, second)
+	testenv.WaitOwnedRuntimeAbsent(t, second, "owned398", 10*time.Second)
 	for _, name := range []string{
 		"owned-br",
 		"owned397",
@@ -225,8 +225,8 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	)
 	defer latePeer.Namespace.Close()
 	testenv.SetRuntimeNamespace(t, gateway)
-	lateParent := testenv.WaitOwnedRuntimeLink(t, third, "latephys0", 10*time.Second)
-	lateVLAN := testenv.WaitOwnedRuntimeLink(t, third, "late397", 10*time.Second)
+	lateParent := testenv.WaitOwnedRuntimeLink(t, second, "latephys0", 10*time.Second)
+	lateVLAN := testenv.WaitOwnedRuntimeLink(t, second, "late397", 10*time.Second)
 	if lateVLAN.Attrs().ParentIndex != lateParent.Attrs().Index {
 		t.Fatalf(
 			"late VLAN parent index %d, want %d",
@@ -234,17 +234,55 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 			lateParent.Attrs().Index,
 		)
 	}
-	testenv.KillOwnedRuntimeDaemon(t, third)
+	testenv.WriteOwnedRuntimeNetwork(t, networkDir, true, true)
+	reloadRuntimeNetwork(t, second)
+	testenv.WaitOwnedRuntimeLink(t, second, "owned398", 10*time.Second)
+
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, false)
-	fourth := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-fourth")
-	defer testenv.KillOwnedRuntimeDaemon(t, fourth)
-	testenv.WaitRuntimeTable(t, fourth, "inet", "filter", 10*time.Second)
-	for _, name := range []string{"owned-br", "owned397", "late397"} {
-		testenv.WaitOwnedRuntimeAbsent(t, fourth, name, 10*time.Second)
+	reloadRuntimeNetwork(t, second)
+	for _, name := range []string{"owned-br", "owned397", "owned398", "late397"} {
+		testenv.WaitOwnedRuntimeAbsent(t, second, name, 10*time.Second)
 	}
+	assertRuntimeDaemonPID(t, second, pid)
 	for _, name := range []string{"ownphys0", "latephys0", "foreign-br", "enmgmt0", "enmwanbr0"} {
 		if _, err := netlink.LinkByName(name); err != nil {
 			t.Fatalf("removing final owned link changed %s: %v", name, err)
 		}
 	}
+}
+
+func startOwnedRuntimeWithPendingReload(t *testing.T, binary, root string, config []byte) *testenv.RuntimeDaemon {
+	t.Helper()
+	path := filepath.Join(root, "startup-config")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	daemon := testenv.StartRuntimeDaemon(t, binary, path, root, "owned-second")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENXIO) {
+			testenv.AssertRuntimeDaemonRunning(t, daemon)
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writer := os.NewFile(uintptr(fd), path)
+		defer writer.Close()
+
+		// Queue a reload while ifmgr waits to read its startup configuration.
+		reloadRuntimeNetwork(t, daemon)
+		if _, err := writer.Write(config); err != nil {
+			t.Fatal(err)
+		}
+
+		return daemon
+	}
+
+	t.Fatalf("mwan did not open its startup configuration: %s", testenv.RuntimeLogTail(t, daemon, 30))
+	return nil
 }

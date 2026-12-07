@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/google/nftables"
@@ -16,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// RenderedTable contains readable rules from the ip6 nat base chains.
+// RenderedTable contains readable rules from the NPT base chains.
 type RenderedTable struct {
 	Prerouting         []string
 	Postrouting        []string
@@ -58,6 +59,37 @@ func (table RenderedTable) HasInterface(iface string) bool {
 	return false
 }
 
+func (table RenderedTable) matchesMappingRules(iface string, desired desiredRules) bool {
+	if slices.Contains(
+		table.unrecognizedIfaces,
+		iface,
+	) || slices.Contains(table.unrecognizedIfaces, "") {
+		return false
+	}
+
+	return matchingInterfaceRules(table.Prerouting, desired.Prerouting, iface, "iif") &&
+		matchingInterfaceRules(table.Postrouting, desired.Postrouting, iface, "oif")
+}
+
+func matchingInterfaceRules(live []string, desired []natRule, iface, selector string) bool {
+	token := fmt.Sprintf(`%s %q`, selector, iface)
+	var actual, expected []string
+
+	for _, rule := range live {
+		if strings.HasPrefix(rule, token+" ") {
+			actual = append(actual, rule)
+		}
+	}
+
+	for _, rule := range desired {
+		if rule.Iface == iface {
+			expected = append(expected, formatRule(rule))
+		}
+	}
+
+	return slices.Equal(actual, expected)
+}
+
 type nftReadConn interface {
 	GetRules(table *nftables.Table, chain *nftables.Chain) ([]*nftables.Rule, error)
 }
@@ -93,7 +125,7 @@ func defaultNFTReadConn() (nftReadConn, error) {
 	return conn, nil
 }
 
-// RenderTable reads the live ip6 nat table and returns readable rules for its
+// RenderTable reads the live NPT table and returns readable rules for its
 // prerouting and postrouting chains. A missing or empty table returns no rules.
 func RenderTable(ctx context.Context, log *slog.Logger) (RenderedTable, error) {
 	return newNFTReader().renderTable(ctx, log)
@@ -104,7 +136,7 @@ func (r *nftReader) renderTable(
 	log *slog.Logger,
 ) (RenderedTable, error) {
 	if err := ctx.Err(); err != nil {
-		return emptyRenderedTable(), fmt.Errorf("inspect ip6 nat table: %w", err)
+		return emptyRenderedTable(), fmt.Errorf("inspect ip6 "+NATTableName+" table: %w", err)
 	}
 
 	conn, err := r.newConn()
@@ -115,7 +147,7 @@ func (r *nftReader) renderTable(
 
 	table := &nftables.Table{
 		Family: nftables.TableFamilyIPv6,
-		Name:   natTableName,
+		Name:   NATTableName,
 	}
 	pre := &nftables.Chain{Name: preroutingChain, Table: table}
 	post := &nftables.Chain{Name: postroutingChain, Table: table}
@@ -126,7 +158,7 @@ func (r *nftReader) renderTable(
 	}
 
 	if err := ctx.Err(); err != nil {
-		return emptyRenderedTable(), fmt.Errorf("inspect ip6 nat table: %w", err)
+		return emptyRenderedTable(), fmt.Errorf("inspect ip6 "+NATTableName+" table: %w", err)
 	}
 
 	postrouting, unknownPost, err := r.readChain(ctx, log, conn, table, post)

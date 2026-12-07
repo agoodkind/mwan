@@ -86,5 +86,11 @@ func FileJSON(path string) slog.Handler {
 }
 
 func rotationConfig() gklog.RotationConfig {
-	return gklog.RotationConfig{MaxBackups: maxRotatedLogFiles}
+	return gklog.RotationConfig{
+		MaxSizeMB:  0,
+		MaxBackups: maxRotatedLogFiles,
+		MaxAgeDays: 0,
+		Compress:   nil,
+		LocalTime:  nil,
+	}
 }

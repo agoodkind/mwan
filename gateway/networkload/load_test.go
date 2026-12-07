@@ -271,7 +271,7 @@ func TestLoadReturnsPathQualifiedErrors(t *testing.T) {
 	absentSchemaDir := filepath.Join(t.TempDir(), "absent")
 	unknownPath := writeDocument(t, replaceOnce(t, base, managementLink, unknownMember))
 	duplicatePath := writeDocument(t, replaceOnce(t, base, managementLink, duplicateName))
-	truncatedPath := writeDocument(t, base[:len(base)/2])
+	truncatedPath := writeDocument(t, []byte(`{"ietf-interfaces:interf`))
 	semanticPath := writeDocument(t, replaceOnce(t, base, uniqueTable, duplicateTable))
 
 	cases := []struct {
@@ -346,5 +346,27 @@ func TestLoadReturnsPathQualifiedErrors(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestStoreRetainsValidatedSnapshotOnReloadFailure(t *testing.T) {
+	original := readFile(t, networkMinPath)
+	path := writeDocument(t, original)
+	store, err := networkload.NewStore(path, writeSchemaDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := store.Current()
+	if changed, err := store.Reload(); err != nil || changed {
+		t.Fatalf("unchanged document: changed=%t err=%v", changed, err)
+	}
+
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if changed, err := store.Reload(); err == nil || changed || store.Current() != first {
+		t.Fatalf("invalid document replaced snapshot: changed=%t err=%v", changed, err)
 	}
 }

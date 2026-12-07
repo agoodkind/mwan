@@ -109,7 +109,7 @@ func kernelSet(items []kernelItem, wanted Set) (kernelItem, bool) {
 type chainPriority string
 
 const (
-	priorityFilter chainPriority = "filter"
+	priorityFilter chainPriority = filterName
 	priorityDstNAT chainPriority = "dstnat"
 	prioritySrcNAT chainPriority = "srcnat"
 	priorityMangle chainPriority = "mangle"

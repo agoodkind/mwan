@@ -19,6 +19,30 @@ type recordedRouteWriter struct {
 	connected []netif.CurrentRoute
 }
 
+func (w *recordedRouteWriter) ListTableRoutes(
+	_ context.Context,
+	_ *slog.Logger,
+	family string,
+	tableID int,
+) ([]netif.CurrentRoute, error) {
+	routes := make([]netif.CurrentRoute, 0, len(w.routes[tableID])+len(w.connected))
+	for _, route := range w.routes[tableID] {
+		if listedRouteFamily(route) == family {
+			routes = append(routes, route)
+		}
+	}
+
+	if tableID == unix.RT_TABLE_MAIN {
+		for _, route := range w.connected {
+			if listedRouteFamily(route) == family {
+				routes = append(routes, route)
+			}
+		}
+	}
+
+	return routes, nil
+}
+
 func (w *recordedRouteWriter) ReconcileTableRoute(
 	_ context.Context,
 	_ *slog.Logger,

@@ -176,11 +176,9 @@ func Run(cfg *config.Config, options config.AgentSection) error {
 	case sig := <-sigCh:
 		logger.Info("shutdown signal", "signal", sig.String())
 		if bgpSpeaker != nil {
-			// When BGP Graceful Restart is enabled, skip the pre-emptive
-			// route withdrawal: an explicit WITHDRAW defeats GR semantics
-			// because the helper (OPNsense FRR) sees the withdraw and
-			// removes the route immediately. With GR off, the pre-withdraw
-			// is the right behaviour for clean shutdown.
+			// With Graceful Restart, leave advertised routes in place when
+			// mwan-agent shuts down. Withdrawing those routes would cause a
+			// downstream router to delete them immediately.
 			if !cfg.BGP.GracefulRestart.Enabled {
 				_ = bgpSpeaker.WithdrawDefault()
 			}

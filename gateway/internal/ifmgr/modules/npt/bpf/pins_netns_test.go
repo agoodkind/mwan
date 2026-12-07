@@ -130,19 +130,39 @@ func TestThirdGenerationAdoptsSecondGenerationPins(t *testing.T) {
 			secondID,
 		)
 	}
-	if err := third.VerifyUnused(
+	if err := third.VerifyAddressRelease(
 		[]int{pinTestAbsentIndex},
 		netip.MustParseAddr("2001:db8:ffff::1"),
 		nil,
 	); err != nil {
 		t.Fatalf("second generation program was not matched through the pins: %v", err)
 	}
-	if err := third.VerifyUnused(
+	if err := third.VerifyAddressRelease(
 		[]int{pinTestAbsentIndex},
 		netip.MustParseAddr("2001:db8:1::1"),
 		nil,
 	); err == nil {
 		t.Fatal("edge inside the second generation policy prefix was released")
+	}
+}
+
+func TestAddressReleasePreservesVerifiedExceptions(t *testing.T) {
+	link := isolatePinTestNetwork(t)
+	translator, err := newTranslator(mountPinTestBPFFS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { translator.Close() })
+	address := netip.MustParseAddr("2001:db8:1::1")
+	policies := pinTestPolicies(link)
+	policies[0].Pairs[0].DestinationExceptions = []netip.Addr{address}
+	if _, err := translator.Reconcile(policies); err != nil {
+		t.Fatal(err)
+	}
+	for _, indices := range [][]int{{pinTestAbsentIndex}, {pinTestAbsentIndex, link.Attrs().Index}} {
+		if err := translator.VerifyAddressRelease(indices, address, policies); err != nil {
+			t.Fatalf("verified exceptions blocked release for indices %v: %v", indices, err)
+		}
 	}
 }
 
@@ -209,13 +229,13 @@ func TestEdgeReleaseBlocksOnUnmatchedOwnedFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { current.Close() })
-	if err := current.VerifyUnused([]int{pinTestAbsentIndex}, unusedEdge, nil); err == nil {
+	if err := current.VerifyAddressRelease([]int{pinTestAbsentIndex}, unusedEdge, nil); err == nil {
 		t.Fatal("edge release passed while an owned filter matched no known program")
 	}
 	if err := removeFilters(link); err != nil {
 		t.Fatal(err)
 	}
-	if err := current.VerifyUnused([]int{pinTestAbsentIndex}, unusedEdge, nil); err != nil {
+	if err := current.VerifyAddressRelease([]int{pinTestAbsentIndex}, unusedEdge, nil); err != nil {
 		t.Fatalf("edge release failed after the stale filter was removed: %v", err)
 	}
 }
@@ -238,14 +258,14 @@ func TestEdgeReleaseMatchesPreviousProgramThroughPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { second.Close() })
-	if err := second.VerifyUnused(
+	if err := second.VerifyAddressRelease(
 		[]int{pinTestAbsentIndex},
 		netip.MustParseAddr("2001:db8:ffff::1"),
 		nil,
 	); err != nil {
 		t.Fatalf("previous program was not matched through the pins: %v", err)
 	}
-	if err := second.VerifyUnused(
+	if err := second.VerifyAddressRelease(
 		[]int{pinTestAbsentIndex},
 		netip.MustParseAddr("2001:db8:1::1"),
 		nil,

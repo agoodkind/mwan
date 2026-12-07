@@ -20,29 +20,31 @@ import (
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
-func TestReconcileRepairsDeletedRulesAndRetriesFailedRefresh(t *testing.T) {
+func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T) {
 	enterFirewallTestNamespace(t)
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   "lan0",
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: "mgmt0",
-		ManagementServices:  []firewall.Service{{Protocol: "tcp", Port: 22}},
-		KnownInterfaces:     []string{"lan0", "mgmt0", "wan0"},
+		Enabled:              true,
+		InternalInterfaces:   []string{"lan0"},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  "mgmt0",
+		ManagementServices:   []firewall.Service{{Protocol: "tcp", Port: 22}},
+		KnownInterfaces:      []string{"lan0", "mgmt0", "wan0"},
 		Paths: []firewall.ForwardingPath{
 			{InternalInterface: "lan0", ExternalInterface: "wan0", IPv4: true, IPv6: true},
 		},
 		Providers: []firewall.Provider{
 			{Interface: "wan0", Mark: 100, MasqueradeIPv4: true},
 		},
-		PinnedProvider:        "wan0",
-		PinnedSourceIPv4:      netip.MustParseAddr("192.0.2.10"),
-		PinnedSourceIPv6:      netip.MustParseAddr("2001:db8::10"),
-		PinnedSourcePort:      51820,
-		PinnedDestinationPort: 51821,
-		PinnedSetV4Name:       "pinned_v4",
-		PinnedSetV6Name:       "pinned_v6",
+		Policies: []firewall.Policy{
+			{
+				Name:                "example",
+				ConnectionID:        "example",
+				ProviderInterface:   "wan0",
+				Protocol:            "udp",
+				DestinationPrefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+			},
+		},
 	}
 	selected, err := New(policy)
 	if err != nil {
@@ -55,69 +57,47 @@ func TestReconcileRepairsDeletedRulesAndRetriesFailedRefresh(t *testing.T) {
 	if err := selected.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
-	assertRefreshFailure := func() {
-		t.Helper()
-		err := selected.Reconcile(ctx, log)
-		if err == nil || !strings.Contains(err.Error(), "request destination refresh") {
-			t.Fatalf("reconcile error = %v, want destination refresh failure", err)
-		}
-		state := store.Snapshot().IntendedByOwner["firewall"]
-		if state.Rules == "" || !strings.Contains(state.Error, destinationRefreshService) {
-			t.Fatalf("firewall state after refresh failure: %+v", state)
-		}
+	if err := selected.Reconcile(ctx, log); err != nil {
+		t.Fatal(err)
 	}
-	assertRefreshFailure()
-	runNFTTest(t, "list", "table", "inet", "filter")
-	runNFTTest(t, "add", "element", "inet", "mangle", "pinned_v4", "{", "203.0.113.0/24", "}")
-	assertRefreshFailure()
-	setOutput := runNFTTest(t, "list", "set", "inet", "mangle", "pinned_v4")
-	if !strings.Contains(setOutput, "203.0.113.0/24") {
-		t.Fatalf("destination refresh was lost: %s", setOutput)
+
+	const set = "mwan_policy_example_v4"
+	runNFTTest(t, "add", "element", "inet", "mangle", set, "{", "203.0.113.0/24", "}")
+	if err := selected.Reconcile(ctx, log); err != nil {
+		t.Fatal(err)
 	}
+
+	setOutput := runNFTTest(t, "list", "set", "inet", "mangle", set)
+	if !strings.Contains(setOutput, "198.51.100.0/24") ||
+		strings.Contains(setOutput, "203.0.113.0/24") {
+		t.Fatalf("reconcile did not restore the configured destination: %s", setOutput)
+	}
+
 	desired, err := firewall.Compile(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unchanged, err := firewall.ApplyWithReport(ctx, desired)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(unchanged.CreatedSets) != 0 {
-		t.Fatalf("existing sets reported as new: %+v", unchanged.CreatedSets)
-	}
-	selected, err = New(policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := selected.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
-		t.Fatal(err)
-	}
-	assertRefreshFailure()
+
 	runNFTTest(t, "flush", "ruleset")
-	recreated, err := firewall.ApplyWithReport(ctx, desired)
-	if err != nil {
+	if err := selected.Reconcile(ctx, log); err != nil {
 		t.Fatal(err)
 	}
-	if len(recreated.CreatedSets) != 2 {
-		t.Fatalf("recreated sets = %+v, want both destination sets", recreated.CreatedSets)
-	}
-	runNFTTest(t, "flush", "ruleset")
-	assertRefreshFailure()
+
 	if _, err := firewall.Inspect(ctx, desired); err != nil {
 		t.Fatalf("inspect repaired firewall policy: %v", err)
 	}
 }
 
-func TestReconcileRequestsNoRefreshWithoutPinnedProvider(t *testing.T) {
+func TestReconcileRepairsExternallyDeletedChains(t *testing.T) {
 	enterFirewallTestNamespace(t)
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   "lan0",
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: "mgmt0",
-		ManagementServices:  []firewall.Service{{Protocol: "tcp", Port: 22}},
-		KnownInterfaces:     []string{"lan0", "mgmt0", "wan0"},
+		Enabled:              true,
+		InternalInterfaces:   []string{"lan0"},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  "mgmt0",
+		ManagementServices:   []firewall.Service{{Protocol: "tcp", Port: 22}},
+		KnownInterfaces:      []string{"lan0", "mgmt0", "wan0"},
 		Paths: []firewall.ForwardingPath{
 			{InternalInterface: "lan0", ExternalInterface: "wan0", IPv4: true, IPv6: true},
 		},
@@ -142,11 +122,11 @@ func TestReconcileRequestsNoRefreshWithoutPinnedProvider(t *testing.T) {
 	}
 	defer closeMonitor()
 	if err := selected.Reconcile(ctx, log); err != nil {
-		t.Fatalf("reconcile without a pinned provider failed: %v", err)
+		t.Fatalf("reconcile failed: %v", err)
 	}
 	state := store.Snapshot().IntendedByOwner["firewall"]
 	if state.Rules == "" || state.Error != "" {
-		t.Fatalf("firewall state without a pinned provider: %+v", state)
+		t.Fatalf("firewall state after reconcile: %+v", state)
 	}
 	runNFTTest(t, "list", "chain", "inet", "filter", "forward")
 	runNFTTest(t, "add", "chain", "inet", "filter", "external")

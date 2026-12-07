@@ -65,6 +65,7 @@ func bgpTableRouteKey(route netif.CurrentRoute) string {
 
 func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready bool) error {
 	desired := make(map[string]bool)
+
 	if ready {
 		learned, err := netif.ListProtocolRoutes(
 			ctx,
@@ -79,7 +80,7 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 		}
 
 		for _, route := range learned {
-			if route.Dev != wan.Iface || route.Dest == "default" ||
+			if route.Dev != wan.Iface || route.Dest == defaultDestination ||
 				!slices.Contains(wan.BGPRouteMetrics, route.Metric) {
 				continue
 			}

@@ -205,8 +205,10 @@ func NewMonitor(
 	mlog := log.With("component", "monitor", "iface", cfg.Iface)
 	mlog.DebugContext(ctx, "monitor: NewMonitor entry")
 
-	var link netlink.Link
-	var err error
+	var (
+		link netlink.Link
+		err  error
+	)
 	if cfg.Connection != nil {
 		link, err = resolveConnectionLink(mlog, *cfg.Connection)
 	} else {
@@ -215,6 +217,7 @@ func NewMonitor(
 
 	idx := 0
 	actualIface := ""
+
 	if err != nil || link == nil {
 		mlog.WarnContext(
 			ctx,
@@ -225,6 +228,7 @@ func NewMonitor(
 	} else {
 		idx = link.Attrs().Index
 		actualIface = link.Attrs().Name
+
 		mlog.DebugContext(ctx, "monitor: resolved iface index", "index", idx)
 	}
 
@@ -251,14 +255,6 @@ func NewMonitor(
 	return monitor
 }
 
-// IfIndex reports the watched interface's kernel index or zero when absent.
-func (m *Monitor) IfIndex() int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	return m.ifIndex
-}
-
 func (m *Monitor) startWorker(
 	ctx context.Context,
 	name string,
@@ -283,6 +279,7 @@ func (m *Monitor) startWorker(
 				panicMessage,
 			)
 		}()
+
 		run(ctx)
 	}()
 }
@@ -292,8 +289,10 @@ func (m *Monitor) shutdownOnCtx(ctx context.Context) {
 	<-ctx.Done()
 	m.dispatchMu.Lock()
 	defer m.dispatchMu.Unlock()
+
 	m.doneMu.Lock()
 	defer m.doneMu.Unlock()
+
 	if m.closed {
 		return
 	}
@@ -323,6 +322,7 @@ func (m *Monitor) emit(ctx context.Context, event Event) {
 
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
+
 	if ctx.Err() != nil {
 		return
 	}
@@ -367,6 +367,7 @@ func (m *Monitor) setSubscriptionReady(index int, ready bool, reason string) {
 
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
+
 	m.ready[index] = ready
 	if m.ready[0] && m.ready[1] && m.ready[2] && m.stale {
 		select {
@@ -389,6 +390,7 @@ func (m *Monitor) resyncLoop(ctx context.Context) {
 		m.stateMu.Lock()
 		ready := m.ready[0] && m.ready[1] && m.ready[2]
 		m.stateMu.Unlock()
+
 		if !ready {
 			continue
 		}
@@ -399,11 +401,13 @@ func (m *Monitor) resyncLoop(ctx context.Context) {
 			m.stateMu.Lock()
 			m.markFailedLocked("kernel snapshot failed: " + err.Error())
 			m.stateMu.Unlock()
+
 			if !sleepMonitorRetry(ctx, backoff) {
 				return
 			}
 
 			backoff = min(backoff*monitorRetryMultiplier, monitorRetryMaximum)
+
 			m.stateMu.Lock()
 			m.markStaleLocked("kernel snapshot retry")
 			m.stateMu.Unlock()
@@ -412,7 +416,9 @@ func (m *Monitor) resyncLoop(ctx context.Context) {
 		}
 
 		backoff = monitorRetryInitial
+
 		var event Event
+
 		event.Kind = EvResync
 		event.Iface = m.cfg.Iface
 		event.ConnectionID = snapshot.ConnectionID
@@ -420,6 +426,7 @@ func (m *Monitor) resyncLoop(ctx context.Context) {
 		event.IfIndex = snapshot.IfIndex
 		event.ObservedAt = snapshot.ObservedAt
 		event.Snapshot = snapshot
+
 		published := m.publishSnapshot(ctx, event, epoch)
 		if !published && ctx.Err() != nil {
 			return
@@ -432,11 +439,16 @@ func (m *Monitor) readSnapshot() (*Snapshot, uint64, error) {
 	snapshot.Iface = m.cfg.Iface
 	snapshot.ConnectionID = m.cfg.ConnectionID
 	snapshot.ObservedAt = realClock{}.Now()
+
 	m.mu.RLock()
 	epoch := m.bindingEpoch
 	m.mu.RUnlock()
-	var link netlink.Link
-	var err error
+
+	var (
+		link netlink.Link
+		err  error
+	)
+
 	if m.cfg.Connection != nil {
 		snapshot.ConnectionID = m.cfg.Connection.ID.String()
 		link, err = resolveConnectionLink(m.log, *m.cfg.Connection)
@@ -459,6 +471,7 @@ func (m *Monitor) readSnapshot() (*Snapshot, uint64, error) {
 	snapshot.IfIndex = attrs.Index
 	snapshot.ActualIface = attrs.Name
 	snapshot.LinkUp = attrs.OperState == netlink.OperUp || attrs.OperState == netlink.OperUnknown
+
 	snapshot.Addresses, err = listAddrsNetlink(m.log, link)
 	if err != nil {
 		return nil, 0, err
@@ -527,6 +540,7 @@ func (m *Monitor) addrUpdateToEvent(update netlink.AddrUpdate) Event {
 	}
 
 	var event Event
+
 	event.Kind = kind
 	event.Family = fam
 	event.Iface = m.cfg.Iface
@@ -572,6 +586,7 @@ func (m *Monitor) routeUpdateToEvent(update netlink.RouteUpdate) Event {
 	}
 
 	var kind EventKind
+
 	switch update.Type {
 	case unix.RTM_DELROUTE:
 		kind = EvRouteDeleted
@@ -592,6 +607,7 @@ func (m *Monitor) routeUpdateToEvent(update netlink.RouteUpdate) Event {
 	}
 
 	hops := observedRouteNextHops(route)
+
 	dev := ""
 	if len(hops) > 0 {
 		dev = hops[0].Dev
@@ -601,6 +617,7 @@ func (m *Monitor) routeUpdateToEvent(update netlink.RouteUpdate) Event {
 	}
 
 	var event Event
+
 	event.Kind = kind
 	event.Family = fam
 	event.Iface = m.cfg.Iface
@@ -634,9 +651,11 @@ func (m *Monitor) watchesRoute(route netlink.Route) bool {
 func (m *Monitor) decorate(event Event) Event {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
 	event.IfIndex = m.ifIndex
 	event.ActualIface = m.actualIface
 	event.ObservedAt = realClock{}.Now()
+
 	event.ConnectionID = m.cfg.ConnectionID
 	if m.cfg.Connection != nil {
 		event.ConnectionID = m.cfg.Connection.ID.String()
@@ -651,11 +670,13 @@ func (m *Monitor) decorate(event Event) Event {
 func (m *Monitor) linkUpdateToEvent(update netlink.LinkUpdate) Event {
 	m.mu.Lock()
 	previousIndex := m.ifIndex
+
 	previousIface := m.actualIface
 	if m.cfg.Connection != nil {
 		m.rebindConfiguredLocked()
 	} else {
 		m.rebindLegacyLocked(0)
+
 		if update.Header.Type == unix.RTM_NEWLINK && update.Attrs() != nil &&
 			update.Attrs().Name == m.cfg.Iface {
 			m.rebindLegacyLocked(int(update.Index))
@@ -671,12 +692,14 @@ func (m *Monitor) linkUpdateToEvent(update netlink.LinkUpdate) Event {
 	}
 
 	actualIface := m.actualIface
+
 	index := m.ifIndex
 	if previousIndex != index || previousIface != actualIface {
 		m.bindingEpoch++
 	}
 
 	m.mu.Unlock()
+
 	if previousIndex != index || previousIface != actualIface {
 		m.invalidateBinding()
 	}
@@ -687,11 +710,13 @@ func (m *Monitor) linkUpdateToEvent(update netlink.LinkUpdate) Event {
 
 	makeEvent := func(kind EventKind) Event {
 		var event Event
+
 		event.Kind = kind
 		event.Iface = m.cfg.Iface
 		event.ActualIface = actualIface
 		event.IfIndex = index
 		event.ObservedAt = realClock{}.Now()
+
 		event.ConnectionID = m.cfg.ConnectionID
 		if m.cfg.Connection != nil {
 			event.ConnectionID = m.cfg.Connection.ID.String()
@@ -699,6 +724,7 @@ func (m *Monitor) linkUpdateToEvent(update netlink.LinkUpdate) Event {
 
 		return event
 	}
+
 	switch update.Header.Type {
 	case unix.RTM_NEWLINK:
 		// IFF_UP set means administratively up. We use OperState for "really up".
@@ -727,6 +753,7 @@ func (m *Monitor) uplinkReturnEvent(
 	actualIface string,
 ) Event {
 	attrs := update.Attrs()
+
 	invalidBridgeUpdate := bridgeIndex == 0 ||
 		update.Header.Type != unix.RTM_NEWLINK ||
 		update.Family == unix.AF_BRIDGE ||
@@ -764,16 +791,19 @@ func (m *Monitor) watchesIndex(index int) bool {
 
 	m.mu.Lock()
 	previousIndex := m.ifIndex
+
 	previousIface := m.actualIface
 	if m.cfg.Connection != nil {
 		m.rebindConfiguredLocked()
 		matched := index == m.ifIndex && m.ifIndex != 0
+
 		changed := previousIndex != m.ifIndex || previousIface != m.actualIface
 		if changed {
 			m.bindingEpoch++
 		}
 
 		m.mu.Unlock()
+
 		if changed {
 			m.invalidateBinding()
 		}
@@ -783,12 +813,14 @@ func (m *Monitor) watchesIndex(index int) bool {
 
 	m.rebindLegacyLocked(index)
 	matched := index == m.ifIndex && m.ifIndex != 0
+
 	changed := previousIndex != m.ifIndex || previousIface != m.actualIface
 	if changed {
 		m.bindingEpoch++
 	}
 
 	m.mu.Unlock()
+
 	if changed {
 		m.invalidateBinding()
 	}

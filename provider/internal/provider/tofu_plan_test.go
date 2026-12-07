@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -253,10 +254,12 @@ func tofuEdits() map[string][]string {
 		},
 		"policychanged.json": {`"fw-mark-prio": 100,`, `"fw-mark-prio": 110,`},
 		"policyrenamed.json": {
-			`"name": "att",`,
-			`"name": "attfiber",`,
-			`"pinned-provider": "att",`,
-			`"pinned-provider": "attfiber",`,
+			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "att",`,
+			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "attfiber",`,
+			`"name": "att",` + "\n" + `        "connection-id": "att",`,
+			`"name": "att",` + "\n" + `        "connection-id": "attfiber",`,
+			`"name": "att_v6",` + "\n" + `        "connection-id": "att",`,
+			`"name": "att_v6",` + "\n" + `        "connection-id": "attfiber",`,
 		},
 		"ruleadded.json": {
 			`{ "protocol": "tcp", "port": 22 },`,
@@ -275,8 +278,8 @@ func tofuEdits() map[string][]string {
 				`              { "external": "203.0.113.2", "internal": "192.0.2.2" }`,
 		},
 		"setchanged.json": {
-			`"pinned-v4": ["198.51.100.0/24"],`,
-			`"pinned-v4": ["198.51.100.0/24", "203.0.113.128/25"],`,
+			`"destination-prefix": ["198.51.100.0/24"]`,
+			`"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25"]`,
 		},
 	}
 }
@@ -332,13 +335,12 @@ func tofuPriorEntries() map[string]map[string]string {
 				"ip",
 				"nat",
 				"prerouting",
-				"ip|nat|prerouting|pinned-source-mark|ipv4",
 				"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
 				"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
 			),
 		},
 		"setchanged.json": {
-			"firewall_sets[inet|mangle|att_pinned_v4]": tofuPinnedSet(`"198.51.100.0/24"`),
+			"firewall_sets[inet|mangle|mwan_policy_att_v4]": tofuPolicySet(`"198.51.100.0/24"`),
 		},
 	}
 }
@@ -447,7 +449,7 @@ func tofuMasqueradeRule(iface string, source string) tofuRule {
 		table:       "nat",
 		chain:       "postrouting",
 		purpose:     "masquerade",
-		scope:       iface,
+		scope:       iface + "," + source,
 		action:      "masquerade",
 		expression:  `oifname "` + iface + `" ip saddr ` + source + ` masquerade`,
 		source:      `"` + source + `"`,
@@ -463,8 +465,8 @@ func tofuChain(family string, table string, chain string, ruleOrder ...string) s
 		strings.Join(ruleOrder, `","`) + `"],"table":"` + table + `"}`
 }
 
-func tofuPinnedSet(elements string) string {
-	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"att_pinned_v4","table":"mangle"}`
+func tofuPolicySet(elements string) string {
+	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"mwan_policy_att_v4","table":"mangle"}`
 }
 
 func tofuInputChain(services ...string) string {
@@ -568,13 +570,9 @@ func tofuRuleVariants() []tofuVariant {
 					"ipv4",
 					"192.0.2.0/29",
 				),
-				"provider_defaults[attfiber|ipv6|100]": tofuProviderDefault(
-					"attfiber",
-					"ipv6",
-					"2001:db8:b01:fe::2/128",
-				),
-				"policy_rules[att|ipv4|fwmark]": "",
-				"policy_rules[att|ipv6|fwmark]": "",
+				"provider_defaults[attfiber|ipv6|100]": tofuProviderDefault("attfiber", "ipv6", ""),
+				"policy_rules[att|ipv4|fwmark]":        "",
+				"policy_rules[att|ipv6|fwmark]":        "",
 				"policy_rules[attfiber|ipv4|fwmark]": tofuFwmarkRule(
 					"attfiber",
 					"ipv4",
@@ -651,7 +649,7 @@ func tofuRuleVariants() []tofuVariant {
 				),
 			},
 			lines: []string{
-				`+ "ip|nat|postrouting|masquerade|enatt0" = {`,
+				`+ "ip|nat|postrouting|masquerade|enatt0,192.0.2.0/29" = {`,
 				`+ action = "masquerade"`,
 				`+ output_interface = "enatt0"`,
 				`+ source = "192.0.2.0/29"`,
@@ -686,7 +684,6 @@ func tofuRuleVariants() []tofuVariant {
 					"ip",
 					"nat",
 					"prerouting",
-					"ip|nat|prerouting|pinned-source-mark|ipv4",
 					secondDNAT,
 					firstDNAT,
 				),
@@ -715,13 +712,13 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_sets[inet|mangle|att_pinned_v4]": tofuPinnedSet(
+				"firewall_sets[inet|mangle|mwan_policy_att_v4]": tofuPolicySet(
 					`"198.51.100.0/24","203.0.113.128/25"`,
 				),
 			},
 			lines: []string{
 				`~ firewall_sets = {`,
-				`~ "inet|mangle|att_pinned_v4" = {`,
+				`~ "inet|mangle|mwan_policy_att_v4" = {`,
 				`+ "203.0.113.128/25",`,
 			},
 		},
@@ -729,8 +726,12 @@ func tofuRuleVariants() []tofuVariant {
 }
 
 func tofuProviderDefault(connectionID string, family string, destination string) string {
+	internal := "[" + strconv.Quote(destination) + "]"
+	if destination == "" {
+		internal = "[]"
+	}
 	return `{"connection_id":"` + connectionID + `","family":"` + family + `","interface":"enatt0",` +
-		`"internal_destination":"` + destination + `","internal_interface":"enmwanbr0","table_id":100}`
+		`"internal_destinations":` + internal + `,"internal_interfaces":["enmwanbr0"],"table_id":100}`
 }
 
 func tofuGatewayRoute(metric string) string {
@@ -860,21 +861,32 @@ func tofuVariants() []tofuVariant {
 					"enmbrains0",
 					"300",
 				),
-				"firewall_rules[ip|nat|postrouting|masquerade|enwebpass0]": tofuMasqueradeRule(
+				"firewall_rules[ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29]": "",
+				"firewall_rules[ip|nat|postrouting|masquerade|enmbrains0,192.0.2.0/29]": "",
+				"firewall_rules[ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/28]": tofuMasqueradeRule(
 					"enwebpass0",
 					"192.0.2.0/28",
 				).json(),
-				"firewall_rules[ip|nat|postrouting|masquerade|enmbrains0]": tofuMasqueradeRule(
+				"firewall_rules[ip|nat|postrouting|masquerade|enmbrains0,192.0.2.0/28]": tofuMasqueradeRule(
 					"enmbrains0",
 					"192.0.2.0/28",
 				).json(),
+				"firewall_chains[ip|nat|postrouting]": tofuChain(
+					"ip",
+					"nat",
+					"postrouting",
+					"ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2",
+					"ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.3",
+					tofuMasqueradeRule("enwebpass0", "192.0.2.0/28").key(),
+					tofuMasqueradeRule("enmbrains0", "192.0.2.0/28").key(),
+				),
 			},
 			lines: []string{
 				`~ provider_defaults = {`,
 				`~ "att|ipv4|100" = {`,
 				`~ "webpass|ipv4|200" = {`,
 				`~ "monkeybrains|ipv4|300" = {`,
-				`~ internal_destination = "192.0.2.0/29" -> "192.0.2.0/28"`,
+				`~ internal_destinations = [`,
 			},
 		},
 		{
@@ -911,7 +923,7 @@ func tofuVariants() []tofuVariant {
 
 func tofuInternalDefault(connectionID string, iface string, tableID string) string {
 	return `{"connection_id":"` + connectionID + `","family":"ipv4","interface":"` + iface +
-		`","internal_destination":"192.0.2.0/28","internal_interface":"enmwanbr0","table_id":` + tableID + `}`
+		`","internal_destinations":["192.0.2.0/28"],"internal_interfaces":["enmwanbr0"],"table_id":` + tableID + `}`
 }
 
 func newTofuWorkspace(t *testing.T, moduleFile string) *tofuWorkspace {

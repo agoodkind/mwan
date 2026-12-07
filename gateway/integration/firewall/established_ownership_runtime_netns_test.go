@@ -112,7 +112,7 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 	configPath := filepath.Join(root, "config.toml")
 	jsonLogPath := filepath.Join(root, "ifmgr.jsonl")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\njson_log_file = %q\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = true\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\njson_log_file = %q\n[wanconfig]\npublish = true\n",
 		jsonLogPath,
 	)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {

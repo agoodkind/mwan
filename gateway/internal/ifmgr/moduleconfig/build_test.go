@@ -21,9 +21,6 @@ import (
 // sharedWANForTest supplies providers and shared network settings to builder tests.
 func sharedWANForTest() config.IfMgrSection {
 	return config.IfMgrSection{
-		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WAN: map[string]config.IfMgrWANEntry{
 			"att": {
 				Iface:         "att0",
@@ -75,10 +72,8 @@ func TestBuildWANRefs(t *testing.T) {
 	t.Parallel()
 
 	got := WANRefs(sharedWANForTest())
+
 	want := WANInputs{
-		InternalPrefix: "3d06:bad:b01::/60",
-		OpnsenseEdgeV6: "3d06:bad:b01:201::1",
-		MwanbrEdgeV6:   "3d06:bad:b01:200::1",
 		WANs: []sharedWAN{
 			{
 				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
@@ -125,12 +120,13 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 	t.Parallel()
 
 	shared := WANRefs(sharedWANForTest())
+
 	cfg, err := buildWANRoutesConfig(
 		shared,
 		&config.IfMgrWANRoutesSection{
-			InternalIface:   "vmbr250",
-			InternalNetV4:   "10.250.250.0/29",
-			HealthStateFile: "/var/run/mwan-health.state",
+			InternalInterfaces: []string{"vmbr250"},
+			InternalNetworksV4: []string{"10.250.250.0/29"},
+			HealthStateFile:    "/var/run/mwan-health.state",
 		},
 	)
 	if err != nil {
@@ -139,10 +135,9 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 
 	// WAN route configuration reads provider routing data from the shared WAN map.
 	want := wanroutes.Config{
-		InternalIface:   "vmbr250",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
-		InternalNetV4:   "10.250.250.0/29",
-		HealthStateFile: "/var/run/mwan-health.state",
+		InternalInterfaces: []string{"vmbr250"},
+		InternalNetworksV4: []string{"10.250.250.0/29"},
+		HealthStateFile:    "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{
 			{
 				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
@@ -523,9 +518,10 @@ func TestBuildIfMgrModuleConfigsWANRoleBuildsAll(t *testing.T) {
 	modules := config.IfMgrModulesSection{
 		Health: &config.IfMgrHealthSection{},
 		WAN: &config.IfMgrModulesWANSection{
-			Routes: &config.IfMgrWANRoutesSection{InternalIface: "enmwanbr0"},
+			Routes: &config.IfMgrWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
 		},
 	}
+
 	set, err := Build(ifmgrForTest(modules), "wan")
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
@@ -560,13 +556,14 @@ func TestBuildSteeringConfig(t *testing.T) {
 	ifmgrCfg := sharedWANForTest()
 	ifmgrCfg.HashMode = "source"
 	shared := WANRefs(ifmgrCfg)
+
 	cfg, err := buildSteeringConfig(
 		shared,
 		ifmgrCfg,
 		&config.IfMgrWANRoutesSection{
-			InternalIface:   "vmbr250",
-			InternalNetV4:   "10.250.250.0/29",
-			HealthStateFile: "/var/run/mwan-health.state",
+			InternalInterfaces: []string{"vmbr250"},
+			InternalNetworksV4: []string{"10.250.250.0/29"},
+			HealthStateFile:    "/var/run/mwan-health.state",
 		},
 	)
 	if err != nil {
@@ -574,24 +571,24 @@ func TestBuildSteeringConfig(t *testing.T) {
 	}
 
 	want := steering.Config{
-		InternalIface:   "vmbr250",
-		InternalNetV4:   "10.250.250.0/29",
-		InternalPrefix:  "3d06:bad:b01::/60",
-		OpnsenseEdgeV6:  "3d06:bad:b01:201::1",
-		HashMode:        "source",
-		HealthStateFile: "/var/run/mwan-health.state",
+		InternalInterfaces: []string{"vmbr250"},
+		InternalNetworksV4: []string{"10.250.250.0/29"},
+		HashMode:           "source",
+		HealthStateFile:    "/var/run/mwan-health.state",
 		Members: []steering.Member{
 			{
-				WANRef: ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
-				Mark:   1,
-				Tier:   0,
-				Weight: 1,
+				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				Mark:          1,
+				Tier:          0,
+				Weight:        1,
+				TranslationV6: ifmgrCfg.WAN["att"].TranslationV6,
 			},
 			{
-				WANRef: ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
-				Mark:   2,
-				Tier:   1,
-				Weight: 3,
+				WANRef:        ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				Mark:          2,
+				Tier:          1,
+				Weight:        3,
+				TranslationV6: ifmgrCfg.WAN["webpass"].TranslationV6,
 			},
 		},
 	}
@@ -605,10 +602,11 @@ func TestBuildIfMgrModuleConfigsWANRoleBuildsSteering(t *testing.T) {
 
 	ifmgrCfg := ifmgrForTest(config.IfMgrModulesSection{
 		WAN: &config.IfMgrModulesWANSection{
-			Routes: &config.IfMgrWANRoutesSection{InternalIface: "enmwanbr0"},
+			Routes: &config.IfMgrWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
 		},
 	})
 	ifmgrCfg.HashMode = "random"
+
 	set, err := Build(ifmgrCfg, "wan")
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
@@ -635,11 +633,6 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 [ifmgr]
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
-opnsense_edge_v6 = "3d06:bad:b01:999::2"
-mwanbr_edge_v6 = "3d06:bad:b01:999::3"
-
-[ifmgr.iface.enmbrains0]
-name = "enmbrains0"
 
 [ifmgr.wan.att]
 iface = "stale0"
@@ -659,6 +652,7 @@ timeout = "2s"
 enabled = true
 ping_count = 99
 `
+
 	var cfg config.Config
 	if err := toml.Unmarshal([]byte(configTOML), &cfg); err != nil {
 		t.Fatalf("toml.Unmarshal: %v", err)
@@ -668,14 +662,10 @@ ping_count = 99
 		t.Fatalf("[ifmgr.wan] still decodes from TOML: %#v", cfg.IfMgr.WAN)
 	}
 
-	if cfg.IfMgr.InternalPrefix != "" {
-		t.Fatalf("internal_prefix still decodes from TOML: %q", cfg.IfMgr.InternalPrefix)
-	}
-
-	if cfg.IfMgr.Modules.WAN.Routes.InternalIface != "" {
+	if len(cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces) != 0 {
 		t.Fatalf(
 			"internal_iface still decodes from TOML: %q",
-			cfg.IfMgr.Modules.WAN.Routes.InternalIface,
+			cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces,
 		)
 	}
 
@@ -699,11 +689,8 @@ ping_count = 99
 	}
 
 	network := networkjson.Config{
-		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
-		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
-		InternalIface:      "enmwanbr0",
-		InternalNetV4:      "192.0.2.0/29",
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
 		WAN: map[string]config.IfMgrWANEntry{
 			"att": {
@@ -762,8 +749,8 @@ ping_count = 99
 		t.Fatalf("wan.routes config missing or wrong type: %T", set["wan.routes"])
 	}
 
-	if wr.InternalIface != "enmwanbr0" {
-		t.Fatalf("wan.routes internal iface = %q, want enmwanbr0", wr.InternalIface)
+	if wr.InternalInterfaces[0] != "enmwanbr0" {
+		t.Fatalf("wan.routes internal iface = %q, want enmwanbr0", wr.InternalInterfaces[0])
 	}
 
 	if wr.HealthStateFile != "/run/mwan-health.state" {
@@ -814,26 +801,21 @@ func TestGatewayLoadWithoutNetworkTOML(t *testing.T) {
 [ifmgr]
 role = "wan"
 
-[ifmgr.iface.enmbrains0]
-name = "enmbrains0"
-
 [ifmgr.modules.wan.routes]
 health_state_file = "/run/mwan-health.state"
 
 [ifmgr.modules.health]
 state_file = "/run/mwan-health.state"
 `
+
 	var cfg config.Config
 	if err := toml.Unmarshal([]byte(configTOML), &cfg); err != nil {
 		t.Fatalf("toml.Unmarshal: %v", err)
 	}
 
 	network := networkjson.Config{
-		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
-		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
-		InternalIface:      "enmwanbr0",
-		InternalNetV4:      "192.0.2.0/29",
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
 		WAN: map[string]config.IfMgrWANEntry{
 			"att": {
@@ -872,13 +854,6 @@ state_file = "/run/mwan-health.state"
 		t.Fatalf("npt config missing or wrong type: %T", set["npt"])
 	}
 
-	if nptConfig.InternalPrefix != "3d06:bad:b01:210::/60" {
-		t.Fatalf(
-			"npt internal prefix = %q, want the network file's value",
-			nptConfig.InternalPrefix,
-		)
-	}
-
 	if len(nptConfig.WANs) != 1 || nptConfig.WANs[0].Iface != "enatt0" {
 		t.Fatalf("npt WAN list did not resolve: %#v", nptConfig.WANs)
 	}
@@ -888,8 +863,11 @@ state_file = "/run/mwan-health.state"
 		t.Fatalf("wan.routes config missing or wrong type: %T", set["wan.routes"])
 	}
 
-	if wr.InternalNetV4 != "192.0.2.0/29" {
-		t.Fatalf("wan.routes internal net = %q, want the network file's value", wr.InternalNetV4)
+	if wr.InternalNetworksV4[0] != "192.0.2.0/29" {
+		t.Fatalf(
+			"wan.routes internal net = %q, want the network file's value",
+			wr.InternalNetworksV4[0],
+		)
 	}
 
 	if wr.HealthStateFile != "/run/mwan-health.state" {

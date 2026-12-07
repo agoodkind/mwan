@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"goodkind.io/mwan/gateway/internal/config"
 )
 
 // natOp is the NAT primitive one desired rule applies. It stays independent of
@@ -91,82 +93,53 @@ func (r natRule) String() string {
 	return fmt.Sprintf("%s %s match=%s %s", r.Chain, r.Iface, r.Match, r.Op)
 }
 
-// wanRuleInput contains the addresses needed for one WAN's edge exceptions.
 type wanRuleInput struct {
-	Iface        string
-	External     netip.Prefix
-	OpnsenseEdge netip.Addr
-	MwanbrEdge   netip.Addr
-	ExtraDNAT    []netip.Addr
+	Iface    string
+	Mappings []resolvedAddressMapping
 }
 
-// externalHostOne returns the external prefix's first host address.
-func externalHostOne(externalPrefix netip.Prefix) netip.Addr {
-	octets := externalPrefix.Masked().Addr().As16()
-	octets[15] = 1
-
-	return netip.AddrFrom16(octets)
-}
-
-// buildWANRules returns the edge exception rules for one WAN. The conntrack
-// guard precedes the edge SNAT so a destination-NATed reply is not re-SNATed.
 func buildWANRules(in wanRuleInput) []natRule {
-	externalPrefix := in.External.Masked()
-	pd1 := externalHostOne(externalPrefix)
-	edge128 := netip.PrefixFrom(in.OpnsenseEdge, 128)
-	mwanbr128 := netip.PrefixFrom(in.MwanbrEdge, 128)
-	pd1128 := netip.PrefixFrom(pd1, 128)
+	var rules []natRule
+	outbound := make(map[netip.Addr]bool, len(in.Mappings))
 
-	noAddr := netip.Addr{}
-	noPfx := netip.Prefix{}
+	for _, mapping := range in.Mappings {
+		internal := netip.PrefixFrom(mapping.Internal, mapping.Internal.BitLen())
+		if mapping.Direction != config.AddressMappingOutbound {
+			rules = append(
+				rules,
+				natRule{
+					Chain:  chainPrerouting,
+					Iface:  in.Iface,
+					Match:  netip.PrefixFrom(mapping.External, mapping.External.BitLen()),
+					Op:     opDNAT,
+					ToAddr: mapping.Internal,
+					ToPfx:  netip.Prefix{},
+				},
+			)
+		}
 
-	rules := make([]natRule, 0, 4+len(in.ExtraDNAT))
+		if mapping.Direction == config.AddressMappingInbound || outbound[mapping.Internal] {
+			continue
+		}
 
-	rules = append(
-		rules,
-		natRule{
-			Chain:  chainPostrouting,
-			Iface:  in.Iface,
-			Match:  edge128,
-			Op:     opGuard,
-			ToAddr: noAddr,
-			ToPfx:  noPfx,
-		},
-		natRule{
-			Chain:  chainPostrouting,
-			Iface:  in.Iface,
-			Match:  edge128,
-			Op:     opSNAT,
-			ToAddr: pd1,
-			ToPfx:  noPfx,
-		},
-		natRule{
-			Chain:  chainPostrouting,
-			Iface:  in.Iface,
-			Match:  mwanbr128,
-			Op:     opSNAT,
-			ToAddr: pd1,
-			ToPfx:  noPfx,
-		},
-		natRule{
-			Chain:  chainPrerouting,
-			Iface:  in.Iface,
-			Match:  pd1128,
-			Op:     opDNAT,
-			ToAddr: in.OpnsenseEdge,
-			ToPfx:  noPfx,
-		},
-	)
-	for _, addr := range in.ExtraDNAT {
+		outbound[mapping.Internal] = true
 		rules = append(
 			rules,
 			natRule{
-				Chain:  chainPrerouting,
+				Chain:  chainPostrouting,
 				Iface:  in.Iface,
-				Match:  netip.PrefixFrom(addr, 128),
-				Op:     opDNAT,
-				ToAddr: in.OpnsenseEdge,
-				ToPfx:  noPfx,
+				Match:  internal,
+				Op:     opGuard,
+				ToAddr: netip.Addr{},
+				ToPfx:  netip.Prefix{},
+			},
+			natRule{
+				Chain:  chainPostrouting,
+				Iface:  in.Iface,
+				Match:  internal,
+				Op:     opSNAT,
+				ToAddr: mapping.External,
+				ToPfx:  netip.Prefix{},
 			},
 		)
 	}

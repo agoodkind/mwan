@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
@@ -40,11 +41,6 @@ type Module interface {
 	// monitor. Modules filter by interface and event kind themselves.
 	OnKernelEvent(ctx context.Context, log *slog.Logger, ev netif.Event) error
 
-	// OnDHCPLease is called for every DHCPv4 lease state change emitted by
-	// the daemon's DHCP client (if any; nil-safe to ignore in modules that
-	// do not care about DHCP).
-	OnDHCPLease(ctx context.Context, log *slog.Logger, lease netif.LeaseInfo) error
-
 	// EvaluateAlerts is called on every reconcile tick after Reconcile. The
 	// module inspects its own state, decides whether any alert should fire,
 	// and emits via env.Alerts. The argument is the wall-clock now used by
@@ -77,11 +73,11 @@ type Constructor func(cfg ModuleConfig) (Module, error)
 //
 // Modules must check optional role capabilities before using them.
 type Env struct {
-	// Iface is the interface name the role manages. Modules that operate
-	// on multiple ifaces (future) will get a per-iface Env.
-	Iface string
+	monitorDispatch chan func()
+
 	// Connections are the configured interface identities available to modules.
-	Connections []interfaceintent.Connection
+	Connections         []interfaceintent.Connection
+	reloadedConnections atomic.Pointer[[]interfaceintent.Connection]
 	// Sysctl exposes /proc/sys read+write. Writes require systemd
 	// ReadWritePaths or relaxed ProtectKernelTunables; the daemon
 	// surfaces EACCES with a helpful message.
@@ -92,18 +88,6 @@ type Env struct {
 	// Alerts is the role-shared alert manager. EvaluateAlerts callers
 	// invoke Notify*/Evaluate* methods on it.
 	Alerts *AlertManager
-	// Monitor is the netif kernel event monitor. Modules that need to
-	// observe link state or filter on Event.Kind themselves can subscribe
-	// indirectly via the daemon's OnKernelEvent fan-out.
-	Monitor *netif.Monitor
-	// DHCP is the DHCPv4 client, or nil when the iface section did not
-	// request dhcp_v4.
-	DHCP *netif.DHCPClient
-	// DHCPRecoveryPending defers startup pruning during saved lease validation.
-	DHCPRecoveryPending bool
-	// RA is the Router Solicitation client, or nil when the iface section
-	// did not request ra_solicit.
-	RA *netif.RAClient
 	// RequestReconcile asks the daemon to run a reconcile pass promptly
 	// instead of waiting for the periodic tick. A module calls it after a
 	// state change that a downstream module must act on now, for example a
@@ -133,6 +117,15 @@ type Env struct {
 	OwnedLinkUp *OwnedLinkUpHandler
 	// VerifyDHCPv4 asks the named interface's DHCPv4 client to verify its lease.
 	VerifyDHCPv4 *OwnedLinkUpHandler
+}
+
+// ConfiguredConnections returns a read-only snapshot of WAN connection intent.
+func (env *Env) ConfiguredConnections() []interfaceintent.Connection {
+	if current := env.reloadedConnections.Load(); current != nil {
+		return *current
+	}
+
+	return env.Connections
 }
 
 // OwnedLinkUpHandler stores one link-up handler. The links module starts its

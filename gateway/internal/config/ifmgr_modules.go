@@ -141,10 +141,25 @@ func (t *IPv6Translation) PolicySource() (bool, bool, netip.Prefix) {
 
 // NPTv6Translation configures internal and external prefix selection.
 type NPTv6Translation struct {
-	InternalPrefix netip.Prefix
-	ExternalSource PrefixSource
-	ExternalPrefix netip.Prefix
-	ExpectedPrefix netip.Prefix
+	InternalPrefix  netip.Prefix
+	ExternalSource  PrefixSource
+	ExternalPrefix  netip.Prefix
+	ExpectedPrefix  netip.Prefix
+	AddressMappings []IPv6AddressMapping
+}
+
+// DelegatedPrefixBits selects the external prefix length for a delegated policy.
+//
+// The expected prefix sets the length when the policy supplies one. Otherwise
+// the gateway uses the internal prefix length.
+//
+//	internal /60, expected /56: use /56
+func (policy NPTv6Translation) DelegatedPrefixBits() int {
+	if policy.ExpectedPrefix.IsValid() {
+		return policy.ExpectedPrefix.Bits()
+	}
+
+	return policy.InternalPrefix.Bits()
 }
 
 // StaticMapping defines an IPv4 translation for one provider. The provider
@@ -160,9 +175,9 @@ type StaticMapping struct {
 // state file is a filesystem path and stays in TOML; the internal link and
 // network are network values and come from network.json.
 type IfMgrWANRoutesSection struct {
-	InternalIface   string `toml:"-"`
-	InternalNetV4   string `toml:"-"`
-	HealthStateFile string `toml:"health_state_file"`
+	InternalInterfaces []string `toml:"-"`
+	InternalNetworksV4 []string `toml:"-"`
+	HealthStateFile    string   `toml:"health_state_file"`
 }
 
 // IfMgrHealthSection defines the module runtime state-file path and observation

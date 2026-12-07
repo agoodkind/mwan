@@ -1,6 +1,7 @@
 package networkjson_test
 
 import (
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -10,6 +11,66 @@ import (
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/networkjson"
 )
+
+func TestCompileProtocolPolicyForWANFamilies(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		connection string
+		edits      []planEdit
+		want       []string
+	}{
+		{name: "IPv4 WAN", connection: "isp", want: []string{"dns,ipv4"}},
+		{name: "IPv6 tunnel", connection: "tunnel-6in4", want: []string{"dns,ipv6"}},
+		{
+			name:       "dual stack WAN",
+			connection: "isp",
+			edits: []planEdit{
+				{
+					old: `"ietf-ip:ipv4": {`,
+					replacement: `"ietf-ip:ipv6": {"goodkind-mwan-steering:translation": {"mode": "native"}},` +
+						`"ietf-ip:ipv4": {`,
+				},
+			},
+			want: []string{"dns,ipv4", "dns,ipv6"},
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				policy := planEdit{
+					old: `"firewall": {`,
+					replacement: fmt.Sprintf(
+						`"policy": [{"name": "dns", "connection-id": %q, "protocol": "udp", "destination-port": 53}], "firewall": {`,
+						tc.connection,
+					),
+				}
+				loaded := decodeTunnelProvider(t, append(tc.edits, policy)...)
+				rules, err := firewall.Compile(loaded.Firewall)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var scopes []string
+
+				for _, chain := range rules.Chains {
+					for _, rule := range chain.Rules {
+						if rule.Purpose == firewall.PurposePolicyMark {
+							scopes = append(scopes, rule.Scope)
+						}
+					}
+				}
+
+				if !slices.Equal(scopes, tc.want) {
+					t.Fatalf("policy rule scopes = %v, want %v", scopes, tc.want)
+				}
+			},
+		)
+	}
+}
 
 func TestTunnelProviderFirewallProjection(t *testing.T) {
 	loaded := decodeTunnelProvider(t)
@@ -128,10 +189,19 @@ func TestCompileWritesNoIPv4MarkRuleForTheTunnelProvider(t *testing.T) {
 		configuration.Providers[index].ForcedDSCP = uint8(8 + index)
 	}
 
-	configuration.PinnedProvider = "tun6in4"
-	configuration.PinnedSourceIPv4 = netip.MustParseAddr("192.0.2.2")
-	configuration.PinnedSourceIPv6 = netip.MustParseAddr("2001:db8:b01:fe::2")
-	configuration.PinnedSourcePort, configuration.PinnedDestinationPort = 51820, 51821
+	configuration.Policies = []firewall.Policy{
+		{
+			Name:                "tunnel",
+			ConnectionID:        "tunnel-6in4",
+			ProviderInterface:   "tun6in4",
+			WANFamilies:         []firewall.Family{firewall.IPv6},
+			Protocol:            "udp",
+			SourceAddresses:     []netip.Addr{netip.MustParseAddr("2001:db8:b01:fe::2")},
+			SourcePort:          51820,
+			DestinationPort:     51821,
+			DestinationPrefixes: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")},
+		},
+	}
 	rules, err := firewall.Compile(configuration)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -150,8 +220,7 @@ func TestCompileWritesNoIPv4MarkRuleForTheTunnelProvider(t *testing.T) {
 		`iifname "enmwanbr0" ip dscp 8 ct state new meta mark set 1`,
 		`iifname "enmwanbr0" ip6 dscp 8 ct state new meta mark set 1`,
 		`iifname "enmwanbr0" ip6 dscp 9 ct state new meta mark set 2`,
-		`ip6 daddr @isp_pinned_v6 meta mark set 2`,
-		`ip6 saddr 2001:db8:b01:fe::2/128 udp sport 51820 udp dport 51821 ct state new meta mark set 2`,
+		`iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_tunnel_v6 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 2`,
 	} {
 		if !strings.Contains(text, "  "+want+"\n") {
 			t.Fatalf("the ruleset lacks %q:\n%s", want, text)

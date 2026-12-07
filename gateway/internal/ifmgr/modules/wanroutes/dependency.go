@@ -12,8 +12,10 @@ const (
 	dependencyProbe         = "probe"
 	dependencyTranslation   = "translation"
 	dependencyGateway       = "gateway"
+	dependencyInternalRoute = "internal-routes"
 
-	reasonFamilyNotRouted = "address family has no routing configuration"
+	reasonFamilyNotRouted           = "address family has no routing configuration"
+	reasonInternalRoutesUnavailable = "internal IPv4 routes unavailable"
 )
 
 type dependencyRule struct {
@@ -24,6 +26,10 @@ type dependencyRule struct {
 
 func appliesAlways(WAN, string) bool {
 	return true
+}
+
+func appliesV4(_ WAN, family string) bool {
+	return family == familyV4
 }
 
 func appliesV6Tunnel(wan WAN, family string) bool {
@@ -76,6 +82,11 @@ func dependencyRules() []dependencyRule {
 			name:    dependencyGateway,
 			applies: appliesAlways,
 			states:  unmetBy(reasonGatewayUnavailable),
+		},
+		{
+			name:    dependencyInternalRoute,
+			applies: appliesV4,
+			states:  unmetBy(reasonInternalRoutesUnavailable),
 		},
 	}
 }

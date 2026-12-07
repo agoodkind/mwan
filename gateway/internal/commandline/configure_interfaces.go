@@ -2,18 +2,13 @@ package commandline
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -51,24 +46,13 @@ import (
 
 const ifMgrWANRole = "wan"
 
-const (
-	defaultIfMgrReconcileInterval = 60 * time.Second
-	hairpinAliasRequestTimeout    = 5 * time.Second
-)
+const defaultIfMgrReconcileInterval = 60 * time.Second
 
 var errIfMgrRoleRequired = errors.New(
 	"ifmgr: role required (set [ifmgr].role in config or pass --role)",
 )
 
-var (
-	errUnsupportedHTTPTransport = errors.New("HTTP transport is")
-	errMissingCertificatePEM    = errors.New("no PEM block found in certificate file")
-	errRejectedCertificatePEM   = errors.New("certificate pool rejected PEM data")
-	errCertificateHasNoDNSName  = errors.New("certificate has no DNS SAN")
-	errIfMgrMultipleInterfaces  = errors.New("ifmgr: multi-iface not supported yet")
-	errIfMgrInterfaceRequired   = errors.New("ifmgr: no [ifmgr.iface.<name>] section found")
-	errWANFirewallPolicyAbsent  = errors.New("WAN firewall policy is absent")
-)
+var errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
 
 func runIfMgrPath(
 	ctx context.Context,
@@ -77,6 +61,9 @@ func runIfMgrPath(
 	options commandopts.Ifmgr,
 	output io.Writer,
 ) error {
+	reloadSignals, stopReloadSignals := subscribeIfMgrReload()
+	defer stopReloadSignals()
+
 	if options.Role == ifMgrWANRole {
 		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
 			slog.Error("ifmgr firewall bootstrap failed", "err", err)
@@ -89,7 +76,7 @@ func runIfMgrPath(
 		commandPath,
 		path,
 		func(cfg *config.Config) error {
-			return RunIfMgr(ctx, cfg, options, output, netif.StartDHCPClient)
+			return RunIfMgr(ctx, cfg, options, output, netif.StartDHCPClient, reloadSignals)
 		},
 	)
 	if err != nil {
@@ -99,19 +86,26 @@ func runIfMgrPath(
 	return nil
 }
 
-// RunIfMgr expects the caller to load the configuration for the chosen role.
+// RunIfMgr runs an interface manager for a loaded role configuration.
 //
-// The WAN command installs firewall bootstrap rules before it calls RunIfMgr.
-// It passes the production DHCPv4 starter to acquire and renew leases.
+// A caller can subscribe to SIGHUP before reading its configuration.
+// When reloadSignals is nil, RunIfMgr subscribes before initializing a role.
 //
-//	RunIfMgr(ctx, cfg, flags, output, netif.StartDHCPClient)
+//	systemctl reload mwan-ifmgr@wan
 func RunIfMgr(
 	parent context.Context,
 	cfg *config.Config,
 	flags commandopts.Ifmgr,
 	output io.Writer,
 	startDHCPv4 addresses.DHCPv4Starter,
+	reloadSignals <-chan os.Signal,
 ) error {
+	if reloadSignals == nil {
+		signals, stop := subscribeIfMgrReload()
+		defer stop()
+		reloadSignals = signals
+	}
+
 	role, err := ifMgrRole(cfg, flags)
 	if err != nil {
 		return err
@@ -134,26 +128,153 @@ func RunIfMgr(
 	)
 
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	var aliasSync sync.WaitGroup
-	defer func() {
-		cancel()
-		aliasSync.Wait()
-	}()
+	defer cancel()
 
+	if role == ifMgrWANRole {
+		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
+			return err
+		}
+	}
+
+	store, err := parseNetworkConfig(ctx, logger, role)
+	if err != nil {
+		return err
+	}
+
+	var loaded *networkjson.Config
+	if store != nil {
+		loaded = store.Current()
+	}
+
+	baseConfig := *cfg
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+	if err != nil {
+		return err
+	}
+
+	cfg = &applied
 	daemon, daemonConfig, rejections, err := prepareIfMgrDaemon(
 		ctx,
 		cfg,
 		role,
 		logger,
 		runID,
-		startDHCPv4,
-		&aliasSync,
+		loaded,
+		settings,
 	)
 	if err != nil {
 		return err
 	}
 
-	return runIfMgrService(ctx, cfg, role, logger, daemon, daemonConfig, rejections)
+	reload := documentReload(store, baseConfig, role, startDHCPv4, logger, daemon)
+
+	return runIfMgrService(
+		ctx,
+		cfg,
+		role,
+		logger,
+		daemon,
+		daemonConfig,
+		rejections,
+		reloadSignals,
+		reload,
+	)
+}
+
+func subscribeIfMgrReload() (<-chan os.Signal, func()) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP)
+
+	return signals, func() { signal.Stop(signals) }
+}
+
+type publishReload func(*config.Config, ifmgr.ModuleConfigSet, []networkjson.Rejection)
+
+func documentReload(
+	store *networkload.Store,
+	baseConfig config.Config,
+	role string,
+	startDHCPv4 addresses.DHCPv4Starter,
+	logger *slog.Logger,
+	daemon *ifmgr.Daemon,
+) func(context.Context, publishReload) error {
+	return func(
+		ctx context.Context,
+		publish publishReload,
+	) error {
+		if store == nil {
+			return nil
+		}
+
+		previous := store.Current()
+		if _, err := store.Reload(); err != nil {
+			logger.WarnContext(ctx, "document reload failed", "err", err)
+
+			return fmt.Errorf("reload network document: %w", err)
+		}
+
+		loaded := store.Current()
+		applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+		if err != nil {
+			store.Restore(previous)
+
+			return err
+		}
+
+		var rejected []networkjson.Rejection
+		err = daemon.Reconfigure(
+			ctx,
+			settings,
+			func() error {
+				var applyErr error
+				rejected, applyErr = writeInterfaceConfig(ctx, logger, loaded)
+				if applyErr == nil && role == ifMgrWANRole {
+					applyErr = bootstrapWANFirewall(ctx, networkjson.DefaultPath)
+				}
+
+				if applyErr == nil {
+					return nil
+				}
+
+				_, restoreErr := writeInterfaceConfig(context.WithoutCancel(ctx), logger, previous)
+
+				return errors.Join(applyErr, restoreErr)
+			},
+		)
+		if err != nil {
+			store.Restore(previous)
+			logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
+
+			return fmt.Errorf("apply new module settings: %w", err)
+		}
+
+		publish(&applied, settings.ModuleConfigs, rejected)
+
+		return nil
+	}
+}
+
+func buildModuleSettings(
+	cfg config.Config,
+	loaded *networkjson.Config,
+	role string,
+	startDHCPv4 addresses.DHCPv4Starter,
+) (config.Config, ifmgr.DaemonConfig, error) {
+	if loaded != nil {
+		loaded.Apply(&cfg)
+	}
+
+	dcfg, err := buildIfMgrDaemonConfig(&cfg, role, cfg.IfMgr.NetworkdTimeout())
+	if err != nil {
+		return cfg, dcfg, err
+	}
+
+	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
+		settings.StartDHCPv4 = startDHCPv4
+		dcfg.ModuleConfigs["addresses"] = settings
+	}
+
+	return cfg, dcfg, nil
 }
 
 func prepareIfMgrDaemon(
@@ -162,34 +283,9 @@ func prepareIfMgrDaemon(
 	role string,
 	logger *slog.Logger,
 	runID string,
-	startDHCPv4 addresses.DHCPv4Starter,
-	aliasSync *sync.WaitGroup,
+	loaded *networkjson.Config,
+	dcfg ifmgr.DaemonConfig,
 ) (*ifmgr.Daemon, ifmgr.DaemonConfig, []networkjson.Rejection, error) {
-	if role == ifMgrWANRole {
-		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
-			return nil, ifmgr.DaemonConfig{}, nil, err
-		}
-	}
-
-	loaded, err := parseNetworkConfig(ctx, logger, cfg, role)
-	if err != nil {
-		logger.Error("ifmgr: network configuration unusable", "err", err)
-
-		return nil, ifmgr.DaemonConfig{}, nil, err
-	}
-
-	dcfg, err := buildIfMgrDaemonConfig(cfg, role, cfg.IfMgr.NetworkdTimeout())
-	if err != nil {
-		logger.Warn("ifmgr: build daemon config failed", "err", err)
-
-		return nil, ifmgr.DaemonConfig{}, nil, fmt.Errorf("build daemon config: %w", err)
-	}
-
-	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
-		settings.StartDHCPv4 = startDHCPv4
-		dcfg.ModuleConfigs["addresses"] = settings
-	}
-
 	dcfg.Notifier = notify.FromConfig(cfg.Email, cfg.NotifyConfig(), logger, "mwan-ifmgr")
 	dcfg.LiveState = wanstate.New()
 	dcfg.LiveState.SetTransitionLogger(runID, logger)
@@ -211,28 +307,6 @@ func prepareIfMgrDaemon(
 		return nil, ifmgr.DaemonConfig{}, nil, err
 	}
 
-	if role == ifMgrWANRole && cfg.OPNsense.NPTv6HairpinAlias != "" {
-		base, ok := http.DefaultTransport.(*http.Transport)
-		if !ok {
-			logger.ErrorContext(
-				ctx,
-				"npt: unsupported HTTP transport",
-				"err",
-				fmt.Errorf("%w %T", errUnsupportedHTTPTransport, http.DefaultTransport),
-			)
-		} else {
-			startNPTv6HairpinAlias(
-				ctx,
-				logger,
-				cfg.OPNsense,
-				dcfg.LiveState,
-				aliasSync,
-				base,
-				hairpinAliasInterval,
-			)
-		}
-	}
-
 	return daemon, dcfg, rejections, nil
 }
 
@@ -244,16 +318,19 @@ func runIfMgrService(
 	daemon *ifmgr.Daemon,
 	daemonConfig ifmgr.DaemonConfig,
 	rejections []networkjson.Rejection,
+	signals <-chan os.Signal,
+	reload func(context.Context, publishReload) error,
 ) error {
 	ctx, cancelObserver := context.WithCancelCause(ctx)
 	defer cancelObserver(nil)
-	startOwnershipObservers(
+	replaceObservers, stopObservers := manageOwnershipObservers(
 		ctx,
 		logger,
 		daemonConfig.LiveState,
 		daemonConfig.Connections,
 		cancelObserver,
 	)
+	defer stopObservers()
 
 	// Forwarding readiness uses the live store when management publication is unavailable.
 	surface := startWanconfigSurface(
@@ -264,9 +341,38 @@ func runIfMgrService(
 		rejections,
 		daemonConfig.LiveState,
 	)
-	if surface != nil {
-		defer surface.Close()
-	}
+	defer func() {
+		if surface != nil {
+			surface.Close()
+		}
+	}()
+	daemon.SetReloadHandler(
+		signals,
+		func(reloadCtx context.Context) error {
+			return reload(
+				reloadCtx,
+				func(
+					applied *config.Config,
+					settings ifmgr.ModuleConfigSet,
+					rejected []networkjson.Rejection,
+				) {
+					replaceObservers(applied.IfMgr.Connections)
+					if surface != nil {
+						surface.Close()
+					}
+
+					surface = startWanconfigSurface(
+						ctx,
+						logger,
+						applied,
+						settings,
+						rejected,
+						daemonConfig.LiveState,
+					)
+				},
+			)
+		},
+	)
 
 	if role == ifMgrWANRole {
 		if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
@@ -287,72 +393,6 @@ func runIfMgrService(
 	logShutdownReason(ctx, logger)
 
 	return nil
-}
-
-func startNPTv6HairpinAlias(
-	ctx context.Context,
-	log *slog.Logger,
-	cfg config.OPNsenseSection,
-	state *wanstate.Store,
-	aliasSync *sync.WaitGroup,
-	base *http.Transport,
-	interval time.Duration,
-) {
-	certificate, err := os.ReadFile(cfg.NPTv6HairpinCAFile)
-	if err != nil {
-		log.ErrorContext(ctx, "npt: read OPNsense certificate failed", "err", err)
-
-		return
-	}
-
-	roots := x509.NewCertPool()
-	block, _ := pem.Decode(certificate)
-	if block == nil {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate configuration invalid",
-			"err",
-			errMissingCertificatePEM,
-		)
-
-		return
-	}
-
-	if !roots.AppendCertsFromPEM(certificate) {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate configuration invalid",
-			"err",
-			errRejectedCertificatePEM,
-		)
-
-		return
-	}
-
-	parsed, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		log.ErrorContext(ctx, "npt: parse OPNsense certificate failed", "err", err)
-
-		return
-	}
-
-	if len(parsed.DNSNames) == 0 {
-		log.ErrorContext(
-			ctx,
-			"npt: OPNsense certificate has no DNS name",
-			"err",
-			errCertificateHasNoDNSName,
-		)
-
-		return
-	}
-
-	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: parsed.DNSNames[0]}
-	client := &http.Client{Transport: transport, Timeout: hairpinAliasRequestTimeout}
-	aliasSync.Go(func() {
-		syncNPTv6HairpinAlias(ctx, client, cfg, state, interval)
-	})
 }
 
 func ifMgrRole(cfg *config.Config, flags commandopts.Ifmgr) (string, error) {
@@ -415,7 +455,8 @@ func buildIfMgrDaemonConfig(
 	timeout time.Duration,
 ) (ifmgr.DaemonConfig, error) {
 	logger := slog.Default().With("component", "ifmgr")
-	interfaceConfig, err := readIfMgrInterfaceConfig(cfg.IfMgr, logger)
+
+	interval, err := ifMgrReconcileInterval(cfg.IfMgr.ReconcileInterval)
 	if err != nil {
 		return ifmgr.DaemonConfig{}, err
 	}
@@ -443,14 +484,8 @@ func buildIfMgrDaemonConfig(
 
 	return ifmgr.DaemonConfig{
 		Role:                   role,
-		Iface:                  interfaceConfig.name,
 		Connections:            cfg.IfMgr.Connections,
-		ReconcileInterval:      interfaceConfig.reconcileInterval,
-		LeaseDirectory:         cfg.IfMgr.LeaseDirectory,
-		EnableDHCP:             interfaceConfig.enableDHCP,
-		DHCPInitial:            interfaceConfig.dhcpInitial,
-		DHCPMax:                interfaceConfig.dhcpMax,
-		EnableRA:               interfaceConfig.enableRA,
+		ReconcileInterval:      interval,
 		Notifier:               nil,
 		ModuleConfigs:          moduleConfigs,
 		LiveState:              nil,
@@ -459,118 +494,33 @@ func buildIfMgrDaemonConfig(
 	}, nil
 }
 
-type ifMgrInterfaceConfig struct {
-	name              string
-	enableDHCP        bool
-	enableRA          bool
-	dhcpInitial       time.Duration
-	dhcpMax           time.Duration
-	reconcileInterval time.Duration
-}
+var errReconcileInterval = errors.New("ifmgr.reconcile_interval must be positive")
 
-func readIfMgrInterfaceConfig(
-	settings config.IfMgrSection,
-	logger *slog.Logger,
-) (ifMgrInterfaceConfig, error) {
-	result := ifMgrInterfaceConfig{
-		name:              "",
-		enableDHCP:        false,
-		enableRA:          false,
-		dhcpInitial:       0,
-		dhcpMax:           0,
-		reconcileInterval: defaultIfMgrReconcileInterval,
-	}
-
-	for name, iface := range settings.Iface {
-		if result.name != "" {
-			return ifMgrInterfaceConfig{}, fmt.Errorf(
-				"%w (saw %q and %q)",
-				errIfMgrMultipleInterfaces,
-				result.name,
-				name,
-			)
-		}
-
-		result.name = iface.Name
-		if result.name == "" {
-			result.name = name
-		}
-
-		result.enableDHCP = iface.DHCPv4
-		result.enableRA = iface.RASolicit
-		initial, err := parseIfMgrBackoff(
-			logger,
-			name,
-			"dhcp_initial_backoff",
-			iface.DHCPInitialBackoff,
-		)
-		if err != nil {
-			return ifMgrInterfaceConfig{}, err
-		}
-
-		result.dhcpInitial = initial
-
-		maximum, err := parseIfMgrBackoff(logger, name, "dhcp_max_backoff", iface.DHCPMaxBackoff)
-		if err != nil {
-			return ifMgrInterfaceConfig{}, err
-		}
-
-		result.dhcpMax = maximum
-	}
-
-	if result.name == "" {
-		return ifMgrInterfaceConfig{}, errIfMgrInterfaceRequired
-	}
-
-	if settings.ReconcileInterval == "" {
-		return result, nil
-	}
-
-	interval, err := time.ParseDuration(settings.ReconcileInterval)
-	if err != nil {
-		logger.Warn(
-			"ifmgr: invalid reconcile_interval",
-			"value",
-			settings.ReconcileInterval,
-			"err",
-			err,
-		)
-
-		return ifMgrInterfaceConfig{}, fmt.Errorf("ifmgr.reconcile_interval: %w", err)
-	}
-
-	result.reconcileInterval = interval
-
-	return result, nil
-}
-
-func parseIfMgrBackoff(
-	logger *slog.Logger,
-	name string,
-	setting string,
-	value string,
-) (time.Duration, error) {
+func ifMgrReconcileInterval(value string) (time.Duration, error) {
 	if value == "" {
-		return 0, nil
+		return defaultIfMgrReconcileInterval, nil
 	}
 
-	backoff, err := time.ParseDuration(value)
+	interval, err := time.ParseDuration(value)
 	if err != nil {
-		logger.Warn("ifmgr: invalid "+setting, "iface", name, "value", value, "err", err)
+		slog.Warn("invalid ifmgr reconcile interval", "value", value, "err", err)
 
-		return 0, fmt.Errorf("ifmgr.iface.%s.%s: %w", name, setting, err)
+		return 0, fmt.Errorf("ifmgr.reconcile_interval: %w", err)
 	}
 
-	return backoff, nil
+	if interval <= 0 {
+		return 0, errReconcileInterval
+	}
+
+	return interval, nil
 }
 
 // Provider settings must validate before the function writes networkd files.
 func parseNetworkConfig(
 	ctx context.Context,
 	log *slog.Logger,
-	cfg *config.Config,
 	role string,
-) (*networkjson.Config, error) {
+) (*networkload.Store, error) {
 	steers, err := roleSteersProviders(role)
 	if err != nil {
 		return nil, err
@@ -580,7 +530,7 @@ func parseNetworkConfig(
 		return nil, nil
 	}
 
-	loaded, err := networkload.Load(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
+	loaded, err := networkload.NewStore(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
 	if err != nil {
 		log.ErrorContext(
 			ctx,
@@ -596,7 +546,7 @@ func parseNetworkConfig(
 		return nil, fmt.Errorf("load network configuration: %w", err)
 	}
 
-	for _, rejected := range loaded.Rejected {
+	for _, rejected := range loaded.Current().Rejected {
 		log.ErrorContext(
 			ctx,
 			"ifmgr: provider entry rejected; steering the remaining providers",
@@ -610,8 +560,6 @@ func parseNetworkConfig(
 			rejected.Err,
 		)
 	}
-
-	loaded.Apply(cfg)
 
 	return loaded, nil
 }

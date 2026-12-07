@@ -119,7 +119,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 	}
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\nlease_directory = %q\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\nlease_directory = %q\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
 		leaseDirectory,
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
@@ -197,7 +197,14 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
 	waitDHCPv6RestartRecord(t, daemon, journalDirectory)
 	waitDHCPv6RuntimeDefault(t, daemon)
-	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+	testenv.WaitMappedRuntimeRule(
+		t,
+		daemon,
+		"ip6",
+		testenv.RuntimeNPTTable,
+		"2001:db8:30::1",
+		5*time.Second,
+	)
 	testenv.StopRuntimeDaemon(t, daemon)
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
 	testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
@@ -258,7 +265,14 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 recovery completed")
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 assignment changed")
 		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
-		testenv.WaitMappedRuntimeRule(t, daemon, "ip6", "nat", "2001:db8:30::1", 5*time.Second)
+		testenv.WaitMappedRuntimeRule(
+			t,
+			daemon,
+			"ip6",
+			testenv.RuntimeNPTTable,
+			"2001:db8:30::1",
+			5*time.Second,
+		)
 		stopWatching()
 		testenv.StopRuntimeDaemon(t, daemon)
 		stopped := time.Since(replied)
@@ -427,7 +441,7 @@ func withdrawDHCPv6RestartNPT(t *testing.T, directory string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := `"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60"}`
+	policy := `"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"delegated","expected-prefix":"2001:db8:30::/60",` + testenv.RuntimeIPv6LocalMapping + `}`
 	if !strings.Contains(string(document), policy) {
 		t.Fatal("delegated NPT configuration is absent")
 	}
@@ -748,6 +762,12 @@ func watchDHCPv6RestartAddress(t *testing.T) func() {
 		done,
 		netlink.AddrSubscribeOptions{
 			ErrorCallback: func(subscriptionErr error) {
+				// Closing an idle netlink socket can interrupt its read with EAGAIN.
+				select {
+				case <-done:
+					return
+				default:
+				}
 				select {
 				case errors <- subscriptionErr:
 				default:
@@ -761,19 +781,17 @@ func watchDHCPv6RestartAddress(t *testing.T) func() {
 	return func() {
 		time.Sleep(300 * time.Millisecond)
 		close(done)
-		for {
-			select {
-			case update := <-updates:
-				if update.LinkIndex == link.Attrs().Index &&
-					update.LinkAddress.String() == address &&
-					!update.NewAddr {
-					t.Fatal("validated Rebind removed the saved NPT address")
-				}
-			case err := <-errors:
-				t.Fatalf("IPv6 address observation failed: %v", err)
-			default:
-				return
+		for update := range updates {
+			if update.LinkIndex == link.Attrs().Index &&
+				update.LinkAddress.String() == address &&
+				!update.NewAddr {
+				t.Fatal("validated Rebind removed the saved NPT address")
 			}
+		}
+		select {
+		case err := <-errors:
+			t.Fatalf("IPv6 address observation failed: %v", err)
+		default:
 		}
 	}
 }

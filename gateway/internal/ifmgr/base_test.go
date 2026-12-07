@@ -15,13 +15,9 @@ func TestBaseModuleStoresSharedModuleState(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	env := &Env{
-		Iface:   "test0",
-		Sysctl:  nil,
-		Log:     log,
-		Alerts:  nil,
-		Monitor: nil,
-		DHCP:    nil,
-		RA:      nil,
+		Sysctl: nil,
+		Log:    log,
+		Alerts: nil,
 	}
 	base := NewBaseModule("test_module")
 	base.InitBase(env, "module", "test_module")
@@ -52,14 +48,6 @@ func TestBaseModuleDefaultLifecycleHooksAreNoOps(t *testing.T) {
 		netif.Event{},
 	); err != nil {
 		t.Fatalf("OnKernelEvent returned error: %v", err)
-	}
-
-	if err := base.OnDHCPLease(
-		context.Background(),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		netif.LeaseInfo{},
-	); err != nil {
-		t.Fatalf("OnDHCPLease returned error: %v", err)
 	}
 
 	base.EvaluateAlerts(

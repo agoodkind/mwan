@@ -227,12 +227,17 @@ func providerDefault(
 	tableID uint32,
 	destination string,
 ) networkjson.ProviderDefault {
+	var internal []netip.Prefix
+	if destination != "" {
+		internal = []netip.Prefix{netip.MustParsePrefix(destination)}
+	}
+
 	return networkjson.ProviderDefault{
-		Interface:           iface,
-		Family:              family,
-		TableID:             tableID,
-		InternalDestination: netip.MustParsePrefix(destination),
-		InternalInterface:   "enmwanbr0",
+		Interface:            iface,
+		Family:               family,
+		TableID:              tableID,
+		InternalDestinations: internal,
+		InternalInterfaces:   []string{"enmwanbr0"},
 	}
 }
 
@@ -242,6 +247,7 @@ func requireProviderDefaults(
 	want map[string]networkjson.ProviderDefault,
 ) {
 	t.Helper()
+
 	defaults, err := loaded.ProviderDefaults()
 	if err != nil {
 		t.Fatalf("ProviderDefaults: %v", err)
@@ -256,7 +262,7 @@ func requireProviderDefaults(
 		got[key.String()] = value
 	}
 
-	if !maps.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ProviderDefaults:\ngot  %+v\nwant %+v", got, want)
 	}
 }
@@ -269,24 +275,14 @@ func baseProviderDefaults() map[string]networkjson.ProviderDefault {
 			200,
 			"192.0.2.0/29",
 		),
-		"webpass|ipv6|200": providerDefault(
-			"enwebpass0",
-			networkjson.FamilyIPv6,
-			200,
-			"2001:db8:b01:fe::2/128",
-		),
+		"webpass|ipv6|200": providerDefault("enwebpass0", networkjson.FamilyIPv6, 200, ""),
 		"att|ipv4|100": providerDefault(
 			"enatt0",
 			networkjson.FamilyIPv4,
 			100,
 			"192.0.2.0/29",
 		),
-		"att|ipv6|100": providerDefault(
-			"enatt0",
-			networkjson.FamilyIPv6,
-			100,
-			"2001:db8:b01:fe::2/128",
-		),
+		"att|ipv6|100": providerDefault("enatt0", networkjson.FamilyIPv6, 100, ""),
 		"monkeybrains|ipv4|300": providerDefault(
 			"enmbrains0",
 			networkjson.FamilyIPv4,
@@ -778,6 +774,7 @@ func TestFirewallPlanRendersTheCompiledRuleset(t *testing.T) {
 
 func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	plan := projectedFirewall(t, decodePlanDocument(t))
+
 	wantInput := []string{
 		"inet|filter|input|established|all",
 		"inet|filter|input|loopback|all",
@@ -805,15 +802,14 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantMangle := []string{
-		"inet|mangle|prerouting|internal-class-unmark|all",
+		"inet|mangle|prerouting|internal-class-unmark|enmwanbr0",
 		"inet|mangle|prerouting|provider-mark|enwebpass0",
 		"inet|mangle|prerouting|provider-mark|enatt0",
 		"inet|mangle|prerouting|provider-mark|enmbrains0",
-		"inet|mangle|prerouting|pinned-destination-mark|ipv4",
-		"inet|mangle|prerouting|pinned-destination-mark|ipv6",
-		"inet|mangle|prerouting|pinned-source-mark|ipv6",
-		"inet|mangle|prerouting|forced-dscp-mark|enatt0,ipv4",
-		"inet|mangle|prerouting|forced-dscp-mark|enatt0,ipv6",
+		"inet|mangle|prerouting|policy-mark|att,ipv4",
+		"inet|mangle|prerouting|policy-mark|att_v6,ipv6",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
 		"inet|mangle|prerouting|restore-mark|new",
 		"inet|mangle|prerouting|restore-mark|established",
 	}
@@ -847,9 +843,9 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 			Destination:     netip.MustParsePrefix("203.0.113.2/32"),
 			Mark:            nil,
 		},
-		"ip|nat|postrouting|masquerade|enwebpass0": {
+		"ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29": {
 			Purpose:         "masquerade",
-			Scope:           "enwebpass0",
+			Scope:           "enwebpass0,192.0.2.0/29",
 			Action:          "masquerade",
 			Expression:      `oifname "enwebpass0" ip saddr 192.0.2.0/29 masquerade`,
 			Interface:       "",
@@ -877,8 +873,8 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantSets := map[string][]netip.Prefix{
-		"inet|mangle|att_pinned_v4": {netip.MustParsePrefix("198.51.100.0/24")},
-		"inet|mangle|att_pinned_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
+		"inet|mangle|mwan_policy_att_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
+		"inet|mangle|mwan_policy_att_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
 	}
 
 	gotSets := make(map[string][]netip.Prefix, len(plan.Sets))
@@ -899,8 +895,8 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 			t,
 			planEdit{old: `"fw-mark": 1,`, replacement: `"fw-mark": 9,`},
 			planEdit{
-				old:         `"pinned-v4": ["198.51.100.0/24"]`,
-				replacement: `"pinned-v4": ["198.51.100.0/24", "203.0.113.128/25"]`,
+				old:         `"destination-prefix": ["198.51.100.0/24"]`,
+				replacement: `"destination-prefix": ["198.51.100.0/24", "203.0.113.128/25"]`,
 			},
 		),
 	)
@@ -923,7 +919,7 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule %s changed: %+v", untouched, changed[untouched])
 	}
 
-	setKey := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_pinned_v4"}
+	setKey := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "mwan_policy_att_v4"}
 	wantElements := []netip.Prefix{
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.128/25"),
@@ -945,8 +941,8 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 				replacement: `"from-prio": 55`,
 			},
 			planEdit{
-				old:         `"pinned-set-v4-name": "att_pinned_v4"`,
-				replacement: `"pinned-set-v4-name": "att_routes_v4"`,
+				old:         `"name": "att",` + "\n" + `        "connection-id": "att"`,
+				replacement: `"name": "att_routes",` + "\n" + `        "connection-id": "att"`,
 			},
 		),
 	)
@@ -954,24 +950,35 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 	want := make([]string, 0, len(base))
 	for _, key := range base {
 		switch key {
+		case "inet|mangle|prerouting|policy-mark|att,ipv4":
+			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv4":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv6":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv6")
-		case "inet|mangle|prerouting|forced-dscp-mark|enatt0,ipv4",
-			"inet|mangle|prerouting|forced-dscp-mark|enatt0,ipv6":
+		case "inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
+			"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6":
 		default:
 			want = append(want, key)
 		}
 	}
 
 	slices.Sort(want)
+
 	if got := sortedKeys(firewallRules(plan)); !slices.Equal(got, want) {
 		t.Fatalf("rule keys:\ngot  %q\nwant %q", got, want)
 	}
 
-	renamed := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_routes_v4"}
-	removed := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "att_pinned_v4"}
+	renamed := networkjson.FirewallSetKey{
+		Family: "inet",
+		Table:  "mangle",
+		Set:    "mwan_policy_att_routes_v4",
+	}
+	removed := networkjson.FirewallSetKey{
+		Family: "inet",
+		Table:  "mangle",
+		Set:    "mwan_policy_att_v4",
+	}
 	if _, found := plan.Sets[renamed]; !found {
 		t.Fatalf("sets omit %s: %+v", renamed, plan.Sets)
 	}
@@ -987,6 +994,7 @@ func TestFirewallPlanReorderChangesOnlyRuleOrder(t *testing.T) {
 	secondService := `{ "protocol": "tcp", "port": 50052, "allowed-source": ["192.0.2.0/24"] }`
 	firstMapping := `{ "external": "203.0.113.2", "internal": "192.0.2.2" }`
 	secondMapping := `{ "external": "203.0.113.3", "internal": "192.0.2.3" }`
+
 	reordered := projectedFirewall(
 		t,
 		decodePlanDocument(
@@ -1010,13 +1018,13 @@ func TestFirewallPlanReorderChangesOnlyRuleOrder(t *testing.T) {
 	}
 
 	wantInput := firewallRuleOrder(t, base, planInputChain)
+
 	wantInput[4], wantInput[5], wantInput[6] = wantInput[6], wantInput[4], wantInput[5]
 	if got := firewallRuleOrder(t, reordered, planInputChain); !slices.Equal(got, wantInput) {
 		t.Fatalf("input rule_order = %q, want %q", got, wantInput)
 	}
 
 	wantNAT := []string{
-		"ip|nat|prerouting|pinned-source-mark|ipv4",
 		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
 		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
 	}

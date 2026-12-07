@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -31,18 +32,80 @@ import (
 const ownershipChildEnv = "MWAN_OWNERSHIP_TEST_CHILD"
 
 func TestOwnershipOperationalReadNetNS(t *testing.T) {
+	runOwnershipInNamespace(t, runOwnershipOperationalChild)
+}
+
+func runOwnershipInNamespace(t *testing.T, run func(*testing.T)) {
+	t.Helper()
 	if os.Getenv(ownershipChildEnv) == "1" {
-		runOwnershipOperationalChild(t)
+		run(t)
 		return
 	}
 	if os.Geteuid() != 0 {
 		t.Skip("network namespace requires root")
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestOwnershipOperationalReadNetNS$")
+	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
 	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
 	child.Env = append(os.Environ(), ownershipChildEnv+"=1")
 	if output, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("private namespace operational read: %v: %s", err, output)
+	}
+}
+
+func TestOwnershipObserversFollowConnectionReplacement(t *testing.T) {
+	runOwnershipInNamespace(t, assertOwnershipObserversFollowReplacement)
+}
+
+func assertOwnershipObserversFollowReplacement(t *testing.T) {
+	t.Helper()
+	const (
+		oldName   = "watch-old"
+		newName   = "watch-new"
+		addedName = "watch-added"
+	)
+	for _, name := range []string{oldName, newName, addedName} {
+		if err := netlink.LinkAdd(&netlink.Dummy{
+			LinkAttrs: netlink.LinkAttrs{Name: name},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	store := wanstate.New()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	initial := []interfaceintent.Connection{
+		{ID: "stable-example", Name: oldName},
+		{ID: "removed", Name: "watch-removed"},
+	}
+	replace, stop := manageOwnershipObservers(ctx, log, store, initial, cancel)
+	defer stop()
+	waitOwnershipState(
+		t,
+		store,
+		func(state wanstate.ConnectionState) bool {
+			return state.Observation == "fresh" && state.ActualName == oldName
+		},
+	)
+
+	replace([]interfaceintent.Connection{
+		{ID: "stable-example", Name: newName},
+		{ID: "added", Name: addedName},
+	})
+	waitOwnershipState(
+		t,
+		store,
+		func(state wanstate.ConnectionState) bool {
+			added := store.Snapshot().Connections["added"]
+
+			return state.Observation == "fresh" && state.ActualName == newName &&
+				added.Observation == "fresh" && added.ActualName == addedName
+		},
+	)
+	if snapshot := store.Snapshot(); len(snapshot.Connections) != 2 ||
+		snapshot.Connections["stable-example"].ConfiguredName != newName {
+		t.Fatalf("published connections after observer replacement = %+v", snapshot.Connections)
 	}
 }
 

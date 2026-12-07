@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"goodkind.io/mwan/gateway/internal/netif"
+
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
@@ -131,13 +133,14 @@ func newFakeApplier() (*fakeConn, *nftApplier) {
 
 func spreadRulesForTest(mode hashMode) []steerRule {
 	return buildRules(ruleInput{
-		InternalIface:  "enmwanbr0",
-		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
-		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
-		Mode:           mode,
-		AssignV4:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
-		AssignV6:       balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.250.250.0/29")},
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+		},
+		Mode:     mode,
+		AssignV4: balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
+		AssignV6: balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}},
 	})
 }
 
@@ -166,8 +169,6 @@ func TestApplierCreatesOwnsAndCommitsInOneTransaction(t *testing.T) {
 		"addchain:forward",
 		"flushchain:prerouting",
 		"flushchain:forward",
-		"addset",
-		"addrule:prerouting",
 		"addset",
 		"addrule:prerouting",
 		"addset",
@@ -240,8 +241,11 @@ func TestApplierSpreadRuleShape(t *testing.T) {
 		t.Fatalf("Apply returned error: %v", err)
 	}
 
-	var numgen *expr.Numgen
-	var lookup *expr.Lookup
+	var (
+		numgen *expr.Numgen
+		lookup *expr.Lookup
+	)
+
 	markWrites := 0
 
 	for _, e := range fake.rules[0].Exprs {
@@ -293,6 +297,7 @@ func TestApplierSpreadRuleShape(t *testing.T) {
 		{Key: binaryutil.NativeEndian.PutUint32(0), Val: binaryutil.NativeEndian.PutUint32(1)},
 		{Key: binaryutil.NativeEndian.PutUint32(1), Val: binaryutil.NativeEndian.PutUint32(2)},
 	}
+
 	got := fake.elements[0]
 	if len(got) != len(wantElements) {
 		t.Fatalf("map has %d elements, want %d", len(got), len(wantElements))
@@ -333,6 +338,7 @@ func TestApplierSpreadRuleShape(t *testing.T) {
 	ctStateIndex := exprIndex(exprs, isCtStateGuard)
 	generatorIndex := exprIndex(exprs, isGenerator)
 	lookupIndex := exprIndex(exprs, isLookup)
+
 	markWriteIndex := exprIndex(exprs, isMarkWrite)
 	if markZeroIndex < 0 || ctStateIndex < 0 || generatorIndex < 0 || lookupIndex < 0 ||
 		markWriteIndex < 0 {
@@ -431,14 +437,16 @@ func TestApplierSingleMemberSetsTheMarkOutright(t *testing.T) {
 	t.Parallel()
 
 	fake, app := newFakeApplier()
+
 	rules := buildRules(ruleInput{
-		InternalIface:  "enmwanbr0",
-		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
-		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
-		Mode:           hashModeRandom,
-		AssignV4:       balancer{Mark: 3, Modulus: 0, Slots: nil},
-		AssignV6:       balancer{Mark: 3, Modulus: 0, Slots: nil},
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.250.250.0/29")},
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+		},
+		Mode:     hashModeRandom,
+		AssignV4: balancer{Mark: 3, Modulus: 0, Slots: nil},
+		AssignV6: balancer{Mark: 3, Modulus: 0, Slots: nil},
 	})
 	if err := app.Apply(context.Background(), slog.Default(), rules); err != nil {
 		t.Fatalf("Apply returned error: %v", err)
@@ -543,7 +551,7 @@ func TestApplierSourceDestinationHashReadsBothAddresses(t *testing.T) {
 	var hash *expr.Hash
 	daddrLoads := 0
 
-	for _, e := range fake.rules[2].Exprs {
+	for _, e := range fake.rules[1].Exprs {
 		switch value := e.(type) {
 		case *expr.Hash:
 			hash = value

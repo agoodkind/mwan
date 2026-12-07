@@ -247,21 +247,15 @@ type health struct {
 type steeringGroup struct {
 	HashMode       string        `json:"hash-mode"`
 	ReservedTables []int         `json:"reserved-tables"`
-	Translation    translation   `json:"translation"`
 	Routes         routes        `json:"routes"`
+	Policies       []policyWire  `json:"policy"`
 	Firewall       *firewallWire `json:"firewall"`
 	Health         groupHealth   `json:"health"`
 }
 
-type translation struct {
-	InternalPrefix string `json:"internal-prefix"`
-	OpnsenseEdgeV6 string `json:"opnsense-edge-v6"`
-	MwanbrEdgeV6   string `json:"mwanbr-edge-v6"`
-}
-
 type routes struct {
-	InternalIface string `json:"internal-iface"`
-	InternalNetV4 string `json:"internal-net-v4"`
+	InternalInterfaces []string `json:"internal-interface"`
+	InternalNetworksV4 []string `json:"internal-network-v4"`
 }
 
 type groupHealth struct {
@@ -271,13 +265,10 @@ type groupHealth struct {
 // Config is the network tree from one file, in the shape the daemon's
 // configuration struct stores.
 type Config struct {
-	Firewall              firewall.Config
-	PinnedConnectionID    string
-	InternalPrefix        string
-	OpnsenseEdgeV6        string
-	MwanbrEdgeV6          string
-	InternalIface         string
-	InternalNetV4         string
+	Firewall firewall.Config
+
+	InternalInterfaces    []string
+	InternalNetworksV4    []string
 	HashMode              string
 	ReservedTables        []int
 	ProbeTimeoutMillis    int
@@ -302,6 +293,16 @@ type Rejection struct {
 // default, main, and local. They are not inventory values, so they are reserved
 // here rather than typed into the reserved-tables leaf-list, which carries only
 // the tables this gateway's other software claims.
+var (
+	errMissingInternalInterfaces = errors.New(
+		"steering-group/routes/internal-interface is required",
+	)
+	errMissingInternalNetworks = errors.New(
+		"steering-group/routes/internal-network-v4 is required",
+	)
+	errMissingHashMode = errors.New("steering-group/hash-mode is required")
+)
+
 var kernelReservedTables = []int{0, 253, 254, 255}
 
 // build turns the decoded document into the daemon's shape, rejecting a value
@@ -317,21 +318,16 @@ func build(doc *document) (*Config, error) {
 
 	group := doc.Interfaces.SteeringGroup
 
-	required := []struct {
-		leaf  string
-		value string
-	}{
-		{leaf: "steering-group/translation/internal-prefix", value: loaded.InternalPrefix},
-		{leaf: "steering-group/translation/opnsense-edge-v6", value: loaded.OpnsenseEdgeV6},
-		{leaf: "steering-group/translation/mwanbr-edge-v6", value: loaded.MwanbrEdgeV6},
-		{leaf: "steering-group/routes/internal-iface", value: loaded.InternalIface},
-		{leaf: "steering-group/routes/internal-net-v4", value: loaded.InternalNetV4},
-		{leaf: "steering-group/hash-mode", value: loaded.HashMode},
+	if len(loaded.InternalInterfaces) == 0 {
+		return nil, errMissingInternalInterfaces
 	}
-	for _, leaf := range required {
-		if leaf.value == "" {
-			return nil, fmt.Errorf("%s is required", leaf.leaf)
-		}
+
+	if len(loaded.InternalNetworksV4) == 0 {
+		return nil, errMissingInternalNetworks
+	}
+
+	if loaded.HashMode == "" {
+		return nil, errMissingHashMode
 	}
 
 	if group.Health.ProbeTimeout == nil {
@@ -339,6 +335,7 @@ func build(doc *document) (*Config, error) {
 	}
 
 	loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
+
 	ids, explicitIDs, err := normalizeConnectionIDs(doc.Interfaces.Interface)
 	if err != nil {
 		return nil, err
@@ -346,10 +343,11 @@ func build(doc *document) (*Config, error) {
 
 	loaded.ConnectionIDs = ids
 	loaded.ExplicitConnectionIDs = explicitIDs
+
 	connections, rejected, err := compileConnections(
 		doc.Interfaces.Interface,
 		ids,
-		loaded.InternalIface,
+		loaded.InternalInterfaces,
 		group.Firewall,
 	)
 	if err != nil {
@@ -431,16 +429,14 @@ func acceptedConnections(
 
 func newWANNetworkConfig(doc *document) *Config {
 	group := doc.Interfaces.SteeringGroup
+
 	var zeroFirewall firewall.Config
 
 	return &Config{
-		Firewall:           zeroFirewall,
-		PinnedConnectionID: pinnedConnectionID(group.Firewall),
-		InternalPrefix:     group.Translation.InternalPrefix,
-		OpnsenseEdgeV6:     group.Translation.OpnsenseEdgeV6,
-		MwanbrEdgeV6:       group.Translation.MwanbrEdgeV6,
-		InternalIface:      group.Routes.InternalIface,
-		InternalNetV4:      group.Routes.InternalNetV4,
+		Firewall: zeroFirewall,
+
+		InternalInterfaces: group.Routes.InternalInterfaces,
+		InternalNetworksV4: group.Routes.InternalNetworksV4,
 		HashMode:           group.HashMode,
 		ReservedTables:     group.ReservedTables,
 		ProbeTimeoutMillis: 0,
@@ -474,6 +470,7 @@ func compileProviderProjections(
 		}
 
 		id := loaded.ConnectionIDs[entry.Name].String()
+
 		routing, probe, err := buildProvider(entry)
 		if err != nil {
 			if entry.Owner == string(interfaceintent.OwnerMWAN) {
@@ -489,10 +486,12 @@ func compileProviderProjections(
 			}
 
 			loaded.Rejected = append(loaded.Rejected, rejectEntry(entry, err))
+
 			continue
 		}
 
 		routing.V4Source = staticV4Source(connection)
+
 		if entry.WAN.ForcedDSCP != nil {
 			value := *entry.WAN.ForcedDSCP
 			if owner, taken := dscpOwners[value]; taken {
@@ -508,6 +507,7 @@ func compileProviderProjections(
 		}
 
 		routing.ProviderName = entry.WAN.Name
+
 		loaded.WAN[id] = routing
 		if probe != nil {
 			loaded.Health[id] = *probe
@@ -547,19 +547,7 @@ func rejectEntry(entry ifaceEntry, err error) Rejection {
 // A failure here stops the daemon before it writes anything to the kernel,
 // which is the existing failure contract for a bad configuration.
 func checkProviderSet(loaded *Config) error {
-	reserved := make(map[int]string, len(loaded.ReservedTables)+len(kernelReservedTables))
-	for _, table := range kernelReservedTables {
-		reserved[table] = "the kernel"
-	}
-
-	for _, table := range loaded.ReservedTables {
-		// The kernel's own reservation is the true reason a table is off limits,
-		// so inventory redundantly listing it must not overwrite that label with
-		// a less accurate one.
-		if _, alreadyReserved := reserved[table]; !alreadyReserved {
-			reserved[table] = "steering-group/reserved-tables"
-		}
-	}
+	reserved := reservedProviderTables(loaded.ReservedTables)
 
 	names := make([]string, 0, len(loaded.WAN))
 	for name := range loaded.WAN {
@@ -603,6 +591,7 @@ func checkProviderSet(loaded *Config) error {
 		provider string
 		leaf     string
 	}
+
 	priorityLeaves := []struct {
 		leaf  string
 		value func(entry config.IfMgrWANEntry) int
@@ -917,4 +906,20 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 	}
 
 	return section, nil
+}
+
+func reservedProviderTables(tables []int) map[int]string {
+	reserved := make(map[int]string, len(tables)+len(kernelReservedTables))
+	for _, table := range kernelReservedTables {
+		reserved[table] = "the kernel"
+	}
+
+	for _, table := range tables {
+		// Report a kernel reservation when WANCONFIG also reserves that table.
+		if _, alreadyReserved := reserved[table]; !alreadyReserved {
+			reserved[table] = "steering-group/reserved-tables"
+		}
+	}
+
+	return reserved
 }

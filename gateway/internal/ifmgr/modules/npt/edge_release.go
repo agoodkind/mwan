@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
 	"goodkind.io/mwan/gateway/internal/netif"
@@ -68,6 +69,8 @@ func (m *Module) releaseObsoleteEdges(
 	desired map[ifmgr.NPTEdgeRecord]bool,
 	ready map[string]bool,
 	policies []bpf.InterfacePolicy,
+	resolved map[string][]resolvedAddressMapping,
+	rules desiredRules,
 ) error {
 	if m.Env == nil || m.Env.NPTAddresses == nil {
 		return nil
@@ -80,44 +83,18 @@ func (m *Module) releaseObsoleteEdges(
 			continue
 		}
 
-		if err := verifyNFTEdgeUnused(ctx, record); err != nil {
-			ready[record.ConnectionID.String()] = false
-			failures = errors.Join(failures, err)
-			continue
-		}
-
-		internal, err := netlink.LinkByName(m.cfg.InternalIface)
-		if err != nil {
-			ready[record.ConnectionID.String()] = false
-			failures = errors.Join(
-				failures,
-				fmt.Errorf("inspect NPT internal link before edge release: %w", err),
-			)
-			continue
-		}
-
-		reader, ok := m.translator.(interface {
-			VerifyUnused([]int, netip.Addr, []bpf.InterfacePolicy) error
-		})
-		if !ok {
-			ready[record.ConnectionID.String()] = false
-			failures = errors.Join(
-				failures,
-				fmt.Errorf("NPT translator cannot verify edge release"),
-			)
-			continue
-		}
-
-		if err := reader.VerifyUnused(
-			[]int{record.InterfaceIndex, internal.Attrs().Index},
-			record.Prefix.Addr(),
+		connection := record.ConnectionID.String()
+		if err := m.verifyAddressRelease(
+			ctx,
+			log,
+			record,
+			ready[connection],
 			policies,
+			resolved[connection],
+			rules,
 		); err != nil {
-			ready[record.ConnectionID.String()] = false
-			failures = errors.Join(
-				failures,
-				fmt.Errorf("inspect NPT policies before releasing %s: %w", record.Prefix, err),
-			)
+			ready[connection] = false
+			failures = errors.Join(failures, err)
 			continue
 		}
 
@@ -130,6 +107,99 @@ func (m *Module) releaseObsoleteEdges(
 	}
 
 	return failures
+}
+
+var (
+	errMappingReleaseUnverified = errors.New("address mapping is not verified for routed delivery")
+	errEdgeReleaseUnsupported   = errors.New("NPT translator cannot verify edge release")
+)
+
+func (m *Module) verifyAddressRelease(
+	ctx context.Context,
+	log *slog.Logger,
+	record ifmgr.NPTEdgeRecord,
+	ready bool,
+	policies []bpf.InterfacePolicy,
+	mappings []resolvedAddressMapping,
+	rules desiredRules,
+) error {
+	if err := verifyReleaseNAT(ctx, log, record, ready, mappings, rules); err != nil {
+		return err
+	}
+
+	indices := []int{record.InterfaceIndex}
+
+	for _, iface := range m.cfg.InternalInterfaces {
+		internal, err := netlink.LinkByName(iface)
+		if err != nil {
+			return fmt.Errorf(
+				"inspect NPT internal interface %s before edge release: %w",
+				iface,
+				err,
+			)
+		}
+
+		indices = append(indices, internal.Attrs().Index)
+	}
+
+	reader, ok := m.translator.(interface {
+		VerifyAddressRelease(indices []int, address netip.Addr, policies []bpf.InterfacePolicy) error
+	})
+	if !ok {
+		return errEdgeReleaseUnsupported
+	}
+
+	if err := reader.VerifyAddressRelease(indices, record.Prefix.Addr(), policies); err != nil {
+		log.WarnContext(
+			ctx,
+			"verify NPT policies before release",
+			"address",
+			record.Prefix,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("inspect NPT policies before releasing %s: %w", record.Prefix, err)
+	}
+
+	return nil
+}
+
+func verifyReleaseNAT(
+	ctx context.Context,
+	log *slog.Logger,
+	record ifmgr.NPTEdgeRecord,
+	ready bool,
+	mappings []resolvedAddressMapping,
+	rules desiredRules,
+) error {
+	address := record.Prefix.Addr()
+
+	for _, mapping := range mappings {
+		if mapping.Delivery != interfaceintent.DeliveryRouted || mapping.External != address {
+			continue
+		}
+
+		live, err := RenderTable(ctx, log)
+		if err != nil {
+			return err
+		}
+
+		if !ready || !live.matchesMappingRules(record.Interface, rules) {
+			log.WarnContext(
+				ctx,
+				"NPT mapping address release is unverified",
+				"address",
+				record.Prefix,
+			)
+
+			return fmt.Errorf("%s: %w", record.Prefix, errMappingReleaseUnverified)
+		}
+
+		return nil
+	}
+
+	return verifyNFTEdgeUnused(ctx, record)
 }
 
 func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resultErr error) {
@@ -154,7 +224,7 @@ func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resul
 		return fmt.Errorf("open NPT edge translation inspection: %w", err)
 	}
 
-	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: natTableName}
+	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
 
 	for _, name := range []string{preroutingChain, postroutingChain} {
 		rules, err := conn.GetRules(table, &nftables.Chain{Name: name, Table: table})
@@ -182,6 +252,11 @@ func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resul
 					"managed NPT chain %s contains an unrecognized relevant rule",
 					name,
 				)
+			}
+
+			// Masquerade selects a source from current interface addresses.
+			if decoded.Op == opMasquerade {
+				continue
 			}
 
 			address := record.Prefix.Addr()

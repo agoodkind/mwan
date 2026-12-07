@@ -12,8 +12,11 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// VerifyUnused inspects current policies and surviving managed attachments before edge release.
-func (translator *Translator) VerifyUnused(
+// VerifyAddressRelease checks installed policies before deleting an address.
+//
+// Desired policies may still use the address on another WAN or for routed
+// delivery. A stale policy must not refer to the address.
+func (translator *Translator) VerifyAddressRelease(
 	indices []int,
 	address netip.Addr,
 	policies []InterfacePolicy,
@@ -36,7 +39,7 @@ func (translator *Translator) VerifyUnused(
 
 	for _, index := range indices {
 		expected, configured := desired[index]
-		if err := translator.verifyEdgePolicy(index, address, expected, configured); err != nil {
+		if err := translator.verifyEdgePolicy(index, expected, configured); err != nil {
 			return err
 		}
 
@@ -50,7 +53,6 @@ func (translator *Translator) VerifyUnused(
 
 func (translator *Translator) verifyEdgePolicy(
 	index int,
-	address netip.Addr,
 	expected preparedPolicy,
 	configured bool,
 ) (resultErr error) {
@@ -80,10 +82,6 @@ func (translator *Translator) verifyEdgePolicy(
 
 	if !configured || policy != expected.value {
 		return fmt.Errorf("interface %d NPTv6 policy differs from desired policy", index)
-	}
-
-	if err := policyDoesNotUseEdge(policy, address); err != nil {
-		return fmt.Errorf("interface %d: %w", index, err)
 	}
 
 	return nil

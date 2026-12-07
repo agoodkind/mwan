@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -114,10 +113,10 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	addPacketRoute(t, wan.namespace, gateway, "2001:db8:1::/64", "2001:db8:2::1")
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   lan.gateway,
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: management.gateway,
+		Enabled:              true,
+		InternalInterfaces:   []string{lan.gateway},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  management.gateway,
 		ManagementServices: []firewall.Service{
 			{
 				Protocol: "tcp",
@@ -175,11 +174,7 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	if err := selected.Init(ctx, &ifmgr.Env{Log: logger}); err != nil {
 		t.Fatal(err)
 	}
-	if err := selected.Reconcile(ctx, logger); err != nil &&
-		!strings.Contains(
-			err.Error(),
-			"request destination refresh: start "+destinationRefreshService,
-		) {
+	if err := selected.Reconcile(ctx, logger); err != nil {
 		t.Fatalf("reconcile firewall policy: %v", err)
 	}
 	desired, err := firewall.Compile(policy)

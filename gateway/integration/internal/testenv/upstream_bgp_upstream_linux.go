@@ -202,7 +202,9 @@ func RequireBGPRuntimeIPv6Unchanged(
 	RequireBGPRuntimeFamily(t, read, device, "ready", "ready")
 	entry, _ := ReadBGPRuntimeInterface(read, device)
 	for _, transition := range entry.Ownership.Transitions {
-		if transition.Family == "ipv6" && !transition.At.Before(since) {
+		reasonChange := transition.Operation == "evaluate-routing" &&
+			transition.Previous == "ready" && transition.Current == "ready"
+		if transition.Family == "ipv6" && !transition.At.Before(since) && !reasonChange {
 			t.Fatalf("%s ipv6 changed during the fault of another session: %+v", device, transition)
 		}
 	}

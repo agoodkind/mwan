@@ -185,6 +185,18 @@ func familyReady(
 	translation wanstate.MemberTranslation,
 	family string,
 ) bool {
+	return (family != familyV4 || !gateways.internalV4Unavailable) &&
+		gatewayReady(wan, gateways, health, translation, family)
+}
+
+// An IPv6 tunnel can still use its IPv4 underlay when a LAN route is missing.
+func gatewayReady(
+	wan WAN,
+	gateways gatewaySet,
+	health netif.HealthStates,
+	translation wanstate.MemberTranslation,
+	family string,
+) bool {
 	if !familyConfigured(wan, family) {
 		return false
 	}
@@ -264,7 +276,15 @@ func appendWANRules(
 			family = familyV6
 		}
 
-		if !conditionsMet(intent.ActivationConditions, wan, gateways, health, translation, family) {
+		if (family == familyV4 && gateways.internalV4Unavailable) ||
+			!conditionsMet(
+				intent.ActivationConditions,
+				wan,
+				gateways,
+				health,
+				translation,
+				family,
+			) {
 			continue
 		}
 
@@ -308,38 +328,43 @@ func sourcePrefixV6(wan WAN, state wanstate.MemberTranslation) string {
 	return ""
 }
 
-func appendWANInternalRoutes(routes []netif.RouteSpec, cfg Config, wan WAN) []netif.RouteSpec {
-	if wan.TranslationV4 != nil {
-		routes = append(
-			routes,
-			netif.RouteSpec{
-				Family:   familyV4,
-				Dest:     cfg.InternalNetV4,
-				Via:      "",
-				Dev:      cfg.InternalIface,
-				TableID:  wan.TableID,
-				Metric:   0,
-				Protocol: 0,
-			},
-		)
+func (m *Module) reconcileFallbackRules(
+	ctx context.Context,
+	log *slog.Logger,
+	rules []netif.DesiredRule,
+	currentGateways gateways,
+) error {
+	var reconcileErr error
+
+	for _, family := range []string{familyV4, familyV6} {
+		desired := make([]netif.DesiredRule, 0, len(m.cfg.InternalInterfaces))
+
+		for _, rule := range rules {
+			if rule.Priority == catchAllPriority && rule.Family == family {
+				desired = append(desired, rule)
+			}
+		}
+
+		if len(desired) == 0 {
+			continue
+		}
+
+		if err := netif.ReconcileRulesAtPriority(
+			ctx,
+			log,
+			family,
+			catchAllPriority,
+			desired,
+		); err != nil {
+			for _, wan := range m.cfg.WANs {
+				m.excludeRouteFamily(currentGateways, wan.TableID, family)
+			}
+
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("reconcile fallback rule: %w", err))
+		}
 	}
 
-	if wan.TranslationV6 != nil {
-		routes = append(
-			routes,
-			netif.RouteSpec{
-				Family:   familyV6,
-				Dest:     withPrefix(cfg.OpnsenseEdgeV6, "128"),
-				Via:      "",
-				Dev:      cfg.InternalIface,
-				TableID:  wan.TableID,
-				Metric:   0,
-				Protocol: 0,
-			},
-		)
-	}
-
-	return routes
+	return reconcileErr
 }
 
 func removeDisabledRuleSlots(

@@ -36,6 +36,7 @@ func (module *Module) reconcileLegacyMappings(
 			)
 		}
 	}()
+
 	link, err := netif.ObserveLegacyLink(connection)
 	if err != nil {
 		return fmt.Errorf("observe mapped connection %s: %w", connection.ID, err)
@@ -47,6 +48,7 @@ func (module *Module) reconcileLegacyMappings(
 	}
 
 	var acquired map[netip.Addr]bool
+
 	if connection.IPv4 != nil && connection.IPv4.DHCP != nil && *connection.IPv4.DHCP {
 		if module.networkdTimeout <= 0 {
 			return errNetworkdTimeoutRequired
@@ -54,7 +56,9 @@ func (module *Module) reconcileLegacyMappings(
 
 		observationContext, cancel := context.WithTimeout(ctx, module.networkdTimeout)
 		observed, err := networkd.Addresses(observationContext, connection.Name)
+
 		cancel()
+
 		if err != nil {
 			return fmt.Errorf("observe networkd acquisition: %w", err)
 		}
@@ -63,7 +67,7 @@ func (module *Module) reconcileLegacyMappings(
 
 		for _, address := range observed {
 			if address.Prefix.Addr().Is4() && address.ConfigSource == "DHCPv4" &&
-				address.ConfigState == "configured" {
+				address.ConfigState == networkd.ConfiguredAddressState {
 				acquired[address.Prefix.Addr()] = true
 			}
 		}
@@ -88,6 +92,7 @@ func (module *Module) reconcileLegacyMappings(
 		Operation:    "observe",
 		Err:          nil,
 	}
+
 	settings := interfaceintent.Family{
 		Enabled:       nil,
 		Forwarding:    nil,

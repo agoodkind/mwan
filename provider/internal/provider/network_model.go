@@ -27,7 +27,8 @@ const (
 		"The source value is route for a route-list entry or gateway for an interface gateway represented as the family default route."
 	providerDefaultsDescription = "The map contains one provider table entry per provider family with a translation policy. Each key uses the entry's values in the format " +
 		"<connection-id>|<family>|<table-id>. The connection_id value is the derived connection identifier. Each entry contains interface, family, and table_id values. " +
-		"The family value is ipv4 or ipv6. The internal_destination value is internal-net-v4 for IPv4 or opnsense-edge-v6/128 for IPv6. The internal_interface value is internal-iface. The map omits the default gateway learned at runtime."
+		"The family value is ipv4 or ipv6. The internal_destinations list contains internal-network-v4 for IPv4 and is empty for IPv6. " +
+		"The internal_interfaces list contains each internal-interface. The map omits the default gateway learned at runtime."
 	policyRulesDescription = "The map contains provider policy rules derived from the network configuration. " +
 		"Each key uses the entry's values in the format <connection-id>|<family>|<kind>. " +
 		"Key encoding replaces % with %25 and | with %7C inside each value. " +
@@ -127,12 +128,12 @@ type networkRouteModel struct {
 }
 
 type networkProviderDefaultModel struct {
-	ConnectionID        types.String `tfsdk:"connection_id"`
-	Interface           types.String `tfsdk:"interface"`
-	Family              types.String `tfsdk:"family"`
-	TableID             types.Int64  `tfsdk:"table_id"`
-	InternalDestination types.String `tfsdk:"internal_destination"`
-	InternalInterface   types.String `tfsdk:"internal_interface"`
+	ConnectionID         types.String `tfsdk:"connection_id"`
+	Interface            types.String `tfsdk:"interface"`
+	Family               types.String `tfsdk:"family"`
+	TableID              types.Int64  `tfsdk:"table_id"`
+	InternalDestinations types.List   `tfsdk:"internal_destinations"`
+	InternalInterfaces   types.List   `tfsdk:"internal_interfaces"`
 }
 
 func networkInterfaceType() types.ObjectType {
@@ -166,12 +167,12 @@ func networkRouteType() types.ObjectType {
 func networkProviderDefaultType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"connection_id":        types.StringType,
-			"interface":            types.StringType,
-			"family":               types.StringType,
-			"table_id":             types.Int64Type,
-			"internal_destination": types.StringType,
-			"internal_interface":   types.StringType,
+			"connection_id":         types.StringType,
+			"interface":             types.StringType,
+			"family":                types.StringType,
+			"table_id":              types.Int64Type,
+			"internal_destinations": types.ListType{ElemType: types.StringType},
+			"internal_interfaces":   types.ListType{ElemType: types.StringType},
 		},
 	}
 }
@@ -272,7 +273,9 @@ func newNetworkMaps(
 
 	providerDefaults := make(map[string]networkProviderDefaultModel, len(defaults))
 	for key, value := range defaults {
-		providerDefaults[key.String()] = newNetworkProviderDefault(key, value)
+		model, defaultDiagnostics := newNetworkProviderDefault(ctx, key, value)
+		diagnostics.Append(defaultDiagnostics...)
+		providerDefaults[key.String()] = model
 	}
 
 	diagnostics.Append(maps.setPolicyRules(ctx, config)...)
@@ -463,17 +466,31 @@ func newNetworkRoute(
 }
 
 func newNetworkProviderDefault(
+	ctx context.Context,
 	key networkjson.ProviderDefaultKey,
 	value networkjson.ProviderDefault,
-) networkProviderDefaultModel {
-	return networkProviderDefaultModel{
-		ConnectionID:        types.StringValue(key.ConnectionID.String()),
-		Interface:           types.StringValue(value.Interface),
-		Family:              types.StringValue(string(value.Family)),
-		TableID:             types.Int64Value(int64(value.TableID)),
-		InternalDestination: types.StringValue(value.InternalDestination.String()),
-		InternalInterface:   types.StringValue(value.InternalInterface),
+) (networkProviderDefaultModel, diag.Diagnostics) {
+	prefixes := make([]string, 0, len(value.InternalDestinations))
+	for _, prefix := range value.InternalDestinations {
+		prefixes = append(prefixes, prefix.String())
 	}
+
+	destinations, diagnostics := types.ListValueFrom(ctx, types.StringType, prefixes)
+	interfaces, interfaceDiagnostics := types.ListValueFrom(
+		ctx,
+		types.StringType,
+		value.InternalInterfaces,
+	)
+	diagnostics.Append(interfaceDiagnostics...)
+
+	return networkProviderDefaultModel{
+		ConnectionID:         types.StringValue(key.ConnectionID.String()),
+		Interface:            types.StringValue(value.Interface),
+		Family:               types.StringValue(string(value.Family)),
+		TableID:              types.Int64Value(int64(value.TableID)),
+		InternalDestinations: destinations,
+		InternalInterfaces:   interfaces,
+	}, diagnostics
 }
 
 func newNetworkPolicyRule(

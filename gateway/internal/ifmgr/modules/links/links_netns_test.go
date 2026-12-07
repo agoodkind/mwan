@@ -211,6 +211,88 @@ func TestLinksModuleCreatesTunnelAfterUnderlayAppears(t *testing.T) {
 	}
 }
 
+func TestLinksModuleKeepsReadyTunnelDuringVLANPreparation(t *testing.T) {
+	if !runInNetns(t, t.Name()) {
+		return
+	}
+
+	const (
+		vlanParent = "vlan-under"
+		vlanName   = "mwan-vlan"
+	)
+	parent := interfaceintent.Connection{
+		ID:    vlanParent,
+		Name:  vlanParent,
+		Owner: interfaceintent.OwnerExternal,
+	}
+	vlan := interfaceintent.Connection{
+		ID:    vlanName,
+		Name:  vlanName,
+		Owner: interfaceintent.OwnerMWAN,
+		Link: &interfaceintent.Link{
+			Kind: interfaceintent.KindVLAN,
+			VLAN: &interfaceintent.VLAN{Parent: vlanParent, ID: 23},
+		},
+	}
+	connections := append(tunnelConnections(), parent, vlan)
+	if err := netlink.LinkAdd(&netlink.Dummy{
+		LinkAttrs: netlink.LinkAttrs{Name: underlayName},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	module, env, _, _ := startLinksModule(t.Context(), t, connections)
+	if err := module.Reconcile(t.Context(), env.Log); err != nil {
+		t.Fatal(err)
+	}
+	previous, found := env.OwnedLinks.Get(tunnelID)
+	if !found || previous.Status != netif.OwnedLinkReady {
+		t.Fatalf("initial tunnel readiness = %+v, found = %t", previous, found)
+	}
+
+	if err := netlink.LinkAdd(&netlink.Dummy{
+		LinkAttrs: netlink.LinkAttrs{Name: vlanParent},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parentLink, err := netlink.LinkByName(vlanParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(parentLink); err != nil {
+		t.Fatal(err)
+	}
+
+	var prepared bool
+	env.PrepareOwnedLink = func(
+		_ context.Context,
+		_ *slog.Logger,
+		connection interfaceintent.Connection,
+		_ netif.OwnedLinkResult,
+	) error {
+		if connection.ID != vlanName {
+			return nil
+		}
+
+		prepared = true
+		current, found := env.OwnedLinks.Get(tunnelID)
+		if !found || current.Status != netif.OwnedLinkReady || current.IfIndex != previous.IfIndex {
+			t.Errorf("tunnel readiness during VLAN preparation = %+v, found = %t", current, found)
+		}
+
+		return nil
+	}
+	if err := module.Reconcile(t.Context(), env.Log); err != nil {
+		t.Fatal(err)
+	}
+	if !prepared {
+		t.Fatal("reconcile did not prepare VLAN")
+	}
+	result, found := env.OwnedLinks.Get(vlanName)
+	if !found || result.Status != netif.OwnedLinkReady {
+		t.Fatalf("final VLAN readiness = %+v, found = %t", result, found)
+	}
+}
+
 func TestLinksModuleRequestsReconcileForMainTableRoutesButNotPolicyTableRoutes(t *testing.T) {
 	if !runInNetns(t, "TestLinksModuleRequestsReconcileForMainTableRoutesButNotPolicyTableRoutes") {
 		return

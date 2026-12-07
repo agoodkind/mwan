@@ -172,7 +172,7 @@ func TestCheckNetwork(t *testing.T) {
 			want:   exitCheckFailed,
 			expect: []string{"table-id 100 is already taken"},
 		},
-		"shared provider label with explicit connection pin": {
+		"shared provider label with explicit policy connection": {
 			document: func(t *testing.T) string {
 				t.Helper()
 
@@ -188,15 +188,19 @@ func TestCheckNetwork(t *testing.T) {
 					},
 					networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
 					networkReplacement{
-						old: `"pinned-provider": "att"`,
-						new: `"pinned-connection-id": "sonic-b"`,
+						old: `"connection-id": "att"`,
+						new: `"connection-id": "sonic-b"`,
+					},
+					networkReplacement{
+						old: `"connection-id": "att"`,
+						new: `"connection-id": "sonic-b"`,
 					},
 				)
 			},
 			want:   exitCheckOK,
 			expect: []string{"3 providers, 0 rejected"},
 		},
-		"ambiguous legacy provider pin": {
+		"policy selects a provider label instead of a connection ID": {
 			document: func(t *testing.T) string {
 				t.Helper()
 
@@ -212,13 +216,13 @@ func TestCheckNetwork(t *testing.T) {
 					},
 					networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
 					networkReplacement{
-						old: `"pinned-provider": "att"`,
-						new: `"pinned-provider": "webpass"`,
+						old: `"connection-id": "att"`,
+						new: `"connection-id": "webpass"`,
 					},
 				)
 			},
 			want:   exitCheckFailed,
-			expect: []string{"matches multiple connections; use pinned-connection-id"},
+			expect: []string{"selects an unavailable connection"},
 		},
 		"no file at the path": {
 			document: func(t *testing.T) string {

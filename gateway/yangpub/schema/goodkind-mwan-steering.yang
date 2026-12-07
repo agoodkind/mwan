@@ -49,6 +49,30 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-08 {
+    description "Add steering policies and remove the firewall pin.";
+  }
+
+  revision 2026-12-07 {
+    description "Support multiple internal interfaces and IPv4 networks.";
+  }
+
+  revision 2026-12-06 {
+    description "Derive IPv6 steering sources from WAN prefixes and internal routes.";
+  }
+
+  revision 2026-12-05 {
+    description "Remove downstream router and gateway edge address fields.";
+  }
+
+  revision 2026-12-04 {
+    description "Configure IPv6 address mappings per WAN connection.";
+  }
+
+  revision 2026-12-03 {
+    description "Configure an explicit IPv6 source address for firewall pinning.";
+  }
+
   revision 2026-11-21;
 
   revision 2026-11-15;
@@ -1091,6 +1115,55 @@ module goodkind-mwan-steering {
         }
         leaf external-prefix { type inet:ipv6-prefix; }
         leaf expected-prefix { type inet:ipv6-prefix; }
+        list address-mapping {
+          key "name";
+          ordered-by user;
+          description "Address translations alongside NPTv6 prefix translation.";
+          leaf name {
+            type string {
+              length "1..max";
+              pattern "[^'\"/\\[\\]]+";
+            }
+            description "The mapping identifier within this connection.";
+          }
+          leaf internal {
+            mandatory true;
+            type inet:ipv6-address-no-zone;
+            description "The internal destination or source address.";
+          }
+          choice external-selector {
+            mandatory true;
+            leaf external-address {
+              type inet:ipv6-address-no-zone;
+              description "The complete external address.";
+            }
+            leaf external-host {
+              type inet:ipv6-address-no-zone;
+              description
+                "The host bits to combine with the current NPTv6 external
+                 prefix. All bits in the prefix positions must be zero.";
+            }
+          }
+          leaf direction {
+            mandatory true;
+            type enumeration {
+              enum inbound;
+              enum outbound;
+              enum both;
+            }
+            description "The packet directions that use this mapping.";
+          }
+          leaf delivery {
+            mandatory true;
+            type enumeration {
+              enum local;
+              enum routed;
+            }
+            description
+              "The gateway assigns a local address to the WAN interface.
+               The upstream network delivers a routed address to the gateway.";
+          }
+        }
         description "Configured prefixes or a live DHCP delegated prefix.";
       }
     }
@@ -1406,54 +1479,25 @@ module goodkind-mwan-steering {
            providers that use a table in this list. The gateway also rejects
            Linux kernel tables independently of this list.";
       }
-      container translation {
-        description
-          "The prefix translation the gateway applies on the way out.
-           One internal prefix is translated onto whichever provider
-           carries the traffic, so the internal network keeps one set
-           of addresses across a provider change.";
-        leaf internal-prefix {
-          type inet:ipv6-prefix;
-          description
-            "The IPv6 prefix the internal network holds. It is the
-             internal half of every member's translation.";
-        }
-        leaf opnsense-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The router's address on the internal link. Routes toward
-             the internal network are installed via it, so a member's
-             routing table reaches the router.";
-        }
-        leaf mwanbr-edge-v6 {
-          type inet:ipv6-address;
-          description
-            "The gateway's own address on the internal link.";
-        }
-      }
       container routes {
         description
-          "The internal side every member's routing table must
-           reach.";
-        leaf internal-iface {
+          "Each provider table includes routes for the internal networks.";
+        leaf-list internal-interface {
           type string;
-          description
-            "The link that faces the internal network.";
+          description "Gateway interfaces on internal networks, such as lan0.";
         }
-        leaf internal-net-v4 {
+        leaf-list internal-network-v4 {
           type inet:ipv4-prefix;
           description
-            "The internal IPv4 network, routed into every member's
-             table so the internal side stays reachable whichever
-             member carries traffic.";
+            "Mwan adds an internal IPv4 route to each provider table
+             for every listed network.";
         }
       }
       container firewall {
         presence
           "The gateway daemon owns its firewall tables.";
         description
-          "The gateway daemon configures management access and
-           control-plane packet pins from these settings.";
+          "Configure management access to gateway services.";
         leaf management-interface {
           type if:interface-ref;
           description "The interface accepting management services.";
@@ -1477,36 +1521,59 @@ module goodkind-mwan-steering {
                on the management interface.";
           }
         }
-        leaf pinned-provider {
-          type string;
-          description "This field selects a provider by name for the control-plane pin.";
+      }
+      list policy {
+        key "name";
+        ordered-by user;
+        must "../firewall" {
+          error-message "Steering policy requires firewall ownership.";
         }
-        leaf pinned-connection-id {
-          type string;
-          description "This field selects a connection by ID for the control-plane pin.";
+        must "protocol or source-address or destination-prefix" {
+          error-message "Steering policy requires at least one match field.";
         }
-        leaf pinned-source-v4 {
-          type inet:ipv4-address;
+        description
+          "Mwan uses its last matching policy to select a WAN for each
+           new connection. A matching forced-dscp setting overrides that
+           policy. For example, a policy can select isp-b for UDP packets
+           addressed to port 28417 on 203.0.113.41. If isp-a forces DSCP 8,
+           matching packets with DSCP 8 use isp-a.
+           Source addresses and destination prefixes within one policy
+           must use one address family. A protocol policy without
+           addresses applies to any family supported by its WAN.";
+
+        leaf name {
+          type string {
+            length "1..64";
+            pattern '[a-zA-Z0-9_]+';
+          }
         }
-        leaf pinned-source-port {
-          type inet:port-number;
-        }
-        leaf pinned-destination-port {
-          type inet:port-number;
-        }
-        leaf pinned-set-v4-name {
+        leaf connection-id {
           type string;
           mandatory true;
         }
-        leaf pinned-set-v6-name {
-          type string;
-          mandatory true;
+        leaf protocol {
+          type enumeration {
+            enum tcp;
+            enum udp;
+          }
         }
-        leaf-list pinned-v4 {
-          type inet:ipv4-prefix;
+        leaf-list source-address {
+          type inet:ip-address-no-zone;
         }
-        leaf-list pinned-v6 {
-          type inet:ipv6-prefix;
+        leaf source-port {
+          when "../protocol";
+          type inet:port-number {
+            range "1..65535";
+          }
+        }
+        leaf destination-port {
+          when "../protocol";
+          type inet:port-number {
+            range "1..65535";
+          }
+        }
+        leaf-list destination-prefix {
+          type inet:ip-prefix;
         }
       }
       container health {

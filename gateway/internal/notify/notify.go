@@ -58,9 +58,13 @@ func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string)
 		var err error
 		sender, err = email.NewSenderFromConfig(email.SenderConfig{
 			Mail: mailer.Config{
-				SMTP2GOAPIKey: emailCfg.SMTP2GOAPIKey,
-				MsmtprcPath:   emailCfg.MsmtprcPath,
-				Transport:     mailer.MethodAuto,
+				SMTP2GOAPIKey:     emailCfg.SMTP2GOAPIKey,
+				SMTP2GOEndpoint:   "",
+				MsmtprcPath:       emailCfg.MsmtprcPath,
+				DefaultFromDomain: "",
+				BindInterface:     "",
+				Transport:         mailer.MethodAuto,
+				Now:               nil,
 			},
 			From:           emailCfg.From,
 			Caller:         serviceName,

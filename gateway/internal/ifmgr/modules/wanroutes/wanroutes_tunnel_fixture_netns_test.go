@@ -146,9 +146,9 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 	env.TunnelEndpointRoutes = openTunnelRouteJournal(t, fixture.journalPath)
 	env.RequestReconcile = func(reason string) { fixture.repairs <- reason }
 	fixture.module.InitBase(env, "module", moduleName)
-	fixture.module.resolveNextHop = netif.NextHopResolves
 
 	addDummyLink(t, tunnelRouteInternal)
+	addFixtureAddress(t, tunnelRouteInternal, "198.18.0.1/29")
 	addTunnelRouteProvider(
 		t,
 		tunnelRouteUnderlay,

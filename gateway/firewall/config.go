@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -8,8 +9,19 @@ import (
 	"strings"
 )
 
+var (
+	errIPv4Network                 = errors.New("is not IPv4")
+	errMissingInternalInterface    = errors.New("at least one internal interface is required")
+	errUndeclaredInternalInterface = errors.New("is not declared")
+)
+
 // Family selects the network header used by a local protocol permission.
 type Family string
+
+const (
+	protocolTCP = "tcp"
+	protocolUDP = "udp"
+)
 
 const (
 	// IPv4 selects the IPv4 header.
@@ -67,24 +79,16 @@ type Service struct {
 // Config contains only inputs that affect the three firewall-owned tables.
 // Routing and tunnel configuration are projected into permits and paths.
 type Config struct {
-	Enabled               bool
-	InternalInterface     string
-	InternalNetworkIPv4   netip.Prefix
-	ManagementInterface   string
-	ManagementServices    []Service
-	KnownInterfaces       []string
-	LocalPermits          []TransportPermit
-	Paths                 []ForwardingPath
-	Providers             []Provider
-	PinnedProvider        string
-	PinnedSourceIPv4      netip.Addr
-	PinnedSourceIPv6      netip.Addr
-	PinnedSourcePort      uint16
-	PinnedDestinationPort uint16
-	PinnedIPv4            []netip.Prefix
-	PinnedIPv6            []netip.Prefix
-	PinnedSetV4Name       string
-	PinnedSetV6Name       string
+	Enabled              bool
+	InternalInterfaces   []string
+	InternalNetworksIPv4 []netip.Prefix
+	ManagementInterface  string
+	ManagementServices   []Service
+	KnownInterfaces      []string
+	LocalPermits         []TransportPermit
+	Paths                []ForwardingPath
+	Providers            []Provider
+	Policies             []Policy
 }
 
 // ModuleConfigName identifies the ifmgr module configuration.
@@ -94,7 +98,7 @@ func (Config) ModuleConfigName() string { return "firewall" }
 type BaselineConfig struct {
 	ManagementInterface string
 	ManagementServices  []Service
-	InternalInterface   string
+	InternalInterfaces  []string
 	ProviderInterfaces  []string
 	LocalPermits        []TransportPermit
 }
@@ -106,9 +110,8 @@ func (c BaselineConfig) Validate() error {
 		return fmt.Errorf("management interface: %w", err)
 	}
 
-	if err := validInterface(c.InternalInterface); err != nil {
-		slog.Warn("invalid baseline internal interface", "err", err)
-		return fmt.Errorf("internal interface: %w", err)
+	if err := validateInternalInterfaces(c.InternalInterfaces); err != nil {
+		return err
 	}
 
 	if err := validateManagementServiceCount(len(c.ManagementServices)); err != nil {
@@ -116,7 +119,7 @@ func (c BaselineConfig) Validate() error {
 	}
 
 	for _, service := range c.ManagementServices {
-		if service.Protocol != "tcp" && service.Protocol != "udp" || service.Port == 0 {
+		if service.Protocol != protocolTCP && service.Protocol != protocolUDP || service.Port == 0 {
 			return fmt.Errorf(
 				"invalid management service %q port %d",
 				service.Protocol,
@@ -145,7 +148,7 @@ func (c BaselineConfig) Validate() error {
 		}
 
 		allowed := permit.InputInterface == c.ManagementInterface ||
-			permit.InputInterface == c.InternalInterface
+			slices.Contains(c.InternalInterfaces, permit.InputInterface)
 		for _, provider := range c.ProviderInterfaces {
 			if provider == permit.InputInterface {
 				allowed = true
@@ -166,9 +169,8 @@ func (c Config) Validate() error {
 		return nil
 	}
 
-	if err := validInterface(c.InternalInterface); err != nil {
-		slog.Warn("invalid firewall internal interface", "err", err)
-		return fmt.Errorf("internal interface: %w", err)
+	if err := validateInternalInterfaces(c.InternalInterfaces); err != nil {
+		return err
 	}
 
 	if err := validInterface(c.ManagementInterface); err != nil {
@@ -176,8 +178,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("management interface: %w", err)
 	}
 
-	if !c.InternalNetworkIPv4.IsValid() || !c.InternalNetworkIPv4.Addr().Is4() {
+	if len(c.InternalNetworksIPv4) == 0 {
 		return fmt.Errorf("internal IPv4 network is required")
+	}
+
+	for _, network := range c.InternalNetworksIPv4 {
+		if !network.IsValid() || !network.Addr().Is4() {
+			return fmt.Errorf("internal-network-v4 %q %w", network, errIPv4Network)
+		}
 	}
 
 	if err := validateManagementServiceCount(len(c.ManagementServices)); err != nil {
@@ -185,7 +193,7 @@ func (c Config) Validate() error {
 	}
 
 	for _, service := range c.ManagementServices {
-		if service.Protocol != "tcp" && service.Protocol != "udp" {
+		if service.Protocol != protocolTCP && service.Protocol != protocolUDP {
 			return fmt.Errorf("management service protocol %q is not TCP or UDP", service.Protocol)
 		}
 
@@ -205,7 +213,7 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	if err := c.validatePin(providerNames); err != nil {
+	if err := c.validatePolicies(providerNames); err != nil {
 		return err
 	}
 
@@ -222,6 +230,7 @@ func validateManagementServiceCount(count int) error {
 
 func (c Config) validateProviders() (map[string]bool, error) {
 	providerNames := make(map[string]bool, len(c.Providers))
+
 	providerMarks := make(map[uint32]bool, len(c.Providers))
 	if len(c.Providers) == 0 {
 		return nil, fmt.Errorf("at least one provider is required")
@@ -260,56 +269,6 @@ func (c Config) validateProviders() (map[string]bool, error) {
 	return providerNames, nil
 }
 
-func (c Config) validatePin(providerNames map[string]bool) error {
-	if c.PinnedProvider != "" {
-		if err := c.validatePinSettings(providerNames); err != nil {
-			return err
-		}
-	}
-
-	for _, prefix := range c.PinnedIPv4 {
-		if !prefix.IsValid() || !prefix.Addr().Is4() {
-			return fmt.Errorf("pinned IPv4 set contains an invalid prefix")
-		}
-	}
-
-	for _, prefix := range c.PinnedIPv6 {
-		if !prefix.IsValid() || !prefix.Addr().Is6() {
-			return fmt.Errorf("pinned IPv6 set contains an invalid prefix")
-		}
-	}
-
-	return nil
-}
-
-func (c Config) validatePinSettings(providerNames map[string]bool) error {
-	if c.PinnedSetV4Name == "" || c.PinnedSetV6Name == "" {
-		return fmt.Errorf("pinned destination set names are required")
-	}
-
-	if err := validSetName(c.PinnedSetV4Name); err != nil {
-		return err
-	}
-
-	if err := validSetName(c.PinnedSetV6Name); err != nil {
-		return err
-	}
-
-	if !providerNames[c.PinnedProvider] {
-		return fmt.Errorf("pinned provider interface %q is not configured", c.PinnedProvider)
-	}
-
-	if !c.PinnedSourceIPv4.Is4() || !c.PinnedSourceIPv6.Is6() {
-		return fmt.Errorf("pinned source addresses must include IPv4 and IPv6")
-	}
-
-	if c.PinnedSourcePort == 0 || c.PinnedDestinationPort == 0 {
-		return fmt.Errorf("pinned UDP ports are required")
-	}
-
-	return nil
-}
-
 func (c Config) validateReferences() error {
 	known := make(map[string]bool, len(c.KnownInterfaces))
 	for _, name := range c.KnownInterfaces {
@@ -326,7 +285,13 @@ func (c Config) validateReferences() error {
 		}
 	}
 
-	if !known[c.ManagementInterface] || !known[c.InternalInterface] {
+	for _, iface := range c.InternalInterfaces {
+		if !known[iface] {
+			return fmt.Errorf("internal interface %q %w", iface, errUndeclaredInternalInterface)
+		}
+	}
+
+	if !known[c.ManagementInterface] {
 		return fmt.Errorf("management or internal interface is not declared")
 	}
 
@@ -385,7 +350,8 @@ func validatePermit(permit TransportPermit) error {
 		return fmt.Errorf("local permit destination has the wrong family")
 	}
 
-	if permit.Protocol != "tcp" && permit.Protocol != "udp" && permit.Protocol != "icmp" &&
+	if permit.Protocol != protocolTCP && permit.Protocol != protocolUDP &&
+		permit.Protocol != "icmp" &&
 		permit.Protocol != "icmpv6" &&
 		permit.Protocol != "gre" &&
 		permit.Protocol != "ipip" &&
@@ -397,7 +363,7 @@ func validatePermit(permit TransportPermit) error {
 		return fmt.Errorf("local permit protocol %s requires the IPv4 family", permit.Protocol)
 	}
 
-	if (permit.Protocol != "tcp" && permit.Protocol != "udp") &&
+	if (permit.Protocol != protocolTCP && permit.Protocol != protocolUDP) &&
 		(permit.SourcePort != 0 || permit.DestinationPort != 0) {
 		return fmt.Errorf("local permit %s cannot use ports", permit.Protocol)
 	}
@@ -438,6 +404,21 @@ func validSetName(name string) error {
 		}
 
 		return fmt.Errorf("invalid set name %q", name)
+	}
+
+	return nil
+}
+
+func validateInternalInterfaces(interfaces []string) error {
+	if len(interfaces) == 0 {
+		return errMissingInternalInterface
+	}
+
+	for _, iface := range interfaces {
+		if err := validInterface(iface); err != nil {
+			slog.Warn("invalid internal interface", "interface", iface, "err", err)
+			return fmt.Errorf("internal interface: %w", err)
+		}
 	}
 
 	return nil

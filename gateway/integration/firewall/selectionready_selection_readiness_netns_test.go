@@ -75,7 +75,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 	socket := filepath.Join(root, "forwarding.sock")
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.iface.enmwanbr0]\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
 		socket,
 	)
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {
@@ -157,9 +157,6 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 				return data
 			}
 			writeSelectionRuntimeNetwork(t, networkDir, false)
-			// Seed the pinned destination sets in this isolated namespace. It does not run the
-			// systemd updater.
-			removeSelectionReadinessPinnedProvider(t, networkDir)
 			daemon := testenv.StartRuntimeDaemon(
 				t,
 				os.Getenv(testenv.MappedRuntimeBinaryEnv),
@@ -208,39 +205,6 @@ func addSelectionReadinessDefaults(t *testing.T, name, gatewayV4, gatewayV6 stri
 		if err := netlink.RouteAdd(&route); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func removeSelectionReadinessPinnedProvider(t *testing.T, directory string) {
-	t.Helper()
-	path := filepath.Join(directory, "network.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	interfaces := document["ietf-interfaces:interfaces"]
-	var group map[string]json.RawMessage
-	if err := json.Unmarshal(
-		interfaces["goodkind-mwan-steering:steering-group"],
-		&group,
-	); err != nil {
-		t.Fatal(err)
-	}
-	group["firewall"] = json.RawMessage(
-		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],"pinned-set-v4-name":"att_pinned_v4","pinned-set-v6-name":"att_pinned_v6"}`,
-	)
-	if interfaces["goodkind-mwan-steering:steering-group"], err = json.Marshal(group); err != nil {
-		t.Fatal(err)
-	}
-	if data, err = json.Marshal(document); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 

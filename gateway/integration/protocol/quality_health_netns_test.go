@@ -73,7 +73,7 @@ func newHealthFixture(t *testing.T) *healthFixture {
 		t.Fatal(err)
 	}
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = 'wan'\n[ifmgr.iface.lo]\n[ifmgr.modules.health]\nobservation_settings_file = %q\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[ifmgr]\nrole = 'wan'\n[ifmgr.modules.health]\nobservation_settings_file = %q\nstate_file = %q\n[wanconfig]\npublish = true\n",
 		fixture.observations,
 		fixture.state,
 	)
@@ -165,6 +165,7 @@ func (fixture *healthFixture) save(t *testing.T, timeoutMillis int) {
 		t.Fatal(err)
 	}
 	var err error
+	delete(group, "policy")
 	group["health"], err = json.Marshal(map[string]int{"probe-timeout": timeoutMillis})
 	if err != nil {
 		t.Fatal(err)

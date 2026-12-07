@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,8 +78,12 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 		},
 		networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
 		networkReplacement{
-			old: `"pinned-provider": "att"`,
-			new: `"pinned-connection-id": "sonic-b"`,
+			old: `"connection-id": "att"`,
+			new: `"connection-id": "sonic-b"`,
+		},
+		networkReplacement{
+			old: `"connection-id": "att"`,
+			new: `"connection-id": "sonic-b"`,
 		},
 	)
 	intentRoundtrip := modifiedNetwork(
@@ -153,6 +158,11 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 							inFile,
 						)
 						compareLeafSets(t, inFile, served)
+						want, got := addressMappingLeaves(inFile), addressMappingLeaves(served)
+						if !slices.Equal(want, got) {
+							t.Fatalf("served address mappings = %v, want %v", got, want)
+						}
+
 						if document == intentRoundtrip {
 							assertEmptyClientPresence(t, []byte(exported))
 						}
@@ -370,6 +380,18 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 	); err != nil {
 		t.Fatalf("open private repository: %v", err)
 	}
+}
+
+func addressMappingLeaves(pairs []leafPair) []leafPair {
+	var mappings []leafPair
+
+	for _, pair := range pairs {
+		if strings.Contains(pair.path, "/nptv6/address-mapping[") {
+			mappings = append(mappings, pair)
+		}
+	}
+
+	return mappings
 }
 
 func TestWanconfigSelftest_PrivateRepository(t *testing.T) {

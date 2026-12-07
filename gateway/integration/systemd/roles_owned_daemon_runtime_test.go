@@ -212,7 +212,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 	}
 	socket := filepath.Join(root, "forwarding.sock")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[ifmgr.iface.enmwanbr0]\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[ifmgr.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
+		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[ifmgr.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),
@@ -390,7 +390,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				"owned397",
 				"ietf-ip:ipv6",
 				json.RawMessage(
-					`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":false,"goodkind-mwan-steering:accept-ra":false,"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:540::/60"}}}`,
+					`{"address":[{"ip":"fd39:7::1","prefix-length":64}],"goodkind-mwan-steering:dhcp":false,"goodkind-mwan-steering:accept-ra":false,"goodkind-mwan-steering:gateway":"fd39:7::2","goodkind-mwan-steering:route-metric":398,"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:540::/60",`+testenv.RuntimeIPv6LocalMapping+`}}}`,
 				),
 			)
 			testenv.ConfigureRuntimeLink(t, "owned397", []string{"2001:db8:540::1/128"})
@@ -685,9 +685,9 @@ func writeOwnedRoleNetwork(t *testing.T, directory string, forwarding *bool) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	delete(group, "policy")
 	group["firewall"] = json.RawMessage(
-		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}],` +
-			`"pinned-set-v4-name":"owned_pinned_v4","pinned-set-v6-name":"owned_pinned_v6"}`,
+		`{"management-interface":"enmgmt0","management-service":[{"protocol":"tcp","port":22}]}`,
 	)
 	interfaces["goodkind-mwan-steering:steering-group"], err = json.Marshal(group)
 	if err != nil {

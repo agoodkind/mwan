@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/netif"
 )
@@ -145,21 +146,19 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 	}
 }
 
-// TestBuildRulesCoversBothFamilies pins the three rules the module programs:
-// internal IPv4 arriving on the internal link, the router's own IPv6 edge
-// address, and the internal IPv6 prefix.
 func TestBuildRulesCoversBothFamilies(t *testing.T) {
 	t.Parallel()
 
 	assign := balancer{Mark: 0, Modulus: 2, Slots: []uint32{1, 2}}
 	rules := buildRules(ruleInput{
-		InternalIface:  "enmwanbr0",
-		InternalNetV4:  netip.MustParsePrefix("10.250.250.0/29"),
-		InternalPrefix: netip.MustParsePrefix("3d06:bad:b01::/60"),
-		OpnsenseEdgeV6: netip.MustParseAddr("3d06:bad:b01:201::1"),
-		Mode:           hashModeRandom,
-		AssignV4:       assign,
-		AssignV6:       assign,
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.250.250.0/29")},
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+		},
+		Mode:     hashModeRandom,
+		AssignV4: assign,
+		AssignV6: assign,
 	})
 
 	want := []steerRule{
@@ -170,13 +169,7 @@ func TestBuildRulesCoversBothFamilies(t *testing.T) {
 			Assign:  assign,
 		},
 		{
-			IifName: "",
-			Source:  netip.MustParsePrefix("3d06:bad:b01:201::1/128"),
-			Mode:    hashModeRandom,
-			Assign:  assign,
-		},
-		{
-			IifName: "",
+			IifName: "enmwanbr0",
 			Source:  netip.MustParsePrefix("3d06:bad:b01::/60"),
 			Mode:    hashModeRandom,
 			Assign:  assign,
@@ -184,5 +177,87 @@ func TestBuildRulesCoversBothFamilies(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rules, want) {
 		t.Fatalf("rules mismatch\ngot:  %#v\nwant: %#v", rules, want)
+	}
+}
+
+func TestIPv6AssignmentsUseWANPrefixesAndInternalRoutes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		lan0 = "lan0"
+		lan1 = "lan1"
+	)
+	wanA := netip.MustParsePrefix("fd00:1::/48")
+	wanB := netip.MustParsePrefix("fd00:2::/48")
+	connected := netip.MustParsePrefix("2001:db8:10::/64")
+	downstream := netip.MustParsePrefix("2001:db8:c::/64")
+	members := membersForTest()
+	members[0].TranslationV6 = &config.IPv6Translation{
+		NPT: &config.NPTv6Translation{InternalPrefix: wanA},
+	}
+	members[1].TranslationV6 = &config.IPv6Translation{
+		NPT: &config.NPTv6Translation{InternalPrefix: wanB},
+	}
+
+	rules := buildRules(ruleInput{
+		InternalInterfaces: []string{lan0, lan1},
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			wanA:       {Dev: lan0},
+			connected:  {Dev: lan0},
+			downstream: {Dev: lan1, Via: "fe80::2"},
+		},
+		Mode:     hashModeRandom,
+		AssignV6: balancer{Mark: members[0].Mark},
+		Members:  members,
+	})
+	assignments := make(map[netip.Prefix][]string)
+
+	for _, rule := range rules {
+		if rule.DropIface == "" && rule.MatchMark == 0 && rule.Source.Addr().Is6() {
+			assignments[rule.Source] = append(assignments[rule.Source], rule.IifName)
+		}
+	}
+
+	want := map[netip.Prefix][]string{
+		wanA:       {lan0, lan1},
+		wanB:       {lan0, lan1},
+		connected:  {lan0},
+		downstream: {lan1},
+	}
+	if !reflect.DeepEqual(assignments, want) {
+		t.Fatalf("IPv6 assignment interfaces = %v, want %v", assignments, want)
+	}
+}
+
+func TestIPv6AssignmentsCoverInternalMultipathInterfaces(t *testing.T) {
+	t.Parallel()
+
+	source := netip.MustParsePrefix("2001:db8:c::/64")
+	rules := buildRules(ruleInput{
+		InternalInterfaces: []string{"lan0", "lan1", "lan2"},
+		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
+			source: {
+				Dev: "lan0",
+				NextHops: []netif.RouteNextHop{
+					{Dev: "lan0", Via: "fe80::1"},
+					{Dev: "lan1", Via: "fe80::2"},
+					{Dev: "wan0", Via: "fe80::3"},
+				},
+			},
+		},
+		Mode:     hashModeRandom,
+		AssignV6: balancer{Mark: 1},
+	})
+	var interfaces []string
+
+	for _, rule := range rules {
+		if rule.DropIface == "" && rule.Source == source {
+			interfaces = append(interfaces, rule.IifName)
+		}
+	}
+
+	want := []string{"lan0", "lan1"}
+	if !reflect.DeepEqual(interfaces, want) {
+		t.Fatalf("IPv6 assignment interfaces = %v, want %v", interfaces, want)
 	}
 }
