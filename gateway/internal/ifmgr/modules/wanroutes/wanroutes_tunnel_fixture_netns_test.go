@@ -148,6 +148,7 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 	fixture.module.InitBase(env, "module", moduleName)
 
 	addDummyLink(t, tunnelRouteInternal)
+	addFixtureAddress(t, tunnelRouteInternal, "198.18.0.1/29")
 	addTunnelRouteProvider(
 		t,
 		tunnelRouteUnderlay,

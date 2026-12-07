@@ -31,7 +31,8 @@ const (
 	failoverPeerIPv6           = "2001:db8:116::2/64"
 	failoverPeerIPv6Address    = "2001:db8:116::2"
 	failoverReadinessAgentPort = 50052
-	failoverReadinessGatewayV4 = "192.0.2.8/30"
+	failoverReadinessLANV4     = "192.0.2.0/29"
+	failoverReadinessLANAddrV4 = "192.0.2.1/29"
 )
 
 func TestFailoverForwardingReadinessDaemonRuntime(t *testing.T) {
@@ -102,7 +103,8 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 		networkDir,
 		"enatt0",
 		"enmwanbr0",
-		"192.0.2.0/29",
+		failoverReadinessLANV4,
+		failoverReadinessLANV4,
 		"198.51.100.2",
 		failoverPeerIPv6Address,
 		!ipv4Only,
@@ -110,6 +112,7 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 	)
 	addForwardingWANDefaults(t, "enatt0", "198.51.100.2", failoverPeerIPv6Address)
 	addForwardingWANSupportLinks(t)
+	testenv.AddCombinedAddress(t, "enmwanbr0", failoverReadinessLANAddrV4)
 	socket := filepath.Join(root, "forwarding.sock")
 	ipv6Announcement := `ipv6 = ["::/0"]`
 	if ipv4Only {
@@ -248,6 +251,7 @@ func writeForwardingWANNetwork(
 	iface string,
 	internalIface string,
 	internalNetV4 string,
+	managementNetV4 string,
 	targetV4 string,
 	targetV6 string,
 	ipv6Enabled bool,
@@ -307,6 +311,7 @@ func writeForwardingWANNetwork(
 				t.Fatal(err)
 			}
 			wan["health"] = health
+			wan["forced-dscp"] = json.RawMessage(fmt.Sprint(forwardingDSCP))
 			entry["goodkind-mwan-steering:wan"], err = json.Marshal(wan)
 			if err != nil {
 				t.Fatal(err)
@@ -360,8 +365,8 @@ func writeForwardingWANNetwork(
 			`{"management-interface":%q,"management-service":[{"protocol":"tcp","port":22},{"protocol":"tcp","port":%d,"allowed-source":[%q,%q]}],"pinned-set-v4-name":"att_pinned_v4","pinned-set-v6-name":"att_pinned_v6"}`,
 			internalIface,
 			failoverReadinessAgentPort,
-			internalNetV4,
-			failoverReadinessGatewayV4,
+			managementNetV4,
+			forwardingTransitV4,
 		),
 	)
 	interfaces["goodkind-mwan-steering:steering-group"], err = json.Marshal(steeringGroup)

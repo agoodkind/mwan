@@ -56,7 +56,7 @@ func TestInternalIPv6RoutesIncludeMultipathNextHops(t *testing.T) {
 			t.Fatalf("internal route on %s = %+v, err = %v", iface, internal[network], err)
 		}
 
-		connected, err := ListConnectedIPv6Routes(t.Context(), slog.Default(), iface)
+		connected, err := ListConnectedRoutes(t.Context(), slog.Default(), "inet6", []string{iface})
 		if _, found := connected[network]; err != nil || found {
 			t.Fatalf(
 				"multipath route appeared among directly connected routes: %v, err = %v",

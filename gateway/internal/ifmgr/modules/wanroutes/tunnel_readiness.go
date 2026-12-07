@@ -62,7 +62,7 @@ func (m *Module) tunnelPathReason(
 	switch {
 	case !m.tunnelLinkApplied(wan):
 		return reasonTunnelLinkAbsent
-	case !found || !familyReady(
+	case !found || !gatewayReady(
 		underlay,
 		current[underlay.Key()],
 		health,
@@ -123,6 +123,8 @@ func familyReason(
 		return reasonTranslationNotReady
 	case !gatewayKnown:
 		return reasonGatewayUnavailable
+	case family == familyV4 && gateways.internalV4Unavailable:
+		return reasonInternalRoutesUnavailable
 	}
 
 	return ""

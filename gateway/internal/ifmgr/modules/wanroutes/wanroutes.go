@@ -84,9 +84,10 @@ type WAN struct {
 }
 
 type gatewaySet struct {
-	V4       string
-	V6       string
-	V6Routed bool
+	V4                    string
+	V6                    string
+	V6Routed              bool
+	internalV4Unavailable bool
 }
 
 type gateways map[string]gatewaySet
@@ -270,19 +271,10 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	// Select fallback rules only after provider routes and rules have succeeded.
 	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
-	for _, rule := range rules {
-		if rule.Priority != catchAllPriority {
-			continue
-		}
-
-		if err := netif.ReconcileRules(ctx, log, []netif.DesiredRule{rule}); err != nil {
-			for _, wan := range m.cfg.WANs {
-				m.excludeRouteFamily(currentGateways, wan.TableID, rule.Family)
-			}
-
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("reconcile fallback rule: %w", err))
-		}
-	}
+	reconcileErr = errors.Join(
+		reconcileErr,
+		m.reconcileFallbackRules(ctx, log, rules, currentGateways),
+	)
 
 	rules, _ = m.desiredStateForPass(currentGateways, health, translations)
 	if err := removeDisabledRuleSlots(ctx, log, m.cfg, rules); err != nil {
@@ -344,7 +336,7 @@ func (m *Module) reconcilePolicyRoutes(
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
 
-	if err := reconcileConnectedRoutes(ctx, log, m.cfg); err != nil {
+	if err := m.reconcileConnectedRoutes(ctx, log, currentGateways); err != nil {
 		reconcileErr = errors.Join(reconcileErr, err)
 	}
 
@@ -367,29 +359,14 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 
 	m.Lock()
-	internalIface := m.cfg.InternalIface
+	internal := event.Iface == m.cfg.InternalIface
 	m.Unlock()
-	if event.Iface == internalIface && event.Family == familyV6 &&
+
+	if internal &&
 		(event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted) &&
 		((event.TableID == unix.RT_TABLE_MAIN && event.Via == "") ||
 			(event.Kind == netif.EvRouteDeleted && event.Protocol == internalConnectedProtocol)) {
-		m.requestRepair("internal IPv6 connected route changed")
-
-		return
-	}
-
-	if event.Kind == netif.EvRouteDeleted && m.ownsInternalRouteDeletion(event) {
-		log.WarnContext(
-			ctx,
-			"wan.routes: owned return route removed",
-			"family",
-			event.Family,
-			"table_id",
-			event.TableID,
-			"dest",
-			event.Dest,
-		)
-		m.requestRepair("owned return route deleted")
+		m.requestRepair("internal connected route changed")
 
 		return
 	}
@@ -431,31 +408,6 @@ func (m *Module) requestRepair(reason string) {
 	if m.Env != nil && m.Env.RequestReconcile != nil {
 		m.Env.RequestReconcile(reason)
 	}
-}
-
-func (m *Module) ownsInternalRouteDeletion(event netif.Event) bool {
-	m.Lock()
-	defer m.Unlock()
-	if event.Iface != m.cfg.InternalIface || event.Dest == defaultDestination {
-		return false
-	}
-
-	for _, wan := range m.cfg.WANs {
-		for _, desired := range appendWANInternalRoutes(nil, m.cfg, wan) {
-			protocol := desired.Protocol
-			if protocol == 0 {
-				protocol = unix.RTPROT_BOOT
-			}
-
-			if event.Family == desired.Family && event.Dest == desired.Dest &&
-				event.Via == desired.Via && event.TableID == desired.TableID &&
-				event.Metric == desired.Metric && event.Protocol == protocol {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 func (m *Module) ownsDesiredRuleDeletion(
@@ -509,7 +461,6 @@ func desiredState(
 	for _, wan := range cfg.WANs {
 		wanGateways := currentGateways[wan.Key()]
 		routes = appendWANDefaultRoutes(routes, wan, wanGateways, health, translations[wan.Key()])
-		routes = appendWANInternalRoutes(routes, cfg, wan)
 
 		rules = appendWANRules(rules, wan, wanGateways, health, translations[wan.Key()])
 	}
@@ -550,7 +501,7 @@ func appendWANDefaultRoutes(
 ) []netif.RouteSpec {
 	for _, family := range []string{familyV4, familyV6} {
 		via := ""
-		if familyReady(wan, gateways, health, translation, family) {
+		if gatewayReady(wan, gateways, health, translation, family) {
 			via = gateways.V4
 			if family == familyV6 {
 				via = gateways.V6
@@ -646,9 +597,10 @@ func (m *Module) discoverGateways(ctx context.Context, log *slog.Logger) (gatewa
 
 	for _, wan := range m.cfg.WANs {
 		wanGateways := gatewaySet{
-			V4:       "",
-			V6:       "",
-			V6Routed: wan.requiresBGP() && bgpReason(m.bgpSessionStates(wan)) == "",
+			V4:                    "",
+			V6:                    "",
+			V6Routed:              wan.requiresBGP() && bgpReason(m.bgpSessionStates(wan)) == "",
+			internalV4Unavailable: false,
 		}
 
 		for _, family := range []string{familyV4, familyV6} {

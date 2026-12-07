@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +85,7 @@ func addDummyLink(t *testing.T, iface string) {
 func buildProviderLinks(ctx context.Context, t *testing.T, module *Module) {
 	t.Helper()
 	addDummyLink(t, module.cfg.InternalIface)
+	addFixtureAddress(t, module.cfg.InternalIface, "10.250.250.1/29")
 	for _, provider := range presentProviders {
 		addDummyLink(t, provider.iface)
 		for _, address := range provider.addresses {
@@ -352,6 +354,35 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 	module.cfg.WANs = module.cfg.WANs[:2]
 	module.cfg.WANs[1].Tier = 1
 	buildProviderLinks(ctx, t, module)
+
+	assertFallbackInterfaces := func(want ...string) {
+		t.Helper()
+		rules, err := netif.ListRules(ctx, module.Log, familyV6)
+		if err != nil {
+			t.Fatalf("list IPv6 rules: %v", err)
+		}
+
+		var got []string
+		for _, rule := range rules {
+			if rule.Priority != catchAllPriority {
+				continue
+			}
+			if rule.TableID != 200 {
+				t.Errorf(
+					"IPv6 fallback rule for %s selects table %d, want 200",
+					rule.IifName,
+					rule.TableID,
+				)
+			}
+			got = append(got, rule.IifName)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("IPv6 fallback rule interfaces = %q, want %q", got, want)
+		}
+	}
+
 	if err := module.Reconcile(ctx, module.Log); err != nil {
 		t.Fatal(err)
 	}
@@ -379,10 +410,11 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 		t.Fatalf("failed IPv6 route did not select the healthy fallback: %+v", routing)
 	}
 	rules := providerRules(ctx, t, module)
-	if rules[installedRule{family: familyV6, priority: 100, tableID: 100}] ||
-		!rules[installedRule{family: familyV6, priority: catchAllPriority, tableID: 200}] {
+	if rules[installedRule{family: familyV6, priority: 100, tableID: 100}] {
 		t.Fatalf("failed IPv6 route still selected by policy rules: %+v", rules)
 	}
+	assertFallbackInterfaces(module.cfg.InternalIface)
+
 	if err := netlink.RouteDel(conflict); err != nil {
 		t.Fatal(err)
 	}
@@ -392,4 +424,5 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 	if !store.Snapshot().Routing["att"].V6Ready {
 		t.Fatal("IPv6 readiness did not recover after the conflict was removed")
 	}
+	assertFallbackInterfaces()
 }

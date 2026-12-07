@@ -13,50 +13,126 @@ import (
 // The kernel keeps connected routes in the main table.
 const internalConnectedProtocol = 148
 
-func reconcileConnectedRoutes(ctx context.Context, log *slog.Logger, cfg Config) error {
-	connected, err := netif.ListConnectedIPv6Routes(ctx, log, cfg.InternalIface)
-	if err != nil {
-		log.WarnContext(ctx, "read connected routes for WAN tables", "error", err)
+var errUncoveredInternalIPv4Network = errors.New(
+	"no directly connected route covers internal-network-v4",
+)
 
-		return fmt.Errorf("read connected routes for WAN tables: %w", err)
-	}
-
+func (m *Module) reconcileConnectedRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	current gateways,
+) error {
 	var reconcileErr error
 
-	for _, wan := range cfg.WANs {
-		if wan.TranslationV6 == nil {
-			continue
-		}
-
-		if err := reconcileConnectedTable(
+	for _, family := range []string{familyV4, familyV6} {
+		connected, readErr := netif.ListConnectedRoutes(
 			ctx,
 			log,
-			cfg.InternalIface,
-			wan.TableID,
-			connected,
-		); err != nil {
-			reconcileErr = errors.Join(
-				reconcileErr,
-				fmt.Errorf(
-					"reconcile internal IPv6 connected routes in table %d: %w",
-					wan.TableID,
-					err,
-				),
+			family,
+			[]string{m.cfg.InternalIface},
+		)
+		if readErr != nil {
+			log.WarnContext(ctx, "read internal connected routes", "family", family, "err", readErr)
+		}
+
+		var missingErr error
+		if readErr == nil && family == familyV4 {
+			connected, missingErr = selectInternalIPv4Routes(
+				ctx,
+				log,
+				[]string{m.cfg.InternalNetV4},
+				connected,
 			)
+		}
+
+		reconcileErr = errors.Join(reconcileErr, readErr, missingErr)
+
+		for _, wan := range m.cfg.WANs {
+			if !familyConfigured(wan, family) {
+				continue
+			}
+
+			var tableErr error
+			if readErr == nil {
+				tableErr = reconcileConnectedTable(ctx, log, family, wan.TableID, connected)
+				reconcileErr = errors.Join(reconcileErr, tableErr)
+			}
+
+			if family == familyV4 && (readErr != nil || missingErr != nil || tableErr != nil) {
+				gateway := current[wan.Key()]
+				gateway.internalV4Unavailable = true
+				current[wan.Key()] = gateway
+			}
 		}
 	}
 
 	return reconcileErr
 }
 
+func selectInternalIPv4Routes(
+	ctx context.Context,
+	log *slog.Logger,
+	networks []string,
+	connected map[netip.Prefix]netif.CurrentRoute,
+) (map[netip.Prefix]netif.CurrentRoute, error) {
+	internal := make(map[netip.Prefix]netif.CurrentRoute, len(networks))
+	var missingErr error
+
+	for _, network := range networks {
+		prefix, err := netip.ParsePrefix(network)
+		if err != nil {
+			log.WarnContext(ctx, "invalid internal IPv4 network", "network", network, "err", err)
+			missingErr = errors.Join(
+				missingErr,
+				fmt.Errorf("parse internal-network-v4 %q: %w", network, err),
+			)
+
+			continue
+		}
+
+		prefix = prefix.Masked()
+
+		var selected netip.Prefix
+		var route netif.CurrentRoute
+
+		for candidate, current := range connected {
+			if candidate.Bits() <= prefix.Bits() && candidate.Bits() > selected.Bits() &&
+				candidate.Contains(prefix.Addr()) {
+				selected = candidate
+				route = current
+			}
+		}
+
+		if !selected.IsValid() {
+			log.WarnContext(
+				ctx,
+				"internal IPv4 network lacks a covering connected route",
+				"network",
+				prefix,
+			)
+			missingErr = errors.Join(
+				missingErr,
+				fmt.Errorf("%w %s", errUncoveredInternalIPv4Network, prefix),
+			)
+
+			continue
+		}
+
+		route.Dest = prefix.String()
+		internal[prefix] = route
+	}
+
+	return internal, missingErr
+}
+
 func reconcileConnectedTable(
 	ctx context.Context,
 	log *slog.Logger,
-	iface string,
+	family string,
 	table int,
 	connected map[netip.Prefix]netif.CurrentRoute,
 ) error {
-	current, err := netif.ListTableRoutes(ctx, log, familyV6, table)
+	current, err := netif.ListTableRoutes(ctx, log, family, table)
 	if err != nil {
 		log.WarnContext(ctx, "read WAN routes", "table", table, "error", err)
 
@@ -67,8 +143,8 @@ func reconcileConnectedTable(
 	existing := make(map[string]netif.CurrentRoute)
 
 	for _, route := range current {
-		if route.Protocol == internalConnectedProtocol && route.Dev == iface && route.Via == "" {
-			owned[connectedRouteSpec(route, table)] = true
+		if route.Protocol == internalConnectedProtocol && route.Via == "" {
+			owned[connectedRouteSpec(route, family, table)] = true
 
 			continue
 		}
@@ -85,7 +161,7 @@ func reconcileConnectedTable(
 			continue
 		}
 
-		want := connectedRouteSpec(route, table)
+		want := connectedRouteSpec(route, family, table)
 		if owned[want] {
 			delete(owned, want)
 
@@ -106,9 +182,9 @@ func reconcileConnectedTable(
 	return reconcileErr
 }
 
-func connectedRouteSpec(route netif.CurrentRoute, tableID int) netif.RouteSpec {
+func connectedRouteSpec(route netif.CurrentRoute, family string, tableID int) netif.RouteSpec {
 	return netif.RouteSpec{
-		Family:   familyV6,
+		Family:   family,
 		Dest:     route.Dest,
 		Via:      "",
 		Dev:      route.Dev,

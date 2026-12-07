@@ -397,10 +397,9 @@ func TestDesiredStateOmitsStaticInternalRoute(t *testing.T) {
 
 	for _, wan := range cfg.WANs {
 		wantTransit := route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0)
-		if !containsRoute(got, wantTransit) {
-			t.Fatalf("missing transit route: %#v", wantTransit)
+		if containsRoute(got, wantTransit) {
+			t.Fatalf("unexpected static transit route: %#v", wantTransit)
 		}
-
 	}
 }
 
@@ -523,10 +522,6 @@ func routesForGateways(cfg Config, currentGateways gateways) []netif.RouteSpec {
 		routes = append(
 			routes,
 			route(familyV6, "default", wanGateways.V6, wan.Iface, wan.TableID, 0),
-		)
-		routes = append(
-			routes,
-			route(familyV4, cfg.InternalNetV4, "", cfg.InternalIface, wan.TableID, 0),
 		)
 	}
 

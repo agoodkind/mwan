@@ -10,52 +10,53 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ListConnectedIPv6Routes reads IPv6 routes for networks that connect
-// directly to a selected interface.
-//
-// WAN routing copies 2001:db8:10::/64 into provider tables. A route
-// through fe80::2 stays in Linux's main table.
-//
-//	2001:db8:10::/64 dev lan0
-//	2001:db8:c::/64 via fe80::2 dev lan0
-func ListConnectedIPv6Routes(
-	ctx context.Context,
-	log *slog.Logger,
-	iface string,
-) (map[netip.Prefix]CurrentRoute, error) {
-	return listIPv6Routes(ctx, log, iface, true)
-}
-
-// ListInternalIPv6Routes reads routes to networks on an internal link
+// ListInternalIPv6Routes reads IPv6 routes for networks on an internal link
 // or behind a router on that link. It skips default and link-local routes.
 //
-// Mwan classifies packets from 2001:db8:10::2 on lan0 and from
-// 2001:db8:c::2 behind fe80::2 using these two routes.
+// If Linux's main table routes 2001:db8:c::/64 via fe80::2 on toroute,
+// mwan can mark packets from 2001:db8:c::2 before forwarding them over
+// a WAN.
 //
-//	2001:db8:10::/64 dev lan0
-//	2001:db8:c::/64 via fe80::2 dev lan0
+//	2001:db8:c::/64 via fe80::2 dev toroute
 func ListInternalIPv6Routes(
 	ctx context.Context,
 	log *slog.Logger,
 	iface string,
 ) (map[netip.Prefix]CurrentRoute, error) {
-	return listIPv6Routes(ctx, log, iface, false)
+	return listInternalRoutes(ctx, log, "inet6", []string{iface}, false)
 }
 
-func listIPv6Routes(
+// ListConnectedRoutes reads routes to networks that connect directly to
+// selected interfaces. It skips default and link-local routes.
+//
+// If lan0 has 192.0.2.1/29, WAN routing can copy its connected route for
+// 192.0.2.0/29 into provider tables.
+//
+//	192.0.2.0/29 dev lan0 scope link
+func ListConnectedRoutes(
 	ctx context.Context,
 	log *slog.Logger,
-	iface string,
+	family string,
+	interfaces []string,
+) (map[netip.Prefix]CurrentRoute, error) {
+	return listInternalRoutes(ctx, log, family, interfaces, true)
+}
+
+func listInternalRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	family string,
+	interfaces []string,
 	onLinkOnly bool,
 ) (map[netip.Prefix]CurrentRoute, error) {
-	main, err := ListTableRoutes(ctx, log, "inet6", unix.RT_TABLE_MAIN)
+	main, err := ListTableRoutes(ctx, log, family, unix.RT_TABLE_MAIN)
 	if err != nil {
-		log.WarnContext(ctx, "list internal IPv6 routes", "error", err, "interface", iface)
+		log.WarnContext(ctx, "list internal routes", "error", err, "interfaces", interfaces)
 
-		return nil, fmt.Errorf("list internal IPv6 routes: %w", err)
+		return nil, fmt.Errorf("list internal routes: %w", err)
 	}
 
-	connected := make(map[netip.Prefix]CurrentRoute)
+	routes := make(map[netip.Prefix]CurrentRoute)
 
 	for _, route := range main {
 		if route.Type != unix.RTN_UNICAST {
@@ -63,19 +64,19 @@ func listIPv6Routes(
 		}
 
 		if len(route.NextHops) > 1 {
-			hop := slices.IndexFunc(
+			firstInternal := slices.IndexFunc(
 				route.NextHops,
 				func(hop RouteNextHop) bool {
-					return hop.Dev == iface
+					return slices.Contains(interfaces, hop.Dev)
 				},
 			)
-			if onLinkOnly || hop < 0 {
+			if onLinkOnly || firstInternal < 0 {
 				continue
 			}
 
-			route.Dev = iface
-			route.Via = route.NextHops[hop].Via
-		} else if route.Dev != iface || (onLinkOnly && route.Via != "") {
+			route.Dev = route.NextHops[firstInternal].Dev
+			route.Via = route.NextHops[firstInternal].Via
+		} else if !slices.Contains(interfaces, route.Dev) || (onLinkOnly && route.Via != "") {
 			continue
 		}
 
@@ -84,10 +85,10 @@ func listIPv6Routes(
 			continue
 		}
 
-		if previous, known := connected[prefix]; !known || route.Metric < previous.Metric {
-			connected[prefix] = route
+		if previous, known := routes[prefix]; !known || route.Metric < previous.Metric {
+			routes[prefix] = route
 		}
 	}
 
-	return connected, nil
+	return routes, nil
 }
