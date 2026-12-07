@@ -53,7 +53,7 @@ type baselineDocument struct {
 		} `json:"interface"`
 		SteeringGroup struct {
 			Routes struct {
-				InternalIface string `json:"internal-iface"`
+				InternalInterfaces []string `json:"internal-interface"`
 			} `json:"routes"`
 			Firewall *baselineFirewallWire `json:"firewall"`
 		} `json:"goodkind-mwan-steering:steering-group"`
@@ -109,7 +109,12 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 		}
 	}
 
-	baseline, err := buildBaseline(group.Firewall, group.Routes.InternalIface, declared, providers)
+	baseline, err := buildBaseline(
+		group.Firewall,
+		group.Routes.InternalInterfaces,
+		declared,
+		providers,
+	)
 	if err != nil {
 		slog.Error("networkjson: firewall baseline rejected", "path", path, "err", err)
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -120,7 +125,7 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 
 func buildBaseline(
 	wire *baselineFirewallWire,
-	internalInterface string,
+	internalInterfaces []string,
 	declared []string,
 	providers []baselineProvider,
 ) (firewall.BaselineConfig, error) {
@@ -136,7 +141,7 @@ func buildBaseline(
 	baseline := firewall.BaselineConfig{
 		ManagementInterface: wire.ManagementInterface,
 		ManagementServices:  services,
-		InternalInterface:   internalInterface,
+		InternalInterfaces:  internalInterfaces,
 		ProviderInterfaces:  nil,
 		LocalPermits:        nil,
 	}
@@ -165,13 +170,15 @@ func buildBaseline(
 		)
 	}
 
-	for _, family := range []firewall.Family{firewall.IPv4, firewall.IPv6} {
-		baseline.LocalPermits = append(
-			baseline.LocalPermits,
-			newPermit(baseline.InternalInterface, family, "tcp", 0, 179),
-			newPermit(baseline.InternalInterface, family, "udp", 0, 3784),
-			newPermit(baseline.InternalInterface, family, "udp", 0, 3785),
-		)
+	for _, iface := range internalInterfaces {
+		for _, family := range []firewall.Family{firewall.IPv4, firewall.IPv6} {
+			baseline.LocalPermits = append(
+				baseline.LocalPermits,
+				newPermit(iface, family, "tcp", 0, 179),
+				newPermit(iface, family, "udp", 0, 3784),
+				newPermit(iface, family, "udp", 0, 3785),
+			)
+		}
 	}
 
 	if err := baseline.Validate(); err != nil {
@@ -188,7 +195,17 @@ func buildBaseline(
 		known[name] = true
 	}
 
-	if !known[baseline.ManagementInterface] || !known[baseline.InternalInterface] {
+	for _, iface := range internalInterfaces {
+		if !known[iface] {
+			return firewall.BaselineConfig{}, fmt.Errorf(
+				"internal interface %q %w",
+				iface,
+				errUndeclaredInterface,
+			)
+		}
+	}
+
+	if !known[baseline.ManagementInterface] {
 		return firewall.BaselineConfig{}, fmt.Errorf(
 			"firewall management or internal interface is not declared",
 		)
@@ -293,7 +310,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 	baseline, err := buildBaseline(
 		baselineWire,
-		group.Routes.InternalIface,
+		group.Routes.InternalInterfaces,
 		declared,
 		providerInterfaces,
 	)
@@ -301,23 +318,20 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		return none, err
 	}
 
-	network, err := netip.ParsePrefix(group.Routes.InternalNetV4)
-	if err != nil {
-		slog.Warn(
-			"networkjson: firewall internal network invalid",
-			"value",
-			group.Routes.InternalNetV4,
-			"err",
-			err,
-		)
+	var cfg firewall.Config
 
-		return none, fmt.Errorf("firewall internal-net-v4: %w", err)
+	cfg.Enabled = true
+	cfg.InternalInterfaces = baseline.InternalInterfaces
+
+	for _, raw := range group.Routes.InternalNetworksV4 {
+		network, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return none, fmt.Errorf("firewall internal-network-v4 %q: %w", raw, err)
+		}
+
+		cfg.InternalNetworksIPv4 = append(cfg.InternalNetworksIPv4, network)
 	}
 
-	var cfg firewall.Config
-	cfg.Enabled = true
-	cfg.InternalInterface = baseline.InternalInterface
-	cfg.InternalNetworkIPv4 = network
 	cfg.ManagementInterface = baseline.ManagementInterface
 	cfg.ManagementServices = baseline.ManagementServices
 	cfg.LocalPermits = baseline.LocalPermits
@@ -411,15 +425,7 @@ func populateFirewallProviders(
 		}
 
 		cfg.Providers = append(cfg.Providers, provider)
-		cfg.Paths = append(
-			cfg.Paths,
-			firewall.ForwardingPath{
-				InternalInterface: cfg.InternalInterface,
-				ExternalInterface: wan.Iface,
-				IPv4:              tunnel == nil,
-				IPv6:              true,
-			},
-		)
+		appendForwardingPaths(cfg, wan.Iface, tunnel == nil)
 
 		if tunnel != nil {
 			cfg.LocalPermits = append(cfg.LocalPermits, tunnelPermit(tunnel))
@@ -439,6 +445,20 @@ func populateFirewallProviders(
 	}
 
 	return nil
+}
+
+func appendForwardingPaths(cfg *firewall.Config, provider string, ipv4 bool) {
+	for _, iface := range cfg.InternalInterfaces {
+		cfg.Paths = append(
+			cfg.Paths,
+			firewall.ForwardingPath{
+				InternalInterface: iface,
+				ExternalInterface: provider,
+				IPv4:              ipv4,
+				IPv6:              true,
+			},
+		)
+	}
 }
 
 func tunnelLinks(connections []interfaceintent.Connection) map[string]*interfaceintent.Tunnel {

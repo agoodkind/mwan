@@ -127,9 +127,19 @@ func (m *Module) verifyAddressRelease(
 		return err
 	}
 
-	internal, err := netlink.LinkByName(m.cfg.InternalIface)
-	if err != nil {
-		return fmt.Errorf("inspect NPT internal link before edge release: %w", err)
+	indices := []int{record.InterfaceIndex}
+
+	for _, iface := range m.cfg.InternalInterfaces {
+		internal, err := netlink.LinkByName(iface)
+		if err != nil {
+			return fmt.Errorf(
+				"inspect NPT internal interface %s before edge release: %w",
+				iface,
+				err,
+			)
+		}
+
+		indices = append(indices, internal.Attrs().Index)
 	}
 
 	reader, ok := m.translator.(interface {
@@ -139,11 +149,7 @@ func (m *Module) verifyAddressRelease(
 		return errEdgeReleaseUnsupported
 	}
 
-	if err := reader.VerifyAddressRelease(
-		[]int{record.InterfaceIndex, internal.Attrs().Index},
-		record.Prefix.Addr(),
-		policies,
-	); err != nil {
+	if err := reader.VerifyAddressRelease(indices, record.Prefix.Addr(), policies); err != nil {
 		log.WarnContext(
 			ctx,
 			"verify NPT policies before release",

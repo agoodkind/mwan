@@ -29,6 +29,7 @@ type fakeModule struct {
 	initCount int32
 	reconcile int32
 	kernelEv  int32
+	dhcpEv    int32
 	alertEv   int32
 	traceSeen int32
 	mu        sync.Mutex

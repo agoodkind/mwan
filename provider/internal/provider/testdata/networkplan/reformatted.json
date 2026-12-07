@@ -34,8 +34,8 @@
 				"management-interface": "enmgmt0"
 			},
 			"routes": {
-				"internal-net-v4": "192.0.2.0/29",
-				"internal-iface": "enmwanbr0"
+				"internal-network-v4": ["192.0.2.0/29"],
+				"internal-interface": ["enmwanbr0"]
 			},
 			"reserved-tables": [
 				400

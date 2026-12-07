@@ -24,12 +24,12 @@ func TestReconcileRepairsDeletedRulesAndRetriesFailedRefresh(t *testing.T) {
 	enterFirewallTestNamespace(t)
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   "lan0",
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: "mgmt0",
-		ManagementServices:  []firewall.Service{{Protocol: "tcp", Port: 22}},
-		KnownInterfaces:     []string{"lan0", "mgmt0", "wan0"},
+		Enabled:              true,
+		InternalInterfaces:   []string{"lan0"},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  "mgmt0",
+		ManagementServices:   []firewall.Service{{Protocol: "tcp", Port: 22}},
+		KnownInterfaces:      []string{"lan0", "mgmt0", "wan0"},
 		Paths: []firewall.ForwardingPath{
 			{InternalInterface: "lan0", ExternalInterface: "wan0", IPv4: true, IPv6: true},
 		},
@@ -112,12 +112,12 @@ func TestReconcileRequestsNoRefreshWithoutPinnedProvider(t *testing.T) {
 	enterFirewallTestNamespace(t)
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   "lan0",
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: "mgmt0",
-		ManagementServices:  []firewall.Service{{Protocol: "tcp", Port: 22}},
-		KnownInterfaces:     []string{"lan0", "mgmt0", "wan0"},
+		Enabled:              true,
+		InternalInterfaces:   []string{"lan0"},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  "mgmt0",
+		ManagementServices:   []firewall.Service{{Protocol: "tcp", Port: 22}},
+		KnownInterfaces:      []string{"lan0", "mgmt0", "wan0"},
 		Paths: []firewall.ForwardingPath{
 			{InternalInterface: "lan0", ExternalInterface: "wan0", IPv4: true, IPv6: true},
 		},

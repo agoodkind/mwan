@@ -45,9 +45,9 @@ func (w WAN) expectsDelegation() bool {
 
 // Config supplies WAN translation policies and the internal interface.
 type Config struct {
-	InternalIface string
-	InternalNetV4 string
-	WANs          []WAN
+	InternalInterfaces []string
+	InternalNetworksV4 []string
+	WANs               []WAN
 }
 
 // ModuleConfigName returns the registry key for this module's config block.
@@ -160,8 +160,8 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 			log *slog.Logger,
 			pairs map[string]nptpolicy.PrefixPair,
 		) ([]bpf.InterfacePolicy, error) {
-			policies, _, _, err := m.interfacePolicies(ctx, log, pairs)
-			return policies, err
+			plan, err := m.interfacePolicies(ctx, log, pairs)
+			return plan.policies, err
 		}
 	}
 
@@ -222,6 +222,10 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	plan, reconcileErr := m.selectTranslation(ctx, log)
 	m.pdMissing = plan.missing
+	translation, policyErr := m.interfacePolicies(ctx, log, plan.pairs)
+	if policyErr != nil && translation.policies == nil {
+		return errors.Join(reconcileErr, policyErr)
+	}
 
 	changed, finish, guardErr := m.beginPolicyChange(ctx, log, plan.pairs)
 	if guardErr != nil {
@@ -249,7 +253,13 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	m.activeRules = plan.rules
 
-	bpfReady, nativeReady, desiredPolicies, policyErr := m.reconcileTranslator(ctx, log, plan.pairs)
+	bpfReady, nativeReady, desiredPolicies, policyErr := m.reconcileTranslator(
+		ctx,
+		log,
+		plan.pairs,
+		translation,
+		policyErr,
+	)
 	reconcileErr = errors.Join(reconcileErr, policyErr)
 	if err := m.releaseObsoleteEdges(
 		ctx,
@@ -442,40 +452,36 @@ func addPendingExceptions(
 	return pair, nil
 }
 
+type translatorPlan struct {
+	policies        []bpf.InterfacePolicy
+	wanIndices      map[string]int
+	internalIndices []int
+}
+
 func (m *Module) interfacePolicies(
 	ctx context.Context,
 	log *slog.Logger,
 	pairs map[string]nptpolicy.PrefixPair,
-) ([]bpf.InterfacePolicy, map[string]int, int, error) {
-	indices := make(map[string]int, len(pairs))
-	if len(pairs) == 0 {
-		return nil, indices, 0, nil
+) (translatorPlan, error) {
+	var plan translatorPlan
+	if len(pairs) == 0 && len(m.activePairs) == 0 {
+		return plan, nil
 	}
 
-	internal, err := netlink.LinkByName(m.cfg.InternalIface)
-	if err != nil {
-		log.ErrorContext(
-			ctx,
-			"npt: read internal interface",
-			"iface",
-			m.cfg.InternalIface,
-			"err",
-			err,
-		)
+	var internalPairs []nptpolicy.PrefixPair
 
-		return nil, indices, 0, fmt.Errorf(
-			"npt: internal interface %s: %w",
-			m.cfg.InternalIface,
-			err,
-		)
+	for _, iface := range m.cfg.InternalInterfaces {
+		link, err := netlink.LinkByName(iface)
+		if err != nil {
+			log.ErrorContext(ctx, "read NPT internal interface", "iface", iface, "err", err)
+			return plan, fmt.Errorf("read NPT internal interface %s: %w", iface, err)
+		}
+
+		plan.internalIndices = append(plan.internalIndices, link.Attrs().Index)
 	}
 
-	internalPolicy := bpf.InterfacePolicy{
-		IfIndex:  internal.Attrs().Index,
-		Internal: true,
-		Pairs:    nil,
-	}
-	policies := make([]bpf.InterfacePolicy, 0, len(pairs)+1)
+	plan.policies = make([]bpf.InterfacePolicy, 0, len(pairs)+len(plan.internalIndices))
+	plan.wanIndices = make(map[string]int, len(pairs))
 	identities := make(map[uint16]string, len(pairs))
 
 	var failures error
@@ -507,23 +513,26 @@ func (m *Module) interfacePolicies(
 			continue
 		}
 
-		indices[wan.Key()] = link.Attrs().Index
-		policies = append(
-			policies,
+		plan.wanIndices[wan.Key()] = link.Attrs().Index
+		plan.policies = append(
+			plan.policies,
 			bpf.InterfacePolicy{
 				IfIndex:  link.Attrs().Index,
 				Internal: false,
 				Pairs:    []nptpolicy.PrefixPair{pair},
 			},
 		)
-		internalPolicy.Pairs = append(internalPolicy.Pairs, pair)
+		internalPairs = append(internalPairs, pair)
 	}
 
-	if len(internalPolicy.Pairs) != 0 {
-		policies = append(policies, internalPolicy)
+	for _, index := range plan.internalIndices {
+		plan.policies = append(
+			plan.policies,
+			bpf.InterfacePolicy{IfIndex: index, Internal: true, Pairs: internalPairs},
+		)
 	}
 
-	return policies, indices, internal.Attrs().Index, failures
+	return plan, failures
 }
 
 type wanDesired struct {
@@ -710,7 +719,14 @@ func (m *Module) handleNATApplyFailure(
 	pairs map[string]nptpolicy.PrefixPair,
 	applyErr error,
 ) error {
-	_, nativeReady, _, policyErr := m.reconcileTranslator(ctx, log, m.activePairs)
+	translation, policyErr := m.interfacePolicies(ctx, log, m.activePairs)
+	_, nativeReady, _, policyErr := m.reconcileTranslator(
+		ctx,
+		log,
+		m.activePairs,
+		translation,
+		policyErr,
+	)
 	readErr := m.publishLiveState(ctx, log, delegated, desired, false, nil, nativeReady, pairs)
 	if recoveryErr := errors.Join(policyErr, readErr); recoveryErr != nil {
 		log.WarnContext(ctx, "IPv6 translation recovery verification failed", "err", recoveryErr)
@@ -740,7 +756,11 @@ func isAddrEvent(event netif.Event) bool {
 func watchedIfaces(cfg Config) []string {
 	seen := make(map[string]bool, len(cfg.WANs))
 
-	ifaces := make([]string, 0, len(cfg.WANs))
+	ifaces := slices.Clone(cfg.InternalInterfaces)
+	for _, iface := range ifaces {
+		seen[iface] = true
+	}
+
 	for _, wan := range cfg.WANs {
 		if wan.Iface == "" || seen[wan.Iface] {
 			continue
@@ -756,10 +776,11 @@ func watchedIfaces(cfg Config) []string {
 // New is the Constructor registered with ifmgr.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
-		InternalIface: "",
-		InternalNetV4: "",
-		WANs:          nil,
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		WANs:               nil,
 	}
+
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {

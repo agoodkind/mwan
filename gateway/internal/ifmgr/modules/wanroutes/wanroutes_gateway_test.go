@@ -84,8 +84,8 @@ func addDummyLink(t *testing.T, iface string) {
 // provider configurations require.
 func buildProviderLinks(ctx context.Context, t *testing.T, module *Module) {
 	t.Helper()
-	addDummyLink(t, module.cfg.InternalIface)
-	addFixtureAddress(t, module.cfg.InternalIface, "10.250.250.1/29")
+	addDummyLink(t, module.cfg.InternalInterfaces[0])
+	addFixtureAddress(t, module.cfg.InternalInterfaces[0], "10.250.250.1/29")
 	for _, provider := range presentProviders {
 		addDummyLink(t, provider.iface)
 		for _, address := range provider.addresses {
@@ -353,7 +353,12 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 	module := newNamespaceModule(t, store)
 	module.cfg.WANs = module.cfg.WANs[:2]
 	module.cfg.WANs[1].Tier = 1
+
+	const secondInternal = "vmbr251"
+	firstInternal := module.cfg.InternalInterfaces[0]
+	module.cfg.InternalInterfaces = append(module.cfg.InternalInterfaces, secondInternal)
 	buildProviderLinks(ctx, t, module)
+	addDummyLink(t, secondInternal)
 
 	assertFallbackInterfaces := func(want ...string) {
 		t.Helper()
@@ -413,7 +418,17 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 	if rules[installedRule{family: familyV6, priority: 100, tableID: 100}] {
 		t.Fatalf("failed IPv6 route still selected by policy rules: %+v", rules)
 	}
-	assertFallbackInterfaces(module.cfg.InternalIface)
+	assertFallbackInterfaces(firstInternal, secondInternal)
+
+	module.cfg.InternalInterfaces = module.cfg.InternalInterfaces[:1]
+	if err := module.Reconcile(ctx, module.Log); err == nil ||
+		!strings.Contains(err.Error(), "default route differs") {
+		t.Fatalf(
+			"Reconcile after removing an internal interface = %v, want conflicting default verification error",
+			err,
+		)
+	}
+	assertFallbackInterfaces(firstInternal)
 
 	if err := netlink.RouteDel(conflict); err != nil {
 		t.Fatal(err)

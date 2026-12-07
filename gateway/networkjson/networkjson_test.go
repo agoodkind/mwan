@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,8 +122,8 @@ const validDocument = `{
       "hash-mode": "source",
       "reserved-tables": [400],
       "routes": {
-        "internal-iface": "enmwanbr0",
-        "internal-net-v4": "192.0.2.0/29"
+        "internal-interface": ["enmwanbr0"],
+        "internal-network-v4": ["192.0.2.0/29"]
       },
       "health": { "probe-timeout": 2000 }
     }
@@ -251,7 +252,7 @@ func TestLoadValidFile(t *testing.T) {
 		t.Fatalf("probe timeout = %d, want 2000", got)
 	}
 
-	if got := loaded.InternalIface; got != "enmwanbr0" {
+	if got := loaded.InternalInterfaces[0]; got != "enmwanbr0" {
 		t.Fatalf("internal iface = %q, want enmwanbr0", got)
 	}
 
@@ -1746,12 +1747,14 @@ func TestLoadAcceptsHandAuthoredDelegationMetadata(t *testing.T) {
 
 func TestLoadBaselineKeepsProtectiveInputsIndependentOfProviderValidation(t *testing.T) {
 	t.Parallel()
+
 	raw, err := os.ReadFile("../yang/instances/network-min.json")
 	if err != nil {
 		t.Fatalf("read network instance: %v", err)
 	}
 
 	body := strings.Replace(string(raw), `"table-id": 200`, `"table-id": "invalid"`, 1)
+
 	body = strings.Replace(
 		body,
 		`"pinned-source-port": 51820`,
@@ -1768,7 +1771,7 @@ func TestLoadBaselineKeepsProtectiveInputsIndependentOfProviderValidation(t *tes
 	}
 
 	if baseline == nil || baseline.ManagementInterface != "enmgmt0" ||
-		baseline.InternalInterface != "enmwanbr0" {
+		!slices.Equal(baseline.InternalInterfaces, []string{"enmwanbr0"}) {
 		t.Fatalf("baseline = %+v", baseline)
 	}
 

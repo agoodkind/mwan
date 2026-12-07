@@ -106,9 +106,8 @@ type ProbeSettings struct {
 // GroupSettings stores network values shared by all providers.
 type GroupSettings struct {
 	// ReservedTables lists routing tables that providers cannot use.
-	ReservedTables []uint32
-	// InternalNetV4 is the internal IPv4 network routed through every member.
-	InternalNetV4 netip.Prefix
+	ReservedTables     []uint32
+	InternalNetworksV4 []netip.Prefix
 	// ProbeTimeoutMillis limits one probe attempt. Zero omits the model leaf.
 	ProbeTimeoutMillis uint32
 }
@@ -119,9 +118,7 @@ type Gateway struct {
 	PinnedConnectionID string
 	ConnectionIDs      map[string]connectionid.ID
 	Connections        []interfaceintent.Connection
-	// InternalIface connects the gateway to the router. The model enables both
-	// address families on this interface.
-	InternalIface string
+	InternalInterfaces []string
 	// HashMode selects a provider for each new connection in the active tier.
 	// An empty value omits the leaf.
 	HashMode string
@@ -748,6 +745,7 @@ func freeFormItems(base string, files []interfaceintent.UnitFile) []Item {
 // Zero values omit optional leaves.
 func steeringGroupItems(g Gateway) []Item {
 	group := g.Group
+
 	items := make([]Item, 0, itemsForGroup+len(group.ReservedTables))
 	if g.HashMode != "" {
 		items = append(items, Item{Path: steeringGroupPath + "/hash-mode", Value: g.HashMode})
@@ -761,12 +759,13 @@ func steeringGroupItems(g Gateway) []Item {
 	}
 
 	routes := steeringGroupPath + "/routes"
-	items = append(items, Item{Path: routes + "/internal-iface", Value: g.InternalIface})
-	if group.InternalNetV4.IsValid() {
-		items = append(
-			items,
-			Item{Path: routes + "/internal-net-v4", Value: group.InternalNetV4.String()},
-		)
+
+	for _, iface := range g.InternalInterfaces {
+		items = append(items, Item{Path: routes + "/internal-interface", Value: iface})
+	}
+
+	for _, network := range group.InternalNetworksV4 {
+		items = append(items, Item{Path: routes + "/internal-network-v4", Value: network.String()})
 	}
 
 	if group.ProbeTimeoutMillis != 0 {
@@ -801,8 +800,14 @@ func invalid(reason string) error {
 
 // validate rejects gateway values that the model cannot express.
 func validate(g Gateway) error {
-	if err := validateKey("internal link", g.InternalIface); err != nil {
-		return err
+	if len(g.InternalInterfaces) == 0 {
+		return invalid("internal-interface is required")
+	}
+
+	for _, iface := range g.InternalInterfaces {
+		if err := validateKey("internal link", iface); err != nil {
+			return err
+		}
 	}
 
 	if err := validateFirewall(g); err != nil {
@@ -945,8 +950,10 @@ func validateProbe(name string, probe *ProbeSettings) error {
 
 // validateGroup rejects values outside their configured address families.
 func validateGroup(group GroupSettings) error {
-	if group.InternalNetV4.IsValid() && !group.InternalNetV4.Addr().Is4() {
-		return invalid(fmt.Sprintf("internal IPv4 network %q is not IPv4", group.InternalNetV4))
+	for _, network := range group.InternalNetworksV4 {
+		if !network.IsValid() || !network.Addr().Is4() {
+			return invalid(fmt.Sprintf("internal IPv4 network %q is not IPv4", network))
+		}
 	}
 
 	return nil

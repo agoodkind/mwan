@@ -337,7 +337,7 @@ func (m *Module) reconcileFallbackRules(
 	var reconcileErr error
 
 	for _, family := range []string{familyV4, familyV6} {
-		var desired []netif.DesiredRule
+		desired := make([]netif.DesiredRule, 0, len(m.cfg.InternalInterfaces))
 
 		for _, rule := range rules {
 			if rule.Priority == catchAllPriority && rule.Family == family {

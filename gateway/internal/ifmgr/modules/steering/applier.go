@@ -202,7 +202,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 		}
 
 		target := chain
-		if rule.DropIface != "" {
+		if rule.DropIface != "" || rule.ReturnTraffic != 0 {
 			target = guard
 		}
 

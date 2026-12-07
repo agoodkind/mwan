@@ -25,12 +25,7 @@ func (m *Module) reconcileConnectedRoutes(
 	var reconcileErr error
 
 	for _, family := range []string{familyV4, familyV6} {
-		connected, readErr := netif.ListConnectedRoutes(
-			ctx,
-			log,
-			family,
-			[]string{m.cfg.InternalIface},
-		)
+		connected, readErr := netif.ListConnectedRoutes(ctx, log, family, m.cfg.InternalInterfaces)
 		if readErr != nil {
 			log.WarnContext(ctx, "read internal connected routes", "family", family, "err", readErr)
 		}
@@ -40,7 +35,7 @@ func (m *Module) reconcileConnectedRoutes(
 			connected, missingErr = selectInternalIPv4Routes(
 				ctx,
 				log,
-				[]string{m.cfg.InternalNetV4},
+				m.cfg.InternalNetworksV4,
 				connected,
 			)
 		}

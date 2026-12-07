@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"goodkind.io/mwan/gateway/connectionid"
@@ -32,7 +33,7 @@ var (
 func compileConnections(
 	entries []ifaceEntry,
 	ids map[string]connectionid.ID,
-	internal string,
+	interfaces []string,
 	firewall *firewallWire,
 ) ([]interfaceintent.Connection, []Rejection, error) {
 	connections := make([]interfaceintent.Connection, 0, len(entries))
@@ -44,16 +45,22 @@ func compileConnections(
 		declared[entry.Name] = true
 	}
 
-	if internal != "" && !declared[internal] {
-		slog.Error(
-			"networkjson: internal interface is missing from declarations",
-			"interface",
-			internal,
-			"err",
-			errUndeclaredInterface,
-		)
+	for _, internal := range interfaces {
+		if !declared[internal] {
+			slog.Error(
+				"networkjson: internal interface is missing from declarations",
+				"interface",
+				internal,
+				"err",
+				errUndeclaredInterface,
+			)
 
-		return nil, nil, fmt.Errorf("internal interface %s %w", internal, errUndeclaredInterface)
+			return nil, nil, fmt.Errorf(
+				"internal interface %s %w",
+				internal,
+				errUndeclaredInterface,
+			)
+		}
 	}
 
 	if firewall != nil && firewall.ManagementInterface != "" &&
@@ -85,7 +92,7 @@ func compileConnections(
 			continue
 		}
 
-		if entry.Name == internal {
+		if slices.Contains(interfaces, entry.Name) {
 			connection.Roles |= interfaceintent.RoleInternal
 		}
 
@@ -99,7 +106,7 @@ func compileConnections(
 	if err := validateConnectionDependencies(
 		connections,
 		declared,
-		internal,
+		interfaces,
 		firewall,
 	); err != nil {
 		return nil, nil, err
@@ -111,7 +118,7 @@ func compileConnections(
 func validateConnectionDependencies(
 	connections []interfaceintent.Connection,
 	declared map[string]bool,
-	internal string,
+	interfaces []string,
 	firewall *firewallWire,
 ) error {
 	indexes := make(map[string]int, len(connections))
@@ -123,7 +130,7 @@ func validateConnectionDependencies(
 		return err
 	}
 
-	if err := validateRequiredRoles(indexes, internal, firewall); err != nil {
+	if err := validateRequiredRoles(indexes, interfaces, firewall); err != nil {
 		return err
 	}
 
@@ -228,17 +235,23 @@ func validateNetworkdVLANParents(
 	return nil
 }
 
-func validateRequiredRoles(indexes map[string]int, internal string, firewall *firewallWire) error {
-	if _, ok := indexes[internal]; !ok {
-		slog.Error(
-			"networkjson: internal interface failed validation",
-			"interface",
-			internal,
-			"err",
-			errRejectedInterface,
-		)
+func validateRequiredRoles(
+	indexes map[string]int,
+	interfaces []string,
+	firewall *firewallWire,
+) error {
+	for _, internal := range interfaces {
+		if _, ok := indexes[internal]; !ok {
+			slog.Error(
+				"networkjson: internal interface failed validation",
+				"interface",
+				internal,
+				"err",
+				errRejectedInterface,
+			)
 
-		return fmt.Errorf("internal interface %s %w", internal, errRejectedInterface)
+			return fmt.Errorf("internal interface %s %w", internal, errRejectedInterface)
+		}
 	}
 
 	if firewall != nil && firewall.ManagementInterface != "" {

@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-07 {
+    description "Support multiple internal interfaces and IPv4 networks.";
+  }
+
   revision 2026-12-06 {
     description "Derive IPv6 steering sources from WAN prefixes and internal routes.";
   }
@@ -1473,19 +1477,16 @@ module goodkind-mwan-steering {
       }
       container routes {
         description
-          "The internal side every member's routing table must
-           reach.";
-        leaf internal-iface {
+          "Each provider table includes routes for the internal networks.";
+        leaf-list internal-interface {
           type string;
-          description
-            "The link that faces the internal network.";
+          description "Gateway interfaces on internal networks, such as lan0.";
         }
-        leaf internal-net-v4 {
+        leaf-list internal-network-v4 {
           type inet:ipv4-prefix;
           description
-            "The internal IPv4 network, routed into every member's
-             table so the internal side stays reachable whichever
-             member carries traffic.";
+            "Mwan adds an internal IPv4 route to each provider table
+             for every listed network.";
         }
       }
       container firewall {

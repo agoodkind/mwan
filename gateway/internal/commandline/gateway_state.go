@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/netip"
 	"slices"
-	"strings"
 
 	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
 	"goodkind.io/mwan/gateway/internal/config"
@@ -306,12 +305,14 @@ func debugSimulationInputs(
 	}
 
 	rawPrefix := ""
-	if cfg.IfMgr.Modules.WAN != nil && cfg.IfMgr.Modules.WAN.Routes != nil {
-		rawPrefix = strings.TrimSpace(cfg.IfMgr.Modules.WAN.Routes.InternalNetV4)
+	if cfg.IfMgr.Modules.WAN != nil && cfg.IfMgr.Modules.WAN.Routes != nil && len(
+		cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4,
+	) != 0 {
+		rawPrefix = cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4[0]
 	}
 
 	if rawPrefix == "" {
-		return debugTargetV4, "", "ifmgr.modules.wan.routes.internal_net_v4", false, nil
+		return debugTargetV4, "", "steering-group/routes/internal-network-v4", false, nil
 	}
 
 	source, err := debugIPv4Source(logger, rawPrefix)
@@ -319,7 +320,7 @@ func debugSimulationInputs(
 		return "", "", "", false, err
 	}
 
-	return debugTargetV4, source, "ifmgr.modules.wan.routes.internal_net_v4", true, nil
+	return debugTargetV4, source, "steering-group/routes/internal-network-v4", true, nil
 }
 
 func runDebugInspection(

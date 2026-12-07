@@ -45,9 +45,9 @@ func testGateway(members ...Member) Gateway {
 	internal.IPv6 = &interfaceintent.IPv6{Family: interfaceintent.Family{Enabled: new(true)}}
 
 	gateway := Gateway{
-		InternalIface: internal.Name,
-		Members:       members,
-		Connections:   []interfaceintent.Connection{internal},
+		InternalInterfaces: []string{internal.Name},
+		Members:            members,
+		Connections:        []interfaceintent.Connection{internal},
 	}
 	for _, member := range members {
 		gateway.Connections = append(gateway.Connections, testConnection(member.Iface))
@@ -280,12 +280,14 @@ func TestConfigItems_PublishesExactlyTheSettingsADisabledProbeHolds(t *testing.T
 // under the steering group.
 func TestConfigItems_PublishesOnlyWhatAnUnconfiguredGatewayHolds(t *testing.T) {
 	t.Parallel()
+
 	items, err := ConfigItems(testGateway(testMember("att", "enatt0")))
 	if err != nil {
 		t.Fatalf("ConfigItems: %v", err)
 	}
 
 	const attLink = "/ietf-interfaces:interfaces/interface[name='enatt0']"
+
 	want := []Item{
 		{
 			Path:  "/ietf-interfaces:interfaces/interface[name='eninternal0']/type",
@@ -315,7 +317,7 @@ func TestConfigItems_PublishesOnlyWhatAnUnconfiguredGatewayHolds(t *testing.T) {
 		{Path: attLink + "/goodkind-mwan-steering:wan/fw-mark-prio", Value: "100"},
 		{Path: attLink + "/goodkind-mwan-steering:wan/from-prio", Value: "55"},
 		{
-			Path:  "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/routes/internal-iface",
+			Path:  "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/routes/internal-interface",
 			Value: "eninternal0",
 		},
 	}
@@ -594,8 +596,10 @@ func TestConfigItems_RejectsUnsupportedMWANOwnedDHCPv4(t *testing.T) {
 // logs and keeps running rather than writing a partial tree. Each case breaks
 // exactly one value of an otherwise valid gateway, so it fails on that value.
 func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
-	t.Parallel()
 	internal := netip.MustParsePrefix("3d06:bad:b01:210::/60")
+
+	t.Parallel()
+
 	withMember := func(mutate func(member *Member)) Gateway {
 		member := testMember("att", "enatt0")
 		mutate(&member)
@@ -615,20 +619,20 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 		return gateway
 	}
 	cases := map[string]Gateway{
-		"empty internal link": {InternalIface: "", Members: nil},
+		"empty internal link": {InternalInterfaces: nil, Members: nil},
 		"empty member name":   withMember(func(member *Member) { member.Name = "" }),
 		"quote in link": withConnection(
 			func(connection *interfaceintent.Connection) { connection.Name = "en'att0" },
 		),
 		"quote in connection interface key": {
-			InternalIface: "eninternal0",
-			Connections:   testGateway().Connections,
-			ConnectionIDs: map[string]connectionid.ID{"en'other0": "other"},
+			InternalInterfaces: []string{"eninternal0"},
+			Connections:        testGateway().Connections,
+			ConnectionIDs:      map[string]connectionid.ID{"en'other0": "other"},
 		},
 		"slash in connection interface key": {
-			InternalIface: "eninternal0",
-			Connections:   testGateway().Connections,
-			ConnectionIDs: map[string]connectionid.ID{"en/other0": "other"},
+			InternalInterfaces: []string{"eninternal0"},
+			Connections:        testGateway().Connections,
+			ConnectionIDs:      map[string]connectionid.ID{"en/other0": "other"},
 		},
 		"duplicate link": testGateway(
 			testMember("att", "enatt0"),
@@ -720,7 +724,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			}
 		}),
 		"ipv6 internal network": withGroup(func(group *GroupSettings) {
-			group.InternalNetV4 = netip.MustParsePrefix("2001:db8::/64")
+			group.InternalNetworksV4 = []netip.Prefix{netip.MustParsePrefix("2001:db8::/64")}
 		}),
 		"unknown owner": withConnection(
 			func(
@@ -807,6 +811,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			name,
 			func(t *testing.T) {
 				t.Parallel()
+
 				items, err := ConfigItems(gateway)
 				if !errors.Is(err, ErrInvalidGateway) {
 					t.Fatalf("err = %v, want ErrInvalidGateway", err)

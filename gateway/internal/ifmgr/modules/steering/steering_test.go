@@ -36,11 +36,11 @@ func (f *fakeApplier) Apply(_ context.Context, _ *slog.Logger, desired []steerRu
 
 func testConfig() Config {
 	return Config{
-		InternalIface:   "enmwanbr0",
-		InternalNetV4:   "10.250.250.0/29",
-		HashMode:        "random",
-		HealthStateFile: "/run/mwan-health.state",
-		Members:         membersForTest(),
+		InternalInterfaces: []string{"enmwanbr0"},
+		InternalNetworksV4: []string{"10.250.250.0/29"},
+		HashMode:           "random",
+		HealthStateFile:    "/run/mwan-health.state",
+		Members:            membersForTest(),
 	}
 }
 
@@ -69,6 +69,7 @@ func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
 
 func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module, *fakeApplier) {
 	t.Helper()
+
 	module, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -105,11 +106,13 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 	typed.Log = slog.Default()
 	typed.readHealth = func(string) (netif.HealthStates, error) { return health, nil }
 	typed.readInternalRoutes = func(
-		context.Context,
-		*slog.Logger,
-		string,
+		_ context.Context,
+		_ *slog.Logger,
+		iface string,
 	) (map[netip.Prefix]netif.CurrentRoute, error) {
-		return testInternalIPv6Routes(), nil
+		return map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: iface},
+		}, nil
 	}
 	applier := &fakeApplier{calls: 0, last: nil, err: nil}
 	typed.apply = applier
@@ -163,16 +166,17 @@ func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
 	t.Parallel()
 
 	cfg := testConfig()
+	internalIface := cfg.InternalInterfaces[0]
 	module, applier := newTestModule(t, cfg, netif.HealthStates{})
 	prefix := netip.MustParsePrefix("2001:db8:42::/64")
-	connected := map[netip.Prefix]netif.CurrentRoute{prefix: {Dev: cfg.InternalIface}}
+	connected := map[netip.Prefix]netif.CurrentRoute{prefix: {Dev: internalIface}}
 	module.readInternalRoutes = func(
 		_ context.Context,
 		_ *slog.Logger,
 		iface string,
 	) (map[netip.Prefix]netif.CurrentRoute, error) {
-		if iface != cfg.InternalIface {
-			t.Fatalf("read connected routes on %q, want %q", iface, cfg.InternalIface)
+		if iface != internalIface {
+			t.Fatalf("read connected routes on %q, want %q", iface, internalIface)
 		}
 
 		return connected, nil
@@ -183,7 +187,7 @@ func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
 	event := netif.Event{
 		Kind:    netif.EvRouteAdded,
 		Family:  "inet6",
-		Iface:   cfg.InternalIface,
+		Iface:   internalIface,
 		Dest:    prefix.String(),
 		TableID: unix.RT_TABLE_MAIN,
 	}
@@ -200,12 +204,12 @@ func TestReconcileUpdatesConnectedIPv6Assignments(t *testing.T) {
 	}
 
 	assignment := applier.last[assignmentIndex]
-	if assignment.IifName != cfg.InternalIface {
+	if assignment.IifName != internalIface {
 		t.Fatalf(
 			"assignment for %s matches ingress %q, want %q",
 			prefix,
 			assignment.IifName,
-			cfg.InternalIface,
+			internalIface,
 		)
 	}
 
@@ -225,6 +229,7 @@ func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
 	t.Parallel()
 
 	cfg := testConfig()
+	cfg.InternalInterfaces = []string{"lan0", "lan1"}
 	module, applier := newTestModule(
 		t,
 		cfg,
@@ -234,21 +239,22 @@ func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
 		},
 	)
 	readErr := errors.New("cannot read IPv6 routes")
+	ipv6Network := netip.MustParsePrefix("2001:db8:1::/64")
 	module.readInternalRoutes = func(
-		context.Context,
-		*slog.Logger,
-		string,
+		_ context.Context,
+		_ *slog.Logger,
+		iface string,
 	) (map[netip.Prefix]netif.CurrentRoute, error) {
-		return nil, readErr
+		if iface == "lan1" {
+			return nil, readErr
+		}
+
+		return map[netip.Prefix]netif.CurrentRoute{ipv6Network: {Dev: iface}}, nil
 	}
 
 	err := module.Reconcile(t.Context(), slog.Default())
-	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), cfg.InternalIface) {
-		t.Fatalf(
-			"reconcile error = %v, want an IPv6 route read error for %s",
-			err,
-			cfg.InternalIface,
-		)
+	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), "lan1") {
+		t.Fatalf("reconcile error = %v, want an IPv6 route read error for lan1", err)
 	}
 
 	var impact interface{ ForwardingFailureImpact() forwardingready.State }
@@ -264,6 +270,15 @@ func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
 		},
 	) {
 		t.Fatal("missing IPv4 assignment for healthy provider")
+	}
+
+	if !slices.ContainsFunc(
+		applier.last,
+		func(rule steerRule) bool {
+			return rule.IifName == "lan0" && rule.Source == ipv6Network && rule.Assign.Mark == 1
+		},
+	) {
+		t.Fatalf("missing IPv6 assignment for %s on lan0", ipv6Network)
 	}
 
 	applier.err = errors.New("apply rejected")
@@ -416,6 +431,7 @@ func TestNoTeardownMethod(t *testing.T) {
 
 func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	t.Parallel()
+
 	module, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -436,6 +452,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 			"monkeybrains": {V4Ready: true, V6Ready: true},
 		},
 	)
+
 	translations := map[string]wanstate.MemberTranslation{
 		"att": {
 			V4: wanstate.FamilyTranslation{Ready: true},
@@ -448,7 +465,13 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 		},
 	}
 	store.SetTranslation(translations)
-	rules := m.desiredRules(netif.HealthStates{}, testInternalIPv6Routes())
+
+	rules := m.desiredRules(
+		netif.HealthStates{},
+		map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+		},
+	)
 	v6Assignments := 0
 
 	for _, rule := range rules {
@@ -462,6 +485,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 			}
 		} else {
 			v6Assignments++
+
 			if rule.Assign.Mark != 3 {
 				t.Fatalf("IPv6 selected an unready or absent family: %+v", rule.Assign)
 			}
@@ -477,16 +501,15 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 	store.SetTranslation(translations)
 
-	rules = m.desiredRules(netif.HealthStates{}, testInternalIPv6Routes())
+	rules = m.desiredRules(
+		netif.HealthStates{},
+		map[netip.Prefix]netif.CurrentRoute{
+			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+		},
+	)
 	for _, rule := range rules {
 		if rule.DropIface == "" && rule.Source.Addr().Is6() {
 			t.Fatalf("IPv6 readiness loss kept assignment: %v", rule)
 		}
-	}
-}
-
-func testInternalIPv6Routes() map[netip.Prefix]netif.CurrentRoute {
-	return map[netip.Prefix]netif.CurrentRoute{
-		netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
 	}
 }

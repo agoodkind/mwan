@@ -35,14 +35,14 @@ func (c *Config) Apply(cfg *config.Config) {
 		cfg.IfMgr.Modules.WAN.Routes = &routes
 	} else {
 		cfg.IfMgr.Modules.WAN.Routes = &config.IfMgrWANRoutesSection{
-			InternalIface:   "",
-			InternalNetV4:   "",
-			HealthStateFile: "",
+			InternalInterfaces: nil,
+			InternalNetworksV4: nil,
+			HealthStateFile:    "",
 		}
 	}
 
-	cfg.IfMgr.Modules.WAN.Routes.InternalIface = c.InternalIface
-	cfg.IfMgr.Modules.WAN.Routes.InternalNetV4 = c.InternalNetV4
+	cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces = c.InternalInterfaces
+	cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4 = c.InternalNetworksV4
 
 	if cfg.IfMgr.Modules.Health != nil {
 		health := *cfg.IfMgr.Modules.Health

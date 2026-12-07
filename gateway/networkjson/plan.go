@@ -80,15 +80,15 @@ func (k ProviderDefaultKey) String() string {
 		strconv.FormatUint(uint64(k.TableID), 10)
 }
 
-// ProviderDefault projects the default and internal routes in a provider table.
-// mwan reads default gateways and connected IPv6 routes at runtime.
-// ProviderDefault records internal-net-v4 for IPv4.
+// ProviderDefault projects default and internal routes in a provider table.
+// Mwan reads its default gateway and internal IPv6 destinations from Linux
+// at runtime. Its plan uses internal-network-v4 for internal IPv4 routes.
 type ProviderDefault struct {
-	Interface           string
-	Family              Family
-	TableID             uint32
-	InternalDestination netip.Prefix
-	InternalInterface   string
+	Interface            string
+	Family               Family
+	TableID              uint32
+	InternalDestinations []netip.Prefix
+	InternalInterfaces   []string
 }
 
 // ConfiguredRoutes projects route-list entries and gateway leaves from accepted connections.
@@ -186,11 +186,11 @@ func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, err
 				TableID:      tableID,
 			}
 			defaults[key] = ProviderDefault{
-				Interface:           provider.Iface,
-				Family:              family,
-				TableID:             tableID,
-				InternalDestination: destination,
-				InternalInterface:   c.InternalIface,
+				Interface:            provider.Iface,
+				Family:               family,
+				TableID:              tableID,
+				InternalDestinations: destination,
+				InternalInterfaces:   c.InternalInterfaces,
 			}
 		}
 	}
@@ -198,27 +198,23 @@ func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, err
 	return defaults, nil
 }
 
-func (c *Config) internalDestination(family Family) (netip.Prefix, error) {
-	if family == FamilyIPv4 {
-		destination, err := netip.ParsePrefix(c.InternalNetV4)
-		if err != nil {
-			slog.Error(
-				"networkjson: internal-net-v4 unparsable",
-				"value",
-				c.InternalNetV4,
-				"err",
-				err,
-			)
-
-			return netip.Prefix{}, fmt.Errorf(
-				"steering-group/routes/internal-net-v4 %q: %w",
-				c.InternalNetV4,
-				err,
-			)
-		}
-
-		return destination, nil
+func (c *Config) internalDestination(family Family) ([]netip.Prefix, error) {
+	if family != FamilyIPv4 {
+		return nil, nil
 	}
 
-	return netip.Prefix{}, nil
+	var destinations []netip.Prefix
+
+	for _, network := range c.InternalNetworksV4 {
+		prefix, err := netip.ParsePrefix(network)
+		if err != nil {
+			slog.Warn("invalid internal IPv4 network", "network", network, "err", err)
+
+			return nil, fmt.Errorf("parse internal-network-v4 %q: %w", network, err)
+		}
+
+		destinations = append(destinations, prefix.Masked())
+	}
+
+	return destinations, nil
 }

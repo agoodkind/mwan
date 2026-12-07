@@ -16,7 +16,7 @@ import (
 // Use two translating WAN members and one member without translation.
 func liveTestGateway() wanconfig.Gateway {
 	return wanconfig.Gateway{
-		InternalIface: "eninternal0",
+		InternalInterfaces: []string{"eninternal0"},
 		Members: []wanconfig.Member{
 			{
 				TranslationIDV6: wanconfig.TranslationInstanceID("att", "ipv6"),

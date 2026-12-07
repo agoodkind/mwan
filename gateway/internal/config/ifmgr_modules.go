@@ -175,9 +175,9 @@ type StaticMapping struct {
 // state file is a filesystem path and stays in TOML; the internal link and
 // network are network values and come from network.json.
 type IfMgrWANRoutesSection struct {
-	InternalIface   string `toml:"-"`
-	InternalNetV4   string `toml:"-"`
-	HealthStateFile string `toml:"health_state_file"`
+	InternalInterfaces []string `toml:"-"`
+	InternalNetworksV4 []string `toml:"-"`
+	HealthStateFile    string   `toml:"health_state_file"`
 }
 
 // IfMgrHealthSection defines the module runtime state-file path and observation

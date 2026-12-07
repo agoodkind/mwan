@@ -228,36 +228,43 @@ func appendInternalRules(config Config, pinMark uint32, preNAT, preMangle *Chain
 	pinMarkText := strconv.FormatUint(uint64(pinMark), 10)
 
 	pinIPv4 := config.PinnedProvider != "" && config.forwardsIPv4(config.PinnedProvider)
-	internal := strconv.Quote(config.InternalInterface)
-	if pinIPv4 {
-		expression := "iifname " + internal + " ip saddr " + config.PinnedSourceIPv4.String() +
-			" " + pinPorts + " ct state new meta mark set " + pinMarkText
-		preNAT.Rules = append(
-			preNAT.Rules,
-			newRule(PurposePinnedSourceMark, string(IPv4), ActionMark, expression).
-				in(
-					config.InternalInterface,
-				).from(
-				hostPrefix(config.PinnedSourceIPv4),
+	for _, iface := range config.InternalInterfaces {
+		internal := strconv.Quote(iface)
+		if pinIPv4 {
+			expression := "iifname " + internal + " ip saddr " + config.PinnedSourceIPv4.String() +
+				" " + pinPorts + " ct state new meta mark set " + pinMarkText
+			preNAT.Rules = append(
+				preNAT.Rules,
+				newRule(
+					PurposePinnedSourceMark,
+					ruleScope(iface, string(IPv4)),
+					ActionMark,
+					expression,
+				).
+					in(
+						iface,
+					).from(
+					hostPrefix(config.PinnedSourceIPv4),
+				).marked(
+					pinMark,
+				),
+			)
+		}
+
+		preMangle.Rules = append(
+			preMangle.Rules,
+			newRule(
+				PurposeInternalClassUnmark,
+				ruleScope(iface),
+				ActionReturn,
+				"iifname "+internal+" "+classMatch+" meta mark set 0 return",
+			).in(
+				iface,
 			).marked(
-				pinMark,
+				0,
 			),
 		)
 	}
-
-	preMangle.Rules = append(
-		preMangle.Rules,
-		newRule(
-			PurposeInternalClassUnmark,
-			scopeAll,
-			ActionReturn,
-			"iifname "+internal+" "+classMatch+" meta mark set 0 return",
-		).in(
-			config.InternalInterface,
-		).marked(
-			0,
-		),
-	)
 }
 
 func appendProviderRules(config Config, preNAT, postNAT, preMangle *Chain) {
@@ -314,22 +321,24 @@ func appendProviderRules(config Config, preNAT, postNAT, preMangle *Chain) {
 
 	for _, provider := range config.Providers {
 		if provider.MasqueradeIPv4 {
-			postNAT.Rules = append(
-				postNAT.Rules,
-				newRule(
-					PurposeMasquerade,
-					ruleScope(provider.Interface),
-					ActionMasquerade,
-					"oifname "+strconv.Quote(
-						provider.Interface,
-					)+" ip saddr "+config.InternalNetworkIPv4.String()+" masquerade",
-				).
-					out(
-						provider.Interface,
-					).from(
-					config.InternalNetworkIPv4,
-				),
-			)
+			for _, network := range config.InternalNetworksIPv4 {
+				postNAT.Rules = append(
+					postNAT.Rules,
+					newRule(
+						PurposeMasquerade,
+						ruleScope(provider.Interface, network.String()),
+						ActionMasquerade,
+						"oifname "+strconv.Quote(
+							provider.Interface,
+						)+" ip saddr "+network.String()+" masquerade",
+					).
+						out(
+							provider.Interface,
+						).from(
+						network,
+					),
+				)
+			}
 		}
 	}
 }
@@ -380,47 +389,51 @@ func appendPinnedDestinationRules(config Config, pinMark uint32, preMangle *Chai
 }
 
 func forcedDSCPRules(config Config) []Rule {
-	internal := strconv.Quote(config.InternalInterface)
 	var rules []Rule
 
-	for _, provider := range config.Providers {
-		if provider.ForcedDSCP == 0 {
-			continue
-		}
+	for _, iface := range config.InternalInterfaces {
+		internal := strconv.Quote(iface)
 
-		dscp := strconv.Itoa(int(provider.ForcedDSCP))
-		mark := strconv.FormatUint(uint64(provider.Mark), 10)
-		if config.forwardsIPv4(provider.Interface) {
+		for _, provider := range config.Providers {
+			if provider.ForcedDSCP == 0 {
+				continue
+			}
+
+			dscp := strconv.Itoa(int(provider.ForcedDSCP))
+
+			mark := strconv.FormatUint(uint64(provider.Mark), 10)
+			if config.forwardsIPv4(provider.Interface) {
+				rules = append(
+					rules,
+					newRule(
+						PurposeForcedDSCPMark,
+						ruleScope(iface, provider.Interface, string(IPv4)),
+						ActionMark,
+						"iifname "+internal+" ip dscp "+dscp+" ct state new meta mark set "+mark,
+					).
+						in(
+							iface,
+						).marked(
+						provider.Mark,
+					),
+				)
+			}
+
 			rules = append(
 				rules,
 				newRule(
 					PurposeForcedDSCPMark,
-					ruleScope(provider.Interface, string(IPv4)),
+					ruleScope(iface, provider.Interface, string(IPv6)),
 					ActionMark,
-					"iifname "+internal+" ip dscp "+dscp+" ct state new meta mark set "+mark,
+					"iifname "+internal+" ip6 dscp "+dscp+" ct state new meta mark set "+mark,
 				).
 					in(
-						config.InternalInterface,
+						iface,
 					).marked(
 					provider.Mark,
 				),
 			)
 		}
-
-		rules = append(
-			rules,
-			newRule(
-				PurposeForcedDSCPMark,
-				ruleScope(provider.Interface, string(IPv6)),
-				ActionMark,
-				"iifname "+internal+" ip6 dscp "+dscp+" ct state new meta mark set "+mark,
-			).
-				in(
-					config.InternalInterface,
-				).marked(
-				provider.Mark,
-			),
-		)
 	}
 
 	return rules
@@ -494,22 +507,29 @@ func inputRules(managementInterface string, services []Service, permits []Transp
 }
 
 func forwardRules(config Config) []Rule {
-	internal := strconv.Quote(config.InternalInterface)
+	rules := []Rule{establishedRule()}
 
-	rules := []Rule{
-		establishedRule(),
-		newRule(
-			PurposeInternalClassForward,
-			scopeAll,
-			ActionAccept,
-			"iifname "+internal+" oifname "+internal+" "+classMatch+" accept",
-		).
-			in(
-				config.InternalInterface,
-			).out(
-			config.InternalInterface,
-		),
+	for _, source := range config.InternalInterfaces {
+		for _, destination := range config.InternalInterfaces {
+			expression := "iifname " + strconv.Quote(
+				source,
+			) + " oifname " + strconv.Quote(destination) + " " + classMatch + " accept"
+			rules = append(
+				rules,
+				newRule(
+					PurposeInternalClassForward,
+					ruleScope(source, destination),
+					ActionAccept,
+					expression,
+				).in(
+					source,
+				).out(
+					destination,
+				),
+			)
+		}
 	}
+
 	for _, path := range config.Paths {
 		for _, family := range []struct {
 			active bool
@@ -522,7 +542,7 @@ func forwardRules(config Config) []Rule {
 				continue
 			}
 
-			scope := ruleScope(path.ExternalInterface, string(family.name))
+			scope := ruleScope(path.InternalInterface, path.ExternalInterface, string(family.name))
 			rules = append(
 				rules,
 				newRule(

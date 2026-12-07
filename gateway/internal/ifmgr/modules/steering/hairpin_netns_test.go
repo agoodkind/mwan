@@ -14,14 +14,14 @@ import (
 	"runtime"
 	"testing"
 
+	"goodkind.io/mwan/gateway/internal/netif"
+
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
 	"goodkind.io/mwan/gateway/internal/nptpolicy"
-
-	"goodkind.io/mwan/gateway/internal/netif"
 )
 
 func TestHairpinPacketKeepsInternalRoute(t *testing.T) {
@@ -113,10 +113,10 @@ func TestHairpinPacketKeepsInternalRoute(t *testing.T) {
 		}
 	}
 	rules := buildRules(ruleInput{
-		InternalIface: "lan",
-		InternalNetV4: netip.MustParsePrefix("10.250.250.0/29"),
+		InternalInterfaces: []string{"lan"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.250.250.0/29")},
 		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
-			pair.Internal: {},
+			pair.Internal: {Dev: lan.Attrs().Name},
 		},
 		Mode:     hashModeRandom,
 		AssignV6: balancer{Mark: 2},

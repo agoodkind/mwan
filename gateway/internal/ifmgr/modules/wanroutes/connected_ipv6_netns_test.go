@@ -12,15 +12,18 @@ import (
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
-func TestReconcileWithdrawsIPv4ReadinessWithoutConnectedRoute(t *testing.T) {
+func TestReconcileKeepsCoveredIPv4RoutesAndWithdrawsReadiness(t *testing.T) {
 	if !enterTunnelRouteNamespace(t) {
 		return
 	}
 	ctx := t.Context()
 	fixture := newTunnelRouteFixture(ctx, t)
 	module := fixture.module
-	const missing = "198.19.0.0/16"
-	module.cfg.InternalNetV4 = missing
+	const (
+		covered = "198.18.0.0/29"
+		missing = "198.19.0.0/16"
+	)
+	module.cfg.InternalNetworksV4 = []string{missing, covered}
 
 	if err := module.Reconcile(ctx, module.Log); !errors.Is(err, errUncoveredInternalIPv4Network) {
 		t.Fatalf(
@@ -29,13 +32,13 @@ func TestReconcileWithdrawsIPv4ReadinessWithoutConnectedRoute(t *testing.T) {
 			errUncoveredInternalIPv4Network,
 		)
 	}
-	checkInternalIPv4Routes(t, module, false, nil)
+	checkInternalIPv4Routes(t, module, false, []string{covered})
 
 	addFixtureAddress(t, tunnelRouteInternal, "198.19.0.1/16")
 	if err := module.Reconcile(ctx, module.Log); err != nil {
 		t.Fatal(err)
 	}
-	checkInternalIPv4Routes(t, module, true, []string{missing})
+	checkInternalIPv4Routes(t, module, true, []string{covered, missing})
 }
 
 func checkInternalIPv4Routes(t *testing.T, module *Module, ready bool, prefixes []string) {
@@ -92,7 +95,7 @@ func TestReconcileCopiesConnectedIPv6Routes(t *testing.T) {
 	connected := netif.RouteSpec{
 		Family:   familyV6,
 		Dest:     "2001:db8:42::/64",
-		Dev:      module.cfg.InternalIface,
+		Dev:      module.cfg.InternalInterfaces[0],
 		TableID:  unix.RT_TABLE_MAIN,
 		Metric:   100,
 		Protocol: unix.RTPROT_STATIC,
@@ -140,7 +143,7 @@ func checkProviderConnectedRoutes(
 		connectedPresent := slices.ContainsFunc(
 			routes,
 			func(route netif.CurrentRoute) bool {
-				return route.Dest == connected && route.Dev == module.cfg.InternalIface &&
+				return route.Dest == connected && route.Dev == module.cfg.InternalInterfaces[0] &&
 					route.Via == "" && route.Protocol == internalConnectedProtocol
 			},
 		)

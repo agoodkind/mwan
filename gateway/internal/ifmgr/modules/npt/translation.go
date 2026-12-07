@@ -22,14 +22,19 @@ func (m *Module) reconcileTranslator(
 	ctx context.Context,
 	log *slog.Logger,
 	pairs map[string]nptpolicy.PrefixPair,
+	plan translatorPlan,
+	policyErr error,
 ) (map[string]bool, bool, []bpf.InterfacePolicy, error) {
 	ready := make(map[string]bool, len(pairs))
 	if m.translator == nil {
 		return ready, false, nil, nil
 	}
 
-	policies, ifIndexes, internalIndex, policyErr := m.interfacePolicies(ctx, log, pairs)
-	states, err := m.translator.Reconcile(policies)
+	if policyErr != nil && plan.policies == nil {
+		return ready, false, nil, policyErr
+	}
+
+	states, err := m.translator.Reconcile(plan.policies)
 	if err != nil {
 		log.WarnContext(ctx, "NPTv6 program reconciliation failed", "err", err)
 		policyErr = errors.Join(policyErr, fmt.Errorf("reconcile NPTv6 programs: %w", err))
@@ -37,13 +42,16 @@ func (m *Module) reconcileTranslator(
 		m.activePairs = maps.Clone(pairs)
 	}
 
-	internalReady := attachmentsReady(states, internalIndex)
+	internalReady := len(plan.internalIndices) != 0
+	for _, index := range plan.internalIndices {
+		internalReady = internalReady && attachmentsReady(states, index)
+	}
 
-	for name, index := range ifIndexes {
+	for name, index := range plan.wanIndices {
 		ready[name] = internalReady && attachmentsReady(states, index)
 	}
 
-	return ready, err == nil, policies, policyErr
+	return ready, err == nil, plan.policies, policyErr
 }
 
 func (m *Module) retainCurrentTranslation(wan WAN, plan *translationPlan) {
@@ -170,11 +178,15 @@ func (m *Module) ipv4Status(ctx context.Context, wan WAN) wanstate.FamilyTransla
 		return empty
 	}
 
-	internal, _ := netip.ParsePrefix(m.cfg.InternalNetV4)
-	status := IPv4TranslationReadiness(ctx, wan, internal)
-	if !internal.IsValid() && wan.TranslationV4.Mode == config.TranslationNAPT44 {
-		status.Ready = false
-		status.Reason = "internal IPv4 source network is unavailable"
+	status := IPv4TranslationReadiness(ctx, wan, netip.Prefix{})
+
+	for _, network := range m.cfg.InternalNetworksV4 {
+		internal, _ := netip.ParsePrefix(network)
+
+		status = IPv4TranslationReadiness(ctx, wan, internal)
+		if !status.Ready {
+			break
+		}
 	}
 
 	if wan.Owned && (m.Env.OwnedAddresses == nil || !m.Env.OwnedAddresses.FamilyReady(

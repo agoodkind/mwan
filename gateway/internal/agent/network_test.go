@@ -162,8 +162,8 @@ const gatewayNetworkJSON = `{
     "goodkind-mwan-steering:steering-group": {
       "hash-mode": "source",
       "routes": {
-        "internal-iface": "enmwanbr0",
-        "internal-net-v4": "192.0.2.0/29"
+        "internal-interface": ["enmwanbr0"],
+        "internal-network-v4": ["192.0.2.0/29"]
       },
       "health": {
         "probe-timeout": 2000

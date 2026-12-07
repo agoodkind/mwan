@@ -96,6 +96,7 @@ func testDelegatedTranslation(expected string) *config.IPv6Translation {
 
 func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 	t.Helper()
+
 	mod, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -220,6 +221,7 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.WANs = nil
+
 	mod, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -230,6 +232,7 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 		Log:    slog.Default(),
 		Alerts: ifmgr.WrapNotifier(notify.NullNotifier{}),
 	}
+
 	err = mod.Init(context.Background(), env)
 	if err == nil {
 		t.Fatal("Init should disable when no WANs are configured")

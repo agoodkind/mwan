@@ -80,12 +80,14 @@ func TestPublish_ReplacesOwnedSubtreesWithTheProjection(t *testing.T) {
 // the tree.
 func TestPublish_NeverWritesAnInvalidGateway(t *testing.T) {
 	t.Parallel()
+
 	rec := &recordingPublisher{}
+
 	err := Publish(
 		context.Background(),
 		slog.Default(),
 		rec,
-		Gateway{InternalIface: "", Members: nil},
+		Gateway{InternalInterfaces: nil, Members: nil},
 	)
 	if !errors.Is(err, ErrInvalidGateway) {
 		t.Fatalf("err = %v, want ErrInvalidGateway", err)

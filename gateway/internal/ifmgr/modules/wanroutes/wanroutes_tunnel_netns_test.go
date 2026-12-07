@@ -60,9 +60,9 @@ func enterTunnelRouteNamespace(t *testing.T) bool {
 
 func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
 	cfg := Config{
-		InternalIface:   tunnelRouteInternal,
-		InternalNetV4:   "198.18.0.0/29",
-		HealthStateFile: healthPath,
+		InternalInterfaces: []string{tunnelRouteInternal},
+		InternalNetworksV4: []string{"198.18.0.0/29"},
+		HealthStateFile:    healthPath,
 		WANs: []WAN{
 			{
 				WANRef:     ifmgr.WANRef{ID: "isp", Name: "isp", Iface: tunnelRouteUnderlay},

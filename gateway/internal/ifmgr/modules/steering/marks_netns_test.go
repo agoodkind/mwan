@@ -155,10 +155,10 @@ func markProofPolicy(t *testing.T, mode hashMode, input, first, second netlink.L
 		t.Fatal(err)
 	}
 	return Config{
-		InternalIface:   input.Attrs().Name,
-		InternalNetV4:   "10.0.0.0/16",
-		HashMode:        string(mode),
-		HealthStateFile: healthPath,
+		InternalInterfaces: []string{input.Attrs().Name},
+		InternalNetworksV4: []string{"10.0.0.0/16"},
+		HashMode:           string(mode),
+		HealthStateFile:    healthPath,
 		Members: []Member{
 			{
 				WANRef: ifmgr.WANRef{Name: "wan0", Iface: first.Attrs().Name},

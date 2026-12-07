@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/gateway/internal/netif"
+
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
@@ -22,8 +24,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
-
-	"goodkind.io/mwan/gateway/internal/netif"
 )
 
 func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
@@ -101,10 +101,10 @@ func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
 	installLatePin(t, "lan", 1)
 	installLegacySteeringChain(t)
 	input := ruleInput{
-		InternalIface: "lan",
-		InternalNetV4: netip.MustParsePrefix("10.0.0.0/24"),
+		InternalInterfaces: []string{"lan"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
 		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
-			netip.MustParsePrefix("fd00::/64"): {},
+			netip.MustParsePrefix("fd00::/64"): {Dev: "lan"},
 		},
 		Mode:     hashModeRandom,
 		AssignV4: balancer{Mark: 2},

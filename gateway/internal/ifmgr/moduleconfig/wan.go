@@ -105,18 +105,18 @@ func buildSteeringConfig(
 	section *config.IfMgrWANRoutesSection,
 ) (steering.Config, error) {
 	cfg := steering.Config{
-		InternalIface:   "",
-		InternalNetV4:   "",
-		HashMode:        ifmgrCfg.HashMode,
-		HealthStateFile: "",
-		Members:         nil,
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HashMode:           ifmgrCfg.HashMode,
+		HealthStateFile:    "",
+		Members:            nil,
 	}
 	if section == nil {
 		return cfg, nil
 	}
 
-	cfg.InternalIface = section.InternalIface
-	cfg.InternalNetV4 = section.InternalNetV4
+	cfg.InternalInterfaces = section.InternalInterfaces
+	cfg.InternalNetworksV4 = section.InternalNetworksV4
 	cfg.HealthStateFile = section.HealthStateFile
 
 	cfg.Members = make([]steering.Member, 0, len(shared.WANs))
@@ -144,9 +144,9 @@ func buildSteeringConfig(
 
 func buildNPTConfig(shared WANInputs) npt.Config {
 	return npt.Config{
-		InternalIface: shared.InternalIface,
-		InternalNetV4: shared.InternalNetV4,
-		WANs:          shared.nptWANs(),
+		InternalInterfaces: shared.InternalInterfaces,
+		InternalNetworksV4: shared.InternalNetworksV4,
+		WANs:               shared.nptWANs(),
 	}
 }
 
@@ -170,14 +170,13 @@ type sharedWAN struct {
 
 // WANInputs contains the settings common to WAN routing, health, and steering.
 //
-// Each WAN keeps the IPv6 translation policy from its own connection.
+// WANRefs builds these inputs from the configured providers and connections.
 //
-//	isp-a uses fd00:1::/48 for NPTv6
-//	isp-b uses fd00:2::/48 for NPTv6
+//	shared := moduleconfig.WANRefs(settings.IfMgr)
 type WANInputs struct {
-	InternalIface string
-	InternalNetV4 string
-	WANs          []sharedWAN
+	InternalInterfaces []string
+	InternalNetworksV4 []string
+	WANs               []sharedWAN
 }
 
 func (s WANInputs) nptWANs() []npt.WAN {
@@ -199,20 +198,18 @@ func (s WANInputs) nptWANs() []npt.WAN {
 
 // WANRefs returns providers in connection ID order for the role modules.
 //
-// A provider using a VLAN can have a connection ID distinct from the
-// interface name. The role modules can then use the ID as a stable key.
+// It matches each provider to its connection for link and ownership settings.
 //
-//	isp-a uses interface wan.100
-//	isp-b uses interface wan.200
+//	shared := moduleconfig.WANRefs(settings.IfMgr)
 func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 	inputs := WANInputs{
-		InternalIface: "",
-		InternalNetV4: "",
-		WANs:          make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		WANs:               make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
 	}
 	if ifmgrCfg.Modules.WAN != nil && ifmgrCfg.Modules.WAN.Routes != nil {
-		inputs.InternalIface = ifmgrCfg.Modules.WAN.Routes.InternalIface
-		inputs.InternalNetV4 = ifmgrCfg.Modules.WAN.Routes.InternalNetV4
+		inputs.InternalInterfaces = ifmgrCfg.Modules.WAN.Routes.InternalInterfaces
+		inputs.InternalNetworksV4 = ifmgrCfg.Modules.WAN.Routes.InternalNetworksV4
 	}
 
 	names := make([]string, 0, len(ifmgrCfg.WAN))
@@ -221,6 +218,7 @@ func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 	}
 
 	sort.Strings(names)
+
 	connections := make(map[string]interfaceintent.Connection, len(ifmgrCfg.Connections))
 
 	for _, connection := range ifmgrCfg.Connections {
@@ -229,6 +227,7 @@ func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 
 	for _, name := range names {
 		entry := ifmgrCfg.WAN[name]
+
 		providerName := entry.ProviderName
 		if providerName == "" {
 			providerName = name
@@ -236,6 +235,7 @@ func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 
 		ref := ifmgr.WANRef{ID: connectionid.ID(name), Name: providerName, Iface: entry.Iface}
 		connection := connections[name]
+
 		var tunnel *interfaceintent.Tunnel
 		if connection.Link != nil {
 			tunnel = connection.Link.Tunnel
@@ -270,17 +270,17 @@ func buildWANRoutesConfig(
 	section *config.IfMgrWANRoutesSection,
 ) (wanroutes.Config, error) {
 	cfg := wanroutes.Config{
-		InternalIface:   "",
-		InternalNetV4:   "",
-		HealthStateFile: "",
-		WANs:            nil,
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HealthStateFile:    "",
+		WANs:               nil,
 	}
 	if section == nil {
 		return cfg, nil
 	}
 
-	cfg.InternalIface = section.InternalIface
-	cfg.InternalNetV4 = section.InternalNetV4
+	cfg.InternalInterfaces = section.InternalInterfaces
+	cfg.InternalNetworksV4 = section.InternalNetworksV4
 	cfg.HealthStateFile = section.HealthStateFile
 
 	cfg.WANs = make([]wanroutes.WAN, 0, len(shared.WANs))

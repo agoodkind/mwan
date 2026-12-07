@@ -314,8 +314,11 @@ func selftestConnections() []interfaceintent.Connection {
 
 func selftestFirewallConfig() firewall.Config {
 	var firewallConfig firewall.Config
-	firewallConfig.Enabled, firewallConfig.InternalInterface = true, selftestInternalIface
-	firewallConfig.InternalNetworkIPv4 = netip.MustParsePrefix("192.0.2.0/29")
+
+	firewallConfig.Enabled, firewallConfig.InternalInterfaces = true, []string{
+		selftestInternalIface,
+	}
+	firewallConfig.InternalNetworksIPv4 = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/29")}
 	firewallConfig.ManagementInterface = selftestManagementIface
 	firewallConfig.ManagementServices = []firewall.Service{
 		{Protocol: "tcp", Port: selftestSSHPort, Sources: nil},
@@ -353,12 +356,12 @@ func selftestGateway() wanconfig.Gateway {
 		PinnedConnectionID: "",
 		ConnectionIDs:      nil,
 		Connections:        selftestConnections(),
-		InternalIface:      selftestInternalIface,
+		InternalInterfaces: []string{selftestInternalIface},
 		Firewall:           selftestFirewallConfig(),
 		HashMode:           "random",
 		Group: wanconfig.GroupSettings{
 			ReservedTables:     []uint32{400},
-			InternalNetV4:      netip.MustParsePrefix("192.0.2.0/29"),
+			InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/29")},
 			ProbeTimeoutMillis: selftestProbeTimeoutMillis,
 		},
 		Members: []wanconfig.Member{

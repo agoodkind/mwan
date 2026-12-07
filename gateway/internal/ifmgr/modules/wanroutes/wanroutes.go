@@ -35,10 +35,10 @@ const (
 
 // Config is the parsed [ifmgr.modules.wan.routes] runtime config.
 type Config struct {
-	InternalIface   string
-	InternalNetV4   string
-	HealthStateFile string
-	WANs            []WAN
+	InternalInterfaces []string
+	InternalNetworksV4 []string
+	HealthStateFile    string
+	WANs               []WAN
 }
 
 // ModuleConfigName returns the registry key for this module's config block.
@@ -359,7 +359,7 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 
 	m.Lock()
-	internal := event.Iface == m.cfg.InternalIface
+	internal := slices.Contains(m.cfg.InternalInterfaces, event.Iface)
 	m.Unlock()
 
 	if internal &&
@@ -473,19 +473,21 @@ func desiredState(
 			translations,
 			family,
 		); carrier != nil {
-			rules = append(
-				rules,
-				netif.DesiredRule{
-					Family:   family,
-					Priority: catchAllPriority,
-					From:     "",
-					Mark:     0,
-					IifName:  cfg.InternalIface,
-					UIDRange: "",
-					Table:    "",
-					TableID:  carrier.TableID,
-				},
-			)
+			for _, iface := range cfg.InternalInterfaces {
+				rules = append(
+					rules,
+					netif.DesiredRule{
+						Family:   family,
+						Priority: catchAllPriority,
+						From:     "",
+						Mark:     0,
+						IifName:  iface,
+						UIDRange: "",
+						Table:    "",
+						TableID:  carrier.TableID,
+					},
+				)
+			}
 		}
 	}
 
@@ -723,7 +725,9 @@ func watchedIfaces(cfg Config) []string {
 		seenIfaces[iface] = true
 		ifaces = append(ifaces, iface)
 	}
-	appendIface(cfg.InternalIface)
+	for _, iface := range cfg.InternalInterfaces {
+		appendIface(iface)
+	}
 
 	for _, wan := range cfg.WANs {
 		appendIface(wan.Iface)
@@ -732,15 +736,20 @@ func watchedIfaces(cfg Config) []string {
 	return ifaces
 }
 
+var (
+	errNoInternalInterface = errors.New("wan.routes: internal-interface is required")
+	errNoInternalNetwork   = errors.New("wan.routes: internal-network-v4 is required")
+)
+
 func validateConfig(cfg Config) error {
-	if cfg.InternalIface == "" {
-		slog.Warn("wan.routes: missing internal_iface")
-		return fmt.Errorf("wan.routes: internal_iface is required")
+	if len(cfg.InternalInterfaces) == 0 {
+		slog.Warn("wan.routes: missing internal-interface")
+		return errNoInternalInterface
 	}
 
-	if cfg.InternalNetV4 == "" {
-		slog.Warn("wan.routes: missing internal_net_v4")
-		return fmt.Errorf("wan.routes: internal_net_v4 is required")
+	if len(cfg.InternalNetworksV4) == 0 {
+		slog.Warn("wan.routes: missing internal-network-v4")
+		return errNoInternalNetwork
 	}
 
 	seenIDs := make(map[string]bool, len(cfg.WANs))
@@ -845,10 +854,10 @@ func isDefaultRouteEvent(event netif.Event) bool {
 // New is the Constructor registered with ifmgr.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	c := Config{
-		InternalIface:   "",
-		InternalNetV4:   "",
-		HealthStateFile: "",
-		WANs:            nil,
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HealthStateFile:    "",
+		WANs:               nil,
 	}
 
 	if cfg != nil {

@@ -21,6 +21,7 @@ func TestVXLANLoadApplyAndPublish(t *testing.T) {
 
 	var cfg config.Config
 	loaded.Apply(&cfg)
+
 	var configured *interfaceintent.Tunnel
 
 	for _, connection := range cfg.IfMgr.Connections {
@@ -53,14 +54,17 @@ func TestVXLANLoadApplyAndPublish(t *testing.T) {
 	}
 
 	var gateway wanconfig.Gateway
-	gateway.InternalIface = loaded.InternalIface
+
+	gateway.InternalInterfaces = loaded.InternalInterfaces
 	gateway.Connections = cfg.IfMgr.Connections
+
 	items, err := wanconfig.ConfigItems(gateway)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	const base = "/ietf-interfaces:interfaces/interface[name='vxlan0']/goodkind-mwan-steering:link/tunnel/vxlan/"
+
 	want := map[string]string{
 		"vni":              "0",
 		"source-port-min":  "49152",

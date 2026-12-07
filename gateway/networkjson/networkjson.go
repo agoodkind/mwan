@@ -253,8 +253,8 @@ type steeringGroup struct {
 }
 
 type routes struct {
-	InternalIface string `json:"internal-iface"`
-	InternalNetV4 string `json:"internal-net-v4"`
+	InternalInterfaces []string `json:"internal-interface"`
+	InternalNetworksV4 []string `json:"internal-network-v4"`
 }
 
 type groupHealth struct {
@@ -266,8 +266,8 @@ type groupHealth struct {
 type Config struct {
 	Firewall              firewall.Config
 	PinnedConnectionID    string
-	InternalIface         string
-	InternalNetV4         string
+	InternalInterfaces    []string
+	InternalNetworksV4    []string
 	HashMode              string
 	ReservedTables        []int
 	ProbeTimeoutMillis    int
@@ -292,30 +292,41 @@ type Rejection struct {
 // default, main, and local. They are not inventory values, so they are reserved
 // here rather than typed into the reserved-tables leaf-list, which carries only
 // the tables this gateway's other software claims.
+var (
+	errMissingInternalInterfaces = errors.New(
+		"steering-group/routes/internal-interface is required",
+	)
+	errMissingInternalNetworks = errors.New(
+		"steering-group/routes/internal-network-v4 is required",
+	)
+	errMissingHashMode = errors.New("steering-group/hash-mode is required")
+)
+
 var kernelReservedTables = []int{0, 253, 254, 255}
 
 // build turns the decoded document into the daemon's shape, rejecting a value
 // the schema cannot require. The schema makes a provider's name mandatory and
 // bounds the table id and firewall mark; it leaves the rest optional, because a
 // leaf's type cannot see its siblings. The daemon needs every routing number
-// and the group settings checked below. Each WAN owns its translation prefix.
+// and every group-wide value, so those checks live here. It does not need a
+// translation prefix: a provider that delegates nothing carries none, and
+// every module that reads one already treats an absent prefix as no
+// translation.
 func build(doc *document) (*Config, error) {
 	loaded := newWANNetworkConfig(doc)
 
 	group := doc.Interfaces.SteeringGroup
 
-	required := []struct {
-		leaf  string
-		value string
-	}{
-		{leaf: "steering-group/routes/internal-iface", value: loaded.InternalIface},
-		{leaf: "steering-group/routes/internal-net-v4", value: loaded.InternalNetV4},
-		{leaf: "steering-group/hash-mode", value: loaded.HashMode},
+	if len(loaded.InternalInterfaces) == 0 {
+		return nil, errMissingInternalInterfaces
 	}
-	for _, leaf := range required {
-		if leaf.value == "" {
-			return nil, fmt.Errorf("%s is required", leaf.leaf)
-		}
+
+	if len(loaded.InternalNetworksV4) == 0 {
+		return nil, errMissingInternalNetworks
+	}
+
+	if loaded.HashMode == "" {
+		return nil, errMissingHashMode
 	}
 
 	if group.Health.ProbeTimeout == nil {
@@ -335,7 +346,7 @@ func build(doc *document) (*Config, error) {
 	connections, rejected, err := compileConnections(
 		doc.Interfaces.Interface,
 		ids,
-		loaded.InternalIface,
+		loaded.InternalInterfaces,
 		group.Firewall,
 	)
 	if err != nil {
@@ -423,8 +434,8 @@ func newWANNetworkConfig(doc *document) *Config {
 	return &Config{
 		Firewall:           zeroFirewall,
 		PinnedConnectionID: pinnedConnectionID(group.Firewall),
-		InternalIface:      group.Routes.InternalIface,
-		InternalNetV4:      group.Routes.InternalNetV4,
+		InternalInterfaces: group.Routes.InternalInterfaces,
+		InternalNetworksV4: group.Routes.InternalNetworksV4,
 		HashMode:           group.HashMode,
 		ReservedTables:     group.ReservedTables,
 		ProbeTimeoutMillis: 0,
@@ -898,7 +909,6 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 
 func reservedProviderTables(tables []int) map[int]string {
 	reserved := make(map[int]string, len(tables)+len(kernelReservedTables))
-
 	for _, table := range kernelReservedTables {
 		reserved[table] = "the kernel"
 	}

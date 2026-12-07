@@ -56,12 +56,12 @@ type networkRoute struct {
 }
 
 type networkProviderDefault struct {
-	ConnectionID        string  `json:"connection_id"`
-	Interface           string  `json:"interface"`
-	Family              string  `json:"family"`
-	TableID             int64   `json:"table_id"`
-	InternalDestination *string `json:"internal_destination"`
-	InternalInterface   string  `json:"internal_interface"`
+	ConnectionID         string   `json:"connection_id"`
+	Interface            string   `json:"interface"`
+	Family               string   `json:"family"`
+	TableID              int64    `json:"table_id"`
+	InternalDestinations []string `json:"internal_destinations"`
+	InternalInterfaces   []string `json:"internal_interfaces"`
 }
 
 func newNetworkServer(t *testing.T) *networkServer {
@@ -264,12 +264,12 @@ func decodeNetworkProviderDefaults(
 
 	for key, value := range objectMap(t, state, "provider_defaults") {
 		result[key] = networkProviderDefault{
-			ConnectionID:        text(t, value, "connection_id"),
-			Interface:           text(t, value, "interface"),
-			Family:              text(t, value, "family"),
-			TableID:             integer(t, value, "table_id"),
-			InternalDestination: nullableText(t, value, "internal_destination"),
-			InternalInterface:   text(t, value, "internal_interface"),
+			ConnectionID:         text(t, value, "connection_id"),
+			Interface:            text(t, value, "interface"),
+			Family:               text(t, value, "family"),
+			TableID:              integer(t, value, "table_id"),
+			InternalDestinations: stringList(t, elements(t, value, "internal_destinations")),
+			InternalInterfaces:   stringList(t, elements(t, value, "internal_interfaces")),
 		}
 	}
 
@@ -322,18 +322,18 @@ func internalProviderDefault(
 	family string,
 	tableID int64,
 ) networkProviderDefault {
-	destination := pointerTo("192.0.2.0/29")
+	destination := []string{"192.0.2.0/29"}
 	if family == "ipv6" {
-		destination = nil
+		destination = []string{}
 	}
 
 	return networkProviderDefault{
-		ConnectionID:        connectionID,
-		Interface:           iface,
-		Family:              family,
-		TableID:             tableID,
-		InternalDestination: destination,
-		InternalInterface:   "enmwanbr0",
+		ConnectionID:         connectionID,
+		Interface:            iface,
+		Family:               family,
+		TableID:              tableID,
+		InternalDestinations: destination,
+		InternalInterfaces:   []string{"enmwanbr0"},
 	}
 }
 

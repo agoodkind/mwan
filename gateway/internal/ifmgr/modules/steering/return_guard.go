@@ -23,21 +23,26 @@ const (
 	ctReply          = 1
 )
 
-func appendReturnTrafficGuards(rules []steerRule, member Member, internalIface string) []steerRule {
+func appendReturnTrafficGuards(
+	rules []steerRule,
+	member Member,
+	internalInterfaces []string,
+) []steerRule {
 	policy := member.TranslationV6
 	if policy == nil || policy.Mode != config.TranslationNPTv6 || policy.NPT == nil {
 		return rules
 	}
 
 	guard := steerRule{
-		IifName:       member.Iface,
-		Source:        policy.NPT.InternalPrefix,
-		Mode:          "",
-		Assign:        balancer{Mark: 0, Modulus: 0, Slots: nil},
-		MatchMark:     0,
-		DropIface:     internalIface,
-		AllowedMarks:  nil,
-		ReturnTraffic: returnNPTDestination,
+		IifName:         member.Iface,
+		Source:          policy.NPT.InternalPrefix,
+		Mode:            "",
+		Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
+		MatchMark:       0,
+		InternalOutputs: internalInterfaces,
+		DropIface:       "",
+		AllowedMarks:    nil,
+		ReturnTraffic:   returnNPTDestination,
 	}
 	rules = append(rules, guard)
 	guard.Source = netip.PrefixFrom(netip.IPv6Unspecified(), 0)
@@ -55,8 +60,14 @@ func returnTrafficGuardExprs(rule steerRule) []expr.Any {
 		&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(rule.IifName)},
 		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: ifname(rule.DropIface)},
 	}
+	for _, iface := range rule.InternalOutputs {
+		expressions = append(
+			expressions,
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: ifname(iface)},
+		)
+	}
+
 	expressions = append(expressions, familyMatchExprs(rule.Source)...)
 	if rule.ReturnTraffic == returnNPTDestination {
 		expressions = append(

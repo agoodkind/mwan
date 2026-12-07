@@ -318,6 +318,7 @@ func gatewayFromModuleConfigs(
 	configs ifmgr.ModuleConfigSet,
 ) (wanconfig.Gateway, bool, error) {
 	var none wanconfig.Gateway
+
 	routesCfg, isRoutes := configs["wan.routes"].(wanroutes.Config)
 	if !isRoutes || len(routesCfg.WANs) == 0 {
 		return none, false, nil
@@ -329,21 +330,25 @@ func gatewayFromModuleConfigs(
 	}
 
 	probed := map[string]bool{}
+
 	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
 		for _, wan := range healthCfg.WANs {
 			probed[wan.Key()] = true
 		}
 	}
 
-	var pinnedConnectionID string
-	var explicitConnectionIDs map[string]connectionid.ID
+	var (
+		pinnedConnectionID    string
+		explicitConnectionIDs map[string]connectionid.ID
+	)
+
 	if cfg != nil {
 		pinnedConnectionID = cfg.IfMgr.PinnedConnectionID
 		explicitConnectionIDs = cfg.IfMgr.ExplicitConnectionIDs
 	}
 
 	gateway := wanconfig.Gateway{
-		InternalIface:      routesCfg.InternalIface,
+		InternalInterfaces: routesCfg.InternalInterfaces,
 		Firewall:           firewallFromConfig(cfg),
 		PinnedConnectionID: pinnedConnectionID,
 		ConnectionIDs:      explicitConnectionIDs,
@@ -412,17 +417,20 @@ func groupSettings(
 	configs ifmgr.ModuleConfigSet,
 ) (wanconfig.GroupSettings, error) {
 	var none wanconfig.GroupSettings
+
 	group := wanconfig.GroupSettings{
 		ReservedTables:     reservedTablesFromConfig(cfg),
-		InternalNetV4:      netip.Prefix{},
+		InternalNetworksV4: nil,
 		ProbeTimeoutMillis: 0,
 	}
-	internalNetwork, err := parseGroupPrefix("internal IPv4 network", routesCfg.InternalNetV4)
-	if err != nil {
-		return none, err
-	}
+	for _, network := range routesCfg.InternalNetworksV4 {
+		prefix, err := parseGroupPrefix("internal IPv4 network", network)
+		if err != nil {
+			return none, err
+		}
 
-	group.InternalNetV4 = internalNetwork
+		group.InternalNetworksV4 = append(group.InternalNetworksV4, prefix)
+	}
 
 	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
 		group.ProbeTimeoutMillis = clampUint32(int(healthCfg.Timeout / time.Millisecond))

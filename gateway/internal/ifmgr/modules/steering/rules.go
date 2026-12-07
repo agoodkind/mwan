@@ -62,16 +62,20 @@ type steerRule struct {
 	// DropIface selects a provider egress guard. The guard accepts every
 	// family-eligible mark because a priority-50 fallback rule precedes the
 	// fwmark policy rules.
-	DropIface     string
-	AllowedMarks  []uint32
-	ReturnTraffic returnTrafficMatch
+	DropIface       string
+	AllowedMarks    []uint32
+	ReturnTraffic   returnTrafficMatch
+	InternalOutputs []string
 }
 
 // String renders one rule the way the ruleset file wrote its equivalent, for
 // error messages and debug logging.
 func (r steerRule) String() string {
 	if r.ReturnTraffic != 0 {
-		return "iif " + r.IifName + " oif outside " + r.DropIface + " drop translated IPv6 traffic"
+		return "iif " + r.IifName + " oif outside " + strings.Join(
+			r.InternalOutputs,
+			",",
+		) + " drop translated IPv6 traffic"
 	}
 
 	if r.DropIface != "" {
@@ -107,15 +111,15 @@ func (r steerRule) String() string {
 
 // ruleInput is everything the rule builder needs for one pass.
 type ruleInput struct {
-	InternalIface    string
-	InternalNetV4    netip.Prefix
-	InternalRoutesV6 map[netip.Prefix]netif.CurrentRoute
-	Mode             hashMode
-	AssignV4         balancer
-	AssignV6         balancer
-	Members          []Member
-	EligibleV4       map[uint32]bool
-	EligibleV6       map[uint32]bool
+	InternalInterfaces []string
+	InternalNetworksV4 []netip.Prefix
+	InternalRoutesV6   map[netip.Prefix]netif.CurrentRoute
+	Mode               hashMode
+	AssignV4           balancer
+	AssignV6           balancer
+	Members            []Member
+	EligibleV4         map[uint32]bool
+	EligibleV6         map[uint32]bool
 }
 
 func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool {
@@ -134,57 +138,40 @@ func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool
 // egress when a packet has no family-eligible mark.
 func buildRules(in ruleInput) []steerRule {
 	var rules []steerRule
-	v4 := steerRule{
-		IifName:       in.InternalIface,
-		Source:        in.InternalNetV4,
-		Mode:          in.Mode,
-		Assign:        in.AssignV4,
-		MatchMark:     0,
-		DropIface:     "",
-		AllowedMarks:  nil,
-		ReturnTraffic: 0,
-	}
-	hasV4Assignment := in.AssignV4.Mark != 0 || len(in.AssignV4.Slots) != 0
-	if hasV4Assignment {
-		rules = append(rules, v4)
-	}
 
-	for _, member := range in.Members {
-		if shouldAppendMemberRule(
-			hasV4Assignment,
-			config.ConnectionSelectionEnabled(member.SelectionEnabled),
-			in.EligibleV4[member.Mark],
-		) {
-			v4.MatchMark = member.Mark
-			rules = append(rules, v4)
+	for _, iface := range in.InternalInterfaces {
+		for _, network := range in.InternalNetworksV4 {
+			rules = appendAssignments(rules, in, iface, network, in.AssignV4, in.EligibleV4)
 		}
 	}
 
-	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
 	for _, source := range ipv6SteeringSources(in) {
-		base := steerRule{
-			IifName:       in.InternalIface,
-			Source:        source,
-			Mode:          in.Mode,
-			Assign:        in.AssignV6,
-			MatchMark:     0,
-			DropIface:     "",
-			AllowedMarks:  nil,
-			ReturnTraffic: 0,
-		}
-		if hasV6Assignment {
-			rules = append(rules, base)
+		route, routed := in.InternalRoutesV6[source]
+		if !routed || isNPTPrefix(in.Members, source) {
+			for _, iface := range in.InternalInterfaces {
+				rules = appendAssignments(rules, in, iface, source, in.AssignV6, in.EligibleV6)
+			}
+
+			continue
 		}
 
-		for _, member := range in.Members {
-			if shouldAppendMemberRule(
-				hasV6Assignment,
-				config.ConnectionSelectionEnabled(member.SelectionEnabled),
-				in.EligibleV6[member.Mark],
-			) {
-				base.MatchMark = member.Mark
-				rules = append(rules, base)
+		if len(route.NextHops) > 1 {
+			for _, iface := range in.InternalInterfaces {
+				if slices.ContainsFunc(
+					route.NextHops,
+					func(hop netif.RouteNextHop) bool {
+						return hop.Dev == iface
+					},
+				) {
+					rules = appendAssignments(rules, in, iface, source, in.AssignV6, in.EligibleV6)
+				}
 			}
+
+			continue
+		}
+
+		if slices.Contains(in.InternalInterfaces, route.Dev) {
+			rules = appendAssignments(rules, in, route.Dev, source, in.AssignV6, in.EligibleV6)
 		}
 	}
 
@@ -202,33 +189,87 @@ func buildRules(in ruleInput) []steerRule {
 			allowedV6 = v6Marks
 		}
 
-		rules = append(
-			rules,
-			steerRule{
-				IifName:       in.InternalIface,
-				Source:        netip.MustParsePrefix("0.0.0.0/0"),
-				Mode:          "",
-				Assign:        balancer{Mark: 0, Modulus: 0, Slots: nil},
-				MatchMark:     0,
-				DropIface:     member.Iface,
-				AllowedMarks:  allowedV4,
-				ReturnTraffic: 0,
-			},
-			steerRule{
-				IifName:       in.InternalIface,
-				Source:        netip.MustParsePrefix("::/0"),
-				Mode:          "",
-				Assign:        balancer{Mark: 0, Modulus: 0, Slots: nil},
-				MatchMark:     0,
-				DropIface:     member.Iface,
-				AllowedMarks:  allowedV6,
-				ReturnTraffic: 0,
-			},
-		)
-		rules = appendReturnTrafficGuards(rules, member, in.InternalIface)
+		for _, iface := range in.InternalInterfaces {
+			rules = append(
+				rules,
+				steerRule{
+					IifName:         iface,
+					Source:          netip.MustParsePrefix("0.0.0.0/0"),
+					Mode:            "",
+					Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
+					MatchMark:       0,
+					DropIface:       member.Iface,
+					AllowedMarks:    allowedV4,
+					ReturnTraffic:   0,
+					InternalOutputs: nil,
+				},
+				steerRule{
+					IifName:         iface,
+					Source:          netip.MustParsePrefix("::/0"),
+					Mode:            "",
+					Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
+					MatchMark:       0,
+					DropIface:       member.Iface,
+					AllowedMarks:    allowedV6,
+					ReturnTraffic:   0,
+					InternalOutputs: nil,
+				},
+			)
+		}
+
+		rules = appendReturnTrafficGuards(rules, member, in.InternalInterfaces)
 	}
 
 	return rules
+}
+
+func appendAssignments(
+	rules []steerRule,
+	input ruleInput,
+	iface string,
+	source netip.Prefix,
+	assign balancer,
+	eligible map[uint32]bool,
+) []steerRule {
+	var rule steerRule
+
+	rule.IifName = iface
+	rule.Source = source
+	rule.Mode = input.Mode
+	rule.Assign = assign
+
+	hasAssignment := assign.Mark != 0 || len(assign.Slots) != 0
+	if hasAssignment {
+		rules = append(rules, rule)
+	}
+
+	for _, member := range input.Members {
+		if shouldAppendMemberRule(
+			hasAssignment,
+			config.ConnectionSelectionEnabled(member.SelectionEnabled),
+			eligible[member.Mark],
+		) {
+			rule.MatchMark = member.Mark
+			rules = append(rules, rule)
+		}
+	}
+
+	return rules
+}
+
+func isNPTPrefix(members []Member, source netip.Prefix) bool {
+	for _, member := range members {
+		policy := member.TranslationV6
+		if policy == nil || policy.NPT == nil {
+			continue
+		}
+
+		if policy.NPT.InternalPrefix.Masked() == source {
+			return true
+		}
+	}
+
+	return false
 }
 
 func ipv6SteeringSources(input ruleInput) []netip.Prefix {

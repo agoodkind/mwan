@@ -348,11 +348,11 @@ func writeForwardingWANNetwork(
 	if err := json.Unmarshal(steeringGroup["routes"], &routes); err != nil {
 		t.Fatal(err)
 	}
-	routes["internal-iface"], err = json.Marshal(internalIface)
+	routes["internal-interface"], err = json.Marshal([]string{internalIface})
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes["internal-net-v4"], err = json.Marshal(internalNetV4)
+	routes["internal-network-v4"], err = json.Marshal([]string{internalNetV4})
 	if err != nil {
 		t.Fatal(err)
 	}

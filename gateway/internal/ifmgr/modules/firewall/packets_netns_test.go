@@ -114,10 +114,10 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	addPacketRoute(t, wan.namespace, gateway, "2001:db8:1::/64", "2001:db8:2::1")
 
 	policy := firewall.Config{
-		Enabled:             true,
-		InternalInterface:   lan.gateway,
-		InternalNetworkIPv4: netip.MustParsePrefix("192.0.2.0/24"),
-		ManagementInterface: management.gateway,
+		Enabled:              true,
+		InternalInterfaces:   []string{lan.gateway},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  management.gateway,
 		ManagementServices: []firewall.Service{
 			{
 				Protocol: "tcp",

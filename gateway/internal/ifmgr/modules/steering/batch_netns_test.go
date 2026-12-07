@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/gateway/internal/netif"
+
 	"github.com/vishvananda/netns"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
-
-	"goodkind.io/mwan/gateway/internal/netif"
 )
 
 const (
@@ -67,10 +67,10 @@ func TestApplyCommitsBatchLargerThanDefaultReceiveBuffer(t *testing.T) {
 	}
 	slots := balancer{Modulus: 2, Slots: []uint32{1, 2}}
 	rules := buildRules(ruleInput{
-		InternalIface: "lan",
-		InternalNetV4: netip.MustParsePrefix("10.0.0.0/24"),
+		InternalInterfaces: []string{"lan"},
+		InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
 		InternalRoutesV6: map[netip.Prefix]netif.CurrentRoute{
-			netip.MustParsePrefix("fd00::/64"): {},
+			netip.MustParsePrefix("fd00::/64"): {Dev: "lan"},
 		},
 		Mode:     hashModeRandom,
 		AssignV4: slots,

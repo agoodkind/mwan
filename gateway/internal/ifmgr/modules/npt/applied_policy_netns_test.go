@@ -139,7 +139,7 @@ func newPolicyKernelFixture(t *testing.T) policyKernelFixture {
 		t.Fatal(err)
 	}
 	created, err := New(Config{
-		InternalIface: policyLANName,
+		InternalInterfaces: []string{policyLANName},
 		WANs: []WAN{
 			{
 				WANRef: ifmgr.WANRef{

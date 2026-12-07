@@ -34,13 +34,13 @@ const (
 
 	natPreroutingChain     = "ip|nat|prerouting"
 	manglePostroutingKey   = "inet|mangle|postrouting"
-	pinnedSourceRuleKey    = "ip|nat|prerouting|pinned-source-mark|ipv4"
+	pinnedSourceRuleKey    = "ip|nat|prerouting|pinned-source-mark|enmwanbr0,ipv4"
 	firstDNATRuleKey       = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
 	secondDNATRuleKey      = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
 	saveMarkRuleKey        = "inet|mangle|postrouting|save-mark|all"
-	masqueradeRuleKey      = "ip|nat|postrouting|masquerade|enwebpass0"
-	forwardOutboundRuleKey = "inet|filter|forward|forward-outbound|enatt0,ipv6"
-	classUnmarkRuleKey     = "inet|mangle|prerouting|internal-class-unmark|all"
+	masqueradeRuleKey      = "ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29"
+	forwardOutboundRuleKey = "inet|filter|forward|forward-outbound|enmwanbr0,enatt0,ipv6"
+	classUnmarkRuleKey     = "inet|mangle|prerouting|internal-class-unmark|enmwanbr0"
 	webpassSourceRuleKey   = "webpass|ipv6|source"
 	webpassExternalPrefix  = "2001:db8:beef:200::/60"
 
@@ -256,7 +256,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:   "nat",
 			Chain:   "prerouting",
 			Purpose: "pinned-source-mark",
-			Scope:   "ipv4",
+			Scope:   "enmwanbr0,ipv4",
 			Action:  "mark",
 			Expression: `iifname "enmwanbr0" ip saddr 192.0.2.1 udp sport 51820 udp dport 51821 ` +
 				`ct state new meta mark set 1`,
@@ -272,7 +272,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:           "nat",
 			Chain:           "postrouting",
 			Purpose:         "masquerade",
-			Scope:           "enwebpass0",
+			Scope:           "enwebpass0,192.0.2.0/29",
 			Action:          "masquerade",
 			Expression:      `oifname "enwebpass0" ip saddr 192.0.2.0/29 masquerade`,
 			Source:          pointerTo("192.0.2.0/29"),
@@ -287,7 +287,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:           "filter",
 			Chain:           "forward",
 			Purpose:         "forward-outbound",
-			Scope:           "enatt0,ipv6",
+			Scope:           "enmwanbr0,enatt0,ipv6",
 			Action:          "accept",
 			Expression:      `iifname "enmwanbr0" oifname "enatt0" meta nfproto ipv6 accept`,
 			Source:          nil,
@@ -332,7 +332,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:           "mangle",
 			Chain:           "prerouting",
 			Purpose:         "internal-class-unmark",
-			Scope:           "all",
+			Scope:           "enmwanbr0",
 			Action:          "return",
 			Expression:      `iifname "enmwanbr0" meta priority & 0xffff0000 == 0x4e500000 meta mark set 0 return`,
 			Source:          nil,

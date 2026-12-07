@@ -100,8 +100,8 @@
       "hash-mode": "source",
       "reserved-tables": [400],
       "routes": {
-        "internal-iface": "enmwanbr0",
-        "internal-net-v4": "192.0.2.0/29"
+        "internal-interface": ["enmwanbr0"],
+        "internal-network-v4": ["192.0.2.0/29"]
       },
       "firewall": {
         "management-interface": "enmgmt0",

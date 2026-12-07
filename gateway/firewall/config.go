@@ -1,11 +1,18 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
+)
+
+var (
+	errIPv4Network                 = errors.New("is not IPv4")
+	errMissingInternalInterface    = errors.New("at least one internal interface is required")
+	errUndeclaredInternalInterface = errors.New("is not declared")
 )
 
 // Family selects the network header used by a local protocol permission.
@@ -68,8 +75,8 @@ type Service struct {
 // Routing and tunnel configuration are projected into permits and paths.
 type Config struct {
 	Enabled               bool
-	InternalInterface     string
-	InternalNetworkIPv4   netip.Prefix
+	InternalInterfaces    []string
+	InternalNetworksIPv4  []netip.Prefix
 	ManagementInterface   string
 	ManagementServices    []Service
 	KnownInterfaces       []string
@@ -94,7 +101,7 @@ func (Config) ModuleConfigName() string { return "firewall" }
 type BaselineConfig struct {
 	ManagementInterface string
 	ManagementServices  []Service
-	InternalInterface   string
+	InternalInterfaces  []string
 	ProviderInterfaces  []string
 	LocalPermits        []TransportPermit
 }
@@ -106,9 +113,8 @@ func (c BaselineConfig) Validate() error {
 		return fmt.Errorf("management interface: %w", err)
 	}
 
-	if err := validInterface(c.InternalInterface); err != nil {
-		slog.Warn("invalid baseline internal interface", "err", err)
-		return fmt.Errorf("internal interface: %w", err)
+	if err := validateInternalInterfaces(c.InternalInterfaces); err != nil {
+		return err
 	}
 
 	if err := validateManagementServiceCount(len(c.ManagementServices)); err != nil {
@@ -145,7 +151,7 @@ func (c BaselineConfig) Validate() error {
 		}
 
 		allowed := permit.InputInterface == c.ManagementInterface ||
-			permit.InputInterface == c.InternalInterface
+			slices.Contains(c.InternalInterfaces, permit.InputInterface)
 		for _, provider := range c.ProviderInterfaces {
 			if provider == permit.InputInterface {
 				allowed = true
@@ -166,9 +172,8 @@ func (c Config) Validate() error {
 		return nil
 	}
 
-	if err := validInterface(c.InternalInterface); err != nil {
-		slog.Warn("invalid firewall internal interface", "err", err)
-		return fmt.Errorf("internal interface: %w", err)
+	if err := validateInternalInterfaces(c.InternalInterfaces); err != nil {
+		return err
 	}
 
 	if err := validInterface(c.ManagementInterface); err != nil {
@@ -176,8 +181,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("management interface: %w", err)
 	}
 
-	if !c.InternalNetworkIPv4.IsValid() || !c.InternalNetworkIPv4.Addr().Is4() {
+	if len(c.InternalNetworksIPv4) == 0 {
 		return fmt.Errorf("internal IPv4 network is required")
+	}
+
+	for _, network := range c.InternalNetworksIPv4 {
+		if !network.IsValid() || !network.Addr().Is4() {
+			return fmt.Errorf("internal-network-v4 %q %w", network, errIPv4Network)
+		}
 	}
 
 	if err := validateManagementServiceCount(len(c.ManagementServices)); err != nil {
@@ -327,7 +338,13 @@ func (c Config) validateReferences() error {
 		}
 	}
 
-	if !known[c.ManagementInterface] || !known[c.InternalInterface] {
+	for _, iface := range c.InternalInterfaces {
+		if !known[iface] {
+			return fmt.Errorf("internal interface %q %w", iface, errUndeclaredInternalInterface)
+		}
+	}
+
+	if !known[c.ManagementInterface] {
 		return fmt.Errorf("management or internal interface is not declared")
 	}
 
@@ -439,6 +456,21 @@ func validSetName(name string) error {
 		}
 
 		return fmt.Errorf("invalid set name %q", name)
+	}
+
+	return nil
+}
+
+func validateInternalInterfaces(interfaces []string) error {
+	if len(interfaces) == 0 {
+		return errMissingInternalInterface
+	}
+
+	for _, iface := range interfaces {
+		if err := validInterface(iface); err != nil {
+			slog.Warn("invalid internal interface", "interface", iface, "err", err)
+			return fmt.Errorf("internal interface: %w", err)
+		}
 	}
 
 	return nil
