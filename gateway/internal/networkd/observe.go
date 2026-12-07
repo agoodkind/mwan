@@ -10,11 +10,15 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+// ConfiguredAddressState identifies an address networkd has installed.
+const ConfiguredAddressState = "configured"
+
 // Address records networkd's acquisition source for a live address.
 type Address struct {
-	Prefix       netip.Prefix
-	ConfigSource string
-	ConfigState  string
+	Prefix         netip.Prefix
+	ConfigSource   string
+	ConfigState    string
+	InterfaceIndex int
 }
 
 type describedAddress struct {
@@ -28,6 +32,7 @@ type describedAddress struct {
 type linkDescription struct {
 	AdministrativeState string             `json:"AdministrativeState"`
 	Addresses           []describedAddress `json:"Addresses"`
+	index               int
 }
 
 // AdministrativeState observes networkd without activating an inactive service.
@@ -75,9 +80,10 @@ func Addresses(ctx context.Context, name string) (result []Address, failure erro
 		result = append(
 			result,
 			Address{
-				Prefix:       prefix,
-				ConfigSource: address.ConfigSource,
-				ConfigState:  address.ConfigState,
+				Prefix:         prefix,
+				ConfigSource:   address.ConfigSource,
+				ConfigState:    address.ConfigState,
+				InterfaceIndex: link.index,
 			},
 		)
 	}
@@ -136,6 +142,8 @@ func describeLink(ctx context.Context, name string) (result linkDescription, fai
 	if result.AdministrativeState == "" {
 		return result, fmt.Errorf("networkd link %s has no administrative state", name)
 	}
+
+	result.index = int(index)
 
 	return result, nil
 }

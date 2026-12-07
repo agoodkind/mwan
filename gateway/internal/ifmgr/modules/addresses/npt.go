@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
+	"slices"
 
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/gateway/internal/networkd"
 )
 
 // Ensure authorizes configured NPT intent independently of acquisition ownership.
@@ -50,6 +54,11 @@ func (module *Module) Ensure(
 
 		link, err := module.nptLink(log, connection)
 		if err != nil {
+			return ifmgr.NPTEdgeRecord{}, err
+		}
+
+		reused, err := module.reuseLegacyNPTAddress(ctx, log, connection, link, request.Prefix)
+		if err != nil || reused {
 			return ifmgr.NPTEdgeRecord{}, err
 		}
 
@@ -207,4 +216,90 @@ func (module *Module) Release(
 	}
 
 	return failures
+}
+
+func (module *Module) reuseLegacyNPTAddress(
+	ctx context.Context,
+	log *slog.Logger,
+	connection interfaceintent.Connection,
+	link netlink.Link,
+	prefix netip.Prefix,
+) (bool, error) {
+	if connection.Owner == interfaceintent.OwnerMWAN || connection.IPv6 == nil {
+		return false, nil
+	}
+
+	for _, address := range connection.IPv6.Addresses {
+		if address.Prefix.Addr() == prefix.Addr() {
+			return true, verifyAcquiredNPTAddress(ctx, log, link, address.Prefix)
+		}
+	}
+
+	if connection.Owner != interfaceintent.OwnerNetworkd ||
+		connection.IPv6.DHCP == nil || !*connection.IPv6.DHCP {
+		return false, nil
+	}
+
+	return module.reuseNetworkdDHCPv6Address(ctx, log, link, prefix)
+}
+
+func (module *Module) reuseNetworkdDHCPv6Address(
+	ctx context.Context,
+	log *slog.Logger,
+	link netlink.Link,
+	prefix netip.Prefix,
+) (bool, error) {
+	current, err := netlink.AddrList(link, netlink.FAMILY_V6)
+	if err != nil {
+		log.WarnContext(ctx, "read WAN addresses before checking DHCPv6 ownership", "err", err)
+
+		return false, fmt.Errorf("read WAN addresses: %w", err)
+	}
+
+	if !slices.ContainsFunc(
+		current,
+		func(address netlink.Addr) bool {
+			return address.IP.Equal(net.IP(prefix.Addr().AsSlice()))
+		},
+	) {
+		return false, nil
+	}
+
+	if module.networkdTimeout <= 0 {
+		return false, errNetworkdTimeoutRequired
+	}
+
+	observationContext, cancel := context.WithTimeout(ctx, module.networkdTimeout)
+	defer cancel()
+
+	observed, err := networkd.Addresses(observationContext, link.Attrs().Name)
+	if err != nil {
+		log.WarnContext(ctx, "verify NPT address DHCPv6 ownership", "prefix", prefix, "err", err)
+
+		return false, fmt.Errorf("observe networkd DHCPv6 ownership: %w", err)
+	}
+
+	for _, address := range observed {
+		if address.InterfaceIndex == link.Attrs().Index && address.Prefix == prefix &&
+			address.ConfigSource == "DHCPv6" && address.ConfigState == networkd.ConfiguredAddressState {
+			return true, verifyAcquiredNPTAddress(ctx, log, link, prefix)
+		}
+	}
+
+	return false, nil
+}
+
+func verifyAcquiredNPTAddress(
+	ctx context.Context,
+	log *slog.Logger,
+	link netlink.Link,
+	prefix netip.Prefix,
+) error {
+	if err := netif.VerifyNPTLocalAddress(link, prefix); err != nil {
+		log.WarnContext(ctx, "verify acquired IPv6 mapping address", "prefix", prefix, "err", err)
+
+		return fmt.Errorf("verify acquired IPv6 mapping address: %w", err)
+	}
+
+	return nil
 }
