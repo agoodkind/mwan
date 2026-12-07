@@ -1497,8 +1497,7 @@ module goodkind-mwan-steering {
         presence
           "The gateway daemon owns its firewall tables.";
         description
-          "The gateway daemon configures management access and
-           forwarding from these settings.";
+          "Configure management access to gateway services.";
         leaf management-interface {
           type if:interface-ref;
           description "The interface accepting management services.";
