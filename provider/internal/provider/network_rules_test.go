@@ -19,6 +19,7 @@ const (
         ],
         "pinned-provider": "att",
         "pinned-source-v4": "192.0.2.1",
+        "pinned-source-v6": "2001:db8:b01:fe::2",
         "pinned-source-port": 51820,
         "pinned-destination-port": 51821,
         "pinned-set-v4-name": "att_pinned_v4",

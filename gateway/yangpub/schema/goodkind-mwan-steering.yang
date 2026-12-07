@@ -49,6 +49,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-03 {
+    description "Configure an explicit IPv6 source address for firewall pinning.";
+  }
+
   revision 2026-11-21;
 
   revision 2026-11-15;
@@ -1487,6 +1491,10 @@ module goodkind-mwan-steering {
         }
         leaf pinned-source-v4 {
           type inet:ipv4-address;
+        }
+        leaf pinned-source-v6 {
+          type inet:ipv6-address-no-zone;
+          description "Match packets from this IPv6 address in control-plane pin rules.";
         }
         leaf pinned-source-port {
           type inet:port-number;

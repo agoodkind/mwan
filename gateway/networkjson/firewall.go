@@ -18,6 +18,7 @@ type firewallWire struct {
 	ManagementServices    []managementServiceWire `json:"management-service"`
 	PinnedProvider        string                  `json:"pinned-provider"`
 	PinnedConnectionID    string                  `json:"pinned-connection-id"`
+	PinnedSourceV6        string                  `json:"pinned-source-v6"`
 	PinnedSourceV4        string                  `json:"pinned-source-v4"`
 	PinnedSourcePort      *uint16                 `json:"pinned-source-port"`
 	PinnedDestinationPort *uint16                 `json:"pinned-destination-port"`
@@ -324,11 +325,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 		return none, err
 	}
 
-	if err := populateFirewallPins(
-		&cfg,
-		group.Firewall,
-		group.Translation.OpnsenseEdgeV6,
-	); err != nil {
+	if err := populateFirewallPins(&cfg, group.Firewall); err != nil {
 		return none, err
 	}
 
@@ -451,7 +448,7 @@ func tunnelPermit(tunnel *interfaceintent.Tunnel) firewall.TransportPermit {
 	return permit
 }
 
-func populateFirewallPins(cfg *firewall.Config, wire *firewallWire, opnsenseEdgeV6 string) error {
+func populateFirewallPins(cfg *firewall.Config, wire *firewallWire) error {
 	if wire.PinnedProvider != "" || wire.PinnedConnectionID != "" {
 		if cfg.PinnedProvider == "" {
 			return fmt.Errorf("firewall pin target is not an accepted connection")
@@ -471,17 +468,17 @@ func populateFirewallPins(cfg *firewall.Config, wire *firewallWire, opnsenseEdge
 		}
 
 		cfg.PinnedSourceIPv4 = sourceV4
-		sourceV6, err := netip.ParseAddr(opnsenseEdgeV6)
+		sourceV6, err := netip.ParseAddr(wire.PinnedSourceV6)
 		if err != nil {
 			slog.Warn(
 				"networkjson: firewall pinned IPv6 source invalid",
 				"value",
-				opnsenseEdgeV6,
+				wire.PinnedSourceV6,
 				"err",
 				err,
 			)
 
-			return fmt.Errorf("firewall opnsense-edge-v6: %w", err)
+			return fmt.Errorf("firewall pinned-source-v6: %w", err)
 		}
 
 		cfg.PinnedSourceIPv6 = sourceV6
