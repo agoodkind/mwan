@@ -169,7 +169,7 @@ func TestBuildRulesCoversBothFamilies(t *testing.T) {
 			Assign:  assign,
 		},
 		{
-			IifName: "",
+			IifName: "enmwanbr0",
 			Source:  netip.MustParsePrefix("3d06:bad:b01::/60"),
 			Mode:    hashModeRandom,
 			Assign:  assign,
@@ -215,7 +215,7 @@ func TestIPv6AssignmentsUseWANPrefixesAndInternalRoutes(t *testing.T) {
 		}
 	}
 
-	want := map[netip.Prefix]string{wanA: "", wanB: "", connected: lan, downstream: lan}
+	want := map[netip.Prefix]string{wanA: lan, wanB: lan, connected: lan, downstream: lan}
 	if !reflect.DeepEqual(assignments, want) {
 		t.Fatalf("IPv6 assignment interfaces = %v, want %v", assignments, want)
 	}

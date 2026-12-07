@@ -163,7 +163,7 @@ func buildRules(in ruleInput) []steerRule {
 	hasV6Assignment := in.AssignV6.Mark != 0 || len(in.AssignV6.Slots) != 0
 	for _, source := range ipv6SteeringSources(in) {
 		base := steerRule{
-			IifName:       in.InternalRoutesV6[source].Dev,
+			IifName:       in.InternalIface,
 			Source:        source,
 			Mode:          in.Mode,
 			Assign:        in.AssignV6,
