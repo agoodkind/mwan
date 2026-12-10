@@ -27,12 +27,12 @@ jobs:
         working-directory: gateway
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/setup-buildx-action@v4
       - name: Resolve release image targets
         run: docker compose build --print release stack-build > "$RUNNER_TEMP/gateway-release.json"
       - name: Build and cache release images
         id: images
-        uses: docker/bake-action@v7.5.0
+        uses: docker/bake-action@v7
         with:
           source: .
           files: ${{ runner.temp }}/gateway-release.json
