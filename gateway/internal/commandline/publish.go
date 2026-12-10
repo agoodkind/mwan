@@ -37,6 +37,8 @@ type wanconfigSurface struct {
 // Example:
 //
 //	surface.Close()
+//	// Effect:
+//	// Cancels publication and removes the state observer before returning.
 func (s *wanconfigSurface) Close() {
 	if s.stop != nil {
 		s.stop()

@@ -11,6 +11,10 @@ import (
 // An invalid entry produces an error with the field name and list index.
 //
 //	targets, err := config.ParseAddrList(section.TargetsV4, "targets-v4")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(targets))
 func ParseAddrList(values []string, fieldName string) ([]netip.Addr, error) {
 	logger := slog.Default().With("component", "ifmgr")
 

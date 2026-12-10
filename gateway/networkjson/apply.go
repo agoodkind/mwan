@@ -13,6 +13,8 @@ import (
 // Apply clones interface settings before assigning them to the runtime.
 //
 //	loaded.Apply(&cfg)
+//	// Effect:
+//	// Copies WANCONFIG settings into cfg while keeping TOML file paths.
 func (c *Config) Apply(cfg *config.Config) {
 	cfg.IfMgr.Firewall = c.Firewall
 

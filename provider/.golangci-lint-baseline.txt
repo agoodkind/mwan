@@ -1,4 +1,4 @@
-# golangci-lint: generated_at=2026-11-10T13:06:57Z
+# golangci-lint: generated_at=2026-12-10T06:43:03Z
 internal/provider/network_config_resource.go:118:1: godoc line is too long (89 > 77) (godoclint)	# golangci-lint:first_added=2026-11-10T05:01:46Z last_seen=2026-11-10T13:06:57Z
 internal/provider/network_config_resource.go:26:1: newNetworkConfigResource returns interface (github.com/hashicorp/terraform-plugin-framework/resource.Resource) (ireturn)	# golangci-lint:first_added=2026-11-10T05:01:46Z last_seen=2026-11-10T13:06:57Z
 internal/provider/network_config_resource.go:513:4: continue with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-10T05:01:46Z last_seen=2026-11-10T13:06:57Z

@@ -16,7 +16,10 @@ import (
 //
 // Example:
 //
+//	var format string
 //	commandui.OutputFormatFlag(command, &format, "text")
+//	// Effect:
+//	// PreRunE rejects values other than text or json.
 func OutputFormatFlag(command *cobra.Command, format *string, defaultFormat string) {
 	command.Flags().StringVar(format, "output-format", defaultFormat, "Choose text or json output.")
 	command.PreRunE = func(_ *cobra.Command, _ []string) error {
@@ -36,6 +39,8 @@ func OutputFormatFlag(command *cobra.Command, format *string, defaultFormat stri
 // Example:
 //
 //	commandui.NetworkFlags(command, &networkPath, &schemaDir)
+//	// Effect:
+//	// Registers --network and --schema flags with networkjson defaults.
 func NetworkFlags(command *cobra.Command, path, schema *string) {
 	command.Flags().StringVar(
 		path,

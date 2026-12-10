@@ -47,6 +47,7 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 	}
 
 	msg := mailer.Message{
+		Report:      nil,
 		Content:     nil,
 		Preheader:   "",
 		To:          to,

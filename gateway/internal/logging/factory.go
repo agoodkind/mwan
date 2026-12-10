@@ -52,7 +52,11 @@ func New(cfg Config) (*slog.Logger, io.Closer) {
 //
 // Example:
 //
-//	logger, closer := logging.NewCommandLogger(os.Stderr, version.BuildVersionString())
+//	logger, closer := logging.NewCommandLogger(
+//		os.Stderr, version.BuildVersionString(),
+//	)
+//	defer closer.Close()
+//	logger.Info("started")
 func NewCommandLogger(diagnostics io.Writer, buildVersion string) (*slog.Logger, io.Closer) {
 	return New(Config{
 		BuildVersion: buildVersion,

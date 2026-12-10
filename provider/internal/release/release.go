@@ -73,7 +73,7 @@ func Resolve(
 	baseURL string,
 	version string,
 ) (map[string]Architecture, error) {
-	checksumsURL, err := url.JoinPath(baseURL, version, ChecksumsAsset)
+	checksumsURL, err := url.JoinPath(baseURL, url.PathEscape(version), ChecksumsAsset)
 	if err != nil {
 		slog.ErrorContext(ctx, "build of the checksums URL failed", "base", baseURL, "err", err)
 		return nil, fmt.Errorf("build the URL of %s: %w", ChecksumsAsset, err)
@@ -128,7 +128,7 @@ func resolveAsset(
 		)
 	}
 
-	assetURL, err := url.JoinPath(baseURL, version, name)
+	assetURL, err := url.JoinPath(baseURL, url.PathEscape(version), url.PathEscape(name))
 	if err != nil {
 		slog.Error("build of the asset URL failed", "base", baseURL, "asset", name, "err", err)
 		return Asset{}, fmt.Errorf("build the URL of %s: %w", name, err)

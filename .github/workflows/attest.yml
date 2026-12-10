@@ -29,7 +29,7 @@ jobs:
         with:
           name: ci-gateway-linux-${{ inputs.arch }}-archives
       - id: attest
-        uses: actions/attest@v4.2.2
+        uses: actions/attest@v4
         with:
           subject-path: ${{ env.ARCHIVE }}
       - name: Name the attestation bundle for its archive

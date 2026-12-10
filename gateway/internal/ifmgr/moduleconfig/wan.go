@@ -173,6 +173,7 @@ type sharedWAN struct {
 // WANRefs builds these inputs from the configured providers and connections.
 //
 //	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	fmt.Println(len(shared.WANs))
 type WANInputs struct {
 	InternalInterfaces []string
 	InternalNetworksV4 []string
@@ -201,6 +202,7 @@ func (s WANInputs) nptWANs() []npt.WAN {
 // It matches each provider to its connection for link and ownership settings.
 //
 //	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	fmt.Println(len(shared.WANs))
 func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 	inputs := WANInputs{
 		InternalInterfaces: nil,

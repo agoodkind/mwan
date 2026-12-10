@@ -46,7 +46,10 @@ var errProcessArgumentsMissing = errors.New("process arguments do not contain th
 //
 // Example:
 //
-//	code := commandline.Run(arguments, os.Stdin, os.Stdout, os.Stderr, logger)
+//	code := commandline.Run(
+//		os.Args, os.Stdin, os.Stdout, os.Stderr, logger,
+//	)
+//	os.Exit(code)
 func Run(
 	arguments []string,
 	input io.Reader,
@@ -82,7 +85,10 @@ func Run(
 //
 // Example:
 //
-//	code := commandline.RunProcess(os.Args, os.Stdin, os.Stdout, os.Stderr, logger, closer)
+//	code := commandline.RunProcess(
+//		os.Args, os.Stdin, os.Stdout, os.Stderr, logger, closer,
+//	)
+//	os.Exit(code)
 func RunProcess(
 	processArguments []string,
 	input io.Reader,

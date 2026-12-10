@@ -89,7 +89,9 @@ func kernelEndpointRoutes(
 //
 // Example:
 //
-//	EnsureTunnelEndpointRoute(ctx, log, "connection-1", route)
+//	if err := r.EnsureTunnelEndpointRoute(ctx, log, "conn-1", route); err != nil {
+//		return err
+//	}
 func (r *OwnedStaticReconciler) EnsureTunnelEndpointRoute(
 	ctx context.Context,
 	log *slog.Logger,
@@ -226,7 +228,9 @@ func (r *OwnedStaticReconciler) deleteEndpointRoute(
 //
 // Example:
 //
-//	ReleaseTunnelEndpointRoutes(ctx, log, activeConnections)
+//	if err := r.ReleaseTunnelEndpointRoutes(ctx, log, active); err != nil {
+//		return err
+//	}
 func (r *OwnedStaticReconciler) ReleaseTunnelEndpointRoutes(
 	ctx context.Context,
 	log *slog.Logger,
