@@ -16,6 +16,10 @@ import (
 // It reads the observation settings file when the health section specifies one.
 //
 //	cfg, err := moduleconfig.HealthConfig(shared, settings.Modules.Health)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(cfg.StateFile)
 func HealthConfig(
 	shared WANInputs,
 	section *config.IfMgrHealthSection,
@@ -57,7 +61,13 @@ func HealthConfig(
 //
 // Operator probes use this policy without reading daemon observation files.
 //
-//	cfg, err := moduleconfig.HealthProviderConfig(shared, settings.Modules.Health)
+//	cfg, err := moduleconfig.HealthProviderConfig(
+//		shared, settings.Modules.Health,
+//	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(cfg.WANs))
 func HealthProviderConfig(
 	shared WANInputs,
 	section *config.IfMgrHealthSection,

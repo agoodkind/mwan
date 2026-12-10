@@ -14,6 +14,10 @@ import (
 // Example:
 //
 //	route, matched, err := RouteMatch(ctx, log, "inet", "192.0.2.1", "wan0")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(matched, route.Via)
 func RouteMatch(
 	ctx context.Context,
 	log *slog.Logger,

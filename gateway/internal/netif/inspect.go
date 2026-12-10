@@ -44,7 +44,11 @@ type RouteLookupResult struct {
 //
 // Example:
 //
-//	ListRules(ctx, log, "inet")
+//	rules, err := ListRules(ctx, log, "inet")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(rules))
 func ListRules(ctx context.Context, log *slog.Logger, family string) ([]CurrentRule, error) {
 	log = log.With("component", "rules", "op", "list", "family", family)
 	rules, err := listRulesNetlink(log, family)
@@ -61,7 +65,11 @@ func ListRules(ctx context.Context, log *slog.Logger, family string) ([]CurrentR
 //
 // Example:
 //
-//	ListDHCPRoutes(ctx, log, "inet")
+//	routes, err := ListDHCPRoutes(ctx, log, "inet")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(routes))
 func ListDHCPRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -77,7 +85,11 @@ func ListDHCPRoutes(
 //
 // Example:
 //
-//	ListProtocolRoutes(ctx, log, "inet", 100, unix.RTPROT_STATIC)
+//	routes, err := ListProtocolRoutes(ctx, log, "inet", 100, unix.RTPROT_STATIC)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(routes))
 func ListProtocolRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -102,7 +114,11 @@ func ListProtocolRoutes(
 //
 // Example:
 //
-//	ListTableRoutes(ctx, log, "inet", 100)
+//	routes, err := ListTableRoutes(ctx, log, "inet", 100)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(routes))
 func ListTableRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -171,7 +187,11 @@ func listRoutesFiltered(
 //
 // Example:
 //
-//	ReadLinkState(log, "wan0")
+//	state, err := ReadLinkState(log, "wan0")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(state.OperState, state.Carrier)
 func ReadLinkState(log *slog.Logger, iface string) (LinkState, error) {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
@@ -193,7 +213,11 @@ func ReadLinkState(log *slog.Logger, iface string) (LinkState, error) {
 //
 // Example:
 //
-//	ReadLinkStats(log, "wan0")
+//	stats, err := ReadLinkStats(log, "wan0")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(stats.RxBytes, stats.TxBytes)
 func ReadLinkStats(log *slog.Logger, iface string) (LinkStats, error) {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {

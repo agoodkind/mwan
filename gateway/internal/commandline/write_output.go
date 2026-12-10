@@ -49,7 +49,9 @@ type outputValue interface {
 //
 // Example:
 //
-//	err := WriteJSON(logger, output, status)
+//	if err := WriteJSON(logger, output, status); err != nil {
+//		return err
+//	}
 func WriteJSON[T outputValue](logger *slog.Logger, output io.Writer, value T) error {
 	if err := json.NewEncoder(output).Encode(value); err != nil {
 		logger.Warn("encode JSON output failed", "err", err)
@@ -66,7 +68,9 @@ func WriteJSON[T outputValue](logger *slog.Logger, output io.Writer, value T) er
 //
 // Example:
 //
-//	err := WriteGatewayStatusText(logger, output, status)
+//	if err := WriteGatewayStatusText(logger, output, status); err != nil {
+//		return err
+//	}
 func WriteGatewayStatusText(logger *slog.Logger, output io.Writer, status statuspush.Status) error {
 	if _, err := fmt.Fprintf(
 		output,

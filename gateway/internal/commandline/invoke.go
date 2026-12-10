@@ -15,7 +15,11 @@ import (
 //
 // Example:
 //
-//	result, exit := Execute[commandui.ExitCodeError](...)
+//	result, exit := Execute[commandui.ExitCodeError](
+//		newRootCommand, boundary, args, os.Stdin, os.Stdout, os.Stderr,
+//	)
+//	code := result.ExitCode(int(exit), nil, usageExitCode)
+//	os.Exit(code)
 type Execution struct {
 	command     *cobra.Command
 	diagnostics io.Writer
@@ -31,7 +35,11 @@ type Execution struct {
 //
 // Example:
 //
-//	result, exit := Execute[commandui.ExitCodeError](...)
+//	result, exit := Execute[commandui.ExitCodeError](
+//		newRootCommand, boundary, args, os.Stdin, os.Stdout, os.Stderr,
+//	)
+//	code := result.ExitCode(int(exit), nil, usageExitCode)
+//	os.Exit(code)
 func Execute[E error](
 	rootCommand func(*bool, func(string)) *cobra.Command,
 	boundary func(string),
@@ -73,6 +81,7 @@ func Execute[E error](
 // Example:
 //
 //	status := result.ExitCode(1, err, usageExitCode)
+//	os.Exit(status)
 func (result Execution) ExitCode(code int, cause error, usageCode func(*cobra.Command) int) int {
 	if result.err == nil {
 		return 0

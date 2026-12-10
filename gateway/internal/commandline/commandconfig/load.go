@@ -14,7 +14,10 @@ import (
 //
 // Example:
 //
-//	err := commandconfig.WithConfig(commandPath, configPath, execute)
+//	err := commandconfig.WithConfig("status", "/etc/mwan/config.toml", run)
+//	if err != nil {
+//		return err
+//	}
 func WithConfig(commandPath, path string, execute func(*config.Config) error) error {
 	cfg, err := config.LoadPath(path)
 	if err != nil {

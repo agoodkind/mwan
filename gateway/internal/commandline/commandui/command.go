@@ -20,6 +20,7 @@ import (
 //	command := commandui.Leaf(
 //		"version", "Print version.", "mwan version", cobra.NoArgs,
 //	)
+//	root.AddCommand(command)
 func Leaf(use, description, example string, arguments cobra.PositionalArgs) *cobra.Command {
 	return &cobra.Command{
 		Use:     use,
@@ -37,6 +38,7 @@ func Leaf(use, description, example string, arguments cobra.PositionalArgs) *cob
 // Example:
 //
 //	args := commandui.RequiredArguments(2)
+//	command.Args = args
 func RequiredArguments(count int) cobra.PositionalArgs {
 	return func(command *cobra.Command, arguments []string) error {
 		if err := cobra.ExactArgs(count)(command, arguments); err != nil {
@@ -83,7 +85,8 @@ type ExitCodeError int
 //
 // Example:
 //
-//	err := commandui.ExitCode(2)
+//	fmt.Println(commandui.ExitCodeError(2).Error())
+//	// command exited with status 2
 func (code ExitCodeError) Error() string {
 	return fmt.Sprintf("command exited with status %d", int(code))
 }

@@ -14,7 +14,10 @@ const configFlagDescription = "Read TOML from this path. The default is " +
 //
 // Example:
 //
+//	var path string
 //	commandconfig.AddFlag(command.Flags(), &path)
+//	// Effect:
+//	// Parsing --config /etc/mwan/config.toml sets path to that value.
 func AddFlag(flags *pflag.FlagSet, path *string) {
 	flags.Var(
 		&firstPath{path: path, set: false},

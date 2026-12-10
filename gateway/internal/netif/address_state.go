@@ -57,6 +57,10 @@ const (
 // Example:
 //
 //	addresses, err := ListAddrs(ctx, log, "wan0")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(addresses))
 func ListAddrs(ctx context.Context, log *slog.Logger, iface string) ([]CurrentAddr, error) {
 	log = log.With("component", "addrs", "op", "list", "iface", iface)
 	link, err := netlink.LinkByName(iface)
@@ -159,7 +163,10 @@ type RouteNextHop struct {
 //
 // Example:
 //
-//	ReconcileTableDefault(ctx, log, RouteSpec{Family: "inet", TableID: 100, Via: "192.0.2.1"})
+//	spec := RouteSpec{Family: "inet", TableID: 100, Via: "192.0.2.1"}
+//	if err := ReconcileTableDefault(ctx, log, spec); err != nil {
+//		return err
+//	}
 func ReconcileTableDefault(
 	ctx context.Context,
 	log *slog.Logger,
@@ -239,7 +246,10 @@ func ReconcileTableDefault(
 //
 // Example:
 //
-//	ReconcileTableRoute(ctx, log, RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"})
+//	spec := RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
+//	if err := ReconcileTableRoute(ctx, log, spec); err != nil {
+//		return err
+//	}
 func ReconcileTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
@@ -265,7 +275,10 @@ func ReconcileTableRoute(
 //
 // Example:
 //
-//	DeleteTableRoute(ctx, log, RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"})
+//	spec := RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
+//	if err := DeleteTableRoute(ctx, log, spec); err != nil {
+//		return err
+//	}
 func DeleteTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
