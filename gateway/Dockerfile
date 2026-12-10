@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27.4-trixie AS base
+FROM golang:1.27.5-trixie AS base
 ARG LIBYANG_VERSION
 ARG SYSREPO_VERSION
 ARG LIBYANG_COMMIT
