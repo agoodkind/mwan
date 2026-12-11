@@ -1,5 +1,11 @@
 package moduleconfig
 
+// WANRefs pairs configured WAN entries with their connection intent into a
+// WANInputs value. addWANRoleConfigs reads the selected module map and populates
+// module configurations for health, bgp.sessions, and the kernel-only modules
+// wan.routes, steering, and npt by calling HealthConfig, buildBGPSessionsConfig,
+// buildWANRoutesConfig, buildSteeringConfig, and buildNPTConfig.
+
 import (
 	"errors"
 	"fmt"
@@ -89,6 +95,7 @@ func addWANRoleConfigs(
 			shared,
 			ifmgrCfg.Modules.BGPSessions,
 			ifmgrCfg.Connections,
+			ifmgrCfg.OVSDataplane,
 		)
 	}
 

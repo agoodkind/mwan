@@ -25,6 +25,7 @@ func (m *Module) initStatuses() {
 	m.Lock()
 	m.statuses = statuses
 	m.Unlock()
+	m.publishLiveState(statuses, nil)
 }
 
 // Valid reports whether a state is one the hysteresis machine recognizes.
