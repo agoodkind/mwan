@@ -16,6 +16,7 @@ import (
 //	// Effect:
 //	// Copies WANCONFIG settings into cfg while keeping TOML file paths.
 func (c *Config) Apply(cfg *config.Config) {
+	cfg.IfMgr.OVSDataplane = c.OVS != nil
 	cfg.IfMgr.Firewall = c.Firewall
 
 	cfg.IfMgr.HashMode = c.HashMode
