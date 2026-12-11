@@ -1,5 +1,9 @@
 package ifmgr
 
+// Interface manager startup selects role modules for link and lease events
+// and forwarding readiness. During reconciliation on an OVS gateway, the
+// daemon runs the health module before the OVS module.
+
 import (
 	"context"
 	"errors"
@@ -112,9 +116,9 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		RegisteredNames(),
 	)
 
-	names, err := modulesForRole(cfg.Role)
+	names, err := cfg.moduleNames()
 	if err != nil {
-		dlog.Warn("ifmgr: modulesForRole failed", "err", err)
+		dlog.Warn("ifmgr: cannot select modules", "err", err)
 		return nil, err
 	}
 
@@ -637,8 +641,7 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 
 		if err := m.Reconcile(ctx, mlog); err != nil {
 			mlog.WarnContext(ctx, "ifmgr: module Reconcile failed", "err", err)
-
-			if m.Name() == "wan.routes" {
+			if m.Name() == wanRoutesModule {
 				routingFailure = err
 			} else {
 				impact := forwardingFailureImpact(m, err)
@@ -661,13 +664,23 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 		return
 	}
 
+	var state forwardingready.State
 	if d.cfg.LiveState != nil {
 		snapshot := d.cfg.LiveState.Snapshot()
 		evaluation := newRoutingEvaluation(
 			snapshot.RoutingGeneration != routingGeneration,
 			routingFailure,
 		)
-		d.publishFamilyReadiness(snapshot, evaluation, failed)
+		apply := d.openFlowApply()
+		state = d.publishFamilyReadiness(snapshot, evaluation, failed, apply)
+		if apply == nil {
+			state = forwardingready.State{IPv4: false, IPv6: false}
+			if snapshot.RoutingGeneration != routingGeneration {
+				state = d.internalForwardingReadiness(forwardingReadiness(snapshot))
+				state.IPv4 = state.IPv4 && !failed.IPv4
+				state.IPv6 = state.IPv6 && !failed.IPv6
+			}
+		}
 
 		for _, m := range d.modules {
 			if observer, ok := m.(FamilyReadinessObserver); ok {
@@ -676,33 +689,9 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 		}
 	}
 
-	if d.cfg.ForwardingReadySocket == "" {
-		return
+	if d.cfg.ForwardingReadySocket != "" {
+		d.setForwardingReadiness(state)
 	}
-
-	if d.cfg.LiveState == nil {
-		d.setForwardingReadiness(forwardingready.State{
-			IPv4: false,
-			IPv6: false,
-		})
-
-		return
-	}
-
-	snapshot := d.cfg.LiveState.Snapshot()
-	if snapshot.RoutingGeneration == routingGeneration {
-		d.setForwardingReadiness(forwardingready.State{
-			IPv4: false,
-			IPv6: false,
-		})
-
-		return
-	}
-
-	state := d.internalForwardingReadiness(forwardingReadiness(snapshot))
-	state.IPv4 = state.IPv4 && !failed.IPv4
-	state.IPv6 = state.IPv6 && !failed.IPv6
-	d.setForwardingReadiness(state)
 }
 
 func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwardingready.State {

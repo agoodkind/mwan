@@ -1,4 +1,10 @@
 // Package firewall maintains the gateway-owned nftables tables.
+//
+// The firewall module compiles the configured nftables policy, applies that
+// host nftables policy, and inspects the installed rules before publishing
+// firewall readiness. On OVS gateways, the firewall module applies and
+// inspects the host nftables policy while the OVS module installs OpenFlow
+// rules for switched packets.
 package firewall
 
 import (
@@ -59,7 +65,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return fmt.Errorf("%w: firewall ownership is absent", ifmgr.ErrModuleDisabled)
 	}
 
-	if _, err := firewall.Compile(m.cfg); err != nil {
+	if _, err := m.cfg.Ruleset(); err != nil {
 		return fmt.Errorf("compile firewall policy: %w", err)
 	}
 
@@ -86,7 +92,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	protection := "not-ready"
 	defer func() { m.publishProtection(protection) }()
 
-	desired, err := firewall.Compile(m.cfg)
+	desired, err := m.cfg.Ruleset()
 	if err != nil {
 		m.publish(desired.String(), err)
 		return fmt.Errorf("compile firewall policy: %w", err)

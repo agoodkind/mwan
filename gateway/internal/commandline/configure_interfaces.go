@@ -1,5 +1,13 @@
 package commandline
 
+// Interface manager startup loads application settings and the WANCONFIG
+// document, then starts the daemon for the selected role. With an explicit WAN
+// role, runIfMgrPath calls bootstrapFirewall with options.NetworkPath before
+// commandconfig.WithConfig loads application settings. When the document
+// selects OVS, buildModuleSettings stores an ovs.Loader in the daemon module
+// configuration, and the loader reads the OVS configuration from the current
+// store.
+
 import (
 	"context"
 	"errors"
@@ -25,6 +33,7 @@ import (
 	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/networkd"
 	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/tracing"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 	"goodkind.io/mwan/gateway/networkjson"
@@ -39,6 +48,7 @@ import (
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/health"
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/links"
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/npt"
+	"goodkind.io/mwan/gateway/internal/ifmgr/modules/ovs"
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/resolver"
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/steering"
 	_ "goodkind.io/mwan/gateway/internal/ifmgr/modules/wanroutes"
@@ -54,18 +64,28 @@ var errIfMgrRoleRequired = errors.New(
 
 var errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
 
+var (
+	errDataplaneRestart = errors.New("a dataplane change requires a restart of mwan ifmgr")
+	errOVSNotConfigured = errors.New("set dataplane to ovs")
+)
+
 func runIfMgrPath(
 	ctx context.Context,
 	commandPath string,
 	path string,
 	options commandopts.Ifmgr,
 	output io.Writer,
+	bootstrapFirewall func(context.Context, string) error,
 ) error {
 	reloadSignals, stopReloadSignals := subscribeIfMgrReload()
 	defer stopReloadSignals()
 
 	if options.Role == ifMgrWANRole {
-		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
+		if options.NetworkPath == "" {
+			options.NetworkPath = networkjson.DefaultPath
+		}
+
+		if err := bootstrapFirewall(ctx, options.NetworkPath); err != nil {
 			slog.Error("ifmgr firewall bootstrap failed", "err", err)
 
 			return fmt.Errorf("ifmgr: %w", err)
@@ -111,6 +131,7 @@ func RunIfMgr(
 		return err
 	}
 
+	flags = defaultIfMgrFlags(flags)
 	logger, closer := buildIfMgrLogger(cfg, flags.Debug, output)
 	defer closer.Close()
 	runID := tracing.NewID()
@@ -131,12 +152,12 @@ func RunIfMgr(
 	defer cancel()
 
 	if role == ifMgrWANRole {
-		if err := bootstrapWANFirewall(ctx, networkjson.DefaultPath); err != nil {
+		if err := bootstrapWANFirewall(ctx, flags.NetworkPath); err != nil {
 			return err
 		}
 	}
 
-	store, err := parseNetworkConfig(ctx, logger, role)
+	store, err := parseNetworkConfig(ctx, logger, role, flags)
 	if err != nil {
 		return err
 	}
@@ -147,7 +168,7 @@ func RunIfMgr(
 	}
 
 	baseConfig := *cfg
-	applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, startDHCPv4)
 	if err != nil {
 		return err
 	}
@@ -166,7 +187,17 @@ func RunIfMgr(
 		return err
 	}
 
-	reload := documentReload(store, baseConfig, role, startDHCPv4, logger, daemon)
+	_, startupOVS := settings.ModuleConfigs["ovs"]
+	reload := documentReload(
+		store,
+		baseConfig,
+		role,
+		flags,
+		startupOVS,
+		startDHCPv4,
+		logger,
+		daemon,
+	)
 
 	return runIfMgrService(
 		ctx,
@@ -179,6 +210,18 @@ func RunIfMgr(
 		reloadSignals,
 		reload,
 	)
+}
+
+func defaultIfMgrFlags(flags commandopts.Ifmgr) commandopts.Ifmgr {
+	if flags.NetworkPath == "" {
+		flags.NetworkPath = networkjson.DefaultPath
+	}
+
+	if flags.SchemaDir == "" {
+		flags.SchemaDir = networkjson.DefaultSchemaDir
+	}
+
+	return flags
 }
 
 func subscribeIfMgrReload() (<-chan os.Signal, func()) {
@@ -194,6 +237,8 @@ func documentReload(
 	store *networkload.Store,
 	baseConfig config.Config,
 	role string,
+	flags commandopts.Ifmgr,
+	startupOVS bool,
 	startDHCPv4 addresses.DHCPv4Starter,
 	logger *slog.Logger,
 	daemon *ifmgr.Daemon,
@@ -214,11 +259,18 @@ func documentReload(
 		}
 
 		loaded := store.Current()
-		applied, settings, err := buildModuleSettings(baseConfig, loaded, role, startDHCPv4)
+		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, startDHCPv4)
 		if err != nil {
 			store.Restore(previous)
 
 			return err
+		}
+
+		_, nextOVS := settings.ModuleConfigs["ovs"]
+		if nextOVS != startupOVS {
+			store.Restore(previous)
+
+			return errDataplaneRestart
 		}
 
 		var rejected []networkjson.Rejection
@@ -229,7 +281,7 @@ func documentReload(
 				var applyErr error
 				rejected, applyErr = writeInterfaceConfig(ctx, logger, loaded)
 				if applyErr == nil && role == ifMgrWANRole {
-					applyErr = bootstrapWANFirewall(ctx, networkjson.DefaultPath)
+					applyErr = bootstrapWANFirewall(ctx, flags.NetworkPath)
 				}
 
 				if applyErr == nil {
@@ -257,6 +309,7 @@ func documentReload(
 func buildModuleSettings(
 	cfg config.Config,
 	loaded *networkjson.Config,
+	store *networkload.Store,
 	role string,
 	startDHCPv4 addresses.DHCPv4Starter,
 ) (config.Config, ifmgr.DaemonConfig, error) {
@@ -267,6 +320,17 @@ func buildModuleSettings(
 	dcfg, err := buildIfMgrDaemonConfig(&cfg, role, cfg.IfMgr.NetworkdTimeout())
 	if err != nil {
 		return cfg, dcfg, err
+	}
+
+	if loaded != nil && loaded.OVS != nil && store != nil {
+		dcfg.ModuleConfigs["ovs"] = ovs.Loader(func() (ovsconfig.Config, error) {
+			current := store.Current()
+			if current == nil || current.OVS == nil {
+				return ovsconfig.Config{}, errOVSNotConfigured
+			}
+
+			return *current.OVS, nil
+		})
 	}
 
 	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
@@ -520,6 +584,7 @@ func parseNetworkConfig(
 	ctx context.Context,
 	log *slog.Logger,
 	role string,
+	flags commandopts.Ifmgr,
 ) (*networkload.Store, error) {
 	steers, err := roleSteersProviders(role)
 	if err != nil {
@@ -530,13 +595,13 @@ func parseNetworkConfig(
 		return nil, nil
 	}
 
-	loaded, err := networkload.NewStore(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
+	loaded, err := networkload.NewStore(flags.NetworkPath, flags.SchemaDir)
 	if err != nil {
 		log.ErrorContext(
 			ctx,
 			"ifmgr: load network configuration failed",
 			"path",
-			networkjson.DefaultPath,
+			flags.NetworkPath,
 			"role",
 			role,
 			"err",
@@ -551,7 +616,7 @@ func parseNetworkConfig(
 			ctx,
 			"ifmgr: provider entry rejected; steering the remaining providers",
 			"path",
-			networkjson.DefaultPath,
+			flags.NetworkPath,
 			"interface",
 			rejected.Interface,
 			"provider",

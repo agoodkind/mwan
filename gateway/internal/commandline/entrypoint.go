@@ -1,7 +1,12 @@
 // Package commandline creates and executes the mwan command tree.
+//
+// mwan registers long-running services such as ifmgr and one-shot tools
+// such as ovs-rule-status. Each command uses the caller's input, output,
+// and diagnostic streams.
 package commandline
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"goodkind.io/mwan/gateway/internal/commandline/agentcmd"
+	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
 	"goodkind.io/mwan/gateway/internal/commandline/commandui"
 	"goodkind.io/mwan/gateway/internal/commandline/debugcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/healthcmd"
@@ -155,7 +161,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(
 		agentcmd.New(),
-		ifmgrcmd.New(runIfMgrPath),
+		newIfMgrCommand(bootstrapWANFirewall),
 		healthcmd.New(runHealthOptions),
 		pdcmd.New(runPDProbe),
 		debugcmd.New(
@@ -173,10 +179,25 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 		versioncmd.New(runVersion),
 		installcmd.New(runInstallOptions, knownInstallRoles(), rootIsHost),
 		statuscmd.New(runGatewayStatusOptions),
+		newOVSRuleStatus(),
 	)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)
 	root.SilenceUsage = true
 
 	return root
+}
+
+func newIfMgrCommand(bootstrapFirewall func(context.Context, string) error) *cobra.Command {
+	run := func(
+		ctx context.Context,
+		commandPath string,
+		path string,
+		options commandopts.Ifmgr,
+		output io.Writer,
+	) error {
+		return runIfMgrPath(ctx, commandPath, path, options, output, bootstrapFirewall)
+	}
+
+	return ifmgrcmd.New(run)
 }

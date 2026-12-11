@@ -1,8 +1,6 @@
 package ifmgr
 
 import (
-	"slices"
-
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -41,9 +39,8 @@ type familyEvaluation struct {
 	moduleFailed  bool
 }
 
-func (family familyEvaluation) ready(evaluation routingEvaluation) bool {
-	return family.forwarding && evaluation.state != routingFailed &&
-		evaluation.state != routingNotPublished &&
+func (family familyEvaluation) ready(dataplane wanstate.DependencyResult) bool {
+	return family.forwarding && dataplane.State == wanstate.DependencyMet &&
 		family.internalReady &&
 		!family.moduleFailed &&
 		family.firewall == firewallReady &&
@@ -51,9 +48,9 @@ func (family familyEvaluation) ready(evaluation routingEvaluation) bool {
 }
 
 func (family familyEvaluation) dependencies(
-	evaluation routingEvaluation,
+	dataplane wanstate.DependencyResult,
 ) []wanstate.DependencyResult {
-	results := []wanstate.DependencyResult{enabledResult(family.enabled), routingResult(evaluation)}
+	results := []wanstate.DependencyResult{enabledResult(family.enabled), dataplane}
 	results = append(results, family.routing...)
 
 	return append(
@@ -69,78 +66,146 @@ func (d *Daemon) publishFamilyReadiness(
 	snapshot wanstate.Snapshot,
 	evaluation routingEvaluation,
 	failed forwardingready.State,
-) {
+	apply *openFlowApply,
+) forwardingready.State {
+	var aggregate forwardingready.State
+
 	internal := d.internalForwardingReadiness(forwardingready.State{
 		IPv4: true,
 		IPv6: true,
 	})
+
 	for _, connection := range d.cfg.Connections {
-		id := connection.ID.String()
-		routing, memberPublished := snapshot.Routing[id]
-		health, probed := snapshot.Health[id]
-		provider := connection.Roles&interfaceintent.RoleProvider != 0
-		var ready forwardingready.State
-		switch {
-		case provider:
-			ready = memberForwardingReadiness(routing, health, probed)
-		case connection.Roles&interfaceintent.RoleInternal != 0 && connection.Owner == interfaceintent.OwnerMWAN:
-			ready = forwardingReadiness(snapshot)
-		default:
+		if connection.Roles&interfaceintent.RoleProvider == 0 {
 			continue
 		}
 
+		member := d.publishProviderReadiness(
+			connection,
+			snapshot,
+			evaluation,
+			apply,
+			internal,
+			failed,
+		)
+		aggregate.IPv4 = aggregate.IPv4 || member.IPv4
+		aggregate.IPv6 = aggregate.IPv6 || member.IPv6
+	}
+
+	ready := aggregate
+	if apply == nil {
+		ready = forwardingReadiness(snapshot)
+		if evaluation.state != routingPublished {
+			ready = forwardingready.State{IPv4: false, IPv6: false}
+		}
+	}
+
+	for _, connection := range d.cfg.Connections {
+		if connection.Roles&interfaceintent.RoleProvider != 0 ||
+			connection.Roles&interfaceintent.RoleInternal == 0 || connection.Owner != interfaceintent.OwnerMWAN {
+			continue
+		}
+
+		id := connection.ID.String()
 		state := snapshot.Connections[id]
-		probeV4, probeV6 := memberProbeStates(health, probed)
-		memberEvaluation := evaluation.forMember(memberPublished || !provider)
-		var families []familyEvaluation
 		if connection.IPv4 != nil {
-			families = append(
-				families,
-				familyEvaluation{
-					name:          familyNameIPv4,
-					enabled:       forwardingFamilyEnabled(connection, connection.IPv4.Family),
-					forwarding:    ready.IPv4,
-					firewall:      state.IPv4.Firewall,
-					routing:       slices.Clone(routing.V4Dependencies),
-					probe:         probeV4,
-					internalReady: internal.IPv4,
-					moduleFailed:  failed.IPv4,
-				},
-			)
+			available := ready.IPv4 && internal.IPv4 && !failed.IPv4 &&
+				state.IPv4.Firewall == firewallReady &&
+				forwardingFamilyEnabled(connection, connection.IPv4.Family)
+			d.cfg.LiveState.SetReadiness(id, familyNameIPv4, readinessVerdict(available))
 		}
 
 		if connection.IPv6 != nil {
-			families = append(
-				families,
-				familyEvaluation{
-					name:          familyNameIPv6,
-					enabled:       forwardingFamilyEnabled(connection, connection.IPv6.Family),
-					forwarding:    ready.IPv6,
-					firewall:      state.IPv6.Firewall,
-					routing:       slices.Clone(routing.V6Dependencies),
-					probe:         probeV6,
-					internalReady: internal.IPv6,
-					moduleFailed:  failed.IPv6,
-				},
-			)
-		}
-
-		for _, family := range families {
-			familyReady := family.ready(memberEvaluation)
-			if provider {
-				verdict := pathVerdict(familyReady, family.dependencies(memberEvaluation))
-				d.cfg.LiveState.SetFamilyReadiness(
-					id,
-					family.name,
-					readinessVerdict(familyReady),
-					verdict,
-				)
-				continue
-			}
-
-			d.cfg.LiveState.SetReadiness(id, family.name, readinessVerdict(familyReady))
+			available := ready.IPv6 && internal.IPv6 && !failed.IPv6 &&
+				state.IPv6.Firewall == firewallReady &&
+				forwardingFamilyEnabled(connection, connection.IPv6.Family)
+			d.cfg.LiveState.SetReadiness(id, familyNameIPv6, readinessVerdict(available))
 		}
 	}
+
+	return aggregate
+}
+
+func (d *Daemon) publishProviderReadiness(
+	connection interfaceintent.Connection,
+	snapshot wanstate.Snapshot,
+	evaluation routingEvaluation,
+	apply *openFlowApply,
+	internal forwardingready.State,
+	failed forwardingready.State,
+) forwardingready.State {
+	var result forwardingready.State
+	id := connection.ID.String()
+	routing, published := snapshot.Routing[id]
+	health, configured := snapshot.Health[id]
+	probeV4, probeV6 := memberProbeStates(health, configured)
+	dataplane := routingResult(evaluation.forMember(published))
+	ready := forwardingready.State{IPv4: routing.V4Ready, IPv6: routing.V6Ready}
+	if apply != nil {
+		dataplane = flagResult("openflow", "OpenFlow update not confirmed", apply.success)
+		prior, known := apply.health[id]
+		appliedV4, appliedV6 := memberProbeStates(prior, known)
+		probeV4 = appliedProbeState(probeV4, appliedV4)
+		probeV6 = appliedProbeState(probeV6, appliedV6)
+		ready = forwardingready.State{IPv4: apply.success, IPv6: apply.success}
+		routing.V4Dependencies = nil
+		routing.V6Dependencies = nil
+	}
+
+	ready.IPv4 = ready.IPv4 && probeV4.permitsForwarding()
+	ready.IPv6 = ready.IPv6 && probeV6.permitsForwarding()
+	state := snapshot.Connections[id]
+	publish := func(family familyEvaluation) bool {
+		familyReady := family.ready(dataplane)
+		d.cfg.LiveState.SetFamilyReadiness(
+			id,
+			family.name,
+			readinessVerdict(familyReady),
+			pathVerdict(familyReady, family.dependencies(dataplane)),
+		)
+
+		return familyReady
+	}
+
+	if connection.IPv4 != nil {
+		result.IPv4 = publish(familyEvaluation{
+			name:          familyNameIPv4,
+			enabled:       forwardingFamilyEnabled(connection, connection.IPv4.Family),
+			forwarding:    ready.IPv4,
+			firewall:      state.IPv4.Firewall,
+			routing:       routing.V4Dependencies,
+			probe:         probeV4,
+			internalReady: internal.IPv4,
+			moduleFailed:  failed.IPv4,
+		})
+	}
+
+	if connection.IPv6 != nil {
+		result.IPv6 = publish(familyEvaluation{
+			name:          familyNameIPv6,
+			enabled:       forwardingFamilyEnabled(connection, connection.IPv6.Family),
+			forwarding:    ready.IPv6,
+			firewall:      state.IPv6.Firewall,
+			routing:       routing.V6Dependencies,
+			probe:         probeV6,
+			internalReady: internal.IPv6,
+			moduleFailed:  failed.IPv6,
+		})
+	}
+
+	return result
+}
+
+func appliedProbeState(current, applied probeState) probeState {
+	if current == probePassed && applied == probeNotConfigured {
+		return probePending
+	}
+
+	if !current.permitsForwarding() {
+		return current
+	}
+
+	return applied
 }
 
 func forwardingFamilyEnabled(
