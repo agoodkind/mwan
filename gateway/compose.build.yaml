@@ -3,8 +3,6 @@ x-build: &build
   dockerfile: gateway/Dockerfile
   target: builder
   args:
-    LIBYANG_VERSION: ${WANCONFIG_LIBYANG_VERSION:?Supply the libyang pin}
-    SYSREPO_VERSION: ${WANCONFIG_SYSREPO_VERSION:?Supply the sysrepo pin}
     LIBYANG_COMMIT: ${WANCONFIG_LIBYANG_COMMIT:?Supply the libyang commit}
     SYSREPO_COMMIT: ${WANCONFIG_SYSREPO_COMMIT:?Supply the sysrepo commit}
 
@@ -70,7 +68,6 @@ x-stack: &stack
       WANCONFIG_LIBYANG_CPP_COMMIT: ${WANCONFIG_LIBYANG_CPP_COMMIT:?Supply the libyang-cpp commit}
       WANCONFIG_SYSREPO_CPP_VERSION: ${WANCONFIG_SYSREPO_CPP_VERSION:?Supply the sysrepo-cpp pin}
       WANCONFIG_SYSREPO_CPP_COMMIT: ${WANCONFIG_SYSREPO_CPP_COMMIT:?Supply the sysrepo-cpp commit}
-      WANCONFIG_NGHTTP2_ASIO_VERSION: ${WANCONFIG_NGHTTP2_ASIO_VERSION:?Supply the nghttp2-asio pin}
       WANCONFIG_NGHTTP2_ASIO_COMMIT: ${WANCONFIG_NGHTTP2_ASIO_COMMIT:?Supply the nghttp2-asio commit}
       WANCONFIG_ROUSETTE_VERSION: ${WANCONFIG_ROUSETTE_VERSION:?Supply the rousette pin}
       WANCONFIG_ROUSETTE_COMMIT: ${WANCONFIG_ROUSETTE_COMMIT:?Supply the rousette commit}

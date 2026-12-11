@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const shortCommitLength = 10
+
 var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive"}
 
 var (
@@ -47,15 +49,14 @@ func (b *builder) recordVersions(ctx context.Context, paths []string) error {
 }
 
 // apkgBuild builds a component through its own distro/pkg/deb template. The
-// template's Build-Depends install first. apkg then downloads the release
-// archive for the exact version. `apkg build --archive` builds that archive
-// and renders the template from the clone, which is checked out at the
-// pinned commit of the same tag. The clone's install files are ported to the
+// template's Build-Depends install first. `apkg build --archive` builds the
+// commit archive fetched by fetchSource and renders the template from the
+// unpacked source tree. The template's install files are ported to the
 // multiarch glob before the build. The templates run the upstream test
 // suites as part of the package build, so a package only exists when its
 // tests passed in the container that built it.
-func (b *builder) apkgBuild(ctx context.Context, c component) error {
-	src := b.srcDir(c)
+func (b *builder) apkgBuild(ctx context.Context, comp component, archivePath string) error {
+	src := b.srcDir(comp)
 	templateDir := filepath.Join(src, "distro", "pkg", "deb")
 	if err := b.portInstallFiles(ctx, templateDir); err != nil {
 		return err
@@ -70,19 +71,14 @@ func (b *builder) apkgBuild(ctx context.Context, c component) error {
 		return err
 	}
 
-	archive, err := b.upstreamArchive(ctx, c)
-	if err != nil {
-		return err
-	}
-
 	build := cmd(
 		programApkg,
 		"build",
 		"--archive",
-		archive,
+		archivePath,
 		"--no-cache",
 		"--result-dir",
-		b.pkgDir(c),
+		b.pkgDir(comp),
 	).
 		in(
 			src,
@@ -93,7 +89,7 @@ func (b *builder) apkgBuild(ctx context.Context, c component) error {
 		return err
 	}
 
-	return b.installBuilt(ctx, b.pkgDir(c))
+	return b.installBuilt(ctx, b.pkgDir(comp))
 }
 
 // nfpmBuild stages a cmake install under the stack prefix and wraps it as a
@@ -176,13 +172,13 @@ func (b *builder) installBuilt(ctx context.Context, dir string) error {
 }
 
 // packageVersion is the pin without its v, or for a commit pin the cmake
-// project version with the commit appended.
-func (b *builder) packageVersion(ctx context.Context, c component) (string, error) {
-	if !c.versionFromCMake {
-		return b.pinVersion(c), nil
+// project version with the first 10 commit characters appended.
+func (b *builder) packageVersion(ctx context.Context, comp component) (string, error) {
+	if !comp.versionFromCMake {
+		return b.pinVersion(comp), nil
 	}
 
-	cmakeLists := filepath.Join(b.srcDir(c), "CMakeLists.txt")
+	cmakeLists := filepath.Join(b.srcDir(comp), "CMakeLists.txt")
 	content, err := os.ReadFile(cmakeLists)
 	if err != nil {
 		return "", b.fail(ctx, "read cmake project", err, slog.String("path", cmakeLists))
@@ -198,7 +194,7 @@ func (b *builder) packageVersion(ctx context.Context, c component) (string, erro
 		)
 	}
 
-	return cmakeVersion + "+git" + b.pin(c), nil
+	return cmakeVersion + "+git" + b.commit(comp)[:shortCommitLength], nil
 }
 
 // projectVersion reads the VERSION of a cmake project() line.

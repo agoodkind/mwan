@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -22,9 +23,58 @@ import (
 const manifestName = "manifest.txt"
 
 var (
-	errDuplicatePackage = errors.New("two built packages carry the same runtime package name")
-	errMissingPackage   = errors.New("a runtime package has no built .deb")
+	errDuplicatePackage = errors.New("two built packages match the same runtime package slot")
+	errMissingPackage   = errors.New("a runtime package slot has no built .deb")
+
+	libyangRuntimePattern    = regexp.MustCompile(`^libyang[0-9]+$`)
+	libsysrepoRuntimePattern = regexp.MustCompile(`^libsysrepo[0-9]+$`)
 )
+
+// runtimeSlot defines one required runtime package in the bundle without
+// hardcoding upstream package versions or shared-library SONAME digits.
+type runtimeSlot struct {
+	label   string
+	matches func(name string) bool
+}
+
+func exactPackageName(want string) func(string) bool {
+	return func(name string) bool {
+		return name == want
+	}
+}
+
+func runtimeSlots() []runtimeSlot {
+	slots := []runtimeSlot{
+		{label: "libyang<soversion>", matches: libyangRuntimePattern.MatchString},
+		{label: "libsysrepo<soversion>", matches: libsysrepoRuntimePattern.MatchString},
+		{label: "sysrepo-tools", matches: exactPackageName("sysrepo-tools")},
+	}
+
+	for _, comp := range components {
+		if comp.how != packagingNfpm {
+			continue
+		}
+
+		pkgName := "mwan-wanconfig-" + comp.name
+		slots = append(slots, runtimeSlot{label: pkgName, matches: exactPackageName(pkgName)})
+	}
+
+	for _, pkgName := range distributionPackages {
+		slots = append(slots, runtimeSlot{label: pkgName, matches: exactPackageName(pkgName)})
+	}
+
+	return slots
+}
+
+func matchRuntimeSlot(slots []runtimeSlot, pkgName string) (string, bool) {
+	for _, slot := range slots {
+		if slot.matches(pkgName) {
+			return slot.label, true
+		}
+	}
+
+	return "", false
+}
 
 // bundleMember is one package in the bundle.
 type bundleMember struct {
@@ -53,6 +103,7 @@ func (b *builder) bundle(ctx context.Context) error {
 
 	if err := b.writeBundle(ctx, file, text, members); err != nil {
 		_ = file.Close()
+
 		return err
 	}
 
@@ -74,11 +125,12 @@ func (b *builder) runtimeMembers(ctx context.Context) ([]bundleMember, error) {
 }
 
 // collectRuntimeMembers reads each built package's identity and keeps the
-// runtime ones, refusing a duplicate name and naming every missing package.
+// runtime ones, refusing duplicate slots and naming every missing slot.
 func (b *builder) collectRuntimeMembers(
 	ctx context.Context,
 	debs []string,
 ) ([]bundleMember, error) {
+	slots := runtimeSlots()
 	members := []bundleMember{}
 	found := map[string]string{}
 
@@ -88,22 +140,24 @@ func (b *builder) collectRuntimeMembers(
 			return nil, err
 		}
 
-		if !slices.Contains(runtimePackages, name) {
+		slotLabel, ok := matchRuntimeSlot(slots, name)
+		if !ok {
 			continue
 		}
 
-		if previous, ok := found[name]; ok {
+		if previous, exists := found[slotLabel]; exists {
 			return nil, b.fail(
 				ctx,
 				"collect runtime packages",
 				errDuplicatePackage,
+				slog.String("slot", slotLabel),
 				slog.String("package", name),
 				slog.String("first", previous),
 				slog.String("second", debPath),
 			)
 		}
 
-		found[name] = debPath
+		found[slotLabel] = debPath
 		sum, err := b.fileSHA256(ctx, debPath)
 		if err != nil {
 			return nil, err
@@ -117,9 +171,9 @@ func (b *builder) collectRuntimeMembers(
 
 	missing := []string{}
 
-	for _, name := range runtimePackages {
-		if _, ok := found[name]; !ok {
-			missing = append(missing, name)
+	for _, slot := range slots {
+		if _, ok := found[slot.label]; !ok {
+			missing = append(missing, slot.label)
 		}
 	}
 
@@ -132,35 +186,9 @@ func (b *builder) collectRuntimeMembers(
 		)
 	}
 
-	if err := b.checkAgainstSpec(ctx, members); err != nil {
-		return nil, err
-	}
-
 	slices.SortFunc(members, func(x, y bundleMember) int { return strings.Compare(x.name, y.name) })
 
 	return members, nil
-}
-
-// The provider derives archive paths from stackspec.
-// Validate package identity before publishing the bundle.
-func (b *builder) checkAgainstSpec(ctx context.Context, members []bundleMember) error {
-	for _, member := range members {
-		if err := stackspec.CheckBuilt(
-			member.name,
-			member.version,
-			filepath.Base(member.path),
-			b.arch,
-		); err != nil {
-			return b.fail(
-				ctx,
-				"check package against stackspec",
-				err,
-				slog.String("package", member.name),
-			)
-		}
-	}
-
-	return nil
 }
 
 // manifest renders the bundle manifest: one line per package.
@@ -168,15 +196,16 @@ func manifest(arch string, members []bundleMember) string {
 	var out strings.Builder
 	out.WriteString("# package version architecture sha256 file\n")
 
-	for _, m := range members {
+	for _, member := range members {
 		fmt.Fprintf(
 			&out,
-			"%s %s %s %s debs/%s\n",
-			m.name,
-			m.version,
+			"%s %s %s %s %s/%s\n",
+			member.name,
+			member.version,
 			arch,
-			m.sha256,
-			filepath.Base(m.path),
+			member.sha256,
+			stackspec.MemberDir,
+			filepath.Base(member.path),
 		)
 	}
 
@@ -191,28 +220,29 @@ func (b *builder) writeBundle(
 	manifestText string,
 	members []bundleMember,
 ) error {
-	gz := gzip.NewWriter(out)
-	tw := tar.NewWriter(gz)
-	if err := b.writeMember(ctx, tw, manifestName, []byte(manifestText)); err != nil {
+	gzipWriter := gzip.NewWriter(out)
+	tarWriter := tar.NewWriter(gzipWriter)
+	if err := b.writeMember(ctx, tarWriter, manifestName, []byte(manifestText)); err != nil {
 		return err
 	}
 
-	for _, m := range members {
-		content, err := os.ReadFile(m.path)
+	for _, member := range members {
+		content, err := os.ReadFile(member.path)
 		if err != nil {
-			return b.fail(ctx, "read package", err, slog.String("path", m.path))
+			return b.fail(ctx, "read package", err, slog.String("path", member.path))
 		}
 
-		if err := b.writeMember(ctx, tw, "debs/"+filepath.Base(m.path), content); err != nil {
+		memberPath := stackspec.MemberDir + "/" + filepath.Base(member.path)
+		if err := b.writeMember(ctx, tarWriter, memberPath, content); err != nil {
 			return err
 		}
 	}
 
-	if err := tw.Close(); err != nil {
+	if err := tarWriter.Close(); err != nil {
 		return b.fail(ctx, "close tar", err)
 	}
 
-	if err := gz.Close(); err != nil {
+	if err := gzipWriter.Close(); err != nil {
 		return b.fail(ctx, "close gzip", err)
 	}
 
@@ -221,19 +251,19 @@ func (b *builder) writeBundle(
 
 func (b *builder) writeMember(
 	ctx context.Context,
-	tw *tar.Writer,
+	tarWriter *tar.Writer,
 	name string,
 	content []byte,
 ) error {
-	if err := tw.WriteHeader(&tar.Header{
+	if err := tarWriter.WriteHeader(&tar.Header{
 		Name: name,
-		Mode: 0o644,
+		Mode: sourceDefaultMode,
 		Size: int64(len(content)),
 	}); err != nil {
 		return b.fail(ctx, "write member header", err, slog.String("member", name))
 	}
 
-	if _, err := tw.Write(content); err != nil {
+	if _, err := tarWriter.Write(content); err != nil {
 		return b.fail(ctx, "write member", err, slog.String("member", name))
 	}
 

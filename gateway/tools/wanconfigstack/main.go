@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +27,7 @@ const (
 
 type component struct {
 	name        string
-	url         string
+	repo        string
 	pinVar      string
 	commitVar   string
 	how         packaging
@@ -37,10 +38,12 @@ type component struct {
 	versionFromCMake bool
 }
 
+const cmakeDisableDocsFlag = "-DWITH_DOCS=OFF"
+
 var components = []component{
 	{
 		name:             "libyang",
-		url:              "https://github.com/CESNET/libyang.git",
+		repo:             "CESNET/libyang",
 		pinVar:           "wanconfig_libyang_version",
 		commitVar:        "wanconfig_libyang_commit",
 		how:              packagingApkg,
@@ -51,7 +54,7 @@ var components = []component{
 	},
 	{
 		name:             "sysrepo",
-		url:              "https://github.com/sysrepo/sysrepo.git",
+		repo:             "sysrepo/sysrepo",
 		pinVar:           "wanconfig_sysrepo_version",
 		commitVar:        "wanconfig_sysrepo_commit",
 		how:              packagingApkg,
@@ -62,30 +65,30 @@ var components = []component{
 	},
 	{
 		name:             "libyang-cpp",
-		url:              "https://github.com/CESNET/libyang-cpp.git",
+		repo:             "CESNET/libyang-cpp",
 		pinVar:           "wanconfig_libyang_cpp_version",
 		commitVar:        "wanconfig_libyang_cpp_commit",
 		how:              packagingNfpm,
-		cmakeFlags:       []string{"-DWITH_DOCS=OFF"},
+		cmakeFlags:       []string{cmakeDisableDocsFlag},
 		description:      "C++ bindings for libyang (wanconfig management stack)",
 		loaderConf:       true,
 		versionFromCMake: false,
 	},
 	{
 		name:             "sysrepo-cpp",
-		url:              "https://github.com/sysrepo/sysrepo-cpp.git",
+		repo:             "sysrepo/sysrepo-cpp",
 		pinVar:           "wanconfig_sysrepo_cpp_version",
 		commitVar:        "wanconfig_sysrepo_cpp_commit",
 		how:              packagingNfpm,
-		cmakeFlags:       []string{"-DWITH_DOCS=OFF", "-DWITH_EXAMPLES=OFF"},
+		cmakeFlags:       []string{cmakeDisableDocsFlag, "-DWITH_EXAMPLES=OFF"},
 		description:      "C++ bindings for sysrepo (wanconfig management stack)",
 		loaderConf:       false,
 		versionFromCMake: false,
 	},
 	{
 		name:             "nghttp2-asio",
-		url:              "https://github.com/nghttp2/nghttp2-asio.git",
-		pinVar:           "wanconfig_nghttp2_asio_version",
+		repo:             "nghttp2/nghttp2-asio",
+		pinVar:           "",
 		commitVar:        "wanconfig_nghttp2_asio_commit",
 		how:              packagingNfpm,
 		cmakeFlags:       nil,
@@ -95,21 +98,18 @@ var components = []component{
 	},
 	{
 		name:             "rousette",
-		url:              "https://github.com/CESNET/rousette.git",
+		repo:             "CESNET/rousette",
 		pinVar:           "wanconfig_rousette_version",
 		commitVar:        "wanconfig_rousette_commit",
 		how:              packagingNfpm,
-		cmakeFlags:       []string{"-DWITH_DOCS=OFF"},
+		cmakeFlags:       []string{cmakeDisableDocsFlag},
 		description:      "RESTCONF server over sysrepo (wanconfig management stack)",
 		loaderConf:       false,
 		versionFromCMake: false,
 	},
 }
 
-var (
-	runtimePackages = stackspec.Names()
-	debianArchs     = map[string]string{"amd64": "amd64", "arm64": "arm64"}
-)
+var debianArchs = map[string]string{"amd64": "amd64", "arm64": "arm64"}
 
 var (
 	errUnsupportedArch  = errors.New("no Debian architecture mapping")
@@ -118,6 +118,7 @@ var (
 	errUnknownComponent = errors.New("unknown component")
 	errRequiredFlag     = errors.New("required flag is missing")
 	errCommitFormat     = errors.New("commit must be a full lowercase 40-hex hash")
+	errUnknownPackaging = errors.New("unknown packaging mode")
 )
 
 // Debian reserves /usr/local for administrators. The private prefix avoids
@@ -126,29 +127,39 @@ const (
 	stackPrefix    = stackspec.Prefix
 	loaderConfPath = "/etc/ld.so.conf.d/mwan-wanconfig.conf"
 	buildRoot      = "/build"
+	exitUsageError = 2
 )
 
 type builder struct {
-	log    *slog.Logger
-	pins   map[string]string
-	outDir string
-	arch   string
-	jobs   int
+	log           *slog.Logger
+	pins          map[string]string
+	outDir        string
+	arch          string
+	jobs          int
+	sourceBaseURL string
+	httpClient    *http.Client
 	// Later packages require exact versions of their packaged predecessors.
 	versions map[string]string
 }
 
-func (b *builder) srcDir(c component) string { return filepath.Join(buildRoot, "src", c.name) }
-
-func (b *builder) stageDir(
-	c component,
+func (b *builder) srcDir(
+	comp component,
 ) string {
-	return filepath.Join(buildRoot, "stage", c.name)
+	return filepath.Join(buildRoot, "src", comp.name)
 }
-func (b *builder) pkgDir(c component) string     { return filepath.Join(buildRoot, "pkgs", c.name) }
-func (b *builder) pin(c component) string        { return b.pins[c.pinVar] }
-func (b *builder) commit(c component) string     { return b.pins[c.commitVar] }
-func (b *builder) pinVersion(c component) string { return strings.TrimPrefix(b.pin(c), "v") }
+
+func (b *builder) stageDir(comp component) string {
+	return filepath.Join(buildRoot, "stage", comp.name)
+}
+
+func (b *builder) pkgDir(
+	comp component,
+) string {
+	return filepath.Join(buildRoot, "pkgs", comp.name)
+}
+func (b *builder) pin(comp component) string        { return b.pins[comp.pinVar] }
+func (b *builder) commit(comp component) string     { return b.pins[comp.commitVar] }
+func (b *builder) pinVersion(comp component) string { return strings.TrimPrefix(b.pin(comp), "v") }
 
 type options struct {
 	pins         map[string]string
@@ -162,9 +173,12 @@ func parseFlags(log *slog.Logger, args []string) (options, error) {
 	flags := flag.NewFlagSet("wanconfigstack", flag.ContinueOnError)
 	pins := map[string]*string{}
 
-	for _, c := range components {
-		pins[c.pinVar] = flags.String(c.pinVar, "", c.name+" pin")
-		pins[c.commitVar] = flags.String(c.commitVar, "", c.name+" pinned commit hash")
+	for _, comp := range components {
+		if comp.pinVar != "" {
+			pins[comp.pinVar] = flags.String(comp.pinVar, "", comp.name+" pin")
+		}
+
+		pins[comp.commitVar] = flags.String(comp.commitVar, "", comp.name+" pinned commit hash")
 	}
 
 	outDir := flags.String(
@@ -223,9 +237,9 @@ func parseFlags(log *slog.Logger, args []string) (options, error) {
 	if opts.component != "" {
 		required = nil
 
-		for _, c := range components {
-			if c.name == opts.component {
-				required = append(required, c)
+		for _, comp := range components {
+			if comp.name == opts.component {
+				required = append(required, comp)
 			}
 		}
 
@@ -234,34 +248,66 @@ func parseFlags(log *slog.Logger, args []string) (options, error) {
 		}
 	}
 
-	for _, entry := range required {
-		for _, name := range []string{entry.pinVar, entry.commitVar} {
-			value := *pins[name]
-			if value == "" {
-				return options{}, fmt.Errorf("%w: -%s", errRequiredFlag, name)
-			}
-
-			opts.pins[name] = value
-		}
-
-		if !commitPattern.MatchString(opts.pins[entry.commitVar]) {
-			return options{}, fmt.Errorf(
-				"%w: %s got %q",
-				errCommitFormat,
-				entry.commitVar,
-				opts.pins[entry.commitVar],
-			)
-		}
+	if err := validateComponentPins(log, required, pins, opts.pins); err != nil {
+		return options{}, err
 	}
 
 	return opts, nil
 }
 
+func validateComponentPins(
+	log *slog.Logger,
+	required []component,
+	pins map[string]*string,
+	dst map[string]string,
+) error {
+	for _, entry := range required {
+		requiredFlags := []string{entry.commitVar}
+		if entry.pinVar != "" {
+			requiredFlags = append([]string{entry.pinVar}, requiredFlags...)
+		}
+
+		for _, name := range requiredFlags {
+			value := *pins[name]
+			if value == "" {
+				err := fmt.Errorf("%w: -%s", errRequiredFlag, name)
+				log.Error("wanconfigstack: missing required flag", "flag", name, "err", err)
+
+				return err
+			}
+
+			dst[name] = value
+		}
+
+		if !commitPattern.MatchString(dst[entry.commitVar]) {
+			err := fmt.Errorf(
+				"%w: %s got %q",
+				errCommitFormat,
+				entry.commitVar,
+				dst[entry.commitVar],
+			)
+			log.Error(
+				"wanconfigstack: invalid commit pin",
+				"flag",
+				entry.commitVar,
+				"value",
+				dst[entry.commitVar],
+				"err",
+				err,
+			)
+
+			return err
+		}
+	}
+
+	return nil
+}
+
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (b *builder) build(ctx context.Context) error {
-	for _, c := range components {
-		if err := b.buildComponent(ctx, c); err != nil {
+	for _, comp := range components {
+		if err := b.buildComponent(ctx, comp); err != nil {
 			return err
 		}
 	}
@@ -270,7 +316,7 @@ func (b *builder) build(ctx context.Context) error {
 }
 
 func (b *builder) assemble(ctx context.Context) error {
-	if err := os.MkdirAll(b.outDir, 0o755); err != nil {
+	if err := os.MkdirAll(b.outDir, sourceDirMode); err != nil {
 		return b.fail(ctx, "create output directory", err)
 	}
 
@@ -281,24 +327,34 @@ func (b *builder) assemble(ctx context.Context) error {
 	return b.bundle(ctx)
 }
 
-func (b *builder) buildComponent(ctx context.Context, c component) error {
-	b.log.InfoContext(ctx, "wanconfigstack: component", "name", c.name, "pin", b.pin(c))
-	if err := b.clonePinned(ctx, c); err != nil {
+func (b *builder) buildComponent(ctx context.Context, comp component) error {
+	b.log.InfoContext(
+		ctx,
+		"wanconfigstack: component",
+		"name",
+		comp.name,
+		"pin",
+		b.pin(comp),
+		"commit",
+		b.commit(comp),
+	)
+	archivePath, err := b.fetchSource(ctx, comp)
+	if err != nil {
 		return err
 	}
 
-	switch c.how {
+	switch comp.how {
 	case packagingApkg:
-		return b.apkgBuild(ctx, c)
+		return b.apkgBuild(ctx, comp, archivePath)
 	case packagingNfpm:
-		return b.nfpmBuild(ctx, c)
+		return b.nfpmBuild(ctx, comp)
 	}
 
 	return b.fail(
 		ctx,
 		"unknown packaging",
-		fmt.Errorf("packaging %d", c.how),
-		slog.String("component", c.name),
+		fmt.Errorf("%w: %d", errUnknownPackaging, comp.how),
+		slog.String("component", comp.name),
 	)
 }
 
@@ -324,9 +380,9 @@ func (b *builder) execute(ctx context.Context, opts options) error {
 			return err
 		}
 
-		for _, c := range components {
-			if c.name == opts.component {
-				return b.buildComponent(ctx, c)
+		for _, comp := range components {
+			if comp.name == opts.component {
+				return b.buildComponent(ctx, comp)
 			}
 		}
 
@@ -346,7 +402,7 @@ func main() {
 	opts, err := parseFlags(log, os.Args[1:])
 	if err != nil {
 		log.Error("wanconfigstack: invalid arguments", "err", err)
-		os.Exit(2)
+		os.Exit(exitUsageError)
 	}
 
 	arch, ok := debianArchs[runtime.GOARCH]
@@ -358,18 +414,20 @@ func main() {
 			"err",
 			errUnsupportedArch,
 		)
-		os.Exit(2)
+		os.Exit(exitUsageError)
 	}
 
-	b := &builder{
-		log:      log,
-		pins:     opts.pins,
-		outDir:   opts.outDir,
-		arch:     arch,
-		jobs:     runtime.NumCPU(),
-		versions: map[string]string{},
+	stackBuilder := &builder{
+		log:           log,
+		pins:          opts.pins,
+		outDir:        opts.outDir,
+		arch:          arch,
+		jobs:          runtime.NumCPU(),
+		sourceBaseURL: defaultSourceBaseURL,
+		httpClient:    &http.Client{Timeout: sourceFetchTimeout},
+		versions:      map[string]string{},
 	}
-	if err := b.execute(context.Background(), opts); err != nil {
+	if err := stackBuilder.execute(context.Background(), opts); err != nil {
 		os.Exit(1)
 	}
 }

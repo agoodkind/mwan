@@ -70,7 +70,6 @@ type archives struct {
 	MwanSHA256  string
 	StackURL    string
 	StackSHA256 string
-	StackDebs   map[string]string
 }
 
 type releaseData struct {
@@ -395,23 +394,7 @@ func decodeRelease(t *testing.T, state tftypes.Value) releaseData {
 	}
 
 	for name, pair := range architectures {
-		var debValues map[string]tftypes.Value
-		if err := attribute(t, pair, "stack_debs").As(&debValues); err != nil {
-			t.Fatalf("decode stack_debs: %v", err)
-		}
-
-		debs := make(map[string]string, len(debValues))
-		for packageName, member := range debValues {
-			var path string
-			if err := member.As(&path); err != nil {
-				t.Fatalf("decode a stack_debs member: %v", err)
-			}
-
-			debs[packageName] = path
-		}
-
 		release.Architectures[name] = archives{
-			StackDebs:   debs,
 			MwanURL:     text(t, pair, "mwan_url"),
 			MwanSHA256:  text(t, pair, "mwan_sha256"),
 			StackURL:    text(t, pair, "stack_url"),

@@ -1,7 +1,5 @@
 # syntax=docker/dockerfile:1
 FROM golang:1.27.5-trixie AS base
-ARG LIBYANG_VERSION
-ARG SYSREPO_VERSION
 ARG LIBYANG_COMMIT
 ARG SYSREPO_COMMIT
 ARG LIBYANG_CMAKE_FLAGS="-DCMAKE_DISABLE_FIND_PACKAGE_XXHash=ON"
@@ -13,9 +11,13 @@ RUN apt-get update \
         curl jq clang llvm libbpf-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN test -n "${LIBYANG_VERSION}" && test -n "${LIBYANG_COMMIT}" \
-    && git clone --depth 1 --branch "${LIBYANG_VERSION}" https://github.com/CESNET/libyang.git /usr/local/src/libyang \
-    && test "$(git -C /usr/local/src/libyang rev-parse HEAD)" = "${LIBYANG_COMMIT}" \
+RUN test -n "${LIBYANG_COMMIT}" \
+    && mkdir -p /usr/local/src/libyang \
+    && curl --fail --silent --show-error --location \
+        "https://codeload.github.com/CESNET/libyang/tar.gz/${LIBYANG_COMMIT}" \
+        -o /tmp/libyang.tar.gz \
+    && tar -xzf /tmp/libyang.tar.gz -C /usr/local/src/libyang --strip-components=1 \
+    && rm -f /tmp/libyang.tar.gz \
     && cmake -S /usr/local/src/libyang -B /usr/local/src/libyang/build \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
         ${LIBYANG_CMAKE_FLAGS} -DENABLE_TOOLS=ON -DBUILD_TESTING=OFF \
@@ -23,9 +25,13 @@ RUN test -n "${LIBYANG_VERSION}" && test -n "${LIBYANG_COMMIT}" \
     && cmake --install /usr/local/src/libyang/build \
     && ldconfig
 
-RUN test -n "${SYSREPO_VERSION}" && test -n "${SYSREPO_COMMIT}" \
-    && git clone --depth 1 --branch "${SYSREPO_VERSION}" https://github.com/sysrepo/sysrepo.git /usr/local/src/sysrepo \
-    && test "$(git -C /usr/local/src/sysrepo rev-parse HEAD)" = "${SYSREPO_COMMIT}" \
+RUN test -n "${SYSREPO_COMMIT}" \
+    && mkdir -p /usr/local/src/sysrepo \
+    && curl --fail --silent --show-error --location \
+        "https://codeload.github.com/sysrepo/sysrepo/tar.gz/${SYSREPO_COMMIT}" \
+        -o /tmp/sysrepo.tar.gz \
+    && tar -xzf /tmp/sysrepo.tar.gz -C /usr/local/src/sysrepo --strip-components=1 \
+    && rm -f /tmp/sysrepo.tar.gz \
     && cmake -S /usr/local/src/sysrepo -B /usr/local/src/sysrepo/build \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
         ${SYSREPO_CMAKE_FLAGS} -DBUILD_TESTING=OFF \
