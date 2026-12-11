@@ -1,5 +1,18 @@
 package firewall
 
+// These types define the nftables rules that protect the gateway itself and,
+// on Linux gateways, forward traffic between LAN and WAN interfaces.
+//
+// Host input rules allow packets sent directly to the gateway, such as SSH
+// management access, DHCP leases, BGP sessions, and WAN health probes.
+// When Open vSwitch forwards packets on a BlueField-2 card, the caller fills in
+// only those host input settings so nftables protects the Linux host while
+// Open vSwitch forwards transit traffic between LAN and WAN.
+//
+// Example: on a BlueField-2 gateway in OVS mode, Services allows TCP port 22
+// for SSH and TransportPermits allows BGP and WAN probes, while ForwardingPaths
+// and Providers remain empty because OVS handles transit forwarding.
+
 import (
 	"errors"
 	"fmt"
@@ -79,6 +92,7 @@ type Service struct {
 // Config contains only inputs that affect the three firewall-owned tables.
 // Routing and tunnel configuration are projected into permits and paths.
 type Config struct {
+	HostBaseline         *BaselineConfig
 	Enabled              bool
 	InternalInterfaces   []string
 	InternalNetworksIPv4 []netip.Prefix
@@ -165,6 +179,10 @@ func (c BaselineConfig) Validate() error {
 
 // Validate checks every value before an applier can modify kernel rules.
 func (c Config) Validate() error {
+	if c.HostBaseline != nil {
+		return c.HostBaseline.Validate()
+	}
+
 	if !c.Enabled {
 		return nil
 	}

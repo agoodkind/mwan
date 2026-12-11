@@ -1,6 +1,6 @@
 package networkjson
 
-// Each interface declaration
+// Both dataplanes use the same connection intent. Each interface declaration
 // supplies the link and address settings, and the interface owner determines
 // which settings the compiler accepts.
 
