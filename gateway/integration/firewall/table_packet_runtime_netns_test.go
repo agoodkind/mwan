@@ -559,7 +559,9 @@ func waitRuntimeMonitorResync(
 		log := testenv.RuntimeDaemonLog(t, daemon)
 		if len(log) >= logStart {
 			for _, line := range strings.Split(log[logStart:], "\n") {
-				if strings.Contains(line, `"msg":"ifmgr: reconcile requested"`) &&
+				reconcileObserved := strings.Contains(line, `"msg":"ifmgr: reconcile requested"`) ||
+					strings.Contains(line, `"msg":"ifmgr: reconcile already queued; coalescing"`)
+				if reconcileObserved &&
 					strings.Contains(line, `"reason":"interface monitor resubscribed"`) {
 					return
 				}

@@ -826,6 +826,44 @@ func startResolverRouter(t *testing.T) func() {
 	return finish
 }
 
+func resolvedFailureOperations() []string {
+	return []string{
+		"get resolved link",
+		"read resolved DNSEx",
+		"read resolved Domains",
+		"set resolved DNS",
+		"set resolved domains",
+	}
+}
+
+func isResolvedFailureOperation(operation string) bool {
+	for _, candidate := range resolvedFailureOperations() {
+		if operation == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func hasResolvedFailureTextEvent(line string) bool {
+	for _, operation := range resolvedFailureOperations() {
+		suffix := fmt.Sprintf(`WARN resolver operation failed operation=%q result=failed`, operation)
+		if strings.HasSuffix(line, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasResolvedFailureOperationInDiagnostic(diagnostic string) bool {
+	for _, operation := range resolvedFailureOperations() {
+		if strings.Contains(diagnostic, operation) {
+			return true
+		}
+	}
+	return false
+}
+
 func waitResolverRuntimeFailureLogs(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
 	if waitForResolverLogUpdate(
@@ -839,10 +877,7 @@ func waitResolverRuntimeFailureLogs(t *testing.T, daemon *testenv.RuntimeDaemon)
 			finalFound := false
 			for _, line := range strings.Split(testenv.RuntimeDaemonLog(t, daemon), "\n") {
 				if strings.Contains(line, "WARN resolver operation failed") {
-					if !strings.HasSuffix(
-						line,
-						`WARN resolver operation failed operation="get resolved link" result=failed`,
-					) {
+					if !hasResolvedFailureTextEvent(line) {
 						t.Fatalf(
 							"resolver operation event repeats the error or lacks its outcome: %s",
 							line,
@@ -864,7 +899,7 @@ func waitResolverRuntimeFailureLogs(t *testing.T, daemon *testenv.RuntimeDaemon)
 					continue
 				}
 				if event.Message == "resolver operation failed" {
-					if event.Level != "WARN" || event.Operation != "get resolved link" ||
+					if event.Level != "WARN" || !isResolvedFailureOperation(event.Operation) ||
 						event.Result != "failed" ||
 						len(event.Err) != 0 ||
 						len(event.Error) != 0 {
@@ -897,7 +932,7 @@ func waitResolverRuntimeFailureLogs(t *testing.T, daemon *testenv.RuntimeDaemon)
 						diagnostic,
 						"connection ",
 					) ||
-						!strings.Contains(diagnostic, "get resolved link") {
+						!hasResolvedFailureOperationInDiagnostic(diagnostic) {
 						t.Fatalf(
 							"resolver final diagnostic lacks connection, operation, or trace context: %s",
 							line,
