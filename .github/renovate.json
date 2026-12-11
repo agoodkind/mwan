@@ -7,7 +7,7 @@
   "dependencyDashboard": {
     "enabled": false
   },
-  "automerge": true,
+  "automerge": false,
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "platformAutomerge": true,
@@ -178,6 +178,22 @@
         "sysrepo/sysrepo-cpp",
         "CESNET/rousette"
       ]
+    },
+    {
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "additionalBranchPrefix": "major-"
+    },
+    {
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "automerge": true
     }
   ]
 }
