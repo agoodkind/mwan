@@ -1,5 +1,7 @@
 // Package networkload validates network documents with libyang before
 // semantic decoding.
+//
+// Both dataplanes use this loader to validate WANCONFIG before starting.
 package networkload
 
 import (
