@@ -167,23 +167,17 @@
       ]
     },
     {
-      "matchFileNames": [
-        "build/wanconfig.env"
-      ],
-      "automerge": false,
-      "additionalBranchPrefix": "manual-",
-      "prBodyNotes": [
-        "Manual follow-up required before merging: update matching Debian package versions in gateway/stackspec/stackspec.go, recompute tarball SHA-256 values in build/wanconfig.env for libyang or pcre2, update WANCONFIG_NGHTTP2_ASIO_VERSION when nghttp2-asio advances, and verify sysrepo SONAME compatibility."
-      ]
-    },
-    {
+      "groupName": "cesnet-yang-stack",
       "matchFileNames": [
         "build/wanconfig.env"
       ],
       "matchPackageNames": [
-        "CESNET/libyang"
-      ],
-      "allowedVersions": "<3.14.0"
+        "CESNET/libyang",
+        "sysrepo/sysrepo",
+        "CESNET/libyang-cpp",
+        "sysrepo/sysrepo-cpp",
+        "CESNET/rousette"
+      ]
     }
   ]
 }
