@@ -25,10 +25,8 @@ const (
 	CombinedOrdinaryMetric   = 200
 	CombinedDestination      = "2001:db8:dead::1"
 	CombinedPort             = 18513
-	CombinedConnectRetry     = 2
 	CombinedCheckInterval    = 1
 	CombinedFailureThreshold = 1
-	CombinedSessionLeaf      = `"keepalive":`
 	CombinedInternalEntry    = `{"name":"enmwanbr0"`
 )
 
@@ -71,14 +69,6 @@ func WriteCombinedNetwork(t *testing.T, directory string, provider BgpRuntimePro
 		CombinedInternalEntry,
 		provider.Entry()+","+CombinedOrdinaryEntry()+CombinedInternalEntry,
 		1,
-	)
-	if count := strings.Count(network, CombinedSessionLeaf); count != 2 {
-		t.Fatalf("session timer leaf occurs %d times, want 2", count)
-	}
-	network = strings.ReplaceAll(
-		network,
-		CombinedSessionLeaf,
-		fmt.Sprintf(`"connect-retry":%d,`, CombinedConnectRetry)+CombinedSessionLeaf,
 	)
 	if err := os.WriteFile(
 		filepath.Join(directory, "network.json"),

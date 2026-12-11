@@ -69,7 +69,7 @@ func (p BgpRuntimeProvider) Entry() string {
 		}
 		sessions = fmt.Sprintf(
 			`,"bgp-session":[{"name":"upstream","peer-address":%q,"local-address":%q,`+
-				`"local-as":%d,"remote-as":%d,"family":["ipv6-unicast"],"keepalive":%d,"hold":%d,%s"route-metric":%d,`+
+				`"local-as":%d,"remote-as":%d,"family":["ipv6-unicast"],"keepalive":%d,"hold":%d,"connect-retry":%d,%s"route-metric":%d,`+
 				`"import":[{"prefix":%q,"min-length":%d,"max-length":%d}],`+
 				`"export":[%s]}]`,
 			p.Peer(),
@@ -78,6 +78,7 @@ func (p BgpRuntimeProvider) Entry() string {
 			p.RemoteASN,
 			BgpRuntimeKeepalive,
 			BgpRuntimeHold,
+			BgpRuntimeConnectRetry,
 			restart,
 			p.Metric,
 			p.Learned,

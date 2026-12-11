@@ -26,6 +26,7 @@ const (
 	BgpRuntimePort         = 179
 	BgpRuntimeKeepalive    = 1
 	BgpRuntimeHold         = 3
+	BgpRuntimeConnectRetry = 2
 	BgpRuntimeRouterMetric = 200
 )
 
