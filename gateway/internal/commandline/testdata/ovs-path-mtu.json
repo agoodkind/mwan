@@ -1,0 +1,62 @@
+{
+  "ietf-interfaces:interfaces": {
+    "interface": [
+      {"name": "lan", "type": "iana-if-type:other"},
+      {"name": "wan", "type": "iana-if-type:other"},
+      {
+        "name": "ptb0",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:link": {"mtu": 1450}
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "routes": {"internal-interface": ["lan"]},
+      "firewall": {
+        "management-interface": "lan",
+        "management-service": [{"protocol": "tcp", "port": 22}]
+      }
+    },
+    "goodkind-mwan-steering:dataplane": "ovs",
+    "goodkind-mwan-steering:ovs": {
+      "database-socket": "/run/openvswitch/db.sock",
+      "startup-timeout-millis": 5000,
+      "bridge": "br-mtu",
+      "datapath-type": "netdev",
+      "port": [
+        {"name": "lan", "type": "system"},
+        {"name": "wan", "type": "system"},
+        {"name": "router", "type": "internal"}
+      ],
+      "openflow": {
+        "update-timeout-millis": 2500,
+        "socket": "/run/openvswitch/br-mtu.mgmt",
+        "flow": [
+          {
+            "name": "check-path-mtu", "priority": 100,
+            "match": [{"field": "in_port", "value": "lan"}],
+            "action": [
+              {"id": 1, "name": "check_pkt_larger", "argument": "${link-mtu:ptb0}->reg0[0]"},
+              {"id": 2, "name": "goto_table", "argument": "1"}
+            ]
+          },
+          {
+            "name": "oversized", "table": 1, "priority": 100,
+            "match": [{"field": "reg0", "value": "1/1"}],
+            "action": [
+              {"id": 1, "name": "set_field", "argument": "02:00:00:00:01:03->eth_dst"},
+              {"id": 2, "name": "output", "argument": "router"}
+            ]
+          },
+          {
+            "name": "fits", "table": 1, "priority": 10,
+            "action": [{"id": 1, "name": "output", "argument": "wan"}]
+          },
+          {
+            "name": "reply", "priority": 10,
+            "action": [{"id": 1, "name": "output", "argument": "lan"}]
+          }
+        ]
+      }
+    }
+  }
+}
