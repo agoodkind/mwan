@@ -1,5 +1,8 @@
 package yangpub
 
+// Gateway installation and daemon operations use this cgo binding to access
+// sysrepo.
+
 /*
 #cgo pkg-config: sysrepo libyang
 #include <stdlib.h>

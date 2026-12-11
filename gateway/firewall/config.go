@@ -114,6 +114,7 @@ type BaselineConfig struct {
 	ManagementServices  []Service
 	InternalInterfaces  []string
 	ProviderInterfaces  []string
+	KnownInterfaces     []string
 	LocalPermits        []TransportPermit
 }
 
@@ -161,15 +162,7 @@ func (c BaselineConfig) Validate() error {
 			return err
 		}
 
-		allowed := permit.InputInterface == c.ManagementInterface ||
-			slices.Contains(c.InternalInterfaces, permit.InputInterface)
-		for _, provider := range c.ProviderInterfaces {
-			if provider == permit.InputInterface {
-				allowed = true
-			}
-		}
-
-		if !allowed {
+		if !slices.Contains(c.KnownInterfaces, permit.InputInterface) {
 			return fmt.Errorf("local permit interface %q is not declared", permit.InputInterface)
 		}
 	}
