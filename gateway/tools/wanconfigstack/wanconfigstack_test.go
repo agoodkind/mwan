@@ -25,12 +25,14 @@ func testBuilder(t *testing.T) *builder {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	return &builder{
-		log:      log,
-		pins:     map[string]string{},
-		outDir:   t.TempDir(),
-		arch:     "amd64",
-		jobs:     1,
-		versions: map[string]string{},
+		log:           log,
+		pins:          map[string]string{},
+		outDir:        t.TempDir(),
+		arch:          "amd64",
+		jobs:          1,
+		sourceBaseURL: defaultSourceBaseURL,
+		httpClient:    nil,
+		versions:      map[string]string{},
 	}
 }
 
@@ -304,14 +306,14 @@ func writeTestDeb(t *testing.T, dir, name, version string) string {
 }
 
 // TestCollectRuntimeMembersRefusesDuplicatesAndNamesMissing pins the
-// collection contract behind the bundle: a second package carrying an
-// already-collected runtime name fails the build, and a missing runtime
-// package is reported by name rather than by count.
+// collection contract behind the bundle: a second package matching an
+// already-collected runtime slot fails the build, missing slots fail, and
+// bumped SONAME runtime packages are accepted while -dev and -tools are skipped.
 func TestCollectRuntimeMembersRefusesDuplicatesAndNamesMissing(t *testing.T) {
 	t.Parallel()
 	b := testBuilder(t)
-	first := writeTestDeb(t, t.TempDir(), "libyang3", "3.13.6")
-	duplicate := writeTestDeb(t, t.TempDir(), "libyang3", "3.13.7")
+	first := writeTestDeb(t, t.TempDir(), "libyang3", "3.13.6-1")
+	duplicate := writeTestDeb(t, t.TempDir(), "libyang5", "5.4.9-1")
 	if _, err := b.collectRuntimeMembers(
 		context.Background(),
 		[]string{first, duplicate},
@@ -324,6 +326,144 @@ func TestCollectRuntimeMembersRefusesDuplicatesAndNamesMissing(t *testing.T) {
 		[]string{first},
 	); !errors.Is(err, errMissingPackage) {
 		t.Fatalf("missing error = %v, want %v", err, errMissingPackage)
+	}
+
+	fullDir := t.TempDir()
+	complete := []string{
+		writeTestDeb(t, fullDir, "libyang5", "5.4.9-1"),
+		writeTestDeb(t, fullDir, "libyang-dev", "5.4.9-1"),
+		writeTestDeb(t, fullDir, "libyang-tools", "5.4.9-1"),
+		writeTestDeb(t, fullDir, "libsysrepo8", "5.2.27-1"),
+		writeTestDeb(t, fullDir, "libsysrepo-dev", "5.2.27-1"),
+		writeTestDeb(t, fullDir, "sysrepo-tools", "5.2.27-1"),
+		writeTestDeb(t, fullDir, "mwan-wanconfig-libyang-cpp", "12.0.0"),
+		writeTestDeb(t, fullDir, "mwan-wanconfig-sysrepo-cpp", "11.0.0"),
+		writeTestDeb(t, fullDir, "mwan-wanconfig-nghttp2-asio", "0.0.90+gite877868abe"),
+		writeTestDeb(t, fullDir, "mwan-wanconfig-rousette", "2.0.0"),
+		writeTestDeb(t, fullDir, "libdocopt0", "0.6.3-5"),
+		writeTestDeb(t, fullDir, "libfmt10", "10.1.1+ds1-4"),
+		writeTestDeb(t, fullDir, "libspdlog1.15", "1:1.15.2+ds-2"),
+	}
+	members, err := b.collectRuntimeMembers(context.Background(), complete)
+	if err != nil {
+		t.Fatalf("collectRuntimeMembers(complete): %v", err)
+	}
+
+	if len(members) != len(runtimeSlots()) {
+		t.Fatalf("collected %d runtime members, want %d", len(members), len(runtimeSlots()))
+	}
+}
+
+func TestDebFileNameStripsEpoch(t *testing.T) {
+	t.Parallel()
+
+	got := debFileName("libspdlog1.15", "1:1.15.2+ds-2", "arm64")
+	want := "libspdlog1.15_1.15.2+ds-2_arm64.deb"
+	if got != want {
+		t.Fatalf("debFileName = %q, want %q", got, want)
+	}
+}
+
+func TestExtractSourceArchiveStripsTopDirAndRejectsEscapes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, "source.tar.gz")
+	writeSourceArchive(
+		t,
+		archivePath,
+		[]tar.Header{
+			{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader},
+			{Name: "repo-abc123/", Typeflag: tar.TypeDir, Mode: 0o755},
+			{Name: "repo-abc123/CMakeLists.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+			{
+				Name:     "repo-abc123/sub/link",
+				Typeflag: tar.TypeSymlink,
+				Linkname: "../CMakeLists.txt",
+			},
+		},
+		map[string]string{
+			"repo-abc123/CMakeLists.txt": "project(nghttp2-asio VERSION 0.0.90)\n",
+		},
+	)
+
+	dest := filepath.Join(dir, "out")
+	if err := testBuilder(t).extractSourceArchive(
+		context.Background(),
+		archivePath,
+		dest,
+	); err != nil {
+		t.Fatalf("extractSourceArchive: %v", err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(dest, "CMakeLists.txt"))
+	if err != nil {
+		t.Fatalf("read extracted file: %v", err)
+	}
+
+	if !strings.Contains(string(content), "0.0.90") {
+		t.Fatalf("extracted content = %q", content)
+	}
+
+	for _, bad := range []tar.Header{
+		{Name: "../escape.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "repo-abc123/../../escape.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "repo-abc123/badlink", Typeflag: tar.TypeSymlink, Linkname: "../../etc/passwd"},
+	} {
+		badArchive := filepath.Join(t.TempDir(), "bad.tar.gz")
+		writeSourceArchive(t, badArchive, []tar.Header{bad}, map[string]string{bad.Name: "x"})
+		err := testBuilder(t).extractSourceArchive(
+			context.Background(),
+			badArchive,
+			filepath.Join(t.TempDir(), "out"),
+		)
+		if !errors.Is(err, errArchivePathEscape) {
+			t.Fatalf("bad member %q error = %v, want %v", bad.Name, err, errArchivePathEscape)
+		}
+	}
+}
+
+func writeSourceArchive(
+	t *testing.T,
+	path string,
+	headers []tar.Header,
+	bodies map[string]string,
+) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gzipWriter := gzip.NewWriter(file)
+	tarWriter := tar.NewWriter(gzipWriter)
+
+	for _, header := range headers {
+		body := bodies[header.Name]
+		if header.Typeflag == tar.TypeReg {
+			header.Size = int64(len(body))
+		}
+
+		if err := tarWriter.WriteHeader(&header); err != nil {
+			t.Fatal(err)
+		}
+
+		if header.Typeflag == tar.TypeReg {
+			if _, err := tarWriter.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -432,9 +572,16 @@ func TestParseFlagsRequiresEveryPin(t *testing.T) {
 	}
 
 	args := []string{"-out", "/tmp/x"}
+	expectedPins := 0
 
-	for _, c := range components {
-		args = append(args, "-"+c.pinVar, "v1", "-"+c.commitVar, strings.Repeat("a", 40))
+	for _, comp := range components {
+		if comp.pinVar != "" {
+			args = append(args, "-"+comp.pinVar, "v1")
+			expectedPins++
+		}
+
+		args = append(args, "-"+comp.commitVar, strings.Repeat("a", 40))
+		expectedPins++
 	}
 
 	opts, err := parseFlags(log, args)
@@ -442,14 +589,18 @@ func TestParseFlagsRequiresEveryPin(t *testing.T) {
 		t.Fatalf("parseFlags: %v", err)
 	}
 
-	if opts.outDir != "/tmp/x" || len(opts.pins) != 2*len(components) {
+	if opts.outDir != "/tmp/x" || len(opts.pins) != expectedPins {
 		t.Fatalf("parseFlags = %+v", opts)
 	}
 
 	short := []string{"-out", "/tmp/x"}
 
-	for _, c := range components {
-		short = append(short, "-"+c.pinVar, "v1", "-"+c.commitVar, "e877868abe")
+	for _, comp := range components {
+		if comp.pinVar != "" {
+			short = append(short, "-"+comp.pinVar, "v1")
+		}
+
+		short = append(short, "-"+comp.commitVar, "e877868abe")
 	}
 
 	if _, err := parseFlags(log, short); err == nil {
@@ -470,25 +621,25 @@ func TestParseFlagsSupportsComponentStages(t *testing.T) {
 	t.Parallel()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	for _, component := range components {
+	for _, comp := range components {
 		t.Run(
-			component.name,
+			comp.name,
 			func(t *testing.T) {
 				t.Parallel()
-				args := []string{
-					"-component",
-					component.name,
-					"-" + component.pinVar,
-					"v1",
-					"-" + component.commitVar,
-					strings.Repeat("a", 40),
+				args := []string{"-component", comp.name}
+				wantPins := 1
+				if comp.pinVar != "" {
+					args = append(args, "-"+comp.pinVar, "v1")
+					wantPins = 2
 				}
+
+				args = append(args, "-"+comp.commitVar, strings.Repeat("a", 40))
 				opts, err := parseFlags(log, args)
 				if err != nil {
 					t.Fatal(err)
 				}
 
-				if opts.component != component.name || len(opts.pins) != 2 {
+				if opts.component != comp.name || len(opts.pins) != wantPins {
 					t.Fatalf("component options = %+v", opts)
 				}
 

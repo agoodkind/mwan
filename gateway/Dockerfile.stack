@@ -56,10 +56,8 @@ RUN wanconfigstack -component sysrepo-cpp \
     -wanconfig_sysrepo_cpp_commit "${WANCONFIG_SYSREPO_CPP_COMMIT}"
 
 FROM sysrepo-cpp AS nghttp2-asio
-ARG WANCONFIG_NGHTTP2_ASIO_VERSION
 ARG WANCONFIG_NGHTTP2_ASIO_COMMIT
 RUN wanconfigstack -component nghttp2-asio \
-    -wanconfig_nghttp2_asio_version "${WANCONFIG_NGHTTP2_ASIO_VERSION}" \
     -wanconfig_nghttp2_asio_commit "${WANCONFIG_NGHTTP2_ASIO_COMMIT}"
 
 FROM nghttp2-asio AS rousette

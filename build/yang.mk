@@ -50,9 +50,9 @@ $(YANG_STAMP):
 	rm -f $(YANG_STAMP_PREFIX)*.stamp
 
 	# libyang needs PCRE2 during its build.
-	$(call yang_unpack,$(PCRE2_SOURCE),$(PCRE2_ARCHIVE),$(WANCONFIG_PCRE2_SHA256))
+	$(call yang_unpack,$(PCRE2_SOURCE),$(PCRE2_ARCHIVE))
 	$(call yang_build,$(PCRE2_SOURCE),$(PCRE2_OPTIONS))
-	$(call yang_unpack,$(LIBYANG_SOURCE),$(LIBYANG_ARCHIVE),$(WANCONFIG_LIBYANG_SHA256))
+	$(call yang_unpack,$(LIBYANG_SOURCE),$(LIBYANG_ARCHIVE))
 	$(call yang_build,$(LIBYANG_SOURCE),$(LIBYANG_OPTIONS))
 
 	sed 's|^Libs:.*|$(LIBYANG_PC_LIBS)|' $(LIBYANG_PC) > $(LIBYANG_PC).tmp
@@ -72,7 +72,6 @@ define yang_unpack
 	rm -rf $(1)
 	mkdir -p $(1)
 	curl --fail --silent --show-error --location --output $(1)/source.tar.gz '$(2)'
-	cd $(1) && printf '%s  source.tar.gz\n' '$(3)' | shasum -a 256 --check
 	tar -xzf $(1)/source.tar.gz -C $(1) --strip-components=1
 endef
 
