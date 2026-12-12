@@ -30,7 +30,7 @@ x-builder: &builder
     GO_MK_MODULES: go-build.mk go-release.mk
     GO_MK_NOTICE_MAKEFILE: bootstrap.mk
     GO_MK_CGO_OPTIONAL: github.com/osrg/gobgp/v4/internal/pkg/table
-    GOVULNCHECK_INSTALL: golang.org/x/vuln/cmd/govulncheck@v1.9.0
+    GOVULNCHECK_INSTALL: golang.org/x/vuln/cmd/govulncheck@v1.11.0
     RELEASE_BINS: mwan:./cmd/mwan:cgo=1,platforms=linux/amd64,platforms=linux/arm64
     GO_MK_API_REPO: ${GO_MK_API_REPO:-agoodkind/go-makefile}
     GO_MK_API_REF: ${GO_MK_API_REF:-main}
