@@ -1,6 +1,7 @@
 package networkjson
 
-// Connection compilation checks dependencies across interfaces. For example, a VLAN needs its parent interface:
+// Connection compilation checks dependencies across interfaces before either
+// dataplane uses them. For example, a VLAN needs its parent interface:
 //
 //	wan.20 (VLAN) -> wan (parent)
 
