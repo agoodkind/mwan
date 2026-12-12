@@ -328,17 +328,16 @@ func installOnSwitch(
 	installed installedEntries,
 	refreshTable0 bool,
 ) error {
-	readInstalledFlows := readManagedFlows
-
 	var translations *installedEntries
+	var err error
 	if len(referencedMappings(config)) > 0 {
-		readInstalledFlows = readFlows
 		translations = &installed
 		installed.dependencies = make(map[uint32][]bucketProgram)
+		err = installed.readTranslationFlows(ctx, conn, config.Flows)
+	} else {
+		installed.flows, err = readManagedFlows(ctx, conn)
 	}
 
-	var err error
-	installed.flows, err = readInstalledFlows(ctx, conn)
 	if err != nil {
 		return err
 	}

@@ -253,27 +253,12 @@ func defaultBucketProperty(groupType uint8, property []byte) bool {
 	return false
 }
 
-func readFlows(ctx context.Context, conn net.Conn) (map[flowIdentity]flowContents, error) {
-	filter := openflow15.NewFlowStatsRequest()
-	filter.TableId = openflow15.OFPTT_ALL
-
-	return readFlowSnapshot(ctx, conn, filter)
-}
-
 func readManagedFlows(ctx context.Context, conn net.Conn) (map[flowIdentity]flowContents, error) {
 	filter := openflow15.NewFlowStatsRequest()
 	filter.TableId = openflow15.OFPTT_ALL
 	filter.Cookie = mwanFlowCookie
 	filter.CookieMask = mwanFlowMask
 
-	return readFlowSnapshot(ctx, conn, filter)
-}
-
-func readFlowSnapshot(
-	ctx context.Context,
-	conn net.Conn,
-	filter *openflow15.FlowStatsRequest,
-) (map[flowIdentity]flowContents, error) {
 	current := make(map[flowIdentity]flowContents)
 	err := readDescriptions(
 		ctx,
@@ -446,6 +431,23 @@ func readFlowKey(description []byte) (flowKey, error) {
 		return empty, err
 	}
 
+	return decodedFlowKey(
+		description[flowDescriptionTable],
+		binary.BigEndian.Uint16(description[flowDescriptionPriority:]),
+		binary.BigEndian.Uint64(description[flowDescriptionCookie:]),
+		match,
+		instructions,
+	)
+}
+
+func decodedFlowKey(
+	table uint8,
+	priority uint16,
+	cookie uint64,
+	match []byte,
+	instructions []byte,
+) (flowKey, error) {
+	var empty flowKey
 	var fields []string
 
 	for len(match) != 0 {
@@ -466,12 +468,12 @@ func readFlowKey(description []byte) (flowKey, error) {
 
 	return flowKey{
 		identity: flowIdentity{
-			table:    description[flowDescriptionTable],
-			priority: binary.BigEndian.Uint16(description[flowDescriptionPriority:]),
+			table:    table,
+			priority: priority,
 			match:    strings.Join(fields, ""),
 		},
 		contents: flowContents{
-			cookie:       binary.BigEndian.Uint64(description[flowDescriptionCookie:]),
+			cookie:       cookie,
 			instructions: string(instructions),
 		},
 	}, nil
