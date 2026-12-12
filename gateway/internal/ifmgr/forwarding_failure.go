@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"goodkind.io/mwan/gateway/internal/forwardingready"
+	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
 // An error can report a narrower impact than its module's default.
@@ -65,4 +66,26 @@ func forwardingFailureImpact(module Module, err error) forwardingready.State {
 	}
 
 	return forwardingready.State{IPv4: true, IPv6: true}
+}
+
+type openFlowApply struct {
+	health  map[string]wanstate.MemberHealth
+	success bool
+}
+
+// The OVS module records the probe snapshot for the last confirmed rule update.
+type openFlowApplyReporter interface {
+	OpenFlowApplied() (map[string]wanstate.MemberHealth, bool)
+}
+
+func (d *Daemon) openFlowApply() *openFlowApply {
+	for _, module := range d.modules {
+		if reporter, ok := module.(openFlowApplyReporter); ok {
+			health, applied := reporter.OpenFlowApplied()
+
+			return &openFlowApply{health: health, success: applied}
+		}
+	}
+
+	return nil
 }

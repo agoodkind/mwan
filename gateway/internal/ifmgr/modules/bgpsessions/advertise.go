@@ -1,5 +1,11 @@
 package bgpsessions
 
+// OnFamilyReadiness reads the LiveState snapshot and calls SetAdvertisement
+// on each running BGP session. A session is eligible when its connection
+// reports IPv6 readiness "ready". A backup prefix is active when every
+// primary connection listed in BackupFor reports IPv6 readiness other than
+// "ready".
+
 import (
 	"context"
 	"log/slog"
@@ -101,8 +107,8 @@ func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 		// interface does not return an error. OnFamilyReadiness only logs the
 		// failure.
 		if advertiseErr == nil && !entry.connectBy.IsZero() &&
-			ipv6PathEvaluated(snapshot, entry.cfg.Key()) {
-			if err := m.connectLocked(ctx, log, entry, "the ipv6 path has a verdict"); err != nil {
+			(m.cfg.OVSDataplane || ipv6PathEvaluated(snapshot, entry.cfg.Key())) {
+			if err := m.connectLocked(ctx, log, entry, "BGP export rules are ready"); err != nil {
 				log.DebugContext(
 					ctx,
 					"bgp_sessions: the next reconcile pass retries the peer connection",

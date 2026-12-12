@@ -1,4 +1,9 @@
 // Package moduleconfig builds configuration for the modules in an ifmgr role.
+//
+// Build calls ifmgr.ModulesForRole for Linux dataplanes and
+// ifmgr.ModulesForOVS for OVS dataplanes. On OVS gateways, ModulesForOVS omits
+// the npt, steering, and wan.routes modules, retains host modules including
+// firewall and health, and adds the ovs module to install OpenFlow rules.
 package moduleconfig
 
 import (
@@ -27,7 +32,12 @@ func Build(
 	role string,
 ) (ifmgr.ModuleConfigSet, error) {
 	logger := slog.Default().With("component", "ifmgr")
-	names, err := ifmgr.ModulesForRole(role)
+	selectModules := ifmgr.ModulesForRole
+	if ifmgrCfg.OVSDataplane {
+		selectModules = ifmgr.ModulesForOVS
+	}
+
+	names, err := selectModules(role)
 	if err != nil {
 		logger.Warn("ifmgr: ModulesForRole failed", "role", role, "err", err)
 
