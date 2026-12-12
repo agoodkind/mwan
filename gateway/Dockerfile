@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27.5-trixie AS base
+FROM golang:1.27.5-trixie AS go-toolchain
+
+FROM go-toolchain AS base
 ARG LIBYANG_COMMIT
 ARG SYSREPO_COMMIT
 ARG LIBYANG_CMAKE_FLAGS="-DCMAKE_DISABLE_FIND_PACKAGE_XXHash=ON"
@@ -58,9 +60,27 @@ COPY gateway/pkgconfig.awk /tmp/pkgconfig.awk
 RUN awk -f /tmp/pkgconfig.awk /opt/mwan/cgo/lib/pkgconfig/libyang.pc > /tmp/libyang.pc \
     && mv /tmp/libyang.pc /opt/mwan/cgo/lib/pkgconfig/libyang.pc
 
+FROM go-toolchain AS ovs-parser
+# This package contains C source code, and _all means the package is the same
+# for every CPU type. Docker compiles that source for the CPU of the build machine.
+# I do not know why NVIDIA arranges the repository by CPU type or why the card folder leaves the source package out. ¯\_(ツ)_/¯
+ARG OVS_SOURCE_URL=https://linux.mellanox.com/public/repo/doca/3.6.0/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.0038-1_all.deb
+ARG OVS_SOURCE_SHA256=95e26382c6fa21e7a63121297d268afac14eb79becbaba81be33ac55d60bae51
+ADD --checksum=sha256:${OVS_SOURCE_SHA256} ${OVS_SOURCE_URL} /tmp/ovs-source.deb
+WORKDIR /usr/src/openvswitch
+
+RUN dpkg-deb -x /tmp/ovs-source.deb /tmp/ovs-source
+RUN tar -xzf /tmp/ovs-source/usr/src/openvswitch/openvswitch.tar.gz --strip-components=1
+RUN ./configure --disable-introspect --disable-ssl --disable-shared --enable-static
+RUN make -j"$(nproc)"
+RUN strip --strip-debug lib/.libs/libopenvswitch.a
+
 FROM base AS builder
 ENV GOWORK=off
 WORKDIR /src/gateway
+COPY --from=ovs-parser /usr/src/openvswitch/lib/.libs/libopenvswitch.a /opt/parser/lib/
+# gateway/internal/ifmgr/modules/ovs/text_linux.c includes config.h and lib/nx-match.h.
+COPY --from=ovs-parser --parents /usr/src/openvswitch/./config.h /usr/src/openvswitch/./include/**/*.h /usr/src/openvswitch/./lib/**/*.h /opt/parser/include/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go install github.com/bufbuild/buf/cmd/buf@v1.66.1 \
