@@ -12,6 +12,7 @@ commands from that checkout.
 ## Architecture and configuration
 
 Read the [gateway architecture](mwan.md) for routing and provider behavior.
+For OVS forwarding, read [Open vSwitch](ovs.md).
 The [configuration specification](superpowers/wanconfig/spec.md) defines the
 provider model and links its detailed requirements. The
 [firewall specification](firewall.md) defines daemon ownership of firewall
