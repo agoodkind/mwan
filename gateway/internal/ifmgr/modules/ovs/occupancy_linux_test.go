@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -15,6 +16,20 @@ import (
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/ovstest"
 )
+
+type changeDuringRead struct {
+	net.Conn
+	change func()
+}
+
+func (conn *changeDuringRead) Read(data []byte) (int, error) {
+	if conn.change != nil {
+		conn.change()
+		conn.change = nil
+	}
+
+	return conn.Conn.Read(data)
+}
 
 func startTableWatch(t *testing.T, settings ovsconfig.Config) *tableWatch {
 	t.Helper()
@@ -96,15 +111,59 @@ func TestTranslationWatch(t *testing.T) {
 				)
 			}
 			check(253)
-			runReconciliationOFCTL(
-				t,
-				settings,
-				"add-flow",
-				"cookie=0x7b,table=253,priority=90,ip,actions=drop",
-			)
+			duringRead := func(rule string, table uint8, managedOnly bool, expected error) {
+				t.Helper()
+
+				err := withSwitch(
+					ctx,
+					settings.OpenFlow.Socket,
+					watch.bridge,
+					func(conn net.Conn, installed *installedEntries) error {
+						installed.watch = watch
+						reader := &changeDuringRead{
+							Conn: conn,
+							change: func() {
+								runReconciliationOFCTL(t, settings, "add-flow", rule)
+							},
+						}
+						if err := installed.readTranslationFlows(
+							ctx,
+							reader,
+							settings.OpenFlow.Flows,
+						); err != nil {
+							return err
+						}
+						if installed.references[table] == 0 ||
+							installed.managedOnly != managedOnly {
+							t.Fatalf(
+								"table %d reservation=%d managed-only=%t",
+								table,
+								installed.references[table],
+								installed.managedOnly,
+							)
+						}
+
+						return nil
+					},
+				)
+				if !errors.Is(err, expected) {
+					t.Fatalf("readback returned %v, want %v", err, expected)
+				}
+			}
+			duringRead("cookie=0,table=6,priority=110,udp,actions=drop", 6, true, nil)
+			duringRead("cookie=0x7b,table=253,priority=90,ip,actions=drop", 253, false, nil)
 			check(252)
-			runReconciliationOFCTL(t, settings, "mod-flows", "table=6,ip,actions=resubmit(,252)")
+			duringRead("cookie=0,table=6,priority=120,tcp,actions=resubmit(,252)", 252, false, nil)
+			duringRead(
+				"cookie=0x7b,table=249,priority=90,ip,actions=drop",
+				249,
+				false,
+				errTableChange,
+			)
+			runReconciliationOFCTL(t, settings, "del-flows", "cookie=0x7b/-1,table=249")
 			check(251)
+			runReconciliationOFCTL(t, settings, "mod-flows", "table=6,tcp,actions=resubmit(,251)")
+			check(252)
 			runReconciliationOFCTL(t, settings, "del-flows", "cookie=0x7b/-1,table=253")
 			runReconciliationOFCTL(t, settings, "del-flows", "table=6")
 			check(253)

@@ -10,11 +10,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 
 	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
+
+var errTableChange = errors.New("foreign table reservations changed during OpenFlow readback")
 
 const (
 	flowUpdateLength   = 24
@@ -24,6 +27,37 @@ const (
 	flowUpdateCookie   = 16
 )
 
+// A new reservation or a broken event sequence during the managed read
+// requires one full snapshot. Repeated learns in the same table are safe.
+func (installed *installedEntries) readWatchedFlows(
+	ctx context.Context,
+	conn net.Conn,
+) (occupancy, error) {
+	before, err := installed.watch.checkpoint(ctx)
+	if err != nil || !before.verified {
+		return before, err
+	}
+
+	flows, err := readManagedFlows(ctx, conn)
+	if err != nil {
+		return before, err
+	}
+
+	after, err := installed.watch.checkpoint(ctx)
+	if err != nil || after != before {
+		return after, err
+	}
+
+	for table, used := range after.tables {
+		installed.references[table] |= used
+	}
+
+	installed.managedOnly = true
+	installed.flows = flows
+
+	return after, nil
+}
+
 func (installed *installedEntries) readTranslationFlows(
 	ctx context.Context,
 	conn net.Conn,
@@ -31,27 +65,16 @@ func (installed *installedEntries) readTranslationFlows(
 ) error {
 	var baseline occupancy
 	if installed.watch != nil {
-		current, err := installed.watch.checkpoint(ctx)
-		if err != nil {
-			return err
-		}
-
-		if current.verified {
-			for table, used := range current.tables {
-				installed.references[table] |= used
-			}
-
-			installed.managedOnly = true
-			installed.flows, err = readManagedFlows(ctx, conn)
-
+		current, err := installed.readWatchedFlows(ctx, conn)
+		if err != nil || installed.managedOnly {
 			return err
 		}
 
 		baseline = current
 	}
 
-	var references [256]byte
-	err := installed.readInitialFlows(ctx, conn, rules, &baseline.tables, &references)
+	var occupied, references [256]byte
+	err := installed.readInitialFlows(ctx, conn, rules, &occupied, &references)
 	if err != nil {
 		return err
 	}
@@ -60,8 +83,19 @@ func (installed *installedEntries) readTranslationFlows(
 		installed.references[table] |= used
 	}
 
-	if installed.watch != nil && references == [256]byte{} {
-		installed.watch.seed(baseline.generation, baseline.tables)
+	if installed.watch != nil {
+		latest, err := installed.watch.checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		if latest != baseline {
+			return errTableChange
+		}
+
+		if references == [256]byte{} {
+			installed.watch.seed(baseline.generation, occupied)
+		}
 	}
 
 	return nil
