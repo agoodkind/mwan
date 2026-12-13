@@ -5,17 +5,50 @@ package ovs
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"log/slog"
+	"net"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
+
+func TestTableWatchRejectsPausedStream(t *testing.T) {
+	ctx := t.Context()
+	done := make(chan struct{})
+	conn := scriptedOpenFlow(
+		t,
+		func(peer net.Conn) error {
+			defer close(done)
+			_, _, err := readOpenFlow(ctx, peer)
+
+			return err
+		},
+	)
+	watch := &tableWatch{conn: conn, done: done}
+	watch.seed(0, [256]byte{6: 1})
+	header := openflow15.NewOfp15Header()
+	header.Type = openflow15.Type_MultiPartReply
+	msg := make([]byte, multipartHeaderLength+8)
+	binary.BigEndian.PutUint16(msg[flowHeaderLength:], openflow15.MultipartType_FlowMonitor)
+	binary.BigEndian.PutUint16(msg[multipartHeaderLength:], 8)
+	binary.BigEndian.PutUint16(msg[multipartHeaderLength+flowUpdateEvent:], openflow15.FME_PAUSED)
+	if err := watch.observe(header, msg); !errors.Is(err, errFlowDescription) {
+		t.Fatalf("pause returned %v", err)
+	}
+
+	if state, err := watch.checkpoint(ctx); !errors.Is(err, errMonitorDisconnected) ||
+		state.verified {
+		t.Fatalf("disconnected checkpoint returned %+v, %v", state, err)
+	}
+}
 
 func TestSwitchMonitorApplyAndReplacement(t *testing.T) {
 	synctest.Test(t, checkSwitchMonitor)
@@ -75,7 +108,7 @@ func checkSwitchMonitor(t *testing.T) {
 	permit := make(chan bool, 4)
 	loss := make(chan struct{}, 1)
 	stopped := make(chan string, 4)
-	instance.listen = func(target monitorTarget, ctx context.Context, connected func()) error {
+	instance.listen = func(target monitorTarget, ctx context.Context, connected func(*tableWatch)) error {
 		attempts <- target.socket
 
 		select {
@@ -87,7 +120,7 @@ func checkSwitchMonitor(t *testing.T) {
 			}
 		}
 
-		connected()
+		connected(nil)
 		defer func() { stopped <- target.socket }()
 
 		select {

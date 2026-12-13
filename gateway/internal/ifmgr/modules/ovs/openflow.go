@@ -27,6 +27,18 @@ func installOpenFlow(
 	health map[string]wanstate.MemberHealth,
 	refreshTable0 bool,
 ) error {
+	var watch *tableWatch
+
+	return watch.install(ctx, database, config, health, refreshTable0)
+}
+
+func (watch *tableWatch) install(
+	ctx context.Context,
+	database databaseClient,
+	config ovsconfig.Config,
+	health map[string]wanstate.MemberHealth,
+	refreshTable0 bool,
+) error {
 	operations, results, err := selectRows(
 		ctx,
 		database,
@@ -65,6 +77,10 @@ func installOpenFlow(
 		config.OpenFlow.Socket,
 		*bridge.DatapathID,
 		func(conn net.Conn, installed *installedEntries) error {
+			if watch != nil && watch.bridge == *bridge.DatapathID {
+				installed.watch = watch
+			}
+
 			return installOnSwitch(
 				ctx,
 				conn,
@@ -375,7 +391,7 @@ func installOnSwitch(
 		return failure
 	}
 
-	if !same && translations == nil {
+	if !same && (translations == nil || installed.managedOnly) {
 		if err := checkForeignFlowConflicts(ctx, conn, installed.flows, flows[1:]); err != nil {
 			return err
 		}

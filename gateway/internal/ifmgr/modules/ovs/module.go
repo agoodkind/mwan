@@ -86,7 +86,7 @@ type module struct {
 	lastAlertKey         string
 	monitor              *switchMonitor
 	after                func(time.Duration) <-chan time.Time
-	listen               func(monitorTarget, context.Context, func()) error
+	listen               func(monitorTarget, context.Context, func(*tableWatch)) error
 	rolledBack           *ovsconfig.Config
 	rolledBackErr        error
 	lastFailedProbeEpoch uint64
@@ -627,7 +627,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		return err, slowFired.Load()
 	}
 
-	generation, disconnected := monitor.begin()
+	generation, disconnected, watch := monitor.begin()
 	if disconnected {
 		if m.Env != nil && m.Env.RequestReconcile != nil {
 			m.Env.RequestReconcile("reapply OpenFlow after switch loss")
@@ -653,7 +653,13 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		settings.OpenFlow = &rules
 	}
 
-	err := m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+	var err error
+	if watch != nil {
+		err = setupWithAlert(ctx, settings, snapshot.Health, refreshTable0, watch.install, alert)
+	} else {
+		err = m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+	}
+
 	if isTimeoutOrSocketClose(err) {
 		if notifySlow != nil {
 			notifySlow()
@@ -663,7 +669,6 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 			return err, slowFired.Load()
 		}
 	}
-
 	monitor.finish(generation, snapshot.Health, err == nil)
 
 	return err, slowFired.Load()

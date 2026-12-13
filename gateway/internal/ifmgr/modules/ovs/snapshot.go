@@ -3,8 +3,8 @@ package ovs
 // NPTv6 must avoid tables that other controllers occupy or reference. OVS
 // reads counters for every FLOW_DESC result, including learned entries. The
 // initial FLOW_MONITOR reply supplies matches and instructions without those
-// counters. Each reconciliation opens its own connection and reads a fresh
-// snapshot. Closing that connection removes the monitor.
+// counters. A verified occupancy snapshot lets the daemon read only managed
+// flows between changes to foreign table references.
 
 import (
 	"bytes"
@@ -28,6 +28,51 @@ func (installed *installedEntries) readTranslationFlows(
 	ctx context.Context,
 	conn net.Conn,
 	rules []ovsconfig.Flow,
+) error {
+	var baseline occupancy
+	if installed.watch != nil {
+		current, err := installed.watch.checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		if current.verified {
+			for table, used := range current.tables {
+				installed.references[table] |= used
+			}
+
+			installed.managedOnly = true
+			installed.flows, err = readManagedFlows(ctx, conn)
+
+			return err
+		}
+
+		baseline = current
+	}
+
+	var references [256]byte
+	err := installed.readInitialFlows(ctx, conn, rules, &baseline.tables, &references)
+	if err != nil {
+		return err
+	}
+
+	for table, used := range references {
+		installed.references[table] |= used
+	}
+
+	if installed.watch != nil && references == [256]byte{} {
+		installed.watch.seed(baseline.generation, baseline.tables)
+	}
+
+	return nil
+}
+
+func (installed *installedEntries) readInitialFlows(
+	ctx context.Context,
+	conn net.Conn,
+	rules []ovsconfig.Flow,
+	occupied *[256]byte,
+	references *[256]byte,
 ) error {
 	// OVS requires at least one change flag, even for an initial snapshot.
 	request := openflow15.NewFlowMonitorRequest(1)
@@ -70,10 +115,11 @@ func (installed *installedEntries) readTranslationFlows(
 
 			// Only a matching table and priority can conflict with a configured
 			// rule. Learned flows often share one action across many matches.
-			if cookie&mwanFlowMask != mwanFlowCookie && !configured[selector{table, priority}] {
+			if cookie&mwanFlowMask != mwanFlowCookie {
 				installed.references[table] = 1
+				occupied[table] = 1
 				if !bytes.Equal(instructions, previous) {
-					_, err = inspectActions(instructions, false, &installed.references)
+					_, err = inspectActions(instructions, false, references)
 					if err != nil {
 						return err
 					}
@@ -81,7 +127,9 @@ func (installed *installedEntries) readTranslationFlows(
 					previous = append(previous[:0], instructions...)
 				}
 
-				return nil
+				if !configured[selector{table, priority}] {
+					return nil
+				}
 			}
 
 			key, err := decodedFlowKey(table, priority, cookie, match, instructions)

@@ -30,6 +30,7 @@ type monitorTarget struct {
 	timeout      time.Duration
 	pollInterval time.Duration
 	reconnectMax time.Duration
+	translations bool
 }
 
 type switchMonitor struct {
@@ -42,12 +43,14 @@ type switchMonitor struct {
 	generation uint64
 	applied    bool
 	health     map[string]wanstate.MemberHealth
+	watch      *tableWatch
 }
 
-func (m *switchMonitor) transition(connected bool) {
+func (m *switchMonitor) transition(connected bool, watch *tableWatch) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.connected = connected
+	m.watch = watch
 	if !connected {
 		m.lost = true
 	}
@@ -57,13 +60,13 @@ func (m *switchMonitor) transition(connected bool) {
 	m.health = nil
 }
 
-func (m *switchMonitor) begin() (generation uint64, disconnected bool) {
+func (m *switchMonitor) begin() (generation uint64, disconnected bool, watch *tableWatch) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lost := m.lost
 	m.lost = false
 
-	return m.generation, lost
+	return m.generation, lost, m.watch
 }
 
 func (m *switchMonitor) finish(
@@ -106,7 +109,7 @@ func (m *switchMonitor) run(
 	ctx context.Context,
 	request func(string),
 	after func(time.Duration) <-chan time.Time,
-	listen func(monitorTarget, context.Context, func()) error,
+	listen func(monitorTarget, context.Context, func(*tableWatch)) error,
 ) {
 	pollInterval := m.target.pollInterval
 	reconnectMax := m.target.reconnectMax
@@ -117,16 +120,16 @@ func (m *switchMonitor) run(
 		err := listen(
 			m.target,
 			ctx,
-			func() {
+			func(watch *tableWatch) {
 				connected = true
-				m.transition(true)
+				m.transition(true, watch)
 				if request != nil {
 					request("OpenFlow monitor connected")
 				}
 			},
 		)
 		if connected {
-			m.transition(false)
+			m.transition(false, nil)
 		}
 
 		if ctx.Err() != nil {
@@ -161,7 +164,7 @@ func (m *switchMonitor) run(
 	}
 }
 
-func (target monitorTarget) listen(ctx context.Context, connected func()) error {
+func (target monitorTarget) listen(ctx context.Context, connected func(*tableWatch)) error {
 	setup, cancel := context.WithTimeout(ctx, target.timeout)
 	defer cancel()
 	var dialer net.Dialer
@@ -198,7 +201,15 @@ func (target monitorTarget) listen(ctx context.Context, connected func()) error 
 		return fmt.Errorf("set OpenFlow monitor handshake deadline: %w", err)
 	}
 
-	if err := target.verify(setup, conn); err != nil {
+	var watch *tableWatch
+	if target.translations {
+		watch = new(tableWatch)
+		watch.conn = conn
+		watch.done = make(chan struct{})
+		defer close(watch.done)
+	}
+
+	if err := target.verify(setup, conn, watch); err != nil {
 		return err
 	}
 
@@ -218,12 +229,18 @@ func (target monitorTarget) listen(ctx context.Context, connected func()) error 
 		return fmt.Errorf("clear OpenFlow monitor handshake deadline: %w", err)
 	}
 
-	connected()
+	connected(watch)
 
 	for {
 		header, frame, err := readOpenFlow(ctx, conn)
 		if err != nil {
 			return err
+		}
+
+		if watch != nil {
+			if err := watch.observe(header, frame); err != nil {
+				return err
+			}
 		}
 
 		if header.Type == openflow15.Type_EchoRequest {
@@ -235,7 +252,7 @@ func (target monitorTarget) listen(ctx context.Context, connected func()) error 
 	}
 }
 
-func (target monitorTarget) verify(ctx context.Context, conn net.Conn) error {
+func (target monitorTarget) verify(ctx context.Context, conn net.Conn, watch *tableWatch) error {
 	database, err := connect(ctx, target.database)
 	if err != nil {
 		return err
@@ -252,7 +269,17 @@ func (target monitorTarget) verify(ctx context.Context, conn net.Conn) error {
 		return err
 	}
 
-	return checkOpenFlowBridge(ctx, conn, *bridge.DatapathID, new([256]byte))
+	if err := checkOpenFlowBridge(ctx, conn, *bridge.DatapathID, new([256]byte)); err != nil {
+		return err
+	}
+
+	if watch == nil {
+		return nil
+	}
+
+	watch.bridge = *bridge.DatapathID
+
+	return watch.subscribe(ctx)
 }
 
 func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
@@ -304,6 +331,7 @@ func (m *module) configureMonitor(
 			timeout:      time.Duration(settings.OpenFlow.UpdateTimeoutMillis) * time.Millisecond,
 			pollInterval: time.Duration(settings.StatusPollMillis) * time.Millisecond,
 			reconnectMax: time.Duration(settings.OpenFlow.ReconnectMaxMillis) * time.Millisecond,
+			translations: len(referencedMappings(settings.OpenFlow)) != 0,
 		}
 	}
 
@@ -342,7 +370,7 @@ func (m *module) configureMonitor(
 		defer close(monitor.done)
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				monitor.transition(false)
+				monitor.transition(false, nil)
 				m.Log.ErrorContext(ctx, "OpenFlow monitor panicked", "err", fmt.Sprint(recovered))
 				if m.Env.RequestReconcile != nil {
 					m.Env.RequestReconcile("OpenFlow monitor stopped")

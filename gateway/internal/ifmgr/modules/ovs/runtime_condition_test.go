@@ -37,7 +37,7 @@ func TestConditionRequiresRuntimeEvaluation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mod.listen = func(_ monitorTarget, ctx context.Context, _ func()) error {
+	mod.listen = func(_ monitorTarget, ctx context.Context, _ func(*tableWatch)) error {
 		<-ctx.Done()
 
 		return ctx.Err()

@@ -58,6 +58,8 @@ type installedGroup struct {
 }
 
 type installedEntries struct {
+	watch        *tableWatch
+	managedOnly  bool
 	dependencies map[uint32][]bucketProgram
 	references   [256]byte
 	flows        map[flowIdentity]flowContents
@@ -389,33 +391,41 @@ func readDescriptions(
 			return err
 		}
 
-		if len(frame) < multipartHeaderLength ||
-			binary.BigEndian.Uint16(frame[flowHeaderLength:]) != kind {
-			return errFlowDescription
-		}
-
-		body := frame[multipartHeaderLength:]
-		for len(body) > 0 {
-			if len(body) < minimum {
-				return errFlowDescription
-			}
-
-			size := int(binary.BigEndian.Uint16(body))
-			if size < minimum || size > len(body) {
-				return errFlowDescription
-			}
-
-			if err := visit(body[:size]); err != nil {
-				return err
-			}
-
-			body = body[size:]
+		if err := visitDescriptions(frame, kind, minimum, visit); err != nil {
+			return err
 		}
 
 		if binary.BigEndian.Uint16(frame[flowHeaderLength+2:])&openflow15.OFPMPF_REPLY_MORE == 0 {
 			return nil
 		}
 	}
+}
+
+func visitDescriptions(frame []byte, kind uint16, minimum int, visit func([]byte) error) error {
+	if len(frame) < multipartHeaderLength ||
+		binary.BigEndian.Uint16(frame[flowHeaderLength:]) != kind {
+		return errFlowDescription
+	}
+
+	body := frame[multipartHeaderLength:]
+	for len(body) > 0 {
+		if len(body) < minimum {
+			return errFlowDescription
+		}
+
+		size := int(binary.BigEndian.Uint16(body))
+		if size < minimum || size > len(body) {
+			return errFlowDescription
+		}
+
+		if err := visit(body[:size]); err != nil {
+			return err
+		}
+
+		body = body[size:]
+	}
+
+	return nil
 }
 
 func readFlowKey(description []byte) (flowKey, error) {
