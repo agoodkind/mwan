@@ -31,6 +31,7 @@ type monitorTarget struct {
 	pollInterval time.Duration
 	reconnectMax time.Duration
 	translations bool
+	bfd          bool
 }
 
 type switchMonitor struct {
@@ -44,6 +45,7 @@ type switchMonitor struct {
 	applied    bool
 	health     map[string]wanstate.MemberHealth
 	watch      *tableWatch
+	eventRev   uint64
 }
 
 func (m *switchMonitor) transition(connected bool, watch *tableWatch) {
@@ -91,6 +93,12 @@ func (m *switchMonitor) report() (map[string]wanstate.MemberHealth, bool) {
 	return m.health, m.applied
 }
 
+func (m *switchMonitor) recordEvent() {
+	m.mu.Lock()
+	m.eventRev++
+	m.mu.Unlock()
+}
+
 func (m *switchMonitor) status() (
 	generation uint64,
 	connected bool,
@@ -101,7 +109,7 @@ func (m *switchMonitor) status() (
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.generation, m.connected, m.lost, m.applied, m.watch.currentRevision()
+	return m.generation, m.connected, m.lost, m.applied, m.eventRev + m.watch.currentRevision()
 }
 
 func (m *switchMonitor) isAppliedFor(generation uint64) bool {
@@ -111,11 +119,13 @@ func (m *switchMonitor) isAppliedFor(generation uint64) bool {
 	return m.applied && m.connected && m.generation == generation
 }
 
+type listenFunc func(monitorTarget, context.Context, func(*tableWatch), func(string)) error
+
 func (m *switchMonitor) run(
 	ctx context.Context,
 	request func(string),
 	after func(time.Duration) <-chan time.Time,
-	listen func(monitorTarget, context.Context, func(*tableWatch), func(string)) error,
+	listen listenFunc,
 ) {
 	pollInterval := m.target.pollInterval
 	reconnectMax := m.target.reconnectMax
@@ -133,7 +143,12 @@ func (m *switchMonitor) run(
 					request("OpenFlow monitor connected")
 				}
 			},
-			request,
+			func(reason string) {
+				m.recordEvent()
+				if request != nil {
+					request(reason)
+				}
+			},
 		)
 		if connected {
 			m.transition(false, nil)
@@ -221,7 +236,23 @@ func (target monitorTarget) listen(
 		defer close(watch.done)
 	}
 
-	if err := target.verify(setup, conn, watch); err != nil {
+	database, err := connect(setup, target.database)
+	if err != nil {
+		return err
+	}
+
+	if target.bfd {
+		defer database.Close()
+		stopBFD := watchBFD(database, conn, request)
+		defer stopBFD()
+	}
+
+	err = target.verify(setup, database, conn, watch)
+	if !target.bfd {
+		database.Close()
+	}
+
+	if err != nil {
 		return err
 	}
 
@@ -243,6 +274,10 @@ func (target monitorTarget) listen(
 
 	connected(watch)
 
+	return monitorMessages(ctx, conn, watch)
+}
+
+func monitorMessages(ctx context.Context, conn net.Conn, watch *tableWatch) error {
 	for {
 		header, frame, err := readOpenFlow(ctx, conn)
 		if err != nil {
@@ -264,13 +299,12 @@ func (target monitorTarget) listen(
 	}
 }
 
-func (target monitorTarget) verify(ctx context.Context, conn net.Conn, watch *tableWatch) error {
-	database, err := connect(ctx, target.database)
-	if err != nil {
-		return err
-	}
-
-	defer database.Close()
+func (target monitorTarget) verify(
+	ctx context.Context,
+	database databaseClient,
+	conn net.Conn,
+	watch *tableWatch,
+) error {
 	var rows []*bridgeRow
 	if err := readRows(ctx, database, &rows); err != nil {
 		return err
@@ -344,6 +378,7 @@ func (m *module) configureMonitor(
 			pollInterval: time.Duration(settings.StatusPollMillis) * time.Millisecond,
 			reconnectMax: time.Duration(settings.OpenFlow.ReconnectMaxMillis) * time.Millisecond,
 			translations: len(referencedMappings(settings.OpenFlow)) != 0,
+			bfd:          hasBFD(settings.Ports),
 		}
 	}
 

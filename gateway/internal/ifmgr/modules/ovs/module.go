@@ -86,7 +86,7 @@ type module struct {
 	lastAlertKey         string
 	monitor              *switchMonitor
 	after                func(time.Duration) <-chan time.Time
-	listen               func(monitorTarget, context.Context, func(*tableWatch), func(string)) error
+	listen               listenFunc
 	rolledBack           *ovsconfig.Config
 	rolledBackErr        error
 	lastFailedProbeEpoch uint64
@@ -219,6 +219,11 @@ func cloneOVSPorts(ports []ovsconfig.Port) []ovsconfig.Port {
 	for index, port := range ports {
 		port.OFPortRequest = cloneOptionalInt(port.OFPortRequest)
 		port.MTU = cloneOptionalInt(port.MTU)
+		if port.BFD != nil {
+			bfdCopy := *port.BFD
+			port.BFD = &bfdCopy
+		}
+
 		port.Options = slices.Clone(port.Options)
 		cloned[index] = port
 	}
@@ -617,10 +622,11 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 
 	settings := cloneOVSConfig(req.settings)
 	snapshot := req.snapshot
+	appliedHealth := maps.Clone(snapshot.Health)
 	monitor := req.monitor
 
 	if monitor == nil {
-		err := m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+		err := m.setup(ctx, settings, appliedHealth, refreshTable0, alert)
 		if isTimeoutOrSocketClose(err) && notifySlow != nil {
 			notifySlow()
 		}
@@ -655,10 +661,10 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 	}
 
 	var err error
-	if watch != nil {
-		err = setupWithAlert(ctx, settings, snapshot.Health, refreshTable0, watch.install, alert)
+	if watch != nil || monitor.target.bfd {
+		err = setupWithAlert(ctx, settings, appliedHealth, refreshTable0, watch.install, alert)
 	} else {
-		err = m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+		err = m.setup(ctx, settings, appliedHealth, refreshTable0, alert)
 	}
 
 	if isTimeoutOrSocketClose(err) {
@@ -671,7 +677,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		}
 	}
 
-	monitor.finish(generation, snapshot.Health, err == nil)
+	monitor.finish(generation, appliedHealth, err == nil)
 
 	return err, slowFired.Load()
 }

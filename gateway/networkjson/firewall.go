@@ -322,6 +322,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 	}
 
 	baseline.LocalPermits = append(baseline.LocalPermits, permits...)
+	addBFDPermits(&baseline, loaded)
 	if loaded.OVS != nil {
 		none.Enabled = true
 		none.HostBaseline = &baseline
@@ -367,6 +368,34 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// The BGP transport family determines the BFD address family even
+// when the peer advertises only IPv6 prefixes.
+func addBFDPermits(baseline *firewall.BaselineConfig, loaded *Config) {
+	for _, iface := range baseline.ProviderInterfaces {
+		wan := loaded.WAN[loaded.ConnectionIDs[iface].String()]
+		for _, session := range wan.BGPSessions {
+			cfg := session.Session
+			if cfg.BFD == nil {
+				continue
+			}
+
+			family := firewall.IPv6
+			if cfg.PeerAddress.Is4() {
+				family = firewall.IPv4
+			}
+
+			port, _ := cfg.BFDTransport()
+			permit := newPermit(iface, family, "udp", 0, port)
+			permit.Source = netip.PrefixFrom(cfg.PeerAddress, cfg.PeerAddress.BitLen())
+			if cfg.LocalAddress.IsValid() && !cfg.LocalAddress.IsUnspecified() {
+				permit.Destination = netip.PrefixFrom(cfg.LocalAddress, cfg.LocalAddress.BitLen())
+			}
+
+			baseline.LocalPermits = append(baseline.LocalPermits, permit)
+		}
+	}
 }
 
 func populateFirewallProviders(

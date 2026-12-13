@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
+	"goodkind.io/mwan/gateway/internal/bfd"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
 
@@ -107,6 +109,7 @@ func snapshotBridgePorts(
 					device.OFPortRequest,
 				),
 				MTU:     cloneOptionalInt(device.MTURequest),
+				BFD:     portBFD(device),
 				Options: portOptions(device.Options),
 			},
 		)
@@ -581,7 +584,8 @@ func portsDiffer(prior, desired []ovsconfig.Port) bool {
 
 		if existing.Type != port.Type ||
 			!maps.Equal(optionMap(existing.Options), optionMap(port.Options)) ||
-			!equalOptionalInt(existing.MTU, port.MTU) {
+			!equalOptionalInt(existing.MTU, port.MTU) ||
+			!equalBFD(existing.BFD, port.BFD) {
 			return true
 		}
 	}
@@ -631,6 +635,39 @@ func cloneOptionalInt(value *int) *int {
 }
 
 func equalOptionalInt(left, right *int) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return *left == *right
+}
+
+func portBFD(device interfaceRow) *ovsconfig.BFD {
+	connection, managed := device.ExternalIDs[bfdOwnerKey]
+	if !managed {
+		return nil
+	}
+
+	var timers bfd.Timers
+	if value, err := strconv.ParseUint(device.BFD[bfdMinTxKey], 10, 32); err == nil {
+		timers.MinTxMillis = uint32(value)
+	}
+
+	if value, err := strconv.ParseUint(device.BFD[bfdMinRxKey], 10, 32); err == nil {
+		timers.MinRxMillis = uint32(value)
+	}
+
+	if value, err := strconv.ParseUint(device.BFD[bfdMultKey], 10, 8); err == nil {
+		timers.Multiplier = uint8(value)
+	}
+
+	return &ovsconfig.BFD{
+		Timers:     timers,
+		Connection: connection,
+	}
+}
+
+func equalBFD(left, right *ovsconfig.BFD) bool {
 	if left == nil || right == nil {
 		return left == right
 	}

@@ -61,6 +61,9 @@ type interfaceRow struct {
 	Name          string            `ovsdb:"name"`
 	Type          string            `ovsdb:"type"`
 	Options       map[string]string `ovsdb:"options"`
+	ExternalIDs   map[string]string `ovsdb:"external_ids"`
+	BFD           map[string]string `ovsdb:"bfd"`
+	BFDStatus     map[string]string `ovsdb:"bfd_status"`
 	MTURequest    *int              `ovsdb:"mtu_request"`
 	MTU           *int              `ovsdb:"mtu"`
 	OpenFlow      *int              `ovsdb:"ofport"`

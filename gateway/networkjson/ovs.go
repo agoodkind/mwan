@@ -298,6 +298,16 @@ func prepareOVSRules(loaded *Config) error {
 		return errOVSPortRetryMax
 	}
 
+	for _, port := range loaded.OVS.Ports {
+		if port.BFD == nil {
+			continue
+		}
+
+		if err := checkOVSProbe(loaded, port.BFD.Connection); err != nil {
+			return fmt.Errorf("OVS port %q BFD: %w", port.Name, err)
+		}
+	}
+
 	settings := loaded.OVS.OpenFlow
 	if settings == nil {
 		return nil
@@ -662,16 +672,20 @@ func checkOVSCondition(loaded *Config, condition *ovsconfig.Condition) error {
 		return errConditionChoice
 	}
 
-	if !loaded.Health[condition.ConnectionID()].Enabled {
+	return checkOVSProbe(loaded, condition.ConnectionID())
+}
+
+func checkOVSProbe(loaded *Config, connectionID string) error {
+	if !loaded.Health[connectionID].Enabled {
 		slog.Error(
-			"OVS condition requires a WAN probe",
+			"OVS requires a WAN probe",
 			"connection_id",
-			condition.ConnectionID(),
+			connectionID,
 			"err",
 			errConditionProbe,
 		)
 
-		return fmt.Errorf("%w: %q", errConditionProbe, condition.ConnectionID())
+		return fmt.Errorf("%w: %q", errConditionProbe, connectionID)
 	}
 
 	return nil

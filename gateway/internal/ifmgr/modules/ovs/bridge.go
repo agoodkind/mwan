@@ -544,8 +544,12 @@ func portChanges(
 	device.MTURequest = port.MTU
 	if current.UUID != "" {
 		device.UUID = current.Interfaces[0]
+		bfd, err := updateBFD(ctx, database, device.UUID, port.BFD)
+		if err != nil {
+			return "", nil, err
+		}
+
 		var changes []ovsdb.Operation
-		var err error
 		if restoring {
 			device.OFPortRequest = port.OFPortRequest
 			changes, err = database.Where(&device).Update(
@@ -570,9 +574,10 @@ func portChanges(
 			return "", nil, fmt.Errorf("prepare interface update: %w", err)
 		}
 
-		return current.UUID, changes, nil
+		return current.UUID, append(bfd, changes...), nil
 	}
 
+	device.setBFD(port.BFD)
 	device.OFPortRequest = port.OFPortRequest
 	device.UUID = fmt.Sprintf("mwan_interface_%d", index)
 	current = portRow{
@@ -966,6 +971,7 @@ func (device *interfaceRow) matchesPortConfig(port ovsconfig.Port) bool {
 
 	return device.Type == port.Type &&
 		maps.Equal(device.Options, optionMap(port.Options)) &&
+		device.matchesBFD(port.BFD) &&
 		mtuMatches
 }
 

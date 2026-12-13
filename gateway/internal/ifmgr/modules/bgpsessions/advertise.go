@@ -44,8 +44,9 @@ func (m *Module) publish(connectionID string) {
 	m.publishMu.Lock()
 	defer m.publishMu.Unlock()
 
-	states := make([]bgp.SessionState, 0, len(m.sessions))
-	for _, entry := range m.sessions {
+	var states []bgp.SessionState
+
+	for _, entry := range m.published {
 		if entry.cfg.Key() == connectionID {
 			states = append(states, entry.session.State())
 		}

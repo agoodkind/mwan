@@ -190,6 +190,10 @@ func (s *Session) configureServer(
 		RouterId:   s.cfg.RouterID.String(),
 		ListenPort: sessionListenPort,
 	}
+	if s.cfg.BFD != nil {
+		global.BindToDevice = s.cfg.Interface
+	}
+
 	if err := bgpServer.StartBgp(ctx, &apipb.StartBgpRequest{Global: global}); err != nil {
 		s.log.ErrorContext(ctx, "start bgp session server failed", "error", err)
 		return fmt.Errorf("start bgp session %q: %w", s.cfg.Name, err)
@@ -254,17 +258,25 @@ func (s *Session) peer() (*apipb.Peer, error) {
 		)
 	}
 
+	neighbor, local := s.peerKey, s.cfg.LocalAddress
+	if s.cfg.BFD != nil {
+		// GoBGP looks up the first BFD packet using its source address,
+		// including the receiving interface for IPv6 link-local peers.
+		neighbor = bfdAddress(s.cfg.PeerAddress, s.cfg.Interface).String()
+		local = bfdAddress(local, s.cfg.Interface)
+	}
+
 	transport := &apipb.Transport{
 		RemotePort:    uint32(s.cfg.PeerPort),
 		BindInterface: s.cfg.Interface,
 	}
-	if s.cfg.LocalAddress.IsValid() {
-		transport.LocalAddress = s.cfg.LocalAddress.String()
+	if local.IsValid() {
+		transport.LocalAddress = local.String()
 	}
 
 	peer := &apipb.Peer{
 		Conf: &apipb.PeerConf{
-			NeighborAddress: s.peerKey,
+			NeighborAddress: neighbor,
 			PeerAsn:         s.cfg.RemoteASN,
 		},
 		Timers: &apipb.Timers{
@@ -277,6 +289,19 @@ func (s *Session) peer() (*apipb.Peer, error) {
 		Transport: transport,
 		AfiSafis:  afiSafis,
 	}
+	if bfd := s.cfg.BFD; bfd != nil {
+		port, multihop := s.cfg.BFDTransport()
+		const micros = uint32(time.Millisecond / time.Microsecond)
+		peer.Bfd = &apipb.BfdPeerConfig{
+			Enabled:                  true,
+			Port:                     uint32(port),
+			Multihop:                 multihop,
+			DesiredMinimumTxInterval: bfd.MinTxMillis * micros,
+			RequiredMinimumReceive:   bfd.MinRxMillis * micros,
+			DetectionMultiplier:      uint32(bfd.Multiplier),
+		}
+	}
+
 	if s.cfg.MultihopTTL > 0 {
 		peer.EbgpMultihop = &apipb.EbgpMultihop{
 			Enabled:     true,
@@ -305,6 +330,14 @@ func (s *Session) peer() (*apipb.Peer, error) {
 	}
 
 	return peer, nil
+}
+
+func bfdAddress(address netip.Addr, iface string) netip.Addr {
+	if address.Is6() && address.IsLinkLocalUnicast() && address.Zone() == "" {
+		return address.WithZone(iface)
+	}
+
+	return address
 }
 
 func apiFamily(family Family) (*apipb.Family, error) {
