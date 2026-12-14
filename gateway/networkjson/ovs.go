@@ -11,8 +11,14 @@ import (
 	"slices"
 	"strings"
 
+	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
+)
+
+const (
+	ovsLeaseKindDHCPv4   = "dhcpv4"
+	ovsLeaseKindDHCPv6PD = "dhcpv6-pd"
 )
 
 var (
@@ -22,8 +28,16 @@ var (
 	errOpenFlowTimeout      = errors.New("openflow/update-timeout-millis must be at least 1")
 	errOpenFlowReconnectMax = errors.New("openflow/reconnect-max-millis must be at least 1")
 	errUnknownOVSWAN        = errors.New("unknown WAN connection")
-	errConditionProbe       = errors.New("health condition requires an enabled WAN health probe")
-	errConditionChoice      = errors.New(
+	errMissingOVSNPTv6      = errors.New(
+		"OpenFlow connection requires an NPTv6 translation mapping",
+	)
+	errInvalidOVSLeaseOperand = errors.New(
+		"expected ${dhcpv4:connection-id} or ${dhcpv6-pd:connection-id}",
+	)
+	errUnknownOVSLeaseKind = errors.New("unknown DHCP placeholder kind")
+	errOVSLeaseNotEnabled  = errors.New("WAN connection does not use requested DHCP kind")
+	errConditionProbe      = errors.New("health condition requires an enabled WAN health probe")
+	errConditionChoice     = errors.New(
 		"select exactly one healthy-connection or unhealthy-connection",
 	)
 	errIndirectCondition = errors.New(
@@ -197,6 +211,22 @@ func checkOVSConnection(loaded *Config, connectionID string, condition *ovsconfi
 
 			return fmt.Errorf("%w %q", errUnknownOVSWAN, connectionID)
 		}
+
+		if loaded.OVS == nil || loaded.OVS.OpenFlow == nil {
+			return fmt.Errorf("%w %q", errMissingOVSNPTv6, connectionID)
+		}
+
+		if _, hasMapping := loaded.OVS.OpenFlow.Mappings[connectionID]; !hasMapping {
+			slog.Error(
+				"OpenFlow entry connection lacks an NPTv6 mapping",
+				"connection",
+				connectionID,
+				"err",
+				errMissingOVSNPTv6,
+			)
+
+			return fmt.Errorf("%w %q", errMissingOVSNPTv6, connectionID)
+		}
 	}
 
 	return checkOVSCondition(loaded, condition)
@@ -228,27 +258,74 @@ func prepareOVSRules(loaded *Config) error {
 		return errOpenFlowReconnectMax
 	}
 
-	for _, flow := range settings.Flows {
+	if _, err := ovsconfig.RuleCookies(settings.Flows); err != nil {
+		slog.Error("OVS OpenFlow rule cookies collide", "err", err)
+
+		return fmt.Errorf("validate OpenFlow rule cookies: %w", err)
+	}
+
+	connectionsByID := make(map[string]interfaceintent.Connection, len(loaded.Connections))
+	for _, connection := range loaded.Connections {
+		connectionsByID[connection.ID.String()] = connection
+	}
+
+	if err := prepareOVSFlows(loaded, connectionsByID, settings.Flows); err != nil {
+		return err
+	}
+
+	return prepareOVSGroups(loaded, connectionsByID, settings.Groups)
+}
+
+func prepareOVSFlows(
+	loaded *Config,
+	connectionsByID map[string]interfaceintent.Connection,
+	flows []ovsconfig.Flow,
+) error {
+	for _, flow := range flows {
 		if err := checkOVSConnection(loaded, flow.Connection, flow.Condition); err != nil {
+			slog.Error("Invalid OpenFlow flow connection", "flow", flow.Name, "err", err)
+
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
 		if err := loaded.resolveFrameSizes(flow.Actions); err != nil {
+			slog.Error("Invalid OpenFlow flow frame size", "flow", flow.Name, "err", err)
+
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
+
+		if err := checkOVSMatchPlaceholders(loaded, connectionsByID, flow.Match); err != nil {
+			slog.Error("Invalid OpenFlow flow match", "flow", flow.Name, "err", err)
+
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
+
+		if err := checkOVSActionPlaceholders(loaded, connectionsByID, flow.Actions); err != nil {
+			slog.Error("Invalid OpenFlow flow action", "flow", flow.Name, "err", err)
+
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 	}
 
+	return nil
+}
+
+func prepareOVSGroups(
+	loaded *Config,
+	connectionsByID map[string]interfaceintent.Connection,
+	groups []ovsconfig.Group,
+) error {
 	ports := make(map[string]bool, len(loaded.OVS.Ports))
 	for _, port := range loaded.OVS.Ports {
 		ports[port.Name] = true
 	}
 
-	groupIDs := make(map[uint32]bool, len(settings.Groups))
-	for _, group := range settings.Groups {
+	groupIDs := make(map[uint32]bool, len(groups))
+	for _, group := range groups {
 		groupIDs[group.ID] = true
 	}
 
-	for _, group := range settings.Groups {
+	for _, group := range groups {
 		for _, bucket := range group.Buckets {
 			if err := validateOVSGroupBucket(loaded, group, bucket, ports, groupIDs); err != nil {
 				slog.Error(
@@ -267,10 +344,190 @@ func prepareOVSRules(loaded *Config) error {
 			if err := loaded.resolveFrameSizes(bucket.Actions); err != nil {
 				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
 			}
+
+			if err := checkOVSActionPlaceholders(
+				loaded,
+				connectionsByID,
+				bucket.Actions,
+			); err != nil {
+				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
+			}
 		}
 	}
 
 	return nil
+}
+
+func checkOVSMatchPlaceholders(
+	loaded *Config,
+	connections map[string]interfaceintent.Connection,
+	matches []ovsconfig.Match,
+) error {
+	for _, entry := range matches {
+		if !strings.Contains(entry.Value, "${") && !strings.Contains(entry.Value, "}") {
+			continue
+		}
+
+		ref, ok := strings.CutPrefix(entry.Value, "${")
+		ref, closed := strings.CutSuffix(ref, "}")
+		if !ok || !closed || strings.ContainsAny(ref, "{}") {
+			slog.Error(
+				"Invalid OpenFlow match placeholder",
+				"field",
+				entry.Field,
+				"value",
+				entry.Value,
+				"err",
+				errInvalidOVSLeaseOperand,
+			)
+
+			return fmt.Errorf("match %q: %w", entry.Field, errInvalidOVSLeaseOperand)
+		}
+
+		if err := validateOVSLeasePlaceholder(loaded, connections, ref); err != nil {
+			slog.Error("OpenFlow match placeholder rejected", "field", entry.Field, "err", err)
+
+			return fmt.Errorf("match %q: %w", entry.Field, err)
+		}
+	}
+
+	return nil
+}
+
+func checkOVSActionPlaceholders(
+	loaded *Config,
+	connections map[string]interfaceintent.Connection,
+	actions []ovsconfig.Action,
+) error {
+	for _, action := range actions {
+		if err := validateOVSExpressionPlaceholders(
+			loaded,
+			connections,
+			action.Argument,
+		); err != nil {
+			slog.Error("OpenFlow action placeholder rejected", "action", action.ID, "err", err)
+
+			return fmt.Errorf("action %d: %w", action.ID, err)
+		}
+	}
+
+	return nil
+}
+
+func validateOVSExpressionPlaceholders(
+	loaded *Config,
+	connections map[string]interfaceintent.Connection,
+	expression string,
+) error {
+	for {
+		before, rest, found := strings.Cut(expression, "${")
+		if !found {
+			if strings.Contains(before, "}") {
+				return errInvalidOVSLeaseOperand
+			}
+
+			return nil
+		}
+
+		ref, after, closed := strings.Cut(rest, "}")
+		startsOperand := before == "" || strings.HasSuffix(before, "=") ||
+			strings.HasSuffix(before, ":")
+		endsOperand := after == "" || strings.HasPrefix(after, ",") ||
+			strings.HasPrefix(after, ")") || strings.HasPrefix(after, "->")
+		if !closed || strings.ContainsAny(ref, "{}") || !startsOperand || !endsOperand {
+			return errInvalidOVSLeaseOperand
+		}
+
+		if err := validateOVSLeasePlaceholder(loaded, connections, ref); err != nil {
+			return err
+		}
+
+		expression = after
+	}
+}
+
+func validateOVSLeasePlaceholder(
+	loaded *Config,
+	connections map[string]interfaceintent.Connection,
+	reference string,
+) error {
+	kind, connectionID, ok := strings.Cut(reference, ":")
+	if !ok || kind == "" || connectionID == "" {
+		return errInvalidOVSLeaseOperand
+	}
+
+	if kind != ovsLeaseKindDHCPv4 && kind != ovsLeaseKindDHCPv6PD {
+		slog.Error(
+			"Unknown OpenFlow lease placeholder kind",
+			"kind",
+			kind,
+			"err",
+			errUnknownOVSLeaseKind,
+		)
+
+		return fmt.Errorf("%w %q", errUnknownOVSLeaseKind, kind)
+	}
+
+	if _, isWAN := loaded.WAN[connectionID]; !isWAN {
+		slog.Error(
+			"Unknown OpenFlow lease placeholder WAN",
+			"connection_id",
+			connectionID,
+			"err",
+			errUnknownOVSWAN,
+		)
+
+		return fmt.Errorf("%w %q", errUnknownOVSWAN, connectionID)
+	}
+
+	connection, found := connections[connectionID]
+	if !found {
+		slog.Error(
+			"Missing OpenFlow lease placeholder connection",
+			"connection_id",
+			connectionID,
+			"err",
+			errUnknownOVSWAN,
+		)
+
+		return fmt.Errorf("%w %q", errUnknownOVSWAN, connectionID)
+	}
+
+	if !connectionUsesLeaseKind(connection, kind) {
+		slog.Error(
+			"OpenFlow lease placeholder references disabled DHCP kind",
+			"connection_id",
+			connectionID,
+			"kind",
+			kind,
+			"err",
+			errOVSLeaseNotEnabled,
+		)
+
+		return fmt.Errorf("%w: %q does not use %s", errOVSLeaseNotEnabled, connectionID, kind)
+	}
+
+	return nil
+}
+
+func connectionUsesLeaseKind(connection interfaceintent.Connection, kind string) bool {
+	switch kind {
+	case ovsLeaseKindDHCPv4:
+		return connection.IPv4 != nil && connection.IPv4.DHCP != nil && *connection.IPv4.DHCP
+	case ovsLeaseKindDHCPv6PD:
+		if connection.IPv6 == nil || connection.IPv6.DHCP == nil || !*connection.IPv6.DHCP {
+			return false
+		}
+
+		requestPrefix := connection.IPv6.Delegation != nil
+		if connection.IPv6.DHCPv6 != nil && connection.IPv6.DHCPv6.RequestPrefix != nil {
+			requestPrefix = *connection.IPv6.DHCPv6.RequestPrefix
+		}
+
+		return requestPrefix
+	default:
+		return false
+	}
 }
 
 func validateOVSGroupBucket(
