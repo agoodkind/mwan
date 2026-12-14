@@ -28,11 +28,24 @@ type tableWatch struct {
 	bridge   string
 	done     chan struct{}
 	previous []byte
+	request  func(string)
 
-	mu      sync.Mutex
-	state   occupancy
-	barrier uint32
-	reply   chan occupancy
+	mu       sync.Mutex
+	state    occupancy
+	revision uint64
+	barrier  uint32
+	reply    chan occupancy
+}
+
+func (watch *tableWatch) currentRevision() uint64 {
+	if watch == nil {
+		return 0
+	}
+
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+
+	return watch.revision
 }
 
 func (watch *tableWatch) subscribe(ctx context.Context) error {
@@ -168,17 +181,32 @@ func (watch *tableWatch) change(record []byte) error {
 		watch.previous = append(watch.previous[:0], wire...)
 	}
 
+	table := record[flowUpdateTable]
 	watch.mu.Lock()
-	watch.state.tables[record[flowUpdateTable]] = 1
+	marked := watch.state.tables[table] == 0
+	watch.state.tables[table] = 1
+	if marked {
+		watch.revision++
+	}
+
+	request := watch.request
 	watch.mu.Unlock()
+	if marked && request != nil {
+		request("OpenFlow foreign table occupied")
+	}
 
 	return nil
 }
 
 func (watch *tableWatch) invalidate() {
 	watch.mu.Lock()
-	defer watch.mu.Unlock()
 	watch.state.generation++
 	watch.state.verified = false
 	clear(watch.state.tables[:])
+	watch.revision++
+	request := watch.request
+	watch.mu.Unlock()
+	if request != nil {
+		request("OpenFlow foreign table occupancy changed")
+	}
 }

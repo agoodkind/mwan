@@ -91,11 +91,17 @@ func (m *switchMonitor) report() (map[string]wanstate.MemberHealth, bool) {
 	return m.health, m.applied
 }
 
-func (m *switchMonitor) status() (generation uint64, connected, lost, applied bool) {
+func (m *switchMonitor) status() (
+	generation uint64,
+	connected bool,
+	lost bool,
+	applied bool,
+	watchRev uint64,
+) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.generation, m.connected, m.lost, m.applied
+	return m.generation, m.connected, m.lost, m.applied, m.watch.currentRevision()
 }
 
 func (m *switchMonitor) isAppliedFor(generation uint64) bool {
@@ -109,7 +115,7 @@ func (m *switchMonitor) run(
 	ctx context.Context,
 	request func(string),
 	after func(time.Duration) <-chan time.Time,
-	listen func(monitorTarget, context.Context, func(*tableWatch)) error,
+	listen func(monitorTarget, context.Context, func(*tableWatch), func(string)) error,
 ) {
 	pollInterval := m.target.pollInterval
 	reconnectMax := m.target.reconnectMax
@@ -127,6 +133,7 @@ func (m *switchMonitor) run(
 					request("OpenFlow monitor connected")
 				}
 			},
+			request,
 		)
 		if connected {
 			m.transition(false, nil)
@@ -164,7 +171,11 @@ func (m *switchMonitor) run(
 	}
 }
 
-func (target monitorTarget) listen(ctx context.Context, connected func(*tableWatch)) error {
+func (target monitorTarget) listen(
+	ctx context.Context,
+	connected func(*tableWatch),
+	request func(string),
+) error {
 	setup, cancel := context.WithTimeout(ctx, target.timeout)
 	defer cancel()
 	var dialer net.Dialer
@@ -206,6 +217,7 @@ func (target monitorTarget) listen(ctx context.Context, connected func(*tableWat
 		watch = new(tableWatch)
 		watch.conn = conn
 		watch.done = make(chan struct{})
+		watch.request = request
 		defer close(watch.done)
 	}
 

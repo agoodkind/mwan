@@ -723,7 +723,12 @@ func (r *ovsAlertRecorder) LastError(kind, key string) error {
 }
 
 func stubConnectedMonitor(mod *module) {
-	mod.listen = func(_ monitorTarget, ctx context.Context, connected func(*tableWatch)) error {
+	mod.listen = func(
+		_ monitorTarget,
+		ctx context.Context,
+		connected func(*tableWatch),
+		_ func(string),
+	) error {
 		connected(nil)
 		<-ctx.Done()
 
@@ -1355,7 +1360,12 @@ func TestMonitorDisconnectBlocksForwardingUntilReapplied(t *testing.T) {
 	var listenCalls sync.Mutex
 	attempt := 0
 	mod.after = func(time.Duration) <-chan time.Time { return allowReconnect }
-	mod.listen = func(_ monitorTarget, ctx context.Context, connected func(*tableWatch)) error {
+	mod.listen = func(
+		_ monitorTarget,
+		ctx context.Context,
+		connected func(*tableWatch),
+		_ func(string),
+	) error {
 		listenCalls.Lock()
 		attempt++
 		currentAttempt := attempt

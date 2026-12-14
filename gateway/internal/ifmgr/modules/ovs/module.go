@@ -86,7 +86,7 @@ type module struct {
 	lastAlertKey         string
 	monitor              *switchMonitor
 	after                func(time.Duration) <-chan time.Time
-	listen               func(monitorTarget, context.Context, func(*tableWatch)) error
+	listen               func(monitorTarget, context.Context, func(*tableWatch), func(string)) error
 	rolledBack           *ovsconfig.Config
 	rolledBackErr        error
 	lastFailedProbeEpoch uint64
@@ -425,10 +425,10 @@ func (m *module) buildReconcileRequest(
 		snapshot = cloneSnapshotForWorker(m.Env.LiveState.Snapshot())
 	}
 
-	var monitorGen uint64
+	var monitorGen, watchRev uint64
 	var monitorConnected, monitorLost, monitorApplied bool
 	if monitor != nil {
-		monitorGen, monitorConnected, monitorLost, monitorApplied = monitor.status()
+		monitorGen, monitorConnected, monitorLost, monitorApplied, watchRev = monitor.status()
 	}
 
 	var leaseEvaluatedAt time.Time
@@ -446,6 +446,7 @@ func (m *module) buildReconcileRequest(
 		failedProbeEpoch: snapshot.FailedProbeEpoch,
 		monitor:          monitor,
 		monitorGen:       monitorGen,
+		watchRev:         watchRev,
 		hasMonitor:       monitor != nil,
 	}
 	monitorReady := monitor == nil || (monitorConnected && !monitorLost && monitorApplied)
@@ -669,6 +670,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 			return err, slowFired.Load()
 		}
 	}
+
 	monitor.finish(generation, snapshot.Health, err == nil)
 
 	return err, slowFired.Load()

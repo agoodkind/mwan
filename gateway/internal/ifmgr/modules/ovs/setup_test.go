@@ -70,6 +70,7 @@ func TestInterfaceMonitorIgnoresStatistics(t *testing.T) {
 		},
 	)
 }
+
 func TestSetupWithOVS(t *testing.T) {
 	ovstest.Run(
 		t,

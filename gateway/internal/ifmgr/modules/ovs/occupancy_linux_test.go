@@ -4,6 +4,7 @@ package ovs
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/ovstest"
@@ -31,7 +33,11 @@ func (conn *changeDuringRead) Read(data []byte) (int, error) {
 	return conn.Conn.Read(data)
 }
 
-func startTableWatch(t *testing.T, settings ovsconfig.Config) *tableWatch {
+func startTableWatch(
+	t *testing.T,
+	settings ovsconfig.Config,
+	request func(string),
+) *tableWatch {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	target := monitorTarget{
@@ -43,7 +49,9 @@ func startTableWatch(t *testing.T, settings ovsconfig.Config) *tableWatch {
 	}
 	started := make(chan *tableWatch, 1)
 	done := make(chan error, 1)
-	go func() { done <- target.listen(ctx, func(watch *tableWatch) { started <- watch }) }()
+	go func() {
+		done <- target.listen(ctx, func(watch *tableWatch) { started <- watch }, request)
+	}()
 	select {
 	case watch := <-started:
 		t.Cleanup(func() { cancel(); <-done })
@@ -78,7 +86,7 @@ func TestTranslationWatch(t *testing.T) {
 			if err := Setup(ctx, settings, nil); err != nil {
 				t.Fatal(err)
 			}
-			watch := startTableWatch(t, settings)
+			watch := startTableWatch(t, settings, nil)
 			check := func(table int) {
 				t.Helper()
 				if err := setupWithInstaller(ctx, settings, nil, false, watch.install); err != nil {
@@ -207,7 +215,7 @@ func TestTranslationWatch(t *testing.T) {
 				"add-flow",
 				"cookie=0x9,table=253,priority=20,ip,actions=resubmit(,252)",
 			)
-			watch = startTableWatch(t, settings)
+			watch = startTableWatch(t, settings, nil)
 			check(251)
 		},
 	)
@@ -238,10 +246,22 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 		t.Fatal(err)
 	}
 
-	watch := startTableWatch(t, settings)
+	requested := make(chan string, 16)
+	watch := startTableWatch(
+		t,
+		settings,
+		func(reason string) {
+			select {
+			case requested <- reason:
+			default:
+			}
+		},
+	)
 	if err := setupWithInstaller(ctx, settings, nil, false, watch.install); err != nil {
 		t.Fatal(err)
 	}
+
+	removalConn := openRemovalMonitor(t, ctx, settings.OpenFlow.Socket, watch.bridge, 2)
 
 	runReconciliationOFCTL(
 		t,
@@ -258,9 +278,10 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 		t.Fatalf("learned flow absent from table 2: %s", learned)
 	}
 
-	addedDeadline := time.Now().Add(5 * time.Second)
+	addedCtx, cancelAdded := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelAdded()
 	for {
-		state, err := watch.checkpoint(ctx)
+		state, err := watch.checkpoint(addedCtx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,11 +290,11 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 			break
 		}
 
-		if time.Now().After(addedDeadline) {
+		select {
+		case <-addedCtx.Done():
 			t.Fatalf("table watch did not observe learned flow in table 2: %+v", state)
+		case <-requested:
 		}
-
-		time.Sleep(20 * time.Millisecond)
 	}
 
 	err := withSwitch(
@@ -285,21 +306,12 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 			reader := &changeDuringRead{
 				Conn: conn,
 				change: func() {
-					deadline := time.Now().Add(5 * time.Second)
-					for time.Now().Before(deadline) {
-						flows := runReconciliationOFCTL(t, settings, "dump-flows", "table=2")
-						if !strings.Contains(flows, "priority=100") {
-							if _, err := watch.checkpoint(ctx); err != nil {
-								t.Fatalf("checkpoint after learned flow timeout: %v", err)
-							}
-
-							return
-						}
-
-						time.Sleep(50 * time.Millisecond)
+					waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+					defer cancelWait()
+					waitForTableRemoval(t, waitCtx, removalConn, 2)
+					if _, err := watch.checkpoint(waitCtx); err != nil {
+						t.Fatalf("checkpoint after learned flow timeout: %v", err)
 					}
-
-					t.Fatal("learned flow in table 2 did not expire before deadline")
 				},
 			}
 			if err := installed.readTranslationFlows(
@@ -323,5 +335,99 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 
 	if err := setupWithInstaller(ctx, settings, nil, false, watch.install); err != nil {
 		t.Fatalf("Setup failed after learned flow timeout: %v", err)
+	}
+}
+
+func openRemovalMonitor(
+	t *testing.T,
+	ctx context.Context,
+	socket string,
+	datapathID string,
+	table uint8,
+) net.Conn {
+	t.Helper()
+	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(setupCtx, "unix", socket)
+	if err != nil {
+		t.Fatalf("dial removal monitor: %v", err)
+	}
+
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := checkOpenFlowBridge(setupCtx, conn, datapathID, new([256]byte)); err != nil {
+		t.Fatalf("handshake removal monitor: %v", err)
+	}
+
+	request := openflow15.NewFlowMonitorRequest(2)
+	request.OutPort = openflow15.P_ANY
+	request.OutGroup = openflow15.OFPG_ANY
+	request.TableId = table
+	request.Flags = openflow15.FMF_REMOVED
+	if err := readDescriptions(
+		setupCtx,
+		conn,
+		openflow15.MultipartType_FlowMonitor,
+		request,
+		flowUpdateLength,
+		func([]byte) error { return errFlowDescription },
+	); err != nil {
+		t.Fatalf("subscribe removal monitor: %v", err)
+	}
+
+	return conn
+}
+
+func waitForTableRemoval(t *testing.T, ctx context.Context, conn net.Conn, table uint8) {
+	t.Helper()
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline {
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatalf("set removal monitor deadline: %v", err)
+		}
+
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
+
+	for {
+		header, frame, err := readOpenFlow(ctx, conn)
+		if err != nil {
+			t.Fatalf("wait for removal in table %d: %v", table, err)
+		}
+
+		if header.Type == openflow15.Type_EchoRequest {
+			frame[1] = openflow15.Type_EchoReply
+			if err := writeOpenFlow(ctx, conn, frame); err != nil {
+				t.Fatalf("reply echo on removal monitor: %v", err)
+			}
+
+			continue
+		}
+
+		if header.Type != openflow15.Type_MultiPartReply {
+			continue
+		}
+
+		removed := false
+		err = visitDescriptions(
+			frame,
+			openflow15.MultipartType_FlowMonitor,
+			flowUpdateLength,
+			func(record []byte) error {
+				if binary.BigEndian.Uint16(record[flowUpdateEvent:]) == openflow15.FME_REMOVED &&
+					record[flowUpdateTable] == table {
+					removed = true
+				}
+
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("parse removal monitor reply: %v", err)
+		}
+
+		if removed {
+			return
+		}
 	}
 }

@@ -27,6 +27,7 @@ type reconcileRequest struct {
 	failedProbeEpoch uint64
 	monitor          *switchMonitor
 	monitorGen       uint64
+	watchRev         uint64
 	hasMonitor       bool
 }
 
@@ -38,7 +39,7 @@ type workerResult struct {
 
 func (req reconcileRequest) matches(other reconcileRequest) bool {
 	if req.hasMonitor != other.hasMonitor || req.monitorGen != other.monitorGen ||
-		req.failedProbeEpoch != other.failedProbeEpoch {
+		req.watchRev != other.watchRev || req.failedProbeEpoch != other.failedProbeEpoch {
 		return false
 	}
 

@@ -98,6 +98,10 @@ func (installed *installedEntries) readTranslationFlows(
 			return errTableChange
 		}
 
+		for table, used := range latest.tables {
+			installed.references[table] |= used
+		}
+
 		if references == [256]byte{} {
 			installed.watch.seed(baseline.generation, occupied)
 		}

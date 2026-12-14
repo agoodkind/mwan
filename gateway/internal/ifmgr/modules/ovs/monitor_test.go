@@ -110,6 +110,155 @@ func TestTableWatchForeignFlowRemovals(t *testing.T) {
 	}
 }
 
+func TestTableWatchRequestsReconcileOnForeignChanges(t *testing.T) {
+	makeAddedRecord := func(table byte, cookie uint64) []byte {
+		record := make([]byte, flowUpdateLength+8)
+		binary.BigEndian.PutUint16(record[0:], uint16(len(record)))
+		binary.BigEndian.PutUint16(record[flowUpdateEvent:], openflow15.FME_ADDED)
+		record[flowUpdateTable] = table
+		binary.BigEndian.PutUint64(record[flowUpdateCookie:], cookie)
+		// Empty OXM match: type=OFPMT_OXM (1), length=4, padded to 8 bytes.
+		binary.BigEndian.PutUint16(record[flowUpdateLength:], 1)
+		binary.BigEndian.PutUint16(record[flowUpdateLength+2:], 4)
+
+		return record
+	}
+
+	makeRemovalRecord := func(event uint16, reason byte, table byte, cookie uint64) []byte {
+		record := make([]byte, flowUpdateLength)
+		binary.BigEndian.PutUint16(record[0:], flowUpdateLength)
+		binary.BigEndian.PutUint16(record[flowUpdateEvent:], event)
+		record[flowUpdateTable] = table
+		record[flowUpdateReason] = reason
+		binary.BigEndian.PutUint64(record[flowUpdateCookie:], cookie)
+
+		return record
+	}
+
+	var reasons []string
+	watch := &tableWatch{
+		request: func(reason string) {
+			reasons = append(reasons, reason)
+		},
+	}
+
+	if err := watch.change(makeAddedRecord(9, 0x7b)); err != nil {
+		t.Fatalf("first foreign add returned %v", err)
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("first foreign add requests = %d, want 1", len(reasons))
+	}
+
+	if err := watch.change(makeAddedRecord(9, 0x7c)); err != nil {
+		t.Fatalf("second foreign add in same table returned %v", err)
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("second foreign add in same table requests = %d, want 1", len(reasons))
+	}
+
+	if err := watch.change(
+		makeRemovalRecord(openflow15.FME_REMOVED, flowRemovedHardTimeout, 9, 0x7b),
+	); err != nil {
+		t.Fatalf("timeout removal returned %v", err)
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("timeout removal requests = %d, want 1", len(reasons))
+	}
+
+	if err := watch.change(makeRemovalRecord(openflow15.FME_MODIFIED, 0, 9, 0x7b)); err != nil {
+		t.Fatalf("foreign modify returned %v", err)
+	}
+
+	if len(reasons) != 2 {
+		t.Fatalf("foreign modify requests = %d, want 2", len(reasons))
+	}
+}
+
+func TestReadTranslationFlowsMergesUnverifiedWatchTables(t *testing.T) {
+	ctx := t.Context()
+	watchDone := make(chan struct{})
+	peerDone := make(chan struct{})
+	watchConn := scriptedOpenFlow(
+		t,
+		func(peer net.Conn) error {
+			for range 2 {
+				header, _, err := readOpenFlow(ctx, peer)
+				if err != nil {
+					return err
+				}
+
+				reply := openflow15.NewBarrierReply()
+				reply.Xid = header.Xid
+				if err := sendOpenFlow(ctx, peer, reply); err != nil {
+					return err
+				}
+			}
+
+			<-peerDone
+
+			return nil
+		},
+	)
+	t.Cleanup(func() { close(peerDone) })
+	watch := &tableWatch{
+		conn: watchConn,
+		done: watchDone,
+		state: occupancy{
+			tables:     [256]byte{7: 1},
+			generation: 1,
+			verified:   false,
+		},
+	}
+	go func() {
+		defer close(watchDone)
+
+		for {
+			header, frame, err := readOpenFlow(ctx, watchConn)
+			if err != nil {
+				return
+			}
+
+			if err := watch.observe(header, frame); err != nil {
+				return
+			}
+		}
+	}()
+
+	readConn := scriptedOpenFlow(
+		t,
+		func(peer net.Conn) error {
+			header, _, err := readOpenFlow(ctx, peer)
+			if err != nil {
+				return err
+			}
+
+			reply := make([]byte, multipartHeaderLength)
+			reply[0] = openflow15.VERSION
+			reply[1] = openflow15.Type_MultiPartReply
+			binary.BigEndian.PutUint16(reply[2:], uint16(len(reply)))
+			binary.BigEndian.PutUint32(reply[4:], header.Xid)
+			binary.BigEndian.PutUint16(
+				reply[flowHeaderLength:],
+				openflow15.MultipartType_FlowMonitor,
+			)
+
+			return writeOpenFlow(ctx, peer, reply)
+		},
+	)
+
+	installed := &installedEntries{watch: watch}
+	if err := installed.readTranslationFlows(ctx, readConn, nil); err != nil {
+		t.Fatalf("readTranslationFlows returned %v", err)
+	}
+
+	if installed.references[7] != 1 {
+		t.Fatalf("installed.references[7] = %d, want 1", installed.references[7])
+	}
+}
+
 func TestSwitchMonitorApplyAndReplacement(t *testing.T) {
 	synctest.Test(t, checkSwitchMonitor)
 }
@@ -168,7 +317,12 @@ func checkSwitchMonitor(t *testing.T) {
 	permit := make(chan bool, 4)
 	loss := make(chan struct{}, 1)
 	stopped := make(chan string, 4)
-	instance.listen = func(target monitorTarget, ctx context.Context, connected func(*tableWatch)) error {
+	instance.listen = func(
+		target monitorTarget,
+		ctx context.Context,
+		connected func(*tableWatch),
+		_ func(string),
+	) error {
 		attempts <- target.socket
 
 		select {
