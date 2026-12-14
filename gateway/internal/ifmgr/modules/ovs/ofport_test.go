@@ -28,17 +28,25 @@ type bridgeStatusDatabase struct {
 	statuses       []bridgeStatus
 	switchReads    int
 	interfaceReads int
+	mutations      int
 }
 
 func (*bridgeStatusDatabase) Select(model.Model, ...any) ([]ovsdb.Operation, error) {
 	return []ovsdb.Operation{{Op: ovsdb.OperationSelect}}, nil
 }
 
-func (*bridgeStatusDatabase) Transact(
-	context.Context,
-	...ovsdb.Operation,
+func (db *bridgeStatusDatabase) Transact(
+	_ context.Context,
+	operations ...ovsdb.Operation,
 ) ([]ovsdb.OperationResult, error) {
-	return []ovsdb.OperationResult{{}}, nil
+	results := make([]ovsdb.OperationResult, len(operations))
+	for _, op := range operations {
+		if op.Op == ovsdb.OperationMutate {
+			db.mutations++
+		}
+	}
+
+	return results, nil
 }
 
 func (db *bridgeStatusDatabase) GetSelectResults(
@@ -90,9 +98,9 @@ func TestWaitForRequestedPortNumber(t *testing.T) {
 }
 
 func TestWaitForPortMTU(t *testing.T) {
-	status := func(request, actual *int) bridgeStatus {
+	status := func(revision int, request, actual *int) bridgeStatus {
 		return bridgeStatus{
-			revision: 1,
+			revision: revision,
 			interfaces: []*interfaceRow{
 				{
 					Name:       "p0",
@@ -104,30 +112,81 @@ func TestWaitForPortMTU(t *testing.T) {
 			},
 		}
 	}
-	db := &bridgeStatusDatabase{
-		test: t,
-		statuses: []bridgeStatus{
-			status(new(1500), new(1600)),
-			status(new(1600), nil),
-			status(new(1600), new(1500)),
-			status(new(1600), new(1600)),
-		},
-	}
-	poll := make(chan time.Time)
-	close(poll)
-	err := waitForPorts(
-		t.Context(),
-		databaseClient{Client: db},
-		switchRow{UUID: "switch", NextConfig: 1},
-		[]ovsconfig.Port{{Name: "p0", Type: "doca", MTU: new(1600)}},
-		poll,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	if db.interfaceReads != len(db.statuses) {
-		t.Fatal("setup reported readiness before the requested and actual MTUs matched")
+	t.Run(
+		"converges on revision 2 after barrier mutate",
+		func(t *testing.T) {
+			db := &bridgeStatusDatabase{
+				test: t,
+				statuses: []bridgeStatus{
+					status(1, new(1500), new(1600)),
+					status(1, new(1600), nil),
+					status(1, new(1600), new(1500)),
+					status(2, new(1600), new(1600)),
+				},
+			}
+			poll := make(chan time.Time)
+			close(poll)
+			err := waitForPorts(
+				t.Context(),
+				databaseClient{Client: db},
+				switchRow{UUID: "switch", NextConfig: 1},
+				[]ovsconfig.Port{{Name: "p0", Type: "doca", MTU: new(1600)}},
+				poll,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if db.mutations != 1 {
+				t.Fatalf("barrier mutations = %d, want 1", db.mutations)
+			}
+
+			if db.interfaceReads != 3 {
+				t.Fatalf("read interface status %d times, want 3", db.interfaceReads)
+			}
+		},
+	)
+
+	for _, test := range []struct {
+		name   string
+		actual *int
+	}{
+		{name: "MTU stays nil on revision 2", actual: nil},
+		{name: "MTU stays 1500 on revision 2", actual: new(1500)},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				db := &bridgeStatusDatabase{
+					test: t,
+					statuses: []bridgeStatus{
+						status(1, new(1600), test.actual),
+						status(2, new(1600), test.actual),
+					},
+				}
+				poll := make(chan time.Time)
+				close(poll)
+				err := waitForPorts(
+					t.Context(),
+					databaseClient{Client: db},
+					switchRow{UUID: "switch", NextConfig: 1},
+					[]ovsconfig.Port{{Name: "p0", Type: "doca", MTU: new(1600)}},
+					poll,
+				)
+				if !errors.Is(err, errInterfaceMTU) || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected immediate errInterfaceMTU, got %v", err)
+				}
+
+				if db.mutations != 1 {
+					t.Fatalf("barrier mutations = %d, want 1", db.mutations)
+				}
+
+				if db.interfaceReads != 2 {
+					t.Fatalf("read interface status %d times, want 2", db.interfaceReads)
+				}
+			},
+		)
 	}
 }
 
