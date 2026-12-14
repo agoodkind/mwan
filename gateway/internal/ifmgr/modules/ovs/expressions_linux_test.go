@@ -444,11 +444,16 @@ func TestBucketActionSet(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		actions []ovsconfig.Action
-		reject  bool
+		wantErr string
 	}{
-		{"output omits CT", []ovsconfig.Action{ct, output}, true},
-		{"CT alone", []ovsconfig.Action{ct}, false},
-		{"output after queue at execution", []ovsconfig.Action{output, queue}, false},
+		{"output omits CT", []ovsconfig.Action{ct, output}, "omits configured actions"},
+		{"CT alone", []ovsconfig.Action{ct}, ""},
+		{
+			"output after queue at execution",
+			[]ovsconfig.Action{output, queue},
+			"set_queue:1,output:wan0",
+		},
+		{"queue before output", []ovsconfig.Action{queue, output}, ""},
 	} {
 		t.Run(
 			test.name,
@@ -459,11 +464,11 @@ func TestBucketActionSet(t *testing.T) {
 					Buckets: []ovsconfig.Bucket{{ID: 3, Actions: test.actions}},
 				}
 				compiled, err := compileGroup(t.Context(), group, numbers)
-				if test.reject {
+				if test.wantErr != "" {
 					if !errors.Is(err, errExpression) ||
 						!strings.Contains(err.Error(), "group 7 bucket 3") ||
-						!strings.Contains(err.Error(), "omits configured actions") {
-						t.Fatalf("compileGroup error = %v, want a bucket action loss error", err)
+						!strings.Contains(err.Error(), test.wantErr) {
+						t.Fatalf("compileGroup error = %v, want %q", err, test.wantErr)
 					}
 
 					return

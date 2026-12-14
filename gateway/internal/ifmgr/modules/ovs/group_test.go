@@ -1,3 +1,5 @@
+//go:build linux && cgo
+
 package ovs
 
 // The OpenFlow compiler resolves port names and encodes group properties.
