@@ -153,6 +153,8 @@ func ovsHostDocument(document string) string {
 	    "goodkind-mwan-steering:ovs": {
 	      "database-socket": "/run/openvswitch/db.sock",
 	      "startup-timeout-millis": 1000,
+	      "status-poll-millis": 50,
+	      "port-retry-max-millis": 300000,
 	      "bridge": "br-wan",
 	      "datapath-type": "system",
 	      "port": [{"name":"enwebpass0","type":"system"}]

@@ -330,7 +330,7 @@ func TestLoadOVSGroupBucketCount(t *testing.T) {
 					t,
 					base,
 					`"port":`,
-					`"openflow":{"socket":"/run/openvswitch/br-mwan.mgmt","update-timeout-millis":2500,`+
+					`"openflow":{"socket":"/run/openvswitch/br-mwan.mgmt","update-timeout-millis":2500,"reconnect-max-millis":1000,`+
 						`"group":[`+test.group+`]},"port":`,
 				)
 				_, err := networkload.LoadOVS(writeDocument(t, document), "../yangpub/schema")
@@ -535,6 +535,124 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 				if _, err := networkjson.Decode(document); err == nil ||
 					!strings.Contains(err.Error(), test.want) {
 					t.Fatalf("Decode error = %v, want %q", err, test.want)
+				}
+			},
+		)
+	}
+}
+
+func TestLoadOVSTimingSettings(t *testing.T) {
+	const schema = "../yangpub/schema"
+	base := readFile(t, "testdata/ovs-openflow.json")
+
+	custom := replaceOnce(t, base, `"status-poll-millis": 50,`, `"status-poll-millis": 125,`)
+	custom = replaceOnce(
+		t,
+		custom,
+		`"port-retry-max-millis": 300000,`,
+		`"port-retry-max-millis": 45000,`,
+	)
+	custom = replaceOnce(
+		t,
+		custom,
+		`"reconnect-max-millis": 1000,`,
+		`"reconnect-max-millis": 2500,`,
+	)
+
+	loadedCustom, err := networkload.LoadOVS(writeDocument(t, custom), schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if loadedCustom.StatusPollMillis != 125 || loadedCustom.PortRetryMaxMillis != 45000 ||
+		loadedCustom.OpenFlow == nil ||
+		loadedCustom.OpenFlow.ReconnectMaxMillis != 2500 {
+		t.Fatalf(
+			"custom timings = (status-poll=%d, port-retry-max=%d, reconnect-max=%+v), want (125, 45000, 2500)",
+			loadedCustom.StatusPollMillis,
+			loadedCustom.PortRetryMaxMillis,
+			loadedCustom.OpenFlow,
+		)
+	}
+
+	decodedCustom, err := networkjson.Decode(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if decodedCustom.OVS == nil || decodedCustom.OVS.StatusPollMillis != 125 ||
+		decodedCustom.OVS.PortRetryMaxMillis != 45000 ||
+		decodedCustom.OVS.OpenFlow == nil ||
+		decodedCustom.OVS.OpenFlow.ReconnectMaxMillis != 2500 {
+		t.Fatalf("Decode custom timings = %+v", decodedCustom.OVS)
+	}
+
+	cases := []struct {
+		name        string
+		old         string
+		replacement string
+		decodeWant  string
+		schemaWant  string
+	}{
+		{
+			name:        "missing status-poll-millis",
+			old:         `"status-poll-millis": 50,`,
+			replacement: "",
+			decodeWant:  "status-poll-millis",
+			schemaWant:  "status-poll-millis",
+		},
+		{
+			name:        "zero status-poll-millis",
+			old:         `"status-poll-millis": 50,`,
+			replacement: `"status-poll-millis": 0,`,
+			decodeWant:  "status-poll-millis",
+			schemaWant:  "Unsatisfied range",
+		},
+		{
+			name:        "missing port-retry-max-millis",
+			old:         `"port-retry-max-millis": 300000,`,
+			replacement: "",
+			decodeWant:  "port-retry-max-millis",
+			schemaWant:  "port-retry-max-millis",
+		},
+		{
+			name:        "zero port-retry-max-millis",
+			old:         `"port-retry-max-millis": 300000,`,
+			replacement: `"port-retry-max-millis": 0,`,
+			decodeWant:  "port-retry-max-millis",
+			schemaWant:  "Unsatisfied range",
+		},
+		{
+			name:        "missing reconnect-max-millis",
+			old:         `"reconnect-max-millis": 1000,`,
+			replacement: "",
+			decodeWant:  "reconnect-max-millis",
+			schemaWant:  "reconnect-max-millis",
+		},
+		{
+			name:        "zero reconnect-max-millis",
+			old:         `"reconnect-max-millis": 1000,`,
+			replacement: `"reconnect-max-millis": 0,`,
+			decodeWant:  "reconnect-max-millis",
+			schemaWant:  "Unsatisfied range",
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				document := replaceOnce(t, base, test.old, test.replacement)
+				if _, err := networkjson.Decode(document); err == nil ||
+					!strings.Contains(err.Error(), test.decodeWant) {
+					t.Fatalf("Decode error = %v, want %q", err, test.decodeWant)
+				}
+
+				if _, err := networkload.LoadOVS(
+					writeDocument(t, document),
+					schema,
+				); err == nil || !strings.Contains(err.Error(), test.schemaWant) {
+					t.Fatalf("LoadOVS error = %v, want %q", err, test.schemaWant)
 				}
 			},
 		)
