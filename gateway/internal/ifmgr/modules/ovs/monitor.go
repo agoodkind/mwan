@@ -22,10 +22,12 @@ import (
 var errMonitorDisconnected = errors.New("OpenFlow monitor disconnected")
 
 type monitorTarget struct {
-	database string
-	bridge   string
-	socket   string
-	timeout  time.Duration
+	database     string
+	bridge       string
+	socket       string
+	timeout      time.Duration
+	pollInterval time.Duration
+	reconnectMax time.Duration
 }
 
 type switchMonitor struct {
@@ -90,7 +92,9 @@ func (m *switchMonitor) run(
 	after func(time.Duration) <-chan time.Time,
 	listen func(monitorTarget, context.Context, func()) error,
 ) {
-	delay := min(statusInterval, m.target.timeout)
+	pollInterval := m.target.pollInterval
+	reconnectMax := m.target.reconnectMax
+	delay := min(pollInterval, m.target.timeout)
 
 	for ctx.Err() == nil {
 		connected := false
@@ -118,7 +122,7 @@ func (m *switchMonitor) run(
 				request("OpenFlow monitor disconnected")
 			}
 
-			delay = min(statusInterval, m.target.timeout)
+			delay = min(pollInterval, m.target.timeout)
 		}
 
 		slog.DebugContext(
@@ -137,7 +141,7 @@ func (m *switchMonitor) run(
 		case <-after(delay):
 		}
 
-		delay = min(delay+delay, m.target.timeout, time.Second)
+		delay = min(delay+delay, m.target.timeout, reconnectMax)
 	}
 }
 
@@ -236,6 +240,12 @@ func (target monitorTarget) verify(ctx context.Context, conn net.Conn) error {
 }
 
 func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
+	m.Lock()
+	m.rolledBack = nil
+	m.rolledBackErr = nil
+	m.clearPortBackoffLocked()
+	m.Unlock()
+
 	var disabled ovsconfig.Config
 	m.configureMonitor(ctx, disabled)
 
@@ -261,10 +271,12 @@ func (m *module) configureMonitor(
 	var target monitorTarget
 	if settings.OpenFlow != nil {
 		target = monitorTarget{
-			database: settings.Socket,
-			bridge:   settings.Bridge,
-			socket:   settings.OpenFlow.Socket,
-			timeout:  time.Duration(settings.OpenFlow.UpdateTimeoutMillis) * time.Millisecond,
+			database:     settings.Socket,
+			bridge:       settings.Bridge,
+			socket:       settings.OpenFlow.Socket,
+			timeout:      time.Duration(settings.OpenFlow.UpdateTimeoutMillis) * time.Millisecond,
+			pollInterval: time.Duration(settings.StatusPollMillis) * time.Millisecond,
+			reconnectMax: time.Duration(settings.OpenFlow.ReconnectMaxMillis) * time.Millisecond,
 		}
 	}
 

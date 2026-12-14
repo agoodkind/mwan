@@ -1,10 +1,10 @@
 package commandline
 
 // Interface manager startup loads application settings and the WANCONFIG
-// document, then starts the daemon for the selected role. With an explicit WAN
+// document, then starts the daemon for the configured role. With an explicit WAN
 // role, runIfMgrPath calls bootstrapFirewall with options.NetworkPath before
 // commandconfig.WithConfig loads application settings. When the document
-// selects OVS, buildModuleSettings stores an ovs.Loader in the daemon module
+// uses OVS, buildModuleSettings stores an ovs.Loader in the daemon module
 // configuration, and the loader reads the OVS configuration from the current
 // store.
 

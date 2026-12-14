@@ -5,6 +5,9 @@ package ovs
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"os"
 	"time"
 
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
@@ -28,8 +31,34 @@ func Setup(
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
 ) error {
-	return setupWithInstaller(parent, config, health, installOpenFlow)
+	return setupWithInstaller(parent, config, health, false, installOpenFlow)
 }
+
+func setupMode(
+	parent context.Context,
+	config ovsconfig.Config,
+	health map[string]wanstate.MemberHealth,
+	skipPorts bool,
+) error {
+	return setupWithInstaller(parent, config, health, skipPorts, installOpenFlow)
+}
+
+type portRollbackError struct {
+	err error
+}
+
+func (e *portRollbackError) Error() string { return e.err.Error() }
+
+func (e *portRollbackError) Unwrap() error { return e.err }
+
+type portBackoffError struct {
+	err   error
+	ports []ovsconfig.Port
+}
+
+func (e *portBackoffError) Error() string { return e.err.Error() }
+
+func (e *portBackoffError) Unwrap() error { return e.err }
 
 type ruleInstaller func(
 	context.Context,
@@ -38,14 +67,125 @@ type ruleInstaller func(
 	map[string]wanstate.MemberHealth,
 ) error
 
+type setupDriver struct {
+	snapshot  func() (*portSnapshot, error)
+	preflight func(*portSnapshot) error
+	reconcile func() error
+	install   func() error
+	restore   func(*portSnapshot) error
+}
+
+func isOVSRejection(err error) bool {
+	if errors.Is(err, errOpenFlowRejected) ||
+		errors.Is(err, errInterfaceRejected) ||
+		errors.Is(err, errRenumber) {
+		return true
+	}
+
+	return errors.Is(err, errInterfaceMTU) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, os.ErrDeadlineExceeded) &&
+		!errors.Is(err, context.Canceled)
+}
+
+func rollbackAfterStepError(
+	parent context.Context,
+	bridge string,
+	snapshot *portSnapshot,
+	restore func(*portSnapshot) error,
+	err error,
+	logMessage string,
+) error {
+	if snapshot == nil || !snapshot.changed {
+		return err
+	}
+
+	rollbackErr := restore(snapshot)
+	if rollbackErr != nil {
+		slog.ErrorContext(parent, logMessage, "bridge", bridge, "err", rollbackErr)
+
+		return errors.Join(err, rollbackErr)
+	}
+
+	if isOVSRejection(err) {
+		return &portRollbackError{err: err}
+	}
+
+	return &portBackoffError{err: err, ports: snapshotOwnedPorts(bridge, snapshot.ports)}
+}
+
+func runSetupSteps(
+	parent context.Context,
+	bridge string,
+	hasOpenFlow bool,
+	skipPorts bool,
+	driver setupDriver,
+) error {
+	if skipPorts {
+		if !hasOpenFlow {
+			return nil
+		}
+
+		return driver.install()
+	}
+
+	snapshot, err := driver.snapshot()
+	if err != nil {
+		return err
+	}
+
+	if hasOpenFlow && snapshot != nil && driver.preflight != nil {
+		if err := driver.preflight(snapshot); err != nil {
+			return err
+		}
+	}
+
+	if err := driver.reconcile(); err != nil {
+		return rollbackAfterStepError(
+			parent,
+			bridge,
+			snapshot,
+			driver.restore,
+			err,
+			"OVS bridge rollback failed after port reconciliation error",
+		)
+	}
+
+	if !hasOpenFlow {
+		return nil
+	}
+
+	if err := driver.install(); err != nil {
+		return rollbackAfterStepError(
+			parent,
+			bridge,
+			snapshot,
+			driver.restore,
+			err,
+			"OVS bridge rollback failed after OpenFlow installation error",
+		)
+	}
+
+	return nil
+}
+
 func setupWithInstaller(
 	parent context.Context,
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
+	skipPorts bool,
 	install ruleInstaller,
 ) error {
 	if health == nil && hasConditions(config) {
 		return errHealthStore
+	}
+
+	if err := validateExpressions(parent, config); err != nil {
+		return err
+	}
+
+	if skipPorts && config.OpenFlow == nil {
+		return nil
 	}
 
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
@@ -57,31 +197,29 @@ func setupWithInstaller(
 	}
 	defer database.Close()
 
-	change, err := prepareMTUChange(ctx, database, config)
-	if err != nil {
-		return err
+	driver := setupDriver{
+		snapshot: func() (*portSnapshot, error) {
+			return snapshotBridgePorts(ctx, database, config)
+		},
+		preflight: func(snapshot *portSnapshot) error {
+			return checkExistingOpenFlowBridge(parent, snapshot.bridge, config.OpenFlow)
+		},
+		reconcile: func() error {
+			return reconcileBridge(ctx, database, config)
+		},
+		install: func() error {
+			update, cancelUpdate := context.WithTimeout(
+				parent,
+				time.Duration(config.OpenFlow.UpdateTimeoutMillis)*time.Millisecond,
+			)
+			defer cancelUpdate()
+
+			return install(update, database, config, health)
+		},
+		restore: func(snapshot *portSnapshot) error {
+			return snapshot.restore(parent, database, timeout, config.StatusPollMillis)
+		},
 	}
 
-	if change != nil {
-		if err := change.guard.block(ctx); err != nil {
-			return change.cancel(parent, database, timeout, err)
-		}
-	}
-
-	err = reconcileBridge(ctx, database, config)
-	if err == nil && config.OpenFlow != nil {
-		update, cancelUpdate := context.WithTimeout(
-			parent,
-			time.Duration(config.OpenFlow.UpdateTimeoutMillis)*time.Millisecond,
-		)
-		defer cancelUpdate()
-
-		err = install(update, database, config, health)
-	}
-
-	if change == nil {
-		return err
-	}
-
-	return change.finish(parent, database, timeout, err)
+	return runSetupSteps(parent, config.Bridge, config.OpenFlow != nil, skipPorts, driver)
 }

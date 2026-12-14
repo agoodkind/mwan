@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,9 +22,15 @@ import (
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
-const moduleName = "ovs"
+const (
+	moduleName            = "ovs"
+	portBackoffMultiplier = 2
+)
 
-var errLoader = errors.New("OVS requires a network document loader")
+var (
+	errLoader            = errors.New("OVS requires a network document loader")
+	errReconcileInterval = errors.New("OVS requires a positive daemon reconcile interval")
+)
 
 // Loader reads OVS settings from network documents.
 type Loader func() (ovsconfig.Config, error)
@@ -56,15 +65,22 @@ func (Loader) EqualSettings(other ifmgr.ModuleConfig) bool {
 type module struct {
 	ifmgr.BaseModule
 
-	load         Loader
-	setup        func(context.Context, ovsconfig.Config, map[string]wanstate.MemberHealth) error
-	clock        clock.Clock
-	lastError    error
-	bridge       string
-	lastAlertKey string
-	monitor      *switchMonitor
-	after        func(time.Duration) <-chan time.Time
-	listen       func(monitorTarget, context.Context, func()) error
+	load          Loader
+	setup         func(context.Context, ovsconfig.Config, map[string]wanstate.MemberHealth, bool) error
+	clock         clock.Clock
+	lastError     error
+	bridge        string
+	lastAlertKey  string
+	monitor       *switchMonitor
+	after         func(time.Duration) <-chan time.Time
+	listen        func(monitorTarget, context.Context, func()) error
+	rolledBack    *ovsconfig.Config
+	rolledBackErr error
+	backoffConfig *ovsconfig.Config
+	backoffPorts  []ovsconfig.Port
+	backoffErr    error
+	backoffWait   time.Duration
+	backoffUntil  time.Time
 }
 
 func newModule(settings ifmgr.ModuleConfig) (*module, error) {
@@ -82,16 +98,23 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	}
 
 	return &module{
-		BaseModule:   ifmgr.NewBaseModule(moduleName),
-		load:         load,
-		setup:        Setup,
-		clock:        clock.Real{},
-		lastError:    nil,
-		bridge:       "",
-		lastAlertKey: "",
-		monitor:      nil,
-		after:        time.After,
-		listen:       monitorTarget.listen,
+		BaseModule:    ifmgr.NewBaseModule(moduleName),
+		load:          load,
+		setup:         setupMode,
+		clock:         clock.Real{},
+		lastError:     nil,
+		bridge:        "",
+		lastAlertKey:  "",
+		monitor:       nil,
+		after:         time.After,
+		listen:        monitorTarget.listen,
+		rolledBack:    nil,
+		rolledBackErr: nil,
+		backoffConfig: nil,
+		backoffPorts:  nil,
+		backoffErr:    nil,
+		backoffWait:   0,
+		backoffUntil:  time.Time{},
 	}, nil
 }
 
@@ -105,6 +128,10 @@ func init() {
 }
 
 func (m *module) Init(_ context.Context, env *ifmgr.Env) error {
+	if env == nil || env.ReconcileInterval <= 0 {
+		return errReconcileInterval
+	}
+
 	m.InitBase(env, "module", moduleName)
 
 	return nil
@@ -113,10 +140,7 @@ func (m *module) Init(_ context.Context, env *ifmgr.Env) error {
 func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	settings, err := m.load()
 	if err == nil {
-		m.Lock()
-		m.bridge = settings.Bridge
-		m.Unlock()
-		err = m.apply(ctx, settings)
+		err = m.reconcileLoaded(ctx, settings)
 	}
 
 	m.Lock()
@@ -129,6 +153,95 @@ func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	return nil
+}
+
+func cloneOVSPorts(ports []ovsconfig.Port) []ovsconfig.Port {
+	if ports == nil {
+		return nil
+	}
+
+	cloned := make([]ovsconfig.Port, len(ports))
+	for index, port := range ports {
+		port.OFPortRequest = cloneOptionalInt(port.OFPortRequest)
+		port.MTU = cloneOptionalInt(port.MTU)
+		port.Options = slices.Clone(port.Options)
+		cloned[index] = port
+	}
+
+	return cloned
+}
+
+func cloneOVSConfig(cfg ovsconfig.Config) ovsconfig.Config {
+	cloned := cfg
+	cloned.Ports = cloneOVSPorts(cfg.Ports)
+
+	if cfg.OpenFlow != nil {
+		openFlow := *cfg.OpenFlow
+		openFlow.Mappings = maps.Clone(cfg.OpenFlow.Mappings)
+		if cfg.OpenFlow.Flows != nil {
+			openFlow.Flows = make([]ovsconfig.Flow, len(cfg.OpenFlow.Flows))
+			for index, flow := range cfg.OpenFlow.Flows {
+				flow.Match = slices.Clone(flow.Match)
+				flow.Actions = slices.Clone(flow.Actions)
+				flow.Condition = cloneCondition(flow.Condition)
+				openFlow.Flows[index] = flow
+			}
+		}
+
+		if cfg.OpenFlow.Groups != nil {
+			openFlow.Groups = make([]ovsconfig.Group, len(cfg.OpenFlow.Groups))
+			for index, group := range cfg.OpenFlow.Groups {
+				if group.Buckets != nil {
+					buckets := make([]ovsconfig.Bucket, len(group.Buckets))
+					for bucketIndex, bucket := range group.Buckets {
+						bucket.Actions = slices.Clone(bucket.Actions)
+						bucket.Condition = cloneCondition(bucket.Condition)
+						bucket.WatchGroup = cloneOptionalUint32(bucket.WatchGroup)
+						bucket.Weight = cloneOptionalUint16(bucket.Weight)
+						buckets[bucketIndex] = bucket
+					}
+
+					group.Buckets = buckets
+				}
+
+				openFlow.Groups[index] = group
+			}
+		}
+
+		cloned.OpenFlow = &openFlow
+	}
+
+	return cloned
+}
+
+func cloneCondition(condition *ovsconfig.Condition) *ovsconfig.Condition {
+	if condition == nil {
+		return nil
+	}
+
+	copied := *condition
+
+	return &copied
+}
+
+func cloneOptionalUint32(value *uint32) *uint32 {
+	if value == nil {
+		return nil
+	}
+
+	copied := *value
+
+	return &copied
+}
+
+func cloneOptionalUint16(value *uint16) *uint16 {
+	if value == nil {
+		return nil
+	}
+
+	copied := *value
+
+	return &copied
 }
 
 func hasLeaseValues(rules *ovsconfig.OpenFlowConfig) bool {
@@ -211,7 +324,118 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	m.Env.Alerts.ResolveContext(ctx, now, "ovs_reconcile", key, "OVS configuration recovered")
 }
 
-func (m *module) apply(ctx context.Context, settings ovsconfig.Config) error {
+func (m *module) clearPortBackoffLocked() {
+	m.backoffConfig = nil
+	m.backoffPorts = nil
+	m.backoffErr = nil
+	m.backoffWait = 0
+	m.backoffUntil = time.Time{}
+}
+
+func (m *module) recordPortBackoffLocked(
+	raw ovsconfig.Config,
+	ports []ovsconfig.Port,
+	err error,
+	now time.Time,
+) {
+	maxWait := time.Duration(raw.PortRetryMaxMillis) * time.Millisecond
+	initial := m.Env.ReconcileInterval
+
+	var wait time.Duration
+	switch {
+	case m.backoffWait <= 0:
+		wait = min(initial, maxWait)
+	case m.backoffWait >= maxWait || m.backoffWait > maxWait/portBackoffMultiplier:
+		wait = maxWait
+	default:
+		wait = m.backoffWait * portBackoffMultiplier
+	}
+
+	m.backoffConfig = &raw
+	m.backoffPorts = cloneOVSPorts(ports)
+	m.backoffErr = err
+	m.backoffWait = wait
+	m.backoffUntil = now.Add(wait)
+}
+
+func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config) error {
+	now := m.clock.Now()
+
+	m.Lock()
+	m.bridge = settings.Bridge
+	if m.rolledBack != nil && reflect.DeepEqual(*m.rolledBack, settings) {
+		cached := m.rolledBackErr
+		m.Unlock()
+
+		return cached
+	}
+
+	m.rolledBack = nil
+	m.rolledBackErr = nil
+
+	if m.backoffConfig != nil && !reflect.DeepEqual(*m.backoffConfig, settings) {
+		m.clearPortBackoffLocked()
+	}
+
+	if m.backoffConfig != nil && now.Before(m.backoffUntil) {
+		cached := m.backoffErr
+		activePorts := cloneOVSPorts(m.backoffPorts)
+		m.Unlock()
+
+		if settings.OpenFlow == nil {
+			return cached
+		}
+
+		active := settings
+		active.Ports = activePorts
+		if ruleErr := m.apply(ctx, active, true); ruleErr != nil {
+			slog.WarnContext(
+				ctx,
+				"OVS rule update failed during port retry backoff",
+				"bridge",
+				settings.Bridge,
+				"err",
+				ruleErr,
+			)
+
+			return errors.Join(cached, ruleErr)
+		}
+
+		return cached
+	}
+
+	m.Unlock()
+
+	raw := cloneOVSConfig(settings)
+	err := m.apply(ctx, settings, false)
+	if err == nil {
+		m.Lock()
+		m.clearPortBackoffLocked()
+		m.Unlock()
+
+		return nil
+	}
+
+	if _, ok := errors.AsType[*portRollbackError](err); ok {
+		m.Lock()
+		m.clearPortBackoffLocked()
+		m.rolledBack = &raw
+		m.rolledBackErr = err
+		m.Unlock()
+
+		return err
+	}
+
+	if backoff, ok := errors.AsType[*portBackoffError](err); ok {
+		m.Lock()
+		m.recordPortBackoffLocked(raw, backoff.ports, err, m.clock.Now())
+		m.Unlock()
+	}
+
+	return err
+}
+
+func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts bool) error {
 	monitor := m.configureMonitor(ctx, settings)
 	var snapshot wanstate.Snapshot
 	if m.Env.LiveState != nil {
@@ -219,7 +443,7 @@ func (m *module) apply(ctx context.Context, settings ovsconfig.Config) error {
 	}
 
 	if monitor == nil {
-		return m.setup(ctx, settings, snapshot.Health)
+		return m.setup(ctx, settings, snapshot.Health, skipPorts)
 	}
 
 	generation, disconnected := monitor.begin()
@@ -243,7 +467,7 @@ func (m *module) apply(ctx context.Context, settings ovsconfig.Config) error {
 		settings.OpenFlow = &rules
 	}
 
-	err := m.setup(ctx, settings, snapshot.Health)
+	err := m.setup(ctx, settings, snapshot.Health, skipPorts)
 	monitor.finish(generation, snapshot.Health, err == nil)
 
 	return err

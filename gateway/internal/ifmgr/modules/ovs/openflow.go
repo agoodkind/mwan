@@ -6,7 +6,6 @@ package ovs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"time"
 
-	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
@@ -63,15 +61,7 @@ func installOpenFlow(
 		config.OpenFlow.Socket,
 		*bridge.DatapathID,
 		func(conn net.Conn, installed *installedEntries) error {
-			return installOnSwitch(
-				ctx,
-				conn,
-				config.OpenFlow,
-				numbers,
-				health,
-				*installed,
-				bridge.ExternalIDs[mtuBlockKey] != "",
-			)
+			return installOnSwitch(ctx, conn, config.OpenFlow, numbers, health, *installed)
 		},
 	)
 }
@@ -108,6 +98,44 @@ func bridgePortNumbers(
 	}
 
 	return numbers
+}
+
+func checkExistingOpenFlowBridge(
+	parent context.Context,
+	bridge bridgeRow,
+	config *ovsconfig.OpenFlowConfig,
+) error {
+	if bridge.DatapathID == nil {
+		slog.ErrorContext(
+			parent,
+			"OVSDB did not report a datapath ID",
+			"bridge",
+			bridge.Name,
+			"err",
+			errOpenFlowBridge,
+		)
+
+		return fmt.Errorf(
+			"%w: OVSDB did not report a datapath ID for %q",
+			errOpenFlowBridge,
+			bridge.Name,
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(
+		parent,
+		time.Duration(config.UpdateTimeoutMillis)*time.Millisecond,
+	)
+	defer cancel()
+
+	return withSwitch(
+		ctx,
+		config.Socket,
+		*bridge.DatapathID,
+		func(net.Conn, *installedEntries) error {
+			return nil
+		},
+	)
 }
 
 func readOpenFlowBridge(
@@ -189,7 +217,6 @@ func installOnSwitch(
 	numbers map[string]uint32,
 	health map[string]wanstate.MemberHealth,
 	installed installedEntries,
-	verify bool,
 ) error {
 	readInstalledFlows := readManagedFlows
 
@@ -244,50 +271,9 @@ func installOnSwitch(
 		return err
 	}
 
-	wanted := flows[1:]
 	if same {
 		flows = nil
 	}
 
-	err = replaceEntries(ctx, conn, flows, changes, ruleNames)
-	if !verify || errors.Is(err, errOpenFlowRejected) {
-		return err
-	}
-
-	if err != nil {
-		return errors.Join(errMTUCommitUnknown, err)
-	}
-
-	return confirmPolicy(ctx, conn, wanted, groups)
-}
-
-func confirmPolicy(
-	ctx context.Context,
-	conn net.Conn,
-	wanted []*openflow15.FlowMod,
-	groups []*openflow15.GroupMod,
-) error {
-	current, err := readManagedFlows(ctx, conn)
-	if err != nil {
-		return errors.Join(errMTUCommitUnknown, err)
-	}
-
-	if match, err := rulesMatch(current, wanted); err != nil || !match {
-		slog.ErrorContext(ctx, "OpenFlow rules did not match after MTU change", "err", err)
-
-		return errors.Join(errMTUCommitUnknown, err)
-	}
-
-	active, err := readGroups(ctx, conn, nil)
-	if err != nil {
-		return errors.Join(errMTUCommitUnknown, err)
-	}
-
-	if pending, err := groupChanges(active, groups); err != nil || len(pending) != 0 {
-		slog.ErrorContext(ctx, "OpenFlow groups did not match after MTU change", "err", err)
-
-		return errors.Join(errMTUCommitUnknown, err)
-	}
-
-	return nil
+	return replaceEntries(ctx, conn, flows, changes, ruleNames)
 }

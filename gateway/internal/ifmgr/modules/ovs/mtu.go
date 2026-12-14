@@ -1,63 +1,33 @@
 package ovs
 
-// OVSDB updates interface MTUs separately from OpenFlow rule bundles.
-// Keep both directions closed on affected ports until the two agree.
-// Persist the original port flags before blocking. A retry after a lost
-// commit reply must verify the current policy before it can resume traffic.
+// Bridge setup snapshots the existing owned ports before reconciling OVSDB.
+// If port reconciliation or OpenFlow installation fails after port changes,
+// setup restores the prior port configuration in OVSDB.
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"time"
 
-	"antrea.io/libOpenflow/openflow15"
 	"github.com/ovn-kubernetes/libovsdb/client"
-	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
 
-const mtuBlockKey = "mwan-mtu-block"
-
-var (
-	errMTUCommitUnknown = errors.New(
-		"cannot confirm the active OpenFlow rules after the MTU change",
-	)
-	errMTUBlocked = errors.New(
-		"retry OVS setup before resuming traffic on the affected ports",
-	)
-	errMTUPortChange = errors.New(
-		"apply changes to port membership, type or options separately from MTU changes",
-	)
-	errMTUControl = errors.New(
-		"supply the bridge OpenFlow socket to change MTU on active ports",
-	)
-)
-
-type mtuChange struct {
-	guard    *portBlock
-	bridge   bridgeRow
-	previous []ovsconfig.Port
-	original map[string]*int
-	restored map[string]*int
-	retry    bool
+type portSnapshot struct {
+	bridge  bridgeRow
+	ports   []ovsconfig.Port
+	changed bool
 }
 
-type savedMTUBlock struct {
-	Ports    map[string]blockedPort `json:"ports"`
-	Restored map[string]*int        `json:"restored,omitempty"`
-}
-
-func prepareMTUChange(
+func snapshotBridgePorts(
 	ctx context.Context,
 	database databaseClient,
 	config ovsconfig.Config,
-) (*mtuChange, error) {
+) (*portSnapshot, error) {
 	var bridge bridgeRow
 	bridge.Name = config.Bridge
 	err := database.Get(ctx, &bridge)
@@ -68,348 +38,74 @@ func prepareMTUChange(
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
-			"OVS bridge lookup failed before changing MTU",
+			"OVS bridge lookup failed before snapshot",
 			"bridge",
 			config.Bridge,
 			"err",
 			err,
 		)
 
-		return nil, fmt.Errorf("inspect bridge %q before MTU update: %w", config.Bridge, err)
+		return nil, fmt.Errorf("inspect bridge %q before setup: %w", config.Bridge, err)
 	}
 
-	_, retry := bridge.ExternalIDs[mtuBlockKey]
-	if !retry && config.OpenFlow == nil && !slices.Contains(bridge.Protocols, "OpenFlow15") {
-		return nil, nil
-	}
-
-	change := &mtuChange{
-		bridge: bridge,
-		previous: append(
-			[]ovsconfig.Port{localPort(config.Bridge)},
-			config.Ports...,
-		),
-		original: make(map[string]*int),
-		restored: nil,
-		retry:    retry,
-		guard:    nil,
-	}
-	if retry {
-		if err := change.recoverGuard(config.OpenFlow); err != nil {
-			return nil, err
-		}
-	}
-
-	numbers, err := change.snapshot(ctx, database, config.DatapathType)
-	if err != nil || (!retry && len(numbers) == 0) {
-		return nil, err
-	}
-
-	if retry {
-		if err := change.checkRecovery(numbers); err != nil {
-			return nil, err
-		}
-
-		// A failed release after a verified rollback leaves a safe starting
-		// point. Clear that proof before another update can change the MTU.
-		if !maps.EqualFunc(change.original, change.restored, equalMTU) {
-			return change, nil
-		}
-
-		change.retry = false
-
-		return change, change.save(ctx, database, nil)
-	}
-
-	if config.OpenFlow == nil || config.OpenFlow.Socket == "" || bridge.DatapathID == nil {
-		return nil, errMTUControl
-	}
-
-	change.guard, err = preparePortBlock(ctx, config.OpenFlow.Socket, *bridge.DatapathID, numbers)
+	owned, err := ownedPorts(ctx, database, bridge, config.DatapathType)
 	if err != nil {
 		return nil, err
 	}
 
-	return change, change.save(ctx, database, nil)
-}
-
-func equalMTU(actual, expected *int) bool {
-	return actual != nil && expected != nil && *actual == *expected
-}
-
-func (change *mtuChange) save(
-	ctx context.Context,
-	database databaseClient,
-	restored map[string]*int,
-) error {
-	encoded, err := json.Marshal(savedMTUBlock{
-		Ports:    change.guard.Ports,
-		Restored: restored,
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "Cannot encode OpenFlow port flags", "err", err)
-
-		return fmt.Errorf("save OpenFlow port flags: %w", err)
+	byUUID := make(map[string]portRow, len(owned))
+	for _, row := range owned {
+		byUUID[row.UUID] = row
 	}
 
-	return change.record(ctx, database, string(encoded))
-}
-
-func (change *mtuChange) recoverGuard(config *ovsconfig.OpenFlowConfig) error {
-	bridge := change.bridge
-	if config == nil || config.Socket == "" || bridge.DatapathID == nil {
-		return errMTUControl
-	}
-
-	var saved savedMTUBlock
-	if err := json.Unmarshal([]byte(bridge.ExternalIDs[mtuBlockKey]), &saved); err != nil {
-		slog.Error("OVS stored invalid port flags", "bridge", bridge.Name, "err", err)
-
-		return fmt.Errorf("read %s on bridge %q: %w", mtuBlockKey, bridge.Name, err)
-	}
-
-	if len(saved.Ports) == 0 {
-		return errMTUBlocked
-	}
-
-	change.guard = &portBlock{
-		Socket:   config.Socket,
-		BridgeID: *bridge.DatapathID,
-		Ports:    saved.Ports,
-	}
-	change.restored = saved.Restored
-
-	return nil
-}
-
-// MonitorAll populates the local cache before setup. Inspect the same snapshot
-// for changes without querying the switch separately for each port.
-func (change *mtuChange) snapshot(
-	ctx context.Context,
-	database databaseClient,
-	datapath string,
-) (map[string]uint32, error) {
-	ports, err := ownedPorts(ctx, database, change.bridge, datapath)
-	if err != nil {
-		return nil, err
-	}
-
-	numbers := make(map[string]uint32)
-	otherChanges := len(ports) != len(change.previous)
-
-	for index, port := range change.previous {
-		current, ok := ports[port.Name]
-		if !ok {
-			otherChanges = true
-
-			continue
-		}
-
+	prior := make([]ovsconfig.Port, 0, len(bridge.Ports))
+	for _, portID := range bridge.Ports {
+		row := byUUID[portID]
 		var device interfaceRow
-		device.UUID = current.Interfaces[0]
+		device.UUID = row.Interfaces[0]
 		if err := database.Get(ctx, &device); err != nil {
 			slog.ErrorContext(
 				ctx,
-				"OVS interface lookup failed",
+				"OVS interface lookup failed during snapshot",
 				"interface",
-				port.Name,
+				row.Name,
 				"err",
 				err,
 			)
 
-			return nil, fmt.Errorf("read current MTU on %q: %w", port.Name, err)
+			return nil, fmt.Errorf("read current port %q: %w", row.Name, err)
 		}
 
-		if device.Name != port.Name || device.Type != port.Type ||
-			!maps.Equal(device.Options, optionMap(port.Options)) {
-			otherChanges = true
-		}
-
-		if err := change.capture(&change.previous[index], &device, numbers); err != nil {
-			return nil, err
-		}
-	}
-
-	if otherChanges && (len(numbers) != 0 || change.retry) {
-		return nil, errMTUPortChange
-	}
-
-	return numbers, nil
-}
-
-func (change *mtuChange) capture(
-	port *ovsconfig.Port,
-	device *interfaceRow,
-	numbers map[string]uint32,
-) error {
-	if err := device.verifyPortNumber(*port); err != nil {
-		return err
-	}
-
-	active := false
-	if change.retry {
-		_, active = change.guard.Ports[port.Name]
-	}
-
-	// A failed first attachment cannot forward traffic. Let OVS retry
-	// with corrected options, unless recovery still requires this port.
-	if !active && (device.matchesMTU(port.MTU) || device.OpenFlow == nil || *device.OpenFlow <= 0) {
-		return nil
-	}
-
-	if device.OpenFlow == nil || *device.OpenFlow <= 0 || *device.OpenFlow > math.MaxUint32 {
-		slog.Error(
-			"Cannot block an interface without an OpenFlow port",
-			"interface",
-			port.Name,
-			"err",
-			errMissingPort,
+		prior = append(
+			prior,
+			ovsconfig.Port{
+				Name:          row.Name,
+				Type:          device.Type,
+				OFPortRequest: livePortRequest(device.OpenFlow),
+				MTU:           cloneOptionalInt(device.MTURequest),
+				Options:       portOptions(device.Options),
+			},
 		)
-
-		return fmt.Errorf("guard MTU update on %q: %w", port.Name, errMissingPort)
 	}
 
-	numbers[port.Name] = uint32(*device.OpenFlow)
-	if port.Name == change.bridge.Name {
-		numbers[port.Name] = openflow15.P_LOCAL
-	}
+	desired := append([]ovsconfig.Port{localPort(config.Bridge)}, config.Ports...)
 
-	port.MTU = device.MTURequest
-	change.original[port.Name] = device.MTU
-
-	return nil
+	return &portSnapshot{
+		bridge:  bridge,
+		ports:   prior,
+		changed: portsDiffer(prior, desired),
+	}, nil
 }
 
-func (change *mtuChange) checkRecovery(numbers map[string]uint32) error {
-	if len(change.guard.Ports) != len(numbers) {
-		return errMTUBlocked
-	}
-
-	for name, number := range numbers {
-		if change.guard.Ports[name].Number != number {
-			slog.Error(
-				"OpenFlow port changed during MTU recovery",
-				"port",
-				name,
-				"number",
-				number,
-				"err",
-				errMTUBlocked,
-			)
-
-			return fmt.Errorf("port %q: %w", name, errMTUBlocked)
-		}
-	}
-
-	return nil
-}
-
-func (change *mtuChange) record(ctx context.Context, database databaseClient, value string) error {
-	bridge := &change.bridge
-	query := database.Where(bridge)
-	now := 0
-	ops, err := query.Wait(ovsdb.WaitConditionEqual, &now, bridge, &bridge.ExternalIDs)
-	if err != nil {
-		slog.ErrorContext(
-			ctx,
-			"OVS bridge ownership check failed",
-			"bridge",
-			bridge.Name,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("check bridge ownership before saving port flags: %w", err)
-	}
-
-	bridge.ExternalIDs = maps.Clone(bridge.ExternalIDs)
-	if value == "" {
-		delete(bridge.ExternalIDs, mtuBlockKey)
-	} else {
-		bridge.ExternalIDs[mtuBlockKey] = value
-	}
-
-	update, err := query.Update(bridge, &bridge.ExternalIDs)
-	if err != nil {
-		return fmt.Errorf("prepare OpenFlow port flags on bridge %q: %w", bridge.Name, err)
-	}
-
-	return transact(ctx, database, append(ops, update...))
-}
-
-func (change *mtuChange) cancel(
+func (snapshot *portSnapshot) restore(
 	parent context.Context,
 	database databaseClient,
 	timeout time.Duration,
-	cause error,
-) error {
-	slog.ErrorContext(
-		parent,
-		"Failed to block ports for MTU change",
-		"bridge",
-		change.bridge.Name,
-		"err",
-		cause,
-	)
-
-	if change.retry {
-		return errors.Join(errMTUBlocked, cause)
-	}
-
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
-	defer cancel()
-	if err := change.guard.cancel(ctx); err != nil {
-		return errors.Join(errMTUBlocked, cause, err)
-	}
-
-	return errors.Join(cause, change.record(ctx, database, ""))
-}
-
-func (change *mtuChange) finish(
-	parent context.Context,
-	database databaseClient,
-	timeout time.Duration,
-	cause error,
-) error {
-	if cause != nil {
-		slog.ErrorContext(
-			parent,
-			"OVS MTU change failed",
-			"bridge",
-			change.bridge.Name,
-			"err",
-			cause,
-		)
-
-		if change.retry || errors.Is(cause, errMTUCommitUnknown) {
-			return errors.Join(errMTUBlocked, cause)
-		}
-
-		if err := change.rollback(parent, database, timeout); err != nil {
-			return errors.Join(
-				errMTUBlocked,
-				cause,
-				fmt.Errorf("restore previous port MTUs: %w", err),
-			)
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
-	defer cancel()
-	if err := change.guard.restore(ctx); err != nil {
-		return errors.Join(errMTUBlocked, cause, err)
-	}
-
-	return errors.Join(cause, change.record(ctx, database, ""))
-}
-
-func (change *mtuChange) rollback(
-	parent context.Context,
-	database databaseClient,
-	timeout time.Duration,
+	pollMillis uint32,
 ) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
+
 	var roots []*switchRow
 	if err := readRows(ctx, database, &roots); err != nil {
 		return err
@@ -419,14 +115,51 @@ func (change *mtuChange) rollback(
 		return errSwitchRow
 	}
 
+	var bridge bridgeRow
+	bridge.Name = snapshot.bridge.Name
+	if err := database.Get(ctx, &bridge); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"OVS bridge lookup failed during rollback",
+			"bridge",
+			snapshot.bridge.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read bridge %q for rollback: %w", snapshot.bridge.Name, err)
+	}
+
+	current, err := ownedPorts(ctx, database, bridge, bridge.DatapathType)
+	if err != nil {
+		return err
+	}
+
+	rollbackPorts := make([]ovsconfig.Port, len(snapshot.ports))
+	allPresent := len(current) == len(snapshot.ports)
+
+	for index, port := range snapshot.ports {
+		if _, exists := current[port.Name]; exists {
+			port.OFPortRequest = nil
+		} else {
+			allPresent = false
+		}
+
+		rollbackPorts[index] = port
+	}
+
+	if allPresent && checkPorts(ctx, database, rollbackPorts) == nil {
+		return nil
+	}
+
 	root := roots[0]
 	operations, err := configurationChanges(
 		ctx,
 		database,
 		root,
-		change.bridge,
-		change.bridge.DatapathType,
-		change.previous,
+		bridge,
+		bridge.DatapathType,
+		rollbackPorts,
 	)
 	if err != nil {
 		return err
@@ -436,48 +169,88 @@ func (change *mtuChange) rollback(
 		return err
 	}
 
-	ticker := time.NewTicker(statusInterval)
+	ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
 	defer ticker.Stop()
-	if err := waitForPorts(ctx, database, *root, change.previous, ticker.C); err != nil {
-		return err
+
+	return waitForPorts(ctx, database, *root, rollbackPorts, ticker.C)
+}
+
+func portsDiffer(prior, desired []ovsconfig.Port) bool {
+	if len(prior) != len(desired) {
+		return true
 	}
 
-	// Clearing a request can leave the effective MTU different from its old value.
-	var interfaces []*interfaceRow
-	if err := readRows(ctx, database, &interfaces); err != nil {
-		return err
+	byName := make(map[string]ovsconfig.Port, len(prior))
+	for _, port := range prior {
+		byName[port.Name] = port
 	}
 
-	remaining := maps.Clone(change.original)
-
-	for _, device := range interfaces {
-		mtu := remaining[device.Name]
-		if mtu != nil && !equalMTU(device.MTU, mtu) {
-			slog.ErrorContext(
-				ctx,
-				"OVS did not restore the MTU",
-				"interface",
-				device.Name,
-				"expected",
-				*mtu,
-				"err",
-				errInterfaceConfig,
-			)
-
-			return fmt.Errorf(
-				"interface %q: %w: expected MTU %d",
-				device.Name,
-				errInterfaceConfig,
-				*mtu,
-			)
+	for _, port := range desired {
+		existing, exists := byName[port.Name]
+		if !exists {
+			return true
 		}
 
-		delete(remaining, device.Name)
+		if existing.Type != port.Type ||
+			!maps.Equal(optionMap(existing.Options), optionMap(port.Options)) ||
+			!equalOptionalInt(existing.MTU, port.MTU) {
+			return true
+		}
 	}
 
-	if len(remaining) > 0 {
-		return errMissingPort
+	return false
+}
+
+func portOptions(values map[string]string) []ovsconfig.Option {
+	if len(values) == 0 {
+		return nil
 	}
 
-	return change.save(ctx, database, change.original)
+	options := make([]ovsconfig.Option, 0, len(values))
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		options = append(options, ovsconfig.Option{Name: key, Value: values[key]})
+	}
+
+	return options
+}
+
+func livePortRequest(portNumber *int) *int {
+	if portNumber == nil || *portNumber <= 0 {
+		return nil
+	}
+
+	value := *portNumber
+
+	return &value
+}
+
+func cloneOptionalInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+
+	copied := *value
+
+	return &copied
+}
+
+func equalOptionalInt(left, right *int) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return *left == *right
+}
+
+func snapshotOwnedPorts(bridgeName string, ports []ovsconfig.Port) []ovsconfig.Port {
+	owned := make([]ovsconfig.Port, 0, len(ports))
+	for _, port := range ports {
+		if port.Name == bridgeName {
+			continue
+		}
+
+		owned = append(owned, port)
+	}
+
+	return cloneOVSPorts(owned)
 }

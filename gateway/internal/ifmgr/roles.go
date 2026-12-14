@@ -1,9 +1,9 @@
 package ifmgr
 
-// Role modules run in reconciliation order. When a WAN gateway selects OVS,
+// Role modules run in reconciliation order. When a WAN gateway uses OVS,
 // the role retains host services and inserts OVS immediately after health.
 //
-//	health verdict -> OVS selects OpenFlow flows and group buckets
+//	health verdict -> OVS installs matching conditional flows and group buckets
 
 import (
 	"fmt"
