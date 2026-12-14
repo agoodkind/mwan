@@ -3,6 +3,8 @@ x-platform: &platform
   environment:
     WANCONFIG_DOCKER_ARCH: amd64
     GO_MK_PLATFORMS: linux/amd64
+  volumes:
+    - ./.make/linux-amd64:/src/gateway/.make
 
 x-builder: &builder
   <<: *platform
@@ -45,8 +47,6 @@ services:
 
 volumes:
   gomod:
-    name: mwan-gomod-${WANCONFIG_CACHE_ID:?Supply checkout cache ID}-amd64
+    name: mwan-gomod-amd64
   cache:
-    name: mwan-build-${WANCONFIG_CACHE_ID:?Supply checkout cache ID}-amd64
-  gomk:
-    name: mwan-gomk-${WANCONFIG_CACHE_ID:?Supply checkout cache ID}-amd64
+    name: mwan-build-amd64

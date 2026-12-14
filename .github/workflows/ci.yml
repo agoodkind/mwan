@@ -30,7 +30,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       COMPOSE_FILE: compose.build.yaml:compose.${{ matrix.arch }}.yaml
-      WANCONFIG_CACHE_ID: ${{ github.run_id }}
       RELEASE_PLATFORMS: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
