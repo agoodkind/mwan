@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
@@ -16,7 +17,10 @@ import (
 
 func TestConditionRequiresRuntimeEvaluation(t *testing.T) {
 	config := ovsconfig.Config{
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 300000,
 		OpenFlow: &ovsconfig.OpenFlowConfig{
+			ReconnectMaxMillis: 1000,
 			Flows: []ovsconfig.Flow{
 				{
 					Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
@@ -34,7 +38,10 @@ func TestConditionRequiresRuntimeEvaluation(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := module.Init(t.Context(), &ifmgr.Env{Log: logger}); err != nil {
+	if err := module.Init(
+		t.Context(),
+		&ifmgr.Env{Log: logger, ReconcileInterval: time.Minute},
+	); err != nil {
 		t.Fatal(err)
 	}
 

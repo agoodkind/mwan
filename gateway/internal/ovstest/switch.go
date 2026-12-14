@@ -161,8 +161,7 @@ func (s *Switch) StartDatabase(t *testing.T) {
 
 // StopDatabase stops ovsdb-server and waits for the process to exit.
 //
-// StopSwitch should be called before StopDatabase when restarting both OVS
-// daemons.
+// Call StopSwitch before StopDatabase when restarting both OVS daemons.
 //
 //	ovs.StopSwitch(t)
 //	ovs.StopDatabase(t)
@@ -318,7 +317,9 @@ func prepareHostDirs(t *testing.T) {
 func runCommand(t *testing.T, name string, args ...string) string {
 	t.Helper()
 
-	output, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(t.Context(), ovsReadyLimit)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %v: %v: %s", name, args, err, output)
 	}

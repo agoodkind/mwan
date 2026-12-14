@@ -12,6 +12,7 @@ package commandline_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/bits"
 	"net"
@@ -217,12 +218,9 @@ func TestOVSReadableConnectionNPTv6(t *testing.T) {
 			}
 
 			// A bundle commit can leave cached drops from before rule installation.
-			purge := exec.CommandContext(
-				t.Context(),
-				"ovs-appctl",
-				"--timeout=5",
-				"revalidator/purge",
-			)
+			purgeCtx, purgeCancel := context.WithTimeout(t.Context(), ovsCommandTimeout)
+			defer purgeCancel()
+			purge := exec.CommandContext(purgeCtx, "ovs-appctl", "--timeout=5", "revalidator/purge")
 			purge.Env = append(purge.Environ(), "OVS_RUNDIR="+sw.Dir)
 			output, err := purge.CombinedOutput()
 			if err != nil {

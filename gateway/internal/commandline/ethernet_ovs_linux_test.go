@@ -5,7 +5,7 @@ package commandline_test
 // Raw packet sockets on virtual Ethernet peers observe what a software OVS
 // bridge forwards after mwan reloads the network document.
 //
-// IPv4 initially selects A. IPv6 initially selects B.
+// IPv4 initially uses A. IPv6 initially uses B.
 // A valid edit swaps the ports. A rejected bundle preserves that choice.
 //
 // Other assertions check software forwarding counters, the host firewall, and
@@ -13,6 +13,7 @@ package commandline_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/bits"
@@ -37,10 +38,19 @@ import (
 )
 
 const (
-	ovsPacketRetry   = 25
-	ovsReconcileWait = 8 * time.Second
-	ovsTestBinaryEnv = "MWAN_OVS_TEST_BINARY"
+	ovsPacketRetry    = 25
+	ovsReconcileWait  = 8 * time.Second
+	ovsCommandTimeout = 10 * time.Second
+	ovsTestBinaryEnv  = "MWAN_OVS_TEST_BINARY"
 )
+
+func runOVSTestCommand(t *testing.T, name string, args ...string) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), ovsCommandTimeout)
+	defer cancel()
+
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
 
 func runOVSPacketTest(t *testing.T, body func(*testing.T, *ovstest.Switch)) {
 	t.Helper()
@@ -84,15 +94,15 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 			bridge := "unix:" + ovs.ManagementSocket("br-mwan-of")
 			checkWeightedISPGroup(t, bridge)
 			foreign := "cookie=0x4321,table=11,priority=10,actions=group:0x6d770011"
-			if output, err := exec.CommandContext(
-				t.Context(),
+			if output, err := runOVSTestCommand(
+				t,
 				"ovs-ofctl",
 				"-O",
 				"OpenFlow15",
 				"add-flow",
 				bridge,
 				foreign,
-			).CombinedOutput(); err != nil {
+			); err != nil {
 				t.Fatalf("add independent flow referencing mwan's group: %v: %s", err, output)
 			}
 			checkSoftwareRuleCounters(t, ovs, path)
@@ -113,15 +123,15 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 			service.reload(t)
 			checkOVSIPPacket(t, input, second, first, layers.EthernetTypeIPv4, "updated IPv4")
 			checkOVSIPPacket(t, input, first, second, layers.EthernetTypeIPv6, "updated IPv6")
-			output, err := exec.CommandContext(
-				t.Context(),
+			output, err := runOVSTestCommand(
+				t,
 				"ovs-ofctl",
 				"-O",
 				"OpenFlow15",
 				"dump-flows",
 				bridge,
 				"cookie=0x4321/-1,table=11",
-			).CombinedOutput()
+			)
 			if err != nil || !bytes.Contains(output, []byte("cookie=0x4321,")) {
 				t.Fatalf(
 					"group change removed an independently installed flow: %v: %s",
@@ -260,8 +270,10 @@ func checkSoftwareRuleCounters(t *testing.T, ovs *ovstest.Switch, network string
 		t.Fatal(err)
 	}
 	control := filepath.Join(ovs.Dir, "ovs-vswitchd."+strings.TrimSpace(string(pid))+".ctl")
+	ctx, cancel := context.WithTimeout(t.Context(), ovsCommandTimeout)
+	defer cancel()
 	command := exec.CommandContext(
-		t.Context(),
+		ctx,
 		ovsMwanBinary(t),
 		"ovs-rule-status",
 		control,
@@ -301,15 +313,15 @@ func checkSoftwareRuleCounters(t *testing.T, ovs *ovstest.Switch, network string
 
 func checkWeightedISPGroup(t *testing.T, bridge string) {
 	t.Helper()
-	output, err := exec.CommandContext(
-		t.Context(),
+	output, err := runOVSTestCommand(
+		t,
 		"ovs-ofctl",
 		"-O",
 		"OpenFlow15",
 		"dump-groups",
 		bridge,
 		"1836515346",
-	).CombinedOutput()
+	)
 	if err != nil {
 		t.Fatalf("read ISP select group: %v: %s", err, output)
 	}
@@ -322,16 +334,7 @@ func checkWeightedISPGroup(t *testing.T, bridge string) {
 
 func checkOVSHostFirewall(t *testing.T) {
 	t.Helper()
-	output, err := exec.CommandContext(
-		t.Context(),
-		"nft",
-		"-n",
-		"list",
-		"chain",
-		"inet",
-		"filter",
-		"input",
-	).CombinedOutput()
+	output, err := runOVSTestCommand(t, "nft", "-n", "list", "chain", "inet", "filter", "input")
 	if err != nil {
 		t.Fatalf("read host firewall: %v: %s", err, output)
 	}

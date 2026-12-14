@@ -8,6 +8,7 @@ package ovs
 // IPv4 lease changes the bucket's source rewrite while a fixed bucket remains.
 
 import (
+	"context"
 	"log/slog"
 	"net/netip"
 	"os/exec"
@@ -35,12 +36,15 @@ func TestReconcileLeaseOperands(t *testing.T) {
 			socket := ovs.DatabaseSocket
 			bridge := ovs.ManagementSocket("br-dhcp")
 			config := ovsconfig.Config{
-				Bridge:        "br-dhcp",
-				DatapathType:  "netdev",
-				Socket:        socket,
-				TimeoutMillis: 5000,
+				Bridge:             "br-dhcp",
+				DatapathType:       "netdev",
+				Socket:             socket,
+				TimeoutMillis:      5000,
+				StatusPollMillis:   50,
+				PortRetryMaxMillis: 300000,
 				OpenFlow: &ovsconfig.OpenFlowConfig{
 					UpdateTimeoutMillis: 2500,
+					ReconnectMaxMillis:  1000,
 					Socket:              bridge,
 					Flows: []ovsconfig.Flow{
 						{
@@ -83,7 +87,10 @@ func TestReconcileLeaseOperands(t *testing.T) {
 				},
 			}
 			t.Cleanup(func() {
-				output, err := exec.Command(
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				output, err := exec.CommandContext(
+					cleanupCtx,
 					"ovs-vsctl",
 					"--db=unix:"+socket,
 					"--if-exists",
@@ -104,13 +111,18 @@ func TestReconcileLeaseOperands(t *testing.T) {
 			store.SetConnections([]interfaceintent.Connection{
 				{ID: id, Name: "wan0", Owner: interfaceintent.OwnerMWAN},
 			})
-			if err := m.Init(ctx, &ifmgr.Env{Log: slog.Default(), LiveState: store}); err != nil {
+			if err := m.Init(
+				ctx,
+				&ifmgr.Env{Log: slog.Default(), LiveState: store, ReconcileInterval: time.Minute},
+			); err != nil {
 				t.Fatal(err)
 			}
 			read := func(command string) string {
 				t.Helper()
+				cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
 				output, err := exec.CommandContext(
-					ctx,
+					cmdCtx,
 					"ovs-ofctl",
 					"-O",
 					"OpenFlow15",

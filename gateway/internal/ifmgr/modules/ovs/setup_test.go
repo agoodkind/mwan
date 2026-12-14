@@ -26,12 +26,14 @@ func TestSetupWithOVS(t *testing.T) {
 
 			ctx := t.Context()
 			settings := ovsconfig.Config{
-				Socket:        socket,
-				TimeoutMillis: 5000,
-				Bridge:        "mwan-test",
-				DatapathType:  "netdev",
-				Offload:       "",
-				OpenFlow:      nil,
+				Socket:             socket,
+				TimeoutMillis:      5000,
+				StatusPollMillis:   50,
+				PortRetryMaxMillis: 300000,
+				Bridge:             "mwan-test",
+				DatapathType:       "netdev",
+				Offload:            "",
+				OpenFlow:           nil,
 				Ports: []ovsconfig.Port{
 					{Name: "mwan-test-host", Type: "internal", MTU: new(1600), Options: nil},
 					{

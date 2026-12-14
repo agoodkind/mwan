@@ -2,17 +2,19 @@
 
 package commandline_test
 
-// The client and server exchange packets directly over OVS. For oversized
-// packets OVS selects the Linux router. Its route uses ptb0, a dummy link
+// The client and server exchange packets directly over OVS. OVS sends oversized
+// packets to the Linux router. Its route uses ptb0, a dummy link
 // with the configured tunnel MTU. Only the router can send an MTU error.
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/gateway/internal/ifmgr/modules/ovs"
 	"goodkind.io/mwan/gateway/internal/ovstest"
@@ -39,18 +41,24 @@ func checkPathMTU(t *testing.T, sw *ovstest.Switch, limit int) {
 	t.Helper()
 	ip := func(args ...string) {
 		t.Helper()
-		if out, err := exec.CommandContext(
-			t.Context(),
-			"ip",
-			args...,
-		).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
 			t.Fatalf("ip %v: %v: %s", args, err, out)
 		}
 	}
 	for _, ns := range []string{"mtu-client", "mtu-server"} {
 		ip("netns", "add", ns)
 		t.Cleanup(func() {
-			if out, err := exec.Command("ip", "netns", "delete", ns).CombinedOutput(); err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(
+				cleanupCtx,
+				"ip",
+				"netns",
+				"delete",
+				ns,
+			).CombinedOutput(); err != nil {
 				t.Errorf("remove %s: %v: %s", ns, err, out)
 			}
 		})
@@ -146,8 +154,8 @@ func checkPathMTU(t *testing.T, sw *ovstest.Switch, limit int) {
 		)
 
 		ping := func(size int) (string, error) {
-			out, err := exec.CommandContext(
-				t.Context(),
+			out, err := runOVSTestCommand(
+				t,
 				"ip",
 				"netns",
 				"exec",
@@ -163,7 +171,7 @@ func checkPathMTU(t *testing.T, sw *ovstest.Switch, limit int) {
 				"-s",
 				strconv.Itoa(size-target.headers),
 				target.server,
-			).CombinedOutput()
+			)
 			return string(out), err
 		}
 		if limit < 1500 {

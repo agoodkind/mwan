@@ -28,6 +28,8 @@
     "goodkind-mwan-steering:ovs": {
       "database-socket": "/run/openvswitch/db.sock",
       "startup-timeout-millis": 10000,
+      "status-poll-millis": 50,
+      "port-retry-max-millis": 300000,
       "bridge": "br-rp",
       "datapath-type": "netdev",
       "port": [
@@ -42,6 +44,7 @@
       ],
       "openflow": {
         "update-timeout-millis": 2500,
+        "reconnect-max-millis": 1000,
         "socket": "/run/openvswitch/br-rp.mgmt",
         "flow": [
           {

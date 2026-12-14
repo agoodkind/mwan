@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"math/bits"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,15 +31,15 @@ func waitForOVSRestartFlow(t *testing.T, bridge string) {
 	var output []byte
 	for time.Now().Before(deadline) {
 		var err error
-		output, err = exec.CommandContext(
-			t.Context(),
+		output, err = runOVSTestCommand(
+			t,
 			"ovs-ofctl",
 			"-O",
 			"OpenFlow15",
 			"dump-flows",
 			bridge,
 			"dl_type=0x88b5",
-		).CombinedOutput()
+		)
 		if err != nil {
 			t.Fatalf("read restart flow: %v: %s", err, output)
 		}

@@ -10,6 +10,7 @@ package commandline_test
 // checks that the remote endpoint can use the translated LAN address.
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +27,9 @@ func TestOVSReadableTunnel(t *testing.T) {
 		func(t *testing.T, ovs *ovstest.Switch) {
 			run := func(program string, args ...string) string {
 				t.Helper()
-				out, err := exec.CommandContext(t.Context(), program, args...).CombinedOutput()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				out, err := exec.CommandContext(ctx, program, args...).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%s %v: %v: %s", program, args, err, out)
 				}
@@ -35,7 +38,10 @@ func TestOVSReadableTunnel(t *testing.T) {
 			for _, namespace := range []string{"tn-local", "tn-remote"} {
 				run("ip", "netns", "add", namespace)
 				t.Cleanup(func() {
-					if out, err := exec.Command(
+					cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if out, err := exec.CommandContext(
+						cleanupCtx,
 						"ip",
 						"netns",
 						"delete",
@@ -67,7 +73,10 @@ func TestOVSReadableTunnel(t *testing.T) {
 				"tn-wire",
 			)
 			t.Cleanup(func() {
-				if out, err := exec.Command(
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if out, err := exec.CommandContext(
+					cleanupCtx,
 					"ovs-vsctl",
 					"del-br",
 					"tn-underlay",

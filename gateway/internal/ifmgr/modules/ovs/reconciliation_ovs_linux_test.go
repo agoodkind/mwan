@@ -7,6 +7,7 @@ package ovs
 // bridge checks that NPTv6 avoids tables occupied or referenced by foreign flows.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
@@ -317,12 +319,15 @@ func reconciliationBridge(t *testing.T, ovs *ovstest.Switch, name string) ovscon
 	t.Helper()
 
 	return ovsconfig.Config{
-		Socket:        ovs.DatabaseSocket,
-		Bridge:        name,
-		DatapathType:  "netdev",
-		TimeoutMillis: 5000,
+		Socket:             ovs.DatabaseSocket,
+		Bridge:             name,
+		DatapathType:       "netdev",
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 300000,
 		OpenFlow: &ovsconfig.OpenFlowConfig{
 			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
 			Socket:              ovs.ManagementSocket(name),
 		},
 	}
@@ -336,9 +341,11 @@ func runReconciliationOFCTL(
 ) string {
 	t.Helper()
 
+	cmdCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	options := []string{"-O", "OpenFlow15", command, "unix:" + settings.OpenFlow.Socket}
 	output, err := exec.CommandContext(
-		t.Context(),
+		cmdCtx,
 		"ovs-ofctl",
 		append(options, args...)...,
 	).CombinedOutput()
@@ -598,6 +605,80 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 					groupAfter,
 				)
 			}
+		},
+	)
+}
+
+func TestSetupFailsFastOnUnappliedPortMTU(t *testing.T) {
+	t.Run(
+		"vxlan port with mtu",
+		func(t *testing.T) {
+			ovstest.Run(
+				t,
+				func(t *testing.T, sw *ovstest.Switch) {
+					settings := reconciliationBridge(t, sw, "br-vxlan-mtu")
+					settings.TimeoutMillis = 5000
+					settings.Ports = []ovsconfig.Port{
+						{
+							Name: "vx-mtu",
+							Type: "vxlan",
+							MTU:  new(1450),
+							Options: []ovsconfig.Option{
+								{Name: "key", Value: "7"},
+								{Name: "remote_ip", Value: "192.0.2.9"},
+							},
+						},
+					}
+
+					started := time.Now()
+					err := Setup(t.Context(), settings, nil)
+					elapsed := time.Since(started)
+					if !errors.Is(err, errInterfaceMTU) {
+						t.Fatalf("Setup error = %v, want errInterfaceMTU", err)
+					}
+					if elapsed >= 3*time.Second {
+						t.Fatalf("Setup took %s to fail on unapplied vxlan MTU, want < 3s", elapsed)
+					}
+				},
+			)
+		},
+	)
+
+	t.Run(
+		"invalid kernel mtu update rolls back",
+		func(t *testing.T) {
+			ovstest.Run(
+				t,
+				func(t *testing.T, sw *ovstest.Switch) {
+					settings := reconciliationBridge(t, sw, "br-bad-mtu")
+					settings.TimeoutMillis = 5000
+					settings.Ports = []ovsconfig.Port{
+						{Name: "wan-bad", Type: "internal", MTU: new(1500)},
+					}
+					if err := Setup(t.Context(), settings, nil); err != nil {
+						t.Fatal(err)
+					}
+
+					settings.Ports[0].MTU = new(999999)
+					started := time.Now()
+					err := Setup(t.Context(), settings, nil)
+					elapsed := time.Since(started)
+					if !errors.Is(err, errInterfaceMTU) {
+						t.Fatalf("Setup error = %v, want errInterfaceMTU", err)
+					}
+					if elapsed >= 3*time.Second {
+						t.Fatalf("Setup took %s to fail on invalid kernel MTU, want < 3s", elapsed)
+					}
+
+					port := readTestInterface(t, t.Context(), settings, "wan-bad")
+					if port.MTURequest == nil || *port.MTURequest != 1500 {
+						t.Fatalf(
+							"wan-bad MTURequest after rollback = %v, want 1500",
+							port.MTURequest,
+						)
+					}
+				},
+			)
 		},
 	)
 }

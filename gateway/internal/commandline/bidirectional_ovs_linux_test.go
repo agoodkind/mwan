@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,15 +217,15 @@ func TestOVSReadableTranslation(t *testing.T) {
 			bridge := "unix:" + ovs.ManagementSocket("br-rp")
 			deadline := time.Now().Add(ovsReconcileWait)
 			for {
-				data, err := exec.CommandContext(
-					t.Context(),
+				data, err := runOVSTestCommand(
+					t,
 					"ovs-ofctl",
 					"-O",
 					"OpenFlow15",
 					"dump-flows",
 					bridge,
 					"table=1",
-				).CombinedOutput()
+				)
 				if err == nil && bytes.Contains(data, []byte("ct_state=")) {
 					break
 				}

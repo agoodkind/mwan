@@ -22,7 +22,13 @@ func TestSwitchMonitorApplyAndReplacement(t *testing.T) {
 
 func checkSwitchMonitor(t *testing.T) {
 	settings := ovsconfig.Config{
-		OpenFlow: &ovsconfig.OpenFlowConfig{Socket: "first", UpdateTimeoutMillis: 400},
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 300000,
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			Socket:              "first",
+			UpdateTimeoutMillis: 400,
+			ReconnectMaxMillis:  1000,
+		},
 	}
 
 	instance, err := newModule(Loader(func() (ovsconfig.Config, error) { return settings, nil }))
@@ -39,9 +45,10 @@ func checkSwitchMonitor(t *testing.T) {
 	if err := instance.Init(
 		ctx,
 		&ifmgr.Env{
-			LiveState:        store,
-			Log:              log,
-			RequestReconcile: func(reason string) { requests <- reason },
+			LiveState:         store,
+			Log:               log,
+			RequestReconcile:  func(reason string) { requests <- reason },
+			ReconcileInterval: time.Minute,
 		},
 	); err != nil {
 		t.Fatal(err)
@@ -84,7 +91,12 @@ func checkSwitchMonitor(t *testing.T) {
 
 	var setupErr error
 	during := func() {}
-	instance.setup = func(context.Context, ovsconfig.Config, map[string]wanstate.MemberHealth) error {
+	instance.setup = func(
+		context.Context,
+		ovsconfig.Config,
+		map[string]wanstate.MemberHealth,
+		bool,
+	) error {
 		during()
 
 		return setupErr
@@ -186,7 +198,11 @@ func checkSwitchMonitor(t *testing.T) {
 	}
 
 	check(false)
-	settings.OpenFlow = &ovsconfig.OpenFlowConfig{Socket: "third", UpdateTimeoutMillis: 400}
+	settings.OpenFlow = &ovsconfig.OpenFlowConfig{
+		Socket:              "third",
+		UpdateTimeoutMillis: 400,
+		ReconnectMaxMillis:  1000,
+	}
 	reconcile()
 	<-attempts
 	permit <- true

@@ -7,6 +7,7 @@ package commandline_test
 // throughout the test. A foreign rule distinguishes a restart from retained state.
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,9 @@ func TestOVSRestartRecovery(t *testing.T) {
 			)
 			run := func(name string, args ...string) string {
 				t.Helper()
-				output, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				output, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%s %v: %v: %s", name, args, err, output)
 				}

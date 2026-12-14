@@ -12,6 +12,7 @@ package commandline_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/bits"
 	"os"
@@ -42,7 +43,10 @@ func prepareOVSHealthNetwork(t *testing.T) (int, [2]int, string) {
 	addOVSProbeAddress(t, "hc-b", secondTarget)
 	ovsProbeFilter(t, "-f", "testdata/ovs-health.nft")
 	t.Cleanup(func() {
-		if output, err := exec.Command(
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if output, err := exec.CommandContext(
+			cleanupCtx,
 			"nft",
 			"delete",
 			"table",
@@ -168,11 +172,7 @@ func TestOVSHealthConditions(t *testing.T) {
 
 func ovsProbeFilter(t *testing.T, args ...string) {
 	t.Helper()
-	if output, err := exec.CommandContext(
-		t.Context(),
-		"nft",
-		args...,
-	).CombinedOutput(); err != nil {
+	if output, err := runOVSTestCommand(t, "nft", args...); err != nil {
 		t.Fatalf("nft %v: %v: %s", args, err, output)
 	}
 }
@@ -200,11 +200,11 @@ func addOVSProbeAddress(t *testing.T, name, ip string) {
 func waitForOVSHealth(t *testing.T, bridge string, active [2]bool) {
 	t.Helper()
 	query := func(args ...string) (string, error) {
-		output, err := exec.CommandContext(
-			t.Context(),
+		output, err := runOVSTestCommand(
+			t,
 			"ovs-ofctl",
 			append([]string{"-O", "OpenFlow15"}, args...)...,
-		).CombinedOutput()
+		)
 		return string(output), err
 	}
 	var groups, flows string
