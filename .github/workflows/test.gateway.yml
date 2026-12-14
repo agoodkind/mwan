@@ -9,7 +9,6 @@ permissions:
 env:
   COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
   COMPOSE_FILE: compose.build.yaml:compose.amd64.yaml:compose.test-cache.yaml
-  WANCONFIG_CACHE_ID: ${{ github.run_id }}
   RELEASE_PLATFORMS: linux/amd64
 
 defaults:

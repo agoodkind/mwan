@@ -39,6 +39,9 @@ RUN test -n "${SYSREPO_COMMIT}" \
     && cmake --install /usr/local/src/sysrepo/build \
     && ldconfig
 
+# Go's build cache does not detect changes to C libraries.
+ENV CGO_CPPFLAGS="-DWANCONFIG_LIBYANG=${LIBYANG_COMMIT} -DWANCONFIG_SYSREPO=${SYSREPO_COMMIT}"
+
 FROM base AS static-libraries
 ARG LIBYANG_CMAKE_FLAGS
 ARG SYSREPO_CMAKE_FLAGS
