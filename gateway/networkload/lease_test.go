@@ -32,6 +32,23 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
+	base = replaceOnce(
+		t,
+		base,
+		`"goodkind-mwan-steering:link-files": "hand-authored",`,
+		`"goodkind-mwan-steering:link-files": "rendered",
+      "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
+      "ietf-ip:ipv4": {"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:route-metric": 100},
+      "ietf-ip:ipv6": {
+        "goodkind-mwan-steering:dhcp": true,
+        "goodkind-mwan-steering:delegation": {
+          "hint": "::/56",
+          "duid-type": "link-layer-time",
+          "duid": "00:01:2a:5b:3c:4d:02:00:5e:00:53:01",
+          "without-ra": "solicit"
+        }
+      },`,
+	)
 
 	for _, test := range []struct {
 		name          string
@@ -88,6 +105,152 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 							guidance,
 						)
 					}
+				}
+			},
+		)
+	}
+}
+
+func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
+	const (
+		schema        = "../yangpub/schema"
+		fixedBucket   = `{"id": 1, "name": "output", "argument": "wan0"}`
+		referringFlow = `{"id": 1, "name": "group", "argument": "1"}`
+	)
+
+	base := replaceOnce(
+		t,
+		readFile(t, "testdata/ovs-health.json"),
+		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7`,
+	)
+	withDHCP := replaceOnce(
+		t,
+		base,
+		`"goodkind-mwan-steering:link-files": "hand-authored",`,
+		`"goodkind-mwan-steering:link-files": "rendered",
+      "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
+      "ietf-ip:ipv4": {"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:route-metric": 100},
+      "ietf-ip:ipv6": {
+        "goodkind-mwan-steering:dhcp": true,
+        "goodkind-mwan-steering:delegation": {
+          "hint": "::/56",
+          "duid-type": "link-layer-time",
+          "duid": "00:01:2a:5b:3c:4d:02:00:5e:00:53:01",
+          "without-ra": "solicit"
+        }
+      },`,
+	)
+
+	for _, test := range []struct {
+		name     string
+		document []byte
+		want     string
+	}{
+		{
+			name: "unknown kind in flow match",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				`"priority": 100,`,
+				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6:uplink-a}"}],`,
+			),
+			want: `unknown DHCP placeholder kind "dhcpv6"`,
+		},
+		{
+			name: "unknown kind in flow action",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				referringFlow,
+				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
+			),
+			want: `unknown DHCP placeholder kind "bogus"`,
+		},
+		{
+			name: "unknown kind in bucket action",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				fixedBucket,
+				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
+			),
+			want: `unknown DHCP placeholder kind "bogus"`,
+		},
+		{
+			name: "unknown WAN ID in flow match",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				`"priority": 100,`,
+				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6-pd:missing}"}],`,
+			),
+			want: `unknown WAN connection "missing"`,
+		},
+		{
+			name: "unknown WAN ID in bucket action",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				fixedBucket,
+				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:missing}->ip_src"}`,
+			),
+			want: `unknown WAN connection "missing"`,
+		},
+		{
+			name: "WAN without DHCPv4 in flow action",
+			document: replaceOnce(
+				t,
+				base,
+				referringFlow,
+				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"}`,
+			),
+			want: `does not use dhcpv4`,
+		},
+		{
+			name: "WAN without DHCPv6-PD in flow match",
+			document: replaceOnce(
+				t,
+				base,
+				`"priority": 100,`,
+				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6-pd:uplink-a}"}],`,
+			),
+			want: `does not use dhcpv6-pd`,
+		},
+		{
+			name: "WAN without DHCPv4 in bucket action",
+			document: replaceOnce(
+				t,
+				base,
+				fixedBucket,
+				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"}`,
+			),
+			want: `does not use dhcpv4`,
+		},
+		{
+			name: "malformed placeholder in flow action",
+			document: replaceOnce(
+				t,
+				withDHCP,
+				referringFlow,
+				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a->ip_src"}`,
+			),
+			want: `expected ${dhcpv4:connection-id} or ${dhcpv6-pd:connection-id}`,
+		},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				if _, err := networkload.LoadOVS(
+					writeDocument(t, test.document),
+					schema,
+				); err == nil || !strings.Contains(err.Error(), test.want) {
+					t.Errorf("LoadOVS error = %v, want %q", err, test.want)
+				}
+
+				if _, err := networkjson.Decode(test.document); err == nil ||
+					!strings.Contains(err.Error(), test.want) {
+					t.Errorf("Decode error = %v, want %q", err, test.want)
 				}
 			},
 		)

@@ -27,16 +27,44 @@ func TestOVSConnectionTranslation(t *testing.T) {
 		),
 	)
 	document = replaceOnce(t, document, `"enabled": true`, `"enabled": false`)
-	settings, err := networkload.LoadOVS(writeDocument(t, document), schema)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	if settings.OpenFlow.Flows[0].Connection != "uplink-a" ||
-		settings.OpenFlow.Groups[0].Buckets[0].Connection != "uplink-a" || len(
-		settings.OpenFlow.Mappings,
-	) != 0 {
-		t.Fatal("WAN without NPTv6 did not retain the configured entries")
+	for _, entryPoint := range []struct {
+		name string
+		err  func([]byte) error
+	}{
+		{
+			name: "LoadOVS",
+			err: func(raw []byte) error {
+				_, loadErr := networkload.LoadOVS(writeDocument(t, raw), schema)
+
+				return loadErr
+			},
+		},
+		{
+			name: "Decode",
+			err: func(raw []byte) error {
+				_, decodeErr := networkjson.Decode(raw)
+
+				return decodeErr
+			},
+		},
+	} {
+		flowOnly := replaceOnce(t, document, `"id": 7, "connection": "uplink-a"`, `"id": 7`)
+		if err := entryPoint.err(flowOnly); err == nil ||
+			!strings.Contains(err.Error(), `NPTv6 translation mapping "uplink-a"`) {
+			t.Fatalf("%s flow without NPTv6 error = %v", entryPoint.name, err)
+		}
+
+		bucketOnly := replaceOnce(
+			t,
+			document,
+			"\"priority\": 100,\n          \"connection\": \"uplink-a\",",
+			"\"priority\": 100,",
+		)
+		if err := entryPoint.err(bucketOnly); err == nil ||
+			!strings.Contains(err.Error(), `NPTv6 translation mapping "uplink-a"`) {
+			t.Fatalf("%s bucket without NPTv6 error = %v", entryPoint.name, err)
+		}
 	}
 
 	const policy = `"ietf-ip:ipv6":{"goodkind-mwan-steering:translation":{
@@ -48,7 +76,7 @@ func TestOVSConnectionTranslation(t *testing.T) {
 		`"goodkind-mwan-steering:wan":`,
 		policy+`"goodkind-mwan-steering:wan":`,
 	)
-	settings, err = networkload.LoadOVS(writeDocument(t, configured), schema)
+	settings, err := networkload.LoadOVS(writeDocument(t, configured), schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +99,7 @@ func TestOVSConnectionTranslation(t *testing.T) {
 
 	unknown := replaceOnce(
 		t,
-		document,
+		configured,
 		`"id": 7, "connection": "uplink-a"`,
 		`"id": 7, "connection": "wan0"`,
 	)
@@ -109,6 +137,37 @@ func TestOVSConnectionTranslation(t *testing.T) {
 	if err == nil ||
 		!strings.Contains(err.Error(), "delegated source cannot configure external-prefix") {
 		t.Fatalf("unexpected result for conflicting delegated and configured sources: %v", err)
+	}
+}
+
+func TestLoadOVSRejectsCollidingRuleCookies(t *testing.T) {
+	const schema = "../yangpub/schema"
+	base := readFile(t, "testdata/ovs-openflow.json")
+	colliding := replaceOnce(
+		t,
+		base,
+		`"flow": [`,
+		`"flow": [
+          {
+            "name": "wan-1f12547414d7f8ec",
+            "priority": 10,
+            "action": [{"id": 1, "name": "drop"}]
+          },
+          {
+            "name": "wan-4796b608b453eb1a",
+            "priority": 20,
+            "action": [{"id": 1, "name": "drop"}]
+          },`,
+	)
+
+	if _, err := networkload.LoadOVS(writeDocument(t, colliding), schema); err == nil ||
+		!strings.Contains(err.Error(), "cookie conflict") {
+		t.Fatalf("LoadOVS colliding cookies error = %v, want cookie conflict", err)
+	}
+
+	if _, err := networkjson.Decode(colliding); err == nil ||
+		!strings.Contains(err.Error(), "cookie conflict") {
+		t.Fatalf("Decode colliding cookies error = %v, want cookie conflict", err)
 	}
 }
 
