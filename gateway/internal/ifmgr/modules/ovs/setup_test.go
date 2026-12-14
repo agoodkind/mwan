@@ -100,7 +100,7 @@ func TestSetupWithOVS(t *testing.T) {
 				}
 			}
 			setOtherConfig()
-			if err := Setup(ctx, doca, nil); err != errUnidirectionalUDP {
+			if err := Setup(ctx, doca, nil); !errors.Is(err, errUnidirectionalUDP) {
 				t.Fatalf("unidirectional UDP offload returned %v", err)
 			}
 			root.OtherConfig = original

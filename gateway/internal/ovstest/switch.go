@@ -144,18 +144,25 @@ func (s *Switch) StartDatabase(t *testing.T) {
 	s.stopDB = startOVSTestDaemon(
 		t,
 		"ovsdb-server",
+		func(ctx context.Context) error {
+			output, err := exec.CommandContext(
+				ctx,
+				"ovs-vsctl",
+				"--retry",
+				ovsCommandWait,
+				"--db=unix:"+s.DatabaseSocket,
+				"--no-wait",
+				"init",
+			).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("ovs-vsctl init: %w: %s", err, output)
+			}
+
+			return nil
+		},
 		"--remote=punix:"+s.DatabaseSocket,
 		"--pidfile="+pidfile,
 		s.dbPath,
-	)
-	runCommand(
-		t,
-		"ovs-vsctl",
-		"--retry",
-		ovsCommandWait,
-		"--db=unix:"+s.DatabaseSocket,
-		"--no-wait",
-		"init",
 	)
 }
 
@@ -198,19 +205,29 @@ func (s *Switch) StartSwitch(t *testing.T) {
 	s.stopSwitch = startOVSTestDaemon(
 		t,
 		"ovs-vswitchd",
+		func(ctx context.Context) error {
+			if err := waitForControl(ctx, "ovs-vswitchd"); err != nil {
+				return err
+			}
+
+			output, err := exec.CommandContext(
+				ctx,
+				"ovs-vsctl",
+				ovsCommandWait,
+				"--db=unix:"+s.DatabaseSocket,
+				"wait-until",
+				"Open_vSwitch",
+				".",
+				"datapath_types!=[]",
+			).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("wait for OVS datapath types: %w: %s", err, output)
+			}
+
+			return nil
+		},
 		"--pidfile="+pidfile,
 		"unix:"+s.DatabaseSocket,
-	)
-	waitForControl(t, "ovs-vswitchd")
-	runCommand(
-		t,
-		"ovs-vsctl",
-		ovsCommandWait,
-		"--db=unix:"+s.DatabaseSocket,
-		"wait-until",
-		"Open_vSwitch",
-		".",
-		"datapath_types!=[]",
 	)
 }
 
@@ -327,13 +344,54 @@ func runCommand(t *testing.T, name string, args ...string) string {
 	return string(output)
 }
 
-func startOVSTestDaemon(t *testing.T, name string, args ...string) func() error {
+func startOVSTestDaemon(
+	t *testing.T,
+	name string,
+	ready func(context.Context) error,
+	args ...string,
+) func() error {
 	t.Helper()
 
 	cmd := exec.Command(name, args...)
 	cmd.Stdout, cmd.Stderr = t.Output(), t.Output()
-	if err := cmd.Start(); err != nil {
+	stop, err := startDaemonWithLimit(t.Context(), ovsReadyLimit, name, cmd, ready)
+	if err != nil {
 		t.Fatalf("start %s: %v", name, err)
+	}
+
+	return stop
+}
+
+func startDaemonWithLimit(
+	parent context.Context,
+	limit time.Duration,
+	name string,
+	cmd *exec.Cmd,
+	ready func(context.Context) error,
+) (func() error, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("launch %s: %w", name, err)
+	}
+
+	startupCtx, cancel := context.WithTimeout(parent, limit)
+	defer cancel()
+	readyErr := make(chan error, 1)
+	go func() {
+		readyErr <- ready(startupCtx)
+	}()
+
+	var err error
+	select {
+	case err = <-readyErr:
+	case <-startupCtx.Done():
+		err = startupCtx.Err()
+	}
+
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+
+		return nil, fmt.Errorf("ready check for %s: %w", name, err)
 	}
 
 	stopped := false
@@ -344,8 +402,8 @@ func startOVSTestDaemon(t *testing.T, name string, args ...string) func() error 
 		}
 
 		stopped = true
-		stopCtx, cancel := context.WithTimeout(context.Background(), ovsReadyLimit)
-		defer cancel()
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), ovsReadyLimit)
+		defer stopCancel()
 		stop := exec.CommandContext(
 			stopCtx,
 			"ovs-appctl",
@@ -354,26 +412,22 @@ func startOVSTestDaemon(t *testing.T, name string, args ...string) func() error 
 			name,
 			"exit",
 		)
-		if output, err := stop.CombinedOutput(); err != nil {
+		if output, stopErr := stop.CombinedOutput(); stopErr != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 
-			return fmt.Errorf("stop %s: %w: %s", name, err, output)
+			return fmt.Errorf("stop %s: %w: %s", name, stopErr, output)
 		}
 
-		if err := cmd.Wait(); err != nil {
-			return fmt.Errorf("wait for %s: %w", name, err)
+		if waitErr := cmd.Wait(); waitErr != nil {
+			return fmt.Errorf("wait for %s: %w", name, waitErr)
 		}
 
 		return nil
-	}
+	}, nil
 }
 
-func waitForControl(t *testing.T, control string) {
-	t.Helper()
-
-	deadline := time.NewTimer(ovsReadyLimit)
-	defer deadline.Stop()
+func waitForControl(ctx context.Context, control string) error {
 	poll := time.NewTicker(ovsReadyPoll)
 	defer poll.Stop()
 
@@ -382,7 +436,7 @@ func waitForControl(t *testing.T, control string) {
 
 	for {
 		output, err := exec.CommandContext(
-			t.Context(),
+			ctx,
 			"ovs-appctl",
 			ovsCommandWait,
 			"-t",
@@ -390,19 +444,20 @@ func waitForControl(t *testing.T, control string) {
 			"version",
 		).CombinedOutput()
 		if err == nil {
-			return
+			return nil
 		}
 
 		lastOutput = string(output)
 		lastErr = err
 
 		select {
-		case <-deadline.C:
-			t.Fatalf(
-				"ovs-vswitchd control socket %s did not respond: %v: %s",
+		case <-ctx.Done():
+			return fmt.Errorf(
+				"ovs-vswitchd control socket %s did not respond: %w (%v: %s)",
 				control,
+				ctx.Err(),
 				lastErr,
-				fmt.Sprint(lastOutput),
+				lastOutput,
 			)
 		case <-poll.C:
 		}

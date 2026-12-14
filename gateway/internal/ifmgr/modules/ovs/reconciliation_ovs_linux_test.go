@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -616,8 +617,11 @@ func TestSetupFailsFastOnUnappliedPortMTU(t *testing.T) {
 			ovstest.Run(
 				t,
 				func(t *testing.T, sw *ovstest.Switch) {
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+
 					settings := reconciliationBridge(t, sw, "br-vxlan-mtu")
-					settings.TimeoutMillis = 5000
+					settings.TimeoutMillis = 60000
 					settings.Ports = []ovsconfig.Port{
 						{
 							Name: "vx-mtu",
@@ -630,14 +634,31 @@ func TestSetupFailsFastOnUnappliedPortMTU(t *testing.T) {
 						},
 					}
 
-					started := time.Now()
-					err := Setup(t.Context(), settings, nil)
-					elapsed := time.Since(started)
-					if !errors.Is(err, errInterfaceMTU) {
-						t.Fatalf("Setup error = %v, want errInterfaceMTU", err)
+					beforeCfg, err := strconv.Atoi(readOVSNextCfg(t, ctx, sw.DatabaseSocket))
+					if err != nil {
+						t.Fatal(err)
 					}
-					if elapsed >= 3*time.Second {
-						t.Fatalf("Setup took %s to fail on unapplied vxlan MTU, want < 3s", elapsed)
+
+					err = Setup(ctx, settings, nil)
+					if !errors.Is(err, errInterfaceMTU) ||
+						errors.Is(err, context.DeadlineExceeded) ||
+						errors.Is(err, os.ErrDeadlineExceeded) {
+						t.Fatalf("Setup error = %v, want non-deadline errInterfaceMTU", err)
+					}
+
+					afterCfg, err := strconv.Atoi(readOVSNextCfg(t, ctx, sw.DatabaseSocket))
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					// Expect create transaction (+1), two MTU barrier rounds (+2), and created-bridge removal (+1).
+					if afterCfg-beforeCfg < 3 {
+						t.Fatalf(
+							"next_cfg advanced by %d (%d -> %d), want at least 3 for barrier checks",
+							afterCfg-beforeCfg,
+							beforeCfg,
+							afterCfg,
+						)
 					}
 				},
 			)
@@ -650,27 +671,47 @@ func TestSetupFailsFastOnUnappliedPortMTU(t *testing.T) {
 			ovstest.Run(
 				t,
 				func(t *testing.T, sw *ovstest.Switch) {
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+
 					settings := reconciliationBridge(t, sw, "br-bad-mtu")
-					settings.TimeoutMillis = 5000
+					settings.TimeoutMillis = 60000
 					settings.Ports = []ovsconfig.Port{
 						{Name: "wan-bad", Type: "internal", MTU: new(1500)},
 					}
-					if err := Setup(t.Context(), settings, nil); err != nil {
+					if err := Setup(ctx, settings, nil); err != nil {
+						t.Fatal(err)
+					}
+
+					beforeCfg, err := strconv.Atoi(readOVSNextCfg(t, ctx, sw.DatabaseSocket))
+					if err != nil {
 						t.Fatal(err)
 					}
 
 					settings.Ports[0].MTU = new(999999)
-					started := time.Now()
-					err := Setup(t.Context(), settings, nil)
-					elapsed := time.Since(started)
-					if !errors.Is(err, errInterfaceMTU) {
-						t.Fatalf("Setup error = %v, want errInterfaceMTU", err)
-					}
-					if elapsed >= 3*time.Second {
-						t.Fatalf("Setup took %s to fail on invalid kernel MTU, want < 3s", elapsed)
+					err = Setup(ctx, settings, nil)
+					if !errors.Is(err, errInterfaceMTU) ||
+						errors.Is(err, context.DeadlineExceeded) ||
+						errors.Is(err, os.ErrDeadlineExceeded) {
+						t.Fatalf("Setup error = %v, want non-deadline errInterfaceMTU", err)
 					}
 
-					port := readTestInterface(t, t.Context(), settings, "wan-bad")
+					afterCfg, err := strconv.Atoi(readOVSNextCfg(t, ctx, sw.DatabaseSocket))
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					// Expect update (+1), two MTU barrier rounds (+2), and rollback (+1).
+					if afterCfg-beforeCfg < 4 {
+						t.Fatalf(
+							"next_cfg advanced by %d (%d -> %d), want at least 4 for barrier checks and rollback",
+							afterCfg-beforeCfg,
+							beforeCfg,
+							afterCfg,
+						)
+					}
+
+					port := readTestInterface(t, ctx, settings, "wan-bad")
 					if port.MTURequest == nil || *port.MTURequest != 1500 {
 						t.Fatalf(
 							"wan-bad MTURequest after rollback = %v, want 1500",
