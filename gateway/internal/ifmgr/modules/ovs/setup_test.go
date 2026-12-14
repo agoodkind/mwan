@@ -10,14 +10,66 @@ package ovs
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/ovstest"
 )
 
+func TestInterfaceMonitorIgnoresStatistics(t *testing.T) {
+	ovstest.Run(
+		t,
+		func(t *testing.T, ovs *ovstest.Switch) {
+			ctx := t.Context()
+			// Keep ovs-vswitchd from writing its own statistics during the transaction.
+			ovs.StopSwitch(t)
+
+			vsctl := func(args ...string) {
+				t.Helper()
+
+				cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				args = append(
+					[]string{"--db=unix:" + ovs.DatabaseSocket, "--timeout=5", "--no-wait"},
+					args...,
+				)
+				out, err := exec.CommandContext(cmdCtx, "ovs-vsctl", args...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("ovs-vsctl %v: %v: %s", args, err, out)
+				}
+			}
+
+			const name = "br-monitor"
+
+			vsctl("add-br", name)
+
+			db, err := connect(ctx, ovs.DatabaseSocket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+
+			vsctl("set", "Interface", name, "mtu_request=1600", "statistics:rx_packets=42")
+			// Wait for the client to process updates that preceded the echo reply.
+			if err := db.Echo(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			device := interfaceRow{Name: name}
+			if err := db.Get(ctx, &device); err != nil {
+				t.Fatal(err)
+			}
+
+			if device.MTURequest == nil || *device.MTURequest != 1600 {
+				t.Fatalf("the monitor lost the MTU update alongside the statistics: %+v", device)
+			}
+		},
+	)
+}
 func TestSetupWithOVS(t *testing.T) {
 	ovstest.Run(
 		t,

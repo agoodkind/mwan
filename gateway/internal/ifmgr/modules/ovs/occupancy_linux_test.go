@@ -212,3 +212,116 @@ func TestTranslationWatch(t *testing.T) {
 		},
 	)
 }
+
+func TestLearnedFlowTimeoutDuringRead(t *testing.T) {
+	ovstest.Run(t, testLearnedFlowTimeoutDuringRead)
+}
+
+func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
+	ctx := t.Context()
+	settings := reconciliationBridge(t, sw, "br-learn")
+	settings.OpenFlow.Flows = []ovsconfig.Flow{
+		{
+			Name:       "forward",
+			Connection: "isp",
+			Priority:   100,
+			Match:      []ovsconfig.Match{{Field: "ipv6"}},
+		},
+	}
+	settings.OpenFlow.Mappings = map[string]config.NPTv6Translation{
+		"isp": {
+			InternalPrefix: netip.MustParsePrefix("fd00:12:34::/48"),
+			ExternalSource: config.PrefixDelegated,
+		},
+	}
+	if err := Setup(ctx, settings, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	watch := startTableWatch(t, settings)
+	if err := setupWithInstaller(ctx, settings, nil, false, watch.install); err != nil {
+		t.Fatal(err)
+	}
+
+	runReconciliationOFCTL(
+		t,
+		settings,
+		"add-flow",
+		"cookie=0x7b,table=0,priority=50,eth_type=0x88b5,actions=learn(table=2,hard_timeout=1,priority=100,NXM_OF_ETH_SRC[]=NXM_OF_ETH_SRC[],output:NXM_OF_IN_PORT[])",
+	)
+	frame := "02000000000202000000000188b5" + strings.Repeat("00", 46)
+	packet := "in_port=LOCAL,packet=" + frame + ",actions=resubmit(,0)"
+	runReconciliationOFCTL(t, settings, "packet-out", packet)
+
+	learned := runReconciliationOFCTL(t, settings, "dump-flows", "table=2")
+	if !strings.Contains(learned, "priority=100") {
+		t.Fatalf("learned flow absent from table 2: %s", learned)
+	}
+
+	addedDeadline := time.Now().Add(5 * time.Second)
+	for {
+		state, err := watch.checkpoint(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if state.tables[2] == 1 {
+			break
+		}
+
+		if time.Now().After(addedDeadline) {
+			t.Fatalf("table watch did not observe learned flow in table 2: %+v", state)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	err := withSwitch(
+		ctx,
+		settings.OpenFlow.Socket,
+		watch.bridge,
+		func(conn net.Conn, installed *installedEntries) error {
+			installed.watch = watch
+			reader := &changeDuringRead{
+				Conn: conn,
+				change: func() {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						flows := runReconciliationOFCTL(t, settings, "dump-flows", "table=2")
+						if !strings.Contains(flows, "priority=100") {
+							if _, err := watch.checkpoint(ctx); err != nil {
+								t.Fatalf("checkpoint after learned flow timeout: %v", err)
+							}
+
+							return
+						}
+
+						time.Sleep(50 * time.Millisecond)
+					}
+
+					t.Fatal("learned flow in table 2 did not expire before deadline")
+				},
+			}
+			if err := installed.readTranslationFlows(
+				ctx,
+				reader,
+				settings.OpenFlow.Flows,
+			); err != nil {
+				return err
+			}
+
+			if installed.references[2] == 0 {
+				t.Fatalf("table 2 lost reservation after learned flow timeout")
+			}
+
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("readTranslationFlows returned %v after learned flow timeout", err)
+	}
+
+	if err := setupWithInstaller(ctx, settings, nil, false, watch.install); err != nil {
+		t.Fatalf("Setup failed after learned flow timeout: %v", err)
+	}
+}

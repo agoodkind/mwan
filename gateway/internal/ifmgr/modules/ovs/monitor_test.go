@@ -50,6 +50,66 @@ func TestTableWatchRejectsPausedStream(t *testing.T) {
 	}
 }
 
+func TestTableWatchForeignFlowRemovals(t *testing.T) {
+	makeRecord := func(event uint16, reason byte, cookie uint64) []byte {
+		record := make([]byte, flowUpdateLength)
+		binary.BigEndian.PutUint16(record[0:], flowUpdateLength)
+		binary.BigEndian.PutUint16(record[flowUpdateEvent:], event)
+		record[flowUpdateTable] = 2
+		record[flowUpdateReason] = reason
+		binary.BigEndian.PutUint64(record[flowUpdateCookie:], cookie)
+
+		return record
+	}
+
+	for _, reason := range []byte{
+		flowRemovedIdleTimeout,
+		flowRemovedHardTimeout,
+		flowRemovedEviction,
+	} {
+		watch := &tableWatch{}
+		watch.seed(0, [256]byte{2: 1})
+		if err := watch.change(makeRecord(openflow15.FME_REMOVED, reason, 0x7b)); err != nil {
+			t.Fatalf("reason %d returned %v", reason, err)
+		}
+
+		if !watch.state.verified || watch.state.generation != 0 || watch.state.tables[2] != 1 {
+			t.Fatalf("reason %d invalidated watch: %+v", reason, watch.state)
+		}
+	}
+
+	const (
+		flowRemovedDelete      = 2
+		flowRemovedGroupDelete = 3
+		flowRemovedMeterDelete = 4
+	)
+
+	for _, reason := range []byte{
+		flowRemovedDelete,
+		flowRemovedGroupDelete,
+		flowRemovedMeterDelete,
+	} {
+		watch := &tableWatch{}
+		watch.seed(0, [256]byte{2: 1})
+		if err := watch.change(makeRecord(openflow15.FME_REMOVED, reason, 0x7b)); err != nil {
+			t.Fatalf("delete reason %d returned %v", reason, err)
+		}
+
+		if watch.state.verified || watch.state.generation != 1 {
+			t.Fatalf("delete reason %d did not invalidate watch: %+v", reason, watch.state)
+		}
+	}
+
+	watch := &tableWatch{}
+	watch.seed(0, [256]byte{2: 1})
+	if err := watch.change(makeRecord(openflow15.FME_ABBREV, 0, 0x7b)); !errors.Is(
+		err,
+		errFlowDescription,
+	) {
+		t.Fatalf("abbreviated event returned %v, want %v", err, errFlowDescription)
+	}
+}
+
 func TestSwitchMonitorApplyAndReplacement(t *testing.T) {
 	synctest.Test(t, checkSwitchMonitor)
 }

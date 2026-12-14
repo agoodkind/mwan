@@ -23,8 +23,13 @@ const (
 	flowUpdateLength   = 24
 	flowUpdateEvent    = 2
 	flowUpdateTable    = 4
+	flowUpdateReason   = 5
 	flowUpdatePriority = 10
 	flowUpdateCookie   = 16
+
+	flowRemovedIdleTimeout = 0
+	flowRemovedHardTimeout = 1
+	flowRemovedEviction    = 5
 )
 
 // A new reservation or a broken event sequence during the managed read

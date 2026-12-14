@@ -135,6 +135,13 @@ func (watch *tableWatch) change(record []byte) error {
 		return nil
 	}
 
+	if event == openflow15.FME_REMOVED && len(record) > flowUpdateReason {
+		switch record[flowUpdateReason] {
+		case flowRemovedIdleTimeout, flowRemovedHardTimeout, flowRemovedEviction:
+			return nil
+		}
+	}
+
 	if event != openflow15.FME_ADDED {
 		watch.invalidate()
 
