@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nx-match.h"
+#include "openvswitch/dynamic-string.h"
 #include "openvswitch/meta-flow.h"
 #include "openvswitch/ofp-actions.h"
 #include "openvswitch/ofp-flow.h"
@@ -217,24 +218,43 @@ static bool execute_bucket_actions(struct ofpbuf *ordered, const struct ofpbuf *
     return ordered->size == actions->size;
 }
 
-static char *check_bucket_actions(const struct ofpbuf *actions) {
+static char *check_bucket_actions(const struct ofpbuf *actions,
+                                  const struct ofputil_port_map *ports) {
     struct ofpbuf ordered;
     ofpbuf_init(&ordered, actions->size);
     bool all_retained = execute_bucket_actions(&ordered, actions);
+    char *error = NULL;
+    if (!all_retained) {
+        error = xstrdup("OVS bucket action set omits configured actions");
+    } else if (!ofpacts_equal(ordered.data, ordered.size, actions->data, actions->size)) {
+        struct ds formatted = DS_EMPTY_INITIALIZER;
+        struct ofpact_format_params fp = {
+            .port_map = ports,
+            .s = &formatted,
+        };
+        ofpacts_format(ordered.data, ordered.size, &fp);
+        error = xasprintf("OVS bucket action set runs actions in order %s", ds_cstr(&formatted));
+        ds_destroy(&formatted);
+    }
     ofpbuf_uninit(&ordered);
-    return all_retained ? NULL : xstrdup("OVS bucket action set omits configured actions");
+    return error;
 }
 
-static char *map_groups(struct ofpbuf *actions, uint32_t group_namespace,
-                        uint32_t max_group_id) {
-    struct ofpact_group *group;
+static char *check_group_ids(const struct ofpbuf *actions, uint32_t max_group_id) {
+    const struct ofpact_group *group;
     OFPACT_FOR_EACH_TYPE_FLATTENED(group, GROUP, actions->data, actions->size) {
         if (!group->group_id || group->group_id > max_group_id) {
             return xstrdup("group action requires a configured logical group ID");
         }
-        group->group_id |= group_namespace;
     }
     return NULL;
+}
+
+static void namespace_groups(struct ofpbuf *actions, uint32_t group_namespace) {
+    struct ofpact_group *group;
+    OFPACT_FOR_EACH_TYPE_FLATTENED(group, GROUP, actions->data, actions->size) {
+        group->group_id |= group_namespace;
+    }
 }
 
 struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
@@ -257,10 +277,13 @@ struct mwan_wire mwan_parse(const mwan_ports *ports, int kind, const char *text,
             error = ofpacts_parse_actions(text, &params);
         }
         if (!error) {
-            error = map_groups(&actions, group_namespace, max_group_id);
+            error = check_group_ids(&actions, max_group_id);
         }
         if (!error && kind != 1) {
-            error = check_bucket_actions(&actions);
+            error = check_bucket_actions(&actions, (const struct ofputil_port_map *)ports);
+        }
+        if (!error) {
+            namespace_groups(&actions, group_namespace);
         }
         if (!error && (protocols & OFPUTIL_P_OF15_OXM)) {
             if (kind == 1) {
