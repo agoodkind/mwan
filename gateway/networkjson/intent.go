@@ -17,6 +17,8 @@ import (
 	"goodkind.io/mwan/gateway/internal/networkd"
 )
 
+const ethernetLinkType = "iana-if-type:ethernetCsmacd"
+
 func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Connection, error) {
 	connection := interfaceintent.Connection{
 		ID:         id,
@@ -48,6 +50,16 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 		}
 
 		connection.Link = link
+	} else if owner == interfaceintent.OwnerMWAN && entry.Type != ethernetLinkType {
+		connection.Link = &interfaceintent.Link{
+			Kind:            interfaceintent.KindNamed,
+			Match:           interfaceintent.Match{Driver: "", HardwareAddress: ""},
+			HardwareAddress: "",
+			MTU:             nil,
+			VLAN:            nil,
+			BridgeMaster:    "",
+			Tunnel:          nil,
+		}
 	}
 
 	if entry.IPv4 != nil {
@@ -154,7 +166,7 @@ func validateMWANOwner(entry ifaceEntry) error {
 		return fmt.Errorf("interface %s: mwan owner requires connection-id", entry.Name)
 	}
 
-	if entry.Link == nil {
+	if entry.Link == nil && entry.Type == ethernetLinkType {
 		return fmt.Errorf("interface %s: mwan owner requires a link", entry.Name)
 	}
 
@@ -569,6 +581,14 @@ func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 
 		link.Kind = interfaceintent.KindVLAN
 		link.VLAN = &interfaceintent.VLAN{Parent: wire.VLAN.Parent, ID: *wire.VLAN.ID}
+	}
+
+	if entry.Owner == string(interfaceintent.OwnerMWAN) &&
+		link.Kind == interfaceintent.KindPhysical &&
+		entry.Type != ethernetLinkType &&
+		identities == 0 {
+		link.Kind = interfaceintent.KindNamed
+		return link, nil
 	}
 
 	if entry.LinkFiles == linkFilesRendered || entry.Owner == string(interfaceintent.OwnerMWAN) {

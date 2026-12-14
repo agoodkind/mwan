@@ -10,9 +10,20 @@ import (
 	"slices"
 	"time"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/netif"
+)
+
+var (
+	interfaceByName = net.InterfaceByName
+	linkAddrList    = func(index int, family int) ([]netlink.Addr, error) {
+		var link netlink.Dummy
+		link.Index = index
+
+		return netlink.AddrList(&link, family)
+	}
 )
 
 const (
@@ -126,7 +137,7 @@ func (m *Module) stopLocked(ctx context.Context, log *slog.Logger, entry *manage
 }
 
 func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (string, error) {
-	link, err := net.InterfaceByName(cfg.Iface)
+	link, err := interfaceByName(cfg.Iface)
 	if err != nil {
 		log.DebugContext(
 			ctx,
@@ -138,6 +149,18 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 		)
 
 		return "", nil
+	}
+
+	if link.Flags&net.FlagUp == 0 {
+		log.DebugContext(ctx, "bgp_sessions: session interface down", "iface", cfg.Iface)
+		return "", nil
+	}
+
+	if cfg.Config.LocalAddress.IsValid() {
+		ready, err := localAddressReady(ctx, log, cfg.Iface, link.Index, cfg.Config.LocalAddress)
+		if err != nil || !ready {
+			return "", err
+		}
 	}
 
 	if cfg.EndpointDest == "" {
@@ -171,6 +194,61 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 	}
 
 	return "", nil
+}
+
+func localAddressReady(
+	ctx context.Context,
+	log *slog.Logger,
+	iface string,
+	index int,
+	want netip.Addr,
+) (bool, error) {
+	family := unix.AF_INET6
+	if want.Is4() {
+		family = unix.AF_INET
+	}
+
+	addrs, err := linkAddrList(index, family)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"bgp_sessions: session address read failed",
+			"iface",
+			iface,
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("read addresses on %s: %w", iface, err)
+	}
+
+	target := want.Unmap()
+
+	for _, addr := range addrs {
+		if addr.IP == nil || addr.Flags&unix.IFA_F_TENTATIVE != 0 {
+			continue
+		}
+
+		assigned, ok := netip.AddrFromSlice(addr.IP)
+		if !ok {
+			continue
+		}
+
+		if assigned.Unmap() == target {
+			return true, nil
+		}
+	}
+
+	log.DebugContext(
+		ctx,
+		"bgp_sessions: session local address not ready",
+		"iface",
+		iface,
+		"local_address",
+		target.String(),
+	)
+
+	return false, nil
 }
 
 // The address module installs configured routes with the protocol number of

@@ -116,7 +116,7 @@ func validateConnection(connection interfaceintent.Connection) error {
 		)
 	}
 
-	if err := validateVLAN(connection.Name, connection.Link); err != nil {
+	if err := validateLink(connection.Name, connection.Link); err != nil {
 		return err
 	}
 
@@ -258,6 +258,21 @@ func validateMWANStaticFamily(
 	}
 
 	return nil
+}
+
+func validateLink(name string, link *interfaceintent.Link) error {
+	if link == nil {
+		return nil
+	}
+
+	switch link.Kind {
+	case "", interfaceintent.KindPhysical, interfaceintent.KindVLAN,
+		interfaceintent.KindBridge, interfaceintent.KindTunnel, interfaceintent.KindNamed:
+	default:
+		return invalid(fmt.Sprintf("interface %s has invalid link kind %q", name, link.Kind))
+	}
+
+	return validateVLAN(name, link)
 }
 
 func validateVLAN(name string, link *interfaceintent.Link) error {

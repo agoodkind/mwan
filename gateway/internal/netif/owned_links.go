@@ -183,6 +183,18 @@ func isAliasForConnection(alias string, id string) bool {
 	return alias == base || strings.HasPrefix(alias, base+":")
 }
 
+func isOtherOwnedAlias(alias string, id string) bool {
+	if !strings.HasPrefix(alias, ownedAliasPrefix) {
+		return false
+	}
+
+	if id == "" {
+		return true
+	}
+
+	return !isAliasForConnection(alias, id)
+}
+
 type ownedLinkPass struct {
 	log      *slog.Logger
 	prepare  OwnedLinkPreparer
@@ -295,9 +307,15 @@ func (r *OwnedLinkReconciler) reconcileOne(
 	var link netlink.Link
 	var created bool
 	var err error
-	if connection.Link.Kind == interfaceintent.KindPhysical || connection.Link.Kind == "" {
+
+	switch connection.Link.Kind {
+	case interfaceintent.KindPhysical, "":
 		link, err = physicalLink(connection)
-	} else {
+	case interfaceintent.KindNamed:
+		err = resolveNamedLink(connection, &link)
+	case interfaceintent.KindVLAN, interfaceintent.KindBridge, interfaceintent.KindTunnel:
+		link, created, err = r.convergedVirtualLink(connection, parent, underlay)
+	default:
 		link, created, err = r.convergedVirtualLink(connection, parent, underlay)
 	}
 
@@ -534,6 +552,50 @@ func physicalLink(connection interfaceintent.Connection) (netlink.Link, error) {
 	}
 
 	return found, nil
+}
+
+var errNamedLinkAlias = errors.New("named link has owned alias for another connection")
+
+func resolveNamedLink(connection interfaceintent.Connection, out *netlink.Link) error {
+	link, err := netlink.LinkByName(connection.Name)
+	if IsLinkNotFound(err) {
+		*out = nil
+
+		return nil
+	}
+
+	if err != nil {
+		slog.Warn(
+			"named link lookup failed",
+			"connection_id",
+			connection.ID.String(),
+			"link",
+			connection.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("lookup named link %s: %w", connection.Name, err)
+	}
+
+	attrs := link.Attrs()
+	if attrs != nil && isOtherOwnedAlias(attrs.Alias, connection.ID.String()) {
+		slog.Warn(
+			"named link has alias for another connection",
+			"connection_id",
+			connection.ID.String(),
+			"link",
+			connection.Name,
+			"alias",
+			attrs.Alias,
+		)
+
+		return fmt.Errorf("%w: %s (%q)", errNamedLinkAlias, connection.Name, attrs.Alias)
+	}
+
+	*out = link
+
+	return nil
 }
 
 func linkMAC(link netlink.Link) string {
