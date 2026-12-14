@@ -11,7 +11,13 @@ import (
 )
 
 func localPort(name string) ovsconfig.Port {
-	return ovsconfig.Port{Name: name, Type: "internal", OFPortRequest: nil, MTU: nil, Options: nil}
+	return ovsconfig.Port{
+		Name:          name,
+		Type:          internalPortType,
+		OFPortRequest: nil,
+		MTU:           nil,
+		Options:       nil,
+	}
 }
 
 func (device *interfaceRow) verifyPortNumber(port ovsconfig.Port) error {
@@ -100,6 +106,7 @@ func portNumberChecks(
 	bridge bridgeRow,
 	current map[string]portRow,
 	ports []ovsconfig.Port,
+	restoring bool,
 ) ([]ovsdb.Operation, error) {
 	owners := make(map[int]string)
 	requested := make(map[string]ovsconfig.Port)
@@ -169,13 +176,15 @@ func portNumberChecks(
 			return nil, fmt.Errorf("read OpenFlow port %q: %w", row.Name, client.ErrNotFound)
 		}
 
-		if err := device.verifyPortNumber(requested[row.Name]); err != nil {
-			return nil, err
-		}
-
-		for _, number := range []*int{device.OpenFlow, device.OFPortRequest} {
-			if err := reserveNumber(owners, row.Name, number); err != nil {
+		if !restoring {
+			if err := device.verifyPortNumber(requested[row.Name]); err != nil {
 				return nil, err
+			}
+
+			for _, number := range []*int{device.OpenFlow, device.OFPortRequest} {
+				if err := reserveNumber(owners, row.Name, number); err != nil {
+					return nil, err
+				}
 			}
 		}
 

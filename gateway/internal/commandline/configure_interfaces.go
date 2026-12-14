@@ -280,7 +280,7 @@ func documentReload(
 			func() error {
 				var applyErr error
 				rejected, applyErr = writeInterfaceConfig(ctx, logger, loaded)
-				if applyErr == nil && role == ifMgrWANRole {
+				if applyErr == nil && role == ifMgrWANRole && !daemon.ModuleRunning("firewall") {
 					applyErr = bootstrapWANFirewall(ctx, flags.NetworkPath)
 				}
 

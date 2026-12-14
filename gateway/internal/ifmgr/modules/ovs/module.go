@@ -65,22 +65,28 @@ func (Loader) EqualSettings(other ifmgr.ModuleConfig) bool {
 type module struct {
 	ifmgr.BaseModule
 
-	load          Loader
-	setup         func(context.Context, ovsconfig.Config, map[string]wanstate.MemberHealth, bool) error
-	clock         clock.Clock
-	lastError     error
-	bridge        string
-	lastAlertKey  string
-	monitor       *switchMonitor
-	after         func(time.Duration) <-chan time.Time
-	listen        func(monitorTarget, context.Context, func()) error
-	rolledBack    *ovsconfig.Config
-	rolledBackErr error
-	backoffConfig *ovsconfig.Config
-	backoffPorts  []ovsconfig.Port
-	backoffErr    error
-	backoffWait   time.Duration
-	backoffUntil  time.Time
+	load  Loader
+	setup func(
+		context.Context,
+		ovsconfig.Config,
+		map[string]wanstate.MemberHealth,
+		bool,
+	) error
+	clock               clock.Clock
+	lastError           error
+	bridge              string
+	lastAlertKey        string
+	monitor             *switchMonitor
+	after               func(time.Duration) <-chan time.Time
+	listen              func(monitorTarget, context.Context, func()) error
+	rolledBack          *ovsconfig.Config
+	rolledBackErr       error
+	backoffConfig       *ovsconfig.Config
+	backoffPorts        []ovsconfig.Port
+	backoffBridgeAbsent bool
+	backoffErr          error
+	backoffWait         time.Duration
+	backoffUntil        time.Time
 }
 
 func newModule(settings ifmgr.ModuleConfig) (*module, error) {
@@ -98,23 +104,24 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	}
 
 	return &module{
-		BaseModule:    ifmgr.NewBaseModule(moduleName),
-		load:          load,
-		setup:         setupMode,
-		clock:         clock.Real{},
-		lastError:     nil,
-		bridge:        "",
-		lastAlertKey:  "",
-		monitor:       nil,
-		after:         time.After,
-		listen:        monitorTarget.listen,
-		rolledBack:    nil,
-		rolledBackErr: nil,
-		backoffConfig: nil,
-		backoffPorts:  nil,
-		backoffErr:    nil,
-		backoffWait:   0,
-		backoffUntil:  time.Time{},
+		BaseModule:          ifmgr.NewBaseModule(moduleName),
+		load:                load,
+		setup:               setupMode,
+		clock:               clock.Real{},
+		lastError:           nil,
+		bridge:              "",
+		lastAlertKey:        "",
+		monitor:             nil,
+		after:               time.After,
+		listen:              monitorTarget.listen,
+		rolledBack:          nil,
+		rolledBackErr:       nil,
+		backoffConfig:       nil,
+		backoffPorts:        nil,
+		backoffBridgeAbsent: false,
+		backoffErr:          nil,
+		backoffWait:         0,
+		backoffUntil:        time.Time{},
 	}, nil
 }
 
@@ -327,6 +334,7 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 func (m *module) clearPortBackoffLocked() {
 	m.backoffConfig = nil
 	m.backoffPorts = nil
+	m.backoffBridgeAbsent = false
 	m.backoffErr = nil
 	m.backoffWait = 0
 	m.backoffUntil = time.Time{}
@@ -335,6 +343,7 @@ func (m *module) clearPortBackoffLocked() {
 func (m *module) recordPortBackoffLocked(
 	raw ovsconfig.Config,
 	ports []ovsconfig.Port,
+	bridgeAbsent bool,
 	err error,
 	now time.Time,
 ) {
@@ -353,6 +362,7 @@ func (m *module) recordPortBackoffLocked(
 
 	m.backoffConfig = &raw
 	m.backoffPorts = cloneOVSPorts(ports)
+	m.backoffBridgeAbsent = bridgeAbsent
 	m.backoffErr = err
 	m.backoffWait = wait
 	m.backoffUntil = now.Add(wait)
@@ -380,9 +390,10 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 	if m.backoffConfig != nil && now.Before(m.backoffUntil) {
 		cached := m.backoffErr
 		activePorts := cloneOVSPorts(m.backoffPorts)
+		bridgeAbsent := m.backoffBridgeAbsent
 		m.Unlock()
 
-		if settings.OpenFlow == nil {
+		if bridgeAbsent || settings.OpenFlow == nil {
 			return cached
 		}
 
@@ -428,7 +439,7 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 
 	if backoff, ok := errors.AsType[*portBackoffError](err); ok {
 		m.Lock()
-		m.recordPortBackoffLocked(raw, backoff.ports, err, m.clock.Now())
+		m.recordPortBackoffLocked(raw, backoff.ports, backoff.bridgeAbsent, err, m.clock.Now())
 		m.Unlock()
 	}
 

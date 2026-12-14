@@ -52,8 +52,9 @@ func (e *portRollbackError) Error() string { return e.err.Error() }
 func (e *portRollbackError) Unwrap() error { return e.err }
 
 type portBackoffError struct {
-	err   error
-	ports []ovsconfig.Port
+	err          error
+	ports        []ovsconfig.Port
+	bridgeAbsent bool
 }
 
 func (e *portBackoffError) Error() string { return e.err.Error() }
@@ -111,7 +112,11 @@ func rollbackAfterStepError(
 		return &portRollbackError{err: err}
 	}
 
-	return &portBackoffError{err: err, ports: snapshotOwnedPorts(bridge, snapshot.ports)}
+	return &portBackoffError{
+		err:          err,
+		ports:        snapshotOwnedPorts(bridge, snapshot.ports),
+		bridgeAbsent: snapshot.createdBridge,
+	}
 }
 
 func runSetupSteps(
@@ -134,7 +139,7 @@ func runSetupSteps(
 		return err
 	}
 
-	if hasOpenFlow && snapshot != nil && driver.preflight != nil {
+	if hasOpenFlow && snapshot != nil && !snapshot.createdBridge && driver.preflight != nil {
 		if err := driver.preflight(snapshot); err != nil {
 			return err
 		}

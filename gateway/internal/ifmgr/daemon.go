@@ -336,6 +336,17 @@ func (d *Daemon) ForwardingReadiness() forwardingready.State {
 	return d.forwardingState
 }
 
+// ModuleRunning reports whether the named module initialized and runs in this
+// daemon.
+func (d *Daemon) ModuleRunning(name string) bool {
+	return slices.ContainsFunc(
+		d.modules,
+		func(module Module) bool {
+			return module.Name() == name
+		},
+	)
+}
+
 func (d *Daemon) configureModules(
 	ctx context.Context,
 	settings ModuleConfigSet,

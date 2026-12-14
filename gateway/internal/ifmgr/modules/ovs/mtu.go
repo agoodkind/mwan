@@ -14,13 +14,19 @@ import (
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
+	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
 
+const maxAssignableOFPort = 65279
+
 type portSnapshot struct {
-	bridge  bridgeRow
-	ports   []ovsconfig.Port
-	changed bool
+	bridge            bridgeRow
+	ports             []ovsconfig.Port
+	liveMTU           map[string]*int
+	origOFPortRequest map[string]*int
+	createdBridge     bool
+	changed           bool
 }
 
 func snapshotBridgePorts(
@@ -32,7 +38,14 @@ func snapshotBridgePorts(
 	bridge.Name = config.Bridge
 	err := database.Get(ctx, &bridge)
 	if errors.Is(err, client.ErrNotFound) {
-		return nil, nil
+		return &portSnapshot{
+			bridge:            bridge,
+			ports:             nil,
+			liveMTU:           nil,
+			origOFPortRequest: nil,
+			createdBridge:     true,
+			changed:           true,
+		}, nil
 	}
 
 	if err != nil {
@@ -59,6 +72,10 @@ func snapshotBridgePorts(
 	}
 
 	prior := make([]ovsconfig.Port, 0, len(bridge.Ports))
+
+	liveMTU := make(map[string]*int, len(bridge.Ports))
+
+	origOFPortRequest := make(map[string]*int, len(bridge.Ports))
 	for _, portID := range bridge.Ports {
 		row := byUUID[portID]
 		var device interfaceRow
@@ -76,14 +93,21 @@ func snapshotBridgePorts(
 			return nil, fmt.Errorf("read current port %q: %w", row.Name, err)
 		}
 
+		liveMTU[row.Name] = cloneOptionalInt(device.MTU)
+		origOFPortRequest[row.Name] = cloneOptionalInt(device.OFPortRequest)
 		prior = append(
 			prior,
 			ovsconfig.Port{
-				Name:          row.Name,
-				Type:          device.Type,
-				OFPortRequest: livePortRequest(device.OpenFlow),
-				MTU:           cloneOptionalInt(device.MTURequest),
-				Options:       portOptions(device.Options),
+				Name: row.Name,
+				Type: device.Type,
+				OFPortRequest: livePortRequest(
+					row.Name,
+					config.Bridge,
+					device.OpenFlow,
+					device.OFPortRequest,
+				),
+				MTU:     cloneOptionalInt(device.MTURequest),
+				Options: portOptions(device.Options),
 			},
 		)
 	}
@@ -91,9 +115,12 @@ func snapshotBridgePorts(
 	desired := append([]ovsconfig.Port{localPort(config.Bridge)}, config.Ports...)
 
 	return &portSnapshot{
-		bridge:  bridge,
-		ports:   prior,
-		changed: portsDiffer(prior, desired),
+		bridge:            bridge,
+		ports:             prior,
+		liveMTU:           liveMTU,
+		origOFPortRequest: origOFPortRequest,
+		createdBridge:     false,
+		changed:           portsDiffer(prior, desired),
 	}, nil
 }
 
@@ -105,6 +132,10 @@ func (snapshot *portSnapshot) restore(
 ) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
+
+	if snapshot.createdBridge {
+		return snapshot.removeCreatedBridge(ctx, database, pollMillis)
+	}
 
 	var roots []*switchRow
 	if err := readRows(ctx, database, &roots); err != nil {
@@ -135,21 +166,34 @@ func (snapshot *portSnapshot) restore(
 		return err
 	}
 
-	rollbackPorts := make([]ovsconfig.Port, len(snapshot.ports))
-	allPresent := len(current) == len(snapshot.ports)
-
-	for index, port := range snapshot.ports {
-		if _, exists := current[port.Name]; exists {
-			port.OFPortRequest = nil
-		} else {
-			allPresent = false
-		}
-
-		rollbackPorts[index] = port
+	rollbackPorts := cloneOVSPorts(snapshot.ports)
+	if snapshot.alreadyRestored(ctx, database, current, rollbackPorts) {
+		return nil
 	}
 
-	if allPresent && checkPorts(ctx, database, rollbackPorts) == nil {
-		return nil
+	ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
+	defer ticker.Stop()
+
+	if err := snapshot.restoreUnpinnedLiveMTUs(
+		ctx,
+		database,
+		bridge,
+		rollbackPorts,
+		ticker.C,
+	); err != nil {
+		return err
+	}
+
+	if err := readRows(ctx, database, &roots); err != nil {
+		return err
+	}
+
+	if len(roots) != 1 {
+		return errSwitchRow
+	}
+
+	if err := database.Get(ctx, &bridge); err != nil {
+		return fmt.Errorf("read bridge %q for rollback: %w", snapshot.bridge.Name, err)
 	}
 
 	root := roots[0]
@@ -160,11 +204,245 @@ func (snapshot *portSnapshot) restore(
 		bridge,
 		bridge.DatapathType,
 		rollbackPorts,
+		true,
 	)
 	if err != nil {
 		return err
 	}
 
+	events := watchCacheChanges(database.Client)
+	if err := transact(ctx, database, operations); err != nil {
+		return err
+	}
+
+	wait := portWait{
+		events:     events,
+		poll:       ticker.C,
+		disconnect: disconnectNotify(database.Client),
+		deadline:   nil,
+		onSlow:     nil,
+	}
+
+	return waitForPortsWithLiveMTU(ctx, database, *root, rollbackPorts, snapshot.liveMTU, wait)
+}
+
+func (snapshot *portSnapshot) alreadyRestored(
+	ctx context.Context,
+	database databaseClient,
+	current map[string]portRow,
+	rollbackPorts []ovsconfig.Port,
+) bool {
+	if len(current) != len(rollbackPorts) {
+		return false
+	}
+
+	var interfaces []*interfaceRow
+	if err := readRows(ctx, database, &interfaces); err != nil {
+		return false
+	}
+
+	byName := make(map[string]*interfaceRow, len(interfaces))
+	for _, device := range interfaces {
+		byName[device.Name] = device
+	}
+
+	for _, port := range rollbackPorts {
+		if _, exists := current[port.Name]; !exists {
+			return false
+		}
+
+		if !snapshot.portMatchesSnapshot(byName[port.Name], port) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (snapshot *portSnapshot) portMatchesSnapshot(
+	device *interfaceRow,
+	port ovsconfig.Port,
+) bool {
+	if device == nil || (device.Error != nil && *device.Error != "") ||
+		device.OpenFlow == nil || *device.OpenFlow <= 0 {
+		return false
+	}
+
+	if port.OFPortRequest != nil && *device.OpenFlow != *port.OFPortRequest {
+		return false
+	}
+
+	if !equalOptionalInt(device.OFPortRequest, snapshot.origOFPortRequest[port.Name]) {
+		return false
+	}
+
+	if !device.matchesPortConfig(port) {
+		return false
+	}
+
+	wantMTU := port.MTU
+	if wantMTU == nil {
+		wantMTU = snapshot.liveMTU[port.Name]
+	}
+
+	return wantMTU == nil || (device.MTU != nil && *device.MTU == *wantMTU)
+}
+
+func (snapshot *portSnapshot) restoreUnpinnedLiveMTUs(
+	ctx context.Context,
+	database databaseClient,
+	bridge bridgeRow,
+	rollbackPorts []ovsconfig.Port,
+	poll <-chan time.Time,
+) error {
+	if len(snapshot.liveMTU) == 0 {
+		return nil
+	}
+
+	var interfaces []*interfaceRow
+	if err := readRows(ctx, database, &interfaces); err != nil {
+		slog.WarnContext(ctx, "OVS interface read failed before MTU rollback", "err", err)
+
+		return fmt.Errorf("read OVS interfaces before MTU rollback: %w", err)
+	}
+
+	byName := make(map[string]*interfaceRow, len(interfaces))
+	for _, device := range interfaces {
+		byName[device.Name] = device
+	}
+
+	resetPorts := cloneOVSPorts(rollbackPorts)
+	needsReset := false
+
+	for index, port := range resetPorts {
+		if port.MTU != nil {
+			continue
+		}
+
+		wantMTU := snapshot.liveMTU[port.Name]
+		if wantMTU == nil {
+			continue
+		}
+
+		device := byName[port.Name]
+		if device != nil && device.MTU != nil && *device.MTU == *wantMTU {
+			continue
+		}
+
+		resetPorts[index].MTU = cloneOptionalInt(wantMTU)
+		needsReset = true
+	}
+
+	if !needsReset {
+		return nil
+	}
+
+	var roots []*switchRow
+	if err := readRows(ctx, database, &roots); err != nil {
+		return err
+	}
+
+	if len(roots) != 1 {
+		return errSwitchRow
+	}
+
+	root := roots[0]
+	operations, err := configurationChanges(
+		ctx,
+		database,
+		root,
+		bridge,
+		bridge.DatapathType,
+		resetPorts,
+		true,
+	)
+	if err != nil {
+		return err
+	}
+
+	events := watchCacheChanges(database.Client)
+	if err := transact(ctx, database, operations); err != nil {
+		return err
+	}
+
+	wait := portWait{
+		events:     events,
+		poll:       poll,
+		disconnect: disconnectNotify(database.Client),
+		deadline:   nil,
+		onSlow:     nil,
+	}
+
+	return waitForPortsWithLiveMTU(ctx, database, *root, resetPorts, snapshot.liveMTU, wait)
+}
+
+func (snapshot *portSnapshot) removeCreatedBridge(
+	ctx context.Context,
+	database databaseClient,
+	pollMillis uint32,
+) error {
+	var bridge bridgeRow
+	bridge.Name = snapshot.bridge.Name
+	err := database.Get(ctx, &bridge)
+	if errors.Is(err, client.ErrNotFound) {
+		return nil
+	}
+
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"OVS bridge lookup failed during created-bridge removal",
+			"bridge",
+			snapshot.bridge.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read created bridge %q for rollback: %w", snapshot.bridge.Name, err)
+	}
+
+	if _, err := ownedPorts(ctx, database, bridge, bridge.DatapathType); err != nil {
+		return err
+	}
+
+	var roots []*switchRow
+	if err := readRows(ctx, database, &roots); err != nil {
+		return err
+	}
+
+	if len(roots) != 1 {
+		return errSwitchRow
+	}
+
+	root := roots[0]
+	now := 0
+	switchQuery := database.Where(root)
+	operations, err := switchQuery.Wait(
+		ovsdb.WaitConditionEqual,
+		&now,
+		root,
+		&root.NextConfig,
+		&root.Bridges,
+	)
+	if err != nil {
+		return fmt.Errorf("check OVSDB revision for bridge removal: %w", err)
+	}
+
+	remaining := make([]string, 0, len(root.Bridges))
+	for _, bridgeUUID := range root.Bridges {
+		if bridgeUUID != bridge.UUID {
+			remaining = append(remaining, bridgeUUID)
+		}
+	}
+
+	root.Bridges = remaining
+	root.NextConfig++
+	updateOps, err := switchQuery.Update(root, &root.NextConfig, &root.Bridges)
+	if err != nil {
+		return fmt.Errorf("prepare OVS bridge %q removal: %w", bridge.Name, err)
+	}
+
+	operations = append(operations, updateOps...)
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}
@@ -172,7 +450,23 @@ func (snapshot *portSnapshot) restore(
 	ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
 	defer ticker.Stop()
 
-	return waitForPorts(ctx, database, *root, rollbackPorts, ticker.C)
+	for {
+		var switches []*switchRow
+		if err := readRows(ctx, database, &switches); err != nil {
+			return fmt.Errorf("read OVS status after bridge removal: %w", err)
+		}
+
+		if len(switches) == 1 && switches[0].UUID == root.UUID &&
+			switches[0].CurrentConfig >= root.NextConfig {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for OVS bridge %q removal: %w", bridge.Name, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func portsDiffer(prior, desired []ovsconfig.Port) bool {
@@ -214,14 +508,22 @@ func portOptions(values map[string]string) []ovsconfig.Option {
 	return options
 }
 
-func livePortRequest(portNumber *int) *int {
-	if portNumber == nil || *portNumber <= 0 {
+func livePortRequest(portName, bridgeName string, portNumber, requested *int) *int {
+	if portName == bridgeName {
 		return nil
 	}
 
-	value := *portNumber
+	if portNumber != nil && *portNumber >= 1 && *portNumber <= maxAssignableOFPort {
+		value := *portNumber
 
-	return &value
+		return &value
+	}
+
+	if requested != nil && *requested >= 1 && *requested <= maxAssignableOFPort {
+		return cloneOptionalInt(requested)
+	}
+
+	return nil
 }
 
 func cloneOptionalInt(value *int) *int {

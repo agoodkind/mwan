@@ -193,7 +193,13 @@ func TestSetupPreflightSkipsNewBridgeAndBlocksExistingPortChange(t *testing.T) {
 	installCalls := 0
 	driver := setupDriver{
 		snapshot: func() (*portSnapshot, error) {
-			return nil, nil
+			return &portSnapshot{
+				bridge:        bridgeRow{Name: "br-new"},
+				ports:         nil,
+				liveMTU:       nil,
+				createdBridge: true,
+				changed:       true,
+			}, nil
 		},
 		preflight: func(*portSnapshot) error {
 			preflightCalls++
@@ -293,7 +299,13 @@ func (h *simulatedOVSHarness) setup(
 	driver := setupDriver{
 		snapshot: func() (*portSnapshot, error) {
 			if len(h.livePorts) == 0 {
-				return nil, nil
+				return &portSnapshot{
+					bridge:        bridgeRow{Name: settings.Bridge},
+					ports:         nil,
+					liveMTU:       nil,
+					createdBridge: true,
+					changed:       true,
+				}, nil
 			}
 
 			prior := cloneOVSPorts(h.livePorts)
@@ -334,6 +346,12 @@ func (h *simulatedOVSHarness) setup(
 			h.restoreCalls++
 			if h.restoreErr != nil {
 				return h.restoreErr
+			}
+
+			if snapshot.createdBridge {
+				h.livePorts = nil
+
+				return nil
 			}
 
 			h.livePorts = cloneOVSPorts(snapshot.ports)
@@ -659,5 +677,124 @@ func TestReconcileSkipsRepeatedPortChangeAfterRollback(t *testing.T) {
 
 	if harness.reconcileCalls != 5 {
 		t.Fatalf("reconcile calls after failed rollback retry = %d, want 5", harness.reconcileCalls)
+	}
+}
+
+func TestNewBridgeRollbackRemovesBridgeAndAppliesBackoff(t *testing.T) {
+	current := ovsconfig.Config{
+		Socket:             "/run/openvswitch/db.sock",
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 35000,
+		Bridge:             "br-fresh",
+		DatapathType:       "netdev",
+		Ports:              []ovsconfig.Port{{Name: "p0", Type: "internal", MTU: new(1500)}},
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
+			Socket:              "/run/openvswitch/br-fresh.mgmt",
+		},
+	}
+
+	mod, err := newModule(Loader(func() (ovsconfig.Config, error) { return current, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	mod.clock = clk
+	mod.listen = func(
+		_ monitorTarget,
+		ctx context.Context,
+		connected func(),
+	) error {
+		connected()
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+
+	harness := new(simulatedOVSHarness)
+	mod.setup = harness.setup
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := mod.Init(t.Context(), testOVSEnv(logger, nil, 10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = mod.Shutdown(context.Background(), logger) })
+
+	// Timeout on initial bridge creation removes the created bridge and backs off.
+	harness.installErr = context.DeadlineExceeded
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("try 1 error = %v, want DeadlineExceeded", err)
+	}
+
+	if harness.reconcileCalls != 1 || harness.restoreCalls != 1 || len(harness.livePorts) != 0 {
+		t.Fatalf(
+			"after try 1: reconciles=%d restores=%d livePorts=%d, want 1/1/0",
+			harness.reconcileCalls,
+			harness.restoreCalls,
+			len(harness.livePorts),
+		)
+	}
+
+	// During the 10s wait, do not call install against the absent bridge.
+	clk.Advance(5 * time.Second)
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("during wait error = %v, want DeadlineExceeded", err)
+	}
+
+	if harness.reconcileCalls != 1 || harness.installCalls != 1 {
+		t.Fatalf(
+			"during wait: reconciles=%d installs=%d, want 1/1",
+			harness.reconcileCalls,
+			harness.installCalls,
+		)
+	}
+
+	// At 10s, try 2 runs and doubles the wait to 20s.
+	clk.Advance(5 * time.Second)
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("try 2 error = %v, want DeadlineExceeded", err)
+	}
+
+	if harness.reconcileCalls != 2 || harness.restoreCalls != 2 {
+		t.Fatalf(
+			"after try 2: reconciles=%d restores=%d, want 2/2",
+			harness.reconcileCalls,
+			harness.restoreCalls,
+		)
+	}
+
+	clk.Advance(19 * time.Second)
+	_ = mod.Reconcile(t.Context(), logger)
+	if harness.reconcileCalls != 2 {
+		t.Fatalf("retried before doubled wait: reconciles=%d, want 2", harness.reconcileCalls)
+	}
+
+	// An OVS rejection on new bridge creation removes the bridge and suppresses retries until config changes.
+	clk.Advance(1 * time.Second)
+	harness.installErr = &openFlowRejectionError{xid: 1, kind: 2, code: 6}
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errOpenFlowRejected) {
+		t.Fatalf("OVS rejection error = %v, want errOpenFlowRejected", err)
+	}
+
+	if harness.reconcileCalls != 3 || harness.restoreCalls != 3 || len(harness.livePorts) != 0 {
+		t.Fatalf(
+			"after OVS rejection: reconciles=%d restores=%d livePorts=%d, want 3/3/0",
+			harness.reconcileCalls,
+			harness.restoreCalls,
+			len(harness.livePorts),
+		)
+	}
+
+	clk.Advance(time.Hour)
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errOpenFlowRejected) {
+		t.Fatalf("suppressed rejection error = %v, want errOpenFlowRejected", err)
+	}
+
+	if harness.reconcileCalls != 3 {
+		t.Fatalf("retried suppressed OVS rejection: reconciles=%d, want 3", harness.reconcileCalls)
 	}
 }

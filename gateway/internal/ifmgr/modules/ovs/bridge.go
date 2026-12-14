@@ -23,6 +23,7 @@ import (
 
 const (
 	doca                = "doca"
+	internalPortType    = "internal"
 	secureMode          = "secure"
 	requiredMTUBarriers = 2
 )
@@ -228,6 +229,7 @@ func reconcileBridgeWithContext(
 		bridge,
 		config.DatapathType,
 		ports,
+		false,
 	)
 	if err != nil {
 		return err
@@ -349,6 +351,7 @@ func configurationChanges(
 	bridge bridgeRow,
 	datapath string,
 	ports []ovsconfig.Port,
+	restoring bool,
 ) ([]ovsdb.Operation, error) {
 	now := 0
 	switchQuery := database.Where(root)
@@ -370,7 +373,7 @@ func configurationChanges(
 		return nil, err
 	}
 
-	checks, err := portNumberChecks(ctx, database, bridge, current, ports)
+	checks, err := portNumberChecks(ctx, database, bridge, current, ports, restoring)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +382,14 @@ func configurationChanges(
 
 	bridge.Ports = make([]string, 0, len(ports))
 	for index, port := range ports {
-		portID, changes, err := portChanges(ctx, database, current[port.Name], port, index)
+		portID, changes, err := portChanges(
+			ctx,
+			database,
+			current[port.Name],
+			port,
+			index,
+			restoring,
+		)
 		if err != nil {
 			slog.ErrorContext(
 				ctx,
@@ -525,6 +535,7 @@ func portChanges(
 	current portRow,
 	port ovsconfig.Port,
 	index int,
+	restoring bool,
 ) (string, []ovsdb.Operation, error) {
 	var device interfaceRow
 	device.Name = port.Name
@@ -533,12 +544,26 @@ func portChanges(
 	device.MTURequest = port.MTU
 	if current.UUID != "" {
 		device.UUID = current.Interfaces[0]
-		changes, err := database.Where(&device).Update(
-			&device,
-			&device.Type,
-			&device.Options,
-			&device.MTURequest,
-		)
+		var changes []ovsdb.Operation
+		var err error
+		if restoring {
+			device.OFPortRequest = port.OFPortRequest
+			changes, err = database.Where(&device).Update(
+				&device,
+				&device.Type,
+				&device.Options,
+				&device.MTURequest,
+				&device.OFPortRequest,
+			)
+		} else {
+			changes, err = database.Where(&device).Update(
+				&device,
+				&device.Type,
+				&device.Options,
+				&device.MTURequest,
+			)
+		}
+
 		if err != nil {
 			slog.ErrorContext(ctx, "OVS interface update preparation failed", "err", err)
 
@@ -673,9 +698,10 @@ func evaluateAppliedPorts(
 	currentConfig int,
 	mtuBarriers *int,
 	ports []ovsconfig.Port,
+	expectedLiveMTU map[string]*int,
 	wait portWait,
 ) (bool, error) {
-	portErr := checkPorts(ctx, database, ports)
+	portErr := checkPortsWithLiveMTU(ctx, database, ports, expectedLiveMTU)
 	if portErr == nil {
 		return true, nil
 	}
@@ -711,6 +737,17 @@ func waitForPorts(
 	ports []ovsconfig.Port,
 	wait portWait,
 ) error {
+	return waitForPortsWithLiveMTU(ctx, database, root, ports, nil, wait)
+}
+
+func waitForPortsWithLiveMTU(
+	ctx context.Context,
+	database databaseClient,
+	root switchRow,
+	ports []ovsconfig.Port,
+	expectedLiveMTU map[string]*int,
+	wait portWait,
+) error {
 	var portErr error
 	mtuBarriers := 0
 
@@ -738,6 +775,7 @@ func waitForPorts(
 				switches[0].CurrentConfig,
 				&mtuBarriers,
 				ports,
+				expectedLiveMTU,
 				wait,
 			)
 			if done {
@@ -797,6 +835,15 @@ func syncMTUBarrier(
 }
 
 func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.Port) error {
+	return checkPortsWithLiveMTU(ctx, database, ports, nil)
+}
+
+func checkPortsWithLiveMTU(
+	ctx context.Context,
+	database databaseClient,
+	ports []ovsconfig.Port,
+	expectedLiveMTU map[string]*int,
+) error {
 	var interfaces []*interfaceRow
 	if err := readRows(ctx, database, &interfaces); err != nil {
 		slog.ErrorContext(
@@ -828,6 +875,7 @@ func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.
 		}
 	}
 
+	derivedMTU := derivedInternalMTU(ports, expectedLiveMTU)
 	for _, port := range ports {
 		device := byName[port.Name]
 		if device == nil || device.OpenFlow == nil || *device.OpenFlow <= 0 {
@@ -842,7 +890,16 @@ func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.
 			return fmt.Errorf("interface %q: %w", port.Name, errInterfaceConfig)
 		}
 
-		if port.MTU != nil && (device.MTU == nil || *device.MTU != *port.MTU) {
+		wantMTU := port.MTU
+		var altInternalMTU *int
+		if wantMTU == nil && expectedLiveMTU != nil {
+			wantMTU = expectedLiveMTU[port.Name]
+			if port.Type == internalPortType {
+				altInternalMTU = derivedMTU
+			}
+		}
+
+		if !matchesExpectedMTU(device.MTU, wantMTU, altInternalMTU) {
 			got := "unset"
 			if device.MTU != nil {
 				got = strconv.Itoa(*device.MTU)
@@ -853,12 +910,54 @@ func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.
 				port.Name,
 				errInterfaceMTU,
 				got,
-				*port.MTU,
+				*wantMTU,
 			)
 		}
 	}
 
 	return nil
+}
+
+func derivedInternalMTU(ports []ovsconfig.Port, liveMTU map[string]*int) *int {
+	var lowest *int
+
+	for _, port := range ports {
+		if port.Type == internalPortType && port.MTU == nil {
+			continue
+		}
+
+		candidate := port.MTU
+		if candidate == nil && liveMTU != nil {
+			candidate = liveMTU[port.Name]
+		}
+
+		if candidate == nil {
+			continue
+		}
+
+		if lowest == nil || *candidate < *lowest {
+			value := *candidate
+			lowest = &value
+		}
+	}
+
+	return lowest
+}
+
+func matchesExpectedMTU(actual, want, alt *int) bool {
+	if want == nil {
+		return true
+	}
+
+	if actual == nil {
+		return false
+	}
+
+	if *actual == *want {
+		return true
+	}
+
+	return alt != nil && *actual == *alt
 }
 
 func (device *interfaceRow) matchesPortConfig(port ovsconfig.Port) bool {
