@@ -148,12 +148,46 @@ func TestWaitForPortMTU(t *testing.T) {
 		},
 	)
 
+	t.Run(
+		"converges on revision 3 after second barrier mutate",
+		func(t *testing.T) {
+			db := &bridgeStatusDatabase{
+				test: t,
+				statuses: []bridgeStatus{
+					status(1, new(1600), new(1500)),
+					status(2, new(1600), new(1500)),
+					status(3, new(1600), new(1600)),
+				},
+			}
+			poll := make(chan time.Time)
+			close(poll)
+			err := waitForPorts(
+				t.Context(),
+				databaseClient{Client: db},
+				switchRow{UUID: "switch", NextConfig: 1},
+				[]ovsconfig.Port{{Name: "p0", Type: "doca", MTU: new(1600)}},
+				poll,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if db.mutations != 2 {
+				t.Fatalf("barrier mutations = %d, want 2", db.mutations)
+			}
+
+			if db.interfaceReads != 3 {
+				t.Fatalf("read interface status %d times, want 3", db.interfaceReads)
+			}
+		},
+	)
+
 	for _, test := range []struct {
 		name   string
 		actual *int
 	}{
-		{name: "MTU stays nil on revision 2", actual: nil},
-		{name: "MTU stays 1500 on revision 2", actual: new(1500)},
+		{name: "MTU stays nil after second barrier", actual: nil},
+		{name: "MTU stays 1500 after second barrier", actual: new(1500)},
 	} {
 		t.Run(
 			test.name,
@@ -163,6 +197,7 @@ func TestWaitForPortMTU(t *testing.T) {
 					statuses: []bridgeStatus{
 						status(1, new(1600), test.actual),
 						status(2, new(1600), test.actual),
+						status(3, new(1600), test.actual),
 					},
 				}
 				poll := make(chan time.Time)
@@ -178,12 +213,12 @@ func TestWaitForPortMTU(t *testing.T) {
 					t.Fatalf("expected immediate errInterfaceMTU, got %v", err)
 				}
 
-				if db.mutations != 1 {
-					t.Fatalf("barrier mutations = %d, want 1", db.mutations)
+				if db.mutations != 2 {
+					t.Fatalf("barrier mutations = %d, want 2", db.mutations)
 				}
 
-				if db.interfaceReads != 2 {
-					t.Fatalf("read interface status %d times, want 2", db.interfaceReads)
+				if db.interfaceReads != 3 {
+					t.Fatalf("read interface status %d times, want 3", db.interfaceReads)
 				}
 			},
 		)
