@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,9 +21,8 @@ import (
 )
 
 const (
-	doca           = "doca"
-	secureMode     = "secure"
-	statusInterval = 50 * time.Millisecond
+	doca       = "doca"
+	secureMode = "secure"
 )
 
 var (
@@ -42,6 +42,7 @@ var (
 	errInterfaceRejected = errors.New("OVS rejected interface options")
 	errMissingPort       = errors.New("OVS did not assign an OpenFlow port")
 	errInterfaceConfig   = errors.New("OVS interface differs from its configuration")
+	errInterfaceMTU      = errors.New("OVS did not apply requested interface MTU")
 	errPortNumber        = errors.New("choose an unused OpenFlow port number")
 	errRenumber          = errors.New("set ofport-request only when creating a port")
 )
@@ -101,7 +102,7 @@ func reconcileBridge(ctx context.Context, database databaseClient, config ovscon
 		return err
 	}
 
-	ticker := time.NewTicker(statusInterval)
+	ticker := time.NewTicker(time.Duration(config.StatusPollMillis) * time.Millisecond)
 	defer ticker.Stop()
 
 	return waitForPorts(ctx, database, root, ports, ticker.C)
@@ -429,6 +430,7 @@ func waitForPorts(
 	poll <-chan time.Time,
 ) error {
 	var portErr error
+	mtuSynced := false
 
 	for {
 		var switches []*switchRow
@@ -452,6 +454,19 @@ func waitForPorts(
 				errors.Is(portErr, errRenumber) {
 				return portErr
 			}
+
+			if errors.Is(portErr, errInterfaceMTU) {
+				if err := syncMTUBarrier(
+					ctx,
+					database,
+					&root,
+					switches[0].CurrentConfig,
+					&mtuSynced,
+					portErr,
+				); err != nil {
+					return err
+				}
+			}
 		}
 
 		select {
@@ -463,6 +478,42 @@ func waitForPorts(
 		case <-poll:
 		}
 	}
+}
+
+func syncMTUBarrier(
+	ctx context.Context,
+	database databaseClient,
+	root *switchRow,
+	currentConfig int,
+	synced *bool,
+	portErr error,
+) error {
+	if *synced {
+		return portErr
+	}
+
+	*synced = true
+	mutation := ovsdb.Operation{
+		Op:    ovsdb.OperationMutate,
+		Table: "Open_vSwitch",
+		Where: []ovsdb.Condition{
+			ovsdb.NewCondition(
+				"_uuid",
+				ovsdb.ConditionEqual,
+				ovsdb.UUID{GoUUID: root.UUID},
+			),
+		},
+		Mutations: []ovsdb.Mutation{
+			*ovsdb.NewMutation("next_cfg", ovsdb.MutateOperationAdd, 1),
+		},
+	}
+	if err := transact(ctx, database, []ovsdb.Operation{mutation}); err != nil {
+		return err
+	}
+
+	root.NextConfig = max(root.NextConfig, currentConfig) + 1
+
+	return nil
 }
 
 func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.Port) error {
@@ -507,25 +558,36 @@ func checkPorts(ctx context.Context, database databaseClient, ports []ovsconfig.
 			return err
 		}
 
-		if device.Type != port.Type || !maps.Equal(device.Options, optionMap(port.Options)) {
+		if !device.matchesPortConfig(port) {
 			return fmt.Errorf("interface %q: %w", port.Name, errInterfaceConfig)
 		}
 
-		if !device.matchesMTU(port.MTU) {
-			return fmt.Errorf("interface %q: %w: MTU mismatch", port.Name, errInterfaceConfig)
+		if port.MTU != nil && (device.MTU == nil || *device.MTU != *port.MTU) {
+			got := "unset"
+			if device.MTU != nil {
+				got = strconv.Itoa(*device.MTU)
+			}
+
+			return fmt.Errorf(
+				"interface %q: %w: got %s, want %d",
+				port.Name,
+				errInterfaceMTU,
+				got,
+				*port.MTU,
+			)
 		}
 	}
 
 	return nil
 }
 
-func (device *interfaceRow) matchesMTU(mtu *int) bool {
-	if mtu == nil {
-		return device.MTURequest == nil
-	}
+func (device *interfaceRow) matchesPortConfig(port ovsconfig.Port) bool {
+	mtuMatches := (port.MTU == nil && device.MTURequest == nil) ||
+		(port.MTU != nil && device.MTURequest != nil && *device.MTURequest == *port.MTU)
 
-	return device.MTURequest != nil && *device.MTURequest == *mtu &&
-		device.MTU != nil && *device.MTU == *mtu
+	return device.Type == port.Type &&
+		maps.Equal(device.Options, optionMap(port.Options)) &&
+		mtuMatches
 }
 
 func optionMap(options []ovsconfig.Option) map[string]string {
