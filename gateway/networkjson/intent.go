@@ -17,7 +17,10 @@ import (
 	"goodkind.io/mwan/gateway/internal/networkd"
 )
 
-const ethernetLinkType = "iana-if-type:ethernetCsmacd"
+const (
+	ethernetLinkType = "iana-if-type:ethernetCsmacd"
+	bridgeLinkType   = "iana-if-type:bridge"
+)
 
 func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Connection, error) {
 	connection := interfaceintent.Connection{
@@ -51,8 +54,13 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 
 		connection.Link = link
 	} else if owner == interfaceintent.OwnerMWAN && entry.Type != ethernetLinkType {
+		kind := interfaceintent.KindNamed
+		if entry.Type == bridgeLinkType {
+			kind = interfaceintent.KindBridge
+		}
+
 		connection.Link = &interfaceintent.Link{
-			Kind:            interfaceintent.KindNamed,
+			Kind:            kind,
 			Match:           interfaceintent.Match{Driver: "", HardwareAddress: ""},
 			HardwareAddress: "",
 			MTU:             nil,

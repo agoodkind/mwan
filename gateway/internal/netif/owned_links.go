@@ -305,20 +305,8 @@ func (r *OwnedLinkReconciler) reconcileOne(
 	}
 
 	var link netlink.Link
-	var created bool
-	var err error
 
-	switch connection.Link.Kind {
-	case interfaceintent.KindPhysical, "":
-		link, err = physicalLink(connection)
-	case interfaceintent.KindNamed:
-		err = resolveNamedLink(connection, &link)
-	case interfaceintent.KindVLAN, interfaceintent.KindBridge, interfaceintent.KindTunnel:
-		link, created, err = r.convergedVirtualLink(connection, parent, underlay)
-	default:
-		link, created, err = r.convergedVirtualLink(connection, parent, underlay)
-	}
-
+	created, err := r.resolveOwnedLink(connection, parent, underlay, &link)
 	if err != nil {
 		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, "resolve"
 		if errors.Is(err, errTunnelEndpointsHeld) {
@@ -344,13 +332,20 @@ func (r *OwnedLinkReconciler) reconcileOne(
 		result.Operation = "reconcile"
 	}
 
+	const ownedOpConfigure = "configure"
+
+	if !r.reconcileLinkMAC(id, &link, connection.Link.HardwareAddress, ownedOpConfigure, &result) {
+		resolved[id] = result
+		return result
+	}
+
 	if !r.reconcileMembership(ctx, connection, link, pass, &result) {
 		resolved[id] = result
 		return result
 	}
 
 	if err := applyLinkSettings(ctx, pass, link, connection, result); err != nil {
-		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, "configure"
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, ownedOpConfigure
 		resolved[id] = result
 
 		return result
@@ -364,6 +359,70 @@ func (r *OwnedLinkReconciler) reconcileOne(
 	resolved[id] = result
 
 	return result
+}
+
+func (r *OwnedLinkReconciler) resolveOwnedLink(
+	connection interfaceintent.Connection,
+	parent netlink.Link,
+	underlay netlink.Link,
+	out *netlink.Link,
+) (bool, error) {
+	switch connection.Link.Kind {
+	case interfaceintent.KindPhysical, "":
+		link, err := physicalLink(connection)
+		*out = link
+
+		return false, err
+	case interfaceintent.KindNamed:
+		err := resolveNamedLink(connection, out)
+		return false, err
+	case interfaceintent.KindVLAN, interfaceintent.KindBridge, interfaceintent.KindTunnel:
+		link, created, err := r.convergedVirtualLink(connection, parent, underlay)
+		*out = link
+
+		return created, err
+	default:
+		link, created, err := r.convergedVirtualLink(connection, parent, underlay)
+		*out = link
+
+		return created, err
+	}
+}
+
+func (r *OwnedLinkReconciler) reconcileLinkMAC(
+	id string,
+	link *netlink.Link,
+	configured string,
+	operation string,
+	result *OwnedLinkResult,
+) bool {
+	macChanged, err := applyLinkHardwareAddress(link, configured)
+	if err != nil {
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, operation
+
+		return false
+	}
+
+	if !macChanged {
+		return true
+	}
+
+	record, recorded := r.state.Memberships[id]
+	if !recorded || record.SlaveAlias != "" {
+		return true
+	}
+
+	previous := record
+	record.SlaveMAC = linkMAC(*link)
+	r.state.Memberships[id] = record
+	if err := r.save(); err != nil {
+		r.state.Memberships[id] = previous
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, operation
+
+		return false
+	}
+
+	return true
 }
 
 func (r *OwnedLinkReconciler) vlanParent(
@@ -758,6 +817,10 @@ func (r *OwnedLinkReconciler) detach(id string) error {
 	var slave netlink.Link
 
 	for _, link := range links {
+		if link.Attrs().MasterIndex == 0 {
+			continue
+		}
+
 		if matchesRecordedSlave(link, record) {
 			if slave != nil {
 				return fmt.Errorf("membership %s matches multiple slaves", id)

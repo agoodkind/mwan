@@ -18,11 +18,8 @@ import (
 
 var (
 	interfaceByName = net.InterfaceByName
-	linkAddrList    = func(index int, family int) ([]netlink.Addr, error) {
-		var link netlink.Dummy
-		link.Index = index
-
-		return netlink.AddrList(&link, family)
+	hostAddrList    = func(family int) ([]netlink.Addr, error) {
+		return netlink.AddrList(nil, family)
 	}
 )
 
@@ -157,7 +154,7 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 	}
 
 	if cfg.Config.LocalAddress.IsValid() {
-		ready, err := localAddressReady(ctx, log, cfg.Iface, link.Index, cfg.Config.LocalAddress)
+		ready, err := localAddressReady(ctx, log, cfg.Iface, cfg.Config.LocalAddress)
 		if err != nil || !ready {
 			return "", err
 		}
@@ -200,7 +197,6 @@ func localAddressReady(
 	ctx context.Context,
 	log *slog.Logger,
 	iface string,
-	index int,
 	want netip.Addr,
 ) (bool, error) {
 	family := unix.AF_INET6
@@ -208,7 +204,7 @@ func localAddressReady(
 		family = unix.AF_INET
 	}
 
-	addrs, err := linkAddrList(index, family)
+	addrs, err := hostAddrList(family)
 	if err != nil {
 		log.WarnContext(
 			ctx,
@@ -219,7 +215,7 @@ func localAddressReady(
 			err,
 		)
 
-		return false, fmt.Errorf("read addresses on %s: %w", iface, err)
+		return false, fmt.Errorf("read local addresses for %s: %w", iface, err)
 	}
 
 	target := want.Unmap()
@@ -239,7 +235,7 @@ func localAddressReady(
 		}
 	}
 
-	log.DebugContext(
+	log.WarnContext(
 		ctx,
 		"bgp_sessions: session local address not ready",
 		"iface",
