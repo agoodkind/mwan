@@ -53,10 +53,7 @@ func compileOpenFlow(
 		return nil, nil, err
 	}
 
-	flows, err := activeFlows(config.Flows, configured, health, installed.flows)
-	if err != nil {
-		return nil, nil, err
-	}
+	flows := activeFlows(config.Flows, configured, health, installed.flows)
 
 	groups, err := compileGroups(ctx, config.Groups, ports)
 	if err != nil {
@@ -89,7 +86,14 @@ func activeFlows(
 	configured []*openflow15.FlowMod,
 	health map[string]wanstate.MemberHealth,
 	installed map[flowIdentity]flowContents,
-) ([]*openflow15.FlowMod, error) {
+) []*openflow15.FlowMod {
+	installedCookies := make(map[uint64]bool, len(installed))
+	for _, entry := range installed {
+		if entry.cookie&mwanFlowMask == mwanFlowCookie {
+			installedCookies[entry.cookie] = true
+		}
+	}
+
 	flows := make([]*openflow15.FlowMod, 1, len(configured))
 	flows[0] = configured[0]
 
@@ -101,18 +105,12 @@ func activeFlows(
 			continue
 		}
 
-		key, err := ruleKey(0, flow.TableId, flow.Priority, flow.Match, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		entry := installed[key.identity]
-		if entryActive(condition, health, entry.cookie&mwanFlowMask == mwanFlowCookie) {
+		if entryActive(condition, health, installedCookies[rules[index].Cookie()]) {
 			flows = append(flows, flow)
 		}
 	}
 
-	return flows, nil
+	return flows
 }
 
 func entryActive(
