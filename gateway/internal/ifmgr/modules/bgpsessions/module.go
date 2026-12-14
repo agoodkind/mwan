@@ -75,13 +75,14 @@ type Module struct {
 	sessions []*managedSession
 	// Reconcile and Reconfigure lock the module mutex before Session.Stop calls
 	// the listeners. Listeners and publish read published under publishMu only.
-	publishMu sync.Mutex
-	published []*managedSession
-	owners    []routeOwner
-	retaining []retention
-	clock     clock.Clock
-	stopped   bool
-	done      chan struct{}
+	publishMu   sync.Mutex
+	published   []*managedSession
+	owners      []routeOwner
+	retaining   []retention
+	clock       clock.Clock
+	makeSession func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
+	stopped     bool
+	done        chan struct{}
 }
 
 // Init creates the stopped sessions and continues with an empty journal after a journal read error.
@@ -193,6 +194,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 
 	reused := make([]bool, len(m.sessions))
 	nextSessions := make([]*managedSession, 0, len(next.Sessions))
+	added := make([]*managedSession, 0, len(next.Sessions))
 
 	for _, nextCfg := range next.Sessions {
 		var matched *managedSession
@@ -217,21 +219,49 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 		}
 
 		nextSessions = append(nextSessions, entry)
+		added = append(added, entry)
 	}
 
 	previous := m.sessions
+
 	for i, entry := range previous {
 		if !reused[i] {
 			m.stopLocked(ctx, m.Log, entry)
 		}
 	}
 
+	now := m.clock.Now()
+
+	for _, entry := range added {
+		m.retainRoutes(ctx, m.Log, entry, now)
+	}
+
 	m.sessions = nextSessions
 	m.cfg = next
 	m.setPublished(nextSessions)
+	m.publishReconfiguredLocked(previous, nextSessions)
 
+	return nil
+}
+
+// Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
+func (m *Module) Wait() {
+	m.Lock()
+	done := m.done
+	m.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
+func (m *Module) ForwardingFailureImpact() forwardingready.State {
+	return forwardingready.State{IPv4: false, IPv6: false}
+}
+
+func (m *Module) publishReconfiguredLocked(previous, nextSessions []*managedSession) {
 	if m.Env.LiveState == nil {
-		return nil
+		return
 	}
 
 	activeIDs := make(map[string]bool, len(nextSessions))
@@ -255,23 +285,6 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 		m.Env.LiveState.SetBGPSessions(connectionID, nil)
 		m.publishMu.Unlock()
 	}
-
-	return nil
-}
-
-// Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
-func (m *Module) Wait() {
-	m.Lock()
-	done := m.done
-	m.Unlock()
-	if done != nil {
-		<-done
-	}
-}
-
-// ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
-func (m *Module) ForwardingFailureImpact() forwardingready.State {
-	return forwardingready.State{IPv4: false, IPv6: false}
 }
 
 func (m *Module) newManagedSession(
@@ -282,7 +295,12 @@ func (m *Module) newManagedSession(
 	sessionConfig := cfg.Config
 	sessionConfig.Interface = cfg.Iface
 	sessionConfig.Tables = []int{unix.RT_TABLE_MAIN}
-	session, err := bgp.NewSession(sessionConfig, log)
+	makeSession := m.makeSession
+	if makeSession == nil {
+		makeSession = bgp.NewSession
+	}
+
+	session, err := makeSession(sessionConfig, log)
 	if err != nil {
 		log.ErrorContext(
 			ctx,
@@ -344,16 +362,17 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
-		cfg:        typed,
-		sessions:   nil,
-		publishMu:  sync.Mutex{},
-		published:  nil,
-		owners:     nil,
-		retaining:  nil,
-		clock:      clock.Real{},
-		stopped:    false,
-		done:       nil,
+		BaseModule:  ifmgr.NewBaseModule(moduleName),
+		cfg:         typed,
+		sessions:    nil,
+		publishMu:   sync.Mutex{},
+		published:   nil,
+		owners:      nil,
+		retaining:   nil,
+		clock:       clock.Real{},
+		makeSession: bgp.NewSession,
+		stopped:     false,
+		done:        nil,
 	}, nil
 }
 

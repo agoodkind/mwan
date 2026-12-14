@@ -44,7 +44,7 @@ func (s *Session) KeepRoutes(ctx context.Context, deadline time.Time) error {
 	// generation field only after it locks the mutex.
 	s.retainGeneration++
 	generation := s.retainGeneration
-	s.retainTimer = time.AfterFunc(
+	s.retainTimer = s.afterFunc(
 		deadline.Sub(s.clock.Now()),
 		func() {
 			s.endRetention(timerContext, generation)
@@ -166,4 +166,23 @@ func (s *Session) StopRetaining(ctx context.Context) error {
 	s.log.InfoContext(ctx, "bgp session stopped with retained routes")
 
 	return nil
+}
+
+// CancelRetention disarms a KeepRoutes deadline timer on an unstarted session
+// without deleting retained kernel routes.
+func (s *Session) CancelRetention() {
+	s.mu.Lock()
+	if s.started || !s.retaining {
+		s.mu.Unlock()
+		return
+	}
+
+	s.retaining = false
+	s.stopRetainTimerLocked()
+	clear(s.retained)
+	s.retainGeneration++
+	s.enqueueChangeLocked()
+	s.mu.Unlock()
+
+	s.deliverChanges()
 }

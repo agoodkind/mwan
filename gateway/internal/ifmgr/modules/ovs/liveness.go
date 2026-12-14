@@ -3,6 +3,7 @@ package ovs
 import (
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/cache"
 	"github.com/ovn-kubernetes/libovsdb/model"
@@ -94,8 +95,36 @@ func bfdEvents(request func(string)) *cache.EventHandlerFuncs {
 }
 
 // A lost OVSDB subscription must also restart the OpenFlow monitor.
-func watchBFD(database databaseClient, conn net.Conn, request func(string)) func() {
+func watchBFD(
+	database databaseClient,
+	conn net.Conn,
+	pollInterval time.Duration,
+	request func(string),
+) func() {
 	database.Cache().AddEventHandler(bfdEvents(request))
+	var ticker *time.Ticker
+	var poll <-chan time.Time
+	if pollInterval > 0 {
+		ticker = time.NewTicker(pollInterval)
+		poll = ticker.C
+	}
+
+	stop := watchBFDDisconnect(database.Connected, database.DisconnectNotify(), conn, poll)
+
+	return func() {
+		stop()
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}
+}
+
+func watchBFDDisconnect(
+	connected func() bool,
+	disconnect <-chan struct{},
+	conn net.Conn,
+	poll <-chan time.Time,
+) func() {
 	done := make(chan struct{})
 	go func() {
 		defer func() {
@@ -105,11 +134,15 @@ func watchBFD(database databaseClient, conn net.Conn, request func(string)) func
 			}
 		}()
 
-		if database.Connected() {
+		for connected() {
 			select {
 			case <-done:
 				return
-			case <-database.DisconnectNotify():
+			case <-disconnect:
+				_ = conn.Close()
+
+				return
+			case <-poll:
 			}
 		}
 

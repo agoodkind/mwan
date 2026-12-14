@@ -22,14 +22,27 @@ import (
 // port.
 const sessionListenPort = -1
 
+type retainTimerFunc func() bool
+
+func (stop retainTimerFunc) Stop() bool { return stop() }
+
+// SessionDependencies overrides clock, timer, and kernel route operations in
+// tests.
+type SessionDependencies struct {
+	Clock       clock.Clock
+	AfterFunc   func(time.Duration, func()) func() bool
+	RouteWriter RouteWriter
+}
+
 // Session prevents route exchange with the internal speaker and other sessions
 // by running one external BGP session in a separate embedded GoBGP server.
 type Session struct {
-	cfg     SessionConfig
-	log     *slog.Logger
-	fib     *FIB
-	peerKey string
-	clock   clock.Clock
+	cfg       SessionConfig
+	log       *slog.Logger
+	fib       *FIB
+	peerKey   string
+	clock     clock.Clock
+	afterFunc func(time.Duration, func()) sweepTimer
 
 	mu          sync.Mutex
 	server      *server.BgpServer
@@ -52,7 +65,7 @@ type Session struct {
 	// identifies the deadline timer of the current KeepRoutes call.
 	retaining        bool
 	retained         map[netip.Prefix]struct{}
-	retainTimer      *time.Timer
+	retainTimer      sweepTimer
 	retainGeneration uint64
 	listeners        []func(SessionState)
 	pending          []SessionState
@@ -61,6 +74,20 @@ type Session struct {
 
 // NewSession validates cfg and creates a stopped session.
 func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
+	return NewSessionWithDependencies(
+		cfg,
+		log,
+		SessionDependencies{Clock: nil, AfterFunc: nil, RouteWriter: nil},
+	)
+}
+
+// NewSessionWithDependencies validates cfg and creates a stopped session with
+// optional clock, timer, and route writer overrides.
+func NewSessionWithDependencies(
+	cfg SessionConfig,
+	log *slog.Logger,
+	deps SessionDependencies,
+) (*Session, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -85,12 +112,33 @@ func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 		ProtectedMainRoutes: nil,
 	}
 
+	writer := deps.RouteWriter
+	if writer == nil {
+		writer = netifRouteWriter{}
+	}
+
+	sessionClock := deps.Clock
+	if sessionClock == nil {
+		sessionClock = clock.Real{}
+	}
+
+	afterFunc := func(delay time.Duration, callback func()) sweepTimer {
+		return time.AfterFunc(delay, callback)
+	}
+	if deps.AfterFunc != nil {
+		customAfter := deps.AfterFunc
+		afterFunc = func(delay time.Duration, callback func()) sweepTimer {
+			return retainTimerFunc(customAfter(delay, callback))
+		}
+	}
+
 	return &Session{
 		cfg:              validated,
 		log:              log,
-		fib:              NewFIB(fibConfig, log),
+		fib:              newFIB(fibConfig, log, writer),
 		peerKey:          validated.PeerAddress.String(),
-		clock:            clock.Real{},
+		clock:            sessionClock,
+		afterFunc:        afterFunc,
 		mu:               sync.Mutex{},
 		server:           nil,
 		cancelWatch:      nil,

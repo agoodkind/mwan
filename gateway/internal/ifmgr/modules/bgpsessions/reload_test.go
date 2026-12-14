@@ -2,17 +2,24 @@ package bgpsessions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/connectionid"
 	"goodkind.io/mwan/gateway/internal/bfd"
 	"goodkind.io/mwan/gateway/internal/bgp"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
 
@@ -247,5 +254,218 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 
 	if got := store.BGPSessions("isp-a"); len(got) != 1 {
 		t.Fatalf("expected 1 published session for isp-a, got %+v", got)
+	}
+}
+
+type fakeClock struct {
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+type scheduledTimer struct {
+	callback func()
+	stopped  bool
+}
+
+type fakeRouteWriter struct {
+	mu      sync.Mutex
+	routes  []netif.CurrentRoute
+	deleted []netif.RouteSpec
+}
+
+func (w *fakeRouteWriter) ReconcileTableRoute(
+	_ context.Context,
+	_ *slog.Logger,
+	_ netif.RouteSpec,
+) error {
+	return nil
+}
+
+func (w *fakeRouteWriter) DeleteTableRoute(
+	_ context.Context,
+	_ *slog.Logger,
+	route netif.RouteSpec,
+) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deleted = append(w.deleted, route)
+
+	return nil
+}
+
+func (w *fakeRouteWriter) ListProtocolRoutes(
+	_ context.Context,
+	_ *slog.Logger,
+	_ string,
+	_ int,
+	_ int,
+) ([]netif.CurrentRoute, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return append([]netif.CurrentRoute(nil), w.routes...), nil
+}
+
+func (w *fakeRouteWriter) ListTableRoutes(
+	_ context.Context,
+	_ *slog.Logger,
+	_ string,
+	_ int,
+) ([]netif.CurrentRoute, error) {
+	return nil, nil
+}
+
+func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
+	const (
+		iface         = "lo"
+		retainedDest  = "2001:db8:cafe::/48"
+		routeMetric   = 101
+		restartWindow = 30
+	)
+
+	now := time.Unix(1_700_000_000, 0)
+	clk := &fakeClock{now: now}
+	deadline := now.Add(restartWindow * time.Second)
+	stateFile := filepath.Join(t.TempDir(), "sessions.json")
+	journalBytes, err := json.Marshal(journalDocument{
+		Owners: []routeOwner{{Interface: iface, Metric: routeMetric}},
+		Retaining: []retention{
+			{
+				routeOwner: routeOwner{Interface: iface, Metric: routeMetric},
+				Deadline:   deadline,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(stateFile, journalBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writer := &fakeRouteWriter{
+		routes: []netif.CurrentRoute{
+			{
+				Family:   "inet6",
+				Dest:     retainedDest,
+				Dev:      iface,
+				TableID:  unix.RT_TABLE_MAIN,
+				Protocol: unix.RTPROT_BGP,
+				Metric:   routeMetric,
+			},
+		},
+	}
+
+	var timersMu sync.Mutex
+	var timers []*scheduledTimer
+	afterFunc := func(_ time.Duration, callback func()) func() bool {
+		timersMu.Lock()
+		entry := &scheduledTimer{callback: callback}
+		timers = append(timers, entry)
+		timersMu.Unlock()
+
+		return func() bool {
+			timersMu.Lock()
+			defer timersMu.Unlock()
+			wasActive := !entry.stopped
+			entry.stopped = true
+
+			return wasActive
+		}
+	}
+
+	initialTimers := &bfd.Timers{MinTxMillis: 100, MinRxMillis: 100, Multiplier: 3}
+	initial := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", routeMetric, initialTimers)
+	initial.Config.GracefulRestartSeconds = restartWindow
+
+	instance, err := New(Config{
+		OVSDataplane: true,
+		Sessions:     []Session{initial},
+		StateFile:    stateFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	module := instance.(*Module)
+	module.clock = clk
+	module.makeSession = func(cfg bgp.SessionConfig, log *slog.Logger) (*bgp.Session, error) {
+		return bgp.NewSessionWithDependencies(
+			cfg,
+			log,
+			bgp.SessionDependencies{
+				Clock:       clk,
+				AfterFunc:   afterFunc,
+				RouteWriter: writer,
+			},
+		)
+	}
+
+	store := wanstate.New()
+	log := slog.New(slog.DiscardHandler)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		module.Wait()
+	})
+
+	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+		t.Fatal(err)
+	}
+
+	timersMu.Lock()
+	if len(timers) != 1 {
+		timersMu.Unlock()
+		t.Fatalf("expected 1 retention timer after Init, got %d", len(timers))
+	}
+
+	oldTimer := timers[0]
+	timersMu.Unlock()
+
+	// Reconfigure replaces the unstarted session before Reconcile ever starts it.
+	updatedTimers := &bfd.Timers{MinTxMillis: 250, MinRxMillis: 250, Multiplier: 5}
+	updated := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", routeMetric, updatedTimers)
+	updated.Config.GracefulRestartSeconds = restartWindow
+	if err := module.Reconfigure(
+		ctx,
+		Config{
+			OVSDataplane: true,
+			Sessions:     []Session{updated},
+			StateFile:    stateFile,
+		},
+	); err != nil {
+		t.Fatalf("Reconfigure failed: %v", err)
+	}
+
+	timersMu.Lock()
+	oldStopped := oldTimer.stopped
+	timersMu.Unlock()
+	if !oldStopped {
+		// Fire the still-active old timer to observe what it deletes at its deadline.
+		oldTimer.callback()
+		writer.mu.Lock()
+		deleted := append([]netif.RouteSpec(nil), writer.deleted...)
+		writer.mu.Unlock()
+		t.Fatalf(
+			"old unstarted session retention timer was not stopped; firing it deleted routes: %+v",
+			deleted,
+		)
+	}
+
+	// Even if a raced callback runs after CancelRetention, generation guard prevents deletion.
+	oldTimer.callback()
+	writer.mu.Lock()
+	deletedCount := len(writer.deleted)
+	writer.mu.Unlock()
+	if deletedCount != 0 {
+		t.Fatalf("cancelled old retention timer deleted %d routes", deletedCount)
+	}
+
+	// The replacement session inherits the active journal retention deadline.
+	if retained := module.sessions[0].session.State().Retained; len(retained) != 1 ||
+		retained[0].String() != retainedDest {
+		t.Fatalf("replacement session retained = %v, want [%s]", retained, retainedDest)
 	}
 }

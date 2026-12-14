@@ -243,7 +243,7 @@ func (target monitorTarget) listen(
 
 	if target.bfd {
 		defer database.Close()
-		stopBFD := watchBFD(database, conn, request)
+		stopBFD := watchBFD(database, conn, target.pollInterval, request)
 		defer stopBFD()
 	}
 
