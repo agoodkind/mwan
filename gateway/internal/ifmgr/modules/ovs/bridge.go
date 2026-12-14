@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	doca       = "doca"
-	secureMode = "secure"
+	doca                = "doca"
+	secureMode          = "secure"
+	requiredMTUBarriers = 2
 )
 
 var (
@@ -430,7 +431,7 @@ func waitForPorts(
 	poll <-chan time.Time,
 ) error {
 	var portErr error
-	mtuSynced := false
+	mtuBarriers := 0
 
 	for {
 		var switches []*switchRow
@@ -461,7 +462,7 @@ func waitForPorts(
 					database,
 					&root,
 					switches[0].CurrentConfig,
-					&mtuSynced,
+					&mtuBarriers,
 					portErr,
 				); err != nil {
 					return err
@@ -485,14 +486,14 @@ func syncMTUBarrier(
 	database databaseClient,
 	root *switchRow,
 	currentConfig int,
-	synced *bool,
+	barriers *int,
 	portErr error,
 ) error {
-	if *synced {
+	if *barriers >= requiredMTUBarriers {
 		return portErr
 	}
 
-	*synced = true
+	*barriers++
 	mutation := ovsdb.Operation{
 		Op:    ovsdb.OperationMutate,
 		Table: "Open_vSwitch",
