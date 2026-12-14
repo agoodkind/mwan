@@ -9,15 +9,20 @@ package commandline_test
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/gateway/internal/ovstest"
@@ -61,6 +66,8 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
 			run("ip", "-n", peerNS, "addr", "add", "100.64.1.1/24", "dev", "wire-peer")
 			run("ip", "-n", peerNS, "addr", "add", "fd20:bf2::1/64", "dev", "wire-peer", "nodad")
 			run("ip", "-n", peerNS, "link", "set", "wire-peer", "up")
+
+			observedBFD := startPeerBFDResponder(t, peerNS, "fd20:bf2::1", "fd20:bf2::2")
 
 			document := `{
   "ietf-interfaces:interfaces": {
@@ -230,6 +237,18 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
             "priority": 300,
             "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "icmp6"}],
             "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+          },
+          {
+            "name": "probe-a-ipv6-out",
+            "priority": 200,
+            "match": [{"field": "in_port", "value": "probe-a"}, {"field": "ipv6"}],
+            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+          },
+          {
+            "name": "probe-a-ipv6-in",
+            "priority": 200,
+            "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "ipv6"}],
+            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
           }
         ]
       }
@@ -249,26 +268,24 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
 				writeOVSPacketConfig(t, 200*time.Millisecond, extra),
 			)
 			startPID := service.pid
+			startTime := readProcStartTime(t, startPID)
+
+			const bfdObserveWait = 15 * time.Second
+
+			// Wait for GoBGP BFD control packets carrying the initial 100 ms DesiredMinTxInterval.
+			waitForBFDDesiredMinTx(t, observedBFD, 100_000, bfdObserveWait)
+
+			link, err := netlink.LinkByName("probe-a")
+			if err != nil {
+				t.Fatalf("probe-a absent after BFD startup: %v", err)
+			}
 
 			wantV4 := netip.MustParseAddr("100.64.1.2")
 			wantV6 := netip.MustParseAddr("fd20:bf2::2")
-			deadline := time.Now().Add(ovsReconcileWait)
-			ready := false
-			for time.Now().Before(deadline) {
-				link, err := netlink.LinkByName("probe-a")
-				if err == nil && link.Attrs().Flags&unix.IFF_UP != 0 {
-					if hasAssignedAddr(link, netlink.FAMILY_V4, wantV4) &&
-						hasAssignedAddr(link, netlink.FAMILY_V6, wantV6) &&
-						hasStaticRoute(link, "198.51.100.0/24", "100.64.1.1") {
-						ready = true
-
-						break
-					}
-				}
-
-				time.Sleep(100 * time.Millisecond)
-			}
-			if !ready {
+			if link.Attrs().Flags&unix.IFF_UP == 0 ||
+				!hasAssignedAddr(link, netlink.FAMILY_V4, wantV4) ||
+				!hasAssignedAddr(link, netlink.FAMILY_V6, wantV6) ||
+				!hasStaticRoute(link, "198.51.100.0/24", "100.64.1.1") {
 				t.Fatal(
 					"mwan did not raise, address, and route late-appearing OVS internal port probe-a",
 				)
@@ -284,6 +301,7 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
 					neigh,
 				)
 			}
+
 			if strings.Contains(neigh, "PERMANENT") {
 				t.Fatalf("expected dynamic neighbors without PERMANENT entries, got:\n%s", neigh)
 			}
@@ -291,15 +309,273 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
 			updated := strings.Replace(document, `"min-tx-millis": 100`, `"min-tx-millis": 150`, 1)
 			writeOVSPacketDocument(t, path, updated)
 			service.reload(t)
-			if service.pid != startPID {
+
+			if err := unix.Kill(startPID, 0); err != nil {
+				t.Fatalf("daemon PID %d not alive after SIGHUP: %v", startPID, err)
+			}
+
+			if afterStartTime := readProcStartTime(t, startPID); afterStartTime != startTime {
 				t.Fatalf(
-					"SIGHUP BGP BFD reload changed daemon PID from %d to %d",
+					"daemon PID %d start time changed across SIGHUP: %q -> %q",
 					startPID,
-					service.pid,
+					startTime,
+					afterStartTime,
 				)
 			}
+
+			// Verify live BFD control packets switch from 100000 us to 150000 us after SIGHUP.
+			waitForBFDDesiredMinTx(t, observedBFD, 150_000, bfdObserveWait)
 		},
 	)
+}
+
+func startPeerBFDResponder(
+	t *testing.T,
+	peerNSName string,
+	localIP string,
+	remoteIP string,
+) <-chan uint32 {
+	t.Helper()
+
+	observed := make(chan uint32, 64)
+	ready := make(chan error, 1)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		origNS, err := netns.Get()
+		if err != nil {
+			ready <- err
+			return
+		}
+		defer func() {
+			_ = netns.Set(origNS)
+			_ = origNS.Close()
+		}()
+
+		targetNS, err := netns.GetFromName(peerNSName)
+		if err != nil {
+			ready <- err
+			return
+		}
+		defer func() { _ = targetNS.Close() }()
+
+		if err := netns.Set(targetNS); err != nil {
+			ready <- err
+			return
+		}
+
+		listenAddr, err := net.ResolveUDPAddr("udp6", fmt.Sprintf("[%s]:3784", localIP))
+		if err != nil {
+			ready <- err
+			return
+		}
+
+		rxConn, err := net.ListenUDP("udp6", listenAddr)
+		if err != nil {
+			ready <- err
+			return
+		}
+		defer func() { _ = rxConn.Close() }()
+
+		srcAddr := netip.MustParseAddr(localIP)
+		dstAddr := netip.MustParseAddr(remoteIP)
+		txRaw, err := net.ListenIP("ip6:udp", &net.IPAddr{IP: srcAddr.AsSlice()})
+		if err != nil {
+			ready <- err
+			return
+		}
+		defer func() { _ = txRaw.Close() }()
+
+		rawConn, err := txRaw.SyscallConn()
+		if err != nil {
+			ready <- err
+			return
+		}
+
+		var hopErr error
+		if ctrlErr := rawConn.Control(func(fd uintptr) {
+			hopErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, 255)
+		}); ctrlErr != nil {
+			ready <- ctrlErr
+			return
+		}
+
+		if hopErr != nil {
+			ready <- hopErr
+			return
+		}
+
+		go func() {
+			<-stop
+			_ = rxConn.Close()
+		}()
+
+		ready <- nil
+
+		const (
+			bfdMinPacketLen = 24
+			bfdVersion1     = 0x20
+			bfdFlagPoll     = 0x20
+			bfdFlagFinal    = 0x10
+			bfdStateDown    = 1
+			bfdStateInit    = 2
+			bfdStateUp      = 3
+			localDiscrim    = uint32(0x12345678)
+		)
+
+		dstIPAddr := &net.IPAddr{IP: dstAddr.AsSlice()}
+		buf := make([]byte, 128)
+		for {
+			n, _, err := rxConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+
+			if n < bfdMinPacketLen || buf[0]&0xe0 != bfdVersion1 {
+				continue
+			}
+
+			peerState := (buf[1] >> 6) & 0x03
+			peerDiscrim := binary.BigEndian.Uint32(buf[4:8])
+			desiredMinTx := binary.BigEndian.Uint32(buf[12:16])
+
+			var replyState byte
+			switch peerState {
+			case bfdStateDown:
+				replyState = bfdStateInit
+			case bfdStateInit, bfdStateUp:
+				replyState = bfdStateUp
+			default:
+				replyState = bfdStateDown
+			}
+
+			var reply [bfdMinPacketLen]byte
+			reply[0] = bfdVersion1
+			reply[1] = replyState << 6
+			if buf[1]&bfdFlagPoll != 0 {
+				reply[1] |= bfdFlagFinal
+			}
+			reply[2] = 3
+			reply[3] = bfdMinPacketLen
+			binary.BigEndian.PutUint32(reply[4:8], localDiscrim)
+			binary.BigEndian.PutUint32(reply[8:12], peerDiscrim)
+			binary.BigEndian.PutUint32(reply[12:16], 100_000)
+			binary.BigEndian.PutUint32(reply[16:20], 100_000)
+			udpPacket := buildUDPv6BFDReply(srcAddr.As16(), dstAddr.As16(), reply[:])
+			_, _ = txRaw.WriteToIP(udpPacket, dstIPAddr)
+
+			select {
+			case observed <- desiredMinTx:
+			default:
+			}
+		}
+	}()
+
+	if err := <-ready; err != nil {
+		t.Fatalf("start peer BFD responder: %v", err)
+	}
+
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+
+	return observed
+}
+
+func buildUDPv6BFDReply(src16, dst16 [16]byte, payload []byte) []byte {
+	const (
+		udpHeaderLen = 8
+		srcPort      = 49152
+		dstPort      = 3784
+	)
+
+	packet := make([]byte, udpHeaderLen+len(payload))
+	binary.BigEndian.PutUint16(packet[0:2], srcPort)
+	binary.BigEndian.PutUint16(packet[2:4], dstPort)
+	binary.BigEndian.PutUint16(packet[4:6], uint16(len(packet)))
+	copy(packet[udpHeaderLen:], payload)
+
+	var sum uint32
+	for i := 0; i < 16; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(src16[i : i+2]))
+		sum += uint32(binary.BigEndian.Uint16(dst16[i : i+2]))
+	}
+
+	sum += uint32(len(packet))
+	sum += unix.IPPROTO_UDP
+	for i := 0; i < len(packet); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(packet[i : i+2]))
+	}
+
+	for sum > 0xffff {
+		sum = (sum >> 16) + (sum & 0xffff)
+	}
+
+	csum := ^uint16(sum)
+	if csum == 0 {
+		csum = 0xffff
+	}
+
+	binary.BigEndian.PutUint16(packet[6:8], csum)
+
+	return packet
+}
+
+func waitForBFDDesiredMinTx(
+	t *testing.T,
+	observed <-chan uint32,
+	wantMicros uint32,
+	timeout time.Duration,
+) {
+	t.Helper()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	var last uint32
+	for {
+		select {
+		case got := <-observed:
+			last = got
+			if got == wantMicros {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf(
+				"BFD DesiredMinTxInterval did not reach %d us before deadline (last=%d us)",
+				wantMicros,
+				last,
+			)
+		}
+	}
+}
+
+func readProcStartTime(t *testing.T, pid int) string {
+	t.Helper()
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatalf("read /proc/%d/stat: %v", pid, err)
+	}
+
+	raw := string(data)
+	closeParen := strings.LastIndexByte(raw, ')')
+	if closeParen < 0 || closeParen+2 >= len(raw) {
+		t.Fatalf("unexpected /proc/%d/stat format: %q", pid, raw)
+	}
+
+	// Field 22 (starttime) is index 19 after the closing ')' and space (field 3 is index 0).
+	fields := strings.Fields(raw[closeParen+2:])
+	if len(fields) <= 19 {
+		t.Fatalf("short /proc/%d/stat fields: %q", pid, raw)
+	}
+
+	return fields[19]
 }
 
 func hasAssignedAddr(link netlink.Link, family int, want netip.Addr) bool {

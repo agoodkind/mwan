@@ -140,4 +140,29 @@ func TestLoadMWANOwnedNamedLink(t *testing.T) {
 			}
 		},
 	)
+
+	t.Run(
+		"bridge without link container keeps KindBridge",
+		func(t *testing.T) {
+			t.Parallel()
+			bridge := `{ "name": "br-owned", "type": "iana-if-type:bridge",
+        "goodkind-mwan-steering:connection-id": "owned-bridge",
+        "goodkind-mwan-steering:owner": "mwan" },`
+			body := strings.Replace(
+				validDocument,
+				`{ "name": "enmwanbr0", "type": "iana-if-type:other" }`,
+				bridge+` { "name": "enmwanbr0", "type": "iana-if-type:other" }`,
+				1,
+			)
+			loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			connection := requireConnection(t, loaded.Connections, "br-owned")
+			if connection.Link == nil || connection.Link.Kind != interfaceintent.KindBridge {
+				t.Fatalf("bridge link = %+v, want KindBridge", connection.Link)
+			}
+		},
+	)
 }

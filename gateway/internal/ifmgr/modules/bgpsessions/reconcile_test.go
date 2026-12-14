@@ -1,10 +1,12 @@
 package bgpsessions
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/vishvananda/netlink"
@@ -16,10 +18,10 @@ import (
 
 func TestSessionTransportReadiness(t *testing.T) {
 	origInterfaceByName := interfaceByName
-	origLinkAddrList := linkAddrList
+	origHostAddrList := hostAddrList
 	t.Cleanup(func() {
 		interfaceByName = origInterfaceByName
-		linkAddrList = origLinkAddrList
+		hostAddrList = origHostAddrList
 	})
 
 	log := slog.New(slog.DiscardHandler)
@@ -32,8 +34,8 @@ func TestSessionTransportReadiness(t *testing.T) {
 			interfaceByName = func(string) (*net.Interface, error) {
 				return nil, errors.New("no such network interface")
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
-				t.Fatal("linkAddrList should not run for absent interface")
+			hostAddrList = func(int) ([]netlink.Addr, error) {
+				t.Fatal("hostAddrList should not run for absent interface")
 
 				return nil, nil
 			}
@@ -57,8 +59,8 @@ func TestSessionTransportReadiness(t *testing.T) {
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: 0}, nil
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
-				t.Fatal("linkAddrList should not run for down interface")
+			hostAddrList = func(int) ([]netlink.Addr, error) {
+				t.Fatal("hostAddrList should not run for down interface")
 
 				return nil, nil
 			}
@@ -83,8 +85,8 @@ func TestSessionTransportReadiness(t *testing.T) {
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: net.FlagUp}, nil
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
-				t.Fatal("linkAddrList should not run without local address")
+			hostAddrList = func(int) ([]netlink.Addr, error) {
+				t.Fatal("hostAddrList should not run without local address")
 
 				return nil, nil
 			}
@@ -103,17 +105,18 @@ func TestSessionTransportReadiness(t *testing.T) {
 	)
 
 	t.Run(
-		"missing IPv6 local address waits",
+		"missing IPv6 local address waits and warns",
 		func(t *testing.T) {
+			var logBuf bytes.Buffer
+			warnLog := slog.New(
+				slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}),
+			)
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: net.FlagUp}, nil
 			}
 			var gotFamily int
-			linkAddrList = func(index int, family int) ([]netlink.Addr, error) {
+			hostAddrList = func(family int) ([]netlink.Addr, error) {
 				gotFamily = family
-				if index != 7 {
-					t.Fatalf("index = %d, want 7", index)
-				}
 
 				return []netlink.Addr{
 					{IPNet: &net.IPNet{IP: net.ParseIP("2001:db8:1::2")}, Flags: 0},
@@ -122,7 +125,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 
 			got, err := sessionTransport(
 				t.Context(),
-				log,
+				warnLog,
 				Session{
 					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
@@ -136,16 +139,25 @@ func TestSessionTransportReadiness(t *testing.T) {
 					gotFamily,
 				)
 			}
+
+			if !strings.Contains(logBuf.String(), "level=WARN") ||
+				!strings.Contains(logBuf.String(), "session local address not ready") {
+				t.Fatalf("expected WARN log for missing local address, got %q", logBuf.String())
+			}
 		},
 	)
 
 	t.Run(
-		"tentative IPv6 local address waits",
+		"tentative IPv6 local address waits and warns",
 		func(t *testing.T) {
+			var logBuf bytes.Buffer
+			warnLog := slog.New(
+				slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}),
+			)
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: net.FlagUp}, nil
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
+			hostAddrList = func(int) ([]netlink.Addr, error) {
 				return []netlink.Addr{
 					{
 						IPNet: &net.IPNet{
@@ -158,7 +170,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 
 			got, err := sessionTransport(
 				t.Context(),
-				log,
+				warnLog,
 				Session{
 					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
@@ -167,22 +179,28 @@ func TestSessionTransportReadiness(t *testing.T) {
 			if err != nil || got != "" {
 				t.Fatalf("sessionTransport = (%q, %v), want (\"\", nil)", got, err)
 			}
+
+			if !strings.Contains(logBuf.String(), "level=WARN") ||
+				!strings.Contains(logBuf.String(), "session local address not ready") {
+				t.Fatalf("expected WARN log for tentative local address, got %q", logBuf.String())
+			}
 		},
 	)
 
 	t.Run(
-		"usable IPv6 local address is ready",
+		"usable IPv6 local address on another local interface is ready",
 		func(t *testing.T) {
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: net.FlagUp}, nil
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
+			hostAddrList = func(int) ([]netlink.Addr, error) {
 				return []netlink.Addr{
 					{
 						IPNet: &net.IPNet{
 							IP: net.ParseIP(v6Local.String()),
 						},
-						Flags: unix.IFA_F_PERMANENT,
+						LinkIndex: 1,
+						Flags:     unix.IFA_F_PERMANENT,
 					},
 				}, nil
 			}
@@ -208,11 +226,8 @@ func TestSessionTransportReadiness(t *testing.T) {
 				return &net.Interface{Index: 9, Name: name, Flags: net.FlagUp}, nil
 			}
 			var gotFamily int
-			linkAddrList = func(index int, family int) ([]netlink.Addr, error) {
+			hostAddrList = func(family int) ([]netlink.Addr, error) {
 				gotFamily = family
-				if index != 9 {
-					t.Fatalf("index = %d, want 9", index)
-				}
 
 				return []netlink.Addr{
 					{IPNet: &net.IPNet{IP: net.ParseIP(v4Local.String())}, Flags: 0},
@@ -244,7 +259,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 			interfaceByName = func(name string) (*net.Interface, error) {
 				return &net.Interface{Index: 7, Name: name, Flags: net.FlagUp}, nil
 			}
-			linkAddrList = func(int, int) ([]netlink.Addr, error) {
+			hostAddrList = func(int) ([]netlink.Addr, error) {
 				return nil, errors.New("netlink failed")
 			}
 
