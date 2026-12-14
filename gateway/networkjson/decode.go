@@ -1,7 +1,7 @@
 package networkjson
 
 // Both dataplanes enter the JSON decoder here. After parsing the common
-// document, the builder selects Linux or OVS forwarding.
+// document, the builder compiles Linux or OVS settings.
 
 import "encoding/json"
 

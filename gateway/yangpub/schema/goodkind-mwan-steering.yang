@@ -1518,7 +1518,7 @@ module goodkind-mwan-steering {
       must ". != 'ovs' or ../ovs" {
         error-message "Selecting ovs requires an ovs configuration.";
       }
-      description "Selects a dataplane for forwarded traffic.";
+      description "Chooses a dataplane for forwarded traffic.";
     }
     container ovs {
       when "../dataplane = 'ovs'";
@@ -1534,6 +1534,18 @@ module goodkind-mwan-steering {
         mandatory true;
         description "Time allowed for OVS bridge and port setup.";
       }
+      leaf status-poll-millis {
+        type uint32 { range "1..max"; }
+        mandatory true;
+        units "milliseconds";
+        description "Interval between OVSDB port readiness checks.";
+      }
+      leaf port-retry-max-millis {
+        type uint32 { range "1..max"; }
+        mandatory true;
+        units "milliseconds";
+        description "Maximum wait before retrying a rolled-back port change.";
+      }
       leaf bridge {
         type string { length "1..15"; }
         mandatory true;
@@ -1546,7 +1558,7 @@ module goodkind-mwan-steering {
           enum doca;
         }
         mandatory true;
-        description "Selects a datapath advertised by ovs-vswitchd.";
+        description "Chooses a datapath advertised by ovs-vswitchd.";
       }
       leaf offload {
         type enumeration {
@@ -1557,7 +1569,7 @@ module goodkind-mwan-steering {
         must ". != 'doca' or ../datapath-type = 'doca' or ../datapath-type = 'netdev'" {
           error-message "OVS-DOCA requires datapath-type doca or netdev.";
         }
-        description "Selects OVS hardware offload requirements.";
+        description "Sets OVS hardware offload requirements.";
       }
       list port {
         key "name";
@@ -1615,6 +1627,12 @@ module goodkind-mwan-steering {
           mandatory true;
           units "milliseconds";
           description "Maximum time to read and update the bridge's OpenFlow rules.";
+        }
+        leaf reconnect-max-millis {
+          type uint32 { range "1..max"; }
+          mandatory true;
+          units "milliseconds";
+          description "Maximum delay between OpenFlow monitor reconnection attempts.";
         }
         leaf socket {
           type string { pattern '/.+'; }

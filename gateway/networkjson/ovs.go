@@ -16,10 +16,14 @@ import (
 )
 
 var (
-	errOpenFlowTimeout = errors.New("openflow/update-timeout-millis must be at least 1")
-	errUnknownOVSWAN   = errors.New("unknown WAN connection")
-	errConditionProbe  = errors.New("health condition requires an enabled WAN health probe")
-	errConditionChoice = errors.New(
+	errOVSStartupTimeout    = errors.New("ovs/startup-timeout-millis must be at least 1")
+	errOVSStatusPoll        = errors.New("ovs/status-poll-millis must be at least 1")
+	errOVSPortRetryMax      = errors.New("ovs/port-retry-max-millis must be at least 1")
+	errOpenFlowTimeout      = errors.New("openflow/update-timeout-millis must be at least 1")
+	errOpenFlowReconnectMax = errors.New("openflow/reconnect-max-millis must be at least 1")
+	errUnknownOVSWAN        = errors.New("unknown WAN connection")
+	errConditionProbe       = errors.New("health condition requires an enabled WAN health probe")
+	errConditionChoice      = errors.New(
 		"select exactly one healthy-connection or unhealthy-connection",
 	)
 	errIndirectCondition = errors.New(
@@ -184,7 +188,7 @@ func checkOVSConnection(loaded *Config, connectionID string, condition *ovsconfi
 	if connectionID != "" {
 		if _, ok := loaded.WAN[connectionID]; !ok {
 			slog.Error(
-				"OpenFlow entry selects an unknown WAN connection",
+				"OpenFlow entry uses an unknown WAN connection",
 				"connection",
 				connectionID,
 				"err",
@@ -199,6 +203,18 @@ func checkOVSConnection(loaded *Config, connectionID string, condition *ovsconfi
 }
 
 func prepareOVSRules(loaded *Config) error {
+	if loaded.OVS.TimeoutMillis == 0 {
+		return errOVSStartupTimeout
+	}
+
+	if loaded.OVS.StatusPollMillis == 0 {
+		return errOVSStatusPoll
+	}
+
+	if loaded.OVS.PortRetryMaxMillis == 0 {
+		return errOVSPortRetryMax
+	}
+
 	settings := loaded.OVS.OpenFlow
 	if settings == nil {
 		return nil
@@ -206,6 +222,10 @@ func prepareOVSRules(loaded *Config) error {
 
 	if settings.UpdateTimeoutMillis == 0 {
 		return errOpenFlowTimeout
+	}
+
+	if settings.ReconnectMaxMillis == 0 {
+		return errOpenFlowReconnectMax
 	}
 
 	for _, flow := range settings.Flows {

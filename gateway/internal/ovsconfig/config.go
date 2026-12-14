@@ -7,18 +7,21 @@ import "goodkind.io/mwan/gateway/internal/config"
 
 // Config specifies a local database, bridge, and ports.
 type Config struct {
-	Socket        string          `json:"database-socket"`
-	TimeoutMillis uint32          `json:"startup-timeout-millis"`
-	Bridge        string          `json:"bridge"`
-	DatapathType  string          `json:"datapath-type"`
-	Offload       string          `json:"offload"`
-	Ports         []Port          `json:"port"`
-	OpenFlow      *OpenFlowConfig `json:"openflow"`
+	Socket             string          `json:"database-socket"`
+	TimeoutMillis      uint32          `json:"startup-timeout-millis"`
+	StatusPollMillis   uint32          `json:"status-poll-millis"`
+	PortRetryMaxMillis uint32          `json:"port-retry-max-millis"`
+	Bridge             string          `json:"bridge"`
+	DatapathType       string          `json:"datapath-type"`
+	Offload            string          `json:"offload"`
+	Ports              []Port          `json:"port"`
+	OpenFlow           *OpenFlowConfig `json:"openflow"`
 }
 
 // OpenFlowConfig specifies a local management socket and forwarding rules.
 type OpenFlowConfig struct {
 	UpdateTimeoutMillis uint32                             `json:"update-timeout-millis"`
+	ReconnectMaxMillis  uint32                             `json:"reconnect-max-millis"`
 	Mappings            map[string]config.NPTv6Translation `json:"-"`
 	Socket              string                             `json:"socket"`
 	Flows               []Flow                             `json:"flow"`
@@ -45,7 +48,7 @@ type Group struct {
 	Buckets            []Bucket  `json:"bucket"`
 }
 
-// GroupType selects OpenFlow's bucket execution behavior.
+// GroupType determines how OpenFlow executes a group's action buckets.
 type GroupType string
 
 // OpenFlow defines these group types.
@@ -67,7 +70,8 @@ type Bucket struct {
 	Weight     *uint16    `json:"weight"`
 }
 
-// Match selects one OVS packet field or protocol.
+// Match pairs an ovs-ofctl field or protocol keyword with an optional value
+// and mask.
 type Match struct {
 	Field string `json:"field"`
 	Value string `json:"value,omitempty"`
@@ -80,7 +84,7 @@ type Action struct {
 	Argument string `json:"argument,omitempty"`
 }
 
-// Condition selects a flow or bucket according to connection health.
+// Condition includes a flow or bucket according to connection health.
 // An unknown verdict preserves its current membership in OVS.
 type Condition struct {
 	HealthyConnection   string `json:"healthy-connection,omitempty"`
@@ -103,7 +107,8 @@ func (condition Condition) ConnectionID() string {
 	return condition.HealthyConnection
 }
 
-// Port configures one OVS interface and its associated port.
+// Port pairs a single-interface OVSDB Port row with its requested OpenFlow
+// number, MTU, and driver options.
 type Port struct {
 	Name          string   `json:"name"`
 	Type          string   `json:"type"`
@@ -112,7 +117,7 @@ type Port struct {
 	Options       []Option `json:"options"`
 }
 
-// Option sets one OVS interface option.
+// Option stores one key-value entry for an OVSDB Interface.options map.
 type Option struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
