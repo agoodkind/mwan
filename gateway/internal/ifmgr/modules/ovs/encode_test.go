@@ -1,3 +1,5 @@
+//go:build linux && cgo
+
 package ovs
 
 // OpenFlow compilation checks whether two configured flows would conflict on the switch.

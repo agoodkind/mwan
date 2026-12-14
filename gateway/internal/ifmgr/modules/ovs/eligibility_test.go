@@ -1,3 +1,5 @@
+//go:build linux && cgo
+
 package ovs
 
 // OpenFlow compilation combines configured OpenFlow entries with WAN health
@@ -219,9 +221,12 @@ func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
 	}
 	installed := installedEntries{
 		flows: map[flowIdentity]flowContents{
-			{priority: 1}: {cookie: mwanFlowCookie, instructions: "previous instructions"},
+			{priority: 1}: {
+				cookie:       config.Flows[0].Cookie(),
+				instructions: "previous instructions",
+			},
 			{priority: 3}: {cookie: 42},
-			{priority: 5}: {cookie: mwanFlowCookie},
+			{priority: 5}: {cookie: config.Flows[4].Cookie()},
 		},
 		groups: map[uint32]installedGroup{
 			groupNamespace | 1: {buckets: map[uint32]bool{1: true, 5: true}},
@@ -259,5 +264,39 @@ func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
 		if !slices.Equal(ids, wanted[index]) {
 			t.Errorf("group %d buckets = %v, want %v", group.GroupId, ids, wanted[index])
 		}
+	}
+}
+
+func TestUnknownHealthUsesRuleCookieAcrossRuleEdits(t *testing.T) {
+	unknown := &ovsconfig.Condition{HealthyConnection: "unknown"}
+	otherInstalled := ovsconfig.Flow{Name: "previous-rule", Priority: 1}
+	config := ovsconfig.OpenFlowConfig{
+		Flows: []ovsconfig.Flow{
+			{Name: "moved-priority", Priority: 10, Condition: unknown},
+			{Name: "same-match-different-cookie", Priority: 1, Condition: unknown},
+		},
+	}
+	installed := installedEntries{
+		flows: map[flowIdentity]flowContents{
+			// moved-priority was installed at priority 20 before reload.
+			{priority: 20}: {cookie: config.Flows[0].Cookie()},
+			// Priority 1 holds a different MWAN rule cookie, not same-match-different-cookie.
+			{priority: 1}: {cookie: otherInstalled.Cookie()},
+		},
+	}
+
+	flows, _, err := compileOpenFlow(t.Context(), &config, nil, nil, installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var priorities []uint16
+
+	for _, flow := range flows[1:] {
+		priorities = append(priorities, flow.Priority)
+	}
+
+	if !slices.Equal(priorities, []uint16{10}) {
+		t.Fatalf("active priorities = %v, want [10]", priorities)
 	}
 }
