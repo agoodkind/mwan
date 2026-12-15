@@ -109,7 +109,13 @@ func watchBFD(
 		poll = ticker.C
 	}
 
-	stop := watchBFDDisconnect(database.Connected, database.DisconnectNotify(), conn, poll)
+	stop := watchBFDDisconnect(
+		database.Connected,
+		database.CurrentEndpoint,
+		database.DisconnectNotify(),
+		conn,
+		poll,
+	)
 
 	return func() {
 		stop()
@@ -121,6 +127,7 @@ func watchBFD(
 
 func watchBFDDisconnect(
 	connected func() bool,
+	currentEndpoint func() string,
 	disconnect <-chan struct{},
 	conn net.Conn,
 	poll <-chan time.Time,
@@ -134,7 +141,7 @@ func watchBFDDisconnect(
 			}
 		}()
 
-		for connected() {
+		for connected() && currentEndpoint() != "" {
 			select {
 			case <-done:
 				return

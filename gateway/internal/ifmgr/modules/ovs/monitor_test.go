@@ -590,44 +590,70 @@ func checkSwitchMonitor(t *testing.T) {
 }
 
 func TestWatchBFDClosesMonitorWhenDatabaseDisconnectsWithoutNotify(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	t.Cleanup(func() {
-		_ = clientConn.Close()
-		_ = serverConn.Close()
-	})
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			clientConn, serverConn := net.Pipe()
+			defer func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			}()
 
-	var connected atomic.Bool
-	connected.Store(true)
-	disconnect := make(chan struct{})
-	poll := make(chan time.Time)
-	stop := watchBFDDisconnect(connected.Load, disconnect, clientConn, poll)
-	t.Cleanup(stop)
+			var connected atomic.Bool
+			connected.Store(true)
 
-	closed := make(chan error, 1)
-	go func() {
-		var buf [1]byte
-		_, err := serverConn.Read(buf[:])
-		closed <- err
-	}()
+			var endpoint atomic.Value
+			endpoint.Store("unix:/var/run/openvswitch/db.sock")
+			currentEndpoint := func() string {
+				value, _ := endpoint.Load().(string)
 
-	// Poll while connected keeps the monitor open.
-	poll <- time.Time{}
-	select {
-	case err := <-closed:
-		t.Fatalf("monitor closed while database remained connected: %v", err)
-	default:
-	}
+				return value
+			}
 
-	// Disconnect without closing DisconnectNotify; the next poll tick must close conn.
-	connected.Store(false)
-	poll <- time.Time{}
+			disconnect := make(chan struct{})
+			ticker := time.NewTicker(50 * time.Millisecond)
+			defer ticker.Stop()
 
-	select {
-	case err := <-closed:
-		if err == nil {
-			t.Fatal("expected peer read error after monitor close")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("monitor connection did not close after database disconnected")
-	}
+			stop := watchBFDDisconnect(
+				connected.Load,
+				currentEndpoint,
+				disconnect,
+				clientConn,
+				ticker.C,
+			)
+			defer stop()
+
+			closed := make(chan error, 1)
+			go func() {
+				var buf [1]byte
+				_, err := serverConn.Read(buf[:])
+				closed <- err
+			}()
+
+			// Poll while Connected() and CurrentEndpoint() are valid keeps the monitor open.
+			timer := time.NewTimer(50 * time.Millisecond)
+			<-timer.C
+			synctest.Wait()
+			select {
+			case err := <-closed:
+				t.Fatalf("monitor closed while database endpoint remained active: %v", err)
+			default:
+			}
+
+			// Server close clears CurrentEndpoint() while Connected() stays true.
+			endpoint.Store("")
+			timer = time.NewTimer(50 * time.Millisecond)
+			<-timer.C
+			synctest.Wait()
+
+			select {
+			case err := <-closed:
+				if err == nil {
+					t.Fatal("expected peer read error after monitor close")
+				}
+			default:
+				t.Fatal("monitor connection did not close after CurrentEndpoint became empty")
+			}
+		},
+	)
 }
