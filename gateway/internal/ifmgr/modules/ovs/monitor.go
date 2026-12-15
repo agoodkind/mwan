@@ -243,6 +243,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.Lock()
 	m.rolledBack = nil
 	m.rolledBackErr = nil
+	m.openFlowBlocked = false
 	m.clearPortBackoffLocked()
 	m.Unlock()
 
@@ -255,7 +256,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 func (m *module) OpenFlowApplied() (map[string]wanstate.MemberHealth, bool) {
 	m.Lock()
 	defer m.Unlock()
-	if m.monitor == nil || m.lastError != nil {
+	if m.monitor == nil || m.openFlowBlocked {
 		return nil, false
 	}
 

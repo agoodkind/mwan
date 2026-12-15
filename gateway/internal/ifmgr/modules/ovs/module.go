@@ -17,6 +17,7 @@ import (
 
 	"goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -74,6 +75,7 @@ type module struct {
 	) error
 	clock               clock.Clock
 	lastError           error
+	openFlowBlocked     bool
 	bridge              string
 	lastAlertKey        string
 	monitor             *switchMonitor
@@ -88,6 +90,27 @@ type module struct {
 	backoffWait         time.Duration
 	backoffUntil        time.Time
 }
+
+type noForwardingImpactError struct {
+	err error
+}
+
+func (e *noForwardingImpactError) Error() string { return e.err.Error() }
+
+func (e *noForwardingImpactError) Unwrap() error { return e.err }
+
+func (*noForwardingImpactError) ForwardingFailureImpact() forwardingready.State {
+	return forwardingready.State{IPv4: false, IPv6: false}
+}
+
+type backoffRuleFailureError struct {
+	backoffErr error
+	joined     error
+}
+
+func (e *backoffRuleFailureError) Error() string { return e.joined.Error() }
+
+func (e *backoffRuleFailureError) Unwrap() error { return e.joined }
 
 func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	load, ok := settings.(Loader)
@@ -109,6 +132,7 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 		setup:               setupMode,
 		clock:               clock.Real{},
 		lastError:           nil,
+		openFlowBlocked:     false,
 		bridge:              "",
 		lastAlertKey:        "",
 		monitor:             nil,
@@ -150,8 +174,18 @@ func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		err = m.reconcileLoaded(ctx, settings)
 	}
 
+	alertErr := err
+	openFlowBlocked := err != nil
+	if preserved, ok := errors.AsType[*noForwardingImpactError](err); ok {
+		alertErr = preserved.err
+		openFlowBlocked = false
+	} else if failedWait, ok := errors.AsType[*backoffRuleFailureError](err); ok {
+		alertErr = failedWait.backoffErr
+	}
+
 	m.Lock()
-	m.lastError = err
+	m.lastError = alertErr
+	m.openFlowBlocked = openFlowBlocked
 	m.Unlock()
 	if err != nil {
 		log.ErrorContext(ctx, "OVS reconciliation failed", "err", err)
@@ -409,10 +443,13 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 				ruleErr,
 			)
 
-			return errors.Join(cached, ruleErr)
+			return &backoffRuleFailureError{
+				backoffErr: cached,
+				joined:     errors.Join(cached, ruleErr),
+			}
 		}
 
-		return cached
+		return &noForwardingImpactError{err: cached}
 	}
 
 	m.Unlock()

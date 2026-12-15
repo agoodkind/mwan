@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/gateway/internal/notify"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
@@ -796,5 +799,366 @@ func TestNewBridgeRollbackRemovesBridgeAndAppliesBackoff(t *testing.T) {
 
 	if harness.reconcileCalls != 3 {
 		t.Fatalf("retried suppressed OVS rejection: reconciles=%d, want 3", harness.reconcileCalls)
+	}
+}
+
+type ovsAlertRecorder struct {
+	mu      sync.Mutex
+	active  map[string]bool
+	lastErr map[string]error
+}
+
+func (r *ovsAlertRecorder) Notify(_ context.Context, event notify.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active == nil {
+		r.active = make(map[string]bool)
+		r.lastErr = make(map[string]error)
+	}
+
+	id := event.Kind + ":" + event.Key
+	r.active[id] = true
+
+	for _, field := range event.Fields {
+		if field.Key == "err" {
+			if err, ok := field.Value.Any().(error); ok {
+				r.lastErr[id] = err
+			}
+		}
+	}
+}
+
+func (r *ovsAlertRecorder) Resolve(_ context.Context, kind, key, _ string, _ ...slog.Attr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.active, kind+":"+key)
+	delete(r.lastErr, kind+":"+key)
+}
+
+func (r *ovsAlertRecorder) Active(kind, key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.active[kind+":"+key]
+}
+
+func (r *ovsAlertRecorder) LastError(kind, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.lastErr[kind+":"+key]
+}
+
+func stubConnectedMonitor(mod *module) {
+	mod.listen = func(_ monitorTarget, ctx context.Context, connected func()) error {
+		connected()
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+}
+
+type backoffReadinessFixture struct {
+	mod      *module
+	harness  *simulatedOVSHarness
+	clk      *fakeClock
+	store    *wanstate.Store
+	recorder *ovsAlertRecorder
+	current  *ovsconfig.Config
+	logger   *slog.Logger
+}
+
+func newBackoffReadinessFixture(t *testing.T) backoffReadinessFixture {
+	t.Helper()
+
+	current := &ovsconfig.Config{
+		Socket:             "/run/openvswitch/db.sock",
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 35000,
+		Bridge:             "br-readiness",
+		DatapathType:       "netdev",
+		Ports:              []ovsconfig.Port{{Name: "p0", Type: "internal", MTU: new(1600)}},
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
+			Socket:              "/run/openvswitch/br-readiness.mgmt",
+		},
+	}
+
+	mod, err := newModule(Loader(func() (ovsconfig.Config, error) { return *current, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	mod.clock = clk
+	stubConnectedMonitor(mod)
+
+	harness := new(simulatedOVSHarness)
+	mod.setup = harness.setup
+
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthHealthy}})
+	recorder := new(ovsAlertRecorder)
+	requests := make(chan string, 8)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	env := testOVSEnv(logger, store, 10*time.Second)
+	env.Alerts = ifmgr.WrapNotifier(recorder)
+	env.RequestReconcile = func(reason string) { requests <- reason }
+	if err := mod.Init(t.Context(), env); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = mod.Shutdown(context.Background(), logger) })
+
+	if err := mod.Reconcile(t.Context(), logger); err != nil {
+		t.Fatalf("initial reconcile error = %v", err)
+	}
+
+	<-requests
+	if err := mod.Reconcile(t.Context(), logger); err != nil {
+		t.Fatalf("post-connect reconcile error = %v", err)
+	}
+
+	if _, ready := mod.OpenFlowApplied(); !ready {
+		t.Fatal("initial OpenFlowApplied() = false, want true")
+	}
+
+	return backoffReadinessFixture{
+		mod:      mod,
+		harness:  harness,
+		clk:      clk,
+		store:    store,
+		recorder: recorder,
+		current:  current,
+		logger:   logger,
+	}
+}
+
+func TestSetupPreflightSkipsWhenPortsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	preflightCalls := 0
+	reconcileCalls := 0
+	installCalls := 0
+	driver := setupDriver{
+		snapshot: func() (*portSnapshot, error) {
+			return &portSnapshot{
+				bridge: bridgeRow{
+					UUID:         "br-uuid",
+					Name:         "br-existing",
+					DatapathType: "netdev",
+					Protocols:    []string{"OpenFlow15"},
+				},
+				ports:         []ovsconfig.Port{{Name: "p0", Type: "internal", MTU: new(1600)}},
+				createdBridge: false,
+				changed:       false,
+			}, nil
+		},
+		preflight: func(*portSnapshot) error {
+			preflightCalls++
+
+			return errOpenFlowBridge
+		},
+		reconcile: func() error {
+			reconcileCalls++
+
+			return nil
+		},
+		install: func() error {
+			installCalls++
+
+			return nil
+		},
+		restore: func(*portSnapshot) error {
+			return nil
+		},
+	}
+
+	if err := runSetupSteps(t.Context(), "br-existing", true, false, driver); err != nil {
+		t.Fatalf("unchanged ports setup returned %v", err)
+	}
+
+	if preflightCalls != 0 || reconcileCalls != 1 || installCalls != 1 {
+		t.Fatalf(
+			"unchanged ports calls = (preflight=%d reconcile=%d install=%d), want (0, 1, 1)",
+			preflightCalls,
+			reconcileCalls,
+			installCalls,
+		)
+	}
+}
+
+func TestBackoffWaitRuleUpdateSuccessReportsOpenFlowApplied(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	f.current.Ports[0].MTU = new(1500)
+	f.harness.installErr = context.DeadlineExceeded
+	if err := f.mod.Reconcile(t.Context(), f.logger); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("try 1 error = %v, want DeadlineExceeded", err)
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	savedBackoffErr := f.recorder.LastError("ovs_reconcile", f.current.Bridge)
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) ||
+		!errors.Is(savedBackoffErr, context.DeadlineExceeded) {
+		t.Fatalf(
+			"try 1 alert active=%t err=%v",
+			f.recorder.Active("ovs_reconcile", f.current.Bridge),
+			savedBackoffErr,
+		)
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); ready {
+		t.Fatal("OpenFlowApplied() = true immediately after failed try 1, want false")
+	}
+
+	f.clk.Advance(5 * time.Second)
+	f.store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthUnhealthy},
+		"wan-b": {Verdict: wanstate.HealthHealthy},
+	})
+	f.harness.installErr = nil
+	waitErr := f.mod.Reconcile(t.Context(), f.logger)
+	if !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("wait reconcile error = %v, want DeadlineExceeded", waitErr)
+	}
+
+	var impact interface {
+		ForwardingFailureImpact() forwardingready.State
+	}
+	if !errors.As(waitErr, &impact) ||
+		impact.ForwardingFailureImpact() != (forwardingready.State{IPv4: false, IPv6: false}) {
+		t.Fatalf("wait reconcile forwarding impact missing or non-zero: %v", waitErr)
+	}
+
+	appliedHealth, ready := f.mod.OpenFlowApplied()
+	if !ready || appliedHealth["wan-a"].Verdict != wanstate.HealthUnhealthy ||
+		appliedHealth["wan-b"].Verdict != wanstate.HealthHealthy {
+		t.Fatalf(
+			"OpenFlowApplied() = (%+v, %t), want updated health and true",
+			appliedHealth,
+			ready,
+		)
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) ||
+		!errors.Is(f.recorder.LastError("ovs_reconcile", f.current.Bridge), savedBackoffErr) {
+		t.Fatalf(
+			"alert during wait active=%t err=%v, want active with %v",
+			f.recorder.Active("ovs_reconcile", f.current.Bridge),
+			f.recorder.LastError("ovs_reconcile", f.current.Bridge),
+			savedBackoffErr,
+		)
+	}
+}
+
+func TestBackoffWaitRuleUpdateFailureClearsOpenFlowApplied(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	f.current.Ports[0].MTU = new(1500)
+	f.harness.installErr = context.DeadlineExceeded
+	if err := f.mod.Reconcile(t.Context(), f.logger); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("try 1 error = %v, want DeadlineExceeded", err)
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	savedBackoffErr := f.recorder.LastError("ovs_reconcile", f.current.Bridge)
+
+	f.clk.Advance(2 * time.Second)
+	f.harness.installErr = nil
+	_ = f.mod.Reconcile(t.Context(), f.logger)
+	if _, ready := f.mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after working wait update, want true")
+	}
+
+	f.clk.Advance(3 * time.Second)
+	ruleFailure := errors.New("bundle write failed")
+	f.harness.installErr = ruleFailure
+	waitErr := f.mod.Reconcile(t.Context(), f.logger)
+	if !errors.Is(waitErr, context.DeadlineExceeded) || !errors.Is(waitErr, ruleFailure) {
+		t.Fatalf("failed wait reconcile error = %v, want backoff + rule failure", waitErr)
+	}
+
+	var impact interface {
+		ForwardingFailureImpact() forwardingready.State
+	}
+	if errors.As(waitErr, &impact) &&
+		impact.ForwardingFailureImpact() == (forwardingready.State{IPv4: false, IPv6: false}) {
+		t.Fatalf("failed wait reconcile unexpectedly reported zero forwarding impact: %v", waitErr)
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); ready {
+		t.Fatal("OpenFlowApplied() = true after failed wait rule update, want false")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) ||
+		f.recorder.LastError("ovs_reconcile", f.current.Bridge) != savedBackoffErr {
+		t.Fatalf(
+			"alert after failed wait update active=%t err=%v, want active with %v",
+			f.recorder.Active("ovs_reconcile", f.current.Bridge),
+			f.recorder.LastError("ovs_reconcile", f.current.Bridge),
+			savedBackoffErr,
+		)
+	}
+}
+
+func TestRolledBackOVSRejectionStaysNotAppliedUntilConfigChanges(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	f.current.Ports[0].MTU = new(1500)
+	f.harness.installErr = &openFlowRejectionError{xid: 1, kind: 2, code: 6}
+	if err := f.mod.Reconcile(t.Context(), f.logger); !errors.Is(err, errOpenFlowRejected) {
+		t.Fatalf("rejection reconcile error = %v, want errOpenFlowRejected", err)
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if _, ready := f.mod.OpenFlowApplied(); ready {
+		t.Fatal("OpenFlowApplied() = true after OVS rejection, want false")
+	}
+
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert inactive after OVS rejection")
+	}
+
+	f.clk.Advance(time.Hour)
+	f.harness.installErr = nil
+	cachedErr := f.mod.Reconcile(t.Context(), f.logger)
+	if !errors.Is(cachedErr, errOpenFlowRejected) {
+		t.Fatalf("cached rejection reconcile error = %v, want errOpenFlowRejected", cachedErr)
+	}
+
+	var impact interface {
+		ForwardingFailureImpact() forwardingready.State
+	}
+	if errors.As(cachedErr, &impact) &&
+		impact.ForwardingFailureImpact() == (forwardingready.State{IPv4: false, IPv6: false}) {
+		t.Fatalf("rolledBack reconcile unexpectedly reported zero forwarding impact: %v", cachedErr)
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); ready {
+		t.Fatal("OpenFlowApplied() = true while rolledBack config is unchanged, want false")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert resolved while rolledBack config is unchanged")
+	}
+
+	f.current.Ports[0].MTU = new(1600)
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("recovery reconcile after config change error = %v", err)
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after config change recovery, want true")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert remained active after recovery")
 	}
 }

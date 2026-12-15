@@ -139,7 +139,8 @@ func runSetupSteps(
 		return err
 	}
 
-	if hasOpenFlow && snapshot != nil && !snapshot.createdBridge && driver.preflight != nil {
+	if hasOpenFlow && snapshot != nil && snapshot.changed && !snapshot.createdBridge &&
+		driver.preflight != nil {
 		if err := driver.preflight(snapshot); err != nil {
 			return err
 		}
