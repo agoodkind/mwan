@@ -3,6 +3,7 @@
 package netif
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -20,13 +22,18 @@ import (
 )
 
 func TestOwnedLinkNamedAppliesHardwareAddressBeforeBridgeMembership(t *testing.T) {
-	const childEnv = "MWAN_NAMED_MAC_BRIDGE_CHILD"
+	const (
+		childEnv      = "MWAN_NAMED_MAC_BRIDGE_CHILD"
+		childDeadline = 15 * time.Second
+	)
 	if os.Getenv(childEnv) != "1" {
 		if os.Geteuid() != 0 {
 			t.Skip("network namespace requires root")
 		}
 
-		child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		childCtx, cancel := context.WithTimeout(t.Context(), childDeadline)
+		defer cancel()
+		child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^"+t.Name()+"$")
 		child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
 		child.Env = append(os.Environ(), childEnv+"=1")
 		if output, err := child.CombinedOutput(); err != nil {
