@@ -3,6 +3,7 @@ package ovs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -23,12 +24,22 @@ type otherModuleConfig struct{}
 func (otherModuleConfig) ModuleConfigName() string { return "other" }
 
 type fakeClock struct {
+	mu  sync.Mutex
 	now time.Time
 }
 
-func (c *fakeClock) Now() time.Time { return c.now }
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-func (c *fakeClock) Advance(step time.Duration) { c.now = c.now.Add(step) }
+	return c.now
+}
+
+func (c *fakeClock) Advance(step time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(step)
+	c.mu.Unlock()
+}
 
 func testOVSEnv(logger *slog.Logger, store *wanstate.Store, interval time.Duration) *ifmgr.Env {
 	return &ifmgr.Env{
@@ -106,6 +117,7 @@ func TestReconcileUsesCurrentLoaderResult(t *testing.T) {
 		settings ovsconfig.Config,
 		_ map[string]wanstate.MemberHealth,
 		_ bool,
+		_ slowAlert,
 	) error {
 		received = append(received, settings)
 
@@ -282,8 +294,11 @@ func TestSetupPreflightSkipsNewBridgeAndBlocksExistingPortChange(t *testing.T) {
 
 type simulatedOVSHarness struct {
 	livePorts      []ovsconfig.Port
+	reconcileErr   error
 	installErr     error
 	restoreErr     error
+	onReconcile    func(slowAlert) error
+	onRestore      func(slowAlert) error
 	reconcileCalls int
 	installCalls   int
 	restoreCalls   int
@@ -297,6 +312,7 @@ func (h *simulatedOVSHarness) setup(
 	settings ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
 	skipPorts bool,
+	alert slowAlert,
 ) error {
 	h.lastSkipPorts = skipPorts
 	driver := setupDriver{
@@ -335,8 +351,11 @@ func (h *simulatedOVSHarness) setup(
 		reconcile: func() error {
 			h.reconcileCalls++
 			h.livePorts = cloneOVSPorts(settings.Ports)
+			if h.onReconcile != nil {
+				return h.onReconcile(alert)
+			}
 
-			return nil
+			return h.reconcileErr
 		},
 		install: func() error {
 			h.installCalls++
@@ -347,6 +366,12 @@ func (h *simulatedOVSHarness) setup(
 		},
 		restore: func(snapshot *portSnapshot) error {
 			h.restoreCalls++
+			if h.onRestore != nil {
+				if err := h.onRestore(alert); err != nil {
+					return err
+				}
+			}
+
 			if h.restoreErr != nil {
 				return h.restoreErr
 			}
@@ -598,6 +623,7 @@ func TestReconcileSkipsRepeatedPortChangeAfterRollback(t *testing.T) {
 		settings ovsconfig.Config,
 		health map[string]wanstate.MemberHealth,
 		skipPorts bool,
+		alert slowAlert,
 	) error {
 		withRules := settings
 		withRules.OpenFlow = &ovsconfig.OpenFlowConfig{
@@ -609,7 +635,7 @@ func TestReconcileSkipsRepeatedPortChangeAfterRollback(t *testing.T) {
 			Groups:              nil,
 		}
 
-		return harness.setup(ctx, withRules, health, skipPorts)
+		return harness.setup(ctx, withRules, health, skipPorts, alert)
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1160,5 +1186,229 @@ func TestRolledBackOVSRejectionStaysNotAppliedUntilConfigChanges(t *testing.T) {
 	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
 	if f.recorder.Active("ovs_reconcile", f.current.Bridge) {
 		t.Fatal("ovs_reconcile alert remained active after recovery")
+	}
+}
+
+func TestReconcileSlowPortApplyRaisesAlertOnlyAndSucceeds(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	slowTick := make(chan time.Time, 1)
+	slowArmed := make(chan struct{}, 1)
+	slowFired := make(chan struct{}, 1)
+	releaseReconcile := make(chan struct{})
+
+	f.mod.after = func(time.Duration) <-chan time.Time {
+		slowArmed <- struct{}{}
+
+		return slowTick
+	}
+	f.harness.onReconcile = func(alert slowAlert) error {
+		slow := alert.start(time.Duration(f.current.TimeoutMillis) * time.Millisecond)
+		<-slow
+		alert.onSlow()
+		slowFired <- struct{}{}
+		<-releaseReconcile
+
+		return nil
+	}
+
+	f.current.Ports[0].MTU = new(1500)
+	done := make(chan error, 1)
+	go func() {
+		done <- f.mod.Reconcile(t.Context(), f.logger)
+	}()
+
+	<-slowArmed
+	f.clk.Advance(6 * time.Second)
+	slowTick <- f.clk.Now()
+	<-slowFired
+
+	select {
+	case err := <-done:
+		t.Fatalf("slow port apply aborted with %v, want continued wait", err)
+	default:
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false during slow port apply, want true")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active(ovsSlowAlertKind, f.current.Bridge) {
+		t.Fatal("ovs_slow alert inactive after startup-timeout-millis elapsed")
+	}
+
+	if f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert became active during slow port apply")
+	}
+
+	close(releaseReconcile)
+	if err := <-done; err != nil {
+		t.Fatalf("slow port apply reconcile error = %v, want nil", err)
+	}
+
+	if f.harness.restoreCalls != 0 || *f.harness.livePorts[0].MTU != 1500 {
+		t.Fatalf(
+			"after slow port apply: restores=%d liveMTU=%d, want 0/1500",
+			f.harness.restoreCalls,
+			*f.harness.livePorts[0].MTU,
+		)
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after slow port apply succeeded, want true")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if f.recorder.Active(ovsSlowAlertKind, f.current.Bridge) {
+		t.Fatal("ovs_slow alert remained active after slow port apply completed")
+	}
+
+	if f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert active after slow port apply succeeded")
+	}
+}
+
+func TestReconcileSlowRollbackKeepsReadinessAndStartsBackoffAfterCompletion(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	slowTick := make(chan time.Time, 1)
+	slowArmed := make(chan struct{}, 1)
+	slowFired := make(chan struct{}, 1)
+	releaseRestore := make(chan struct{})
+
+	f.mod.after = func(time.Duration) <-chan time.Time {
+		slowArmed <- struct{}{}
+
+		return slowTick
+	}
+	f.harness.onRestore = func(alert slowAlert) error {
+		slow := alert.start(time.Duration(f.current.TimeoutMillis) * time.Millisecond)
+		<-slow
+		alert.onSlow()
+		slowFired <- struct{}{}
+		<-releaseRestore
+
+		return nil
+	}
+
+	f.current.Ports[0].MTU = new(1500)
+	f.harness.installErr = context.DeadlineExceeded
+	done := make(chan error, 1)
+	go func() {
+		done <- f.mod.Reconcile(t.Context(), f.logger)
+	}()
+
+	<-slowArmed
+	f.clk.Advance(6 * time.Second)
+	slowTick <- f.clk.Now()
+	<-slowFired
+
+	select {
+	case err := <-done:
+		t.Fatalf("slow rollback aborted with %v, want continued wait", err)
+	default:
+	}
+
+	if _, ready := f.mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false during slow rollback, want true")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active(ovsSlowAlertKind, f.current.Bridge) {
+		t.Fatal("ovs_slow alert inactive during slow rollback")
+	}
+
+	// Rollback finishes at t=8s, so the 10s port-retry backoff must run until t=18s.
+	f.clk.Advance(2 * time.Second)
+	close(releaseRestore)
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow rollback reconcile error = %v, want DeadlineExceeded", err)
+	}
+
+	if f.harness.restoreCalls != 1 || *f.harness.livePorts[0].MTU != 1600 {
+		t.Fatalf(
+			"after slow rollback: restores=%d liveMTU=%d, want 1/1600",
+			f.harness.restoreCalls,
+			*f.harness.livePorts[0].MTU,
+		)
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if f.recorder.Active(ovsSlowAlertKind, f.current.Bridge) {
+		t.Fatal("ovs_slow alert remained active after rollback completed")
+	}
+
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert inactive after rollback")
+	}
+
+	reconcilesAfterRollback := f.harness.reconcileCalls
+	f.harness.onRestore = nil
+	f.harness.installErr = nil
+
+	// At t=17s (9s after rollback completion), port retry must still be in backoff.
+	f.clk.Advance(9 * time.Second)
+	_ = f.mod.Reconcile(t.Context(), f.logger)
+	if f.harness.reconcileCalls != reconcilesAfterRollback {
+		t.Fatalf(
+			"port retried 9s after rollback completion: reconciles=%d, want %d",
+			f.harness.reconcileCalls,
+			reconcilesAfterRollback,
+		)
+	}
+
+	// At t=18s (10s after rollback completion), port retry runs and succeeds.
+	f.clk.Advance(1 * time.Second)
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("port retry 10s after rollback completion error = %v", err)
+	}
+
+	if f.harness.reconcileCalls != reconcilesAfterRollback+1 ||
+		*f.harness.livePorts[0].MTU != 1500 {
+		t.Fatalf(
+			"after retry: reconciles=%d liveMTU=%d, want %d/1500",
+			f.harness.reconcileCalls,
+			*f.harness.livePorts[0].MTU,
+			reconcilesAfterRollback+1,
+		)
+	}
+}
+
+func TestReconcileRollsBackOnOVSReportedInterfaceRejection(t *testing.T) {
+	f := newBackoffReadinessFixture(t)
+
+	f.current.Ports[0].MTU = new(1500)
+	f.harness.reconcileErr = fmt.Errorf(
+		"interface %q: %w: invalid option",
+		"p0",
+		errInterfaceRejected,
+	)
+	if err := f.mod.Reconcile(t.Context(), f.logger); !errors.Is(err, errInterfaceRejected) {
+		t.Fatalf("interface rejection reconcile error = %v, want errInterfaceRejected", err)
+	}
+
+	if f.harness.restoreCalls != 1 || *f.harness.livePorts[0].MTU != 1600 {
+		t.Fatalf(
+			"after interface rejection: restores=%d liveMTU=%d, want 1/1600",
+			f.harness.restoreCalls,
+			*f.harness.livePorts[0].MTU,
+		)
+	}
+
+	reconciles := f.harness.reconcileCalls
+	f.clk.Advance(time.Hour)
+	f.harness.reconcileErr = nil
+	if err := f.mod.Reconcile(t.Context(), f.logger); !errors.Is(err, errInterfaceRejected) {
+		t.Fatalf("repeated rejected config error = %v, want errInterfaceRejected", err)
+	}
+
+	if f.harness.reconcileCalls != reconciles {
+		t.Fatalf("OVS-reported interface rejection retried without config change")
+	}
+
+	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	if !f.recorder.Active("ovs_reconcile", f.current.Bridge) {
+		t.Fatal("ovs_reconcile alert inactive after interface rejection")
 	}
 }

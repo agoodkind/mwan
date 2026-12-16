@@ -25,6 +25,7 @@ import (
 
 const (
 	moduleName            = "ovs"
+	ovsSlowAlertKind      = "ovs_slow"
 	portBackoffMultiplier = 2
 )
 
@@ -72,10 +73,13 @@ type module struct {
 		ovsconfig.Config,
 		map[string]wanstate.MemberHealth,
 		bool,
+		slowAlert,
 	) error
 	clock               clock.Clock
 	lastError           error
 	openFlowBlocked     bool
+	slowWait            bool
+	slowWaitTimeout     time.Duration
 	bridge              string
 	lastAlertKey        string
 	monitor             *switchMonitor
@@ -133,6 +137,8 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 		clock:               clock.Real{},
 		lastError:           nil,
 		openFlowBlocked:     false,
+		slowWait:            false,
+		slowWaitTimeout:     0,
 		bridge:              "",
 		lastAlertKey:        "",
 		monitor:             nil,
@@ -345,9 +351,36 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 			m.lastAlertKey,
 			"OVS configuration recovered",
 		)
+		m.Env.Alerts.ResolveContext(
+			ctx,
+			now,
+			ovsSlowAlertKind,
+			m.lastAlertKey,
+			"OVS configuration apply completed",
+		)
 	}
 
 	m.lastAlertKey = key
+	if m.slowWait {
+		m.Env.Alerts.NotifyContext(
+			ctx,
+			now,
+			slog.LevelWarn,
+			ovsSlowAlertKind,
+			key,
+			"OVS configuration apply exceeded startup timeout",
+			slog.Duration("timeout", m.slowWaitTimeout),
+		)
+	} else {
+		m.Env.Alerts.ResolveContext(
+			ctx,
+			now,
+			ovsSlowAlertKind,
+			key,
+			"OVS configuration apply completed",
+		)
+	}
+
 	if m.lastError != nil {
 		m.Env.Alerts.NotifyContext(
 			ctx,
@@ -483,7 +516,61 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 	return err
 }
 
+func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time.Duration) {
+	key := bridge
+	if key == "" {
+		key = moduleName
+	}
+
+	m.Lock()
+	m.slowWait = true
+	m.slowWaitTimeout = timeout
+	m.Unlock()
+
+	slog.WarnContext(
+		ctx,
+		"OVS configuration apply exceeded startup timeout",
+		"bridge",
+		bridge,
+		"timeout",
+		timeout,
+	)
+
+	if m.Env != nil && m.Env.Alerts != nil {
+		m.Env.Alerts.NotifyContext(
+			ctx,
+			m.clock.Now(),
+			slog.LevelWarn,
+			ovsSlowAlertKind,
+			key,
+			"OVS configuration apply exceeded startup timeout",
+			slog.Duration("timeout", timeout),
+		)
+	}
+}
+
+func (m *module) clearSlowWait() {
+	m.Lock()
+	m.slowWait = false
+	m.slowWaitTimeout = 0
+	m.Unlock()
+}
+
+func (m *module) slowAlertFor(ctx context.Context, settings ovsconfig.Config) slowAlert {
+	timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
+
+	return slowAlert{
+		after: m.after,
+		onSlow: func() {
+			m.recordSlowWait(ctx, settings.Bridge, timeout)
+		},
+	}
+}
+
 func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts bool) error {
+	defer m.clearSlowWait()
+
+	alert := m.slowAlertFor(ctx, settings)
 	monitor := m.configureMonitor(ctx, settings)
 	var snapshot wanstate.Snapshot
 	if m.Env.LiveState != nil {
@@ -491,7 +578,7 @@ func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts
 	}
 
 	if monitor == nil {
-		return m.setup(ctx, settings, snapshot.Health, skipPorts)
+		return m.setup(ctx, settings, snapshot.Health, skipPorts, alert)
 	}
 
 	generation, disconnected := monitor.begin()
@@ -515,7 +602,7 @@ func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts
 		settings.OpenFlow = &rules
 	}
 
-	err := m.setup(ctx, settings, snapshot.Health, skipPorts)
+	err := m.setup(ctx, settings, snapshot.Health, skipPorts, alert)
 	monitor.finish(generation, snapshot.Health, err == nil)
 
 	return err

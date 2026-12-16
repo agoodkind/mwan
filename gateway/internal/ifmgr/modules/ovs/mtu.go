@@ -129,14 +129,36 @@ func (snapshot *portSnapshot) restore(
 	database databaseClient,
 	timeout time.Duration,
 	pollMillis uint32,
+	alert slowAlert,
 ) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	ctx, cancel := startStartupTimeout(context.WithoutCancel(parent), timeout, alert.after)
 	defer cancel()
 
+	stopClose := closeOnContextDone(ctx, database.Client)
+	defer stopClose()
+
+	notifySlow := alert.once()
+
+	var err error
 	if snapshot.createdBridge {
-		return snapshot.removeCreatedBridge(ctx, database, pollMillis)
+		err = snapshot.removeCreatedBridge(ctx, database, pollMillis, notifySlow)
+	} else {
+		err = snapshot.restorePorts(ctx, database, pollMillis, notifySlow)
 	}
 
+	if err == nil {
+		return nil
+	}
+
+	return finishStartupError(context.WithoutCancel(parent), ctx, database.Client, notifySlow, err)
+}
+
+func (snapshot *portSnapshot) restorePorts(
+	ctx context.Context,
+	database databaseClient,
+	pollMillis uint32,
+	notifySlow func(),
+) error {
 	var roots []*switchRow
 	if err := readRows(ctx, database, &roots); err != nil {
 		return err
@@ -171,19 +193,35 @@ func (snapshot *portSnapshot) restore(
 		return nil
 	}
 
-	ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
-	defer ticker.Stop()
+	var poll <-chan time.Time
+	if pollMillis > 0 {
+		ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
 
 	if err := snapshot.restoreUnpinnedLiveMTUs(
 		ctx,
 		database,
 		bridge,
 		rollbackPorts,
-		ticker.C,
+		poll,
+		notifySlow,
 	); err != nil {
 		return err
 	}
 
+	return snapshot.applyRollbackPorts(ctx, database, rollbackPorts, poll, notifySlow)
+}
+
+func (snapshot *portSnapshot) applyRollbackPorts(
+	ctx context.Context,
+	database databaseClient,
+	rollbackPorts []ovsconfig.Port,
+	poll <-chan time.Time,
+	notifySlow func(),
+) error {
+	var roots []*switchRow
 	if err := readRows(ctx, database, &roots); err != nil {
 		return err
 	}
@@ -192,7 +230,18 @@ func (snapshot *portSnapshot) restore(
 		return errSwitchRow
 	}
 
+	var bridge bridgeRow
+	bridge.Name = snapshot.bridge.Name
 	if err := database.Get(ctx, &bridge); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"OVS bridge lookup failed during rollback",
+			"bridge",
+			snapshot.bridge.Name,
+			"err",
+			err,
+		)
+
 		return fmt.Errorf("read bridge %q for rollback: %w", snapshot.bridge.Name, err)
 	}
 
@@ -217,10 +266,10 @@ func (snapshot *portSnapshot) restore(
 
 	wait := portWait{
 		events:     events,
-		poll:       ticker.C,
+		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
 		deadline:   nil,
-		onSlow:     nil,
+		onSlow:     notifySlow,
 	}
 
 	return waitForPortsWithLiveMTU(ctx, database, *root, rollbackPorts, snapshot.liveMTU, wait)
@@ -294,6 +343,7 @@ func (snapshot *portSnapshot) restoreUnpinnedLiveMTUs(
 	bridge bridgeRow,
 	rollbackPorts []ovsconfig.Port,
 	poll <-chan time.Time,
+	notifySlow func(),
 ) error {
 	if len(snapshot.liveMTU) == 0 {
 		return nil
@@ -370,7 +420,7 @@ func (snapshot *portSnapshot) restoreUnpinnedLiveMTUs(
 		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
 		deadline:   nil,
-		onSlow:     nil,
+		onSlow:     notifySlow,
 	}
 
 	return waitForPortsWithLiveMTU(ctx, database, *root, resetPorts, snapshot.liveMTU, wait)
@@ -380,6 +430,7 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 	ctx context.Context,
 	database databaseClient,
 	pollMillis uint32,
+	notifySlow func(),
 ) error {
 	var bridge bridgeRow
 	bridge.Name = snapshot.bridge.Name
@@ -443,17 +494,33 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 	}
 
 	operations = append(operations, updateOps...)
+	events := watchCacheChanges(database.Client)
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}
 
-	ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
-	defer ticker.Stop()
+	var poll <-chan time.Time
+	if pollMillis > 0 {
+		ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
+
+	wait := portWait{
+		events:     events,
+		poll:       poll,
+		disconnect: disconnectNotify(database.Client),
+		deadline:   nil,
+		onSlow:     notifySlow,
+	}
 
 	for {
 		var switches []*switchRow
 		if err := readRows(ctx, database, &switches); err != nil {
-			return fmt.Errorf("read OVS status after bridge removal: %w", err)
+			return fmt.Errorf(
+				"read OVS status after bridge removal: %w",
+				wait.wrapFailure(ctx, err),
+			)
 		}
 
 		if len(switches) == 1 && switches[0].UUID == root.UUID &&
@@ -461,10 +528,8 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 			return nil
 		}
 
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for OVS bridge %q removal: %w", bridge.Name, ctx.Err())
-		case <-ticker.C:
+		if waitErr := wait.next(ctx); waitErr != nil {
+			return fmt.Errorf("wait for OVS bridge %q removal: %w", bridge.Name, waitErr)
 		}
 	}
 }

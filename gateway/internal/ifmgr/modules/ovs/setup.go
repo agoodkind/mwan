@@ -39,8 +39,9 @@ func setupMode(
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
 	skipPorts bool,
+	alert slowAlert,
 ) error {
-	return setupWithInstaller(parent, config, health, skipPorts, installOpenFlow)
+	return setupWithAlert(parent, config, health, skipPorts, installOpenFlow, alert)
 }
 
 type portRollbackError struct {
@@ -182,6 +183,24 @@ func setupWithInstaller(
 	skipPorts bool,
 	install ruleInstaller,
 ) error {
+	return setupWithAlert(
+		parent,
+		config,
+		health,
+		skipPorts,
+		install,
+		slowAlert{after: nil, onSlow: nil},
+	)
+}
+
+func setupWithAlert(
+	parent context.Context,
+	config ovsconfig.Config,
+	health map[string]wanstate.MemberHealth,
+	skipPorts bool,
+	install ruleInstaller,
+	alert slowAlert,
+) error {
 	if health == nil && hasConditions(config) {
 		return errHealthStore
 	}
@@ -195,9 +214,7 @@ func setupWithInstaller(
 	}
 
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
-	database, err := connect(ctx, config.Socket)
+	database, err := connect(parent, config.Socket)
 	if err != nil {
 		return err
 	}
@@ -205,13 +222,13 @@ func setupWithInstaller(
 
 	driver := setupDriver{
 		snapshot: func() (*portSnapshot, error) {
-			return snapshotBridgePorts(ctx, database, config)
+			return snapshotBridgePorts(parent, database, config)
 		},
 		preflight: func(snapshot *portSnapshot) error {
 			return checkExistingOpenFlowBridge(parent, snapshot.bridge, config.OpenFlow)
 		},
 		reconcile: func() error {
-			return reconcileBridge(ctx, database, config)
+			return reconcileBridge(parent, database, config, alert)
 		},
 		install: func() error {
 			update, cancelUpdate := context.WithTimeout(
@@ -223,7 +240,7 @@ func setupWithInstaller(
 			return install(update, database, config, health)
 		},
 		restore: func(snapshot *portSnapshot) error {
-			return snapshot.restore(parent, database, timeout, config.StatusPollMillis)
+			return snapshot.restore(parent, database, timeout, config.StatusPollMillis, alert)
 		},
 	}
 
