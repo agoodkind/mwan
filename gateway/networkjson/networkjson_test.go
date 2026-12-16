@@ -652,6 +652,87 @@ func TestLoadKeepsEverySettingOfADisabledProbe(t *testing.T) {
 	}
 }
 
+func TestLoadHealthRequiredInterfaces(t *testing.T) {
+	t.Parallel()
+
+	withRequired := strings.Replace(
+		validDocument,
+		`"http-urls": ["https://example.test/ip"]`,
+		`"http-urls": ["https://example.test/ip"], "required-interfaces": ["enwebpass0", "br-wan"]`,
+		1,
+	)
+
+	decoded, err := networkjson.Decode([]byte(withRequired))
+	if err != nil {
+		t.Fatalf("Decode returned error: %v", err)
+	}
+
+	want := []string{"enwebpass0", "br-wan"}
+	if got := decoded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Decode required-interfaces = %v, want %v", got, want)
+	}
+
+	loaded, err := networkload.Load(writeDocument(t, withRequired), schemaDirForTest(t))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+
+	if got := loaded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load required-interfaces = %v, want %v", got, want)
+	}
+
+	invalidCases := []struct {
+		name    string
+		entries string
+		wantErr string
+	}{
+		{
+			name:    "empty entry",
+			entries: `[""]`,
+			wantErr: "health/required-interfaces cannot contain an empty interface name",
+		},
+		{
+			name:    "whitespace-only entry",
+			entries: `["enwebpass0", " \t "]`,
+			wantErr: "health/required-interfaces cannot contain an empty interface name",
+		},
+		{
+			name:    "duplicate entry",
+			entries: `["enwebpass0", " enwebpass0 "]`,
+			wantErr: "health/required-interfaces entry is duplicated",
+		},
+	}
+
+	for _, test := range invalidCases {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				t.Parallel()
+				body := strings.Replace(
+					validDocument,
+					`"http-urls": ["https://example.test/ip"]`,
+					`"http-urls": ["https://example.test/ip"], "required-interfaces": `+test.entries,
+					1,
+				)
+
+				decodedInvalid, err := networkjson.Decode([]byte(body))
+				if err != nil {
+					t.Fatalf("Decode failed the whole document over one provider: %v", err)
+				}
+
+				requireOneRejection(t, decodedInvalid, "enwebpass0", "webpass", test.wantErr)
+
+				loadedInvalid, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+				if err != nil {
+					t.Fatalf("Load failed the whole document over one provider: %v", err)
+				}
+
+				requireOneRejection(t, loadedInvalid, "enwebpass0", "webpass", test.wantErr)
+			},
+		)
+	}
+}
+
 func TestLoadCarriesStaticMappings(t *testing.T) {
 	t.Parallel()
 

@@ -439,6 +439,120 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 	}
 }
 
+func TestHealthProviderConfigRequiredInterfaces(t *testing.T) {
+	t.Parallel()
+
+	const document = `{
+  "ietf-interfaces:interfaces": {
+    "interface": [
+      {
+        "name": "wan0",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "uplink-a",
+        "goodkind-mwan-steering:link-files": "hand-authored",
+        "goodkind-mwan-steering:wan": {
+          "name": "provider-a",
+          "health": {
+            "enabled": true,
+            "ping-count": 1,
+            "success-threshold": 1,
+            "failure-threshold": 1,
+            "recovery-threshold": 1,
+            "check-interval": 10,
+            "targets-v4": ["192.0.2.1"],
+            "required-interfaces": ["wan0", "br-wan"]
+          }
+        }
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "health": {"probe-timeout": 1000}
+    },
+    "goodkind-mwan-steering:dataplane": "ovs",
+    "goodkind-mwan-steering:ovs": {
+      "database-socket": "/run/openvswitch/db.sock",
+      "bridge": "br-wan",
+      "datapath-type": "system",
+      "port": [{"name": "wan0", "type": "system"}]
+    }
+  }
+}`
+
+	decoded, err := networkjson.Decode([]byte(document))
+	if err != nil {
+		t.Fatalf("networkjson.Decode returned error: %v", err)
+	}
+
+	var cfg config.Config
+	decoded.Apply(&cfg)
+
+	healthCfg, err := HealthProviderConfig(WANRefs(cfg.IfMgr), cfg.IfMgr.Modules.Health)
+	if err != nil {
+		t.Fatalf("HealthProviderConfig returned error: %v", err)
+	}
+
+	if len(healthCfg.WANs) != 1 {
+		t.Fatalf("WAN count = %d, want 1", len(healthCfg.WANs))
+	}
+
+	want := []string{"wan0", "br-wan"}
+	if got := healthCfg.WANs[0].RequiredInterfaces; !reflect.DeepEqual(got, want) {
+		t.Fatalf("health.WAN.RequiredInterfaces = %v, want %v", got, want)
+	}
+
+	invalidCases := []struct {
+		name     string
+		required []string
+		wantSub  string
+	}{
+		{
+			name:     "empty entry",
+			required: []string{""},
+			wantSub:  "cannot contain an empty interface name",
+		},
+		{
+			name:     "whitespace-only entry",
+			required: []string{"wan0", " \t "},
+			wantSub:  "cannot contain an empty interface name",
+		},
+		{
+			name:     "duplicate entry",
+			required: []string{"wan0", " wan0 "},
+			wantSub:  "duplicate interface",
+		},
+	}
+
+	for _, test := range invalidCases {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				section := enabledHealthWANSection(10)
+				section.RequiredInterfaces = test.required
+				_, err := HealthProviderConfig(
+					WANRefs(sharedWANForTest()),
+					&config.IfMgrHealthSection{
+						WAN: map[string]config.IfMgrHealthWANSection{"att": section},
+					},
+				)
+				if err == nil {
+					t.Fatal("HealthProviderConfig accepted invalid required-interfaces")
+				}
+
+				if !strings.Contains(err.Error(), "health/required-interfaces") ||
+					!strings.Contains(err.Error(), test.wantSub) {
+					t.Fatalf(
+						"error %q does not mention health/required-interfaces and %q",
+						err,
+						test.wantSub,
+					)
+				}
+			},
+		)
+	}
+}
+
 func TestBuildHealthConfigAcceptsSingleFamilyProvider(t *testing.T) {
 	t.Parallel()
 
