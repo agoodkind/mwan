@@ -48,7 +48,30 @@ var (
 	errRenumber          = errors.New("set ofport-request only when creating a port")
 )
 
-func reconcileBridge(ctx context.Context, database databaseClient, config ovsconfig.Config) error {
+type slowAlert struct {
+	after  func(time.Duration) <-chan time.Time
+	onSlow func()
+}
+
+func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
+	if alert.onSlow == nil || timeout <= 0 {
+		return nil
+	}
+
+	after := alert.after
+	if after == nil {
+		after = time.After
+	}
+
+	return after(timeout)
+}
+
+func reconcileBridge(
+	ctx context.Context,
+	database databaseClient,
+	config ovsconfig.Config,
+	alert slowAlert,
+) error {
 	root, err := readSwitch(ctx, database, config, requireMultiport)
 	if err != nil {
 		return err
@@ -106,7 +129,9 @@ func reconcileBridge(ctx context.Context, database databaseClient, config ovscon
 	ticker := time.NewTicker(time.Duration(config.StatusPollMillis) * time.Millisecond)
 	defer ticker.Stop()
 
-	return waitForPorts(ctx, database, root, ports, ticker.C)
+	slow := alert.start(time.Duration(config.TimeoutMillis) * time.Millisecond)
+
+	return waitForPorts(ctx, database, root, ports, ticker.C, &slow, alert.onSlow)
 }
 
 func bridgeMatches(
@@ -429,6 +454,8 @@ func waitForPorts(
 	root switchRow,
 	ports []ovsconfig.Port,
 	poll <-chan time.Time,
+	slow *<-chan time.Time,
+	onSlow func(),
 ) error {
 	var portErr error
 	mtuBarriers := 0
@@ -470,13 +497,37 @@ func waitForPorts(
 			}
 		}
 
-		select {
-		case <-ctx.Done():
+		if !waitForPoll(ctx, poll, slow, onSlow) {
 			return fmt.Errorf(
 				"wait for ovs-vswitchd to apply OVSDB configuration: %w",
 				errors.Join(ctx.Err(), portErr),
 			)
+		}
+	}
+}
+
+func waitForPoll(
+	ctx context.Context,
+	poll <-chan time.Time,
+	slow *<-chan time.Time,
+	onSlow func(),
+) bool {
+	for {
+		var slowCh <-chan time.Time
+		if slow != nil {
+			slowCh = *slow
+		}
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-slowCh:
+			*slow = nil
+			if onSlow != nil {
+				onSlow()
+			}
 		case <-poll:
+			return true
 		}
 	}
 }
