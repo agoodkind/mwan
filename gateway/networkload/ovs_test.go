@@ -602,9 +602,68 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 
 func TestLoadOVSTimingSettings(t *testing.T) {
 	const schema = "../yangpub/schema"
+
+	type ovsTimings struct {
+		startupTimeout uint32
+		statusPoll     uint32
+		portRetryMax   uint32
+		updateTimeout  uint32
+		reconnectMax   uint32
+	}
+
+	requireTimings := func(t *testing.T, document []byte, want ovsTimings) {
+		t.Helper()
+
+		loaded, err := networkload.LoadOVS(writeDocument(t, document), schema)
+		if err != nil {
+			t.Fatalf("LoadOVS returned error: %v", err)
+		}
+
+		if loaded.OpenFlow == nil {
+			t.Fatal("LoadOVS returned nil OpenFlow config")
+		}
+
+		gotLoaded := ovsTimings{
+			startupTimeout: loaded.TimeoutMillis,
+			statusPoll:     loaded.StatusPollMillis,
+			portRetryMax:   loaded.PortRetryMaxMillis,
+			updateTimeout:  loaded.OpenFlow.UpdateTimeoutMillis,
+			reconnectMax:   loaded.OpenFlow.ReconnectMaxMillis,
+		}
+		if gotLoaded != want {
+			t.Fatalf("LoadOVS timings = %+v, want %+v", gotLoaded, want)
+		}
+
+		decoded, err := networkjson.Decode(document)
+		if err != nil {
+			t.Fatalf("Decode returned error: %v", err)
+		}
+
+		if decoded.OVS == nil || decoded.OVS.OpenFlow == nil {
+			t.Fatalf("Decode returned incomplete OVS config: %+v", decoded.OVS)
+		}
+
+		gotDecoded := ovsTimings{
+			startupTimeout: decoded.OVS.TimeoutMillis,
+			statusPoll:     decoded.OVS.StatusPollMillis,
+			portRetryMax:   decoded.OVS.PortRetryMaxMillis,
+			updateTimeout:  decoded.OVS.OpenFlow.UpdateTimeoutMillis,
+			reconnectMax:   decoded.OVS.OpenFlow.ReconnectMaxMillis,
+		}
+		if gotDecoded != want {
+			t.Fatalf("Decode timings = %+v, want %+v", gotDecoded, want)
+		}
+	}
+
 	base := readFile(t, "testdata/ovs-openflow.json")
 
-	custom := replaceOnce(t, base, `"status-poll-millis": 50,`, `"status-poll-millis": 125,`)
+	custom := replaceOnce(
+		t,
+		base,
+		`"startup-timeout-millis": 10000,`,
+		`"startup-timeout-millis": 15000,`,
+	)
+	custom = replaceOnce(t, custom, `"status-poll-millis": 50,`, `"status-poll-millis": 125,`)
 	custom = replaceOnce(
 		t,
 		custom,
@@ -618,35 +677,110 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 		`"reconnect-max-millis": 2500,`,
 	)
 
-	loadedCustom, err := networkload.LoadOVS(writeDocument(t, custom), schema)
-	if err != nil {
-		t.Fatal(err)
+	customWant := ovsTimings{
+		startupTimeout: 15000,
+		statusPoll:     125,
+		portRetryMax:   45000,
+		updateTimeout:  2500,
+		reconnectMax:   2500,
+	}
+	requireTimings(t, custom, customWant)
+
+	defaultCases := []struct {
+		name   string
+		remove []string
+		want   ovsTimings
+	}{
+		{
+			name:   "omit startup-timeout-millis",
+			remove: []string{`"startup-timeout-millis": 15000,`},
+			want: ovsTimings{
+				startupTimeout: 10000,
+				statusPoll:     125,
+				portRetryMax:   45000,
+				updateTimeout:  2500,
+				reconnectMax:   2500,
+			},
+		},
+		{
+			name:   "omit status-poll-millis",
+			remove: []string{`"status-poll-millis": 125,`},
+			want: ovsTimings{
+				startupTimeout: 15000,
+				statusPoll:     50,
+				portRetryMax:   45000,
+				updateTimeout:  2500,
+				reconnectMax:   2500,
+			},
+		},
+		{
+			name:   "omit port-retry-max-millis",
+			remove: []string{`"port-retry-max-millis": 45000,`},
+			want: ovsTimings{
+				startupTimeout: 15000,
+				statusPoll:     125,
+				portRetryMax:   300000,
+				updateTimeout:  2500,
+				reconnectMax:   2500,
+			},
+		},
+		{
+			name:   "omit update-timeout-millis",
+			remove: []string{`"update-timeout-millis": 2500,`},
+			want: ovsTimings{
+				startupTimeout: 15000,
+				statusPoll:     125,
+				portRetryMax:   45000,
+				updateTimeout:  10000,
+				reconnectMax:   2500,
+			},
+		},
+		{
+			name:   "omit reconnect-max-millis",
+			remove: []string{`"reconnect-max-millis": 2500,`},
+			want: ovsTimings{
+				startupTimeout: 15000,
+				statusPoll:     125,
+				portRetryMax:   45000,
+				updateTimeout:  2500,
+				reconnectMax:   1000,
+			},
+		},
+		{
+			name: "omit all five timing fields",
+			remove: []string{
+				`"startup-timeout-millis": 15000,`,
+				`"status-poll-millis": 125,`,
+				`"port-retry-max-millis": 45000,`,
+				`"update-timeout-millis": 2500,`,
+				`"reconnect-max-millis": 2500,`,
+			},
+			want: ovsTimings{
+				startupTimeout: 10000,
+				statusPoll:     50,
+				portRetryMax:   300000,
+				updateTimeout:  10000,
+				reconnectMax:   1000,
+			},
+		},
 	}
 
-	if loadedCustom.StatusPollMillis != 125 || loadedCustom.PortRetryMaxMillis != 45000 ||
-		loadedCustom.OpenFlow == nil ||
-		loadedCustom.OpenFlow.ReconnectMaxMillis != 2500 {
-		t.Fatalf(
-			"custom timings = (status-poll=%d, port-retry-max=%d, reconnect-max=%+v), want (125, 45000, 2500)",
-			loadedCustom.StatusPollMillis,
-			loadedCustom.PortRetryMaxMillis,
-			loadedCustom.OpenFlow,
+	for _, test := range defaultCases {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				document := custom
+
+				for _, target := range test.remove {
+					document = replaceOnce(t, document, target, "")
+				}
+
+				requireTimings(t, document, test.want)
+			},
 		)
 	}
 
-	decodedCustom, err := networkjson.Decode(custom)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if decodedCustom.OVS == nil || decodedCustom.OVS.StatusPollMillis != 125 ||
-		decodedCustom.OVS.PortRetryMaxMillis != 45000 ||
-		decodedCustom.OVS.OpenFlow == nil ||
-		decodedCustom.OVS.OpenFlow.ReconnectMaxMillis != 2500 {
-		t.Fatalf("Decode custom timings = %+v", decodedCustom.OVS)
-	}
-
-	cases := []struct {
+	zeroCases := []struct {
 		name        string
 		old         string
 		replacement string
@@ -654,11 +788,11 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 		schemaWant  string
 	}{
 		{
-			name:        "missing status-poll-millis",
-			old:         `"status-poll-millis": 50,`,
-			replacement: "",
-			decodeWant:  "status-poll-millis",
-			schemaWant:  "status-poll-millis",
+			name:        "zero startup-timeout-millis",
+			old:         `"startup-timeout-millis": 10000,`,
+			replacement: `"startup-timeout-millis": 0,`,
+			decodeWant:  "startup-timeout-millis",
+			schemaWant:  "Unsatisfied range",
 		},
 		{
 			name:        "zero status-poll-millis",
@@ -668,13 +802,6 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 			schemaWant:  "Unsatisfied range",
 		},
 		{
-			name:        "missing port-retry-max-millis",
-			old:         `"port-retry-max-millis": 300000,`,
-			replacement: "",
-			decodeWant:  "port-retry-max-millis",
-			schemaWant:  "port-retry-max-millis",
-		},
-		{
 			name:        "zero port-retry-max-millis",
 			old:         `"port-retry-max-millis": 300000,`,
 			replacement: `"port-retry-max-millis": 0,`,
@@ -682,11 +809,11 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 			schemaWant:  "Unsatisfied range",
 		},
 		{
-			name:        "missing reconnect-max-millis",
-			old:         `"reconnect-max-millis": 1000,`,
-			replacement: "",
-			decodeWant:  "reconnect-max-millis",
-			schemaWant:  "reconnect-max-millis",
+			name:        "zero update-timeout-millis",
+			old:         `"update-timeout-millis": 2500,`,
+			replacement: `"update-timeout-millis": 0,`,
+			decodeWant:  "update-timeout-millis",
+			schemaWant:  "Unsatisfied range",
 		},
 		{
 			name:        "zero reconnect-max-millis",
@@ -697,7 +824,7 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 		},
 	}
 
-	for _, test := range cases {
+	for _, test := range zeroCases {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
