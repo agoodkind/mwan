@@ -412,6 +412,7 @@ func selftestGateway() wanconfig.Gateway {
 					TargetsV4:            []netip.Addr{netip.MustParseAddr("192.0.2.10")},
 					TargetsV6:            []netip.Addr{netip.MustParseAddr("2001:db8:53::1")},
 					HTTPURLs:             []string{"https://example.test/ip"},
+					RequiredInterfaces:   nil,
 				},
 				// The private selftest validates publication. It does not render networkd link files.
 				LinkFiles:   "",

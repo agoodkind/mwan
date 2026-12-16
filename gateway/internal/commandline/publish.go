@@ -538,6 +538,7 @@ func probeSettings(cfg *config.Config, name string) (*wanconfig.ProbeSettings, e
 		TargetsV4:            targetsV4,
 		TargetsV6:            targetsV6,
 		HTTPURLs:             append([]string(nil), section.HTTPURLs...),
+		RequiredInterfaces:   append([]string(nil), section.RequiredInterfaces...),
 	}
 
 	return probe, nil

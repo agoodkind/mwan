@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"goodkind.io/mwan/gateway/connectionid"
 	"goodkind.io/mwan/gateway/firewall"
@@ -41,10 +42,10 @@ type document struct {
 }
 
 type interfaces struct {
-	OVS           *ovsconfig.Config `json:"goodkind-mwan-steering:ovs"`
-	Dataplane     string            `json:"goodkind-mwan-steering:dataplane"`
-	Interface     []ifaceEntry      `json:"interface"`
-	SteeringGroup steeringGroup     `json:"goodkind-mwan-steering:steering-group"`
+	OVS           *ovsWire      `json:"goodkind-mwan-steering:ovs"`
+	Dataplane     string        `json:"goodkind-mwan-steering:dataplane"`
+	Interface     []ifaceEntry  `json:"interface"`
+	SteeringGroup steeringGroup `json:"goodkind-mwan-steering:steering-group"`
 }
 
 type ifaceEntry struct {
@@ -239,15 +240,16 @@ type staticMapping struct {
 }
 
 type health struct {
-	Enabled           *bool    `json:"enabled"`
-	PingCount         *int     `json:"ping-count"`
-	SuccessThreshold  *int     `json:"success-threshold"`
-	FailureThreshold  *int     `json:"failure-threshold"`
-	RecoveryThreshold *int     `json:"recovery-threshold"`
-	CheckInterval     *int     `json:"check-interval"`
-	TargetsV4         []string `json:"targets-v4"`
-	TargetsV6         []string `json:"targets-v6"`
-	HTTPURLs          []string `json:"http-urls"`
+	Enabled            *bool    `json:"enabled"`
+	PingCount          *int     `json:"ping-count"`
+	SuccessThreshold   *int     `json:"success-threshold"`
+	FailureThreshold   *int     `json:"failure-threshold"`
+	RecoveryThreshold  *int     `json:"recovery-threshold"`
+	CheckInterval      *int     `json:"check-interval"`
+	TargetsV4          []string `json:"targets-v4"`
+	TargetsV6          []string `json:"targets-v6"`
+	HTTPURLs           []string `json:"http-urls"`
+	RequiredInterfaces []string `json:"required-interfaces,omitempty"`
 }
 
 type steeringGroup struct {
@@ -307,7 +309,11 @@ var (
 	errMissingInternalNetworks = errors.New(
 		"steering-group/routes/internal-network-v4 is required",
 	)
-	errMissingHashMode = errors.New("steering-group/hash-mode is required")
+	errMissingHashMode        = errors.New("steering-group/hash-mode is required")
+	errEmptyRequiredInterface = errors.New(
+		"health/required-interfaces cannot contain an empty interface name",
+	)
+	errDuplicateRequiredInterface = errors.New("health/required-interfaces entry is duplicated")
 )
 
 var kernelReservedTables = []int{0, 253, 254, 255}
@@ -329,7 +335,7 @@ func build(doc *document) (*Config, error) {
 			return nil, errMissingOVS
 		}
 
-		loaded.OVS = doc.Interfaces.OVS
+		loaded.OVS = doc.Interfaces.OVS.config()
 	}
 
 	if loaded.OVS == nil {
@@ -922,6 +928,11 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 		return nil, fmt.Errorf("%s: health/enabled is required", label)
 	}
 
+	requiredInterfaces, err := buildRequiredInterfaces(label, probe.RequiredInterfaces)
+	if err != nil {
+		return nil, err
+	}
+
 	section := &config.IfMgrHealthWANSection{
 		Enabled:              *probe.Enabled,
 		PingCount:            probe.PingCount,
@@ -932,6 +943,7 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 		TargetsV4:            probe.TargetsV4,
 		TargetsV6:            probe.TargetsV6,
 		HTTPURLs:             probe.HTTPURLs,
+		RequiredInterfaces:   requiredInterfaces,
 	}
 	if !section.Enabled {
 		return section, nil
@@ -954,6 +966,49 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 	}
 
 	return section, nil
+}
+
+func buildRequiredInterfaces(label string, values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+
+	required := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			slog.Error(
+				"networkjson: required health interface is empty",
+				"wan",
+				label,
+				"err",
+				errEmptyRequiredInterface,
+			)
+
+			return nil, fmt.Errorf("%s: %w", label, errEmptyRequiredInterface)
+		}
+
+		if seen[trimmed] {
+			slog.Error(
+				"networkjson: duplicate required health interface",
+				"wan",
+				label,
+				"interface",
+				trimmed,
+				"err",
+				errDuplicateRequiredInterface,
+			)
+
+			return nil, fmt.Errorf("%s: %w: %q", label, errDuplicateRequiredInterface, trimmed)
+		}
+
+		seen[trimmed] = true
+		required = append(required, trimmed)
+	}
+
+	return required, nil
 }
 
 func reservedProviderTables(tables []int) map[int]string {

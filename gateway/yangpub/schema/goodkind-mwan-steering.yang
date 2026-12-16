@@ -658,6 +658,13 @@ module goodkind-mwan-steering {
              of the verdict, so a provider that answers pings or
              serves a fetch passes.";
         }
+        leaf-list required-interfaces {
+          type string;
+          description
+            "Linux interfaces that must exist, have link state up, and have
+             ready IP addresses installed before health probes run for this
+             provider.";
+        }
       }
       list bgp-session {
         key "name";
@@ -1531,18 +1538,21 @@ module goodkind-mwan-steering {
       }
       leaf startup-timeout-millis {
         type uint32 { range "1..max"; }
-        mandatory true;
-        description "Time allowed for OVS bridge and port setup.";
+        default 10000;
+        units "milliseconds";
+        description
+          "Hard timeout for OVS bridge and port setup. Exceeding this limit
+           raises an ovs_slow alert while OVS setup continues retrying.";
       }
       leaf status-poll-millis {
         type uint32 { range "1..max"; }
-        mandatory true;
+        default 50;
         units "milliseconds";
         description "Interval between OVSDB port readiness checks.";
       }
       leaf port-retry-max-millis {
         type uint32 { range "1..max"; }
-        mandatory true;
+        default 300000;
         units "milliseconds";
         description "Maximum wait before retrying a rolled-back port change.";
       }
@@ -1624,13 +1634,13 @@ module goodkind-mwan-steering {
            An empty rule set removes all rules that mwan manages.";
         leaf update-timeout-millis {
           type uint32 { range "1..max"; }
-          mandatory true;
+          default 10000;
           units "milliseconds";
           description "Maximum time to read and update the bridge's OpenFlow rules.";
         }
         leaf reconnect-max-millis {
           type uint32 { range "1..max"; }
-          mandatory true;
+          default 1000;
           units "milliseconds";
           description "Maximum delay between OpenFlow monitor reconnection attempts.";
         }

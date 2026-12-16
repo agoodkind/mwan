@@ -71,6 +71,59 @@ var (
 	)
 )
 
+type ovsWire struct {
+	ovsconfig.Config
+
+	TimeoutMillis      *uint32       `json:"startup-timeout-millis"`
+	StatusPollMillis   *uint32       `json:"status-poll-millis"`
+	PortRetryMaxMillis *uint32       `json:"port-retry-max-millis"`
+	OpenFlow           *openFlowWire `json:"openflow"`
+}
+
+type openFlowWire struct {
+	ovsconfig.OpenFlowConfig
+
+	UpdateTimeoutMillis *uint32 `json:"update-timeout-millis"`
+	ReconnectMaxMillis  *uint32 `json:"reconnect-max-millis"`
+}
+
+func (wire *ovsWire) config() *ovsconfig.Config {
+	cfg := wire.Config
+	cfg.TimeoutMillis = defaultMillis(wire.TimeoutMillis, ovsconfig.DefaultStartupTimeoutMillis)
+	cfg.StatusPollMillis = defaultMillis(wire.StatusPollMillis, ovsconfig.DefaultStatusPollMillis)
+	cfg.PortRetryMaxMillis = defaultMillis(
+		wire.PortRetryMaxMillis,
+		ovsconfig.DefaultPortRetryMaxMillis,
+	)
+	if wire.OpenFlow != nil {
+		cfg.OpenFlow = wire.OpenFlow.config()
+	}
+
+	return &cfg
+}
+
+func (wire *openFlowWire) config() *ovsconfig.OpenFlowConfig {
+	cfg := wire.OpenFlowConfig
+	cfg.UpdateTimeoutMillis = defaultMillis(
+		wire.UpdateTimeoutMillis,
+		ovsconfig.DefaultUpdateTimeoutMillis,
+	)
+	cfg.ReconnectMaxMillis = defaultMillis(
+		wire.ReconnectMaxMillis,
+		ovsconfig.DefaultReconnectMaxMillis,
+	)
+
+	return &cfg
+}
+
+func defaultMillis(value *uint32, fallback uint32) uint32 {
+	if value == nil {
+		return fallback
+	}
+
+	return *value
+}
+
 func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 	if len(loaded.Rejected) != 0 {
 		return nil, loaded.Rejected[0].Err

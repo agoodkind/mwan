@@ -5,6 +5,15 @@ package ovsconfig
 
 import "goodkind.io/mwan/gateway/internal/config"
 
+// Schema defaults for OVS timing fields in milliseconds.
+const (
+	DefaultStartupTimeoutMillis = 10000
+	DefaultStatusPollMillis     = 50
+	DefaultPortRetryMaxMillis   = 300000
+	DefaultUpdateTimeoutMillis  = 10000
+	DefaultReconnectMaxMillis   = 1000
+)
+
 // Config specifies a local database, bridge, and ports.
 type Config struct {
 	Socket             string          `json:"database-socket"`
