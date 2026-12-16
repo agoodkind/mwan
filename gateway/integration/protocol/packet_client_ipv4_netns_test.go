@@ -132,17 +132,21 @@ func runOwnedDHCPv4DaemonRuntime(
 		t.Fatal(err)
 	}
 	testenv.ConfigureRuntimeLink(t, "wan-vlan", []string{"198.51.100.2/24"})
-	leaseSeconds := 8
+	leaseSeconds := 12
+	timers := testenv.DHCPv4KeaTimers{RenewSeconds: 2, RebindSeconds: 4}
 	if recoverAtT2 {
 		leaseSeconds = 24
+		timers = testenv.DHCPv4KeaTimers{RenewSeconds: 0, RebindSeconds: 0}
 	} else if rejectedRecovery {
 		leaseSeconds = 40
+		timers = testenv.DHCPv4KeaTimers{RenewSeconds: 0, RebindSeconds: 0}
 	}
-	service := testenv.StartDHCPv4RuntimeKea(
+	service := testenv.StartDHCPv4RuntimeKeaWithTimers(
 		t,
 		root,
 		classless,
 		leaseSeconds,
+		timers,
 		"198.51.100.2",
 		"198.51.100.100",
 		true,
@@ -388,6 +392,7 @@ func runOwnedDHCPv4DaemonRuntime(
 				)
 				return
 			}
+			waitDHCPv4RuntimeState(t, daemon, "state=EXPIRED", 20*time.Second)
 			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
 			testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
 			if classless {
