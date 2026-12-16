@@ -96,6 +96,7 @@ func checkSwitchMonitor(t *testing.T) {
 		ovsconfig.Config,
 		map[string]wanstate.MemberHealth,
 		bool,
+		slowAlert,
 	) error {
 		during()
 
