@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
@@ -139,13 +140,33 @@ func portNumberChecks(
 		return nil, fmt.Errorf("check bridge %q ports: %w", bridge.Name, err)
 	}
 
-	for _, row := range current {
-		var device interfaceRow
-		device.UUID = row.Interfaces[0]
-		if err := database.Get(ctx, &device); err != nil {
-			slog.ErrorContext(ctx, "OVS port number lookup failed", "port", row.Name, "err", err)
+	var interfaces []*interfaceRow
+	if err := readRows(ctx, database, &interfaces); err != nil {
+		slog.ErrorContext(ctx, "OVS interface lookup failed", "bridge", bridge.Name, "err", err)
 
-			return nil, fmt.Errorf("read OpenFlow port %q: %w", row.Name, err)
+		return nil, fmt.Errorf("read OpenFlow ports on bridge %q: %w", bridge.Name, err)
+	}
+
+	byUUID := make(map[string]*interfaceRow, len(interfaces))
+	for _, device := range interfaces {
+		byUUID[device.UUID] = device
+	}
+
+	for _, row := range current {
+		device, exists := byUUID[row.Interfaces[0]]
+		if !exists {
+			slog.ErrorContext(
+				ctx,
+				"OVS port number lookup failed",
+				"port",
+				row.Name,
+				"interface_id",
+				row.Interfaces[0],
+				"err",
+				client.ErrNotFound,
+			)
+
+			return nil, fmt.Errorf("read OpenFlow port %q: %w", row.Name, client.ErrNotFound)
 		}
 
 		if err := device.verifyPortNumber(requested[row.Name]); err != nil {
@@ -158,10 +179,10 @@ func portNumberChecks(
 			}
 		}
 
-		guard, err := database.Where(&device).Wait(
+		guard, err := database.Where(device).Wait(
 			ovsdb.WaitConditionEqual,
 			&now,
-			&device,
+			device,
 			&device.OpenFlow,
 			&device.OFPortRequest,
 		)

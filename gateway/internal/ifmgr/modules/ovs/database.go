@@ -6,9 +6,14 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"syscall"
 
+	"github.com/ovn-kubernetes/libovsdb/cache"
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/model"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
@@ -86,21 +91,146 @@ func connect(ctx context.Context, socket string) (databaseClient, error) {
 		return databaseClient{}, fmt.Errorf("configure OVSDB client: %w", err)
 	}
 
+	stopClose := closeOnContextDone(ctx, connection)
+	defer stopClose()
+
 	if err := connection.Connect(ctx); err != nil {
 		connection.Close()
+		err = contextFailure(ctx, err)
 		slog.ErrorContext(ctx, "OVSDB connection failed", "socket", socket, "err", err)
 
 		return databaseClient{}, fmt.Errorf("connect to OVSDB socket %s: %w", socket, err)
 	}
 
-	if _, err := connection.MonitorAll(ctx); err != nil {
+	monitor := connection.NewMonitor()
+	monitor.Tables = monitoredTables(database)
+	if _, err := connection.Monitor(ctx, monitor); err != nil {
 		connection.Close()
+		err = contextFailure(ctx, err)
 		slog.ErrorContext(ctx, "OVSDB monitor failed", "socket", socket, "err", err)
 
 		return databaseClient{}, fmt.Errorf("monitor OVSDB: %w", err)
 	}
 
+	if !stopClose() {
+		connection.Close()
+		err := context.Cause(ctx)
+		slog.ErrorContext(ctx, "OVSDB connection canceled", "socket", socket, "err", err)
+
+		return databaseClient{}, fmt.Errorf("connect to OVSDB socket %s: %w", socket, err)
+	}
+
 	return databaseClient{Client: connection}, nil
+}
+
+// OVSDB can send a statistics update alongside an MTU change. libovsdb rejects
+// the entire modification if any column lacks a corresponding model field.
+func monitoredTables(database model.ClientDBModel) []client.TableMonitor {
+	tables := make([]client.TableMonitor, 0, len(database.Types()))
+
+	for table, row := range database.Types() {
+		var columns []string
+
+		for field := range row.Elem().Fields() {
+			// OVSDB supplies the row UUID as the key of each update.
+			if column := field.Tag.Get("ovsdb"); column != "" && column != "_uuid" {
+				columns = append(columns, column)
+			}
+		}
+
+		tables = append(tables, client.TableMonitor{Table: table, Fields: columns})
+	}
+
+	return tables
+}
+
+// Subscribe to libovsdb cache updates with a capacity-1 channel.
+// Readiness loops wake on monitor events without blocking the cache worker.
+func watchCacheChanges(database client.Client) <-chan struct{} {
+	if database == nil {
+		return nil
+	}
+
+	tableCache := database.Cache()
+	if tableCache == nil {
+		return nil
+	}
+
+	changes := make(chan struct{}, 1)
+	notify := func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}
+
+	handler := &cache.EventHandlerFuncs{
+		AddFunc: func(string, model.Model) {
+			notify()
+		},
+		UpdateFunc: func(string, model.Model, model.Model) {
+			notify()
+		},
+		DeleteFunc: func(string, model.Model) {
+			notify()
+		},
+	}
+	tableCache.AddEventHandler(handler)
+
+	return changes
+}
+
+func disconnectNotify(database client.Client) <-chan struct{} {
+	if database == nil {
+		return nil
+	}
+
+	return database.DisconnectNotify()
+}
+
+func closeDatabase(database client.Client) {
+	if database != nil {
+		database.Close()
+	}
+}
+
+func closeOnContextDone(ctx context.Context, database client.Client) func() bool {
+	if database == nil {
+		return func() bool { return true }
+	}
+
+	return context.AfterFunc(ctx, database.Close)
+}
+
+func contextFailure(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+
+	cause := context.Cause(ctx)
+	if !errors.Is(err, cause) {
+		slog.WarnContext(
+			ctx,
+			"OVSDB operation ended after context failure",
+			"cause",
+			cause,
+			"err",
+			err,
+		)
+
+		return errors.Join(cause, err)
+	}
+
+	return err
+}
+
+func isSocketCloseError(err error) bool {
+	return errors.Is(err, client.ErrNotConnected) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET)
 }
 
 func transact(ctx context.Context, database databaseClient, operations []ovsdb.Operation) error {

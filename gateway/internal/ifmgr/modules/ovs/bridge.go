@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
@@ -48,13 +49,15 @@ var (
 	errRenumber          = errors.New("set ofport-request only when creating a port")
 )
 
+type startupTimeoutKey struct{}
+
 type slowAlert struct {
 	after  func(time.Duration) <-chan time.Time
 	onSlow func()
 }
 
 func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
-	if alert.onSlow == nil || timeout <= 0 {
+	if timeout <= 0 {
 		return nil
 	}
 
@@ -66,11 +69,118 @@ func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
 	return after(timeout)
 }
 
+func (alert slowAlert) once() func() {
+	if alert.onSlow == nil {
+		return nil
+	}
+
+	var fired sync.Once
+
+	return func() {
+		fired.Do(alert.onSlow)
+	}
+}
+
+func startStartupTimeout(
+	parent context.Context,
+	timeout time.Duration,
+	after func(time.Duration) <-chan time.Time,
+) (context.Context, context.CancelFunc) {
+	if timeout <= 0 || parent.Value(startupTimeoutKey{}) != nil {
+		return parent, func() {}
+	}
+
+	tagged := context.WithValue(parent, startupTimeoutKey{}, struct{}{})
+	if after == nil {
+		return context.WithTimeout(tagged, timeout)
+	}
+
+	ctx, cancel := context.WithCancelCause(tagged)
+	timer := after(timeout)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.ErrorContext(ctx, "OVS startup timeout watcher panicked", "err", recovered)
+			}
+		}()
+
+		select {
+		case <-timer:
+			cancel(context.DeadlineExceeded)
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, func() { cancel(nil) }
+}
+
+func finishStartupError(
+	parent context.Context,
+	setupCtx context.Context,
+	database client.Client,
+	notifySlow func(),
+	err error,
+) error {
+	if errors.Is(context.Cause(setupCtx), context.DeadlineExceeded) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		closeDatabase(database)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			slog.ErrorContext(setupCtx, "OVS startup timed out", "err", err)
+
+			return errors.Join(context.DeadlineExceeded, err)
+		}
+
+		return err
+	}
+
+	if parent.Err() != nil {
+		closeDatabase(database)
+
+		return err
+	}
+
+	if isSocketCloseError(err) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		slog.ErrorContext(setupCtx, "OVSDB socket closed during setup", "err", err)
+		closeDatabase(database)
+	}
+
+	return err
+}
+
 func reconcileBridge(
 	ctx context.Context,
 	database databaseClient,
 	config ovsconfig.Config,
 	alert slowAlert,
+) error {
+	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
+	setupCtx, cancel := startStartupTimeout(ctx, timeout, alert.after)
+	defer cancel()
+
+	stopClose := closeOnContextDone(setupCtx, database.Client)
+	defer stopClose()
+
+	notifySlow := alert.once()
+	err := reconcileBridgeWithContext(setupCtx, database, config, notifySlow)
+	if err == nil {
+		return nil
+	}
+
+	return finishStartupError(ctx, setupCtx, database.Client, notifySlow, err)
+}
+
+func reconcileBridgeWithContext(
+	ctx context.Context,
+	database databaseClient,
+	config ovsconfig.Config,
+	notifySlow func(),
 ) error {
 	root, err := readSwitch(ctx, database, config, requireMultiport)
 	if err != nil {
@@ -122,16 +232,27 @@ func reconcileBridge(
 		return err
 	}
 
+	events := watchCacheChanges(database.Client)
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}
 
-	ticker := time.NewTicker(time.Duration(config.StatusPollMillis) * time.Millisecond)
-	defer ticker.Stop()
+	var poll <-chan time.Time
+	if config.StatusPollMillis > 0 {
+		ticker := time.NewTicker(time.Duration(config.StatusPollMillis) * time.Millisecond)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
 
-	slow := alert.start(time.Duration(config.TimeoutMillis) * time.Millisecond)
+	wait := portWait{
+		events:     events,
+		poll:       poll,
+		disconnect: disconnectNotify(database.Client),
+		deadline:   nil,
+		onSlow:     notifySlow,
+	}
 
-	return waitForPorts(ctx, database, root, ports, ticker.C, &slow, alert.onSlow)
+	return waitForPorts(ctx, database, root, ports, wait)
 }
 
 func bridgeMatches(
@@ -448,14 +569,143 @@ func portChanges(
 	return current.UUID, append(interfaces, ports...), nil
 }
 
+type portWait struct {
+	events     <-chan struct{}
+	poll       <-chan time.Time
+	disconnect <-chan struct{}
+	deadline   <-chan time.Time
+	onSlow     func()
+}
+
+func (wait portWait) fireSlow() {
+	if wait.onSlow != nil {
+		wait.onSlow()
+	}
+}
+
+func (wait portWait) contextError(ctx context.Context) error {
+	err := context.Cause(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		wait.fireSlow()
+		slog.WarnContext(ctx, "OVS readiness wait timed out", "err", err)
+
+		return context.DeadlineExceeded
+	}
+
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+
+	slog.WarnContext(ctx, "OVS readiness wait canceled", "err", err)
+
+	return fmt.Errorf("OVS wait stopped: %w", err)
+}
+
+func (wait portWait) wrapFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		cause := wait.contextError(ctx)
+		if !errors.Is(err, cause) {
+			slog.WarnContext(
+				ctx,
+				"OVS readiness check failed after context end",
+				"cause",
+				cause,
+				"err",
+				err,
+			)
+
+			return errors.Join(cause, err)
+		}
+
+		return err
+	}
+
+	if isSocketCloseError(err) {
+		wait.fireSlow()
+	}
+
+	return err
+}
+
+func (wait portWait) next(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return wait.contextError(ctx)
+	}
+
+	select {
+	case <-wait.deadline:
+		wait.fireSlow()
+
+		return context.DeadlineExceeded
+	default:
+	}
+
+	select {
+	case <-ctx.Done():
+		return wait.contextError(ctx)
+	case <-wait.deadline:
+		wait.fireSlow()
+
+		return context.DeadlineExceeded
+	case <-wait.disconnect:
+		if ctx.Err() != nil {
+			return wait.contextError(ctx)
+		}
+
+		wait.fireSlow()
+
+		return client.ErrNotConnected
+	case <-wait.events:
+		return nil
+	case <-wait.poll:
+		return nil
+	}
+}
+
+func evaluateAppliedPorts(
+	ctx context.Context,
+	database databaseClient,
+	root *switchRow,
+	currentConfig int,
+	mtuBarriers *int,
+	ports []ovsconfig.Port,
+	wait portWait,
+) (bool, error) {
+	portErr := checkPorts(ctx, database, ports)
+	if portErr == nil {
+		return true, nil
+	}
+
+	if errors.Is(portErr, errInterfaceRejected) || errors.Is(portErr, errRenumber) {
+		return true, portErr
+	}
+
+	if ctx.Err() != nil || isSocketCloseError(portErr) {
+		return true, wait.wrapFailure(ctx, portErr)
+	}
+
+	if errors.Is(portErr, errInterfaceMTU) {
+		if err := syncMTUBarrier(
+			ctx,
+			database,
+			root,
+			currentConfig,
+			mtuBarriers,
+			portErr,
+		); err != nil {
+			return true, wait.wrapFailure(ctx, err)
+		}
+	}
+
+	return false, portErr
+}
+
 func waitForPorts(
 	ctx context.Context,
 	database databaseClient,
 	root switchRow,
 	ports []ovsconfig.Port,
-	poll <-chan time.Time,
-	slow *<-chan time.Time,
-	onSlow func(),
+	wait portWait,
 ) error {
 	var portErr error
 	mtuBarriers := 0
@@ -472,62 +722,36 @@ func waitForPorts(
 				err,
 			)
 
-			return fmt.Errorf("read OVS configuration status: %w", err)
+			return fmt.Errorf("read OVS configuration status: %w", wait.wrapFailure(ctx, err))
 		}
 
 		if len(switches) == 1 && switches[0].UUID == root.UUID &&
 			switches[0].CurrentConfig >= root.NextConfig {
-			portErr = checkPorts(ctx, database, ports)
-			if portErr == nil || errors.Is(portErr, errInterfaceRejected) ||
-				errors.Is(portErr, errRenumber) {
-				return portErr
+			done, err := evaluateAppliedPorts(
+				ctx,
+				database,
+				&root,
+				switches[0].CurrentConfig,
+				&mtuBarriers,
+				ports,
+				wait,
+			)
+			if done {
+				return err
 			}
 
-			if errors.Is(portErr, errInterfaceMTU) {
-				if err := syncMTUBarrier(
-					ctx,
-					database,
-					&root,
-					switches[0].CurrentConfig,
-					&mtuBarriers,
-					portErr,
-				); err != nil {
-					return err
-				}
-			}
+			portErr = err
 		}
 
-		if !waitForPoll(ctx, poll, slow, onSlow) {
+		if waitErr := wait.next(ctx); waitErr != nil {
+			if errors.Is(waitErr, client.ErrNotConnected) {
+				return fmt.Errorf("wait for ovs-vswitchd to apply OVSDB configuration: %w", waitErr)
+			}
+
 			return fmt.Errorf(
 				"wait for ovs-vswitchd to apply OVSDB configuration: %w",
-				errors.Join(ctx.Err(), portErr),
+				errors.Join(waitErr, portErr),
 			)
-		}
-	}
-}
-
-func waitForPoll(
-	ctx context.Context,
-	poll <-chan time.Time,
-	slow *<-chan time.Time,
-	onSlow func(),
-) bool {
-	for {
-		var slowCh <-chan time.Time
-		if slow != nil {
-			slowCh = *slow
-		}
-
-		select {
-		case <-ctx.Done():
-			return false
-		case <-slowCh:
-			*slow = nil
-			if onSlow != nil {
-				onSlow()
-			}
-		case <-poll:
-			return true
 		}
 	}
 }
