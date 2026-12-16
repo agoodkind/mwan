@@ -860,9 +860,11 @@ func (m *Monitor) rebindConfiguredLocked() {
 	link, err := resolveConnectionLink(m.log, *m.cfg.Connection)
 	if err != nil {
 		m.log.Warn("monitor: configured link match failed", "err", err)
+
+		return
 	}
 
-	if err != nil || link == nil {
+	if link == nil {
 		m.ifIndex = 0
 		m.actualIface = ""
 
