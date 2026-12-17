@@ -86,6 +86,20 @@ func (m *switchMonitor) report() (map[string]wanstate.MemberHealth, bool) {
 	return m.health, m.applied
 }
 
+func (m *switchMonitor) status() (generation uint64, connected, lost, applied bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.generation, m.connected, m.lost, m.applied
+}
+
+func (m *switchMonitor) isAppliedFor(generation uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.applied && m.connected && m.generation == generation
+}
+
 func (m *switchMonitor) run(
 	ctx context.Context,
 	request func(string),
@@ -240,11 +254,21 @@ func (target monitorTarget) verify(ctx context.Context, conn net.Conn) error {
 }
 
 func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
+	if m.Env != nil && m.Env.LiveState != nil {
+		m.Env.LiveState.SetFailedProbeListener(nil)
+	}
+
+	m.stopWorker()
+
 	m.Lock()
 	m.rolledBack = nil
 	m.rolledBackErr = nil
 	m.openFlowBlocked = false
-	m.clearPortBackoffLocked()
+	m.hasApplied = false
+	m.slowWait = false
+	m.slowWaitTimeout = 0
+	m.lastResult = nil
+	m.lastFailedProbeEpoch = 0
 	m.Unlock()
 
 	var disabled ovsconfig.Config

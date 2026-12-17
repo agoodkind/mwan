@@ -131,7 +131,8 @@ func (snapshot *portSnapshot) restore(
 	pollMillis uint32,
 	alert slowAlert,
 ) error {
-	ctx, cancel := startStartupTimeout(context.WithoutCancel(parent), timeout, alert.after)
+	rollbackParent := context.WithValue(context.WithoutCancel(parent), startupTimeoutKey{}, nil)
+	ctx, cancel := startStartupTimeout(rollbackParent, timeout, alert.after)
 	defer cancel()
 
 	stopClose := closeOnContextDone(ctx, database.Client)
@@ -150,7 +151,7 @@ func (snapshot *portSnapshot) restore(
 		return nil
 	}
 
-	return finishStartupError(context.WithoutCancel(parent), ctx, database.Client, notifySlow, err)
+	return finishStartupError(rollbackParent, ctx, database.Client, notifySlow, err)
 }
 
 func (snapshot *portSnapshot) restorePorts(
@@ -499,6 +500,18 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 		return err
 	}
 
+	return waitForBridgeRemoval(ctx, database, *root, bridge.Name, events, pollMillis, notifySlow)
+}
+
+func waitForBridgeRemoval(
+	ctx context.Context,
+	database databaseClient,
+	root switchRow,
+	bridgeName string,
+	events <-chan struct{},
+	pollMillis uint32,
+	notifySlow func(),
+) error {
 	var poll <-chan time.Time
 	if pollMillis > 0 {
 		ticker := time.NewTicker(time.Duration(pollMillis) * time.Millisecond)
@@ -517,10 +530,17 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 	for {
 		var switches []*switchRow
 		if err := readRows(ctx, database, &switches); err != nil {
-			return fmt.Errorf(
-				"read OVS status after bridge removal: %w",
-				wait.wrapFailure(ctx, err),
+			wrapped := wait.wrapFailure(ctx, err)
+			slog.WarnContext(
+				ctx,
+				"OVS status read failed after bridge removal",
+				"bridge",
+				bridgeName,
+				"err",
+				wrapped,
 			)
+
+			return fmt.Errorf("read OVS status after bridge removal: %w", wrapped)
 		}
 
 		if len(switches) == 1 && switches[0].UUID == root.UUID &&
@@ -529,7 +549,16 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 		}
 
 		if waitErr := wait.next(ctx); waitErr != nil {
-			return fmt.Errorf("wait for OVS bridge %q removal: %w", bridge.Name, waitErr)
+			slog.WarnContext(
+				ctx,
+				"OVS bridge removal wait failed",
+				"bridge",
+				bridgeName,
+				"err",
+				waitErr,
+			)
+
+			return fmt.Errorf("wait for OVS bridge %q removal: %w", bridgeName, waitErr)
 		}
 	}
 }
@@ -607,17 +636,4 @@ func equalOptionalInt(left, right *int) bool {
 	}
 
 	return *left == *right
-}
-
-func snapshotOwnedPorts(bridgeName string, ports []ovsconfig.Port) []ovsconfig.Port {
-	owned := make([]ovsconfig.Port, 0, len(ports))
-	for _, port := range ports {
-		if port.Name == bridgeName {
-			continue
-		}
-
-		owned = append(owned, port)
-	}
-
-	return cloneOVSPorts(owned)
 }

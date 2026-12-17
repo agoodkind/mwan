@@ -6,13 +6,16 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"time"
 
+	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
@@ -22,6 +25,7 @@ func installOpenFlow(
 	database databaseClient,
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
+	refreshTable0 bool,
 ) error {
 	operations, results, err := selectRows(
 		ctx,
@@ -61,7 +65,15 @@ func installOpenFlow(
 		config.OpenFlow.Socket,
 		*bridge.DatapathID,
 		func(conn net.Conn, installed *installedEntries) error {
-			return installOnSwitch(ctx, conn, config.OpenFlow, numbers, health, *installed)
+			return installOnSwitch(
+				ctx,
+				conn,
+				config.OpenFlow,
+				numbers,
+				health,
+				*installed,
+				refreshTable0,
+			)
 		},
 	)
 }
@@ -100,10 +112,63 @@ func bridgePortNumbers(
 	return numbers
 }
 
+func startUpdateTimeout(
+	parent context.Context,
+	timeout time.Duration,
+) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return parent, func() {}
+	}
+
+	return context.WithTimeout(parent, timeout)
+}
+
+func finishOpenFlowError(
+	parent context.Context,
+	updateCtx context.Context,
+	notifySlow func(),
+	err error,
+) error {
+	if err == nil {
+		return nil
+	}
+
+	if errors.Is(context.Cause(updateCtx), context.DeadlineExceeded) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			slog.ErrorContext(updateCtx, "OpenFlow update timed out", "err", err)
+
+			return errors.Join(context.DeadlineExceeded, err)
+		}
+
+		return err
+	}
+
+	if parent.Err() != nil {
+		return err
+	}
+
+	if !isOVSRejection(err) && isSocketCloseError(err) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		slog.ErrorContext(updateCtx, "OpenFlow socket closed during update", "err", err)
+	}
+
+	return err
+}
+
 func checkExistingOpenFlowBridge(
 	parent context.Context,
 	bridge bridgeRow,
 	config *ovsconfig.OpenFlowConfig,
+	notifySlow func(),
 ) error {
 	if bridge.DatapathID == nil {
 		slog.ErrorContext(
@@ -122,13 +187,13 @@ func checkExistingOpenFlowBridge(
 		)
 	}
 
-	ctx, cancel := context.WithTimeout(
+	ctx, cancel := startUpdateTimeout(
 		parent,
 		time.Duration(config.UpdateTimeoutMillis)*time.Millisecond,
 	)
 	defer cancel()
 
-	return withSwitch(
+	err := withSwitch(
 		ctx,
 		config.Socket,
 		*bridge.DatapathID,
@@ -136,6 +201,8 @@ func checkExistingOpenFlowBridge(
 			return nil
 		},
 	)
+
+	return finishOpenFlowError(parent, ctx, notifySlow, err)
 }
 
 func readOpenFlowBridge(
@@ -195,8 +262,8 @@ func withSwitch(
 	stop := context.AfterFunc(
 		ctx,
 		func() {
-			if deadlineErr := conn.SetDeadline(time.Unix(0, 0)); deadlineErr != nil {
-				slog.DebugContext(ctx, "OpenFlow cancellation failed", "err", deadlineErr)
+			if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+				slog.DebugContext(ctx, "OpenFlow cancellation close failed", "err", closeErr)
 			}
 		},
 	)
@@ -210,6 +277,38 @@ func withSwitch(
 	return apply(conn, &installed)
 }
 
+// In NVIDIA OVS 3.6.0038, an ARP packet can match an explicit tunnel output
+// rule before the peer address is learned. That packet fails tnl_neigh_lookup
+// in ofproto-dpif-xlate.c and returns at line 4074, skipping recording
+// XC_TNL_NEIGH at line 4080. When the tunnel peer address arrives,
+// ofproto-dpif-xlate-cache.c runs selective revalidation at line 478 with
+// reason REV_RECONFIGURE. The cached actions:drop entry lacks XC_TNL_NEIGH
+// and stays marked valid, while 1-second ARP retries keep resetting its
+// 10-second idle timer. Applying one harmless mwan-owned rule update in
+// table 0 makes OVS re-translate table-0 entries and evict any stuck
+// actions:drop entry.
+func table0RefreshFlow(flows []*openflow15.FlowMod) *openflow15.FlowMod {
+	for _, flow := range flows {
+		if flow.TableId != 0 || flow.Cookie&mwanFlowMask != mwanFlowCookie {
+			continue
+		}
+
+		refresh := openflow15.NewFlowMod()
+		refresh.Cookie = flow.Cookie
+		refresh.CookieMask = ^uint64(0)
+		refresh.TableId = flow.TableId
+		refresh.Command = openflow15.FC_MODIFY_STRICT
+		refresh.Priority = flow.Priority
+		refresh.Flags = flow.Flags &^ openflow15.FF_RESET_COUNTS
+		refresh.Match = flow.Match
+		refresh.Instructions = flow.Instructions
+
+		return refresh
+	}
+
+	return nil
+}
+
 func installOnSwitch(
 	ctx context.Context,
 	conn net.Conn,
@@ -217,6 +316,7 @@ func installOnSwitch(
 	numbers map[string]uint32,
 	health map[string]wanstate.MemberHealth,
 	installed installedEntries,
+	refreshTable0 bool,
 ) error {
 	readInstalledFlows := readManagedFlows
 
@@ -248,8 +348,13 @@ func installOnSwitch(
 		return err
 	}
 
+	var refresh *openflow15.FlowMod
+	if same && refreshTable0 {
+		refresh = table0RefreshFlow(flows[1:])
+	}
+
 	changes, err := groupChanges(installed.groups, groups)
-	if err != nil || (same && len(changes) == 0) {
+	if err != nil || (same && len(changes) == 0 && refresh == nil) {
 		return err
 	}
 
@@ -272,7 +377,11 @@ func installOnSwitch(
 	}
 
 	if same {
-		flows = nil
+		if refresh != nil {
+			flows = []*openflow15.FlowMod{refresh}
+		} else {
+			flows = nil
+		}
 	}
 
 	return replaceEntries(ctx, conn, flows, changes, ruleNames)

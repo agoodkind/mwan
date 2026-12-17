@@ -38,10 +38,10 @@ func setupMode(
 	parent context.Context,
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
-	skipPorts bool,
+	refreshTable0 bool,
 	alert slowAlert,
 ) error {
-	return setupWithAlert(parent, config, health, skipPorts, installOpenFlow, alert)
+	return setupWithAlert(parent, config, health, refreshTable0, installOpenFlow, alert)
 }
 
 type portRollbackError struct {
@@ -52,21 +52,12 @@ func (e *portRollbackError) Error() string { return e.err.Error() }
 
 func (e *portRollbackError) Unwrap() error { return e.err }
 
-type portBackoffError struct {
-	err          error
-	ports        []ovsconfig.Port
-	bridgeAbsent bool
-}
-
-func (e *portBackoffError) Error() string { return e.err.Error() }
-
-func (e *portBackoffError) Unwrap() error { return e.err }
-
 type ruleInstaller func(
 	context.Context,
 	databaseClient,
 	ovsconfig.Config,
 	map[string]wanstate.MemberHealth,
+	bool,
 ) error
 
 type setupDriver struct {
@@ -87,7 +78,18 @@ func isOVSRejection(err error) bool {
 	return errors.Is(err, errInterfaceMTU) &&
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, os.ErrDeadlineExceeded) &&
-		!errors.Is(err, context.Canceled)
+		!errors.Is(err, context.Canceled) &&
+		!isSocketCloseError(err)
+}
+
+func isTimeoutOrSocketClose(err error) bool {
+	if err == nil || isOVSRejection(err) {
+		return false
+	}
+
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) ||
+		isSocketCloseError(err)
 }
 
 func rollbackAfterStepError(
@@ -98,7 +100,7 @@ func rollbackAfterStepError(
 	err error,
 	logMessage string,
 ) error {
-	if snapshot == nil || !snapshot.changed {
+	if snapshot == nil || !snapshot.changed || !isOVSRejection(err) {
 		return err
 	}
 
@@ -109,32 +111,15 @@ func rollbackAfterStepError(
 		return errors.Join(err, rollbackErr)
 	}
 
-	if isOVSRejection(err) {
-		return &portRollbackError{err: err}
-	}
-
-	return &portBackoffError{
-		err:          err,
-		ports:        snapshotOwnedPorts(bridge, snapshot.ports),
-		bridgeAbsent: snapshot.createdBridge,
-	}
+	return &portRollbackError{err: err}
 }
 
 func runSetupSteps(
 	parent context.Context,
 	bridge string,
 	hasOpenFlow bool,
-	skipPorts bool,
 	driver setupDriver,
 ) error {
-	if skipPorts {
-		if !hasOpenFlow {
-			return nil
-		}
-
-		return driver.install()
-	}
-
 	snapshot, err := driver.snapshot()
 	if err != nil {
 		return err
@@ -180,14 +165,14 @@ func setupWithInstaller(
 	parent context.Context,
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
-	skipPorts bool,
+	refreshTable0 bool,
 	install ruleInstaller,
 ) error {
 	return setupWithAlert(
 		parent,
 		config,
 		health,
-		skipPorts,
+		refreshTable0,
 		install,
 		slowAlert{after: nil, onSlow: nil},
 	)
@@ -197,7 +182,7 @@ func setupWithAlert(
 	parent context.Context,
 	config ovsconfig.Config,
 	health map[string]wanstate.MemberHealth,
-	skipPorts bool,
+	refreshTable0 bool,
 	install ruleInstaller,
 	alert slowAlert,
 ) error {
@@ -209,40 +194,81 @@ func setupWithAlert(
 		return err
 	}
 
-	if skipPorts && config.OpenFlow == nil {
-		return nil
-	}
-
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
-	database, err := connect(parent, config.Socket)
+	setupCtx, cancelSetup := startStartupTimeout(parent, timeout, alert.after)
+	defer cancelSetup()
+
+	notifySlow := alert.once()
+	stopSlowWatch := context.AfterFunc(
+		setupCtx,
+		func() {
+			if errors.Is(context.Cause(setupCtx), context.DeadlineExceeded) && notifySlow != nil {
+				notifySlow()
+			}
+		},
+	)
+	defer func() {
+		if !stopSlowWatch() &&
+			errors.Is(context.Cause(setupCtx), context.DeadlineExceeded) &&
+			notifySlow != nil {
+			notifySlow()
+		}
+	}()
+
+	database, err := connect(setupCtx, config.Socket)
 	if err != nil {
-		return err
+		return finishStartupError(parent, setupCtx, nil, notifySlow, err)
 	}
 	defer database.Close()
 
+	sharedAlert := slowAlert{after: alert.after, onSlow: notifySlow}
+
 	driver := setupDriver{
 		snapshot: func() (*portSnapshot, error) {
-			return snapshotBridgePorts(parent, database, config)
+			stopClose := closeOnContextDone(setupCtx, database.Client)
+			defer stopClose()
+
+			snapshot, err := snapshotBridgePorts(setupCtx, database, config)
+			if err != nil {
+				return nil, finishStartupError(parent, setupCtx, database.Client, notifySlow, err)
+			}
+
+			return snapshot, nil
 		},
 		preflight: func(snapshot *portSnapshot) error {
-			return checkExistingOpenFlowBridge(parent, snapshot.bridge, config.OpenFlow)
+			err := checkExistingOpenFlowBridge(
+				setupCtx,
+				snapshot.bridge,
+				config.OpenFlow,
+				notifySlow,
+			)
+			if err == nil {
+				return nil
+			}
+
+			return finishStartupError(parent, setupCtx, database.Client, notifySlow, err)
 		},
 		reconcile: func() error {
-			return reconcileBridge(parent, database, config, alert)
+			return reconcileBridge(setupCtx, database, config, sharedAlert)
 		},
 		install: func() error {
-			update, cancelUpdate := context.WithTimeout(
+			updateCtx, cancelUpdate := startUpdateTimeout(
 				parent,
 				time.Duration(config.OpenFlow.UpdateTimeoutMillis)*time.Millisecond,
 			)
 			defer cancelUpdate()
 
-			return install(update, database, config, health)
+			stopClose := closeOnContextDone(updateCtx, database.Client)
+			defer stopClose()
+
+			err := install(updateCtx, database, config, health, refreshTable0)
+
+			return finishOpenFlowError(parent, updateCtx, notifySlow, err)
 		},
 		restore: func(snapshot *portSnapshot) error {
-			return snapshot.restore(parent, database, timeout, config.StatusPollMillis, alert)
+			return snapshot.restore(parent, database, timeout, config.StatusPollMillis, sharedAlert)
 		},
 	}
 
-	return runSetupSteps(parent, config.Bridge, config.OpenFlow != nil, skipPorts, driver)
+	return runSetupSteps(parent, config.Bridge, config.OpenFlow != nil, driver)
 }

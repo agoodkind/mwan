@@ -160,47 +160,73 @@ func portNumberChecks(
 	}
 
 	for _, row := range current {
-		device, exists := byUUID[row.Interfaces[0]]
-		if !exists {
-			slog.ErrorContext(
-				ctx,
-				"OVS port number lookup failed",
-				"port",
-				row.Name,
-				"interface_id",
-				row.Interfaces[0],
-				"err",
-				client.ErrNotFound,
-			)
-
-			return nil, fmt.Errorf("read OpenFlow port %q: %w", row.Name, client.ErrNotFound)
-		}
-
-		if !restoring {
-			if err := device.verifyPortNumber(requested[row.Name]); err != nil {
-				return nil, err
-			}
-
-			for _, number := range []*int{device.OpenFlow, device.OFPortRequest} {
-				if err := reserveNumber(owners, row.Name, number); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		guard, err := database.Where(device).Wait(
-			ovsdb.WaitConditionEqual,
-			&now,
-			device,
-			&device.OpenFlow,
-			&device.OFPortRequest,
+		guard, err := existingPortNumberGuard(
+			ctx,
+			database,
+			row,
+			byUUID,
+			owners,
+			requested,
+			restoring,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("check OpenFlow number on %q: %w", row.Name, err)
+			return nil, err
 		}
 
 		checks = append(checks, guard...)
 	}
 
 	return checks, nil
+}
+
+func existingPortNumberGuard(
+	ctx context.Context,
+	database databaseClient,
+	row portRow,
+	byUUID map[string]*interfaceRow,
+	owners map[int]string,
+	requested map[string]ovsconfig.Port,
+	restoring bool,
+) ([]ovsdb.Operation, error) {
+	device, exists := byUUID[row.Interfaces[0]]
+	if !exists {
+		slog.ErrorContext(
+			ctx,
+			"OVS port number lookup failed",
+			"port",
+			row.Name,
+			"interface_id",
+			row.Interfaces[0],
+			"err",
+			client.ErrNotFound,
+		)
+
+		return nil, fmt.Errorf("read OpenFlow port %q: %w", row.Name, client.ErrNotFound)
+	}
+
+	if !restoring {
+		if err := device.verifyPortNumber(requested[row.Name]); err != nil {
+			return nil, err
+		}
+
+		for _, number := range []*int{device.OpenFlow, device.OFPortRequest} {
+			if err := reserveNumber(owners, row.Name, number); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	now := 0
+	guard, err := database.Where(device).Wait(
+		ovsdb.WaitConditionEqual,
+		&now,
+		device,
+		&device.OpenFlow,
+		&device.OFPortRequest,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("check OpenFlow number on %q: %w", row.Name, err)
+	}
+
+	return guard, nil
 }

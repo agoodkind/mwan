@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/gateway/internal/clock"
@@ -24,14 +25,14 @@ import (
 )
 
 const (
-	moduleName            = "ovs"
-	ovsSlowAlertKind      = "ovs_slow"
-	portBackoffMultiplier = 2
+	moduleName       = "ovs"
+	ovsSlowAlertKind = "ovs_slow"
 )
 
 var (
 	errLoader            = errors.New("OVS requires a network document loader")
 	errReconcileInterval = errors.New("OVS requires a positive daemon reconcile interval")
+	errApplyPending      = errors.New("OVS configuration apply in progress")
 )
 
 // Loader reads OVS settings from network documents.
@@ -75,24 +76,27 @@ type module struct {
 		bool,
 		slowAlert,
 	) error
-	clock               clock.Clock
-	lastError           error
-	openFlowBlocked     bool
-	slowWait            bool
-	slowWaitTimeout     time.Duration
-	bridge              string
-	lastAlertKey        string
-	monitor             *switchMonitor
-	after               func(time.Duration) <-chan time.Time
-	listen              func(monitorTarget, context.Context, func()) error
-	rolledBack          *ovsconfig.Config
-	rolledBackErr       error
-	backoffConfig       *ovsconfig.Config
-	backoffPorts        []ovsconfig.Port
-	backoffBridgeAbsent bool
-	backoffErr          error
-	backoffWait         time.Duration
-	backoffUntil        time.Time
+	clock                clock.Clock
+	lastError            error
+	openFlowBlocked      bool
+	hasApplied           bool
+	slowWait             bool
+	slowWaitTimeout      time.Duration
+	bridge               string
+	lastAlertKey         string
+	monitor              *switchMonitor
+	after                func(time.Duration) <-chan time.Time
+	listen               func(monitorTarget, context.Context, func()) error
+	rolledBack           *ovsconfig.Config
+	rolledBackErr        error
+	lastFailedProbeEpoch uint64
+	workerCancel         context.CancelFunc
+	workerWake           chan struct{}
+	workerDone           chan struct{}
+	workerRunning        bool
+	workerPending        *reconcileRequest
+	workerActive         *reconcileRequest
+	lastResult           *workerResult
 }
 
 type noForwardingImpactError struct {
@@ -106,15 +110,6 @@ func (e *noForwardingImpactError) Unwrap() error { return e.err }
 func (*noForwardingImpactError) ForwardingFailureImpact() forwardingready.State {
 	return forwardingready.State{IPv4: false, IPv6: false}
 }
-
-type backoffRuleFailureError struct {
-	backoffErr error
-	joined     error
-}
-
-func (e *backoffRuleFailureError) Error() string { return e.joined.Error() }
-
-func (e *backoffRuleFailureError) Unwrap() error { return e.joined }
 
 func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	load, ok := settings.(Loader)
@@ -131,27 +126,30 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	}
 
 	return &module{
-		BaseModule:          ifmgr.NewBaseModule(moduleName),
-		load:                load,
-		setup:               setupMode,
-		clock:               clock.Real{},
-		lastError:           nil,
-		openFlowBlocked:     false,
-		slowWait:            false,
-		slowWaitTimeout:     0,
-		bridge:              "",
-		lastAlertKey:        "",
-		monitor:             nil,
-		after:               time.After,
-		listen:              monitorTarget.listen,
-		rolledBack:          nil,
-		rolledBackErr:       nil,
-		backoffConfig:       nil,
-		backoffPorts:        nil,
-		backoffBridgeAbsent: false,
-		backoffErr:          nil,
-		backoffWait:         0,
-		backoffUntil:        time.Time{},
+		BaseModule:           ifmgr.NewBaseModule(moduleName),
+		load:                 load,
+		setup:                setupMode,
+		clock:                clock.Real{},
+		lastError:            nil,
+		openFlowBlocked:      false,
+		hasApplied:           false,
+		slowWait:             false,
+		slowWaitTimeout:      0,
+		bridge:               "",
+		lastAlertKey:         "",
+		monitor:              nil,
+		after:                time.After,
+		listen:               monitorTarget.listen,
+		rolledBack:           nil,
+		rolledBackErr:        nil,
+		lastFailedProbeEpoch: 0,
+		workerCancel:         nil,
+		workerWake:           nil,
+		workerDone:           nil,
+		workerRunning:        false,
+		workerPending:        nil,
+		workerActive:         nil,
+		lastResult:           nil,
 	}, nil
 }
 
@@ -164,12 +162,21 @@ func init() {
 	)
 }
 
-func (m *module) Init(_ context.Context, env *ifmgr.Env) error {
+func (m *module) Init(ctx context.Context, env *ifmgr.Env) error {
 	if env == nil || env.ReconcileInterval <= 0 {
 		return errReconcileInterval
 	}
 
 	m.InitBase(env, "module", moduleName)
+	if env.LiveState != nil {
+		env.LiveState.SetFailedProbeListener(func() {
+			if env.RequestReconcile != nil {
+				env.RequestReconcile("health probe cycle failed")
+			}
+		})
+	}
+
+	m.startWorker(ctx)
 
 	return nil
 }
@@ -185,12 +192,13 @@ func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if preserved, ok := errors.AsType[*noForwardingImpactError](err); ok {
 		alertErr = preserved.err
 		openFlowBlocked = false
-	} else if failedWait, ok := errors.AsType[*backoffRuleFailureError](err); ok {
-		alertErr = failedWait.backoffErr
 	}
 
 	m.Lock()
-	m.lastError = alertErr
+	if !errors.Is(err, errApplyPending) {
+		m.lastError = alertErr
+	}
+
 	m.openFlowBlocked = openFlowBlocked
 	m.Unlock()
 	if err != nil {
@@ -398,45 +406,111 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	m.Env.Alerts.ResolveContext(ctx, now, "ovs_reconcile", key, "OVS configuration recovered")
 }
 
-func (m *module) clearPortBackoffLocked() {
-	m.backoffConfig = nil
-	m.backoffPorts = nil
-	m.backoffBridgeAbsent = false
-	m.backoffErr = nil
-	m.backoffWait = 0
-	m.backoffUntil = time.Time{}
-}
-
-func (m *module) recordPortBackoffLocked(
-	raw ovsconfig.Config,
-	ports []ovsconfig.Port,
-	bridgeAbsent bool,
-	err error,
-	now time.Time,
-) {
-	maxWait := time.Duration(raw.PortRetryMaxMillis) * time.Millisecond
-	initial := m.Env.ReconcileInterval
-
-	var wait time.Duration
-	switch {
-	case m.backoffWait <= 0:
-		wait = min(initial, maxWait)
-	case m.backoffWait >= maxWait || m.backoffWait > maxWait/portBackoffMultiplier:
-		wait = maxWait
-	default:
-		wait = m.backoffWait * portBackoffMultiplier
+func (m *module) classifyReconcileError(err error, currentlyApplied bool) error {
+	if currentlyApplied && isTimeoutOrSocketClose(err) {
+		return &noForwardingImpactError{err: err}
 	}
 
-	m.backoffConfig = &raw
-	m.backoffPorts = cloneOVSPorts(ports)
-	m.backoffBridgeAbsent = bridgeAbsent
-	m.backoffErr = err
-	m.backoffWait = wait
-	m.backoffUntil = now.Add(wait)
+	return err
+}
+
+func (m *module) buildReconcileRequest(
+	ctx context.Context,
+	settings ovsconfig.Config,
+) (reconcileRequest, bool, bool) {
+	monitor := m.configureMonitor(ctx, settings)
+
+	var snapshot wanstate.Snapshot
+	if m.Env != nil && m.Env.LiveState != nil {
+		snapshot = cloneSnapshotForWorker(m.Env.LiveState.Snapshot())
+	}
+
+	var monitorGen uint64
+	var monitorConnected, monitorLost, monitorApplied bool
+	if monitor != nil {
+		monitorGen, monitorConnected, monitorLost, monitorApplied = monitor.status()
+	}
+
+	req := reconcileRequest{
+		settings:         cloneOVSConfig(settings),
+		snapshot:         snapshot,
+		failedProbeEpoch: snapshot.FailedProbeEpoch,
+		monitor:          monitor,
+		monitorGen:       monitorGen,
+		hasMonitor:       monitor != nil,
+	}
+	monitorReady := monitor == nil || (monitorConnected && !monitorLost && monitorApplied)
+
+	return req, monitorReady, monitorLost
+}
+
+func (m *module) completedResultLocked(
+	req reconcileRequest,
+	currentlyApplied bool,
+) (error, bool) {
+	if m.workerRunning || m.workerPending != nil || m.lastResult == nil ||
+		!m.lastResult.request.matches(req) {
+		return nil, false
+	}
+
+	if m.lastResult.err == nil && currentlyApplied &&
+		req.failedProbeEpoch <= m.lastFailedProbeEpoch {
+		m.lastResult.consumed = true
+
+		return nil, true
+	}
+
+	if m.lastResult.err != nil && !m.lastResult.consumed {
+		resultErr := m.lastResult.err
+		m.lastResult.consumed = true
+
+		return m.classifyReconcileError(resultErr, currentlyApplied), true
+	}
+
+	return nil, false
+}
+
+func (m *module) enqueueRequestLocked(req reconcileRequest) {
+	if m.workerRunning && m.workerPending == nil && m.workerActive != nil &&
+		m.workerActive.matches(req) {
+		return
+	}
+
+	if m.workerPending != nil && m.workerPending.matches(req) {
+		return
+	}
+
+	copied := req
+	m.workerPending = &copied
+	m.wakeWorkerLocked()
+}
+
+func pendingReconcileError(
+	currentlyApplied bool,
+	monitorLost bool,
+	priorErr error,
+) error {
+	if currentlyApplied {
+		if priorErr != nil && isTimeoutOrSocketClose(priorErr) {
+			return &noForwardingImpactError{err: priorErr}
+		}
+
+		return nil
+	}
+
+	if monitorLost {
+		return errMonitorDisconnected
+	}
+
+	if priorErr != nil && !errors.Is(priorErr, context.Canceled) {
+		return priorErr
+	}
+
+	return errApplyPending
 }
 
 func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config) error {
-	now := m.clock.Now()
+	req, monitorReady, monitorLost := m.buildReconcileRequest(ctx, settings)
 
 	m.Lock()
 	m.bridge = settings.Bridge
@@ -450,70 +524,23 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 	m.rolledBack = nil
 	m.rolledBackErr = nil
 
-	if m.backoffConfig != nil && !reflect.DeepEqual(*m.backoffConfig, settings) {
-		m.clearPortBackoffLocked()
-	}
-
-	if m.backoffConfig != nil && now.Before(m.backoffUntil) {
-		cached := m.backoffErr
-		activePorts := cloneOVSPorts(m.backoffPorts)
-		bridgeAbsent := m.backoffBridgeAbsent
+	currentlyApplied := m.hasApplied && monitorReady
+	if resultErr, done := m.completedResultLocked(req, currentlyApplied); done {
 		m.Unlock()
 
-		if bridgeAbsent || settings.OpenFlow == nil {
-			return cached
-		}
+		return resultErr
+	}
 
-		active := settings
-		active.Ports = activePorts
-		if ruleErr := m.apply(ctx, active, true); ruleErr != nil {
-			slog.WarnContext(
-				ctx,
-				"OVS rule update failed during port retry backoff",
-				"bridge",
-				settings.Bridge,
-				"err",
-				ruleErr,
-			)
+	m.enqueueRequestLocked(req)
 
-			return &backoffRuleFailureError{
-				backoffErr: cached,
-				joined:     errors.Join(cached, ruleErr),
-			}
-		}
-
-		return &noForwardingImpactError{err: cached}
+	var priorErr error
+	if m.lastResult != nil {
+		priorErr = m.lastResult.err
 	}
 
 	m.Unlock()
 
-	raw := cloneOVSConfig(settings)
-	err := m.apply(ctx, settings, false)
-	if err == nil {
-		m.Lock()
-		m.clearPortBackoffLocked()
-		m.Unlock()
-
-		return nil
-	}
-
-	if _, ok := errors.AsType[*portRollbackError](err); ok {
-		m.Lock()
-		m.clearPortBackoffLocked()
-		m.rolledBack = &raw
-		m.rolledBackErr = err
-		m.Unlock()
-
-		return err
-	}
-
-	if backoff, ok := errors.AsType[*portBackoffError](err); ok {
-		m.Lock()
-		m.recordPortBackoffLocked(raw, backoff.ports, backoff.bridgeAbsent, err, m.clock.Now())
-		m.Unlock()
-	}
-
-	return err
+	return pendingReconcileError(currentlyApplied, monitorLost, priorErr)
 }
 
 func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time.Duration) {
@@ -549,45 +576,53 @@ func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time
 	}
 }
 
-func (m *module) clearSlowWait() {
-	m.Lock()
-	m.slowWait = false
-	m.slowWaitTimeout = 0
-	m.Unlock()
-}
-
-func (m *module) slowAlertFor(ctx context.Context, settings ovsconfig.Config) slowAlert {
+func (m *module) slowAlertFor(
+	ctx context.Context,
+	settings ovsconfig.Config,
+	fired *atomic.Bool,
+) slowAlert {
 	timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
 
 	return slowAlert{
 		after: m.after,
 		onSlow: func() {
+			fired.Store(true)
 			m.recordSlowWait(ctx, settings.Bridge, timeout)
 		},
 	}
 }
 
-func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts bool) error {
-	defer m.clearSlowWait()
+func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error, bool) {
+	var slowFired atomic.Bool
+	alert := m.slowAlertFor(ctx, req.settings, &slowFired)
+	notifySlow := alert.once()
+	alert.onSlow = notifySlow
 
-	alert := m.slowAlertFor(ctx, settings)
-	monitor := m.configureMonitor(ctx, settings)
-	var snapshot wanstate.Snapshot
-	if m.Env.LiveState != nil {
-		snapshot = m.Env.LiveState.Snapshot()
-	}
+	m.Lock()
+	previouslyApplied := m.hasApplied
+	refreshTable0 := req.failedProbeEpoch > m.lastFailedProbeEpoch
+	m.Unlock()
+
+	settings := cloneOVSConfig(req.settings)
+	snapshot := req.snapshot
+	monitor := req.monitor
 
 	if monitor == nil {
-		return m.setup(ctx, settings, snapshot.Health, skipPorts, alert)
+		err := m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+		if isTimeoutOrSocketClose(err) && notifySlow != nil {
+			notifySlow()
+		}
+
+		return err, slowFired.Load()
 	}
 
 	generation, disconnected := monitor.begin()
 	if disconnected {
-		if m.Env.RequestReconcile != nil {
+		if m.Env != nil && m.Env.RequestReconcile != nil {
 			m.Env.RequestReconcile("reapply OpenFlow after switch loss")
 		}
 
-		return errMonitorDisconnected
+		return errMonitorDisconnected, false
 	}
 
 	if hasLeaseValues(settings.OpenFlow) {
@@ -596,14 +631,24 @@ func (m *module) apply(ctx context.Context, settings ovsconfig.Config, skipPorts
 		if err != nil {
 			monitor.finish(generation, nil, false)
 
-			return err
+			return err, false
 		}
 
 		settings.OpenFlow = &rules
 	}
 
-	err := m.setup(ctx, settings, snapshot.Health, skipPorts, alert)
+	err := m.setup(ctx, settings, snapshot.Health, refreshTable0, alert)
+	if isTimeoutOrSocketClose(err) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		if previouslyApplied && monitor.isAppliedFor(generation) {
+			return err, slowFired.Load()
+		}
+	}
+
 	monitor.finish(generation, snapshot.Health, err == nil)
 
-	return err
+	return err, slowFired.Load()
 }
