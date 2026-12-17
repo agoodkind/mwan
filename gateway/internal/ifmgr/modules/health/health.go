@@ -12,7 +12,6 @@ import (
 
 	internalclock "goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/notify"
 	"goodkind.io/mwan/gateway/internal/observation"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -200,13 +199,15 @@ type Module struct {
 	// lastTransition records when each WAN's verdict last changed, for
 	// the management surface. Guarded by cycleMu: only runCycle writes it.
 	lastTransition map[string]time.Time
-	// cycleMu guards families: only runCycle writes the map.
-	families map[string]familyStatuses
+	// cycleMu guards families and lastResults: only runCycle writes them.
+	families    map[string]familyStatuses
+	lastResults map[string]probeResult
 
-	probeV4    pingFunc
-	probeV6    pingFunc
-	probeHTTP6 httpFunc
-	probeHTTP4 httpFunc
+	probeV4             pingFunc
+	probeV6             pingFunc
+	probeHTTP6          httpFunc
+	probeHTTP4          httpFunc
+	checkInterfaceReady interfaceReadinessFunc
 }
 
 // Init implements ifmgr.Module and binds the steady-state loop to daemon
@@ -281,21 +282,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return nil
 	}
 
-	if m.probeV4 == nil {
-		m.probeV4 = netif.Ping4
-	}
-
-	if m.probeV6 == nil {
-		m.probeV6 = netif.Ping6
-	}
-
-	if m.probeHTTP6 == nil {
-		m.probeHTTP6 = netif.HTTPCheck6
-	}
-
-	if m.probeHTTP4 == nil {
-		m.probeHTTP4 = netif.HTTPCheck4
-	}
+	m.setDefaultProbes()
 
 	m.initStatuses()
 	// Seed the state file. It is the module's required output, so fail Init
@@ -462,10 +449,19 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	transitions := make([]transition, 0, len(m.cfg.WANs))
 	results := make(map[string]probeResult, len(m.cfg.WANs))
 	familyChanged := false
+	failedProbeCycles := 0
 
 	for _, wan := range m.cfg.WANs {
+		if !m.wanInterfacesReady(ctx, wan, log) {
+			continue
+		}
+
 		result := m.probeWAN(ctx, wan, log)
 		results[wan.Key()] = result
+		if !result.Passed {
+			failedProbeCycles++
+		}
+
 		current := nextStatuses[wan.Key()]
 		next, changed := advanceHealth(
 			current,
@@ -526,10 +522,22 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("health: write state file: %w", err)
 	}
 
+	if m.lastResults == nil {
+		m.lastResults = make(map[string]probeResult, len(results))
+	}
+
+	maps.Copy(m.lastResults, results)
+
 	m.Lock()
 	m.statuses = nextStatuses
 	m.Unlock()
-	m.publishLiveState(nextStatuses, results)
+	m.publishLiveState(nextStatuses, m.lastResults)
+	if m.Env != nil && m.Env.LiveState != nil {
+		for range failedProbeCycles {
+			m.Env.LiveState.RecordFailedProbeCycle()
+		}
+	}
+
 	m.emitTransitions(ctx, log, transitions)
 	if familyChanged && m.Env != nil && m.Env.RequestReconcile != nil {
 		m.Env.RequestReconcile("health address family verdict changed")
