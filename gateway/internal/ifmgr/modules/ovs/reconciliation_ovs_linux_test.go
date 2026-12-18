@@ -8,8 +8,12 @@ package ovs
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"math/bits"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -18,9 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/ovstest"
+	"goodkind.io/mwan/gateway/internal/wanstate"
 	"goodkind.io/mwan/gateway/networkload"
 )
 
@@ -714,12 +721,312 @@ func TestSetupFailsFastOnUnappliedPortMTU(t *testing.T) {
 					port := readTestInterface(t, ctx, settings, "wan-bad")
 					if port.MTURequest == nil || *port.MTURequest != 1500 {
 						t.Fatalf(
-							"wan-bad MTURequest after rollback = %v, want 1500",
-							port.MTURequest,
+							"wan-bad MTURequest after rollback = %s, want 1500",
+							formatOptionalInt(port.MTURequest),
 						)
 					}
 				},
 			)
+		},
+	)
+}
+
+func reconciliationPacketAndByteCounters(
+	t *testing.T,
+	settings ovsconfig.Config,
+	cookie uint64,
+) (uint64, uint64) {
+	t.Helper()
+
+	flow := runReconciliationOFCTL(t, settings, "dump-flows", fmt.Sprintf("cookie=%#x/-1", cookie))
+
+	_, packetFields, foundPackets := strings.Cut(flow, "n_packets=")
+	if !foundPackets {
+		t.Fatalf("OVS did not report n_packets for cookie %#x: %s", cookie, flow)
+	}
+
+	packetStr, _, _ := strings.Cut(packetFields, ",")
+	packets, err := strconv.ParseUint(packetStr, 10, 64)
+	if err != nil {
+		t.Fatalf("invalid n_packets for cookie %#x: %v", cookie, err)
+	}
+
+	_, byteFields, foundBytes := strings.Cut(flow, "n_bytes=")
+	if !foundBytes {
+		t.Fatalf("OVS did not report n_bytes for cookie %#x: %s", cookie, flow)
+	}
+
+	byteStr, _, _ := strings.Cut(byteFields, ",")
+	bytes, err := strconv.ParseUint(byteStr, 10, 64)
+	if err != nil {
+		t.Fatalf("invalid n_bytes for cookie %#x: %v", cookie, err)
+	}
+
+	return packets, bytes
+}
+
+func readOVSCoverageCounter(t *testing.T, ctx context.Context, counter string) (uint64, string) {
+	t.Helper()
+
+	out := runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "coverage/show")
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != counter {
+			continue
+		}
+
+		_, totalPart, found := strings.Cut(line, "total:")
+		if !found {
+			t.Fatalf("coverage/show line for %s missing total: %q", counter, line)
+		}
+
+		value, err := strconv.ParseUint(strings.TrimSpace(totalPart), 10, 64)
+		if err != nil {
+			t.Fatalf("parse coverage/show total for %s (%q): %v", counter, line, err)
+		}
+
+		return value, line
+	}
+
+	return 0, out
+}
+
+func addRefreshTestVeth(t *testing.T, ovsName, peerName string) int {
+	t.Helper()
+
+	veth := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: ovsName},
+		PeerName:  peerName,
+	}
+	if err := netlink.LinkAdd(veth); err != nil {
+		t.Fatalf("add veth %s/%s: %v", ovsName, peerName, err)
+	}
+
+	t.Cleanup(func() {
+		if link, err := netlink.LinkByName(ovsName); err == nil {
+			_ = netlink.LinkDel(link)
+		}
+	})
+
+	for _, name := range []string{ovsName, peerName} {
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatalf("lookup veth %s: %v", name, err)
+		}
+
+		if err := netlink.LinkSetUp(link); err != nil {
+			t.Fatalf("bring up veth %s: %v", name, err)
+		}
+	}
+
+	peer, err := netlink.LinkByName(peerName)
+	if err != nil {
+		t.Fatalf("lookup peer veth %s: %v", peerName, err)
+	}
+
+	return peer.Attrs().Index
+}
+
+func sendRawTestFrame(t *testing.T, ifIndex int, frame []byte) {
+	t.Helper()
+
+	const proto uint16 = 0x88b5
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(bits.ReverseBytes16(proto)))
+	if err != nil {
+		t.Fatalf("open AF_PACKET socket: %v", err)
+	}
+
+	defer func() { _ = unix.Close(fd) }()
+
+	addr := &unix.SockaddrLinklayer{
+		Ifindex:  ifIndex,
+		Protocol: bits.ReverseBytes16(proto),
+	}
+	if err := unix.Sendto(fd, frame, 0, addr); err != nil {
+		t.Fatalf("send raw frame on ifindex %d: %v", ifIndex, err)
+	}
+}
+
+func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
+	ovstest.Run(
+		t,
+		func(t *testing.T, sw *ovstest.Switch) {
+			ctx := t.Context()
+			inPeerIndex := addRefreshTestVeth(t, "t0-in", "t0-in-p")
+			_ = addRefreshTestVeth(t, "t0-out", "t0-out-p")
+
+			settings := reconciliationBridge(t, sw, "br-t0-refresh")
+			settings.Ports = []ovsconfig.Port{
+				{Name: "t0-in", Type: "system"},
+				{Name: "t0-out", Type: "system"},
+			}
+			managedFlow := ovsconfig.Flow{
+				Name:     "forward-veth",
+				Table:    0,
+				Priority: 100,
+				Match: []ovsconfig.Match{
+					{Field: "in_port", Value: "t0-in"},
+					{Field: "eth_type", Value: "34997"},
+				},
+				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "t0-out"}},
+			}
+			settings.OpenFlow.Flows = []ovsconfig.Flow{managedFlow}
+
+			store := wanstate.New()
+			loader := Loader(func() (ovsconfig.Config, error) {
+				return cloneOVSConfig(settings), nil
+			})
+			mod, err := newModule(loader)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			requests := make(chan string, 16)
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			env := testOVSEnv(logger, store, time.Minute)
+			env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+			if err := mod.Init(ctx, env); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() {
+				if shutdownErr := mod.Shutdown(context.Background(), logger); shutdownErr != nil {
+					t.Errorf("shutdown OVS module: %v", shutdownErr)
+				}
+			})
+
+			waitForModuleApplied(t, ctx, mod, logger, requests, "table-0 refresh initial apply")
+
+			// Add a foreign flow in table 0 to verify refresh does not disturb it.
+			runReconciliationOFCTL(
+				t,
+				settings,
+				"add-flow",
+				"cookie=0x7b,table=0,priority=50,in_port=t0-out,actions=drop",
+			)
+
+			// Inject a real frame across t0-in so OVS installs a datapath flow and
+			// populates non-zero packet and byte counters on the managed table-0 rule.
+			rawFrame, err := hex.DecodeString(
+				"02000000000202000000000188b5" + strings.Repeat("00", 46),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sendRawTestFrame(t, inPeerIndex, rawFrame)
+
+			// Wait for the datapath flow to appear and synchronize revalidators.
+			deadline := time.Now().Add(5 * time.Second)
+			var dpFlows string
+			for time.Now().Before(deadline) {
+				dpFlows = runCommandWithTimeout(
+					t,
+					ctx,
+					"ovs-appctl",
+					"-t",
+					"ovs-vswitchd",
+					"dpctl/dump-flows",
+				)
+				if strings.Contains(dpFlows, "eth_type(0x88b5)") {
+					break
+				}
+			}
+
+			if !strings.Contains(dpFlows, "eth_type(0x88b5)") {
+				t.Fatalf("OVS did not install a datapath flow for 0x88b5 frame: %s", dpFlows)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+
+			packetsBefore, bytesBefore := reconciliationPacketAndByteCounters(
+				t,
+				settings,
+				managedFlow.Cookie(),
+			)
+			if packetsBefore == 0 || bytesBefore == 0 {
+				t.Fatalf(
+					"managed table-0 flow counters before refresh = (%d packets, %d bytes), want >0",
+					packetsBefore,
+					bytesBefore,
+				)
+			}
+
+			revBefore, revBeforeLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
+
+			drainRequestReasons(requests)
+			store.RecordFailedProbeCycle()
+			waitForRequestReason(
+				t,
+				requests,
+				"health probe cycle failed",
+				"failed probe notification",
+			)
+
+			refreshErr := waitForModuleResult(
+				t,
+				ctx,
+				mod,
+				logger,
+				requests,
+				"table-0 refresh reconcile",
+			)
+			if refreshErr != nil {
+				t.Fatalf("table-0 refresh reconcile error = %v", refreshErr)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+
+			revAfter, revAfterLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
+			t.Logf(
+				"real OVS rev_flow_table: before=%d after=%d (dpFlows=%q)",
+				revBefore,
+				revAfter,
+				strings.TrimSpace(dpFlows),
+			)
+			if revAfter <= revBefore {
+				t.Fatalf(
+					"rev_flow_table did not increment on table-0 refresh: before=%d (%s) after=%d (%s)",
+					revBefore,
+					revBeforeLine,
+					revAfter,
+					revAfterLine,
+				)
+			}
+
+			packetsAfter, bytesAfter := reconciliationPacketAndByteCounters(
+				t,
+				settings,
+				managedFlow.Cookie(),
+			)
+			if packetsAfter != packetsBefore || bytesAfter != bytesBefore {
+				t.Fatalf(
+					"table-0 refresh changed counters from (%d packets, %d bytes) to (%d packets, %d bytes)",
+					packetsBefore,
+					bytesBefore,
+					packetsAfter,
+					bytesAfter,
+				)
+			}
+
+			managedAfter := runReconciliationOFCTL(
+				t,
+				settings,
+				"dump-flows",
+				fmt.Sprintf("cookie=%#x/-1", managedFlow.Cookie()),
+			)
+			if !strings.Contains(managedAfter, "priority=100,") ||
+				!strings.Contains(managedAfter, "in_port=") ||
+				!strings.Contains(managedAfter, "dl_type=0x88b5") ||
+				!strings.Contains(managedAfter, "actions=output:") {
+				t.Fatalf("managed table-0 rule changed after refresh: %s", managedAfter)
+			}
+
+			foreignAfter := runReconciliationOFCTL(t, settings, "dump-flows", "cookie=0x7b/-1")
+			if !strings.Contains(foreignAfter, "priority=50,in_port=") ||
+				!strings.Contains(foreignAfter, "actions=drop") {
+				t.Fatalf("foreign table-0 rule changed after refresh: %s", foreignAfter)
+			}
 		},
 	)
 }

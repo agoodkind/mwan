@@ -3,7 +3,8 @@
 package ovs
 
 // Bridge setup applies combined MTU and port updates in one reconciliation
-// pass and restores all owned ports when OpenFlow installation fails.
+// pass and restores all owned ports when OVS explicitly rejects a change.
+// Hard timeouts and dropped sockets raise ovs_slow without rolling ports back.
 
 import (
 	"context"
@@ -16,7 +17,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +30,81 @@ import (
 	"goodkind.io/mwan/gateway/internal/ovstest"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
+
+const realOVSWorkerTimeout = 10 * time.Second
+
+func formatOptionalInt(value *int) string {
+	if value == nil {
+		return "<nil>"
+	}
+
+	return strconv.Itoa(*value)
+}
+
+func drainRequestReasons(requests <-chan string) {
+	for {
+		select {
+		case <-requests:
+		default:
+			return
+		}
+	}
+}
+
+func waitForModuleApplied(
+	t *testing.T,
+	ctx context.Context,
+	mod *module,
+	logger *slog.Logger,
+	requests <-chan string,
+	label string,
+) {
+	t.Helper()
+
+	timer := time.NewTimer(realOVSWorkerTimeout)
+	defer timer.Stop()
+
+	_ = mod.Reconcile(ctx, logger)
+	for {
+		if _, ready := mod.OpenFlowApplied(); ready && mod.workerIdle() {
+			return
+		}
+
+		select {
+		case <-requests:
+			_ = mod.Reconcile(ctx, logger)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for OVS module to converge during %s", label)
+		}
+	}
+}
+
+func waitForModuleResult(
+	t *testing.T,
+	ctx context.Context,
+	mod *module,
+	logger *slog.Logger,
+	requests <-chan string,
+	label string,
+) error {
+	t.Helper()
+
+	timer := time.NewTimer(realOVSWorkerTimeout)
+	defer timer.Stop()
+
+	drainRequestReasons(requests)
+	_ = mod.Reconcile(ctx, logger)
+	for {
+		select {
+		case reason := <-requests:
+			if isWorkerCompletionReason(reason) {
+				return mod.Reconcile(ctx, logger)
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for OVS worker completion during %s", label)
+		}
+	}
+}
 
 func TestSetupMTUTransition(t *testing.T) {
 	ovstest.Run(t, testMTUTransition)
@@ -70,6 +148,7 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 	if wanB.OpenFlow == nil || *wanB.OpenFlow <= 0 {
 		t.Fatalf("OVS did not assign an OpenFlow port to wan-b: %+v", wanB)
 	}
+
 	priorWanBPort := *wanB.OpenFlow
 
 	// A rejected OpenFlow update after combined MTU, option, and port removal
@@ -102,12 +181,13 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 		},
 	}
 
-	failure := errors.New("reject the OpenFlow bundle")
+	failure := fmt.Errorf("reject the OpenFlow bundle: %w", errOpenFlowRejected)
 	reject := func(
 		_ context.Context,
 		_ databaseClient,
 		_ ovsconfig.Config,
 		_ map[string]wanstate.MemberHealth,
+		_ bool,
 	) error {
 		return failure
 	}
@@ -119,11 +199,12 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 	if got := readTestInterface(t, ctx, config, "vx0").Options["remote_ip"]; got != "192.0.2.1" {
 		t.Fatalf("vx0 remote_ip after rollback = %q, want 192.0.2.1", got)
 	}
+
 	restoredWanB := readTestInterface(t, ctx, config, "wan-b")
 	if restoredWanB.OpenFlow == nil || *restoredWanB.OpenFlow != priorWanBPort {
 		t.Fatalf(
-			"wan-b OpenFlow port after rollback = %v, want %d",
-			restoredWanB.OpenFlow,
+			"wan-b OpenFlow port after rollback = %s, want %d",
+			formatOptionalInt(restoredWanB.OpenFlow),
 			priorWanBPort,
 		)
 	}
@@ -133,10 +214,12 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 	if err := Setup(ctx, updated, nil); err != nil {
 		t.Fatal(err)
 	}
+
 	checkPortMTU(t, updated, "wan-a", 1500)
 	if got := readTestInterface(t, ctx, updated, "vx0").Options["remote_ip"]; got != "192.0.2.2" {
 		t.Fatalf("vx0 remote_ip after update = %q, want 192.0.2.2", got)
 	}
+
 	flows := runReconciliationOFCTL(t, updated, "dump-flows")
 	if !strings.Contains(flows, "priority=101") {
 		t.Fatalf("OVS did not install the updated flow priority: %s", flows)
@@ -146,6 +229,7 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 	if err := Setup(ctx, updated, nil); err != nil {
 		t.Fatal(err)
 	}
+
 	if readTestInterface(t, ctx, updated, "wan-a").MTURequest != nil {
 		t.Fatal("OVS retained the old MTU request")
 	}
@@ -157,10 +241,10 @@ func checkPortMTU(t *testing.T, config ovsconfig.Config, name string, mtu int) {
 	port := readTestInterface(t, t.Context(), config, name)
 	if port.MTU == nil || *port.MTU != mtu || port.MTURequest == nil || *port.MTURequest != mtu {
 		t.Fatalf(
-			"interface %q MTU = (%v, req=%v), want (%d, %d)",
+			"interface %q MTU = (%s, req=%s), want (%d, %d)",
 			name,
-			port.MTU,
-			port.MTURequest,
+			formatOptionalInt(port.MTU),
+			formatOptionalInt(port.MTURequest),
 			mtu,
 			mtu,
 		)
@@ -285,6 +369,7 @@ func TestWrongOpenFlowSocketSkipsPortChange(t *testing.T) {
 
 func testWrongOpenFlowSocketSkipsPortChange(t *testing.T, sw *ovstest.Switch) {
 	ctx := t.Context()
+	var currentMu sync.Mutex
 	current := reconciliationBridge(t, sw, "br-preflight")
 	current.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1600)},
@@ -305,33 +390,38 @@ func testWrongOpenFlowSocketSkipsPortChange(t *testing.T, sw *ovstest.Switch) {
 		t.Fatal(err)
 	}
 
-	mod, err := newModule(Loader(func() (ovsconfig.Config, error) { return current, nil }))
+	loader := Loader(func() (ovsconfig.Config, error) {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+
+		return cloneOVSConfig(current), nil
+	})
+	mod, err := newModule(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := mod.Init(
-		ctx,
-		&ifmgr.Env{Log: logger, ReconcileInterval: 10 * time.Second},
-	); err != nil {
+	env := testOVSEnv(logger, nil, 10*time.Second)
+	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+	if err := mod.Init(ctx, env); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if shutdownErr := mod.Shutdown(context.Background(), logger); shutdownErr != nil {
 			t.Errorf("shutdown OVS module: %v", shutdownErr)
 		}
 	})
 
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
+	waitForModuleApplied(t, ctx, mod, logger, requests, "preflight initial setup")
 	checkPortMTU(t, current, "wan-a", 1600)
 
 	beforeCfg := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
 
 	// Missing OpenFlow socket with pending MTU change leaves mtu_request and next_cfg untouched.
-	missingSocket := current
+	missingSocket := cloneOVSConfig(current)
 	missingSocket.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1500)},
 		{Name: "lan", Type: "internal"},
@@ -342,43 +432,54 @@ func testWrongOpenFlowSocketSkipsPortChange(t *testing.T, sw *ovstest.Switch) {
 		Socket:              filepath.Join(sw.Dir, "missing.mgmt"),
 		Flows:               current.OpenFlow.Flows,
 	}
+	currentMu.Lock()
 	current = missingSocket
-	if err := mod.Reconcile(ctx, logger); err == nil {
+	currentMu.Unlock()
+
+	missingErr := waitForModuleResult(t, ctx, mod, logger, requests, "missing OpenFlow socket")
+	if missingErr == nil {
 		t.Fatal("expected Reconcile to fail for missing OpenFlow socket")
 	}
-	checkPortMTU(t, current, "wan-a", 1600)
+
+	checkPortMTU(t, missingSocket, "wan-a", 1600)
 	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != beforeCfg {
 		t.Fatalf("missing OpenFlow socket advanced next_cfg from %s to %s", beforeCfg, got)
 	}
 
 	// Wrong bridge's OpenFlow socket also fails checkOpenFlowBridge before changing any port.
-	wrongBridge := missingSocket
+	wrongBridge := cloneOVSConfig(missingSocket)
 	wrongBridge.OpenFlow = &ovsconfig.OpenFlowConfig{
-		UpdateTimeoutMillis: current.OpenFlow.UpdateTimeoutMillis,
-		ReconnectMaxMillis:  current.OpenFlow.ReconnectMaxMillis,
+		UpdateTimeoutMillis: missingSocket.OpenFlow.UpdateTimeoutMillis,
+		ReconnectMaxMillis:  missingSocket.OpenFlow.ReconnectMaxMillis,
 		Socket:              sw.ManagementSocket("br-other"),
-		Flows:               current.OpenFlow.Flows,
+		Flows:               missingSocket.OpenFlow.Flows,
 	}
+	currentMu.Lock()
 	current = wrongBridge
-	if err := mod.Reconcile(ctx, logger); !errors.Is(err, errOpenFlowBridge) {
-		t.Fatalf("wrong bridge OpenFlow socket error = %v, want %v", err, errOpenFlowBridge)
+	currentMu.Unlock()
+
+	wrongErr := waitForModuleResult(t, ctx, mod, logger, requests, "wrong bridge OpenFlow socket")
+	if !errors.Is(wrongErr, errOpenFlowBridge) {
+		t.Fatalf("wrong bridge OpenFlow socket error = %v, want %v", wrongErr, errOpenFlowBridge)
 	}
-	checkPortMTU(t, current, "wan-a", 1600)
+
+	checkPortMTU(t, wrongBridge, "wan-a", 1600)
 	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != beforeCfg {
 		t.Fatalf("wrong bridge OpenFlow socket advanced next_cfg from %s to %s", beforeCfg, got)
 	}
 }
 
-func TestRuleStepTimeoutBackoffAndHealthUpdateDuringWait(t *testing.T) {
-	ovstest.Run(t, testRuleStepTimeoutBackoffAndHealthUpdateDuringWait)
+func TestRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T) {
+	ovstest.Run(t, testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries)
 }
 
-func testRuleStepTimeoutBackoffAndHealthUpdateDuringWait(t *testing.T, sw *ovstest.Switch) {
+func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *ovstest.Switch) {
 	ctx := t.Context()
-	current := reconciliationBridge(t, sw, "br-backoff")
-	current.PortRetryMaxMillis = 25000
+	var currentMu sync.Mutex
+	current := reconciliationBridge(t, sw, "br-timeout")
 	proxySocket, _, stallNextBundle := startOpenFlowProxy(t, sw.Dir, current.OpenFlow.Socket)
 	current.OpenFlow.Socket = proxySocket
+	current.OpenFlow.UpdateTimeoutMillis = 150
 	current.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1600)},
 		{Name: "wan-b", Type: "internal", MTU: new(1600)},
@@ -401,7 +502,13 @@ func testRuleStepTimeoutBackoffAndHealthUpdateDuringWait(t *testing.T, sw *ovste
 		},
 	}
 
-	mod, err := newModule(Loader(func() (ovsconfig.Config, error) { return current, nil }))
+	loader := Loader(func() (ovsconfig.Config, error) {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+
+		return cloneOVSConfig(current), nil
+	})
+	mod, err := newModule(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,40 +517,41 @@ func testRuleStepTimeoutBackoffAndHealthUpdateDuringWait(t *testing.T, sw *ovste
 	mod.clock = clk
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthHealthy}})
-
+	recorder := new(ovsAlertRecorder)
+	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := mod.Init(
-		ctx,
-		&ifmgr.Env{Log: logger, LiveState: store, ReconcileInterval: 10 * time.Second},
-	); err != nil {
+	env := testOVSEnv(logger, store, 10*time.Second)
+	env.Alerts = ifmgr.WrapNotifier(recorder)
+	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+	if err := mod.Init(ctx, env); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if shutdownErr := mod.Shutdown(context.Background(), logger); shutdownErr != nil {
 			t.Errorf("shutdown OVS module: %v", shutdownErr)
 		}
 	})
 
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
+	waitForModuleApplied(t, ctx, mod, logger, requests, "initial apply")
 	checkPortMTU(t, current, "wan-a", 1600)
 
 	wanAPort := *readTestInterface(t, ctx, current, "wan-a").OpenFlow
 	wanBPort := *readTestInterface(t, ctx, current, "wan-b").OpenFlow
-	assertOutputPort := func(wantName string, wantPort int) {
+	assertOutputPort := func(cfg ovsconfig.Config, wantName string, wantPort int) {
 		t.Helper()
-		flows := runReconciliationOFCTL(t, current, "dump-flows")
+		flows := runReconciliationOFCTL(t, cfg, "dump-flows")
 		byNum := fmt.Sprintf("output:%d", wantPort)
 		byName := fmt.Sprintf("output:%q", wantName)
 		if !strings.Contains(flows, byNum) && !strings.Contains(flows, byName) {
 			t.Fatalf("expected dump-flows to output to %s (%d): %s", wantName, wantPort, flows)
 		}
 	}
-	assertOutputPort("wan-a", wanAPort)
+	assertOutputPort(current, "wan-a", wanAPort)
 
-	// Try #1 at t=0: rule-step timeout with pending MTU change rolls wan-a back to 1600.
-	pending := current
+	// Hard OpenFlow timeout closes the stuck connection, raises ovs_slow, leaves
+	// live forwarding readiness unchanged, and does not roll back wan-a MTU 1500.
+	pending := cloneOVSConfig(current)
 	pending.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1500)},
 		{Name: "wan-b", Type: "internal", MTU: new(1600)},
@@ -455,67 +563,53 @@ func testRuleStepTimeoutBackoffAndHealthUpdateDuringWait(t *testing.T, sw *ovste
 		Socket:              proxySocket,
 		Flows:               current.OpenFlow.Flows,
 	}
+	currentMu.Lock()
 	current = pending
-	stallNextBundle.Store(true)
-	err = mod.Reconcile(ctx, logger)
-	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("try 1 error = %v, want timeout", err)
-	}
-	checkPortMTU(t, current, "wan-a", 1600)
-	cfgAfterTry1 := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
+	currentMu.Unlock()
 
-	// At t=5s (during 10s wait), health flips to Unhealthy: rules update to wan-b without touching ports.
-	clk.Advance(5 * time.Second)
+	stallNextBundle.Store(true)
+	err = waitForModuleResult(t, ctx, mod, logger, requests, "rule step hard timeout")
+	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout error = %v, want deadline exceeded", err)
+	}
+
+	assertZeroForwardingImpact(t, err)
+	checkPortMTU(t, pending, "wan-a", 1500)
+	if _, ready := mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after hard timeout, want true")
+	}
+
+	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	if !recorder.Active(ovsSlowAlertKind, pending.Bridge) {
+		t.Fatal("ovs_slow alert inactive after hard timeout")
+	}
+
+	if !recorder.Active("ovs_reconcile", pending.Bridge) {
+		t.Fatal("ovs_reconcile alert inactive after hard timeout")
+	}
+
+	// Next pass retries without stall, switches output to wan-b on health flip,
+	// keeps wan-a MTU 1500, and clears both alerts.
 	store.SetHealth(map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthUnhealthy}})
-	if err := mod.Reconcile(ctx, logger); err == nil {
-		t.Fatal("expected Reconcile during backoff wait to report pending port error")
-	}
-	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != cfgAfterTry1 {
-		t.Fatalf("reconcile at 5s advanced next_cfg from %s to %s", cfgAfterTry1, got)
-	}
-	checkPortMTU(t, current, "wan-a", 1600)
-	assertOutputPort("wan-b", wanBPort)
-
-	// At t=9s, port change still waits; at t=10s, try #2 runs, times out, and doubles wait to 20s.
-	clk.Advance(4 * time.Second)
-	_ = mod.Reconcile(ctx, logger)
-	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != cfgAfterTry1 {
-		t.Fatalf("reconcile at 9s advanced next_cfg from %s to %s", cfgAfterTry1, got)
+	retryErr := waitForModuleResult(t, ctx, mod, logger, requests, "retry after timeout")
+	if retryErr != nil {
+		t.Fatalf("retry after timeout error = %v", retryErr)
 	}
 
-	clk.Advance(1 * time.Second)
-	stallNextBundle.Store(true)
-	err = mod.Reconcile(ctx, logger)
-	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("try 2 error = %v, want timeout", err)
-	}
-	checkPortMTU(t, current, "wan-a", 1600)
-	cfgAfterTry2 := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
-	if cfgAfterTry2 == cfgAfterTry1 {
-		t.Fatalf("try 2 at 10s did not advance next_cfg past %s", cfgAfterTry1)
+	checkPortMTU(t, pending, "wan-a", 1500)
+	assertOutputPort(pending, "wan-b", wanBPort)
+	if _, ready := mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after timeout recovery, want true")
 	}
 
-	// Wait doubled to 20s: at t=20s (+10s) and t=29s (+19s), port change stays on hold while health updates rules.
-	clk.Advance(10 * time.Second)
-	store.SetHealth(map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthHealthy}})
-	_ = mod.Reconcile(ctx, logger)
-	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != cfgAfterTry2 {
-		t.Fatalf("reconcile at 20s advanced next_cfg from %s to %s", cfgAfterTry2, got)
-	}
-	assertOutputPort("wan-a", wanAPort)
-
-	clk.Advance(9 * time.Second)
-	_ = mod.Reconcile(ctx, logger)
-	if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != cfgAfterTry2 {
-		t.Fatalf("reconcile at 29s advanced next_cfg from %s to %s", cfgAfterTry2, got)
+	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	if recorder.Active(ovsSlowAlertKind, pending.Bridge) {
+		t.Fatal("ovs_slow alert remained active after recovery")
 	}
 
-	// At t=30s (+20s), try #3 runs without stall and applies wan-a MTU 1500.
-	clk.Advance(1 * time.Second)
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatalf("try 3 recovery error = %v", err)
+	if recorder.Active("ovs_reconcile", pending.Bridge) {
+		t.Fatal("ovs_reconcile alert remained active after recovery")
 	}
-	checkPortMTU(t, current, "wan-a", 1500)
 }
 
 func TestModuleReconcileSuppressesRepeatedRollback(t *testing.T) {
@@ -524,6 +618,7 @@ func TestModuleReconcileSuppressesRepeatedRollback(t *testing.T) {
 
 func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Switch) {
 	ctx := t.Context()
+	var currentMu sync.Mutex
 	current := reconciliationBridge(t, sw, "br-rb-loop")
 	proxySocket, dropNextBundle, _ := startOpenFlowProxy(t, sw.Dir, current.OpenFlow.Socket)
 	current.OpenFlow.Socket = proxySocket
@@ -540,39 +635,41 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		},
 	}
 
-	mod, err := newModule(
-		Loader(func() (ovsconfig.Config, error) {
-			return current, nil
-		}),
-	)
+	loader := Loader(func() (ovsconfig.Config, error) {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+
+		return cloneOVSConfig(current), nil
+	})
+	mod, err := newModule(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	mod.clock = clk
-
+	recorder := new(ovsAlertRecorder)
+	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := mod.Init(
-		ctx,
-		&ifmgr.Env{Log: logger, ReconcileInterval: 10 * time.Second},
-	); err != nil {
+	env := testOVSEnv(logger, nil, 10*time.Second)
+	env.Alerts = ifmgr.WrapNotifier(recorder)
+	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+	if err := mod.Init(ctx, env); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if shutdownErr := mod.Shutdown(context.Background(), logger); shutdownErr != nil {
 			t.Errorf("shutdown OVS module: %v", shutdownErr)
 		}
 	})
 
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
+	waitForModuleApplied(t, ctx, mod, logger, requests, "rollback loop initial setup")
 	checkPortMTU(t, current, "wan-a", 1600)
 
-	// A lost OpenFlow connection during a port update rolls wan-a back to 1600
-	// and retries the unchanged valid config after the backoff wait passes.
-	transient := current
+	// A dropped OpenFlow connection during a port update raises ovs_slow, leaves
+	// forwarding readiness intact without rolling wan-a back, and retries on the next pass.
+	transient := cloneOVSConfig(current)
 	transient.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1500)},
 		{Name: "lan", Type: "internal"},
@@ -590,36 +687,55 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			},
 		},
 	}
+	currentMu.Lock()
 	current = transient
+	currentMu.Unlock()
+
 	dropNextBundle.Store(true)
-	err = mod.Reconcile(ctx, logger)
+	err = waitForModuleResult(t, ctx, mod, logger, requests, "dropped OpenFlow socket")
 	if err == nil || errors.Is(err, errOpenFlowRejected) {
 		t.Fatalf("expected temporary OpenFlow disconnect error, got %v", err)
 	}
-	checkPortMTU(t, current, "wan-a", 1600)
 
-	clk.Advance(10 * time.Second)
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatalf("retry with unchanged valid config after temporary disconnect failed: %v", err)
+	assertZeroForwardingImpact(t, err)
+	checkPortMTU(t, transient, "wan-a", 1500)
+	if _, ready := mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after dropped socket, want true")
 	}
-	checkPortMTU(t, current, "wan-a", 1500)
-	if flows := runReconciliationOFCTL(t, current, "dump-flows"); !strings.Contains(
+
+	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	if !recorder.Active(ovsSlowAlertKind, transient.Bridge) {
+		t.Fatal("ovs_slow alert inactive after dropped OpenFlow socket")
+	}
+
+	retryErr := waitForModuleResult(t, ctx, mod, logger, requests, "retry after dropped socket")
+	if retryErr != nil {
+		t.Fatalf("retry with unchanged valid config after disconnect failed: %v", retryErr)
+	}
+
+	checkPortMTU(t, transient, "wan-a", 1500)
+	if flows := runReconciliationOFCTL(t, transient, "dump-flows"); !strings.Contains(
 		flows,
 		"priority=101",
 	) {
 		t.Fatalf("OVS did not install priority=101 after retry: %s", flows)
 	}
 
-	// An OpenFlow rejection from OVS rolls wan-a back to 1500 and suppresses
+	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	if recorder.Active(ovsSlowAlertKind, transient.Bridge) {
+		t.Fatal("ovs_slow alert remained active after recovery")
+	}
+
+	// An explicit OpenFlow rejection from OVS rolls wan-a back to 1500 and suppresses
 	// repeated port changes until the config changes, even after time passes.
-	bad := current
+	bad := cloneOVSConfig(transient)
 	bad.Ports = []ovsconfig.Port{
 		{Name: "wan-a", Type: "internal", MTU: new(1600)},
 		{Name: "lan", Type: "internal"},
 	}
 	bad.OpenFlow = &ovsconfig.OpenFlowConfig{
-		UpdateTimeoutMillis: current.OpenFlow.UpdateTimeoutMillis,
-		ReconnectMaxMillis:  current.OpenFlow.ReconnectMaxMillis,
+		UpdateTimeoutMillis: transient.OpenFlow.UpdateTimeoutMillis,
+		ReconnectMaxMillis:  transient.OpenFlow.ReconnectMaxMillis,
 		Socket:              proxySocket,
 		Flows: []ovsconfig.Flow{
 			{
@@ -630,11 +746,29 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			},
 		},
 	}
+	currentMu.Lock()
 	current = bad
-	if err := mod.Reconcile(ctx, logger); !errors.Is(err, errOpenFlowRejected) {
+	currentMu.Unlock()
+
+	err = waitForModuleResult(t, ctx, mod, logger, requests, "explicit OpenFlow rejection")
+	if !errors.Is(err, errOpenFlowRejected) {
 		t.Fatalf("expected errOpenFlowRejected for missing group 999, got %v", err)
 	}
-	checkPortMTU(t, current, "wan-a", 1500)
+
+	assertBlockingForwardingImpact(t, err)
+	checkPortMTU(t, bad, "wan-a", 1500)
+	if _, ready := mod.OpenFlowApplied(); ready {
+		t.Fatal("OpenFlowApplied() = true after explicit OVS rejection, want false")
+	}
+
+	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	if !recorder.Active("ovs_reconcile", bad.Bridge) {
+		t.Fatal("ovs_reconcile alert inactive after explicit OVS rejection")
+	}
+
+	if recorder.Active(ovsSlowAlertKind, bad.Bridge) {
+		t.Fatal("ovs_slow alert became active after explicit OVS rejection")
+	}
 
 	afterRollbackCfg := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
 	for attempt := range 2 {
@@ -646,6 +780,7 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 				err,
 			)
 		}
+
 		if got := readOVSNextCfg(t, ctx, sw.DatabaseSocket); got != afterRollbackCfg {
 			t.Fatalf(
 				"repeated bad Reconcile #%d advanced next_cfg from %s to %s",
@@ -654,10 +789,11 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 				got,
 			)
 		}
-		checkPortMTU(t, current, "wan-a", 1500)
+
+		checkPortMTU(t, bad, "wan-a", 1500)
 	}
 
-	fixed := bad
+	fixed := cloneOVSConfig(bad)
 	fixed.OpenFlow = &ovsconfig.OpenFlowConfig{
 		UpdateTimeoutMillis: bad.OpenFlow.UpdateTimeoutMillis,
 		ReconnectMaxMillis:  bad.OpenFlow.ReconnectMaxMillis,
@@ -671,11 +807,19 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			},
 		},
 	}
+	currentMu.Lock()
 	current = fixed
-	if err := mod.Reconcile(ctx, logger); err != nil {
-		t.Fatalf("Reconcile after fixing OpenFlow rule failed: %v", err)
+	currentMu.Unlock()
+
+	fixedErr := waitForModuleResult(t, ctx, mod, logger, requests, "fixing OpenFlow rule")
+	if fixedErr != nil {
+		t.Fatalf("Reconcile after fixing OpenFlow rule failed: %v", fixedErr)
 	}
-	checkPortMTU(t, current, "wan-a", 1600)
+
+	checkPortMTU(t, fixed, "wan-a", 1600)
+	if _, ready := mod.OpenFlowApplied(); !ready {
+		t.Fatal("OpenFlowApplied() = false after fixing OpenFlow rule, want true")
+	}
 }
 
 func TestRestorePreservesOpenFlowPortNumberAfterRejectedEdit(t *testing.T) {
@@ -701,7 +845,7 @@ func TestRestorePreservesOpenFlowPortNumberAfterRejectedEdit(t *testing.T) {
 
 			before := readTestInterface(t, ctx, cfg, "vx0")
 			if before.OpenFlow == nil || *before.OpenFlow <= 0 {
-				t.Fatalf("initial vx0 OpenFlow port = %v", before.OpenFlow)
+				t.Fatalf("initial vx0 OpenFlow port = %s", formatOptionalInt(before.OpenFlow))
 			}
 
 			priorPort := *before.OpenFlow
@@ -723,16 +867,16 @@ func TestRestorePreservesOpenFlowPortNumberAfterRejectedEdit(t *testing.T) {
 			after := readTestInterface(t, ctx, cfg, "vx0")
 			if after.OpenFlow == nil || *after.OpenFlow != priorPort {
 				t.Fatalf(
-					"vx0 OpenFlow port after rollback = %v, want %d",
-					after.OpenFlow,
+					"vx0 OpenFlow port after rollback = %s, want %d",
+					formatOptionalInt(after.OpenFlow),
 					priorPort,
 				)
 			}
 
 			if after.OFPortRequest == nil || *after.OFPortRequest != priorPort {
 				t.Fatalf(
-					"vx0 OFPortRequest after rollback = %v, want %d",
-					after.OFPortRequest,
+					"vx0 OFPortRequest after rollback = %s, want %d",
+					formatOptionalInt(after.OFPortRequest),
 					priorPort,
 				)
 			}
@@ -766,9 +910,9 @@ func TestRestoreResetsLiveMTUWhenPriorMTURequestWasUnset(t *testing.T) {
 			before := readTestInterface(t, ctx, cfg, "wan-unpinned")
 			if before.MTURequest != nil || before.MTU == nil {
 				t.Fatalf(
-					"initial wan-unpinned MTU = (live=%v req=%v), want non-nil live and nil req",
-					before.MTU,
-					before.MTURequest,
+					"initial wan-unpinned MTU = (live=%s req=%s), want non-nil live and nil req",
+					formatOptionalInt(before.MTU),
+					formatOptionalInt(before.MTURequest),
 				)
 			}
 
@@ -778,12 +922,13 @@ func TestRestoreResetsLiveMTUWhenPriorMTURequestWasUnset(t *testing.T) {
 				{Name: "wan-unpinned", Type: "internal", MTU: new(1600)},
 			}
 
-			failure := errors.New("reject OpenFlow bundle")
+			failure := fmt.Errorf("reject OpenFlow bundle: %w", errOpenFlowRejected)
 			reject := func(
 				_ context.Context,
 				_ databaseClient,
 				_ ovsconfig.Config,
 				_ map[string]wanstate.MemberHealth,
+				_ bool,
 			) error {
 				return failure
 			}
@@ -799,13 +944,16 @@ func TestRestoreResetsLiveMTUWhenPriorMTURequestWasUnset(t *testing.T) {
 
 			after := readTestInterface(t, ctx, cfg, "wan-unpinned")
 			if after.MTURequest != nil {
-				t.Fatalf("wan-unpinned MTURequest after rollback = %v, want nil", after.MTURequest)
+				t.Fatalf(
+					"wan-unpinned MTURequest after rollback = %s, want <nil>",
+					formatOptionalInt(after.MTURequest),
+				)
 			}
 
 			if after.MTU == nil || *after.MTU != priorLiveMTU {
 				t.Fatalf(
-					"wan-unpinned live MTU after rollback = %v, want %d",
-					after.MTU,
+					"wan-unpinned live MTU after rollback = %s, want %d",
+					formatOptionalInt(after.MTU),
 					priorLiveMTU,
 				)
 			}

@@ -1,4 +1,4 @@
-//go:build linux && netns
+//go:build linux && cgo && netns
 
 package ovs
 
@@ -9,6 +9,7 @@ package ovs
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/netip"
 	"os/exec"
@@ -17,15 +18,10 @@ import (
 	"time"
 
 	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/ovstest"
 	"goodkind.io/mwan/gateway/internal/wanstate"
 )
-
-type leaseClock struct{ now time.Time }
-
-func (c *leaseClock) Now() time.Time { return c.now }
 
 func TestReconcileLeaseOperands(t *testing.T) {
 	ovstest.Run(
@@ -101,22 +97,36 @@ func TestReconcileLeaseOperands(t *testing.T) {
 					t.Errorf("remove test bridge: %v: %s", err, output)
 				}
 			})
-			m, err := newModule(Loader(func() (ovsconfig.Config, error) { return config, nil }))
+
+			loader := Loader(func() (ovsconfig.Config, error) {
+				return cloneOVSConfig(config), nil
+			})
+			m, err := newModule(loader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			clock := &leaseClock{now: time.Unix(1000, 0)}
-			m.clock = clock
+
+			clk := &fakeClock{now: time.Unix(1000, 0)}
+			m.clock = clk
 			store := wanstate.New()
 			store.SetConnections([]interfaceintent.Connection{
 				{ID: id, Name: "wan0", Owner: interfaceintent.OwnerMWAN},
 			})
-			if err := m.Init(
-				ctx,
-				&ifmgr.Env{Log: slog.Default(), LiveState: store, ReconcileInterval: time.Minute},
-			); err != nil {
+
+			requests := make(chan string, 16)
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			env := testOVSEnv(logger, store, time.Minute)
+			env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+			if err := m.Init(ctx, env); err != nil {
 				t.Fatal(err)
 			}
+
+			t.Cleanup(func() {
+				if shutdownErr := m.Shutdown(context.Background(), logger); shutdownErr != nil {
+					t.Errorf("shutdown OVS module: %v", shutdownErr)
+				}
+			})
+
 			read := func(command string) string {
 				t.Helper()
 				cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -132,33 +142,47 @@ func TestReconcileLeaseOperands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read switch %s: %v: %s", command, err, output)
 				}
+
 				return string(output)
 			}
-			check := func(match, action string) {
+
+			started := false
+			check := func(match, action, label string) {
 				t.Helper()
-				if err := m.Reconcile(ctx, slog.Default()); err != nil {
-					t.Fatal(err)
+				if !started {
+					waitForModuleApplied(t, ctx, m, logger, requests, label)
+					started = true
+				} else {
+					err := waitForModuleResult(t, ctx, m, logger, requests, label)
+					if err != nil {
+						t.Fatalf("%s reconcile failed: %v", label, err)
+					}
 				}
+
 				flows, buckets := read("dump-flows"), read("dump-groups")
 				if !strings.Contains(flows, "priority=20 ") ||
 					!strings.Contains(buckets, "bucket_id:2,") {
 					t.Fatalf("missing independent entries: %s\n%s", flows, buckets)
 				}
+
 				expectedFlows := 0
 				if match != "" {
 					expectedFlows = 1
 				}
+
 				if strings.Count(flows, "priority=100,") != expectedFlows ||
 					(match != "" && (!strings.Contains(flows, "ipv6_dst="+match) ||
 						!strings.Contains(flows, "set_field:"+match+"->ipv6_src"))) {
 					t.Fatalf("wanted prefix %q in installed flows: %s", match, flows)
 				}
+
 				if strings.Contains(buckets, "bucket_id:1,") != (action != "") ||
 					!strings.Contains(buckets, action) {
 					t.Fatalf("wanted address %q in installed buckets: %s", action, buckets)
 				}
 			}
-			expires := clock.now.Add(time.Hour)
+
+			expires := clk.Now().Add(time.Hour)
 			ipv4 := interfaceintent.Assignment{
 				Kind:       interfaceintent.AssignmentDHCPv4,
 				Value:      netip.MustParsePrefix("192.0.2.13/24"),
@@ -174,22 +198,22 @@ func TestReconcileLeaseOperands(t *testing.T) {
 			publish := func(family string, assignments ...interfaceintent.Assignment) {
 				store.SetAssignment(id, family, "bound", "valid", assignments)
 			}
-			check("", "")
+			check("", "", "initial without leases")
 			publish("ipv4", ipv4)
 			publish("ipv6", pd, pd)
-			check("2001:db8:10::/56", "192.0.2.13")
+			check("2001:db8:10::/56", "192.0.2.13", "first leases")
 			next := pd
 			next.Value = netip.MustParsePrefix("2001:db8:20::/56")
 			publish("ipv6", pd, next)
-			check("", "192.0.2.13")
+			check("", "192.0.2.13", "ambiguous IPv6 delegation")
 			publish("ipv6", next)
 			ipv4.Value = netip.MustParsePrefix("192.0.2.44/24")
 			publish("ipv4", ipv4)
-			check("2001:db8:20::/56", "192.0.2.44")
+			check("2001:db8:20::/56", "192.0.2.44", "updated leases")
 			publish("ipv4")
-			check("2001:db8:20::/56", "")
-			clock.now = expires
-			check("", "")
+			check("2001:db8:20::/56", "", "removed IPv4 lease")
+			clk.Advance(time.Hour)
+			check("", "", "expired IPv6 delegation")
 		},
 	)
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,6 +22,7 @@ func TestSwitchMonitorApplyAndReplacement(t *testing.T) {
 }
 
 func checkSwitchMonitor(t *testing.T) {
+	var stateMu sync.Mutex
 	settings := ovsconfig.Config{
 		StatusPollMillis:   50,
 		PortRetryMaxMillis: 300000,
@@ -31,7 +33,13 @@ func checkSwitchMonitor(t *testing.T) {
 		},
 	}
 
-	instance, err := newModule(Loader(func() (ovsconfig.Config, error) { return settings, nil }))
+	loader := Loader(func() (ovsconfig.Config, error) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+
+		return cloneOVSConfig(settings), nil
+	})
+	instance, err := newModule(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,18 +47,19 @@ func checkSwitchMonitor(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{"wan": {Verdict: wanstate.HealthHealthy}})
-	requests := make(chan string, 10)
+	requests := make(chan string, 16)
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	if err := instance.Init(
-		ctx,
-		&ifmgr.Env{
-			LiveState:         store,
-			Log:               log,
-			RequestReconcile:  func(reason string) { requests <- reason },
-			ReconcileInterval: time.Minute,
-		},
-	); err != nil {
+	t.Cleanup(func() {
+		cancel()
+		_ = instance.Shutdown(context.Background(), log)
+	})
+	env := &ifmgr.Env{
+		LiveState:         store,
+		Log:               log,
+		RequestReconcile:  func(reason string) { requests <- reason },
+		ReconcileInterval: time.Minute,
+	}
+	if err := instance.Init(ctx, env); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,15 +107,33 @@ func checkSwitchMonitor(t *testing.T) {
 		bool,
 		slowAlert,
 	) error {
-		during()
+		stateMu.Lock()
+		hook := during
+		result := setupErr
+		stateMu.Unlock()
 
-		return setupErr
+		hook()
+
+		return result
 	}
 
-	reconcile := func() {
+	waitReason := func(want string) {
 		t.Helper()
-		if err := instance.Reconcile(ctx, log); err != nil {
-			t.Fatal(err)
+
+		for {
+			if reason := <-requests; reason == want {
+				return
+			}
+		}
+	}
+
+	waitWorkerDone := func() {
+		t.Helper()
+
+		for {
+			if reason := <-requests; isWorkerCompletionReason(reason) {
+				return
+			}
 		}
 	}
 
@@ -118,7 +145,11 @@ func checkSwitchMonitor(t *testing.T) {
 		}
 	}
 
-	reconcile()
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, errApplyPending) {
+		t.Fatalf("initial reconcile = %v, want errApplyPending", err)
+	}
+
+	waitWorkerDone()
 	check(false)
 	if socket := <-attempts; socket != "first" {
 		t.Fatal(socket)
@@ -132,53 +163,116 @@ func checkSwitchMonitor(t *testing.T) {
 	retry <- time.Time{}
 	<-attempts
 	permit <- true
-	<-requests
+	waitReason("OpenFlow monitor connected")
 	check(false)
-	reconcile()
+
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, errApplyPending) {
+		t.Fatalf("post-connect enqueue = %v, want errApplyPending", err)
+	}
+
+	waitWorkerDone()
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("post-connect confirm = %v", err)
+	}
+
 	check(true)
-	setupErr = errors.New("rule update rejected")
-	if err := instance.Reconcile(ctx, log); !errors.Is(err, setupErr) {
-		t.Fatal(err)
+
+	rejectedErr := errors.New("rule update rejected")
+
+	stateMu.Lock()
+	settings.Ports = []ovsconfig.Port{{Name: "p-reject"}}
+	setupErr = rejectedErr
+	stateMu.Unlock()
+
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("rejection enqueue = %v, want nil while applied", err)
+	}
+
+	waitWorkerDone()
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, rejectedErr) {
+		t.Fatalf("rejection confirm = %v, want %v", err, rejectedErr)
 	}
 
 	check(false)
+
+	stateMu.Lock()
+	settings.Ports = []ovsconfig.Port{{Name: "p-snapshot"}}
 	setupErr = nil
 	during = func() {
 		store.SetHealth(map[string]wanstate.MemberHealth{
 			"wan": {Verdict: wanstate.HealthUnhealthy},
 		})
 	}
+	stateMu.Unlock()
 
-	reconcile()
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, rejectedErr) {
+		t.Fatalf("recovery enqueue = %v, want prior %v", err, rejectedErr)
+	}
+
+	waitWorkerDone()
+
+	releaseLoss := make(chan struct{})
+	lossApplied := make(chan struct{})
+	stateMu.Lock()
+	during = func() {
+		<-releaseLoss
+		loss <- struct{}{}
+		<-lossApplied
+	}
+	stateMu.Unlock()
+
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("post-snapshot reconcile = %v, want nil", err)
+	}
+
 	health, ready := instance.OpenFlowApplied()
 	if !ready || health["wan"].Verdict != wanstate.HealthHealthy {
 		t.Fatalf("applied health %+v, ready %t", health, ready)
 	}
 
-	during = func() {
-		loss <- struct{}{}
-		<-requests
-	}
-
-	reconcile()
+	close(releaseLoss)
+	waitReason("OpenFlow monitor disconnected")
+	close(lossApplied)
+	waitWorkerDone()
 	check(false)
 	<-stopped
 	<-scheduled
 	retry <- time.Time{}
 	<-attempts
 	permit <- true
-	<-requests
+	waitReason("OpenFlow monitor connected")
 	check(false)
+
+	stateMu.Lock()
 	during = func() {}
+	stateMu.Unlock()
+
 	if err := instance.Reconcile(ctx, log); !errors.Is(err, errMonitorDisconnected) {
-		t.Fatal(err)
+		t.Fatalf("disconnect enqueue = %v, want errMonitorDisconnected", err)
 	}
 
-	<-requests
-	reconcile()
+	waitReason("reapply OpenFlow after switch loss")
+	waitReason("OVS configuration failed")
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, errMonitorDisconnected) {
+		t.Fatalf("disconnect confirm = %v, want errMonitorDisconnected", err)
+	}
+
+	_ = instance.Reconcile(ctx, log)
+	waitWorkerDone()
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("reapply confirm = %v", err)
+	}
+
 	check(true)
+
+	stateMu.Lock()
 	settings.OpenFlow.Socket = "second"
-	reconcile()
+	stateMu.Unlock()
+
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, errApplyPending) {
+		t.Fatalf("socket swap enqueue = %v, want errApplyPending", err)
+	}
+
 	if socket := <-stopped; socket != "first" {
 		t.Fatal(socket)
 	}
@@ -187,27 +281,54 @@ func checkSwitchMonitor(t *testing.T) {
 		t.Fatal(socket)
 	}
 
+	waitWorkerDone()
 	check(false)
 	permit <- true
-	<-requests
-	reconcile()
+	waitReason("OpenFlow monitor connected")
+
+	_ = instance.Reconcile(ctx, log)
+	waitWorkerDone()
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("second socket confirm = %v", err)
+	}
+
 	check(true)
+
+	stateMu.Lock()
 	settings.OpenFlow = nil
-	reconcile()
+	stateMu.Unlock()
+
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("disable OpenFlow enqueue = %v, want nil", err)
+	}
+
 	if socket := <-stopped; socket != "second" {
 		t.Fatal(socket)
 	}
 
+	waitWorkerDone()
+	if err := instance.Reconcile(ctx, log); err != nil {
+		t.Fatalf("disable OpenFlow confirm = %v", err)
+	}
+
 	check(false)
+
+	stateMu.Lock()
 	settings.OpenFlow = &ovsconfig.OpenFlowConfig{
 		Socket:              "third",
 		UpdateTimeoutMillis: 400,
 		ReconnectMaxMillis:  1000,
 	}
-	reconcile()
+	stateMu.Unlock()
+
+	if err := instance.Reconcile(ctx, log); !errors.Is(err, errApplyPending) {
+		t.Fatalf("third socket enqueue = %v, want errApplyPending", err)
+	}
+
 	<-attempts
+	waitWorkerDone()
 	permit <- true
-	<-requests
+	waitReason("OpenFlow monitor connected")
 	cancel()
 	if err := instance.Shutdown(t.Context(), log); err != nil {
 		t.Fatal(err)
