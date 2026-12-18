@@ -21,7 +21,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const raLifetimeChildEnv = "MWAN_RA_LIFETIME_TEST_CHILD"
+const (
+	raLifetimeChildEnv = "MWAN_RA_LIFETIME_TEST_CHILD"
+	raTestPrefix       = "2001:db8:523:"
+	raTestPrefixAddr   = "2001:db8:523::"
+	raAllNodesAddr     = "ff02::1"
+	raResendTicks      = 4
+)
 
 func TestMonitorObservesRALifetimes(t *testing.T) {
 	if os.Getenv(raLifetimeChildEnv) == "1" {
@@ -81,6 +87,8 @@ func runMonitorRALifetimeChild(t *testing.T) {
 	}
 	setRALinkLocal(t, router, routerAddress+"/64")
 	setRALinkLocal(t, client, "fe80::2/64")
+	waitRALinkLocal(t, router)
+	waitRALinkLocal(t, client)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -90,7 +98,7 @@ func runMonitorRALifetimeChild(t *testing.T) {
 		t,
 		monitor.Events,
 		func(snapshot *Snapshot) bool {
-			return snapshot.IfIndex == client.Attrs().Index
+			return snapshot.IfIndex == client.Attrs().Index && snapshot.LinkUp
 		},
 	)
 	routerInterface, err := net.InterfaceByName(routerName)
@@ -107,7 +115,7 @@ func runMonitorRALifetimeChild(t *testing.T) {
 		Options: []ndp.Option{
 			&ndp.PrefixInformation{
 				PrefixLength:                   64,
-				Prefix:                         netip.MustParseAddr("2001:db8:523::"),
+				Prefix:                         netip.MustParseAddr(raTestPrefixAddr),
 				OnLink:                         true,
 				AutonomousAddressConfiguration: true,
 				PreferredLifetime:              3 * time.Second,
@@ -115,7 +123,8 @@ func runMonitorRALifetimeChild(t *testing.T) {
 			},
 		},
 	}
-	if err := conn.WriteTo(ra, nil, netip.MustParseAddr("ff02::1")); err != nil {
+	allNodes := netip.MustParseAddr(raAllNodesAddr)
+	if err := conn.WriteTo(ra, nil, allNodes); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,11 +133,12 @@ func runMonitorRALifetimeChild(t *testing.T) {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	var addressCIDR string
+	var resendTicks int
 	var checkedTentative, sawUsable, checkedUsable, sawDeprecated, sawDeleted bool
 	for !sawDeleted {
 		select {
 		case event := <-monitor.Events:
-			if event.Family != "inet6" || !strings.HasPrefix(event.CIDR, "2001:db8:523:") {
+			if event.Family != "inet6" || !strings.HasPrefix(event.CIDR, raTestPrefix) {
 				continue
 			}
 			if event.IfIndex != client.Attrs().Index {
@@ -151,14 +161,18 @@ func runMonitorRALifetimeChild(t *testing.T) {
 				sawUsable = true
 			}
 		case <-tick.C:
+			kernelHasPrefix := false
 			if !checkedTentative {
 				addresses, err := netlink.AddrList(client, netlink.FAMILY_V6)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for _, address := range addresses {
-					if strings.HasPrefix(address.IPNet.String(), "2001:db8:523:") &&
-						address.Flags&IFAFTentative != 0 {
+					if !strings.HasPrefix(address.IPNet.String(), raTestPrefix) {
+						continue
+					}
+					kernelHasPrefix = true
+					if address.Flags&IFAFTentative != 0 {
 						addressCIDR = address.IPNet.String()
 						snapshot := raFreshSnapshot(t, logger, clientName)
 						observed := raSnapshotAddress(t, snapshot, addressCIDR)
@@ -166,10 +180,20 @@ func runMonitorRALifetimeChild(t *testing.T) {
 							t.Fatalf("tentative snapshot address = %+v", observed)
 						}
 						checkedTentative = true
+						break
 					}
 				}
 			}
 			if addressCIDR == "" {
+				if !kernelHasPrefix {
+					resendTicks++
+					if resendTicks >= raResendTicks {
+						resendTicks = 0
+						if err := conn.WriteTo(ra, nil, allNodes); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 				continue
 			}
 			kernelAddress, exists := raKernelAddress(t, client, addressCIDR)
@@ -243,20 +267,44 @@ func setRALinkLocal(t *testing.T, link netlink.Link, cidr string) {
 
 func waitRALinkLocal(t *testing.T, link netlink.Link) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		addresses, err := netlink.AddrList(link, netlink.FAMILY_V6)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, address := range addresses {
-			if address.IP.IsLinkLocalUnicast() && address.Flags&IFAFTentative == 0 {
+	if raLinkReady(t, link) {
+		return
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if raLinkReady(t, link) {
 				return
 			}
+		case <-deadline.C:
+			t.Fatalf("carrier and link-local address were not ready on %s", link.Attrs().Name)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("link-local DAD did not finish on %s", link.Attrs().Name)
+}
+
+func raLinkReady(t *testing.T, link netlink.Link) bool {
+	t.Helper()
+	current, err := netlink.LinkByIndex(link.Attrs().Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Attrs().RawFlags&unix.IFF_LOWER_UP == 0 {
+		return false
+	}
+	addresses, err := netlink.AddrList(current, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		if address.IP.IsLinkLocalUnicast() && address.Flags&IFAFTentative == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func raKernelAddress(t *testing.T, link netlink.Link, cidr string) (netlink.Addr, bool) {
