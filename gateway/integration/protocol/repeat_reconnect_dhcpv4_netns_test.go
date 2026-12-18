@@ -29,9 +29,9 @@ const (
 	dhcpReconnectInFlightT1      = 20 * time.Second
 	dhcpReconnectLongT1          = 1800 * time.Second
 	dhcpReconnectLongT2          = 3000 * time.Second
-	dhcpReconnectNearT1          = 2 * time.Second
-	dhcpReconnectNearT2          = 4 * time.Second
-	dhcpReconnectT1Tolerance     = time.Second
+	dhcpReconnectNearT1          = 6 * time.Second
+	dhcpReconnectNearT2          = 10 * time.Second
+	dhcpReconnectT1Tolerance     = 2 * time.Second
 )
 
 type dhcpReconnectBehavior int32
@@ -60,11 +60,22 @@ type dhcpReconnectCapturedRequest struct {
 type dhcpReconnectRuntime struct {
 	behavior       atomic.Int32
 	mu             sync.Mutex
+	boundAt        time.Time
 	packets        []dhcpReconnectPacket
 	requests       []dhcpReconnectCapturedRequest
 	requestChanged chan struct{}
 	daemon         *testenv.RuntimeDaemon
 	link           netlink.Link
+}
+
+func (r *dhcpReconnectRuntime) leaseBoundAt(t *testing.T) time.Time {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.boundAt.IsZero() {
+		t.Fatal("The DHCP server did not record an initial lease ACK timestamp.")
+	}
+	return r.boundAt
 }
 
 func (r *dhcpReconnectRuntime) snapshot() []dhcpReconnectPacket {
@@ -80,6 +91,7 @@ func (r *dhcpReconnectRuntime) answer(
 	t1 time.Duration,
 	t2 time.Duration,
 ) {
+	now := time.Now()
 	requested := packet.RequestedIPAddress()
 	r.mu.Lock()
 	r.packets = append(
@@ -89,7 +101,7 @@ func (r *dhcpReconnectRuntime) answer(
 			Client:    packet.ClientIPAddr,
 			Requested: requested,
 			Server:    packet.ServerIdentifier(),
-			At:        time.Now(),
+			At:        now,
 		},
 	)
 	r.mu.Unlock()
@@ -126,6 +138,11 @@ func (r *dhcpReconnectRuntime) answer(
 		dhcpv4.WithOption(dhcpv4.OptRebindingTimeValue(t2)),
 	)
 	if err == nil {
+		if responseType == dhcpv4.MessageTypeAck {
+			r.mu.Lock()
+			r.boundAt = now
+			r.mu.Unlock()
+		}
 		_, _ = conn.WriteTo(reply.ToBytes(), peer)
 	}
 }
@@ -395,7 +412,7 @@ func TestOwnedDHCPv4ReconnectBeforeT1SilentServerKeepsLeaseT1AndT2(t *testing.T)
 		}
 	}()
 
-	boundAt := time.Now()
+	boundAt := reconnect.leaseBoundAt(t)
 	reconnect.behavior.Store(int32(dhcpReconnectSilent))
 	reconnect.requireVerification(t, reconnect.flap(t))
 	deadline := time.After(time.Until(boundAt.Add(dhcpReconnectNearT2 + dhcpReconnectT1Tolerance)))

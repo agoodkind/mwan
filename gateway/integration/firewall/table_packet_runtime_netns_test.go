@@ -301,6 +301,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
 	testenv.WaitRuntimeTable(t, first, "ip", "nat", 10*time.Second)
 	testenv.WaitRuntimeTable(t, first, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeForwarding(t, first, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
 		gateway,
@@ -340,6 +341,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
 	testenv.WaitRuntimeTable(t, second, "ip", "nat", 10*time.Second)
 	testenv.WaitRuntimeTable(t, second, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeForwarding(t, second, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
 		gateway,
