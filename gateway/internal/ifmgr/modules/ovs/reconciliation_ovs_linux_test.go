@@ -860,17 +860,27 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				{Name: "t0-in", Type: "system"},
 				{Name: "t0-out", Type: "system"},
 			}
+			refreshTarget := ovsconfig.Flow{
+				Name:     "refresh-target",
+				Table:    0,
+				Priority: 100,
+				Match: []ovsconfig.Match{
+					{Field: "in_port", Value: "t0-in"},
+					{Field: "eth_type", Value: "34998"},
+				},
+				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "t0-out"}},
+			}
 			managedFlow := ovsconfig.Flow{
 				Name:     "forward-veth",
 				Table:    0,
-				Priority: 100,
+				Priority: 200,
 				Match: []ovsconfig.Match{
 					{Field: "in_port", Value: "t0-in"},
 					{Field: "eth_type", Value: "34997"},
 				},
 				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "t0-out"}},
 			}
-			settings.OpenFlow.Flows = []ovsconfig.Flow{managedFlow}
+			settings.OpenFlow.Flows = []ovsconfig.Flow{refreshTarget, managedFlow}
 
 			store := wanstate.New()
 			loader := Loader(func() (ovsconfig.Config, error) {
@@ -1009,18 +1019,22 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				)
 			}
 
-			managedAfter := runReconciliationOFCTL(
+			assertTable0FlowInstalled(
 				t,
 				settings,
-				"dump-flows",
-				fmt.Sprintf("cookie=%#x/-1", managedFlow.Cookie()),
+				refreshTarget.Cookie(),
+				"refresh-target",
+				"priority=100,",
+				"dl_type=0x88b6",
 			)
-			if !strings.Contains(managedAfter, "priority=100,") ||
-				!strings.Contains(managedAfter, "in_port=") ||
-				!strings.Contains(managedAfter, "dl_type=0x88b5") ||
-				!strings.Contains(managedAfter, "actions=output:") {
-				t.Fatalf("managed table-0 rule changed after refresh: %s", managedAfter)
-			}
+			assertTable0FlowInstalled(
+				t,
+				settings,
+				managedFlow.Cookie(),
+				"forward-veth",
+				"priority=200,",
+				"dl_type=0x88b5",
+			)
 
 			foreignAfter := runReconciliationOFCTL(t, settings, "dump-flows", "cookie=0x7b/-1")
 			if !strings.Contains(foreignAfter, "priority=50,in_port=") ||
@@ -1029,4 +1043,28 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 			}
 		},
 	)
+}
+
+func assertTable0FlowInstalled(
+	t *testing.T,
+	settings ovsconfig.Config,
+	cookie uint64,
+	name string,
+	wantPriority string,
+	wantDLType string,
+) {
+	t.Helper()
+
+	dumped := runReconciliationOFCTL(
+		t,
+		settings,
+		"dump-flows",
+		fmt.Sprintf("cookie=%#x/-1", cookie),
+	)
+	if !strings.Contains(dumped, wantPriority) ||
+		!strings.Contains(dumped, "in_port=") ||
+		!strings.Contains(dumped, wantDLType) ||
+		!strings.Contains(dumped, "actions=output:") {
+		t.Fatalf("managed table-0 rule %q changed after refresh: %s", name, dumped)
+	}
 }
