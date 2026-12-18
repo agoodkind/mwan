@@ -1,8 +1,10 @@
 package ovs
 
 // A separate OpenFlow connection detects switch restarts while the daemon waits
-// for events. A new connection requests an update. Only a successful update on
-// the same connection generation can establish forwarding readiness.
+// for events. A new connection requests an update. Reinstalling rules after a
+// daemon restart also restores forwarding after NVIDIA DOCA offload crashes,
+// such as an IPv6 tracking table overflow. Only a successful update on the same
+// connection generation can establish forwarding readiness.
 
 import (
 	"context"

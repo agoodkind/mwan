@@ -278,17 +278,16 @@ func withSwitch(
 }
 
 // In NVIDIA OVS 3.6.0038, an ARP packet can match an explicit tunnel output
-// rule before OVS learns the peer address. That packet fails tnl_neigh_lookup
-// in ofproto-dpif-xlate.c and returns at line 4074, skipping recording
-// XC_TNL_NEIGH at line 4080. When the tunnel peer address arrives,
-// ofproto-dpif-xlate-cache.c runs selective revalidation at line 478 with
-// reason REV_RECONFIGURE. The cached actions:drop entry lacks XC_TNL_NEIGH
-// and stays marked valid, while 1-second ARP retries keep resetting its
-// 10-second idle timer. Deleting and re-adding one mwan-owned table-0 rule
-// inside one atomic bundle increments the OVS flow-table version
-// (REV_FLOW_TABLE). OVS then re-translates all table-0 datapath entries and
-// evicts any stuck actions:drop entry without removing the rule between
-// packets.
+// rule before OVS learns the tunnel peer address. That packet fails the
+// neighbor lookup in function tnl_neigh_lookup inside ofproto-dpif-xlate.c.
+// That return at line 4074 skips recording cache entry XC_TNL_NEIGH at line
+// 4080. When the peer address arrives later, selective revalidation runs in
+// ofproto-dpif-xlate-cache.c at line 478 with reason REV_RECONFIGURE. Because
+// the cached actions:drop entry lacks XC_TNL_NEIGH, OVS keeps that entry marked
+// valid. One-second ARP retries reset the entry's 10-second idle timer.
+// Deleting and adding one owned table-0 rule inside an atomic bundle increments
+// the OVS flow-table version (REV_FLOW_TABLE). OVS then re-translates table-0
+// datapath entries and clears the stuck drop entry.
 func table0RefreshFlows(flows []*openflow15.FlowMod) []*openflow15.FlowMod {
 	for _, flow := range flows {
 		if flow.TableId != 0 || flow.Cookie&mwanFlowMask != mwanFlowCookie {

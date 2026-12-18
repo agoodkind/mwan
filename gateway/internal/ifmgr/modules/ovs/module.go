@@ -609,6 +609,8 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 
 	m.Lock()
 	previouslyApplied := m.hasApplied
+	// A failed ISP health check triggers one atomic table-0 rule refresh to clear
+	// a stuck NVIDIA OVS tunnel drop entry.
 	refreshTable0 := req.failedProbeEpoch > m.lastFailedProbeEpoch
 	m.Unlock()
 
