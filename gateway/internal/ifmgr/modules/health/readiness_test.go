@@ -388,3 +388,203 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 		)
 	}
 }
+
+type stepClock struct {
+	now time.Time
+}
+
+func (c *stepClock) Now() time.Time {
+	return c.now
+}
+
+func (c *stepClock) Advance(delta time.Duration) time.Time {
+	c.now = c.now.Add(delta)
+
+	return c.now
+}
+
+func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name      string
+		dropIface string
+	}{
+		{name: "provider interface loses readiness", dropIface: "enatt0"},
+		{name: "required interface loses readiness", dropIface: "underlay"},
+	} {
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				readyByIface := map[string]bool{
+					"enatt0":   true,
+					"underlay": true,
+				}
+				readyByIface[testCase.dropIface] = false
+
+				v4Calls := 0
+				v6Calls := 0
+				probeV4 := func(
+					_ context.Context,
+					_ string,
+					_ netip.Addr,
+					_ time.Duration,
+				) (time.Duration, error) {
+					v4Calls++
+
+					return time.Millisecond, nil
+				}
+				probeV6 := func(
+					_ context.Context,
+					_ string,
+					_ netip.Addr,
+					_ time.Duration,
+				) (time.Duration, error) {
+					v6Calls++
+
+					return time.Millisecond, nil
+				}
+				noHTTP := func(_ context.Context, _ string, _ string, _ time.Duration) (int, error) {
+					return 0, errors.New("http unavailable")
+				}
+
+				store := wanstate.New()
+				listenerCalls := 0
+				store.SetFailedProbeListener(func() { listenerCalls++ })
+
+				clock := &stepClock{now: time.Date(2026, time.December, 18, 0, 0, 0, 0, time.UTC)}
+				log := slog.New(slog.NewTextHandler(io.Discard, nil))
+				module := &Module{
+					BaseModule: ifmgr.NewBaseModule(moduleName),
+					cfg: Config{
+						StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
+						TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
+						TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
+						Timeout:           time.Second,
+						Interval:          10 * time.Second,
+						PingCount:         1,
+						SuccessThreshold:  1,
+						FailureThreshold:  2,
+						RecoveryThreshold: 1,
+						WANs: []WAN{
+							{
+								WANRef:             ifmgr.WANRef{Name: "att", Iface: "enatt0"},
+								RequiredInterfaces: []string{"underlay"},
+							},
+						},
+					},
+					clock:      clock,
+					statuses:   map[string]wanStatus{"att": {State: StateUnknown}},
+					probeV4:    probeV4,
+					probeV6:    probeV6,
+					probeHTTP4: noHTTP,
+					probeHTTP6: noHTTP,
+					checkInterfaceReady: func(iface string, _ addressRequirement) (bool, string) {
+						if readyByIface[iface] {
+							return true, ""
+						}
+
+						return false, "not ready"
+					},
+				}
+				module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+
+				// While StateUnknown, an unready interface delays probes and keeps StateUnknown.
+				if err := module.runCycle(context.Background(), log); err != nil {
+					t.Fatalf("runCycle while unknown and unready: %v", err)
+				}
+
+				if v4Calls != 0 || v6Calls != 0 || module.statuses["att"].State != StateUnknown ||
+					!module.lastProbeAt["att"].IsZero() || store.Snapshot().FailedProbeEpoch != 0 ||
+					listenerCalls != 0 {
+					t.Fatalf(
+						"unknown unready cycle: v4=%d v6=%d state=%s lastProbe=%v epoch=%d listener=%d",
+						v4Calls,
+						v6Calls,
+						module.statuses["att"].State,
+						module.lastProbeAt["att"],
+						store.Snapshot().FailedProbeEpoch,
+						listenerCalls,
+					)
+				}
+
+				// Becoming ready lets probes succeed and establish StateHealthy.
+				readyByIface[testCase.dropIface] = true
+				healthyAt := clock.Advance(10 * time.Second)
+				if err := module.runCycle(context.Background(), log); err != nil {
+					t.Fatalf("runCycle after ready: %v", err)
+				}
+
+				if v4Calls == 0 || v6Calls == 0 || module.statuses["att"].State != StateHealthy ||
+					!module.lastTransition["att"].Equal(healthyAt) ||
+					store.Snapshot().FailedProbeEpoch != 0 {
+					t.Fatalf(
+						"healthy cycle: v4=%d v6=%d state=%s transition=%v epoch=%d",
+						v4Calls,
+						v6Calls,
+						module.statuses["att"].State,
+						module.lastTransition["att"],
+						store.Snapshot().FailedProbeEpoch,
+					)
+				}
+
+				// Losing readiness after StateHealthy skips probes, counts failure, and increments epoch.
+				v4Calls = 0
+				v6Calls = 0
+				readyByIface[testCase.dropIface] = false
+				firstFailAt := clock.Advance(10 * time.Second)
+				if err := module.runCycle(context.Background(), log); err != nil {
+					t.Fatalf("runCycle first failure after readiness loss: %v", err)
+				}
+
+				if v4Calls != 0 || v6Calls != 0 || module.statuses["att"].State != StateHealthy ||
+					module.statuses["att"].FailCount != 1 ||
+					!module.lastProbeAt["att"].Equal(firstFailAt) ||
+					store.Snapshot().FailedProbeEpoch != 1 || listenerCalls != 1 {
+					t.Fatalf(
+						"first unready failure: v4=%d v6=%d state=%s fail=%d lastProbe=%v epoch=%d listener=%d",
+						v4Calls,
+						v6Calls,
+						module.statuses["att"].State,
+						module.statuses["att"].FailCount,
+						module.lastProbeAt["att"],
+						store.Snapshot().FailedProbeEpoch,
+						listenerCalls,
+					)
+				}
+
+				// A second unready cycle reaches FailureThreshold and marks WAN and families unhealthy.
+				unhealthyAt := clock.Advance(10 * time.Second)
+				if err := module.runCycle(context.Background(), log); err != nil {
+					t.Fatalf("runCycle second failure after readiness loss: %v", err)
+				}
+
+				snapshot := store.Snapshot()
+				member := snapshot.Health["att"]
+				if v4Calls != 0 || v6Calls != 0 || module.statuses["att"].State != StateUnhealthy ||
+					module.statuses["att"].FailCount != 2 ||
+					!module.lastProbeAt["att"].Equal(unhealthyAt) ||
+					!module.lastTransition["att"].Equal(unhealthyAt) ||
+					snapshot.FailedProbeEpoch != 2 || listenerCalls != 2 ||
+					member.Verdict != wanstate.HealthUnhealthy ||
+					member.V4Verdict != wanstate.HealthUnhealthy ||
+					member.V6Verdict != wanstate.HealthUnhealthy {
+					t.Fatalf(
+						"second unready failure: v4=%d v6=%d state=%s fail=%d lastProbe=%v transition=%v epoch=%d listener=%d member=%+v",
+						v4Calls,
+						v6Calls,
+						module.statuses["att"].State,
+						module.statuses["att"].FailCount,
+						module.lastProbeAt["att"],
+						module.lastTransition["att"],
+						snapshot.FailedProbeEpoch,
+						listenerCalls,
+						member,
+					)
+				}
+			},
+		)
+	}
+}
