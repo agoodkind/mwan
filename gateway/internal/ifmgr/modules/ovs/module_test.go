@@ -5,7 +5,9 @@ package ovs
 // failed-probe table-0 refresh triggers using fake clocks and bounded waits.
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -1445,7 +1447,7 @@ func TestFailedProbeEpochTriggersTable0Refresh(t *testing.T) {
 	}
 }
 
-func TestTable0RefreshFlowTargetsFirstOwnedTable0Rule(t *testing.T) {
+func TestTable0RefreshFlowsTargetsFirstOwnedTable0Rule(t *testing.T) {
 	t.Parallel()
 
 	foreignTable0 := openflow15.NewFlowMod()
@@ -1458,32 +1460,285 @@ func TestTable0RefreshFlowTargetsFirstOwnedTable0Rule(t *testing.T) {
 	ownedTable1.Cookie = mwanFlowCookie | 1
 	ownedTable1.Priority = 200
 
-	ownedTable0 := openflow15.NewFlowMod()
-	ownedTable0.TableId = 0
-	ownedTable0.Cookie = mwanFlowCookie | 2
-	ownedTable0.Priority = 300
+	ownedTable0 := newOwnedTable0Flow(t, mwanFlowCookie|2, 300, 1, 0x88b6, 2)
 	ownedTable0.Flags = openflow15.FF_RESET_COUNTS | openflow15.FF_SEND_FLOW_REM
 
-	if got := table0RefreshFlow([]*openflow15.FlowMod{foreignTable0, ownedTable1}); got != nil {
-		t.Fatalf("table0RefreshFlow without owned table-0 flow = %v, want nil", got)
+	secondOwnedTable0 := newOwnedTable0Flow(t, mwanFlowCookie|3, 400, 3, 0x88b5, 4)
+
+	if got := table0RefreshFlows([]*openflow15.FlowMod{foreignTable0, ownedTable1}); got != nil {
+		t.Fatalf("table0RefreshFlows without owned table-0 flow = %v, want nil", got)
 	}
 
-	refresh := table0RefreshFlow([]*openflow15.FlowMod{foreignTable0, ownedTable1, ownedTable0})
-	if refresh == nil {
-		t.Fatal("table0RefreshFlow returned nil, want table-0 refresh FlowMod")
+	refresh := table0RefreshFlows([]*openflow15.FlowMod{
+		foreignTable0,
+		ownedTable1,
+		ownedTable0,
+		secondOwnedTable0,
+	})
+	if len(refresh) != 2 {
+		t.Fatalf("len(table0RefreshFlows) = %d, want 2", len(refresh))
 	}
 
-	if refresh.TableId != 0 || refresh.Command != openflow15.FC_MODIFY_STRICT ||
-		refresh.Cookie != ownedTable0.Cookie || refresh.CookieMask != ^uint64(0) ||
-		refresh.Priority != ownedTable0.Priority {
-		t.Fatalf("unexpected refresh FlowMod: %+v", refresh)
+	assertTable0RefreshPair(t, ownedTable0, refresh[0], refresh[1])
+}
+
+func TestTable0RefreshBundleSubmitsStrictDeleteThenAdd(t *testing.T) {
+	t.Parallel()
+
+	for _, withGroup := range []bool{false, true} {
+		name := "flows only"
+		if withGroup {
+			name = "strict delete before group update"
+		}
+
+		t.Run(
+			name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				ownedTable0 := newOwnedTable0Flow(t, mwanFlowCookie|2, 300, 1, 0x88b6, 2)
+				refresh := table0RefreshFlows([]*openflow15.FlowMod{ownedTable0})
+				if len(refresh) != 2 {
+					t.Fatalf("len(table0RefreshFlows) = %d, want 2", len(refresh))
+				}
+
+				var groups []*openflow15.GroupMod
+				xids := []uint32{refresh[0].Xid, refresh[1].Xid}
+				if withGroup {
+					group := openflow15.NewGroupMod()
+					group.GroupId = groupNamespace | 7
+					groups = []*openflow15.GroupMod{group}
+					xids = []uint32{refresh[0].Xid, group.Xid, refresh[1].Xid}
+				}
+
+				stagedCh := make(chan []*openflow15.FlowMod, 1)
+				conn := scriptedOpenFlow(
+					t,
+					func(peer net.Conn) error {
+						stagedFlows, err := acceptRefreshBundle(ctx, peer, xids)
+						if err != nil {
+							return err
+						}
+
+						stagedCh <- stagedFlows
+
+						return nil
+					},
+				)
+
+				if err := replaceEntries(ctx, conn, refresh, groups, nil); err != nil {
+					t.Fatalf("replaceEntries error = %v", err)
+				}
+
+				stagedFlows := <-stagedCh
+				if len(stagedFlows) != 2 {
+					t.Fatalf("staged FlowMod count = %d, want 2", len(stagedFlows))
+				}
+
+				assertTable0RefreshPair(t, ownedTable0, stagedFlows[0], stagedFlows[1])
+			},
+		)
+	}
+}
+
+func newOwnedTable0Flow(
+	t *testing.T,
+	cookie uint64,
+	priority uint16,
+	inPort uint32,
+	ethType uint16,
+	outPort uint32,
+) *openflow15.FlowMod {
+	t.Helper()
+
+	flow := openflow15.NewFlowMod()
+	flow.TableId = 0
+	flow.Cookie = cookie
+	flow.Priority = priority
+	flow.Match.AddField(*openflow15.NewInPortField(inPort))
+	flow.Match.AddField(*openflow15.NewEthTypeField(ethType))
+
+	apply := openflow15.NewInstrApplyActions()
+	if err := apply.AddAction(openflow15.NewActionOutput(outPort), false); err != nil {
+		t.Fatalf("add output action: %v", err)
 	}
 
-	if refresh.Flags&openflow15.FF_RESET_COUNTS != 0 {
-		t.Fatalf("refresh FlowMod kept FF_RESET_COUNTS flag: %#x", refresh.Flags)
+	flow.AddInstruction(apply)
+
+	return flow
+}
+
+func assertTable0RefreshPair(
+	t *testing.T,
+	want *openflow15.FlowMod,
+	remove *openflow15.FlowMod,
+	add *openflow15.FlowMod,
+) {
+	t.Helper()
+
+	if remove.Xid == add.Xid {
+		t.Fatalf("refresh FlowMods shared Xid %d, want distinct Xids", remove.Xid)
 	}
 
-	if refresh.Flags&openflow15.FF_SEND_FLOW_REM == 0 {
-		t.Fatalf("refresh FlowMod dropped non-reset flags: %#x", refresh.Flags)
+	if remove.TableId != 0 || remove.Command != openflow15.FC_DELETE_STRICT ||
+		remove.Cookie != want.Cookie || remove.CookieMask != ^uint64(0) ||
+		remove.Priority != want.Priority ||
+		remove.OutPort != openflow15.P_ANY || remove.OutGroup != openflow15.OFPG_ANY ||
+		len(remove.Instructions) != 0 {
+		t.Fatalf("unexpected delete FlowMod: %+v", remove)
 	}
+
+	if add.TableId != 0 || add.Command != openflow15.FC_ADD ||
+		add.Cookie != want.Cookie || add.CookieMask != 0 ||
+		add.Priority != want.Priority || add.Flags != want.Flags {
+		t.Fatalf("unexpected add FlowMod: %+v", add)
+	}
+
+	assertMatchBytesEqual(t, "delete", want.Match, remove.Match)
+	assertMatchBytesEqual(t, "add", want.Match, add.Match)
+	assertInstructionsEqual(t, want.Instructions, add.Instructions)
+}
+
+func assertMatchBytesEqual(t *testing.T, label string, want, got openflow15.Match) {
+	t.Helper()
+
+	wantWire, err := want.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal expected match: %v", err)
+	}
+
+	gotWire, err := got.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal %s match: %v", label, err)
+	}
+
+	if !bytes.Equal(gotWire, wantWire) {
+		t.Fatalf("%s match bytes = %x, want %x", label, gotWire, wantWire)
+	}
+}
+
+func assertInstructionsEqual(t *testing.T, want, got []openflow15.Instruction) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Fatalf("instruction count = %d, want %d", len(got), len(want))
+	}
+
+	for index := range want {
+		wantWire, err := want[index].MarshalBinary()
+		if err != nil {
+			t.Fatalf("marshal expected instruction %d: %v", index, err)
+		}
+
+		gotWire, err := got[index].MarshalBinary()
+		if err != nil {
+			t.Fatalf("marshal actual instruction %d: %v", index, err)
+		}
+
+		if !bytes.Equal(gotWire, wantWire) {
+			t.Fatalf("instruction %d bytes = %x, want %x", index, gotWire, wantWire)
+		}
+	}
+}
+
+func acceptRefreshBundle(
+	ctx context.Context,
+	peer net.Conn,
+	xids []uint32,
+) ([]*openflow15.FlowMod, error) {
+	openRequest, err := readBundleControl(ctx, peer, openflow15.BCT_OPEN_REQUEST)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := replyBundleControl(ctx, peer, openRequest, openflow15.BCT_OPEN_REPLY); err != nil {
+		return nil, err
+	}
+
+	stagedFlows, err := readRefreshBundleEntries(ctx, peer, xids)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := finishAcceptedBundle(ctx, peer); err != nil {
+		return nil, err
+	}
+
+	return stagedFlows, nil
+}
+
+func readRefreshBundleEntries(
+	ctx context.Context,
+	peer net.Conn,
+	xids []uint32,
+) ([]*openflow15.FlowMod, error) {
+	var stagedFlows []*openflow15.FlowMod
+
+	for _, xid := range xids {
+		header, frame, err := readOpenFlow(ctx, peer)
+		if err != nil {
+			return nil, err
+		}
+
+		if header.Type != openflow15.Type_BundleAddMessage || header.Xid != xid ||
+			len(frame) < bundleOverhead+flowHeaderLength ||
+			binary.BigEndian.Uint32(frame[flowHeaderLength:]) != bundleID ||
+			binary.BigEndian.Uint16(frame[bundleOverhead-2:]) != bundleFlags ||
+			binary.BigEndian.Uint32(frame[bundleOverhead+4:]) != xid {
+			return nil, fmt.Errorf(
+				"%w: staged entry for transaction %d, got %x",
+				errTestOpenFlow,
+				xid,
+				frame,
+			)
+		}
+
+		inner := frame[bundleOverhead:]
+		if inner[1] != openflow15.Type_FlowMod {
+			continue
+		}
+
+		flow := new(openflow15.FlowMod)
+		if err := flow.UnmarshalBinary(inner); err != nil {
+			return nil, err
+		}
+
+		stagedFlows = append(stagedFlows, flow)
+	}
+
+	return stagedFlows, nil
+}
+
+func finishAcceptedBundle(ctx context.Context, peer net.Conn) error {
+	barrier, _, err := readOpenFlow(ctx, peer)
+	if err != nil {
+		return err
+	}
+
+	if barrier.Type != openflow15.Type_BarrierRequest {
+		return fmt.Errorf("%w: expected barrier, got %d", errTestOpenFlow, barrier.Type)
+	}
+
+	barrierReply := openflow15.NewBarrierReply()
+	barrierReply.Xid = barrier.Xid
+	if err := sendOpenFlow(ctx, peer, barrierReply); err != nil {
+		return err
+	}
+
+	closeRequest, err := readBundleControl(ctx, peer, openflow15.BCT_CLOSE_REQUEST)
+	if err != nil {
+		return err
+	}
+
+	if err := replyBundleControl(ctx, peer, closeRequest, openflow15.BCT_CLOSE_REPLY); err != nil {
+		return err
+	}
+
+	commitRequest, err := readBundleControl(ctx, peer, openflow15.BCT_COMMIT_REQUEST)
+	if err != nil {
+		return err
+	}
+
+	return replyBundleControl(ctx, peer, commitRequest, openflow15.BCT_COMMIT_REPLY)
 }

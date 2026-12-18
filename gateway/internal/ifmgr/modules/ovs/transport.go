@@ -194,7 +194,9 @@ func stageBundle(
 
 		return nil
 	}
-	if len(flows) > 0 && flows[0].Command == openflow15.FC_DELETE {
+	if len(flows) > 0 &&
+		(flows[0].Command == openflow15.FC_DELETE ||
+			flows[0].Command == openflow15.FC_DELETE_STRICT) {
 		if err := add(flows[0].Xid, flows[0]); err != nil {
 			return nil, err
 		}

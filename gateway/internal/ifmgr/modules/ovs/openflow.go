@@ -278,32 +278,43 @@ func withSwitch(
 }
 
 // In NVIDIA OVS 3.6.0038, an ARP packet can match an explicit tunnel output
-// rule before the peer address is learned. That packet fails tnl_neigh_lookup
+// rule before OVS learns the peer address. That packet fails tnl_neigh_lookup
 // in ofproto-dpif-xlate.c and returns at line 4074, skipping recording
 // XC_TNL_NEIGH at line 4080. When the tunnel peer address arrives,
 // ofproto-dpif-xlate-cache.c runs selective revalidation at line 478 with
 // reason REV_RECONFIGURE. The cached actions:drop entry lacks XC_TNL_NEIGH
 // and stays marked valid, while 1-second ARP retries keep resetting its
-// 10-second idle timer. Applying one harmless mwan-owned rule update in
-// table 0 makes OVS re-translate table-0 entries and evict any stuck
-// actions:drop entry.
-func table0RefreshFlow(flows []*openflow15.FlowMod) *openflow15.FlowMod {
+// 10-second idle timer. Deleting and re-adding one mwan-owned table-0 rule
+// inside one atomic bundle increments the OVS flow-table version
+// (REV_FLOW_TABLE). OVS then re-translates all table-0 datapath entries and
+// evicts any stuck actions:drop entry without removing the rule between
+// packets.
+func table0RefreshFlows(flows []*openflow15.FlowMod) []*openflow15.FlowMod {
 	for _, flow := range flows {
 		if flow.TableId != 0 || flow.Cookie&mwanFlowMask != mwanFlowCookie {
 			continue
 		}
 
-		refresh := openflow15.NewFlowMod()
-		refresh.Cookie = flow.Cookie
-		refresh.CookieMask = ^uint64(0)
-		refresh.TableId = flow.TableId
-		refresh.Command = openflow15.FC_MODIFY_STRICT
-		refresh.Priority = flow.Priority
-		refresh.Flags = flow.Flags &^ openflow15.FF_RESET_COUNTS
-		refresh.Match = flow.Match
-		refresh.Instructions = flow.Instructions
+		remove := openflow15.NewFlowMod()
+		remove.Cookie = flow.Cookie
+		remove.CookieMask = ^uint64(0)
+		remove.TableId = flow.TableId
+		remove.Command = openflow15.FC_DELETE_STRICT
+		remove.Priority = flow.Priority
+		remove.OutPort = openflow15.P_ANY
+		remove.OutGroup = openflow15.OFPG_ANY
+		remove.Match = flow.Match
 
-		return refresh
+		add := openflow15.NewFlowMod()
+		add.Cookie = flow.Cookie
+		add.TableId = flow.TableId
+		add.Command = openflow15.FC_ADD
+		add.Priority = flow.Priority
+		add.Flags = flow.Flags
+		add.Match = flow.Match
+		add.Instructions = flow.Instructions
+
+		return []*openflow15.FlowMod{remove, add}
 	}
 
 	return nil
@@ -348,13 +359,13 @@ func installOnSwitch(
 		return err
 	}
 
-	var refresh *openflow15.FlowMod
+	var refresh []*openflow15.FlowMod
 	if same && refreshTable0 {
-		refresh = table0RefreshFlow(flows[1:])
+		refresh = table0RefreshFlows(flows[1:])
 	}
 
 	changes, err := groupChanges(installed.groups, groups)
-	if err != nil || (same && len(changes) == 0 && refresh == nil) {
+	if err != nil || (same && len(changes) == 0 && len(refresh) == 0) {
 		return err
 	}
 
@@ -377,11 +388,7 @@ func installOnSwitch(
 	}
 
 	if same {
-		if refresh != nil {
-			flows = []*openflow15.FlowMod{refresh}
-		} else {
-			flows = nil
-		}
+		flows = refresh
 	}
 
 	return replaceEntries(ctx, conn, flows, changes, ruleNames)
