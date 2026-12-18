@@ -34,8 +34,11 @@ func bfdForwarding(device *interfaceRow) bool {
 		device.BFDStatus[bfdStatusForwardingKey] == bfdTrueValue
 }
 
-// Use the same OVSDB snapshot for port numbers and BFD. A positive BFD
-// result never overrides a failed or pending WAN probe.
+// Use the same OVSDB snapshot for port numbers and BFD. Mwan combines active
+// ISP health checks and BFD sessions for provider failover. In NVIDIA multiport
+// mode, physical manager port p0 keeps reporting live inside OVS after a Linux
+// admin-down command. A positive BFD result never overrides a failed or pending
+// WAN probe.
 func applyBFD(
 	health map[string]wanstate.MemberHealth,
 	ports []ovsconfig.Port,
