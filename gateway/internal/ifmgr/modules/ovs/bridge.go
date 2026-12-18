@@ -28,11 +28,12 @@ const (
 )
 
 var (
-	errSwitchRow = errors.New("initialize OVS with one Open_vSwitch row")
-	errDatapath  = errors.New(
-		"check that ovs-vswitchd is running and supports this datapath",
-	)
-	errDOCASettings      = errors.New("OVS-DOCA setting is required")
+	errSwitchRow    = errors.New("initialize OVS with one Open_vSwitch row")
+	errDatapath     = errors.New("check that ovs-vswitchd is running and supports this datapath")
+	errDOCASettings = errors.New("OVS-DOCA setting is required")
+	// In NVIDIA OVS-DOCA, unidirectional UDP connection tracking offload defaults
+	// to enabled. Under UDP bursts, that setting froze a BlueField-2 packet core
+	// for 16 seconds. Mwan refuses to start while that setting is enabled.
 	errUnidirectionalUDP = errors.New(
 		"set Open_vSwitch.other_config:hw-offload-ct-unidir-udp-enabled=false and restart ovs-vswitchd during maintenance",
 	)
@@ -317,6 +318,9 @@ func readSwitch(
 		return root, nil
 	}
 
+	// Reject startup when OVS-DOCA enables unidirectional UDP connection tracking
+	// offload. That setting froze a BlueField-2 packet core for 16 seconds under
+	// UDP bursts.
 	if strings.EqualFold(root.OtherConfig["hw-offload-ct-unidir-udp-enabled"], "true") {
 		return switchRow{}, errUnidirectionalUDP
 	}
