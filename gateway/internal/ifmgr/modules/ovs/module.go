@@ -431,9 +431,18 @@ func (m *module) buildReconcileRequest(
 		monitorGen, monitorConnected, monitorLost, monitorApplied = monitor.status()
 	}
 
+	var leaseEvaluatedAt time.Time
+	var leases map[string]resolvedConnectionLeases
+	if hasLeaseValues(settings.OpenFlow) {
+		leaseEvaluatedAt = m.clock.Now()
+		leases = resolveLeaseSnapshot(snapshot.Connections, leaseEvaluatedAt)
+	}
+
 	req := reconcileRequest{
 		settings:         cloneOVSConfig(settings),
 		snapshot:         snapshot,
+		leaseEvaluatedAt: leaseEvaluatedAt,
+		leases:           leases,
 		failedProbeEpoch: snapshot.FailedProbeEpoch,
 		monitor:          monitor,
 		monitorGen:       monitorGen,
@@ -626,7 +635,12 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 	}
 
 	if hasLeaseValues(settings.OpenFlow) {
-		values := leaseValues{connections: snapshot.Connections, now: m.clock.Now()}
+		evaluatedAt := req.leaseEvaluatedAt
+		if evaluatedAt.IsZero() {
+			evaluatedAt = m.clock.Now()
+		}
+
+		values := leaseValues{connections: snapshot.Connections, now: evaluatedAt}
 		rules, err := values.openFlow(ctx, *settings.OpenFlow)
 		if err != nil {
 			monitor.finish(generation, nil, false)

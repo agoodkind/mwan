@@ -268,6 +268,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		reconcilePending:      true,
 		reconcileCycleRunning: false,
 		statuses:              nil,
+		lastProbeAt:           nil,
 		lastTransition:        nil,
 		families:              nil,
 		lastResults:           nil,

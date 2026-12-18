@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"time"
 
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -21,6 +22,8 @@ var errWorkerPanic = errors.New("OVS worker panicked")
 type reconcileRequest struct {
 	settings         ovsconfig.Config
 	snapshot         wanstate.Snapshot
+	leaseEvaluatedAt time.Time
+	leases           map[string]resolvedConnectionLeases
 	failedProbeEpoch uint64
 	monitor          *switchMonitor
 	monitorGen       uint64
@@ -47,8 +50,7 @@ func (req reconcileRequest) matches(other reconcileRequest) bool {
 		return false
 	}
 
-	if hasLeaseValues(req.settings.OpenFlow) &&
-		!reflect.DeepEqual(req.snapshot.Connections, other.snapshot.Connections) {
+	if hasLeaseValues(req.settings.OpenFlow) && !maps.Equal(req.leases, other.leases) {
 		return false
 	}
 

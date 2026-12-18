@@ -136,6 +136,14 @@ func (wan WAN) recoveryThreshold(cfg Config) int {
 	return cfg.RecoveryThreshold
 }
 
+func (wan WAN) checkInterval(cfg Config) time.Duration {
+	if wan.CheckInterval > 0 {
+		return wan.CheckInterval
+	}
+
+	return cfg.Interval
+}
+
 // Config keeps module-wide probe policy as the fallback for per-WAN overrides.
 type Config struct {
 	Observations      *observation.ContinuousSettings
@@ -196,6 +204,7 @@ type Module struct {
 	reconcilePending      bool
 	reconcileCycleRunning bool
 	statuses              map[string]wanStatus
+	lastProbeAt           map[string]time.Time
 	// lastTransition records when each WAN's verdict last changed, for
 	// the management surface. Guarded by cycleMu: only runCycle writes it.
 	lastTransition map[string]time.Time
@@ -320,7 +329,20 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	m.reconcileMu.Lock()
-	if m.reconcileCycleRunning || (!m.reconcilePending && !m.anyUnknown()) {
+	if m.reconcileCycleRunning {
+		m.reconcileMu.Unlock()
+		return nil
+	}
+
+	pending := m.reconcilePending
+	m.reconcileMu.Unlock()
+
+	if !pending && !m.needsUnknownProbe(ctx, log) {
+		return nil
+	}
+
+	m.reconcileMu.Lock()
+	if m.reconcileCycleRunning {
 		m.reconcileMu.Unlock()
 		return nil
 	}
@@ -456,7 +478,9 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 			continue
 		}
 
+		m.recordLastProbe(wan.Key(), m.now())
 		result := m.probeWAN(ctx, wan, log)
+		m.recordLastProbe(wan.Key(), m.now())
 		results[wan.Key()] = result
 		if !result.Passed {
 			failedProbeCycles++
@@ -491,30 +515,7 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 
-		log.DebugContext(
-			ctx,
-			"health: probe result",
-			"wan",
-			wan.Key(),
-			"iface",
-			wan.Iface,
-			"passed",
-			result.Passed,
-			"v6_successes",
-			result.V6Successes,
-			"v4_successes",
-			result.V4Successes,
-			"http6_successes",
-			result.HTTP6Successes,
-			"http4_successes",
-			result.HTTP4Successes,
-			"state",
-			next.State,
-			"ok_count",
-			next.OKCount,
-			"fail_count",
-			next.FailCount,
-		)
+		logProbeResult(ctx, log, wan, result, next)
 	}
 
 	if err := m.writeStateFile(ctx, log, nextStatuses); err != nil {
@@ -734,12 +735,82 @@ func (m *Module) probeTargets(
 	return successes
 }
 
-func (m *Module) anyUnknown() bool {
-	m.Lock()
-	defer m.Unlock()
+func (m *Module) now() time.Time {
+	if m.clock != nil {
+		return m.clock.Now()
+	}
 
-	for _, status := range m.statuses {
-		if status.State == StateUnknown {
+	return internalclock.Real{}.Now()
+}
+
+func logProbeResult(
+	ctx context.Context,
+	log *slog.Logger,
+	wan WAN,
+	result probeResult,
+	next wanStatus,
+) {
+	log.DebugContext(
+		ctx,
+		"health: probe result",
+		"wan",
+		wan.Key(),
+		"iface",
+		wan.Iface,
+		"passed",
+		result.Passed,
+		"v6_successes",
+		result.V6Successes,
+		"v4_successes",
+		result.V4Successes,
+		"http6_successes",
+		result.HTTP6Successes,
+		"http4_successes",
+		result.HTTP4Successes,
+		"state",
+		next.State,
+		"ok_count",
+		next.OKCount,
+		"fail_count",
+		next.FailCount,
+	)
+}
+
+func (m *Module) recordLastProbe(key string, timestamp time.Time) {
+	m.Lock()
+	if m.lastProbeAt == nil {
+		m.lastProbeAt = make(map[string]time.Time, len(m.cfg.WANs))
+	}
+
+	m.lastProbeAt[key] = timestamp
+	m.Unlock()
+}
+
+func (m *Module) needsUnknownProbe(ctx context.Context, log *slog.Logger) bool {
+	m.Lock()
+	statuses := make(map[string]wanStatus, len(m.statuses))
+	maps.Copy(statuses, m.statuses)
+	lastProbes := make(map[string]time.Time, len(m.lastProbeAt))
+	maps.Copy(lastProbes, m.lastProbeAt)
+	m.Unlock()
+
+	now := m.now()
+	for _, wan := range m.cfg.WANs {
+		status, ok := statuses[wan.Key()]
+		if !ok || status.State != StateUnknown {
+			continue
+		}
+
+		lastProbed, probed := lastProbes[wan.Key()]
+		if !probed {
+			if m.wanInterfacesReady(ctx, wan, log) {
+				return true
+			}
+
+			continue
+		}
+
+		if now.Sub(lastProbed) >= wan.checkInterval(m.cfg) {
 			return true
 		}
 	}

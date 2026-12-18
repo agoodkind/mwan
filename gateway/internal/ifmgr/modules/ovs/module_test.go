@@ -147,7 +147,7 @@ func convergeOpenFlow(
 	t.Helper()
 
 	seenConnects := 0
-	seenCompletions := 0
+	seenApplied := 0
 
 	for range 16 {
 		reason := receiveChannel(t, requests, label)
@@ -155,15 +155,18 @@ func convergeOpenFlow(
 			seenConnects++
 		}
 
-		if isWorkerCompletionReason(reason) {
-			seenCompletions++
+		if reason == "OVS configuration applied" {
+			seenApplied++
+		}
+
+		if seenConnects < wantConnects {
+			continue
 		}
 
 		err := mod.Reconcile(t.Context(), logger)
 		_, ready := mod.OpenFlowApplied()
 		if err == nil && ready && mod.workerIdle() &&
-			seenConnects >= wantConnects &&
-			seenCompletions >= harness.setupCallCount()-priorSetupCalls {
+			seenApplied >= harness.setupCallCount()-priorSetupCalls {
 			return
 		}
 	}

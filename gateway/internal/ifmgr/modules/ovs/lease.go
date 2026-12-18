@@ -39,6 +39,61 @@ const (
 	ipv6Delegation leaseKind = "dhcpv6-pd"
 )
 
+type leaseResolution uint8
+
+const (
+	leaseResolutionMissing leaseResolution = iota
+	leaseResolutionValid
+	leaseResolutionAmbiguous
+)
+
+type resolvedLease struct {
+	status leaseResolution
+	prefix netip.Prefix
+}
+
+type resolvedConnectionLeases struct {
+	ipv4   resolvedLease
+	ipv6PD resolvedLease
+}
+
+func (v leaseValues) resolveState(kind leaseKind, id string) resolvedLease {
+	prefix, err := v.assignment(kind, id)
+	if err == nil {
+		return resolvedLease{status: leaseResolutionValid, prefix: prefix}
+	}
+
+	if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok &&
+		errors.Is(unavailable.reason, errLeaseAmbiguous) {
+		return resolvedLease{status: leaseResolutionAmbiguous, prefix: netip.Prefix{}}
+	}
+
+	return resolvedLease{status: leaseResolutionMissing, prefix: netip.Prefix{}}
+}
+
+func resolveLeaseSnapshot(
+	connections map[string]wanstate.ConnectionState,
+	now time.Time,
+) map[string]resolvedConnectionLeases {
+	values := leaseValues{connections: connections, now: now}
+	resolved := make(map[string]resolvedConnectionLeases)
+
+	for connectionID := range connections {
+		entry := resolvedConnectionLeases{
+			ipv4:   values.resolveState(ipv4Lease, connectionID),
+			ipv6PD: values.resolveState(ipv6Delegation, connectionID),
+		}
+		if entry.ipv4.status == leaseResolutionMissing &&
+			entry.ipv6PD.status == leaseResolutionMissing {
+			continue
+		}
+
+		resolved[connectionID] = entry
+	}
+
+	return resolved
+}
+
 type unavailableLeaseError struct {
 	reference string
 	reason    error
