@@ -13,7 +13,7 @@ import (
 
 // Add new install assets to the explicit embed list.
 //
-//go:embed mwan-agent.service mwan-ifmgr@.service
+//go:embed mwan-agent.service mwan-link-setup.service mwan-ifmgr@.service
 //go:embed rousette.service nghttpx-wanconfig.service mwan-ifmgr-wan.conf
 //go:embed 99-quiet-console.conf nacm-anonymous.xml
 var unitFS embed.FS
@@ -78,6 +78,7 @@ func specs() map[Role]Spec {
 		RoleWAN: {
 			Files: []File{
 				unit("mwan-agent.service"),
+				unit("mwan-link-setup.service"),
 				unit("mwan-ifmgr@.service"),
 				{
 					Embedded: "mwan-ifmgr-wan.conf",
@@ -96,6 +97,7 @@ func specs() map[Role]Spec {
 			},
 			Enable: []string{
 				"mwan-agent.service",
+				"mwan-link-setup.service",
 				"mwan-ifmgr@wan.service",
 				rousetteUnit,
 				"nghttpx-wanconfig.service",

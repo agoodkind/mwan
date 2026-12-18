@@ -44,6 +44,7 @@ func TestCLIHelpEveryCommand(t *testing.T) {
 	for _, name := range []string{
 		"agent",
 		"ifmgr",
+		"link-setup",
 		"health",
 		"pd",
 		"debug",
@@ -72,6 +73,14 @@ func TestCLIHelpDocumentsInputs(t *testing.T) {
 	}{
 		{[]string{"help"}, []string{"command path", "root help"}},
 		{[]string{"ifmgr"}, []string{"/etc/mwan/network.json", "/usr/local/share/wanconfig/yang"}},
+		{
+			[]string{"link-setup"},
+			[]string{
+				"/etc/mwan/network.json",
+				"/usr/local/share/wanconfig/yang",
+				"/etc/systemd/network",
+			},
+		},
 		{[]string{"health"}, []string{"WANCONFIG JSON document", "YANG models"}},
 		{[]string{"gateway-status"}, []string{"WANCONFIG JSON document", "YANG models"}},
 		{
