@@ -193,3 +193,17 @@ func addressesReady(addrs []netlink.Addr, require addressRequirement) (bool, str
 
 	return true, ""
 }
+
+func unreadyProbeResult(wan WAN, cfg Config) probeResult {
+	return probeResult{
+		Passed:         false,
+		V6Probed:       len(wan.targetsV6(cfg)) > 0,
+		V4Probed:       len(wan.targetsV4(cfg)) > 0,
+		V6Passed:       false,
+		V4Passed:       false,
+		V6Successes:    0,
+		V4Successes:    0,
+		HTTP6Successes: 0,
+		HTTP4Successes: 0,
+	}
+}

@@ -474,19 +474,26 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	failedProbeCycles := 0
 
 	for _, wan := range m.cfg.WANs {
-		if !m.wanInterfacesReady(ctx, wan, log) {
+		current := nextStatuses[wan.Key()]
+		ready := m.wanInterfacesReady(ctx, wan, log)
+		if !ready && (!current.State.Valid() || current.State == StateUnknown) {
 			continue
 		}
 
 		m.recordLastProbe(wan.Key(), m.now())
-		result := m.probeWAN(ctx, wan, log)
-		m.recordLastProbe(wan.Key(), m.now())
+		var result probeResult
+		if ready {
+			result = m.probeWAN(ctx, wan, log)
+			m.recordLastProbe(wan.Key(), m.now())
+		} else {
+			result = unreadyProbeResult(wan, m.cfg)
+		}
+
 		results[wan.Key()] = result
 		if !result.Passed {
 			failedProbeCycles++
 		}
 
-		current := nextStatuses[wan.Key()]
 		next, changed := advanceHealth(
 			current,
 			result.Passed,
