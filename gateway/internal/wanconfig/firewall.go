@@ -8,16 +8,23 @@ func firewallItems(g Gateway) []Item {
 		return nil
 	}
 
+	managementInterface := cfg.ManagementInterface
+	managementServices := cfg.ManagementServices
+	if cfg.HostBaseline != nil {
+		managementInterface = cfg.HostBaseline.ManagementInterface
+		managementServices = cfg.HostBaseline.ManagementServices
+	}
+
 	base := steeringGroupPath + "/firewall"
 	var items []Item
-	if cfg.ManagementInterface != "" {
+	if managementInterface != "" {
 		items = append(
 			items,
-			Item{Path: base + "/management-interface", Value: cfg.ManagementInterface},
+			Item{Path: base + "/management-interface", Value: managementInterface},
 		)
 	}
 
-	for _, service := range cfg.ManagementServices {
+	for _, service := range managementServices {
 		path := base + "/management-service[protocol='" + service.Protocol +
 			"'][port='" + uintValue(uint64(service.Port)) + "']"
 		items = append(items, Item{Path: path, Value: ""})

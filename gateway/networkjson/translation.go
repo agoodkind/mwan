@@ -174,7 +174,7 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 			return nil, fmt.Errorf("%s: expected-prefix requires a delegated source", label)
 		}
 	case config.PrefixDelegated:
-		if entry.IPv6.Delegation == nil || entry.IPv6.DHCP == nil || !*entry.IPv6.DHCP {
+		if !requestsDHCPv6Prefix(entry.IPv6) {
 			return nil, fmt.Errorf(
 				"%s: delegated NPTv6 requires DHCPv6 delegation configuration",
 				label,
@@ -209,6 +209,19 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 	}
 
 	return &config.IPv6Translation{Mode: policy.Mode, NPT: npt}, nil
+}
+
+func requestsDHCPv6Prefix(family *familyV6) bool {
+	if family == nil || family.DHCP == nil || !*family.DHCP {
+		return false
+	}
+
+	requestPrefix := family.Delegation != nil
+	if family.DHCPv6 != nil && family.DHCPv6.RequestPrefix != nil {
+		requestPrefix = *family.DHCPv6.RequestPrefix
+	}
+
+	return requestPrefix
 }
 
 func buildIPv6AddressMappings(

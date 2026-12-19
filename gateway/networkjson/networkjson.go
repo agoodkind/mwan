@@ -7,6 +7,9 @@
 //
 // Decode and semantic checks compile without cgo.
 // Use [networkload.Load] when native file loading requires libyang validation.
+//
+// WANCONFIG uses Linux or OVS forwarding. Both paths load interface
+// intent before projecting settings for the daemon and management surface.
 package networkjson
 
 import (
@@ -15,11 +18,13 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"goodkind.io/mwan/gateway/connectionid"
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/interfaceintent"
 	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/yangpub/schema"
 )
 
@@ -37,6 +42,8 @@ type document struct {
 }
 
 type interfaces struct {
+	OVS           *ovsWire      `json:"goodkind-mwan-steering:ovs"`
+	Dataplane     string        `json:"goodkind-mwan-steering:dataplane"`
 	Interface     []ifaceEntry  `json:"interface"`
 	SteeringGroup steeringGroup `json:"goodkind-mwan-steering:steering-group"`
 }
@@ -233,15 +240,16 @@ type staticMapping struct {
 }
 
 type health struct {
-	Enabled           *bool    `json:"enabled"`
-	PingCount         *int     `json:"ping-count"`
-	SuccessThreshold  *int     `json:"success-threshold"`
-	FailureThreshold  *int     `json:"failure-threshold"`
-	RecoveryThreshold *int     `json:"recovery-threshold"`
-	CheckInterval     *int     `json:"check-interval"`
-	TargetsV4         []string `json:"targets-v4"`
-	TargetsV6         []string `json:"targets-v6"`
-	HTTPURLs          []string `json:"http-urls"`
+	Enabled            *bool    `json:"enabled"`
+	PingCount          *int     `json:"ping-count"`
+	SuccessThreshold   *int     `json:"success-threshold"`
+	FailureThreshold   *int     `json:"failure-threshold"`
+	RecoveryThreshold  *int     `json:"recovery-threshold"`
+	CheckInterval      *int     `json:"check-interval"`
+	TargetsV4          []string `json:"targets-v4"`
+	TargetsV6          []string `json:"targets-v6"`
+	HTTPURLs           []string `json:"http-urls"`
+	RequiredInterfaces []string `json:"required-interfaces,omitempty"`
 }
 
 type steeringGroup struct {
@@ -265,6 +273,7 @@ type groupHealth struct {
 // Config is the network tree from one file, in the shape the daemon's
 // configuration struct stores.
 type Config struct {
+	OVS      *ovsconfig.Config
 	Firewall firewall.Config
 
 	InternalInterfaces    []string
@@ -300,10 +309,16 @@ var (
 	errMissingInternalNetworks = errors.New(
 		"steering-group/routes/internal-network-v4 is required",
 	)
-	errMissingHashMode = errors.New("steering-group/hash-mode is required")
+	errMissingHashMode        = errors.New("steering-group/hash-mode is required")
+	errEmptyRequiredInterface = errors.New(
+		"health/required-interfaces cannot contain an empty interface name",
+	)
+	errDuplicateRequiredInterface = errors.New("health/required-interfaces entry is duplicated")
 )
 
 var kernelReservedTables = []int{0, 253, 254, 255}
+
+var errMissingOVS = errors.New("dataplane ovs requires OVS settings")
 
 // build turns the decoded document into the daemon's shape, rejecting a value
 // the schema cannot require. The schema makes a provider's name mandatory and
@@ -315,50 +330,30 @@ var kernelReservedTables = []int{0, 253, 254, 255}
 // translation.
 func build(doc *document) (*Config, error) {
 	loaded := newWANNetworkConfig(doc)
+	if doc.Interfaces.Dataplane == "ovs" {
+		if doc.Interfaces.OVS == nil {
+			return nil, errMissingOVS
+		}
 
-	group := doc.Interfaces.SteeringGroup
-
-	if len(loaded.InternalInterfaces) == 0 {
-		return nil, errMissingInternalInterfaces
+		loaded.OVS = doc.Interfaces.OVS.config()
 	}
 
-	if len(loaded.InternalNetworksV4) == 0 {
-		return nil, errMissingInternalNetworks
+	if loaded.OVS == nil {
+		if err := loadKernelSettings(doc, loaded); err != nil {
+			return nil, err
+		}
 	}
 
-	if loaded.HashMode == "" {
-		return nil, errMissingHashMode
-	}
-
-	if group.Health.ProbeTimeout == nil {
-		return nil, errors.New("steering-group/health/probe-timeout is required")
-	}
-
-	loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
-
-	ids, explicitIDs, err := normalizeConnectionIDs(doc.Interfaces.Interface)
-	if err != nil {
+	if err := loadConnections(doc, loaded); err != nil {
 		return nil, err
 	}
 
-	loaded.ConnectionIDs = ids
-	loaded.ExplicitConnectionIDs = explicitIDs
-
-	connections, rejected, err := compileConnections(
-		doc.Interfaces.Interface,
-		ids,
-		loaded.InternalInterfaces,
-		group.Firewall,
-	)
-	if err != nil {
-		return nil, err
+	if loaded.OVS != nil {
+		return buildOVSHost(doc, loaded)
 	}
 
-	loaded.Connections = connections
-	loaded.Rejected = append(loaded.Rejected, rejected...)
-
-	byName := make(map[string]interfaceintent.Connection, len(connections))
-	for _, connection := range connections {
+	byName := make(map[string]interfaceintent.Connection, len(loaded.Connections))
+	for _, connection := range loaded.Connections {
 		byName[connection.Name] = connection
 	}
 
@@ -394,7 +389,15 @@ func build(doc *document) (*Config, error) {
 		return nil, err
 	}
 
-	loaded.Claims, err = compileClaims(loaded.Connections, loaded.WAN)
+	return finishNetwork(doc, loaded, loaded.WAN)
+}
+
+func finishNetwork(
+	doc *document,
+	loaded *Config,
+	policyProviders map[string]config.IfMgrWANEntry,
+) (*Config, error) {
+	claims, err := compileClaims(loaded.Connections, policyProviders)
 	if err != nil {
 		return nil, err
 	}
@@ -405,8 +408,58 @@ func build(doc *document) (*Config, error) {
 	}
 
 	loaded.Firewall = firewallConfig
+	loaded.Claims = claims
 
 	return loaded, nil
+}
+
+func loadKernelSettings(doc *document, loaded *Config) error {
+	group := doc.Interfaces.SteeringGroup
+
+	if len(loaded.InternalInterfaces) == 0 {
+		return errMissingInternalInterfaces
+	}
+
+	if len(loaded.InternalNetworksV4) == 0 {
+		return errMissingInternalNetworks
+	}
+
+	if loaded.HashMode == "" {
+		return errMissingHashMode
+	}
+
+	if group.Health.ProbeTimeout == nil {
+		return errors.New("steering-group/health/probe-timeout is required")
+	}
+
+	loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
+
+	return nil
+}
+
+func loadConnections(doc *document, loaded *Config) error {
+	group := doc.Interfaces.SteeringGroup
+	ids, explicitIDs, err := normalizeConnectionIDs(doc.Interfaces.Interface)
+	if err != nil {
+		return err
+	}
+
+	loaded.ConnectionIDs = ids
+	loaded.ExplicitConnectionIDs = explicitIDs
+	connections, rejected, err := compileConnections(
+		doc.Interfaces.Interface,
+		ids,
+		loaded.InternalInterfaces,
+		group.Firewall,
+	)
+	if err != nil {
+		return err
+	}
+
+	loaded.Connections = connections
+	loaded.Rejected = append(loaded.Rejected, rejected...)
+
+	return nil
 }
 
 func acceptedConnections(
@@ -433,6 +486,7 @@ func newWANNetworkConfig(doc *document) *Config {
 	var zeroFirewall firewall.Config
 
 	return &Config{
+		OVS:      nil,
 		Firewall: zeroFirewall,
 
 		InternalInterfaces: group.Routes.InternalInterfaces,
@@ -874,6 +928,11 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 		return nil, fmt.Errorf("%s: health/enabled is required", label)
 	}
 
+	requiredInterfaces, err := buildRequiredInterfaces(label, probe.RequiredInterfaces)
+	if err != nil {
+		return nil, err
+	}
+
 	section := &config.IfMgrHealthWANSection{
 		Enabled:              *probe.Enabled,
 		PingCount:            probe.PingCount,
@@ -884,6 +943,7 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 		TargetsV4:            probe.TargetsV4,
 		TargetsV6:            probe.TargetsV6,
 		HTTPURLs:             probe.HTTPURLs,
+		RequiredInterfaces:   requiredInterfaces,
 	}
 	if !section.Enabled {
 		return section, nil
@@ -906,6 +966,49 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 	}
 
 	return section, nil
+}
+
+func buildRequiredInterfaces(label string, values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+
+	required := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			slog.Error(
+				"networkjson: required health interface is empty",
+				"wan",
+				label,
+				"err",
+				errEmptyRequiredInterface,
+			)
+
+			return nil, fmt.Errorf("%s: %w", label, errEmptyRequiredInterface)
+		}
+
+		if seen[trimmed] {
+			slog.Error(
+				"networkjson: duplicate required health interface",
+				"wan",
+				label,
+				"interface",
+				trimmed,
+				"err",
+				errDuplicateRequiredInterface,
+			)
+
+			return nil, fmt.Errorf("%s: %w: %q", label, errDuplicateRequiredInterface, trimmed)
+		}
+
+		seen[trimmed] = true
+		required = append(required, trimmed)
+	}
+
+	return required, nil
 }
 
 func reservedProviderTables(tables []int) map[int]string {
