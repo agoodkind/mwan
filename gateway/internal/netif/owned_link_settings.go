@@ -21,6 +21,41 @@ type OwnedLinkPreparer func(
 	link OwnedLinkResult,
 ) error
 
+func applyLinkHardwareAddress(
+	link *netlink.Link,
+	configured string,
+) (bool, error) {
+	if configured == "" {
+		return false, nil
+	}
+
+	current := *link
+	address, err := net.ParseMAC(configured)
+	if err != nil {
+		slog.Warn("configured link MAC is invalid", "link", current.Attrs().Name, "err", err)
+		return false, fmt.Errorf("parse configured MAC: %w", err)
+	}
+
+	if strings.EqualFold(current.Attrs().HardwareAddr.String(), address.String()) {
+		return false, nil
+	}
+
+	if err := netlink.LinkSetHardwareAddr(current, address); err != nil {
+		slog.Warn("link MAC update failed", "link", current.Attrs().Name, "err", err)
+		return false, fmt.Errorf("set MAC on %s: %w", current.Attrs().Name, err)
+	}
+
+	updated, err := netlink.LinkByIndex(current.Attrs().Index)
+	if err != nil {
+		slog.Warn("reload link after MAC update failed", "link", current.Attrs().Name, "err", err)
+		return true, fmt.Errorf("reload %s after MAC update: %w", current.Attrs().Name, err)
+	}
+
+	*link = updated
+
+	return true, nil
+}
+
 func applyLinkSettings(
 	ctx context.Context,
 	pass *ownedLinkPass,
@@ -42,21 +77,6 @@ func applyLinkSettings(
 			)
 
 			return fmt.Errorf("set MTU on %s: %w", link.Attrs().Name, err)
-		}
-	}
-
-	if settings.HardwareAddress != "" {
-		address, err := net.ParseMAC(settings.HardwareAddress)
-		if err != nil {
-			slog.Warn("configured link MAC is invalid", "link", link.Attrs().Name, "err", err)
-			return fmt.Errorf("parse configured MAC: %w", err)
-		}
-
-		if !strings.EqualFold(link.Attrs().HardwareAddr.String(), address.String()) {
-			if err := netlink.LinkSetHardwareAddr(link, address); err != nil {
-				slog.Warn("link MAC update failed", "link", link.Attrs().Name, "err", err)
-				return fmt.Errorf("set MAC on %s: %w", link.Attrs().Name, err)
-			}
 		}
 	}
 
