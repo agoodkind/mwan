@@ -22,17 +22,20 @@ configuration, and operational state.
 
 The `steering` container marks an interface as a member. The `tier` leaf sets
 its preference. The `weight` leaf assigns its relative share within a tier
-and accepts only positive values. The group's `hash-mode` selects random
-assignment, source address hashing, or source and destination address hashing.
+and accepts only positive values. Each group uses `hash-mode` to choose
+random assignment, source address hashing, or source and destination address
+hashing.
 
 The `enabled` setting controls whether a member participates in selection.
 Disabling selection does not stop address acquisition, translation, or
 interface ownership. The `probe-policy` leaf identifies the member's health
 policy in the published model. The daemon combines probe results into a
-member health verdict and retains evidence for each address family.
+member health verdict and retains evidence for each address family. Health
+probe targets, URLs, timers, and thresholds reload at runtime on `SIGHUP`
+while preserving verdicts for unchanged members.
 
 Steering checks route and translation readiness separately for IPv4 and
-IPv6. For each family, it selects the lowest numbered tier with an eligible
+IPv6. For each family, it uses the lowest numbered tier with an eligible
 member. It assigns new connections among that tier's eligible members using
 their weights. Connections that already have a mark can keep it while the
 path remains eligible.
@@ -95,6 +98,35 @@ prefixes that MWAN retains during a negotiated graceful restart. The
 restarted session refreshes those routes as it receives new announcements
 and removes routes the peer does not announce again. Without negotiated
 graceful restart, MWAN removes the session's routes during shutdown.
+
+### Bidirectional Forwarding Detection
+
+Bidirectional Forwarding Detection (BFD) checks the path to a peer. Both
+endpoints must run BFD. If the ISP loses Internet access beyond a VXLAN
+endpoint, BFD can stay up. A WAN probe can detect that outage when its
+target lies beyond the failure.
+
+| WANCONFIG setting | What mwan checks | What happens on failure |
+|---|---|---|
+| `bfd` on a WAN `bgp-session` | GoBGP monitors the provider peer at the tunnel endpoint or at a router beyond it. | When an established BFD session expires, GoBGP closes the BGP session. The existing withdrawal and restart rules apply to its IPv6 routes. |
+| `bfd` on an OVS `port` | OVS monitors the port's peer. The `connection` field identifies a WAN with an active health probe. | Mwan treats that WAN as unhealthy for OpenFlow conditions and forwarding readiness when BFD stops forwarding, even if the WAN probe succeeds. |
+
+For example, `"bfd": {}` enables BFD on a provider session with GoBGP's
+defaults. GoBGP can establish or resume BGP before BFD comes up. Only one
+BGP session per interface can use BFD. GoBGP and the WAN firewall use UDP
+port 3784 for a direct peer and 4784 when `multihop-ttl` exceeds one.
+
+On an OVS port, `"bfd": {"connection": "isp-a"}` adds a check to the
+existing probe for `isp-a`. A peer can also signal an upstream failure
+with `cpath_down` while the BFD session stays up. A positive BFD result
+cannot override a failed WAN probe. Only flows and buckets with health
+conditions react to that verdict.
+
+Both settings accept `min-tx-millis`, `min-rx-millis`, and `multiplier`.
+The peers negotiate the timing. Provider BGP session changes and combined
+OVS port and MTU changes apply at runtime on `SIGHUP`. Removing `bfd` from a
+port clears the session that mwan configured. Mwan preserves BFD settings from
+other controllers and rejects requests to take them over.
 
 ## Translation
 

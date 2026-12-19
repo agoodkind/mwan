@@ -196,6 +196,8 @@ type Module struct {
 	ifmgr.BaseModule
 
 	cfg                Config
+	configured         bool
+	loopReset          chan struct{}
 	observationWorkers sync.WaitGroup
 
 	clock                 internalclock.Clock
@@ -225,20 +227,21 @@ type Module struct {
 // cancellation so no probe worker outlives the role instance.
 func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	log := m.InitBase(env, "module", moduleName)
+	cfg := m.configSnapshot()
 	log.InfoContext(
 		ctx,
 		"health: Init",
 		"wan_count",
-		len(m.cfg.WANs),
+		len(cfg.WANs),
 		"interval",
-		m.cfg.Interval.String(),
+		cfg.Interval.String(),
 	)
-	if len(m.cfg.WANs) == 0 && m.cfg.Observations == nil {
+	if !m.configured && len(cfg.WANs) == 0 && cfg.Observations == nil {
 		log.WarnContext(ctx, "health: no WAN config; disabling module")
 		return fmt.Errorf("%w: health: no [ifmgr.wan] WANs", ifmgr.ErrModuleDisabled)
 	}
 
-	if err := validateConfig(m.cfg); err != nil {
+	if err := validateConfig(cfg); err != nil {
 		log.WarnContext(ctx, "health: invalid config", "err", err)
 		return fmt.Errorf("health: invalid config: %w", err)
 	}
@@ -247,73 +250,37 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		m.clock = internalclock.Real{}
 	}
 
-	if m.cfg.Observations != nil {
-		if env.LiveState == nil || env.Alerts == nil {
-			return fmt.Errorf("recurring observations require live state and alerts")
-		}
-
-		settings := *m.cfg.Observations
-
-		settings.Runtime.State = env.LiveState
-		for _, scheduled := range settings.Checks {
-			if err := env.LiveState.ConfigureCheck(
-				scheduled.Check,
-				scheduled.IntervalSeconds,
-			); err != nil {
-				log.ErrorContext(
-					ctx,
-					"health observation state could not be initialized",
-					"check_id",
-					scheduled.Check.ID,
-					"err",
-					err,
-				)
-
-				return fmt.Errorf("configure health observation: %w", err)
-			}
-		}
-
-		m.observationWorkers.Go(func() {
-			summary, err := observation.RunContinuous(
-				ctx,
-				settings,
-				healthObservationNotifier{alerts: env.Alerts, clock: m.clock},
-				log,
-				env.LiveState.RecordCheck,
-			)
-			if err != nil {
-				log.ErrorContext(ctx, "recurring health observations failed", "err", err)
-			}
-
-			log.Info("recurring health observations stopped", "summary", summary)
-		})
+	if m.loopReset == nil {
+		m.loopReset = make(chan struct{}, 1)
 	}
 
-	if len(m.cfg.WANs) == 0 {
-		return nil
+	if err := m.initObservations(ctx, env, log, cfg); err != nil {
+		return err
 	}
 
 	m.setDefaultProbes()
 
-	m.initStatuses()
-	// Seed the state file. It is the module's required output, so fail Init
-	// rather than run blind on a broken /var/run.
-	if err := m.writeStateFile(ctx, log, m.snapshotStatuses()); err != nil {
-		log.WarnContext(ctx, "health: initialize runtime state failed", "err", err)
-		return fmt.Errorf("health: initialize state file: %w", err)
+	if len(cfg.WANs) > 0 {
+		m.initStatuses(cfg)
+		// Seed the state file. It is the module's required output, so fail Init
+		// rather than run blind on a broken /var/run.
+		if err := m.writeStateFile(ctx, log, cfg, m.snapshotStatuses()); err != nil {
+			log.WarnContext(ctx, "health: initialize runtime state failed", "err", err)
+			return fmt.Errorf("health: initialize state file: %w", err)
+		}
 	}
 
 	// The per-cycle recover in runCycleGuarded keeps a panicking cycle from
 	// killing the loop; this outer recover is a required last-resort backstop for
 	// a panic in the loop's own control code (it should effectively never fire).
-	go func() {
+	m.observationWorkers.Go(func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				log.ErrorContext(ctx, "health: probe loop panicked", "err", fmt.Sprint(recovered))
 			}
 		}()
 		m.probeLoop(ctx, log)
-	}()
+	})
 
 	return nil
 }
@@ -326,7 +293,7 @@ func (m *Module) Wait() {
 // Reconcile waits at most startupCycleWait for probing to finish.
 // Probing continues in the background after that wait expires.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
-	if len(m.cfg.WANs) == 0 {
+	if len(m.configSnapshot().WANs) == 0 {
 		return nil
 	}
 
@@ -397,21 +364,105 @@ func (adapter healthObservationNotifier) Active(kind, key string) bool {
 // the probe cycle so the ten-second driver does not wait for daemon reconcile.
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
 
+func (m *Module) configSnapshot() Config {
+	m.Lock()
+	defer m.Unlock()
+
+	return m.cfg
+}
+
+func (m *Module) initObservations(
+	ctx context.Context,
+	env *ifmgr.Env,
+	log *slog.Logger,
+	cfg Config,
+) error {
+	if cfg.Observations == nil {
+		return nil
+	}
+
+	if env.LiveState == nil || env.Alerts == nil {
+		return fmt.Errorf("recurring observations require live state and alerts")
+	}
+
+	settings := *cfg.Observations
+	settings.Runtime.State = env.LiveState
+
+	for _, scheduled := range settings.Checks {
+		if err := env.LiveState.ConfigureCheck(
+			scheduled.Check,
+			scheduled.IntervalSeconds,
+		); err != nil {
+			log.ErrorContext(
+				ctx,
+				"health observation state could not be initialized",
+				"check_id",
+				scheduled.Check.ID,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("configure health observation: %w", err)
+		}
+	}
+
+	m.observationWorkers.Go(func() {
+		summary, err := observation.RunContinuous(
+			ctx,
+			settings,
+			healthObservationNotifier{alerts: env.Alerts, clock: m.clock},
+			log,
+			env.LiveState.RecordCheck,
+		)
+		if err != nil {
+			log.ErrorContext(ctx, "recurring health observations failed", "err", err)
+		}
+
+		log.Info("recurring health observations stopped", "summary", summary)
+	})
+
+	return nil
+}
+
 func (m *Module) probeLoop(ctx context.Context, log *slog.Logger) {
 	// Use a timer reset after each cycle rather than a ticker so the full
 	// interval always elapses between the end of one cycle and the start of the
 	// next. A ticker queues a tick during a long cycle and fires it immediately,
 	// collapsing the shell's post-cycle delay and probing back to back.
-	timer := time.NewTimer(m.cfg.Interval)
-	defer timer.Stop()
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	arm := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+			timerC = nil
+		}
+
+		cfg := m.configSnapshot()
+		if len(cfg.WANs) == 0 {
+			return
+		}
+
+		timer = time.NewTimer(cfg.Interval)
+		timerC = timer.C
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	arm()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-m.loopReset:
+			arm()
+		case <-timerC:
 			m.runCycleGuarded(ctx, log)
-			timer.Reset(m.cfg.Interval)
+			arm()
 		}
 	}
 }
@@ -442,13 +493,18 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	m.cycleMu.Lock()
 	defer m.cycleMu.Unlock()
 
+	cfg := m.configSnapshot()
+	if len(cfg.WANs) == 0 {
+		return nil
+	}
+
 	nextStatuses := m.snapshotStatuses()
-	transitions := make([]transition, 0, len(m.cfg.WANs))
-	results := make(map[string]probeResult, len(m.cfg.WANs))
+	transitions := make([]transition, 0, len(cfg.WANs))
+	results := make(map[string]probeResult, len(cfg.WANs))
 	familyChanged := false
 	failedProbeCycles := 0
 
-	for _, wan := range m.cfg.WANs {
+	for _, wan := range cfg.WANs {
 		if err := ctx.Err(); err != nil {
 			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
 
@@ -456,13 +512,13 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		}
 
 		current := nextStatuses[wan.Key()]
-		plan := m.planWANReadiness(ctx, m.cfg, wan, current, m.families[wan.Key()], log)
+		plan := m.planWANReadiness(ctx, cfg, wan, current, m.families[wan.Key()], log)
 		if !plan.v6Active && !plan.v4Active {
 			continue
 		}
 
 		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
-		result := m.probeWANFamilies(ctx, wan, plan, log)
+		result := m.probeWANFamilies(ctx, cfg, wan, plan, log)
 		if err := ctx.Err(); err != nil {
 			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
 
@@ -479,36 +535,70 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		next, changed := advanceHealth(
 			current,
 			result.Passed,
-			wan.failureThreshold(m.cfg),
-			wan.recoveryThreshold(m.cfg),
+			wan.failureThreshold(cfg),
+			wan.recoveryThreshold(cfg),
 		)
 		nextStatuses[wan.Key()] = next
-		familyChanged = m.advanceFamilies(wan, result) || familyChanged
+		familyChanged = m.advanceFamilies(cfg, wan, result) || familyChanged
 		if changed {
-			transitions = append(
-				transitions,
-				transition{
-					WAN:  wan,
-					From: current.State,
-					To:   next.State,
-				},
-			)
-			// The clock is set by the constructor; a test that builds the
-			// struct bare records the transition without its timestamp.
-			if m.clock != nil {
-				if m.lastTransition == nil {
-					m.lastTransition = map[string]time.Time{}
-				}
-
-				m.lastTransition[wan.Key()] = m.clock.Now()
-			}
+			transitions = m.appendTransition(transitions, wan, current.State, next.State)
 		}
 
 		logProbeResult(ctx, log, wan, result, next)
 	}
 
-	if err := m.writeStateFile(ctx, log, nextStatuses); err != nil {
+	return m.commitCycleResults(
+		ctx,
+		log,
+		cfg,
+		nextStatuses,
+		results,
+		transitions,
+		failedProbeCycles,
+		familyChanged,
+	)
+}
+
+func (m *Module) appendTransition(
+	transitions []transition,
+	wan WAN,
+	fromState State,
+	toState State,
+) []transition {
+	transitions = append(
+		transitions,
+		transition{
+			WAN:  wan,
+			From: fromState,
+			To:   toState,
+		},
+	)
+	// The clock is set by the constructor; a test that builds the
+	// struct bare records the transition without its timestamp.
+	if m.clock != nil {
+		if m.lastTransition == nil {
+			m.lastTransition = map[string]time.Time{}
+		}
+
+		m.lastTransition[wan.Key()] = m.clock.Now()
+	}
+
+	return transitions
+}
+
+func (m *Module) commitCycleResults(
+	ctx context.Context,
+	log *slog.Logger,
+	cfg Config,
+	nextStatuses map[string]wanStatus,
+	results map[string]probeResult,
+	transitions []transition,
+	failedProbeCycles int,
+	familyChanged bool,
+) error {
+	if err := m.writeStateFile(ctx, log, cfg, nextStatuses); err != nil {
 		log.WarnContext(ctx, "health: write state file failed", "err", err)
+
 		return fmt.Errorf("health: write state file: %w", err)
 	}
 
@@ -522,7 +612,7 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	m.statuses = nextStatuses
 	m.familyStates = maps.Clone(m.families)
 	m.Unlock()
-	m.publishLiveState(nextStatuses, m.lastResults)
+	m.publishLiveState(cfg, nextStatuses, m.lastResults)
 	if m.Env != nil && m.Env.LiveState != nil {
 		for range failedProbeCycles {
 			m.Env.LiveState.RecordFailedProbeCycle()
@@ -541,6 +631,7 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 // management API. It preserves each stored verdict and marks unprobed families
 // with ProbeNone.
 func (m *Module) publishLiveState(
+	cfg Config,
 	statuses map[string]wanStatus,
 	results map[string]probeResult,
 ) {
@@ -548,8 +639,8 @@ func (m *Module) publishLiveState(
 		return
 	}
 
-	members := make(map[string]wanstate.MemberHealth, len(m.cfg.WANs))
-	for _, wan := range m.cfg.WANs {
+	members := make(map[string]wanstate.MemberHealth, len(cfg.WANs))
+	for _, wan := range cfg.WANs {
 		status := statuses[wan.Key()]
 		member := wanstate.MemberHealth{
 			Verdict:             verdictOf(status.State),
@@ -565,7 +656,7 @@ func (m *Module) publishLiveState(
 		}
 
 		if result, ran := results[wan.Key()]; ran {
-			threshold := wan.successThreshold(m.cfg)
+			threshold := wan.successThreshold(cfg)
 			if result.V6Probed {
 				member.V6 = legResult(result.V6Successes, result.HTTP6Successes, threshold)
 			}
@@ -605,12 +696,18 @@ func legResult(pingSuccesses int, httpSuccesses int, threshold int) wanstate.Pro
 	return wanstate.ProbeFail
 }
 
-func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeResult {
-	v6Configured := len(wan.targetsV6(m.cfg)) > 0
-	v4Configured := len(wan.targetsV4(m.cfg)) > 0
+func (m *Module) probeWAN(
+	ctx context.Context,
+	cfg Config,
+	wan WAN,
+	log *slog.Logger,
+) probeResult {
+	v6Configured := len(wan.targetsV6(cfg)) > 0
+	v4Configured := len(wan.targetsV4(cfg)) > 0
 
 	return m.probeWANFamilies(
 		ctx,
+		cfg,
 		wan,
 		familyReadinessPlan{
 			v6Ready:  v6Configured,
@@ -624,6 +721,7 @@ func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeR
 
 func (m *Module) probeWANFamilies(
 	ctx context.Context,
+	cfg Config,
 	wan WAN,
 	plan familyReadinessPlan,
 	log *slog.Logger,
@@ -636,8 +734,8 @@ func (m *Module) probeWANFamilies(
 	// separate fact and never decides whether a family is probed: a provider
 	// given IPv6 by router advertisement with no DHCPv6-PD delegation carries
 	// IPv6 targets and is probed over IPv6 like any other.
-	v6Targets := wan.targetsV6(m.cfg)
-	v4Targets := wan.targetsV4(m.cfg)
+	v6Targets := wan.targetsV6(cfg)
+	v4Targets := wan.targetsV4(cfg)
 	result := probeResult{
 		Passed:         false,
 		V6Probed:       plan.v6Active,
@@ -650,13 +748,13 @@ func (m *Module) probeWANFamilies(
 		HTTP4Successes: 0,
 	}
 	if plan.v6Ready {
-		result.V6Successes = m.probeTargets(ctx, wan, v6Targets, m.probeV6)
-		result.HTTP6Successes = m.probeHTTPURLs(ctx, wan, "inet6", m.probeHTTP6, log)
+		result.V6Successes = m.probeTargets(ctx, cfg, wan, v6Targets, m.probeV6)
+		result.HTTP6Successes = m.probeHTTPURLs(ctx, cfg, wan, "inet6", m.probeHTTP6, log)
 	}
 
 	if plan.v4Ready {
-		result.V4Successes = m.probeTargets(ctx, wan, v4Targets, m.probeV4)
-		result.HTTP4Successes = m.probeHTTPURLs(ctx, wan, "inet", m.probeHTTP4, log)
+		result.V4Successes = m.probeTargets(ctx, cfg, wan, v4Targets, m.probeV4)
+		result.HTTP4Successes = m.probeHTTPURLs(ctx, cfg, wan, "inet", m.probeHTTP4, log)
 	}
 
 	// Verdict matches health-check.sh check_wan_health: each address family the
@@ -668,7 +766,7 @@ func (m *Module) probeWANFamilies(
 	// outage can still fall back to v4. An IPv4-only HTTP success never vouches
 	// for IPv6 and the reverse, and a family the provider does not carry votes
 	// neither way.
-	successThreshold := wan.successThreshold(m.cfg)
+	successThreshold := wan.successThreshold(cfg)
 	v6Passed := plan.v6Active &&
 		(result.V6Successes >= successThreshold || result.HTTP6Successes >= 1)
 	v4Passed := plan.v4Active &&
@@ -683,6 +781,7 @@ func (m *Module) probeWANFamilies(
 // probe and counts successes for that family's verdict leg.
 func (m *Module) probeHTTPURLs(
 	ctx context.Context,
+	cfg Config,
 	wan WAN,
 	family string,
 	probe httpFunc,
@@ -690,12 +789,12 @@ func (m *Module) probeHTTPURLs(
 ) int {
 	successes := 0
 
-	for _, url := range wan.httpURLs(m.cfg) {
+	for _, url := range wan.httpURLs(cfg) {
 		if ctx.Err() != nil {
 			break
 		}
 
-		statusCode, err := probe(ctx, wan.Iface, url, m.cfg.Timeout)
+		statusCode, err := probe(ctx, wan.Iface, url, cfg.Timeout)
 		reachable := err == nil
 		if reachable {
 			successes++
@@ -726,6 +825,7 @@ func (m *Module) probeHTTPURLs(
 
 func (m *Module) probeTargets(
 	ctx context.Context,
+	cfg Config,
 	wan WAN,
 	targets []netip.Addr,
 	probe pingFunc,
@@ -739,12 +839,12 @@ func (m *Module) probeTargets(
 
 		targetReached := false
 
-		for range wan.pingCount(m.cfg) {
+		for range wan.pingCount(cfg) {
 			if ctx.Err() != nil {
 				break
 			}
 
-			if _, err := probe(ctx, wan.Iface, target, m.cfg.Timeout); err == nil {
+			if _, err := probe(ctx, wan.Iface, target, cfg.Timeout); err == nil {
 				targetReached = true
 			}
 		}
@@ -829,6 +929,7 @@ func (m *Module) recordLastProbe(
 
 func (m *Module) needsUnknownProbe(ctx context.Context, log *slog.Logger) bool {
 	m.Lock()
+	cfg := m.cfg
 	statuses := maps.Clone(m.statuses)
 	familyStates := maps.Clone(m.familyStates)
 	lastProbes := maps.Clone(m.lastProbeAt)
@@ -836,11 +937,12 @@ func (m *Module) needsUnknownProbe(ctx context.Context, log *slog.Logger) bool {
 	m.Unlock()
 
 	now := m.now()
-	for _, wan := range m.cfg.WANs {
+
+	for _, wan := range cfg.WANs {
 		status, present := statuses[wan.Key()]
 		if m.wanNeedsUnknownProbe(
 			ctx,
-			m.cfg,
+			cfg,
 			wan,
 			status,
 			present,
@@ -964,9 +1066,9 @@ func (m *Module) emitTransition(
 	}
 
 	if event.To == StateHealthy {
-		// An unknown-to-healthy transition has no prior alert to resolve, so skip
-		// the no-op resolve rather than emitting a spurious recovery.
-		if event.From == StateUnknown {
+		// Skip resolving on initial warmup when an unhealthy alert is not active.
+		if event.From == StateUnknown &&
+			!m.Env.Alerts.Active(alertKindWANUnhealthy, event.WAN.Key()) {
 			return
 		}
 
