@@ -55,6 +55,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-13 {
+    description "Allow mwan ownership of named non-Ethernet interfaces without link match leaves.";
+  }
+
   revision 2026-12-12 {
     description "Enable BFD on WAN BGP sessions and OVS ports.";
   }
@@ -883,7 +887,10 @@ module goodkind-mwan-steering {
         enum mwan;
       }
       description
-        "This field identifies the component that configures the interface.";
+        "This field identifies the component that configures the interface.
+         The mwan owner manages physical links with a hardware-address match,
+         virtual bridges, VLANs, tunnels, and non-Ethernet kernel links by
+         configured interface name.";
     }
     leaf lease-store {
       type string {
@@ -894,7 +901,10 @@ module goodkind-mwan-steering {
 
     container link {
       description
-        "This container configures the device type, name, and creation method.";
+        "This container configures the device identity, link settings, and
+         creation method. Non-Ethernet mwan-owned interfaces may omit this
+         container or supply only link settings to manage an existing kernel
+         link by interface name.";
 
       leaf mtu {
         type uint32 {

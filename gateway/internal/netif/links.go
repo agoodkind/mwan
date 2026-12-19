@@ -132,6 +132,9 @@ func linkMatchesConnection(link netlink.Link, connection interfaceintent.Connect
 		parent, err := netlink.LinkByIndex(attrs.ParentIndex)
 
 		return err == nil && parent.Attrs() != nil && parent.Attrs().Name == configured.VLAN.Parent
+	case interfaceintent.KindNamed:
+		return attrs.Name == connection.Name &&
+			!isOtherOwnedAlias(attrs.Alias, connection.ID.String())
 	case interfaceintent.KindPhysical, "":
 		if link.Type() == "vlan" || link.Type() == virtualBridgeKind {
 			return false
