@@ -12,7 +12,6 @@ import (
 
 	internalclock "goodkind.io/mwan/gateway/internal/clock"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
 	"goodkind.io/mwan/gateway/internal/notify"
 	"goodkind.io/mwan/gateway/internal/observation"
 	"goodkind.io/mwan/gateway/internal/wanstate"
@@ -137,6 +136,14 @@ func (wan WAN) recoveryThreshold(cfg Config) int {
 	return cfg.RecoveryThreshold
 }
 
+func (wan WAN) checkInterval(cfg Config) time.Duration {
+	if wan.CheckInterval > 0 {
+		return wan.CheckInterval
+	}
+
+	return cfg.Interval
+}
+
 // Config keeps module-wide probe policy as the fallback for per-WAN overrides.
 type Config struct {
 	Observations      *observation.ContinuousSettings
@@ -197,16 +204,21 @@ type Module struct {
 	reconcilePending      bool
 	reconcileCycleRunning bool
 	statuses              map[string]wanStatus
+	familyStates          map[string]familyStatuses
+	lastProbeAt           map[string]time.Time
+	lastFamilyProbeAt     map[string]familyProbeTimes
 	// lastTransition records when each WAN's verdict last changed, for
 	// the management surface. Guarded by cycleMu: only runCycle writes it.
 	lastTransition map[string]time.Time
-	// cycleMu guards families: only runCycle writes the map.
-	families map[string]familyStatuses
+	// cycleMu guards families and lastResults: only runCycle writes them.
+	families    map[string]familyStatuses
+	lastResults map[string]probeResult
 
-	probeV4    pingFunc
-	probeV6    pingFunc
-	probeHTTP6 httpFunc
-	probeHTTP4 httpFunc
+	probeV4             pingFunc
+	probeV6             pingFunc
+	probeHTTP6          httpFunc
+	probeHTTP4          httpFunc
+	checkInterfaceReady interfaceReadinessFunc
 }
 
 // Init implements ifmgr.Module and binds the steady-state loop to daemon
@@ -281,21 +293,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		return nil
 	}
 
-	if m.probeV4 == nil {
-		m.probeV4 = netif.Ping4
-	}
-
-	if m.probeV6 == nil {
-		m.probeV6 = netif.Ping6
-	}
-
-	if m.probeHTTP6 == nil {
-		m.probeHTTP6 = netif.HTTPCheck6
-	}
-
-	if m.probeHTTP4 == nil {
-		m.probeHTTP4 = netif.HTTPCheck4
-	}
+	m.setDefaultProbes()
 
 	m.initStatuses()
 	// Seed the state file. It is the module's required output, so fail Init
@@ -332,8 +330,27 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		log.WarnContext(ctx, "health: reconcile canceled", "err", err)
+
+		return fmt.Errorf("health: reconcile canceled: %w", err)
+	}
+
 	m.reconcileMu.Lock()
-	if m.reconcileCycleRunning || (!m.reconcilePending && !m.anyUnknown()) {
+	if m.reconcileCycleRunning {
+		m.reconcileMu.Unlock()
+		return nil
+	}
+
+	pending := m.reconcilePending
+	m.reconcileMu.Unlock()
+
+	if !pending && !m.needsUnknownProbe(ctx, log) {
+		return nil
+	}
+
+	m.reconcileMu.Lock()
+	if m.reconcileCycleRunning {
 		m.reconcileMu.Unlock()
 		return nil
 	}
@@ -343,7 +360,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.reconcileMu.Unlock()
 
 	cycleDone := make(chan error, 1)
-	go func() {
+	m.observationWorkers.Go(func() {
 		var cycleErr error
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -365,13 +382,32 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 			m.reconcileMu.Unlock()
 			cycleDone <- cycleErr
 		}()
+
+		if err := ctx.Err(); err != nil {
+			cycleErr = err
+
+			return
+		}
+
 		cycleErr = m.runCycle(ctx, log)
-	}()
+	})
+
 	deadline := time.NewTimer(startupCycleWait)
 	defer deadline.Stop()
+
 	select {
 	case err := <-cycleDone:
 		return err
+	case <-ctx.Done():
+		err := ctx.Err()
+		log.WarnContext(
+			ctx,
+			"health: reconcile canceled while waiting for startup probe",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("health: reconcile canceled: %w", err)
 	case <-deadline.C:
 		log.InfoContext(
 			ctx,
@@ -455,6 +491,12 @@ func (m *Module) runCycleGuarded(ctx context.Context, log *slog.Logger) {
 }
 
 func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
+	if err := ctx.Err(); err != nil {
+		log.WarnContext(ctx, "health: reconcile canceled", "err", err)
+
+		return fmt.Errorf("health: reconcile canceled: %w", err)
+	}
+
 	m.cycleMu.Lock()
 	defer m.cycleMu.Unlock()
 
@@ -462,11 +504,36 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	transitions := make([]transition, 0, len(m.cfg.WANs))
 	results := make(map[string]probeResult, len(m.cfg.WANs))
 	familyChanged := false
+	failedProbeCycles := 0
 
 	for _, wan := range m.cfg.WANs {
-		result := m.probeWAN(ctx, wan, log)
-		results[wan.Key()] = result
+		if err := ctx.Err(); err != nil {
+			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
+
+			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		}
+
 		current := nextStatuses[wan.Key()]
+		plan := m.planWANReadiness(ctx, m.cfg, wan, current, m.families[wan.Key()], log)
+		if !plan.v6Active && !plan.v4Active {
+			continue
+		}
+
+		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
+		result := m.probeWANFamilies(ctx, wan, plan, log)
+		if err := ctx.Err(); err != nil {
+			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
+
+			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		}
+
+		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
+
+		results[wan.Key()] = result
+		if !result.Passed {
+			failedProbeCycles++
+		}
+
 		next, changed := advanceHealth(
 			current,
 			result.Passed,
@@ -495,30 +562,7 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 
-		log.DebugContext(
-			ctx,
-			"health: probe result",
-			"wan",
-			wan.Key(),
-			"iface",
-			wan.Iface,
-			"passed",
-			result.Passed,
-			"v6_successes",
-			result.V6Successes,
-			"v4_successes",
-			result.V4Successes,
-			"http6_successes",
-			result.HTTP6Successes,
-			"http4_successes",
-			result.HTTP4Successes,
-			"state",
-			next.State,
-			"ok_count",
-			next.OKCount,
-			"fail_count",
-			next.FailCount,
-		)
+		logProbeResult(ctx, log, wan, result, next)
 	}
 
 	if err := m.writeStateFile(ctx, log, nextStatuses); err != nil {
@@ -526,10 +570,23 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("health: write state file: %w", err)
 	}
 
+	if m.lastResults == nil {
+		m.lastResults = make(map[string]probeResult, len(results))
+	}
+
+	maps.Copy(m.lastResults, results)
+
 	m.Lock()
 	m.statuses = nextStatuses
+	m.familyStates = maps.Clone(m.families)
 	m.Unlock()
-	m.publishLiveState(nextStatuses, results)
+	m.publishLiveState(nextStatuses, m.lastResults)
+	if m.Env != nil && m.Env.LiveState != nil {
+		for range failedProbeCycles {
+			m.Env.LiveState.RecordFailedProbeCycle()
+		}
+	}
+
 	m.emitTransitions(ctx, log, transitions)
 	if familyChanged && m.Env != nil && m.Env.RequestReconcile != nil {
 		m.Env.RequestReconcile("health address family verdict changed")
@@ -607,6 +664,28 @@ func legResult(pingSuccesses int, httpSuccesses int, threshold int) wanstate.Pro
 }
 
 func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeResult {
+	v6Configured := len(wan.targetsV6(m.cfg)) > 0
+	v4Configured := len(wan.targetsV4(m.cfg)) > 0
+
+	return m.probeWANFamilies(
+		ctx,
+		wan,
+		familyReadinessPlan{
+			v6Ready:  v6Configured,
+			v4Ready:  v4Configured,
+			v6Active: v6Configured,
+			v4Active: v4Configured,
+		},
+		log,
+	)
+}
+
+func (m *Module) probeWANFamilies(
+	ctx context.Context,
+	wan WAN,
+	plan familyReadinessPlan,
+	log *slog.Logger,
+) probeResult {
 	// A family the provider lists no ping targets for is a family it does not
 	// carry, so neither leg of it runs: no echo request and no HTTP request
 	// forced onto it. A provider on an IPv4-only link would otherwise spend
@@ -617,12 +696,10 @@ func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeR
 	// IPv6 targets and is probed over IPv6 like any other.
 	v6Targets := wan.targetsV6(m.cfg)
 	v4Targets := wan.targetsV4(m.cfg)
-	v6Probed := len(v6Targets) > 0
-	v4Probed := len(v4Targets) > 0
 	result := probeResult{
 		Passed:         false,
-		V6Probed:       v6Probed,
-		V4Probed:       v4Probed,
+		V6Probed:       plan.v6Active,
+		V4Probed:       plan.v4Active,
 		V6Passed:       false,
 		V4Passed:       false,
 		V6Successes:    0,
@@ -630,12 +707,12 @@ func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeR
 		HTTP6Successes: 0,
 		HTTP4Successes: 0,
 	}
-	if v6Probed {
+	if plan.v6Ready {
 		result.V6Successes = m.probeTargets(ctx, wan, v6Targets, m.probeV6)
 		result.HTTP6Successes = m.probeHTTPURLs(ctx, wan, "inet6", m.probeHTTP6, log)
 	}
 
-	if v4Probed {
+	if plan.v4Ready {
 		result.V4Successes = m.probeTargets(ctx, wan, v4Targets, m.probeV4)
 		result.HTTP4Successes = m.probeHTTPURLs(ctx, wan, "inet", m.probeHTTP4, log)
 	}
@@ -650,9 +727,9 @@ func (m *Module) probeWAN(ctx context.Context, wan WAN, log *slog.Logger) probeR
 	// for IPv6 and the reverse, and a family the provider does not carry votes
 	// neither way.
 	successThreshold := wan.successThreshold(m.cfg)
-	v6Passed := v6Probed &&
+	v6Passed := plan.v6Active &&
 		(result.V6Successes >= successThreshold || result.HTTP6Successes >= 1)
-	v4Passed := v4Probed &&
+	v4Passed := plan.v4Active &&
 		(result.V4Successes >= successThreshold || result.HTTP4Successes >= 1)
 	result.V6Passed, result.V4Passed = v6Passed, v4Passed
 	result.Passed = v6Passed || v4Passed
@@ -672,6 +749,10 @@ func (m *Module) probeHTTPURLs(
 	successes := 0
 
 	for _, url := range wan.httpURLs(m.cfg) {
+		if ctx.Err() != nil {
+			break
+		}
+
 		statusCode, err := probe(ctx, wan.Iface, url, m.cfg.Timeout)
 		reachable := err == nil
 		if reachable {
@@ -710,9 +791,17 @@ func (m *Module) probeTargets(
 	successes := 0
 
 	for _, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+
 		targetReached := false
 
 		for range wan.pingCount(m.cfg) {
+			if ctx.Err() != nil {
+				break
+			}
+
 			if _, err := probe(ctx, wan.Iface, target, m.cfg.Timeout); err == nil {
 				targetReached = true
 			}
@@ -726,12 +815,99 @@ func (m *Module) probeTargets(
 	return successes
 }
 
-func (m *Module) anyUnknown() bool {
-	m.Lock()
-	defer m.Unlock()
+func (m *Module) now() time.Time {
+	if m.clock != nil {
+		return m.clock.Now()
+	}
 
-	for _, status := range m.statuses {
-		if status.State == StateUnknown {
+	return internalclock.Real{}.Now()
+}
+
+func logProbeResult(
+	ctx context.Context,
+	log *slog.Logger,
+	wan WAN,
+	result probeResult,
+	next wanStatus,
+) {
+	log.DebugContext(
+		ctx,
+		"health: probe result",
+		"wan",
+		wan.Key(),
+		"iface",
+		wan.Iface,
+		"passed",
+		result.Passed,
+		"v6_successes",
+		result.V6Successes,
+		"v4_successes",
+		result.V4Successes,
+		"http6_successes",
+		result.HTTP6Successes,
+		"http4_successes",
+		result.HTTP4Successes,
+		"state",
+		next.State,
+		"ok_count",
+		next.OKCount,
+		"fail_count",
+		next.FailCount,
+	)
+}
+
+func (m *Module) recordLastProbe(
+	key string,
+	timestamp time.Time,
+	v6Active bool,
+	v4Active bool,
+) {
+	m.Lock()
+	if m.lastProbeAt == nil {
+		m.lastProbeAt = make(map[string]time.Time, len(m.cfg.WANs))
+	}
+
+	if m.lastFamilyProbeAt == nil {
+		m.lastFamilyProbeAt = make(map[string]familyProbeTimes, len(m.cfg.WANs))
+	}
+
+	m.lastProbeAt[key] = timestamp
+	familyTimes := m.lastFamilyProbeAt[key]
+	if v6Active {
+		familyTimes.v6 = timestamp
+	}
+
+	if v4Active {
+		familyTimes.v4 = timestamp
+	}
+
+	m.lastFamilyProbeAt[key] = familyTimes
+	m.Unlock()
+}
+
+func (m *Module) needsUnknownProbe(ctx context.Context, log *slog.Logger) bool {
+	m.Lock()
+	statuses := maps.Clone(m.statuses)
+	familyStates := maps.Clone(m.familyStates)
+	lastProbes := maps.Clone(m.lastProbeAt)
+	lastFamilyProbes := maps.Clone(m.lastFamilyProbeAt)
+	m.Unlock()
+
+	now := m.now()
+	for _, wan := range m.cfg.WANs {
+		status, present := statuses[wan.Key()]
+		if m.wanNeedsUnknownProbe(
+			ctx,
+			m.cfg,
+			wan,
+			status,
+			present,
+			familyStates[wan.Key()],
+			lastProbes[wan.Key()],
+			lastFamilyProbes[wan.Key()],
+			now,
+			log,
+		) {
 			return true
 		}
 	}

@@ -268,12 +268,17 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		reconcilePending:      true,
 		reconcileCycleRunning: false,
 		statuses:              nil,
+		familyStates:          nil,
+		lastProbeAt:           nil,
+		lastFamilyProbeAt:     nil,
 		lastTransition:        nil,
 		families:              nil,
+		lastResults:           nil,
 		probeV4:               netif.Ping4,
 		probeV6:               netif.Ping6,
 		probeHTTP6:            netif.HTTPCheck6,
 		probeHTTP4:            netif.HTTPCheck4,
+		checkInterfaceReady:   checkLinuxInterfaceReady,
 	}, nil
 }
 
