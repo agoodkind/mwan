@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,10 @@ const (
 	defaultSuccessThreshold  = 2
 	defaultFailureThreshold  = 2
 	defaultRecoveryThreshold = 2
+)
+
+var errEmptyRequiredInterface = errors.New(
+	"required_interfaces cannot contain an empty interface name",
 )
 
 func defaultTargetsV4() []netip.Addr {
@@ -198,8 +203,28 @@ func validateWANs(cfg Config) error {
 			)
 		}
 
+		validationError = errors.Join(
+			validationError,
+			validateRequiredInterfaces(wanLabel, wan.RequiredInterfaces),
+		)
+
 		seenIDs[wan.Key()] = true
 		seenIfaces[wan.Iface] = true
+	}
+
+	return validationError
+}
+
+func validateRequiredInterfaces(wanLabel string, ifaces []string) error {
+	var validationError error
+
+	for _, iface := range ifaces {
+		if strings.TrimSpace(iface) == "" {
+			validationError = errors.Join(
+				validationError,
+				fmt.Errorf("%s: %w", wanLabel, errEmptyRequiredInterface),
+			)
+		}
 	}
 
 	return validationError

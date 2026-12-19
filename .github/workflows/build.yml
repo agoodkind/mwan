@@ -20,7 +20,6 @@ jobs:
     env:
       COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
       COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
-      WANCONFIG_CACHE_ID: ${{ github.run_id }}
       RELEASE_PLATFORMS: linux/${{ inputs.arch }}
     defaults:
       run:

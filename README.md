@@ -1,100 +1,106 @@
 # mwan
 
-Multi-WAN gateway daemon. One binary, `mwan`, for linux/amd64 and linux/arm64.
-The binary links libyang and libsysrepo statically through cgo and serves its
-configuration over the management datastore. The standards a change must meet
-are in [AGENTS.md](AGENTS.md).
+`mwan` is a generic, rules-based Linux multi-WAN load balancer and gateway. Operators define uplinks, health checks, routing policy, and packet steering rules in a YANG-validated network document rather than relying on hardcoded topology or fixed router behavior. Presenting one upstream path lets downstream routers keep ordinary single-WAN firewall rules instead of managing multi-WAN gateway groups. This repository contains `mwan` (in `gateway/`) and its OpenTofu provider (in `provider/`). Read [AGENTS.md](AGENTS.md) for code, build, and testing standards.
+
+## Example capabilities
+
+Because `mwan` applies operator-defined rules, each deployment chooses which behaviors to enable.
+
+Examples of configurable capabilities:
+
+| Capability | Example behavior |
+| --- | --- |
+| WAN health checks | Probes each ISP uplink over IPv4 and IPv6 independently using configured ping targets and HTTP URLs. |
+| Load balancing | Distributes new connections across healthy uplinks according to configured preference tiers and weights. |
+| Policy steering | Honors Differentiated Services Code Point (DSCP) marks from downstream routers to route specific traffic over a chosen ISP. |
+| Automatic failover | Stops assigning traffic to unhealthy uplinks and withdraws BGP routes when a gateway speaker cannot forward traffic. |
+| Address translation | Applies IPv4 NAT (NAT44) and IPv6 Network Prefix Translation (NPTv6) for each chosen ISP uplink. |
+| Dynamic routing | Exchanges routes with downstream routers over internal BGP (iBGP) so LAN routers forward traffic without static per-ISP rules. |
+| Configuration management | Validates `/etc/mwan/network.json` against a YANG schema, supports runtime reload, and publishes live state through sysrepo. |
+
+## Background
+
+`mwan` started as a way to replace OPNsense multi-WAN gateway groups. OPNsense gateway groups tie WAN membership directly into firewall rules and require explicit gateway selections on rules that would otherwise use a default route. Small changes to a gateway group or firewall rule could interrupt internet access, and outages looked like silent blackholes that were hard to diagnose.
+
+Moving multi-WAN routing, health monitoring, failover, and address translation onto a dedicated Linux gateway separated ISP management from LAN firewall policy. Downstream routers such as OPNsense see one upstream path and keep ordinary single-WAN firewall rules, so adding or removing an ISP changes only `mwan` configuration.
+
+Since that starting point, `mwan` has grown into a broader, rules-based Linux gateway and load balancer. Current work extends beyond single-router failover to cover YANG-validated runtime configuration, both Open vSwitch (OVS) and Linux kernel dataplanes, and hardware offloading.
 
 ## Documentation
 
-Read the [gateway overview](docs/mwan.md) for provider selection, routing, and
-gateway operations.
+Read [docs/mwan.md](docs/mwan.md) for provider selection, routing, and gateway operations. Browse [docs/README.md](docs/README.md) for gateway specifications, implementation plans, and operator guides.
 
-The [documentation guide](docs/README.md) links gateway specifications,
-implementation plans, and operator guides.
+## View command help
 
-## Command help
-
-Run `mwan` to list commands. Each command provides its arguments, flags,
-defaults, and examples through `--help`:
+Run `mwan` without arguments to list available subcommands. Pass `--help` to any subcommand to print its arguments, flags, defaults, and examples:
 
 ```sh
 mwan ifmgr --help
 mwan help health
 ```
 
-Help does not read configuration or start gateway operations. Commands that
-use TOML accept `--config`; the first supplied path overrides `MWAN_CONFIG`.
+Help commands do not read configuration files or start gateway operations. Subcommands that read TOML configuration accept `--config`, and a supplied path overrides `MWAN_CONFIG`.
 
-`gateway-status` and the debug inspection and probe views
-accept `--output-format text` or `--output-format json`. `gateway-status`
-defaults to JSON, and debug views default to text. Finite JSON output contains
-one object or array. Use `--verbose` to print diagnostic logs to standard error.
+`gateway-status` and debug inspection or probe views accept `--output-format text` or `--output-format json`. `gateway-status` defaults to JSON, while debug views default to text. Finite JSON output produces one JSON object or one JSON array. Pass `--verbose` to write diagnostic logs to standard error.
 
 ## Check WAN health
 
-Run `mwan health` to probe each enabled WAN with its configured ping targets,
-attempt count, HTTP URLs, and timeout from WANCONFIG. Linux requires raw socket
-permission for ICMP probes. TOML supplies application settings through the
-existing `--config` option. Health probes do not load optional application
-observation files or write daemon health state.
+Run `mwan health` to probe each enabled WAN using ping targets, attempt counts, HTTP URLs, and timeouts from its WANCONFIG network document. Linux requires raw socket permission for ICMP probes. Pass `--config` to supply TOML application settings. Health probes do not load optional observation files or write daemon health state.
 
 ```sh
 mwan health --config /etc/mwan/config.toml
 mwan health --watch --output-format json
 ```
 
-The command checks every configured target in a complete sweep and sends the
-configured number of ping attempts per target. Each address family with ping
-targets also receives one HTTP request per configured URL. Empty families and
-disabled policies do not trigger probes.
+`mwan health` checks every configured target in one complete sweep and sends its configured number of ping attempts to each target. Each address family with ping targets also sends one HTTP request to each configured URL. Empty address families and disabled policies do not trigger probes.
 
-The command defaults to text and exits after a complete sweep. Finite JSON
-contains one array of raw probe records. `--watch` starts each WAN independently
-and waits for that WAN's configured interval after its previous sweep finishes.
-Watched JSON contains one record per line as attempts complete. Interrupting
-the command cancels probes and waits for workers to finish.
+By default, `mwan health` prints text output and exits after one complete sweep. Finite JSON mode outputs one array of raw probe records. With `--watch`, each WAN runs independently and waits for its configured interval after finishing its previous sweep, emitting one JSON record per line as attempts complete. Interrupting `mwan health` cancels active probes and waits for workers to stop.
 
-Records include WAN identity, interface, family, target, attempt, timestamp,
-returned measurements, and probe errors. Completed failed probes remain result
-data. Argument, configuration, and output errors cause a nonzero exit. Use
-`--network` and `--schema-dir` to select the existing WANCONFIG document and
-validation models, and `--verbose` for diagnostic logs on standard error.
+Each probe record contains these fields:
 
-## Installing what the binary owns
+- WAN identity
+- Network interface
+- Address family
+- Target address or URL
+- Attempt number
+- Timestamp
+- Returned measurements
+- Probe errors
 
-The binary embeds its systemd units, drop-ins, YANG schema, and read-only
-RESTCONF policy. `mwan install` writes those files to the host:
+Completed failed probes remain part of probe results. Argument, configuration, and output errors return a nonzero exit code. Pass `--network` and `--schema-dir` to choose a WANCONFIG document and validation models, and pass `--verbose` to print diagnostic logs to standard error.
 
-```
+## Install host files
+
+`mwan` embeds its systemd units, drop-in files, YANG schema, and read-only RESTCONF access policy. Run `mwan install` to write those files to a host:
+
+```sh
 mwan install                             # Print help
-mwan install --role wan --apply          # install everything that role owns
-mwan install --print-schema /tmp/schema  # write YANG modules for validation
+mwan install --role wan --apply          # Install every file for role wan
+mwan install --print-schema /tmp/schema  # Write YANG modules for validation
 ```
 
-The installer performs these actions for the `wan` role:
+For role `wan`, `mwan install` performs these actions:
 
-- It writes the systemd units and drop-ins and re-enables each unit to update
-  its `WantedBy` links.
-- It installs or updates the YANG modules in sysrepo and imports read-only
-  NACM policy into startup and running when those datastores do not store it.
+- `mwan install` writes systemd units and drop-in files, then re-enables each unit to update its `WantedBy` links.
+- `mwan install` installs or updates YANG modules in sysrepo and imports read-only NACM policy into startup and running datastores when those datastores do not already store it.
 
-The installer does not render templates or read site values. Every file it
-writes has the same bytes at every site. `configs` renders the files that need
-site-specific values.
+`mwan install` does not render templates or read site-specific values, so every file it writes contains identical bytes on every host. [configs](https://github.com/agoodkind/configs) renders files that require site-specific values.
 
-A second `--apply` run reports no change and leaves every timestamp alone.
-`--root <dir>` writes under another directory and stores a separate sysrepo
-repository below that root. It does not enable the host's systemd units. The
-installer does not restart the daemon. The caller controls when to restart it.
+Running `--apply` a second time does not report any changes and leaves every file timestamp unchanged. Passing `--root <dir>` writes files under that directory, creates a separate sysrepo repository below that root, and does not enable host systemd units. `mwan install` does not restart `mwan`, leaving restart timing to its caller.
 
-## Building and testing
+## Build and test
 
-Gateway Make targets run through Docker Compose. Run `make -C gateway help`
-for the current target list.
+Gateway Make targets run inside Docker Compose containers, which lets macOS (Darwin) hosts compile and test Linux-only `libyang` and `libsysrepo` bindings without a local Linux toolchain. Run `make -C gateway help` to list every gateway target.
 
-```
+```sh
 make -C gateway build-check
 make -C gateway test
 make -C gateway build
+```
+
+Run OpenTofu provider targets in `provider/`:
+
+```sh
+make -C provider build
+make -C provider test
 ```

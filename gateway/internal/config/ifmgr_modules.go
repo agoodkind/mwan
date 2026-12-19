@@ -234,4 +234,5 @@ type IfMgrHealthWANSection struct {
 	TargetsV4            []string
 	TargetsV6            []string
 	HTTPURLs             []string
+	RequiredInterfaces   []string `toml:"required_interfaces"`
 }

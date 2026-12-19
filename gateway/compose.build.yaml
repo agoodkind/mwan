@@ -45,7 +45,6 @@ x-builder: &builder
         create_host_path: false
     - gomod:/go/pkg/mod
     - cache:/root/.cache
-    - gomk:/src/gateway/.make
 
 x-network-tests: &network-tests
   <<: *builder
@@ -192,7 +191,6 @@ services:
 volumes:
   gomod:
   cache:
-  gomk:
 
 networks:
   default:

@@ -14,11 +14,41 @@ import (
 	"time"
 )
 
+// DHCPv4KeaTimers overrides Kea's T1 and T2 lease timers when positive.
+type DHCPv4KeaTimers struct {
+	RenewSeconds  int
+	RebindSeconds int
+}
+
 func StartDHCPv4RuntimeKea(
 	t *testing.T,
 	root string,
 	classless bool,
 	leaseSeconds int,
+	gateway string,
+	reserved string,
+	mountDirs bool,
+) ProtocolService {
+	t.Helper()
+
+	return StartDHCPv4RuntimeKeaWithTimers(
+		t,
+		root,
+		classless,
+		leaseSeconds,
+		DHCPv4KeaTimers{RenewSeconds: 0, RebindSeconds: 0},
+		gateway,
+		reserved,
+		mountDirs,
+	)
+}
+
+func StartDHCPv4RuntimeKeaWithTimers(
+	t *testing.T,
+	root string,
+	classless bool,
+	leaseSeconds int,
+	timers DHCPv4KeaTimers,
 	gateway string,
 	reserved string,
 	mountDirs bool,
@@ -36,9 +66,17 @@ func StartDHCPv4RuntimeKea(
 		BindStartupDirectory(t, filepath.Join(root, "kea-run"), "/run/kea")
 		BindStartupDirectory(t, filepath.Join(root, "kea-state"), "/var/lib/kea")
 	}
+	var timerFields strings.Builder
+	if timers.RenewSeconds > 0 {
+		fmt.Fprintf(&timerFields, `,"renew-timer":%d`, timers.RenewSeconds)
+	}
+	if timers.RebindSeconds > 0 {
+		fmt.Fprintf(&timerFields, `,"rebind-timer":%d`, timers.RebindSeconds)
+	}
 	config := fmt.Sprintf(
-		`{"Dhcp4":{"interfaces-config":{"interfaces":["wan-vlan"]},"lease-database":{"type":"memfile","persist":true,"name":"/var/lib/kea/leases4.csv"},"valid-lifetime":%d,"subnet4":[{"id":1,"subnet":"198.51.100.0/24","pools":[{"pool":"198.51.100.100-198.51.100.110"}],"reservations":[{"client-id":"01:aa:bb","ip-address":"%s"}],"option-data":[{"name":"routers","data":"%s"}]}]}}`,
+		`{"Dhcp4":{"interfaces-config":{"interfaces":["wan-vlan"]},"lease-database":{"type":"memfile","persist":true,"name":"/var/lib/kea/leases4.csv"},"valid-lifetime":%d%s,"subnet4":[{"id":1,"subnet":"198.51.100.0/24","pools":[{"pool":"198.51.100.100-198.51.100.110"}],"reservations":[{"client-id":"01:aa:bb","ip-address":"%s"}],"option-data":[{"name":"routers","data":"%s"}]}]}}`,
 		leaseSeconds,
+		timerFields.String(),
 		reserved,
 		gateway,
 	)
@@ -51,8 +89,9 @@ func StartDHCPv4RuntimeKea(
 			t.Fatalf("expected one installed Kea flex-option hook, found %d: %v", len(hooks), hooks)
 		}
 		config = fmt.Sprintf(
-			`{"Dhcp4":{"interfaces-config":{"interfaces":["wan-vlan"]},"lease-database":{"type":"memfile","persist":true,"name":"/var/lib/kea/leases4.csv"},"valid-lifetime":%d,"hooks-libraries":[{"library":%q,"parameters":{"options":[{"code":1,"supersede":"255.255.255.255"}]}}],"subnet4":[{"id":1,"subnet":"198.51.100.0/24","pools":[{"pool":"198.51.100.100-198.51.100.110"}],"reservations":[{"client-id":"01:aa:bb","ip-address":"%s"}],"option-data":[{"name":"routers","data":"198.51.100.9"},{"code":121,"name":"classless-static-route","data":"%s/32 - 0.0.0.0, 0.0.0.0/0 - %s"}]}]}}`,
+			`{"Dhcp4":{"interfaces-config":{"interfaces":["wan-vlan"]},"lease-database":{"type":"memfile","persist":true,"name":"/var/lib/kea/leases4.csv"},"valid-lifetime":%d%s,"hooks-libraries":[{"library":%q,"parameters":{"options":[{"code":1,"supersede":"255.255.255.255"}]}}],"subnet4":[{"id":1,"subnet":"198.51.100.0/24","pools":[{"pool":"198.51.100.100-198.51.100.110"}],"reservations":[{"client-id":"01:aa:bb","ip-address":"%s"}],"option-data":[{"name":"routers","data":"198.51.100.9"},{"code":121,"name":"classless-static-route","data":"%s/32 - 0.0.0.0, 0.0.0.0/0 - %s"}]}]}}`,
 			leaseSeconds,
+			timerFields.String(),
 			hooks[0],
 			reserved,
 			gateway,

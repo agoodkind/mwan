@@ -11,10 +11,6 @@
 HOST_ARCH             := $(shell uname -m)
 WANCONFIG_DOCKER_ARCH ?= $(if $(filter arm64 aarch64,$(HOST_ARCH)),arm64,amd64)
 
-override WANCONFIG_CACHE_ID := $(shell \
-	printf '%s' '$(abspath ..)' | cksum | cut -d' ' -f1)
-export WANCONFIG_CACHE_ID
-
 COMPOSE  := docker compose --env-file ../build/wanconfig.env -f compose.build.yaml
 PLATFORM := $(COMPOSE) -f compose.$(WANCONFIG_DOCKER_ARCH).yaml
 BUILD    := $(PLATFORM) $(if $(GITHUB_OUTPUT),-f compose.ci.yaml)
@@ -117,7 +113,7 @@ RELEASE_TARGETS := \
 .PHONY: $(RELEASE_TARGETS)
 
 $(RELEASE_TARGETS):
-	$(BUILD) run --build --rm build make -f bootstrap.mk $@
+	$(BUILD) run --build --quiet-build --rm build make -f bootstrap.mk $@
 
 ################################################################################
 # Compose validation

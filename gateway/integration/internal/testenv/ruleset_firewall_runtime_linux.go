@@ -455,7 +455,12 @@ func AssertRuntimeTCP(
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialer := net.Dialer{LocalAddr: local, Timeout: 500 * time.Millisecond}
+	dialTimeout := 500 * time.Millisecond
+	if accepted {
+		// Allow at least one Linux TCP initial SYN retransmission after 1 second.
+		dialTimeout = 2 * time.Second
+	}
+	dialer := net.Dialer{LocalAddr: local, Timeout: dialTimeout}
 	connection, err := dialer.Dial(network, destination)
 	if connection != nil {
 		connection.Close()
