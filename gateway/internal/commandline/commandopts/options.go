@@ -14,6 +14,12 @@ type Ifmgr struct {
 	DryRun      bool
 }
 
+// LinkSetup contains the options for early-boot link and networkd setup.
+type LinkSetup struct {
+	NetworkPath string
+	SchemaDir   string
+}
+
 // Health contains the options for running gateway health checks.
 type Health struct {
 	NetworkPath, SchemaDir, OutputFormat string
