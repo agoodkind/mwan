@@ -3,32 +3,81 @@ package ovs
 // NPTv6 must avoid tables that other controllers occupy or reference. OVS
 // reads counters for every FLOW_DESC result, including learned entries. The
 // initial FLOW_MONITOR reply supplies matches and instructions without those
-// counters. Each reconciliation opens its own connection and reads a fresh
-// snapshot. Closing that connection removes the monitor.
+// counters. A verified occupancy snapshot lets the daemon read only managed
+// flows between changes to foreign table references.
 
 import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 
 	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 )
 
+var errTableChange = errors.New("foreign table reservations changed during OpenFlow readback")
+
 const (
 	flowUpdateLength   = 24
 	flowUpdateEvent    = 2
 	flowUpdateTable    = 4
+	flowUpdateReason   = 5
 	flowUpdatePriority = 10
 	flowUpdateCookie   = 16
+
+	flowRemovedIdleTimeout = 0
+	flowRemovedHardTimeout = 1
+	flowRemovedEviction    = 5
 )
+
+// A new reservation or a broken event sequence during the managed read
+// requires one full snapshot. Repeated learns in the same table are safe.
+func (installed *installedEntries) readWatchedFlows(
+	ctx context.Context,
+	conn net.Conn,
+) (occupancy, error) {
+	before, err := installed.watch.checkpoint(ctx)
+	if err != nil || !before.verified {
+		return before, err
+	}
+
+	flows, err := readManagedFlows(ctx, conn)
+	if err != nil {
+		return before, err
+	}
+
+	after, err := installed.watch.checkpoint(ctx)
+	if err != nil || after != before {
+		return after, err
+	}
+
+	for table, used := range after.tables {
+		installed.references[table] |= used
+	}
+
+	installed.managedOnly = true
+	installed.flows = flows
+
+	return after, nil
+}
 
 func (installed *installedEntries) readTranslationFlows(
 	ctx context.Context,
 	conn net.Conn,
 	rules []ovsconfig.Flow,
 ) error {
+	var baseline occupancy
+	if installed.watch != nil {
+		current, err := installed.readWatchedFlows(ctx, conn)
+		if err != nil || installed.managedOnly {
+			return err
+		}
+
+		baseline = current
+	}
+
 	var occupied, references [256]byte
 	err := installed.readInitialFlows(ctx, conn, rules, &occupied, &references)
 	if err != nil {
@@ -37,6 +86,25 @@ func (installed *installedEntries) readTranslationFlows(
 
 	for table, used := range references {
 		installed.references[table] |= used
+	}
+
+	if installed.watch != nil {
+		latest, err := installed.watch.checkpoint(ctx)
+		if err != nil {
+			return err
+		}
+
+		if latest != baseline {
+			return errTableChange
+		}
+
+		for table, used := range latest.tables {
+			installed.references[table] |= used
+		}
+
+		if references == [256]byte{} {
+			installed.watch.seed(baseline.generation, occupied)
+		}
 	}
 
 	return nil
