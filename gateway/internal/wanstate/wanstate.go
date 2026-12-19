@@ -146,6 +146,8 @@ type Store struct {
 	intendedRulesets    map[string]OwnedRuleset
 	observer            Observer
 	observerGeneration  uint64
+	failedProbeEpoch    uint64
+	failedProbeListener func()
 }
 
 // New returns an empty store.
@@ -177,6 +179,8 @@ func NewWithClock(wallClock clock.Clock) *Store {
 		intendedRulesets:    map[string]OwnedRuleset{},
 		observer:            nil,
 		observerGeneration:  0,
+		failedProbeEpoch:    0,
+		failedProbeListener: nil,
 	}
 }
 
@@ -221,6 +225,41 @@ func (s *Store) SetHealth(members map[string]MemberHealth) {
 	s.mu.Lock()
 	s.health = copied
 	s.mu.Unlock()
+}
+
+// SetFailedProbeListener registers a callback for failed health probe cycles.
+//
+// Callers use this to wake reconciliation after a provider fails a probe cycle
+// without polling the store. Passing nil clears the active callback.
+//
+//	store.SetFailedProbeListener(func() {
+//		requestReconcile("health probe cycle failed")
+//	})
+//	store.RecordFailedProbeCycle()
+//	// Effect:
+//	// Calling RecordFailedProbeCycle runs the registered listener.
+func (s *Store) SetFailedProbeListener(listener func()) {
+	s.mu.Lock()
+	s.failedProbeListener = listener
+	s.mu.Unlock()
+}
+
+// RecordFailedProbeCycle advances FailedProbeEpoch and notifies the listener.
+//
+// Health probing calls this after a ready provider fails its probe cycle so
+// downstream subscribers can compare Snapshot.FailedProbeEpoch across passes.
+//
+//	store.RecordFailedProbeCycle()
+//	// Effect:
+//	// Snapshot().FailedProbeEpoch increments by 1 and runs the listener.
+func (s *Store) RecordFailedProbeCycle() {
+	s.mu.Lock()
+	s.failedProbeEpoch++
+	listener := s.failedProbeListener
+	s.mu.Unlock()
+	if listener != nil {
+		listener()
+	}
 }
 
 // SetRouting replaces the routing decision snapshot, the active tier and
@@ -370,6 +409,7 @@ type Snapshot struct {
 	BGPSessions         map[string][]bgp.SessionState
 	IntendedRuleset     string
 	IntendedByOwner     map[string]OwnedRuleset
+	FailedProbeEpoch    uint64
 }
 
 // Snapshot returns a copy the caller may read without further locking.
@@ -393,6 +433,7 @@ func (s *Store) Snapshot() Snapshot {
 		BGPSessions:         make(map[string][]bgp.SessionState, len(s.bgpSessions)),
 		IntendedRuleset:     renderIntendedRulesets(s.intendedRulesets),
 		IntendedByOwner:     make(map[string]OwnedRuleset, len(s.intendedRulesets)),
+		FailedProbeEpoch:    s.failedProbeEpoch,
 	}
 	maps.Copy(snap.Health, s.health)
 
