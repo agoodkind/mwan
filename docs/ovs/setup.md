@@ -1,0 +1,164 @@
+# BlueField-2 one-time host setup
+
+Perform these steps once on a fresh BlueField-2 card before running mwan.
+Adjust PCI addresses, physical port names, MAC addresses, and Sub-Function
+counts to match the local topology. See [Open vSwitch prerequisites](README.md)
+for the required runtime settings.
+
+1. Enable firmware parameter `LAG_RESOURCE_ALLOCATION` with `mlxconfig`.
+   Reboot the card so the firmware setting takes effect.
+
+   ```sh
+   mst start
+   mlxconfig -d 03:00.0 -y s LAG_RESOURCE_ALLOCATION=1
+   reboot
+   ```
+
+   Check the firmware setting after the card boots:
+
+   ```sh
+   mlxconfig -d 03:00.0 -e q LAG_RESOURCE_ALLOCATION
+   ```
+
+   Both current and next-boot values must report `PRE_ALLOCATION(1)`.
+
+2. Configure OVS-DOCA settings with `ovs-vsctl`. Set `doca-init` and
+   `hw-offload` to `true`. Set `hw-offload-ct-unidir-udp-enabled` to `false`.
+   Restart the `openvswitch-switch` service to apply those settings.
+
+   ```sh
+   ovs-vsctl --no-wait set Open_vSwitch . \
+       other_config:doca-init=true \
+       other_config:hw-offload=true \
+       other_config:hw-offload-ct-unidir-udp-enabled=false
+   systemctl restart openvswitch-switch
+   ```
+
+   Check the OVS database and daemon log:
+
+   ```sh
+   ovs-vsctl get Open_vSwitch . other_config:hw-offload-ct-unidir-udp-enabled
+   grep 'Conntrack unidirectional UDP offloading is' /var/log/openvswitch/ovs-vswitchd.log | tail -n 1
+   ```
+
+   The database query must return `"false"`. The log line must report that
+   unidirectional UDP offloading is disabled.
+
+3. Create a host boot script and systemd unit outside the mwan repository.
+   Order the boot unit after `openibd.service` and `local-fs.target`. Order
+   it before `ovs-vswitchd.service`. Include `systemd-udev-trigger.service`
+   in the `After` list. That ordering waits for udev device naming before
+   `devlink` runs.
+
+   In the boot script, enable runtime `esw_multiport` on both PCI functions.
+   Create each DOCA Sub-Function required by the local topology and bind its
+   auxiliary driver. Bring the physical network ports up. Run
+   `/usr/sbin/setup_hugepages.sh` at the end of the script because
+   `openibd.service` clears hugepages earlier in boot. The PCI addresses,
+   Sub-Function count, and MAC address in the example below depend on the
+   local topology.
+
+   Example boot script `/usr/local/sbin/bf2-host-setup.sh`:
+
+   ```sh
+   #!/usr/bin/env bash
+   set -euo pipefail
+
+   for pf in pci/0000:03:00.0 pci/0000:03:00.1; do
+       devlink dev param set "$pf" name esw_multiport value true cmode runtime
+   done
+
+   # Repeat for each DOCA Sub-Function required by the local topology.
+   port_id=$(/opt/mellanox/iproute2/sbin/mlxdevm port show | awk '/^pci\/0000:03:00\.0\// && /sfnum 10($| )/ { sub(/:$/, "", $1); print $1; exit }')
+   if [ -z "$port_id" ]; then
+       /opt/mellanox/iproute2/sbin/mlxdevm port add pci/0000:03:00.0 flavour pcisf pfnum 0 sfnum 10
+       port_id=$(/opt/mellanox/iproute2/sbin/mlxdevm port show | awk '/^pci\/0000:03:00\.0\// && /sfnum 10($| )/ { sub(/:$/, "", $1); print $1; exit }')
+   fi
+   /opt/mellanox/iproute2/sbin/mlxdevm port function set "$port_id" hw_addr 02:00:00:00:10:02 trust on state active
+
+   aux_dev=$(dirname "$(grep -lx 10 /sys/bus/auxiliary/devices/mlx5_core.sf.*/sfnum | head -n 1)")
+   aux_name=$(basename "$aux_dev")
+   if [ -e "/sys/bus/auxiliary/drivers/mlx5_core.sf_cfg/$aux_name" ]; then
+       printf '%s' "$aux_name" > /sys/bus/auxiliary/drivers/mlx5_core.sf_cfg/unbind
+   fi
+   if [ ! -e "/sys/bus/auxiliary/drivers/mlx5_core.sf/$aux_name" ]; then
+       printf '%s' "$aux_name" > /sys/bus/auxiliary/drivers/mlx5_core.sf/bind
+   fi
+
+   ip link set p0 up
+   ip link set p1 up
+   /usr/sbin/setup_hugepages.sh
+   ```
+
+   Example systemd unit `/etc/systemd/system/bf2-host-setup.service`:
+
+   ```ini
+   [Unit]
+   Description=BlueField-2 multiport and DOCA Sub-Function setup
+   DefaultDependencies=no
+   After=openibd.service systemd-udev-trigger.service local-fs.target
+   Before=ovs-vswitchd.service openvswitch-switch.service network.target
+
+   [Service]
+   Type=oneshot
+   RemainAfterExit=yes
+   ExecStart=/usr/local/sbin/bf2-host-setup.sh
+
+   [Install]
+   WantedBy=multi-user.target
+   RequiredBy=ovs-vswitchd.service
+   ```
+
+   Make the script executable, enable the unit, and check its results:
+
+   ```sh
+   chmod 0755 /usr/local/sbin/bf2-host-setup.sh
+   systemctl daemon-reload
+   systemctl enable --now bf2-host-setup.service
+   devlink dev param show pci/0000:03:00.0 name esw_multiport
+   grep -E 'HugePages_(Total|Free)' /proc/meminfo
+   ```
+
+   Parameter `esw_multiport` must report `value true`. Field `HugePages_Total`
+   must be nonzero.
+
+4. Install the `mwan` binary on the card and place the gateway configuration
+   files in `/etc/mwan/`. Run `mwan install --role wan --apply`. That command
+   installs systemd units `mwan-link-setup.service` and `mwan-ifmgr@.service`.
+   It enables `mwan-link-setup.service` and instance `mwan-ifmgr@wan.service`.
+
+   ```sh
+   install -m 0755 ./mwan /usr/local/bin/mwan
+   mwan install --role wan --apply
+   ```
+
+   Check that both units are enabled:
+
+   ```sh
+   systemctl is-enabled mwan-link-setup.service mwan-ifmgr@wan.service
+   ```
+
+   Both units must report `enabled`.
+
+5. Reboot the card once and verify readiness after boot.
+
+   ```sh
+   reboot
+   ```
+
+   Run these checks after the card returns:
+
+   ```sh
+   journalctl -b | grep -iE 'ordering cycle|Found ordering'
+   devlink dev param show pci/0000:03:00.0 name esw_multiport
+   ovs-vsctl get Open_vSwitch . other_config:doca-init other_config:hw-offload other_config:hw-offload-ct-unidir-udp-enabled
+   systemctl is-active mwan-link-setup.service mwan-ifmgr@wan.service
+   ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
+   ```
+
+   The journal search must return zero matches for ordering cycles. Parameter
+   `esw_multiport` must report `true`. Settings `doca-init` and `hw-offload`
+   must report `"true"`. Setting `hw-offload-ct-unidir-udp-enabled` must
+   report `"false"`. Units `mwan-link-setup.service` and
+   `mwan-ifmgr@wan.service` must report `active`. Command `ovs-ofctl` must
+   list the installed OpenFlow rules.
