@@ -426,6 +426,7 @@ func TestProbeWANVerdictIsV6OrV4AndAlwaysProbesBoth(t *testing.T) {
 
 				result := module.probeWAN(
 					context.Background(),
+					module.cfg,
 					module.cfg.WANs[0],
 					slog.New(slog.NewTextHandler(io.Discard, nil)),
 				)
@@ -614,7 +615,7 @@ func TestProbeWANUsesPerWANSuccessThreshold(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
-				result := module.probeWAN(context.Background(), test.wan, log)
+				result := module.probeWAN(context.Background(), module.cfg, test.wan, log)
 				if result.Passed != test.wantPass {
 					t.Fatalf("Passed = %t, want %t", result.Passed, test.wantPass)
 				}
@@ -686,7 +687,7 @@ func TestProbeWANHTTPSucceedsWhenBothPingFamiliesFail(t *testing.T) {
 				module.cfg.HTTPURLs = []string{"http://example.test/probe"}
 				module.probeHTTP6 = testCase.probe6
 				module.probeHTTP4 = testCase.probe4
-				result := module.probeWAN(context.Background(), module.cfg.WANs[0], log)
+				result := module.probeWAN(context.Background(), module.cfg, module.cfg.WANs[0], log)
 				if result.Passed != testCase.wantPass {
 					t.Fatalf("Passed = %t, want %t", result.Passed, testCase.wantPass)
 				}
@@ -723,6 +724,7 @@ func TestProbeTargetsUsesEveryConfiguredPing(t *testing.T) {
 
 	successes := module.probeTargets(
 		context.Background(),
+		module.cfg,
 		module.cfg.WANs[0],
 		module.cfg.TargetsV6,
 		module.probeV6,
@@ -758,6 +760,7 @@ func TestWriteStateFileUsesShellFormat(t *testing.T) {
 	if err := module.writeStateFile(
 		context.Background(),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		module.cfg,
 		module.statuses,
 	); err != nil {
 		t.Fatalf("writeStateFile: %v", err)
@@ -857,6 +860,7 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 	if err := module.writeStateFile(
 		context.Background(),
 		slog.Default(),
+		module.cfg,
 		module.statuses,
 	); err != nil {
 		t.Fatalf("write state file: %v", err)
