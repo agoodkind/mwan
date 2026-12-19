@@ -2,6 +2,11 @@
 
 package networkjson_test
 
+// Network loader tests start with a document that configures two WAN providers and an
+// internal link. Each case changes the document and checks the settings the gateway
+// would use or the error it would report. An OVS case checks that the loader
+// rejects the kernel BGP backup setting in OVS mode.
+
 import (
 	"fmt"
 	"net/netip"
@@ -138,6 +143,33 @@ func writeDocument(t *testing.T, body string) string {
 	}
 
 	return path
+}
+
+func ovsHostDocument(document string) string {
+	return strings.Replace(
+		document,
+		`"interface": [`,
+		`"goodkind-mwan-steering:dataplane": "ovs",
+	    "goodkind-mwan-steering:ovs": {
+	      "database-socket": "/run/openvswitch/db.sock",
+	      "startup-timeout-millis": 1000,
+	      "status-poll-millis": 50,
+	      "port-retry-max-millis": 300000,
+	      "bridge": "br-wan",
+	      "datapath-type": "system",
+	      "port": [{"name":"enwebpass0","type":"system"}]
+	    }, "interface": [`,
+		1,
+	)
+}
+
+func TestOVSRejectsBGPBackupFor(t *testing.T) {
+	body := ovsHostDocument(string(bgpDocument(t, bgpDirectFixture)))
+	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+	if err == nil ||
+		!strings.Contains(err.Error(), "backup-for requires kernel ISP forwarding readiness") {
+		t.Fatalf("Load returned %v instead of a BGP backup export error", err)
+	}
 }
 
 // The daemon must still be able to use the other provider after Load rejects an entry.
@@ -617,6 +649,87 @@ func TestLoadKeepsEverySettingOfADisabledProbe(t *testing.T) {
 		!reflect.DeepEqual(probe.TargetsV6, []string{"2001:db8:53::20"}) ||
 		!reflect.DeepEqual(probe.HTTPURLs, []string{"https://example.test/att"}) {
 		t.Fatalf("disabled probe lists = %+v, want the file's lists", probe)
+	}
+}
+
+func TestLoadHealthRequiredInterfaces(t *testing.T) {
+	t.Parallel()
+
+	withRequired := strings.Replace(
+		validDocument,
+		`"http-urls": ["https://example.test/ip"]`,
+		`"http-urls": ["https://example.test/ip"], "required-interfaces": ["enwebpass0", "br-wan"]`,
+		1,
+	)
+
+	decoded, err := networkjson.Decode([]byte(withRequired))
+	if err != nil {
+		t.Fatalf("Decode returned error: %v", err)
+	}
+
+	want := []string{"enwebpass0", "br-wan"}
+	if got := decoded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Decode required-interfaces = %v, want %v", got, want)
+	}
+
+	loaded, err := networkload.Load(writeDocument(t, withRequired), schemaDirForTest(t))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+
+	if got := loaded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load required-interfaces = %v, want %v", got, want)
+	}
+
+	invalidCases := []struct {
+		name    string
+		entries string
+		wantErr string
+	}{
+		{
+			name:    "empty entry",
+			entries: `[""]`,
+			wantErr: "health/required-interfaces cannot contain an empty interface name",
+		},
+		{
+			name:    "whitespace-only entry",
+			entries: `["enwebpass0", " \t "]`,
+			wantErr: "health/required-interfaces cannot contain an empty interface name",
+		},
+		{
+			name:    "duplicate entry",
+			entries: `["enwebpass0", " enwebpass0 "]`,
+			wantErr: "health/required-interfaces entry is duplicated",
+		},
+	}
+
+	for _, test := range invalidCases {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				t.Parallel()
+				body := strings.Replace(
+					validDocument,
+					`"http-urls": ["https://example.test/ip"]`,
+					`"http-urls": ["https://example.test/ip"], "required-interfaces": `+test.entries,
+					1,
+				)
+
+				decodedInvalid, err := networkjson.Decode([]byte(body))
+				if err != nil {
+					t.Fatalf("Decode failed the whole document over one provider: %v", err)
+				}
+
+				requireOneRejection(t, decodedInvalid, "enwebpass0", "webpass", test.wantErr)
+
+				loadedInvalid, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+				if err != nil {
+					t.Fatalf("Load failed the whole document over one provider: %v", err)
+				}
+
+				requireOneRejection(t, loadedInvalid, "enwebpass0", "webpass", test.wantErr)
+			},
+		)
 	}
 }
 
