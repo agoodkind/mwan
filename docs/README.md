@@ -12,6 +12,8 @@ commands from that checkout.
 ## Architecture and configuration
 
 Read the [gateway architecture](mwan.md) for routing and provider behavior.
+For OVS forwarding, read [Open vSwitch](ovs/README.md) and the
+[BlueField-2 one-time host setup guide](ovs/setup.md).
 The [configuration specification](superpowers/wanconfig/spec.md) defines the
 provider model and links its detailed requirements. The
 [firewall specification](firewall.md) defines daemon ownership of firewall
