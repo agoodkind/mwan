@@ -85,7 +85,7 @@ type module struct {
 	monitor                 *switchMonitor
 	after                   func(time.Duration) <-chan time.Time
 	retryAfter              func(time.Duration) (<-chan time.Time, func())
-	listen                  func(monitorTarget, context.Context, func(*tableWatch), func(string)) error
+	listen                  listenFunc
 	pendingSnapshot         *portSnapshot
 	lastAppliedConfig       *ovsconfig.Config
 	lastAppliedOpenFlow     *reconcileRequest
@@ -380,6 +380,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		},
 	)
 	snapshot := req.snapshot
+	appliedHealth := maps.Clone(snapshot.Health)
 	monitor := req.monitor
 
 	if monitor == nil {
@@ -388,7 +389,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 			settings.Ports = cloneOVSPorts(req.restoredPorts)
 		}
 
-		err := m.setup(setupCtx, settings, snapshot.Health, refreshTable0, alert)
+		err := m.setup(setupCtx, settings, appliedHealth, refreshTable0, alert)
 		if isTimeoutOrSocketClose(err) && notifySlow != nil {
 			notifySlow()
 		}
@@ -414,17 +415,10 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		return err, false
 	}
 
-	if watch != nil {
-		err = setupWithAlert(
-			setupCtx,
-			settings,
-			snapshot.Health,
-			refreshTable0,
-			watch.install,
-			alert,
-		)
+	if watch != nil || monitor.target.bfd {
+		err = setupWithAlert(setupCtx, settings, appliedHealth, refreshTable0, watch.install, alert)
 	} else {
-		err = m.setup(setupCtx, settings, snapshot.Health, refreshTable0, alert)
+		err = m.setup(setupCtx, settings, appliedHealth, refreshTable0, alert)
 	}
 
 	if isTimeoutOrSocketClose(err) {
@@ -443,7 +437,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) (error,
 		}
 	}
 
-	monitor.finish(generation, snapshot.Health, err == nil)
+	monitor.finish(generation, appliedHealth, err == nil)
 
 	return err, slowFired.Load()
 }
@@ -467,6 +461,7 @@ func (m *module) configureMonitor(
 			pollInterval: poll,
 			reconnectMax: reconnectMax,
 			translations: len(referencedMappings(settings.OpenFlow)) != 0,
+			bfd:          hasBFD(settings.Ports),
 		}
 	}
 

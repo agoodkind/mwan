@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -70,17 +71,18 @@ type managedSession struct {
 type Module struct {
 	ifmgr.BaseModule
 
-	cfg Config
-	// Init assigns sessions once. Listeners read the slice without the module mutex.
+	cfg      Config
 	sessions []*managedSession
-	// Reconcile locks the module mutex before Session.Stop calls the listeners.
-	// A listener must lock only publishMu.
-	publishMu sync.Mutex
-	owners    []routeOwner
-	retaining []retention
-	clock     clock.Clock
-	stopped   bool
-	done      chan struct{}
+	// Reconcile and Reconfigure lock the module mutex before Session.Stop calls
+	// the listeners. Listeners and publish read published under publishMu only.
+	publishMu   sync.Mutex
+	published   []*managedSession
+	owners      []routeOwner
+	retaining   []retention
+	clock       clock.Clock
+	makeSession func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
+	stopped     bool
+	done        chan struct{}
 }
 
 // Init creates the stopped sessions and continues with an empty journal after a journal read error.
@@ -122,35 +124,15 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	m.retaining = document.Retaining
 	for _, cfg := range m.cfg.Sessions {
-		sessionConfig := cfg.Config
-		sessionConfig.Interface = cfg.Iface
-		sessionConfig.Tables = []int{unix.RT_TABLE_MAIN}
-		session, err := bgp.NewSession(sessionConfig, log)
+		entry, err := m.newManagedSession(ctx, log, cfg)
 		if err != nil {
-			log.ErrorContext(
-				ctx,
-				"bgp_sessions: session configuration rejected",
-				"connection_id",
-				cfg.Key(),
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("bgp_sessions: connection %s: %w", cfg.Key(), err)
+			return err
 		}
 
-		session.OnChange(m.listener(cfg))
-		m.sessions = append(
-			m.sessions,
-			&managedSession{
-				cfg:       cfg,
-				session:   session,
-				running:   false,
-				transport: "",
-				connectBy: time.Time{},
-			},
-		)
+		m.sessions = append(m.sessions, entry)
 	}
+
+	m.setPublished(m.sessions)
 
 	now := m.clock.Now()
 	for _, entry := range m.sessions {
@@ -179,6 +161,176 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
+// Reconfigure replaces the configured BGP sessions during a runtime reload.
+// Unchanged sessions stay running, changed and removed sessions stop, and the
+// next Reconcile pass starts added or replaced sessions.
+func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+	next, ok := settings.(Config)
+	if !ok {
+		m.Log.WarnContext(
+			ctx,
+			"bgp_sessions: invalid reload settings",
+			"err",
+			ifmgr.ErrReloadSettings,
+		)
+
+		return fmt.Errorf("%w: bgp_sessions received %T", ifmgr.ErrReloadSettings, settings)
+	}
+
+	m.Lock()
+	defer m.Unlock()
+
+	if next.StateFile != m.cfg.StateFile {
+		m.Log.WarnContext(ctx, "bgp_sessions: state_file change requires restart")
+
+		return fmt.Errorf("%w: bgp_sessions state_file requires a restart", ifmgr.ErrReloadSettings)
+	}
+
+	if next.OVSDataplane != m.cfg.OVSDataplane {
+		m.Log.WarnContext(ctx, "bgp_sessions: dataplane mode change requires restart")
+
+		return fmt.Errorf("%w: bgp_sessions dataplane requires a restart", ifmgr.ErrReloadSettings)
+	}
+
+	reused := make([]bool, len(m.sessions))
+	nextSessions := make([]*managedSession, 0, len(next.Sessions))
+	added := make([]*managedSession, 0, len(next.Sessions))
+
+	for _, nextCfg := range next.Sessions {
+		var matched *managedSession
+
+		for i, entry := range m.sessions {
+			if !reused[i] && reflect.DeepEqual(entry.cfg, nextCfg) {
+				reused[i] = true
+				matched = entry
+
+				break
+			}
+		}
+
+		if matched != nil {
+			nextSessions = append(nextSessions, matched)
+			continue
+		}
+
+		entry, err := m.newManagedSession(ctx, m.Log, nextCfg)
+		if err != nil {
+			return err
+		}
+
+		nextSessions = append(nextSessions, entry)
+		added = append(added, entry)
+	}
+
+	previous := m.sessions
+
+	for i, entry := range previous {
+		if !reused[i] {
+			m.stopLocked(ctx, m.Log, entry)
+		}
+	}
+
+	now := m.clock.Now()
+
+	for _, entry := range added {
+		m.retainRoutes(ctx, m.Log, entry, now)
+	}
+
+	m.sessions = nextSessions
+	m.cfg = next
+	m.setPublished(nextSessions)
+	m.publishReconfiguredLocked(previous, nextSessions)
+
+	return nil
+}
+
+// Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
+func (m *Module) Wait() {
+	m.Lock()
+	done := m.done
+	m.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
+func (m *Module) ForwardingFailureImpact() forwardingready.State {
+	return forwardingready.State{IPv4: false, IPv6: false}
+}
+
+func (m *Module) publishReconfiguredLocked(previous, nextSessions []*managedSession) {
+	if m.Env.LiveState == nil {
+		return
+	}
+
+	activeIDs := make(map[string]bool, len(nextSessions))
+	for _, entry := range nextSessions {
+		connectionID := entry.cfg.Key()
+		if !activeIDs[connectionID] {
+			activeIDs[connectionID] = true
+			m.publish(connectionID)
+		}
+	}
+
+	clearedIDs := make(map[string]bool, len(previous))
+	for _, entry := range previous {
+		connectionID := entry.cfg.Key()
+		if activeIDs[connectionID] || clearedIDs[connectionID] {
+			continue
+		}
+
+		clearedIDs[connectionID] = true
+		m.publishMu.Lock()
+		m.Env.LiveState.SetBGPSessions(connectionID, nil)
+		m.publishMu.Unlock()
+	}
+}
+
+func (m *Module) newManagedSession(
+	ctx context.Context,
+	log *slog.Logger,
+	cfg Session,
+) (*managedSession, error) {
+	sessionConfig := cfg.Config
+	sessionConfig.Interface = cfg.Iface
+	sessionConfig.Tables = []int{unix.RT_TABLE_MAIN}
+	makeSession := m.makeSession
+	if makeSession == nil {
+		makeSession = bgp.NewSession
+	}
+
+	session, err := makeSession(sessionConfig, log)
+	if err != nil {
+		log.ErrorContext(
+			ctx,
+			"bgp_sessions: session configuration rejected",
+			"connection_id",
+			cfg.Key(),
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("bgp_sessions: connection %s: %w", cfg.Key(), err)
+	}
+
+	session.OnChange(m.listener(cfg))
+
+	return &managedSession{
+		cfg:       cfg,
+		session:   session,
+		running:   false,
+		transport: "",
+		connectBy: time.Time{},
+	}, nil
+}
+
+func (m *Module) setPublished(sessions []*managedSession) {
+	m.publishMu.Lock()
+	m.published = slices.Clone(sessions)
+	m.publishMu.Unlock()
+}
+
 func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	<-ctx.Done()
 	stopContext := context.WithoutCancel(ctx)
@@ -197,21 +349,6 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-// Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
-func (m *Module) Wait() {
-	m.Lock()
-	done := m.done
-	m.Unlock()
-	if done != nil {
-		<-done
-	}
-}
-
-// ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
-func (m *Module) ForwardingFailureImpact() forwardingready.State {
-	return forwardingready.State{IPv4: false, IPv6: false}
-}
-
 // New returns a module without sessions for a nil config and rejects a config of another type.
 func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	var typed Config
@@ -225,15 +362,17 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
-		cfg:        typed,
-		sessions:   nil,
-		publishMu:  sync.Mutex{},
-		owners:     nil,
-		retaining:  nil,
-		clock:      clock.Real{},
-		stopped:    false,
-		done:       nil,
+		BaseModule:  ifmgr.NewBaseModule(moduleName),
+		cfg:         typed,
+		sessions:    nil,
+		publishMu:   sync.Mutex{},
+		published:   nil,
+		owners:      nil,
+		retaining:   nil,
+		clock:       clock.Real{},
+		makeSession: bgp.NewSession,
+		stopped:     false,
+		done:        nil,
 	}, nil
 }
 

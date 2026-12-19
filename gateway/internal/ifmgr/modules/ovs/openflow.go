@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -32,6 +33,12 @@ func installOpenFlow(
 	refreshTable0 bool,
 ) error {
 	var watch *tableWatch
+
+	// A direct Setup caller owns its probe map. The daemon uses a private
+	// snapshot and records the effective health after installation.
+	if hasBFD(config.Ports) {
+		health = maps.Clone(health)
+	}
 
 	return watch.install(ctx, database, config, health, refreshTable0)
 }
@@ -75,6 +82,7 @@ func (watch *tableWatch) install(
 	}
 
 	numbers := bridgePortNumbers(bridge, ports, interfaces, config.Ports)
+	applyBFD(health, config.Ports, numbers, interfaces)
 
 	return withSwitch(
 		ctx,
