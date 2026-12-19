@@ -499,15 +499,17 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	}
 
 	store := wanstate.New()
+	now := time.Date(2026, time.September, 16, 0, 0, 0, 0, time.UTC)
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
-		cfg:        cfg,
-		clock:      fixedClock{now: time.Date(2026, time.September, 16, 0, 0, 0, 0, time.UTC)},
-		statuses:   map[string]wanStatus{"astound": {State: StateUnknown}},
-		probeV6:    recordPing("ping6", false),
-		probeV4:    recordPing("ping4", true),
-		probeHTTP6: recordHTTP("http6"),
-		probeHTTP4: recordHTTP("http4"),
+		BaseModule:          ifmgr.NewBaseModule(moduleName),
+		cfg:                 cfg,
+		clock:               fixedClock{now: now},
+		statuses:            map[string]wanStatus{"astound": {State: StateUnknown}},
+		probeV6:             recordPing("ping6", false),
+		probeV4:             recordPing("ping4", true),
+		probeHTTP6:          recordHTTP("http6"),
+		probeHTTP4:          recordHTTP("http4"),
+		checkInterfaceReady: alwaysReadyInterface,
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
@@ -1036,10 +1038,11 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 			"att":          {State: StateHealthy},
 			"monkeybrains": {State: StateHealthy},
 		},
-		probeV4:    failing,
-		probeV6:    failing,
-		probeHTTP6: noHTTP,
-		probeHTTP4: noHTTP,
+		probeV4:             failing,
+		probeV6:             failing,
+		probeHTTP6:          noHTTP,
+		probeHTTP4:          noHTTP,
+		checkInterfaceReady: alwaysReadyInterface,
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -1353,9 +1356,14 @@ func testProbeModule(probeV6 pingFunc, probeV4 pingFunc) *Module {
 				{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
 			},
 		},
-		probeV6: probeV6,
-		probeV4: probeV4,
+		probeV6:             probeV6,
+		probeV4:             probeV4,
+		checkInterfaceReady: alwaysReadyInterface,
 	}
+}
+
+func alwaysReadyInterface(string, addressRequirement) (bool, string) {
+	return true, ""
 }
 
 type fixedClock struct {
