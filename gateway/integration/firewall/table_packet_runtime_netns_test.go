@@ -301,6 +301,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
 	testenv.WaitRuntimeTable(t, first, "ip", "nat", 10*time.Second)
 	testenv.WaitRuntimeTable(t, first, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeForwarding(t, first, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
 		gateway,
@@ -340,6 +341,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
 	testenv.WaitRuntimeTable(t, second, "ip", "nat", 10*time.Second)
 	testenv.WaitRuntimeTable(t, second, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeForwarding(t, second, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
 		gateway,
@@ -420,10 +422,25 @@ func assertRuntimeOwnedReturnRouteRepair(
 	if owned == nil {
 		t.Fatalf("owned internal return route missing before deletion: %v", routes)
 	}
+	if err := daemon.Command.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	paused := true
+	defer func() {
+		if paused {
+			if err := daemon.Command.Process.Signal(syscall.SIGCONT); err != nil {
+				t.Errorf("resume WAN daemon: %v", err)
+			}
+		}
+	}()
 	if err := netlink.RouteDel(owned); err != nil {
 		t.Fatal(err)
 	}
 	testenv.AssertRuntimeTCP(t, wan, lan, "tcp4", "198.51.100.2:3009", "192.0.2.2:0", false)
+	if err := daemon.Command.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	paused = false
 	testenv.SetRuntimeNamespace(t, gateway)
 	deletedAt := time.Now()
 	deadline = deletedAt.Add(5 * time.Second)

@@ -3,6 +3,7 @@
 package protocol_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -51,10 +52,23 @@ func TestOwnedDHCPv4UnrelatedBridgePortFlapDoesNotVerifyLease(t *testing.T) {
 	testenv.SetRuntimeNamespace(t, gateway)
 	time.Sleep(3 * time.Second)
 	testenv.AssertRuntimeDaemonRunning(t, reconnect.daemon)
-	if count := len(reconnect.snapshot()) - packetsBefore; count != 0 {
+	packetsAfter := reconnect.snapshot()
+	if unexpected := packetsAfter[packetsBefore:]; len(unexpected) != 0 {
+		var relevant []string
+		for line := range strings.SplitSeq(testenv.RuntimeDaemonLog(t, reconnect.daemon), "\n") {
+			if strings.Contains(line, "dhcp:") ||
+				strings.Contains(line, "monitor:") ||
+				strings.Contains(line, "links:") {
+				relevant = append(relevant, line)
+			}
+		}
+
 		t.Fatalf(
-			"Guest bridge port flap caused the client to send %d DHCP packets. Daemon log: %s",
-			count,
+			"Guest bridge port flap caused the client to send %d DHCP packets: %+v\n"+
+				"Relevant daemon log:\n%s\nDaemon log tail:\n%s",
+			len(unexpected),
+			unexpected,
+			strings.Join(relevant, "\n"),
 			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 		)
 	}

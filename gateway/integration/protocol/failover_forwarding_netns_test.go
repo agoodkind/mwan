@@ -517,11 +517,15 @@ func wireForwardingTopology(t *testing.T, namespaces forwardingNamespaces) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := netlink.LinkSetUp(loopback); err != nil {
+				t.Fatal(err)
+			}
 			for _, cidr := range []string{forwardingTarget4 + "/32", forwardingTarget6 + "/128"} {
 				address, err := netlink.ParseAddr(cidr)
 				if err != nil {
 					t.Fatal(err)
 				}
+				address.Flags = unix.IFA_F_NODAD
 				if err := netlink.AddrAdd(loopback, address); err != nil {
 					t.Fatal(err)
 				}
@@ -727,6 +731,9 @@ func forwardingConfigureLink(t *testing.T, name string, addresses []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
 	for _, cidr := range addresses {
 		address, err := netlink.ParseAddr(cidr)
 		if err != nil {
@@ -736,9 +743,6 @@ func forwardingConfigureLink(t *testing.T, name string, addresses []string) {
 		if err := netlink.AddrAdd(link, address); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := netlink.LinkSetUp(link); err != nil {
-		t.Fatal(err)
 	}
 }
 
