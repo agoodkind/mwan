@@ -46,6 +46,8 @@ const (
 	KindBridge Kind = "bridge"
 	// KindTunnel selects an encapsulating tunnel link with outer endpoints.
 	KindTunnel Kind = "tunnel"
+	// KindNamed selects an existing kernel link by its configured interface name.
+	KindNamed Kind = "named"
 )
 
 // TunnelProtocol is the encapsulation protocol used by a tunnel link.

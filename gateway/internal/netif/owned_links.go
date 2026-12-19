@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -20,7 +21,12 @@ import (
 	"goodkind.io/mwan/gateway/interfaceintent"
 )
 
-const ownedAliasPrefix = "mwan-link:"
+var applyHardwareAddress = applyLinkHardwareAddress
+
+const (
+	ownedAliasPrefix = "mwan-link:"
+	ownedOpConfigure = "configure"
+)
 
 // OwnedLinkStatus reports the kernel reconciliation state of one connection.
 type OwnedLinkStatus string
@@ -183,6 +189,18 @@ func isAliasForConnection(alias string, id string) bool {
 	return alias == base || strings.HasPrefix(alias, base+":")
 }
 
+func isOtherOwnedAlias(alias string, id string) bool {
+	if !strings.HasPrefix(alias, ownedAliasPrefix) {
+		return false
+	}
+
+	if id == "" {
+		return true
+	}
+
+	return !isAliasForConnection(alias, id)
+}
+
 type ownedLinkPass struct {
 	log      *slog.Logger
 	prepare  OwnedLinkPreparer
@@ -293,14 +311,8 @@ func (r *OwnedLinkReconciler) reconcileOne(
 	}
 
 	var link netlink.Link
-	var created bool
-	var err error
-	if connection.Link.Kind == interfaceintent.KindPhysical || connection.Link.Kind == "" {
-		link, err = physicalLink(connection)
-	} else {
-		link, created, err = r.convergedVirtualLink(connection, parent, underlay)
-	}
 
+	created, err := r.resolveOwnedLink(connection, parent, underlay, &link)
 	if err != nil {
 		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, "resolve"
 		if errors.Is(err, errTunnelEndpointsHeld) {
@@ -326,13 +338,18 @@ func (r *OwnedLinkReconciler) reconcileOne(
 		result.Operation = "reconcile"
 	}
 
+	if !r.reconcileLinkMAC(id, &link, connection.Link.HardwareAddress, &result) {
+		resolved[id] = result
+		return result
+	}
+
 	if !r.reconcileMembership(ctx, connection, link, pass, &result) {
 		resolved[id] = result
 		return result
 	}
 
 	if err := applyLinkSettings(ctx, pass, link, connection, result); err != nil {
-		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, "configure"
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, ownedOpConfigure
 		resolved[id] = result
 
 		return result
@@ -346,6 +363,117 @@ func (r *OwnedLinkReconciler) reconcileOne(
 	resolved[id] = result
 
 	return result
+}
+
+func (r *OwnedLinkReconciler) resolveOwnedLink(
+	connection interfaceintent.Connection,
+	parent netlink.Link,
+	underlay netlink.Link,
+	out *netlink.Link,
+) (bool, error) {
+	switch connection.Link.Kind {
+	case interfaceintent.KindPhysical, "":
+		link, err := physicalLink(connection)
+		*out = link
+
+		return false, err
+	case interfaceintent.KindNamed:
+		err := resolveNamedLink(connection, out)
+		return false, err
+	case interfaceintent.KindVLAN, interfaceintent.KindBridge, interfaceintent.KindTunnel:
+		link, created, err := r.convergedVirtualLink(connection, parent, underlay)
+		*out = link
+
+		return created, err
+	default:
+		link, created, err := r.convergedVirtualLink(connection, parent, underlay)
+		*out = link
+
+		return created, err
+	}
+}
+
+func desiredLinkMAC(link netlink.Link, configured net.HardwareAddr) string {
+	if perm := link.Attrs().PermHWAddr; len(perm) != 0 {
+		return strings.ToLower(perm.String())
+	}
+
+	return strings.ToLower(configured.String())
+}
+
+func (r *OwnedLinkReconciler) writeAheadSlaveMAC(
+	connectionID string,
+	link netlink.Link,
+	address net.HardwareAddr,
+) (membershipRecord, bool, error) {
+	record, recorded := r.state.Memberships[connectionID]
+	if !recorded || record.SlaveAlias != "" {
+		return record, false, nil
+	}
+
+	nextMAC := desiredLinkMAC(link, address)
+	if record.SlaveMAC == nextMAC {
+		return record, false, nil
+	}
+
+	previous := record
+	record.SlaveMAC = nextMAC
+	r.state.Memberships[connectionID] = record
+	if err := r.save(); err != nil {
+		r.state.Memberships[connectionID] = previous
+
+		return previous, false, err
+	}
+
+	return previous, true, nil
+}
+
+func (r *OwnedLinkReconciler) reconcileLinkMAC(
+	connectionID string,
+	link *netlink.Link,
+	configured string,
+	result *OwnedLinkResult,
+) bool {
+	if configured == "" {
+		return true
+	}
+
+	current := *link
+	address, err := net.ParseMAC(configured)
+	if err != nil {
+		slog.Warn("configured link MAC is invalid", "link", current.Attrs().Name, "err", err)
+		parseErr := fmt.Errorf("parse configured MAC: %w", err)
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, parseErr, ownedOpConfigure
+
+		return false
+	}
+
+	if strings.EqualFold(current.Attrs().HardwareAddr.String(), address.String()) {
+		return true
+	}
+
+	previous, updatedRecord, err := r.writeAheadSlaveMAC(connectionID, current, address)
+	if err != nil {
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, ownedOpConfigure
+
+		return false
+	}
+
+	macChanged, err := applyHardwareAddress(link, configured)
+	if err != nil {
+		if updatedRecord && !macChanged {
+			r.state.Memberships[connectionID] = previous
+			if rollbackErr := r.save(); rollbackErr != nil {
+				err = errors.Join(err, rollbackErr)
+			}
+		}
+
+		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, ownedOpConfigure
+
+		return false
+	}
+
+	return true
 }
 
 func (r *OwnedLinkReconciler) vlanParent(
@@ -536,6 +664,50 @@ func physicalLink(connection interfaceintent.Connection) (netlink.Link, error) {
 	return found, nil
 }
 
+var errNamedLinkAlias = errors.New("named link has owned alias for another connection")
+
+func resolveNamedLink(connection interfaceintent.Connection, out *netlink.Link) error {
+	link, err := netlink.LinkByName(connection.Name)
+	if IsLinkNotFound(err) {
+		*out = nil
+
+		return nil
+	}
+
+	if err != nil {
+		slog.Warn(
+			"named link lookup failed",
+			"connection_id",
+			connection.ID.String(),
+			"link",
+			connection.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("lookup named link %s: %w", connection.Name, err)
+	}
+
+	attrs := link.Attrs()
+	if attrs != nil && isOtherOwnedAlias(attrs.Alias, connection.ID.String()) {
+		slog.Warn(
+			"named link has alias for another connection",
+			"connection_id",
+			connection.ID.String(),
+			"link",
+			connection.Name,
+			"alias",
+			attrs.Alias,
+		)
+
+		return fmt.Errorf("%w: %s (%q)", errNamedLinkAlias, connection.Name, attrs.Alias)
+	}
+
+	*out = link
+
+	return nil
+}
+
 func linkMAC(link netlink.Link) string {
 	address := link.Attrs().PermHWAddr
 	if len(address) == 0 {
@@ -696,6 +868,10 @@ func (r *OwnedLinkReconciler) detach(id string) error {
 	var slave netlink.Link
 
 	for _, link := range links {
+		if link.Attrs().MasterIndex == 0 {
+			continue
+		}
+
 		if matchesRecordedSlave(link, record) {
 			if slave != nil {
 				return fmt.Errorf("membership %s matches multiple slaves", id)
