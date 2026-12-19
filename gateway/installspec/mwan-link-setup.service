@@ -1,0 +1,33 @@
+[Unit]
+Description=MWAN early-boot networkd and udev link setup
+Documentation=https://github.com/agoodkind/configs
+# Render .link and .network files before udev names interfaces or networkd starts.
+DefaultDependencies=no
+# local-fs.target waits for devices created by udev, such as /boot/efi.
+# Start after systemd-remount-fs.service remounts / as writable.
+After=systemd-journald.socket systemd-remount-fs.service
+Before=systemd-udev-trigger.service systemd-networkd.service sysinit.target shutdown.target
+# DefaultDependencies=no removes the usual shutdown ordering.
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/mwan link-setup
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mwan-link-setup
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# PrivateTmp would delay this unit until systemd-tmpfiles-setup.service, which
+# waits for local-fs.target and the /boot/efi device.
+ReadWritePaths=/etc/systemd/network
+
+[Install]
+WantedBy=sysinit.target
