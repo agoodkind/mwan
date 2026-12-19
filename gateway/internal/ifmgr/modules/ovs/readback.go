@@ -58,6 +58,8 @@ type installedGroup struct {
 }
 
 type installedEntries struct {
+	watch        *tableWatch
+	managedOnly  bool
 	dependencies map[uint32][]bucketProgram
 	references   [256]byte
 	flows        map[flowIdentity]flowContents
