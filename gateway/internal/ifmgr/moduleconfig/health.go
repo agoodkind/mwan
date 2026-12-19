@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"goodkind.io/mwan/gateway/internal/config"
@@ -91,16 +92,17 @@ func HealthProviderConfig(
 			cfg.WANs = append(
 				cfg.WANs,
 				health.WAN{
-					WANRef:            wan.WANRef,
-					Tier:              wan.Tier,
-					TargetsV4:         tunnelTargetsV4(wan, nil),
-					TargetsV6:         nil,
-					HTTPURLs:          nil,
-					PingCount:         0,
-					SuccessThreshold:  0,
-					FailureThreshold:  0,
-					RecoveryThreshold: 0,
-					CheckInterval:     0,
+					WANRef:             wan.WANRef,
+					Tier:               wan.Tier,
+					TargetsV4:          tunnelTargetsV4(wan, nil),
+					TargetsV6:          nil,
+					HTTPURLs:           nil,
+					RequiredInterfaces: nil,
+					PingCount:          0,
+					SuccessThreshold:   0,
+					FailureThreshold:   0,
+					RecoveryThreshold:  0,
+					CheckInterval:      0,
 				},
 			)
 		}
@@ -125,16 +127,17 @@ func HealthProviderConfig(
 		}
 
 		healthWAN := health.WAN{
-			WANRef:            wan.WANRef,
-			Tier:              wan.Tier,
-			TargetsV4:         nil,
-			TargetsV6:         nil,
-			HTTPURLs:          append([]string(nil), wanSection.HTTPURLs...),
-			PingCount:         healthSettingValue(wanSection.PingCount),
-			SuccessThreshold:  healthSettingValue(wanSection.SuccessThreshold),
-			FailureThreshold:  healthSettingValue(wanSection.FailureThreshold),
-			RecoveryThreshold: healthSettingValue(wanSection.RecoveryThreshold),
-			CheckInterval:     0,
+			WANRef:             wan.WANRef,
+			Tier:               wan.Tier,
+			TargetsV4:          nil,
+			TargetsV6:          nil,
+			HTTPURLs:           append([]string(nil), wanSection.HTTPURLs...),
+			RequiredInterfaces: copyRequiredInterfaces(wanSection.RequiredInterfaces),
+			PingCount:          healthSettingValue(wanSection.PingCount),
+			SuccessThreshold:   healthSettingValue(wanSection.SuccessThreshold),
+			FailureThreshold:   healthSettingValue(wanSection.FailureThreshold),
+			RecoveryThreshold:  healthSettingValue(wanSection.RecoveryThreshold),
+			CheckInterval:      0,
 		}
 		fieldPrefix := "network.json wan " + wan.Name + " health"
 		healthWAN.TargetsV4, err = parseHealthTargets(
@@ -228,7 +231,44 @@ func validateHealthWANSection(name string, section config.IfMgrHealthWANSection)
 		}
 	}
 
+	return validateRequiredInterfaces(prefix+"/required-interfaces", section.RequiredInterfaces)
+}
+
+func validateRequiredInterfaces(field string, values []string) error {
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return healthPolicyError{
+				field:   field,
+				problem: "cannot contain an empty interface name",
+			}
+		}
+
+		if seen[trimmed] {
+			return healthPolicyError{
+				field:   field,
+				problem: fmt.Sprintf("duplicate interface %q", trimmed),
+			}
+		}
+
+		seen[trimmed] = true
+	}
+
 	return nil
+}
+
+func copyRequiredInterfaces(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+
+	copied := make([]string, 0, len(values))
+	for _, value := range values {
+		copied = append(copied, strings.TrimSpace(value))
+	}
+
+	return copied
 }
 
 type healthPolicyError struct {

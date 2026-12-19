@@ -177,67 +177,15 @@ func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event netif.Event) {
-	module.Lock()
-	observed := module.observed[event.Iface]
-	module.Unlock()
-	if ctx.Err() != nil || module.Env.RequestReconcile == nil || !observed {
-		return
-	}
-
-	switch event.Kind {
-	case netif.EvLinkUp, netif.EvLinkDown, netif.EvResync:
-		if event.Kind == netif.EvLinkUp && module.Env.OwnedLinkUp != nil {
-			module.Env.OwnedLinkUp.Notify(event.Iface)
-		}
-
-		module.verifyAfterLinkReturn(event)
-		module.Env.RequestReconcile("link event on " + event.Iface)
-	case netif.EvRouteAdded, netif.EvRouteDeleted:
-		// Other modules rewrite policy-table routes on every pass.
-		// Reconciling their route events would start another pass each time.
-		if event.TableID == unix.RT_TABLE_MAIN || event.TableID == unix.RT_TABLE_LOCAL {
-			module.Env.RequestReconcile(
-				fmt.Sprintf("route event in table %d on %s", event.TableID, event.Iface),
-			)
-		}
-	case netif.EvUnknown, netif.EvAddrAdded, netif.EvAddrDeleted,
-		netif.EvObservationStale, netif.EvObservationFailed, netif.EvUplinkReturned:
-	}
-}
-
-// verifyAfterLinkReturn requests DHCPv4 on down/up; other updates report up.
-func (module *Module) verifyAfterLinkReturn(event netif.Event) {
-	module.Lock()
-	wasDown := module.linkDown[event.Iface]
-	down := event.Kind == netif.EvLinkDown ||
-		(event.Kind == netif.EvResync && event.Snapshot != nil && !event.Snapshot.LinkUp)
-	returned := event.Kind == netif.EvLinkUp && wasDown
-	if down {
-		module.linkDown[event.Iface] = true
-	} else if returned {
-		delete(module.linkDown, event.Iface)
-	}
-
-	module.Unlock()
-	if returned && module.Env.VerifyDHCPv4 != nil {
-		module.Env.VerifyDHCPv4.Notify(event.Iface)
-	}
-}
-
-// OnKernelEvent requests a reconcile when a watched link goes up or down, a
-// route changes in the main or local table, or the monitor reports a resync.
+// OnKernelEvent handles bridge uplink recovery reported by the daemon monitor.
 func (module *Module) OnKernelEvent(
-	ctx context.Context,
-	log *slog.Logger,
+	_ context.Context,
+	_ *slog.Logger,
 	event netif.Event,
 ) error {
 	if event.Kind == netif.EvUplinkReturned {
 		module.verifyBridgeLease(event)
-		return nil
 	}
-
-	module.onObservedEvent(ctx, log, event)
 
 	return nil
 }
@@ -303,6 +251,56 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	return nil
+}
+
+func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event netif.Event) {
+	module.Lock()
+	observed := module.observed[event.Iface]
+	module.Unlock()
+	if ctx.Err() != nil || module.Env.RequestReconcile == nil || !observed {
+		return
+	}
+
+	switch event.Kind {
+	case netif.EvLinkUp, netif.EvLinkDown, netif.EvResync:
+		if event.Kind == netif.EvLinkUp && module.Env.OwnedLinkUp != nil {
+			module.Env.OwnedLinkUp.Notify(event.Iface)
+		}
+
+		module.verifyAfterLinkReturn(event)
+		module.Env.RequestReconcile("link event on " + event.Iface)
+	case netif.EvRouteAdded, netif.EvRouteDeleted:
+		// Other modules rewrite policy-table routes on every pass.
+		// Reconciling their route events would start another pass each time.
+		if event.TableID == unix.RT_TABLE_MAIN || event.TableID == unix.RT_TABLE_LOCAL {
+			module.Env.RequestReconcile(
+				fmt.Sprintf("route event in table %d on %s", event.TableID, event.Iface),
+			)
+		}
+	case netif.EvUnknown, netif.EvAddrAdded, netif.EvAddrDeleted,
+		netif.EvObservationStale, netif.EvObservationFailed, netif.EvUplinkReturned:
+	}
+}
+
+// verifyAfterLinkReturn requests DHCPv4 on down/up; other updates report up.
+func (module *Module) verifyAfterLinkReturn(event netif.Event) {
+	module.Lock()
+	wasDown := module.linkDown[event.Iface]
+	down := event.Kind == netif.EvLinkDown ||
+		(event.Kind == netif.EvResync && event.Snapshot != nil &&
+			event.Snapshot.IfIndex != 0 && !event.Snapshot.LinkUp)
+	resyncUp := event.Kind == netif.EvResync && event.Snapshot != nil && event.Snapshot.LinkUp
+	returned := event.Kind == netif.EvLinkUp && !event.SnapshotReplay && wasDown
+	if down {
+		module.linkDown[event.Iface] = true
+	} else if resyncUp || returned {
+		delete(module.linkDown, event.Iface)
+	}
+
+	module.Unlock()
+	if returned && module.Env.VerifyDHCPv4 != nil {
+		module.Env.VerifyDHCPv4.Notify(event.Iface)
+	}
 }
 
 func (module *Module) verifyBridgeLease(event netif.Event) {

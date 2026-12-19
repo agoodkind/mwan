@@ -53,15 +53,17 @@ const (
 // provider-selection tier.
 type WAN struct {
 	ifmgr.WANRef
-	Tier              uint8
-	TargetsV4         []netip.Addr
-	TargetsV6         []netip.Addr
-	HTTPURLs          []string
-	PingCount         int
-	SuccessThreshold  int
-	FailureThreshold  int
-	RecoveryThreshold int
-	CheckInterval     time.Duration
+
+	Tier               uint8
+	TargetsV4          []netip.Addr
+	TargetsV6          []netip.Addr
+	HTTPURLs           []string
+	RequiredInterfaces []string
+	PingCount          int
+	SuccessThreshold   int
+	FailureThreshold   int
+	RecoveryThreshold  int
+	CheckInterval      time.Duration
 }
 
 // targetsV4 and targetsV6 read nil and empty differently, unlike every other

@@ -101,6 +101,7 @@ type ProbeSettings struct {
 	TargetsV4            []netip.Addr
 	TargetsV6            []netip.Addr
 	HTTPURLs             []string
+	RequiredInterfaces   []string
 }
 
 // GroupSettings stores network values shared by all providers.
@@ -497,6 +498,10 @@ func probeItems(base string, probe *ProbeSettings) []Item {
 
 	for _, url := range probe.HTTPURLs {
 		items = append(items, Item{Path: base + "/http-urls", Value: url})
+	}
+
+	for _, iface := range probe.RequiredInterfaces {
+		items = append(items, Item{Path: base + "/required-interfaces", Value: iface})
 	}
 
 	return items
@@ -944,6 +949,12 @@ func validateProbe(name string, probe *ProbeSettings) error {
 			return invalid(
 				fmt.Sprintf("member %s health target %q is not an IPv6 address", name, target),
 			)
+		}
+	}
+
+	for _, iface := range probe.RequiredInterfaces {
+		if err := validateKey("member "+name+" health required interface", iface); err != nil {
+			return err
 		}
 	}
 

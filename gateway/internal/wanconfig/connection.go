@@ -17,7 +17,12 @@ func validateFirewall(g Gateway) error {
 		return invalid(fmt.Sprintf("firewall: %v", err))
 	}
 
-	return validateKey("management link", g.Firewall.ManagementInterface)
+	managementInterface := g.Firewall.ManagementInterface
+	if g.Firewall.HostBaseline != nil {
+		managementInterface = g.Firewall.HostBaseline.ManagementInterface
+	}
+
+	return validateKey("management link", managementInterface)
 }
 
 func validateConnections(connections []interfaceintent.Connection) (map[string]bool, error) {
