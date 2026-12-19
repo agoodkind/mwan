@@ -1,12 +1,11 @@
 [Unit]
 Description=MWAN ifmgr (interface manager) daemon for role %i
 Documentation=https://github.com/agoodkind/configs
-# The daemon writes provider .link files before udev handles device events.
+# Start after mwan-link-setup.service renders .link files and local filesystems
+# are mounted, and before systemd-networkd configures links.
 DefaultDependencies=no
-# local-fs.target waits for the /boot/efi device created by udev. This unit
-# starts after systemd-remount-fs.service. That service remounts / as writable.
-After=systemd-journald.socket systemd-remount-fs.service
-Before=systemd-udev-trigger.service systemd-networkd.service shutdown.target
+After=systemd-journald.socket local-fs.target mwan-link-setup.service
+Before=systemd-networkd.service shutdown.target
 # DefaultDependencies=no removes the usual shutdown ordering.
 Conflicts=shutdown.target
 
@@ -39,8 +38,6 @@ ProtectSystem=strict
 ProtectHome=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-# PrivateTmp would delay this unit until systemd-tmpfiles-setup.service, which
-# waits for local-fs.target and the /boot/efi device.
 
 # The WAN role changes promote_secondaries for DHCPv4 and configures kernel
 # router discovery for MWAN-owned IPv6 links.

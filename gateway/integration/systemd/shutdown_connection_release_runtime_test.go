@@ -81,7 +81,10 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 			}
 		})
 	}
-	t.Cleanup(func() { requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd") })
+	t.Cleanup(func() {
+		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd.socket")
+		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd")
+	})
 	testenv.SetRuntimeLoopback(t)
 	management := testenv.NewRuntimePeer(
 		t,

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,15 +134,17 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 	}
 	installStartupDaemonUnit(t, configPath)
 	t.Cleanup(func() {
+		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd.socket")
 		requireSystemdOutput(
 			t,
 			"systemctl",
 			"stop",
 			"mwan-ifmgr@wan.service",
+			"mwan-link-setup.service",
 			"systemd-networkd",
-			"systemd-networkd.socket",
 		)
 		for _, path := range []string{
+			"/etc/systemd/system/mwan-link-setup.service",
 			"/etc/systemd/system/mwan-ifmgr@.service",
 			"/etc/systemd/system/mwan-ifmgr@wan.service.d",
 			"/usr/local/bin/mwan",
@@ -159,6 +162,8 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 					t,
 					"journalctl",
 					"-u",
+					"mwan-link-setup",
+					"-u",
 					"mwan-ifmgr@wan",
 					"-u",
 					"systemd-networkd",
@@ -171,6 +176,7 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 	}()
 	writeNetworkdResolverFixture(t, networkDir, "")
 	// Render the files before any D-Bus activation of networkd.
+	startLinkSetupUnit(t, unitDir)
 	startOrderedDaemon(t, "start")
 	stateDirectory, err := os.Stat("/var/lib/mwan")
 	if err != nil {
@@ -379,6 +385,7 @@ func writeStartupNamingConnection(t *testing.T, directory, owner string, retaine
 func installStartupDaemonUnit(t *testing.T, configPath string) {
 	t.Helper()
 	for _, file := range []struct{ source, destination string }{
+		{"mwan-link-setup.service", "/etc/systemd/system/mwan-link-setup.service"},
 		{"mwan-ifmgr@.service", "/etc/systemd/system/mwan-ifmgr@.service"},
 		{"mwan-ifmgr-wan.conf", "/etc/systemd/system/mwan-ifmgr@wan.service.d/firewall.conf"},
 	} {
@@ -408,6 +415,70 @@ func installStartupDaemonUnit(t *testing.T, configPath string) {
 	requireSystemdOutput(t, "systemctl", "daemon-reload")
 }
 
+func parseSystemdProperties(output string) map[string]string {
+	properties := make(map[string]string)
+	for line := range strings.SplitSeq(output, "\n") {
+		key, value, found := strings.Cut(strings.TrimSpace(line), "=")
+		if !found {
+			continue
+		}
+
+		properties[key] = value
+	}
+
+	return properties
+}
+
+func startLinkSetupUnit(t *testing.T, unitDir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(
+		ctx,
+		"systemctl",
+		"start",
+		"mwan-link-setup.service",
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mwan-link-setup.service startup failed: %v: %s", err, output)
+	}
+
+	raw := requireSystemdOutput(
+		t,
+		"systemctl",
+		"show",
+		"mwan-link-setup.service",
+		"--property=ActiveState",
+		"--property=SubState",
+		"--property=Before",
+	)
+	properties := parseSystemdProperties(raw)
+	beforeUnits := strings.Fields(properties["Before"])
+	if properties["ActiveState"] != "active" ||
+		properties["SubState"] != "exited" ||
+		!slices.Contains(beforeUnits, "systemd-udev-trigger.service") ||
+		!slices.Contains(beforeUnits, "systemd-networkd.service") {
+		t.Fatalf("mwan-link-setup.service contract failed: %s", raw)
+	}
+
+	rendered := filepath.Join(unitDir, "20-enwebpass0.network")
+	if _, err := os.Stat(rendered); err != nil {
+		t.Fatalf("mwan-link-setup.service did not render %s: %v", rendered, err)
+	}
+
+	networkdState := requireSystemdOutput(
+		t,
+		"systemctl",
+		"show",
+		"systemd-networkd",
+		"--property=ActiveState",
+		"--value",
+	)
+	if strings.TrimSpace(networkdState) != "inactive" {
+		t.Fatalf("mwan-link-setup.service activated systemd-networkd: %s", networkdState)
+	}
+}
+
 func startOrderedDaemon(t *testing.T, operation string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
@@ -421,7 +492,8 @@ func startOrderedDaemon(t *testing.T, operation string) {
 	if err != nil {
 		t.Fatalf("ordered daemon startup failed: %v: %s", err, output)
 	}
-	state := requireSystemdOutput(
+
+	raw := requireSystemdOutput(
 		t,
 		"systemctl",
 		"show",
@@ -429,12 +501,20 @@ func startOrderedDaemon(t *testing.T, operation string) {
 		"--property=ActiveState",
 		"--property=NRestarts",
 		"--property=Type",
+		"--property=After",
 		"--property=Before",
 	)
-	if !strings.Contains(state, "ActiveState=active") || !strings.Contains(state, "NRestarts=0") ||
-		!strings.Contains(state, "Type=notify") ||
-		!strings.Contains(state, "systemd-networkd.service") {
-		t.Fatalf("production daemon startup contract failed: %s", state)
+	properties := parseSystemdProperties(raw)
+	afterUnits := strings.Fields(properties["After"])
+	beforeUnits := strings.Fields(properties["Before"])
+	if properties["ActiveState"] != "active" ||
+		properties["NRestarts"] != "0" ||
+		properties["Type"] != "notify" ||
+		!slices.Contains(afterUnits, "mwan-link-setup.service") ||
+		!slices.Contains(afterUnits, "ovs-vswitchd.service") ||
+		!slices.Contains(beforeUnits, "systemd-networkd.service") ||
+		slices.Contains(beforeUnits, "systemd-udev-trigger.service") {
+		t.Fatalf("production daemon startup contract failed: %s", raw)
 	}
 }
 

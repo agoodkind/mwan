@@ -72,7 +72,10 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	}
 	requireSystemdOutput(t, "systemctl", "start", "systemd-udevd")
 	requireSystemdOutput(t, "systemctl", "set-environment", "SYSTEMD_LOG_LEVEL=debug")
-	t.Cleanup(func() { requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd") })
+	t.Cleanup(func() {
+		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd.socket")
+		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd")
+	})
 	testenv.SetRuntimeLoopback(t)
 	management := testenv.NewRuntimePeer(
 		t,
@@ -369,8 +372,9 @@ func checkNetworkdNPTEdgeService(
 	}
 	installStartupDaemonUnit(t, configPath)
 	t.Cleanup(func() {
-		requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan")
+		requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan", "mwan-link-setup.service")
 		for _, path := range []string{
+			"/etc/systemd/system/mwan-link-setup.service",
 			"/etc/systemd/system/mwan-ifmgr@.service",
 			"/etc/systemd/system/mwan-ifmgr@wan.service.d",
 			"/usr/local/bin/mwan",

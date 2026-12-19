@@ -46,6 +46,13 @@ func ensureDebugNetworkd(t *testing.T) {
 		if output, err := systemdFixtureOutput(
 			"systemctl",
 			"stop",
+			"systemd-networkd.socket",
+		); err != nil {
+			t.Errorf("stop systemd-networkd.socket: %v: %s", err, output)
+		}
+		if output, err := systemdFixtureOutput(
+			"systemctl",
+			"stop",
 			"systemd-networkd.service",
 		); err != nil {
 			t.Errorf("restore systemd-networkd state: %v: %s", err, output)
