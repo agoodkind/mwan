@@ -22,16 +22,13 @@ import (
 
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
-	"goodkind.io/mwan/gateway/connectionid"
 	"goodkind.io/mwan/gateway/firewall"
 	"goodkind.io/mwan/gateway/internal/commandline/commandconfig"
 	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
 	"goodkind.io/mwan/gateway/internal/config"
 	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/linkboot"
 	"goodkind.io/mwan/gateway/internal/logging"
 	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/networkd"
 	"goodkind.io/mwan/gateway/internal/notify"
 	"goodkind.io/mwan/gateway/internal/ovsconfig"
 	"goodkind.io/mwan/gateway/internal/tracing"
@@ -627,109 +624,6 @@ func parseNetworkConfig(
 	}
 
 	return loaded, nil
-}
-
-func writeInterfaceConfig(
-	ctx context.Context,
-	log *slog.Logger,
-	loaded *networkjson.Config,
-) ([]networkjson.Rejection, error) {
-	if loaded == nil {
-		return nil, nil
-	}
-
-	tables := make(map[connectionid.ID]int, len(loaded.WAN))
-	for id, provider := range loaded.WAN {
-		tables[connectionid.ID(id)] = provider.TableID
-	}
-
-	preserveStatic := networkdNPTPreservation(loaded)
-	retiring, err := networkd.ObsoleteLinkFiles(
-		networkd.DefaultUnitDir,
-		loaded.Connections,
-		tables,
-		preserveStatic,
-	)
-	if err != nil {
-		log.ErrorContext(ctx, "ifmgr: obsolete networkd name inspection failed", "err", err)
-
-		return nil, fmt.Errorf("inspect obsolete networkd names: %w", err)
-	}
-
-	if err := linkboot.ValidateDir(
-		networkd.DefaultUnitDir,
-		loaded.Connections,
-		retiring...,
-	); err != nil {
-		log.ErrorContext(ctx, "ifmgr: owned link name validation failed", "err", err)
-
-		return nil, fmt.Errorf("validate owned link names: %w", err)
-	}
-
-	rejections, err := writeNetworkConfig(ctx, log, loaded, tables, preserveStatic)
-	if err != nil {
-		return rejections, err
-	}
-
-	if _, err := linkboot.WriteDir(networkd.DefaultUnitDir, loaded.Connections); err != nil {
-		log.ErrorContext(ctx, "ifmgr: owned link name write failed", "err", err)
-
-		return nil, fmt.Errorf("write owned link names: %w", err)
-	}
-
-	return rejections, nil
-}
-
-func writeNetworkConfig(
-	ctx context.Context,
-	log *slog.Logger,
-	loaded *networkjson.Config,
-	tables map[connectionid.ID]int,
-	preserveStatic map[connectionid.ID]bool,
-) ([]networkjson.Rejection, error) {
-	if loaded == nil {
-		return nil, nil
-	}
-
-	changed, err := networkd.WriteDir(
-		networkd.DefaultUnitDir,
-		loaded.Connections,
-		tables,
-		preserveStatic,
-	)
-	if err != nil {
-		log.ErrorContext(
-			ctx,
-			"ifmgr: writing networkd unit files failed",
-			"dir",
-			networkd.DefaultUnitDir,
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("write networkd unit files: %w", err)
-	}
-
-	log.InfoContext(
-		ctx,
-		"ifmgr: networkd unit files written",
-		"dir",
-		networkd.DefaultUnitDir,
-		"changed",
-		changed,
-	)
-	if len(changed) == 0 {
-		return loaded.Rejected, nil
-	}
-
-	warnRenamedLinks(ctx, log, changed, loaded.Connections)
-	if err := networkd.ReloadIfRunning(ctx); err != nil {
-		log.ErrorContext(ctx, "ifmgr: reloading systemd-networkd failed", "err", err)
-
-		return nil, fmt.Errorf("reload systemd-networkd: %w", err)
-	}
-
-	return loaded.Rejected, nil
 }
 
 func bootstrapWANFirewall(ctx context.Context, path string) error {
