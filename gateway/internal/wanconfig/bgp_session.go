@@ -26,6 +26,10 @@ func bgpSessionItems(base string, sessions []config.BGPSession) []Item {
 			items = append(items, Item{Path: path + "/family", Value: family.String()})
 		}
 
+		if session.BFD != nil {
+			items = append(items, bfdItems(path+"/bfd", *session.BFD)...)
+		}
+
 		if session.LocalAddress.IsValid() {
 			items = append(
 				items,
@@ -72,6 +76,32 @@ func bgpSessionItems(base string, sessions []config.BGPSession) []Item {
 		for _, rule := range session.Export {
 			items = append(items, bgpExportItems(path, rule, configured)...)
 		}
+	}
+
+	return items
+}
+
+func bfdItems(path string, bfd bgpsession.BFD) []Item {
+	items := []Item{{Path: path, Value: ""}}
+	if bfd.MinTxMillis != 0 {
+		items = append(
+			items,
+			Item{Path: path + "/min-tx-millis", Value: uintValue(uint64(bfd.MinTxMillis))},
+		)
+	}
+
+	if bfd.MinRxMillis != 0 {
+		items = append(
+			items,
+			Item{Path: path + "/min-rx-millis", Value: uintValue(uint64(bfd.MinRxMillis))},
+		)
+	}
+
+	if bfd.Multiplier != 0 {
+		items = append(
+			items,
+			Item{Path: path + "/multiplier", Value: uintValue(uint64(bfd.Multiplier))},
+		)
 	}
 
 	return items

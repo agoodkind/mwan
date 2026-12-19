@@ -46,6 +46,7 @@ func startTableWatch(
 		socket:       settings.OpenFlow.Socket,
 		timeout:      time.Duration(settings.OpenFlow.UpdateTimeoutMillis) * time.Millisecond,
 		translations: true,
+		bfd:          false,
 	}
 	started := make(chan *tableWatch, 1)
 	done := make(chan error, 1)
