@@ -113,7 +113,7 @@ RELEASE_TARGETS := \
 .PHONY: $(RELEASE_TARGETS)
 
 $(RELEASE_TARGETS):
-	$(BUILD) run --build --rm build make -f bootstrap.mk $@
+	$(BUILD) run --build --quiet-build --rm build make -f bootstrap.mk $@
 
 ################################################################################
 # Compose validation
