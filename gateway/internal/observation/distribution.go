@@ -121,7 +121,7 @@ func (executor *Executor) distribution(
 		return result
 	}
 
-	notify := make(chan struct{}, len(providers)+len(plan.Transit))
+	notify := make(chan struct{}, 1)
 	var captures []*ingressCapture
 	var transitCaptures []*ingressCapture
 	defer func() {
