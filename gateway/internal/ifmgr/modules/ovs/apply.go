@@ -88,7 +88,7 @@ type module struct {
 	monitor                 *switchMonitor
 	after                   func(time.Duration) <-chan time.Time
 	retryAfter              func(time.Duration) (<-chan time.Time, func())
-	listen                  func(monitorTarget, context.Context, func(*tableWatch), func(string)) error
+	listen                  listenFunc
 	pendingSnapshot         *portSnapshot
 	lastAppliedConfig       *ovsconfig.Config
 	lastAppliedOpenFlow     *reconcileRequest
@@ -533,6 +533,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 			clearSnapshot: m.clearPendingSnapshot,
 		},
 	)
+	appliedHealth := maps.Clone(req.snapshot.Health)
 
 	if req.monitor == nil {
 		settings := cloneOVSConfig(req.settings)
@@ -540,7 +541,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 			settings.Ports = cloneOVSPorts(req.restoredPorts)
 		}
 
-		err := m.setup(setupCtx, settings, req.snapshot.Health, plan.refreshTable0, alert)
+		err := m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
 		if isTimeoutOrSocketClose(err) && notifySlow != nil {
 			notifySlow()
 		}
@@ -550,12 +551,22 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		return plan.outcome(err, slowFired.Load())
 	}
 
-	return m.applyWithMonitor(setupCtx, req, previouslyApplied, plan, alert, notifySlow, &slowFired)
+	return m.applyWithMonitor(
+		setupCtx,
+		req,
+		appliedHealth,
+		previouslyApplied,
+		plan,
+		alert,
+		notifySlow,
+		&slowFired,
+	)
 }
 
 func (m *module) applyWithMonitor(
 	setupCtx context.Context,
 	req reconcileRequest,
+	appliedHealth map[string]wanstate.MemberHealth,
 	previouslyApplied bool,
 	plan refreshPlan,
 	alert slowAlert,
@@ -581,17 +592,17 @@ func (m *module) applyWithMonitor(
 		return failedApplyOutcome(err, false)
 	}
 
-	if watch != nil {
+	if watch != nil || monitor.target.bfd {
 		err = setupWithAlert(
 			setupCtx,
 			settings,
-			req.snapshot.Health,
+			appliedHealth,
 			plan.refreshTable0,
 			watch.install,
 			alert,
 		)
 	} else {
-		err = m.setup(setupCtx, settings, req.snapshot.Health, plan.refreshTable0, alert)
+		err = m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
 	}
 
 	if isTimeoutOrSocketClose(err) {
@@ -610,7 +621,7 @@ func (m *module) applyWithMonitor(
 		}
 	}
 
-	monitor.finish(generation, req.snapshot.Health, err == nil)
+	monitor.finish(generation, appliedHealth, err == nil)
 	plan = m.finalizeTunnelRefreshPlan(setupCtx, req.settings, plan, err)
 
 	return plan.outcome(err, slowFired.Load())
@@ -635,6 +646,7 @@ func (m *module) configureMonitor(
 			pollInterval: poll,
 			reconnectMax: reconnectMax,
 			translations: len(referencedMappings(settings.OpenFlow)) != 0,
+			bfd:          hasBFD(settings.Ports),
 		}
 	}
 

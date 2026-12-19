@@ -1,6 +1,7 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -10,6 +11,8 @@ import (
 )
 
 const defaultBGPPeerPort = 179
+
+var errBFDListener = errors.New("BGP sessions cannot share BFD listener ports")
 
 type bgpSessionWire struct {
 	Name                string          `json:"name"`
@@ -24,6 +27,7 @@ type bgpSessionWire struct {
 	Hold                *uint16         `json:"hold"`
 	ConnectRetry        *uint16         `json:"connect-retry"`
 	GracefulRestartTime *uint16         `json:"graceful-restart-time"`
+	BFD                 *bgpsession.BFD `json:"bfd"`
 	RouteMetric         *uint32         `json:"route-metric"`
 	Import              []bgpImportWire `json:"import"`
 	Export              []bgpExportWire `json:"export"`
@@ -41,6 +45,8 @@ func buildBGPSessions(label string, entry ifaceEntry) ([]config.BGPSession, erro
 
 	sessions := make([]config.BGPSession, 0, len(wires))
 
+	var bfdSession string
+
 	names := make(map[string]bool, len(wires))
 	for _, wire := range wires {
 		if wire.Name == "" {
@@ -49,6 +55,23 @@ func buildBGPSessions(label string, entry ifaceEntry) ([]config.BGPSession, erro
 
 		if names[wire.Name] {
 			return nil, fmt.Errorf("%s: bgp-session name %q is duplicated", label, wire.Name)
+		}
+
+		if wire.BFD != nil {
+			if bfdSession != "" {
+				slog.Error("BFD listener conflict", "interface", entry.Name, "err", errBFDListener)
+
+				return nil, fmt.Errorf(
+					"%s: %w on interface %q (%q and %q)",
+					label,
+					errBFDListener,
+					entry.Name,
+					bfdSession,
+					wire.Name,
+				)
+			}
+
+			bfdSession = wire.Name
 		}
 
 		names[wire.Name] = true
@@ -80,6 +103,7 @@ func buildBGPSession(label string, wire bgpSessionWire) (config.BGPSession, erro
 		HoldSeconds:            0,
 		ConnectRetrySeconds:    0,
 		GracefulRestartSeconds: 0,
+		BFD:                    wire.BFD,
 		Import:                 nil,
 		Export:                 nil,
 		Tables:                 nil,

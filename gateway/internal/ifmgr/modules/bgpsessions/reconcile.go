@@ -107,6 +107,7 @@ func (m *Module) reconcileSession(
 
 func (m *Module) stopLocked(ctx context.Context, log *slog.Logger, entry *managedSession) {
 	if !entry.running {
+		entry.session.CancelRetention()
 		return
 	}
 

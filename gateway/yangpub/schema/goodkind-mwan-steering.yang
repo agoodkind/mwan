@@ -55,6 +55,10 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-12 {
+    description "Enable BFD on WAN BGP sessions and OVS ports.";
+  }
+
   revision 2026-12-10 {
     description "Linux tunnels accept a protocol name and a list of options.";
   }
@@ -717,6 +721,16 @@ module goodkind-mwan-steering {
           type uint8 {
             range "1..max";
           }
+        }
+        container bfd {
+          presence "Enable Bidirectional Forwarding Detection (BFD) for this BGP peer.";
+          must "count(../../bgp-session/bfd) = 1" {
+            error-message "Only one BGP session per interface can bind the BFD listener ports.";
+          }
+          must "not(min-tx-millis > 4294967 or min-rx-millis > 4294967)" {
+            error-message "BGP BFD intervals must fit in 32 bits after conversion to microseconds.";
+          }
+          uses bfd-timers;
         }
         leaf keepalive {
           mandatory true;
@@ -1440,6 +1454,23 @@ module goodkind-mwan-steering {
     }
   }
 
+  grouping bfd-timers {
+    leaf min-tx-millis {
+      type uint32 { range "1..2147483647"; }
+      units "milliseconds";
+      description "Minimum interval between outgoing BFD control packets.";
+    }
+    leaf min-rx-millis {
+      type uint32 { range "1..2147483647"; }
+      units "milliseconds";
+      description "Minimum interval between incoming BFD control packets.";
+    }
+    leaf multiplier {
+      type uint8 { range "1..255"; }
+      description "BFD detection multiplier.";
+    }
+  }
+
   grouping ovs-actions {
     list action {
       key "id";
@@ -1559,6 +1590,7 @@ module goodkind-mwan-steering {
       list port {
         key "name";
         unique "ofport-request";
+        unique "bfd/connection";
         min-elements 1;
         must "name != ../bridge" {
           error-message "Port and bridge names must differ.";
@@ -1587,6 +1619,24 @@ module goodkind-mwan-steering {
             "mwan sets Interface.mtu_request and waits for Open vSwitch
              to report the requested MTU in Interface.mtu. If the port
              omits mtu, mwan clears Interface.mtu_request.";
+        }
+        container bfd {
+          presence "Enable Bidirectional Forwarding Detection (BFD) on this OVS port.";
+          must "../../openflow" {
+            error-message "OVS port BFD requires OpenFlow settings.";
+          }
+          description
+            "BFD monitors the path to the peer. Configure a WAN probe target
+             beyond that peer to detect upstream outages. When a timer or
+             the detection multiplier is absent, OVS uses its default.";
+          leaf connection {
+            type string { length "1..max"; }
+            mandatory true;
+            description
+              "Use the connection-id of a WAN with an enabled health probe,
+               or the WAN name when the interface omits connection-id.";
+          }
+          uses bfd-timers;
         }
         list options {
           key "name";
