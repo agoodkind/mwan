@@ -51,6 +51,7 @@ func TestCLIHelpEveryCommand(t *testing.T) {
 		"version",
 		"install",
 		"gateway-status",
+		"ovs-rule-status",
 	} {
 		if !strings.Contains(output, name) {
 			t.Errorf("root help omitted %s", name)
