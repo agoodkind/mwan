@@ -13,6 +13,7 @@ import (
 func debugSystemdFocusUnits() []string {
 	return []string{
 		"mwan-agent.service",
+		"mwan-link-setup.service",
 		"mwan-ifmgr@wan.service",
 		"systemd-networkd.service",
 		"cloudflared.service",

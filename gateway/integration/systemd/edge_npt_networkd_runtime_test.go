@@ -369,8 +369,9 @@ func checkNetworkdNPTEdgeService(
 	}
 	installStartupDaemonUnit(t, configPath)
 	t.Cleanup(func() {
-		requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan")
+		requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan", "mwan-link-setup.service")
 		for _, path := range []string{
+			"/etc/systemd/system/mwan-link-setup.service",
 			"/etc/systemd/system/mwan-ifmgr@.service",
 			"/etc/systemd/system/mwan-ifmgr@wan.service.d",
 			"/usr/local/bin/mwan",

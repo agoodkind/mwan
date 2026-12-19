@@ -108,7 +108,7 @@ func TestDebugSystemdPublicRuntime(t *testing.T) {
 			timingFound = timing.Duration == duration
 		}
 	}
-	if !timingFound || len(result.Focus) != 5 {
+	if !timingFound || len(result.Focus) != 6 {
 		t.Fatalf(
 			"timings=%+v focus=%+v expected duration=%s",
 			result.Timings,
