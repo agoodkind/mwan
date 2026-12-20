@@ -10,15 +10,18 @@ package protocol_test
 //	DHCP discovery -> acquire 198.51.100.102 -> verify old address is absent
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"net"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/vishvananda/netlink"
@@ -28,17 +31,14 @@ import (
 )
 
 const (
-	dhcpReconnectOriginalAddress = "198.51.100.101"
-	dhcpReconnectChangedAddress  = "198.51.100.102"
-	dhcpReconnectServerAddress   = "198.51.100.2"
-	dhcpReconnectVerifyWait      = 25 * time.Second
-	dhcpReconnectDiscoverWait    = 90 * time.Second
-	dhcpReconnectInFlightT1      = 20 * time.Second
-	dhcpReconnectLongT1          = 1800 * time.Second
-	dhcpReconnectLongT2          = 3000 * time.Second
-	dhcpReconnectNearT1          = 6 * time.Second
-	dhcpReconnectNearT2          = 10 * time.Second
-	dhcpReconnectT1Tolerance     = 2 * time.Second
+	dhcpReconnectOriginalAddress   = "198.51.100.101"
+	dhcpReconnectChangedAddress    = "198.51.100.102"
+	dhcpReconnectServerAddress     = "198.51.100.2"
+	dhcpReconnectVerifyWait        = 25 * time.Second
+	dhcpReconnectDiscoverWait      = 90 * time.Second
+	dhcpReconnectLongT1            = 30 * time.Minute
+	dhcpReconnectLongT2            = 50 * time.Minute
+	dhcpReconnectLongRestartWindow = 2 * time.Hour
 )
 
 type dhcpReconnectBehavior int32
@@ -67,22 +67,22 @@ type dhcpReconnectCapturedRequest struct {
 type dhcpReconnectRuntime struct {
 	behavior       atomic.Int32
 	mu             sync.Mutex
-	boundAt        time.Time
 	packets        []dhcpReconnectPacket
+	packetChanged  chan struct{}
 	requests       []dhcpReconnectCapturedRequest
 	requestChanged chan struct{}
 	daemon         *testenv.RuntimeDaemon
+	clock          *fakeClockClient
 	link           netlink.Link
 }
 
-func (r *dhcpReconnectRuntime) leaseBoundAt(t *testing.T) time.Time {
-	t.Helper()
+func (r *dhcpReconnectRuntime) packetNotifyChannel() <-chan struct{} {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.boundAt.IsZero() {
-		t.Fatal("The DHCP server did not record an initial lease ACK timestamp.")
+	if r.packetChanged == nil {
+		r.packetChanged = make(chan struct{})
 	}
-	return r.boundAt
+	return r.packetChanged
 }
 
 func (r *dhcpReconnectRuntime) snapshot() []dhcpReconnectPacket {
@@ -98,6 +98,7 @@ func (r *dhcpReconnectRuntime) answer(
 	t1 time.Duration,
 	t2 time.Duration,
 ) {
+	behavior := dhcpReconnectBehavior(r.behavior.Load())
 	now := time.Now()
 	requested := packet.RequestedIPAddress()
 	r.mu.Lock()
@@ -111,11 +112,14 @@ func (r *dhcpReconnectRuntime) answer(
 			At:        now,
 		},
 	)
+	if r.packetChanged != nil {
+		close(r.packetChanged)
+		r.packetChanged = make(chan struct{})
+	}
 	r.mu.Unlock()
 	if requested == nil {
 		requested = packet.ClientIPAddr
 	}
-	behavior := dhcpReconnectBehavior(r.behavior.Load())
 	if behavior == dhcpReconnectSilent {
 		return
 	}
@@ -145,11 +149,6 @@ func (r *dhcpReconnectRuntime) answer(
 		dhcpv4.WithOption(dhcpv4.OptRebindingTimeValue(t2)),
 	)
 	if err == nil {
-		if responseType == dhcpv4.MessageTypeAck {
-			r.mu.Lock()
-			r.boundAt = now
-			r.mu.Unlock()
-		}
 		_, _ = conn.WriteTo(reply.ToBytes(), peer)
 	}
 }
@@ -160,14 +159,27 @@ func startDHCPReconnectRuntime(
 	t1 time.Duration,
 ) *dhcpReconnectRuntime {
 	t.Helper()
-	return startDHCPReconnectRuntimeWithT2(t, gateway, t1, dhcpReconnectLongT2)
+	return startDHCPReconnectRuntimeWithOptions(t, gateway, t1, dhcpReconnectLongT2, false, 0)
 }
 
-func startDHCPReconnectRuntimeWithT2(
+func startDHCPFakeClockReconnectRuntime(
 	t *testing.T,
 	gateway netns.NsHandle,
 	t1 time.Duration,
 	t2 time.Duration,
+	restartWindow time.Duration,
+) *dhcpReconnectRuntime {
+	t.Helper()
+	return startDHCPReconnectRuntimeWithOptions(t, gateway, t1, t2, true, restartWindow)
+}
+
+func startDHCPReconnectRuntimeWithOptions(
+	t *testing.T,
+	gateway netns.NsHandle,
+	t1 time.Duration,
+	t2 time.Duration,
+	useFakeClock bool,
+	restartWindow time.Duration,
 ) *dhcpReconnectRuntime {
 	t.Helper()
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
@@ -210,7 +222,16 @@ func startDHCPReconnectRuntimeWithT2(
 	})
 	testenv.SetRuntimeNamespace(t, gateway)
 	configPath := prepareDHCPv4WAN(t, root, true, false)
-	reconnect.daemon = startDHCPRecoveryDaemon(t, root, configPath)
+	if useFakeClock {
+		reconnect.daemon, reconnect.clock = startDHCPFakeClockDaemon(
+			t,
+			root,
+			configPath,
+			restartWindow,
+		)
+	} else {
+		reconnect.daemon = startDHCPRecoveryDaemon(t, root, configPath)
+	}
 	t.Cleanup(func() { testenv.StopRuntimeDaemon(t, reconnect.daemon) })
 	testenv.WaitStaticRuntimeAddress(
 		t,
@@ -240,8 +261,9 @@ func (r *dhcpReconnectRuntime) flap(t *testing.T) time.Time {
 
 func (r *dhcpReconnectRuntime) requireVerification(t *testing.T, flappedAt time.Time) {
 	t.Helper()
-	deadline := flappedAt.Add(dhcpReconnectVerifyWait)
-	for time.Now().Before(deadline) {
+	deadline := time.After(dhcpReconnectVerifyWait)
+	for {
+		notify := r.packetNotifyChannel()
 		for _, packet := range r.snapshot() {
 			if packet.At.Before(flappedAt) || packet.Type != dhcpv4.MessageTypeRequest {
 				continue
@@ -253,12 +275,15 @@ func (r *dhcpReconnectRuntime) requireVerification(t *testing.T, flappedAt time.
 			}
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-notify:
+		case <-deadline:
+			t.Fatalf(
+				"The server did not receive a verification request after the interface returned. Daemon log: %s",
+				testenv.RuntimeLogTail(t, r.daemon, 30),
+			)
+		}
 	}
-	t.Fatalf(
-		"The server did not receive a verification request after the interface returned. Daemon log: %s",
-		testenv.RuntimeLogTail(t, r.daemon, 30),
-	)
 }
 
 func (r *dhcpReconnectRuntime) hasAddress(t *testing.T, cidr string) bool {
@@ -335,6 +360,13 @@ func TestOwnedDHCPv4ReconnectDiscoversUpstreamThatIgnoresRequest(t *testing.T) {
 
 func (r *dhcpReconnectRuntime) requireUnrelatedChangesIgnored(t *testing.T, mtu int) {
 	t.Helper()
+	if r.clock != nil {
+		r.clock.WaitForTimerAtLeast(
+			t,
+			r.clock.Now(t).Add(dhcpReconnectLongT1-5*time.Minute),
+			dhcpReconnectVerifyWait,
+		)
+	}
 	if _, err := netlink.LinkByName("unrelated0"); err != nil {
 		if err := netlink.LinkAdd(&netlink.Dummy{
 			LinkAttrs: netlink.LinkAttrs{Name: "unrelated0"},
@@ -343,6 +375,7 @@ func (r *dhcpReconnectRuntime) requireUnrelatedChangesIgnored(t *testing.T, mtu 
 		}
 	}
 	before := len(r.snapshot())
+	beforeLog := len(testenv.RuntimeDaemonLog(t, r.daemon))
 	for _, name := range []string{"unrelated0", "enmwanbr0"} {
 		link, err := netlink.LinkByName(name)
 		if err != nil {
@@ -358,13 +391,60 @@ func (r *dhcpReconnectRuntime) requireUnrelatedChangesIgnored(t *testing.T, mtu 
 	if err := netlink.LinkSetMTU(r.link, mtu); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Second)
-	if count := len(r.snapshot()) - before; count != 0 {
+	r.waitForLinkEventReconciled(t, beforeLog, "link event on enatt0")
+	if packets := r.snapshot()[before:]; len(packets) != 0 {
 		t.Fatalf(
-			"Changes to unrelated interfaces and the interface MTU caused the client to send %d DHCP packets. Daemon log: %s",
-			count,
+			"Changes to unrelated interfaces and the interface MTU caused the client to send %d DHCP packets: %+v. Daemon log: %s",
+			len(packets),
+			packets,
 			testenv.RuntimeLogTail(t, r.daemon, 30),
 		)
+	}
+}
+
+func (r *dhcpReconnectRuntime) waitForLinkEventReconciled(
+	t *testing.T,
+	beforeLog int,
+	reason string,
+) {
+	t.Helper()
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("create daemon log watcher: %v", err)
+	}
+	defer func() { _ = watcher.Close() }()
+	if err := watcher.Add(r.daemon.LogPath); err != nil {
+		t.Fatalf("watch daemon log %s: %v", r.daemon.LogPath, err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), dhcpReconnectVerifyWait)
+	defer cancel()
+
+	needle := `"reason":"` + reason + `"`
+	for {
+		logText := testenv.RuntimeDaemonLog(t, r.daemon)
+		if len(logText) > beforeLog {
+			delta := logText[beforeLog:]
+			if idx := strings.Index(delta, needle); idx >= 0 {
+				afterEvent := delta[idx+len(needle):]
+				if strings.Contains(afterEvent, `"module":"addresses"`) {
+					return
+				}
+			}
+		}
+		testenv.AssertRuntimeDaemonRunning(t, r.daemon)
+		select {
+		case <-watcher.Events:
+		case err := <-watcher.Errors:
+			t.Fatalf("watch daemon log %s: %v", r.daemon.LogPath, err)
+		case <-waitCtx.Done():
+			t.Fatalf(
+				"The daemon did not finish reconciling %q within %s. Daemon log: %s",
+				reason,
+				dhcpReconnectVerifyWait,
+				testenv.RuntimeLogTail(t, r.daemon, 30),
+			)
+		}
 	}
 }
 
@@ -372,10 +452,21 @@ func TestOwnedDHCPv4ReconnectDuringRenewalVerifiesWithoutStaleRepeat(t *testing.
 	if !dhcpAcquireBackoffIsolated(t) {
 		return
 	}
-	reconnect := startDHCPReconnectRuntime(t, dhcpReconnectGateway(t), dhcpReconnectInFlightT1)
+	reconnect := startDHCPFakeClockReconnectRuntime(
+		t,
+		dhcpReconnectGateway(t),
+		dhcpReconnectLongT1,
+		dhcpReconnectLongT2,
+		dhcpReconnectLongRestartWindow,
+	)
+	reconnect.clock.WaitForTimer(t, dhcpReconnectVerifyWait)
+	t1Deadline := reconnect.clock.Now(t).Add(dhcpReconnectLongT1)
 	reconnect.behavior.Store(int32(dhcpReconnectSilent))
-	renewalDeadline := time.Now().Add(dhcpReconnectInFlightT1 + dhcpReconnectT1Tolerance)
+	reconnect.clock.Set(t, t1Deadline)
+
+	renewalDeadline := time.After(dhcpReconnectVerifyWait)
 	for {
+		notify := reconnect.packetNotifyChannel()
 		renewing := false
 		for _, packet := range reconnect.snapshot() {
 			renewing = renewing ||
@@ -384,17 +475,31 @@ func TestOwnedDHCPv4ReconnectDuringRenewalVerifiesWithoutStaleRepeat(t *testing.
 		if renewing {
 			break
 		}
-		if !time.Now().Before(renewalDeadline) {
+		select {
+		case <-notify:
+		case <-renewalDeadline:
 			t.Fatalf(
 				"The T1 renewal request did not arrive within %s. Daemon log: %s",
-				dhcpReconnectInFlightT1+dhcpReconnectT1Tolerance,
+				dhcpReconnectVerifyWait,
 				testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 			)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
+
+	flappedAt := time.Now()
+	beforeDownLog := len(testenv.RuntimeDaemonLog(t, reconnect.daemon))
+	if err := netlink.LinkSetDown(reconnect.link); err != nil {
+		t.Fatal(err)
+	}
+	reconnect.waitForLinkEventReconciled(t, beforeDownLog, "link event on enatt0")
+	beforeUpLog := len(testenv.RuntimeDaemonLog(t, reconnect.daemon))
+	if err := netlink.LinkSetUp(reconnect.link); err != nil {
+		t.Fatal(err)
+	}
+	reconnect.waitForLinkEventReconciled(t, beforeUpLog, "link event on enatt0")
 	reconnect.behavior.Store(int32(dhcpReconnectAnswerOriginal))
-	reconnect.requireVerification(t, reconnect.flap(t))
+	reconnect.clock.Advance(t, 3*time.Second)
+	reconnect.requireVerification(t, flappedAt)
 	reconnect.requireUnrelatedChangesIgnored(t, 1400)
 }
 
@@ -402,11 +507,12 @@ func TestOwnedDHCPv4ReconnectBeforeT1SilentServerKeepsLeaseT1AndT2(t *testing.T)
 	if !dhcpAcquireBackoffIsolated(t) {
 		return
 	}
-	reconnect := startDHCPReconnectRuntimeWithT2(
+	reconnect := startDHCPFakeClockReconnectRuntime(
 		t,
 		dhcpReconnectGateway(t),
-		dhcpReconnectNearT1,
-		dhcpReconnectNearT2,
+		dhcpReconnectLongT1,
+		dhcpReconnectLongT2,
+		dhcpReconnectLongRestartWindow,
 	)
 	updates := make(chan netlink.AddrUpdate, 16)
 	done := make(chan struct{})
@@ -419,85 +525,95 @@ func TestOwnedDHCPv4ReconnectBeforeT1SilentServerKeepsLeaseT1AndT2(t *testing.T)
 		}
 	}()
 
-	boundAt := reconnect.leaseBoundAt(t)
+	reconnect.clock.WaitForTimer(t, dhcpReconnectVerifyWait)
+	boundNow := reconnect.clock.Now(t)
+	t1Deadline := boundNow.Add(dhcpReconnectLongT1)
+	t2Deadline := boundNow.Add(dhcpReconnectLongT2)
+
 	reconnect.behavior.Store(int32(dhcpReconnectSilent))
 	reconnect.requireVerification(t, reconnect.flap(t))
-	deadline := time.After(time.Until(boundAt.Add(dhcpReconnectNearT2 + dhcpReconnectT1Tolerance)))
-	for {
-		if !reconnect.hasAddress(t, dhcpReconnectOriginalAddress+"/24") {
-			t.Fatalf(
-				"DHCP address disappeared before rebinding: %s",
-				testenv.RuntimeLogTail(t, reconnect.daemon, 30),
-			)
-		}
-		if _, found := reconnect.firstRequestTo(net.IPv4bcast); found {
-			break
-		}
-		select {
-		case update, open := <-updates:
-			if !open {
-				t.Fatal("address subscription closed before rebinding")
-			}
-			if !update.NewAddr && update.LinkIndex == reconnect.link.Attrs().Index &&
-				update.LinkAddress.IP.Equal(net.ParseIP(dhcpReconnectOriginalAddress)) {
-				t.Fatal("DHCP address was removed before rebinding")
-			}
-		case <-reconnect.requestChanged:
-		case <-deadline:
-			t.Fatalf(
-				"DHCP rebinding packet did not arrive: %s",
-				testenv.RuntimeLogTail(t, reconnect.daemon, 30),
-			)
-		}
+
+	if request, found := reconnect.firstRequestTo(net.ParseIP(dhcpReconnectServerAddress)); found {
+		t.Fatalf("Unicast renewal request arrived before T1: %+v", request)
 	}
-	reconnect.requireTimedRenewal(t, boundAt, dhcpReconnectNearT1)
-	rebinding, found := reconnect.firstRequestTo(net.IPv4bcast)
-	if !found {
+	if request, found := reconnect.firstRequestTo(net.IPv4bcast); found {
+		t.Fatalf("Broadcast rebinding request arrived before T1: %+v", request)
+	}
+	if !reconnect.hasAddress(t, dhcpReconnectOriginalAddress+"/24") {
 		t.Fatalf(
-			"T2 rebinding request did not arrive %s after lease binding; daemon log: %s",
-			dhcpReconnectNearT2,
+			"DHCP address disappeared before T1: %s",
 			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 		)
 	}
+
+	reconnect.clock.Set(t, t1Deadline)
+	renewal := reconnect.waitLeaseRequestTo(
+		t,
+		net.ParseIP(dhcpReconnectServerAddress),
+		updates,
+	)
+	if !renewal.Client.Equal(net.ParseIP(dhcpReconnectOriginalAddress)) {
+		t.Fatalf("renewal ciaddr = %s, want %s", renewal.Client, dhcpReconnectOriginalAddress)
+	}
+	if request, found := reconnect.firstRequestTo(net.IPv4bcast); found {
+		t.Fatalf("Broadcast rebinding request arrived before T2: %+v", request)
+	}
+	if !reconnect.hasAddress(t, dhcpReconnectOriginalAddress+"/24") {
+		t.Fatalf(
+			"DHCP address disappeared before T2: %s",
+			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
+		)
+	}
+
+	reconnect.clock.Set(t, t2Deadline)
+	rebinding := reconnect.waitLeaseRequestTo(t, net.IPv4bcast, updates)
 	if !rebinding.Client.Equal(net.ParseIP(dhcpReconnectOriginalAddress)) {
 		t.Fatalf("rebinding ciaddr = %s, want %s", rebinding.Client, dhcpReconnectOriginalAddress)
 	}
-	if elapsed := rebinding.At.Sub(
-		boundAt,
-	); elapsed < dhcpReconnectNearT2-dhcpReconnectT1Tolerance ||
-		elapsed > dhcpReconnectNearT2+dhcpReconnectT1Tolerance {
+	if !reconnect.hasAddress(t, dhcpReconnectOriginalAddress+"/24") {
 		t.Fatalf(
-			"The T2 rebinding request arrived %s after the lease was bound; expected %s.",
-			elapsed,
-			dhcpReconnectNearT2,
+			"DHCP address disappeared during rebinding: %s",
+			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 		)
 	}
 }
 
-func (r *dhcpReconnectRuntime) requireTimedRenewal(
+func (r *dhcpReconnectRuntime) waitLeaseRequestTo(
 	t *testing.T,
-	boundAt time.Time,
-	t1 time.Duration,
-) {
+	destination net.IP,
+	updates <-chan netlink.AddrUpdate,
+) dhcpReconnectCapturedRequest {
 	t.Helper()
-	renewal, found := r.firstRequestTo(net.ParseIP(dhcpReconnectServerAddress))
-	if !found {
-		t.Fatalf(
-			"The T1 renewal request did not arrive within %s. Daemon log: %s",
-			t1+dhcpReconnectT1Tolerance,
-			testenv.RuntimeLogTail(t, r.daemon, 30),
-		)
-	}
-	if !renewal.Client.Equal(net.ParseIP(dhcpReconnectOriginalAddress)) {
-		t.Fatalf("renewal ciaddr = %s, want %s", renewal.Client, dhcpReconnectOriginalAddress)
-	}
-	if elapsed := renewal.At.Sub(boundAt); elapsed < t1-dhcpReconnectT1Tolerance ||
-		elapsed > t1+dhcpReconnectT1Tolerance {
-		t.Fatalf(
-			"The T1 renewal request arrived %s after the lease was bound; expected %s.",
-			elapsed,
-			t1,
-		)
+	deadline := time.After(dhcpReconnectVerifyWait)
+	for {
+		if !r.hasAddress(t, dhcpReconnectOriginalAddress+"/24") {
+			t.Fatalf(
+				"DHCP address disappeared while waiting for request to %s: %s",
+				destination,
+				testenv.RuntimeLogTail(t, r.daemon, 30),
+			)
+		}
+		if request, found := r.firstRequestTo(destination); found {
+			return request
+		}
+		select {
+		case update, open := <-updates:
+			if !open {
+				t.Fatal("Address subscription closed while waiting for DHCP request.")
+			}
+			if !update.NewAddr && update.LinkIndex == r.link.Attrs().Index &&
+				update.LinkAddress.IP.Equal(net.ParseIP(dhcpReconnectOriginalAddress)) {
+				t.Fatalf("DHCP address was removed while waiting for request to %s.", destination)
+			}
+		case <-r.requestChanged:
+		case <-deadline:
+			t.Fatalf(
+				"DHCP request to %s did not arrive within %s: %s",
+				destination,
+				dhcpReconnectVerifyWait,
+				testenv.RuntimeLogTail(t, r.daemon, 30),
+			)
+		}
 	}
 }
 
