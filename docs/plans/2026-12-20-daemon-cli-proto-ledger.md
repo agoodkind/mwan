@@ -37,6 +37,7 @@
 ## Operator Decisions Captured During Execution
 
 - Single pull request (not a stack) opened on `agoodkind/mwan` after all verification gates pass.
+- Include the tables of changes from the plan and a before/after repository file tree in the pull request description.
 - Document explicitly that operators must configure BFD and BGP Graceful Restart on internal BGP peers (`docs/architecture.md`, `install/README.md`, `docs/downstream.md`, `docs/mwan.md`, `daemon/internal/config/config.go`, `daemon/internal/bgp/forwarding.go`).
 - Recommend `make build` instead of `make build-check` in docs and root `Makefile` (`README.md`, `Makefile` updated in `e9223821`).
 - Keep the three currently running subagents active to completion; use `Gemini Helium (Medium)` for all subsequent bounded subagents (starting with Lint Slice 3).
