@@ -1,12 +1,14 @@
 # MWAN Architecture
 
-This document defines the module layout, daemon startup sequence, forwarding readiness contract, gRPC boundary, and Open vSwitch (OVS) execution pipeline for `mwan`.
+This document explains the module layout, daemon startup sequence, forwarding status contract, gRPC boundary, and Open vSwitch (OVS) execution pipeline for `mwan`.
 
 ## Repository layout
 
 The repository splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
 
-| Directory | Go module | Purpose |
+Repository modules:
+
+| Directory | Go module | Role |
 | --- | --- | --- |
 | `proto/` | `goodkind.io/mwan/proto` | Defines the `mwan.v1.MwanDaemon` Protobuf service in `proto/mwan/v1/mwan.proto` and generates Go gRPC stubs with `buf`. |
 | `install/` | `goodkind.io/mwan/install` | Embeds static systemd units, sysctl settings, and sysrepo NACM policy with zero external dependencies for OpenTofu and integration tests. |
@@ -38,13 +40,13 @@ flowchart TD
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module.
 4. `daemon/internal/runtime` constructs the `controller.Controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory.
 5. `daemon/internal/runtime` starts the optional `wanconfig` sysrepo publisher when `[wanconfig] publish = true` is set, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
-6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. The speaker peers with internal routers and waits for forwarding readiness before advertising default routes.
+6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. The speaker peers with internal routers and waits for forwarding status before advertising default routes.
 7. `daemon/internal/runtime` starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener, serving live snapshots from `wanstate.Store` and forwarding status from the controller.
 8. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
 
-## Forwarding readiness and internal BGP gating
+## Forwarding status and internal BGP gating
 
-Per-family forwarding readiness stays in process inside `mwan-daemon` through `daemon/internal/forwarding`.
+Per-family forwarding status stays in process inside `mwan-daemon` through `daemon/internal/forwarding`.
 
 `forwarding.FamilyStatus` pairs an IPv4 `forwarding.Status` and an IPv6 `forwarding.Status`. Each family has one of three states:
 
@@ -58,24 +60,26 @@ When the GoBGP speaker starts with forwarding gating enabled, it skips `StartBgp
 
 ### Operator requirements for internal BGP peers
 
-Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one process, operators must configure **BGP Graceful Restart (RFC 4724)** and **BFD** on internal BGP peers:
+Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one process, operators must configure BGP Graceful Restart (RFC 4724) and BFD on internal BGP peers:
 
-- **Clean restarts and upgrades:** During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is enabled (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
-- **Process crashes and host outages:** Because there is no separate surviving BGP daemon to send an explicit withdrawal after a sudden process crash or host freeze, internal peers rely on BFD (for millisecond path-loss detection) or BGP Graceful Restart / hold timers to fail over promptly.
+- During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is enabled (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
+- Because a separate BGP daemon does not run to send an explicit withdrawal after a sudden process crash or host freeze, internal peers rely on BFD for millisecond path-loss detection or on BGP Graceful Restart and hold timers to fail over promptly.
 
 ## gRPC boundary between daemon and CLI
 
-`mwan-cli` contains zero Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).
+`mwan-cli` does not link Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).
 
-The `mwan.v1.MwanDaemon` service in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs:
+The `mwan.v1.MwanDaemon` service in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs.
 
-| RPC | Purpose |
+Service RPCs:
+
+| RPC | Behavior |
 | --- | --- |
 | `GetStatus` | Returns gateway role, dataplane mode, forwarding state, external provider status, BGP status, and health summary. |
 | `GetForwardingStatus` | Returns current IPv4 and IPv6 `ForwardingState` values (`UNKNOWN`, `UP`, `DOWN`). |
-| `GetHealth` | Returns per-family health booleans, external provider link and reachability states, failed systemd units, and BGP summary. |
+| `GetHealth` | Returns per-family health booleans, external provider link and status checks, failed systemd units, and BGP summary. |
 | `GetBGPStatus` | Returns announcement state per address family and per-peer session status. |
-| `AnnounceRoutes` | Clears manual withdrawal and resumes BGP default route announcements when forwarding readiness allows. |
+| `AnnounceRoutes` | Clears manual withdrawal and resumes BGP default route announcements when forwarding status allows. |
 | `WithdrawRoutes` | Withdraws BGP default routes and records manual withdrawal state. |
 | `GetOVSRules` | Returns OVS bridge configuration and per-rule packet and hardware offload counters. |
 | `Ping` | Runs a ping probe from the gateway host, optionally bound to one interface. |

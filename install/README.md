@@ -1,10 +1,14 @@
 # MWAN Host Provisioning
 
-This directory stores the static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. It also exposes the `goodkind.io/mwan/install` Go package, which embeds those files with zero external dependencies for automated installers, OpenTofu providers, and systemd integration tests.
+This directory stores the static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. The `goodkind.io/mwan/install` Go package embeds those files without external dependencies for OpenTofu providers and systemd integration tests.
 
 ## Embedded assets
 
-| File | Host destination | Purpose |
+The table maps each embedded asset to its host destination and role.
+
+Embedded host assets:
+
+| File | Host destination | Role |
 | --- | --- | --- |
 | `mwan-daemon.service` | `/etc/systemd/system/mwan-daemon.service` | Runs `/usr/local/bin/mwan-daemon run` as the unified gateway daemon. |
 | `mwan-link-setup.service` | `/etc/systemd/system/mwan-link-setup.service` | Runs `/usr/local/bin/mwan-daemon link-setup` during early boot before `systemd-udev-trigger.service` and `systemd-networkd.service`. |
@@ -77,10 +81,10 @@ Check `systemctl status mwan-daemon.service` and `journalctl -u mwan-daemon.serv
 
 ### 6. Configure BFD and BGP Graceful Restart on internal peers
 
-Because `mwan-daemon` embeds the internal GoBGP speaker in the same process as the interface controller, operators must configure **BGP Graceful Restart (RFC 4724)** and **BFD** on every internal BGP peer:
+Because `mwan-daemon` embeds the internal GoBGP speaker in the same process as the interface controller, operators must configure BGP Graceful Restart (RFC 4724) and BFD on every internal BGP peer:
 
 - BGP Graceful Restart keeps announced default routes active on internal peers while `mwan-daemon` restarts cleanly for upgrades or configuration changes.
-- BFD detects gateway crashes or host freezes in milliseconds without relying on a separate surviving BGP daemon.
+- BFD detects gateway crashes or host freezes in milliseconds without relying on a separate BGP daemon.
 
 ## Declarative provisioning with OpenTofu
 
