@@ -1,9 +1,11 @@
-// Package release resolves MWAN archive URLs and checksums from release assets.
+// Package release resolves MWAN archive URLs and checksums from release
+// assets.
 package release
 
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,12 +21,12 @@ const (
 	DefaultBaseURL = "https://github.com/" + Repository + "/releases/download"
 	// ChecksumsAsset contains archive SHA-256 values in sha256sum format.
 	ChecksumsAsset = "checksums.txt"
-	// ArchiveMember identifies the executable inside an MWAN archive.
-	ArchiveMember = "mwan"
+	// ArchiveMember identifies the executable inside an MWAN daemon archive.
+	ArchiveMember = "mwan-daemon"
 
-	// MwanAssetPattern substitutes the architecture into the gateway archive name.
-	MwanAssetPattern = "mwan_linux_%s.tar.gz"
-	// StackAssetPattern substitutes the architecture into the stack archive name.
+	// MwanAssetPattern formats the daemon archive name for an architecture.
+	MwanAssetPattern = "mwan-daemon_linux_%s.tar.gz"
+	// StackAssetPattern formats the stack archive name for an architecture.
 	StackAssetPattern = "wanconfig-stack_linux_%s.tar.gz"
 
 	// ArchitectureAMD64 selects x86-64 release assets.
@@ -37,36 +39,76 @@ const (
 	maxChecksumsSize = 1 << 20
 )
 
+var (
+	errInvalidReleaseTag     = errors.New("release tag does not end in -<commit>")
+	errMissingChecksumEntry  = errors.New("checksums manifest missing archive entry")
+	errUnexpectedHTTPStatus  = errors.New("unexpected HTTP status")
+	errMalformedChecksumLine = errors.New("malformed checksum line")
+	errInvalidSHA256Hash     = errors.New("invalid SHA-256 hash")
+)
+
 // Asset pairs an archive URL with its SHA-256 value from the release manifest.
 type Asset struct {
 	URL    string
 	SHA256 string
 }
 
-// Architecture groups the gateway and stack archives for one target.
+// Architecture groups the daemon and stack archives for one target.
 type Architecture struct {
 	Mwan  Asset
 	Stack Asset
 }
 
-// Architectures returns the targets required by Resolve.
+// Architectures lists the CPU architectures required in a release manifest.
+//
+// Resolve verifies that every returned architecture has both daemon and stack
+// archives in ChecksumsAsset. Callers receive a newly allocated slice.
+//
+// Example:
+//
+//	targets := release.Architectures()
+//	fmt.Println(targets) // [amd64 arm64]
 func Architectures() []string {
 	return []string{ArchitectureAMD64, ArchitectureARM64}
 }
 
-// CommitOf returns the final hyphen-separated field of a release tag.
-// It rejects a missing or empty suffix but does not validate the commit format.
+// CommitOf extracts the commit suffix from a release tag.
+//
+// CommitOf splits on the final hyphen and returns the trailing field without
+// validating its hexadecimal format. It logs a warning and returns an error
+// wrapping errInvalidReleaseTag when tag lacks a trailing field.
+//
+// Example:
+//
+//	commit, err := release.CommitOf("202610050808-b7-b5778cd")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(commit) // b5778cd
 func CommitOf(tag string) (string, error) {
 	index := strings.LastIndex(tag, "-")
 	if index < 0 || index == len(tag)-1 {
-		return "", fmt.Errorf("release tag %q does not end in -<commit>", tag)
+		slog.Warn("release tag missing commit suffix", "tag", tag)
+
+		return "", fmt.Errorf("release tag %q: %w", tag, errInvalidReleaseTag)
 	}
 
 	return tag[index+1:], nil
 }
 
-// Resolve requires gateway and stack entries for every supported architecture.
-// It downloads the checksum manifest but does not download the archives.
+// Resolve fetches the release checksum manifest and returns archive entries.
+//
+// Resolve downloads ChecksumsAsset from baseURL for version and verifies that
+// both daemon and stack archives exist for every architecture returned by
+// Architectures. It does not download the archives themselves.
+//
+// Example:
+//
+//	archs, err := release.Resolve(ctx, client, release.DefaultBaseURL, tag)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(archs[release.ArchitectureAMD64].Mwan.URL)
 func Resolve(
 	ctx context.Context,
 	client *http.Client,
@@ -76,6 +118,7 @@ func Resolve(
 	checksumsURL, err := url.JoinPath(baseURL, url.PathEscape(version), ChecksumsAsset)
 	if err != nil {
 		slog.ErrorContext(ctx, "build of the checksums URL failed", "base", baseURL, "err", err)
+
 		return nil, fmt.Errorf("build the URL of %s: %w", ChecksumsAsset, err)
 	}
 
@@ -121,16 +164,18 @@ func resolveAsset(
 	hash, found := checksums[name]
 	if !found {
 		return Asset{}, fmt.Errorf(
-			"%s of release %s has no entry for %s",
+			"%s of release %s for %s: %w",
 			ChecksumsAsset,
 			version,
 			name,
+			errMissingChecksumEntry,
 		)
 	}
 
 	assetURL, err := url.JoinPath(baseURL, url.PathEscape(version), url.PathEscape(name))
 	if err != nil {
 		slog.Error("build of the asset URL failed", "base", baseURL, "asset", name, "err", err)
+
 		return Asset{}, fmt.Errorf("build the URL of %s: %w", name, err)
 	}
 
@@ -172,7 +217,12 @@ func fetchChecksums(
 
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP status %d", checksumsURL, response.StatusCode)
+		return nil, fmt.Errorf(
+			"download %s (HTTP %d): %w",
+			checksumsURL,
+			response.StatusCode,
+			errUnexpectedHTTPStatus,
+		)
 	}
 
 	return parseChecksums(io.LimitReader(response.Body, maxChecksumsSize))
@@ -191,12 +241,12 @@ func parseChecksums(reader io.Reader) (map[string]string, error) {
 
 		fields := strings.Fields(line)
 		if len(fields) != checksumFields {
-			return nil, fmt.Errorf("malformed checksum line %q", line)
+			return nil, fmt.Errorf("checksum line %q: %w", line, errMalformedChecksumLine)
 		}
 
 		hash := strings.ToLower(fields[0])
 		if len(hash) != sha256HexLength || strings.Trim(hash, "0123456789abcdef") != "" {
-			return nil, fmt.Errorf("checksum line %q has no SHA-256 hash", line)
+			return nil, fmt.Errorf("checksum line %q: %w", line, errInvalidSHA256Hash)
 		}
 
 		checksums[strings.TrimPrefix(fields[1], "*")] = hash
@@ -204,6 +254,7 @@ func parseChecksums(reader io.Reader) (map[string]string, error) {
 
 	if err := scanner.Err(); err != nil {
 		slog.Error("read of the checksums failed", "err", err)
+
 		return nil, fmt.Errorf("read the checksums: %w", err)
 	}
 

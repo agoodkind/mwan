@@ -1,4 +1,4 @@
-name: Build gateway archives
+name: Build daemon archives
 
 on:
   workflow_call:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   compile:
-    name: Compile and package gateway
+    name: Compile and package daemon
     runs-on: ${{ inputs.runner }}
     env:
       COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
@@ -23,45 +23,45 @@ jobs:
       RELEASE_PLATFORMS: linux/${{ inputs.arch }}
     defaults:
       run:
-        working-directory: gateway
+        working-directory: daemon
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
       - name: Resolve release image targets
-        run: docker compose build --print release stack-build > "$RUNNER_TEMP/gateway-release.json"
+        run: docker compose build --print release stack-build > "$RUNNER_TEMP/daemon-release.json"
       - name: Build and cache release images
         id: images
         uses: docker/bake-action@v7
         with:
           source: .
-          files: ${{ runner.temp }}/gateway-release.json
+          files: ${{ runner.temp }}/daemon-release.json
           targets: |
             release
             stack-build
           load: true
           set: |
-            release.cache-from=type=gha,scope=mwan-gateway-release-${{ inputs.arch }}
-            release.cache-from+=type=gha,scope=mwan-gateway-builder-${{ inputs.arch }}
-            release.cache-to=type=gha,scope=mwan-gateway-release-${{ inputs.arch }},mode=max
-            stack-build.cache-from=type=gha,scope=mwan-gateway-stack-build-${{ inputs.arch }}
-            stack-build.cache-to=type=gha,scope=mwan-gateway-stack-build-${{ inputs.arch }},mode=min
+            release.cache-from=type=gha,scope=mwan-daemon-release-${{ inputs.arch }}
+            release.cache-from+=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+            release.cache-to=type=gha,scope=mwan-daemon-release-${{ inputs.arch }},mode=max
+            stack-build.cache-from=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }}
+            stack-build.cache-to=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }},mode=min
       - name: Set CI release tag
         run: echo "RELEASE_TAG=ci-${GITHUB_RUN_ID}-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Build WANCONFIG stack archive
         run: docker compose run --pull never --rm stack-build
-      - name: Cache compiled gateway packages
+      - name: Cache compiled daemon packages
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/gateway-go-build
-          key: gateway-go-build-${{ inputs.arch }}-${{ fromJSON(steps.images.outputs.metadata).release['containerimage.config.digest'] }}-${{ hashFiles('gateway/go.sum') }}
-      - name: Compile gateway
+          path: ${{ runner.temp }}/daemon-go-build
+          key: daemon-go-build-${{ inputs.arch }}-${{ fromJSON(steps.images.outputs.metadata).release['containerimage.config.digest'] }}-${{ hashFiles('daemon/go.sum', 'proto/go.sum', 'install/go.mod') }}
+      - name: Compile daemon
         env:
           RELEASE_STAGE: compile
-        run: docker compose run --pull never --rm --volume "$RUNNER_TEMP/gateway-go-build:/root/.cache/go-build" release
+        run: docker compose run --pull never --rm --volume "$RUNNER_TEMP/daemon-go-build:/root/.cache/go-build" release
       - uses: actions/upload-artifact@v7
         with:
-          name: build-gateway-linux-${{ inputs.arch }}
-          path: gateway/dist
+          name: build-daemon-linux-${{ inputs.arch }}
+          path: daemon/dist
           if-no-files-found: error
       - name: Package without publishing
         env:
@@ -69,8 +69,8 @@ jobs:
         run: docker compose run --pull never --rm release
       - uses: actions/upload-artifact@v7
         with:
-          name: ci-gateway-linux-${{ inputs.arch }}-archives
-          path: gateway/dist/*.tar.gz
+          name: ci-daemon-linux-${{ inputs.arch }}-archives
+          path: daemon/dist/*.tar.gz
           if-no-files-found: error
 
   attest:

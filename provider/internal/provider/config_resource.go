@@ -16,16 +16,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 type networkConfigResource struct{}
-
-func newNetworkConfigResource() resource.Resource {
-	return &networkConfigResource{}
-}
 
 func (r *networkConfigResource) Metadata(
 	_ context.Context,
@@ -115,7 +111,8 @@ func (r *networkConfigResource) UpgradeState(_ context.Context) map[int64]resour
 	}
 }
 
-// The upgrader initializes the rule maps because version 0 state predates those attributes.
+// The upgrader initializes the rule maps because version 0 state predates
+// those attributes.
 func upgradeNetworkConfigRouteState(
 	ctx context.Context,
 	req resource.UpgradeStateRequest,
@@ -500,6 +497,7 @@ func forEachNetworkEntry[Model networkEntryModel](
 				"Null network map entry",
 				"Each map entry must be an object.",
 			)
+
 			continue
 		}
 
@@ -510,6 +508,7 @@ func forEachNetworkEntry[Model networkEntryModel](
 				"Invalid network map entry",
 				fmt.Sprintf("got %T", element),
 			)
+
 			continue
 		}
 
@@ -592,12 +591,12 @@ func (r *networkConfigResource) Create(
 	resp.State.Raw = req.Plan.Raw
 }
 
-// Read returns the framework's prior state because the resource has no remote state to refresh.
 func (r *networkConfigResource) Read(
 	_ context.Context,
 	_ resource.ReadRequest,
 	_ *resource.ReadResponse,
 ) {
+	// No remote state exists; OpenTofu retains the prior state.
 }
 
 func (r *networkConfigResource) Update(

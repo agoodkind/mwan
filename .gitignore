@@ -1,9 +1,10 @@
-/gateway/bin/
-/gateway/dist/
-/gateway/mwan
-/gateway/mwan-agent
-/gateway/mwan-watchdog
-/gateway/mwan-change-detect
+/daemon/bin/
+/daemon/dist/
+/daemon/mwan-daemon
+/cli/dist/
+/cli/mwan-cli
+**/go.work
+**/go.work.sum
 .make/
 # A global build/ ignore hides the repository's top-level build directory
 # and its tracked Makefile fragments.

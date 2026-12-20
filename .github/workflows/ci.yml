@@ -16,8 +16,8 @@ env:
 
 jobs:
   compose-config:
-    name: Validate gateway Compose (${{ matrix.arch }})
-    strategy: &gateway-platforms
+    name: Validate daemon Compose (${{ matrix.arch }})
+    strategy: &daemon-platforms
       fail-fast: false
       matrix:
         include:
@@ -33,11 +33,11 @@ jobs:
       RELEASE_PLATFORMS: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
-      - name: Validate gateway configuration
-        working-directory: gateway
+      - name: Validate daemon configuration
+        working-directory: daemon
         run: docker compose config --quiet
-      - name: Save gateway builder layers
-        uses: ./.github/actions/gateway-builder
+      - name: Save daemon builder layers
+        uses: ./.github/actions/daemon-builder
         with:
           arch: ${{ matrix.arch }}
           service: ${{ matrix.cache_service }}
@@ -57,12 +57,12 @@ jobs:
   test:
     name: go
     needs: compose-config
-    uses: ./.github/workflows/test.gateway.yml
+    uses: ./.github/workflows/test.daemon.yml
 
   package:
-    name: Gateway packages (${{ matrix.arch }})
+    name: Daemon packages (${{ matrix.arch }})
     needs: compose-config
-    strategy: *gateway-platforms
+    strategy: *daemon-platforms
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
@@ -85,6 +85,58 @@ jobs:
         run: |
           test "$PREPARE" = success
           test "$PACKAGES" = success
+
+  proto-generate:
+    name: Protobuf generation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: proto/go.mod
+      - name: Install protobuf toolchain
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.76.0
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+      - name: Verify generated protobuf code is up to date
+        run: make -C proto generate && git diff --exit-code proto/
+
+  proto:
+    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: proto
+      go_version_file: proto/go.mod
+      cgo: false
+
+  install:
+    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: install
+      go_version_file: install/go.mod
+      cgo: false
+
+  cli:
+    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: cli
+      go_version_file: cli/go.mod
+      cgo: false
 
   provider:
     uses: ./.github/workflows/test.provider.yml

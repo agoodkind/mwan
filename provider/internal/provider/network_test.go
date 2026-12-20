@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (
@@ -677,6 +677,7 @@ func replaceRoute(
 	edit func(routes map[string]tftypes.Value),
 ) tftypes.Value {
 	t.Helper()
+
 	return replaceEntries(t, config, "routes", edit)
 }
 
@@ -910,5 +911,36 @@ func TestNetworkConfigStoresPlannedMaps(t *testing.T) {
 	failOnDiagnostics(t, "delete "+networkConfigResource, deleteResponse.Diagnostics)
 	if got := server.value(t, deleteResponse.NewState); !got.IsNull() {
 		t.Errorf("state after delete = %s, want null", got)
+	}
+}
+
+func TestProviderPreservesIPv6AddressMappings(t *testing.T) {
+	t.Parallel()
+	const instance = "../../../daemon/yang/instances/network-min.json"
+	document, err := os.ReadFile(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := newNetworkServer(t)
+	state := server.mustReadNetwork(t, string(document))
+	canonical := text(t, state, "canonical_content")
+	loaded, err := networkjson.Decode([]byte(canonical))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wan := loaded.WAN["webpass"]
+	if wan.TranslationV6 == nil || wan.TranslationV6.NPT == nil {
+		t.Fatal("provider removed the webpass NPTv6 policy")
+	}
+
+	mappings := wan.TranslationV6.NPT.AddressMappings
+	if len(mappings) != 2 || mappings[0].Name != "service" ||
+		mappings[0].ExternalHost.String() != "::1" || mappings[0].Delivery != "local" ||
+		mappings[1].Name != "fixed-service" ||
+		mappings[1].ExternalAddress.String() != "2001:db8:beef:200::102" ||
+		mappings[1].Delivery != "routed" {
+		t.Fatalf("provider IPv6 address mappings = %+v", mappings)
 	}
 }

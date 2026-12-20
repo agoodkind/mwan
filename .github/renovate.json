@@ -38,7 +38,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^gateway/Dockerfile\\.stack$/"
+        "/^daemon/Dockerfile\\.stack$/"
       ],
       "matchStrings": [
         "apkg==(?<currentValue>[0-9]+(?:\\.[0-9]+)*)"
@@ -50,7 +50,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^gateway/Dockerfile$/"
+        "/^daemon/Dockerfile$/"
       ],
       "matchStrings": [
         "go install (?<depName>github\\.com/bufbuild/buf)/cmd/buf@(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)",
@@ -62,7 +62,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^gateway/compose\\.build\\.yaml$/"
+        "/^daemon/compose\\.build\\.yaml$/"
       ],
       "matchStrings": [
         "GOVULNCHECK_INSTALL:\\s*(?<depName>golang\\.org/x/vuln)/cmd/govulncheck@(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"

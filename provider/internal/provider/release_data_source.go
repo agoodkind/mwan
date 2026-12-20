@@ -28,10 +28,6 @@ type architectureModel struct {
 	StackSHA256 types.String `tfsdk:"stack_sha256"`
 }
 
-func newReleaseDataSource() datasource.DataSource {
-	return &releaseDataSource{data: nil}
-}
-
 func (d *releaseDataSource) Metadata(
 	_ context.Context,
 	req datasource.MetadataRequest,
@@ -55,7 +51,7 @@ func (d *releaseDataSource) Schema(
 			},
 			"archive_member": schema.StringAttribute{
 				Computed:    true,
-				Description: "The archive member identifies the MWAN executable.",
+				Description: "The archive member identifies the mwan-daemon executable.",
 			},
 			"architectures": schema.MapNestedAttribute{
 				Computed:    true,
@@ -64,11 +60,11 @@ func (d *releaseDataSource) Schema(
 					Attributes: map[string]schema.Attribute{
 						"mwan_url": schema.StringAttribute{
 							Computed:    true,
-							Description: "The URL selects mwan_linux_<arch>.tar.gz.",
+							Description: "The URL selects mwan-daemon_linux_<arch>.tar.gz.",
 						},
 						"mwan_sha256": schema.StringAttribute{
 							Computed:    true,
-							Description: "The MWAN archive checksum uses lowercase hexadecimal SHA-256.",
+							Description: "The mwan-daemon archive checksum uses lowercase hexadecimal SHA-256.",
 						},
 						"stack_url": schema.StringAttribute{
 							Computed:    true,
@@ -120,6 +116,7 @@ func (d *releaseDataSource) Read(
 
 	if d.data == nil {
 		resp.Diagnostics.AddError("Provider not configured", "The provider has no configuration.")
+
 		return
 	}
 
@@ -137,6 +134,7 @@ func (d *releaseDataSource) Read(
 	requestedCommit, err := release.CommitOf(requested)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid release version", err.Error())
+
 		return
 	}
 
@@ -158,6 +156,7 @@ func (d *releaseDataSource) Read(
 	architectures, err := release.Resolve(ctx, d.data.client, d.data.releaseBaseURL, requested)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot resolve the release", err.Error())
+
 		return
 	}
 

@@ -10,9 +10,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"goodkind.io/mwan/gateway/networkjson"
-	"goodkind.io/mwan/gateway/networkload"
-	"goodkind.io/mwan/gateway/yangschema"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkload"
+	"goodkind.io/mwan/daemon/yangschema"
 )
 
 const (
@@ -29,10 +29,6 @@ type networkDataSourceModel struct {
 
 	Content          types.String `tfsdk:"content"`
 	CanonicalContent types.String `tfsdk:"canonical_content"`
-}
-
-func newNetworkDataSource() datasource.DataSource {
-	return &networkDataSource{}
 }
 
 func (d *networkDataSource) Metadata(
@@ -52,7 +48,7 @@ func (d *networkDataSource) Schema(
 		Description: "The data source validates known network content against the YANG schema during planning. " +
 			"The data source returns canonical JSON and configured maps.",
 		Attributes: map[string]schema.Attribute{
-			"content": schema.StringAttribute{
+			attrContent: schema.StringAttribute{
 				Required:    true,
 				Description: "The content attribute contains the network document as RFC 7951 JSON.",
 			},
@@ -100,16 +96,14 @@ func (d *networkDataSource) Schema(
 	}
 }
 
-// Schema and JSON failures use the underlying error because their summaries identify
-// the failure stage.
+// Schema and JSON failures return the underlying error because summaries
+// identify the failure stage.
 func networkLoadFailure(err error) (string, string) {
-	var rejected *networkload.SchemaError
-	if errors.As(err, &rejected) {
+	if rejected, ok := errors.AsType[*networkload.SchemaError](err); ok {
 		return invalidSchemaSummary, rejected.Unwrap().Error()
 	}
 
-	var malformed *networkload.JSONError
-	if errors.As(err, &malformed) {
+	if malformed, ok := errors.AsType[*networkload.JSONError](err); ok {
 		return invalidDocumentSummary, malformed.Unwrap().Error()
 	}
 
@@ -127,18 +121,20 @@ func (d *networkDataSource) Read(
 		return
 	}
 
-	contentPath := path.Root("content")
+	contentPath := path.Root(attrContent)
 	content := []byte(model.Content.ValueString())
 
 	canonical, err := networkjson.Canonicalize(content)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(contentPath, invalidDocumentSummary, err.Error())
+
 		return
 	}
 
 	networkSchema, err := yangschema.LoadEmbedded()
 	if err != nil {
 		resp.Diagnostics.AddError(schemaUnavailableSummary, err.Error())
+
 		return
 	}
 	defer networkSchema.Close()

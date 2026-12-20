@@ -1,0 +1,77 @@
+name: Cache daemon builder layers
+description: Import daemon builder layers into the Buildx builder used by Compose.
+inputs:
+  arch:
+    description: Native daemon architecture, amd64 or arm64.
+    required: true
+  service:
+    description: Compose service to build.
+    default: build
+  export-cache:
+    description: Export layers to GitHub Actions after building the image.
+    default: 'false'
+  cache-go:
+    description: Restore Go module downloads and compiled packages for daemon checks.
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the daemon Go cache exists.
+    value: ${{ steps.go-cache.outputs.cache-hit }}
+  cache-key:
+    description: Cache key for this Go toolchain and its native libraries.
+    value: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - id: buildx
+      if: inputs.export-cache == 'true'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver: docker-container
+
+    - name: Resolve the daemon builder target
+      shell: bash
+      working-directory: daemon
+      env:
+        SERVICE: ${{ inputs.service }}
+      run: |
+        docker compose build --print build "$SERVICE" > "$RUNNER_TEMP/daemon-builder.json"
+
+    - name: Export daemon build layers
+      if: inputs.export-cache == 'true'
+      uses: docker/bake-action@v7
+      with:
+        source: .
+        files: ${{ runner.temp }}/daemon-builder.json
+        targets: ${{ inputs.service }}
+        builder: ${{ steps.buildx.outputs.name }}
+        set: |
+          ${{ inputs.service }}.cache-from=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+          ${{ inputs.service }}.output=type=cacheonly
+          ${{ inputs.service }}.cache-to=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }},mode=max
+
+    - name: Build the daemon image with cached layers
+      id: image
+      if: inputs.export-cache == 'false'
+      uses: docker/bake-action@v7
+      with:
+        source: .
+        files: |
+          ${{ runner.temp }}/daemon-builder.json
+          daemon/native-cache.hcl
+        targets: |
+          ${{ inputs.service }}
+          native-cache
+        builder: default
+        set: |
+          ${{ inputs.service }}.cache-from=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+          native-cache.cache-from=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+
+    - name: Restore Go module downloads and compiled packages
+      if: inputs.cache-go == 'true'
+      id: go-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/daemon-go
+        key: daemon-go-quality-${{ inputs.arch }}-${{ fromJSON(steps.image.outputs.metadata)['native-cache']['containerimage.digest'] }}-${{ hashFiles('daemon/go.mod', 'daemon/go.sum', 'proto/go.mod', 'proto/go.sum', 'install/go.mod', 'provider/go.mod', 'provider/go.sum') }}

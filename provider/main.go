@@ -1,4 +1,4 @@
-// Command terraform-provider-mwan serves deployment data through the OpenTofu protocol.
+// Command terraform-provider-mwan serves deployment data to OpenTofu.
 // It does not install files or manage services.
 package main
 
@@ -10,7 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
-	"goodkind.io/mwan/gateway/version"
+	"goodkind.io/mwan/daemon/version"
 	"goodkind.io/mwan/provider/internal/provider"
 )
 

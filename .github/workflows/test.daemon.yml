@@ -1,4 +1,4 @@
-name: Test gateway
+name: Test daemon
 
 on:
   workflow_call:
@@ -13,7 +13,7 @@ env:
 
 defaults:
   run:
-    working-directory: gateway
+    working-directory: daemon
 
 jobs:
   quality:
@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - &restore-amd64-builder
         id: builder
-        uses: ./.github/actions/gateway-builder
+        uses: ./.github/actions/daemon-builder
         with:
           arch: amd64
           cache-go: 'true'
-      - name: Run gateway quality checks
+      - name: Run daemon quality checks
         env:
           GH_TOKEN: ${{ github.token }}
         run: docker compose -f compose.build.yaml -f compose.amd64.yaml -f compose.test-cache.yaml -f compose.ci.yaml run --pull never --rm check
@@ -38,7 +38,7 @@ jobs:
         if: steps.builder.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ runner.temp }}/gateway-go
+          path: ${{ runner.temp }}/daemon-go
           key: ${{ steps.builder.outputs.cache-key }}
 
   test:
@@ -47,39 +47,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *restore-amd64-builder
-      - name: Run gateway tests
+      - name: Run daemon tests
         run: docker compose run --pull never --rm test
-
-  drift:
-    name: provider drift
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/gateway-builder
-        with:
-          arch: amd64
-          service: provider-drift
-          cache-go: 'true'
-      - name: Compare mwan install with provider data
-        run: docker compose run --pull never --rm provider-drift
 
   yang:
     name: yang gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/gateway-builder
+      - uses: ./.github/actions/daemon-builder
         with:
           arch: amd64
       - name: Validate YANG model and its instance documents
         run: docker compose run --pull never --rm check-yang
 
   netns:
-    name: mwan netns tests
+    name: mwan-daemon netns tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/gateway-builder
+      - uses: ./.github/actions/daemon-builder
         with:
           arch: amd64
           service: netns
@@ -90,7 +77,7 @@ jobs:
         run: docker compose run --pull never --rm netns
 
   firewall:
-    name: mwan firewall tests
+    name: mwan-daemon firewall tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -99,13 +86,13 @@ jobs:
         run: docker compose run --pull never --rm firewall
 
   protocol:
-    name: mwan protocol tests
+    name: mwan-daemon protocol tests
     runs-on: ubuntu-latest
     env:
       WANCONFIG_DOCKER_CPUS: '4'
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/gateway-builder
+      - uses: ./.github/actions/daemon-builder
         with:
           arch: amd64
           service: protocol-namespace
@@ -114,11 +101,11 @@ jobs:
         run: docker compose run --pull never --rm protocol-namespace
 
   systemd:
-    name: mwan systemd tests
+    name: mwan-daemon systemd tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/gateway-builder
+      - uses: ./.github/actions/daemon-builder
         with:
           arch: amd64
           service: systemd

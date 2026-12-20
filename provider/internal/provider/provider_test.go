@@ -11,7 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 
-	"goodkind.io/mwan/gateway/installspec"
+	"goodkind.io/mwan/install"
 )
 
 const (
@@ -31,6 +31,7 @@ func releaseServer(t *testing.T, checksums string) (*httptest.Server, *atomic.In
 			requests.Add(1)
 			if request.URL.Path != "/"+releaseTag+"/checksums.txt" {
 				http.NotFound(writer, request)
+
 				return
 			}
 
@@ -44,8 +45,8 @@ func releaseServer(t *testing.T, checksums string) (*httptest.Server, *atomic.In
 
 func fullChecksums() string {
 	lines := []string{
-		amd64MwanHash + "  mwan_linux_amd64.tar.gz",
-		arm64MwanHash + "  mwan_linux_arm64.tar.gz",
+		amd64MwanHash + "  mwan-daemon_linux_amd64.tar.gz",
+		arm64MwanHash + "  mwan-daemon_linux_arm64.tar.gz",
 		amd64StackHash + "  wanconfig-stack_linux_amd64.tar.gz",
 		arm64StackHash + "  wanconfig-stack_linux_arm64.tar.gz",
 	}
@@ -74,19 +75,19 @@ func TestReleaseReadsArchiveAddressesAndHashes(t *testing.T) {
 		t.Fatalf("read failed: %s", diagnosticText(diagnostics))
 	}
 
-	if release.ArchiveMember != "mwan" {
-		t.Errorf("archive member = %q, want mwan", release.ArchiveMember)
+	if release.ArchiveMember != "mwan-daemon" {
+		t.Errorf("archive member = %q, want mwan-daemon", release.ArchiveMember)
 	}
 
 	want := map[string]archives{
 		"amd64": {
-			MwanURL:     server.URL + "/" + releaseTag + "/mwan_linux_amd64.tar.gz",
+			MwanURL:     server.URL + "/" + releaseTag + "/mwan-daemon_linux_amd64.tar.gz",
 			MwanSHA256:  amd64MwanHash,
 			StackURL:    server.URL + "/" + releaseTag + "/wanconfig-stack_linux_amd64.tar.gz",
 			StackSHA256: amd64StackHash,
 		},
 		"arm64": {
-			MwanURL:     server.URL + "/" + releaseTag + "/mwan_linux_arm64.tar.gz",
+			MwanURL:     server.URL + "/" + releaseTag + "/mwan-daemon_linux_arm64.tar.gz",
 			MwanSHA256:  arm64MwanHash,
 			StackURL:    server.URL + "/" + releaseTag + "/wanconfig-stack_linux_arm64.tar.gz",
 			StackSHA256: arm64StackHash,
@@ -139,7 +140,7 @@ func TestReleaseRejectsABuildWithoutAReleaseTag(t *testing.T) {
 
 func TestReleaseFailsWhenChecksumsOmitAnArchive(t *testing.T) {
 	t.Parallel()
-	incomplete := amd64MwanHash + "  mwan_linux_amd64.tar.gz\n"
+	incomplete := amd64MwanHash + "  mwan-daemon_linux_amd64.tar.gz\n"
 	server, _ := releaseServer(t, incomplete)
 	provider := newServer(t, buildCommit, server.URL)
 
@@ -166,8 +167,8 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 	}
 
 	for _, wantPath := range []string{
+		"/etc/systemd/system/mwan-daemon.service",
 		"/etc/systemd/system/mwan-link-setup.service",
-		"/etc/systemd/system/mwan-ifmgr@.service",
 		"/etc/sysctl.d/99-quiet-console.conf",
 	} {
 		if paths[wantPath] != "0644" {
@@ -175,7 +176,7 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 		}
 	}
 
-	if _, listed := paths[installspec.NACMPolicyPath]; listed {
+	if _, listed := paths[install.NACMPolicyPath]; listed {
 		t.Error("files lists the NACM policy, which sysrepo_data provides")
 	}
 
@@ -211,14 +212,28 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 		}
 	}
 
-	if role.BinaryPath != "/usr/local/bin/mwan" {
-		t.Errorf("binary path = %q, want /usr/local/bin/mwan", role.BinaryPath)
+	if role.BinaryPath != "/usr/local/bin/mwan-daemon" {
+		t.Errorf("binary path = %q, want /usr/local/bin/mwan-daemon", role.BinaryPath)
 	}
 
 	units := map[string]roleUnit{}
 
 	for _, unit := range role.Units {
 		units[unit.Name] = unit
+	}
+
+	daemonUnit := units["mwan-daemon.service"]
+	wantDaemonFiles := []string{"/etc/systemd/system/mwan-daemon.service"}
+	if !slices.Equal(daemonUnit.Files, wantDaemonFiles) {
+		t.Errorf("mwan-daemon.service files = %v, want %v", daemonUnit.Files, wantDaemonFiles)
+	}
+
+	if !daemonUnit.Enabled || !daemonUnit.Active {
+		t.Errorf(
+			"mwan-daemon.service enabled=%v active=%v, want both true",
+			daemonUnit.Enabled,
+			daemonUnit.Active,
+		)
 	}
 
 	linkSetup := units["mwan-link-setup.service"]
@@ -232,23 +247,6 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 			"mwan-link-setup.service enabled=%v active=%v, want both true",
 			linkSetup.Enabled,
 			linkSetup.Active,
-		)
-	}
-
-	instance := units["mwan-ifmgr@wan.service"]
-	wantInstanceFiles := []string{
-		"/etc/systemd/system/mwan-ifmgr@.service",
-		"/etc/systemd/system/mwan-ifmgr@wan.service.d/firewall.conf",
-	}
-	if !slices.Equal(instance.Files, wantInstanceFiles) {
-		t.Errorf("mwan-ifmgr@wan.service files = %v, want %v", instance.Files, wantInstanceFiles)
-	}
-
-	if !instance.Enabled || !instance.Active {
-		t.Errorf(
-			"mwan-ifmgr@wan.service enabled=%v active=%v, want both true",
-			instance.Enabled,
-			instance.Active,
 		)
 	}
 

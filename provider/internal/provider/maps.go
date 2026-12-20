@@ -9,31 +9,47 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (
 	networkKeySeparator = "|"
 
-	interfacesDescription = "The map contains interfaces keyed by the entry's name. Each entry contains name, type, enabled, owner, " +
-		"connection_id, roles, and provider_name. The enabled value is null when the document omits it. " +
+	attrConnectionID = "connection_id"
+	attrInterface    = "interface"
+	attrFamily       = "family"
+	attrTableID      = "table_id"
+	attrSource       = "source"
+	attrTable        = "table"
+
+	interfacesDescription = "The map contains interfaces keyed by the entry's name. " +
+		"Each entry contains name, type, enabled, owner, connection_id, roles, and provider_name. " +
+		"The enabled value is null when the document omits it. " +
 		"The roles set contains the applicable provider, parent, internal, and management roles. " +
 		"The provider_name value is null for an interface without a provider."
-	routesDescription = "The map contains configured main-table routes. Each key uses the entry's values in the format " +
-		"<interface>|<family>|<destination>. The family value is ipv4 or ipv6. The gateway value is null for an on-link route. " +
-		"The source value is route for a route-list entry or gateway for an interface gateway represented as the family default route."
-	providerDefaultsDescription = "The map contains one provider table entry per provider family with a translation policy. Each key uses the entry's values in the format " +
-		"<connection-id>|<family>|<table-id>. The connection_id value is the derived connection identifier. Each entry contains interface, family, and table_id values. " +
-		"The family value is ipv4 or ipv6. The internal_destinations list contains internal-network-v4 for IPv4 and is empty for IPv6. " +
-		"The internal_interfaces list contains each internal-interface. The map omits the default gateway learned at runtime."
-	policyRulesDescription = "The map contains provider policy rules derived from the network configuration. " +
-		"Each key uses the entry's values in the format <connection-id>|<family>|<kind>. " +
+	routesDescription = "The map contains configured main-table routes. " +
+		"Each key uses the entry's values in the format <interface>|<family>|<destination>. " +
+		"The family value is ipv4 or ipv6. The gateway value is null for an on-link route. " +
+		"The source value is route for a route-list entry or gateway for an interface gateway " +
+		"represented as the family default route."
+	providerDefaultsDescription = "The map contains one provider table entry per provider family " +
+		"with a translation policy. Each key uses the entry's values in the format " +
+		"<connection-id>|<family>|<table-id>. The connection_id value is the derived connection " +
+		"identifier. Each entry contains interface, family, and table_id values. " +
+		"The family value is ipv4 or ipv6. The internal_destinations list contains " +
+		"internal-network-v4 for IPv4 and is empty for IPv6. " +
+		"The internal_interfaces list contains each internal-interface. " +
+		"The map omits the default gateway learned at runtime."
+	policyRulesDescription = "The map contains provider policy rules derived from the network " +
+		"configuration. Each key uses the entry's values in the format <connection-id>|<family>|<kind>. " +
 		"Key encoding replaces % with %25 and | with %7C inside each value. " +
-		"The family value is ipv4 or ipv6. The kind value is fwmark or source. Each entry contains priority and table_id values. " +
-		"The mark value is null for a source rule. The source_kind value identifies the rule's source kind. " +
+		"The family value is ipv4 or ipv6. The kind value is fwmark or source. " +
+		"Each entry contains priority and table_id values. " +
+		"The mark value is null for a source rule. " +
+		"The source_kind value identifies the rule's source kind. " +
 		"The source value contains the rule's source prefix or null when the prefix is invalid. " +
 		"The activation_conditions list contains the rule's conditions in their original order."
 	firewallChainsDescription = "The map contains firewall chains from the configuration's firewall plan. " +
@@ -44,13 +60,16 @@ const (
 		"Each key uses the entry's values in the format <family>|<table>|<chain>|<purpose>|<scope>. " +
 		"Key encoding replaces % with %25 and | with %7C inside each value. " +
 		"The key value equals the map key. The expression value contains the nftables rule text. " +
-		"The interface value selects the input interface. The output_interface value selects the output interface. " +
-		"The source and destination values are null for invalid prefixes. The interface, output_interface, and mark values are null when absent. " +
+		"The interface value selects the input interface. " +
+		"The output_interface value selects the output interface. " +
+		"The source and destination values are null for invalid prefixes. " +
+		"The interface, output_interface, and mark values are null when absent. " +
 		"The chain's rule_order list specifies the rule's position."
 	firewallSetsDescription = "The map contains firewall sets from the configuration's firewall plan. " +
 		"Each key uses the entry's values in the format <family>|<table>|<set>. " +
 		"Key encoding replaces % with %25 and | with %7C inside each value. " +
-		"The key_type value specifies the nftables element type. The elements set contains the plan's prefixes. " +
+		"The key_type value specifies the nftables element type. " +
+		"The elements set contains the plan's prefixes. " +
 		"The elements set does not preserve prefix order."
 )
 
@@ -139,13 +158,13 @@ type networkProviderDefaultModel struct {
 func networkInterfaceType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"name":          types.StringType,
-			"type":          types.StringType,
-			"enabled":       types.BoolType,
-			"owner":         types.StringType,
-			"connection_id": types.StringType,
-			"roles":         types.SetType{ElemType: types.StringType},
-			"provider_name": types.StringType,
+			attrName:         types.StringType,
+			"type":           types.StringType,
+			"enabled":        types.BoolType,
+			"owner":          types.StringType,
+			attrConnectionID: types.StringType,
+			"roles":          types.SetType{ElemType: types.StringType},
+			"provider_name":  types.StringType,
 		},
 	}
 }
@@ -153,13 +172,13 @@ func networkInterfaceType() types.ObjectType {
 func networkRouteType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"interface":   types.StringType,
-			"family":      types.StringType,
+			attrInterface: types.StringType,
+			attrFamily:    types.StringType,
 			"destination": types.StringType,
 			"gateway":     types.StringType,
-			"table_id":    types.Int64Type,
+			attrTableID:   types.Int64Type,
 			"metric":      types.Int64Type,
-			"source":      types.StringType,
+			attrSource:    types.StringType,
 		},
 	}
 }
@@ -167,10 +186,10 @@ func networkRouteType() types.ObjectType {
 func networkProviderDefaultType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"connection_id":         types.StringType,
-			"interface":             types.StringType,
-			"family":                types.StringType,
-			"table_id":              types.Int64Type,
+			attrConnectionID:        types.StringType,
+			attrInterface:           types.StringType,
+			attrFamily:              types.StringType,
+			attrTableID:             types.Int64Type,
 			"internal_destinations": types.ListType{ElemType: types.StringType},
 			"internal_interfaces":   types.ListType{ElemType: types.StringType},
 		},
@@ -180,13 +199,13 @@ func networkProviderDefaultType() types.ObjectType {
 func networkPolicyRuleType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"connection_id":         types.StringType,
-			"family":                types.StringType,
+			attrConnectionID:        types.StringType,
+			attrFamily:              types.StringType,
 			"kind":                  types.StringType,
 			"priority":              types.Int64Type,
-			"table_id":              types.Int64Type,
+			attrTableID:             types.Int64Type,
 			"mark":                  types.Int64Type,
-			"source":                types.StringType,
+			attrSource:              types.StringType,
 			"source_kind":           types.StringType,
 			"activation_conditions": types.ListType{ElemType: types.StringType},
 		},
@@ -196,8 +215,8 @@ func networkPolicyRuleType() types.ObjectType {
 func networkFirewallChainType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"family":     types.StringType,
-			"table":      types.StringType,
+			attrFamily:   types.StringType,
+			attrTable:    types.StringType,
 			"chain":      types.StringType,
 			"rule_order": types.ListType{ElemType: types.StringType},
 		},
@@ -208,16 +227,16 @@ func networkFirewallRuleType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
 			"key":              types.StringType,
-			"family":           types.StringType,
-			"table":            types.StringType,
+			attrFamily:         types.StringType,
+			attrTable:          types.StringType,
 			"chain":            types.StringType,
 			"purpose":          types.StringType,
 			"scope":            types.StringType,
 			"action":           types.StringType,
 			"expression":       types.StringType,
-			"source":           types.StringType,
+			attrSource:         types.StringType,
 			"destination":      types.StringType,
-			"interface":        types.StringType,
+			attrInterface:      types.StringType,
 			"output_interface": types.StringType,
 			"mark":             types.Int64Type,
 		},
@@ -227,8 +246,8 @@ func networkFirewallRuleType() types.ObjectType {
 func networkFirewallSetType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"family":   types.StringType,
-			"table":    types.StringType,
+			attrFamily: types.StringType,
+			attrTable:  types.StringType,
 			"set":      types.StringType,
 			"key_type": types.StringType,
 			"elements": types.SetType{ElemType: types.StringType},
@@ -268,6 +287,7 @@ func newNetworkMaps(
 	defaults, err := config.ProviderDefaults()
 	if err != nil {
 		diagnostics.AddError("Invalid provider default", err.Error())
+
 		return maps, diagnostics
 	}
 
@@ -313,6 +333,7 @@ func (m *networkMaps) setPolicyRules(
 	configuredPolicyRules, err := config.PolicyRules()
 	if err != nil {
 		diagnostics.AddError("Invalid policy rule", err.Error())
+
 		return diagnostics
 	}
 
@@ -342,6 +363,7 @@ func (m *networkMaps) setFirewall(
 	firewallPlan, err := config.FirewallPlan()
 	if err != nil {
 		diagnostics.AddError("Invalid firewall configuration", err.Error())
+
 		return diagnostics
 	}
 

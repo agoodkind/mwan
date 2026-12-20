@@ -10,11 +10,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (
-	gatewayInstances = "../../../gateway/yang/instances/"
+	gatewayInstances = "../../../daemon/yang/instances/"
 
 	documentSummary      = "Invalid network document"
 	schemaSummary        = "Invalid network schema"

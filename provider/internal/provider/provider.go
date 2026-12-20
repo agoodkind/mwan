@@ -35,7 +35,16 @@ type providerData struct {
 	client         *http.Client
 }
 
-// New accepts the stamped build commit, or an empty string for an unstamped build.
+// New constructs the provider factory for buildCommit.
+//
+// Pass the stamped release commit or an empty string for an unstamped build.
+// Unstamped builds reject every mwan_release read so release assets stay tied
+// to a matching provider binary.
+//
+// Example:
+//
+//	factory := provider.New("b5778cd")
+//	_ = factory()
 func New(buildCommit string) func() provider.Provider {
 	return func() provider.Provider {
 		return &mwanProvider{buildCommit: buildCommit}
@@ -103,14 +112,14 @@ func (p *mwanProvider) Configure(
 
 func (p *mwanProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
-		newNetworkConfigResource,
+		func() resource.Resource { return &networkConfigResource{} },
 	}
 }
 
 func (p *mwanProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
-		newReleaseDataSource,
-		newRoleDataSource,
-		newNetworkDataSource,
+		func() datasource.DataSource { return &releaseDataSource{data: nil} },
+		func() datasource.DataSource { return &roleDataSource{} },
+		func() datasource.DataSource { return &networkDataSource{} },
 	}
 }

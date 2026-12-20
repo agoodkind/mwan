@@ -84,6 +84,7 @@ func TestNetworkConfigUpgradesRouteState(t *testing.T) {
 		found := attribute(t, upgraded, name)
 		if found.IsNull() || !found.IsKnown() {
 			t.Errorf("upgraded %s = %s, want a known empty map", name, found)
+
 			continue
 		}
 

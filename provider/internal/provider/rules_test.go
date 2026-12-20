@@ -423,6 +423,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 								key,
 								ruleKey,
 							)
+
 							continue
 						}
 
@@ -527,6 +528,7 @@ func TestNetworkReturnsEmptyFirewallMapsWithoutFirewall(t *testing.T) {
 		found := attribute(t, state, name)
 		if found.IsNull() || !found.IsKnown() {
 			t.Errorf("%s = %s, want a known empty map", name, found)
+
 			continue
 		}
 
