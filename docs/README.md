@@ -31,13 +31,9 @@ firewall projections from `network.json`.
 
 ## Implementation plans
 
-Follow the [MWAN-341 plan](plans/2026-09-26-mwan-341-firewall.md) and its
-adjacent goal and ledger for firewall ownership. Follow the
-[interface migration coordination plan](plans/2026-09-26-link-ownership.md)
-for MWAN-305's work plans, agent assignments, and execution order. Earlier work
-includes the
-[translation plan](plans/2026-09-22-mwan-340-typed-translation.md) and
-[application installation plan](plans/2026-09-16-application-file-seam.md).
+Read the [daemon, CLI, and proto split plan](plans/2026-12-20-daemon-cli-proto-split.md)
+and its [execution ledger](plans/2026-12-20-daemon-cli-proto-ledger.md) for
+the active repository reorganization.
 
 ## Operation and testbed
 

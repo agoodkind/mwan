@@ -61,9 +61,9 @@ The refresher journal records `Pinned sets updated (v4: 1, v6: 1)` at
 06:16:06 PDT.
 
 The record does not include exact execution times or command output locations
-for the first testbed checks. The [implementation plan](plans/2026-09-26-mwan-341-firewall.md)
-includes MWAN-341 checks that are not recorded here. It assigns direct BGP,
-tunnel, and packet-size integrated tests to MWAN-507.
+for the first testbed checks. The MWAN-341 plan included additional checks that
+are not recorded here. It assigned direct BGP, tunnel, and packet-size
+integrated tests to MWAN-507.
 
 The suburban host routes `1.1.1.1` through `10.240.0.1` on `vmbr0`, outside
 the MWAN path. The current gate checks the internal router route and makes a
