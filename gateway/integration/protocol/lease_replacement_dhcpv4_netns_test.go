@@ -1,5 +1,11 @@
 //go:build linux && protocol
 
+// DHCPv4 lease replacement tests verify that a NAK on INIT-REBOOT verification
+// replaces an owned WAN address after a link flap or upstream bridge change.
+//
+// For example, after enatt0 binds 198.51.100.101/24 and wan-under flaps, a NAK
+// from 198.51.100.2 replaces the address with 198.51.100.102/24.
+
 package protocol_test
 
 import (
@@ -265,12 +271,12 @@ func TestOwnedDHCPv4ReconnectNAKReplacesLease(t *testing.T) {
 		return
 	}
 	reconnect := startDHCPOwnedRuntime(t, dhcpReconnectGateway(t))
-	reconnect.behavior.Store(int32(dhcpReconnectNAKOriginal))
 	parent, err := netlink.LinkByName("wan-under")
 	if err != nil {
 		t.Fatal(err)
 	}
 	flappedAt := time.Now()
+	reconnect.behavior.Store(int32(dhcpReconnectNAKOriginal))
 	if err := netlink.LinkSetDown(parent); err != nil {
 		t.Fatal(err)
 	}

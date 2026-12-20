@@ -1,5 +1,11 @@
 package netif
 
+// Netlink event helpers translate kernel route updates into netif events and
+// manage monitor retry delays.
+//
+// For example, observedRouteNextHops reads multipath next hops from a netlink
+// route and resolves each link index to its interface name.
+
 import (
 	"context"
 	"time"
@@ -75,13 +81,4 @@ func unknownEvent() Event {
 	event.Kind = EvUnknown
 
 	return event
-}
-
-func sleepOrCancel(ctx context.Context, delay time.Duration) {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
 }

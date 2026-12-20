@@ -1,5 +1,11 @@
 package netif
 
+// Bound lease handling tracks T1 renewal, T2 rebinding, expiry, and post-flap
+// INIT-REBOOT verification on an active DHCPv4 assignment.
+//
+// For example, when enatt0 flaps before T1 and the DHCP server stays silent,
+// DHCPClient keeps the assignment and sends the unicast renewal at T1.
+
 import (
 	"context"
 	"errors"
@@ -216,7 +222,7 @@ const (
 )
 
 func (c *DHCPClient) waitForRenewal(ctx context.Context, wait time.Duration) renewalWake {
-	timer := time.NewTimer(wait)
+	timer := c.newTimer(wait)
 	defer timer.Stop()
 	linkWasDown := false
 
@@ -233,7 +239,7 @@ func (c *DHCPClient) waitForRenewal(ctx context.Context, wait time.Duration) ren
 			if linkWasDown && c.linkReady() {
 				return renewalWakeReconnected
 			}
-		case <-timer.C:
+		case <-timer.C():
 			if linkWasDown {
 				c.LinkDown()
 			}
@@ -258,7 +264,7 @@ func (c *DHCPClient) verifyAfterReconnect(
 
 	backoff := c.cfg.InitialBackoff
 	for c.clock.Now().Before(requestUntil) && ctx.Err() == nil {
-		attemptCtx, cancelAttempt := context.WithDeadline(ctx, requestUntil)
+		attemptCtx, cancelAttempt := c.withDeadline(ctx, requestUntil)
 		lease, err := c.restartAttempt(attemptCtx, current)
 		cancelAttempt()
 		if err == nil {
@@ -277,7 +283,7 @@ func (c *DHCPClient) verifyAfterReconnect(
 			return nil, true, false
 		}
 
-		sleepOrCancel(ctx, min(backoff, max(requestUntil.Sub(c.clock.Now()), 0)))
+		c.sleepOrCancel(ctx, min(backoff, max(requestUntil.Sub(c.clock.Now()), 0)))
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 	}
 
@@ -285,7 +291,7 @@ func (c *DHCPClient) verifyAfterReconnect(
 		return nil, false, false
 	}
 
-	acquireCtx, cancelAcquire := context.WithDeadline(ctx, limit)
+	acquireCtx, cancelAcquire := c.withDeadline(ctx, limit)
 	defer cancelAcquire()
 	acquired, finished := c.recoveryAcquire(acquireCtx, current)
 	if acquired != nil {

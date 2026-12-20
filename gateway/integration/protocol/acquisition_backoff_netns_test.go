@@ -2,6 +2,12 @@
 
 package protocol_test
 
+// These tests verify how DHCPv4 acquisition backoff responds to WAN link flaps,
+// unrelated interface changes, and disabled connections in isolated namespaces.
+//
+// For example, a test brings the WAN peer link down during acquisition, waits
+// for backoff, and brings the link up to confirm immediate lease recovery.
+
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -139,6 +145,10 @@ func TestOwnedDHCPv4LinkFlapDuringAcquireWakesRetry(t *testing.T) {
 
 func dhcpAcquireBackoffIsolated(t *testing.T) bool {
 	t.Helper()
+	if configPath := os.Getenv(dhcpFakeClockDaemonConfigEnv); configPath != "" {
+		runDHCPFakeClockDaemon(t, configPath)
+		return false
+	}
 	if configPath := os.Getenv(dhcpRecoveryDaemonConfigEnv); configPath != "" {
 		runDHCPRecoveryDaemon(t, configPath)
 		return false

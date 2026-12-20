@@ -1,5 +1,11 @@
 package netif
 
+// DHCPClient implements the RFC 2131 DHCPv4 client state machine on one WAN
+// interface, including acquisition, INIT-REBOOT recovery, and lease renewal.
+//
+// For example, after acquiring 198.51.100.100/24 on enatt0 with a 1-hour
+// lease, DHCPClient publishes a LeaseBound event and schedules renewal at T1.
+
 import (
 	"bytes"
 	"context"
@@ -179,87 +185,7 @@ func StartDHCPClient(
 	log *slog.Logger,
 	cfg DHCPConfig,
 ) *DHCPClient {
-	if cfg.InitialBackoff == 0 {
-		cfg.InitialBackoff = 5 * time.Second
-	}
-
-	if cfg.MaxBackoff == 0 {
-		cfg.MaxBackoff = 5 * time.Minute
-	}
-
-	if cfg.DiscoverTimeout == 0 {
-		cfg.DiscoverTimeout = 10 * time.Second
-	}
-
-	if cfg.RequestTimeout == 0 {
-		cfg.RequestTimeout = 10 * time.Second
-	}
-
-	if cfg.RenewTimeout == 0 {
-		cfg.RenewTimeout = 10 * time.Second
-	}
-
-	if cfg.MinimumRenewalWait == 0 {
-		cfg.MinimumRenewalWait = dhcpMinimumRetransmitWait
-	}
-
-	if cfg.RestartWindow == 0 {
-		cfg.RestartWindow = defaultDHCPRestartWindow
-	}
-
-	cfg.ClientID = append([]byte(nil), cfg.ClientID...)
-	if cfg.CachedLease != nil {
-		cachedCopy := *cfg.CachedLease
-		cachedCopy.LinkHardwareAddr = append(net.HardwareAddr(nil), cachedCopy.LinkHardwareAddr...)
-		cachedCopy.IP = append(net.IP(nil), cachedCopy.IP...)
-		cachedCopy.Gateway = append(net.IP(nil), cachedCopy.Gateway...)
-		cachedCopy.Server = append(net.IP(nil), cachedCopy.Server...)
-		cachedCopy.DNS = slices.Clone(cachedCopy.DNS)
-
-		cachedCopy.Routes = make([]LeaseRoute, len(cfg.CachedLease.Routes))
-		for i, route := range cfg.CachedLease.Routes {
-			cachedCopy.Routes[i].Gateway = append(net.IP(nil), route.Gateway...)
-			if route.Destination != nil {
-				cachedCopy.Routes[i].Destination = &net.IPNet{
-					IP:   append(net.IP(nil), route.Destination.IP...),
-					Mask: append(net.IPMask(nil), route.Destination.Mask...),
-				}
-			}
-		}
-
-		cfg.CachedLease = &cachedCopy
-	}
-
-	c := &DHCPClient{
-		cfg:           cfg,
-		log:           log.With("component", "dhcp", "iface", cfg.Iface),
-		clock:         realClock{},
-		mu:            sync.Mutex{},
-		last:          leaseState(LeaseInit, time.Time{}, nil),
-		origin:        leaseState(LeaseInit, time.Time{}, nil),
-		epoch:         0,
-		expiryPending: false,
-		linkDownSeen:  false,
-		linkChanged:   make(chan struct{}, 1),
-		lookupLink:    net.InterfaceByName,
-		openClient:    dhcpPacketClient(cfg.Iface),
-		Events:        make(chan LeaseInfo, 1),
-	}
-
-	go func() {
-		defer func() {
-			recovered := recover()
-			if recovered == nil {
-				return
-			}
-
-			c.log.ErrorContext(ctx, "dhcp: run panicked", "err", fmt.Sprint(recovered))
-		}()
-
-		c.run(ctx)
-	}()
-
-	return c
+	return StartDHCPClientWithClock(ctx, log, cfg, realClock{})
 }
 
 // LastLease returns the most recently observed LeaseInfo, or zero value if
@@ -418,7 +344,7 @@ func (c *DHCPClient) linkReady() bool {
 }
 
 func (c *DHCPClient) waitForAcquireRetry(ctx context.Context, wait time.Duration) {
-	timer := time.NewTimer(wait)
+	timer := c.newTimer(wait)
 	defer timer.Stop()
 
 	linkWasDown := !c.linkReady()
@@ -427,7 +353,7 @@ func (c *DHCPClient) waitForAcquireRetry(ctx context.Context, wait time.Duration
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-timer.C():
 			return
 		case <-c.linkChanged:
 			linkWasDown = c.takeLinkDown() || linkWasDown
@@ -489,7 +415,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 			}
 		}
 
-		attemptCtx, cancelAttempt := context.WithDeadline(ctx, attemptDeadline)
+		attemptCtx, cancelAttempt := c.withDeadline(ctx, attemptDeadline)
 		lease, err := c.restartAttempt(attemptCtx, cached)
 
 		cancelAttempt()
@@ -518,7 +444,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 			wait = min(wait, max(discoverAt.Sub(c.clock.Now()), 0))
 		}
 
-		sleepOrCancel(ctx, wait)
+		c.sleepOrCancel(ctx, wait)
 
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 	}
@@ -539,7 +465,7 @@ func (c *DHCPClient) recoveryAcquire(ctx context.Context, cached LeaseInfo) (*dh
 	recoveryOrigin := c.origin
 	c.mu.Unlock()
 
-	acquireCtx, cancel := context.WithDeadline(ctx, cached.ExpiresAt)
+	acquireCtx, cancel := c.withDeadline(ctx, cached.ExpiresAt)
 	defer cancel()
 
 	acquired, err := c.acquire(acquireCtx)
@@ -608,7 +534,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 
 	deadline := earlier(c.clock.Now().Add(c.cfg.RequestTimeout), cached.ExpiresAt)
 
-	rctx, cancel := context.WithDeadline(ctx, deadline)
+	rctx, cancel := c.withDeadline(ctx, deadline)
 	defer cancel()
 
 	requestedAt := c.clock.Now()
@@ -794,7 +720,7 @@ func (c *DHCPClient) renewAttempt(
 		deadline = earlier(deadline, current.RebindAt)
 	}
 
-	rctx, cancel := context.WithDeadline(ctx, deadline)
+	rctx, cancel := c.withDeadline(ctx, deadline)
 	defer cancel()
 
 	var renewed *nclient4.Lease

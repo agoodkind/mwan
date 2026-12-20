@@ -2,6 +2,14 @@
 
 package protocol_test
 
+// These tests verify end-to-end DHCPv4 acquisition, classless static routes,
+// T2 rebinding, NAK recovery, lease expiry, and rejected lease recovery inside
+// isolated network namespaces with Kea DHCPv4 servers.
+//
+// For example, TestOwnedDHCPv4RebindDaemonRuntime acquires a 1-hour lease from
+// 198.51.100.2, stops that server, starts a second Kea server on 198.51.100.3,
+// and advances the fake clock to T1 and T2 to verify rebinding before expiry.
+
 import (
 	"bytes"
 	"context"
@@ -60,6 +68,10 @@ func testOwnedDHCPv4DaemonRuntime(
 	rejectedRecovery bool,
 ) {
 	t.Helper()
+	if configPath := os.Getenv(dhcpFakeClockDaemonConfigEnv); configPath != "" {
+		runDHCPFakeClockDaemon(t, configPath)
+		return
+	}
 	if os.Getenv(dhcpv4RuntimeChildEnv) == "1" {
 		runOwnedDHCPv4DaemonRuntime(t, classless, recoverAtT2, replaceAddress, rejectedRecovery)
 		return
@@ -132,12 +144,9 @@ func runOwnedDHCPv4DaemonRuntime(
 		t.Fatal(err)
 	}
 	testenv.ConfigureRuntimeLink(t, "wan-vlan", []string{"198.51.100.2/24"})
-	leaseSeconds := 12
-	timers := testenv.DHCPv4KeaTimers{RenewSeconds: 2, RebindSeconds: 4}
-	if recoverAtT2 {
-		leaseSeconds = 24
-		timers = testenv.DHCPv4KeaTimers{RenewSeconds: 0, RebindSeconds: 0}
-	} else if rejectedRecovery {
+	leaseSeconds := 3600
+	timers := testenv.DHCPv4KeaTimers{RenewSeconds: 1800, RebindSeconds: 3150}
+	if rejectedRecovery {
 		leaseSeconds = 40
 		timers = testenv.DHCPv4KeaTimers{RenewSeconds: 0, RebindSeconds: 0}
 	}
@@ -187,13 +196,21 @@ func runOwnedDHCPv4DaemonRuntime(
 				}
 				return compact.String()
 			}
-			daemon := testenv.StartRuntimeDaemon(
-				t,
-				os.Getenv(dhcpv4RuntimeBinaryEnv),
-				configPath,
-				root,
-				"dhcpv4",
+			var (
+				daemon    *testenv.RuntimeDaemon
+				fakeClock *fakeClockClient
 			)
+			if rejectedRecovery {
+				daemon = testenv.StartRuntimeDaemon(
+					t,
+					os.Getenv(dhcpv4RuntimeBinaryEnv),
+					configPath,
+					root,
+					"dhcpv4",
+				)
+			} else {
+				daemon, fakeClock = startDHCPFakeClockDaemon(t, root, configPath, 0)
+			}
 			defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
 			prefix := "198.51.100.100/24"
 			if classless {
@@ -276,25 +293,22 @@ func runOwnedDHCPv4DaemonRuntime(
 				testenv.WaitRuntimeOwnershipRead(t, daemon, read, `"acquisition":"bound"`)
 				return
 			}
-			initialExpiry := time.Time{}
-			if recoverAtT2 {
-				served := read()
-				index := strings.Index(served, `"valid-until":"`)
-				if index < 0 {
-					t.Fatal("DHCPv4 assignment has no valid-until timestamp")
-				}
-				validUntil, found := strings.CutPrefix(served[index:], `"valid-until":"`)
-				if !found {
-					t.Fatal("DHCPv4 assignment has no valid-until timestamp")
-				}
-				value, _, found := strings.Cut(validUntil, `"`)
-				if !found {
-					t.Fatal("DHCPv4 valid-until timestamp is unterminated")
-				}
-				initialExpiry, err = time.Parse(time.RFC3339Nano, value)
-				if err != nil {
-					t.Fatal(err)
-				}
+			served := read()
+			index := strings.Index(served, `"valid-until":"`)
+			if index < 0 {
+				t.Fatal("DHCPv4 assignment has no valid-until timestamp")
+			}
+			validUntil, found := strings.CutPrefix(served[index:], `"valid-until":"`)
+			if !found {
+				t.Fatal("DHCPv4 assignment has no valid-until timestamp")
+			}
+			value, _, found := strings.Cut(validUntil, `"`)
+			if !found {
+				t.Fatal("DHCPv4 valid-until timestamp is unterminated")
+			}
+			initialExpiry, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				t.Fatal(err)
 			}
 			testenv.WaitRuntimeTCP(
 				t,
@@ -311,11 +325,14 @@ func runOwnedDHCPv4DaemonRuntime(
 			testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
 			serviceRunning = false
 			testenv.SetRuntimeNamespace(t, gateway)
+
+			fakeClock.WaitForTimer(t, 10*time.Second)
+			t1Deadline := initialExpiry.Add(-30 * time.Minute)
+			fakeClock.Set(t, t1Deadline)
+			waitDHCPv4RuntimeState(t, daemon, "state=RENEWING", 10*time.Second)
+			t2Deadline := initialExpiry.Add(-450 * time.Second)
+
 			if recoverAtT2 {
-				waitDHCPv4RuntimeState(t, daemon, "state=RENEWING", 15*time.Second)
-				if wait := time.Until(initialExpiry.Add(-6 * time.Second)); wait > 0 {
-					time.Sleep(wait)
-				}
 				testenv.SetRuntimeNamespace(t, provider.Namespace)
 				link, err := netlink.LinkByName("wan-vlan")
 				if err != nil {
@@ -348,10 +365,11 @@ func runOwnedDHCPv4DaemonRuntime(
 				serviceRunning = true
 				testenv.SetRuntimeNamespace(t, gateway)
 				defer logDHCPv4RebindFailure(t, daemon, service, gateway, root, initialKeaLog, initialExpiry)
+				fakeClock.Set(t, t2Deadline)
 				if replaceAddress {
 					waitDHCPv4RuntimeState(t, daemon, `"type":"NAK"`, 10*time.Second)
 					testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
-					if !time.Now().Before(initialExpiry) {
+					if !fakeClock.Now(t).Before(initialExpiry) {
 						t.Fatal("DHCPv4 NAK withdrew the old lease only after expiry")
 					}
 					prefix = "198.51.100.101/32"
@@ -371,8 +389,8 @@ func runOwnedDHCPv4DaemonRuntime(
 					testenv.WaitRuntimeOwnershipRead(t, daemon, read, "198.51.100.101/32")
 				}
 				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.3", 20, true)
-				waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 2*time.Second)
-				if !time.Now().Before(initialExpiry) {
+				waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 10*time.Second)
+				if !fakeClock.Now(t).Before(initialExpiry) {
 					t.Fatalf("changed DHCPv4 route appeared after the original lease expired at %s", initialExpiry)
 				}
 				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
@@ -392,7 +410,10 @@ func runOwnedDHCPv4DaemonRuntime(
 				)
 				return
 			}
-			waitDHCPv4RuntimeState(t, daemon, "state=EXPIRED", 20*time.Second)
+			fakeClock.Set(t, t2Deadline)
+			waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 10*time.Second)
+			fakeClock.Set(t, initialExpiry)
+			waitDHCPv4RuntimeState(t, daemon, "state=EXPIRED", 10*time.Second)
 			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
 			testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
 			if classless {
