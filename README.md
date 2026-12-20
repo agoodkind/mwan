@@ -74,7 +74,6 @@ make -C provider test
 Daemon Make targets run inside Docker Compose containers so macOS (Darwin) hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings without a local Linux toolchain. Run `make -C daemon help` to list every daemon target.
 
 ```sh
-make -C daemon build-check
-make -C daemon test
 make -C daemon build
+make -C daemon test
 ```
