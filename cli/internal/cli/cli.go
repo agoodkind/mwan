@@ -77,8 +77,8 @@ type globalFlags struct {
 //
 // Example:
 //
-//	Input:  mwan-cli status --output json
-//	Output: JSON status printed to stdout, exit code 0.
+//	Input: mwan-cli status --output json
+//	Output: writes JSON status to stdout and returns exit code 0.
 func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -133,8 +133,8 @@ func DialDefault(target string) (*grpc.ClientConn, error) {
 //
 // Example:
 //
-//	Input:  --output invalid
-//	Output: ErrInvalidOutputFormat returned to caller, process keeps running.
+//	Input: --output invalid
+//	Output: returns ErrInvalidOutputFormat and leaves the calling process running.
 func Execute(ctx context.Context, args []string, opts Options) error {
 	rootCmd, err := newRootCommand(ctx, opts)
 	if err != nil {

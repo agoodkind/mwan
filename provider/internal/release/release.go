@@ -66,7 +66,7 @@ type Architecture struct {
 //
 // Example:
 //
-//	Architectures -> ["amd64", "arm64"]
+//	Returns a slice containing "amd64" and "arm64".
 func Architectures() []string {
 	return []string{ArchitectureAMD64, ArchitectureARM64}
 }
@@ -79,7 +79,8 @@ func Architectures() []string {
 //
 // Example:
 //
-//	Tag "202610050808-b7-b5778cd" -> commit "b5778cd"
+//	Input: tag "202610050808-b7-b5778cd".
+//	Output: commit "b5778cd".
 func CommitOf(tag string) (string, error) {
 	index := strings.LastIndex(tag, "-")
 	if index < 0 || index == len(tag)-1 {
@@ -99,8 +100,8 @@ func CommitOf(tag string) (string, error) {
 //
 // Example:
 //
-//	Release "202610050808-b7-b5778cd" -> URLs and SHA-256 digests for
-//	amd64 and arm64 daemon and stack archives.
+//	Input: release "202610050808-b7-b5778cd".
+//	Output: download URLs and SHA-256 digests for amd64 and arm64 archives.
 func Resolve(
 	ctx context.Context,
 	client *http.Client,

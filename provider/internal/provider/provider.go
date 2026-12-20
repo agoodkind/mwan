@@ -43,7 +43,7 @@ type providerData struct {
 //
 // Example:
 //
-//	Binary stamped with "b5778cd" -> accepts mwan_release reads for that commit.
+//	A binary stamped with "b5778cd" accepts mwan_release reads for that commit.
 func New(buildCommit string) func() provider.Provider {
 	return func() provider.Provider {
 		return &mwanProvider{buildCommit: buildCommit}

@@ -24,12 +24,12 @@ type Metadata struct {
 // Current reads the link-time stamped variables and returns a Metadata
 // snapshot for the local mwan-cli binary.
 //
-// It performs no I/O and has no side effects. Unstamped local builds return
-// default placeholder strings.
+// It does not perform I/O or produce side effects. Unstamped local builds
+// return default placeholder strings.
 //
 // Example:
 //
-//	Unstamped build -> Version "dev", Commit "unknown", Dirty "false".
+//	An unstamped build reports Version "dev", Commit "unknown", and Dirty "false".
 func Current() Metadata {
 	return Metadata{
 		Version:   Version,

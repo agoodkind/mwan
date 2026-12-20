@@ -192,12 +192,13 @@ func specs() map[Role]Spec {
 // For looks up the host provisioning Spec for role.
 //
 // It returns the matching Spec and true when role is defined, or a zero
-// Spec and false when role is unknown. It performs no I/O and mutates no
+// Spec and false when role is unknown. It does not perform I/O or mutate
 // shared state.
 //
 // Example:
 //
-//	Role "wan" -> enables mwan-daemon.service, mwan-link-setup.service,
+//	Input: role "wan".
+//	Output: Spec enabling mwan-daemon.service, mwan-link-setup.service,
 //	rousette.service, and nghttpx-wanconfig.service, plus 99-quiet-console.conf.
 func For(role Role) (Spec, bool) {
 	spec, known := specs()[role]
@@ -212,7 +213,7 @@ func For(role Role) (Spec, bool) {
 //
 // Example:
 //
-//	Current roles -> ["wan"]
+//	Current builds return a slice containing only "wan".
 func Roles() []Role {
 	all := specs()
 
@@ -234,8 +235,8 @@ func Roles() []Role {
 //
 // Example:
 //
-//	Input "mwan-daemon.service" -> unit file contents from unitFS.
-//	Input "missing.service"     -> error wrapping fs.ErrNotExist.
+//	Input: "mwan-daemon.service" returns the unit file bytes from unitFS.
+//	Input: "missing.service" returns an error wrapping fs.ErrNotExist.
 func Read(embedded string) ([]byte, error) {
 	content, err := unitFS.ReadFile(embedded)
 	if err != nil {
@@ -268,7 +269,8 @@ func NACMPolicy() ([]byte, error) {
 //
 // Example:
 //
-//	Role "wan" -> [startup: ietf-netconf-acm, running: ietf-netconf-acm]
+//	Input: role "wan".
+//	Output: startup import followed by running import for ietf-netconf-acm.
 func (s Spec) SysrepoImports(policy []byte) []SysrepoImport {
 	if !s.Schema {
 		return nil
@@ -301,8 +303,9 @@ func (s Spec) SysrepoImports(policy []byte) []SysrepoImport {
 //
 // Example:
 //
-//	Role "wan" -> mwan-daemon.service (enabled, active),
-//	mwan-link-setup.service (enabled, oneshot exit state).
+//	Input: role "wan".
+//	Output: mwan-daemon.service as active and mwan-link-setup.service with
+//	its oneshot exit state.
 func (s Spec) Units() ([]Unit, error) {
 	units := make([]Unit, 0, len(s.Enable)+len(s.NotOwned))
 	for _, name := range s.Enable {
