@@ -75,6 +75,13 @@ mwan-cli forwarding
 
 Check `systemctl status mwan-daemon.service` and `journalctl -u mwan-daemon.service` if either command reports a connection error or unhealthy state.
 
+### 6. Configure BFD and BGP Graceful Restart on internal peers
+
+Because `mwan-daemon` embeds the internal GoBGP speaker in the same process as the interface controller, operators must configure **BGP Graceful Restart (RFC 4724)** and **BFD** on every internal BGP peer:
+
+- BGP Graceful Restart keeps announced default routes active on internal peers while `mwan-daemon` restarts cleanly for upgrades or configuration changes.
+- BFD detects gateway crashes or host freezes in milliseconds without relying on a separate surviving BGP daemon.
+
 ## Declarative provisioning with OpenTofu
 
 The OpenTofu provider imports `goodkind.io/mwan/install` directly so declarative host provisioning applies the exact same files, unit states, and sysrepo imports as the manual procedure above.

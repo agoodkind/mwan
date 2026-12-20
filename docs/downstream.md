@@ -21,6 +21,12 @@ other attributes retain normal BGP semantics. Advertising a public block
 from MWAN toward an internal peer does not allocate that block or establish the
 return route to its hosts.
 
+Because `mwan-daemon` runs the controller and internal BGP speaker in one
+process, operators must configure **BFD** and **BGP Graceful Restart
+(RFC 4724)** on internal BGP peers so restarts preserve routes cleanly and
+crashes or host failures fail over promptly without a separate surviving BGP
+daemon.
+
 ## Internal router example
 
 Assume an external provider routes `2001:db8:1200::/56` to MWAN. These are documentation

@@ -90,35 +90,42 @@ selection with illustrative addresses.
 
 ## BGP and the gateway API
 
-The `mwan agent` process runs Border Gateway Protocol (BGP) sessions and
-serves the local gateway API. The agent installs configured Linux routes and
-advertises configured prefixes to its BGP peers. Forwarding-readiness checks
-gate announcements when the gateway configures a readiness socket.
+The unified `mwan-daemon` process runs Border Gateway Protocol (BGP) sessions
+and serves the `MwanDaemon` gRPC API alongside interface and dataplane
+reconciliation. The embedded BGP speaker installs learned internal routes and
+advertises configured prefixes to internal BGP peers, gated directly in memory
+by per-family forwarding status (`StatusUnknown`, `StatusUp`, `StatusDown`).
 
-With BGP Graceful Restart enabled, the agent can stop without withdrawing its
-default route immediately. Without it, the agent withdraws routes before a
-controlled stop.
+Because `mwan-daemon` runs both the controller and the internal BGP speaker in
+one process, operators are expected to configure **BFD** and **BGP Graceful
+Restart (RFC 4724)** on internal BGP peers. With BGP Graceful Restart enabled
+(the default), `mwan-daemon` stops cleanly without withdrawing its default
+route immediately so internal peers keep forwarding during upgrades. Without a
+separate surviving BGP daemon, BFD and BGP timers handle fast failover after a
+sudden process crash or host outage.
 
 ## Management and diagnostics
 
-The interface manager can publish configuration and live state through a
-read-only YANG management surface. The agent listens on its configured TCP
-address and can also listen on a Unix socket when `agent.socket_path` is set.
-The API reports local health, system information, configuration state, events,
-and BGP status. Its route controls announce or withdraw routes through the
-local BGP speaker. The `mwan.v1` service exposes these RPCs:
+`mwan-daemon` can publish configuration and live state through a read-only YANG
+management surface (`[wanconfig] publish = true`). Its gRPC server listens on
+the configured `[api]` Unix socket (`/run/mwan-daemon.sock` by default) and
+optional TCP address (`[api].tcp_addr`). Operators query live status and
+control BGP routes using `mwan-cli` over the `mwan.v1.MwanDaemon` service:
 
 | RPC | Operation |
 | --- | --- |
-| `GetHealth` | Reports local gateway health. |
-| `Ping` | Runs a probe from the gateway. |
+| `GetStatus` | Reports gateway role, dataplane mode, forwarding status, external providers, BGP status, and health. |
+| `GetForwardingStatus` | Reports current IPv4 and IPv6 forwarding status (`UNKNOWN`, `UP`, `DOWN`). |
+| `GetOVSRules` | Reports OVS bridge rule definitions and packet/offload counters. |
+| `GetHealth` | Reports live gateway health from `wanstate.Store` and BGP state. |
+| `Ping` | Runs a probe from the gateway host. |
 | `GetConfigState` | Reports configuration hashes and the file manifest. |
 | `GetSystemInfo` | Reports local system information. |
 | `WatchEvents` | Streams configuration and health events. |
-| `GetBGPStatus` | Reports local BGP status. |
-| `AnnounceRoutes` | Resumes route announcements after readiness checks. |
+| `GetBGPStatus` | Reports local BGP status per family and peer. |
+| `AnnounceRoutes` | Resumes route announcements when forwarding status allows. |
 | `WithdrawRoutes` | Withdraws routes and records the manual withdrawal state. |
 
-The agent and interface manager write structured logs to standard output and
-the systemd journal. Their configured log files provide an additional local
-copy.
+`mwan-daemon` writes structured logs to standard output and the systemd
+journal. Its configured `[daemon].log_file` and `[daemon].json_log_file` paths
+provide additional local copies.

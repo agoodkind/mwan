@@ -54,7 +54,14 @@ Per-family forwarding readiness stays in process inside `mwan-daemon` through `d
 
 After each reconciliation pass, `controller.Controller` computes the new `forwarding.FamilyStatus` and invokes `OnForwardingStatus`. That callback calls `api.Server.UpdateForwardingStatus`, which caches the latest status and calls `bgp.Speaker.ReconcileForwarding` unless an operator manually withdrew routes through `WithdrawRoutes`.
 
-When the GoBGP speaker starts with readiness gating enabled, it skips `StartBgp` and `AddPeer` while both families are `StatusUnknown`. Once a family transitions to `StatusUp` or `StatusDown`, the speaker starts GoBGP, populates the routing table for ready families before adding peers so announced prefixes precede the End-of-RIB marker, and withdraws prefixes when a family transitions to `StatusDown`.
+When the GoBGP speaker starts with forwarding gating enabled, it skips `StartBgp` and `AddPeer` while both families are `StatusUnknown`. Once a family transitions to `StatusUp` or `StatusDown`, the speaker starts GoBGP, populates the routing table for up families before adding peers so announced prefixes precede the End-of-RIB marker, and withdraws prefixes when a family transitions to `StatusDown`.
+
+### Operator requirements for internal BGP peers
+
+Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one process, operators must configure **BGP Graceful Restart (RFC 4724)** and **BFD** on internal BGP peers:
+
+- **Clean restarts and upgrades:** During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is enabled (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
+- **Process crashes and host outages:** Because there is no separate surviving BGP daemon to send an explicit withdrawal after a sudden process crash or host freeze, internal peers rely on BFD (for millisecond path-loss detection) or BGP Graceful Restart / hold timers to fail over promptly.
 
 ## gRPC boundary between daemon and CLI
 
