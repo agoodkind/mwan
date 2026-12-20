@@ -8,9 +8,17 @@ The `wan` role runs the local Linux gateway services. Install its embedded unit 
 mwan install --role wan --apply
 ```
 
-The installer enables `mwan-agent.service`, `mwan-ifmgr@wan.service`,
-`rousette.service`, and `nghttpx-wanconfig.service`. It does not stop or restart
-running services.
+The installer enables the gateway systemd units without stopping or restarting running services.
+
+Enabled systemd units:
+
+| Unit | Operation |
+| --- | --- |
+| `mwan-link-setup.service` | Writes udev link files before device naming runs. Writes systemd-networkd unit files before network setup starts. |
+| `mwan-ifmgr@wan.service` | Reconciles WAN interfaces, routing policy, health probes, and address translation. |
+| `mwan-agent.service` | Runs BGP sessions and serves the local gateway gRPC API. |
+| `rousette.service` | Serves the read-only RESTCONF management surface from sysrepo. |
+| `nghttpx-wanconfig.service` | Proxies management requests to local `rousette.service`. |
 
 ## WAN links
 

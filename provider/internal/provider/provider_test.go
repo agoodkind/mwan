@@ -166,6 +166,7 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 	}
 
 	for _, wantPath := range []string{
+		"/etc/systemd/system/mwan-link-setup.service",
 		"/etc/systemd/system/mwan-ifmgr@.service",
 		"/etc/sysctl.d/99-quiet-console.conf",
 	} {
@@ -218,6 +219,20 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 
 	for _, unit := range role.Units {
 		units[unit.Name] = unit
+	}
+
+	linkSetup := units["mwan-link-setup.service"]
+	wantLinkSetupFiles := []string{"/etc/systemd/system/mwan-link-setup.service"}
+	if !slices.Equal(linkSetup.Files, wantLinkSetupFiles) {
+		t.Errorf("mwan-link-setup.service files = %v, want %v", linkSetup.Files, wantLinkSetupFiles)
+	}
+
+	if !linkSetup.Enabled || !linkSetup.Active {
+		t.Errorf(
+			"mwan-link-setup.service enabled=%v active=%v, want both true",
+			linkSetup.Enabled,
+			linkSetup.Active,
+		)
 	}
 
 	instance := units["mwan-ifmgr@wan.service"]

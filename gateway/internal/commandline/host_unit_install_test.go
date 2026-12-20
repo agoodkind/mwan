@@ -40,9 +40,10 @@ func TestInstallUnitsWritesTheWanRoleUnits(t *testing.T) {
 
 	wantFiles := []string{
 		"mwan-agent.service",
+		"mwan-link-setup.service",
 		"mwan-ifmgr@.service",
 	}
-	const wantChanged = 6
+	const wantChanged = 7
 	if len(outcome.changed) != wantChanged {
 		t.Fatalf("changed = %v, want %d files", outcome.changed, wantChanged)
 	}
@@ -75,6 +76,7 @@ func TestInstallUnitsWritesTheWanRoleUnits(t *testing.T) {
 
 	wantEnable := []string{
 		"mwan-agent.service",
+		"mwan-link-setup.service",
 		"mwan-ifmgr@wan.service",
 		"rousette.service",
 		"nghttpx-wanconfig.service",
