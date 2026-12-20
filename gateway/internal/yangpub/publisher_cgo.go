@@ -102,7 +102,7 @@ func New(log *slog.Logger) (Publisher, error) {
 		}
 	}
 	var conn *C.sr_conn_ctx_t
-	if rc := C.sr_connect(C.sr_conn_options_t(0), &conn); srFailed(rc) {
+	if rc := C.sr_connect(C.uint32_t(C.SR_CONN_DEFAULT), &conn); srFailed(rc) {
 		connectErr := srError("sr_connect", rc)
 		log.Error("sysrepo connect failed", "err", connectErr)
 		return nil, connectErr
@@ -289,7 +289,14 @@ func (p *publisher) ConfigMatches(
 	cPath := C.CString("/" + module + ":*")
 	defer C.free(unsafe.Pointer(cPath))
 	var data *C.sr_data_t
-	rc := C.sr_get_data(session, cPath, 0, C.uint32_t(getTimeoutMS), C.sr_get_options_t(0), &data)
+	rc := C.sr_get_data(
+		session,
+		cPath,
+		0,
+		C.uint32_t(getTimeoutMS),
+		C.uint32_t(C.SR_OPER_DEFAULT),
+		&data,
+	)
 	if srFailed(rc) {
 		getErr := srError("sr_get_data "+module, rc)
 		p.log.ErrorContext(ctx, "sysrepo get data failed", "module", module, "err", getErr)
@@ -314,7 +321,7 @@ func printTreeJSON(tree *C.struct_lyd_node) (string, error) {
 		return "", nil
 	}
 	var printed *C.char
-	if lyErr := C.lyd_print_mem(&printed, tree, C.LYD_JSON, C.LYD_PRINT_WITHSIBLINGS); lyFailed(
+	if lyErr := C.lyd_print_mem(&printed, tree, C.LYD_JSON, C.LYD_PRINT_SIBLINGS); lyFailed(
 		lyErr,
 	) {
 		return "", fmt.Errorf("yangpub: lyd_print_mem: libyang code %d", int(lyErr))
@@ -368,7 +375,7 @@ func (p *publisher) edit(
 
 	for _, path := range deletePaths {
 		cPath := C.CString(path)
-		rc := C.sr_delete_item(session, cPath, C.sr_edit_options_t(0))
+		rc := C.sr_delete_item(session, cPath, C.uint32_t(C.SR_EDIT_DEFAULT))
 		C.free(unsafe.Pointer(cPath))
 		if srFailed(rc) {
 			deleteErr := srError("sr_delete_item "+path, rc)
@@ -380,7 +387,7 @@ func (p *publisher) edit(
 	for _, item := range items {
 		cPath := C.CString(item.Path)
 		cValue := C.CString(item.Value)
-		rc := C.sr_set_item_str(session, cPath, cValue, nil, C.sr_edit_options_t(0))
+		rc := C.sr_set_item_str(session, cPath, cValue, nil, C.uint32_t(C.SR_EDIT_DEFAULT))
 		C.free(unsafe.Pointer(cPath))
 		C.free(unsafe.Pointer(cValue))
 		if srFailed(rc) {
@@ -437,7 +444,7 @@ func (p *publisher) RegisterProvider(
 		cPath,
 		C.sr_oper_get_items_cb(C.yangpubOperCB),
 		handleCell,
-		C.sr_subscr_options_t(C.SR_SUBSCR_OPER_MERGE),
+		C.uint32_t(C.SR_SUBSCR_OPER_MERGE),
 		&subscription,
 	)
 	C.free(unsafe.Pointer(cModule))
@@ -501,7 +508,7 @@ func (p *publisher) OwnModule(ctx context.Context, module string) error {
 		C.sr_module_change_cb(C.yangpubChangeCB),
 		nil,
 		0,
-		C.sr_subscr_options_t(C.SR_SUBSCR_DONE_ONLY),
+		C.uint32_t(C.SR_SUBSCR_DONE_ONLY),
 		&subscription,
 	)
 	C.free(unsafe.Pointer(cModule))
@@ -633,7 +640,7 @@ func (p *publisher) SubscribeNotifications(
 		nil,
 		C.sr_event_notif_tree_cb(C.yangpubNotifCB),
 		handleCell,
-		C.sr_subscr_options_t(0),
+		C.uint32_t(C.SR_SUBSCR_DEFAULT),
 		&subscription,
 	)
 	C.free(unsafe.Pointer(cModule))
@@ -858,7 +865,14 @@ func (p *publisher) ExportJSON(
 	cPath := C.CString(xpath)
 	defer C.free(unsafe.Pointer(cPath))
 	var data *C.sr_data_t
-	rc := C.sr_get_data(session, cPath, 0, C.uint32_t(getTimeoutMS), C.sr_get_options_t(0), &data)
+	rc := C.sr_get_data(
+		session,
+		cPath,
+		0,
+		C.uint32_t(getTimeoutMS),
+		C.uint32_t(C.SR_OPER_DEFAULT),
+		&data,
+	)
 	if srFailed(rc) {
 		getErr := srError("sr_get_data "+xpath, rc)
 		p.log.ErrorContext(ctx, "sysrepo get data failed", "path", xpath, "err", getErr)
@@ -877,7 +891,7 @@ func (p *publisher) ExportJSON(
 		&printed,
 		data.tree,
 		C.LYD_JSON,
-		C.LYD_PRINT_WITHSIBLINGS,
+		C.LYD_PRINT_SIBLINGS,
 	); lyFailed(lyErr) {
 		return "", false, fmt.Errorf(
 			"yangpub: lyd_print_mem %s: libyang code %d",
@@ -946,7 +960,7 @@ func (p *publisher) DeleteItem(ctx context.Context, ds Datastore, path string) e
 	defer C.sr_session_stop(session)
 
 	cPath := C.CString(path)
-	rc := C.sr_delete_item(session, cPath, C.sr_edit_options_t(0))
+	rc := C.sr_delete_item(session, cPath, C.uint32_t(C.SR_EDIT_DEFAULT))
 	C.free(unsafe.Pointer(cPath))
 	if srFailed(rc) {
 		deleteErr := srError("sr_delete_item "+path, rc)

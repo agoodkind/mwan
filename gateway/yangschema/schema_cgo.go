@@ -59,8 +59,20 @@ func newContext(schemaDir string) (*C.struct_ly_ctx, error) {
 	cSearchDir := C.CString(schemaDir)
 	defer C.free(unsafe.Pointer(cSearchDir))
 
+	// libyang loads its internal modules, such as ietf-yang-types, from the
+	// directory that ly_yang_module_dir returns. ly_ctx_new accepts a search
+	// directory that it cannot read, and ly_ctx_set_searchdir rejects one.
 	var ctx *C.struct_ly_ctx
-	newErr := C.ly_ctx_new(cSearchDir, C.uint16_t(C.LY_CTX_NO_YANGLIBRARY), &ctx)
+	newErr := C.ly_ctx_new(C.ly_yang_module_dir(), C.uint32_t(C.LY_CTX_NO_YANGLIBRARY), &ctx)
+	if !lyFailed(newErr) {
+		newErr = C.ly_ctx_set_searchdir(ctx, cSearchDir)
+		if newErr == C.LY_EEXIST {
+			newErr = C.LY_SUCCESS
+		}
+		if lyFailed(newErr) {
+			C.ly_ctx_destroy(ctx)
+		}
+	}
 	if lyFailed(newErr) {
 		return nil, fmt.Errorf("yangschema: ly_ctx_new %s: libyang code %d", schemaDir, int(newErr))
 	}
