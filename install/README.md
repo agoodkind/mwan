@@ -1,10 +1,10 @@
 # MWAN Host Provisioning
 
-This directory stores the static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. The `goodkind.io/mwan/install` Go package embeds those files without external dependencies for OpenTofu providers and systemd integration tests.
+This directory stores static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. `goodkind.io/mwan/install` embeds those files without external dependencies for OpenTofu providers and systemd integration tests.
 
 ## Embedded assets
 
-The table maps each embedded asset to its host destination and role.
+This table maps each embedded asset to its host destination and role.
 
 Embedded host assets:
 
@@ -88,7 +88,7 @@ Because `mwan-daemon` embeds the internal GoBGP speaker in the same process as t
 
 ## Declarative provisioning with OpenTofu
 
-The OpenTofu provider imports `goodkind.io/mwan/install` directly so declarative host provisioning applies the exact same files, unit states, and sysrepo imports as the manual procedure above.
+`terraform-provider-mwan` imports `goodkind.io/mwan/install` directly so declarative host provisioning applies identical files, unit states, and sysrepo imports to the manual procedure above.
 
 1. Call `install.For(install.RoleWAN)` to retrieve the ordered `Files`, `Enable`, `Schema`, and `NotOwned` definitions.
 2. Call `install.Read(file.Embedded)` for each entry in `Spec.Files` and write the bytes to `file.Dest` with `install.FileMode` (`0644`).

@@ -4,7 +4,7 @@ This document explains the module layout, daemon startup sequence, forwarding st
 
 ## Repository layout
 
-The repository splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
+This layout splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
 
 Repository modules:
 
@@ -40,7 +40,7 @@ flowchart TD
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module.
 4. `daemon/internal/runtime` constructs the `controller.Controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory.
 5. `daemon/internal/runtime` starts the optional `wanconfig` sysrepo publisher when `[wanconfig] publish = true` is set, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
-6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. The speaker peers with internal routers and waits for forwarding status before advertising default routes.
+6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. GoBGP peers with internal routers and waits for forwarding status before advertising default routes.
 7. `daemon/internal/runtime` starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener, serving live snapshots from `wanstate.Store` and forwarding status from the controller.
 8. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
 
@@ -69,7 +69,7 @@ Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one 
 
 `mwan-cli` does not link Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).
 
-The `mwan.v1.MwanDaemon` service in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs.
+Service `mwan.v1.MwanDaemon` in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs.
 
 Service RPCs:
 
