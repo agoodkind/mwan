@@ -98,18 +98,18 @@ type wanRuleInput struct {
 	Mappings []resolvedAddressMapping
 }
 
-func buildWANRules(in wanRuleInput) []natRule {
+func buildWANRules(input wanRuleInput) []natRule {
 	var rules []natRule
-	outbound := make(map[netip.Addr]bool, len(in.Mappings))
+	outbound := make(map[netip.Addr]bool, len(input.Mappings))
 
-	for _, mapping := range in.Mappings {
+	for _, mapping := range input.Mappings {
 		internal := netip.PrefixFrom(mapping.Internal, mapping.Internal.BitLen())
 		if mapping.Direction != config.AddressMappingOutbound {
 			rules = append(
 				rules,
 				natRule{
 					Chain:  chainPrerouting,
-					Iface:  in.Iface,
+					Iface:  input.Iface,
 					Match:  netip.PrefixFrom(mapping.External, mapping.External.BitLen()),
 					Op:     opDNAT,
 					ToAddr: mapping.Internal,
@@ -127,7 +127,7 @@ func buildWANRules(in wanRuleInput) []natRule {
 			rules,
 			natRule{
 				Chain:  chainPostrouting,
-				Iface:  in.Iface,
+				Iface:  input.Iface,
 				Match:  internal,
 				Op:     opGuard,
 				ToAddr: netip.Addr{},
@@ -135,7 +135,7 @@ func buildWANRules(in wanRuleInput) []natRule {
 			},
 			natRule{
 				Chain:  chainPostrouting,
-				Iface:  in.Iface,
+				Iface:  input.Iface,
 				Match:  internal,
 				Op:     opSNAT,
 				ToAddr: mapping.External,
@@ -147,9 +147,10 @@ func buildWANRules(in wanRuleInput) []natRule {
 	return rules
 }
 
-// desiredRules is the full contents of the two ip6 nat chains for one reconcile:
-// the union of every successful WAN's rules, in WAN order. The applier replaces
-// each chain's whole contents with these in one atomic transaction.
+// desiredRules is the full contents of the two ip6 nat chains for one
+// reconcile: the union of every successful WAN's rules, in WAN order. The
+// applier replaces each chain's whole contents with these in one atomic
+// transaction.
 type desiredRules struct {
 	Postrouting []natRule
 	Prerouting  []natRule
@@ -181,6 +182,7 @@ func (d *desiredRules) add(rules []natRule) {
 	for _, rule := range rules {
 		if rule.Chain == chainPrerouting {
 			d.Prerouting = append(d.Prerouting, rule)
+
 			continue
 		}
 

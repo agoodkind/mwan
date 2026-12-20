@@ -25,18 +25,22 @@ type pinTarget struct {
 	pin  func(string) error
 }
 
-func openPinnedObjects(directory string) (objects *nptObjects, found bool, resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"NPTv6 pinned objects could not be opened",
-				"directory",
-				directory,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+func openPinnedObjects(directory string) (*nptObjects, bool, error) {
+	objects, found, err := loadPinnedObjects(directory)
+	if err != nil {
+		slog.Warn(
+			"NPTv6 pinned objects could not be opened",
+			"directory",
+			directory,
+			"err",
+			err,
+		)
+	}
+
+	return objects, found, err
+}
+
+func loadPinnedObjects(directory string) (*nptObjects, bool, error) {
 	var opened nptObjects
 	var err error
 	opened.NptIngress, err = ebpf.LoadPinnedProgram(filepath.Join(directory, pinIngressName), nil)
@@ -71,13 +75,21 @@ func openPinnedObjects(directory string) (objects *nptObjects, found bool, resul
 	return &opened, true, nil
 }
 
-func validatePinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("NPTv6 pinned objects failed validation", "err", resultErr)
-		}
-	}()
+var (
+	errPinnedProgramMismatch = errors.New("pinned NPTv6 program type or name mismatch")
+	errPinnedSchemaMismatch  = errors.New("pinned NPTv6 map has a different schema")
+)
 
+func validatePinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) error {
+	err := checkPinnedObjects(previous, expected)
+	if err != nil {
+		slog.Warn("NPTv6 pinned objects failed validation", "err", err)
+	}
+
+	return err
+}
+
+func checkPinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) error {
 	programs := map[string]*ebpf.Program{
 		pinIngressName: previous.NptIngress,
 		pinEgressName:  previous.NptEgress,
@@ -89,7 +101,13 @@ func validatePinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) (result
 		}
 
 		if info.Type != ebpf.SchedCLS || info.Name != name {
-			return fmt.Errorf("pinned %s is a %s program named %q", name, info.Type, info.Name)
+			return fmt.Errorf(
+				"%w: pinned %s is a %s program named %q",
+				errPinnedProgramMismatch,
+				name,
+				info.Type,
+				info.Name,
+			)
 		}
 	}
 
@@ -101,7 +119,7 @@ func validatePinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) (result
 	if info.Name != expected.Name || info.Type != expected.Type ||
 		info.KeySize != expected.KeySize ||
 		info.ValueSize != expected.ValueSize {
-		return fmt.Errorf("pinned %s has a different schema", pinPoliciesName)
+		return fmt.Errorf("%w: %s", errPinnedSchemaMismatch, pinPoliciesName)
 	}
 
 	return nil
@@ -156,18 +174,22 @@ func (translator *Translator) replacePins() {
 	}
 }
 
-func (translator *Translator) pinObjects() (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"NPTv6 pin replacement failed",
-				"directory",
-				translator.pinDirectory,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+func (translator *Translator) pinObjects() error {
+	err := translator.replacePinnedObjects()
+	if err != nil {
+		slog.Warn(
+			"NPTv6 pin replacement failed",
+			"directory",
+			translator.pinDirectory,
+			"err",
+			err,
+		)
+	}
+
+	return err
+}
+
+func (translator *Translator) replacePinnedObjects() error {
 	if err := os.MkdirAll(translator.pinDirectory, pinDirectoryMode); err != nil {
 		return fmt.Errorf("create pin directory: %w", err)
 	}
@@ -192,12 +214,7 @@ func (translator *Translator) pinObjects() (resultErr error) {
 	return nil
 }
 
-func removePins(targets []pinTarget) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("NPTv6 partial pins could not be removed", "err", resultErr)
-		}
-	}()
+func removePins(targets []pinTarget) error {
 	var failures []error
 
 	for _, target := range targets {
@@ -206,7 +223,12 @@ func removePins(targets []pinTarget) (resultErr error) {
 		}
 	}
 
-	return errors.Join(failures...)
+	err := errors.Join(failures...)
+	if err != nil {
+		slog.Warn("NPTv6 partial pins could not be removed", "err", err)
+	}
+
+	return err
 }
 
 func (translator *Translator) closePrevious() error {

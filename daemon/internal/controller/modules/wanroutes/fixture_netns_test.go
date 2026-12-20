@@ -140,7 +140,7 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture.module = created.(*Module)
+	fixture.module = created
 	env := testEnvWithStore(fixture.store)
 	env.OwnedLinks = fixture.links
 	env.TunnelEndpointRoutes = openTunnelRouteJournal(t, fixture.journalPath)

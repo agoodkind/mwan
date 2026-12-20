@@ -26,6 +26,24 @@ import (
 const (
 	moduleName         = "npt"
 	alertKindPDMissing = "npt_pd_missing"
+	pairIDMask         = 0xffff
+)
+
+var (
+	errWANIDRequired        = errors.New("npt: WAN connection ID is required")
+	errWANIfaceRequired     = errors.New("npt: WAN iface is required")
+	errDuplicateWANIface    = errors.New("npt: duplicate WAN iface")
+	errIPv6AddressesPending = errors.New(
+		"npt: IPv6 addresses are not ready; retaining current translation",
+	)
+	errNoExternalPrefixForPrep = errors.New(
+		"npt: WAN has no external prefix for local IPv6 preparation",
+	)
+	errInvalidLocalIPv6   = errors.New("npt: invalid local IPv6 address")
+	errCollidingPairIDs   = errors.New("npt: WANs have colliding prefix-pair IDs")
+	errMissingNPTv6Policy = errors.New("npt: WAN has no NPTv6 policy")
+	errDelegatedTooLong   = errors.New("npt: delegated prefix is longer than required")
+	errInvalidConfigType  = errors.New("npt: invalid config type")
 )
 
 type listAddrsFunc func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error)
@@ -33,6 +51,7 @@ type listAddrsFunc func(context.Context, *slog.Logger, string) ([]netif.CurrentA
 // WAN is one provider and its configured IPv6 translation policy.
 type WAN struct {
 	controller.WANRef
+
 	Owned         bool
 	TranslationV4 *config.IPv4Translation
 	Translation   *config.IPv6Translation
@@ -69,7 +88,7 @@ type Module struct {
 		error,
 	)
 	translator interface {
-		Reconcile([]bpf.InterfacePolicy) ([]bpf.AttachmentState, error)
+		Reconcile(policies []bpf.InterfacePolicy) ([]bpf.AttachmentState, error)
 	}
 
 	// pdMissing records which WAN ifaces had no delegated prefix on the last
@@ -77,6 +96,38 @@ type Module struct {
 	pdMissing   map[string]bool
 	activePairs map[string]nptpolicy.PrefixPair
 	activeRules map[string][]natRule
+}
+
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (*Module, error) {
+	nptCfg := Config{
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		WANs:               nil,
+	}
+
+	if cfg != nil {
+		typedConfig, ok := cfg.(Config)
+		if !ok {
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
+		}
+
+		nptCfg = typedConfig
+	}
+
+	return &Module{
+		stopMonitors:    nil,
+		BaseModule:      controller.NewBaseModule(moduleName),
+		cfg:             nptCfg,
+		src:             nil,
+		listAddrs:       nil,
+		apply:           nil,
+		preparePolicies: nil,
+		translator:      nil,
+		pdMissing:       nil,
+		activePairs:     nil,
+		activeRules:     nil,
+	}, nil
 }
 
 // Reconfigure replaces NPT settings for future reconciliation.
@@ -112,18 +163,31 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init enables cleanup when the final configured WAN leaves journaled edges.
+// Init binds controller.Env, loads the eBPF NPTv6 translator, and starts
+// interface and nftables watchers during Controller.Run startup.
+//
+// When no WANs are configured and Env.NPTAddresses has no recorded edge
+// receipts to clean up, Init returns controller.ErrModuleDisabled. Otherwise
+// it wires Env.PrepareLocalIPv6, opens the BPF translator, and starts link
+// and nftables monitors.
+//
+// For example, when the last NPTv6 WAN is removed with an edge on disk:
+//
+//   - Recorded edge receipts keep the module enabled through Init.
+//   - Reconcile verifies BPF and nftables removal, then releases the edge.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(ctx, "npt: Init", "wan_count", len(m.cfg.WANs))
 
 	if len(m.cfg.WANs) == 0 && (env.NPTAddresses == nil || len(env.NPTAddresses.Recorded()) == 0) {
 		log.WarnContext(ctx, "npt: no WAN config; disabling module")
+
 		return fmt.Errorf("%w: npt: no [daemon.wan] WANs", controller.ErrModuleDisabled)
 	}
 
 	if err := m.parse(); err != nil {
 		log.WarnContext(ctx, "npt: config parse failed", "err", err)
+
 		return err
 	}
 
@@ -144,6 +208,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		translator, err := bpf.New()
 		if err != nil {
 			log.ErrorContext(ctx, "npt: load prefix translator failed", "err", err)
+
 			return fmt.Errorf("load NPTv6 translator: %w", err)
 		}
 
@@ -161,6 +226,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 			pairs map[string]nptpolicy.PrefixPair,
 		) ([]bpf.InterfacePolicy, error) {
 			plan, err := m.interfacePolicies(ctx, log, pairs)
+
 			return plan.policies, err
 		}
 	}
@@ -184,33 +250,8 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-func (m *Module) parse() error {
-	return validateWANs(m.cfg.WANs)
-}
-
-func validateWANs(wans []WAN) error {
-	seen := make(map[string]bool, len(wans))
-	for i, wan := range wans {
-		if wan.Key() == "" {
-			return fmt.Errorf("npt: wan[%d]: connection ID is required", i)
-		}
-
-		if wan.Iface == "" {
-			return fmt.Errorf("npt: wan[%d] (%s): iface is required", i, wan.Key())
-		}
-
-		if seen[wan.Iface] {
-			return fmt.Errorf("npt: wan[%d]: duplicate iface %q", i, wan.Iface)
-		}
-
-		seen[wan.Iface] = true
-	}
-
-	return nil
-}
-
-// Reconcile implements controller.Module. It resolves each WAN's external prefix,
-// applies edge exceptions, and reconciles the prefix translator.
+// Reconcile implements controller.Module. It resolves each WAN's external
+// prefix, applies edge exceptions, and reconciles the prefix translator.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -291,6 +332,98 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return reconcileErr
 }
 
+// EvaluateAlerts fires a per-iface WARN for each WAN that the configuration
+// assigns a translation prefix and that had no delegated prefix on the last
+// reconcile, and resolves it once the prefix returns. A WAN the configuration
+// assigns no prefix never fires, because it is never expected to carry a
+// delegation, but any alert already active for it still clears, so a
+// provider that loses its npt-prefix mid-run does not carry a stale alert
+// forever.
+func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
+	if m.Env == nil || m.Env.Alerts == nil {
+		return
+	}
+
+	m.Lock()
+	missing := make(map[string]bool, len(m.pdMissing))
+	maps.Copy(missing, m.pdMissing)
+	m.Unlock()
+
+	for _, wan := range m.cfg.WANs {
+		fields := []slog.Attr{slog.String("wan", wan.Key()), slog.String("iface", wan.Iface)}
+		if !wan.expectsDelegation() {
+			// The configuration names no translation prefix for this provider,
+			// so a missing delegation is its steady state rather than a fault,
+			// and alerting on it would leave a warning that can never clear.
+			// Still clear an alert already active for it: a WAN that lost its
+			// npt-prefix mid-run, after an alert fired under the prior
+			// configuration, must not carry that alert forever. The Active
+			// guard keeps a provider that never alarmed from emitting a
+			// spurious recovery.
+			if m.Env.Alerts.Active(alertKindPDMissing, wan.Iface) {
+				m.Env.Alerts.ResolveContext(
+					ctx,
+					now,
+					alertKindPDMissing,
+					wan.Iface,
+					"npt: delegation no longer expected",
+					fields...,
+				)
+			}
+
+			continue
+		}
+
+		if missing[wan.Iface] {
+			m.Env.Alerts.NotifyContext(
+				ctx,
+				now,
+				slog.LevelWarn,
+				alertKindPDMissing,
+				wan.Iface,
+				"npt: no delegated prefix for WAN",
+				fields...,
+			)
+
+			continue
+		}
+
+		m.Env.Alerts.ResolveContext(
+			ctx,
+			now,
+			alertKindPDMissing,
+			wan.Iface,
+			"npt: delegated prefix restored",
+			fields...,
+		)
+	}
+}
+
+func (m *Module) parse() error {
+	return validateWANs(m.cfg.WANs)
+}
+
+func validateWANs(wans []WAN) error {
+	seen := make(map[string]bool, len(wans))
+	for idx, wan := range wans {
+		if wan.Key() == "" {
+			return fmt.Errorf("wan[%d]: %w", idx, errWANIDRequired)
+		}
+
+		if wan.Iface == "" {
+			return fmt.Errorf("wan[%d] (%s): %w", idx, wan.Key(), errWANIfaceRequired)
+		}
+
+		if seen[wan.Iface] {
+			return fmt.Errorf("wan[%d] %q: %w", idx, wan.Iface, errDuplicateWANIface)
+		}
+
+		seen[wan.Iface] = true
+	}
+
+	return nil
+}
+
 func (m *Module) checkUnappliedWANs() error {
 	for _, wan := range m.cfg.WANs {
 		if !m.addressesNotApplied(wan) {
@@ -300,10 +433,7 @@ func (m *Module) checkUnappliedWANs() error {
 		previous, known := m.activeRules[wan.Key()]
 		_, hasPair := m.activePairs[wan.Key()]
 		if !known || (len(previous) != 0 && !hasPair) {
-			return fmt.Errorf(
-				"npt: %s IPv6 addresses are not ready; retaining current translation",
-				wan.Key(),
-			)
+			return fmt.Errorf("%s: %w", wan.Key(), errIPv6AddressesPending)
 		}
 	}
 
@@ -350,6 +480,7 @@ func (m *Module) prepareLocalIPv6(
 	defer m.finishPolicyChange(changed, finish, &published)
 	if _, err := m.translator.Reconcile(policies); err != nil {
 		log.ErrorContext(ctx, "npt: prepare NPTv6 exceptions failed", "iface", iface, "err", err)
+
 		return fmt.Errorf("prepare NPTv6 exceptions: %w", err)
 	}
 
@@ -381,6 +512,7 @@ func (m *Module) preparationPairs(
 	for _, wan := range m.cfg.WANs {
 		if previous, ok := m.activePairs[wan.Key()]; ok && wan.Iface != iface {
 			pairs[wan.Key()] = previous
+
 			continue
 		}
 
@@ -391,10 +523,7 @@ func (m *Module) preparationPairs(
 
 		if !present {
 			if wan.Iface == iface {
-				return nil, fmt.Errorf(
-					"npt: %s has no external prefix for local IPv6 preparation",
-					wan.Key(),
-				)
+				return nil, fmt.Errorf("%s: %w", wan.Key(), errNoExternalPrefixForPrep)
 			}
 
 			if previous, ok := m.activePairs[wan.Key()]; ok {
@@ -437,7 +566,7 @@ func addPendingExceptions(
 ) (nptpolicy.PrefixPair, error) {
 	for _, address := range local {
 		if !address.Is6() || address.Is4In6() || !address.IsGlobalUnicast() {
-			return pair, fmt.Errorf("npt: invalid local IPv6 address %s", address)
+			return pair, fmt.Errorf("%w: %s", errInvalidLocalIPv6, address)
 		}
 
 		if pair.External.Contains(address) {
@@ -474,6 +603,7 @@ func (m *Module) interfacePolicies(
 		link, err := netlink.LinkByName(iface)
 		if err != nil {
 			log.ErrorContext(ctx, "read NPT internal interface", "iface", iface, "err", err)
+
 			return plan, fmt.Errorf("read NPT internal interface %s: %w", iface, err)
 		}
 
@@ -495,7 +625,7 @@ func (m *Module) interfacePolicies(
 		if previous, duplicate := identities[pair.ID]; duplicate {
 			failures = errors.Join(
 				failures,
-				fmt.Errorf("npt: %s and %s have colliding prefix-pair IDs", previous, wan.Key()),
+				fmt.Errorf("%s and %s: %w", previous, wan.Key(), errCollidingPairIDs),
 			)
 
 			continue
@@ -554,12 +684,12 @@ func (m *Module) buildWANDesired(
 
 	policy := wan.Translation.NPT
 	if policy == nil {
-		return empty, false, fmt.Errorf("npt: %s has no NPTv6 policy", wan.Key())
+		return empty, false, fmt.Errorf("%s: %w", wan.Key(), errMissingNPTv6Policy)
 	}
 
 	externalPrefix := policy.ExternalPrefix.Masked()
 	if policy.ExternalSource != config.PrefixConfigured {
-		pfx, ok, err := m.src.Prefix(ctx, wan.Iface)
+		pfx, found, err := m.src.Prefix(ctx, wan.Iface)
 		if err != nil {
 			log.WarnContext(
 				ctx,
@@ -575,7 +705,7 @@ func (m *Module) buildWANDesired(
 			return empty, false, nil
 		}
 
-		if !ok {
+		if !found {
 			log.WarnContext(
 				ctx,
 				"npt: no delegated prefix; skipping WAN",
@@ -592,10 +722,11 @@ func (m *Module) buildWANDesired(
 
 		if bits < pfx.Bits() {
 			return empty, false, fmt.Errorf(
-				"npt: %s delegated %s is longer than required /%d",
+				"%s delegated %s (required /%d): %w",
 				wan.Key(),
 				pfx,
 				bits,
+				errDelegatedTooLong,
 			)
 		}
 
@@ -637,78 +768,12 @@ func (m *Module) buildWANDesired(
 func pairID(name string) uint16 {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(name))
-	id := uint16(hash.Sum32() & 0xffff)
+	id := uint16(hash.Sum32() & pairIDMask)
 	if id == 0 {
 		return 1
 	}
 
 	return id
-}
-
-// EvaluateAlerts fires a per-iface WARN for each WAN that the configuration
-// assigns a translation prefix and that had no delegated prefix on the last
-// reconcile, and resolves it once the prefix returns. A WAN the configuration
-// assigns no prefix never fires, because it is never expected to carry a
-// delegation, but any alert already active for it still clears, so a
-// provider that loses its npt-prefix mid-run does not carry a stale alert
-// forever.
-func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
-	if m.Env == nil || m.Env.Alerts == nil {
-		return
-	}
-
-	m.Lock()
-	missing := make(map[string]bool, len(m.pdMissing))
-	maps.Copy(missing, m.pdMissing)
-	m.Unlock()
-
-	for _, wan := range m.cfg.WANs {
-		fields := []slog.Attr{slog.String("wan", wan.Key()), slog.String("iface", wan.Iface)}
-		if !wan.expectsDelegation() {
-			// The configuration names no translation prefix for this provider,
-			// so a missing delegation is its steady state rather than a fault,
-			// and alerting on it would leave a warning that can never clear.
-			// Still clear an alert already active for it: a WAN that lost its
-			// npt-prefix mid-run, after an alert fired under the prior
-			// configuration, must not carry that alert forever. The Active
-			// guard keeps a provider that never alarmed from emitting a
-			// spurious recovery.
-			if m.Env.Alerts.Active(alertKindPDMissing, wan.Iface) {
-				m.Env.Alerts.ResolveContext(
-					ctx,
-					now,
-					alertKindPDMissing,
-					wan.Iface,
-					"npt: delegation no longer expected",
-					fields...,
-				)
-			}
-
-			continue
-		}
-
-		if missing[wan.Iface] {
-			m.Env.Alerts.NotifyContext(
-				ctx,
-				now,
-				slog.LevelWarn,
-				alertKindPDMissing,
-				wan.Iface,
-				"npt: no delegated prefix for WAN",
-				fields...,
-			)
-			continue
-		}
-
-		m.Env.Alerts.ResolveContext(
-			ctx,
-			now,
-			alertKindPDMissing,
-			wan.Iface,
-			"npt: delegated prefix restored",
-			fields...,
-		)
-	}
 }
 
 func (m *Module) handleNATApplyFailure(
@@ -773,39 +838,14 @@ func watchedIfaces(cfg Config) []string {
 	return ifaces
 }
 
-// New is the Constructor registered with controller.
-func New(cfg controller.ModuleConfig) (controller.Module, error) {
-	c := Config{
-		InternalInterfaces: nil,
-		InternalNetworksV4: nil,
-		WANs:               nil,
-	}
-
-	if cfg != nil {
-		typedConfig, ok := cfg.(Config)
-		if !ok {
-			return nil, fmt.Errorf("npt: invalid config type %T", cfg)
-		}
-
-		c = typedConfig
-	}
-
-	return &Module{
-		stopMonitors:    nil,
-		BaseModule:      controller.NewBaseModule(moduleName),
-		cfg:             c,
-		src:             nil,
-		listAddrs:       nil,
-		apply:           nil,
-		preparePolicies: nil,
-		translator:      nil,
-		pdMissing:       nil,
-		activePairs:     nil,
-		activeRules:     nil,
-	}, nil
+func init() {
+	controller.Register(
+		moduleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return New(cfg)
+		},
+	)
 }
-
-func init() { controller.Register(moduleName, New) }
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

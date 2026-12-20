@@ -22,14 +22,9 @@ func TestReloadKeepsRunningClientsUntilReconcile(t *testing.T) {
 		},
 		StateFile: filepath.Join(t.TempDir(), "addresses.json"),
 	}
-	runtime, err := New(cfg)
+	module, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
-	}
-
-	module, ok := runtime.(*Module)
-	if !ok {
-		t.Fatalf("New returned %T, want *Module", runtime)
 	}
 
 	ctx4, stop4 := context.WithCancel(t.Context())

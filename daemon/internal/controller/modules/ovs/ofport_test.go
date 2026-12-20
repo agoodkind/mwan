@@ -1029,3 +1029,16 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 		},
 	)
 }
+
+func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
+	if timeout <= 0 {
+		return nil
+	}
+
+	after := alert.after
+	if after == nil {
+		after = time.After
+	}
+
+	return after(timeout)
+}

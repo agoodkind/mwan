@@ -13,16 +13,35 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
+var (
+	errManagedFilterNoBPFProgram = errors.New("managed NPTv6 filter has no BPF program")
+	errObsoletePrefixUsesEdge    = errors.New("obsolete NPTv6 prefix still uses edge")
+	errUnknownProgramIdentity    = errors.New(
+		"kernel did not report a known NPTv6 program identity",
+	)
+	errUnmatchedOwnedProgram = errors.New(
+		"owned NPTv6 filter program matches no program this translator or its pinned predecessor loaded",
+	)
+)
+
 func (translator *Translator) verifySurvivingEdgeReferences(
 	indices []int,
 	address netip.Addr,
 	desired map[int]preparedPolicy,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("Surviving NPTv6 edge inspection failed", "edge", address, "err", resultErr)
-		}
-	}()
+) error {
+	err := translator.checkSurvivingEdgeReferences(indices, address, desired)
+	if err != nil {
+		slog.Warn("Surviving NPTv6 edge inspection failed", "edge", address, "err", err)
+	}
+
+	return err
+}
+
+func (translator *Translator) checkSurvivingEdgeReferences(
+	indices []int,
+	address netip.Addr,
+	desired map[int]preparedPolicy,
+) error {
 	iterator := translator.objects.Policies.Iterate()
 	var key uint32
 
@@ -65,8 +84,9 @@ func (translator *Translator) verifySurvivingEdgeReferences(
 				attached, ok := filter.(*netlink.BpfFilter)
 				if !ok {
 					return fmt.Errorf(
-						"interface %d managed NPTv6 filter has no BPF program",
+						"interface %d: %w",
 						link.Attrs().Index,
+						errManagedFilterNoBPFProgram,
 					)
 				}
 
@@ -90,20 +110,29 @@ func verifySurvivingEdgePolicy(
 	policy nptPolicy,
 	address netip.Addr,
 	desired map[int]preparedPolicy,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"Surviving NPTv6 policy references an obsolete edge",
-				"interface",
-				index,
-				"edge",
-				address,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) error {
+	err := checkSurvivingEdgePolicy(index, policy, address, desired)
+	if err != nil {
+		slog.Warn(
+			"Surviving NPTv6 policy references an obsolete edge",
+			"interface",
+			index,
+			"edge",
+			address,
+			"err",
+			err,
+		)
+	}
+
+	return err
+}
+
+func checkSurvivingEdgePolicy(
+	index int,
+	policy nptPolicy,
+	address netip.Addr,
+	desired map[int]preparedPolicy,
+) error {
 	if expected, configured := desired[index]; configured && policy == expected.value {
 		return nil
 	}
@@ -116,8 +145,9 @@ func verifySurvivingEdgePolicy(
 		external := netip.PrefixFrom(netip.AddrFrom16(pair.External), int(pair.ExternalBits))
 		if external.Contains(address) {
 			return fmt.Errorf(
-				"interface %d obsolete NPTv6 prefix still uses edge %s",
+				"interface %d: %w %s",
 				index,
+				errObsoletePrefixUsesEdge,
 				address,
 			)
 		}
@@ -129,20 +159,22 @@ func verifySurvivingEdgePolicy(
 // Only the current programs and one previous pinned generation have known
 // policy maps. An unmatched owned filter must block edge release until
 // Reconcile removes the filter.
-func (translator *Translator) policiesForProgram(
-	programID int,
-) (policies *ebpf.Map, resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"Attached NPTv6 program has no known policy map",
-				"program",
-				programID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+func (translator *Translator) policiesForProgram(programID int) (*ebpf.Map, error) {
+	policies, err := translator.lookupPoliciesForProgram(programID)
+	if err != nil {
+		slog.Warn(
+			"Attached NPTv6 program has no known policy map",
+			"program",
+			programID,
+			"err",
+			err,
+		)
+	}
+
+	return policies, err
+}
+
+func (translator *Translator) lookupPoliciesForProgram(programID int) (*ebpf.Map, error) {
 	generations := []*nptObjects{&translator.objects}
 	if translator.previous != nil {
 		generations = append(generations, translator.previous)
@@ -157,7 +189,7 @@ func (translator *Translator) policiesForProgram(
 
 			knownID, available := info.ID()
 			if !available {
-				return nil, fmt.Errorf("kernel did not report a known NPTv6 program identity")
+				return nil, errUnknownProgramIdentity
 			}
 
 			if int(knownID) == programID {
@@ -166,10 +198,7 @@ func (translator *Translator) policiesForProgram(
 		}
 	}
 
-	return nil, fmt.Errorf(
-		"owned NPTv6 filter program %d matches no program this translator or its pinned predecessor loaded",
-		programID,
-	)
+	return nil, fmt.Errorf("program %d: %w", programID, errUnmatchedOwnedProgram)
 }
 
 func (translator *Translator) verifyAttachedEdgePolicy(
@@ -177,20 +206,29 @@ func (translator *Translator) verifyAttachedEdgePolicy(
 	programID int,
 	address netip.Addr,
 	desired map[int]preparedPolicy,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"Attached NPTv6 policy inspection failed",
-				"interface",
-				index,
-				"program",
-				programID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) error {
+	err := translator.checkAttachedEdgePolicy(index, programID, address, desired)
+	if err != nil {
+		slog.Warn(
+			"Attached NPTv6 policy inspection failed",
+			"interface",
+			index,
+			"program",
+			programID,
+			"err",
+			err,
+		)
+	}
+
+	return err
+}
+
+func (translator *Translator) checkAttachedEdgePolicy(
+	index int,
+	programID int,
+	address netip.Addr,
+	desired map[int]preparedPolicy,
+) error {
 	policies, err := translator.policiesForProgram(programID)
 	if err != nil {
 		return fmt.Errorf("interface %d: %w", index, err)

@@ -10,7 +10,16 @@ type WANRef struct {
 	Iface string
 }
 
-// Key selects this connection's runtime state and preserves legacy references.
+// Key resolves the stable map key used by health, routing, steering, and NPT
+// modules to index per-connection state in wanstate.Store.
+//
+// When WANRef.ID is populated, Key returns its string form; otherwise Key
+// falls back to WANRef.Name for legacy references.
+//
+// For example, for provider connection "att" on interface enatt0:
+//
+//	ID "att", Name "AT&T Fiber"  resolves to "att"
+//	ID "", Name "att"            falls back to "att"
 func (w WANRef) Key() string {
 	if w.ID != "" {
 		return w.ID.String()

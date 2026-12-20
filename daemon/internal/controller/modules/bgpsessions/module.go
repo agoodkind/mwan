@@ -22,22 +22,33 @@ import (
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/clock"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 const moduleName = "bgp_sessions"
 
-// Session is one configured session, and an empty EndpointDest selects an interface without a tunnel.
+var (
+	errStateFileRequired = errors.New(
+		"bgp_sessions: a configured bgp-session requires [daemon.modules.bgp_sessions] state_file",
+	)
+	errShutdownPanic     = errors.New("bgp_sessions: shutdown panic")
+	errInvalidConfigType = errors.New("bgp_sessions: invalid config type")
+)
+
+// Session is one configured session, and an empty EndpointDest selects an
+// interface without a tunnel.
 type Session struct {
 	controller.WANRef
+
 	Config        bgp.SessionConfig
 	BackupFor     map[netip.Prefix][]connectionid.ID
 	EndpointDest  string
 	EndpointTable int
 }
 
-// Config lists the sessions, the journal file of sessions that installed kernel routes, and the configured IPv6 main-table routes.
+// Config lists the sessions, the journal file of sessions that installed
+// kernel routes, and the configured IPv6 main-table routes.
 type Config struct {
 	OVSDataplane     bool
 	Sessions         []Session
@@ -45,7 +56,8 @@ type Config struct {
 	ConfiguredRoutes []ConfiguredRoute
 }
 
-// ConfiguredRoute is one configured IPv6 main-table route, and an empty Via matches every next hop.
+// ConfiguredRoute is one configured IPv6 main-table route, and an empty Via
+// matches every next hop.
 type ConfiguredRoute struct {
 	Interface string
 	Dest      string
@@ -53,7 +65,8 @@ type ConfiguredRoute struct {
 	Metric    int
 }
 
-// ModuleConfigName returns the registry key that the daemon uses to select this config.
+// ModuleConfigName returns the registry key that the daemon uses to select
+// this config.
 func (Config) ModuleConfigName() string { return moduleName }
 
 // A nonzero connectBy marks a session that retains the kernel routes of the
@@ -67,7 +80,8 @@ type managedSession struct {
 	connectBy time.Time
 }
 
-// Module starts, stops, and advertises through one bgp.Session for each configured session.
+// Module starts, stops, and advertises through one bgp.Session for each
+// configured session.
 type Module struct {
 	controller.BaseModule
 
@@ -86,29 +100,30 @@ type Module struct {
 	done             chan struct{}
 }
 
-// Init creates the stopped sessions and continues with an empty journal after a journal read error.
+// Init creates the stopped sessions and continues with an empty journal after
+// a journal read error.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if m.cfg.StateFile == "" {
 		if len(m.cfg.Sessions) > 0 {
-			err := errors.New(
-				"bgp_sessions: a configured bgp-session requires [daemon.modules.bgp_sessions] state_file",
-			)
 			log.ErrorContext(
 				ctx,
 				"bgp_sessions: state_file is absent",
 				"sessions",
 				len(m.cfg.Sessions),
 				"err",
-				err,
+				errStateFileRequired,
 			)
 
-			return err
+			return errStateFileRequired
 		}
 
 		log.DebugContext(ctx, "bgp_sessions: module disabled without a session and a state file")
 
-		return fmt.Errorf("%w: bgp_sessions: no session and no state_file", controller.ErrModuleDisabled)
+		return fmt.Errorf(
+			"%w: bgp_sessions: no session and no state_file",
+			controller.ErrModuleDisabled,
+		)
 	}
 
 	document, err := loadJournal(m.cfg.StateFile)
@@ -152,7 +167,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 				log.Error(
 					"bgp_sessions: shutdown panicked",
 					"err",
-					fmt.Errorf("panic: %v", recovered),
+					fmt.Errorf("%w: %v", errShutdownPanic, recovered),
 				)
 			}
 		}()
@@ -162,9 +177,18 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// ProviderRoutesRetainedOnShutdown reports whether connectionID has
-// configured WAN BGP sessions and whether all kept their kernel routes on
-// shutdown.
+// ProviderRoutesRetainedOnShutdown reports whether connectionID had
+// configured WAN BGP sessions and whether all kept their kernel routes during
+// daemon shutdown.
+//
+// Callers inspect this after Module.Wait returns to verify graceful-restart
+// route retention for a provider. It acquires Module's mutex briefly and
+// returns (configured, retained) without modifying kernel or journal state.
+//
+// For example, during `systemctl restart mwan-daemon` with graceful restart:
+//
+//   - Peer negotiated graceful restart: returns (true, true); routes stay.
+//   - Peer lacked graceful restart: returns (true, false); routes drop.
 func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bool) {
 	m.Lock()
 	defer m.Unlock()
@@ -196,13 +220,19 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	if next.StateFile != m.cfg.StateFile {
 		m.Log.WarnContext(ctx, "bgp_sessions: state_file change requires restart")
 
-		return fmt.Errorf("%w: bgp_sessions state_file requires a restart", controller.ErrReloadSettings)
+		return fmt.Errorf(
+			"%w: bgp_sessions state_file requires a restart",
+			controller.ErrReloadSettings,
+		)
 	}
 
 	if next.OVSDataplane != m.cfg.OVSDataplane {
 		m.Log.WarnContext(ctx, "bgp_sessions: dataplane mode change requires restart")
 
-		return fmt.Errorf("%w: bgp_sessions dataplane requires a restart", controller.ErrReloadSettings)
+		return fmt.Errorf(
+			"%w: bgp_sessions dataplane requires a restart",
+			controller.ErrReloadSettings,
+		)
 	}
 
 	reused := make([]bool, len(m.sessions))
@@ -223,6 +253,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 
 		if matched != nil {
 			nextSessions = append(nextSessions, matched)
+
 			continue
 		}
 
@@ -257,7 +288,8 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
+// Wait returns after the shutdown goroutine stops every session, or at once
+// for a module without Init.
 func (m *Module) Wait() {
 	m.Lock()
 	done := m.done
@@ -267,7 +299,8 @@ func (m *Module) Wait() {
 	}
 }
 
-// ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
+// ForwardingFailureImpact reports no impact because a session that fails to
+// start already makes its provider's IPv6 family not ready.
 func (m *Module) ForwardingFailureImpact() forwarding.State {
 	return forwarding.State{IPv4: false, IPv6: false}
 }
@@ -382,13 +415,14 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	m.shutdownRetained = retainedByProvider
 }
 
-// New returns a module without sessions for a nil config and rejects a config of another type.
+// New returns a module without sessions for a nil config and rejects a config
+// of another type.
 func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	var typed Config
 	if cfg != nil {
 		value, ok := cfg.(Config)
 		if !ok {
-			return nil, fmt.Errorf("bgp_sessions: invalid config type %T", cfg)
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 
 		typed = value

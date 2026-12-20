@@ -461,14 +461,9 @@ func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.HealthStateFile = ""
-	created, err := New(cfg)
+	module, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
-	}
-
-	module, ok := created.(*Module)
-	if !ok {
-		t.Fatalf("New returned %T, want *Module", created)
 	}
 
 	if err := module.Reconfigure(t.Context(), cfg); err != nil {

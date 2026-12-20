@@ -70,7 +70,7 @@ func restartTunnelRouteModule(
 	if err != nil {
 		t.Fatal(err)
 	}
-	module := created.(*Module)
+	module := created
 	env := testEnvWithStore(fixture.store)
 	env.OwnedLinks = fixture.links
 	env.TunnelEndpointRoutes = journal

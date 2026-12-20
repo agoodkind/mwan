@@ -61,26 +61,47 @@ type nftApplier struct {
 	newConn func() (nftConn, error)
 }
 
+const (
+	initialRuleExprCap = 8
+	ipv6HostPrefixBits = 128
+	natRangeMaxReg     = 2
+)
+
+var errUnknownNATOp = errors.New("npt: unknown nat op")
+
 // newNFTApplier returns the production applier backed by a real netlink
 // connection opened per Apply call.
 func newNFTApplier() *nftApplier {
-	return &nftApplier{newConn: defaultNFTConn}
+	return &nftApplier{
+		newConn: func() (nftConn, error) {
+			return defaultNFTConn()
+		},
+	}
 }
 
-func defaultNFTConn() (nftConn, error) {
+func defaultNFTConn() (*nftables.Conn, error) {
 	conn, err := nftables.New()
 	if err != nil {
 		slog.Warn("npt: open nftables netlink connection failed", "err", err)
+
 		return nil, fmt.Errorf("nftables.New: %w", err)
 	}
 
 	return conn, nil
 }
 
-// Apply replaces the full contents of the postrouting and prerouting chains
-// with desired. Both chains are flushed and refilled inside one netlink batch,
-// committed by a single Conn.Flush, so nftables applies the swap atomically and
-// no packet ever sees an empty chain. This is the traffic-continuity guarantee.
+// Apply replaces the full contents of the IPv6 NAT postrouting and prerouting
+// chains in one atomic netlink batch during Module.Reconcile.
+//
+// It creates the table and base chains when absent, flushes and refills both
+// chains, and commits with a single Conn.Flush so packets never observe an
+// empty chain. It returns an error if opening netlink, validating existing
+// chain definitions, building rule expressions, or flushing fails.
+//
+// For example, when delegated prefix 2001:db8:100::/60 rotates on enatt0:
+//
+//   - Apply flushes ip6 nat prerouting and postrouting and writes new rules.
+//   - Existing connections transition in one netlink batch with no empty gap.
 func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired desiredRules) error {
 	conn, err := a.newConn()
 	if err != nil {
@@ -149,6 +170,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired desire
 
 	if err := conn.Flush(); err != nil {
 		log.WarnContext(ctx, "npt: nft flush failed", "err", err)
+
 		return fmt.Errorf("nft flush: %w", err)
 	}
 
@@ -165,6 +187,7 @@ func ensureNATStructure(
 	tables, err := conn.ListTablesOfFamily(table.Family)
 	if err != nil {
 		log.WarnContext(ctx, "npt: list IPv6 tables failed", "err", err)
+
 		return fmt.Errorf("list IPv6 tables: %w", err)
 	}
 
@@ -173,6 +196,7 @@ func ensureNATStructure(
 	for _, current := range tables {
 		if current.Name == table.Name {
 			tableExists = true
+
 			break
 		}
 	}
@@ -184,6 +208,7 @@ func ensureNATStructure(
 	existing, err := conn.ListChainsOfTableFamily(table.Family)
 	if err != nil {
 		log.WarnContext(ctx, "npt: list IPv6 chains failed", "err", err)
+
 		return fmt.Errorf("list IPv6 chains: %w", err)
 	}
 
@@ -227,7 +252,7 @@ func sameNATChain(current, wanted *nftables.Chain) bool {
 // ruleExprs translates one typed natRule into its ordered nftables expressions:
 // the interface match, the address match, then the NAT action.
 func ruleExprs(rule natRule) ([]expr.Any, error) {
-	exprs := make([]expr.Any, 0, 8)
+	exprs := make([]expr.Any, 0, initialRuleExprCap)
 	exprs = append(exprs, ifaceMatchExprs(rule)...)
 
 	offset := ip6SaddrOffset
@@ -257,10 +282,11 @@ func ifaceMatchExprs(rule natRule) []expr.Any {
 	}
 }
 
-// addrMatchExprs matches ip6 saddr/daddr against p. A /128 is an exact compare;
-// a shorter prefix masks the loaded address before comparing to the network.
-func addrMatchExprs(p netip.Prefix, offset uint32) []expr.Any {
-	p = p.Masked()
+// addrMatchExprs matches ip6 saddr/daddr against prefix. A /128 is an exact
+// compare; a shorter prefix masks the loaded address before comparing to the
+// network.
+func addrMatchExprs(prefix netip.Prefix, offset uint32) []expr.Any {
+	prefix = prefix.Masked()
 	load := &expr.Payload{
 		OperationType:  expr.PayloadLoad,
 		DestRegister:   1,
@@ -272,14 +298,14 @@ func addrMatchExprs(p netip.Prefix, offset uint32) []expr.Any {
 		CsumOffset:     0,
 		CsumFlags:      0,
 	}
-	if p.Bits() == 128 {
+	if prefix.Bits() == ipv6HostPrefixBits {
 		return []expr.Any{
 			load,
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr16(p.Addr())},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr16(prefix.Addr())},
 		}
 	}
 
-	mask := net.CIDRMask(p.Bits(), 128)
+	mask := net.CIDRMask(prefix.Bits(), ipv6HostPrefixBits)
 
 	return []expr.Any{
 		load,
@@ -290,7 +316,7 @@ func addrMatchExprs(p netip.Prefix, offset uint32) []expr.Any {
 			Mask:           mask,
 			Xor:            make([]byte, ip6AddrLen),
 		},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr16(p.Addr())},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr16(prefix.Addr())},
 	}
 }
 
@@ -310,7 +336,7 @@ func actionExprs(rule natRule) ([]expr.Any, error) {
 		return []expr.Any{&expr.Masq{}}, nil
 	}
 
-	return nil, fmt.Errorf("npt: unknown nat op %s", rule.Op)
+	return nil, fmt.Errorf("%w: %s", errUnknownNATOp, rule.Op)
 }
 
 // guardExprs matches conntrack status dnat and returns, applying no NAT.
@@ -357,12 +383,12 @@ func prefixNATExprs(natType expr.NATType, pfx netip.Prefix) []expr.Any {
 
 	return []expr.Any{
 		&expr.Immediate{Register: 1, Data: addr16(pfx.Addr())},
-		&expr.Immediate{Register: 2, Data: addr16(lastAddr(pfx))},
+		&expr.Immediate{Register: natRangeMaxReg, Data: addr16(lastAddr(pfx))},
 		&expr.NAT{
 			Type:        natType,
 			Family:      unix.NFPROTO_IPV6,
 			RegAddrMin:  1,
-			RegAddrMax:  2,
+			RegAddrMax:  natRangeMaxReg,
 			RegProtoMin: 0,
 			RegProtoMax: 0,
 			Random:      false,
@@ -378,7 +404,7 @@ func prefixNATExprs(natType expr.NATType, pfx netip.Prefix) []expr.Any {
 // host bits set. It is the NETMAP range maximum.
 func lastAddr(pfx netip.Prefix) netip.Addr {
 	octets := pfx.Masked().Addr().As16()
-	mask := net.CIDRMask(pfx.Bits(), 128)
+	mask := net.CIDRMask(pfx.Bits(), ipv6HostPrefixBits)
 
 	for i := range octets {
 		octets[i] |= ^mask[i]
@@ -391,6 +417,7 @@ func lastAddr(pfx netip.Prefix) netip.Addr {
 // address layout the payload and NAT registers compare against.
 func addr16(a netip.Addr) []byte {
 	octets := a.As16()
+
 	return octets[:]
 }
 

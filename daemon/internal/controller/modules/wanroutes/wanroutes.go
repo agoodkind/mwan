@@ -45,11 +45,12 @@ type Config struct {
 func (Config) ModuleConfigName() string { return moduleName }
 
 // WAN is one configured uplink and its owned policy-routing slots. The
-// embedded controller.WANRef carries the shared per-WAN identity (Name, Iface); the
-// remaining fields are the wan.routes-specific per-WAN routing and steering
-// data.
+// embedded controller.WANRef holds the shared per-WAN identity (Name, Iface);
+// the remaining fields are the wan.routes-specific per-WAN routing and
+// steering data.
 type WAN struct {
 	controller.WANRef
+
 	SelectionEnabled *bool
 	Owned            bool
 	TableID          int
@@ -114,6 +115,36 @@ type Module struct {
 	probeReasons   map[string]familyProbeReasons
 }
 
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (*Module, error) {
+	routeCfg := Config{
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HealthStateFile:    "",
+		WANs:               nil,
+	}
+
+	if cfg != nil {
+		typedConfig, ok := cfg.(Config)
+		if !ok {
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
+		}
+
+		routeCfg = typedConfig
+	}
+
+	return &Module{
+		stopMonitors:   nil,
+		BaseModule:     controller.NewBaseModule(moduleName),
+		cfg:            routeCfg.withDefaults(),
+		ownedAddresses: nil,
+		endpointRoutes: nil,
+		endpointWatch:  nil,
+		tunnelReasons:  nil,
+		probeReasons:   nil,
+	}, nil
+}
+
 // gatewayDiscovery is one pass's gateway read. A provider whose link does not
 // exist holds empty gateways, and missingLinks joins one error per family
 // read that found no link.
@@ -122,8 +153,17 @@ type gatewayDiscovery struct {
 	missingLinks error
 }
 
-// Reconfigure validates replacement routing settings. A change to
-// monitored interfaces makes WAN routing restart its link monitors.
+// Reconfigure validates replacement routing settings during Controller reload
+// and restarts link monitors when the watched interface set changes.
+//
+// Passing any controller.ModuleConfig other than Config returns an error
+// wrapping controller.ErrReloadSettings without modifying active state.
+// Invalid WAN or tunnel fields also fail before replacing m.cfg.
+//
+// For example, when a reload moves provider att from enatt0 to enatt1:
+//
+//   - Valid settings stop the old enatt0 monitor and start one on enatt1.
+//   - Invalid priorities return an error and keep the prior monitors running.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -178,6 +218,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 
 	if err := validateConfig(m.cfg); err != nil {
 		log.WarnContext(ctx, "wan.routes: validateConfig failed", "err", err)
+
 		return err
 	}
 
@@ -190,10 +231,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 				wan.Key(),
 			)
 
-			return fmt.Errorf(
-				"wan.routes: tunnel provider %s requires the addresses module state_file",
-				wan.Key(),
-			)
+			return fmt.Errorf("%w: %s", errTunnelRequiresAddressStateFile, wan.Key())
 		}
 	}
 
@@ -232,6 +270,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	discovery, err := m.discoverGateways(ctx, log)
 	if err != nil {
 		log.WarnContext(ctx, "wan.routes: discoverGateways failed", "err", err)
+
 		return errors.Join(discovery.missingLinks, err)
 	}
 
@@ -349,12 +388,14 @@ func (m *Module) desiredStateForPass(
 	translations map[string]wanstate.MemberTranslation,
 ) ([]netif.DesiredRule, []netif.RouteSpec) {
 	m.tunnelReasons = m.excludeUnreadyTunnelFamilies(currentGateways, health, translations)
+
 	return desiredState(currentGateways, health, m.cfg, translations)
 }
 
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if event.Kind == netif.EvResync {
 		m.requestRepair("interface monitor resubscribed")
+
 		return
 	}
 
@@ -420,12 +461,14 @@ func (m *Module) ownsDesiredRuleDeletion(
 	discovery, err := m.discoverGateways(ctx, log)
 	if err != nil {
 		log.WarnContext(ctx, "wan.routes: rule deletion gateway read failed", "err", err)
+
 		return false
 	}
 
 	health, err := netif.ReadHealthState(m.cfg.HealthStateFile)
 	if err != nil {
 		log.WarnContext(ctx, "wan.routes: rule deletion health read failed", "err", err)
+
 		return false
 	}
 
@@ -449,14 +492,22 @@ func (m *Module) ownsDesiredRuleDeletion(
 	return false
 }
 
+const (
+	rulesPerWANMultiplier  = 3
+	catchAllRuleSlots      = 2
+	routesPerWANMultiplier = 5
+	extraRouteCapacity     = 1
+	ruleSlotsPerWAN        = 4
+)
+
 func desiredState(
 	currentGateways gateways,
 	health netif.HealthStates,
 	cfg Config,
 	translations map[string]wanstate.MemberTranslation,
 ) ([]netif.DesiredRule, []netif.RouteSpec) {
-	rules := make([]netif.DesiredRule, 0, len(cfg.WANs)*3+2)
-	routes := make([]netif.RouteSpec, 0, len(cfg.WANs)*5+1)
+	rules := make([]netif.DesiredRule, 0, len(cfg.WANs)*rulesPerWANMultiplier+catchAllRuleSlots)
+	routes := make([]netif.RouteSpec, 0, len(cfg.WANs)*routesPerWANMultiplier+extraRouteCapacity)
 
 	for _, wan := range cfg.WANs {
 		wanGateways := currentGateways[wan.Key()]
@@ -527,7 +578,8 @@ func appendWANDefaultRoutes(
 	return routes
 }
 
-// reconcileTableDefault verifies both removal and installation before returning success.
+// reconcileTableDefault verifies both removal and installation before
+// returning success.
 func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.RouteSpec) error {
 	if err := netif.ReconcileTableDefault(ctx, log, desired); err != nil {
 		log.WarnContext(
@@ -568,12 +620,13 @@ func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.
 		}
 
 		if desired.Via == "" {
-			return fmt.Errorf("default route still present after removal: %+v", route)
+			return fmt.Errorf("%w: %+v", errDefaultRouteStillPresent, route)
 		}
 
 		if route.Via != desired.Via || route.Dev != desired.Dev {
 			return fmt.Errorf(
-				"default route differs after reconciliation: got %+v, want %+v",
+				"%w: got %+v, want %+v",
+				errDefaultRouteDiffers,
 				route,
 				desired,
 			)
@@ -583,7 +636,7 @@ func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.
 	}
 
 	if desired.Via != "" && !matched {
-		return fmt.Errorf("default route missing after reconciliation: %+v", desired)
+		return fmt.Errorf("%w: %+v", errDefaultRouteMissing, desired)
 	}
 
 	return nil
@@ -640,6 +693,7 @@ func (m *Module) discoverGateways(ctx context.Context, log *slog.Logger) (gatewa
 					err,
 				)
 				discovery.missingLinks = errors.Join(discovery.missingLinks, wrapped)
+
 				continue
 			}
 
@@ -663,6 +717,7 @@ func (m *Module) discoverGateways(ctx context.Context, log *slog.Logger) (gatewa
 
 	if gatewayErr != nil {
 		discovery.gateways = nil
+
 		return discovery, gatewayErr
 	}
 
@@ -670,8 +725,9 @@ func (m *Module) discoverGateways(ctx context.Context, log *slog.Logger) (gatewa
 }
 
 func ownedRuleSlots(cfg Config) []ruleSlot {
-	seenSlots := make(map[ruleSlot]bool, len(cfg.WANs)*4+2)
-	slots := make([]ruleSlot, 0, len(cfg.WANs)*4+2)
+	slotCapacity := len(cfg.WANs)*ruleSlotsPerWAN + catchAllRuleSlots
+	seenSlots := make(map[ruleSlot]bool, slotCapacity)
+	slots := make([]ruleSlot, 0, slotCapacity)
 	appendSlot := func(slot ruleSlot) {
 		if seenSlots[slot] {
 			return
@@ -737,36 +793,57 @@ func watchedIfaces(cfg Config) []string {
 }
 
 var (
-	errNoInternalInterface = errors.New("wan.routes: internal-interface is required")
-	errNoInternalNetwork   = errors.New("wan.routes: internal-network-v4 is required")
+	errNoInternalInterface            = errors.New("wan.routes: internal-interface is required")
+	errNoInternalNetwork              = errors.New("wan.routes: internal-network-v4 is required")
+	errTunnelRequiresAddressStateFile = errors.New(
+		"wan.routes: tunnel provider requires the addresses module state_file",
+	)
+	errDefaultRouteStillPresent = errors.New("default route still present after removal")
+	errDefaultRouteDiffers      = errors.New("default route differs after reconciliation")
+	errDefaultRouteMissing      = errors.New("default route missing after reconciliation")
+	errDuplicateConnectionID    = errors.New("duplicate connection ID")
+	errDuplicateRuleSlot        = errors.New("duplicate rule slot")
+	errConnectionIDRequired     = errors.New("connection ID is required")
+	errIfaceRequired            = errors.New("iface is required")
+	errTableIDPositive          = errors.New("table_id must be > 0")
+	errFwMarkPositive           = errors.New("fw_mark must be > 0")
+	errFwMarkPrioPositive       = errors.New("fw_mark_prio must be > 0")
+	errFromPrioPositive         = errors.New("from_prio must be > 0")
+	errPriorityEqualsCatchAll   = errors.New(
+		"rule priorities must not equal catch-all priority",
+	)
+	errInvalidConfigType = errors.New("wan.routes: invalid config type")
 )
 
 func validateConfig(cfg Config) error {
 	if len(cfg.InternalInterfaces) == 0 {
 		slog.Warn("wan.routes: missing internal-interface")
+
 		return errNoInternalInterface
 	}
 
 	if len(cfg.InternalNetworksV4) == 0 {
 		slog.Warn("wan.routes: missing internal-network-v4")
+
 		return errNoInternalNetwork
 	}
 
 	seenIDs := make(map[string]bool, len(cfg.WANs))
 	seenSlots := map[ruleSlot]bool{}
 
-	for i, wan := range cfg.WANs {
+	for idx, wan := range cfg.WANs {
 		if err := validateWAN(wan); err != nil {
-			return fmt.Errorf("wan.routes.wan[%d]: %w", i, err)
+			return fmt.Errorf("wan.routes.wan[%d]: %w", idx, err)
 		}
 
 		if err := validateTunnelWAN(cfg, wan); err != nil {
-			return fmt.Errorf("wan.routes.wan[%d]: %w", i, err)
+			return fmt.Errorf("wan.routes.wan[%d]: %w", idx, err)
 		}
 
 		if seenIDs[wan.Key()] {
 			slog.Warn("wan.routes: duplicate connection ID", "connection_id", wan.Key())
-			return fmt.Errorf("wan.routes.wan[%d]: duplicate connection ID %q", i, wan.Key())
+
+			return fmt.Errorf("wan.routes.wan[%d]: %w %q", idx, errDuplicateConnectionID, wan.Key())
 		}
 
 		seenIDs[wan.Key()] = true
@@ -781,8 +858,9 @@ func validateConfig(cfg Config) error {
 				)
 
 				return fmt.Errorf(
-					"wan.routes.wan[%d]: duplicate rule slot family=%s priority=%d",
-					i,
+					"wan.routes.wan[%d]: %w family=%s priority=%d",
+					idx,
+					errDuplicateRuleSlot,
 					slot.family,
 					slot.priority,
 				)
@@ -801,34 +879,31 @@ func validateConfig(cfg Config) error {
 // reserved list beside them.
 func validateWAN(wan WAN) error {
 	if wan.Key() == "" {
-		return fmt.Errorf("connection ID is required")
+		return errConnectionIDRequired
 	}
 
 	if wan.Iface == "" {
-		return fmt.Errorf("iface is required")
+		return errIfaceRequired
 	}
 
 	if wan.TableID <= 0 {
-		return fmt.Errorf("table_id must be > 0")
+		return errTableIDPositive
 	}
 
 	if wan.FwMark == 0 {
-		return fmt.Errorf("fw_mark must be > 0")
+		return errFwMarkPositive
 	}
 
 	if wan.FwMarkPrio <= 0 {
-		return fmt.Errorf("fw_mark_prio must be > 0")
+		return errFwMarkPrioPositive
 	}
 
 	if wan.FromPrio <= 0 {
-		return fmt.Errorf("from_prio must be > 0")
+		return errFromPrioPositive
 	}
 
 	if wan.FwMarkPrio == catchAllPriority || wan.FromPrio == catchAllPriority {
-		return fmt.Errorf(
-			"rule priorities must not equal the catch-all priority %d",
-			catchAllPriority,
-		)
+		return fmt.Errorf("%w %d", errPriorityEqualsCatchAll, catchAllPriority)
 	}
 
 	return nil
@@ -851,36 +926,6 @@ func isDefaultRouteEvent(event netif.Event) bool {
 	return event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted
 }
 
-// New is the Constructor registered with controller.
-func New(cfg controller.ModuleConfig) (controller.Module, error) {
-	c := Config{
-		InternalInterfaces: nil,
-		InternalNetworksV4: nil,
-		HealthStateFile:    "",
-		WANs:               nil,
-	}
-
-	if cfg != nil {
-		typedConfig, ok := cfg.(Config)
-		if !ok {
-			return nil, fmt.Errorf("wan.routes: invalid config type %T", cfg)
-		}
-
-		c = typedConfig
-	}
-
-	return &Module{
-		stopMonitors:   nil,
-		BaseModule:     controller.NewBaseModule(moduleName),
-		cfg:            c.withDefaults(),
-		ownedAddresses: nil,
-		endpointRoutes: nil,
-		endpointWatch:  nil,
-		tunnelReasons:  nil,
-		probeReasons:   nil,
-	}, nil
-}
-
 func (c Config) withDefaults() Config {
 	if c.HealthStateFile == "" && len(c.WANs) > 0 {
 		c.HealthStateFile = netif.DefaultHealthStatePath
@@ -889,7 +934,14 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return New(cfg)
+		},
+	)
+}
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

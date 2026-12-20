@@ -1,9 +1,10 @@
 // Package moduleconfig builds configuration for the modules in an ifmgr role.
 //
 // Build calls controller.ModulesForRole for Linux dataplanes and
-// controller.ModulesForOVS for OVS dataplanes. On OVS gateways, ModulesForOVS omits
-// the npt, steering, and wan.routes modules, retains host modules including
-// firewall and health, and adds the ovs module to install OpenFlow rules.
+// controller.ModulesForOVS for OVS dataplanes. On OVS gateways,
+// ModulesForOVS omits the npt, steering, and wan.routes modules, retains host
+// modules including firewall and health, and adds the ovs module to install
+// OpenFlow rules.
 package moduleconfig
 
 import (

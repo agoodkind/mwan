@@ -9,6 +9,8 @@ import (
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
+const slogPairStride = 2
+
 // BaseModule stores shared ifmgr module state and supplies default no-op hooks.
 type BaseModule struct {
 	sync.Mutex
@@ -18,7 +20,18 @@ type BaseModule struct {
 	Log  *slog.Logger
 }
 
-// NewBaseModule returns the initialized shared state for an ifmgr module.
+// NewBaseModule initializes shared state for a controller module during
+// construction before Controller.Run invokes Init.
+//
+// The returned BaseModule stores name for Name lookups and leaves Env and Log
+// nil until InitBase binds them during Init. No goroutines or OS resources
+// are created.
+//
+// For example, constructing the links module records its identity before
+// startup:
+//
+//	Before Init  Name is "links"; Env and Log are nil
+//	After Init   Env binds the daemon context and Log tags module=links
 func NewBaseModule(name string) BaseModule {
 	return BaseModule{
 		Mutex: sync.Mutex{},
@@ -34,13 +47,14 @@ func NewBaseModule(name string) BaseModule {
 // signature off `any`, which the repo's no-empty-interface rule bans.
 func (b *BaseModule) InitBase(env *Env, attrs ...string) *slog.Logger {
 	b.Env = env
-	if len(attrs) < 2 {
+	if len(attrs) < slogPairStride {
 		b.Log = env.Log
+
 		return b.Log
 	}
 
-	sattrs := make([]slog.Attr, 0, len(attrs)/2)
-	for i := 0; i+1 < len(attrs); i += 2 {
+	sattrs := make([]slog.Attr, 0, len(attrs)/slogPairStride)
+	for i := 0; i+1 < len(attrs); i += slogPairStride {
 		sattrs = append(sattrs, slog.String(attrs[i], attrs[i+1]))
 	}
 

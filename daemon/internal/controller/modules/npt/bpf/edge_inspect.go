@@ -12,24 +12,53 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// VerifyAddressRelease checks installed policies before deleting an address.
+const ipv6MaxPrefixBits = 128
+
+var (
+	errDesiredPolicyAbsent        = errors.New("NPTv6 desired policy is absent")
+	errPolicyDiffers              = errors.New("NPTv6 policy differs from desired policy")
+	errObsoleteAttachment         = errors.New("interface retains an obsolete NPTv6 attachment")
+	errInvalidPolicyPairCount     = errors.New("NPTv6 policy has an invalid pair count")
+	errInvalidPolicyPair          = errors.New("NPTv6 policy contains an invalid pair")
+	errSourceExceptionUsesEdge    = errors.New("NPTv6 source exception still uses edge")
+	errDestinationExceptionUsesEd = errors.New("NPTv6 destination exception still uses edge")
+)
+
+// VerifyAddressRelease checks installed BPF policies and traffic-control
+// attachments before addresses.Module deletes a released NPTv6 edge address.
 //
-// Desired policies may still use the address on another WAN or for routed
-// delivery. A stale policy must not refer to the address.
+// Desired policies may still reference address on another WAN or for routed
+// delivery, but no stale policy entry or obsolete attachment may refer to it.
+// It holds Translator.mu, inspects kernel maps and filters without mutating
+// them, and returns an error if the translator is closed or a stale reference
+// remains.
+//
+// For example, before deleting edge 2001:db8:beef:a00::1/128 on enwebpass0:
+//
+//   - Active map entries and tc filters on enwebpass0 and lan0 are verified.
+//   - Any surviving stale filter referencing the edge blocks address deletion.
 func (translator *Translator) VerifyAddressRelease(
 	indices []int,
 	address netip.Addr,
 	policies []InterfacePolicy,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("NPTv6 edge policy inspection failed", "edge", address, "err", resultErr)
-		}
-	}()
+) error {
+	err := translator.verifyAddressRelease(indices, address, policies)
+	if err != nil {
+		slog.Warn("NPTv6 edge policy inspection failed", "edge", address, "err", err)
+	}
+
+	return err
+}
+
+func (translator *Translator) verifyAddressRelease(
+	indices []int,
+	address netip.Addr,
+	policies []InterfacePolicy,
+) error {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()
 	if translator.closed {
-		return fmt.Errorf("NPTv6 translator is closed")
+		return errTranslatorClosed
 	}
 
 	desired, err := preparePolicies(policies)
@@ -55,12 +84,20 @@ func (translator *Translator) verifyEdgePolicy(
 	index int,
 	expected preparedPolicy,
 	configured bool,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("NPTv6 edge map verification failed", "interface", index, "err", resultErr)
-		}
-	}()
+) error {
+	err := translator.checkEdgePolicy(index, expected, configured)
+	if err != nil {
+		slog.Warn("NPTv6 edge map verification failed", "interface", index, "err", err)
+	}
+
+	return err
+}
+
+func (translator *Translator) checkEdgePolicy(
+	index int,
+	expected preparedPolicy,
+	configured bool,
+) error {
 	key, err := interfaceKey(index)
 	if err != nil {
 		return err
@@ -74,31 +111,35 @@ func (translator *Translator) verifyEdgePolicy(
 
 	if errors.Is(err, ebpf.ErrKeyNotExist) {
 		if configured {
-			return fmt.Errorf("interface %d desired NPTv6 policy is absent", index)
+			return fmt.Errorf("interface %d: %w", index, errDesiredPolicyAbsent)
 		}
 
 		return nil
 	}
 
 	if !configured || policy != expected.value {
-		return fmt.Errorf("interface %d NPTv6 policy differs from desired policy", index)
+		return fmt.Errorf("interface %d: %w", index, errPolicyDiffers)
 	}
 
 	return nil
 }
 
-func (translator *Translator) verifyEdgeAttachments(index int, configured bool) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn(
-				"NPTv6 edge attachment verification failed",
-				"interface",
-				index,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+func (translator *Translator) verifyEdgeAttachments(index int, configured bool) error {
+	err := translator.checkEdgeAttachments(index, configured)
+	if err != nil {
+		slog.Warn(
+			"NPTv6 edge attachment verification failed",
+			"interface",
+			index,
+			"err",
+			err,
+		)
+	}
+
+	return err
+}
+
+func (translator *Translator) checkEdgeAttachments(index int, configured bool) error {
 	link, err := netlink.LinkByIndex(index)
 	if errors.As(err, new(netlink.LinkNotFoundError)) {
 		return nil
@@ -120,7 +161,7 @@ func (translator *Translator) verifyEdgeAttachments(index int, configured bool) 
 			}
 
 			if !configured {
-				return fmt.Errorf("interface %d retains an obsolete NPTv6 attachment", index)
+				return fmt.Errorf("interface %d: %w", index, errObsoleteAttachment)
 			}
 
 			program := translator.objects.NptIngress
@@ -139,25 +180,25 @@ func (translator *Translator) verifyEdgeAttachments(index int, configured bool) 
 
 func policyDoesNotUseEdge(policy nptPolicy, address netip.Addr) error {
 	if policy.Count > uint32(len(policy.Pairs)) {
-		return fmt.Errorf("NPTv6 policy has an invalid pair count")
+		return errInvalidPolicyPairCount
 	}
 
 	for _, pair := range policy.Pairs[:policy.Count] {
-		if pair.ExternalBits > 128 || pair.InternalBits > 128 ||
+		if pair.ExternalBits > ipv6MaxPrefixBits || pair.InternalBits > ipv6MaxPrefixBits ||
 			int(pair.SourceCount) > len(pair.SourceExceptions) ||
 			int(pair.DestinationCount) > len(pair.DestinationExceptions) {
-			return fmt.Errorf("NPTv6 policy contains an invalid pair")
+			return errInvalidPolicyPair
 		}
 
 		for _, exception := range pair.SourceExceptions[:pair.SourceCount] {
 			if netip.AddrFrom16(exception) == address {
-				return fmt.Errorf("NPTv6 source exception still uses edge %s", address)
+				return fmt.Errorf("%w: %s", errSourceExceptionUsesEdge, address)
 			}
 		}
 
 		for _, exception := range pair.DestinationExceptions[:pair.DestinationCount] {
 			if netip.AddrFrom16(exception) == address {
-				return fmt.Errorf("NPTv6 destination exception still uses edge %s", address)
+				return fmt.Errorf("%w: %s", errDestinationExceptionUsesEd, address)
 			}
 		}
 	}

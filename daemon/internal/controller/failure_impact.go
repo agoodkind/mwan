@@ -35,12 +35,15 @@ func IPv6ForwardingFailure(err error) error {
 	return &ipv6ForwardingError{error: err}
 }
 
-// FamilyReadinessObserver is an optional Module extension that the daemon calls after each wan-role pass publishes the forwarding readiness of every connection.
+// FamilyReadinessObserver is an optional Module extension that Controller
+// invokes after each wan-role reconciliation pass publishes connection
+// forwarding readiness into LiveState.
 type FamilyReadinessObserver interface {
 	OnFamilyReadiness(ctx context.Context, log *slog.Logger)
 }
 
-// ForwardingReadinessReporter supplies family readiness for roles that do not use WAN routing state.
+// ForwardingReadinessReporter supplies per-family forwarding readiness for
+// controller roles that do not publish WAN routing state into LiveState.
 type ForwardingReadinessReporter interface {
 	ForwardingReadiness() forwarding.State
 }

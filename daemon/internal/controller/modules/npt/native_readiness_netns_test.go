@@ -239,7 +239,7 @@ func newNativeReadinessModule(
 	if err != nil {
 		t.Fatal(err)
 	}
-	module := created.(*Module)
+	module := created
 	store := wanstate.New()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

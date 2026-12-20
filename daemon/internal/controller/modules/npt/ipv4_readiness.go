@@ -2,6 +2,7 @@ package npt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,23 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
+const (
+	ipv4HostPrefixBits    = 32
+	ipv4AddrByteLen       = 4
+	ipv4SaddrOffset       = 12
+	ipv4DaddrOffset       = 16
+	bitsPerByte           = 8
+	minIPv4MatchExprLen   = 3
+	ipv4MaskedCompareIdx  = 2
+	ipv4ExplicitNATLength = 2
+)
+
+var (
+	errIPv4NATBaseChain       = errors.New("IPv4 chain is not the required NAT base chain")
+	errIPv4RuleUnverifiable   = errors.New("IPv4 chain contains an unverifiable rule")
+	errIPv4RuleUnsupportedNAT = errors.New("IPv4 chain contains an unsupported translation rule")
+)
+
 type ipv4NATRule struct {
 	match      netip.Prefix
 	target     netip.Addr
@@ -21,7 +39,18 @@ type ipv4NATRule struct {
 	masquerade bool
 }
 
-// IPv4TranslationReadiness verifies the provider's required IPv4 translations against the kernel rules.
+// IPv4TranslationReadiness verifies one WAN's IPv4 translation rules against
+// the live kernel ip nat table during npt.Module reconciliation.
+//
+// Native mode reports Ready immediately without opening netlink. NAPT44 mode
+// inspects the ip nat postrouting chain for masquerade and source mappings
+// and the prerouting chain for destination mappings, returning Ready=false
+// with a diagnostic Reason when any required rule is missing or overridden.
+//
+// For example, on provider enatt0 using NAPT44 for internal net 10.0.0.0/24:
+//
+//   - Present masquerade and static SNAT/DNAT rules: returns Ready=true.
+//   - Missing masquerade rule: returns Ready=false with a diagnostic reason.
 func IPv4TranslationReadiness(
 	ctx context.Context,
 	wan WAN,
@@ -35,27 +64,32 @@ func IPv4TranslationReadiness(
 	state.Mode = string(wan.TranslationV4.Mode)
 	if wan.TranslationV4.Mode == config.TranslationNative {
 		state.Ready = true
+
 		return state
 	}
 
 	if wan.TranslationV4.Mode != config.TranslationNAPT44 {
 		state.Reason = "IPv4 translation mode is unsupported"
+
 		return state
 	}
 
 	if !internal.IsValid() || !internal.Addr().Is4() {
 		state.Reason = "internal IPv4 source network is unavailable"
+
 		return state
 	}
 
 	if err := ctx.Err(); err != nil {
 		state.Reason = "IPv4 translation readback was canceled"
+
 		return state
 	}
 
 	conn, err := nftables.New()
 	if err != nil {
 		state.Reason = "IPv4 translation rules could not be read: " + err.Error()
+
 		return state
 	}
 
@@ -63,64 +97,25 @@ func IPv4TranslationReadiness(
 	post, err := readIPv4NATChain(conn, table, chainPostrouting, wan.Iface)
 	if err != nil {
 		state.Reason = err.Error()
-		return state
-	}
-
-	masquerade := false
-
-	for _, rule := range post {
-		if rule.masquerade && rule.match == internal.Masked() {
-			masquerade = true
-			break
-		}
-	}
-
-	if !masquerade {
-		state.Reason = fmt.Sprintf(
-			"IPv4 masquerade for %s from %s is absent",
-			wan.Iface,
-			internal.Masked(),
-		)
 
 		return state
 	}
 
-	for _, mapping := range wan.TranslationV4.StaticMappings {
-		if !ipv4MappingReady(post, mapping.Internal, mapping.External, expr.NATTypeSourceNAT) {
-			state.Reason = fmt.Sprintf(
-				"IPv4 source mapping %s to %s on %s is absent or overridden",
-				mapping.Internal,
-				mapping.External,
-				wan.Iface,
-			)
+	if reason := verifyIPv4Postrouting(wan, internal, post); reason != "" {
+		state.Reason = reason
 
-			return state
-		}
+		return state
 	}
 
-	if len(wan.TranslationV4.StaticMappings) != 0 {
-		pre, err := readIPv4NATChain(conn, table, chainPrerouting, wan.Iface)
-		if err != nil {
-			state.Reason = err.Error()
-			return state
-		}
+	if reason := verifyIPv4Prerouting(conn, table, wan); reason != "" {
+		state.Reason = reason
 
-		for _, mapping := range wan.TranslationV4.StaticMappings {
-			if !ipv4MappingReady(pre, mapping.External, mapping.Internal, expr.NATTypeDestNAT) {
-				state.Reason = fmt.Sprintf(
-					"IPv4 destination mapping %s to %s on %s is absent or overridden",
-					mapping.External,
-					mapping.Internal,
-					wan.Iface,
-				)
-
-				return state
-			}
-		}
+		return state
 	}
 
 	if err := ctx.Err(); err != nil {
 		state.Reason = "IPv4 translation readback was canceled"
+
 		return state
 	}
 
@@ -129,10 +124,68 @@ func IPv4TranslationReadiness(
 	return state
 }
 
+func verifyIPv4Postrouting(wan WAN, internal netip.Prefix, post []ipv4NATRule) string {
+	masquerade := false
+
+	for _, rule := range post {
+		if rule.masquerade && rule.match == internal.Masked() {
+			masquerade = true
+
+			break
+		}
+	}
+
+	if !masquerade {
+		return fmt.Sprintf(
+			"IPv4 masquerade for %s from %s is absent",
+			wan.Iface,
+			internal.Masked(),
+		)
+	}
+
+	for _, mapping := range wan.TranslationV4.StaticMappings {
+		if !ipv4MappingReady(post, mapping.Internal, mapping.External, expr.NATTypeSourceNAT) {
+			return fmt.Sprintf(
+				"IPv4 source mapping %s to %s on %s is absent or overridden",
+				mapping.Internal,
+				mapping.External,
+				wan.Iface,
+			)
+		}
+	}
+
+	return ""
+}
+
+func verifyIPv4Prerouting(conn *nftables.Conn, table *nftables.Table, wan WAN) string {
+	if len(wan.TranslationV4.StaticMappings) == 0 {
+		return ""
+	}
+
+	pre, err := readIPv4NATChain(conn, table, chainPrerouting, wan.Iface)
+	if err != nil {
+		return err.Error()
+	}
+
+	for _, mapping := range wan.TranslationV4.StaticMappings {
+		if !ipv4MappingReady(pre, mapping.External, mapping.Internal, expr.NATTypeDestNAT) {
+			return fmt.Sprintf(
+				"IPv4 destination mapping %s to %s on %s is absent or overridden",
+				mapping.External,
+				mapping.Internal,
+				wan.Iface,
+			)
+		}
+	}
+
+	return ""
+}
+
 func ipv4MappingReady(rules []ipv4NATRule, source, target netip.Addr, kind expr.NATType) bool {
 	for _, rule := range rules {
 		if rule.match.Contains(source) {
-			return !rule.masquerade && rule.kind == kind && rule.match.Bits() == 32 &&
+			return !rule.masquerade && rule.kind == kind &&
+				rule.match.Bits() == ipv4HostPrefixBits &&
 				rule.match.Addr() == source &&
 				rule.target == target
 		}
@@ -172,7 +225,7 @@ func readIPv4NATChain(
 		*chain.Priority != *priority ||
 		chain.Policy == nil ||
 		*chain.Policy != nftables.ChainPolicyAccept {
-		return nil, fmt.Errorf("IPv4 %s is not the required NAT base chain", direction)
+		return nil, fmt.Errorf("%s: %w", direction, errIPv4NATBaseChain)
 	}
 
 	rules, err := conn.GetRules(table, chain)
@@ -217,20 +270,12 @@ func readIPv4NATChain(
 		}
 
 		if !matched || matchedDirection != direction {
-			return nil, fmt.Errorf(
-				"IPv4 %s contains a rule whose effect on %s cannot be verified",
-				direction,
-				iface,
-			)
+			return nil, fmt.Errorf("%s on %s: %w", direction, iface, errIPv4RuleUnverifiable)
 		}
 
-		entry, ok := decodeIPv4NATRule(expressions[2:], direction)
+		entry, ok := decodeIPv4NATRule(expressions[ifaceMatchExprLen:], direction)
 		if !ok {
-			return nil, fmt.Errorf(
-				"IPv4 %s contains an unsupported translation rule for %s",
-				direction,
-				iface,
-			)
+			return nil, fmt.Errorf("%s on %s: %w", direction, iface, errIPv4RuleUnsupportedNAT)
 		}
 
 		decoded = append(decoded, entry)
@@ -239,7 +284,8 @@ func readIPv4NATChain(
 	return decoded, nil
 }
 
-// The Configs prerouting pin changes only the packet mark, which cannot bypass an unconditional address mapping.
+// The Configs prerouting pin changes only the packet mark, which cannot bypass
+// an unconditional address mapping.
 func ipv4MarkOnlyRule(expressions []expr.Any) bool {
 	for _, expression := range expressions {
 		switch value := expression.(type) {
@@ -265,26 +311,26 @@ func ipv4MarkOnlyRule(expressions []expr.Any) bool {
 }
 
 func decodeIPv4AddressMatch(expressions []expr.Any, direction ruleChain) (netip.Prefix, int, bool) {
-	if len(expressions) < 3 {
+	if len(expressions) < minIPv4MatchExprLen {
 		return netip.Prefix{}, 0, false
 	}
 
-	payload, ok := expressions[0].(*expr.Payload)
-	offset := uint32(12)
+	payload, isPayload := expressions[0].(*expr.Payload)
+	offset := uint32(ipv4SaddrOffset)
 	if direction == chainPrerouting {
-		offset = 16
+		offset = ipv4DaddrOffset
 	}
 
-	if !ok || payload.OperationType != expr.PayloadLoad ||
+	if !isPayload || payload.OperationType != expr.PayloadLoad ||
 		payload.Base != expr.PayloadBaseNetworkHeader ||
 		payload.Offset != offset ||
 		payload.Len < 1 ||
-		payload.Len > 4 {
+		payload.Len > ipv4AddrByteLen {
 		return netip.Prefix{}, 0, false
 	}
 
-	bits, compareIndex := int(payload.Len)*8, 1
-	if bitwise, ok := expressions[1].(*expr.Bitwise); ok {
+	bits, compareIndex := int(payload.Len)*bitsPerByte, 1
+	if bitwise, isBitwise := expressions[1].(*expr.Bitwise); isBitwise {
 		if bitwise.SourceRegister != payload.DestRegister ||
 			bitwise.DestRegister != payload.DestRegister ||
 			bitwise.Len != payload.Len ||
@@ -294,24 +340,24 @@ func decodeIPv4AddressMatch(expressions []expr.Any, direction ruleChain) (netip.
 		}
 
 		ones, width := net.IPMask(bitwise.Mask).Size()
-		if width != int(payload.Len)*8 {
+		if width != int(payload.Len)*bitsPerByte {
 			return netip.Prefix{}, 0, false
 		}
 
-		bits, compareIndex = ones, 2
+		bits, compareIndex = ones, ipv4MaskedCompareIdx
 	}
 
 	if len(expressions) <= compareIndex+1 {
 		return netip.Prefix{}, 0, false
 	}
 
-	compare, ok := expressions[compareIndex].(*expr.Cmp)
-	if !ok || compare.Op != expr.CmpOpEq || compare.Register != payload.DestRegister ||
+	compare, isCmp := expressions[compareIndex].(*expr.Cmp)
+	if !isCmp || compare.Op != expr.CmpOpEq || compare.Register != payload.DestRegister ||
 		len(compare.Data) != int(payload.Len) {
 		return netip.Prefix{}, 0, false
 	}
 
-	var address [4]byte
+	var address [ipv4AddrByteLen]byte
 	copy(address[:], compare.Data)
 	prefix := netip.PrefixFrom(netip.AddrFrom4(address), bits)
 	if prefix != prefix.Masked() {
@@ -323,16 +369,16 @@ func decodeIPv4AddressMatch(expressions []expr.Any, direction ruleChain) (netip.
 
 func decodeIPv4NATRule(expressions []expr.Any, direction ruleChain) (ipv4NATRule, bool) {
 	var result ipv4NATRule
-	prefix, consumed, ok := decodeIPv4AddressMatch(expressions, direction)
-	if !ok {
+	prefix, consumed, matched := decodeIPv4AddressMatch(expressions, direction)
+	if !matched {
 		return result, false
 	}
 
 	result.match = prefix
 	action := expressions[consumed:]
 	if len(action) == 1 {
-		masquerade, ok := action[0].(*expr.Masq)
-		if !ok || direction != chainPostrouting || masquerade.ToPorts ||
+		masquerade, isMasq := action[0].(*expr.Masq)
+		if !isMasq || direction != chainPostrouting || masquerade.ToPorts ||
 			masquerade.RegProtoMin != 0 ||
 			masquerade.RegProtoMax != 0 {
 			return result, false
@@ -343,17 +389,17 @@ func decodeIPv4NATRule(expressions []expr.Any, direction ruleChain) (ipv4NATRule
 		return result, true
 	}
 
-	if len(action) != 2 {
+	if len(action) != ipv4ExplicitNATLength {
 		return result, false
 	}
 
-	immediate, ok := action[0].(*expr.Immediate)
-	if !ok || len(immediate.Data) != 4 {
+	immediate, isImm := action[0].(*expr.Immediate)
+	if !isImm || len(immediate.Data) != ipv4AddrByteLen {
 		return result, false
 	}
 
-	nat, ok := action[1].(*expr.NAT)
-	if !ok || nat.Family != unix.NFPROTO_IPV4 || nat.Prefix || !natHasNoExtraFlags(nat) ||
+	nat, isNAT := action[1].(*expr.NAT)
+	if !isNAT || nat.Family != unix.NFPROTO_IPV4 || nat.Prefix || !natHasNoExtraFlags(nat) ||
 		nat.RegAddrMin != immediate.Register ||
 		(nat.RegAddrMax != 0 && nat.RegAddrMax != immediate.Register) {
 		return result, false

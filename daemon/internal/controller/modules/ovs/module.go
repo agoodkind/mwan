@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/clock"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )

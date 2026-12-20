@@ -2,6 +2,7 @@ package steering
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -107,13 +108,25 @@ type nftApplier struct {
 	newConn func() (nftConn, error)
 }
 
+const (
+	initialRuleExprCap = 20
+	priorityMaskLen    = 4
+	hashPairAddrCount  = 2
+)
+
+var errUnknownHashMode = errors.New("steering: unknown hash mode")
+
 // newNFTApplier returns the production applier backed by a real netlink
 // connection opened per Apply call.
 func newNFTApplier() *nftApplier {
-	return &nftApplier{newConn: defaultNFTConn}
+	return &nftApplier{
+		newConn: func() (nftConn, error) {
+			return defaultNFTConn()
+		},
+	}
 }
 
-func defaultNFTConn() (nftConn, error) {
+func defaultNFTConn() (*nftables.Conn, error) {
 	conn, err := nftables.New(
 		nftables.WithSockOptions(func(socket *netlink.Conn) error {
 			return socket.SetReadBuffer(steerReceiveBufferBytes)
@@ -121,19 +134,25 @@ func defaultNFTConn() (nftConn, error) {
 	)
 	if err != nil {
 		slog.Warn("steering: open nftables netlink connection failed", "err", err)
+
 		return nil, fmt.Errorf("nftables.New: %w", err)
 	}
 
 	return conn, nil
 }
 
-// Apply creates the table and the chain, replaces the chain's contents with
-// desired, and commits everything in one netlink batch. The table and the chain
-// are created on every pass rather than once at Init, because an nftables
-// reload begins with a ruleset flush that deletes them; AddTable and AddChain
-// carry the create flag without the exclusive flag, so a pass over structures
-// that still exist is a no-op. Delete and recreate a chain in one batch when
-// its hook priority changes. AddChain cannot update an existing base chain.
+// Apply creates the steering nftables table and prerouting chain, replaces
+// the chain contents with desired, and commits in one netlink batch.
+//
+// Module.Reconcile calls Apply on every pass so rules survive external
+// nftables reloads. When a base chain's hook priority changes, Apply deletes
+// and recreates the chain in the same transaction; otherwise AddTable and
+// AddChain reuse existing kernel objects.
+//
+// For example, after `systemctl reload nftables` flushes the inet mwan table:
+//
+//   - Apply recreates the steering table and prerouting chain in one batch.
+//   - New flows from lan0 resume weighted marking on the next packet.
 func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []steerRule) error {
 	conn, err := a.newConn()
 	if err != nil {
@@ -239,7 +258,7 @@ func ruleExprs(conn nftConn, table *nftables.Table, rule steerRule) ([]expr.Any,
 		return guardExprs(rule), nil
 	}
 
-	exprs := make([]expr.Any, 0, 20)
+	exprs := make([]expr.Any, 0, initialRuleExprCap)
 	if rule.IifName != "" {
 		exprs = append(
 			exprs,
@@ -369,7 +388,7 @@ func nonHairpinGuardExprs() []expr.Any {
 		&expr.Bitwise{
 			SourceRegister: 1,
 			DestRegister:   1,
-			Len:            4,
+			Len:            priorityMaskLen,
 			Mask:           binaryutil.NativeEndian.PutUint32(hairpinPriorityMask),
 			Xor:            binaryutil.NativeEndian.PutUint32(0),
 		},
@@ -381,9 +400,9 @@ func nonHairpinGuardExprs() []expr.Any {
 	}
 }
 
-// ctStateNewExprs matches a packet opening a new flow. An established flow keeps
-// the provider conntrack already assigned it, which is what the mangle chain's
-// connection-mark restore depends on.
+// ctStateNewExprs matches a packet opening a new flow. An established flow
+// keeps the provider conntrack already assigned it, which is what the mangle
+// chain's connection-mark restore depends on.
 func ctStateNewExprs() []expr.Any {
 	return []expr.Any{
 		&expr.Ct{Register: 1, SourceRegister: false, Key: expr.CtKeySTATE, Direction: 0},
@@ -455,7 +474,7 @@ func generatorExprs(rule steerRule) ([]expr.Any, error) {
 		return hashExprs(rule.Source, rule.Assign.Modulus, true), nil
 	}
 
-	return nil, fmt.Errorf("steering: unknown hash mode %q", string(rule.Mode))
+	return nil, fmt.Errorf("%w: %q", errUnknownHashMode, string(rule.Mode))
 }
 
 // hashExprs loads the addresses into the 32-bit register file and hashes them
@@ -500,7 +519,7 @@ func hashExprs(source netip.Prefix, modulus uint32, withDestination bool) []expr
 				CsumFlags:      0,
 			},
 		)
-		keyLength = addrLen * 2
+		keyLength = addrLen * hashPairAddrCount
 	}
 
 	return append(
@@ -566,21 +585,23 @@ func slotMapSet(conn nftConn, table *nftables.Table, slots []uint32) (*nftables.
 
 	if err := conn.AddSet(set, elements); err != nil {
 		slog.Warn("steering: add slot map failed", "slots", len(slots), "err", err)
+
 		return nil, fmt.Errorf("add slot map: %w", err)
 	}
 
 	return set, nil
 }
 
-// addrBytes returns the on-wire form of a: four bytes for IPv4 and sixteen for
-// IPv6, matching the payload the rule compares against.
-func addrBytes(a netip.Addr) []byte {
-	if a.Is4() {
-		octets := a.As4()
+// addrBytes returns the on-wire form of addr: four bytes for IPv4 and sixteen
+// for IPv6, matching the payload the rule compares against.
+func addrBytes(addr netip.Addr) []byte {
+	if addr.Is4() {
+		octets := addr.As4()
+
 		return octets[:]
 	}
 
-	octets := a.As16()
+	octets := addr.As16()
 
 	return octets[:]
 }

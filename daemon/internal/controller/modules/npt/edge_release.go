@@ -95,10 +95,15 @@ func (m *Module) releaseObsoleteEdges(
 		); err != nil {
 			ready[connection] = false
 			failures = errors.Join(failures, err)
+
 			continue
 		}
 
-		if err := m.Env.NPTAddresses.Release(ctx, log, []controller.NPTEdgeRecord{record}); err != nil {
+		if err := m.Env.NPTAddresses.Release(
+			ctx,
+			log,
+			[]controller.NPTEdgeRecord{record},
+		); err != nil {
 			ready[record.ConnectionID.String()] = false
 			failures = errors.Join(failures, err)
 		} else if m.Env.RequestReconcile != nil {
@@ -112,6 +117,11 @@ func (m *Module) releaseObsoleteEdges(
 var (
 	errMappingReleaseUnverified = errors.New("address mapping is not verified for routed delivery")
 	errEdgeReleaseUnsupported   = errors.New("NPT translator cannot verify edge release")
+	errUnreadableNFTRule        = errors.New("managed NPT chain contains an unreadable rule")
+	errUnrecognizedNFTRule      = errors.New(
+		"managed NPT chain contains an unrecognized relevant rule",
+	)
+	errManagedChainUsesEdge = errors.New("managed NPT chain still uses edge")
 )
 
 func (m *Module) verifyAddressRelease(
@@ -202,19 +212,23 @@ func verifyReleaseNAT(
 	return verifyNFTEdgeUnused(ctx, record)
 }
 
-func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.WarnContext(
-				ctx,
-				"NPT edge translation inspection failed",
-				"connection",
-				record.ConnectionID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) error {
+	err := checkNFTEdgeUnused(ctx, record)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"NPT edge translation inspection failed",
+			"connection",
+			record.ConnectionID,
+			"err",
+			err,
+		)
+	}
+
+	return err
+}
+
+func checkNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("inspect NPT edge translation: %w", err)
 	}
@@ -238,7 +252,7 @@ func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) (
 
 		for _, rule := range rules {
 			if rule == nil {
-				return fmt.Errorf("managed NPT chain %s contains an unreadable rule", name)
+				return fmt.Errorf("chain %s: %w", name, errUnreadableNFTRule)
 			}
 
 			_, iface, matched := decodeInterfaceMatch(ifaceNameByIndex, rule.Exprs)
@@ -248,10 +262,7 @@ func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) (
 
 			decoded, ok := decodeRule(ifaceNameByIndex, rule.Exprs)
 			if !ok {
-				return fmt.Errorf(
-					"managed NPT chain %s contains an unrecognized relevant rule",
-					name,
-				)
+				return fmt.Errorf("chain %s: %w", name, errUnrecognizedNFTRule)
 			}
 
 			// Masquerade selects a source from current interface addresses.
@@ -262,7 +273,7 @@ func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) (
 			address := record.Prefix.Addr()
 			if decoded.Match.Contains(address) || decoded.ToAddr == address ||
 				decoded.ToPfx.Contains(address) {
-				return fmt.Errorf("managed NPT chain %s still uses edge %s", name, address)
+				return fmt.Errorf("chain %s edge %s: %w", name, address, errManagedChainUsesEdge)
 			}
 		}
 	}

@@ -20,10 +20,18 @@ type AlertManager struct {
 	n notify.Notifier
 }
 
-// WrapNotifier adapts an existing notify.Notifier to the AlertManager
-// surface. The daemon path uses this so cmd/mwan can build the
-// underlying Manager once via notify.FromConfig (with the email sink
-// wired) and pass it through Config.
+// WrapNotifier adapts a notify.Notifier for Controller.Run when constructing
+// Env.Alerts during daemon startup.
+//
+// When n is nil, WrapNotifier substitutes notify.NullNotifier so module
+// EvaluateAlerts calls remain safe without nil checks. No background
+// goroutines or network connections are created.
+//
+// For example, when an SMTP2GO notifier is configured and link enatt0 fails
+// health probes:
+//
+//   - Configured notifier: sends a warning alert and tracks repeat cadence.
+//   - Nil notifier: drops the event without panicking.
 func WrapNotifier(n notify.Notifier) *AlertManager {
 	if n == nil {
 		n = notify.NullNotifier{}

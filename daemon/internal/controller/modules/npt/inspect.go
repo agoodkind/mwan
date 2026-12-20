@@ -17,25 +17,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	ifaceMatchExprLen = 2
+	ifaceIndexByteLen = 4
+	singleNATExprLen  = 2
+	prefixNATExprLen  = 3
+	guardActionLen    = 4
+)
+
 // RenderedTable contains readable rules from the NPT base chains.
 type RenderedTable struct {
 	Prerouting         []string
 	Postrouting        []string
 	unrecognizedIfaces []string
-}
-
-func (table RenderedTable) interfaceAbsent(iface string) bool {
-	if table.HasInterface(iface) {
-		return false
-	}
-
-	for _, unrecognized := range table.unrecognizedIfaces {
-		if unrecognized == "" || unrecognized == iface {
-			return false
-		}
-	}
-
-	return true
 }
 
 // HasInterface reports whether either rendered chain contains an exact
@@ -57,6 +51,20 @@ func (table RenderedTable) HasInterface(iface string) bool {
 	}
 
 	return false
+}
+
+func (table RenderedTable) interfaceAbsent(iface string) bool {
+	if table.HasInterface(iface) {
+		return false
+	}
+
+	for _, unrecognized := range table.unrecognizedIfaces {
+		if unrecognized == "" || unrecognized == iface {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (table RenderedTable) matchesMappingRules(iface string, desired desiredRules) bool {
@@ -100,7 +108,12 @@ type nftReader struct {
 }
 
 func newNFTReader() *nftReader {
-	return &nftReader{newConn: defaultNFTReadConn, ifaceName: ifaceNameByIndex}
+	return &nftReader{
+		newConn: func() (nftReadConn, error) {
+			return defaultNFTReadConn()
+		},
+		ifaceName: ifaceNameByIndex,
+	}
 }
 
 // ifaceNameByIndex resolves a kernel interface index to its name, matching how
@@ -115,18 +128,28 @@ func ifaceNameByIndex(index uint32) (string, bool) {
 	return iface.Name, true
 }
 
-func defaultNFTReadConn() (nftReadConn, error) {
+func defaultNFTReadConn() (*nftables.Conn, error) {
 	conn, err := nftables.New()
 	if err != nil {
 		slog.Warn("npt: open nftables read connection failed", "err", err)
+
 		return nil, fmt.Errorf("nftables.New: %w", err)
 	}
 
 	return conn, nil
 }
 
-// RenderTable reads the live NPT table and returns readable rules for its
-// prerouting and postrouting chains. A missing or empty table returns no rules.
+// RenderTable reads the live ip6 nat table from netlink during reconciliation
+// and edge-release verification to render prerouting and postrouting rules.
+//
+// A missing or empty table returns an empty RenderedTable with a nil error;
+// unreadable chains or canceled contexts return an error without modifying
+// nftables state.
+//
+// For example, before releasing a routed edge address on enwebpass0:
+//
+//   - RenderTable decodes live ip6 nat rules into interface-tagged lines.
+//   - edge_release compares those lines against the desired mapping rules.
 func RenderTable(ctx context.Context, log *slog.Logger) (RenderedTable, error) {
 	return newNFTReader().renderTable(ctx, log)
 }
@@ -142,6 +165,7 @@ func (r *nftReader) renderTable(
 	conn, err := r.newConn()
 	if err != nil {
 		log.WarnContext(ctx, "npt: open nftables read connection failed", "err", err)
+
 		return emptyRenderedTable(), fmt.Errorf("open nftables read connection: %w", err)
 	}
 
@@ -238,6 +262,7 @@ func (r *nftReader) renderRules(rules []*nftables.Rule) []string {
 			expressionCount = len(rule.Exprs)
 			if decoded, ok := decodeRule(r.ifaceName, rule.Exprs); ok {
 				lines = append(lines, formatRule(decoded))
+
 				continue
 			}
 		}
@@ -252,18 +277,18 @@ func decodeRule(
 	ifaceName func(uint32) (string, bool),
 	expressions []expr.Any,
 ) (natRule, bool) {
-	chain, iface, ok := decodeInterfaceMatch(ifaceName, expressions)
-	if !ok {
+	chain, iface, matched := decodeInterfaceMatch(ifaceName, expressions)
+	if !matched {
 		return emptyNatRule(), false
 	}
 
-	match, consumed, ok := decodeAddressMatch(expressions[2:], chain)
-	if !ok {
+	match, consumed, matched := decodeAddressMatch(expressions[ifaceMatchExprLen:], chain)
+	if !matched {
 		return emptyNatRule(), false
 	}
 
-	op, toAddr, toPrefix, ok := decodeAction(expressions[2+consumed:])
-	if !ok {
+	natOp, toAddr, toPrefix, matched := decodeAction(expressions[ifaceMatchExprLen+consumed:])
+	if !matched {
 		return emptyNatRule(), false
 	}
 
@@ -271,7 +296,7 @@ func decodeRule(
 		Chain:  chain,
 		Iface:  iface,
 		Match:  match,
-		Op:     op,
+		Op:     natOp,
 		ToAddr: toAddr,
 		ToPfx:  toPrefix,
 	}, true
@@ -296,42 +321,43 @@ func decodeInterfaceMatch(
 	ifaceName func(uint32) (string, bool),
 	expressions []expr.Any,
 ) (ruleChain, string, bool) {
-	if len(expressions) < 2 {
+	if len(expressions) < ifaceMatchExprLen {
 		return chainPostrouting, "", false
 	}
 
-	meta, ok := expressions[0].(*expr.Meta)
-	if !ok || meta.SourceRegister {
+	meta, isMeta := expressions[0].(*expr.Meta)
+	if !isMeta || meta.SourceRegister {
 		return chainPostrouting, "", false
 	}
 
-	compare, ok := expressions[1].(*expr.Cmp)
-	if !ok || compare.Op != expr.CmpOpEq || compare.Register != meta.Register {
+	compare, isCmp := expressions[1].(*expr.Cmp)
+	if !isCmp || compare.Op != expr.CmpOpEq || compare.Register != meta.Register {
 		return chainPostrouting, "", false
 	}
 
-	chain, byName, ok := chainForMetaKey(meta.Key)
-	if !ok {
+	chain, byName, validKey := chainForMetaKey(meta.Key)
+	if !validKey {
 		return chainPostrouting, "", false
 	}
 
 	var iface string
+	var decoded bool
 	if byName {
-		iface, ok = decodeInterfaceName(compare.Data)
+		iface, decoded = decodeInterfaceName(compare.Data)
 	} else {
-		iface, ok = decodeInterfaceIndex(compare.Data, ifaceName)
+		iface, decoded = decodeInterfaceIndex(compare.Data, ifaceName)
 	}
 
-	if !ok {
+	if !decoded {
 		return chainPostrouting, "", false
 	}
 
 	return chain, iface, true
 }
 
-// chainForMetaKey maps a meta key to the chain it selects and whether the paired
-// compare holds an interface name (true) or an interface index (false). The
-// third return is false for any key the ip6 nat rules never use.
+// chainForMetaKey maps a meta key to the chain it selects and whether the
+// paired compare holds an interface name (true) or an interface index (false).
+// The third return is false for any key the ip6 nat rules never use.
 func chainForMetaKey(key expr.MetaKey) (ruleChain, bool, bool) {
 	if key == expr.MetaKeyIIFNAME {
 		return chainPrerouting, true, true
@@ -365,7 +391,7 @@ func decodeInterfaceIndex(
 	data []byte,
 	ifaceName func(uint32) (string, bool),
 ) (string, bool) {
-	if len(data) != 4 {
+	if len(data) != ifaceIndexByteLen {
 		return "", false
 	}
 
@@ -387,34 +413,34 @@ func decodeAddressMatch(
 	expressions []expr.Any,
 	chain ruleChain,
 ) (netip.Prefix, int, bool) {
-	if len(expressions) < 2 {
+	if len(expressions) < ifaceMatchExprLen {
 		return netip.Prefix{}, 0, false
 	}
 
-	payload, ok := expressions[0].(*expr.Payload)
-	if !ok || !knownAddressPayload(payload, chain) {
+	payload, isPayload := expressions[0].(*expr.Payload)
+	if !isPayload || !knownAddressPayload(payload, chain) {
 		return netip.Prefix{}, 0, false
 	}
 
-	prefixBits := 128
+	prefixBits := ipv6HostPrefixBits
 	compareIndex := 1
 	if bitwise, masked := expressions[1].(*expr.Bitwise); masked {
 		var valid bool
 		prefixBits, valid = decodePrefixMask(bitwise, payload.DestRegister)
-		if !valid || len(expressions) < 3 {
+		if !valid || len(expressions) < prefixNATExprLen {
 			return netip.Prefix{}, 0, false
 		}
 
-		compareIndex = 2
+		compareIndex = ifaceMatchExprLen
 	}
 
-	compare, ok := expressions[compareIndex].(*expr.Cmp)
-	if !ok || compare.Op != expr.CmpOpEq || compare.Register != payload.DestRegister {
+	compare, isCmp := expressions[compareIndex].(*expr.Cmp)
+	if !isCmp || compare.Op != expr.CmpOpEq || compare.Register != payload.DestRegister {
 		return netip.Prefix{}, 0, false
 	}
 
-	address, ok := decodeIPv6Address(compare.Data)
-	if !ok {
+	address, validAddr := decodeIPv6Address(compare.Data)
+	if !validAddr {
 		return netip.Prefix{}, 0, false
 	}
 
@@ -466,11 +492,11 @@ func decodeAction(expressions []expr.Any) (natOp, netip.Addr, netip.Prefix, bool
 		return opGuard, netip.Addr{}, netip.Prefix{}, true
 	}
 
-	if len(expressions) == 2 {
+	if len(expressions) == singleNATExprLen {
 		return decodeSingleNAT(expressions)
 	}
 
-	if len(expressions) == 3 {
+	if len(expressions) == prefixNATExprLen {
 		return decodePrefixNAT(expressions)
 	}
 
@@ -478,52 +504,52 @@ func decodeAction(expressions []expr.Any) (natOp, netip.Addr, netip.Prefix, bool
 }
 
 func isGuardAction(expressions []expr.Any) bool {
-	if len(expressions) != 4 {
+	if len(expressions) != guardActionLen {
 		return false
 	}
 
-	ct, ok := expressions[0].(*expr.Ct)
-	if !ok ||
-		ct.SourceRegister ||
-		ct.Key != expr.CtKeySTATUS {
+	ctExpr, isCt := expressions[0].(*expr.Ct)
+	if !isCt ||
+		ctExpr.SourceRegister ||
+		ctExpr.Key != expr.CtKeySTATUS {
 		return false
 	}
 
-	bitwise, ok := expressions[1].(*expr.Bitwise)
-	if !ok ||
-		bitwise.SourceRegister != ct.Register ||
-		bitwise.DestRegister != ct.Register ||
+	bitwise, isBitwise := expressions[1].(*expr.Bitwise)
+	if !isBitwise ||
+		bitwise.SourceRegister != ctExpr.Register ||
+		bitwise.DestRegister != ctExpr.Register ||
 		bitwise.Len != ctStatusLen ||
 		!bytes.Equal(bitwise.Mask, binaryutil.NativeEndian.PutUint32(ipsDstNat)) ||
 		!bytes.Equal(bitwise.Xor, binaryutil.NativeEndian.PutUint32(0)) {
 		return false
 	}
 
-	compare, ok := expressions[2].(*expr.Cmp)
-	if !ok ||
+	compare, isCmp := expressions[2].(*expr.Cmp)
+	if !isCmp ||
 		compare.Op != expr.CmpOpNeq ||
-		compare.Register != ct.Register ||
+		compare.Register != ctExpr.Register ||
 		!bytes.Equal(compare.Data, binaryutil.NativeEndian.PutUint32(0)) {
 		return false
 	}
 
-	verdict, ok := expressions[3].(*expr.Verdict)
+	verdict, isVerdict := expressions[3].(*expr.Verdict)
 
-	return ok && verdict.Kind == expr.VerdictReturn
+	return isVerdict && verdict.Kind == expr.VerdictReturn
 }
 
 func decodeSingleNAT(
 	expressions []expr.Any,
 ) (natOp, netip.Addr, netip.Prefix, bool) {
-	immediate, ok := expressions[0].(*expr.Immediate)
-	if !ok {
+	immediate, isImm := expressions[0].(*expr.Immediate)
+	if !isImm {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	nat, ok := expressions[1].(*expr.NAT)
+	nat, isNAT := expressions[1].(*expr.NAT)
 	// A single-address NAT has no range: the applier leaves RegAddrMax zero,
 	// while the kernel echoes it back equal to RegAddrMin. Accept both.
-	if !ok ||
+	if !isNAT ||
 		nat.Family != unix.NFPROTO_IPV6 ||
 		nat.Prefix ||
 		nat.RegAddrMin != immediate.Register ||
@@ -532,34 +558,34 @@ func decodeSingleNAT(
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	op, ok := decodeNATType(nat.Type, false)
-	if !ok {
+	actionOp, validOp := decodeNATType(nat.Type, false)
+	if !validOp {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	address, ok := decodeIPv6Address(immediate.Data)
-	if !ok {
+	address, validAddr := decodeIPv6Address(immediate.Data)
+	if !validAddr {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	return op, address, netip.Prefix{}, true
+	return actionOp, address, netip.Prefix{}, true
 }
 
 func decodePrefixNAT(
 	expressions []expr.Any,
 ) (natOp, netip.Addr, netip.Prefix, bool) {
-	minimum, ok := expressions[0].(*expr.Immediate)
-	if !ok {
+	minimum, isMinImm := expressions[0].(*expr.Immediate)
+	if !isMinImm {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	maximum, ok := expressions[1].(*expr.Immediate)
-	if !ok {
+	maximum, isMaxImm := expressions[1].(*expr.Immediate)
+	if !isMaxImm {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	nat, ok := expressions[2].(*expr.NAT)
-	if !ok ||
+	nat, isNAT := expressions[2].(*expr.NAT)
+	if !isNAT ||
 		nat.Family != unix.NFPROTO_IPV6 ||
 		!nat.Prefix ||
 		minimum.Register == maximum.Register ||
@@ -569,33 +595,33 @@ func decodePrefixNAT(
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	op, ok := decodeNATType(nat.Type, true)
-	if !ok {
+	actionOp, validOp := decodeNATType(nat.Type, true)
+	if !validOp {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	minimumAddress, ok := decodeIPv6Address(minimum.Data)
-	if !ok {
+	minimumAddress, validMin := decodeIPv6Address(minimum.Data)
+	if !validMin {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	maximumAddress, ok := decodeIPv6Address(maximum.Data)
-	if !ok {
+	maximumAddress, validMax := decodeIPv6Address(maximum.Data)
+	if !validMax {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	prefix, ok := prefixFromRange(minimumAddress, maximumAddress)
-	if !ok {
+	prefix, validPrefix := prefixFromRange(minimumAddress, maximumAddress)
+	if !validPrefix {
 		return opGuard, netip.Addr{}, netip.Prefix{}, false
 	}
 
-	return op, netip.Addr{}, prefix, true
+	return actionOp, netip.Addr{}, prefix, true
 }
 
 // natHasNoExtraFlags reports whether nat carries only the address translation
-// the applier emits: no randomization, persistence, or port-range registers. A
-// rule with any of those is not one this module writes, so the decoder treats it
-// as unrecognized rather than rendering it as a plain address NAT.
+// the applier emits: no randomization, persistence, or port-range registers.
+// A rule with any of those is not one this module writes, so the decoder
+// treats it as unrecognized rather than rendering it as a plain address NAT.
 func natHasNoExtraFlags(nat *expr.NAT) bool {
 	return !nat.Random &&
 		!nat.FullyRandom &&
@@ -632,7 +658,8 @@ func prefixFromRange(minimum netip.Addr, maximum netip.Addr) (netip.Prefix, bool
 	for i := range minimumOctets {
 		difference := minimumOctets[i] ^ maximumOctets[i]
 		if difference == 0 {
-			prefixBits += 8
+			prefixBits += bitsPerByte
+
 			continue
 		}
 
@@ -685,7 +712,7 @@ func formatRule(rule natRule) string {
 	}
 
 	match := rule.Match.String()
-	if rule.Match.Bits() == 128 {
+	if rule.Match.Bits() == ipv6HostPrefixBits {
 		match = rule.Match.Addr().String()
 	}
 

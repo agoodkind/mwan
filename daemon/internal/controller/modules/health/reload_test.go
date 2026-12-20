@@ -115,7 +115,7 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mod := raw.(*Module)
+	mod := raw
 	mod.probeV4 = func(context.Context, string, netip.Addr, time.Duration) (time.Duration, error) {
 		return time.Millisecond, nil
 	}
@@ -138,13 +138,25 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mod.Reconfigure(ctx, wrongHealthConfig{}); !errors.Is(err, controller.ErrReloadSettings) {
+	if err := mod.Reconfigure(
+		ctx,
+		wrongHealthConfig{},
+	); !errors.Is(
+		err,
+		controller.ErrReloadSettings,
+	) {
 		t.Fatalf("wrong type error = %v, want ErrReloadSettings", err)
 	}
 
 	changedStateFile := initial
 	changedStateFile.StateFile = filepath.Join(t.TempDir(), "other.state")
-	if err := mod.Reconfigure(ctx, changedStateFile); !errors.Is(err, controller.ErrReloadSettings) {
+	if err := mod.Reconfigure(
+		ctx,
+		changedStateFile,
+	); !errors.Is(
+		err,
+		controller.ErrReloadSettings,
+	) {
 		t.Fatalf("changed state_file error = %v, want ErrReloadSettings", err)
 	}
 
@@ -189,7 +201,7 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 		t.Fatal(err)
 	}
 
-	mod := raw.(*Module)
+	mod := raw
 	mod.probeV4 = func(_ context.Context, _ string, target netip.Addr, _ time.Duration) (
 		time.Duration,
 		error,
@@ -216,7 +228,10 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
+	if err := mod.Init(
+		ctx,
+		&controller.Env{Log: log, LiveState: store, Alerts: alerts},
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -316,7 +331,7 @@ func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			mod := raw.(*Module)
+			mod := raw
 			var mu sync.Mutex
 			probed := make(chan netip.Addr, 16)
 			mod.probeV4 = func(_ context.Context, _ string, target netip.Addr, _ time.Duration) (
@@ -459,7 +474,7 @@ func newRequiredInterfacesTestFixture(
 	}
 
 	fixture := &requiredInterfacesTestFixture{
-		mod:         raw.(*Module),
+		mod:         raw,
 		store:       wanstate.New(),
 		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stateFile:   stateFile,
@@ -659,7 +674,7 @@ func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T
 		t.Fatal(err)
 	}
 
-	mod := raw.(*Module)
+	mod := raw
 	mod.probeV4 = func(
 		_ context.Context,
 		_ string,
@@ -689,7 +704,10 @@ func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
+	if err := mod.Init(
+		ctx,
+		&controller.Env{Log: log, LiveState: store, Alerts: alerts},
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -779,7 +797,7 @@ func TestSameEffectiveWANPolicyComparesEffectiveIntervals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mod := raw.(*Module)
+	mod := raw
 	mod.probeV4 = func(
 		context.Context,
 		string,

@@ -17,8 +17,18 @@ type monitorCallback func(context.Context, *slog.Logger, netif.Event) error
 
 var errMonitorCallbackPanic = errors.New("monitor callback panicked")
 
-// StartModuleMonitors dispatches link events through daemon reconciliation.
-// An address event during reload runs after settings apply or roll back.
+// StartModuleMonitors starts one netif.Monitor goroutine per interface in
+// ifaces during a module's Init pass and routes events through Controller.Run.
+//
+// Each event dispatches on Controller.Run's event loop so address or link
+// callbacks execute after any in-flight Controller.Reconfigure apply or
+// rollback completes. Goroutines exit when ctx is cancelled or the monitor
+// channel closes; panics in handle are recovered and logged under moduleName.
+//
+// For example, when an IPv6 address is added on enatt0 during a config reload:
+//
+//   - The monitor goroutine queues the netlink event onto Controller.Run.
+//   - The module handler runs after reload finishes applying or rolling back.
 func (env *Env) StartModuleMonitors(
 	ctx context.Context,
 	log *slog.Logger,
@@ -187,10 +197,12 @@ func drainIfaceMonitor(
 		select {
 		case <-ctx.Done():
 			log.DebugContext(ctx, moduleName+": monitor drain exiting")
+
 			return nil
 		case event, ok := <-monitor.Events:
 			if !ok {
 				log.WarnContext(ctx, moduleName+": monitor event channel closed")
+
 				return nil
 			}
 

@@ -1,7 +1,16 @@
 package wanroutes
 
 import (
+	"errors"
 	"fmt"
+)
+
+var (
+	errTunnelRemoteMustBeIPv4   = errors.New("tunnel remote address must be IPv4")
+	errTunnelCannotIncludeIPv4  = errors.New("tunnel provider cannot include an IPv4 family")
+	errTunnelUnderlayRequiresV4 = errors.New(
+		"tunnel underlay must be a provider with an IPv4 family",
+	)
 )
 
 const (
@@ -35,19 +44,16 @@ func validateTunnelWAN(cfg Config, wan WAN) error {
 	}
 
 	if !wan.Tunnel.Remote.Is4() {
-		return fmt.Errorf("tunnel remote address must be IPv4")
+		return errTunnelRemoteMustBeIPv4
 	}
 
 	if wan.TranslationV4 != nil {
-		return fmt.Errorf("tunnel provider cannot include an IPv4 family")
+		return errTunnelCannotIncludeIPv4
 	}
 
 	underlay, found := tunnelUnderlay(cfg, wan)
 	if !found || underlay.Tunnel != nil || underlay.TranslationV4 == nil {
-		return fmt.Errorf(
-			"tunnel underlay %q must be a provider with an IPv4 family",
-			wan.Tunnel.Underlay,
-		)
+		return fmt.Errorf("%w: %q", errTunnelUnderlayRequiresV4, wan.Tunnel.Underlay)
 	}
 
 	return nil

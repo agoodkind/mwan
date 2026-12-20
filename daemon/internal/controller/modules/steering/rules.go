@@ -68,8 +68,16 @@ type steerRule struct {
 	InternalOutputs []string
 }
 
-// String renders one rule the way the ruleset file wrote its equivalent, for
-// error messages and debug logging.
+// String formats one steerRule as a readable nftables-like summary for debug
+// logs and test failure messages.
+//
+// Return-traffic guards, provider egress drops, single-mark assignments, and
+// multi-slot weighted balancer maps each format with their interface, family,
+// and mark constraints. String performs no I/O and never mutates the rule.
+//
+// For example, a single-provider rule for LAN 10.0.0.0/24 on lan0 renders as:
+//
+//	iif lan0 saddr 10.0.0.0/24 mark set 100
 func (r steerRule) String() string {
 	if r.ReturnTraffic != 0 {
 		return "iif " + r.IifName + " oif outside " + strings.Join(
@@ -136,60 +144,92 @@ func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool
 
 // buildRules omits assignments for unavailable families and blocks provider
 // egress when a packet has no family-eligible mark.
-func buildRules(in ruleInput) []steerRule {
+func buildRules(input ruleInput) []steerRule {
 	var rules []steerRule
 
-	for _, iface := range in.InternalInterfaces {
-		for _, network := range in.InternalNetworksV4 {
-			rules = appendAssignments(rules, in, iface, network, in.AssignV4, in.EligibleV4)
+	for _, iface := range input.InternalInterfaces {
+		for _, network := range input.InternalNetworksV4 {
+			rules = appendAssignments(
+				rules,
+				input,
+				iface,
+				network,
+				input.AssignV4,
+				input.EligibleV4,
+			)
 		}
 	}
 
-	for _, source := range ipv6SteeringSources(in) {
-		route, routed := in.InternalRoutesV6[source]
-		if !routed || isNPTPrefix(in.Members, source) {
-			for _, iface := range in.InternalInterfaces {
-				rules = appendAssignments(rules, in, iface, source, in.AssignV6, in.EligibleV6)
+	for _, source := range ipv6SteeringSources(input) {
+		route, routed := input.InternalRoutesV6[source]
+		if !routed || isNPTPrefix(input.Members, source) {
+			for _, iface := range input.InternalInterfaces {
+				rules = appendAssignments(
+					rules,
+					input,
+					iface,
+					source,
+					input.AssignV6,
+					input.EligibleV6,
+				)
 			}
 
 			continue
 		}
 
 		if len(route.NextHops) > 1 {
-			for _, iface := range in.InternalInterfaces {
+			for _, iface := range input.InternalInterfaces {
 				if slices.ContainsFunc(
 					route.NextHops,
 					func(hop netif.RouteNextHop) bool {
 						return hop.Dev == iface
 					},
 				) {
-					rules = appendAssignments(rules, in, iface, source, in.AssignV6, in.EligibleV6)
+					rules = appendAssignments(
+						rules,
+						input,
+						iface,
+						source,
+						input.AssignV6,
+						input.EligibleV6,
+					)
 				}
 			}
 
 			continue
 		}
 
-		if slices.Contains(in.InternalInterfaces, route.Dev) {
-			rules = appendAssignments(rules, in, route.Dev, source, in.AssignV6, in.EligibleV6)
+		if slices.Contains(input.InternalInterfaces, route.Dev) {
+			rules = appendAssignments(
+				rules,
+				input,
+				route.Dev,
+				source,
+				input.AssignV6,
+				input.EligibleV6,
+			)
 		}
 	}
 
-	v4Marks := eligibleMarks(in.EligibleV4)
+	return appendMemberGuards(rules, input)
+}
 
-	v6Marks := eligibleMarks(in.EligibleV6)
-	for _, member := range in.Members {
+func appendMemberGuards(rules []steerRule, input ruleInput) []steerRule {
+	v4Marks := eligibleMarks(input.EligibleV4)
+
+	v6Marks := eligibleMarks(input.EligibleV6)
+	for _, member := range input.Members {
 		var allowedV4 []uint32
-		if in.EligibleV4[member.Mark] {
+		if input.EligibleV4[member.Mark] {
 			allowedV4 = v4Marks
 		}
 
 		var allowedV6 []uint32
-		if in.EligibleV6[member.Mark] {
+		if input.EligibleV6[member.Mark] {
 			allowedV6 = v6Marks
 		}
 
-		for _, iface := range in.InternalInterfaces {
+		for _, iface := range input.InternalInterfaces {
 			rules = append(
 				rules,
 				steerRule{
@@ -217,7 +257,7 @@ func buildRules(in ruleInput) []steerRule {
 			)
 		}
 
-		rules = appendReturnTrafficGuards(rules, member, in.InternalInterfaces)
+		rules = appendReturnTrafficGuards(rules, member, input.InternalInterfaces)
 	}
 
 	return rules

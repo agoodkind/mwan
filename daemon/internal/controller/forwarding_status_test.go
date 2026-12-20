@@ -81,6 +81,7 @@ func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 				if stored := ctrl.ForwardingStatus(); stored != status {
 					t.Errorf("stored status = %+v, callback status = %+v", stored, status)
 				}
+
 				observed = append(observed, status)
 			},
 		},

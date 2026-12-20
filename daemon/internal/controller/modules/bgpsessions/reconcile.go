@@ -30,7 +30,18 @@ const (
 	ipv6DefaultPrefix  = "::/0"
 )
 
-// Reconcile starts or stops each session for its interface and tunnel endpoint route, then deletes stale session routes.
+// Reconcile starts or stops each configured BGP session according to its
+// interface and tunnel endpoint route during Controller reconciliation passes.
+//
+// After updating sessions, it prunes expired graceful-restart retention
+// records, sweeps stale kernel routes owned by previous runs, and publishes
+// session snapshots to Env.LiveState. It returns the joined errors from
+// session starts, peer connects, journal writes, and route sweeps.
+//
+// For example, when 6in4 tunnel he0 gains its endpoint route over enatt0:
+//
+//   - Reconcile starts the he0 GoBGP session and records its route owner.
+//   - When the endpoint route disappears, Reconcile stops the session.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -105,6 +116,7 @@ func (m *Module) reconcileSession(
 
 	if err := entry.session.Start(ctx); err != nil {
 		log.WarnContext(ctx, "bgp_sessions: session start failed", "session", name, "err", err)
+
 		return fmt.Errorf("start bgp session %s: %w", name, err)
 	}
 
@@ -116,6 +128,7 @@ func (m *Module) reconcileSession(
 func (m *Module) stopLocked(ctx context.Context, log *slog.Logger, entry *managedSession) {
 	if !entry.running {
 		entry.session.CancelRetention()
+
 		return
 	}
 

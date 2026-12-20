@@ -156,7 +156,7 @@ func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) poli
 		cancel()
 		t.Fatal(err)
 	}
-	module := created.(*Module)
+	module := created
 	if err := module.Init(ctx, env); err != nil {
 		cancel()
 		t.Fatal(err)

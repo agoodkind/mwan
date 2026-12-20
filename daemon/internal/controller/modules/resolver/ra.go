@@ -15,6 +15,8 @@ import (
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
+var errRAObserverPanic = errors.New("resolver RA observer panicked")
+
 type raSession struct {
 	mu      sync.Mutex
 	name    string
@@ -28,11 +30,11 @@ type raSession struct {
 
 func (module *Module) routerDNS(
 	ctx context.Context,
-	id string,
+	connID string,
 	link netif.OwnedLinkResult,
 	log *slog.Logger,
 ) ([]netip.Addr, error) {
-	session := module.ra[id]
+	session := module.ra[connID]
 	start := session == nil
 	var failure error
 	if session != nil {
@@ -65,7 +67,7 @@ func (module *Module) routerDNS(
 			clock:   module.clock,
 			failure: nil,
 		}
-		module.ra[id] = session
+		module.ra[connID] = session
 	}
 
 	if start {
@@ -79,7 +81,8 @@ func (module *Module) routerDNS(
 				panicked := false
 				if recovered := recover(); recovered != nil {
 					observationErr = fmt.Errorf(
-						"resolver RA observer on %s panicked: %v",
+						"%w on %s: %v",
+						errRAObserverPanic,
 						session.name,
 						recovered,
 					)

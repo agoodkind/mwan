@@ -59,7 +59,19 @@ func ipv6Ready(snapshot wanstate.Snapshot, connectionID string) bool {
 	return snapshot.Connections[connectionID].IPv6.Readiness == readinessReady
 }
 
-// OnFamilyReadiness sets each running session's advertisement from the published IPv6 readiness of the connections.
+// OnFamilyReadiness updates BGP prefix advertisements for each running
+// session after Controller publishes IPv6 readiness into Env.LiveState.
+//
+// For each running session, it computes export eligibility from the
+// provider's IPv6 readiness and backup eligibility from primary connection
+// verdicts, then updates the GoBGP speaker and connects retained
+// graceful-restart sessions once path evaluation settles. It does nothing
+// when Env.LiveState is nil.
+//
+// For example, when primary provider att loses IPv6 readiness:
+//
+//   - The att session withdraws its conditional IPv6 export prefix.
+//   - A backup session guarding att begins advertising the backup prefix.
 func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 	m.Lock()
 	defer m.Unlock()

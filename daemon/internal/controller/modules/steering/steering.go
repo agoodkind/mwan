@@ -1,7 +1,7 @@
 // Package steering assigns each new connection to a provider. It owns the nft
 // table and chain that carry the balancing rules, computes the split from the
-// active tier's healthy providers and their weights, and reprograms the chain on
-// every reconcile.
+// active tier's healthy providers and their weights, and reprograms the chain
+// on every reconcile.
 //
 // It reads routing and translation readiness before assigning marks.
 // It never deletes a table or a chain, so
@@ -44,6 +44,7 @@ type readHealthFunc func(path string) (netif.HealthStates, error)
 // tier.
 type Member struct {
 	controller.WANRef
+
 	SelectionEnabled *bool
 	TranslationV6    *config.IPv6Translation
 	Mark             uint32
@@ -83,6 +84,28 @@ type Module struct {
 	)
 }
 
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (*Module, error) {
+	steerCfg := Config{
+		InternalInterfaces: nil,
+		InternalNetworksV4: nil,
+		HashMode:           "",
+		HealthStateFile:    "",
+		Members:            nil,
+	}
+
+	if cfg != nil {
+		typedConfig, ok := cfg.(Config)
+		if !ok {
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
+		}
+
+		steerCfg = typedConfig
+	}
+
+	return newConfiguredModule(steerCfg), nil
+}
+
 // Reconfigure validates replacement steering settings. Changing an
 // internal interface from lan0 to lan1 restarts link monitors.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
@@ -109,6 +132,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	m.cfg = cfg.withDefaults()
 	if err := m.parse(); err != nil {
 		m.cfg = old
+
 		return err
 	}
 
@@ -120,8 +144,18 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init implements controller.Module. It self-disables when the provider list is
-// empty, so the wan role can list the module unconditionally.
+// Init binds controller.Env, validates steering settings, and starts internal
+// link and nftables monitors during Controller.Run startup.
+//
+// When Config.Members is empty, Init returns controller.ErrModuleDisabled so
+// the wan role skips steering without failing startup. Otherwise it wires the
+// default nftables applier, health-state reader, internal IPv6 route reader,
+// interface monitors, and a background nftables watch goroutine.
+//
+// For example, when lan0 flaps or nftables flushes the steering chain:
+//
+//   - The interface and nftables monitors started by Init wake reconciliation.
+//   - Reconcile reprograms the inet steering chain from current health state.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
@@ -137,11 +171,13 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 
 	if len(m.cfg.Members) == 0 {
 		log.WarnContext(ctx, "steering: no providers configured; disabling module")
+
 		return fmt.Errorf("%w: steering: no providers", controller.ErrModuleDisabled)
 	}
 
 	if err := m.parse(); err != nil {
 		log.WarnContext(ctx, "steering: config parse failed", "err", err)
+
 		return err
 	}
 
@@ -177,99 +213,22 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 }
 
 var (
-	errIPv4Network       = errors.New("internal-network-v4 requires an IPv4 prefix")
-	errInternalInterface = errors.New("steering: internal-interface is required")
+	errIPv4Network          = errors.New("internal-network-v4 requires an IPv4 prefix")
+	errInternalInterface    = errors.New("steering: internal-interface is required")
+	errInvalidHashMode      = errors.New("steering: invalid hash_mode")
+	errMemberIDRequired     = errors.New("steering: member connection ID is required")
+	errMemberIfaceRequired  = errors.New("steering: member iface is required")
+	errDuplicateMemberID    = errors.New("steering: duplicate member connection ID")
+	errMemberMarkPositive   = errors.New("steering: member mark must be > 0")
+	errMemberWeightPositive = errors.New("steering: member weight must be >= 1")
+	errWeightSumExceedsMax  = errors.New("steering: member weights exceed maximum balancer slots")
+	errInvalidConfigType    = errors.New("steering: invalid config type")
 )
 
-func (m *Module) parse() error {
-	if err := validateConfig(m.cfg); err != nil {
-		return err
-	}
-
-	networks := make([]netip.Prefix, 0, len(m.cfg.InternalNetworksV4))
-	for _, value := range m.cfg.InternalNetworksV4 {
-		network, err := netip.ParsePrefix(value)
-		if err != nil {
-			slog.Warn("invalid steering IPv4 network", "value", value, "err", err)
-			return fmt.Errorf("parse internal-network-v4 %q: %w", value, err)
-		}
-
-		if !network.Addr().Is4() {
-			return fmt.Errorf("%w: %s", errIPv4Network, value)
-		}
-
-		networks = append(networks, network.Masked())
-	}
-
-	m.internalNetworksV4 = networks
-	m.mode = hashMode(m.cfg.HashMode)
-
-	return nil
-}
-
-// validateConfig rejects a configuration the module cannot program. The
-// set-wide routing-number checks run at load time in networkjson; what is left
-// here is what this module alone needs.
-func validateConfig(cfg Config) error {
-	if len(cfg.InternalInterfaces) == 0 {
-		slog.Warn("steering: missing internal-interface")
-		return errInternalInterface
-	}
-
-	switch hashMode(cfg.HashMode) {
-	case hashModeRandom, hashModeSource, hashModeSourceDestination:
-	default:
-		slog.Warn("steering: unknown hash mode", "value", cfg.HashMode)
-
-		return fmt.Errorf(
-			"steering: hash_mode %q is not one of random, source, source-destination",
-			cfg.HashMode,
-		)
-	}
-
-	seenIDs := make(map[string]bool, len(cfg.Members))
-	weightSum := 0
-
-	for i, member := range cfg.Members {
-		if member.Key() == "" {
-			return fmt.Errorf("steering: member[%d]: connection ID is required", i)
-		}
-
-		if member.Iface == "" {
-			return fmt.Errorf("steering: member[%d] (%s): iface is required", i, member.Key())
-		}
-
-		if seenIDs[member.Key()] {
-			return fmt.Errorf("steering: member[%d]: duplicate connection ID %q", i, member.Key())
-		}
-
-		seenIDs[member.Key()] = true
-		if member.Mark == 0 {
-			return fmt.Errorf("steering: member[%d] (%s): mark must be > 0", i, member.Key())
-		}
-
-		if member.Weight < 1 {
-			return fmt.Errorf("steering: member[%d] (%s): weight must be >= 1", i, member.Key())
-		}
-
-		weightSum += member.Weight
-	}
-
-	if weightSum > maxSlots {
-		return fmt.Errorf(
-			"steering: weights sum to %d, above the %d the balancer programs",
-			weightSum,
-			maxSlots,
-		)
-	}
-
-	return nil
-}
-
-// Reconcile implements controller.Module. It reads the current verdicts, computes
-// the split across the active tier, and replaces the chain's contents with it.
-// The applier is called even when nothing is healthy, so a stale split is
-// cleared rather than left marking traffic at a provider that failed.
+// Reconcile implements controller.Module. It reads the current verdicts,
+// computes the split across the active tier, and replaces the chain's contents
+// with it. The applier is called even when nothing is healthy, so a stale split
+// is cleared rather than left marking traffic at a provider that failed.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -283,6 +242,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	health, err := m.readHealth(m.cfg.HealthStateFile)
 	if err != nil {
 		log.WarnContext(ctx, "steering: ReadHealthState failed", "err", err)
+
 		return fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err)
 	}
 
@@ -307,13 +267,106 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	if ipv6RouteErrors != nil {
-		return fmt.Errorf("update IPv6 steering: %w", controller.IPv6ForwardingFailure(ipv6RouteErrors))
+		return fmt.Errorf(
+			"update IPv6 steering: %w",
+			controller.IPv6ForwardingFailure(ipv6RouteErrors),
+		)
 	}
 
 	return nil
 }
 
-// desiredRules selects each family's active tier from the routing module's ready providers.
+func (m *Module) parse() error {
+	if err := validateConfig(m.cfg); err != nil {
+		return err
+	}
+
+	networks := make([]netip.Prefix, 0, len(m.cfg.InternalNetworksV4))
+	for _, value := range m.cfg.InternalNetworksV4 {
+		network, err := netip.ParsePrefix(value)
+		if err != nil {
+			slog.Warn("invalid steering IPv4 network", "value", value, "err", err)
+
+			return fmt.Errorf("parse internal-network-v4 %q: %w", value, err)
+		}
+
+		if !network.Addr().Is4() {
+			return fmt.Errorf("%w: %s", errIPv4Network, value)
+		}
+
+		networks = append(networks, network.Masked())
+	}
+
+	m.internalNetworksV4 = networks
+	m.mode = hashMode(m.cfg.HashMode)
+
+	return nil
+}
+
+// validateConfig rejects a configuration the module cannot program. The
+// set-wide routing-number checks run at load time in networkjson; what is left
+// here is what this module alone needs.
+func validateConfig(cfg Config) error {
+	if len(cfg.InternalInterfaces) == 0 {
+		slog.Warn("steering: missing internal-interface")
+
+		return errInternalInterface
+	}
+
+	switch hashMode(cfg.HashMode) {
+	case hashModeRandom, hashModeSource, hashModeSourceDestination:
+	default:
+		slog.Warn("steering: unknown hash mode", "value", cfg.HashMode)
+
+		return fmt.Errorf(
+			"%w: %q is not one of random, source, source-destination",
+			errInvalidHashMode,
+			cfg.HashMode,
+		)
+	}
+
+	seenIDs := make(map[string]bool, len(cfg.Members))
+	weightSum := 0
+
+	for idx, member := range cfg.Members {
+		if member.Key() == "" {
+			return fmt.Errorf("%w: member[%d]", errMemberIDRequired, idx)
+		}
+
+		if member.Iface == "" {
+			return fmt.Errorf("%w: member[%d] (%s)", errMemberIfaceRequired, idx, member.Key())
+		}
+
+		if seenIDs[member.Key()] {
+			return fmt.Errorf("%w: member[%d] %q", errDuplicateMemberID, idx, member.Key())
+		}
+
+		seenIDs[member.Key()] = true
+		if member.Mark == 0 {
+			return fmt.Errorf("%w: member[%d] (%s)", errMemberMarkPositive, idx, member.Key())
+		}
+
+		if member.Weight < 1 {
+			return fmt.Errorf("%w: member[%d] (%s)", errMemberWeightPositive, idx, member.Key())
+		}
+
+		weightSum += member.Weight
+	}
+
+	if weightSum > maxSlots {
+		return fmt.Errorf(
+			"%w: sum %d exceeds %d",
+			errWeightSumExceedsMax,
+			weightSum,
+			maxSlots,
+		)
+	}
+
+	return nil
+}
+
+// desiredRules selects each family's active tier from the routing module's
+// ready providers.
 func (m *Module) desiredRules(
 	health netif.HealthStates,
 	internalRoutes map[netip.Prefix]netif.CurrentRoute,
@@ -332,8 +385,8 @@ func (m *Module) rulesForSnapshot(
 	snapshot wanstate.Snapshot,
 	internalRoutes map[netip.Prefix]netif.CurrentRoute,
 ) []steerRule {
-	v4 := make([]Member, 0, len(m.cfg.Members))
-	v6 := make([]Member, 0, len(m.cfg.Members))
+	membersV4 := make([]Member, 0, len(m.cfg.Members))
+	membersV6 := make([]Member, 0, len(m.cfg.Members))
 	eligibleV4 := make(map[uint32]bool, len(m.cfg.Members))
 
 	eligibleV6 := make(map[uint32]bool, len(m.cfg.Members))
@@ -346,7 +399,7 @@ func (m *Module) rulesForSnapshot(
 			netif.HealthIsHealthy(health.State(member.Key())) {
 			eligibleV4[member.Mark] = true
 			if selectionEnabled {
-				v4 = append(v4, member)
+				membersV4 = append(membersV4, member)
 			}
 		}
 
@@ -354,13 +407,13 @@ func (m *Module) rulesForSnapshot(
 			netif.HealthIsHealthy(health.State(member.Key())) {
 			eligibleV6[member.Mark] = true
 			if selectionEnabled {
-				v6 = append(v6, member)
+				membersV6 = append(membersV6, member)
 			}
 		}
 	}
 
-	assignV4, _ := balancerFor(v4, health)
-	assignV6, _ := balancerFor(v6, health)
+	assignV4, _ := balancerFor(membersV4, health)
+	assignV6, _ := balancerFor(membersV6, health)
 
 	return buildRules(ruleInput{
 		InternalInterfaces: m.cfg.InternalInterfaces,
@@ -403,28 +456,6 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 }
 
-// New is the Constructor registered with controller.
-func New(cfg controller.ModuleConfig) (controller.Module, error) {
-	c := Config{
-		InternalInterfaces: nil,
-		InternalNetworksV4: nil,
-		HashMode:           "",
-		HealthStateFile:    "",
-		Members:            nil,
-	}
-
-	if cfg != nil {
-		typedConfig, ok := cfg.(Config)
-		if !ok {
-			return nil, fmt.Errorf("steering: invalid config type %T", cfg)
-		}
-
-		c = typedConfig
-	}
-
-	return newConfiguredModule(c), nil
-}
-
 func newConfiguredModule(configuration Config) *Module {
 	return &Module{
 		BaseModule:         controller.NewBaseModule(moduleName),
@@ -446,7 +477,14 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return New(cfg)
+		},
+	)
+}
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

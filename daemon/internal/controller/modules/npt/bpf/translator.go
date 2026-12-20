@@ -31,11 +31,34 @@ const (
 )
 
 const (
-	filterPriority = 45010
-	filterHandle   = 0x4e50
+	filterPriority       = 45010
+	filterHandle         = 0x4e50
+	bitsPerByte          = 8
+	maxBitOffsetInByte   = 7
+	clsactMajorHandle    = 0xffff
+	attachmentDirections = 2
 )
 
-// Translator prevents use of closed program descriptors by serializing Reconcile and Close.
+var (
+	errExceedsMaxPairs      = errors.New("NPTv6 interface exceeds maximum prefix pairs")
+	errUnsupportedHeader    = errors.New("NPTv6 interface has unsupported packet header")
+	errDuplicatePairID      = errors.New("NPTv6 interface repeats prefix pair")
+	errUnencodablePrefixLen = errors.New("NPTv6 pair has an unencodable prefix length")
+	errPriorityInUse        = errors.New("NPTv6 filter priority is already used")
+	errProgramIDNotReported = errors.New("kernel did not report NPTv6 program identity")
+	errAttachedProgramDiff  = errors.New("NPTv6 attached program differs from desired program")
+	errAttachmentAbsent     = errors.New("NPTv6 attachment is absent")
+	errInvalidIfIndex       = errors.New(
+		"interface index is outside the Linux interface index range",
+	)
+	errDuplicateInterface    = errors.New("duplicate NPTv6 interface")
+	errPolicyMapDiffers      = errors.New("NPTv6 policy map differs from desired policy")
+	errObsoletePolicyRemains = errors.New("obsolete NPTv6 policy remains installed")
+	errTranslatorClosed      = errors.New("NPTv6 translator is closed")
+)
+
+// Translator prevents use of closed program descriptors by serializing
+// Reconcile and Close.
 type Translator struct {
 	mu           sync.Mutex
 	objects      nptObjects
@@ -45,7 +68,17 @@ type Translator struct {
 	closed       bool
 }
 
-// New loads the embedded programs and creates their shared policy map.
+// New loads the embedded NPTv6 eBPF classifier programs and policy map during
+// npt.Module initialization.
+//
+// It opens any compatible previous generation pinned under /sys/fs/bpf/mwan
+// so edge verification can inspect surviving filters across restarts. It
+// returns an error if the kernel rejects loading the eBPF collection.
+//
+// For example, after `systemctl restart mwan-daemon` on a gateway with NPTv6:
+//
+//   - New loads fresh npt_ingress and npt_egress programs and a policy map.
+//   - Existing pins in /sys/fs/bpf/mwan stay open until Reconcile replaces.
 func New() (*Translator, error) {
 	return newTranslator(defaultPinDirectory)
 }
@@ -61,6 +94,7 @@ func newTranslator(pinDirectory string) (*Translator, error) {
 	}
 	if err := loadNptObjects(&translator.objects, nil); err != nil {
 		slog.Error("NPTv6 eBPF programs could not be loaded", "err", err)
+
 		return nil, fmt.Errorf("load NPTv6 programs: %w", err)
 	}
 
@@ -73,7 +107,12 @@ func policyValue(policy InterfacePolicy, link netlink.Link) (nptPolicy, error) {
 	var value nptPolicy
 	pairCount := len(policy.Pairs)
 	if pairCount > MaxPairs {
-		return value, fmt.Errorf("interface %d exceeds %d prefix pairs", policy.IfIndex, MaxPairs)
+		return value, fmt.Errorf(
+			"interface %d (limit %d): %w",
+			policy.IfIndex,
+			MaxPairs,
+			errExceedsMaxPairs,
+		)
 	}
 
 	value.Count = uint32(pairCount)
@@ -87,16 +126,22 @@ func policyValue(policy InterfacePolicy, link netlink.Link) (nptPolicy, error) {
 	case headerNone, headerTunnel, headerTunnel6, headerSIT, headerIPIP, headerPPP, headerRawIP:
 	default:
 		return value, fmt.Errorf(
-			"interface %d has unsupported packet header %q",
+			"interface %d (%q): %w",
 			policy.IfIndex,
 			link.Attrs().EncapType,
+			errUnsupportedHeader,
 		)
 	}
 
 	identities := make(map[uint16]struct{}, len(policy.Pairs))
 	for index, pair := range policy.Pairs {
 		if _, exists := identities[pair.ID]; exists {
-			return value, fmt.Errorf("interface %d repeats pair %d", policy.IfIndex, pair.ID)
+			return value, fmt.Errorf(
+				"interface %d pair %d: %w",
+				policy.IfIndex,
+				pair.ID,
+				errDuplicatePairID,
+			)
 		}
 
 		identities[pair.ID] = struct{}{}
@@ -130,12 +175,13 @@ func pairValue(pair nptpolicy.PrefixPair) (nptPair, error) {
 	var mapped nptPair
 	if err := nptpolicy.ValidatePair(pair); err != nil {
 		slog.Error("NPTv6 pair validation failed", "err", err)
+
 		return mapped, fmt.Errorf("validate NPTv6 pair: %w", err)
 	}
 
 	internalBits, externalBits := pair.Internal.Bits(), pair.External.Bits()
-	if internalBits < 0 || internalBits > 64 || externalBits < 0 || externalBits > 64 {
-		return mapped, fmt.Errorf("pair %d has an unencodable prefix length", pair.ID)
+	if internalBits < 0 || internalBits > MaxPairs || externalBits < 0 || externalBits > MaxPairs {
+		return mapped, fmt.Errorf("pair %d: %w", pair.ID, errUnencodablePrefixLen)
 	}
 
 	mapped.Internal = pair.Internal.Addr().As16()
@@ -147,7 +193,7 @@ func pairValue(pair nptpolicy.PrefixPair) (nptPair, error) {
 	mapped.ReverseAdjustment = nptpolicy.Adjustment(pair.External, pair.Internal)
 
 	for bit := range max(internalBits, externalBits) {
-		mapped.Mask[bit/8] |= 1 << (7 - bit%8)
+		mapped.Mask[bit/bitsPerByte] |= 1 << (maxBitOffsetInByte - bit%bitsPerByte)
 	}
 
 	for i, address := range pair.SourceExceptions {
@@ -209,10 +255,11 @@ func installFilter(
 	for _, filter := range filters {
 		if filter.Attrs().Priority == filterPriority && !ownedFilter(filter, direction) {
 			return fmt.Errorf(
-				"interface %d %s priority %d is already used",
+				"interface %d %s priority %d: %w",
 				link.Attrs().Index,
 				direction,
 				filterPriority,
+				errPriorityInUse,
 			)
 		}
 
@@ -226,14 +273,15 @@ func installFilter(
 		}
 	}
 
+	filterAttrs := netlink.FilterAttrs{
+		LinkIndex: link.Attrs().Index,
+		Parent:    filterParent(direction),
+		Handle:    filterHandle,
+		Priority:  filterPriority,
+		Protocol:  unix.ETH_P_ALL,
+	}
 	if err := netlink.FilterReplace(&netlink.BpfFilter{
-		FilterAttrs: netlink.FilterAttrs{
-			LinkIndex: link.Attrs().Index,
-			Parent:    filterParent(direction),
-			Handle:    filterHandle,
-			Priority:  filterPriority,
-			Protocol:  unix.ETH_P_ALL,
-		},
+		FilterAttrs:  filterAttrs,
 		Fd:           program.FD(),
 		Name:         filterName(direction),
 		DirectAction: true,
@@ -258,12 +306,13 @@ func readFilter(link netlink.Link, direction Direction, program *ebpf.Program) e
 	info, err := program.Info()
 	if err != nil {
 		slog.Error("NPTv6 program identity could not be read", "err", err)
+
 		return fmt.Errorf("read NPTv6 program identity: %w", err)
 	}
 
 	expectedID, ok := info.ID()
 	if !ok {
-		return fmt.Errorf("kernel did not report NPTv6 program identity")
+		return errProgramIDNotReported
 	}
 
 	filters, err := netlink.FilterList(link, filterParent(direction))
@@ -287,9 +336,10 @@ func readFilter(link netlink.Link, direction Direction, program *ebpf.Program) e
 			if actual.Id != int(expectedID) || !actual.DirectAction ||
 				actual.Protocol != unix.ETH_P_ALL {
 				return fmt.Errorf(
-					"interface %d %s NPTv6 program differs from desired program",
+					"interface %d %s: %w",
 					link.Attrs().Index,
 					direction,
+					errAttachedProgramDiff,
 				)
 			}
 
@@ -297,7 +347,7 @@ func readFilter(link netlink.Link, direction Direction, program *ebpf.Program) e
 		}
 	}
 
-	return fmt.Errorf("interface %d %s NPTv6 attachment is absent", link.Attrs().Index, direction)
+	return fmt.Errorf("interface %d %s: %w", link.Attrs().Index, direction, errAttachmentAbsent)
 }
 
 func ensureClsact(link netlink.Link) error {
@@ -320,12 +370,13 @@ func ensureClsact(link netlink.Link) error {
 		}
 	}
 
+	qdiscAttrs := netlink.QdiscAttrs{
+		LinkIndex: link.Attrs().Index,
+		Handle:    netlink.MakeHandle(clsactMajorHandle, 0),
+		Parent:    netlink.HANDLE_CLSACT,
+	}
 	if err := netlink.QdiscAdd(&netlink.Clsact{
-		QdiscAttrs: netlink.QdiscAttrs{
-			LinkIndex: link.Attrs().Index,
-			Handle:    netlink.MakeHandle(0xffff, 0),
-			Parent:    netlink.HANDLE_CLSACT,
-		},
+		QdiscAttrs: qdiscAttrs,
 	}); err != nil {
 		slog.Error(
 			"NPTv6 queue discipline could not be added",
@@ -357,6 +408,7 @@ func removeFilters(link netlink.Link) error {
 				err,
 			)
 			failures = append(failures, err)
+
 			continue
 		}
 
@@ -389,7 +441,7 @@ type preparedPolicy struct {
 
 func interfaceKey(index int) (uint32, error) {
 	if index < 1 || index > math.MaxInt32 {
-		return 0, fmt.Errorf("interface index %d is outside the Linux interface index range", index)
+		return 0, fmt.Errorf("interface index %d: %w", index, errInvalidIfIndex)
 	}
 
 	return uint32(index), nil
@@ -401,7 +453,7 @@ func preparePolicies(policies []InterfacePolicy) (map[int]preparedPolicy, error)
 	seen := make(map[int]struct{}, len(policies))
 	for _, policy := range policies {
 		if _, duplicate := seen[policy.IfIndex]; duplicate {
-			return nil, fmt.Errorf("duplicate interface %d", policy.IfIndex)
+			return nil, fmt.Errorf("interface %d: %w", policy.IfIndex, errDuplicateInterface)
 		}
 
 		seen[policy.IfIndex] = struct{}{}
@@ -436,167 +488,13 @@ func preparePolicies(policies []InterfacePolicy) (map[int]preparedPolicy, error)
 	return desired, nil
 }
 
-func (translator *Translator) reconcileInterface(policy preparedPolicy) ([]AttachmentState, error) {
-	updateErr := ensureClsact(policy.link)
-	if updateErr == nil {
-		updateErr = translator.objects.Policies.Update(policy.key, policy.value, ebpf.UpdateAny)
-	}
-
-	if updateErr == nil {
-		var actual nptPolicy
-		updateErr = translator.objects.Policies.Lookup(policy.key, &actual)
-		if updateErr == nil && actual != policy.value {
-			updateErr = fmt.Errorf(
-				"interface %d policy map differs from desired policy",
-				policy.link.Attrs().Index,
-			)
-		}
-	}
-
-	var states []AttachmentState
-	var failures []error
-
-	for _, direction := range []Direction{Ingress, Egress} {
-		program := translator.objects.NptIngress
-		if direction == Egress {
-			program = translator.objects.NptEgress
-		}
-
-		state := AttachmentState{
-			IfIndex:   policy.link.Attrs().Index,
-			Direction: direction,
-			Ready:     false,
-			Reason:    "",
-		}
-		err := updateErr
-		if err == nil {
-			err = installFilter(policy.link, direction, program, translator.objects.Policies)
-		}
-
-		if err == nil {
-			err = readFilter(policy.link, direction, program)
-		}
-
-		if err == nil {
-			var actual nptPolicy
-			err = translator.objects.Policies.Lookup(policy.key, &actual)
-			if err == nil && actual != policy.value {
-				err = fmt.Errorf(
-					"interface %d policy map differs from desired policy",
-					state.IfIndex,
-				)
-			}
-		}
-
-		if err != nil {
-			state.Reason = err.Error()
-			slog.Error(
-				"NPTv6 attachment did not match desired state",
-				"interface",
-				state.IfIndex,
-				"direction",
-				direction,
-				"err",
-				err,
-			)
-			failures = append(
-				failures,
-				fmt.Errorf("interface %d %s: %w", state.IfIndex, direction, err),
-			)
-		} else {
-			state.Ready = true
-		}
-
-		states = append(states, state)
-	}
-
-	return states, errors.Join(failures...)
-}
-
-func (translator *Translator) removeStalePolicies(desired map[int]preparedPolicy) error {
-	allLinks, err := netlink.LinkList()
-	if err != nil {
-		slog.Error("NPTv6 stale policy cleanup could not list interfaces", "err", err)
-		return fmt.Errorf("list interfaces for stale policy cleanup: %w", err)
-	}
-
-	var failures []error
-
-	for _, link := range allLinks {
-		if _, exists := desired[link.Attrs().Index]; exists {
-			continue
-		}
-
-		if err := removeFilters(link); err != nil {
-			slog.Error(
-				"NPTv6 reconciliation could not remove stale attachments",
-				"interface",
-				link.Attrs().Index,
-				"err",
-				err,
-			)
-			failures = append(
-				failures,
-				fmt.Errorf("remove interface %d NPTv6: %w", link.Attrs().Index, err),
-			)
-		}
-	}
-
-	if err := translator.removeStaleMapEntries(desired); err != nil {
-		failures = append(failures, err)
-	}
-
-	return errors.Join(failures...)
-}
-
-func (translator *Translator) removeStaleMapEntries(
-	desired map[int]preparedPolicy,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Error("NPTv6 stale policy removal failed", "err", resultErr)
-		}
-	}()
-	iterator := translator.objects.Policies.Iterate()
-	var key uint32
-	var value nptPolicy
-	var obsolete []uint32
-
-	for iterator.Next(&key, &value) {
-		if _, configured := desired[int(key)]; !configured {
-			obsolete = append(obsolete, key)
-		}
-	}
-
-	if err := iterator.Err(); err != nil {
-		return fmt.Errorf("inspect NPTv6 policy keys for removal: %w", err)
-	}
-
-	for _, key := range obsolete {
-		if err := translator.objects.Policies.Delete(key); err != nil &&
-			!errors.Is(err, ebpf.ErrKeyNotExist) {
-			return fmt.Errorf("delete obsolete NPTv6 policy %d: %w", key, err)
-		}
-
-		err := translator.objects.Policies.Lookup(key, &value)
-		if err == nil {
-			return fmt.Errorf("obsolete NPTv6 policy %d remains installed", key)
-		}
-
-		if !errors.Is(err, ebpf.ErrKeyNotExist) {
-			return fmt.Errorf("verify obsolete NPTv6 policy %d removal: %w", key, err)
-		}
-	}
-
-	return nil
-}
-
-// Reconcile installs active policies and removes stale attachments only if all active policies succeed.
+// Reconcile installs active policies and removes stale attachments only if all
+// active policies succeed.
 func (translator *Translator) Reconcile(policies []InterfacePolicy) ([]AttachmentState, error) {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()
 	if translator.closed {
-		return nil, fmt.Errorf("NPTv6 translator is closed")
+		return nil, errTranslatorClosed
 	}
 
 	desired, err := preparePolicies(policies)
@@ -645,12 +543,7 @@ func (translator *Translator) Reconcile(policies []InterfacePolicy) ([]Attachmen
 // Close releases descriptors for the current and previous pinned objects.
 // Installed traffic-control filters remain active because the kernel retains
 // their programs and maps.
-func (translator *Translator) Close() (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.Warn("NPTv6 translator could not close all descriptors", "err", resultErr)
-		}
-	}()
+func (translator *Translator) Close() error {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()
 	if translator.closed {
@@ -658,6 +551,166 @@ func (translator *Translator) Close() (resultErr error) {
 	}
 
 	translator.closed = true
+	err := errors.Join(translator.objects.Close(), translator.closePrevious())
+	if err != nil {
+		slog.Warn("NPTv6 translator could not close all descriptors", "err", err)
+	}
 
-	return errors.Join(translator.objects.Close(), translator.closePrevious())
+	return err
+}
+
+func (translator *Translator) reconcileInterface(policy preparedPolicy) ([]AttachmentState, error) {
+	updateErr := ensureClsact(policy.link)
+	if updateErr == nil {
+		updateErr = translator.objects.Policies.Update(policy.key, policy.value, ebpf.UpdateAny)
+	}
+
+	if updateErr == nil {
+		var actual nptPolicy
+		updateErr = translator.objects.Policies.Lookup(policy.key, &actual)
+		if updateErr == nil && actual != policy.value {
+			updateErr = fmt.Errorf(
+				"interface %d: %w",
+				policy.link.Attrs().Index,
+				errPolicyMapDiffers,
+			)
+		}
+	}
+
+	states := make([]AttachmentState, 0, attachmentDirections)
+	var failures []error
+
+	for _, direction := range []Direction{Ingress, Egress} {
+		program := translator.objects.NptIngress
+		if direction == Egress {
+			program = translator.objects.NptEgress
+		}
+
+		state := AttachmentState{
+			IfIndex:   policy.link.Attrs().Index,
+			Direction: direction,
+			Ready:     false,
+			Reason:    "",
+		}
+		err := updateErr
+		if err == nil {
+			err = installFilter(policy.link, direction, program, translator.objects.Policies)
+		}
+
+		if err == nil {
+			err = readFilter(policy.link, direction, program)
+		}
+
+		if err == nil {
+			var actual nptPolicy
+			err = translator.objects.Policies.Lookup(policy.key, &actual)
+			if err == nil && actual != policy.value {
+				err = fmt.Errorf("interface %d: %w", state.IfIndex, errPolicyMapDiffers)
+			}
+		}
+
+		if err != nil {
+			state.Reason = err.Error()
+			slog.Error(
+				"NPTv6 attachment did not match desired state",
+				"interface",
+				state.IfIndex,
+				"direction",
+				direction,
+				"err",
+				err,
+			)
+			failures = append(
+				failures,
+				fmt.Errorf("interface %d %s: %w", state.IfIndex, direction, err),
+			)
+		} else {
+			state.Ready = true
+		}
+
+		states = append(states, state)
+	}
+
+	return states, errors.Join(failures...)
+}
+
+func (translator *Translator) removeStalePolicies(desired map[int]preparedPolicy) error {
+	allLinks, err := netlink.LinkList()
+	if err != nil {
+		slog.Error("NPTv6 stale policy cleanup could not list interfaces", "err", err)
+
+		return fmt.Errorf("list interfaces for stale policy cleanup: %w", err)
+	}
+
+	var failures []error
+
+	for _, link := range allLinks {
+		if _, exists := desired[link.Attrs().Index]; exists {
+			continue
+		}
+
+		if err := removeFilters(link); err != nil {
+			slog.Error(
+				"NPTv6 reconciliation could not remove stale attachments",
+				"interface",
+				link.Attrs().Index,
+				"err",
+				err,
+			)
+			failures = append(
+				failures,
+				fmt.Errorf("remove interface %d NPTv6: %w", link.Attrs().Index, err),
+			)
+		}
+	}
+
+	if err := translator.removeStaleMapEntries(desired); err != nil {
+		failures = append(failures, err)
+	}
+
+	return errors.Join(failures...)
+}
+
+func (translator *Translator) removeStaleMapEntries(desired map[int]preparedPolicy) error {
+	err := translator.deleteStaleMapEntries(desired)
+	if err != nil {
+		slog.Error("NPTv6 stale policy removal failed", "err", err)
+	}
+
+	return err
+}
+
+func (translator *Translator) deleteStaleMapEntries(desired map[int]preparedPolicy) error {
+	iterator := translator.objects.Policies.Iterate()
+	var key uint32
+	var value nptPolicy
+	var obsolete []uint32
+
+	for iterator.Next(&key, &value) {
+		if _, configured := desired[int(key)]; !configured {
+			obsolete = append(obsolete, key)
+		}
+	}
+
+	if err := iterator.Err(); err != nil {
+		return fmt.Errorf("inspect NPTv6 policy keys for removal: %w", err)
+	}
+
+	for _, key := range obsolete {
+		if err := translator.objects.Policies.Delete(key); err != nil &&
+			!errors.Is(err, ebpf.ErrKeyNotExist) {
+			return fmt.Errorf("delete obsolete NPTv6 policy %d: %w", key, err)
+		}
+
+		err := translator.objects.Policies.Lookup(key, &value)
+		if err == nil {
+			return fmt.Errorf("policy %d: %w", key, errObsoletePolicyRemains)
+		}
+
+		if !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return fmt.Errorf("verify obsolete NPTv6 policy %d removal: %w", key, err)
+		}
+	}
+
+	return nil
 }

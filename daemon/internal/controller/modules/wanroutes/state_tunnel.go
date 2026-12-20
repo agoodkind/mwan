@@ -91,6 +91,7 @@ func tunnelProbeReason(state string) string {
 
 func (m *Module) endpointRouteInstalled(wan WAN) bool {
 	_, installed := m.endpointRoutes[wan.Key()]
+
 	return installed
 }
 

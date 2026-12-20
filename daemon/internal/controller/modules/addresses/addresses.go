@@ -61,9 +61,28 @@ type Provider struct {
 // ModuleConfigName selects the registered address module.
 func (Config) ModuleConfigName() string { return moduleName }
 
+const ipv4HostPrefixBits = 32
+
+var (
+	errInvalidConfigType     = errors.New("addresses: invalid config type")
+	errStateFileNotAbsolute  = errors.New("addresses: state_file must be absolute")
+	errMissingDHCPv4ClientID = errors.New(
+		"addresses: connection has no decoded DHCPv4 client ID",
+	)
+	errStateFileForNPTEdges = errors.New("addresses: state_file is required for NPT edges")
+	errLinkIdentityChanged  = errors.New(
+		"addresses: connection link identity changed during address verification",
+	)
+	errDHCPv6DADFailed = errors.New(
+		"addresses: DHCPv6 address failed duplicate address detection",
+	)
+	errAddressNotInstalledOrReady = errors.New("addresses: address is not installed and ready")
+)
+
 // Module applies configured and acquired family intent after links are ready.
 type Module struct {
 	controller.BaseModule
+
 	connections     []interfaceintent.Connection
 	providers       map[string]Provider
 	clientIDs       map[string][]byte
@@ -109,7 +128,7 @@ type dhcpv6Session struct {
 }
 
 // New rejects address module settings that cannot be applied safely.
-func New(moduleConfig controller.ModuleConfig) (controller.Module, error) {
+func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 	module := newModule()
 	if moduleConfig == nil {
 		return module, nil
@@ -117,7 +136,7 @@ func New(moduleConfig controller.ModuleConfig) (controller.Module, error) {
 
 	settings, ok := moduleConfig.(Config)
 	if !ok {
-		return nil, fmt.Errorf("addresses: invalid config type %T", moduleConfig)
+		return nil, fmt.Errorf("%w: %T", errInvalidConfigType, moduleConfig)
 	}
 
 	if err := configure(module, settings); err != nil {
@@ -177,12 +196,13 @@ func configure(module *Module, settings Config) error {
 	}
 
 	if !filepath.IsAbs(settings.StateFile) {
-		return fmt.Errorf("addresses: state_file must be absolute")
+		return errStateFileNotAbsolute
 	}
 
 	reconciler, err := netif.NewOwnedStaticReconciler(settings.StateFile)
 	if err != nil {
 		slog.Warn("addresses: open ownership state failed", "path", settings.StateFile, "err", err)
+
 		return fmt.Errorf("addresses: open ownership state: %w", err)
 	}
 
@@ -200,10 +220,7 @@ func validateDHCPv4ClientIDs(settings Config) error {
 		}
 
 		if _, ok := settings.ClientIDs[connection.ID.String()]; !ok {
-			return fmt.Errorf(
-				"addresses: connection %s has no decoded DHCPv4 client ID",
-				connection.ID,
-			)
+			return fmt.Errorf("%w: %s", errMissingDHCPv4ClientID, connection.ID)
 		}
 	}
 
@@ -224,7 +241,7 @@ func validateStateFileOmission(settings Config) error {
 
 	for _, provider := range settings.Providers {
 		if provider.IPv6 != nil && provider.IPv6.Mode == config.TranslationNPTv6 {
-			return fmt.Errorf("addresses: state_file is required for NPT edges")
+			return errStateFileForNPTEdges
 		}
 	}
 
@@ -269,18 +286,6 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	}
 
 	return nil
-}
-
-func (module *Module) verifyDHCPv4(iface string) {
-	module.sessionMu.Lock()
-	defer module.sessionMu.Unlock()
-
-	for _, session := range module.sessions {
-		if session.ready.Name == iface {
-			session.client.VerifyLease()
-			return
-		}
-	}
 }
 
 // Reconcile applies owned addresses and routes, then removes deleted families.
@@ -355,6 +360,7 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	if err != nil {
 		log.WarnContext(ctx, "addresses: reconciliation failed", "err", err)
+
 		return fmt.Errorf("addresses: reconciliation: %w", err)
 	}
 
@@ -472,10 +478,24 @@ func (module *Module) prepareLocalIPv6(
 
 	if err := module.Env.PrepareLocalIPv6(ctx, log, iface, local); err != nil {
 		log.WarnContext(ctx, "addresses: local IPv6 preparation failed", "iface", iface, "err", err)
+
 		return fmt.Errorf("prepare local IPv6 on %s: %w", iface, err)
 	}
 
 	return nil
+}
+
+func (module *Module) verifyDHCPv4(iface string) {
+	module.sessionMu.Lock()
+	defer module.sessionMu.Unlock()
+
+	for _, session := range module.sessions {
+		if session.ready.Name == iface {
+			session.client.VerifyLease()
+
+			return
+		}
+	}
 }
 
 func (module *Module) currentDHCPClient(
@@ -483,22 +503,22 @@ func (module *Module) currentDHCPClient(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
 ) *dhcpSession {
-	id := connection.ID.String()
+	connID := connection.ID.String()
 	wantsDHCP := connection.IPv4 != nil && connection.IPv4.DHCP != nil && *connection.IPv4.DHCP
-	ready, ok := module.Env.OwnedLinks.Get(id)
+	ready, ok := module.Env.OwnedLinks.Get(connID)
 	identity := ownedDHCPv4LinkIdentity(connection, wantsDHCP, ready, ok)
 
 	module.sessionMu.Lock()
-	previous := module.sessions[id]
+	previous := module.sessions[connID]
 	if identity == "" {
 		if previous != nil {
 			previous.cancel()
-			delete(module.sessions, id)
+			delete(module.sessions, connID)
 		}
 
 		module.sessionMu.Unlock()
 		if !wantsDHCP {
-			module.deleteRecoveryLease(ctx, id, netif.LeaseProtocolDHCPv4)
+			module.deleteRecoveryLease(ctx, connID, netif.LeaseProtocolDHCPv4)
 		}
 
 		return nil
@@ -506,18 +526,19 @@ func (module *Module) currentDHCPClient(
 
 	if previous != nil && previous.ready.IfIndex == ready.IfIndex &&
 		previous.ready.ActualName == ready.ActualName && previous.identity == identity &&
-		bytes.Equal(previous.clientID, module.clientIDs[id]) {
+		bytes.Equal(previous.clientID, module.clientIDs[connID]) {
 		module.sessionMu.Unlock()
+
 		return previous
 	}
 
 	if previous != nil {
 		previous.cancel()
-		delete(module.sessions, id)
+		delete(module.sessions, connID)
 	}
 
 	module.sessionMu.Unlock()
-	cached, recoveryRejected := module.loadDHCPv4Recovery(ctx, log, id, ready)
+	cached, recoveryRejected := module.loadDHCPv4Recovery(ctx, log, connID, ready)
 	module.sessionMu.Lock()
 	clientContext, cancel := context.WithCancel(ctx)
 	module.nextGeneration++
@@ -532,7 +553,7 @@ func (module *Module) currentDHCPClient(
 			RequestTimeout:     0,
 			RenewTimeout:       0,
 			MinimumRenewalWait: 0,
-			ClientID:           slices.Clone(module.clientIDs[id]),
+			ClientID:           slices.Clone(module.clientIDs[connID]),
 			CachedLease:        cached,
 			RestartWindow:      0,
 		},
@@ -544,7 +565,7 @@ func (module *Module) currentDHCPClient(
 
 	session := &dhcpSession{
 		client:           client,
-		clientID:         slices.Clone(module.clientIDs[id]),
+		clientID:         slices.Clone(module.clientIDs[connID]),
 		cancel:           cancel,
 		ready:            ready,
 		identity:         identity,
@@ -553,7 +574,7 @@ func (module *Module) currentDHCPClient(
 		recoveryUntil:    recoveryUntil,
 		recoveryRejected: recoveryRejected,
 	}
-	module.sessions[id] = session
+	module.sessions[connID] = session
 	module.sessionMu.Unlock()
 	go func() {
 		defer func() {
@@ -562,13 +583,13 @@ func (module *Module) currentDHCPClient(
 					clientContext,
 					"addresses: DHCP event watcher panicked",
 					"connection_id",
-					id,
+					connID,
 					"err",
 					recovered,
 				)
 			}
 		}()
-		module.watchDHCP(clientContext, id, session)
+		module.watchDHCP(clientContext, connID, session)
 	}()
 
 	return session
@@ -605,7 +626,7 @@ func ownedDHCPv4LinkIdentity(
 func (module *Module) loadDHCPv4Recovery(
 	ctx context.Context,
 	log *slog.Logger,
-	id string,
+	connID string,
 	ready netif.OwnedLinkResult,
 ) (*netif.LeaseInfo, bool) {
 	if module.leaseStore == nil {
@@ -617,20 +638,27 @@ func (module *Module) loadDHCPv4Recovery(
 		return nil, false
 	}
 
-	cached, err := module.leaseStore.LoadDHCPv4(id, link, module.clientIDs[id])
+	cached, err := module.leaseStore.LoadDHCPv4(connID, link, module.clientIDs[connID])
 	if err == nil || errors.Is(err, os.ErrNotExist) {
 		return cached, false
 	}
 
-	log.WarnContext(ctx, "addresses: DHCPv4 saved lease rejected", "connection_id", id, "err", err)
-	if module.deleteRecoveryLease(ctx, id, netif.LeaseProtocolDHCPv4) {
-		module.recordLeasePersistence(id, ipv4FamilyName, "rejected", err.Error())
+	log.WarnContext(
+		ctx,
+		"addresses: DHCPv4 saved lease rejected",
+		"connection_id",
+		connID,
+		"err",
+		err,
+	)
+	if module.deleteRecoveryLease(ctx, connID, netif.LeaseProtocolDHCPv4) {
+		module.recordLeasePersistence(connID, ipv4FamilyName, "rejected", err.Error())
 	}
 
 	return nil, true
 }
 
-func (module *Module) watchDHCP(ctx context.Context, id string, session *dhcpSession) {
+func (module *Module) watchDHCP(ctx context.Context, connID string, session *dhcpSession) {
 	var expiry <-chan time.Time
 	if session.recoveryPending {
 		expiry = time.After(max(session.recoveryUntil.Sub(module.clock.Now()), 0))
@@ -642,8 +670,8 @@ func (module *Module) watchDHCP(ctx context.Context, id string, session *dhcpSes
 			return
 		case <-expiry:
 			expiry = nil
-			if module.resolveDHCPv4Recovery(id, session) {
-				module.deleteRecoveryLease(ctx, id, netif.LeaseProtocolDHCPv4)
+			if module.resolveDHCPv4Recovery(connID, session) {
+				module.deleteRecoveryLease(ctx, connID, netif.LeaseProtocolDHCPv4)
 				module.requestLeaseReconcile("dhcpv4 saved lease expired")
 			}
 		case _, ok := <-session.client.Events:
@@ -651,17 +679,21 @@ func (module *Module) watchDHCP(ctx context.Context, id string, session *dhcpSes
 				return
 			}
 
-			if module.handleDHCPv4Event(ctx, id, session) {
+			if module.handleDHCPv4Event(ctx, connID, session) {
 				expiry = nil
 			}
 		}
 	}
 }
 
-func (module *Module) handleDHCPv4Event(ctx context.Context, id string, session *dhcpSession) bool {
+func (module *Module) handleDHCPv4Event(
+	ctx context.Context,
+	connID string,
+	session *dhcpSession,
+) bool {
 	lease := session.client.LastLease()
 	module.sessionMu.Lock()
-	current := module.sessions[id]
+	current := module.sessions[connID]
 	valid := current == session && current.generation == session.generation
 	resolved := valid && (lease.State == netif.LeaseBound || lease.State == netif.LeaseExpired)
 	if resolved {
@@ -677,7 +709,7 @@ func (module *Module) handleDHCPv4Event(ctx context.Context, id string, session 
 		switch lease.State {
 		case netif.LeaseBound:
 			if err := module.leaseStore.SaveDHCPv4(
-				id,
+				connID,
 				session.ready.ActualName,
 				session.clientID,
 				lease,
@@ -686,16 +718,16 @@ func (module *Module) handleDHCPv4Event(ctx context.Context, id string, session 
 					ctx,
 					"addresses: save DHCPv4 lease failed",
 					"connection_id",
-					id,
+					connID,
 					"err",
 					err,
 				)
-				module.recordLeasePersistence(id, ipv4FamilyName, "failed", err.Error())
+				module.recordLeasePersistence(connID, ipv4FamilyName, "failed", err.Error())
 			} else {
-				module.recordLeasePersistence(id, ipv4FamilyName, "saved", "")
+				module.recordLeasePersistence(connID, ipv4FamilyName, "saved", "")
 			}
 		case netif.LeaseExpired:
-			module.deleteRecoveryLease(ctx, id, netif.LeaseProtocolDHCPv4)
+			module.deleteRecoveryLease(ctx, connID, netif.LeaseProtocolDHCPv4)
 		case netif.LeaseInit,
 			netif.LeaseSelecting,
 			netif.LeaseRequesting,
@@ -724,7 +756,7 @@ func (module *Module) resolveDHCPv4Recovery(id string, session *dhcpSession) boo
 
 func (module *Module) deleteRecoveryLease(
 	ctx context.Context,
-	id string,
+	connID string,
 	protocol netif.LeaseProtocol,
 ) bool {
 	if module.leaseStore == nil {
@@ -736,24 +768,24 @@ func (module *Module) deleteRecoveryLease(
 		family = ipv6FamilyName
 	}
 
-	if err := module.leaseStore.Delete(id, protocol); err != nil &&
+	if err := module.leaseStore.Delete(connID, protocol); err != nil &&
 		!errors.Is(err, os.ErrNotExist) {
 		module.Log.WarnContext(
 			ctx,
 			"addresses: delete saved lease failed",
 			"connection_id",
-			id,
+			connID,
 			"protocol",
 			protocol,
 			"err",
 			err,
 		)
-		module.recordLeasePersistence(id, family, "failed", err.Error())
+		module.recordLeasePersistence(connID, family, "failed", err.Error())
 
 		return false
 	}
 
-	module.recordLeasePersistence(id, family, "retired", "")
+	module.recordLeasePersistence(connID, family, "retired", "")
 
 	return true
 }
@@ -780,14 +812,14 @@ func (module *Module) publishFamilyReadiness(
 	lifetimes map[netip.Prefix]netif.OwnedAddressLifetime,
 	leaseReady bool,
 ) error {
-	id := connection.ID.String()
+	connID := connection.ID.String()
 	readyAddresses, err := module.publishInstalled(ctx, log, connection, settings, ready, lifetimes)
 	if err == nil && leaseReady {
-		module.Env.OwnedAddresses.SetFamilyReady(id, family)
+		module.Env.OwnedAddresses.SetFamilyReady(connID, family)
 	}
 
 	if leaseReady && (err == nil || readyAddresses > 0) {
-		module.Env.OwnedAddresses.SetFamilyRoutable(id, family)
+		module.Env.OwnedAddresses.SetFamilyRoutable(connID, family)
 	}
 
 	return err
@@ -803,10 +835,7 @@ func (module *Module) publishInstalled(
 ) (int, error) {
 	link, err := netlink.LinkByName(ready.ActualName)
 	if err != nil || link.Attrs().Index != ready.IfIndex {
-		return 0, fmt.Errorf(
-			"connection %s link identity changed during address verification",
-			connection.ID,
-		)
+		return 0, fmt.Errorf("%w: %s", errLinkIdentityChanged, connection.ID)
 	}
 
 	addresses, err := netif.ListAddrs(ctx, log, ready.ActualName)
@@ -839,11 +868,13 @@ func (module *Module) publishInstalled(
 				current.Flags&unix.IFA_F_DADFAILED != 0 {
 				module.queueDHCPv6Decline(connection.ID.String(), nil, desired.Prefix.Addr())
 				dadFailed = true
+
 				break
 			}
 
 			if current.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 {
 				found = true
+
 				break
 			}
 		}
@@ -851,8 +882,9 @@ func (module *Module) publishInstalled(
 		if dadFailed {
 			unready = errors.Join(
 				unready,
-				fmt.Errorf("DHCPv6 address %s failed duplicate address detection", desired.Prefix),
+				fmt.Errorf("%w: %s", errDHCPv6DADFailed, desired.Prefix),
 			)
+
 			continue
 		}
 
@@ -860,11 +892,13 @@ func (module *Module) publishInstalled(
 			unready = errors.Join(
 				unready,
 				fmt.Errorf(
-					"address %s is not installed and ready on %s",
+					"%w: %s on %s",
+					errAddressNotInstalledOrReady,
 					desired.Prefix,
 					connection.Name,
 				),
 			)
+
 			continue
 		}
 
@@ -917,7 +951,7 @@ func mappedAddresses(
 		addresses = append(
 			addresses,
 			interfaceintent.Address{
-				Prefix:  netip.PrefixFrom(mapping.External, 32),
+				Prefix:  netip.PrefixFrom(mapping.External, ipv4HostPrefixBits),
 				Purpose: interfaceintent.PurposeForward,
 			},
 		)
@@ -946,7 +980,8 @@ func mappingOnLink(connection interfaceintent.Connection, external netip.Addr) b
 	}
 
 	for _, address := range connection.IPv4.Addresses {
-		if address.Prefix.Bits() < 32 && address.Prefix.Masked().Contains(external) {
+		if address.Prefix.Bits() < ipv4HostPrefixBits &&
+			address.Prefix.Masked().Contains(external) {
 			return true
 		}
 	}
@@ -998,10 +1033,26 @@ func familyV6(value *interfaceintent.IPv6) *interfaceintent.Family {
 	return &value.Family
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(moduleConfig controller.ModuleConfig) (controller.Module, error) {
+			return New(moduleConfig)
+		},
+	)
+}
 
-// EqualSettings compares address settings without comparing DHCPv4
-// startup functions. Go cannot compare non-nil function values.
+// EqualSettings compares two addresses.Config values during Controller reload
+// to decide whether Module.Reconfigure must run.
+//
+// Because Go cannot compare non-nil function fields, EqualSettings clears
+// StartDHCPv4 on both copies before calling [reflect.DeepEqual]. Any other
+// controller.ModuleConfig type returns false without mutating either config.
+//
+// For example, during `systemctl reload mwan-daemon` when only BGP changed:
+//
+//   - Unchanged connections and journal paths return true; DHCP clients stay.
+//   - A new static IPv4 mapping on enatt0 returns false and triggers reload.
 func (cfg Config) EqualSettings(other controller.ModuleConfig) bool {
 	current, ok := other.(Config)
 	if !ok {

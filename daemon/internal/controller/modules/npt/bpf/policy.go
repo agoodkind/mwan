@@ -5,7 +5,8 @@ package bpf
 import "goodkind.io/mwan/daemon/internal/nptpolicy"
 
 const (
-	// HairpinMask selects the packet mark bits reserved for translated hairpin traffic.
+	// HairpinMask selects the packet mark bits reserved for translated hairpin
+	// traffic.
 	HairpinMask uint32 = 0xffff0000
 	// HairpinTag identifies translated hairpin traffic in the reserved mark bits.
 	HairpinTag uint32 = 0x4e500000
@@ -30,7 +31,8 @@ const (
 	Egress Direction = "egress"
 )
 
-// AttachmentState reports the result for one interface and direction after Reconcile.
+// AttachmentState reports the result for one interface and direction after
+// Reconcile.
 type AttachmentState struct {
 	IfIndex   int
 	Direction Direction

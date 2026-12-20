@@ -32,7 +32,10 @@ func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleC
 	if settings.StateFile != module.stateFile || settings.LeaseDirectory != module.leaseDirectory {
 		module.Log.WarnContext(ctx, "address journal paths require restart")
 
-		return fmt.Errorf("%w: addresses journal paths require a restart", controller.ErrReloadSettings)
+		return fmt.Errorf(
+			"%w: addresses journal paths require a restart",
+			controller.ErrReloadSettings,
+		)
 	}
 
 	if err := validateDHCPv4ClientIDs(settings); err != nil {

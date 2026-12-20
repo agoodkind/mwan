@@ -12,6 +12,8 @@ import (
 
 const nftMonitorRetryDelay = 2 * time.Second
 
+var errMonitorChannelClosed = errors.New("nftables monitor channel closed")
+
 func (m *Module) watchNFTChanges(ctx context.Context, log *slog.Logger) {
 	for ctx.Err() == nil {
 		err := m.runNFTMonitor(ctx, log)
@@ -41,7 +43,7 @@ func (m *Module) runNFTMonitor(ctx context.Context, log *slog.Logger) error {
 			return nil
 		case event, ok := <-events:
 			if !ok {
-				return errors.New("nftables monitor channel closed")
+				return errMonitorChannelClosed
 			}
 
 			m.handleNFTEvent(ctx, log, event)
@@ -56,6 +58,7 @@ func subscribeNFTEvents(
 	conn, err := nftables.New()
 	if err != nil {
 		log.WarnContext(ctx, "open nftables monitor connection failed", "err", err)
+
 		return nil, nil, fmt.Errorf("open nftables connection: %w", err)
 	}
 
@@ -66,6 +69,7 @@ func subscribeNFTEvents(
 	events, err := conn.AddMonitor(monitor)
 	if err != nil {
 		log.WarnContext(ctx, "start nftables monitor failed", "err", err)
+
 		return nil, nil, fmt.Errorf("start nftables monitor: %w", err)
 	}
 
@@ -91,6 +95,7 @@ func (m *Module) handleNFTEvent(
 
 	if event.Error != nil {
 		log.WarnContext(ctx, "firewall nft monitor event failed", "err", event.Error)
+
 		return
 	}
 

@@ -43,13 +43,9 @@ func endpointRoutes(cfg Config, current gateways) map[string]netif.RouteSpec {
 	return routes
 }
 
-func (m *Module) endpointJournal() controller.TunnelEndpointRoutes {
-	if m.Env == nil {
-		return nil
-	}
-
-	return m.Env.TunnelEndpointRoutes
-}
+var errEndpointRoutesRequireJournal = errors.New(
+	"tunnel endpoint routes require the address ownership journal",
+)
 
 // Callers must lock the module.
 func (m *Module) reconcileEndpointRoutes(
@@ -62,13 +58,17 @@ func (m *Module) reconcileEndpointRoutes(
 	watched := make(map[string]netif.RouteSpec, len(desired))
 	previous := m.endpointWatch
 	m.endpointRoutes, m.endpointWatch = installed, watched
-	journal := m.endpointJournal()
+	var journal controller.TunnelEndpointRoutes
+	if m.Env != nil {
+		journal = m.Env.TunnelEndpointRoutes
+	}
+
 	if journal == nil {
 		if len(desired) == 0 {
 			return nil
 		}
 
-		return fmt.Errorf("tunnel endpoint routes require the address ownership journal")
+		return errEndpointRoutesRequireJournal
 	}
 
 	var reconcileErr error

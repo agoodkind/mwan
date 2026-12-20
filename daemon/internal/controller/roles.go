@@ -6,11 +6,14 @@ package controller
 //	health verdict -> OVS installs matching conditional flows and group buckets
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 )
 
 const wanRoutesModule = "wan.routes"
+
+var errUnknownRole = errors.New("unknown ifmgr role")
 
 // The daemon reconciles modules in the order listed for each role.
 var roleModules = map[string][]string{
@@ -41,15 +44,24 @@ func modulesForRole(role string) ([]string, error) {
 
 		logger.Warn("ifmgr: unknown role requested", "role", role, "valid", valid)
 
-		return nil, fmt.Errorf("unknown ifmgr role %q (valid: %v)", role, valid)
+		return nil, fmt.Errorf("%w %q (valid: %v)", errUnknownRole, role, valid)
 	}
 
 	return names, nil
 }
 
-// ModulesForOVS returns modules that configure OVS and host services.
+// ModulesForOVS selects the reconciliation-ordered module list for an OVS
+// gateway role during moduleconfig.Build and Controller.New.
 //
-// OVS reads connection health before installing conditional rules and groups.
+// Compared to ModulesForRole, it omits npt, steering, and wan.routes and
+// inserts ovs immediately after health so OpenFlow group updates read fresh
+// probe verdicts. It returns an error wrapping errUnknownRole for unsupported
+// roles.
+//
+// For example, on a gateway with OVS dataplane enabled for the "wan" role:
+//
+//	Linux dataplane  ... -> health -> firewall -> npt -> wan.routes -> steering
+//	OVS dataplane    ... -> health -> ovs -> firewall -> bgp_sessions
 func ModulesForOVS(role string) ([]string, error) {
 	names, err := modulesForRole(role)
 	if err != nil {

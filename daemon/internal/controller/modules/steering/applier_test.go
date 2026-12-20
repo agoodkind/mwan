@@ -31,11 +31,13 @@ func exprIndex(exprs []expr.Any, pred func(expr.Any) bool) int {
 
 func isMarkZeroGuard(e expr.Any) bool {
 	m, ok := e.(*expr.Meta)
+
 	return ok && m.Key == expr.MetaKeyMARK && !m.SourceRegister
 }
 
 func isCtStateGuard(e expr.Any) bool {
 	c, ok := e.(*expr.Ct)
+
 	return ok && c.Key == expr.CtKeySTATE
 }
 
@@ -50,11 +52,13 @@ func isGenerator(e expr.Any) bool {
 
 func isLookup(e expr.Any) bool {
 	_, ok := e.(*expr.Lookup)
+
 	return ok
 }
 
 func isMarkWrite(e expr.Any) bool {
 	m, ok := e.(*expr.Meta)
+
 	return ok && m.Key == expr.MetaKeyMARK && m.SourceRegister
 }
 
@@ -72,11 +76,13 @@ type fakeConn struct {
 
 func (f *fakeConn) AddTable(t *nftables.Table) *nftables.Table {
 	f.ops = append(f.ops, "addtable:"+t.Name)
+
 	return t
 }
 
 func (f *fakeConn) AddChain(c *nftables.Chain) *nftables.Chain {
 	f.ops = append(f.ops, "addchain:"+c.Name)
+
 	return c
 }
 

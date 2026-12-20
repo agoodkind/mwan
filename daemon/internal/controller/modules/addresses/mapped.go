@@ -14,8 +14,13 @@ import (
 	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
-var errNetworkdTimeoutRequired = errors.New(
-	"networkd acquisition observation requires a positive networkd timeout",
+var (
+	errNetworkdTimeoutRequired = errors.New(
+		"networkd acquisition observation requires a positive networkd timeout",
+	)
+	errNetworkdDHCPv4PrimaryMissing = errors.New(
+		"networkd DHCPv4 primary address is not configured",
+	)
 )
 
 func (module *Module) reconcileLegacyMappings(
@@ -23,20 +28,28 @@ func (module *Module) reconcileLegacyMappings(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
 	translation *config.IPv4Translation,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.WarnContext(
-				ctx,
-				"addresses: legacy mapped reconciliation failed",
-				"connection",
-				connection.ID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) error {
+	err := module.reconcileLegacyMappingsInner(ctx, log, connection, translation)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"addresses: legacy mapped reconciliation failed",
+			"connection",
+			connection.ID,
+			"err",
+			err,
+		)
+	}
 
+	return err
+}
+
+func (module *Module) reconcileLegacyMappingsInner(
+	ctx context.Context,
+	log *slog.Logger,
+	connection interfaceintent.Connection,
+	translation *config.IPv4Translation,
+) error {
 	link, err := netif.ObserveLegacyLink(connection)
 	if err != nil {
 		return fmt.Errorf("observe mapped connection %s: %w", connection.ID, err)
@@ -73,7 +86,7 @@ func (module *Module) reconcileLegacyMappings(
 		}
 
 		if len(acquired) == 0 {
-			return fmt.Errorf("networkd DHCPv4 primary address is not configured")
+			return errNetworkdDHCPv4PrimaryMissing
 		}
 	}
 
@@ -137,6 +150,7 @@ func legacyMappedAddresses(
 	onLink, err := netif.OnLinkMappedAddresses(current, inferred)
 	if err != nil {
 		slog.Warn("addresses: legacy mapped subnet selection failed", "err", err)
+
 		return nil, fmt.Errorf("select mapped subnets: %w", err)
 	}
 
@@ -160,7 +174,7 @@ func legacyMappedAddresses(
 			return nil, fmt.Errorf("parse link address %q: %w", address.CIDR, err)
 		}
 
-		if prefix.Bits() < 32 || acquired[prefix.Addr()] {
+		if prefix.Bits() < ipv4HostPrefixBits || acquired[prefix.Addr()] {
 			assigned[prefix.Addr()] = true
 		}
 	}
@@ -181,7 +195,7 @@ func legacyMappedAddresses(
 		addresses = append(
 			addresses,
 			interfaceintent.Address{
-				Prefix:  netip.PrefixFrom(mapping.External, 32),
+				Prefix:  netip.PrefixFrom(mapping.External, ipv4HostPrefixBits),
 				Purpose: interfaceintent.PurposeForward,
 			},
 		)

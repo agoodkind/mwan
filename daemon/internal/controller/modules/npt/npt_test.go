@@ -99,14 +99,9 @@ func testDelegatedTranslation(expected string) *config.IPv6Translation {
 func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 	t.Helper()
 
-	mod, err := New(cfg)
+	m, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-
-	m, ok := mod.(*Module)
-	if !ok {
-		t.Fatalf("New returned %T, want *Module", mod)
 	}
 
 	if err := m.parse(); err != nil {
@@ -333,7 +328,7 @@ func TestAddressMappingExceptionLimitRejectsDesiredSet(t *testing.T) {
 		return []netif.CurrentAddr{{CIDR: "2001:db8:100::100/128", Family: "inet6"}}, nil
 	}
 	_, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
-	if present || err == nil || !strings.Contains(err.Error(), "exceeds 16 exceptions") {
+	if present || err == nil || !strings.Contains(err.Error(), "exceeds 16") {
 		t.Fatalf("oversized mapping policy: present=%t err=%v", present, err)
 	}
 }

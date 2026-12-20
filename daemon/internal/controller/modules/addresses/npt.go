@@ -18,24 +18,47 @@ import (
 	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
-// Ensure authorizes configured NPT intent independently of acquisition ownership.
+var (
+	errNoNPTIntent        = errors.New("addresses: connection has no NPT intent")
+	errNPTEdgeUnknownConn = errors.New(
+		"NPT edge request does not match a configured connection",
+	)
+	errNPTNoOwnedLinkResult   = errors.New("addresses: NPT connection has no owned link result")
+	errNPTLinkNotReady        = errors.New("addresses: NPT connection link is not ready")
+	errNPTLinkIdentityChanged = errors.New("addresses: NPT connection link identity changed")
+)
+
+type nptResolvedLink struct {
+	link netlink.Link
+}
+
+// Ensure authorizes configured NPT intent independently of acquisition
+// ownership.
 func (module *Module) Ensure(
 	ctx context.Context,
 	log *slog.Logger,
 	request controller.NPTEdgeRequest,
-) (record controller.NPTEdgeRecord, resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.WarnContext(
-				ctx,
-				"addresses: NPT edge installation failed",
-				"connection",
-				request.ConnectionID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) (controller.NPTEdgeRecord, error) {
+	record, err := module.ensureNPTEdge(ctx, log, request)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"addresses: NPT edge installation failed",
+			"connection",
+			request.ConnectionID,
+			"err",
+			err,
+		)
+	}
+
+	return record, err
+}
+
+func (module *Module) ensureNPTEdge(
+	ctx context.Context,
+	log *slog.Logger,
+	request controller.NPTEdgeRequest,
+) (controller.NPTEdgeRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return controller.NPTEdgeRecord{}, fmt.Errorf("ensure NPT edge: %w", err)
 	}
@@ -48,23 +71,26 @@ func (module *Module) Ensure(
 
 		provider := providers[connection.ID.String()]
 		if provider.IPv6 == nil || provider.IPv6.Mode != config.TranslationNPTv6 {
-			return controller.NPTEdgeRecord{}, fmt.Errorf(
-				"connection %s has no NPT intent",
-				connection.ID,
-			)
+			return controller.NPTEdgeRecord{}, fmt.Errorf("%w: %s", errNoNPTIntent, connection.ID)
 		}
 
-		link, err := module.nptLink(log, connection)
+		resolved, err := module.nptLink(log, connection)
 		if err != nil {
 			return controller.NPTEdgeRecord{}, err
 		}
 
-		reused, err := module.reuseLegacyNPTAddress(ctx, log, connection, link, request.Prefix)
+		reused, err := module.reuseLegacyNPTAddress(
+			ctx,
+			log,
+			connection,
+			resolved.link,
+			request.Prefix,
+		)
 		if err != nil || reused {
 			return controller.NPTEdgeRecord{}, err
 		}
 
-		record, err := module.reconciler.EnsureNPTEdge(request, link)
+		record, err := module.reconciler.EnsureNPTEdge(request, resolved.link)
 		if err != nil {
 			return record, fmt.Errorf("install authorized NPT edge: %w", err)
 		}
@@ -72,42 +98,53 @@ func (module *Module) Ensure(
 		return record, nil
 	}
 
-	return controller.NPTEdgeRecord{}, fmt.Errorf(
-		"NPT edge request does not match a configured connection",
-	)
+	return controller.NPTEdgeRecord{}, errNPTEdgeUnknownConn
 }
 
 func (module *Module) nptLink(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
-) (result netlink.Link, resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.Warn(
-				"addresses: NPT link inspection failed",
-				"connection",
-				connection.ID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) (nptResolvedLink, error) {
+	resolved, err := module.resolveNPTLink(connection)
+	if err != nil {
+		log.Warn(
+			"addresses: NPT link inspection failed",
+			"connection",
+			connection.ID,
+			"err",
+			err,
+		)
+	}
+
+	return resolved, err
+}
+
+func (module *Module) resolveNPTLink(
+	connection interfaceintent.Connection,
+) (nptResolvedLink, error) {
 	if connection.Owner != interfaceintent.OwnerMWAN {
 		link, err := netif.ObserveLegacyLink(connection)
 		if err != nil {
-			return nil, fmt.Errorf("inspect configured legacy NPT link: %w", err)
+			return nptResolvedLink{link: nil}, fmt.Errorf(
+				"inspect configured legacy NPT link: %w",
+				err,
+			)
 		}
 
-		return link, nil
+		return nptResolvedLink{link: link}, nil
 	}
 
 	if module.Env.OwnedLinks == nil {
-		return nil, fmt.Errorf("NPT connection %s has no owned link result", connection.ID)
+		return nptResolvedLink{link: nil}, fmt.Errorf(
+			"%w: %s",
+			errNPTNoOwnedLinkResult,
+			connection.ID,
+		)
 	}
 
 	ready, ok := module.Env.OwnedLinks.Get(connection.ID.String())
 	if !ok {
-		return nil, fmt.Errorf(
+		return nptResolvedLink{link: nil}, fmt.Errorf(
 			"NPT connection %s link is not ready: %w",
 			connection.ID,
 			controller.ErrOwnedLinkPending,
@@ -116,27 +153,42 @@ func (module *Module) nptLink(
 
 	if ready.Status != netif.OwnedLinkReady || ready.ConnectionID != connection.ID.String() ||
 		ready.Name != connection.Name {
-		return nil, fmt.Errorf("NPT connection %s link is not ready", connection.ID)
+		return nptResolvedLink{link: nil}, fmt.Errorf("%w: %s", errNPTLinkNotReady, connection.ID)
 	}
 
 	link, err := netlink.LinkByIndex(ready.IfIndex)
 	if err != nil {
-		return nil, fmt.Errorf("read NPT owned link: %w", err)
+		return nptResolvedLink{link: nil}, fmt.Errorf("read NPT owned link: %w", err)
 	}
 
 	if link.Attrs().Name != ready.ActualName {
-		return nil, fmt.Errorf("NPT connection %s link identity changed", connection.ID)
+		return nptResolvedLink{link: nil}, fmt.Errorf(
+			"%w: %s",
+			errNPTLinkIdentityChanged,
+			connection.ID,
+		)
 	}
 
-	return link, nil
+	return nptResolvedLink{link: link}, nil
 }
 
-// Recorded returns only separately scoped NPT producer receipts.
+// Recorded reads the NPT producer receipts currently journaled by the
+// addresses module during npt.Module reconciliation.
+//
+// Only separately scoped NPT edge records written by Ensure are returned;
+// ordinary static or DHCP addresses are excluded. Recorded performs no
+// netlink mutations and returns a snapshot slice.
+//
+// For example, after enwebpass0 removes NPTv6 edge 2001:db8:beef:a00::1/128:
+//
+//   - npt.Module reads Recorded to find stale receipts still on disk.
+//   - Once BPF and nftables drop the edge, Release deletes the address.
 func (module *Module) Recorded() []controller.NPTEdgeRecord {
 	return module.reconciler.RecordedNPTEdges()
 }
 
-// RetainDuringRecovery authorizes an existing edge while its own cached delegation remains valid.
+// RetainDuringRecovery authorizes an existing edge while its own cached
+// delegation remains valid.
 func (module *Module) RetainDuringRecovery(record controller.NPTEdgeRecord) bool {
 	connections, providers := module.connectionIntent()
 	for _, connection := range connections {
@@ -230,22 +282,20 @@ func retainsLocalMapping(
 	return false
 }
 
-// Release removes exact scoped receipts after the caller verifies translation removal.
+// Release removes exact scoped receipts after the caller verifies translation
+// removal.
 func (module *Module) Release(
 	ctx context.Context,
 	log *slog.Logger,
 	records []controller.NPTEdgeRecord,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.WarnContext(ctx, "addresses: NPT edge release failed", "err", resultErr)
-		}
-	}()
+) error {
 	var failures error
 
 	for _, record := range records {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(failures, fmt.Errorf("release NPT edge: %w", err))
+			failures = errors.Join(failures, fmt.Errorf("release NPT edge: %w", err))
+
+			break
 		}
 
 		if err := module.reconciler.ReleaseNPTEdge(record); err != nil {
@@ -254,6 +304,10 @@ func (module *Module) Release(
 				fmt.Errorf("release NPT edge %s: %w", record.Prefix, err),
 			)
 		}
+	}
+
+	if failures != nil {
+		log.WarnContext(ctx, "addresses: NPT edge release failed", "err", failures)
 	}
 
 	return failures

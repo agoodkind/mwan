@@ -75,7 +75,14 @@ type Config struct {
 	OnForwardingStatus func(forwarding.FamilyStatus)
 }
 
-var errDuplicateInterface = errors.New("controller.New: multiple connections use interface")
+const defaultReconcileInterval = 60 * time.Second
+
+var (
+	errDuplicateInterface  = errors.New("controller.New: multiple connections use interface")
+	errLogRequired         = errors.New("controller.New: log is required")
+	errRoleRequired        = errors.New("controller.New: cfg.Role is required")
+	errModuleNotRegistered = errors.New("controller: module is not registered")
+)
 
 // New validates cfg and constructs the modules registered for cfg.Role.
 // It rejects a nil logger, an empty role, duplicate interface names across
@@ -83,11 +90,11 @@ var errDuplicateInterface = errors.New("controller.New: multiple connections use
 // errors before starting any background monitors.
 func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	if log == nil {
-		return nil, fmt.Errorf("controller.New: log is required")
+		return nil, errLogRequired
 	}
 
 	if cfg.Role == "" {
-		return nil, fmt.Errorf("controller.New: cfg.Role is required")
+		return nil, errRoleRequired
 	}
 
 	seen := make(map[string]bool, len(cfg.Connections))
@@ -100,7 +107,7 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	}
 
 	if cfg.ReconcileInterval == 0 {
-		cfg.ReconcileInterval = 60 * time.Second
+		cfg.ReconcileInterval = defaultReconcileInterval
 	}
 
 	dlog := log.With("component", "controller", "role", cfg.Role)
@@ -115,6 +122,7 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	names, err := cfg.moduleNames()
 	if err != nil {
 		dlog.Warn("controller: cannot select modules", "err", err)
+
 		return nil, err
 	}
 
@@ -125,8 +133,8 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 			dlog.Warn("controller: module not registered", "module", name)
 
 			return nil, fmt.Errorf(
-				"controller: role %q references module %q which is not registered "+
-					"(registered: %v)",
+				"%w: role %q references %q (registered: %v)",
+				errModuleNotRegistered,
 				cfg.Role,
 				name,
 				RegisteredNames(),
@@ -138,6 +146,7 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 		mod, err := ctor(mcfg)
 		if err != nil {
 			dlog.Warn("controller: construct module failed", "module", name, "err", err)
+
 			return nil, fmt.Errorf("construct module %q: %w", name, err)
 		}
 
@@ -152,7 +161,7 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 		modules = append(modules, mod)
 	}
 
-	c := &Controller{
+	ctrl := &Controller{
 		cfg:              cfg,
 		log:              dlog,
 		role:             cfg.Role,
@@ -174,7 +183,7 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	}
 	dlog.Info("controller: ready", "module_count", len(modules))
 
-	return c, nil
+	return ctrl, nil
 }
 
 // ErrReloadSettings identifies settings a module cannot apply.
@@ -185,9 +194,22 @@ type ModuleReconfigure interface {
 	Reconfigure(ctx context.Context, settings ModuleConfig) error
 }
 
-// SetReloadHandler registers the signal source and reload callback invoked by
-// the main loop before Run starts.
-func (c *Controller) SetReloadHandler(signals <-chan os.Signal, handler func(context.Context) error) {
+// SetReloadHandler registers the OS signal channel and reload callback that
+// Controller.Run invokes when a reload signal arrives.
+//
+// Callers invoke SetReloadHandler before Controller.Run enters its main loop.
+// Signals received on signals trigger handler synchronously on the loop
+// goroutine; passing a nil channel or nil handler disables signal-driven
+// reloads.
+//
+// For example, when an operator runs `systemctl reload mwan-daemon`:
+//
+//   - SIGHUP arrives on signals and pauses periodic reconciliation.
+//   - Controller.Run runs handler to apply or roll back network.json.
+func (c *Controller) SetReloadHandler(
+	signals <-chan os.Signal,
+	handler func(context.Context) error,
+) {
 	c.reloadSignals = signals
 	c.reload = handler
 }
@@ -239,7 +261,7 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 // Run initializes gateway modules, starts link monitors, and runs the
 // reconciliation loop until ctx is cancelled. On shutdown it stops monitors,
 // shuts down modules in reverse order, and joins any shutdown errors.
-func (c *Controller) Run(ctx context.Context) (resultErr error) {
+func (c *Controller) Run(ctx context.Context) error {
 	parentCtx := ctx
 	moduleCtx, cancelModules := context.WithCancel(parentCtx)
 	c.attemptedModules = nil
@@ -260,7 +282,6 @@ func (c *Controller) Run(ctx context.Context) (resultErr error) {
 		}
 
 		cancelModules()
-		resultErr = errors.Join(resultErr, c.shutdownModules(context.WithoutCancel(parentCtx)))
 	}()
 
 	c.startConnectionMonitors(moduleCtx)
@@ -287,11 +308,18 @@ func (c *Controller) Run(ctx context.Context) (resultErr error) {
 	}
 	c.publishStartingPaths()
 
-	if err := c.initModules(moduleCtx); err != nil {
-		return err
+	runErr := c.initModules(moduleCtx)
+	if runErr == nil {
+		runErr = c.runLoop(moduleCtx)
 	}
 
-	return c.runLoop(moduleCtx)
+	if c.stopMonitors != nil {
+		c.stopMonitors()
+	}
+
+	cancelModules()
+
+	return errors.Join(runErr, c.shutdownModules(context.WithoutCancel(parentCtx)))
 }
 
 // ModuleRunning reports whether the named module initialized and remains active
@@ -324,6 +352,7 @@ func (c *Controller) configureModules(
 
 		if !supported || !slices.Contains(c.modules, attempted) {
 			settings[name] = c.cfg.ModuleConfigs[name]
+
 			continue
 		}
 
@@ -357,6 +386,7 @@ func (c *Controller) reportReloadFields(ctx context.Context, requested ModuleCon
 				name,
 				"module settings match running configuration",
 			)
+
 			continue
 		}
 
@@ -421,11 +451,11 @@ func (c *Controller) initModules(ctx context.Context) error {
 	// ErrModuleDisabled excludes a module with absent or unusable optional
 	// configuration from the remaining dispatch calls.
 	enabledModules := make([]Module, 0, len(c.modules))
-	for _, m := range c.modules {
-		mlog := c.log.With("module", m.Name(), "phase", "init")
+	for _, mod := range c.modules {
+		mlog := c.log.With("module", mod.Name(), "phase", "init")
 		mlog.DebugContext(ctx, "controller: module Init")
-		c.attemptedModules = append(c.attemptedModules, m)
-		err := m.Init(ctx, c.env)
+		c.attemptedModules = append(c.attemptedModules, mod)
+		err := mod.Init(ctx, c.env)
 		if errors.Is(err, ErrModuleDisabled) {
 			mlog.DebugContext(
 				ctx,
@@ -433,15 +463,17 @@ func (c *Controller) initModules(ctx context.Context) error {
 				"reason",
 				err.Error(),
 			)
+
 			continue
 		}
 
 		if err != nil {
 			mlog.WarnContext(ctx, "controller: module init failed", "err", err)
-			return fmt.Errorf("module %s Init: %w", m.Name(), err)
+
+			return fmt.Errorf("module %s Init: %w", mod.Name(), err)
 		}
 
-		enabledModules = append(enabledModules, m)
+		enabledModules = append(enabledModules, mod)
 	}
 
 	c.modules = enabledModules
@@ -491,23 +523,24 @@ func (c *Controller) runLoop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			c.log.DebugContext(ctx, "controller: ctx cancelled; exiting (kernel state preserved)")
+
 			return nil
-		case ev := <-c.monitorEvents:
+		case event := <-c.monitorEvents:
 			eventCtx := tracing.WithOperation(ctx, "kernel_event")
-			eventCtx = tracing.WithEvent(eventCtx, ev.Kind.String())
-			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", ev.Iface))
+			eventCtx = tracing.WithEvent(eventCtx, event.Kind.String())
+			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", event.Iface))
 			eventCtx, _ = tracing.StartTrace(eventCtx, "", "kernel_event")
 			elog := tracing.Logger(eventCtx, c.log).With(
 				"phase",
 				"kernel-event",
 				"kind",
-				ev.Kind.String(),
+				event.Kind.String(),
 				"iface",
-				ev.Iface,
+				event.Iface,
 			)
-			c.dispatchEvent(eventCtx, elog, ev)
+			c.dispatchEvent(eventCtx, elog, event)
 
-			if ev.Kind == netif.EvResync {
+			if event.Kind == netif.EvResync {
 				c.reconcileAll(eventCtx, elog)
 			}
 
@@ -584,16 +617,16 @@ func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 		routingFailure error
 	)
 
-	for _, m := range c.modules {
-		mlog := log.With("module", m.Name())
+	for _, mod := range c.modules {
+		mlog := log.With("module", mod.Name())
 		mlog.DebugContext(ctx, "controller: Reconcile")
 
-		if err := m.Reconcile(ctx, mlog); err != nil {
+		if err := mod.Reconcile(ctx, mlog); err != nil {
 			mlog.WarnContext(ctx, "controller: module Reconcile failed", "err", err)
-			if m.Name() == wanRoutesModule {
+			if mod.Name() == wanRoutesModule {
 				routingFailure = err
-			} else if !isInitialApplyPending(m) {
-				impact := forwardingFailureImpact(m, err)
+			} else if !isInitialApplyPending(mod) {
+				impact := forwardingFailureImpact(mod, err)
 				failed.IPv4 = failed.IPv4 || impact.IPv4
 				failed.IPv6 = failed.IPv6 || impact.IPv6
 			}

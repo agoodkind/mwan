@@ -28,12 +28,14 @@ func (m *Module) watchNFTChanges(ctx context.Context, log *slog.Logger) {
 	for {
 		if ctx.Err() != nil {
 			log.DebugContext(ctx, "steering: nft-watch exiting (ctx done)")
+
 			return
 		}
 
 		err := m.runNFTMonitor(ctx, log)
 		if ctx.Err() != nil {
 			log.DebugContext(ctx, "steering: nft-watch exiting (ctx done)")
+
 			return
 		}
 
@@ -57,10 +59,13 @@ func (m *Module) watchNFTChanges(ctx context.Context, log *slog.Logger) {
 // module's table to the daemon as reconcile requests until the socket closes or
 // ctx is done. A dedicated netlink connection keeps the monitor's long-lived
 // socket independent of the applier's programming connection.
+var errNFTMonitorChannelClosed = errors.New("nft monitor channel closed")
+
 func (m *Module) runNFTMonitor(ctx context.Context, log *slog.Logger) error {
 	conn, err := nftables.New()
 	if err != nil {
 		log.WarnContext(ctx, "steering: nft monitor open conn failed", "err", err)
+
 		return fmt.Errorf("nftables.New: %w", err)
 	}
 
@@ -74,6 +79,7 @@ func (m *Module) runNFTMonitor(ctx context.Context, log *slog.Logger) error {
 		// paths, and when the netlink dial fails it returns before setting the
 		// monitor's closer, so Close would call a nil closer and panic.
 		log.WarnContext(ctx, "steering: nft AddMonitor failed", "err", err)
+
 		return fmt.Errorf("nftables AddMonitor: %w", err)
 	}
 
@@ -96,7 +102,8 @@ func (m *Module) runNFTMonitor(ctx context.Context, log *slog.Logger) error {
 		case event, ok := <-events:
 			if !ok {
 				monitor.Close()
-				return errors.New("nft monitor channel closed")
+
+				return errNFTMonitorChannelClosed
 			}
 
 			m.handleNFTEvent(ctx, log, event)
@@ -114,11 +121,13 @@ func (m *Module) handleNFTEvent(
 ) {
 	if event == nil {
 		log.WarnContext(ctx, "steering: nft monitor delivered a nil event")
+
 		return
 	}
 
 	if event.Error != nil {
 		log.WarnContext(ctx, "steering: nft monitor event error", "err", event.Error)
+
 		return
 	}
 

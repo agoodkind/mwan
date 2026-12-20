@@ -76,6 +76,7 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 		)
 		if err != nil {
 			log.WarnContext(ctx, "wan.routes: main-table BGP route read failed", "err", err)
+
 			return fmt.Errorf("list main-table BGP routes: %w", err)
 		}
 

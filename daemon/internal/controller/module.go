@@ -51,10 +51,11 @@ type Module interface {
 // ModuleShutdown releases process-owned resources after cancellation, including
 // resources acquired by an Init that returned an error or disabled the module.
 type ModuleShutdown interface {
-	Shutdown(context.Context, *slog.Logger) error
+	Shutdown(ctx context.Context, log *slog.Logger) error
 }
 
-// ModuleConfig is the typed runtime config surface each module constructor reads.
+// ModuleConfig is the typed runtime config surface each module constructor
+// reads.
 type ModuleConfig interface {
 	ModuleConfigName() string
 }
@@ -121,7 +122,18 @@ type Env struct {
 	ReconcileInterval time.Duration
 }
 
-// ConfiguredConnections returns a read-only snapshot of WAN connection intent.
+// ConfiguredConnections supplies the current WAN connection slice to modules
+// during Init, Reconcile, and reload passes.
+//
+// When Controller.Reconfigure has stored reloaded connections in Env,
+// ConfiguredConnections returns that latest snapshot; otherwise it returns
+// the startup Env.Connections slice. Callers must treat the slice as
+// read-only.
+//
+// For example, after a live reload adds provider link enwebpass0:
+//
+//	Before reload  returns the startup connection slice from network.json
+//	After reload   returns the reloaded slice including enwebpass0
 func (env *Env) ConfiguredConnections() []interfaceintent.Connection {
 	if current := env.reloadedConnections.Load(); current != nil {
 		return *current
@@ -160,19 +172,25 @@ type NPTEdgeRequest = netif.NPTEdgeRequest
 // NPTEdgeRecord identifies the journaled provider edge and its verified link.
 type NPTEdgeRecord = netif.NPTEdgeRecord
 
-// ErrOwnedLinkPending lets npt retain its current translation while links.Reconcile
-// republishes OwnedLinks after clearing its results.
+// ErrOwnedLinkPending lets npt retain its current translation while
+// links.Reconcile republishes OwnedLinks after clearing its results.
 var ErrOwnedLinkPending = errors.New("owned link result is pending")
 
-// NPTAddressAuthority separates edge production from ordinary address acquisition.
+// NPTAddressAuthority separates edge production from ordinary address
+// acquisition.
 type NPTAddressAuthority interface {
-	Ensure(context.Context, *slog.Logger, NPTEdgeRequest) (NPTEdgeRecord, error)
+	Ensure(
+		ctx context.Context,
+		log *slog.Logger,
+		req NPTEdgeRequest,
+	) (NPTEdgeRecord, error)
 	Recorded() []NPTEdgeRecord
-	RetainDuringRecovery(NPTEdgeRecord) bool
-	Release(context.Context, *slog.Logger, []NPTEdgeRecord) error
+	RetainDuringRecovery(record NPTEdgeRecord) bool
+	Release(ctx context.Context, log *slog.Logger, records []NPTEdgeRecord) error
 }
 
-// TunnelEndpointRoutes deletes only the tunnel endpoint routes in the address ownership journal.
+// TunnelEndpointRoutes deletes only the tunnel endpoint routes recorded in the
+// address ownership journal.
 type TunnelEndpointRoutes interface {
 	EnsureTunnelEndpointRoute(
 		ctx context.Context,
@@ -183,7 +201,8 @@ type TunnelEndpointRoutes interface {
 	ReleaseTunnelEndpointRoutes(ctx context.Context, log *slog.Logger, keep map[string]bool) error
 }
 
-// OwnedAddressResults shares successful exact address writes with translation consumers.
+// OwnedAddressResults shares successful exact address writes with translation
+// consumers.
 type OwnedAddressResults struct {
 	mu        sync.RWMutex
 	addresses map[string]map[string]bool
@@ -203,32 +222,33 @@ func (s *OwnedAddressResults) Replace() {
 }
 
 // Set records a verified address for one connection.
-func (s *OwnedAddressResults) Set(id, prefix string) {
+func (s *OwnedAddressResults) Set(connID, prefix string) {
 	s.mu.Lock()
-	if s.addresses[id] == nil {
-		s.addresses[id] = make(map[string]bool)
+	if s.addresses[connID] == nil {
+		s.addresses[connID] = make(map[string]bool)
 	}
 
-	s.addresses[id][prefix] = true
+	s.addresses[connID][prefix] = true
 	s.mu.Unlock()
 }
 
 // Has reports an address installed in the current pass.
-func (s *OwnedAddressResults) Has(id, prefix string) bool {
+func (s *OwnedAddressResults) Has(connID, prefix string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.addresses[id][prefix]
+	return s.addresses[connID][prefix]
 }
 
-// SetFamilyReady records verified application of every owned object in a family.
-func (s *OwnedAddressResults) SetFamilyReady(id, family string) {
+// SetFamilyReady records verified application of every owned object in a
+// family.
+func (s *OwnedAddressResults) SetFamilyReady(connID, family string) {
 	s.mu.Lock()
-	if s.families[id] == nil {
-		s.families[id] = make(map[string]bool)
+	if s.families[connID] == nil {
+		s.families[connID] = make(map[string]bool)
 	}
 
-	s.families[id][family] = true
+	s.families[connID][family] = true
 	s.mu.Unlock()
 }
 
@@ -240,33 +260,36 @@ func (s *OwnedAddressResults) FamilyReady(id, family string) bool {
 	return s.families[id][family]
 }
 
-// SetFamilyRoutable records that a family can support routing in the current pass.
-func (s *OwnedAddressResults) SetFamilyRoutable(id, family string) {
+// SetFamilyRoutable records that a family can support routing in the current
+// pass.
+func (s *OwnedAddressResults) SetFamilyRoutable(connID, family string) {
 	s.mu.Lock()
-	if s.routable[id] == nil {
-		s.routable[id] = make(map[string]bool)
+	if s.routable[connID] == nil {
+		s.routable[connID] = make(map[string]bool)
 	}
 
-	s.routable[id][family] = true
+	s.routable[connID][family] = true
 	s.mu.Unlock()
 }
 
-// FamilyRoutable reports whether a family can support routing in the current pass.
-func (s *OwnedAddressResults) FamilyRoutable(id, family string) bool {
+// FamilyRoutable reports whether a family can support routing in the current
+// pass.
+func (s *OwnedAddressResults) FamilyRoutable(connID, family string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.routable[id][family]
+	return s.routable[connID][family]
 }
 
-// SetFamilyApplied records a successful kernel address and route reconciliation.
-func (s *OwnedAddressResults) SetFamilyApplied(id, family string) {
+// SetFamilyApplied records a successful kernel address and route
+// reconciliation.
+func (s *OwnedAddressResults) SetFamilyApplied(connID, family string) {
 	s.mu.Lock()
-	if s.applied[id] == nil {
-		s.applied[id] = make(map[string]bool)
+	if s.applied[connID] == nil {
+		s.applied[connID] = make(map[string]bool)
 	}
 
-	s.applied[id][family] = true
+	s.applied[connID][family] = true
 	s.mu.Unlock()
 }
 

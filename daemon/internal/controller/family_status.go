@@ -106,20 +106,20 @@ func (c *Controller) publishFamilyReadiness(
 			continue
 		}
 
-		id := connection.ID.String()
-		state := snapshot.Connections[id]
+		connID := connection.ID.String()
+		state := snapshot.Connections[connID]
 		if connection.IPv4 != nil {
 			available := ready.IPv4 && internal.IPv4 && !failed.IPv4 &&
 				state.IPv4.Firewall == firewallReady &&
 				forwardingFamilyEnabled(connection, connection.IPv4.Family)
-			c.cfg.LiveState.SetReadiness(id, familyNameIPv4, readinessVerdict(available))
+			c.cfg.LiveState.SetReadiness(connID, familyNameIPv4, readinessVerdict(available))
 		}
 
 		if connection.IPv6 != nil {
 			available := ready.IPv6 && internal.IPv6 && !failed.IPv6 &&
 				state.IPv6.Firewall == firewallReady &&
 				forwardingFamilyEnabled(connection, connection.IPv6.Family)
-			c.cfg.LiveState.SetReadiness(id, familyNameIPv6, readinessVerdict(available))
+			c.cfg.LiveState.SetReadiness(connID, familyNameIPv6, readinessVerdict(available))
 		}
 	}
 
@@ -135,15 +135,15 @@ func (c *Controller) publishProviderReadiness(
 	failed forwarding.State,
 ) forwarding.State {
 	var result forwarding.State
-	id := connection.ID.String()
-	routing, published := snapshot.Routing[id]
-	health, configured := snapshot.Health[id]
+	connID := connection.ID.String()
+	routing, published := snapshot.Routing[connID]
+	health, configured := snapshot.Health[connID]
 	probeV4, probeV6 := memberProbeStates(health, configured)
 	dataplane := routingResult(evaluation.forMember(published))
 	ready := forwarding.State{IPv4: routing.V4Ready, IPv6: routing.V6Ready}
 	if apply != nil {
 		dataplane = flagResult("openflow", "OpenFlow update not confirmed", apply.success)
-		prior, known := apply.health[id]
+		prior, known := apply.health[connID]
 		appliedV4, appliedV6 := memberProbeStates(prior, known)
 		probeV4 = appliedProbeState(probeV4, appliedV4)
 		probeV6 = appliedProbeState(probeV6, appliedV6)
@@ -154,11 +154,11 @@ func (c *Controller) publishProviderReadiness(
 
 	ready.IPv4 = ready.IPv4 && probeV4.permitsForwarding()
 	ready.IPv6 = ready.IPv6 && probeV6.permitsForwarding()
-	state := snapshot.Connections[id]
+	state := snapshot.Connections[connID]
 	publish := func(family familyEvaluation) bool {
 		familyReady := family.ready(dataplane)
 		c.cfg.LiveState.SetFamilyReadiness(
-			id,
+			connID,
 			family.name,
 			readinessVerdict(familyReady),
 			pathVerdict(familyReady, family.dependencies(dataplane)),

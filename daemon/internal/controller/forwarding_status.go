@@ -40,21 +40,23 @@ func (c *Controller) healthStartupProbePending() bool {
 	)
 }
 
-// ForwardingStatus returns the latest per-family forwarding status computed by
-// reconciliation. A newly constructed Controller reports
-// forwarding.StatusUnknown for both IPv4 and IPv6 until reconciliation produces
-// a determined up or down status.
+// ForwardingStatus reads the latest per-family forwarding status published
+// by Controller reconciliation passes for API and BGP consumers.
+//
+// A newly constructed Controller reports forwarding.StatusUnknown for both
+// IPv4 and IPv6 until a reconciliation pass computes an up or down status.
+// Reads acquire Controller.mu briefly and perform no I/O.
+//
+// For example, when link enatt0 loses carrier and no other IPv4 uplink is
+// healthy:
+//
+//   - IPv4 status switches to down and internal BGP withdraws 0.0.0.0/0.
+//   - IPv6 stays up while another uplink still has a healthy IPv6 path.
 func (c *Controller) ForwardingStatus() forwarding.FamilyStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	return c.forwardingStatus
-}
-
-// ForwardingState returns the latest per-family forwarding status collapsed
-// into booleans where only forwarding.StatusUp maps to true.
-func (c *Controller) ForwardingState() forwarding.State {
-	return c.ForwardingStatus().State()
 }
 
 func (c *Controller) setForwardingStatus(status forwarding.FamilyStatus) {

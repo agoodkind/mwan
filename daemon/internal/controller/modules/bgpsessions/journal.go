@@ -46,6 +46,7 @@ func loadJournal(path string) (journalDocument, error) {
 
 	if err != nil {
 		slog.Error("bgp_sessions: journal read failed", "path", path, "err", err)
+
 		return document, fmt.Errorf("read the session route journal %s: %w", path, err)
 	}
 
@@ -69,6 +70,7 @@ func (m *Module) persistJournal(
 	data, err := json.Marshal(document)
 	if err != nil {
 		log.ErrorContext(ctx, "bgp_sessions: journal encode failed", "err", err)
+
 		return fmt.Errorf("encode the session route journal: %w", err)
 	}
 

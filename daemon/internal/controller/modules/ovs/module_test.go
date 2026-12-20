@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -48,7 +48,11 @@ func (c *fakeClock) Advance(step time.Duration) {
 	c.mu.Unlock()
 }
 
-func testOVSEnv(logger *slog.Logger, store *wanstate.Store, interval time.Duration) *controller.Env {
+func testOVSEnv(
+	logger *slog.Logger,
+	store *wanstate.Store,
+	interval time.Duration,
+) *controller.Env {
 	return &controller.Env{
 		Connections:          nil,
 		Sysctl:               nil,

@@ -3,6 +3,7 @@ package links
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -21,6 +22,14 @@ import (
 
 const moduleName = "links"
 
+var (
+	errInvalidConfigType    = errors.New("links: invalid config type")
+	errStateFileNotAbsolute = errors.New(
+		"links: state_file must be an absolute path when MWAN owns or removes links",
+	)
+	errUnsupportedOwnedIntent = errors.New("links: connection has unsupported owned intent")
+)
+
 // Config supplies link intent and the durable ownership record path.
 type Config struct {
 	Connections []interfaceintent.Connection
@@ -33,6 +42,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 // Module applies link intent without changing legacy-owned connections.
 type Module struct {
 	controller.BaseModule
+
 	connections []interfaceintent.Connection
 	stateFile   string
 	reconciler  *netif.OwnedLinkReconciler
@@ -43,7 +53,7 @@ type Module struct {
 }
 
 // New validates link ownership before the daemon writes networkd files.
-func New(config controller.ModuleConfig) (controller.Module, error) {
+func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
 		BaseModule:  controller.NewBaseModule(moduleName),
 		connections: nil,
@@ -60,7 +70,7 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 
 	settings, ok := config.(Config)
 	if !ok {
-		return nil, fmt.Errorf("links: invalid config type %T", config)
+		return nil, fmt.Errorf("%w: %T", errInvalidConfigType, config)
 	}
 
 	module.connections = settings.Connections
@@ -75,14 +85,13 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 	}
 
 	if !filepath.IsAbs(settings.StateFile) {
-		return nil, fmt.Errorf(
-			"links: state_file must be an absolute path when MWAN owns or removes links",
-		)
+		return nil, errStateFileNotAbsolute
 	}
 
 	reconciler, err := netif.NewOwnedLinkReconciler(settings.StateFile)
 	if err != nil {
 		slog.Error("links: open ownership state failed", "path", settings.StateFile, "err", err)
+
 		return nil, fmt.Errorf("links: open ownership state: %w", err)
 	}
 
@@ -104,6 +113,7 @@ func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleC
 
 	if settings.StateFile != module.stateFile {
 		module.Log.WarnContext(ctx, "link journal path requires restart")
+
 		return fmt.Errorf("%w: links journal path requires a restart", controller.ErrReloadSettings)
 	}
 
@@ -129,10 +139,7 @@ func validateOwnedIntent(connections []interfaceintent.Connection) (bool, error)
 		owned = true
 		if connection.ID == "" || connection.Link == nil ||
 			connection.LeaseStore != "" || len(connection.Networkd) != 0 {
-			return false, fmt.Errorf(
-				"links: connection %s has unsupported owned intent",
-				connection.Name,
-			)
+			return false, fmt.Errorf("%w: %s", errUnsupportedOwnedIntent, connection.Name)
 		}
 	}
 
@@ -164,7 +171,18 @@ func observedLinks(connections []interfaceintent.Connection) map[string]bool {
 	return observed
 }
 
-// Init subscribes to link changes that can satisfy pending dependencies.
+// Init initializes Env.OwnedLinks and starts interface monitors during
+// Controller.Run startup before downstream modules bind link state.
+//
+// When New left the owned-link reconciler nil because no MWAN-owned links or
+// state file were configured, Init returns controller.ErrModuleDisabled.
+// Otherwise Init allocates Env.OwnedLinks and spawns one monitor goroutine
+// per watched link via Env.StartModuleMonitors.
+//
+// For example, when enatt0.3242 is an MWAN-owned VLAN over parent enatt0:
+//
+//   - Init allocates Env.OwnedLinks and monitors both enatt0 and enatt0.3242.
+//   - When enatt0 gains carrier, the monitor wakes reconciliation promptly.
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.reconciler == nil {
@@ -353,4 +371,11 @@ func (module *Module) startMonitors(parent context.Context) {
 	)
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(config controller.ModuleConfig) (controller.Module, error) {
+			return New(config)
+		},
+	)
+}

@@ -1,4 +1,5 @@
-// Package autoconfiguration applies per-link forwarding and IPv6 router discovery policy.
+// Package autoconfiguration applies per-link forwarding and IPv6 router
+// discovery policy.
 package autoconfiguration
 
 import (
@@ -14,7 +15,19 @@ import (
 
 const moduleName = "autoconfiguration"
 
-var errOwnedLinksRequired = errors.New("autoconfiguration: owned links are required")
+var (
+	errOwnedLinksRequired      = errors.New("autoconfiguration: owned links are required")
+	errInvalidConfigType       = errors.New("autoconfiguration: invalid config type")
+	errRAOptionWithoutAcceptRA = errors.New(
+		"autoconfiguration: interface enables an RA option without accept-ra",
+	)
+	errInvalidRARouteMetric = errors.New(
+		"autoconfiguration: interface has invalid RA default route metric",
+	)
+	errOwnedLinksAndSysctlRequired = errors.New(
+		"autoconfiguration: owned links and sysctl access are required",
+	)
+)
 
 // Config supplies MWAN connection policies to the autoconfiguration module.
 type Config struct {
@@ -28,13 +41,14 @@ func (Config) ModuleConfigName() string { return moduleName }
 // Module applies kernel router discovery policy to owned links.
 type Module struct {
 	controller.BaseModule
+
 	connections []interfaceintent.Connection
 	stateFile   string
 	reconciler  *netif.OwnedKernelPolicyReconciler
 }
 
 // New validates the connection policies before the module starts.
-func New(config controller.ModuleConfig) (controller.Module, error) {
+func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
 		BaseModule:  controller.NewBaseModule(moduleName),
 		connections: nil,
@@ -47,7 +61,7 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 
 	settings, ok := config.(Config)
 	if !ok {
-		return nil, fmt.Errorf("autoconfiguration: invalid config type %T", config)
+		return nil, fmt.Errorf("%w: %T", errInvalidConfigType, config)
 	}
 
 	owned, err := ownedConnections(settings.Connections)
@@ -60,6 +74,7 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 	if len(module.connections) != 0 || module.stateFile != "" {
 		if err := netif.ValidateOwnedKernelPolicyJournal(module.stateFile); err != nil {
 			slog.Warn("autoconfiguration: kernel policy validation failed", "err", err)
+
 			return nil, fmt.Errorf("validate autoconfiguration kernel policy: %w", err)
 		}
 	}
@@ -133,10 +148,7 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 		if ipv6.AutoConf != nil && *ipv6.AutoConf ||
 			ipv6.AcceptRADefaultRoute != nil &&
 				*ipv6.AcceptRADefaultRoute || ipv6.UseRADNS != nil && *ipv6.UseRADNS {
-			return fmt.Errorf(
-				"autoconfiguration: interface %s enables an RA option without accept-ra",
-				name,
-			)
+			return fmt.Errorf("%w: %s", errRAOptionWithoutAcceptRA, name)
 		}
 	}
 
@@ -144,17 +156,25 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 		if ipv6.AcceptRA == nil || !*ipv6.AcceptRA ||
 			ipv6.AcceptRADefaultRoute != nil && !*ipv6.AcceptRADefaultRoute ||
 			*ipv6.RouteMetric == 0 {
-			return fmt.Errorf(
-				"autoconfiguration: interface %s has invalid RA default route metric",
-				name,
-			)
+			return fmt.Errorf("%w: %s", errInvalidRARouteMetric, name)
 		}
 	}
 
 	return nil
 }
 
-// Init receives the owned-link state and sysctl writer.
+// Init binds Env.OwnedLinks and Env.Sysctl during Controller.Run startup and
+// registers Env.PrepareOwnedLink for the links module.
+//
+// When no owned connections or state journal path are configured, Init
+// returns controller.ErrModuleDisabled so Controller skips this module. It
+// opens the kernel policy journal and returns an error if Env.Sysctl or
+// Env.OwnedLinks is missing.
+//
+// For example, on a host where MWAN owns link enatt0:
+//
+//   - Init registers PrepareOwnedLink so links sets accept_ra before link-up.
+//   - On a legacy networkd-only host, Init disables the module cleanly.
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if len(module.connections) == 0 && module.stateFile == "" {
@@ -162,12 +182,13 @@ func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	}
 
 	if env.Sysctl == nil || len(module.connections) != 0 && env.OwnedLinks == nil {
-		return fmt.Errorf("autoconfiguration: owned links and sysctl access are required")
+		return errOwnedLinksAndSysctlRequired
 	}
 
 	reconciler, err := netif.NewOwnedKernelPolicyReconciler(module.stateFile, env.Sysctl)
 	if err != nil {
 		slog.Warn("autoconfiguration: kernel policy initialization failed", "err", err)
+
 		return fmt.Errorf("initialize autoconfiguration kernel policy: %w", err)
 	}
 
@@ -195,6 +216,7 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	if err := module.reconciler.Reconcile(ctx, module.connections, results); err != nil {
 		log.WarnContext(ctx, "autoconfiguration: kernel policy reconciliation failed", "err", err)
+
 		return fmt.Errorf("reconcile autoconfiguration kernel policy: %w", err)
 	}
 
@@ -206,28 +228,35 @@ func (module *Module) prepareOwnedLink(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
 	link netif.OwnedLinkResult,
-) (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			log.WarnContext(
-				ctx,
-				"autoconfiguration: owned link preparation failed",
-				"connection_id",
-				connection.ID,
-				"err",
-				resultErr,
-			)
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("prepare owned link policy change: %w", err)
+) error {
+	var err error
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = fmt.Errorf("prepare owned link policy change: %w", ctxErr)
+	} else if prepErr := module.reconciler.PrepareLink(ctx, log, connection, link); prepErr != nil {
+		err = fmt.Errorf("prepare owned link kernel policy: %w", prepErr)
 	}
 
-	if err := module.reconciler.PrepareLink(ctx, log, connection, link); err != nil {
-		return fmt.Errorf("prepare owned link kernel policy: %w", err)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"autoconfiguration: owned link preparation failed",
+			"connection_id",
+			connection.ID,
+			"err",
+			err,
+		)
+
+		return err
 	}
 
 	return nil
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(config controller.ModuleConfig) (controller.Module, error) {
+			return New(config)
+		},
+	)
+}

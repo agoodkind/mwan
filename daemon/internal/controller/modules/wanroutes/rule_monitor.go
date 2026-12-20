@@ -10,6 +10,7 @@ import (
 func (m *Module) onRuleEvent(ctx context.Context, log *slog.Logger, event netif.RuleEvent) {
 	if event.Resync {
 		m.requestRepair("policy rule monitor resubscribed")
+
 		return
 	}
 

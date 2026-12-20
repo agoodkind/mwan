@@ -26,7 +26,11 @@ func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
 			},
 		},
 	}
-	module.InitBase(&controller.Env{Log: slog.Default(), VerifyDHCPv4: handler}, "module", moduleName)
+	module.InitBase(
+		&controller.Env{Log: slog.Default(), VerifyDHCPv4: handler},
+		"module",
+		moduleName,
+	)
 
 	for _, iface := range []string{"unused0", bridge} {
 		event := netif.Event{Kind: netif.EvUplinkReturned, Iface: iface, Reason: "wanport0"}

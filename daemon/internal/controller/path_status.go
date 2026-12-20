@@ -218,13 +218,13 @@ func (c *Controller) publishStartingPaths() {
 			continue
 		}
 
-		id := connection.ID.String()
+		connID := connection.ID.String()
 		if connection.IPv4 != nil {
-			c.cfg.LiveState.SetPathReadiness(id, familyNameIPv4, verdict)
+			c.cfg.LiveState.SetPathReadiness(connID, familyNameIPv4, verdict)
 		}
 
 		if connection.IPv6 != nil {
-			c.cfg.LiveState.SetPathReadiness(id, familyNameIPv6, verdict)
+			c.cfg.LiveState.SetPathReadiness(connID, familyNameIPv6, verdict)
 		}
 	}
 }

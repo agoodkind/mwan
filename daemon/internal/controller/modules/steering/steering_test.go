@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -70,14 +70,9 @@ func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
 func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module, *fakeApplier) {
 	t.Helper()
 
-	module, err := New(cfg)
+	typed, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-
-	typed, isModule := module.(*Module)
-	if !isModule {
-		t.Fatalf("New returned %T, want *Module", module)
 	}
 
 	if err := typed.parse(); err != nil {
@@ -356,7 +351,10 @@ func TestModuleDisablesWithoutMembers(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	env := &controller.Env{Log: slog.Default(), Alerts: controller.WrapNotifier(notify.NullNotifier{})}
+	env := &controller.Env{
+		Log:    slog.Default(),
+		Alerts: controller.WrapNotifier(notify.NullNotifier{}),
+	}
 	initErr := module.Init(context.Background(), env)
 	if initErr == nil {
 		t.Fatal("Init should disable when no providers are configured")
@@ -375,14 +373,9 @@ func TestParseRejectsAnUnknownHashMode(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.HashMode = "round-robin"
-	module, err := New(cfg)
+	typed, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-
-	typed, isModule := module.(*Module)
-	if !isModule {
-		t.Fatalf("New returned %T, want *Module", module)
 	}
 
 	if parseErr := typed.parse(); parseErr == nil {
@@ -398,14 +391,9 @@ func TestParseRejectsAWeightSumThatCannotBeProgrammed(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.Members[0].Weight = maxSlots
-	module, err := New(cfg)
+	typed, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-
-	typed, isModule := module.(*Module)
-	if !isModule {
-		t.Fatalf("New returned %T, want *Module", module)
 	}
 
 	if parseErr := typed.parse(); parseErr == nil {
@@ -432,12 +420,11 @@ func TestNoTeardownMethod(t *testing.T) {
 func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	t.Parallel()
 
-	module, err := New(testConfig())
+	m, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	m := module.(*Module)
 	if err := m.parse(); err != nil {
 		t.Fatal(err)
 	}

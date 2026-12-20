@@ -124,6 +124,7 @@ type reloadMonitorTestModule struct {
 
 func (m *reloadMonitorTestModule) Reconfigure(ctx context.Context, settings ModuleConfig) error {
 	m.beforeConfigure(settings)
+
 	return m.reconfigurableModule.Reconfigure(ctx, settings)
 }
 
@@ -529,6 +530,7 @@ func (f *fakeModule) Reconcile(ctx context.Context, _ *slog.Logger) error {
 
 func (f *fakeModule) OnKernelEvent(_ context.Context, _ *slog.Logger, _ netif.Event) error {
 	atomic.AddInt32(&f.kernelEv, 1)
+
 	return nil
 }
 
@@ -634,6 +636,7 @@ type failedRoutingCheck struct {
 func (m *failedRoutingCheck) Reconcile(ctx context.Context, _ *slog.Logger) error {
 	if m.cancel != nil {
 		m.cancel()
+
 		return ctx.Err()
 	}
 

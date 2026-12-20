@@ -23,8 +23,30 @@ const (
 	defaultRecoveryThreshold = 2
 )
 
-var errEmptyRequiredInterface = errors.New(
-	"required_interfaces cannot contain an empty interface name",
+var (
+	errEmptyRequiredInterface = errors.New(
+		"required_interfaces cannot contain an empty interface name",
+	)
+	errStateFileRequired      = errors.New("state_file is required")
+	errTargetsV6Required      = errors.New("at least one targets_v6 entry is required")
+	errTargetsV4Required      = errors.New("at least one targets_v4 entry is required")
+	errTimeoutPositive        = errors.New("timeout must be > 0")
+	errIntervalPositive       = errors.New("interval must be > 0")
+	errPingCountPositive      = errors.New("ping_count must be > 0")
+	errSuccessThresholdPos    = errors.New("success_threshold must be > 0")
+	errSuccessThresholdExceed = errors.New(
+		"success_threshold exceeds an address-family target count",
+	)
+	errFailureThresholdPos   = errors.New("failure_threshold must be > 0")
+	errRecoveryThresholdPos  = errors.New("recovery_threshold must be > 0")
+	errConnectionIDRequired  = errors.New("connection ID is required")
+	errIfaceRequired         = errors.New("iface is required")
+	errDuplicateConnectionID = errors.New("duplicate connection ID")
+	errDuplicateIface        = errors.New("duplicate iface")
+	errAnyTargetsRequired    = errors.New(
+		"at least one targets_v4 or targets_v6 entry is required",
+	)
+	errInvalidConfigType = errors.New("health: invalid config type")
 )
 
 func defaultTargetsV4() []netip.Addr {
@@ -45,6 +67,7 @@ func validateConfig(cfg Config) error {
 	if cfg.Observations != nil {
 		if err := cfg.Observations.Validate(); err != nil {
 			slog.Warn("health observation configuration rejected", "err", err)
+
 			return fmt.Errorf("validate health observations: %w", err)
 		}
 	}
@@ -63,53 +86,44 @@ func validateConfig(cfg Config) error {
 func validateProbeConfig(cfg Config) error {
 	var validationError error
 	if cfg.StateFile == "" {
-		validationError = errors.Join(validationError, errors.New("state_file is required"))
+		validationError = errors.Join(validationError, errStateFileRequired)
 	}
 
 	if len(cfg.TargetsV6) == 0 {
-		validationError = errors.Join(
-			validationError,
-			errors.New("at least one targets_v6 entry is required"),
-		)
+		validationError = errors.Join(validationError, errTargetsV6Required)
 	}
 
 	if len(cfg.TargetsV4) == 0 {
-		validationError = errors.Join(
-			validationError,
-			errors.New("at least one targets_v4 entry is required"),
-		)
+		validationError = errors.Join(validationError, errTargetsV4Required)
 	}
 
 	if cfg.Timeout <= 0 {
-		validationError = errors.Join(validationError, errors.New("timeout must be > 0"))
+		validationError = errors.Join(validationError, errTimeoutPositive)
 	}
 
 	if cfg.Interval <= 0 {
-		validationError = errors.Join(validationError, errors.New("interval must be > 0"))
+		validationError = errors.Join(validationError, errIntervalPositive)
 	}
 
 	if cfg.PingCount <= 0 {
-		validationError = errors.Join(validationError, errors.New("ping_count must be > 0"))
+		validationError = errors.Join(validationError, errPingCountPositive)
 	}
 
 	if cfg.SuccessThreshold <= 0 {
-		validationError = errors.Join(validationError, errors.New("success_threshold must be > 0"))
+		validationError = errors.Join(validationError, errSuccessThresholdPos)
 	}
 
 	if cfg.SuccessThreshold > len(cfg.TargetsV6) ||
 		cfg.SuccessThreshold > len(cfg.TargetsV4) {
-		validationError = errors.Join(
-			validationError,
-			errors.New("success_threshold exceeds an address-family target count"),
-		)
+		validationError = errors.Join(validationError, errSuccessThresholdExceed)
 	}
 
 	if cfg.FailureThreshold <= 0 {
-		validationError = errors.Join(validationError, errors.New("failure_threshold must be > 0"))
+		validationError = errors.Join(validationError, errFailureThresholdPos)
 	}
 
 	if cfg.RecoveryThreshold <= 0 {
-		validationError = errors.Join(validationError, errors.New("recovery_threshold must be > 0"))
+		validationError = errors.Join(validationError, errRecoveryThresholdPos)
 	}
 
 	return validationError
@@ -120,33 +134,33 @@ func validateWANs(cfg Config) error {
 	seenIDs := make(map[string]bool, len(cfg.WANs))
 
 	seenIfaces := make(map[string]bool, len(cfg.WANs))
-	for i, wan := range cfg.WANs {
-		wanLabel := fmt.Sprintf("wan[%d] (%s)", i, wan.Key())
+	for idx, wan := range cfg.WANs {
+		wanLabel := fmt.Sprintf("wan[%d] (%s)", idx, wan.Key())
 		if wan.Key() == "" {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("wan[%d]: connection ID is required", i),
+				fmt.Errorf("wan[%d]: %w", idx, errConnectionIDRequired),
 			)
 		}
 
 		if wan.Iface == "" {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("wan[%d] (%s): iface is required", i, wan.Key()),
+				fmt.Errorf("wan[%d] (%s): %w", idx, wan.Key(), errIfaceRequired),
 			)
 		}
 
 		if seenIDs[wan.Key()] {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("wan[%d]: duplicate connection ID %q", i, wan.Key()),
+				fmt.Errorf("wan[%d]: %w %q", idx, errDuplicateConnectionID, wan.Key()),
 			)
 		}
 
 		if seenIfaces[wan.Iface] {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("wan[%d]: duplicate iface %q", i, wan.Iface),
+				fmt.Errorf("wan[%d]: %w %q", idx, errDuplicateIface, wan.Iface),
 			)
 		}
 
@@ -154,7 +168,7 @@ func validateWANs(cfg Config) error {
 		if successThreshold <= 0 {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("%s: success_threshold must be > 0", wanLabel),
+				fmt.Errorf("%s: %w", wanLabel, errSuccessThresholdPos),
 			)
 		}
 
@@ -167,7 +181,7 @@ func validateWANs(cfg Config) error {
 		if len(targetsV6) == 0 && len(targetsV4) == 0 {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("%s: at least one targets_v4 or targets_v6 entry is required", wanLabel),
+				fmt.Errorf("%s: %w", wanLabel, errAnyTargetsRequired),
 			)
 		}
 
@@ -175,31 +189,28 @@ func validateWANs(cfg Config) error {
 			(len(targetsV4) > 0 && successThreshold > len(targetsV4)) {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf(
-					"%s: success_threshold exceeds an address-family target count",
-					wanLabel,
-				),
+				fmt.Errorf("%s: %w", wanLabel, errSuccessThresholdExceed),
 			)
 		}
 
 		if wan.pingCount(cfg) <= 0 {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("%s: ping_count must be > 0", wanLabel),
+				fmt.Errorf("%s: %w", wanLabel, errPingCountPositive),
 			)
 		}
 
 		if wan.failureThreshold(cfg) <= 0 {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("%s: failure_threshold must be > 0", wanLabel),
+				fmt.Errorf("%s: %w", wanLabel, errFailureThresholdPos),
 			)
 		}
 
 		if wan.recoveryThreshold(cfg) <= 0 {
 			validationError = errors.Join(
 				validationError,
-				fmt.Errorf("%s: recovery_threshold must be > 0", wanLabel),
+				fmt.Errorf("%s: %w", wanLabel, errRecoveryThresholdPos),
 			)
 		}
 
@@ -230,9 +241,19 @@ func validateRequiredInterfaces(wanLabel string, ifaces []string) error {
 	return validationError
 }
 
-// New applies shell-compatible defaults before constructing the registered
-// module so omitted TOML fields still produce the same baseline probe cadence.
-func New(cfg controller.ModuleConfig) (controller.Module, error) {
+// New constructs the health probe module during Controller.New from the
+// Config entry in Config.ModuleConfigs.
+//
+// Omitted timeout, interval, target, and threshold fields receive baseline
+// defaults so partial configurations match the daemon's standard cadence. Any
+// non-nil cfg other than Config returns an error wrapping errInvalidConfigType
+// without starting probe goroutines.
+//
+// For example, when network.json defines provider att without custom targets:
+//
+//   - Default IPv4 targets (1.1.1.1, 8.8.8.8) and 10s interval are applied.
+//   - Probe goroutines start only after Controller.Run calls Init.
+func New(cfg controller.ModuleConfig) (*Module, error) {
 	healthConfig := Config{
 		Observations:      nil,
 		StateFile:         "",
@@ -250,7 +271,7 @@ func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {
-			return nil, fmt.Errorf("health: invalid config type %T", cfg)
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 
 		healthConfig = typedConfig
@@ -284,7 +305,8 @@ func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	}, nil
 }
 
-// StateFilePath returns StateFile or /var/run/mwan-health.state when StateFile is empty.
+// StateFilePath returns StateFile or /var/run/mwan-health.state when
+// StateFile is empty.
 func (cfg Config) StateFilePath() string {
 	if cfg.StateFile == "" {
 		return defaultStateFile
@@ -338,4 +360,11 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return New(cfg)
+		},
+	)
+}

@@ -16,7 +16,16 @@ import (
 	"goodkind.io/mwan/daemon/internal/resolved"
 )
 
-const moduleName = "resolver"
+const (
+	moduleName          = "resolver"
+	dnsFamilyIPv4 int32 = 2
+	dnsFamilyIPv6 int32 = 10
+)
+
+var (
+	errInvalidConfigType     = errors.New("resolver: invalid config type")
+	errOwnedLinkResultsEmpty = errors.New("resolver: owned link results are required")
+)
 
 // Config supplies resolver intent and its durable journal path.
 type Config struct {
@@ -27,9 +36,11 @@ type Config struct {
 // ModuleConfigName identifies the resolver module.
 func (Config) ModuleConfigName() string { return moduleName }
 
-// Module combines configured DNS with valid acquired DNS in one resolver journal.
+// Module combines configured DNS with valid acquired DNS in one resolver
+// journal.
 type Module struct {
 	controller.BaseModule
+
 	mu          sync.Mutex
 	connections []interfaceintent.Connection
 	stateFile   string
@@ -39,13 +50,13 @@ type Module struct {
 }
 
 // New loads the resolver journal before the module starts.
-func New(config controller.ModuleConfig) (controller.Module, error) {
+func New(config controller.ModuleConfig) (*Module, error) {
 	settings := Config{Connections: nil, StateFile: ""}
 	if config != nil {
 		var ok bool
 		settings, ok = config.(Config)
 		if !ok {
-			return nil, fmt.Errorf("resolver: invalid config type %T", config)
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, config)
 		}
 	}
 
@@ -65,6 +76,7 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 	ownership, err := resolved.NewOwnership(settings.StateFile)
 	if err != nil {
 		slog.Warn("resolver: load ownership failed", "err", err)
+
 		return nil, fmt.Errorf("resolver ownership: %w", err)
 	}
 
@@ -78,14 +90,23 @@ func New(config controller.ModuleConfig) (controller.Module, error) {
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
-		module.Log.WarnContext(ctx, "invalid resolver settings", "err", controller.ErrReloadSettings)
+		module.Log.WarnContext(
+			ctx,
+			"invalid resolver settings",
+			"err",
+			controller.ErrReloadSettings,
+		)
 
 		return fmt.Errorf("%w: resolver received %T", controller.ErrReloadSettings, config)
 	}
 
 	if settings.StateFile != module.stateFile {
 		module.Log.WarnContext(ctx, "resolver journal path requires restart")
-		return fmt.Errorf("%w: resolver journal path requires a restart", controller.ErrReloadSettings)
+
+		return fmt.Errorf(
+			"%w: resolver journal path requires a restart",
+			controller.ErrReloadSettings,
+		)
 	}
 
 	if err := validateOwnedLinks(module.Env, settings.Connections); err != nil {
@@ -117,7 +138,18 @@ func hasStaticSettings(connections []interfaceintent.Connection) bool {
 	return false
 }
 
-// Init requires link results when enabled MWAN connections remain configured.
+// Init binds controller.Env during Controller.Run startup and verifies that
+// Env.OwnedLinks is available for enabled MWAN connections.
+//
+// When New left the ownership journal nil because no state file or static DNS
+// intent was configured, Init returns controller.ErrModuleDisabled. Otherwise
+// it validates that Env.OwnedLinks is non-nil when any enabled MWAN
+// connection is present and returns errOwnedLinkResultsEmpty if missing.
+//
+// For example, on a gateway with MWAN-owned uplink enatt0 using DHCPv4 DNS:
+//
+//   - Env.OwnedLinks set: Init succeeds and Reconcile applies resolved DNS.
+//   - Env.OwnedLinks nil: Init fails startup before writing resolver state.
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.ownership == nil {
@@ -135,7 +167,7 @@ func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Conne
 	for _, connection := range connections {
 		if connection.Owner == interfaceintent.OwnerMWAN &&
 			(connection.Enabled == nil || *connection.Enabled) {
-			return fmt.Errorf("resolver: owned link results are required")
+			return errOwnedLinkResultsEmpty
 		}
 	}
 
@@ -287,14 +319,15 @@ func appendDNS(intent *resolved.Intent, addresses []netip.Addr) {
 		for _, server := range intent.DNS {
 			if existing, ok := netip.AddrFromSlice(server.Address); ok && existing == address {
 				present = true
+
 				break
 			}
 		}
 
 		if !present {
-			family := int32(10)
+			family := dnsFamilyIPv6
 			if address.Is4() {
-				family = 2
+				family = dnsFamilyIPv4
 			}
 
 			intent.DNS = append(
@@ -328,9 +361,14 @@ func aggregate(connection interfaceintent.Connection) resolved.Intent {
 			}
 
 			addresses[address] = true
-			server := resolved.DNS{Family: 10, Address: address.AsSlice(), Port: 0, ServerName: ""}
+			server := resolved.DNS{
+				Family:     dnsFamilyIPv6,
+				Address:    address.AsSlice(),
+				Port:       0,
+				ServerName: "",
+			}
 			if address.Is4() {
-				server.Family = 2
+				server.Family = dnsFamilyIPv4
 			}
 
 			intent.DNS = append(intent.DNS, server)
@@ -359,4 +397,11 @@ func aggregate(connection interfaceintent.Connection) resolved.Intent {
 	return intent
 }
 
-func init() { controller.Register(moduleName, New) }
+func init() {
+	controller.Register(
+		moduleName,
+		func(config controller.ModuleConfig) (controller.Module, error) {
+			return New(config)
+		},
+	)
+}

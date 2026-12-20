@@ -20,6 +20,7 @@ func (m *Module) beginPolicyChange(
 	changed, finish, err := m.Env.LiveState.BeginNPTChange(ctx, pairs)
 	if err != nil {
 		log.WarnContext(ctx, "npt: policy change guard failed", "connections", changed, "err", err)
+
 		return changed, nil, fmt.Errorf("guard NPT policy change: %w", err)
 	}
 
@@ -70,26 +71,27 @@ func (m *Module) publishPreparedPolicy(
 
 	snapshot := m.Env.LiveState.Snapshot()
 
-	for _, id := range changed {
-		previous, applied := snapshot.NPTPolicies[id]
-		next, desired := pairs[id]
-		member := snapshot.Translation[id]
+	for _, connID := range changed {
+		previous, applied := snapshot.NPTPolicies[connID]
+		next, desired := pairs[connID]
+		member := snapshot.Translation[connID]
 		sameInterface := false
 
 		for _, wan := range m.cfg.WANs {
-			sameInterface = sameInterface || wan.Key() == id && wan.Iface == iface
+			sameInterface = sameInterface || wan.Key() == connID && wan.Iface == iface
 		}
 
 		if applied && desired && sameInterface && member.V6.Ready &&
 			samePreparedPolicyBase(previous, next) {
-			snapshot.NPTPolicies[id] = next
+			snapshot.NPTPolicies[connID] = next
+
 			continue
 		}
 
-		delete(snapshot.NPTPolicies, id)
+		delete(snapshot.NPTPolicies, connID)
 		member.V6.Ready = false
 		member.V6.Reason = "NPT policy requires complete reconciliation"
-		snapshot.Translation[id] = member
+		snapshot.Translation[connID] = member
 	}
 
 	if m.Env.LiveState.SetNPTTranslation(snapshot.Translation, snapshot.NPTPolicies) &&

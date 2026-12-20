@@ -14,7 +14,8 @@ import (
 	"github.com/cilium/ebpf"
 )
 
-// Byte layouts must match the C structs in npt.c; the kernel reads map values as C structs.
+// Byte layouts must match the C structs in npt.c; the kernel reads map values
+// as C structs.
 type nptPair struct {
 	_                     structs.HostLayout
 	Internal              [16]uint8
@@ -53,11 +54,13 @@ func loadNptObjects(objects *nptObjects, options *ebpf.CollectionOptions) error 
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(nptObjectBytes))
 	if err != nil {
 		slog.Error("NPTv6 embedded object could not be decoded", "err", err)
+
 		return fmt.Errorf("decode NPTv6 object: %w", err)
 	}
 
 	if err := spec.LoadAndAssign(objects, options); err != nil {
 		slog.Error("NPTv6 object could not be assigned", "err", err)
+
 		return fmt.Errorf("assign NPTv6 object: %w", err)
 	}
 

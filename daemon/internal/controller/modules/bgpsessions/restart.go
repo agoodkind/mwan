@@ -55,11 +55,13 @@ func (m *Module) persistShutdownRetention(
 		if entry.running && entry.session.State().Established {
 			if !entry.session.GracefulRestartNegotiated() {
 				unnegotiated = append(unnegotiated, entry.cfg.Config.Name)
+
 				continue
 			}
 
 			restart := time.Duration(entry.cfg.Config.GracefulRestartSeconds) * time.Second
 			records = append(records, retention{routeOwner: owner, Deadline: now.Add(restart)})
+
 			continue
 		}
 
@@ -263,5 +265,6 @@ func (m *Module) stopRetainingLocked(
 // first verdict in this daemon run.
 func ipv6PathEvaluated(snapshot wanstate.Snapshot, connectionID string) bool {
 	state := snapshot.Connections[connectionID].IPv6.Path.State
+
 	return state == wanstate.PathReady || state == wanstate.PathUnavailable
 }

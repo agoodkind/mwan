@@ -318,8 +318,18 @@ func readRevReconfigureCounter(ctx context.Context, client *ovsControlClient) (u
 	return revCount, nil
 }
 
-// ControlSocketPath resolves the ovs-vswitchd control socket from the PID file
-// beside the configured OVSDB or OpenFlow socket.
+// ControlSocketPath resolves the ovs-vswitchd appctl Unix socket path during
+// OVS tunnel-state inspection and runtime tests.
+//
+// It reads ovs-vswitchd.pid beside the configured OpenFlow socket (or OVSDB
+// socket when OpenFlow.Socket is empty), verifies the PID is a positive
+// integer, and returns the matching .ctl socket path. It returns an error if
+// the PID file is unreadable or does not contain a valid positive PID.
+//
+// For example, when ovs-vswitchd runs with PID 412 under /run/openvswitch:
+//
+//   - Reads /run/openvswitch/ovs-vswitchd.pid containing "412".
+//   - Returns /run/openvswitch/ovs-vswitchd.412.ctl for appctl commands.
 func ControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, error) {
 	return ovsControlSocketPath(ctx, settings)
 }

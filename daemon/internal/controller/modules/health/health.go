@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -160,7 +161,16 @@ type Config struct {
 	WANs              []WAN
 }
 
-// ModuleConfigName returns the registry key used by the WAN role.
+// ModuleConfigName supplies the registry key that Controller.New and
+// moduleconfig.Build use to match health.Config to the health module.
+//
+// It takes no inputs, performs no I/O, and always returns the constant
+// "health" string so role configuration lookup stays deterministic.
+//
+// For example, during startup of the "wan" role:
+//
+//   - moduleconfig.Build stores health.Config under key "health".
+//   - Controller.New retrieves that entry by calling ModuleConfigName.
 func (Config) ModuleConfigName() string { return moduleName }
 
 type wanStatus struct {
@@ -238,11 +248,13 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	)
 	if !m.configured && len(cfg.WANs) == 0 && cfg.Observations == nil {
 		log.WarnContext(ctx, "health: no WAN config; disabling module")
+
 		return fmt.Errorf("%w: health: no [daemon.wan] WANs", controller.ErrModuleDisabled)
 	}
 
 	if err := validateConfig(cfg); err != nil {
 		log.WarnContext(ctx, "health: invalid config", "err", err)
+
 		return fmt.Errorf("health: invalid config: %w", err)
 	}
 
@@ -360,9 +372,14 @@ func (adapter healthObservationNotifier) Active(kind, key string) bool {
 	return adapter.alerts.Active(kind, key)
 }
 
-// EvaluateAlerts implements controller.Module; transitions emit synchronously from
-// the probe cycle so the ten-second driver does not wait for daemon reconcile.
+// EvaluateAlerts implements controller.Module; transitions emit synchronously
+// from the probe cycle so the ten-second driver does not wait for daemon
+// reconcile.
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
+
+var errObservationsRequireLiveStateAndAlerts = errors.New(
+	"recurring observations require live state and alerts",
+)
 
 func (m *Module) configSnapshot() Config {
 	m.Lock()
@@ -382,7 +399,7 @@ func (m *Module) initObservations(
 	}
 
 	if env.LiveState == nil || env.Alerts == nil {
-		return fmt.Errorf("recurring observations require live state and alerts")
+		return errObservationsRequireLiveStateAndAlerts
 	}
 
 	settings := *cfg.Observations
@@ -694,29 +711,6 @@ func legResult(pingSuccesses int, httpSuccesses int, threshold int) wanstate.Pro
 	}
 
 	return wanstate.ProbeFail
-}
-
-func (m *Module) probeWAN(
-	ctx context.Context,
-	cfg Config,
-	wan WAN,
-	log *slog.Logger,
-) probeResult {
-	v6Configured := len(wan.targetsV6(cfg)) > 0
-	v4Configured := len(wan.targetsV4(cfg)) > 0
-
-	return m.probeWANFamilies(
-		ctx,
-		cfg,
-		wan,
-		familyReadinessPlan{
-			v6Ready:  v6Configured,
-			v4Ready:  v4Configured,
-			v6Active: v6Configured,
-			v4Active: v4Configured,
-		},
-		log,
-	)
 }
 
 func (m *Module) probeWANFamilies(

@@ -37,14 +37,9 @@ func TestReconfigureValidatesHostBaselineRuleset(t *testing.T) {
 		},
 	}
 
-	constructed, err := New(initial)
+	module, err := New(initial)
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-
-	module, ok := constructed.(*Module)
-	if !ok {
-		t.Fatalf("New returned %T, want *Module", constructed)
 	}
 
 	module.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -88,7 +83,13 @@ func TestReconfigureValidatesHostBaselineRuleset(t *testing.T) {
 
 	disabled := reloaded
 	disabled.Enabled = false
-	if err := module.Reconfigure(t.Context(), disabled); !errors.Is(err, controller.ErrModuleDisabled) {
+	if err := module.Reconfigure(
+		t.Context(),
+		disabled,
+	); !errors.Is(
+		err,
+		controller.ErrModuleDisabled,
+	) {
 		t.Fatalf("Reconfigure disabled error = %v, want ErrModuleDisabled", err)
 	}
 }

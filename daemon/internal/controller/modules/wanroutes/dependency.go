@@ -118,6 +118,7 @@ func familyDependencies(wan WAN, family, reason string) []wanstate.DependencyRes
 				results,
 				wanstate.DependencyResult{Name: rule.name, State: following, Reason: ""},
 			)
+
 			continue
 		}
 

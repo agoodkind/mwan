@@ -15,7 +15,12 @@ import (
 func membersForTest() []Member {
 	return []Member{
 		{WANRef: controller.WANRef{Name: "att", Iface: "enatt0.3242"}, Mark: 1, Tier: 0, Weight: 1},
-		{WANRef: controller.WANRef{Name: "webpass", Iface: "enwebpass0"}, Mark: 2, Tier: 0, Weight: 1},
+		{
+			WANRef: controller.WANRef{Name: "webpass", Iface: "enwebpass0"},
+			Mark:   2,
+			Tier:   0,
+			Weight: 1,
+		},
 		{
 			WANRef: controller.WANRef{Name: "monkeybrains", Iface: "enmbrains0"},
 			Mark:   3,

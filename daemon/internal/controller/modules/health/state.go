@@ -28,7 +28,16 @@ func (m *Module) initStatuses(cfg Config) {
 	m.publishLiveState(cfg, statuses, nil)
 }
 
-// Valid reports whether a state is one the hysteresis machine recognizes.
+// Valid checks whether a serialized or in-memory State value is recognized by
+// the health hysteresis state machine during state-file loading and updates.
+//
+// Only StateUnknown, StateHealthy, and StateUnhealthy return true;
+// unrecognized strings cause callers to fall back to StateUnknown.
+//
+// For example, when reading /var/run/mwan-health.state after a reboot:
+//
+//	"att:healthy"    Valid returns true and preserves the healthy verdict
+//	"att:corrupted"  Valid returns false and resets att to unknown
 func (s State) Valid() bool {
 	return s == StateUnknown || s == StateHealthy || s == StateUnhealthy
 }
@@ -94,11 +103,13 @@ func writeFileAtomic(
 	}()
 	if err := tempFile.Chmod(0o644); err != nil {
 		_ = tempFile.Close()
+
 		return stateFileError(ctx, log, "chmod temporary file", tempPath, err)
 	}
 
 	if _, err := tempFile.Write(contents); err != nil {
 		_ = tempFile.Close()
+
 		return stateFileError(ctx, log, "write temporary file", tempPath, err)
 	}
 

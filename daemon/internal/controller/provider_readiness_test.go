@@ -116,13 +116,13 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 	module.changed = map[string]wanstate.MemberHealth{"dual": {Verdict: wanstate.HealthUnhealthy}}
 	check(false, false)
 	check(false, false)
-	if got := ctrl.ForwardingState(); got != (forwarding.State{IPv4: true, IPv6: false}) {
+	if got := ctrl.ForwardingStatus().State(); got != (forwarding.State{IPv4: true, IPv6: false}) {
 		t.Fatalf("IPv4-only provider gave aggregate state %+v", got)
 	}
 
 	module.success = false
 	check(false, false)
-	if got := ctrl.ForwardingState(); got.IPv4 || got.IPv6 {
+	if got := ctrl.ForwardingStatus().State(); got.IPv4 || got.IPv6 {
 		t.Fatalf("unconfirmed OpenFlow update reported %+v", got)
 	}
 
@@ -201,7 +201,7 @@ func TestLinuxReadinessRequiresCurrentRoutingGeneration(t *testing.T) {
 	for _, publish := range []bool{true, false, true} {
 		routes.publish = publish
 		ctrl.reconcileAll(t.Context(), slog.New(slog.DiscardHandler))
-		if got := ctrl.ForwardingState(); got.IPv6 != publish || got.IPv4 {
+		if got := ctrl.ForwardingStatus().State(); got.IPv6 != publish || got.IPv4 {
 			t.Fatalf("routing published %t, forwarding state %+v", publish, got)
 		}
 

@@ -59,19 +59,6 @@ type slowAlert struct {
 	onSlow func()
 }
 
-func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
-	if timeout <= 0 {
-		return nil
-	}
-
-	after := alert.after
-	if after == nil {
-		after = time.After
-	}
-
-	return after(timeout)
-}
-
 func (alert slowAlert) once() func() {
 	if alert.onSlow == nil {
 		return nil

@@ -472,6 +472,7 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	recordHTTP := func(family string) httpFunc {
 		return func(_ context.Context, _ string, _ string, _ time.Duration) (int, error) {
 			probed = append(probed, family)
+
 			return 200, nil
 		}
 	}
@@ -708,6 +709,7 @@ func TestProbeTargetsUsesEveryConfiguredPing(t *testing.T) {
 			_ time.Duration,
 		) (time.Duration, error) {
 			callCount++
+
 			return time.Millisecond, nil
 		},
 		func(
@@ -842,7 +844,13 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 		cfg: Config{
 			StateFile: stateFile,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{ID: "sonic-a", Name: first.ProviderName, Iface: first.Iface}},
+				{
+					WANRef: controller.WANRef{
+						ID:    "sonic-a",
+						Name:  first.ProviderName,
+						Iface: first.Iface,
+					},
+				},
 				{
 					WANRef: controller.WANRef{
 						ID:    "sonic-b",
@@ -1118,6 +1126,7 @@ func TestReconcileRunsOnlyTheStartupProbe(t *testing.T) {
 		_ time.Duration,
 	) (time.Duration, error) {
 		callCount++
+
 		return time.Millisecond, nil
 	}
 	module := testProbeModule(probe, probe)
@@ -1397,4 +1406,27 @@ func (n *recordingNotifier) Resolve(
 
 func (n *recordingNotifier) Active(_, _ string) bool {
 	return len(n.events) > 0
+}
+
+func (m *Module) probeWAN(
+	ctx context.Context,
+	cfg Config,
+	wan WAN,
+	log *slog.Logger,
+) probeResult {
+	v6Configured := len(wan.targetsV6(cfg)) > 0
+	v4Configured := len(wan.targetsV4(cfg)) > 0
+
+	return m.probeWANFamilies(
+		ctx,
+		cfg,
+		wan,
+		familyReadinessPlan{
+			v6Ready:  v6Configured,
+			v4Ready:  v4Configured,
+			v6Active: v6Configured,
+			v4Active: v4Configured,
+		},
+		log,
+	)
 }
