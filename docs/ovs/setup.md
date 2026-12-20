@@ -122,33 +122,37 @@ for the required runtime settings.
    Parameter `esw_multiport` must report `value true`. Field `HugePages_Total`
    must be nonzero.
 
-4. Install the required host packages on the card before running the mwan
-   installer. Install `sysrepo` and `rousette` first. Install `nghttpx` as
+4. Install the required host packages on the card before installing
+   `mwan-daemon`. Install `sysrepo` and `rousette` first. Install `nghttpx` as
    well and provide its reverse proxy configuration.
 
-   Copy the `mwan` binary to `/usr/local/bin/mwan`. Place the gateway
-   configuration files in `/etc/mwan/`. Run `mwan install --role wan --apply`
-   to install the embedded unit files and YANG schemas. That command enables
-   these five systemd services:
+   Copy the `mwan-daemon` binary to `/usr/local/bin/mwan-daemon`. Place the
+   gateway configuration files in `/etc/mwan/`. Follow
+   [install/README.md](../../install/README.md) to copy the static unit files,
+   sysctl configuration, and YANG schemas, then enable these four systemd
+   services:
 
-   - `mwan-agent.service`
+   - `mwan-daemon.service`
    - `mwan-link-setup.service`
-   - `mwan-ifmgr@wan.service`
    - `rousette.service`
    - `nghttpx-wanconfig.service`
 
    ```sh
-   install -m 0755 ./mwan /usr/local/bin/mwan
-   mwan install --role wan --apply
+   install -m 0755 ./mwan-daemon /usr/local/bin/mwan-daemon
+   systemctl daemon-reload
+   systemctl enable \
+       mwan-daemon.service \
+       mwan-link-setup.service \
+       rousette.service \
+       nghttpx-wanconfig.service
    ```
 
-   Check that systemd enabled all five services:
+   Check that systemd enabled all four services:
 
    ```sh
    systemctl is-enabled \
-       mwan-agent.service \
+       mwan-daemon.service \
        mwan-link-setup.service \
-       mwan-ifmgr@wan.service \
        rousette.service \
        nghttpx-wanconfig.service
    ```
@@ -168,9 +172,8 @@ for the required runtime settings.
    devlink dev param show pci/0000:03:00.0 name esw_multiport
    ovs-vsctl get Open_vSwitch . other_config:doca-init other_config:hw-offload other_config:hw-offload-ct-unidir-udp-enabled
    systemctl is-active \
-       mwan-agent.service \
+       mwan-daemon.service \
        mwan-link-setup.service \
-       mwan-ifmgr@wan.service \
        rousette.service \
        nghttpx-wanconfig.service
    ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
@@ -179,5 +182,5 @@ for the required runtime settings.
    The journal search must return zero matches for ordering cycles. Parameter
    `esw_multiport` must report `true`. Settings `doca-init` and `hw-offload`
    must report `"true"`. Setting `hw-offload-ct-unidir-udp-enabled` must
-   report `"false"`. All five enabled systemd services must report `active`.
+   report `"false"`. All four enabled systemd services must report `active`.
    Command `ovs-ofctl` must list the installed OpenFlow rules.

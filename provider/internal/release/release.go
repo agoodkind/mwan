@@ -66,8 +66,7 @@ type Architecture struct {
 //
 // Example:
 //
-//	targets := release.Architectures()
-//	fmt.Println(targets) // [amd64 arm64]
+//	Architectures -> ["amd64", "arm64"]
 func Architectures() []string {
 	return []string{ArchitectureAMD64, ArchitectureARM64}
 }
@@ -80,11 +79,7 @@ func Architectures() []string {
 //
 // Example:
 //
-//	commit, err := release.CommitOf("202610050808-b7-b5778cd")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(commit) // b5778cd
+//	Tag "202610050808-b7-b5778cd" -> commit "b5778cd"
 func CommitOf(tag string) (string, error) {
 	index := strings.LastIndex(tag, "-")
 	if index < 0 || index == len(tag)-1 {
@@ -104,11 +99,8 @@ func CommitOf(tag string) (string, error) {
 //
 // Example:
 //
-//	archs, err := release.Resolve(ctx, client, release.DefaultBaseURL, tag)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(archs[release.ArchitectureAMD64].Mwan.URL)
+//	Release "202610050808-b7-b5778cd" -> URLs and SHA-256 digests for
+//	amd64 and arm64 daemon and stack archives.
 func Resolve(
 	ctx context.Context,
 	client *http.Client,

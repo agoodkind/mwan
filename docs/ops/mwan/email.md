@@ -15,7 +15,7 @@ recipient, sender, subject prefix, bind interface, minimum level, and
 cooldown. The `[notify]` section carries the repeat cadence: `repeat_every`
 is the global default, and `per_kind` overrides it per alert kind. A zero
 `repeat_every` means alerts fire once per transition and never repeat. When
-the `[notify]` section is empty, `[ifmgr.alerts]` provides the fallback cadence.
+the `[notify]` section is empty, `[daemon.alerts]` provides the fallback cadence.
 
 ```toml
 [notify]

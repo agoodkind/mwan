@@ -300,7 +300,7 @@ ip -6 route show table all | grep '3d06:bad:b01::/60'
 Expected: one entry in the main table and one in each provider's routing table.
 The provider list in the MWAN group vars names the table ids.
 
-If empty, recover with `systemctl restart mwan-ifmgr@wan`, which forces a
+If empty, recover with `systemctl restart mwan-daemon.service`, which forces a
 full reconcile pass; the pass is idempotent.
 
 The wan.routes module watches every WAN interface and the internal link

@@ -197,8 +197,8 @@ func specs() map[Role]Spec {
 //
 // Example:
 //
-//	spec, ok := install.For(install.RoleWAN)
-//	fmt.Println(ok, len(spec.Enable)) // true 4
+//	Role "wan" -> enables mwan-daemon.service, mwan-link-setup.service,
+//	rousette.service, and nghttpx-wanconfig.service, plus 99-quiet-console.conf.
 func For(role Role) (Spec, bool) {
 	spec, known := specs()[role]
 
@@ -212,8 +212,7 @@ func For(role Role) (Spec, bool) {
 //
 // Example:
 //
-//	roles := install.Roles()
-//	fmt.Println(roles) // [wan]
+//	Current roles -> ["wan"]
 func Roles() []Role {
 	all := specs()
 
@@ -235,11 +234,8 @@ func Roles() []Role {
 //
 // Example:
 //
-//	unitBytes, err := install.Read("mwan-daemon.service")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(unitBytes) > 0) // true
+//	Input "mwan-daemon.service" -> unit file contents from unitFS.
+//	Input "missing.service"     -> error wrapping fs.ErrNotExist.
 func Read(embedded string) ([]byte, error) {
 	content, err := unitFS.ReadFile(embedded)
 	if err != nil {
@@ -258,11 +254,8 @@ func Read(embedded string) ([]byte, error) {
 //
 // Example:
 //
-//	policy, err := install.NACMPolicy()
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(policy) > 0) // true
+//	Gateway setup imports nacm-anonymous.xml into sysrepo so
+//	rousette.service serves read-only RESTCONF queries without authentication.
 func NACMPolicy() ([]byte, error) {
 	return Read(nacmPolicyName)
 }
@@ -270,16 +263,12 @@ func NACMPolicy() ([]byte, error) {
 // SysrepoImports builds the ordered sysrepo datastore imports for s.
 //
 // When s.Schema is false, SysrepoImports returns nil. When s.Schema is true,
-// it attaches policy to NACMModule and returns DatastoreStartup first
-// followed by DatastoreRunning so persistent state updates before live
-// configuration.
+// it attaches policy to NACMModule and returns DatastoreStartup before
+// DatastoreRunning so persistent state updates before live configuration.
 //
 // Example:
 //
-//	spec, _ := install.For(install.RoleWAN)
-//	policy, _ := install.NACMPolicy()
-//	imports := spec.SysrepoImports(policy)
-//	fmt.Println(imports[0].Datastore, imports[1].Datastore) // startup running
+//	Role "wan" -> [startup: ietf-netconf-acm, running: ietf-netconf-acm]
 func (s Spec) SysrepoImports(policy []byte) []SysrepoImport {
 	if !s.Schema {
 		return nil
@@ -312,12 +301,8 @@ func (s Spec) SysrepoImports(policy []byte) []SysrepoImport {
 //
 // Example:
 //
-//	spec, _ := install.For(install.RoleWAN)
-//	units, err := spec.Units()
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(units[0].Name, units[0].Active) // mwan-daemon.service true
+//	Role "wan" -> mwan-daemon.service (enabled, active),
+//	mwan-link-setup.service (enabled, oneshot exit state).
 func (s Spec) Units() ([]Unit, error) {
 	units := make([]Unit, 0, len(s.Enable)+len(s.NotOwned))
 	for _, name := range s.Enable {

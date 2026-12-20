@@ -2,11 +2,11 @@
 
 # MWAN data plane
 
-The `mwan-ifmgr@wan` unit maintains gateway packet policy independently of
-the BGP speaker. Its firewall module installs input, forwarding, IPv4
-translation, and marking rules. The `npt` module owns `table ip6 mwan_npt` and the
-IPv6 prefix translator. The `wan.routes` module owns `ip rule` and the per-WAN
-routing tables. The `health` module produces WAN health verdicts. The
+The `mwan-daemon.service` unit runs the gateway controller and embedded BGP
+speaker in one process. Its firewall module installs input, forwarding, IPv4
+translation, and marking rules. The `npt` module owns `table ip6 mwan_npt` and
+the IPv6 prefix translator. The `wan.routes` module owns `ip rule` and the
+per-WAN routing tables. The `health` module produces WAN health verdicts. The
 `steering` module assigns new connections to eligible providers. A health
 transition requests an immediate reconcile that updates routing before the
 next periodic tick.
@@ -19,7 +19,7 @@ protective rules before it validates the full document or writes network
 files. Each WAN entry identifies its interface, provider, and policy-routing
 settings. The internal prefix and edge addresses apply to all WAN entries.
 
-## wan.routes ifmgr module
+## wan.routes controller module
 
 The `wan.routes` module owns policy routing. It watches each WAN interface
 over netlink and reconciles the per-WAN tables and the `ip rule` set on every
@@ -28,7 +28,7 @@ RA-learned default route. It owns priorities 50/55/56/57/100/200/300. Its
 fwmark rules share a priority with the networkd from-edge rules without
 thrash.
 
-## npt ifmgr module
+## npt controller module
 
 The `npt` module creates and maintains `table ip6 mwan_npt`. It runs after the
 firewall module. The `npt` module reads the installed IPv4 firewall rules to
@@ -49,7 +49,7 @@ chains. It replaces both chains' rules in one kernel transaction. Its nftables
 watcher requests reconciliation when the table or either chain is deleted.
 The firewall and steering modules repair their own deleted structures.
 
-Stopping `mwan-ifmgr@wan` preserves its installed rules in the kernel. A
+Stopping `mwan-daemon.service` preserves its installed rules in the kernel. A
 restart reapplies the policy. A deleted table or chain does not enforce its
 policy until the next successful reconcile.
 
@@ -73,7 +73,7 @@ Failure modes worth knowing:
 
 - A missing or empty `table ip6 mwan_npt` indicates that IPv6 edge-rule
   programming did not complete or the rules were deleted. Check the
-  `mwan-ifmgr@wan` logs for the NPT reconcile result. The module creates
+  `mwan-daemon.service` logs for the NPT reconcile result. The module creates
   missing structures on its next reconcile.
 - PCI and virtio devices can appear after the daemon starts. AT&T 802.1X
   authentication can also finish later. The daemon re-evaluates those
@@ -85,14 +85,16 @@ state.
 
 ## Tracing
 
-The ifmgr daemon writes structured JSON logs to `/var/log/mwan-ifmgr.jsonl`.
-Each record includes a trace ID for grouping related events.
+The `mwan-daemon` process writes structured JSON logs to its configured journal
+or log sink. Each record includes a trace ID for grouping related events.
 
-Quick check on MWAN:
+Inspect the live daemon state through `mwan-cli`:
 
 ```bash
-cat /run/mwan-trace-id
-mwan debug trace-tail
+mwan-cli status
+mwan-cli forwarding
+mwan-cli bgp status
+mwan-cli watch
 ```
 
 ## Inspect the data plane
@@ -108,18 +110,15 @@ Inspect the current kernel policy on MWAN:
 ssh root@mwan.home.goodkind.io
 wpa_cli status
 systemctl status wpa_supplicant-mwan systemd-networkd networkd-dispatcher \
-  mwan-ifmgr@wan cloudflared
-mwan debug inspect-firewall /etc/mwan/network.json /usr/local/share/wanconfig/yang
-mwan debug npt
-mwan debug connectivity
-mwan debug systemd
-mwan debug trace-tail
+  mwan-daemon.service cloudflared
+mwan-daemon inspect-firewall /etc/mwan/network.json /usr/local/share/wanconfig/yang
+mwan-cli status
+mwan-cli ovs-rules
 ```
 
-The inspection command compares the configured firewall policy with the
-current network namespace. It makes no kernel changes and exits unsuccessfully
-when rules or chain properties differ. Use `mwan debug npt` to inspect the
-separate IPv6 NAT rules.
+The `inspect-firewall` subcommand compares the configured firewall policy with
+the current network namespace. It makes no kernel changes and exits
+unsuccessfully when rules or chain properties differ.
 
 IPv6 sanity checks:
 

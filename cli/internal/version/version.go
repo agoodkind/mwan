@@ -25,12 +25,11 @@ type Metadata struct {
 // snapshot for the local mwan-cli binary.
 //
 // It performs no I/O and has no side effects. Unstamped local builds return
-// default placeholder strings such as Version "dev" and Dirty "false".
+// default placeholder strings.
 //
 // Example:
 //
-//	meta := version.Current()
-//	fmt.Println(meta.Version, meta.Commit) // dev unknown
+//	Unstamped build -> Version "dev", Commit "unknown", Dirty "false".
 func Current() Metadata {
 	return Metadata{
 		Version:   Version,

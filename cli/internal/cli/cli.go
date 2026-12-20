@@ -77,8 +77,8 @@ type globalFlags struct {
 //
 // Example:
 //
-//	code := cli.RunProcess([]string{"mwan-cli", "version"}, os.Stdout, os.Stderr)
-//	fmt.Println(code) // 0
+//	Input:  mwan-cli status --output json
+//	Output: JSON status printed to stdout, exit code 0.
 func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -112,10 +112,8 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 //
 // Example:
 //
-//	conn, err := cli.DialDefault("unix:///run/mwan-daemon.sock")
-//	if err == nil {
-//		_ = conn.Close()
-//	}
+//	Local Unix socket: unix:///run/mwan-daemon.sock
+//	Remote TCP target: 127.0.0.1:50051
 func DialDefault(target string) (*grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -135,8 +133,8 @@ func DialDefault(target string) (*grpc.ClientConn, error) {
 //
 // Example:
 //
-//	err := cli.Execute(ctx, []string{"version"}, opts)
-//	fmt.Println(err) // <nil>
+//	Input:  --output invalid
+//	Output: ErrInvalidOutputFormat returned to caller, process keeps running.
 func Execute(ctx context.Context, args []string, opts Options) error {
 	rootCmd, err := newRootCommand(ctx, opts)
 	if err != nil {
