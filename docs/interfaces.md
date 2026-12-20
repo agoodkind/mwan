@@ -76,7 +76,7 @@ replies, or the ISP may route it to MWAN. Represent that distinction explicitly.
 A translation mapping alone must not imply local assignment.
 
 Distinguish local DHCPv6 interface addresses, called IA_NA assignments, from
-addresses intentionally forwarded to OPNsense. Exclude local assignments from
+addresses intentionally forwarded to an internal router. Exclude local assignments from
 destination NAT selection. Keep them in the BPF prefix translator's destination
 exceptions wherever prefix translation would otherwise rewrite their
 destination. Preserve destination NAT and prefix-translation exceptions for

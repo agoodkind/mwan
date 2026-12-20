@@ -249,25 +249,25 @@ instead. Linux `ping6` defaults to a 56-byte payload and is unaffected.
 
 ### MWAN dataplane state for the customer prefix
 
-Three pieces of state on MWAN must be present for OPNsense LAN traffic to
+Three pieces of state on MWAN must be present for internal LAN traffic to
 reach the public IPv6 internet:
 
 - **Webpass PD lease.** `mwan pd enwebpass0` shows the live delegation.
   The delegation renumbers, so the command output is the source of truth,
   never a stored value.
-- **NPT rules** in `nft list table ip6 mwan_npt`. The ifmgr npt module creates the
+- **NPT rules** in `nft list table ip6 mwan_npt`. The controller npt module creates the
   table and programs its rules from the live delegation. `mwan debug npt`
   displays the current rules.
 - **Internal return route.** The internal prefix (`mwan_internal_prefix`
-  in the MWAN group vars) must route to the OPNsense edge over the
-  internal link, in the main table and in every WAN table. The ifmgr
+  in the MWAN group vars) must route to the internal router edge over the
+  internal link, in the main table and in every WAN table. The controller
   wan.routes module writes these routes. Without them, MWAN cannot forward
-  conntrack replies for any non-shared LAN `/64` back to OPNsense.
+  conntrack replies for any non-shared LAN `/64` back to the internal router.
 
 ### Source-sweep diagnostic
 
 When only some IPv6 sources work, sweep across every routable `/64` from
-OPNsense:
+the internal router:
 
 ```bash
 ssh router 'for src in 3d06:bad:b01::1 3d06:bad:b01:1::1 3d06:bad:b01:2::1 \
@@ -281,11 +281,11 @@ done'
 Interpretation:
 
 - All sources work: IPv6 path healthy.
-- All sources fail: WAN side broken (Webpass, NPT, or upstream).
+- All sources fail: WAN side broken (Webpass, NPT, or external provider).
 - Shared LAN `/64` (`3d06:bad:b01::1`) + transit `/64`
   (`3d06:bad:b01:fe::2`) work; everything else fails: MWAN is missing the
-  internal `/60` return route. The shared `/64` reaches OPNsense without a
-  route because OPNsense `vtnet0` and MWAN `enmgmt0` are L2 neighbors on
+  internal `/60` return route. The shared `/64` reaches the internal router without a
+  route because the internal router `vtnet0` and MWAN `enmgmt0` are L2 neighbors on
   that subnet.
 
 ### Verify and recover the internal return route

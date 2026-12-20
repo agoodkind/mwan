@@ -104,7 +104,7 @@ accumulate while plans remain broken.
 
 The provider has these expected readback gaps:
 
-- Ansible owns the live `args` field on the OPNsense virtual machine. The
+- Ansible owns the live `args` field on the internal router virtual machine. The
   Proxmox API rejects token writes to that field, so OpenTofu ignores
   `kvm_arguments`. The value serves the out-of-band serial channel.
 - Proxmox does not return injected SSH keys. Resources with a configured

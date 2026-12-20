@@ -31,14 +31,11 @@ The verb renders no template and reads no site value. Every file it writes is by
 
 The verb prints one line per file that changed and exits non-zero on any failure. Running it twice changes nothing the second time. It never restarts the daemon that runs it; the playbook keeps the restart decision.
 
-`opnsensectl install` has the same contract on the router and on the hypervisor.
-
 The embedded files are files in each repository, embedded with `go:embed`, not Go string literals.
 
 ## What the release contains
 
 - `mwan` release: the `mwan` binary archive and the wanconfig stack archive. No schema archive; the schema is inside the binary.
-- `opnsensectl` release: the two binary archives.
 
 ## What the playbooks do
 

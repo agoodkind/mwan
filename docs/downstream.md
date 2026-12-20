@@ -18,29 +18,29 @@ and selects a compatible upstream connection.
 
 Unchanged addresses do not require unchanged BGP attributes. Next hops and
 other attributes retain normal BGP semantics. Advertising a public block
-from MWAN toward OPNsense does not allocate that block or establish the
+from MWAN toward an internal peer does not allocate that block or establish the
 return route to its hosts.
 
-## OPNsense example
+## Internal router example
 
-Assume an ISP routes `2001:db8:1200::/56` to MWAN. These are documentation
+Assume an external provider routes `2001:db8:1200::/56` to MWAN. These are documentation
 addresses, not deployment values. The transit network between routers is
 separate from the public LAN subnet.
 
 ```mermaid
 flowchart TD
-    ISP["ISP routes 2001:db8:1200::/56 to MWAN."]
+    ISP["External provider routes 2001:db8:1200::/56 to MWAN."]
     MWAN["MWAN transit: 2001:db8:ffff::1/64"]
-    OP["OPNsense transit: 2001:db8:ffff::2/64"]
-    LAN["OPNsense LAN: 2001:db8:1200:10::1/64"]
+    PEER["Internal router transit: 2001:db8:ffff::2/64"]
+    LAN["Internal router LAN: 2001:db8:1200:10::1/64"]
     HOST["Server: 2001:db8:1200:10::20/64"]
     ISP <--> MWAN
-    MWAN <--> OP
-    OP --- LAN
+    MWAN <--> PEER
+    PEER --- LAN
     LAN <--> HOST
 ```
 
-| OPNsense setting | Example value |
+| Internal router setting | Example value |
 | --- | --- |
 | Transit interface IPv6 address | `2001:db8:ffff::2/64` |
 | Public LAN or VLAN IPv6 address | `2001:db8:1200:10::1/64` |
@@ -54,14 +54,10 @@ The server uses `2001:db8:1200:10::20/64` and gateway
 client addressing and gateway discovery. Both routers retain firewall
 policy; public addressing does not permit every inbound connection.
 
-The ISP delivers replies to MWAN. The route announced by OPNsense selects
-OPNsense as the next hop for the public LAN. OPNsense delivers the reply to
-the server. The ISP can provide the block through static routing, DHCPv6
+The external provider delivers replies to MWAN. The route announced by the internal router selects
+that internal router as the next hop for the public LAN. The internal router delivers the reply to
+the server. The external provider can provide the block through static routing, DHCPv6
 delegation, or routing established with BGP.
-
-OPNsense's [IPv6 configuration](https://docs.opnsense.org/manual/ipv6.html)
-and [FRR configuration](https://docs.opnsense.org/manual/dynamic_routing.html)
-provide the interface and routing controls used in this example.
 
 ## Configuration contract
 
@@ -141,10 +137,10 @@ Expose the resolved prefix, downstream route, eligible upstreams, and reason
 for inactivity. Record changes and recovery through existing status and event
 interfaces. Restore valid state after restart.
 
-BGP does not renumber OPNsense interfaces or clients. A changing delegation
-requires corresponding downstream addressing and announcement updates before
+BGP does not renumber internal router interfaces or clients. A changing delegation
+requires corresponding internal peer addressing and announcement updates before
 the replacement range becomes usable. Expose that requirement without adding
-a separate OPNsense configuration management system.
+a separate internal router configuration management system.
 
 ## Implementation boundaries
 
@@ -188,6 +184,6 @@ interfaces. Require these outcomes:
 and runtime behavior with public-boundary regression coverage.
 
 [MWAN-529](https://tack.home.goodkind.io/browse/MWAN-529) depends on MWAN-528
-and provides OPNsense testbed acceptance, configuration examples, packet
+and provides internal router testbed acceptance, configuration examples, packet
 evidence, and recovery results. Both tickets are separate from MWAN-507.
 No deployment or packet acceptance has occurred for this feature.

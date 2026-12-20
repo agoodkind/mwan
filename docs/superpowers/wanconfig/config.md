@@ -28,8 +28,8 @@ hint, and any free-form unit-file sections the provider needs. The
 delegation client identity is a public identifier, not a secret.
 
 Everything else stays in `config.toml` with no schema node: alert mail,
-notify cadence, the agent, OPNsense settings, the BGP speaker, the publish
-gate, interface-manager settings, standalone policy rules, and credentials.
+notify cadence, the API server, internal peer settings, the BGP speaker, the publish
+gate, controller settings, standalone policy rules, and credentials.
 No secret ever enters the JSON. The daemon reads both files, and exactly one
 file owns each section.
 

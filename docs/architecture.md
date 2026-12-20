@@ -1,0 +1,97 @@
+# MWAN Architecture
+
+This document defines the module layout, daemon startup sequence, forwarding readiness contract, gRPC boundary, and Open vSwitch (OVS) execution pipeline for `mwan`.
+
+## Repository layout
+
+The repository splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
+
+| Directory | Go module | Purpose |
+| --- | --- | --- |
+| `proto/` | `goodkind.io/mwan/proto` | Defines the `mwan.v1.MwanDaemon` Protobuf service in `proto/mwan/v1/mwan.proto` and generates Go gRPC stubs with `buf`. |
+| `install/` | `goodkind.io/mwan/install` | Embeds static systemd units, sysctl settings, and sysrepo NACM policy with zero external dependencies for OpenTofu and integration tests. |
+| `cli/` | `goodkind.io/mwan/cli` | Builds the pure-Go `mwan-cli` binary for Linux and macOS operators, calling `mwan-daemon` over gRPC. |
+| `daemon/` | `goodkind.io/mwan/daemon` | Builds the Linux `mwan-daemon` binary with cgo bindings for `libyang` and `libsysrepo`, owning interface reconciliation, dataplanes, BGP, `wanconfig`, and the gRPC server. |
+| `provider/` | `goodkind.io/mwan/provider` | Builds `terraform-provider-mwan`, the OpenTofu provider that imports `install/` and validates gateway configuration. |
+
+## Daemon startup path
+
+`mwan-daemon` unifies the interface controller, `wanconfig` publisher, embedded internal GoBGP speaker, and gRPC API server in one Linux process.
+
+```mermaid
+flowchart TD
+  entry["daemon/cmd/mwan-daemon"] --> rt["daemon/internal/runtime"]
+  rt --> store["wanstate.Store"]
+  rt --> ctrl["controller.Controller.runLoop"]
+  rt --> pub["wanconfig publisher (sysrepo)"]
+  rt --> bgp["Embedded GoBGP speaker"]
+  rt --> api["api.Server (gRPC Unix + TCP)"]
+  ctrl --> store
+  ctrl -->|"OnForwardingStatus"| api
+  api -->|"ReconcileForwarding"| bgp
+  store --> pub
+  store --> api
+```
+
+1. `daemon/cmd/mwan-daemon` parses subcommand flags (`run`, `link-setup`, `version`) and delegates long-running execution to `daemon/internal/runtime`.
+2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
+3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module.
+4. `daemon/internal/runtime` constructs the `controller.Controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory.
+5. `daemon/internal/runtime` starts the optional `wanconfig` sysrepo publisher when `[wanconfig] publish = true` is set, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
+6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. The speaker peers with internal routers and waits for forwarding readiness before advertising default routes.
+7. `daemon/internal/runtime` starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener, serving live snapshots from `wanstate.Store` and forwarding status from the controller.
+8. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
+
+## Forwarding readiness and internal BGP gating
+
+Per-family forwarding readiness stays in process inside `mwan-daemon` through `daemon/internal/forwarding`.
+
+`forwarding.FamilyStatus` pairs an IPv4 `forwarding.Status` and an IPv6 `forwarding.Status`. Each family has one of three states:
+
+- `forwarding.StatusUnknown`: Startup checks or initial dataplane application have not produced a definitive result for that family.
+- `forwarding.StatusUp`: Dataplane rules, firewall policy, internal link state, and external provider health checks succeeded for that family.
+- `forwarding.StatusDown`: A required dataplane, firewall, internal link, or external provider health check failed for that family.
+
+After each reconciliation pass, `controller.Controller` computes the new `forwarding.FamilyStatus` and invokes `OnForwardingStatus`. That callback calls `api.Server.UpdateForwardingStatus`, which caches the latest status and calls `bgp.Speaker.ReconcileForwarding` unless an operator manually withdrew routes through `WithdrawRoutes`.
+
+When the GoBGP speaker starts with readiness gating enabled, it skips `StartBgp` and `AddPeer` while both families are `StatusUnknown`. Once a family transitions to `StatusUp` or `StatusDown`, the speaker starts GoBGP, populates the routing table for ready families before adding peers so announced prefixes precede the End-of-RIB marker, and withdraws prefixes when a family transitions to `StatusDown`.
+
+## gRPC boundary between daemon and CLI
+
+`mwan-cli` contains zero Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).
+
+The `mwan.v1.MwanDaemon` service in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs:
+
+| RPC | Purpose |
+| --- | --- |
+| `GetStatus` | Returns gateway role, dataplane mode, forwarding state, external provider status, BGP status, and health summary. |
+| `GetForwardingStatus` | Returns current IPv4 and IPv6 `ForwardingState` values (`UNKNOWN`, `UP`, `DOWN`). |
+| `GetHealth` | Returns per-family health booleans, external provider link and reachability states, failed systemd units, and BGP summary. |
+| `GetBGPStatus` | Returns announcement state per address family and per-peer session status. |
+| `AnnounceRoutes` | Clears manual withdrawal and resumes BGP default route announcements when forwarding readiness allows. |
+| `WithdrawRoutes` | Withdraws BGP default routes and records manual withdrawal state. |
+| `GetOVSRules` | Returns OVS bridge configuration and per-rule packet and hardware offload counters. |
+| `Ping` | Runs a ping probe from the gateway host, optionally bound to one interface. |
+| `GetConfigState` | Returns the configuration hash, last change timestamp, and per-file SHA-256 manifest. |
+| `GetSystemInfo` | Returns hostname, uptime, load average, memory usage, and disk usage. |
+| `WatchEvents` | Streams `ConfigChangedEvent` and `HealthTransitionEvent` messages from the daemon. |
+
+## OVS module execution pipeline
+
+When `/etc/mwan/network.json` configures an OVS dataplane, `controller/roles.go` selects the OVS module sequence through `ModulesForOVS`. That sequence keeps host service modules (`links`, `autoconfiguration`, `addresses`, `resolver`, `health`, `firewall`, `bgp_sessions`), omits Linux-kernel-only steering modules (`npt`, `wan.routes`, `steering`), and inserts the `ovs` module immediately after `health`.
+
+```mermaid
+flowchart LR
+  roles["controller/roles.go (ModulesForOVS)"] --> health["health module"]
+  health --> ovsmod["controller/modules/ovs"]
+  ovsmod -->|"OVSDB transactions"| ovsdb["ovsdb-server"]
+  ovsmod -->|"OpenFlow 1.5 atomic bundles"| vswitchd["ovs-vswitchd"]
+  vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/ovsreport"]
+  report --> rpc["api.Server.GetOVSRules"]
+```
+
+1. `daemon/internal/controller/modules/ovs` loads OVS configuration from the network document, clones the config, and binds dynamic DHCP lease values and current external provider health verdicts from `wanstate.Store`.
+2. A dedicated background worker serializes bridge and flow reconciliation requests so slow switch operations do not block the main controller loop.
+3. The OVS module reconciles bridges, ports, tunnel parameters, and BFD settings against `ovsdb-server` and waits for `ovs-vswitchd` to assign OpenFlow port numbers (`ofport`).
+4. Once port numbers are confirmed, `daemon/internal/controller/modules/ovs/openflow.go` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
+5. For live status inspection, `daemon/internal/ovsreport` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `api.Server.GetOVSRules` and `mwan-cli ovs-rules`.

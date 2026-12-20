@@ -48,7 +48,7 @@ Include interface gateway shorthand under the corresponding default prefix, `0.0
 
 Preserve owner defaults. An absent owner becomes networkd when link-files is configured and external otherwise. Resolve connection identity from explicit connection-id, then provider name, then interface name.
 
-Provider defaults exist only for configured translation families. DHCP or an IP container alone must not create an entry. Use the configured provider table. Derive the IPv4 internal destination from internal-net-v4 and the IPv6 internal destination from opnsense-edge-v6 with prefix length 128. Use internal-iface for both.
+Provider defaults exist only for configured translation families. DHCP or an IP container alone must not create an entry. Use the configured provider table. Derive the IPv4 internal destination from internal-net-v4 and the IPv6 internal destination from the internal peer IPv6 edge address with prefix length 128. Use internal-iface for both.
 
 Keep learned provider gateways and installed provider-default metric behavior outside this projection. Interface gateway shorthand and route-metric affect main-table configured routes. Preserve explicit provider table uint32 checks and invalid internal-destination diagnostics. Retain the error format `wan %s: table-id %d is outside 0 to %d`.
 

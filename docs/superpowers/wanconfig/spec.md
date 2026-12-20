@@ -35,7 +35,7 @@ leaving a given provider without logging in.
 The model is defined once in [model.md](model.md). Everything below is
 expressed in its terms.
 
-OPNsense at `router.home.goodkind.io` sits behind the gateway and is not
+The internal router at `router.home.goodkind.io` sits behind the gateway and is not
 modified by any part of this work.
 
 ## Decisions that bind every piece

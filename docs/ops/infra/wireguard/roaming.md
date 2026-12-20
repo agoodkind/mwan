@@ -36,35 +36,35 @@ the peer's new prefix while the other path remains healthy. WireGuard continues
 to use the last authenticated source until later traffic teaches it another
 endpoint.
 
-## The suburban and OPNsense case
+## The suburban and internal router case
 
-The suburban hypervisor reaches the OPNsense WireGuard listener through
+The suburban hypervisor reaches the internal router WireGuard listener through
 `home.goodkind.io:51820`. Public DNS can return either the AT&T address or the
-Webpass address, and the MWAN gateway forwards both addresses to OPNsense.
+Webpass address, and the MWAN gateway forwards both addresses to the internal router.
 
 When suburban starts the exchange, the path remains consistent:
 
 1. Suburban resolves the name to the AT&T address and sends from its current
    Comcast address.
 2. MWAN records AT&T as the ingress provider and forwards the packet to
-   OPNsense.
-3. OPNsense replies through the recorded provider.
-4. Suburban authenticates the reply and keeps the AT&T address as the OPNsense
+   the internal router.
+3. The internal router replies through the recorded provider.
+4. Suburban authenticates the reply and keeps the AT&T address as the internal router
    endpoint.
 
 Without the WireGuard pin, three later events can create a separate path:
 
-- An OPNsense rekey could start a new connection that generic steering assigned
+- An internal router rekey could start a new connection that generic steering assigned
   to Webpass. Suburban then learned the Webpass address from the authenticated
   packet.
-- A Comcast prefix change gave suburban a new source address. OPNsense learned
+- A Comcast prefix change gave suburban a new source address. The internal router learned
   that address, while stale provider or firewall state could still affect the
   reverse path.
 - An MWAN restart or connection-tracking flush removed the provider choice for
   existing traffic. The next new connection could select a different provider
   and move suburban's learned endpoint again.
 
-The current MWAN policy pins OPNsense-initiated WireGuard control traffic to the
+The current MWAN policy pins internal-router-initiated WireGuard control traffic to the
 configured provider. Its fixed port match survives suburban address changes,
 and generic steering does not replace the selected provider. Inbound traffic
 still keeps the provider on which it arrived, so DNS failover retains symmetric

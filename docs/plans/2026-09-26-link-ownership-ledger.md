@@ -62,7 +62,7 @@ virtio interfaces. IPv6 transfer and complete downstream acceptance remain.
 | MWAN-516 | 516-model; 516-state | [MWAN PR #51](https://github.com/agoodkind/mwan/pull/51) merged standalone identity as `959fbd3a65955e8156f2ea6c9bf2c90febef762c`. [MWAN PR #55](https://github.com/agoodkind/mwan/pull/55) merged shared interface intent as `2c6df538fbb1174a9189f3098d6ac458256857f4`. [MWAN PR #84](https://github.com/agoodkind/mwan/pull/84) merged state publication as `b601ab8a5f4f44d09b949ab6132c4287ef9dbbef`. The shared model and state publication passed testbed and production checkpoints. |
 | MWAN-397 | 397-links | [MWAN PR #86](https://github.com/agoodkind/mwan/pull/86) merged as `446e76fe590e5dc9bbbcfe6fd875a8752f4e404c`. Configs PRs #548 and #549 passed testbed and production deployment with downstream packets, balancing, failover, and recovery. Tack records Done. |
 | MWAN-523 | 523-observation | [MWAN PR #60](https://github.com/agoodkind/mwan/pull/60) merged the observer foundation as `13183ea9d6264beac7b85bfd4e7946b15f7da601`. Configs PRs #533 and #535 passed its first testbed and production checkpoints. MWAN PRs #66, #71, #73, #75, #77, and #79 verified route identity, bridge rebinding, router advertisement lifetimes, index reuse, daemon packet recovery, and duplicate-address failure in privileged kernel tests. PR #81 repaired snapshot replay overflow. Configs PRs #544 and #545 passed final testbed and production acceptance. |
-| MWAN-530 | Restart handover | [MWAN PR #64](https://github.com/agoodkind/mwan/pull/64) merged forwarding readiness as `798ee6a8dcb57ef91e7d9656e8a368f3f4bd4412`. OPNsense selected the backup during controlled testbed and production reboots, then restored the primary while downstream replies continued. Tack records Done. |
+| MWAN-530 | Restart handover | [MWAN PR #64](https://github.com/agoodkind/mwan/pull/64) merged forwarding readiness as `798ee6a8dcb57ef91e7d9656e8a368f3f4bd4412`. internal router selected the backup during controlled testbed and production reboots, then restored the primary while downstream replies continued. Tack records Done. |
 | MWAN-398 | 398-static; 398-mapped-addresses; 398-dhcpv4 | MWAN PRs #89, #91, and #95 through #99 merged static, mapped/NPT, and DHCPv4 ownership code. The combined release passed testbed and production deployment. Live providers remain under networkd, so owned acquisition and transfer acceptance remain. Tack records In Progress. |
 | MWAN-227 | 227-delegation | Client code merged; live acceptance pending. |
 | MWAN-517 | 517-autoconfiguration; 517-dhcpv6 | DHCPv6 code and inactive release passed testbed and production deployment. Live ownership acceptance remains. Tack records In Progress. |
@@ -139,7 +139,7 @@ only link-local IPv6, no IPv6 default, and no IPv6 steering eligibility.
 All five providers reported healthy. Networkd, nftables, and the interface
 manager were active.
 
-Clients 225 and 226 generated traffic through OPNsense with one network
+Clients 225 and 226 generated traffic through internal router with one network
 interface each and no OOB route. Six baseline HTTPS requests passed before
 deployment and six more passed after reboot. The controlled fault lowered
 only simulator uplinks `veth900i1` and `veth901i1` at about 23:06 PDT. Verified
@@ -386,7 +386,7 @@ seconds for IPv4 and 46.054 seconds for IPv6. Earlier configuration work
 produced an 8 to 9 second interruption in both families and one isolated
 IPv6 timeout. These are measured gaps between replies, not exact link-down
 times. Both families returned HTTP 200 from the LXC after deployment.
-OPNsense VM 101 separately completed source-bound IPv4 and IPv6 HTTPS through
+internal router VM 101 separately completed source-bound IPv4 and IPv6 HTTPS through
 its MWAN transit addresses.
 
 Twenty fresh external address observations per family from LXC 102 succeeded.
@@ -529,7 +529,7 @@ When both primary uplinks were lowered and marked unhealthy, 20 fresh IPv4
 requests used Monkeybrains and Astound; 20 fresh IPv6 requests used
 Monkeybrains. Both links and all health states recovered.
 
-A controlled VM 213 reboot exposed two failover defects. OPNsense kept the
+A controlled VM 213 reboot exposed two failover defects. internal router kept the
 disconnected primary IPv4 route marked stale and best while its Graceful
 Restart timer counted down, despite an available backup route. After backup
 selection, the primary announced defaults before its provider forwarding was
@@ -543,9 +543,9 @@ deployments passed from clean merged Configs main. The apply recap reported
 227 successful tasks, 18 changes, zero unreachable hosts, and zero failures.
 The installed MWAN release remained `0ed736e`.
 
-On the next controlled reboot, OPNsense selected the backup IPv4 route by
+On the next controlled reboot, internal router selected the backup IPv4 route by
 Unix time `1790563328`, without retaining a stale primary path. Client 225
-continued to receive IPv4 and IPv6 replies during that handoff. OPNsense
+continued to receive IPv4 and IPv6 replies during that handoff. internal router
 selected the returned primary route by `1790563362`; the client then had
 24.542 seconds between IPv4 replies and 23.525 seconds between IPv6 replies.
 These are measured reply gaps, not exact link-down durations. The remaining
@@ -575,7 +575,7 @@ with 227 successful tasks, 21 changes, and no failures. Trace
 commit `798ee6a`.
 
 Client 225 sent one-second IPv4 and IPv6 probes during deployment. The
-network reload produced 6.165 and 6.118 second reply intervals. OPNsense
+network reload produced 6.165 and 6.118 second reply intervals. internal router
 selected backup-only defaults during the reboot, then restored the primary.
 The probes continued to return replies during both route transitions.
 Fifty fresh IPv4 HTTPS requests all succeeded; simulator captures counted
@@ -596,7 +596,7 @@ testbed providers reported healthy. Both downstream guests completed IPv4
 and IPv6 HTTPS requests. During the simulator repair, the client probes
 recorded no reply interval above 2.1 seconds.
 
-After a final controlled testbed reboot, OPNsense selected backup-only IPv4
+After a final controlled testbed reboot, internal router selected backup-only IPv4
 and IPv6 defaults, then restored the primary. Client 225 returned 387 IPv4 replies
 with a maximum 1.012 second interval. It returned 386 IPv6 replies with
 one missed packet and a maximum 2.057 second interval. The probes covered
@@ -620,9 +620,9 @@ sessions report that the primary does not advertise Graceful Restart. The
 observed gaps are consistent with stale-route retention during this
 transition, but no route sample was captured during those gaps.
 
-A second controlled production reboot tested the new session. OPNsense
+A second controlled production reboot tested the new session. internal router
 selected backup-only defaults and then restored the primary. The proxy
-guest, which routes both families through OPNsense, returned 600 consecutive
+guest, which routes both families through internal router, returned 600 consecutive
 IPv4 replies and 600 consecutive IPv6 replies with no interval above
 2.1 seconds. Both-family HTTPS passed afterward. Twenty fresh IPv4 HTTPS
 requests used Webpass 13 times and AT&T seven times. Twenty IPv6 requests
@@ -671,7 +671,7 @@ successful tasks, 21 changes, no unreachable hosts, and no failures. Trace
 MWAN commit `79d166e` and an active
 `mwan-ifmgr@wan` service. Networkd retained interface ownership.
 
-Client 225 has one downstream interface through OPNsense. Its existing probe
+Client 225 has one downstream interface through internal router. Its existing probe
 service recorded 830 successful IPv4 samples and 830 successful IPv6 samples
 during deployment, with no failed samples. The largest intervals between
 successful replies were 2.127 seconds for IPv4 and 2.126 seconds for IPv6.
@@ -885,7 +885,7 @@ Downstream UniFi LXC 102 received 900 of 900 IPv4 and 900 of 900 IPv6
 replies across the deployment and reboot. The largest intervals between
 successful replies were 1.030 and 1.004 seconds. UniFi LXC 102 received
 another 900 of 900 replies per family in an overlapping probe. Its largest
-intervals were 1.310 and 1.335 seconds. During reboot, OPNsense selected backup
+intervals were 1.310 and 1.335 seconds. During reboot, internal router selected backup
 `10.250.250.4`, then restored primary `10.250.250.3`. Twenty fresh requests
 per family succeeded from the downstream guest. IPv4 selected external
 addresses `104.57.226.193` nine times and `136.25.91.242` eleven times.
@@ -1042,7 +1042,7 @@ The network configuration and networkd provider files remained unchanged.
 This deployment transferred no live interface ownership.
 
 Downstream client 225 received 1,221 of 1,221 IPv4 and 1,221 of 1,221 IPv6
-replies during the deployment and reboot. Its default routes selected OPNsense
+replies during the deployment and reboot. Its default routes selected internal router
 for both families. Twenty fresh IPv6 connections used Webpass eight times and
 AT&T 12 times, measured by provider-interface SYN captures. IPv4 captures
 also showed new client connections on both providers. Client HTTP requests
@@ -1051,7 +1051,7 @@ returned success in both families before the request burst triggered
 a mismatched certificate or connection failure; `ifconfig.co` succeeded over
 IPv6. These endpoint results do not indicate a gateway forwarding failure.
 
-OPNsense initially preferred the primary BGP defaults and had the backup
+internal router initially preferred the primary BGP defaults and had the backup
 routes available. A controlled stop of `mwan-agent` selected the backup
 `10.240.240.4` and `3d06:bad:b01:201::4`. Starting the agent restored the
 primary `10.240.240.3` and `3d06:bad:b01:201::3`. Client 225 received 120
@@ -1085,7 +1085,7 @@ Downstream UniFi LXC 102 received 1,125 of 1,126 IPv4 and 1,126 of 1,126
 IPv6 replies across deployment and reboot. IPv4 missed sequence 764 during
 the change to the backup path; successful replies were 2.026 seconds apart.
 The reply TTL changed from 49 to 45 for IPv4 and from 55 to 45 for IPv6
-during the backup interval. OPNsense subsequently installed the primary
+during the backup interval. internal router subsequently installed the primary
 defaults through `10.250.250.3` and `3d06:bad:b01:fe::3`. Twenty fresh
 downstream HTTP connections per family all succeeded. IPv4 selected Webpass
 12 times and AT&T eight times; IPv6 selected Webpass 12 times and AT&T eight
@@ -1174,11 +1174,11 @@ and zero unreachable hosts or failures. The same checkout then ran the apply.
 It completed with 229 successful tasks, 24 changes, and zero unreachable hosts
 or failures. The asynchronous interface-manager restart and reconnect passed.
 
-Trace `20260928-213013-deploy-973524` recorded reboot and OPNsense-originated
+Trace `20260928-213013-deploy-973524` recorded reboot and internal router-originated
 IPv4 and IPv6 HTTPS egress through the MWAN next hop. VM 213 reported release
 commit `4b8a219e`, and `mwan-ifmgr@wan` was active. Downstream
 clients 225 and 226 each had one network interface and default routes through
-OPNsense. Each client received three of three IPv4 and three of three IPv6
+internal router. Each client received three of three IPv4 and three of three IPv6
 ICMP replies after deployment. This sample did not measure interruption across
 the reboot. Client 225 then completed ten of ten fresh IPv4 and six of six
 fresh IPv6 HTTPS connections. An IPv4 SYN capture recorded three connections
@@ -1304,7 +1304,7 @@ replies during the production apply and reboot. IPv6 missed sequences 698,
 successful IPv6 replies was 3.065 seconds; the IPv4 maximum was 1.261
 seconds. Reply TTL changed to 45 during the service restart and again during
 the reboot, matching the backup-path TTL observed in the earlier controlled
-failover test. This run did not sample OPNsense's selected route during
+failover test. This run did not sample internal router's selected route during
 either interval. Testbed and production rendered every provider as
 networkd-owned. The new kernel policy and DHCPv4 ownership paths did not
 transfer a live interface. MWAN-398, MWAN-517, MWAN-521, MWAN-522, and
@@ -1368,7 +1368,7 @@ replies across the production apply and reboot. IPv6 missed sequence 483
 at the interface-manager restart. The largest intervals between successful
 replies were 1.006 seconds for IPv4 and 2.011 seconds for IPv6. Reply TTL
 changed to 45 during the service restart and again during the reboot.
-This run did not sample OPNsense's selected route during either interval,
+This run did not sample internal router's selected route during either interval,
 so TTL changes alone do not prove which next hop forwarded the packets.
 No live provider changed owner. MWAN-517 remains In Progress for IA_NA and
 ownership acceptance. MWAN-227 must establish the shared DHCPv6 client first.
@@ -1395,7 +1395,7 @@ received 900 of 900 IPv4 and 900 of 900 IPv6 replies during the deploy.
 An overlapping probe received 600 of 600 replies per family. Clients 225
 and 226 returned HTTP 200 in both families. Twenty fresh IPv4 and 50 fresh
 IPv6 HTTPS requests returned 200. Gateway captures recorded new client
-connections on both Webpass and AT&T in both families. OPNsense reported
+connections on both Webpass and AT&T in both families. internal router reported
 established primary and failover BGP peers for IPv4 and IPv6.
 
 [Configs PR #564](https://github.com/agoodkind/configs/pull/564) merged the
@@ -1411,11 +1411,11 @@ LXC 102 received 899 of 900 IPv4 and 899 of 900 IPv6 replies. Both families
 missed sequence 288 during the apply before the VM reboot. LXC 102 returned
 HTTP 200 in both families. Twenty fresh IPv4 and 50 fresh IPv6 HTTPS
 requests returned 200. Gateway captures recorded new client connections
-on both Webpass and AT&T in both families. OPNsense reported established
+on both Webpass and AT&T in both families. internal router reported established
 primary and failover BGP peers and selected the primary VM for both default
 routes after reboot.
 
-The production probes did not record OPNsense's selected route during the
+The production probes did not record internal router's selected route during the
 missed reply. Packet continuity and the later route read do not establish
 which next hop forwarded traffic at that instant. This release did not
 transfer DHCPv6 or interface ownership from networkd. MWAN-227 remains Todo
@@ -1442,9 +1442,9 @@ reboot. VM 213 reported clean
 `d442ba1`. Client 225 completed 20 of 20 IPv4 and 50 of 50 IPv6 HTTPS
 requests, and client 226 returned HTTP 200 in both families. Gateway captures
 showed new client connections on Webpass and AT&T in both families. A separate
-primary VM reboot made OPNsense select the failover default route in both
+primary VM reboot made internal router select the failover default route in both
 families; client 225 received 300 of 300 replies per family at 200 ms intervals.
-OPNsense selected the primary again after recovery. Client 225 received five
+internal router selected the primary again after recovery. Client 225 received five
 of five replies from the Monkeybrains IA_NA address after reboot.
 
 [Configs PR #566](https://github.com/agoodkind/configs/pull/566) merged the
@@ -1455,7 +1455,7 @@ reboot. VM 113 reported clean `d442ba1`; its interface
 manager, agent, and RESTCONF services were active. Downstream LXC 102 received
 900 of 900 IPv4 and 900 of 900 IPv6 replies across the deploy and reboot.
 Twenty IPv4 and 50 IPv6 HTTPS requests returned HTTP 200. Captures showed new
-client connections on Webpass and AT&T in both families. OPNsense selected the
+client connections on Webpass and AT&T in both families. internal router selected the
 failover default routes during the VM reboot and selected the primary again
 after recovery. The one-second probes observed no interruption; they did not
 measure exact route withdrawal or recovery time.
@@ -1547,7 +1547,7 @@ Clients 225 and 226 each completed 20 fresh IPv4 and 20 fresh IPv6 HTTPS
 requests. All 80 requests returned HTTP 200. Gateway captures matched transit
 and provider SYNs by destination and TCP sequence. IPv4 selected Webpass 16
 times and AT&T 24 times. IPv6 selected Webpass 21 times and AT&T 19 times.
-IPv4 client attribution uses the controlled request interval because OPNsense
+IPv4 client attribution uses the controlled request interval because internal router
 rewrites client addresses and ports. The capture ended at its configured
 timeout after the request commands completed successfully.
 
@@ -1559,7 +1559,7 @@ and 2.456 seconds for IPv6, both before deployment at 03:28:31 through
 03:28:33 UTC. One-second probes do not
 establish the exact interruption duration.
 
-OPNsense selected backup `10.240.240.4` and `3d06:bad:b01:201::4` during
+internal router selected backup `10.240.240.4` and `3d06:bad:b01:201::4` during
 the interface-manager restart and again during reboot. It restored primary
 `10.240.240.3` and `3d06:bad:b01:201::3` after both events. Restart selections
 changed within 03:41:50.179 through 03:41:50.636 UTC and returned within
@@ -2090,13 +2090,13 @@ unit reload and became active. An isolated real-systemd reproduction confirmed
 the dependency cycle: the daemon waited for a reload job that systemd ordered
 after the daemon's readiness notification.
 
-OPNsense selected the backup in both families during restart and restored
+internal router selected the backup in both families during restart and restored
 the primary afterward. The before and after batteries each passed 80 downstream
 HTTPS requests, observed both providers in both families, and recorded zero
 kernel capture drops. The four continuous downstream probe streams received
 7,199 of 7,200 replies in total. Client 226's IPv4 stream missed one reply;
 the other three streams received all 1,800 replies. The missed sequence
-preceded daemon restart. OPNsense used the backup for 116 seconds in both families.
+preceded daemon restart. internal router used the backup for 116 seconds in both families.
 
 MWAN PR #136 merged the direct networkd manager reload as
 `6d3945abccc7c70bf5ca0c2ea4b8e57e0ca9fb2c`. Independent review ran the real

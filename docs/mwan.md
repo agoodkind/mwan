@@ -1,33 +1,33 @@
 # MWAN
 
 MWAN is Linux gateway software that configures interfaces, addresses, routes,
-firewall policy, NAT44, NPTv6, WAN health, and provider selection. OPNsense
-remains the LAN firewall.
+firewall policy, NAT44, NPTv6, WAN health, and provider selection. An internal
+router remains the LAN firewall.
 
-This overview explains how the gateway manages provider paths and exposes
-local status and control.
+This overview explains how the gateway manages external provider paths and
+exposes local status and control.
 
 ## Why it was built
 
-OPNsense gateway groups require explicit gateway choices in firewall rules
-that otherwise use the default route. Small rule or group changes can then
-interrupt internet access. Gateway group failures in this deployment were
-also difficult to diagnose.
+Multi-WAN gateway groups on a LAN firewall require explicit gateway choices in
+firewall rules that otherwise use the default route. Small rule or group
+changes can then interrupt internet access. Gateway group failures were also
+difficult to diagnose.
 
-MWAN moves provider selection to Linux. OPNsense keeps its ordinary firewall
-rules. MWAN uses Linux networking interfaces and nftables to manage provider
-paths.
+MWAN moves external provider selection to Linux. The internal router keeps its
+ordinary single-WAN firewall rules. MWAN uses Linux networking interfaces,
+nftables, or Open vSwitch to manage external provider paths.
 
 ## How it works today
 
-The gateway can use multiple providers. These ISP labels are examples.
+The gateway can use multiple external providers. These ISP labels are examples.
 
 ```mermaid
 flowchart LR
-  isp1[ISP-1] --> gateway[Linux gateway running mwan]
+  isp1[ISP-1] --> gateway[Linux gateway running mwan-daemon]
   isp2[ISP-2] --> gateway
   isp3[ISP-3] --> gateway
-  gateway --> router[OPNsense]
+  gateway --> router[Internal router]
   router --> lan[LAN]
 ```
 
@@ -67,8 +67,8 @@ connections in the first available preference tier only when health, routing,
 and translation are ready for that family. IPv4 failure does not disable a
 working IPv6 path, or vice versa.
 
-OPNsense can mark a packet with a Differentiated Services Code Point (DSCP)
-to request a specific provider. MWAN maps that value to a routing table. A
+An internal peer can mark a packet with a Differentiated Services Code Point (DSCP)
+to request a specific external provider. MWAN maps that value to a routing table. A
 connection keeps its provider choice.
 
 ## Firewall and translation

@@ -80,7 +80,7 @@ and [address construction](https://github.com/agoodkind/mwan/blob/03dd43a3920684
 [PLAN CORRECTED September 27; implementation pending] The original plan separated IA_NA,
 DHCPv6 interface addresses, from delegated prefixes. Existing NPT code
 classifies every other global IPv6 `/128` as an inbound forwarding address
-and translates its destination to the OPNsense edge. That rule can redirect
+and translates its destination to the internal router edge. That rule can redirect
 traffic intended for a new local assignment. Contract review must distinguish
 local assignments from intentional forwarding addresses. Real inbound packet
 tests must cover both without removing existing forwarding behavior.
@@ -181,8 +181,8 @@ consistent with completed MWAN-333.
 
 | Observation | Result |
 | --- | --- |
-| Production downstream `debianct` | Three IPv6 probes to `2606:4700:4700::1111` succeeded. The guest had one active network interface and its default via OPNsense. |
-| Testbed downstream guest 224 | Three IPv6 probes to that target succeeded. Its default used OPNsense. |
+| Production internal guest `debianct` | Three IPv6 probes to `2606:4700:4700::1111` succeeded. The guest had one active network interface and its default via the internal router. |
+| Testbed internal guest 224 | Three IPv6 probes to that target succeeded. Its default used the internal router. |
 | Test clients 225 and 226 | Both were running. Client 225 had downstream IPv4 and IPv6 configuration; direct SSH attempts timed out. |
 | Simulators | LXCs 900 through 904 were running, including Astound 903. |
 | Production AT&T | Authentication and VLAN setup services were active. |

@@ -1,14 +1,22 @@
 # Engineering standards for mwan
 
-This repository contains two Go modules: `gateway/` (`goodkind.io/mwan/gateway`) for `mwan` and `provider/` (`goodkind.io/mwan/provider`) for its OpenTofu provider. [opnsensectl](https://github.com/agoodkind/opnsensectl) provides separate OPNsense tooling, including its guest daemon. Read [README.md](README.md) for command usage, build commands, and test commands.
+This repository contains five Go modules:
+
+- `proto/` (`goodkind.io/mwan/proto`): Protobuf schema and generated gRPC bindings for the `MwanDaemon` service.
+- `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
+- `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary.
+- `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary and gateway runtime packages.
+- `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for `mwan`.
+
+Read [README.md](README.md) for binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
 
 ## Configure gateway and dataplane behavior
 
-Each `mwan` subcommand composes shared packages in [gateway/internal](gateway/internal) rather than reimplementing configuration loading, notifications, logging, BGP sessions, tracing, or WAN state.
+Compose shared packages inside [daemon/internal](daemon/internal) (`controller`, `api`, `forwarding`, `runtime`, `boot`, `checks`, `bgp`, `config`, `wanconfig`, `wanstate`, `notify`, and `tracing`) rather than reimplementing configuration loading, notifications, logging, BGP sessions, tracing, or WAN state. Keep `mwan-cli` in [cli/](cli) pure Go with zero cgo dependencies, communicating with `mwan-daemon` only through `proto/mwan/v1`.
 
-Drive gateway behavior from a YANG-validated network document (`/etc/mwan/network.json`), which validates against [goodkind-mwan-steering.yang](gateway/yangpub/schema/goodkind-mwan-steering.yang). Do not hardcode routing rules, interface roles, or single-router topology assumptions in Go code. Support runtime reload of that network document, and keep both OVS and non-OVS Linux kernel dataplane gateways working.
+Drive gateway behavior from a YANG-validated network document (`/etc/mwan/network.json`), which validates against [goodkind-mwan-steering.yang](daemon/yangpub/schema/goodkind-mwan-steering.yang). Do not hardcode routing rules, interface roles, or single-router topology assumptions in Go code. Use plain `internal` peers and `external` providers in code, comments, and documentation. Support runtime reload of that network document, and keep both OVS and non-OVS Linux kernel dataplane gateways working.
 
-Load application settings through [gateway/internal/config](gateway/internal/config), which currently reads one TOML file and overlays only `SMTP2GO_API_KEY` from environment variables (with `MWAN_CONFIG` selecting its file path). That environment overlay may change if email notifications move to an external subsystem. Do not read configuration environment variables directly inside individual subcommands. Reject missing required fields at load time rather than substituting default values that fail on real hosts. Read addresses, paths, timeouts, mail addresses, and hostnames from configuration instead of hardcoding them.
+Load application settings through [daemon/internal/config](daemon/internal/config), which reads one TOML file (including the `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` tables) and overlays only `SMTP2GO_API_KEY` from environment variables (with `MWAN_CONFIG` selecting its file path). That environment overlay may change if email notifications move to an external subsystem. Do not read configuration environment variables directly inside individual commands or subsystems. Reject missing required fields at load time rather than substituting default values that fail on real hosts. Read addresses, paths, timeouts, mail addresses, and hostnames from configuration instead of hardcoding them.
 
 ## Write clean, current Go code
 
@@ -24,7 +32,7 @@ Write comments only when they explain intent, invariants, or constraints. Do not
 
 ## Keep builds, Docker, CI, and Make simple
 
-Invoke gateway builds, quality checks, and tests through `make -C gateway <target>` instead of running `docker compose` commands directly. On macOS (Darwin), Make targets start a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
+Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, and `make -C provider ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
 
 Keep Dockerfiles, Compose files, and CI workflows declarative rather than scripting build or test logic inside them. Keep Makefiles clean and limited to short entry points, and avoid shell-script wrappers or long inline `sh -c` commands.
 
@@ -34,6 +42,6 @@ Lints and quality checks always supersede any implementation plan. Fix every lin
 
 Put all test assertions inside Go tests rather than in GitHub Actions workflow files. Write tests that verify real contracts and failure modes that motivated each change. Do not add compile-only tests, log-only tests, tests that assert implementation trivia, or tests that encode the history of a removed legacy format.
 
-Keep unit tests fast by using mocks, fake time, and short test-specific timeouts. Give every subprocess and blocking wait an explicit deadline and cleanup routine. Keep real integration suites (`test-netns`, `test-firewall`, `test-protocol-namespace`, and `test-systemd`) for kernel and packet behavior that mocks cannot verify, and run tests fresh on every explicit test invocation.
+Keep unit tests fast by using mocks, fake time, and short test-specific timeouts. Give every subprocess and blocking wait an explicit deadline and cleanup routine. Keep real integration suites (`make -C daemon test-netns`, `make -C daemon test-firewall`, `make -C daemon test-protocol-namespace`, and `make -C daemon test-systemd`) for kernel and packet behavior that mocks cannot verify, and run tests fresh on every explicit test invocation.
 
 Run the relevant build, lint, and test gates and verify every referenced file, symbol, commit, and behavior directly before reporting work complete. In the final report, state what changed, which verification gates ran, why any gate could not run, and what residual risk remains.

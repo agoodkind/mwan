@@ -25,11 +25,11 @@ are Done in Tack. MWAN-341 remains In Progress until its ledger merges.
 | First deployed egress gate | The host probe passed, but it did not test testbed MWAN translation. |
 | Corrected gate deploy | Configs `b53bcb7` check mode reported `ok=175 failed=0`. The live deploy reported `ok=223 failed=0`. The reboot, egress, and mapped-address verdict codes were all zero. |
 | Corrected gate probes | The released `ff82fbc` command passed with `ipv6=yes ipv4=yes` before and after reboot. An incorrect expected IPv4 next hop returned `ipv6=yes ipv4=no` and a nonzero exit. |
-| Broken IPv4 translation | A temporary rule translated only OPNsense source `10.240.240.2` traffic to `1.1.1.1` into `192.0.2.1`. The gate returned `ipv6=yes ipv4=no` and a nonzero exit. The rule was removed, its cleanup timer was stopped, and the gate returned `ipv6=yes ipv4=yes`. |
+| Broken IPv4 translation | A temporary rule translated only internal router source `10.240.240.2` traffic to `1.1.1.1` into `192.0.2.1`. The gate returned `ipv6=yes ipv4=no` and a nonzero exit. The rule was removed, its cleanup timer was stopped, and the gate returned `ipv6=yes ipv4=yes`. |
 | Firewall after reboot | `mwan-ifmgr@wan` was active, `nftables.service` was masked, and `inspect-firewall` matched the intended rules to the kernel. |
 | Fresh flows after the corrected deploy | Thirty-two IPv4 and thirty-two IPv6 HTTPS connections succeeded from downstream guest 225. Each family selected Webpass 18 times and AT&T 14 times in ISP bridge captures. All four captures reported zero dropped packets. |
 | HTTPS gate release | MWAN PR #47 merged as `f61a4d7`. The testbed check run on Configs `3394d5ec` reported `ok=175 failed=0`; its live deploy reported `ok=223 failed=0`. Trace `20260927-044213-deploy-44032` returned zero for reboot, egress, and owned addresses. A fresh gate check returned `ipv6=yes ipv4=yes`. |
-| HTTPS gate fault | A timed, temporary nftables rule changed only OPNsense source `10.240.240.2` traffic to `1.1.1.1` into source `192.0.2.1`. The HTTPS gate returned `ipv6=yes ipv4=no` and exit 1. After removal and timer stop, it returned `ipv6=yes ipv4=yes`; the temporary table was absent. |
+| HTTPS gate fault | A timed, temporary nftables rule changed only internal router source `10.240.240.2` traffic to `1.1.1.1` into source `192.0.2.1`. The HTTPS gate returned `ipv6=yes ipv4=no` and exit 1. After removal and timer stop, it returned `ipv6=yes ipv4=yes`; the temporary table was absent. |
 | HTTPS release load balancing | Guest 225 completed 32 IPv4 and 32 IPv6 HTTPS requests. ISP captures counted Webpass 17 and AT&T 15 IPv4 connection starts, and Webpass 18 and AT&T 14 IPv6 starts. |
 | Restart handler correction | Configs PR #526 merged as `b612d1c8`. A testbed config newline forced the handler. Check mode reported `ok=174 failed=0`; the live play reported `ok=227 failed=0`. Ansible recorded the asynchronous restart, reconnect, and completed job. Trace `20260927-052653-deploy-480650` returned zero for reboot, egress, and owned addresses. A fresh gate check and guest 225 passed IPv4 and IPv6 after reboot. |
 | Final-release balancing | Guest 225 completed 100 tagged, fresh HTTP connections per family to unpinned destinations. Every request received a reply. The ISP captures account for each request index exactly once: Webpass/AT&T selected 55/45 for IPv4 and 56/44 for IPv6. |
@@ -66,7 +66,7 @@ includes MWAN-341 checks that are not recorded here. It assigns direct BGP,
 tunnel, and packet-size integrated tests to MWAN-507.
 
 The suburban host routes `1.1.1.1` through `10.240.0.1` on `vmbr0`, outside
-the MWAN path. The current gate checks the OPNsense route and makes a
+the MWAN path. The current gate checks the internal router route and makes a
 source-bound HTTPS request inside VM 201. During the second deployment, the
 downstream observer first failed at 10:31:20 UTC for IPv4 and 10:31:17 UTC
 for IPv6. IPv4 resumed at 10:32:04 UTC and IPv6 at 10:32:02 UTC. The

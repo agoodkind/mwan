@@ -84,7 +84,7 @@ into the repository.
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: the model revision `goodkind-mwan-steering@2026-08-30`, whose configuration nodes every later task renders, validates, and loads: `/ietf-interfaces:interfaces/interface[name]/goodkind-mwan-steering:wan` with leaves `name`, `table-id`, `fw-mark`, `fw-mark-prio`, `from-prio`, `npt-prefix`, `v4-source`, and container `health` with leaves `enabled`, `ping-count`, `success-threshold`, `failure-threshold`, `recovery-threshold`, `check-interval` (seconds), and leaf-lists `targets-v4`, `targets-v6`, `http-urls`; and `/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group` with containers `translation` (`internal-prefix`, `opnsense-edge-v6`, `mwanbr-edge-v6`), `routes` (`internal-iface`, `internal-net-v4`), and `health` (`probe-timeout`, milliseconds).
+- Produces: the model revision `goodkind-mwan-steering@2026-08-30`, whose configuration nodes every later task renders, validates, and loads: `/ietf-interfaces:interfaces/interface[name]/goodkind-mwan-steering:wan` with leaves `name`, `table-id`, `fw-mark`, `fw-mark-prio`, `from-prio`, `npt-prefix`, `v4-source`, and container `health` with leaves `enabled`, `ping-count`, `success-threshold`, `failure-threshold`, `recovery-threshold`, `check-interval` (seconds), and leaf-lists `targets-v4`, `targets-v6`, `http-urls`; and `/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group` with containers `translation` (`internal-prefix`, `internal-edge-v6`, `mwanbr-edge-v6`), `routes` (`internal-iface`, `internal-net-v4`), and `health` (`probe-timeout`, milliseconds).
 - Produces: the make target `yang-validate-instances`, which validates every `mwan/yang/instances/*.json` file and is wired into `check`.
 
 - [ ] **Step 1: Write the failing instance fixture**
@@ -136,7 +136,7 @@ Create `mwan/yang/instances/network-min.json`:
     "goodkind-mwan-steering:steering-group": {
       "translation": {
         "internal-prefix": "2001:db8:b01::/60",
-        "opnsense-edge-v6": "2001:db8:b01:fe::2",
+        "internal-edge-v6": "2001:db8:b01:fe::2",
         "mwanbr-edge-v6": "2001:db8:b01:fe::3"
       },
       "routes": {
@@ -299,7 +299,7 @@ runbook's first testbed slice in Task 6.
 - Modify: `ansible/inventory/group_vars/mwan_suburban_servers.yml:226` (insert above `mwan_health_checks`)
 
 **Interfaces:**
-- Consumes: the model revision from Task 1, and these inventory variables, all of which both gateway groups already define: `mwan_att_iface`, `mwan_att_vlan_id`, `mwan_webpass_iface`, `mwan_monkeybrains_iface`, `mwan_internal_iface`, `mwan_rt_tables`, `mwan_ifmgr_wan_fw_marks`, `mwan_ifmgr_wan_fw_mark_prios`, `mwan_ifmgr_wan_from_prios`, `mwan_npt_att_prefix`, `mwan_npt_webpass_prefix`, `mwan_npt_monkeybrains_prefix`, `mwan_webpass_ipv4_addr`, `mwan_health_checks`, `mwan_internal_prefix`, `mwan_opnsense_edge_ipv6`, `mwan_mwanbr_edge_ipv6`, `mwan_internal_net_v4`, `mwan_ifmgr_wan_enabled`.
+- Consumes: the model revision from Task 1, and these inventory variables, all of which both gateway groups already define: `mwan_att_iface`, `mwan_att_vlan_id`, `mwan_webpass_iface`, `mwan_monkeybrains_iface`, `mwan_internal_iface`, `mwan_rt_tables`, `mwan_ifmgr_wan_fw_marks`, `mwan_ifmgr_wan_fw_mark_prios`, `mwan_ifmgr_wan_from_prios`, `mwan_npt_att_prefix`, `mwan_npt_webpass_prefix`, `mwan_npt_monkeybrains_prefix`, `mwan_webpass_ipv4_addr`, `mwan_health_checks`, `mwan_internal_prefix`, `mwan_internal_edge_ipv6`, `mwan_mwanbr_edge_ipv6`, `mwan_internal_net_v4`, `mwan_ifmgr_wan_enabled`.
 - Produces: `/etc/mwan/network.json` on both gateway VMs at mode 0600, and the inventory variable `mwan_health_probe_timeout_ms` (integer, milliseconds).
 
 - [ ] **Step 1: Add the probe-timeout variable to production inventory**
@@ -406,7 +406,7 @@ Create `mwan/config/network.json.j2`:
     "goodkind-mwan-steering:steering-group": {
       "translation": {
         "internal-prefix": mwan_internal_prefix,
-        "opnsense-edge-v6": mwan_opnsense_edge_ipv6,
+        "internal-edge-v6": mwan_internal_edge_ipv6,
         "mwanbr-edge-v6": mwan_mwanbr_edge_ipv6
       },
       "routes": {
@@ -533,7 +533,7 @@ self-contained.
 - Consumes: the model revision and its node paths from Task 1; the rendered file from Task 2 at `/etc/mwan/network.json`.
 - Produces: `yangpub.LoadSchema(searchDir string) (*yangpub.Schema, error)`, `(*yangpub.Schema).ValidateConfigJSON(data []byte) error`, `(*yangpub.Schema).Close()`.
 - Produces: `networkjson.DefaultPath = "/etc/mwan/network.json"`, `networkjson.DefaultSchemaDir = "/usr/local/share/wanconfig/yang"`, `networkjson.Load(path string, schemaDir string) (*networkjson.Config, error)`, and `(*networkjson.Config).Apply(cfg *config.Config)`.
-- Produces: `networkjson.Config` with fields `InternalPrefix string`, `OpnsenseEdgeV6 string`, `MwanbrEdgeV6 string`, `InternalIface string`, `InternalNetV4 string`, `ProbeTimeoutMillis int`, `WAN map[string]config.IfMgrWANEntry`, `Health map[string]config.IfMgrHealthWANSection`.
+- Produces: `networkjson.Config` with fields `InternalPrefix string`, `InternalEdgeV6 string`, `MwanbrEdgeV6 string`, `InternalIface string`, `InternalNetV4 string`, `ProbeTimeoutMillis int`, `WAN map[string]config.IfMgrWANEntry`, `Health map[string]config.IfMgrHealthWANSection`.
 - Produces: the renamed config fields `config.IfMgrHealthSection.ProbeTimeoutMillis int` and `config.IfMgrHealthWANSection.CheckIntervalSeconds int`, which Task 5's tests read.
 
 - [ ] **Step 1: Write the failing loader test**
@@ -636,7 +636,7 @@ const validDocument = `{
     "goodkind-mwan-steering:steering-group": {
       "translation": {
         "internal-prefix": "2001:db8:b01::/60",
-        "opnsense-edge-v6": "2001:db8:b01:fe::2",
+        "internal-edge-v6": "2001:db8:b01:fe::2",
         "mwanbr-edge-v6": "2001:db8:b01:fe::3"
       },
       "routes": {
@@ -1035,7 +1035,7 @@ type steeringGroup struct {
 
 type translation struct {
 	InternalPrefix string `json:"internal-prefix"`
-	OpnsenseEdgeV6 string `json:"opnsense-edge-v6"`
+	InternalEdgeV6 string `json:"internal-edge-v6"`
 	MwanbrEdgeV6   string `json:"mwanbr-edge-v6"`
 }
 
@@ -1052,7 +1052,7 @@ type groupHealth struct {
 // configuration holds it.
 type Config struct {
 	InternalPrefix     string
-	OpnsenseEdgeV6     string
+	InternalEdgeV6     string
 	MwanbrEdgeV6       string
 	InternalIface      string
 	InternalNetV4      string
@@ -1098,7 +1098,7 @@ func build(doc *document) (*Config, error) {
 	group := doc.Interfaces.SteeringGroup
 	loaded := &Config{
 		InternalPrefix:     group.Translation.InternalPrefix,
-		OpnsenseEdgeV6:     group.Translation.OpnsenseEdgeV6,
+		InternalEdgeV6:     group.Translation.InternalEdgeV6,
 		MwanbrEdgeV6:       group.Translation.MwanbrEdgeV6,
 		InternalIface:      group.Routes.InternalIface,
 		InternalNetV4:      group.Routes.InternalNetV4,
@@ -1111,7 +1111,7 @@ func build(doc *document) (*Config, error) {
 		value string
 	}{
 		{leaf: "steering-group/translation/internal-prefix", value: loaded.InternalPrefix},
-		{leaf: "steering-group/translation/opnsense-edge-v6", value: loaded.OpnsenseEdgeV6},
+		{leaf: "steering-group/translation/internal-edge-v6", value: loaded.InternalEdgeV6},
 		{leaf: "steering-group/translation/mwanbr-edge-v6", value: loaded.MwanbrEdgeV6},
 		{leaf: "steering-group/routes/internal-iface", value: loaded.InternalIface},
 		{leaf: "steering-group/routes/internal-net-v4", value: loaded.InternalNetV4},
@@ -1235,7 +1235,7 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 // filesystem paths TOML still carries, so only the network values are written.
 func (c *Config) Apply(cfg *config.Config) {
 	cfg.IfMgr.InternalPrefix = c.InternalPrefix
-	cfg.IfMgr.OpnsenseEdgeV6 = c.OpnsenseEdgeV6
+	cfg.IfMgr.InternalEdgeV6 = c.InternalEdgeV6
 	cfg.IfMgr.MwanbrEdgeV6 = c.MwanbrEdgeV6
 	cfg.IfMgr.WAN = c.WAN
 
@@ -1272,7 +1272,7 @@ fields:
 
 ```go
 	InternalPrefix    string                       `toml:"internal_prefix"`
-	OpnsenseEdgeV6    string                       `toml:"opnsense_edge_v6"`
+	InternalEdgeV6    string                       `toml:"internal_edge_v6"`
 	MwanbrEdgeV6      string                       `toml:"mwanbr_edge_v6"`
 ```
 
@@ -1284,7 +1284,7 @@ with:
 	// stale key out of a config.toml that still carries one, so exactly one
 	// file owns them at every moment.
 	InternalPrefix    string                       `toml:"-"`
-	OpnsenseEdgeV6    string                       `toml:"-"`
+	InternalEdgeV6    string                       `toml:"-"`
 	MwanbrEdgeV6      string                       `toml:"-"`
 ```
 
@@ -1500,7 +1500,7 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 [ifmgr]
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
-opnsense_edge_v6 = "3d06:bad:b01:999::2"
+internal_edge_v6 = "3d06:bad:b01:999::2"
 mwanbr_edge_v6 = "3d06:bad:b01:999::3"
 
 [ifmgr.iface.enmbrains0]
@@ -1553,7 +1553,7 @@ ping_count = 99
 
 	network := networkjson.Config{
 		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
+		InternalEdgeV6:     "3d06:bad:b01:201::2",
 		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
@@ -1926,7 +1926,7 @@ persist_state_file = "/var/lib/mwan/health-state"
 	}
 	network := networkjson.Config{
 		InternalPrefix:     "3d06:bad:b01:210::/60",
-		OpnsenseEdgeV6:     "3d06:bad:b01:201::2",
+		InternalEdgeV6:     "3d06:bad:b01:201::2",
 		MwanbrEdgeV6:       "3d06:bad:b01:201::3",
 		InternalIface:      "enmwanbr0",
 		InternalNetV4:      "192.0.2.0/29",
@@ -2046,7 +2046,7 @@ In `mwan/config/_ifmgr_common.toml.j2`, delete these five lines:
 ```jinja
 {% if mwan_ifmgr_wan_enabled | bool %}
 internal_prefix = "{{ mwan_internal_prefix }}"
-opnsense_edge_v6 = "{{ mwan_opnsense_edge_ipv6 }}"
+internal_edge_v6 = "{{ mwan_internal_edge_ipv6 }}"
 mwanbr_edge_v6 = "{{ mwan_mwanbr_edge_ipv6 }}"
 {% endif %}
 ```

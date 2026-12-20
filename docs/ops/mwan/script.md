@@ -1,8 +1,8 @@
 > Read the [repository context](../../README.md) before using copied commands or historical plans.
 
-# MWAN and OPNsense script style
+# MWAN script style
 
-Working rules for MWAN and OPNsense shell scripts and the Ansible templates
+Working rules for MWAN shell scripts and the Ansible templates
 that deploy them.
 
 Prefer non-disruptive actions on the MWAN VM. Avoid
@@ -109,4 +109,4 @@ separately from the gateway daemon.
 - When updating existing docs, avoid giant pasted code blocks; prefer short
   excerpts and direct pointers to files.
 - When you encounter and fix issues, document them in
-  [operations.md](../opnsense/operations.md) using the established format.
+  [operations](../README.md) using the established format.
