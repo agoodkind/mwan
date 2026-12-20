@@ -80,7 +80,7 @@ func runWANStartupChild(t *testing.T) {
 	t.Setenv("MWAN_CONFIG", configPath)
 
 	binary := os.Getenv(startupBinaryEnv)
-	output, err := exec.Command(binary, "ifmgr", "--role", "wan").CombinedOutput()
+	output, err := exec.Command(binary, "run", "--role", "wan").CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "dynamic_neighbors") {
 		t.Fatalf("invalid TOML did not fail after baseline installation: %v: %s", err, output)
 	}
@@ -105,7 +105,7 @@ func runWANStartupChild(t *testing.T) {
 		t.Fatalf("install full firewall policy: %v", err)
 	}
 	beforeInspect := startupRuleset(t)
-	inspect := exec.Command(binary, "debug", "inspect-firewall", networkPath, schema)
+	inspect := exec.Command(binary, "inspect-firewall", networkPath, schema)
 	output, err = inspect.CombinedOutput()
 	if err != nil || !bytes.Contains(output, []byte("inet filter input")) {
 		t.Fatalf("live firewall inspection failed: %v: %s", err, output)
@@ -118,11 +118,11 @@ func runWANStartupChild(t *testing.T) {
 	if output, err := deleteRule.CombinedOutput(); err != nil {
 		t.Fatalf("flush inet filter input chain for negative control: %v: %s", err, output)
 	}
-	inspect = exec.Command(binary, "debug", "inspect-firewall", networkPath, schema)
+	inspect = exec.Command(binary, "inspect-firewall", networkPath, schema)
 	if output, err := inspect.CombinedOutput(); err == nil {
 		t.Fatalf("inspect-firewall exited zero after flushing inet filter input chain: %s", output)
 	}
-	if output, err := exec.Command(binary, "ifmgr", "--role", "wan").CombinedOutput(); err == nil ||
+	if output, err := exec.Command(binary, "run", "--role", "wan").CombinedOutput(); err == nil ||
 		!strings.Contains(string(output), "dynamic_neighbors") {
 		t.Fatalf("invalid TOML did not fail after restoring the baseline: %v: %s", err, output)
 	}
@@ -141,7 +141,7 @@ func runWANStartupChild(t *testing.T) {
 	if err := os.WriteFile(networkPath, invalid, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err = exec.Command(binary, "ifmgr", "--role", "wan").CombinedOutput()
+	output, err = exec.Command(binary, "run", "--role", "wan").CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "invalid management service") {
 		t.Fatalf("invalid baseline did not stop startup: %v: %s", err, output)
 	}
@@ -153,7 +153,7 @@ func runWANStartupChild(t *testing.T) {
 	if err := os.WriteFile(networkPath, missing, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("[ifmgr]\nrole = \"wan\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("[daemon]\nrole = \"wan\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before = startupRuleset(t)
@@ -162,7 +162,7 @@ func runWANStartupChild(t *testing.T) {
 	output, err = exec.CommandContext(
 		commandContext,
 		binary,
-		"ifmgr",
+		"run",
 		"--role",
 		"wan",
 	).CombinedOutput()

@@ -215,11 +215,11 @@ func PrepareRuntimeRelocationEdge(t *testing.T, original *RuntimeDaemon, root st
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	env := &ifmgr.Env{Log: slog.Default()}
+	env := &controller.Env{Log: slog.Default()}
 	if err := authority.Init(ctx, env); err != nil {
 		t.Fatal(err)
 	}
-	request := ifmgr.NPTEdgeRequest{
+	request := controller.NPTEdgeRequest{
 		ConnectionID: "webpass",
 		Interface:    "enwebpass0",
 		Prefix:       netip.MustParsePrefix("2001:db8:beef:a00::1/128"),

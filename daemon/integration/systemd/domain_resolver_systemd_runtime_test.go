@@ -135,7 +135,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 	binary := testenv.ProtocolTestBinary(t)
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[ifmgr.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[daemon.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -150,8 +150,8 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 	}
 	config = strings.Replace(
 		config,
-		"[ifmgr]",
-		fmt.Sprintf("[ifmgr]\nlease_directory = %q", leaseDirectory),
+		"[daemon]",
+		fmt.Sprintf("[daemon]\nlease_directory = %q", leaseDirectory),
 		1,
 	)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
@@ -507,7 +507,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 			)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
 			cleanupConfig := fmt.Sprintf(
-				"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[ifmgr.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+				"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
 				filepath.Join(root, "resolver.json"),
 			)
 			if err := os.WriteFile(configPath, []byte(cleanupConfig), 0o600); err != nil {
@@ -923,7 +923,7 @@ func waitResolverRuntimeFailureLogs(t *testing.T, daemon *testenv.RuntimeDaemon)
 					}
 					applicationFound = true
 				}
-				if event.Message == "ifmgr: module Reconcile failed" && event.Module == "resolver" {
+				if event.Message == "controller: module Reconcile failed" && event.Module == "resolver" {
 					var diagnostic string
 					if err := json.Unmarshal(
 						event.Err,

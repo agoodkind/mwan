@@ -6,10 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -20,6 +20,7 @@ import (
 
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/daemon/internal/networkd"
+	"goodkind.io/mwan/daemon/internal/pd"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -165,7 +166,7 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	}
 	requireSystemdOutput(t, "systemctl", "restart", "systemd-networkd")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"100ms\"\n[ifmgr.modules.addresses]\nstate_file = %q\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"100ms\"\n[daemon.modules.addresses]\nstate_file = %q\n",
 		filepath.Join(root, "addresses.json"),
 	)
 	configPath := filepath.Join(root, "config.toml")
@@ -213,14 +214,13 @@ func TestNetworkdNPTEdgeDaemonRuntime(t *testing.T) {
 	status := requireSystemdOutput(t, "networkctl", "status", "enwebpass0", "--no-pager")
 	pdContext, cancelPD := context.WithTimeout(t.Context(), systemdCommandTimeout)
 	defer cancelPD()
-	pdCommand := exec.CommandContext(pdContext, binary, "pd", "enwebpass0")
-	pdCommand.WaitDelay = systemdCommandWaitDelay
-	prefix, err := pdCommand.Output()
-	if err != nil || !strings.Contains(status, "10-legacy.network") ||
-		strings.TrimSpace(string(prefix)) != "2001:db8:30::/56" {
+	prefix, ok, err := pd.New(slog.Default()).Prefix(pdContext, "enwebpass0")
+	if err != nil || !ok || !strings.Contains(status, "10-legacy.network") ||
+		prefix.String() != "2001:db8:30::/56" {
 		t.Fatalf(
-			"networkd did not acquire the delegated prefix: prefix=%q error=%v status=%s",
+			"networkd did not acquire the delegated prefix: prefix=%q ok=%t error=%v status=%s",
 			prefix,
+			ok,
 			err,
 			status,
 		)
@@ -363,7 +363,7 @@ func checkNetworkdNPTEdgeService(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("/usr/local/bin/mwan", data, 0o755); err != nil {
+	if err := os.WriteFile("/usr/local/bin/mwan-daemon", data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := systemdFixtureOutput("getent", "group", "sysrepo"); err != nil {
@@ -372,12 +372,12 @@ func checkNetworkdNPTEdgeService(
 	}
 	installStartupDaemonUnit(t, configPath)
 	t.Cleanup(func() {
-		requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan", "mwan-link-setup.service")
+		requireSystemdOutput(t, "systemctl", "stop", "mwan-daemon", "mwan-link-setup.service")
 		for _, path := range []string{
 			"/etc/systemd/system/mwan-link-setup.service",
-			"/etc/systemd/system/mwan-ifmgr@.service",
-			"/etc/systemd/system/mwan-ifmgr@wan.service.d",
-			"/usr/local/bin/mwan",
+			"/etc/systemd/system/mwan-daemon.service",
+			"/etc/systemd/system/mwan-daemon.service.d",
+			"/usr/local/bin/mwan-daemon",
 		} {
 			if err := os.RemoveAll(path); err != nil {
 				t.Error(err)
@@ -388,7 +388,7 @@ func checkNetworkdNPTEdgeService(
 	defer func() {
 		if t.Failed() {
 			testenv.SetRuntimeNamespace(t, gateway)
-			t.Log(requireSystemdOutput(t, "journalctl", "-u", "mwan-ifmgr@wan", "--no-pager"))
+			t.Log(requireSystemdOutput(t, "journalctl", "-u", "mwan-daemon", "--no-pager"))
 			for _, arguments := range [][]string{
 				{"-6", "route", "show", "table", "all"},
 				{"-6", "rule", "show"},
@@ -409,7 +409,7 @@ func checkNetworkdNPTEdgeService(
 			t,
 			"systemctl",
 			"show",
-			"mwan-ifmgr@wan",
+			"mwan-daemon",
 			"--property=AmbientCapabilities",
 			"--property=CapabilityBoundingSet",
 		),
@@ -434,9 +434,9 @@ func checkNetworkdNPTEdgeService(
 		"kill",
 		"--kill-whom=main",
 		"--signal=SIGKILL",
-		"mwan-ifmgr@wan",
+		"mwan-daemon",
 	)
-	requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan")
+	requireSystemdOutput(t, "systemctl", "stop", "mwan-daemon")
 	testenv.WaitRuntimeAttachedEdge(t, "enmwanbr0", "2001:db8:30::1")
 	writeNPTServiceProvider(t, networkDir, true)
 	startOrderedDaemon(t, "start")

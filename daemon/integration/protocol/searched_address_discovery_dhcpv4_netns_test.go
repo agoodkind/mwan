@@ -21,10 +21,9 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/commandline"
-	"goodkind.io/mwan/daemon/internal/commandline/commandopts"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/netif"
+	daemonruntime "goodkind.io/mwan/daemon/internal/runtime"
 )
 
 const (
@@ -118,12 +117,11 @@ func runDHCPRecoveryDaemon(t *testing.T, configPath string) {
 		clientConfig.MaxBackoff = 2 * time.Second
 		return netif.StartDHCPClient(ctx, log, clientConfig)
 	}
-	if err := commandline.RunIfMgr(
+	if err := daemonruntime.RunDaemon(
 		t.Context(),
 		settings,
-		commandopts.Ifmgr{Role: "wan", Debug: true},
+		daemonruntime.RunOptions{Role: "wan", Debug: true, DHCPv4Starter: startClient},
 		os.Stderr,
-		startClient,
 		nil,
 	); err != nil {
 		t.Fatal(err)

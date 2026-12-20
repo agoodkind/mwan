@@ -75,7 +75,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 	socket := filepath.Join(root, "forwarding.sock")
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[api]\nsocket_path = %q\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 		socket,
 	)
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {
@@ -171,7 +171,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 				read,
 				map[string]string{"enwebpass0": "ready", "enatt0": "not-ready"},
 			)
-			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwardingready.State{})
+			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwarding.State{})
 			addSelectionReadinessDefaults(t, "enatt0", "10.50.2.2", "fd50:2::2", 101)
 			waitSelectionReadinessRouting(
 				t,
@@ -183,7 +183,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				socket,
-				forwardingready.State{IPv4: true, IPv6: true},
+				forwarding.State{IPv4: true, IPv6: true},
 			)
 		},
 	)

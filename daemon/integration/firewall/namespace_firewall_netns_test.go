@@ -42,7 +42,7 @@ func TestCheckFirewallIsolatedKernel(t *testing.T) {
 	binary := testenv.BuildTestBinary(t)
 	fixture := filepath.Join("..", "..", "yang", "instances", "network-min.json")
 	schema := filepath.Join("..", "..", "yangpub", "schema")
-	check := exec.Command(binary, "debug", "check-firewall", fixture, schema)
+	check := exec.Command(binary, "check-firewall", fixture, schema)
 	output, err := check.CombinedOutput()
 	if err != nil {
 		t.Fatalf("public firewall check: %v: %s", err, output)
@@ -72,12 +72,12 @@ func TestCheckFirewallIsolatedKernel(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	badCheck := exec.Command(binary, "debug", "check-firewall", invalid, schema)
+	badCheck := exec.Command(binary, "check-firewall", invalid, schema)
 	if output, err := badCheck.CombinedOutput(); err == nil {
 		t.Fatalf("invalid document was accepted: %s", output)
 	}
 	for _, mode := range []string{"check-firewall", "inspect-firewall"} {
-		command := exec.Command(binary, "debug", mode)
+		command := exec.Command(binary, mode)
 		output, err := command.CombinedOutput()
 		if err == nil {
 			t.Fatalf("%s accepted missing arguments: %s", mode, output)
@@ -103,7 +103,6 @@ func TestCheckFirewallForcedDSCPReadback(t *testing.T) {
 		fixture := forcedDSCPFixture(t, dscp)
 		output, err := exec.Command(
 			binary,
-			"debug",
 			"check-firewall",
 			fixture,
 			schema,
@@ -141,7 +140,6 @@ func runForcedDSCPMismatchChild(t *testing.T) {
 	binary := os.Getenv(forcedDSCPReadbackBinaryEnv)
 	output, err := exec.Command(
 		binary,
-		"debug",
 		"inspect-firewall",
 		expected,
 		schema,
@@ -199,7 +197,7 @@ func TestCheckFirewallUsesConfiguredServices(t *testing.T) {
 	binary := testenv.BuildTestBinary(t)
 	fixture := filepath.Join("..", "..", "yang", "instances", "network-lxc.json")
 	schema := filepath.Join("..", "..", "yangpub", "schema")
-	output, err := exec.Command(binary, "debug", "check-firewall", fixture, schema).CombinedOutput()
+	output, err := exec.Command(binary, "check-firewall", fixture, schema).CombinedOutput()
 	if err != nil {
 		t.Fatalf("public firewall check: %v: %s", err, output)
 	}

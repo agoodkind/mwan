@@ -84,7 +84,8 @@ hold_seconds = %d
 address = %q
 [[bgp.neighbors_v6]]
 address = %q
-[agent]
+[api]
+socket_path = ""
 tcp_addr = "127.0.0.1:0"
 `,
 		testenv.BgpRuntimeLocalASN,
@@ -99,16 +100,13 @@ tcp_addr = "127.0.0.1:0"
 	}
 	daemon := run.Start(t, "mapping-initial")
 	daemonPID := daemon.Command.Process.Pid
-	agent := testenv.StartRuntimeDaemonProcess(
-		t, run.Binary, filepath.Join(run.Root, "mapping-agent.log"), nil, "agent", "--config", run.ConfigPath,
-	)
 	prefixA, prefixB := netip.MustParsePrefix(mappingPrefixA), netip.MustParsePrefix(mappingPrefixB)
 	ordinaryPrefix := netip.MustParsePrefix(mappingOrdinaryNet)
 	topology.routers[0].Announce(t, prefixA, topology.addresses[0])
 	topology.routers[1].Announce(t, prefixB, topology.addresses[1])
 	topology.routers[1].Announce(t, ordinaryPrefix, topology.addresses[1])
-	waitMappingPacketRoute(t, run, agent, prefixA, topology.addresses[0])
-	waitMappingPacketRoute(t, run, agent, prefixB, topology.addresses[1])
+	waitMappingPacketRoute(t, run, daemon, prefixA, topology.addresses[0])
+	waitMappingPacketRoute(t, run, daemon, prefixB, topology.addresses[1])
 	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
 	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, mappingPublicB, 10*time.Second)
 	testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, mappingWAN, "ipv6", "ready", "ready", 10*time.Second)
@@ -124,11 +122,11 @@ tcp_addr = "127.0.0.1:0"
 
 	topology.routers[0].Withdraw(t, prefixA)
 	topology.routers[1].Announce(t, prefixA, topology.addresses[1])
-	waitMappingPacketRoute(t, run, agent, prefixA, topology.addresses[1])
+	waitMappingPacketRoute(t, run, daemon, prefixA, topology.addresses[1])
 	assertMappingViaRouter(t, daemon, topology, mappingPublicA, mappingInternalA, 1)
 
 	topology.routers[1].Withdraw(t, prefixA)
-	waitMappingPacketRoute(t, run, agent, prefixA, netip.Addr{})
+	waitMappingPacketRoute(t, run, daemon, prefixA, netip.Addr{})
 	requireMappingPacketBlocked(t, topology, mappingPublicA, mappingInternalA)
 	assertMappingPackets(t, daemon, topology, mappingPublicB, mappingInternalB)
 
@@ -178,7 +176,7 @@ tcp_addr = "127.0.0.1:0"
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "ip6 daddr "+mappingPrefixOne+" ")
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "ip6 daddr "+mappingWANLocal+" ")
 	testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, mappingWAN, "ipv6", "ready", "ready", 10*time.Second)
-	waitMappingPacketRoute(t, run, agent, ordinaryPrefix, topology.addresses[1])
+	waitMappingPacketRoute(t, run, daemon, ordinaryPrefix, topology.addresses[1])
 	assertMappingPackets(t, daemon, topology, ordinary.String(), mappingOrdinary)
 	requireMappingPacketBlocked(t, topology, mappingPrefixOne, mappingInternalB)
 	requireMappingPacketBlocked(t, topology, mappingWANLocal, mappingInternalB)
@@ -188,7 +186,7 @@ tcp_addr = "127.0.0.1:0"
 func reloadRuntimeNetwork(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
 	if err := daemon.Command.Process.Signal(unix.SIGHUP); err != nil {
-		t.Fatalf("send SIGHUP to mwan ifmgr: %v", err)
+		t.Fatalf("send SIGHUP to mwan-daemon: %v", err)
 	}
 }
 
@@ -196,7 +194,7 @@ func assertRuntimeDaemonPID(t *testing.T, daemon *testenv.RuntimeDaemon, want in
 	t.Helper()
 	testenv.AssertRuntimeDaemonRunning(t, daemon)
 	if got := daemon.Command.Process.Pid; got != want {
-		t.Fatalf("mwan ifmgr PID after reload = %d, want %d", got, want)
+		t.Fatalf("mwan-daemon PID after reload = %d, want %d", got, want)
 	}
 }
 

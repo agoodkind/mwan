@@ -569,15 +569,15 @@ func prepareDHCPv4WAN(t *testing.T, root string, enabled, publish bool) string {
 	writeDHCPv4WANNetwork(t, networkDir, enabled)
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		`[ifmgr]
+		`[daemon]
 role = "wan"
 reconcile_interval = "1h"
 lease_directory = %q
-[ifmgr.modules.links]
+[daemon.modules.links]
 state_file = %q
-[ifmgr.modules.addresses]
+[daemon.modules.addresses]
 state_file = %q
-[ifmgr.modules.autoconfiguration]
+[daemon.modules.autoconfiguration]
 state_file = %q
 [wanconfig]
 publish = %t

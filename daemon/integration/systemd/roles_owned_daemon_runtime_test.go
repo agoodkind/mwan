@@ -212,14 +212,14 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 	}
 	socket := filepath.Join(root, "forwarding.sock")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[ifmgr.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n[bgp]\nenabled = true\nuse_wanconfig = true\n[bgp.forwarding_readiness]\nsocket_path = %q\npoll_interval_milliseconds = 100\nread_timeout_milliseconds = 500\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[daemon.modules.resolver]\nstate_file = %q\n[api]\nsocket_path = %q\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),
 		filepath.Join(root, "resolver.json"),
 		socket,
 	)
-	config += fmt.Sprintf("[ifmgr.modules.health]\nobservation_settings_file = %q\n", settingsPath)
+	config += fmt.Sprintf("[daemon.modules.health]\nobservation_settings_file = %q\n", settingsPath)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 			}()
 			testenv.WaitStaticRuntimeAddress(t, daemon, "enmgmt0", "fd39:6::1/64", true)
 			waitOwnedRoleProvider(t, daemon, read)
-			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwardingready.State{})
+			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwarding.State{})
 			testenv.WaitOwnedRuntimeAbsent(t, daemon, "enmwanbr0", 10*time.Second)
 			wantedDNS := []resolved.DNS{
 				{
@@ -335,7 +335,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				socket,
-				forwardingready.State{IPv4: true, IPv6: true},
+				forwarding.State{IPv4: true, IPv6: true},
 			)
 			waitRecurringApplication(t, ctx, reader, daemon, observation.OutcomePass)
 			applicationFailing.Store(true)
@@ -345,7 +345,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				socket,
-				forwardingready.State{IPv4: true, IPv6: true},
+				forwarding.State{IPv4: true, IPv6: true},
 			)
 			applicationFailing.Store(false)
 			waitRecurringApplication(t, ctx, reader, daemon, observation.OutcomePass)
@@ -371,7 +371,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				socket,
-				forwardingready.State{IPv4: true, IPv6: true},
+				forwarding.State{IPv4: true, IPv6: true},
 			)
 			for _, family := range []string{"ipv4", "ipv6"} {
 				value, readErr := os.ReadFile(
@@ -399,7 +399,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				socket,
-				forwardingready.State{IPv4: true, IPv6: false},
+				forwarding.State{IPv4: true, IPv6: false},
 			)
 			testenv.AssertStaticRuntimePacket(
 				t,
@@ -428,7 +428,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 				"roles-forwarding-disabled",
 			)
 			waitOwnedRoleProvider(t, daemon, read)
-			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwardingready.State{})
+			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwarding.State{})
 			for _, family := range []string{"ipv4", "ipv6"} {
 				value, readErr := os.ReadFile(
 					"/proc/sys/net/" + family + "/conf/enmwanbr0/forwarding",

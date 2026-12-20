@@ -108,14 +108,14 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 	queries := startNetworkdResolverAuthority(t)
 	testenv.SetRuntimeNamespace(t, gateway)
 	binary := testenv.ProtocolTestBinary(t)
-	if binary == "/usr/local/bin/mwan" {
+	if binary == "/usr/local/bin/mwan-daemon" {
 		t.Fatal("selected executable must differ from the isolated service installation path")
 	}
 	data, err := os.ReadFile(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("/usr/local/bin/mwan", data, 0o755); err != nil {
+	if err := os.WriteFile("/usr/local/bin/mwan-daemon", data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := systemdFixtureOutput("getent", "group", "sysrepo"); err != nil {
@@ -124,7 +124,7 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 	}
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),
@@ -139,15 +139,15 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 			t,
 			"systemctl",
 			"stop",
-			"mwan-ifmgr@wan.service",
+			"mwan-daemon.service",
 			"mwan-link-setup.service",
 			"systemd-networkd",
 		)
 		for _, path := range []string{
 			"/etc/systemd/system/mwan-link-setup.service",
-			"/etc/systemd/system/mwan-ifmgr@.service",
-			"/etc/systemd/system/mwan-ifmgr@wan.service.d",
-			"/usr/local/bin/mwan",
+			"/etc/systemd/system/mwan-daemon.service",
+			"/etc/systemd/system/mwan-daemon.service.d",
+			"/usr/local/bin/mwan-daemon",
 		} {
 			if err := os.RemoveAll(path); err != nil {
 				t.Errorf("remove test dependency %s: %v", path, err)
@@ -164,7 +164,7 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 					"-u",
 					"mwan-link-setup",
 					"-u",
-					"mwan-ifmgr@wan",
+					"mwan-daemon",
 					"-u",
 					"systemd-networkd",
 					"--no-pager",
@@ -197,7 +197,7 @@ func TestNetworkdOrderedDaemonStartup(t *testing.T) {
 		t.Fatalf("cold startup activated networkd: %s", state)
 	}
 	assertStartupFirewall(t)
-	requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan")
+	requireSystemdOutput(t, "systemctl", "stop", "mwan-daemon")
 	requireSystemdOutput(t, "systemctl", "start", "systemd-networkd")
 	for index, address := range []string{"10.52.1.3", "10.52.1.4"} {
 		writeStartupProviderAddress(t, networkDir, address)
@@ -238,7 +238,7 @@ func assertStartupNamingTransfer(t *testing.T, networkDir, unitDir string) {
 				writeStartupNamingConnection(t, networkDir, "networkd", competitor == "retained")
 				startOrderedDaemon(t, "restart")
 				// Reset the unit start counter between rejection cases.
-				requireSystemdOutput(t, "systemctl", "reset-failed", "mwan-ifmgr@wan")
+				requireSystemdOutput(t, "systemctl", "reset-failed", "mwan-daemon")
 				legacy := filepath.Join(unitDir, "20-ownedboot0.link")
 				if _, err := os.Stat(legacy); err != nil {
 					t.Fatalf("networkd naming file absent: %v", err)
@@ -270,12 +270,12 @@ func assertStartupNamingTransfer(t *testing.T, networkDir, unitDir string) {
 						ctx,
 						"systemctl",
 						"restart",
-						"mwan-ifmgr@wan",
+						"mwan-daemon",
 					).CombinedOutput()
 					if err == nil {
 						t.Fatalf("competing naming file accepted: %s", output)
 					}
-					requireSystemdOutput(t, "systemctl", "stop", "mwan-ifmgr@wan")
+					requireSystemdOutput(t, "systemctl", "stop", "mwan-daemon")
 					if after := testenv.CheckedUnitDirectory(
 						t,
 						unitDir,
@@ -386,10 +386,9 @@ func installStartupDaemonUnit(t *testing.T, configPath string) {
 	t.Helper()
 	for _, file := range []struct{ source, destination string }{
 		{"mwan-link-setup.service", "/etc/systemd/system/mwan-link-setup.service"},
-		{"mwan-ifmgr@.service", "/etc/systemd/system/mwan-ifmgr@.service"},
-		{"mwan-ifmgr-wan.conf", "/etc/systemd/system/mwan-ifmgr@wan.service.d/firewall.conf"},
+		{"mwan-daemon.service", "/etc/systemd/system/mwan-daemon.service"},
 	} {
-		data, err := installspec.Read(file.source)
+		data, err := install.Read(file.source)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,11 +404,11 @@ func installStartupDaemonUnit(t *testing.T, configPath string) {
 		"[Service]\nEnvironment=MWAN_CONFIG=%s\nTimeoutStartSec=8s\n",
 		configPath,
 	)
-	if err := os.WriteFile(
-		"/etc/systemd/system/mwan-ifmgr@wan.service.d/test.conf",
-		[]byte(startupDropIn),
-		0o644,
-	); err != nil {
+	dropInPath := "/etc/systemd/system/mwan-daemon.service.d/test.conf"
+	if err := os.MkdirAll(filepath.Dir(dropInPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropInPath, []byte(startupDropIn), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	requireSystemdOutput(t, "systemctl", "daemon-reload")
@@ -487,7 +486,7 @@ func startOrderedDaemon(t *testing.T, operation string) {
 		ctx,
 		"systemctl",
 		operation,
-		"mwan-ifmgr@wan",
+		"mwan-daemon",
 	).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ordered daemon startup failed: %v: %s", err, output)
@@ -497,7 +496,7 @@ func startOrderedDaemon(t *testing.T, operation string) {
 		t,
 		"systemctl",
 		"show",
-		"mwan-ifmgr@wan",
+		"mwan-daemon",
 		"--property=ActiveState",
 		"--property=NRestarts",
 		"--property=Type",

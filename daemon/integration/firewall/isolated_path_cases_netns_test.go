@@ -27,7 +27,7 @@ func TestPathRoutingFailureDaemonRuntime(t *testing.T) {
 			}
 			if _, err := fmt.Fprintf(
 				config,
-				"[ifmgr.modules.wan.routes]\nhealth_state_file = %q\n",
+				"[daemon.modules.wan.routes]\nhealth_state_file = %q\n",
 				t.TempDir(),
 			); err != nil {
 				t.Fatal(err)

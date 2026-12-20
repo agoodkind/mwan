@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,16 +25,18 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/forwarding"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
 const (
-	forwardingChildEnv     = "MWAN_FAILOVER_FORWARDING_CHILD"
-	forwardingBinaryEnv    = "MWAN_FAILOVER_FORWARDING_BINARY"
+	forwardingChildEnv       = "MWAN_FAILOVER_FORWARDING_CHILD"
+	forwardingBinaryEnv      = "MWAN_FAILOVER_FORWARDING_BINARY"
+	forwardingPrimaryPeerEnv = "MWAN_FAILOVER_PRIMARY_PEER"
 	forwardingChildTimeout = 5 * time.Minute
 	forwardingRPCTimeout   = 10 * time.Second
 	forwardingStopTimeout  = 5 * time.Second
@@ -61,6 +65,10 @@ type forwardingNamespaces struct {
 }
 
 func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
+	if os.Getenv(forwardingPrimaryPeerEnv) == "1" {
+		runForwardingPrimaryPeer(t)
+		return
+	}
 	if os.Getenv(forwardingChildEnv) != "1" {
 		t.Parallel()
 		binary := testenv.ProtocolTestBinary(t)
@@ -113,9 +121,8 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 			return
 		}
 		for _, name := range []string{
-			"failover-agent",
-			"failover-ifmgr",
-			"primary-agent",
+			"failover-daemon",
+			"primary-peer",
 		} {
 			content, err := os.ReadFile(filepath.Join(root, name+".log"))
 			if err == nil {
@@ -135,34 +142,22 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 		true,
 		1,
 	)
-	wanConfig := writeForwardingConfig(t, root, "wan", true)
-	primaryConfig := writeForwardingConfig(t, root, "primary", false)
+	wanConfig := writeForwardingConfig(t, root, "wan")
 	startForwardingProcess(
 		t,
 		namespaces,
 		namespaces.failover,
 		root,
-		"failover-ifmgr",
+		"failover-daemon",
 		wanConfig,
-		"ifmgr",
+		"run",
 		"--role",
 		"wan",
-	)
-	startForwardingProcess(
-		t,
-		namespaces,
-		namespaces.failover,
-		root,
-		"failover-agent",
-		wanConfig,
-		"agent",
-		"--tcp-addr",
-		fmt.Sprintf("%s:%d", forwardingFailoverNH4, forwardingAgentPort),
 	)
 	waitForwardingDefault(t, netlink.FAMILY_V4, forwardingFailoverNH4, 60*time.Second)
 	waitForwardingDefault(t, netlink.FAMILY_V6, forwardingFailoverNH6, 60*time.Second)
 	readinessSocket := filepath.Join(root, "ready.sock")
-	waitForwardingReadiness(t, readinessSocket, forwardingready.State{IPv4: true, IPv6: true})
+	waitForwardingReadiness(t, readinessSocket, forwarding.State{IPv4: true, IPv6: true})
 	addForwardingWANClientRoutes(t, namespaces)
 	assertForwardingDial(t, namespaces, "tcp4", forwardingTarget4)
 	assertForwardingDial(t, namespaces, "tcp6", forwardingTarget6)
@@ -174,7 +169,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer withdrawConnection.Close()
-	wanClient := mwanv1.NewMWANAgentClient(withdrawConnection)
+	wanClient := mwanv1.NewMwanDaemonClient(withdrawConnection)
 	withdrawResult, err := wanClient.WithdrawRoutes(
 		forwardingRPCContext(t),
 		&mwanv1.WithdrawRoutesRequest{},
@@ -187,17 +182,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 	assertForwardingPathCountStable(t, router, 0, time.Second, bgppkt.RF_IPv4_UC, bgppkt.RF_IPv6_UC)
 	waitForwardingDefault(t, netlink.FAMILY_V4, "", 20*time.Second)
 	waitForwardingDefault(t, netlink.FAMILY_V6, "", 20*time.Second)
-	startForwardingProcess(
-		t,
-		namespaces,
-		namespaces.primary,
-		root,
-		"primary-agent",
-		primaryConfig,
-		"agent",
-		"--tcp-addr",
-		fmt.Sprintf("%s:%d", forwardingPrimaryNH4, forwardingAgentPort),
-	)
+	startForwardingPrimaryPeer(t, namespaces, root)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv4_UC, 1)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv6_UC, 1)
 	waitForwardingDefault(t, netlink.FAMILY_V4, forwardingPrimaryNH4, 10*time.Second)
@@ -211,7 +196,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 			setForwardingUpstreamAddress(t, "198.51.100.2/30", false)
 		},
 	)
-	waitForwardingReadiness(t, readinessSocket, forwardingready.State{IPv4: false, IPv6: true})
+	waitForwardingReadiness(t, readinessSocket, forwarding.State{IPv4: false, IPv6: true})
 	resumeResult, err := wanClient.AnnounceRoutes(
 		forwardingRPCContext(t),
 		&mwanv1.AnnounceRoutesRequest{},
@@ -227,7 +212,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 			setForwardingUpstreamAddress(t, "198.51.100.2/30", true)
 		},
 	)
-	waitForwardingReadiness(t, readinessSocket, forwardingready.State{IPv4: true, IPv6: true})
+	waitForwardingReadiness(t, readinessSocket, forwarding.State{IPv4: true, IPv6: true})
 	assertForwardingPathCountStable(t, router, 1, time.Second, bgppkt.RF_IPv4_UC, bgppkt.RF_IPv6_UC)
 	resumeResult, err = wanClient.AnnounceRoutes(
 		forwardingRPCContext(t),
@@ -328,7 +313,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 	waitForwardingDefault(t, netlink.FAMILY_V6, forwardingPrimaryNH6, 20*time.Second)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv4_UC, 1)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv6_UC, 1)
-	waitForwardingReadiness(t, readinessSocket, forwardingready.State{IPv4: false, IPv6: false})
+	waitForwardingReadiness(t, readinessSocket, forwarding.State{IPv4: false, IPv6: false})
 	assertForwardingDial(t, namespaces, "tcp4", forwardingTarget4)
 	assertForwardingDial(t, namespaces, "tcp6", forwardingTarget6)
 	forwardingInNamespace(
@@ -342,7 +327,7 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 	)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv4_UC, 2)
 	waitForwardingPathCount(t, router, bgppkt.RF_IPv6_UC, 2)
-	waitForwardingReadiness(t, readinessSocket, forwardingready.State{IPv4: true, IPv6: true})
+	waitForwardingReadiness(t, readinessSocket, forwarding.State{IPv4: true, IPv6: true})
 	for _, address := range []string{forwardingFailoverNH4, forwardingFailoverNH6} {
 		if err := router.DeletePeer(
 			context.Background(),
@@ -357,20 +342,88 @@ func TestForwardingPeerLossSelectsBestPath(t *testing.T) {
 	assertForwardingDial(t, namespaces, "tcp6", forwardingTarget6)
 }
 
-func writeForwardingConfig(t *testing.T, root, name string, failover bool) string {
+func runForwardingPrimaryPeer(t *testing.T) {
 	t.Helper()
-	routerID := forwardingPrimaryNH4
-	nextHop6 := forwardingPrimaryNH6
-	neighbor4 := forwardingRouter4B
-	neighbor6 := forwardingRouter6B
-	if failover {
-		routerID = forwardingFailoverNH4
-		nextHop6 = forwardingFailoverNH6
-		neighbor4 = forwardingRouter4A
-		neighbor6 = forwardingRouter6A
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	speaker := bgp.New(bgp.Config{
+		Enabled:          true,
+		ASN:              forwardingASN,
+		RouterID:         forwardingPrimaryNH4,
+		NextHopV6:        forwardingPrimaryNH6,
+		KeepaliveSeconds: 1,
+		HoldSeconds:      3,
+		ListenPort:       -1,
+		Neighbors:        []bgp.NeighborConfig{{Address: forwardingRouter4B}},
+		NeighborsV6:      []bgp.NeighborConfig{{Address: forwardingRouter6B}},
+		Announce: bgp.AnnounceConfig{
+			IPv4: []string{"0.0.0.0/0"},
+			IPv6: []string{"::/0"},
+		},
+	}, slog.Default())
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatal(err)
 	}
+	<-ctx.Done()
+	speaker.Stop()
+}
+
+func startForwardingPrimaryPeer(
+	t *testing.T,
+	namespaces forwardingNamespaces,
+	root string,
+) {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Env = append(os.Environ(), forwardingPrimaryPeerEnv+"=1")
+	logFile, err := os.Create(filepath.Join(root, "primary-peer.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	command.Stdout = logFile
+	command.Stderr = logFile
+	forwardingInNamespace(
+		t,
+		namespaces,
+		namespaces.primary,
+		func() {
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+		},
+	)
+	t.Cleanup(func() {
+		if err := syscall.Kill(-command.Process.Pid, syscall.SIGTERM); err != nil &&
+			!errors.Is(err, syscall.ESRCH) {
+			t.Errorf("send SIGTERM to primary-peer: %v", err)
+		}
+		wait := make(chan error, 1)
+		go func() { wait <- command.Wait() }()
+		timer := time.NewTimer(forwardingStopTimeout)
+		defer timer.Stop()
+		select {
+		case <-wait:
+		case <-timer.C:
+			if err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL); err != nil &&
+				!errors.Is(err, syscall.ESRCH) {
+				t.Errorf("send SIGKILL to primary-peer: %v", err)
+			}
+			<-wait
+		}
+	})
+}
+
+func writeForwardingConfig(t *testing.T, root, name string) string {
+	t.Helper()
 	text := fmt.Sprintf(
-		`[bgp]
+		`[api]
+socket_path = %q
+tcp_addr = %q
+
+[bgp]
 enabled = true
 asn = %d
 router_id = %q
@@ -388,42 +441,33 @@ address = %q
 [bgp.announce]
 ipv4 = ["0.0.0.0/0"]
 ipv6 = ["::/0"]
-`,
-		forwardingASN,
-		routerID,
-		nextHop6,
-		neighbor4,
-		neighbor6,
-	)
-	if failover {
-		text += fmt.Sprintf(
-			`
-[bgp.forwarding_readiness]
-socket_path = %q
-poll_interval_milliseconds = 200
-read_timeout_milliseconds = 200
 
-[ifmgr]
+[daemon]
 role = "wan"
 reconcile_interval = "1s"
-[ifmgr.modules.links]
+[daemon.modules.links]
 state_file = %q
-[ifmgr.modules.addresses]
+[daemon.modules.addresses]
 state_file = %q
-[ifmgr.modules.autoconfiguration]
+[daemon.modules.autoconfiguration]
 state_file = %q
-[ifmgr.modules.bgp_sessions]
+[daemon.modules.bgp_sessions]
 state_file = %q
 [wanconfig]
 publish = true
 `,
-			filepath.Join(root, "ready.sock"),
-			filepath.Join(root, "wan-links.json"),
-			filepath.Join(root, "wan-addresses.json"),
-			filepath.Join(root, "wan-kernel-policy.json"),
-			filepath.Join(root, "wan-bgp-sessions.json"),
-		)
-	}
+		filepath.Join(root, "ready.sock"),
+		fmt.Sprintf("%s:%d", forwardingFailoverNH4, forwardingAgentPort),
+		forwardingASN,
+		forwardingFailoverNH4,
+		forwardingFailoverNH6,
+		forwardingRouter4A,
+		forwardingRouter6A,
+		filepath.Join(root, "wan-links.json"),
+		filepath.Join(root, "wan-addresses.json"),
+		filepath.Join(root, "wan-kernel-policy.json"),
+		filepath.Join(root, "wan-bgp-sessions.json"),
+	)
 	path := filepath.Join(root, name+".toml")
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -1096,13 +1140,17 @@ func assertForwardingPathCountStable(
 	}
 }
 
-func waitForwardingReadiness(t *testing.T, socket string, expected forwardingready.State) {
+func waitForwardingReadiness(t *testing.T, socket string, expected forwarding.State) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	var observed forwardingready.State
+	var observed forwarding.State
 	var readErr error
 	for time.Now().Before(deadline) {
-		observed, readErr = forwardingready.Read(context.Background(), socket, 500*time.Millisecond)
+		observed, readErr = testenv.ReadForwardingStatus(
+			context.Background(),
+			socket,
+			500*time.Millisecond,
+		)
 		if readErr == nil && observed == expected {
 			return
 		}

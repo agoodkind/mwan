@@ -125,7 +125,7 @@ func StartRuntimeDaemonForRole(
 		binary,
 		logPath,
 		[]string{"MWAN_CONFIG=" + configPath},
-		"ifmgr",
+		"run",
 		"--role",
 		role,
 		"--debug",

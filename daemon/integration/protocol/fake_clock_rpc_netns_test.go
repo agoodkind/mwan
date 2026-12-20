@@ -25,10 +25,9 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	internalclock "goodkind.io/mwan/daemon/internal/clock"
-	"goodkind.io/mwan/daemon/internal/commandline"
-	"goodkind.io/mwan/daemon/internal/commandline/commandopts"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/runtime"
 )
 
 const (
@@ -144,12 +143,11 @@ func runDHCPFakeClockDaemon(t *testing.T, configPath string) {
 		return netif.StartDHCPClientWithClock(ctx, log, clientConfig, fake)
 	}
 
-	if err := commandline.RunIfMgr(
+	if err := runtime.RunDaemon(
 		t.Context(),
 		settings,
-		commandopts.Ifmgr{Role: "wan", Debug: true},
+		runtime.RunOptions{Role: "wan", Debug: true, DHCPv4Starter: startClient},
 		os.Stderr,
-		startClient,
 		nil,
 	); err != nil {
 		t.Fatal(err)

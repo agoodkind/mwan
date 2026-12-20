@@ -119,7 +119,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 	}
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\nlease_directory = %q\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.addresses]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\nlease_directory = %q\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
 		leaseDirectory,
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
@@ -225,7 +225,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		if request.MessageType != dhcpv6.MessageTypeRebind || len(request.Options.IAPD()) != 1 {
 			t.Fatalf("validated restart did not send Rebind: %s", request)
 		}
-		waitDHCPv6RuntimeLog(t, daemon.LogPath, "ifmgr: entering main loop")
+		waitDHCPv6RuntimeLog(t, daemon.LogPath, "controller: entering main loop")
 		testenv.AssertRuntimeNPTEdges(
 			t,
 			filepath.Join(root, "owned-addresses.json"),

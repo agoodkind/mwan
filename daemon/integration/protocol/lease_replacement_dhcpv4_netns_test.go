@@ -117,21 +117,21 @@ func startDHCPOwnedRuntime(t *testing.T, gateway netns.NsHandle) *dhcpOwnedRunti
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	writeDHCPOwnedRuntimeNetwork(t, networkDir)
 	configPath := filepath.Join(root, "config.toml")
-	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n" +
-		"[ifmgr.modules.links]\nstate_file = \"" + filepath.Join(
+	config := "[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n" +
+		"[daemon.modules.links]\nstate_file = \"" + filepath.Join(
 		root,
 		"owned-links.json",
 	) + "\"\n" +
-		"[ifmgr.modules.addresses]\nstate_file = \"" + filepath.Join(
+		"[daemon.modules.addresses]\nstate_file = \"" + filepath.Join(
 		root,
 		"owned-addresses.json",
 	) + "\"\n" +
-		"[ifmgr.modules.autoconfiguration]\nstate_file = \"" + filepath.Join(
+		"[daemon.modules.autoconfiguration]\nstate_file = \"" + filepath.Join(
 		root,
 		"kernel-policy.json",
 	) + "\"\n" +
-		"[ifmgr.modules.health]\nstate_file = \"" + filepath.Join(root, "health.state") + "\"\n" +
-		"[ifmgr.modules.wan.routes]\nhealth_state_file = \"" + filepath.Join(
+		"[daemon.modules.health]\nstate_file = \"" + filepath.Join(root, "health.state") + "\"\n" +
+		"[daemon.modules.wan.routes]\nhealth_state_file = \"" + filepath.Join(
 		root,
 		"health.state",
 	) + "\"\n" +

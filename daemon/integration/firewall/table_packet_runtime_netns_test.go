@@ -106,7 +106,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	}
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
-	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n"
+	config := "[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -576,8 +576,8 @@ func waitRuntimeMonitorResync(
 		log := testenv.RuntimeDaemonLog(t, daemon)
 		if len(log) >= logStart {
 			for _, line := range strings.Split(log[logStart:], "\n") {
-				reconcileObserved := strings.Contains(line, `"msg":"ifmgr: reconcile requested"`) ||
-					strings.Contains(line, `"msg":"ifmgr: reconcile already queued; coalescing"`)
+				reconcileObserved := strings.Contains(line, `"msg":"controller: reconcile requested"`) ||
+					strings.Contains(line, `"msg":"controller: reconcile already queued; coalescing"`)
 				if reconcileObserved &&
 					strings.Contains(line, `"reason":"interface monitor resubscribed"`) {
 					return

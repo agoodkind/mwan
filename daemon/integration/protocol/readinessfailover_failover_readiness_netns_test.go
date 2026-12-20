@@ -114,39 +114,28 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 	addForwardingWANSupportLinks(t)
 	testenv.AddCombinedAddress(t, "enmwanbr0", failoverReadinessLANAddrV4)
 	socket := filepath.Join(root, "forwarding.sock")
-	ipv6Announcement := `ipv6 = ["::/0"]`
-	if ipv4Only {
-		ipv6Announcement = ""
-	}
 	configuration := fmt.Sprintf(
-		`[ifmgr]
+		`[daemon]
 role = "wan"
 reconcile_interval = "200ms"
-[ifmgr.modules.links]
+[daemon.modules.links]
 state_file = %q
-[ifmgr.modules.addresses]
+[daemon.modules.addresses]
 state_file = %q
-[ifmgr.modules.autoconfiguration]
+[daemon.modules.autoconfiguration]
 state_file = %q
-[ifmgr.modules.bgp_sessions]
+[daemon.modules.bgp_sessions]
 state_file = %q
+[api]
+socket_path = %q
+tcp_addr = ""
 [wanconfig]
 publish = true
-[bgp]
-enabled = true
-[bgp.announce]
-ipv4 = ["0.0.0.0/0"]
-%s
-[bgp.forwarding_readiness]
-socket_path = %q
-poll_interval_milliseconds = 100
-read_timeout_milliseconds = 500
 `,
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "autoconfiguration.json"),
 		filepath.Join(root, "bgp-sessions.json"),
-		ipv6Announcement,
 		socket,
 	)
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {
@@ -165,7 +154,7 @@ read_timeout_milliseconds = 500
 			t,
 			daemon,
 			socket,
-			forwardingready.State{IPv4: true, IPv6: false},
+			forwarding.State{IPv4: true, IPv6: false},
 		)
 		return
 	}
@@ -173,7 +162,7 @@ read_timeout_milliseconds = 500
 		t,
 		daemon,
 		socket,
-		forwardingready.State{IPv4: true, IPv6: true},
+		forwarding.State{IPv4: true, IPv6: true},
 	)
 
 	testenv.SetRuntimeNamespace(t, upstream.Namespace)
@@ -193,7 +182,7 @@ read_timeout_milliseconds = 500
 		t,
 		daemon,
 		socket,
-		forwardingready.State{IPv4: true, IPv6: false},
+		forwarding.State{IPv4: true, IPv6: false},
 	)
 
 	testenv.SetRuntimeNamespace(t, upstream.Namespace)
@@ -206,7 +195,7 @@ read_timeout_milliseconds = 500
 		t,
 		daemon,
 		socket,
-		forwardingready.State{IPv4: true, IPv6: true},
+		forwarding.State{IPv4: true, IPv6: true},
 	)
 }
 

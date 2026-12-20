@@ -255,7 +255,7 @@ func waitDHCPRecoveryMainLoop(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	for time.Now().Before(deadline) {
 		logContent := testenv.RuntimeDaemonLog(t, daemon)
 		if strings.Contains(logContent, `"phase":"initial-reconcile"`) &&
-			strings.Contains(logContent, "ifmgr: entering main loop") {
+			strings.Contains(logContent, "controller: entering main loop") {
 			testenv.AssertRuntimeDaemonRunning(t, daemon)
 			return
 		}

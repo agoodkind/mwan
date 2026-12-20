@@ -17,6 +17,9 @@ import (
 	"github.com/vishvananda/netns"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 const (
@@ -43,19 +46,50 @@ func KillOwnedRuntimeDaemon(t *testing.T, daemon *RuntimeDaemon) {
 	}
 }
 
+func ReadForwardingStatus(
+	ctx context.Context,
+	socket string,
+	timeout time.Duration,
+) (forwarding.State, error) {
+	conn, err := grpc.NewClient(
+		"unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		return forwarding.State{}, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	resp, err := mwanv1.NewMwanDaemonClient(conn).GetForwardingStatus(
+		callCtx,
+		&mwanv1.GetForwardingStatusRequest{},
+	)
+	if err != nil {
+		return forwarding.State{}, err
+	}
+
+	return forwarding.State{
+		IPv4: resp.GetIpv4() == mwanv1.ForwardingState_FORWARDING_STATE_UP,
+		IPv6: resp.GetIpv6() == mwanv1.ForwardingState_FORWARDING_STATE_UP,
+	}, nil
+}
+
 func WaitOwnedRoleForwarding(
 	t *testing.T,
 	daemon *RuntimeDaemon,
 	socket string,
-	expected forwardingready.State,
+	expected forwarding.State,
 ) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	var state forwardingready.State
+	var state forwarding.State
 	var err error
 	var stableAt time.Time
 	for time.Now().Before(deadline) {
-		state, err = forwardingready.Read(context.Background(), socket, 500*time.Millisecond)
+		state, err = ReadForwardingStatus(context.Background(), socket, 500*time.Millisecond)
 		if err == nil && state == expected {
 			if stableAt.IsZero() {
 				stableAt = time.Now()

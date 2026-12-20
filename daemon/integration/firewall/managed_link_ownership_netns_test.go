@@ -74,7 +74,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[ifmgr.modules.links]\nstate_file = %q\n[ifmgr.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "kernel-policy.json"),
 	)
@@ -121,11 +121,11 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, true, true)
 	binary := os.Getenv(ownedRuntimeBinaryEnv)
 	invalidConfigPath := filepath.Join(root, "invalid-config.toml")
-	invalidConfig := "[ifmgr]\nrole = \"wan\"\n[wanconfig]\npublish = false\n"
+	invalidConfig := "[daemon]\nrole = \"wan\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(invalidConfigPath, []byte(invalidConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rejected := exec.Command(binary, "ifmgr", "--role", "wan")
+	rejected := exec.Command(binary, "run", "--role", "wan")
 	rejected.Env = append(os.Environ(), "MWAN_CONFIG="+invalidConfigPath)
 	output, err := rejected.CombinedOutput()
 	if err == nil || !bytes.Contains(output, []byte("state_file")) {
@@ -198,7 +198,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 		t.Fatalf("restart recreated VLAN: index %d, want %d", got.Attrs().Index, vlanIndex)
 	}
 	pid := second.Command.Process.Pid
-	testenv.WaitStaticRuntimeLog(t, second, "ifmgr: entering main loop")
+	testenv.WaitStaticRuntimeLog(t, second, "controller: entering main loop")
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, true)
 	reloadRuntimeNetwork(t, second)
 	testenv.WaitOwnedRuntimeAbsent(t, second, "owned398", 10*time.Second)

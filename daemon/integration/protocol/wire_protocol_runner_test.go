@@ -99,7 +99,7 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 	}
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
-	config := "[ifmgr]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n"
+	config := "[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 		os.Getenv(protocolRunnerBinaryEnv),
 		configPath,
 		root,
-		"ifmgr",
+		"daemon",
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
