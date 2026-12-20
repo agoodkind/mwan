@@ -3,7 +3,10 @@
 // packet matches, actions, and group buckets within that bridge.
 package ovsconfig
 
-import "goodkind.io/mwan/gateway/internal/config"
+import (
+	"goodkind.io/mwan/gateway/internal/bfd"
+	"goodkind.io/mwan/gateway/internal/config"
+)
 
 // Schema defaults for OVS timing fields in milliseconds.
 const (
@@ -123,7 +126,16 @@ type Port struct {
 	Type          string   `json:"type"`
 	OFPortRequest *int     `json:"ofport-request,omitempty"`
 	MTU           *int     `json:"mtu,omitempty"`
+	BFD           *BFD     `json:"bfd,omitempty"`
 	Options       []Option `json:"options"`
+}
+
+// BFD pairs an OVS port with a WAN health probe. Zero timer values leave
+// the corresponding settings to Open vSwitch.
+type BFD struct {
+	bfd.Timers
+
+	Connection string `json:"connection"`
 }
 
 // Option stores one key-value entry for an OVSDB Interface.options map.

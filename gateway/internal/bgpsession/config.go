@@ -4,8 +4,11 @@ package bgpsession
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
+
+	"goodkind.io/mwan/gateway/internal/bfd"
 )
 
 // ExportMode selects the condition under which a session originates an export prefix, and validation rejects the zero value.
@@ -164,6 +167,10 @@ type ExportRule struct {
 	NextHop          netip.Addr
 }
 
+// BFD enables Bidirectional Forwarding Detection for a BGP neighbor.
+// The speaker uses its defaults for omitted timers.
+type BFD = bfd.Timers
+
 // Config configures one external BGP session, where equal ASNs select iBGP and empty Tables disable kernel route installation.
 type Config struct {
 	Name string
@@ -183,6 +190,7 @@ type Config struct {
 	ConnectRetrySeconds uint32
 	// GracefulRestartSeconds is the RFC 4724 restart time that the session advertises, and zero disables graceful restart.
 	GracefulRestartSeconds uint32
+	BFD                    *BFD
 	Import                 []ImportRule
 	Export                 []ExportRule
 	Tables                 []int
@@ -228,6 +236,15 @@ func Validated(cfg Config) (Config, error) {
 	cfg.Import = importRules
 	cfg.Export = exportRules
 	cfg.Tables = append([]int(nil), cfg.Tables...)
+	if cfg.BFD != nil {
+		if err := cfg.BFD.Validate(); err != nil {
+			slog.Error("bgp session BFD timers invalid", "session", cfg.Name, "err", err)
+
+			return none, fmt.Errorf("validate BFD timers: %w", err)
+		}
+
+		cfg.BFD = new(*cfg.BFD)
+	}
 
 	return cfg, nil
 }

@@ -36,7 +36,8 @@ type PathEvent struct {
 	Withdrawn bool
 }
 
-type routeWriter interface {
+// RouteWriter reconciles, deletes, and lists kernel routes for a BGP FIB.
+type RouteWriter interface {
 	ReconcileTableRoute(context.Context, *slog.Logger, netif.RouteSpec) error
 	DeleteTableRoute(context.Context, *slog.Logger, netif.RouteSpec) error
 	ListProtocolRoutes(
@@ -118,7 +119,7 @@ func (netifRouteWriter) ListProtocolRoutes(
 type FIB struct {
 	cfg     FIBConfig
 	log     *slog.Logger
-	writer  routeWriter
+	writer  RouteWriter
 	mu      sync.Mutex
 	desired map[string]desiredRoute
 	sweep   sync.Once
@@ -144,7 +145,7 @@ func NewFIB(cfg FIBConfig, log *slog.Logger) *FIB {
 	return newFIB(cfg, log, netifRouteWriter{})
 }
 
-func newFIB(cfg FIBConfig, log *slog.Logger, writer routeWriter) *FIB {
+func newFIB(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
 	if log == nil {
 		log = slog.Default()
 	}

@@ -22,14 +22,27 @@ import (
 // port.
 const sessionListenPort = -1
 
+type retainTimerFunc func() bool
+
+func (stop retainTimerFunc) Stop() bool { return stop() }
+
+// SessionDependencies overrides clock, timer, and kernel route operations in
+// tests.
+type SessionDependencies struct {
+	Clock       clock.Clock
+	AfterFunc   func(time.Duration, func()) func() bool
+	RouteWriter RouteWriter
+}
+
 // Session prevents route exchange with the internal speaker and other sessions
 // by running one external BGP session in a separate embedded GoBGP server.
 type Session struct {
-	cfg     SessionConfig
-	log     *slog.Logger
-	fib     *FIB
-	peerKey string
-	clock   clock.Clock
+	cfg       SessionConfig
+	log       *slog.Logger
+	fib       *FIB
+	peerKey   string
+	clock     clock.Clock
+	afterFunc func(time.Duration, func()) sweepTimer
 
 	mu          sync.Mutex
 	server      *server.BgpServer
@@ -52,7 +65,7 @@ type Session struct {
 	// identifies the deadline timer of the current KeepRoutes call.
 	retaining        bool
 	retained         map[netip.Prefix]struct{}
-	retainTimer      *time.Timer
+	retainTimer      sweepTimer
 	retainGeneration uint64
 	listeners        []func(SessionState)
 	pending          []SessionState
@@ -61,6 +74,20 @@ type Session struct {
 
 // NewSession validates cfg and creates a stopped session.
 func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
+	return NewSessionWithDependencies(
+		cfg,
+		log,
+		SessionDependencies{Clock: nil, AfterFunc: nil, RouteWriter: nil},
+	)
+}
+
+// NewSessionWithDependencies validates cfg and creates a stopped session with
+// optional clock, timer, and route writer overrides.
+func NewSessionWithDependencies(
+	cfg SessionConfig,
+	log *slog.Logger,
+	deps SessionDependencies,
+) (*Session, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -85,12 +112,33 @@ func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 		ProtectedMainRoutes: nil,
 	}
 
+	writer := deps.RouteWriter
+	if writer == nil {
+		writer = netifRouteWriter{}
+	}
+
+	sessionClock := deps.Clock
+	if sessionClock == nil {
+		sessionClock = clock.Real{}
+	}
+
+	afterFunc := func(delay time.Duration, callback func()) sweepTimer {
+		return time.AfterFunc(delay, callback)
+	}
+	if deps.AfterFunc != nil {
+		customAfter := deps.AfterFunc
+		afterFunc = func(delay time.Duration, callback func()) sweepTimer {
+			return retainTimerFunc(customAfter(delay, callback))
+		}
+	}
+
 	return &Session{
 		cfg:              validated,
 		log:              log,
-		fib:              NewFIB(fibConfig, log),
+		fib:              newFIB(fibConfig, log, writer),
 		peerKey:          validated.PeerAddress.String(),
-		clock:            clock.Real{},
+		clock:            sessionClock,
+		afterFunc:        afterFunc,
 		mu:               sync.Mutex{},
 		server:           nil,
 		cancelWatch:      nil,
@@ -190,6 +238,10 @@ func (s *Session) configureServer(
 		RouterId:   s.cfg.RouterID.String(),
 		ListenPort: sessionListenPort,
 	}
+	if s.cfg.BFD != nil {
+		global.BindToDevice = s.cfg.Interface
+	}
+
 	if err := bgpServer.StartBgp(ctx, &apipb.StartBgpRequest{Global: global}); err != nil {
 		s.log.ErrorContext(ctx, "start bgp session server failed", "error", err)
 		return fmt.Errorf("start bgp session %q: %w", s.cfg.Name, err)
@@ -254,17 +306,25 @@ func (s *Session) peer() (*apipb.Peer, error) {
 		)
 	}
 
+	neighbor, local := s.peerKey, s.cfg.LocalAddress
+	if s.cfg.BFD != nil {
+		// GoBGP looks up the first BFD packet using its source address,
+		// including the receiving interface for IPv6 link-local peers.
+		neighbor = bfdAddress(s.cfg.PeerAddress, s.cfg.Interface).String()
+		local = bfdAddress(local, s.cfg.Interface)
+	}
+
 	transport := &apipb.Transport{
 		RemotePort:    uint32(s.cfg.PeerPort),
 		BindInterface: s.cfg.Interface,
 	}
-	if s.cfg.LocalAddress.IsValid() {
-		transport.LocalAddress = s.cfg.LocalAddress.String()
+	if local.IsValid() {
+		transport.LocalAddress = local.String()
 	}
 
 	peer := &apipb.Peer{
 		Conf: &apipb.PeerConf{
-			NeighborAddress: s.peerKey,
+			NeighborAddress: neighbor,
 			PeerAsn:         s.cfg.RemoteASN,
 		},
 		Timers: &apipb.Timers{
@@ -277,6 +337,19 @@ func (s *Session) peer() (*apipb.Peer, error) {
 		Transport: transport,
 		AfiSafis:  afiSafis,
 	}
+	if bfd := s.cfg.BFD; bfd != nil {
+		port, multihop := s.cfg.BFDTransport()
+		const micros = uint32(time.Millisecond / time.Microsecond)
+		peer.Bfd = &apipb.BfdPeerConfig{
+			Enabled:                  true,
+			Port:                     uint32(port),
+			Multihop:                 multihop,
+			DesiredMinimumTxInterval: bfd.MinTxMillis * micros,
+			RequiredMinimumReceive:   bfd.MinRxMillis * micros,
+			DetectionMultiplier:      uint32(bfd.Multiplier),
+		}
+	}
+
 	if s.cfg.MultihopTTL > 0 {
 		peer.EbgpMultihop = &apipb.EbgpMultihop{
 			Enabled:     true,
@@ -305,6 +378,14 @@ func (s *Session) peer() (*apipb.Peer, error) {
 	}
 
 	return peer, nil
+}
+
+func bfdAddress(address netip.Addr, iface string) netip.Addr {
+	if address.Is6() && address.IsLinkLocalUnicast() && address.Zone() == "" {
+		return address.WithZone(iface)
+	}
+
+	return address
 }
 
 func apiFamily(family Family) (*apipb.Family, error) {

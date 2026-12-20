@@ -16,6 +16,7 @@ func localPort(name string) ovsconfig.Port {
 		Type:          internalPortType,
 		OFPortRequest: nil,
 		MTU:           nil,
+		BFD:           nil,
 		Options:       nil,
 	}
 }
