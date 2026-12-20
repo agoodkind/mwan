@@ -768,7 +768,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 		},
 	}
 	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
-	module.initStatuses()
+	module.initStatuses(module.cfg)
 
 	// IPv4 is ready while IPv6 is still tentative: only IPv4 probes run.
 	if err := module.runCycle(t.Context(), log); err != nil {
@@ -884,7 +884,7 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 		checkInterfaceReady: func(string, addressRequirement) (bool, string) { return true, "" },
 	}
 	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
-	module.initStatuses()
+	module.initStatuses(module.cfg)
 
 	reconcileCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1067,7 +1067,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 					},
 				}
 				module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
-				module.initStatuses()
+				module.initStatuses(module.cfg)
 
 				// Tentative fe80::1 alone delays IPv6 probes.
 				if module.needsUnknownProbe(t.Context(), log) {

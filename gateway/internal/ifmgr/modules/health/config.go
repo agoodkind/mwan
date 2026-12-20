@@ -262,6 +262,8 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 		observationWorkers:    sync.WaitGroup{},
 		BaseModule:            ifmgr.NewBaseModule(moduleName),
 		cfg:                   healthConfig,
+		configured:            cfg != nil,
+		loopReset:             make(chan struct{}, 1),
 		clock:                 nil,
 		cycleMu:               sync.Mutex{},
 		reconcileMu:           sync.Mutex{},

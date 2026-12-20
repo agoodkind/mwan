@@ -12,9 +12,9 @@ import (
 // initStatuses keeps every restart probing each link from scratch, so a verdict
 // rests on this run's probes alone. It sets every configured WAN to the unknown
 // warmup state and restores no verdict a previous run recorded.
-func (m *Module) initStatuses() {
-	statuses := make(map[string]wanStatus, len(m.cfg.WANs))
-	for _, wan := range m.cfg.WANs {
+func (m *Module) initStatuses(cfg Config) {
+	statuses := make(map[string]wanStatus, len(cfg.WANs))
+	for _, wan := range cfg.WANs {
 		statuses[wan.Key()] = wanStatus{
 			State:     StateUnknown,
 			OKCount:   0,
@@ -25,7 +25,7 @@ func (m *Module) initStatuses() {
 	m.Lock()
 	m.statuses = statuses
 	m.Unlock()
-	m.publishLiveState(statuses, nil)
+	m.publishLiveState(cfg, statuses, nil)
 }
 
 // Valid reports whether a state is one the hysteresis machine recognizes.
@@ -36,10 +36,11 @@ func (s State) Valid() bool {
 func (m *Module) writeStateFile(
 	ctx context.Context,
 	log *slog.Logger,
+	cfg Config,
 	statuses map[string]wanStatus,
 ) error {
-	contents := m.serializeState(statuses)
-	statePath := m.cfg.StateFile
+	contents := serializeState(cfg, statuses)
+	statePath := cfg.StateFile
 	if err := writeFileAtomic(ctx, log, statePath, contents); err != nil {
 		return stateFileError(ctx, log, "write runtime state", statePath, err)
 	}
@@ -56,10 +57,10 @@ func (m *Module) writeStateFile(
 	return nil
 }
 
-func (m *Module) serializeState(statuses map[string]wanStatus) []byte {
+func serializeState(cfg Config, statuses map[string]wanStatus) []byte {
 	var buffer bytes.Buffer
 
-	for _, wan := range m.cfg.WANs {
+	for _, wan := range cfg.WANs {
 		state := StateUnknown
 		if status, ok := statuses[wan.Key()]; ok && status.State.Valid() {
 			state = status.State
