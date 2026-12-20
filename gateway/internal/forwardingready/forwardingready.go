@@ -1,6 +1,16 @@
 // Package forwardingready reports current gateway forwarding readiness over a Unix socket.
 package forwardingready
 
+// Gateway services exchange per-family forwarding readiness over a Unix domain
+// socket. The interface manager publishes ready, not ready, or not determined
+// status for IPv4 and IPv6, and the agent reads that stream to control BGP
+// announcements.
+//
+// Example:
+//
+//	{"ipv4":"ready","ipv6":"not_determined"}
+//	{"ipv4":"not_ready","ipv6":"not_ready","stopped":true,"ipv4_stays_in_place":true,"ipv6_stays_in_place":true}
+
 import (
 	"context"
 	"encoding/json"
@@ -14,6 +24,71 @@ import (
 
 	internalclock "goodkind.io/mwan/gateway/internal/clock"
 )
+
+const unixNetwork = "unix"
+
+var (
+	errUnknownStatus      = errors.New("unknown forwarding readiness status")
+	errNonPositiveTimeout = errors.New("forwarding readiness timeout must be positive")
+)
+
+// Status represents the forwarding readiness state of one address family.
+type Status string
+
+const (
+	// StatusNotDetermined marks an address family whose initial check has not
+	// finished yet.
+	StatusNotDetermined Status = "not_determined"
+	// StatusReady marks an address family that can forward traffic.
+	StatusReady Status = "ready"
+	// StatusNotReady marks an address family that cannot forward traffic.
+	StatusNotReady Status = "not_ready"
+)
+
+// UnmarshalJSON decodes both named status strings and legacy boolean values.
+func (s *Status) UnmarshalJSON(data []byte) error {
+	var ready bool
+	if err := json.Unmarshal(data, &ready); err == nil {
+		if ready {
+			*s = StatusReady
+		} else {
+			*s = StatusNotReady
+		}
+
+		return nil
+	}
+
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return fmt.Errorf("decode forwarding readiness status: %w", err)
+	}
+
+	switch Status(text) {
+	case StatusNotDetermined, StatusReady, StatusNotReady:
+		*s = Status(text)
+
+		return nil
+	default:
+		return fmt.Errorf("%w %q", errUnknownStatus, text)
+	}
+}
+
+// Report describes per-family forwarding readiness and clean-stop retention.
+type Report struct {
+	IPv4             Status `json:"ipv4"`
+	IPv6             Status `json:"ipv6"`
+	Stopped          bool   `json:"stopped,omitempty"`
+	IPv4StaysInPlace bool   `json:"ipv4_stays_in_place,omitempty"`
+	IPv6StaysInPlace bool   `json:"ipv6_stays_in_place,omitempty"`
+}
+
+// State converts the report into per-family ready booleans.
+func (r Report) State() State {
+	return State{
+		IPv4: r.IPv4 == StatusReady,
+		IPv6: r.IPv6 == StatusReady,
+	}
+}
 
 // State reports whether each address family can forward downstream traffic.
 type State struct {
@@ -46,7 +121,10 @@ func Serve(
 		return err
 	}
 
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+	listener, err := net.ListenUnix(
+		unixNetwork,
+		&net.UnixAddr{Name: socketPath, Net: unixNetwork},
+	)
 	if err != nil && errors.Is(err, syscall.EADDRINUSE) {
 		if removeErr := removeStaleSocket(ctx, socketPath, timeout); removeErr != nil {
 			slog.ErrorContext(
@@ -61,7 +139,10 @@ func Serve(
 			return fmt.Errorf("prepare forwarding readiness socket: %w", removeErr)
 		}
 
-		listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+		listener, err = net.ListenUnix(
+			unixNetwork,
+			&net.UnixAddr{Name: socketPath, Net: unixNetwork},
+		)
 	}
 
 	if err != nil {
@@ -127,7 +208,7 @@ func removeStaleSocket(ctx context.Context, socketPath string, timeout time.Dura
 	}
 
 	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	conn, err := dialer.DialContext(ctx, unixNetwork, socketPath)
 	if err == nil {
 		_ = conn.Close()
 		err := fmt.Errorf("forwarding readiness socket is active")
@@ -187,43 +268,10 @@ func writeState(ctx context.Context, conn net.Conn, timeout time.Duration, snaps
 
 // Read returns one current state from the Unix socket.
 func Read(ctx context.Context, socketPath string, timeout time.Duration) (State, error) {
-	var state State
-	if err := ctx.Err(); err != nil {
-		return state, fmt.Errorf("read forwarding readiness: %w", err)
-	}
-
-	if timeout <= 0 {
-		err := fmt.Errorf("forwarding readiness timeout must be positive")
-		slog.ErrorContext(ctx, "forwarding readiness read cannot start", "error", err)
-
-		return state, err
-	}
-
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	report, err := ReadReport(ctx, socketPath, timeout)
 	if err != nil {
-		slog.DebugContext(ctx, "forwarding readiness dial failed", "path", socketPath, "error", err)
-		return state, fmt.Errorf("dial forwarding readiness socket: %w", err)
+		return State{IPv4: false, IPv6: false}, err
 	}
 
-	defer func() { _ = conn.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	clock := internalclock.Real{}
-	deadline := clock.Now().Add(timeout)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		deadline = contextDeadline
-	}
-
-	if err := conn.SetReadDeadline(deadline); err != nil {
-		slog.ErrorContext(ctx, "set forwarding readiness read deadline failed", "error", err)
-		return state, fmt.Errorf("set forwarding readiness read deadline: %w", err)
-	}
-
-	if err := json.NewDecoder(conn).Decode(&state); err != nil {
-		slog.DebugContext(ctx, "decode forwarding readiness state failed", "error", err)
-		return State{}, fmt.Errorf("decode forwarding readiness state: %w", err)
-	}
-
-	return state, nil
+	return report.State(), nil
 }

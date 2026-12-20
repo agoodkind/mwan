@@ -237,8 +237,13 @@ func (m *Module) connectLocked(
 	return nil
 }
 
-func (m *Module) stopRetainingLocked(ctx context.Context, log *slog.Logger, entry *managedSession) {
-	if err := entry.session.StopRetaining(ctx); err != nil {
+func (m *Module) stopRetainingLocked(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+) bool {
+	err := entry.session.StopRetaining(ctx)
+	if err != nil {
 		log.WarnContext(
 			ctx,
 			"bgp_sessions: session stop with retained routes failed",
@@ -250,6 +255,8 @@ func (m *Module) stopRetainingLocked(ctx context.Context, log *slog.Logger, entr
 	}
 
 	entry.running, entry.transport, entry.connectBy = false, "", time.Time{}
+
+	return err == nil
 }
 
 // ipv6PathEvaluated reports whether the IPv6 path of the connection has a

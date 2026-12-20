@@ -359,65 +359,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.reconcileCycleRunning = true
 	m.reconcileMu.Unlock()
 
-	cycleDone := make(chan error, 1)
-	m.observationWorkers.Go(func() {
-		var cycleErr error
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				log.ErrorContext(
-					ctx,
-					"health: startup probe cycle panicked",
-					"err",
-					fmt.Sprint(recovered),
-				)
-				cycleErr = fmt.Errorf("health: startup probe cycle panicked: %v", recovered)
-			}
-
-			m.reconcileMu.Lock()
-			m.reconcileCycleRunning = false
-			if cycleErr != nil {
-				m.reconcilePending = true
-			}
-
-			m.reconcileMu.Unlock()
-			cycleDone <- cycleErr
-		}()
-
-		if err := ctx.Err(); err != nil {
-			cycleErr = err
-
-			return
-		}
-
-		cycleErr = m.runCycle(ctx, log)
-	})
-
-	deadline := time.NewTimer(startupCycleWait)
-	defer deadline.Stop()
-
-	select {
-	case err := <-cycleDone:
-		return err
-	case <-ctx.Done():
-		err := ctx.Err()
-		log.WarnContext(
-			ctx,
-			"health: reconcile canceled while waiting for startup probe",
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("health: reconcile canceled: %w", err)
-	case <-deadline.C:
-		log.InfoContext(
-			ctx,
-			"health: startup probe cycle still running; continuing the reconcile pass",
-			"wait",
-			startupCycleWait.String(),
-		)
-
-		return nil
-	}
+	return m.runStartupProbeCycle(ctx, log)
 }
 
 type healthObservationNotifier struct {

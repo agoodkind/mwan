@@ -75,12 +75,13 @@ type Module struct {
 	sessions []*managedSession
 	// Reconcile locks the module mutex before Session.Stop calls the listeners.
 	// A listener must lock only publishMu.
-	publishMu sync.Mutex
-	owners    []routeOwner
-	retaining []retention
-	clock     clock.Clock
-	stopped   bool
-	done      chan struct{}
+	publishMu        sync.Mutex
+	owners           []routeOwner
+	retaining        []retention
+	shutdownRetained map[string]bool
+	clock            clock.Clock
+	stopped          bool
+	done             chan struct{}
 }
 
 // Init creates the stopped sessions and continues with an empty journal after a journal read error.
@@ -179,6 +180,18 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
+// ProviderRoutesRetainedOnShutdown reports whether connectionID has
+// configured WAN BGP sessions and whether all kept their kernel routes on
+// shutdown.
+func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bool) {
+	m.Lock()
+	defer m.Unlock()
+
+	retained, configured := m.shutdownRetained[connectionID]
+
+	return configured, retained
+}
+
 func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	<-ctx.Done()
 	stopContext := context.WithoutCancel(ctx)
@@ -187,14 +200,34 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	m.stopped = true
 
 	retainedOwners := m.persistShutdownRetention(stopContext, log, m.clock.Now())
+	retainedByProvider := make(map[string]bool, len(m.sessions))
+
 	for _, entry := range m.sessions {
-		if entry.running && slices.Contains(retainedOwners, sessionOwner(entry.cfg)) {
-			m.stopRetainingLocked(stopContext, log, entry)
+		if _, exists := retainedByProvider[entry.cfg.Key()]; !exists {
+			retainedByProvider[entry.cfg.Key()] = true
+		}
+	}
+
+	for _, entry := range m.sessions {
+		key := entry.cfg.Key()
+		owner := sessionOwner(entry.cfg)
+		if entry.running && slices.Contains(retainedOwners, owner) {
+			if !m.stopRetainingLocked(stopContext, log, entry) {
+				retainedByProvider[key] = false
+			}
+
+			continue
+		}
+
+		if !entry.running && slices.Contains(retainedOwners, owner) {
 			continue
 		}
 
 		m.stopLocked(stopContext, log, entry)
+		retainedByProvider[key] = false
 	}
+
+	m.shutdownRetained = retainedByProvider
 }
 
 // Wait returns after the shutdown goroutine stops every session, or at once for a module without Init.
@@ -225,15 +258,16 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
-		cfg:        typed,
-		sessions:   nil,
-		publishMu:  sync.Mutex{},
-		owners:     nil,
-		retaining:  nil,
-		clock:      clock.Real{},
-		stopped:    false,
-		done:       nil,
+		BaseModule:       ifmgr.NewBaseModule(moduleName),
+		cfg:              typed,
+		sessions:         nil,
+		publishMu:        sync.Mutex{},
+		owners:           nil,
+		retaining:        nil,
+		shutdownRetained: nil,
+		clock:            clock.Real{},
+		stopped:          false,
+		done:             nil,
 	}, nil
 }
 

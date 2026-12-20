@@ -83,6 +83,13 @@ type Speaker struct {
 	announcingV4      bool
 	announcingV6      bool
 	started           bool
+	bgpStarted        bool
+	ipv4Determined    bool
+	ipv6Determined    bool
+	ipv4PeersAdded    bool
+	ipv6PeersAdded    bool
+	dynPeersAdded     bool
+	watchCancel       context.CancelFunc
 	sweepArmed        bool
 	startupGraceTimer sweepTimer
 	afterFunc         func(time.Duration, func()) sweepTimer
@@ -110,6 +117,13 @@ func New(cfg Config, log *slog.Logger) *Speaker {
 		announcingV4:      false,
 		announcingV6:      false,
 		started:           false,
+		bgpStarted:        false,
+		ipv4Determined:    false,
+		ipv6Determined:    false,
+		ipv4PeersAdded:    false,
+		ipv6PeersAdded:    false,
+		dynPeersAdded:     false,
+		watchCancel:       nil,
 		sweepArmed:        false,
 		startupGraceTimer: nil,
 		afterFunc:         nil,
@@ -150,58 +164,34 @@ func (s *Speaker) Start(ctx context.Context) error {
 		s.server.Serve()
 	}()
 
-	global := &apipb.Global{
-		Asn:        s.cfg.ASN,
-		RouterId:   s.cfg.RouterID,
-		ListenPort: s.cfg.ListenPort,
-	}
-	if s.cfg.GracefulRestart.Enabled {
-		global.GracefulRestart = &apipb.GracefulRestart{
-			Enabled:             true,
-			RestartTime:         s.cfg.GracefulRestart.RestartTime,
-			NotificationEnabled: s.cfg.GracefulRestart.NotificationEnabled,
-		}
+	s.started = true
+	if s.cfg.RequireReady {
+		s.log.InfoContext(
+			ctx,
+			"bgp speaker waiting for forwarding readiness before peering",
+			"asn",
+			s.cfg.ASN,
+			"router_id",
+			s.cfg.RouterID,
+			"port",
+			s.cfg.ListenPort,
+		)
+
+		return nil
 	}
 
-	if err := s.server.StartBgp(ctx, &apipb.StartBgpRequest{Global: global}); err != nil {
-		s.log.ErrorContext(ctx, "start bgp failed", "error", err)
-		return fmt.Errorf("start bgp: %w", err)
+	if err := s.startBGPLocked(ctx); err != nil {
+		s.started = false
+		return err
 	}
 
 	if err := s.addConfiguredPeers(ctx); err != nil {
 		return err
 	}
 
-	// One watch keeps route installation and peer-loss cleanup ordered with
-	// GoBGP's view of the session.
-	if err := s.server.WatchEvent(
-		ctx,
-		server.WatchEventMessageCallbacks{
-			OnPeerUpdate: func(event *apiutil.WatchEventMessage_PeerEvent, _ time.Time) {
-				s.handlePeerUpdate(ctx, event)
-			},
-			OnBestPath: func(paths []*apiutil.Path, _ time.Time) {
-				s.handleBestPaths(ctx, paths)
-			},
-		},
-		server.WatchPeer(),
-		server.WatchBestPath(true),
-	); err != nil {
-		s.log.ErrorContext(ctx, "bgp watch event registration failed", "error", err)
-	}
-
-	s.started = true
-	s.armSweepAfterStartupLocked()
-	s.log.InfoContext(
-		ctx,
-		"bgp speaker started",
-		"asn",
-		s.cfg.ASN,
-		"router_id",
-		s.cfg.RouterID,
-		"port",
-		s.cfg.ListenPort,
-	)
+	s.ipv4PeersAdded = true
+	s.ipv6PeersAdded = true
+	s.dynPeersAdded = true
 
 	return nil
 }
@@ -367,10 +357,11 @@ func learnedRouteFamily(family bgppkt.Family) bool {
 func (s *Speaker) reapplyBestPaths(ctx context.Context) {
 	s.mu.Lock()
 	started := s.started
+	bgpStarted := s.bgpStarted
 	srv := s.server
 	fib := s.fib
 	s.mu.Unlock()
-	if !started || srv == nil || fib == nil {
+	if !started || !bgpStarted || srv == nil || fib == nil {
 		return
 	}
 
@@ -449,21 +440,11 @@ func (s *Speaker) addConfiguredPeers(ctx context.Context) error {
 }
 
 func (s *Speaker) addLegacyPeers(ctx context.Context) error {
-	for _, neighbor := range s.cfg.Neighbors {
-		if err := s.addPeer(ctx, neighbor.Address, false); err != nil {
-			s.log.ErrorContext(ctx, "add BGP peer failed", "peer", neighbor.Address, "error", err)
-			return fmt.Errorf("add peer %s: %w", neighbor.Address, err)
-		}
+	if err := s.addIPv4NeighborsLocked(ctx); err != nil {
+		return err
 	}
 
-	for _, neighbor := range s.cfg.NeighborsV6 {
-		if err := s.addPeer(ctx, neighbor.Address, true); err != nil {
-			s.log.ErrorContext(ctx, "add BGP peer failed", "peer", neighbor.Address, "error", err)
-			return fmt.Errorf("add peer %s: %w", neighbor.Address, err)
-		}
-	}
-
-	return nil
+	return s.addIPv6NeighborsLocked(ctx)
 }
 
 func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
@@ -658,15 +639,22 @@ func (s *Speaker) Stop() error {
 		return nil
 	}
 
-	ctx := context.Background()
-	stopReq := &apipb.StopBgpRequest{}
-	if s.cfg.GracefulRestart.Enabled {
-		stopReq.AllowGracefulRestart = true
+	if s.watchCancel != nil {
+		s.watchCancel()
+		s.watchCancel = nil
 	}
 
-	if err := s.server.StopBgp(ctx, stopReq); err != nil {
-		s.log.ErrorContext(ctx, "stop bgp failed", "error", err)
-		return fmt.Errorf("stop bgp: %w", err)
+	if s.bgpStarted {
+		ctx := context.Background()
+		stopReq := &apipb.StopBgpRequest{}
+		if s.cfg.GracefulRestart.Enabled {
+			stopReq.AllowGracefulRestart = true
+		}
+
+		if err := s.server.StopBgp(ctx, stopReq); err != nil {
+			s.log.ErrorContext(ctx, "stop bgp failed", "error", err)
+			return fmt.Errorf("stop bgp: %w", err)
+		}
 	}
 
 	if s.startupGraceTimer != nil {
@@ -675,6 +663,12 @@ func (s *Speaker) Stop() error {
 	}
 
 	s.started = false
+	s.bgpStarted = false
+	s.ipv4Determined = false
+	s.ipv6Determined = false
+	s.ipv4PeersAdded = false
+	s.ipv6PeersAdded = false
+	s.dynPeersAdded = false
 	s.announcing = false
 	s.announcingV4 = false
 	s.announcingV6 = false
@@ -697,61 +691,20 @@ func (s *Speaker) WithdrawDefault() error {
 func (s *Speaker) SetDefaultAnnouncements(ipv4, ipv6 bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.cfg.Announce.IPv4) > 0 && ipv4 != s.announcingV4 {
-		for _, prefix := range s.cfg.Announce.IPv4 {
-			var err error
-			if ipv4 {
-				err = s.addIPv4Path(prefix)
-			} else {
-				err = s.deleteIPv4Path(prefix)
-			}
 
-			if err != nil {
-				s.log.Error(
-					"reconcile ipv4 BGP announcement failed",
-					"prefix",
-					prefix,
-					"error",
-					err,
-				)
+	if !s.bgpStarted {
+		if !ipv4 && !ipv6 {
+			s.announcing = false
+			s.announcingV4 = false
+			s.announcingV6 = false
 
-				return fmt.Errorf("reconcile ipv4 %s: %w", prefix, err)
-			}
+			return nil
 		}
 
-		s.announcingV4 = ipv4
+		return errSpeakerNotStarted
 	}
 
-	if len(s.cfg.Announce.IPv6) > 0 && ipv6 != s.announcingV6 {
-		for _, prefix := range s.cfg.Announce.IPv6 {
-			var err error
-			if ipv6 {
-				err = s.addIPv6Path(prefix)
-			} else {
-				err = s.deleteIPv6Path(prefix)
-			}
-
-			if err != nil {
-				s.log.Error(
-					"reconcile ipv6 BGP announcement failed",
-					"prefix",
-					prefix,
-					"error",
-					err,
-				)
-
-				return fmt.Errorf("reconcile ipv6 %s: %w", prefix, err)
-			}
-		}
-
-		s.announcingV6 = ipv6
-	}
-
-	s.announcing = (len(s.cfg.Announce.IPv4) == 0 || s.announcingV4) &&
-		(len(s.cfg.Announce.IPv6) == 0 || s.announcingV6) &&
-		(len(s.cfg.Announce.IPv4) > 0 || len(s.cfg.Announce.IPv6) > 0)
-
-	return nil
+	return s.reconcileAnnouncementsLocked(ipv4, ipv6, true, true)
 }
 
 func parsePrefix(s string) (netip.Prefix, error) {
@@ -936,6 +889,7 @@ func (s *Speaker) Status(ctx context.Context) Status {
 	announcingV4 := s.announcingV4
 	announcingV6 := s.announcingV6
 	started := s.started
+	bgpStarted := s.bgpStarted
 	s.mu.Unlock()
 
 	st := Status{
@@ -944,7 +898,7 @@ func (s *Speaker) Status(ctx context.Context) Status {
 		AnnouncingV6: announcingV6,
 		Peers:        nil,
 	}
-	if !started {
+	if !started || !bgpStarted {
 		return st
 	}
 
