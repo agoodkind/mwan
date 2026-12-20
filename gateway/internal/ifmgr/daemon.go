@@ -47,9 +47,10 @@ type Daemon struct {
 	monitorEvents <-chan netif.Event
 	stopMonitors  context.CancelFunc
 
-	mu              sync.Mutex
-	startedAt       time.Time
-	forwardingState forwardingready.State
+	mu               sync.Mutex
+	startedAt        time.Time
+	forwardingReport forwardingready.Report
+	readinessServer  *forwardingready.Server
 }
 
 // DaemonConfig supplies links to monitor and a reconciliation interval.
@@ -171,7 +172,14 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		stopMonitors:     nil,
 		mu:               sync.Mutex{},
 		startedAt:        time.Time{},
-		forwardingState:  forwardingready.State{IPv4: false, IPv6: false},
+		forwardingReport: forwardingready.Report{
+			IPv4:             forwardingready.StatusNotDetermined,
+			IPv6:             forwardingready.StatusNotDetermined,
+			Stopped:          false,
+			IPv4StaysInPlace: false,
+			IPv6StaysInPlace: false,
+		},
+		readinessServer: nil,
 	}
 	dlog.Info("ifmgr: Daemon ready", "module_count", len(modules))
 
@@ -239,14 +247,9 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 // On shutdown, mwan's addresses module stops its DHCPv4 clients for
 // active WAN connections.
 func (d *Daemon) Run(ctx context.Context) (resultErr error) {
-	ctx, cancel := context.WithCancel(ctx)
+	parentCtx := ctx
+	moduleCtx, cancelModules := context.WithCancel(parentCtx)
 	d.attemptedModules = nil
-
-	defer func() {
-		cancel()
-
-		resultErr = errors.Join(resultErr, d.shutdownModules(context.WithoutCancel(ctx)))
-	}()
 
 	if d.clock == nil {
 		d.clock = internalclock.Real{}
@@ -256,48 +259,26 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	d.startedAt = d.clock.Now()
 	d.mu.Unlock()
 
-	d.log.InfoContext(ctx, "ifmgr: Run entry")
+	d.log.InfoContext(moduleCtx, "ifmgr: Run entry")
 
-	var (
-		readinessDone  chan struct{}
-		readinessError error
-	)
-
-	if d.cfg.ForwardingReadySocket != "" {
-		readinessCtx, cancelReadiness := context.WithCancel(ctx)
-
-		readinessDone = make(chan struct{})
-		go func() {
-			defer close(readinessDone)
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					readinessError = fmt.Errorf(
-						"forwarding readiness server panicked: %v",
-						recovered,
-					)
-				}
-			}()
-
-			readinessError = forwardingready.Serve(
-				readinessCtx,
-				d.cfg.ForwardingReadySocket,
-				d.cfg.ForwardingReadyTimeout,
-				d.ForwardingReadiness,
-			)
-		}()
-
-		defer func() {
-			d.setForwardingReadiness(forwardingready.State{
-				IPv4: false,
-				IPv6: false,
-			})
-			cancelReadiness()
-			<-readinessDone
-		}()
+	readiness, err := d.startReadinessServer(parentCtx)
+	if err != nil {
+		cancelModules()
+		return err
 	}
 
-	d.startConnectionMonitors(ctx)
-	defer func() { d.stopMonitors() }()
+	defer func() {
+		if d.stopMonitors != nil {
+			d.stopMonitors()
+		}
+
+		cancelModules()
+		cleanStop := parentCtx.Err() != nil
+		resultErr = errors.Join(resultErr, d.shutdownModules(context.WithoutCancel(parentCtx)))
+		d.stopReadinessServer(readiness, cleanStop)
+	}()
+
+	d.startConnectionMonitors(moduleCtx)
 
 	d.env = &Env{
 		monitorDispatch:      make(chan func()),
@@ -321,19 +302,23 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 	}
 	d.publishStartingPaths()
 
-	if err := d.initModules(ctx); err != nil {
+	if err := d.initModules(moduleCtx); err != nil {
 		return err
 	}
 
-	return d.runLoop(ctx, readinessDone, &readinessError)
+	var readinessDone <-chan struct{}
+	var readinessError *error
+	if readiness != nil {
+		readinessDone = readiness.done
+		readinessError = &readiness.err
+	}
+
+	return d.runLoop(moduleCtx, readinessDone, readinessError)
 }
 
 // ForwardingReadiness reports the latest forwarding state for each IP family.
 func (d *Daemon) ForwardingReadiness() forwardingready.State {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.forwardingState
+	return d.ForwardingReadinessReport().State()
 }
 
 // ModuleRunning reports whether the named module initialized and runs in this
@@ -459,9 +444,7 @@ func (d *Daemon) replaceConnectionMonitors(
 }
 
 func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
-	d.mu.Lock()
-	d.forwardingState = state
-	d.mu.Unlock()
+	d.setForwardingReadinessReport(reportFromState(state))
 }
 
 func (d *Daemon) initModules(ctx context.Context) error {
@@ -657,7 +640,7 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 			mlog.WarnContext(ctx, "ifmgr: module Reconcile failed", "err", err)
 			if m.Name() == wanRoutesModule {
 				routingFailure = err
-			} else {
+			} else if !isInitialApplyPending(m) {
 				impact := forwardingFailureImpact(m, err)
 				failed.IPv4 = failed.IPv4 || impact.IPv4
 				failed.IPv6 = failed.IPv6 || impact.IPv6
@@ -703,9 +686,15 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 		}
 	}
 
-	if d.cfg.ForwardingReadySocket != "" {
-		d.setForwardingReadiness(state)
+	pending := d.ovsInitialApplyPending() || d.healthStartupProbePending()
+	report := forwardingready.Report{
+		IPv4:             familyReadinessStatus(state.IPv4, failed.IPv4, pending),
+		IPv6:             familyReadinessStatus(state.IPv6, failed.IPv6, pending),
+		Stopped:          false,
+		IPv4StaysInPlace: false,
+		IPv6StaysInPlace: false,
 	}
+	d.setForwardingReadinessReport(report)
 }
 
 func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwardingready.State {

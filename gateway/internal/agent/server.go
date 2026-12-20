@@ -20,6 +20,7 @@ import (
 	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
 	"goodkind.io/mwan/gateway/internal/bgp"
 	"goodkind.io/mwan/gateway/internal/configstate"
+	"goodkind.io/mwan/gateway/internal/forwardingready"
 	"goodkind.io/mwan/gateway/internal/tracing"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -32,7 +33,7 @@ var pingReceivedRE = regexp.MustCompile(`(\d+)\s+received`)
 type Server struct {
 	mwanv1.UnimplementedMWANAgentServer
 	log                    *slog.Logger
-	bgp                    *bgp.Speaker // nil when BGP is disabled
+	bgp                    bgpController // nil when BGP is disabled
 	clock                  clock
 	forwardingMu           sync.Mutex
 	forwardingPath         string
@@ -42,6 +43,10 @@ type Server struct {
 	announceIPv6           bool
 	requireAllFamilies     bool
 	manualWithdraw         bool
+	determinedIPv4         bool
+	determinedIPv6         bool
+	retainedIPv4           bool
+	retainedIPv6           bool
 	lastReadError          string
 
 	// The constructor sets these paths to local system files. Tests can replace them.
@@ -52,14 +57,33 @@ type Server struct {
 }
 
 func NewServer(log *slog.Logger, bgpSpeaker *bgp.Speaker) *Server {
+	var controller bgpController
+	if bgpSpeaker != nil {
+		controller = bgpSpeaker
+	}
+
 	return &Server{
-		log:         log,
-		bgp:         bgpSpeaker,
-		clock:       realClock{},
-		uptimePath:  "/proc/uptime",
-		loadAvgPath: "/proc/loadavg",
-		meminfoPath: "/proc/meminfo",
-		statfsPath:  "/",
+		UnimplementedMWANAgentServer: mwanv1.UnimplementedMWANAgentServer{},
+		log:                          log,
+		bgp:                          controller,
+		clock:                        realClock{},
+		forwardingMu:                 sync.Mutex{},
+		forwardingPath:               "",
+		forwardingPollInterval:       0,
+		forwardingReadTimeout:        0,
+		announceIPv4:                 false,
+		announceIPv6:                 false,
+		requireAllFamilies:           false,
+		manualWithdraw:               false,
+		determinedIPv4:               false,
+		determinedIPv6:               false,
+		retainedIPv4:                 false,
+		retainedIPv6:                 false,
+		lastReadError:                "",
+		uptimePath:                   "/proc/uptime",
+		loadAvgPath:                  "/proc/loadavg",
+		meminfoPath:                  "/proc/meminfo",
+		statfsPath:                   "/",
 	}
 }
 
@@ -470,26 +494,33 @@ func (a *Server) AnnounceRoutes(
 	if a.forwardingPath != "" {
 		a.forwardingMu.Lock()
 		defer a.forwardingMu.Unlock()
-		state, err := a.readForwardingReady(ctx)
+		report, err := a.readForwardingReport(ctx)
 		if err != nil {
 			return &mwanv1.AnnounceRoutesResponse{Success: false, Error: err.Error()}, nil
 		}
-		if a.requireAllFamilies && ((a.announceIPv4 && !state.IPv4) || (a.announceIPv6 && !state.IPv6)) {
+
+		ipv4Ready := report.IPv4 == forwardingready.StatusReady
+		ipv6Ready := report.IPv6 == forwardingready.StatusReady
+		if a.requireAllFamilies && ((a.announceIPv4 && !ipv4Ready) || (a.announceIPv6 && !ipv6Ready)) {
 			return &mwanv1.AnnounceRoutesResponse{
 				Success: false,
 				Error:   "primary forwarding is not ready",
 			}, nil
 		}
+
 		// Require at least one configured announcement family when requireAllFamilies is false.
-		if !a.requireAllFamilies && !(a.announceIPv4 && state.IPv4) && !(a.announceIPv6 && state.IPv6) {
+		if !a.requireAllFamilies && !(a.announceIPv4 && ipv4Ready) && !(a.announceIPv6 && ipv6Ready) {
 			return &mwanv1.AnnounceRoutesResponse{
 				Success: false,
 				Error:   "no announced address families are ready",
 			}, nil
 		}
-		if err := a.bgp.SetDefaultAnnouncements(state.IPv4, state.IPv6); err != nil {
+
+		if err := a.bgp.ReconcileReadiness(ctx, report.IPv4, report.IPv6); err != nil {
 			return &mwanv1.AnnounceRoutesResponse{Success: false, Error: err.Error()}, nil
 		}
+
+		a.recordDeterminedLocked(report)
 		a.manualWithdraw = false
 		return &mwanv1.AnnounceRoutesResponse{Success: true}, nil
 	}
