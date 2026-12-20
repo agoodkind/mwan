@@ -1,0 +1,85 @@
+# MWAN Host Provisioning
+
+This directory stores the static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. It also exposes the `goodkind.io/mwan/install` Go package, which embeds those files with zero external dependencies for automated installers, OpenTofu providers, and systemd integration tests.
+
+## Embedded assets
+
+| File | Host destination | Purpose |
+| --- | --- | --- |
+| `mwan-daemon.service` | `/etc/systemd/system/mwan-daemon.service` | Runs `/usr/local/bin/mwan-daemon run` as the unified gateway daemon. |
+| `mwan-link-setup.service` | `/etc/systemd/system/mwan-link-setup.service` | Runs `/usr/local/bin/mwan-daemon link-setup` during early boot before `systemd-udev-trigger.service` and `systemd-networkd.service`. |
+| `rousette.service` | `/etc/systemd/system/rousette.service` | Runs the Rousette RESTCONF server on `::1:10080`. |
+| `nghttpx-wanconfig.service` | `/etc/systemd/system/nghttpx-wanconfig.service` | Proxies external management HTTPS requests to `rousette.service`. |
+| `99-quiet-console.conf` | `/etc/sysctl.d/99-quiet-console.conf` | Limits kernel console printk rate and silences invalid conntrack logs. |
+| `nacm-anonymous.xml` | `/etc/sysrepo-nacm-anonymous.xml` | Grants anonymous read access and denies anonymous writes in `ietf-netconf-acm`. |
+
+## Manual host provisioning
+
+Run these steps on a Linux gateway host with `systemd`, `sysrepoctl`, `sysrepocfg`, and the `sysrepo` system group already installed.
+
+### 1. Install the binaries
+
+Copy the compiled Linux binaries onto the host and set executable permissions:
+
+```sh
+sudo install -m 0755 mwan-daemon /usr/local/bin/mwan-daemon
+sudo install -m 0755 mwan-cli /usr/local/bin/mwan-cli
+```
+
+### 2. Install systemd units and sysctl configuration
+
+Copy the four systemd units into `/etc/systemd/system` and the sysctl drop-in into `/etc/sysctl.d`:
+
+```sh
+sudo install -m 0644 \
+  mwan-daemon.service \
+  mwan-link-setup.service \
+  rousette.service \
+  nghttpx-wanconfig.service \
+  /etc/systemd/system/
+
+sudo install -m 0644 99-quiet-console.conf /etc/sysctl.d/99-quiet-console.conf
+sudo systemctl daemon-reload
+sudo systemctl restart systemd-sysctl.service
+```
+
+### 3. Install YANG modules and import the NACM policy
+
+Install the gateway YANG schemas into sysrepo with `sysrepoctl`, copy `nacm-anonymous.xml` into `/etc/sysrepo-nacm-anonymous.xml`, and import the policy into both the `startup` and `running` datastores:
+
+```sh
+sudo sysrepoctl --install /path/to/goodkind-mwan-steering.yang --permissions 0660 --group sysrepo
+sudo install -m 0644 nacm-anonymous.xml /etc/sysrepo-nacm-anonymous.xml
+sudo sysrepocfg --import=/etc/sysrepo-nacm-anonymous.xml --datastore startup --module ietf-netconf-acm --format xml
+sudo sysrepocfg --import=/etc/sysrepo-nacm-anonymous.xml --datastore running --module ietf-netconf-acm --format xml
+```
+
+### 4. Enable and start gateway services
+
+Enable and start the early-boot link setup unit, the unified gateway daemon, and the RESTCONF management services:
+
+```sh
+sudo systemctl enable --now mwan-link-setup.service
+sudo systemctl enable --now mwan-daemon.service
+sudo systemctl enable --now rousette.service nghttpx-wanconfig.service
+```
+
+### 5. Verify live gateway state
+
+Inspect daemon health, interface state, and forwarding state with `mwan-cli`:
+
+```sh
+mwan-cli status
+mwan-cli forwarding
+```
+
+Check `systemctl status mwan-daemon.service` and `journalctl -u mwan-daemon.service` if either command reports a connection error or unhealthy state.
+
+## Declarative provisioning with OpenTofu
+
+The OpenTofu provider imports `goodkind.io/mwan/install` directly so declarative host provisioning applies the exact same files, unit states, and sysrepo imports as the manual procedure above.
+
+1. Call `install.For(install.RoleWAN)` to retrieve the ordered `Files`, `Enable`, `Schema`, and `NotOwned` definitions.
+2. Call `install.Read(file.Embedded)` for each entry in `Spec.Files` and write the bytes to `file.Dest` with `install.FileMode` (`0644`).
+3. Call `install.NACMPolicy()` and `spec.SysrepoImports(policy)` to apply `ietf-netconf-acm` to `install.DatastoreStartup` followed by `install.DatastoreRunning`.
+4. Call `spec.Units()` to reconcile enabled and active systemd states for `mwan-daemon.service`, `mwan-link-setup.service`, `rousette.service`, `nghttpx-wanconfig.service`, and `systemd-sysctl.service`.
