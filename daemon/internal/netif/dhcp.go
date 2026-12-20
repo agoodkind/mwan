@@ -57,7 +57,16 @@ const (
 	LeaseExpired
 )
 
-// String returns the stable log-friendly name of the lease state.
+// String formats LeaseState as an uppercase RFC 2131 state token for logs
+// and status reports.
+//
+// Recognized states return INIT, SELECTING, REQUESTING, BOUND, RENEWING,
+// REBINDING, or EXPIRED; any unknown value formats as UNKNOWN(<n>).
+//
+// Example:
+//
+//	Input:  LeaseBound after DHCPv4 ACK on enatt0
+//	Output: "BOUND".
 func (s LeaseState) String() string {
 	switch s {
 	case LeaseInit:
@@ -115,12 +124,43 @@ func leaseState(state LeaseState, acquired time.Time, err error) LeaseInfo {
 	return info
 }
 
-// MatchesLink reports whether this lease originated on the current interface.
+const dhcpBackoffMultiplier = 2
+
+var (
+	errSavedLeaseExpiredBeforeValidation = errors.New("saved DHCP lease expired before validation")
+	errSavedLeaseExpired                 = errors.New("saved DHCP lease expired")
+	errSavedAddressReplaced              = errors.New(
+		"saved DHCP address replaced by a different address",
+	)
+	errDHCPInterfaceChangedSocketOpen = errors.New("DHCP interface changed during socket open")
+	errDHCPInterfaceChangedAcquire    = errors.New("DHCP interface changed during acquisition")
+)
+
+// MatchesLink verifies that this DHCPv4 lease was acquired on the current
+// kernel interface named iface during restart lease recovery.
+//
+// It compares LeaseInfo.LinkIndex and LeaseInfo.LinkHardwareAddr against the
+// live interface from [net.InterfaceByName]. Lookup errors are logged and
+// returned wrapped.
+//
+// Example:
+//
+//	Input:  saved lease for enatt0 index 4 MAC 02:00:00:00:00:01
+//	Output: true when kernel interface enatt0 matches index 4 and that MAC.
 func (l LeaseInfo) MatchesLink(iface string) (bool, error) {
 	return l.matchesLink(iface, net.InterfaceByName)
 }
 
-// String returns a compact representation suitable for log fields.
+// String formats a compact single-line summary of the DHCPv4 lease state
+// for structured slog fields and diagnostics.
+//
+// When LeaseInfo.IP is nil it prints state and error; otherwise it prints
+// state, CIDR address, gateway, server, and lease duration.
+//
+// Example:
+//
+//	Input:  bound lease 198.51.100.10/24 via 198.51.100.1 on enatt0
+//	Output: "state=BOUND ip=198.51.100.10/24 gw=198.51.100.1 ...".
 func (l LeaseInfo) String() string {
 	if l.IP == nil {
 		return fmt.Sprintf("state=%s err=%v", l.State, l.Err)
@@ -144,6 +184,7 @@ func (l LeaseInfo) matchesLink(
 	link, err := lookup(iface)
 	if err != nil {
 		slog.Warn("dhcp: interface lookup failed", "iface", iface, "err", err)
+
 		return false, fmt.Errorf("find DHCP interface %s: %w", iface, err)
 	}
 
@@ -178,8 +219,16 @@ type dhcpLease struct {
 
 var errDHCPInterfaceChanged = errors.New("DHCP interface changed during exchange")
 
-// StartDHCPClient returns a DHCPClient running in its own goroutine.
-// Cancel ctx to stop it. The first assignment event follows a valid ACK.
+// StartDHCPClient starts a background DHCPv4 client goroutine for one WAN
+// interface using the host wall clock.
+//
+// It delegates to StartDHCPClientWithClock(ctx, log, cfg, realClock{}).
+// Cancel ctx to stop the client; the first event arrives after a valid ACK.
+//
+// Example:
+//
+//	Input:  DHCPConfig for enatt0 started during WAN controller boot
+//	Output: running DHCPClient publishing bound leases on Events.
 func StartDHCPClient(
 	ctx context.Context,
 	log *slog.Logger,
@@ -188,8 +237,16 @@ func StartDHCPClient(
 	return StartDHCPClientWithClock(ctx, log, cfg, realClock{})
 }
 
-// LastLease returns the most recently observed LeaseInfo, or zero value if
-// none yet. Useful for status endpoints / health checks.
+// LastLease returns a cloned snapshot of the most recent LeaseInfo acquired
+// by DHCPClient for status endpoints and health checks.
+//
+// Returns a zero LeaseInfo before the first ACK. Hardware address and DNS
+// slices are cloned under DHCPClient.mu so callers cannot mutate state.
+//
+// Example:
+//
+//	Input:  status check on enatt0 after DHCPv4 ACK
+//	Output: cloned LeaseInfo with IP 198.51.100.10/24 and DNS servers.
 func (c *DHCPClient) LastLease() LeaseInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -201,8 +258,16 @@ func (c *DHCPClient) LastLease() LeaseInfo {
 	return last
 }
 
-// LinkChanged wakes a bound client to check its lease interface. An acquiring
-// client can retry when its interface comes back up.
+// LinkChanged wakes a bound or acquiring DHCPClient when netlink reports a
+// link-state transition on its WAN interface.
+//
+// Uses a non-blocking send so monitor callbacks never stall; redundant
+// signals coalesce into a single wakeup.
+//
+// Example:
+//
+//	Input:  enatt0 regains carrier after an ISP modem reboot
+//	Output: DHCPClient wakes immediately to verify or reacquire its lease.
 func (c *DHCPClient) LinkChanged() {
 	select {
 	case c.linkChanged <- struct{}{}:
@@ -210,15 +275,31 @@ func (c *DHCPClient) LinkChanged() {
 	}
 }
 
-// LinkDown records that the DHCP interface went down. When it returns, the
-// client ends an acquisition retry wait early and verifies any held lease.
+// LinkDown marks that the DHCPv4 WAN interface lost carrier so the client
+// forces lease verification when carrier returns.
+//
+// Safe to call concurrently from netlink monitor callbacks.
+//
+// Example:
+//
+//	Input:  netlink monitor observes carrier loss on enatt0
+//	Output: linkDownSeen latched so next LinkChanged triggers verification.
 func (c *DHCPClient) LinkDown() {
 	c.mu.Lock()
 	c.linkDownSeen = true
 	c.mu.Unlock()
 }
 
-// VerifyLease asks the client to verify its lease as after interface return.
+// VerifyLease forces DHCPClient to verify its current lease immediately,
+// matching the behavior of an interface bounce.
+//
+// Marks the link as having bounced via LinkDown and wakes the client loop
+// via LinkChanged.
+//
+// Example:
+//
+//	Input:  operator reloads network configuration for enatt0
+//	Output: DHCPClient immediately initiates DHCPREQUEST verification.
 func (c *DHCPClient) VerifyLease() {
 	c.LinkDown()
 	c.LinkChanged()
@@ -272,6 +353,7 @@ func (c *DHCPClient) captureOrigin() error {
 	link, err := c.lookupLink(c.cfg.Iface)
 	if err != nil {
 		c.log.Warn("dhcp: interface lookup failed", "err", err)
+
 		return fmt.Errorf("find DHCP interface: %w", err)
 	}
 
@@ -340,6 +422,7 @@ func (c *DHCPClient) run(ctx context.Context) {
 
 func (c *DHCPClient) linkReady() bool {
 	link, err := c.lookupLink(c.cfg.Iface)
+
 	return err == nil && link.Flags&net.FlagUp != 0 && link.Flags&net.FlagRunning != 0
 }
 
@@ -376,13 +459,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 	}
 
 	if cached.IP.To4() == nil || !c.clock.Now().Before(cached.ExpiresAt) {
-		c.emit(
-			leaseState(
-				LeaseExpired,
-				cached.AcquiredAt,
-				errors.New("saved DHCP lease expired before validation"),
-			),
-		)
+		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errSavedLeaseExpiredBeforeValidation))
 
 		return nil
 	}
@@ -394,6 +471,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 
 	if !matches {
 		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errDHCPInterfaceChanged))
+
 		return nil
 	}
 
@@ -433,6 +511,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 
 		if _, isNAK := errors.AsType[*nclient4.ErrNak](err); isNAK {
 			c.emit(leaseState(LeaseExpired, cached.AcquiredAt, err))
+
 			return nil
 		}
 
@@ -454,7 +533,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 			c.refreshExpiryOrigin(ctx)
 		}
 
-		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errors.New("saved DHCP lease expired")))
+		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errSavedLeaseExpired))
 	}
 
 	return nil
@@ -483,17 +562,12 @@ func (c *DHCPClient) recoveryAcquire(ctx context.Context, cached LeaseInfo) (*dh
 
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: recovery DISCOVER failed", "err", err)
+
 		return nil, false
 	}
 
 	if !acquired.lease.ACK.YourIPAddr.Equal(cached.IP) {
-		c.emit(
-			leaseState(
-				LeaseExpired,
-				cached.AcquiredAt,
-				errors.New("saved DHCP address replaced by a different address"),
-			),
-		)
+		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errSavedAddressReplaced))
 	}
 
 	return acquired, true
@@ -519,6 +593,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 	)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: restart socket open failed", "err", err)
+
 		return nil, fmt.Errorf("open DHCP restart client: %w", err)
 	}
 	defer client.Close()
@@ -551,6 +626,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: restart response read failed", "err", err)
+
 		return nil, fmt.Errorf("DHCP restart request: %w", err)
 	}
 
@@ -561,6 +637,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 	lease := &nclient4.Lease{ACK: response, Offer: response, CreationTime: c.clock.Now()}
 	if err := validateLease(lease); err != nil {
 		c.log.WarnContext(ctx, "dhcp: invalid restart ACK", "err", err)
+
 		return nil, fmt.Errorf("invalid DHCP restart ACK: %w", err)
 	}
 
@@ -569,7 +646,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 
 func (c *DHCPClient) restartRequest(
 	hardwareAddress net.HardwareAddr,
-	ip net.IP,
+	requestedIP net.IP,
 ) (*dhcpv4.DHCPv4, error) {
 	request, err := dhcpv4.New(
 		dhcpv4.WithHwAddr(hardwareAddress),
@@ -581,10 +658,11 @@ func (c *DHCPClient) restartRequest(
 			dhcpv4.OptionDomainName,
 			dhcpv4.OptionDomainNameServer,
 		),
-		dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(ip.To4())),
+		dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(requestedIP.To4())),
 	)
 	if err != nil {
 		c.log.Warn("dhcp: restart request encoding failed", "err", err)
+
 		return nil, fmt.Errorf("new DHCP restart request: %w", err)
 	}
 
@@ -624,12 +702,13 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: nclient4.New failed", "err", err)
+
 		return nil, fmt.Errorf("nclient4.New: %w", err)
 	}
 	defer client.Close()
 
 	if !c.originMatches() || !bytes.Equal(client.InterfaceAddr(), c.origin.LinkHardwareAddr) {
-		return nil, errors.New("DHCP interface changed during socket open")
+		return nil, errDHCPInterfaceChangedSocketOpen
 	}
 
 	c.log.DebugContext(ctx, "dhcp: DISCOVER")
@@ -642,6 +721,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: DiscoverOffer failed", "err", err)
+
 		return nil, fmt.Errorf("DiscoverOffer: %w", err)
 	}
 
@@ -663,6 +743,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: RequestFromOffer failed", "err", err)
+
 		return nil, fmt.Errorf("RequestFromOffer: %w", err)
 	}
 
@@ -671,7 +752,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	}
 
 	if !c.originMatches() {
-		return nil, errors.New("DHCP interface changed during acquisition")
+		return nil, errDHCPInterfaceChangedAcquire
 	}
 
 	c.log.DebugContext(
@@ -707,6 +788,7 @@ func (c *DHCPClient) renewAttempt(
 	client, err := c.openClient(unicast, options...)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: renewal socket open failed", "err", err)
+
 		return nil, fmt.Errorf("open DHCP renewal client: %w", err)
 	}
 	defer client.Close()
@@ -738,6 +820,7 @@ func (c *DHCPClient) renewAttempt(
 
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: renewal request failed", "err", err)
+
 		return nil, fmt.Errorf("DHCP renewal request: %w", err)
 	}
 
@@ -787,6 +870,7 @@ func (c *DHCPClient) rebind(
 	request, err := dhcpv4.NewRenewFromAck(lease.ACK, modifiers...)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: rebinding request build failed", "err", err)
+
 		return nil, fmt.Errorf("build DHCP rebinding request: %w", err)
 	}
 
@@ -798,6 +882,7 @@ func (c *DHCPClient) rebind(
 	)
 	if err != nil {
 		c.log.WarnContext(ctx, "dhcp: rebinding response read failed", "err", err)
+
 		return nil, fmt.Errorf("read DHCP rebinding response: %w", err)
 	}
 
@@ -829,7 +914,7 @@ func requestClasslessRouteFirst(packet *dhcpv4.DHCPv4) {
 }
 
 func nextBackoff(cur, maxB time.Duration) time.Duration {
-	n := cur * 2
+	n := cur * dhcpBackoffMultiplier
 	if n > maxB {
 		return maxB
 	}
@@ -839,7 +924,16 @@ func nextBackoff(cur, maxB time.Duration) time.Duration {
 
 type slogDHCPWriter struct{ base *slog.Logger }
 
-// Write sends the client's text logs to slog at debug level.
+// Write forwards raw log lines from nclient4 to slog at DEBUG level during
+// DHCPv4 packet exchanges.
+//
+// Leading and trailing whitespace are trimmed before logging, and len(data)
+// with a nil error is always returned to satisfy [io.Writer].
+//
+// Example:
+//
+//	Input:  nclient4 writes "sending DHCPDISCOVER\n"
+//	Output: slog DEBUG record "dhcp: sending DHCPDISCOVER" emitted.
 func (w slogDHCPWriter) Write(data []byte) (int, error) {
 	w.base.Debug("dhcp: " + strings.TrimSpace(string(data)))
 
@@ -859,7 +953,16 @@ func newSlogDHCPLogger(base *slog.Logger) slogDHCPLogger {
 	}
 }
 
-// PrintMessage implements [nclient4.Logger].
+// PrintMessage logs structured DHCPv4 packet metadata at DEBUG level to
+// implement [nclient4.Logger] during lease exchanges.
+//
+// Records direction prefix, DHCP message type, yiaddr, and server identifier
+// without mutating message.
+//
+// Example:
+//
+//	Input:  received DHCPACK offering 198.51.100.10 from 198.51.100.1
+//	Output: slog DEBUG record with type="ACK" and yiaddr="198.51.100.10".
 func (l slogDHCPLogger) PrintMessage(prefix string, message *dhcpv4.DHCPv4) {
 	l.base.Debug(
 		"dhcp: packet",

@@ -46,9 +46,17 @@ type Span struct {
 	ParentSpanID string
 }
 
-// NewID returns a random 64-bit identifier in hex. A failed read from the
-// random source is ignored, which yields a zero identifier rather than
-// failing the operation the span describes.
+// NewID generates a random 64-bit hexadecimal trace or span identifier when
+// StartTrace opens a new daemon operation span.
+//
+// It reads 8 bytes from crypto/rand and hex-encodes them; if the random
+// source fails, it returns a 16-character all-zero string rather than
+// aborting the traced operation.
+//
+// Example:
+//
+//	Input:  new gRPC GetStatus request arrives without a trace_id
+//	Output: 16-character hex string such as "9f4c2b1a8e7d6c5b".
 func NewID() string {
 	var buf [8]byte
 	_, _ = rand.Read(buf[:])
@@ -56,9 +64,17 @@ func NewID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// WithAttrs returns a context carrying the given attributes in addition to
-// those already set. Attributes are keyed, so a repeated key replaces the
-// earlier value; an attribute with an empty key is dropped.
+// WithAttrs attaches keyed [slog.Attr] values to ctx for downstream daemon
+// loggers and tracing interceptors.
+//
+// Existing context attributes are copied into a new map so parent contexts
+// stay immutable. Repeated keys overwrite earlier values and empty keys are
+// skipped; passing zero attributes returns ctx unchanged.
+//
+// Example:
+//
+//	Input:  context plus attribute iface="enatt0"
+//	Output: derived context emitting iface="enatt0" on subsequent logs.
 func WithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
 	if len(attrs) == 0 {
 		return ctx
@@ -79,9 +95,16 @@ func WithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
 	return context.WithValue(ctx, contextKey{}, traceContext{attrs: merged})
 }
 
-// WithTraceID adopts a trace identifier that was minted elsewhere, so a span
-// started from an incoming request joins the caller's trace. An empty value
-// leaves the context unchanged.
+// WithTraceID stores an externally provided trace identifier on ctx when an
+// incoming gRPC request carries x-trace-id metadata.
+//
+// Passing an empty string returns ctx unchanged so existing trace metadata
+// is not overwritten.
+//
+// Example:
+//
+//	Input:  incoming RPC metadata x-trace-id "ab12cd34ef567890"
+//	Output: context carrying trace_id="ab12cd34ef567890" for child spans.
 func WithTraceID(ctx context.Context, traceID string) context.Context {
 	if traceID == "" {
 		return ctx
@@ -90,9 +113,15 @@ func WithTraceID(ctx context.Context, traceID string) context.Context {
 	return WithAttrs(ctx, slog.String(TraceIDKey, traceID))
 }
 
-// WithOperation names the work in progress for call paths that annotate an
-// existing span rather than start one. An empty value leaves the context
-// unchanged.
+// WithOperation sets the operation attribute on ctx when a daemon workflow
+// annotates an existing span without opening a child span.
+//
+// Passing an empty operation leaves ctx unchanged.
+//
+// Example:
+//
+//	Input:  existing controller span annotated with operation "reconcile"
+//	Output: context carrying operation="reconcile" on subsequent logs.
 func WithOperation(ctx context.Context, operation string) context.Context {
 	if operation == "" {
 		return ctx
@@ -101,8 +130,15 @@ func WithOperation(ctx context.Context, operation string) context.Context {
 	return WithAttrs(ctx, slog.String(OperationKey, operation))
 }
 
-// WithEvent marks a point of interest inside an operation. An empty value
-// leaves the context unchanged.
+// WithEvent sets the event attribute on ctx to mark a milestone inside a
+// traced daemon operation.
+//
+// Passing an empty event leaves ctx unchanged.
+//
+// Example:
+//
+//	Input:  active probe span annotated with event "carrier_lost"
+//	Output: context carrying event="carrier_lost" on subsequent logs.
 func WithEvent(ctx context.Context, event string) context.Context {
 	if event == "" {
 		return ctx
@@ -111,11 +147,18 @@ func WithEvent(ctx context.Context, event string) context.Context {
 	return WithAttrs(ctx, slog.String(EventKey, event))
 }
 
-// StartTrace begins a span and returns both the context to pass down and the
-// identifiers it assigned. The trace identifier is inherited when the context
-// already has one, so only the outermost call mints a trace; the span already
-// in the context becomes this span's parent. Empty component or operation
-// names are omitted rather than logged blank.
+// StartTrace opens a trace span on ctx when an RPC handler, controller loop,
+// or probe begins a new unit of work, returning the derived context and Span.
+//
+// If ctx already carries a trace_id, StartTrace preserves it and records the
+// previous span_id as parent_span_id; otherwise it mints a new 64-bit hex
+// trace_id. Each call mints a fresh span_id and omits empty component or
+// operation strings rather than logging blank attributes.
+//
+// Example:
+//
+//	Input:  gRPC GetHealth call with component "api" and no parent span
+//	Output: context and Span with fresh trace_id and span_id attached.
 func StartTrace(ctx context.Context, component string, operation string) (
 	context.Context,
 	Span,
@@ -152,10 +195,17 @@ func StartTrace(ctx context.Context, component string, operation string) (
 	}
 }
 
-// AttrsFromContext returns the context's attributes with the well-known keys
-// first, in a fixed order, followed by any others. The fixed order keeps the
-// identifying fields in the same place on every line, which matters because
-// the log is read directly rather than through a query tool.
+// AttrsFromContext extracts trace attributes from ctx in deterministic key
+// order when logging.ContextHandler formats a log record.
+//
+// Well-known keys (trace_id, span_id, parent_span_id, component, operation,
+// event) appear first in that fixed order, followed by any extra attributes.
+// Returns nil when ctx carries no trace attributes.
+//
+// Example:
+//
+//	Input:  context with trace_id, span_id, and component="api"
+//	Output: ordered slice starting with trace_id, span_id, component.
 func AttrsFromContext(ctx context.Context) []slog.Attr {
 	current := fromContext(ctx)
 	if len(current.attrs) == 0 {
@@ -194,9 +244,16 @@ func AttrsFromContext(ctx context.Context) []slog.Attr {
 	return out
 }
 
-// Logger returns a logger that stamps the context's attributes onto every
-// record. A nil base returns nil, and a context with no attributes returns the
-// base unchanged, so callers can use it unconditionally.
+// Logger returns a [slog.Logger] enriched with all trace attributes stored
+// on ctx for daemon subsystems that log without passing ctx on every call.
+//
+// A nil base returns nil, and a context with no trace attributes returns
+// base unchanged so callers do not need nil or empty checks.
+//
+// Example:
+//
+//	Input:  traced gRPC context and daemon base logger
+//	Output: derived logger stamping trace_id and span_id on every record.
 func Logger(ctx context.Context, base *slog.Logger) *slog.Logger {
 	if base == nil {
 		return nil
@@ -215,15 +272,30 @@ func Logger(ctx context.Context, base *slog.Logger) *slog.Logger {
 	return base.With(args...)
 }
 
-// TraceID returns the context's trace identifier, or the empty string when no
-// span has started.
+// TraceID reads the active trace identifier from ctx for gRPC response
+// trailers and child-span correlation.
+//
+// Returns the stored trace_id string, or an empty string when ctx has no
+// active trace.
+//
+// Example:
+//
+//	Input:  context from StartTrace during GetBGPStatus RPC
+//	Output: 16-character hex trace_id echoed in x-trace-id response header.
 func TraceID(ctx context.Context) string {
 	return stringValue(ctx, TraceIDKey)
 }
 
-// SpanID returns the innermost span's identifier, or the empty string when no
-// span has started. StartTrace reads it to find the parent of the span it is
-// about to create.
+// SpanID reads the innermost span identifier from ctx when StartTrace links
+// a nested operation to its parent span.
+//
+// Returns the stored span_id string, or an empty string when no span is
+// active on ctx.
+//
+// Example:
+//
+//	Input:  active RPC context before starting a nested BGP status span
+//	Output: current span_id recorded as parent_span_id on the child span.
 func SpanID(ctx context.Context) string {
 	return stringValue(ctx, SpanIDKey)
 }

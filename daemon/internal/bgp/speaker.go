@@ -2,6 +2,7 @@ package bgp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -104,7 +105,22 @@ const (
 	staleSweepStartupGraceDelay = 5 * time.Minute
 )
 
-// New creates a BGP speaker. Call Start to begin peering.
+var (
+	errSpeakerServerPanic = errors.New("bgp server panic")
+	errMissingNextHop     = errors.New("missing next hop")
+)
+
+// New constructs a stopped internal BGP Speaker from cfg and log during
+// daemon API initialization.
+//
+// No sockets are opened and no GoBGP goroutines start until Start runs.
+// Callers that install learned routes into kernel tables attach a FIB via
+// SetFIB before calling Start.
+//
+// Example:
+//
+//	Input:  ASN 65001, RouterID 10.0.0.1, peer 10.0.0.2 in config.toml
+//	Output: stopped Speaker ready for optional FIB attachment and Start.
 func New(cfg Config, log *slog.Logger) *Speaker {
 	return &Speaker{
 		cfg:               cfg,
@@ -130,14 +146,33 @@ func New(cfg Config, log *slog.Logger) *Speaker {
 	}
 }
 
-// SetFIB attaches the learned-route consumer before the speaker starts.
+// SetFIB attaches a kernel route FIB to Speaker before Start so accepted
+// best paths from internal BGP peers are programmed into kernel tables.
+//
+// Passing nil leaves learned-route installation disabled. SetFIB acquires
+// Speaker.mu and performs no kernel I/O.
+//
+// Example:
+//
+//	Input:  FIB targeting kernel tables 100 and 101 attached before Start
+//	Output: learned BGP paths install routes into tables 100 and 101.
 func (s *Speaker) SetFIB(fib *FIB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fib = fib
 }
 
-// Start initializes the GoBGP server and configures all peers.
+// Start launches the embedded GoBGP server goroutine and optionally begins
+// peering during daemon startup.
+//
+// When cfg.RequireReady is true, Start defers StartBgp and peer creation
+// until ReconcileForwarding receives a determined forwarding status. Calling
+// Start on an already started speaker returns nil.
+//
+// Example:
+//
+//	Input:  daemon startup with ASN 65001 and peer 10.0.0.2 configured
+//	Output: GoBGP server listening, peer added, and watch loop running.
 func (s *Speaker) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -157,7 +192,7 @@ func (s *Speaker) Start(ctx context.Context) error {
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				recoveredErr := fmt.Errorf("panic: %v", recovered)
+				recoveredErr := fmt.Errorf("%w: %v", errSpeakerServerPanic, recovered)
 				s.log.ErrorContext(ctx, "bgp server panic", "error", recoveredErr)
 			}
 		}()
@@ -182,6 +217,7 @@ func (s *Speaker) Start(ctx context.Context) error {
 
 	if err := s.startBGPLocked(ctx); err != nil {
 		s.started = false
+
 		return err
 	}
 
@@ -196,6 +232,246 @@ func (s *Speaker) Start(ctx context.Context) error {
 	return nil
 }
 
+// SweepStale reconciles retained BGP routes against accepted best paths
+// during periodic stale-route reconciliation in internal/api.
+//
+// It first re-applies current non-stale best paths from the GoBGP global
+// table so routes removed during a peer flap recover, then delegates to
+// FIB.SweepStale to prune routes absent from desired state. Returns nil when
+// no FIB is attached.
+//
+// Example:
+//
+//	Input:  post-restart convergence timer fires after peer End-of-RIB
+//	Output: stale BGP kernel routes removed and current best paths kept.
+func (s *Speaker) SweepStale(ctx context.Context) error {
+	s.reapplyBestPaths(ctx)
+	s.mu.Lock()
+	fib := s.fib
+	s.mu.Unlock()
+	if fib == nil {
+		return nil
+	}
+
+	return fib.SweepStale(ctx)
+}
+
+// Stop shuts down the embedded GoBGP server and cancels watches and startup
+// timers during daemon shutdown.
+//
+// When GracefulRestart.Enabled is true, Stop passes AllowGracefulRestart to
+// GoBGP so peers retain routes across a planned restart. Calling Stop on a
+// stopped speaker returns nil.
+//
+// Example:
+//
+//	Input:  SIGTERM received by mwan-daemon during service shutdown
+//	Output: watch loop stopped and GoBGP server shut down cleanly.
+func (s *Speaker) Stop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.started {
+		return nil
+	}
+
+	if s.watchCancel != nil {
+		s.watchCancel()
+		s.watchCancel = nil
+	}
+
+	if s.bgpStarted {
+		ctx := context.Background()
+		stopReq := &apipb.StopBgpRequest{}
+		if s.cfg.GracefulRestart.Enabled {
+			stopReq.AllowGracefulRestart = true
+		}
+
+		if err := s.server.StopBgp(ctx, stopReq); err != nil {
+			s.log.ErrorContext(ctx, "stop bgp failed", "error", err)
+
+			return fmt.Errorf("stop bgp: %w", err)
+		}
+	}
+
+	if s.startupGraceTimer != nil {
+		s.startupGraceTimer.Stop()
+		s.startupGraceTimer = nil
+	}
+
+	s.started = false
+	s.bgpStarted = false
+	s.ipv4Determined = false
+	s.ipv6Determined = false
+	s.ipv4PeersAdded = false
+	s.ipv6PeersAdded = false
+	s.dynPeersAdded = false
+	s.announcing = false
+	s.announcingV4 = false
+	s.announcingV6 = false
+	s.log.Info("bgp speaker stopped")
+
+	return nil
+}
+
+// AnnounceDefault originates all configured IPv4 and IPv6 default prefixes
+// when manual route announcement or auto-announce runs.
+//
+// It delegates to SetDefaultAnnouncements(true, true) and returns
+// errSpeakerNotStarted if GoBGP has not started yet.
+//
+// Example:
+//
+//	Input:  operator runs mwan-cli bgp announce on primary gateway
+//	Output: speaker originates both 0.0.0.0/0 and ::/0 to internal peers.
+func (s *Speaker) AnnounceDefault() error {
+	return s.SetDefaultAnnouncements(true, true)
+}
+
+// WithdrawDefault withdraws all configured IPv4 and IPv6 default prefixes
+// when an operator calls WithdrawRoutes or forwarding drops.
+//
+// It delegates to SetDefaultAnnouncements(false, false) and succeeds even if
+// GoBGP has not started yet.
+//
+// Example:
+//
+//	Input:  operator runs mwan-cli bgp withdraw before maintenance
+//	Output: speaker withdraws 0.0.0.0/0 and ::/0 from internal peers.
+func (s *Speaker) WithdrawDefault() error {
+	return s.SetDefaultAnnouncements(false, false)
+}
+
+// SetDefaultAnnouncements updates IPv4 and IPv6 default-route origination
+// independently on the embedded GoBGP server.
+//
+// Withdrawing both families before GoBGP starts clears announcement flags
+// and returns nil; requesting origination before GoBGP starts returns
+// errSpeakerNotStarted.
+//
+// Example:
+//
+//	Input:  IPv4 true and IPv6 false after IPv6 uplink fails
+//	Output: 0.0.0.0/0 remains announced while ::/0 is withdrawn.
+func (s *Speaker) SetDefaultAnnouncements(ipv4, ipv6 bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.bgpStarted {
+		if !ipv4 && !ipv6 {
+			s.announcing = false
+			s.announcingV4 = false
+			s.announcingV6 = false
+
+			return nil
+		}
+
+		return errSpeakerNotStarted
+	}
+
+	return s.reconcileAnnouncementsLocked(ipv4, ipv6, true, true)
+}
+
+// Status reads current announcement flags and per-peer GoBGP session state
+// for gRPC GetBGPStatus and GetHealth handlers.
+//
+// Peer listing respects ctx cancellation and logs any GoBGP ListPeer error
+// while returning the peers collected so far. When GoBGP has not started,
+// Peers is nil.
+//
+// Example:
+//
+//	Input:  GetBGPStatus RPC queries speaker with one established peer
+//	Output: Status listing peer 10.0.0.2 state ESTABLISHED and routes.
+func (s *Speaker) Status(ctx context.Context) Status {
+	s.mu.Lock()
+	announcing := s.announcing
+	announcingV4 := s.announcingV4
+	announcingV6 := s.announcingV6
+	started := s.started
+	bgpStarted := s.bgpStarted
+	s.mu.Unlock()
+
+	status := Status{
+		Announcing:   announcing,
+		AnnouncingV4: announcingV4,
+		AnnouncingV6: announcingV6,
+		Peers:        nil,
+	}
+	if !started || !bgpStarted {
+		return status
+	}
+
+	err := s.server.ListPeer(
+		ctx,
+		&apipb.ListPeerRequest{},
+		func(peer *apipb.Peer) {
+			// Established, UpSince and AFI are filled in below only for a peer
+			// that reached the established state.
+			peerState := PeerState{
+				Address:     peerAddress(peer),
+				State:       peer.GetState().GetSessionState().String(),
+				AFI:         "",
+				Established: false,
+				UpSince:     0,
+			}
+
+			if peer.GetState().GetSessionState() == apipb.PeerState_SESSION_STATE_ESTABLISHED {
+				peerState.Established = true
+				if peer.GetTimers() != nil && peer.GetTimers().GetState() != nil {
+					peerState.UpSince = peer.GetTimers().GetState().GetUptime().GetSeconds()
+				}
+			}
+
+			for _, af := range peer.GetAfiSafis() {
+				if af.GetConfig() != nil && af.GetConfig().GetFamily() != nil {
+					if af.GetConfig().GetFamily().GetAfi() == apipb.Family_AFI_IP6 {
+						peerState.AFI = "ipv6"
+					} else {
+						peerState.AFI = "ipv4"
+					}
+				}
+			}
+
+			if peerState.AFI == "" {
+				peerState.AFI = "ipv4"
+			}
+
+			status.Peers = append(status.Peers, peerState)
+		},
+	)
+	if err != nil {
+		s.log.ErrorContext(ctx, "list peers failed", "error", err)
+	}
+
+	return status
+}
+
+// IsEstablished reports whether every configured BGP peer is in ESTABLISHED
+// state for health checks and auto-announce gating.
+//
+// Returns false when GoBGP has not started, when no peers exist, or when
+// any peer returned by Status is not established.
+//
+// Example:
+//
+//	Input:  readiness check with peer 10.0.0.2 in ESTABLISHED state
+//	Output: true because at least one configured peer is established.
+func (s *Speaker) IsEstablished(ctx context.Context) bool {
+	status := s.Status(ctx)
+	if len(status.Peers) == 0 {
+		return false
+	}
+
+	for _, peer := range status.Peers {
+		if !peer.Established {
+			return false
+		}
+	}
+
+	return true
+}
+
 func (s *Speaker) handlePeerUpdate(
 	ctx context.Context,
 	event *apiutil.WatchEventMessage_PeerEvent,
@@ -207,6 +483,7 @@ func (s *Speaker) handlePeerUpdate(
 	peer := event.Peer.State.NeighborAddress.String()
 	if event.Peer.State.SessionState == bgppkt.BGP_FSM_ESTABLISHED {
 		s.handleEstablishedPeer(ctx, peer)
+
 		return
 	}
 
@@ -221,6 +498,7 @@ func (s *Speaker) handleEstablishedPeer(ctx context.Context, peer string) {
 
 	if err := s.AnnounceDefault(); err != nil {
 		s.log.ErrorContext(ctx, "bgp auto-announce failed", "error", err)
+
 		return
 	}
 
@@ -270,6 +548,7 @@ func (s *Speaker) applyBestPath(ctx context.Context, path *apiutil.Path) {
 
 	if prefix.Bits() == 0 {
 		s.log.DebugContext(ctx, "ignore learned default route", "peer", peer, "prefix", prefix)
+
 		return
 	}
 
@@ -415,7 +694,7 @@ func bestPathNextHop(path *apiutil.Path) (netip.Addr, error) {
 		}
 	}
 
-	return netip.Addr{}, fmt.Errorf("missing next hop")
+	return netip.Addr{}, errMissingNextHop
 }
 
 func (s *Speaker) handlePeerDown(ctx context.Context, peer string) {
@@ -492,6 +771,7 @@ func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
 
 	if err := s.server.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
 		s.log.ErrorContext(ctx, "add bgp peer api failed", "peer", addr, "error", err)
+
 		return fmt.Errorf("add peer: %w", err)
 	}
 
@@ -592,10 +872,10 @@ func (s *Speaker) armSweepAfterStartupLocked() {
 	// Dynamic peers have no configured set, so one established peer cannot prove
 	// the others are absent. A slow passive peer's retained routes must survive
 	// until the full grace expires.
-	s.startupGraceTimer = s.scheduleSweepArm(staleSweepStartupGraceDelay)
+	s.scheduleSweepArm(staleSweepStartupGraceDelay)
 }
 
-func (s *Speaker) scheduleSweepArm(delay time.Duration) sweepTimer {
+func (s *Speaker) scheduleSweepArm(delay time.Duration) {
 	arm := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -607,110 +887,19 @@ func (s *Speaker) scheduleSweepArm(delay time.Duration) sweepTimer {
 		s.sweepArmed = true
 	}
 	if s.afterFunc != nil {
-		return s.afterFunc(delay, arm)
+		s.startupGraceTimer = s.afterFunc(delay, arm)
+
+		return
 	}
 
-	return time.AfterFunc(delay, arm)
-}
-
-// SweepStale reconciles retained BGP routes against accepted best paths.
-// It first re-applies the table's current best paths, so a route deleted
-// by a peer flap comes back even when the re-established session produced
-// no best-path change event, then prunes owned routes absent from the
-// desired set.
-func (s *Speaker) SweepStale(ctx context.Context) error {
-	s.reapplyBestPaths(ctx)
-	s.mu.Lock()
-	fib := s.fib
-	s.mu.Unlock()
-	if fib == nil {
-		return nil
-	}
-
-	return fib.SweepStale(ctx)
-}
-
-// Stop gracefully shuts down the BGP server.
-func (s *Speaker) Stop() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !s.started {
-		return nil
-	}
-
-	if s.watchCancel != nil {
-		s.watchCancel()
-		s.watchCancel = nil
-	}
-
-	if s.bgpStarted {
-		ctx := context.Background()
-		stopReq := &apipb.StopBgpRequest{}
-		if s.cfg.GracefulRestart.Enabled {
-			stopReq.AllowGracefulRestart = true
-		}
-
-		if err := s.server.StopBgp(ctx, stopReq); err != nil {
-			s.log.ErrorContext(ctx, "stop bgp failed", "error", err)
-			return fmt.Errorf("stop bgp: %w", err)
-		}
-	}
-
-	if s.startupGraceTimer != nil {
-		s.startupGraceTimer.Stop()
-		s.startupGraceTimer = nil
-	}
-
-	s.started = false
-	s.bgpStarted = false
-	s.ipv4Determined = false
-	s.ipv6Determined = false
-	s.ipv4PeersAdded = false
-	s.ipv6PeersAdded = false
-	s.dynPeersAdded = false
-	s.announcing = false
-	s.announcingV4 = false
-	s.announcingV6 = false
-	s.log.Info("bgp speaker stopped")
-
-	return nil
-}
-
-// AnnounceDefault injects the configured default routes into BGP.
-func (s *Speaker) AnnounceDefault() error {
-	return s.SetDefaultAnnouncements(true, true)
-}
-
-// WithdrawDefault removes the configured default routes from BGP.
-func (s *Speaker) WithdrawDefault() error {
-	return s.SetDefaultAnnouncements(false, false)
-}
-
-// SetDefaultAnnouncements reconciles each address family independently.
-func (s *Speaker) SetDefaultAnnouncements(ipv4, ipv6 bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !s.bgpStarted {
-		if !ipv4 && !ipv6 {
-			s.announcing = false
-			s.announcingV4 = false
-			s.announcingV6 = false
-
-			return nil
-		}
-
-		return errSpeakerNotStarted
-	}
-
-	return s.reconcileAnnouncementsLocked(ipv4, ipv6, true, true)
+	s.startupGraceTimer = time.AfterFunc(delay, arm)
 }
 
 func parsePrefix(s string) (netip.Prefix, error) {
 	pfx, err := netip.ParsePrefix(s)
 	if err != nil {
 		slog.Warn("bgp: parse prefix failed", "err", err, "input", s)
+
 		return netip.Prefix{}, fmt.Errorf("parse prefix %q: %w", s, err)
 	}
 
@@ -726,18 +915,21 @@ func (s *Speaker) addIPv4Path(prefix string) error {
 	nlri, err := bgppkt.NewIPAddrPrefix(pfx)
 	if err != nil {
 		s.log.Error("create ipv4 nlri failed", "prefix", prefix, "error", err)
+
 		return fmt.Errorf("new ipaddr prefix: %w", err)
 	}
 
 	routerID, err := netip.ParseAddr(s.cfg.RouterID)
 	if err != nil {
 		s.log.Error("parse bgp router id failed", "router_id", s.cfg.RouterID, "error", err)
+
 		return fmt.Errorf("parse router id: %w", err)
 	}
 
-	nh, err := bgppkt.NewPathAttributeNextHop(routerID)
+	nextHopAttr, err := bgppkt.NewPathAttributeNextHop(routerID)
 	if err != nil {
 		s.log.Error("create ipv4 nexthop failed", "router_id", s.cfg.RouterID, "error", err)
+
 		return fmt.Errorf("new nexthop: %w", err)
 	}
 
@@ -746,7 +938,7 @@ func (s *Speaker) addIPv4Path(prefix string) error {
 	path := &apiutil.Path{
 		Family: bgppkt.RF_IPv4_UC,
 		Nlri:   nlri,
-		Attrs:  []bgppkt.PathAttributeInterface{origin, nh},
+		Attrs:  []bgppkt.PathAttributeInterface{origin, nextHopAttr},
 	}
 
 	if _, err := s.server.AddPath(apiutil.AddPathRequest{
@@ -767,6 +959,7 @@ func (s *Speaker) deleteIPv4Path(prefix string) error {
 	nlri, err := bgppkt.NewIPAddrPrefix(pfx)
 	if err != nil {
 		s.log.Error("create ipv4 nlri failed", "prefix", prefix, "error", err)
+
 		return fmt.Errorf("new ipaddr prefix: %w", err)
 	}
 
@@ -794,6 +987,7 @@ func (s *Speaker) addIPv6Path(prefix string) error {
 	nlri, err := bgppkt.NewIPAddrPrefix(pfx)
 	if err != nil {
 		s.log.Error("create ipv6 nlri failed", "prefix", prefix, "error", err)
+
 		return fmt.Errorf("new ipaddr prefix: %w", err)
 	}
 
@@ -809,6 +1003,7 @@ func (s *Speaker) addIPv6Path(prefix string) error {
 	nextHop, err := netip.ParseAddr(nhStr)
 	if err != nil {
 		s.log.Error("parse ipv6 nexthop failed", "next_hop", nhStr, "error", err)
+
 		return fmt.Errorf("parse ipv6 next-hop %q: %w", nhStr, err)
 	}
 
@@ -821,6 +1016,7 @@ func (s *Speaker) addIPv6Path(prefix string) error {
 	)
 	if err != nil {
 		s.log.Error("create ipv6 mp reach failed", "prefix", prefix, "error", err)
+
 		return fmt.Errorf("new mp reach: %w", err)
 	}
 
@@ -848,6 +1044,7 @@ func (s *Speaker) deleteIPv6Path(prefix string) error {
 	nlri, err := bgppkt.NewIPAddrPrefix(pfx)
 	if err != nil {
 		s.log.Error("create ipv6 nlri failed", "prefix", prefix, "error", err)
+
 		return fmt.Errorf("new ipaddr prefix: %w", err)
 	}
 
@@ -871,94 +1068,11 @@ func (s *Speaker) deleteIPv6Path(prefix string) error {
 // leaves the configured address zero for a dynamic neighbor, which it
 // accepted from a prefix rather than an explicit entry; reading the
 // configured one reported those sessions as the zero address.
-func peerAddress(p *apipb.Peer) string {
-	sessionAddress := p.GetState().GetNeighborAddress()
+func peerAddress(peer *apipb.Peer) string {
+	sessionAddress := peer.GetState().GetNeighborAddress()
 	if _, err := netip.ParseAddr(sessionAddress); err == nil {
 		return sessionAddress
 	}
 
-	return p.GetConf().GetNeighborAddress()
-}
-
-// Status returns the current state of all BGP peers. The peer listing uses
-// ctx, so a caller that is cancelled stops waiting on GoBGP; the peers it had
-// not reached yet are then absent from the result, and the failure is logged.
-func (s *Speaker) Status(ctx context.Context) Status {
-	s.mu.Lock()
-	announcing := s.announcing
-	announcingV4 := s.announcingV4
-	announcingV6 := s.announcingV6
-	started := s.started
-	bgpStarted := s.bgpStarted
-	s.mu.Unlock()
-
-	st := Status{
-		Announcing:   announcing,
-		AnnouncingV4: announcingV4,
-		AnnouncingV6: announcingV6,
-		Peers:        nil,
-	}
-	if !started || !bgpStarted {
-		return st
-	}
-
-	err := s.server.ListPeer(
-		ctx,
-		&apipb.ListPeerRequest{},
-		func(p *apipb.Peer) {
-			// Established, UpSince and AFI are filled in below only for a peer
-			// that reached the established state.
-			ps := PeerState{
-				Address:     peerAddress(p),
-				State:       p.GetState().GetSessionState().String(),
-				AFI:         "",
-				Established: false,
-				UpSince:     0,
-			}
-
-			if p.GetState().GetSessionState() == apipb.PeerState_SESSION_STATE_ESTABLISHED {
-				ps.Established = true
-				if p.GetTimers() != nil && p.GetTimers().GetState() != nil {
-					ps.UpSince = p.GetTimers().GetState().GetUptime().GetSeconds()
-				}
-			}
-
-			for _, af := range p.GetAfiSafis() {
-				if af.GetConfig() != nil && af.GetConfig().GetFamily() != nil {
-					if af.GetConfig().GetFamily().GetAfi() == apipb.Family_AFI_IP6 {
-						ps.AFI = "ipv6"
-					} else {
-						ps.AFI = "ipv4"
-					}
-				}
-			}
-
-			if ps.AFI == "" {
-				ps.AFI = "ipv4"
-			}
-
-			st.Peers = append(st.Peers, ps)
-		},
-	)
-	if err != nil {
-		s.log.ErrorContext(ctx, "list peers failed", "error", err)
-	}
-
-	return st
-}
-
-// IsEstablished returns true when all configured peers are in ESTABLISHED state.
-func (s *Speaker) IsEstablished(ctx context.Context) bool {
-	st := s.Status(ctx)
-	if len(st.Peers) == 0 {
-		return false
-	}
-
-	for _, p := range st.Peers {
-		if !p.Established {
-			return false
-		}
-	}
-
-	return true
+	return peer.GetConf().GetNeighborAddress()
 }

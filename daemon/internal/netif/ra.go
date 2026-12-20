@@ -32,21 +32,33 @@ type RAClient struct {
 	mu    sync.Mutex // serialises SolicitRA so concurrent callers don't fight on the conn
 }
 
-// NewRAClient opens a raw ICMPv6 connection on iface, finds (or waits for)
-// the interface's link-local address, and joins the all-routers multicast
-// group. Returns a usable RAClient ready to SolicitRA. Caller must Close.
-func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
+// NewRAClient opens a raw ICMPv6 NDP socket on iface during IPv6 router
+// discovery and DHCPv6 wake monitoring.
+//
+// It binds the interface's link-local address, enables hop-limit control
+// metadata, and joins both ff02::2 (all-routers) and ff02::1 (all-nodes).
+// Callers must call Close on shutdown; setup failures log a warning.
+//
+// Example:
+//
+//	Input:  WAN interface enatt0 with an active fe80::/64 link-local address
+//	Output: RAClient joined to ff02::2 and ff02::1 ready for NDP traffic.
+func NewRAClient(iface string, log *slog.Logger) (*RAClient, error) {
 	log = log.With("component", "ra", "iface", iface)
 	log.Debug("ra: NewRAClient entry")
+	client, err := openRAClient(iface, log)
+	if err != nil {
+		log.Warn("ra: listener setup failed", "operation", "listen", "result", "failed", "err", err)
+	}
 
-	defer func() {
-		if err != nil {
-			log.Warn("ra: listener setup failed", "operation", "listen", "result", "failed")
-		}
-	}()
+	return client, err
+}
 
+func openRAClient(iface string, log *slog.Logger) (*RAClient, error) {
 	netIface, err := net.InterfaceByName(iface)
 	if err != nil {
+		log.Warn("ra: interface lookup failed", "err", err)
+
 		return nil, fmt.Errorf("InterfaceByName(%q): %w", iface, err)
 	}
 
@@ -55,15 +67,19 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	// ndp.Listen takes the netip.Addr we want to bind as source. Pass the
 	// link-local; the library will wait for one to appear if the iface is
 	// brought up just before this call.
-	conn, ll, err := ndp.Listen(netIface, ndp.LinkLocal)
+	conn, linkLocal, err := ndp.Listen(netIface, ndp.LinkLocal)
 	if err != nil {
+		log.Warn("ra: ndp listen failed", "err", err)
+
 		return nil, fmt.Errorf("ndp.Listen(%q, link-local): %w", iface, err)
 	}
 
-	log.Debug("ra: ndp.Listen ok", "link_local", ll.String())
+	log.Debug("ra: ndp.Listen ok", "link_local", linkLocal.String())
 
 	if err := conn.SetControlMessage(ipv6.FlagHopLimit, true); err != nil {
 		_ = conn.Close()
+		log.Warn("ra: hop limit control message failed", "err", err)
+
 		return nil, fmt.Errorf("observe RA hop limit: %w", err)
 	}
 
@@ -72,6 +88,8 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 	allRouters := netip.MustParseAddr("ff02::2")
 	if err := conn.JoinGroup(allRouters); err != nil {
 		_ = conn.Close()
+		log.Warn("ra: join all-routers multicast failed", "err", err)
+
 		return nil, fmt.Errorf("JoinGroup(ff02::2): %w", err)
 	}
 
@@ -79,6 +97,8 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 
 	if err := conn.JoinGroup(netip.MustParseAddr("ff02::1")); err != nil {
 		_ = conn.Close()
+		log.Warn("ra: join all-nodes multicast failed", "err", err)
+
 		return nil, fmt.Errorf("JoinGroup(ff02::1): %w", err)
 	}
 
@@ -92,21 +112,35 @@ func NewRAClient(iface string, log *slog.Logger) (client *RAClient, err error) {
 }
 
 // SolicitRA sends one Router Solicitation and waits up to timeout for a
-// Router Advertisement. Returns the first RA received, or an error if
-// the deadline elapses or the socket fails. On timeout, returns the
-// wrapped [context.DeadlineExceeded] so callers can [errors.Is] the case.
+// Router Advertisement on the configured WAN interface.
 //
-// Concurrent callers serialise on a mutex: the underlying ndp.Conn is
-// not goroutine-safe.
+// Concurrent callers serialize on RAClient.mu. On timeout it returns
+// [context.DeadlineExceeded].
+//
+// Example:
+//
+//	Input:  link enatt0 regains carrier with a 4s solicitation timeout
+//	Output: upstream RouterAdvertisement containing router lifetime and M/O.
 func (c *RAClient) SolicitRA(
 	ctx context.Context,
 	timeout time.Duration,
 ) (*ndp.RouterAdvertisement, error) {
 	advertisement, _, err := c.ReceiveRA(ctx, timeout, true)
+
 	return advertisement, err
 }
 
-// ReceiveRA reads an advertisement and its router, optionally sending a solicitation.
+// ReceiveRA waits up to timeout for a valid link-local Router Advertisement
+// with hop limit 255, optionally sending a Router Solicitation first.
+//
+// When solicit is true it multicasts a Router Solicitation to ff02::2 with
+// the interface's source link-layer address. Returns the advertisement and
+// zoneless router address, or [context.DeadlineExceeded] on timeout.
+//
+// Example:
+//
+//	Input:  passive watch (solicit=false) on enatt0 with 30s timeout
+//	Output: RouterAdvertisement and fe80::1 router address from upstream.
 func (c *RAClient) ReceiveRA(
 	ctx context.Context,
 	timeout time.Duration,
@@ -115,38 +149,19 @@ func (c *RAClient) ReceiveRA(
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	op := c.log.With("op", "SolicitRA", "timeout_ms", timeout.Milliseconds())
-	op.DebugContext(ctx, "ra: SolicitRA entry")
+	opLog := c.log.With("op", "SolicitRA", "timeout_ms", timeout.Milliseconds())
+	opLog.DebugContext(ctx, "ra: SolicitRA entry")
 
 	startTime := c.clock.Now()
-
-	deadline := startTime.Add(timeout)
-	if err := c.conn.SetReadDeadline(deadline); err != nil {
-		return nil, netip.Addr{}, fmt.Errorf("SetReadDeadline: %w", err)
-	}
-
-	rs := &ndp.RouterSolicitation{
-		Options: []ndp.Option{
-			&ndp.LinkLayerAddress{
-				Direction: ndp.Source,
-				Addr:      c.iface.HardwareAddr,
-			},
-		},
-	}
-	allRouters := netip.MustParseAddr("ff02::2")
-
-	if solicit {
-		if err := c.conn.WriteTo(rs, nil, allRouters); err != nil {
-			return nil, netip.Addr{}, fmt.Errorf("send RS: %w", err)
-		}
-
-		op.DebugContext(ctx, "ra: RouterSolicitation sent", "to", allRouters.String())
+	if err := c.prepareReceiveRA(ctx, opLog, startTime.Add(timeout), solicit); err != nil {
+		return nil, netip.Addr{}, err
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			ctxErr := ctx.Err()
+
 			return nil, netip.Addr{}, fmt.Errorf("ctx cancelled while waiting for RA: %w", ctxErr)
 		default:
 		}
@@ -177,7 +192,7 @@ func (c *RAClient) ReceiveRA(
 			return nil, netip.Addr{}, fmt.Errorf("read RA: %w", err)
 		}
 
-		op.DebugContext(
+		opLog.DebugContext(
 			ctx,
 			"ra: ICMPv6 message received",
 			"from",
@@ -188,30 +203,40 @@ func (c *RAClient) ReceiveRA(
 			dur.Milliseconds(),
 		)
 
-		ra, ok := msg.(*ndp.RouterAdvertisement)
+		advertisement, ok := msg.(*ndp.RouterAdvertisement)
 		if !ok || !from.IsLinkLocalUnicast() || control == nil || control.HopLimit != ndp.HopLimit {
-			op.DebugContext(ctx, "ra: not a RA, continuing wait")
+			opLog.DebugContext(ctx, "ra: not a RA, continuing wait")
+
 			continue
 		}
 
-		op.DebugContext(
+		opLog.DebugContext(
 			ctx,
 			"ra: RouterAdvertisement received",
 			"from",
 			from.String(),
 			"router_lifetime_s",
-			ra.RouterLifetime.Seconds(),
+			advertisement.RouterLifetime.Seconds(),
 			"managed_config",
-			ra.ManagedConfiguration,
+			advertisement.ManagedConfiguration,
 			"other_config",
-			ra.OtherConfiguration,
+			advertisement.OtherConfiguration,
 		)
 
-		return ra, from.WithZone(""), nil
+		return advertisement, from.WithZone(""), nil
 	}
 }
 
-// Close releases the underlying ICMPv6 socket. Idempotent.
+// Close releases the underlying raw ICMPv6 NDP socket during shutdown or
+// interface teardown.
+//
+// Calling Close more than once is idempotent and returns nil after the
+// socket has already been closed.
+//
+// Example:
+//
+//	Input:  DHCPv6 acquires a lease on enatt0 and stops the RA wake watcher
+//	Output: raw ICMPv6 NDP socket closed and nil returned.
 func (c *RAClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -226,8 +251,45 @@ func (c *RAClient) Close() error {
 	c.conn = nil
 	if err != nil {
 		c.log.Warn("ra: Close failed", "err", err)
+
 		return fmt.Errorf("close RA client: %w", err)
 	}
+
+	return nil
+}
+
+func (c *RAClient) prepareReceiveRA(
+	ctx context.Context,
+	opLog *slog.Logger,
+	deadline time.Time,
+	solicit bool,
+) error {
+	if err := c.conn.SetReadDeadline(deadline); err != nil {
+		opLog.WarnContext(ctx, "ra: set read deadline failed", "err", err)
+
+		return fmt.Errorf("SetReadDeadline: %w", err)
+	}
+
+	if !solicit {
+		return nil
+	}
+
+	solicitation := &ndp.RouterSolicitation{
+		Options: []ndp.Option{
+			&ndp.LinkLayerAddress{
+				Direction: ndp.Source,
+				Addr:      c.iface.HardwareAddr,
+			},
+		},
+	}
+	allRouters := netip.MustParseAddr("ff02::2")
+	if err := c.conn.WriteTo(solicitation, nil, allRouters); err != nil {
+		opLog.WarnContext(ctx, "ra: send router solicitation failed", "err", err)
+
+		return fmt.Errorf("send RS: %w", err)
+	}
+
+	opLog.DebugContext(ctx, "ra: RouterSolicitation sent", "to", allRouters.String())
 
 	return nil
 }

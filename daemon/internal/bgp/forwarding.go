@@ -11,8 +11,8 @@ package bgp
 //
 // Example:
 //
-//	speaker.Start(ctx) skips StartBgp and AddPeer while forwarding status is unknown
-//	speaker.ReconcileForwarding(ctx, forwarding.StatusUp, forwarding.StatusUnknown) calls StartBgp, AddPath IPv4, AddPeer IPv4
+//	Input:  IPv4 StatusUp and IPv6 StatusUnknown after daemon startup
+//	Output: GoBGP starts, populates IPv4 paths, and brings up IPv4 peers.
 
 import (
 	"context"
@@ -91,15 +91,19 @@ func (s *Speaker) startBGPLocked(ctx context.Context) error {
 	return nil
 }
 
-// ReconcileForwarding updates per-family BGP announcements and activates peers
-// once forwarding status for an address family is determined.
+// ReconcileForwarding updates per-family BGP announcements and activates
+// peers once forwarding status for an address family is determined.
 //
-// When RequireReady is true, Start leaves GoBGP stopped until ReconcileForwarding
-// receives forwarding.StatusUp or forwarding.StatusDown for at least one family.
-// It installs or withdraws paths in the global RIB before adding peers so GoBGP
-// transmits announced prefixes ahead of End-of-RIB. Returns errSpeakerNotStarted
-// when called before Start, or the underlying GoBGP error if startup, path
-// reconciliation, or peer registration fails.
+// When RequireReady is true, Start leaves GoBGP stopped until
+// ReconcileForwarding receives forwarding.StatusUp or forwarding.StatusDown
+// for at least one family. It installs or withdraws paths in the global RIB
+// before adding peers so GoBGP sends announced prefixes ahead of End-of-RIB.
+// Returns errSpeakerNotStarted before Start or any GoBGP error.
+//
+// Example:
+//
+//	Input:  IPv4 StatusUp and IPv6 StatusDown on controller reconcile
+//	Output: GoBGP announces 0.0.0.0/0 and withdraws ::/0.
 func (s *Speaker) ReconcileForwarding(
 	ctx context.Context,
 	ipv4 forwarding.Status,

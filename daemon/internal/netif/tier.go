@@ -7,13 +7,17 @@ type TierMember struct {
 	Tier uint8
 }
 
-// ActiveTier returns the lowest-numbered tier with a member that is not
-// unhealthy. It also reports whether such a member exists.
+// ActiveTier selects the lowest-numbered steering tier with at least one
+// usable WAN member during routing and flow-steering reconciliation.
 //
-// Unknown verdicts count as usable so providers can serve traffic before the
-// health module writes its first state.
+// Unknown verdicts count as usable so providers serve traffic before the
+// health module writes its first verdict. Returns (tier, true) when a usable
+// member exists, or (0, false) when every member is unhealthy.
 //
-// Routing and steering use ActiveTier to select the same tier.
+// Example:
+//
+//	Input:  tier 1 enatt0 unhealthy and tier 2 enatt1 healthy
+//	Output: tier 2 and ok=true so new flows fail over to enatt1.
 func ActiveTier(members []TierMember, health HealthStates) (uint8, bool) {
 	active := uint8(0)
 	found := false

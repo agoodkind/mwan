@@ -17,14 +17,19 @@ type emailSink struct {
 	clock         clock
 }
 
-func newEmailSink(sender *email.Sender, to, subjectPrefix string, minLevel slog.Level) Sink {
-	if sender == nil || strings.TrimSpace(to) == "" {
+func newEmailSink(
+	sender *email.Sender,
+	recipient string,
+	subjectPrefix string,
+	minLevel slog.Level,
+) *emailSink {
+	if sender == nil || strings.TrimSpace(recipient) == "" {
 		return nil
 	}
 
 	return &emailSink{
 		sender:        sender,
-		to:            to,
+		to:            recipient,
 		subjectPrefix: subjectPrefix,
 		minLevel:      minLevel,
 		clock:         realClock{},

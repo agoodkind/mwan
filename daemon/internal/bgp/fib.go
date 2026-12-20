@@ -36,16 +36,21 @@ type PathEvent struct {
 	Withdrawn bool
 }
 
+var (
+	errInvalidNextHop    = errors.New("BGP path has an invalid next hop")
+	errInvalidPathPrefix = errors.New("invalid BGP path prefix")
+)
+
 // RouteWriter reconciles, deletes, and lists kernel routes for a BGP FIB.
 type RouteWriter interface {
-	ReconcileTableRoute(context.Context, *slog.Logger, netif.RouteSpec) error
-	DeleteTableRoute(context.Context, *slog.Logger, netif.RouteSpec) error
+	ReconcileTableRoute(ctx context.Context, log *slog.Logger, route netif.RouteSpec) error
+	DeleteTableRoute(ctx context.Context, log *slog.Logger, route netif.RouteSpec) error
 	ListProtocolRoutes(
-		context.Context,
-		*slog.Logger,
-		string,
-		int,
-		int,
+		ctx context.Context,
+		log *slog.Logger,
+		family string,
+		tableID int,
+		protocol int,
 	) ([]netif.CurrentRoute, error)
 	ListTableRoutes(
 		ctx context.Context,
@@ -80,6 +85,7 @@ func (netifRouteWriter) ReconcileTableRoute(
 ) error {
 	if err := netif.ReconcileTableRoute(ctx, log, route); err != nil {
 		log.ErrorContext(ctx, "reconcile BGP table route", "err", err, "route", route)
+
 		return fmt.Errorf("reconcile BGP table route: %w", err)
 	}
 
@@ -93,6 +99,7 @@ func (netifRouteWriter) DeleteTableRoute(
 ) error {
 	if err := netif.DeleteTableRoute(ctx, log, route); err != nil {
 		log.ErrorContext(ctx, "delete BGP table route", "err", err, "route", route)
+
 		return fmt.Errorf("delete BGP table route: %w", err)
 	}
 
@@ -109,6 +116,7 @@ func (netifRouteWriter) ListProtocolRoutes(
 	routes, err := netif.ListProtocolRoutes(ctx, log, family, tableID, protocol)
 	if err != nil {
 		log.ErrorContext(ctx, "list BGP table routes", "err", err, "table_id", tableID)
+
 		return nil, fmt.Errorf("list BGP table routes: %w", err)
 	}
 
@@ -140,7 +148,17 @@ type desiredRoute struct {
 	gateway string
 }
 
-// NewFIB creates an installer for learned BGP routes.
+// NewFIB constructs a kernel route installer during BGP speaker or external
+// session initialization for the routing tables listed in cfg.Tables.
+//
+// It clones cfg.Tables and cfg.ProtectedMainRoutes, uses [slog.Default] when
+// log is nil, and binds the live netif RouteWriter. The returned FIB starts
+// with stale-route sweeping disarmed until ArmSweep is called.
+//
+// Example:
+//
+//	Input:  tables [100, 101] and internal interface lan0 during startup
+//	Output: FIB ready to install and withdraw BGP routes in those tables.
 func NewFIB(cfg FIBConfig, log *slog.Logger) *FIB {
 	return newFIB(cfg, log, netifRouteWriter{})
 }
@@ -164,8 +182,16 @@ func newFIB(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
 	}
 }
 
-// ArmSweep enables cleanup of routes missing from desired state.
-// Dynamic sessions arm cleanup after restoring retained paths.
+// ArmSweep enables stale-route pruning in SweepStale once the speaker or
+// session startup grace period finishes restoring retained paths.
+//
+// Calling ArmSweep multiple times is idempotent through [sync.Once]. Before
+// ArmSweep runs, SweepStale returns nil without deleting any kernel routes.
+//
+// Example:
+//
+//	Input:  peer End-of-RIB arrives after graceful restart recovery
+//	Output: sweep gate opened so SweepStale can remove stale kernel routes.
 func (f *FIB) ArmSweep() {
 	f.sweep.Do(func() {
 		f.mu.Lock()
@@ -174,8 +200,18 @@ func (f *FIB) ArmSweep() {
 	})
 }
 
-// Apply installs an accepted best path in every owned table.
-// A withdrawal removes the matching routes from the tables.
+// Apply reconciles one accepted best-path announcement or withdrawal from a
+// BGP peer into every kernel routing table owned by FIB.
+//
+// For announcements, Apply validates event.Prefix and event.NextHop, records
+// desired state under FIB.mu, and installs routes across cfg.Tables. For
+// withdrawals, it removes matching peer routes and unused next-hop
+// dependencies. Invalid prefixes or next hops return a wrapped static error.
+//
+// Example:
+//
+//	Input:  best-path event 2001:db8:40::/48 via fe80::1 from peer 10.0.0.2
+//	Output: kernel route installed in every configured routing table.
 func (f *FIB) Apply(ctx context.Context, event PathEvent) error {
 	prefix, err := pathPrefix(event.Prefix)
 	if err != nil {
@@ -183,7 +219,16 @@ func (f *FIB) Apply(ctx context.Context, event PathEvent) error {
 	}
 
 	if !event.Withdrawn && !event.NextHop.IsValid() {
-		return fmt.Errorf("BGP path %s has an invalid next hop", prefix)
+		f.log.WarnContext(
+			ctx,
+			"reject BGP path with invalid next hop",
+			"prefix",
+			prefix,
+			"err",
+			errInvalidNextHop,
+		)
+
+		return fmt.Errorf("%w: %s", errInvalidNextHop, prefix)
 	}
 
 	f.mu.Lock()
@@ -212,8 +257,17 @@ func (f *FIB) Apply(ctx context.Context, event PathEvent) error {
 	return f.installPrefix(ctx, prefix, event.NextHop)
 }
 
-// SweepStale removes owned routes that no accepted best path currently uses.
-// ArmSweep controls when cleanup begins after sessions restore retained paths.
+// SweepStale removes RTPROT_BGP kernel routes owned by FIB that are no
+// longer present in desired state during periodic stale-route reconciliation.
+//
+// When ArmSweep has not been called, SweepStale returns nil without reading
+// kernel tables. Otherwise it scans IPv4 and IPv6 routes in each owned table
+// and deletes unreferenced routes while preserving ProtectedMainRoutes.
+//
+// Example:
+//
+//	Input:  armed FIB with stale 198.51.100.0/24 left from previous run
+//	Output: stale route deleted from kernel tables while live routes stay.
 func (f *FIB) SweepStale(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -239,10 +293,125 @@ func (f *FIB) SweepStale(ctx context.Context) error {
 	return sweepErr
 }
 
+// Installed lists all sorted prefixes currently installed in at least one
+// owned kernel table when Session.KeepRoutes snapshots retained routes.
+//
+// Invalid destination strings reported by the kernel are logged and skipped.
+// Returns a wrapped error if listing kernel routes fails.
+//
+// Example:
+//
+//	Input:  status check on table 100 after learning two BGP prefixes
+//	Output: sorted slice of prefixes currently installed by MWAN BGP.
+func (f *FIB) Installed(ctx context.Context) ([]netip.Prefix, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	counts, err := f.installedCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	prefixes := make([]netip.Prefix, 0, len(counts))
+	for destination := range counts {
+		prefix, err := netip.ParsePrefix(destination)
+		if err != nil {
+			f.log.WarnContext(
+				ctx,
+				"ignore installed BGP route with invalid destination",
+				"destination",
+				destination,
+				"err",
+				err,
+			)
+
+			continue
+		}
+
+		prefixes = append(prefixes, prefix.Masked())
+	}
+
+	slices.SortFunc(prefixes, netip.Prefix.Compare)
+
+	return prefixes, nil
+}
+
+// WithdrawExact deletes only the exact prefix owned by peer across all
+// configured tables when a retained or individual prefix expires.
+//
+// More specific routes remain intact, and a route currently owned by a
+// different peer is left untouched. Returns an error if prefix is invalid or
+// kernel route deletion fails.
+//
+// Example:
+//
+//	Input:  peer 2001:db8::1 withdraws 2001:db8:40::/48
+//	Output: 2001:db8:40::/48 deleted from all configured kernel tables.
+func (f *FIB) WithdrawExact(ctx context.Context, peer string, prefix netip.Prefix) error {
+	masked, err := pathPrefix(prefix)
+	if err != nil {
+		return err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if selected, exists := f.desired[masked.String()]; exists && selected.peer != peer {
+		return nil
+	}
+
+	err = f.removeDesiredPrefix(ctx, peer, masked)
+	if f.providerNextHops(masked) {
+		err = errors.Join(err, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
+	}
+
+	return err
+}
+
+// WithdrawPeer removes every desired and installed kernel route originated
+// by peer when a BGP session drops or stops.
+//
+// Routes learned from other peers remain installed. When provider next-hop
+// mode is enabled, remaining provider paths are reconciled after removal.
+//
+// Example:
+//
+//	Input:  BGP session to peer 2001:db8::1 drops after BFD timeout
+//	Output: all kernel routes learned from 2001:db8::1 withdrawn.
+func (f *FIB) WithdrawPeer(ctx context.Context, peer string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var withdrawErr error
+	removedProviderPath := false
+
+	for prefixText, desired := range f.desired {
+		if desired.peer != peer {
+			continue
+		}
+
+		prefix, err := netip.ParsePrefix(prefixText)
+		if err != nil {
+			continue
+		}
+
+		if err := f.removeDesiredPrefix(ctx, peer, prefix); err != nil {
+			withdrawErr = errors.Join(withdrawErr, err)
+		}
+
+		removedProviderPath = removedProviderPath || f.providerNextHops(prefix)
+	}
+
+	if removedProviderPath {
+		withdrawErr = errors.Join(withdrawErr, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
+	}
+
+	return withdrawErr
+}
+
 func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error {
 	routes, err := f.writer.ListProtocolRoutes(ctx, f.log, family, tableID, unix.RTPROT_BGP)
 	if err != nil {
 		f.log.ErrorContext(ctx, "list BGP table routes", "err", err, "table_id", tableID)
+
 		return fmt.Errorf("list table %d BGP routes: %w", tableID, err)
 	}
 
@@ -373,94 +542,6 @@ func (f *FIB) withdraw(ctx context.Context, peer string, prefix netip.Prefix) er
 	return withdrawErr
 }
 
-// Installed returns sorted prefixes for this installer's kernel routes.
-// A prefix appears when at least one owned table contains it.
-func (f *FIB) Installed(ctx context.Context) ([]netip.Prefix, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	counts, err := f.installedCounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	prefixes := make([]netip.Prefix, 0, len(counts))
-	for destination := range counts {
-		prefix, err := netip.ParsePrefix(destination)
-		if err != nil {
-			f.log.WarnContext(
-				ctx,
-				"ignore installed BGP route with invalid destination",
-				"destination",
-				destination,
-				"err",
-				err,
-			)
-			continue
-		}
-
-		prefixes = append(prefixes, prefix.Masked())
-	}
-
-	slices.SortFunc(prefixes, netip.Prefix.Compare)
-
-	return prefixes, nil
-}
-
-// WithdrawExact removes only the peer's route for prefix.
-// More specific routes remain in desired state and in kernel tables.
-func (f *FIB) WithdrawExact(ctx context.Context, peer string, prefix netip.Prefix) error {
-	masked, err := pathPrefix(prefix)
-	if err != nil {
-		return err
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if selected, exists := f.desired[masked.String()]; exists && selected.peer != peer {
-		return nil
-	}
-
-	err = f.removeDesiredPrefix(ctx, peer, masked)
-	if f.providerNextHops(masked) {
-		err = errors.Join(err, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
-	}
-
-	return err
-}
-
-// WithdrawPeer removes desired routes announced by one disconnected peer.
-// Routes from other peers remain in the owned tables.
-func (f *FIB) WithdrawPeer(ctx context.Context, peer string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	var withdrawErr error
-	removedProviderPath := false
-
-	for prefixText, desired := range f.desired {
-		if desired.peer != peer {
-			continue
-		}
-
-		prefix, err := netip.ParsePrefix(prefixText)
-		if err != nil {
-			continue
-		}
-
-		if err := f.removeDesiredPrefix(ctx, peer, prefix); err != nil {
-			withdrawErr = errors.Join(withdrawErr, err)
-		}
-
-		removedProviderPath = removedProviderPath || f.providerNextHops(prefix)
-	}
-
-	if removedProviderPath {
-		withdrawErr = errors.Join(withdrawErr, f.reconcileProviderPaths(ctx, netip.Prefix{}, false))
-	}
-
-	return withdrawErr
-}
-
 func (f *FIB) removeDesiredPrefix(ctx context.Context, peer string, prefix netip.Prefix) error {
 	previous := f.desired[prefix.String()]
 	delete(f.desired, prefix.String())
@@ -473,7 +554,9 @@ func (f *FIB) removeDesiredPrefix(ctx context.Context, peer string, prefix netip
 
 func pathPrefix(prefix netip.Prefix) (netip.Prefix, error) {
 	if !prefix.IsValid() {
-		return netip.Prefix{}, fmt.Errorf("invalid BGP path prefix: %s", prefix)
+		slog.Warn("reject invalid BGP path prefix", "prefix", prefix, "err", errInvalidPathPrefix)
+
+		return netip.Prefix{}, fmt.Errorf("%w: %s", errInvalidPathPrefix, prefix)
 	}
 
 	return prefix.Masked(), nil

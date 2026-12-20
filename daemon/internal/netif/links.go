@@ -1,6 +1,7 @@
 package netif
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,9 +12,14 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
-// sysClassNet is where the kernel exposes each link's device, whose driver
-// symlink names the driver bound to it.
-const sysClassNet = "/sys/class/net"
+const (
+	// sysClassNet is where the kernel exposes each link's device, whose
+	// driver symlink names the driver bound to it.
+	sysClassNet  = "/sys/class/net"
+	linkTypeVLAN = "vlan"
+)
+
+var errMultipleMatchingLinks = errors.New("connection matches multiple kernel links")
 
 // LinkIdentity is what the network manager matches a device by: the name it
 // carries now, its hardware address in lower-case colon form, and the driver
@@ -25,12 +31,21 @@ type LinkIdentity struct {
 	Driver          string
 }
 
-// ListLinkIdentities lists every link the kernel holds with the identity
-// the network manager matches it by.
+// ListLinkIdentities enumerates every kernel network interface with its
+// name, lowercase hardware address, and bound sysfs driver name.
+//
+// Virtual links such as bridges and VLANs report an empty Driver string.
+// Returns a wrapped netlink error if LinkList fails.
+//
+// Example:
+//
+//	Input:  host with physical NIC enatt0 (igc) and loopback lo
+//	Output: LinkIdentity slice containing enatt0 MAC, index, and driver igc.
 func ListLinkIdentities(log *slog.Logger) ([]LinkIdentity, error) {
 	links, err := netlink.LinkList()
 	if err != nil {
 		log.Warn("link: LinkList failed", "err", err)
+
 		return nil, fmt.Errorf("LinkList: %w", err)
 	}
 
@@ -62,31 +77,32 @@ func linkDriver(name string) string {
 	return filepath.Base(target)
 }
 
-// resolveConnectionLink matches a configured connection against current kernel links.
-// Networkd controls legacy physical device names. Its devices require observed
-// identity checks rather than a global driver match across identical devices.
+// resolveConnectionLink matches a configured connection against current
+// kernel links. Networkd controls legacy physical device names and requires
+// observed identity checks rather than a global driver match.
 func resolveConnectionLink(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
-) (netlink.Link, error) {
+) (resolvedLink, error) {
 	if connection.Link == nil {
-		return nil, nil
+		return resolvedLink{link: nil}, nil
 	}
 
 	if connection.Owner == interfaceintent.OwnerNetworkd &&
 		(connection.Link.Kind == interfaceintent.KindPhysical || connection.Link.Kind == "") {
 		link, err := ObserveLegacyLink(connection)
 		if IsLinkNotFound(err) {
-			return nil, nil
+			return resolvedLink{link: nil}, nil
 		}
 
-		return link, err
+		return resolvedLink{link: link}, err
 	}
 
 	links, err := netlink.LinkList()
 	if err != nil {
 		log.Warn("link: LinkList failed", "connection", connection.ID, "err", err)
-		return nil, fmt.Errorf("list links for %s: %w", connection.ID, err)
+
+		return resolvedLink{link: nil}, fmt.Errorf("list links for %s: %w", connection.ID, err)
 	}
 
 	var matches []netlink.Link
@@ -98,14 +114,29 @@ func resolveConnectionLink(
 	}
 
 	if len(matches) > 1 {
-		return nil, fmt.Errorf("connection %s matches %d kernel links", connection.ID, len(matches))
+		log.Warn(
+			"connection matches multiple kernel links",
+			"connection",
+			connection.ID,
+			"count",
+			len(matches),
+			"err",
+			errMultipleMatchingLinks,
+		)
+
+		return resolvedLink{link: nil}, fmt.Errorf(
+			"%w: %s (%d links)",
+			errMultipleMatchingLinks,
+			connection.ID,
+			len(matches),
+		)
 	}
 
 	if len(matches) == 0 {
-		return nil, nil
+		return resolvedLink{link: nil}, nil
 	}
 
-	return matches[0], nil
+	return resolvedLink{link: matches[0]}, nil
 }
 
 func linkMatchesConnection(link netlink.Link, connection interfaceintent.Connection) bool {
@@ -136,7 +167,7 @@ func linkMatchesConnection(link netlink.Link, connection interfaceintent.Connect
 		return attrs.Name == connection.Name &&
 			!isOtherOwnedAlias(attrs.Alias, connection.ID.String())
 	case interfaceintent.KindPhysical, "":
-		if link.Type() == "vlan" || link.Type() == virtualBridgeKind {
+		if link.Type() == linkTypeVLAN || link.Type() == virtualBridgeKind {
 			return false
 		}
 

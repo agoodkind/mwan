@@ -131,7 +131,8 @@ func isDefaultRoute(route netlink.Route, family int) bool {
 	return false
 }
 
-// routeToCurrent retains every next hop and stores the first hop in Via and Dev.
+// routeToCurrent retains every next hop and stores the first hop in Via
+// and Dev.
 func routeToCurrent(log *slog.Logger, route netlink.Route) (*CurrentRoute, error) {
 	dest := "default"
 	if route.Dst != nil {
@@ -408,6 +409,7 @@ func buildTableRoute(log *slog.Logger, want RouteSpec, link netlink.Link) (*netl
 	_, dst, err := net.ParseCIDR(want.Dest)
 	if err != nil {
 		log.Warn("route: ParseCIDR failed", "dest", want.Dest, "err", err)
+
 		return nil, fmt.Errorf("ParseCIDR(%q): %w", want.Dest, err)
 	}
 
@@ -421,6 +423,7 @@ func buildTableRoute(log *slog.Logger, want RouteSpec, link netlink.Link) (*netl
 	}
 	if want.Via == "" {
 		route.Scope = netlink.SCOPE_LINK
+
 		return route, nil
 	}
 
@@ -472,6 +475,7 @@ func delTableDefaultNetlink(
 	)
 	if err != nil && (errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH)) {
 		log.DebugContext(ctx, "route: nothing to delete (already absent)")
+
 		return nil
 	}
 
@@ -497,6 +501,7 @@ func delTableRouteNetlink(ctx context.Context, log *slog.Logger, want RouteSpec)
 	_, destination, err := net.ParseCIDR(want.Dest)
 	if err != nil {
 		log.WarnContext(ctx, "route: ParseCIDR failed", "dest", want.Dest, "err", err)
+
 		return fmt.Errorf("ParseCIDR(%q): %w", want.Dest, err)
 	}
 
@@ -516,6 +521,7 @@ func delTableRouteNetlink(ctx context.Context, log *slog.Logger, want RouteSpec)
 			// The kernel removes every route that uses a device when the kernel
 			// removes that device.
 			log.DebugContext(ctx, "route: nothing to delete (device absent)", "dev", want.Dev)
+
 			return nil
 		}
 
@@ -562,6 +568,7 @@ func delTableRouteNetlink(ctx context.Context, log *slog.Logger, want RouteSpec)
 	)
 	if err != nil && (errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH)) {
 		log.DebugContext(ctx, "route: nothing to delete (already absent)")
+
 		return nil
 	}
 

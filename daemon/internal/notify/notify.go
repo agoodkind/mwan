@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"goodkind.io/gklog"
@@ -48,9 +49,21 @@ type Config struct {
 	PerKind     map[string]time.Duration
 }
 
-// New configures and returns an alert manager. Email delivery starts when a
-// recipient and mail transport credentials exist. The email footer identifies
-// the service.
+const defaultEmailAttemptTimeout = 15 * time.Second
+
+// New constructs an alert Manager during daemon startup from emailCfg,
+// reminder cadence cfg, structured logger log, and serviceName.
+//
+// When emailCfg supplies a recipient and either SMTP2GOAPIKey or
+// MsmtprcPath, New creates an email.Sender with defaultEmailAttemptTimeout
+// and attaches an emailSink using serviceName as the caller footer. Without
+// email settings, Manager logs alerts to log only; a nil log or invalid
+// mail configuration returns a wrapped error.
+//
+// Example:
+//
+//	Input:  SMTP2GO key, AlertEmail ops@example.com, repeat cadence 30m
+//	Output: Manager wired to slog and emailSink for mwan-daemon alerts.
 func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string) (*Manager, error) {
 	var sink Sink
 	var sender *email.Sender
@@ -68,21 +81,23 @@ func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string)
 			},
 			From:           emailCfg.From,
 			Caller:         serviceName,
-			AttemptTimeout: 15 * time.Second,
+			AttemptTimeout: defaultEmailAttemptTimeout,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("notify email: %w", err)
 		}
 
-		sink = newEmailSink(
+		if mailSink := newEmailSink(
 			sender,
 			emailCfg.AlertEmail,
 			emailCfg.SubjectPrefix,
 			parseMinLevel(emailCfg.MinLevel),
-		)
+		); mailSink != nil {
+			sink = mailSink
+		}
 	}
 
-	m, err := newManager(log, cfg, sink)
+	manager, err := newManager(log, cfg, sink)
 	if err != nil {
 		if log != nil {
 			log.Error("notify: construct manager failed", "err", err, "service", serviceName)
@@ -91,24 +106,51 @@ func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string)
 		return nil, fmt.Errorf("notify new: %w", err)
 	}
 
-	return m, nil
+	return manager, nil
 }
 
-// FromConfig disables notifications without a logger or after initialization
-// fails.
-// It logs initialization errors before returning the null notifier.
-func FromConfig(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string) Notifier {
+// FromConfig builds a Manager during daemon runtime startup and degrades
+// cleanly to a disabled Manager if log is nil or mail setup fails.
+//
+// When New returns an error with a non-nil log, FromConfig logs an error
+// record and returns a no-op Manager so daemon startup still completes.
+//
+// Example:
+//
+//	Input:  empty EmailConfig with active slog logger for mwan-daemon
+//	Output: Manager that logs alerts locally without sending email.
+func FromConfig(
+	emailCfg EmailConfig,
+	cfg Config,
+	log *slog.Logger,
+	serviceName string,
+) *Manager {
 	if log == nil {
-		return NullNotifier{}
+		return &Manager{
+			cfg:   Config{RepeatEvery: 0, PerKind: nil},
+			log:   nil,
+			sink:  nil,
+			clock: nil,
+			mu:    sync.Mutex{},
+			state: nil,
+		}
 	}
 
-	m, err := New(emailCfg, cfg, log, serviceName)
+	manager, err := New(emailCfg, cfg, log, serviceName)
 	if err != nil {
 		log.Error("notify: construction failed, falling back to null notifier", "err", err)
-		return NullNotifier{}
+
+		return &Manager{
+			cfg:   Config{RepeatEvery: 0, PerKind: nil},
+			log:   nil,
+			sink:  nil,
+			clock: nil,
+			mu:    sync.Mutex{},
+			state: nil,
+		}
 	}
 
-	return m
+	return manager
 }
 
 func parseMinLevel(s string) slog.Level { return gklog.ParseLevel(s) }

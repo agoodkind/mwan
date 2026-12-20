@@ -516,6 +516,7 @@ func TestAddPeerSetsGracefulRestartAndMpGracefulRestart(t *testing.T) {
 
 		if req.Peer.GracefulRestart == nil {
 			t.Errorf("AddPeer[%d].Peer.GracefulRestart is nil; want set when GR enabled", i)
+
 			continue
 		}
 
@@ -541,6 +542,7 @@ func TestAddPeerSetsGracefulRestartAndMpGracefulRestart(t *testing.T) {
 				"AddPeer[%d] AfiSafi[0].MpGracefulRestart.Config is nil; want set when GR enabled",
 				i,
 			)
+
 			continue
 		}
 

@@ -47,11 +47,18 @@ type CurrentRule struct {
 //
 // Strategy:
 //   - For each family (inet/inet6) seen in desired, list current rules.
-//   - For each desired rule: if an exact match exists, do nothing.
-//   - If a rule exists at the same priority but doesn't match: del + add.
-//   - If no rule at that priority: add.
+const uidRangeSplitParts = 2
+
+// ReconcileRules converges Linux policy routing rules for each family
+// referenced in desired during WAN policy reconciliation.
 //
-// All actions log at DEBUG with full diff context.
+// For each desired priority, matching rules are kept, mismatched rules are
+// deleted and re-added, and missing rules are added.
+//
+// Example:
+//
+//	Input:  desired IPv6 rule priority 2000 from 2001:db8:1::/64 table 100
+//	Output: kernel rule at priority 2000 matches table 100 via netlink.
 func ReconcileRules(
 	ctx context.Context,
 	log *slog.Logger,
@@ -63,98 +70,18 @@ func ReconcileRules(
 	// Group desired by family so we list each family at most once.
 	byFamily := map[string][]DesiredRule{}
 
-	for _, r := range desired {
-		fam := r.Family
+	for _, rule := range desired {
+		fam := rule.Family
 		if fam == "" {
 			fam = string(httpFamilyV6)
 		}
 
-		byFamily[fam] = append(byFamily[fam], r)
+		byFamily[fam] = append(byFamily[fam], rule)
 	}
 
 	for fam, want := range byFamily {
-		flog := log.With("family", fam)
-		flog.DebugContext(ctx, "rules: starting family reconcile", "want_count", len(want))
-
-		current, err := listRulesNetlink(flog, fam)
-		if err != nil {
-			flog.WarnContext(ctx, "rules: listRulesNetlink failed", "err", err)
-			return fmt.Errorf("list %s rules: %w", fam, err)
-		}
-
-		flog.DebugContext(ctx, "rules: current snapshot", "count", len(current), "rules", current)
-
-		byPrio := map[int]CurrentRule{}
-
-		for _, c := range current {
-			byPrio[c.Priority] = c
-		}
-
-		for _, w := range want {
-			cur, exists := byPrio[w.Priority]
-			matches := exists && rulesMatch(cur, w)
-			if matches {
-				flog.DebugContext(
-					ctx,
-					"rules: already present",
-					"priority",
-					w.Priority,
-					"table_id",
-					w.TableID,
-				)
-				continue
-			}
-
-			if exists {
-				flog.DebugContext(
-					ctx,
-					"rules: replacing rule at priority",
-					"priority",
-					w.Priority,
-					"old",
-					cur,
-					"new",
-					w,
-				)
-				if err := delRuleNetlink(ctx, flog, fam, cur); err != nil {
-					flog.WarnContext(
-						ctx,
-						"rules: delRuleNetlink failed",
-						"priority",
-						w.Priority,
-						"err",
-						err,
-					)
-
-					return fmt.Errorf("del rule prio=%d: %w", w.Priority, err)
-				}
-			} else {
-				flog.DebugContext(
-					ctx,
-					"rules: adding new rule",
-					"priority",
-					w.Priority,
-					"from",
-					w.From,
-					"uidrange",
-					w.UIDRange,
-					"table_id",
-					w.TableID,
-				)
-			}
-
-			if err := addRuleNetlink(ctx, flog, fam, w); err != nil {
-				flog.WarnContext(
-					ctx,
-					"rules: addRuleNetlink failed",
-					"priority",
-					w.Priority,
-					"err",
-					err,
-				)
-
-				return fmt.Errorf("add rule prio=%d: %w", w.Priority, err)
-			}
+		if err := reconcileFamilyRules(ctx, log, fam, want); err != nil {
+			return err
 		}
 	}
 
@@ -163,9 +90,111 @@ func ReconcileRules(
 	return nil
 }
 
-// ReconcileRulesAtPriority updates rules in one owned family and priority.
+func reconcileFamilyRules(
+	ctx context.Context,
+	log *slog.Logger,
+	fam string,
+	want []DesiredRule,
+) error {
+	flog := log.With("family", fam)
+	flog.DebugContext(ctx, "rules: starting family reconcile", "want_count", len(want))
+
+	current, err := listRulesNetlink(flog, fam)
+	if err != nil {
+		flog.WarnContext(ctx, "rules: listRulesNetlink failed", "err", err)
+
+		return fmt.Errorf("list %s rules: %w", fam, err)
+	}
+
+	flog.DebugContext(ctx, "rules: current snapshot", "count", len(current), "rules", current)
+
+	byPrio := map[int]CurrentRule{}
+
+	for _, cur := range current {
+		byPrio[cur.Priority] = cur
+	}
+
+	for _, desiredRule := range want {
+		cur, exists := byPrio[desiredRule.Priority]
+		if exists && rulesMatch(cur, desiredRule) {
+			flog.DebugContext(
+				ctx,
+				"rules: already present",
+				"priority",
+				desiredRule.Priority,
+				"table_id",
+				desiredRule.TableID,
+			)
+
+			continue
+		}
+
+		if exists {
+			flog.DebugContext(
+				ctx,
+				"rules: replacing rule at priority",
+				"priority",
+				desiredRule.Priority,
+				"old",
+				cur,
+				"new",
+				desiredRule,
+			)
+			if err := delRuleNetlink(ctx, flog, fam, cur); err != nil {
+				flog.WarnContext(
+					ctx,
+					"rules: delRuleNetlink failed",
+					"priority",
+					desiredRule.Priority,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("del rule prio=%d: %w", desiredRule.Priority, err)
+			}
+		} else {
+			flog.DebugContext(
+				ctx,
+				"rules: adding new rule",
+				"priority",
+				desiredRule.Priority,
+				"from",
+				desiredRule.From,
+				"uidrange",
+				desiredRule.UIDRange,
+				"table_id",
+				desiredRule.TableID,
+			)
+		}
+
+		if err := addRuleNetlink(ctx, flog, fam, desiredRule); err != nil {
+			flog.WarnContext(
+				ctx,
+				"rules: addRuleNetlink failed",
+				"priority",
+				desiredRule.Priority,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("add rule prio=%d: %w", desiredRule.Priority, err)
+		}
+	}
+
+	return nil
+}
+
+// ReconcileRulesAtPriority reconciles all kernel policy rules at one owned
+// priority within family during wanroutes updates.
 //
-// At priority 50, rules for lan-a and lan-b can select one WAN table.
+// Existing rules at priority that do not appear in desired are deleted, and
+// missing desired rules are installed; rules at other priorities are left
+// untouched.
+//
+// Example:
+//
+//	Input:  priority 50 IPv4 rules matching lan-a and lan-b for table 101
+//	Output: both policy rules exist at priority 50 without overwriting.
 func ReconcileRulesAtPriority(
 	ctx context.Context,
 	log *slog.Logger,
@@ -186,6 +215,7 @@ func ReconcileRulesAtPriority(
 	current, err := listRulesNetlink(log, family)
 	if err != nil {
 		log.WarnContext(ctx, "rules: listRulesNetlink failed", "err", err)
+
 		return fmt.Errorf("list %s rules: %w", family, err)
 	}
 
@@ -209,6 +239,7 @@ func ReconcileRulesAtPriority(
 		log.DebugContext(ctx, "rules: removing rule at priority", "rule", rule)
 		if err := delRuleNetlink(ctx, log, family, rule); err != nil {
 			log.WarnContext(ctx, "rules: delRuleNetlink failed", "err", err)
+
 			return fmt.Errorf("del rule prio=%d: %w", priority, err)
 		}
 	}
@@ -216,6 +247,7 @@ func ReconcileRulesAtPriority(
 	for _, rule := range remaining {
 		if err := addRuleNetlink(ctx, log, family, rule); err != nil {
 			log.WarnContext(ctx, "rules: addRuleNetlink failed", "err", err)
+
 			return fmt.Errorf("add rule prio=%d: %w", priority, err)
 		}
 	}
@@ -223,7 +255,15 @@ func ReconcileRulesAtPriority(
 	return nil
 }
 
-// RemoveRuleAtPriority clears an owned priority within one family.
+// RemoveRuleAtPriority deletes every kernel policy rule at priority in
+// family when a managed WAN connection or routing policy is removed.
+//
+// It delegates to ReconcileRulesAtPriority with an empty desired slice.
+//
+// Example:
+//
+//	Input:  family inet and priority 110 for a decommissioned WAN table
+//	Output: all matching kernel policy rules at priority 110 removed.
 func RemoveRuleAtPriority(
 	ctx context.Context,
 	log *slog.Logger,
@@ -236,28 +276,28 @@ func RemoveRuleAtPriority(
 // rulesMatch returns true if a current rule equals a desired rule on the
 // dimensions the daemon manages. Compares TableID (authoritative) and the
 // optional From / Mark / IifName / UIDRange selectors.
-func rulesMatch(c CurrentRule, w DesiredRule) bool {
-	if c.Priority != w.Priority {
+func rulesMatch(cur CurrentRule, want DesiredRule) bool {
+	if cur.Priority != want.Priority {
 		return false
 	}
 
-	if c.TableID != w.TableID {
+	if cur.TableID != want.TableID {
 		return false
 	}
 
-	if c.From != w.From {
+	if cur.From != want.From {
 		return false
 	}
 
-	if c.Mark != w.Mark {
+	if cur.Mark != want.Mark {
 		return false
 	}
 
-	if c.IifName != w.IifName {
+	if cur.IifName != want.IifName {
 		return false
 	}
 
-	if c.UIDRange != w.UIDRange {
+	if cur.UIDRange != want.UIDRange {
 		return false
 	}
 
@@ -284,6 +324,7 @@ func listRulesNetlink(log *slog.Logger, family string) ([]CurrentRule, error) {
 	)
 	if err != nil {
 		log.Warn("rules: RuleList failed", "family", family, "err", err)
+
 		return nil, fmt.Errorf("RuleList(%s): %w", family, err)
 	}
 
@@ -298,54 +339,55 @@ func listRulesNetlink(log *slog.Logger, family string) ([]CurrentRule, error) {
 // ruleToCurrent converts a netlink.Rule into our CurrentRule, normalising
 // the implicit "from all" to an empty From string so equality with
 // DesiredRule (which uses "" for no selector) works without special-casing.
-func ruleToCurrent(r netlink.Rule) CurrentRule {
-	c := CurrentRule{
-		Priority: r.Priority,
+func ruleToCurrent(nlRule netlink.Rule) CurrentRule {
+	current := CurrentRule{
+		Priority: nlRule.Priority,
 		From:     "",
-		Mark:     r.Mark,
-		IifName:  r.IifName,
+		Mark:     nlRule.Mark,
+		IifName:  nlRule.IifName,
 		UIDRange: "",
 		Table:    "",
-		TableID:  r.Table,
+		TableID:  nlRule.Table,
 	}
-	if r.Src != nil && !isAllAddr(r.Src) {
-		c.From = ipNetToString(r.Src)
+	if nlRule.Src != nil && !isAllAddr(nlRule.Src) {
+		current.From = ipNetToString(nlRule.Src)
 	}
 
-	if r.UIDRange != nil {
+	if nlRule.UIDRange != nil {
 		// netlink stores Start/End as uint32 even though the original CLI
 		// uses signed-looking strings. Re-emit in "lo-hi" form so it round-
 		// trips with DesiredRule.UIDRange.
-		c.UIDRange = strconv.FormatUint(uint64(r.UIDRange.Start), 10) +
-			"-" + strconv.FormatUint(uint64(r.UIDRange.End), 10)
+		current.UIDRange = strconv.FormatUint(uint64(nlRule.UIDRange.Start), 10) +
+			"-" + strconv.FormatUint(uint64(nlRule.UIDRange.End), 10)
 	}
 
-	return c
+	return current
 }
 
 // isAllAddr reports whether an IPNet is the wildcard ("from all").
-func isAllAddr(n *net.IPNet) bool {
-	if n == nil {
+func isAllAddr(ipNet *net.IPNet) bool {
+	if ipNet == nil {
 		return true
 	}
 
-	ones, _ := n.Mask.Size()
+	ones, _ := ipNet.Mask.Size()
 	if ones != 0 {
 		return false
 	}
 
-	return n.IP.Equal(net.IPv4zero) || n.IP.Equal(net.IPv6unspecified)
+	return ipNet.IP.Equal(net.IPv4zero) || ipNet.IP.Equal(net.IPv6unspecified)
 }
 
 // ipNetToString renders an IPNet as a single-address selector when the mask
 // is /32 (v4) or /128 (v6), or as a CIDR otherwise. Matches CLI rendering.
-func ipNetToString(n *net.IPNet) string {
-	ones, bits := n.Mask.Size()
-	if (bits == 32 && ones == 32) || (bits == 128 && ones == 128) {
-		return n.IP.String()
+func ipNetToString(ipNet *net.IPNet) string {
+	ones, bits := ipNet.Mask.Size()
+	if (bits == ipv4HostPrefixBits && ones == ipv4HostPrefixBits) ||
+		(bits == ipv6AddressBits && ones == ipv6AddressBits) {
+		return ipNet.IP.String()
 	}
 
-	return n.String()
+	return ipNet.String()
 }
 
 // addRuleNetlink installs one rule via netlink.RuleAdd. Returns nil on
@@ -354,15 +396,15 @@ func addRuleNetlink(
 	ctx context.Context,
 	log *slog.Logger,
 	family string,
-	w DesiredRule,
+	desired DesiredRule,
 ) error {
-	r, err := buildNetlinkRule(family, w)
+	nlRule, err := buildNetlinkRule(family, desired)
 	if err != nil {
 		return err
 	}
 
 	startTime := realClock{}.Now()
-	err = netlink.RuleAdd(r)
+	err = netlink.RuleAdd(nlRule)
 	dur := realClock{}.Now().Sub(startTime)
 	log.DebugContext(
 		ctx,
@@ -370,13 +412,13 @@ func addRuleNetlink(
 		"family",
 		family,
 		"priority",
-		w.Priority,
+		desired.Priority,
 		"table_id",
-		w.TableID,
+		desired.TableID,
 		"from",
-		w.From,
+		desired.From,
 		"uidrange",
-		w.UIDRange,
+		desired.UIDRange,
 		"duration_ms",
 		dur.Milliseconds(),
 		"err",
@@ -384,6 +426,7 @@ func addRuleNetlink(
 	)
 	if err != nil && errors.Is(err, syscall.EEXIST) {
 		log.DebugContext(ctx, "rules: RuleAdd EEXIST (already present)")
+
 		return nil
 	}
 
@@ -394,12 +437,12 @@ func addRuleNetlink(
 			"family",
 			family,
 			"priority",
-			w.Priority,
+			desired.Priority,
 			"err",
 			err,
 		)
 
-		return fmt.Errorf("RuleAdd(prio=%d): %w", w.Priority, err)
+		return fmt.Errorf("RuleAdd(prio=%d): %w", desired.Priority, err)
 	}
 
 	return nil
@@ -411,19 +454,19 @@ func delRuleNetlink(
 	ctx context.Context,
 	log *slog.Logger,
 	family string,
-	c CurrentRule,
+	current CurrentRule,
 ) error {
-	r, err := buildNetlinkRule(
+	nlRule, err := buildNetlinkRule(
 		family,
 		DesiredRule{
 			Family:   family,
-			Priority: c.Priority,
-			From:     c.From,
-			Mark:     c.Mark,
-			IifName:  c.IifName,
-			UIDRange: c.UIDRange,
-			Table:    c.Table,
-			TableID:  c.TableID,
+			Priority: current.Priority,
+			From:     current.From,
+			Mark:     current.Mark,
+			IifName:  current.IifName,
+			UIDRange: current.UIDRange,
+			Table:    current.Table,
+			TableID:  current.TableID,
 		},
 	)
 	if err != nil {
@@ -431,7 +474,7 @@ func delRuleNetlink(
 	}
 
 	startTime := realClock{}.Now()
-	err = netlink.RuleDel(r)
+	err = netlink.RuleDel(nlRule)
 	dur := realClock{}.Now().Sub(startTime)
 	log.DebugContext(
 		ctx,
@@ -439,9 +482,9 @@ func delRuleNetlink(
 		"family",
 		family,
 		"priority",
-		c.Priority,
+		current.Priority,
 		"table_id",
-		c.TableID,
+		current.TableID,
 		"duration_ms",
 		dur.Milliseconds(),
 		"err",
@@ -449,6 +492,7 @@ func delRuleNetlink(
 	)
 	if err != nil && (errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH)) {
 		log.DebugContext(ctx, "rules: RuleDel ENOENT (already absent)")
+
 		return nil
 	}
 
@@ -459,12 +503,12 @@ func delRuleNetlink(
 			"family",
 			family,
 			"priority",
-			c.Priority,
+			current.Priority,
 			"err",
 			err,
 		)
 
-		return fmt.Errorf("RuleDel(prio=%d): %w", c.Priority, err)
+		return fmt.Errorf("RuleDel(prio=%d): %w", current.Priority, err)
 	}
 
 	return nil
@@ -473,84 +517,91 @@ func delRuleNetlink(
 // buildNetlinkRule constructs the netlink.Rule struct from our DesiredRule.
 // Centralised so both add and del sides build identical structs (the kernel
 // matches rules for deletion by all selector fields, not just priority).
-func buildNetlinkRule(family string, w DesiredRule) (*netlink.Rule, error) {
-	r := netlink.NewRule()
-	r.Family = familyToNetlink(family)
-	r.Priority = w.Priority
-	r.Table = w.TableID
-	r.Mark = w.Mark
-	r.IifName = w.IifName
+func buildNetlinkRule(family string, desired DesiredRule) (*netlink.Rule, error) {
+	nlRule := netlink.NewRule()
+	nlRule.Family = familyToNetlink(family)
+	nlRule.Priority = desired.Priority
+	nlRule.Table = desired.TableID
+	nlRule.Mark = desired.Mark
+	nlRule.IifName = desired.IifName
 
-	if w.From != "" {
-		ipnet, err := parseSelector(family, w.From)
+	if desired.From != "" {
+		ipnet, err := parseSelector(family, desired.From)
 		if err != nil {
 			return nil, err
 		}
 
-		r.Src = ipnet
+		nlRule.Src = ipnet
 	}
 
-	if w.UIDRange != "" {
-		start, end, err := parseUIDRangeUint32(w.UIDRange)
+	if desired.UIDRange != "" {
+		start, end, err := parseUIDRangeUint32(desired.UIDRange)
 		if err != nil {
 			return nil, err
 		}
 
-		r.UIDRange = netlink.NewRuleUIDRange(start, end)
+		nlRule.UIDRange = netlink.NewRuleUIDRange(start, end)
 	}
 
-	return r, nil
+	return nlRule, nil
 }
 
 // parseSelector accepts either a bare address ("1.2.3.4" or "::1") or a
 // CIDR, and returns a [net.IPNet] sized for the family.
-func parseSelector(family, s string) (*net.IPNet, error) {
-	if strings.Contains(s, "/") {
-		_, ipnet, err := net.ParseCIDR(s)
+func parseSelector(family, selector string) (*net.IPNet, error) {
+	if strings.Contains(selector, "/") {
+		_, ipnet, err := net.ParseCIDR(selector)
 		if err != nil {
-			slog.Warn("rules: ParseCIDR failed", "selector", s, "err", err)
-			return nil, fmt.Errorf("ParseCIDR(%q): %w", s, err)
+			slog.Warn("rules: ParseCIDR failed", "selector", selector, "err", err)
+
+			return nil, fmt.Errorf("ParseCIDR(%q): %w", selector, err)
 		}
 
 		return ipnet, nil
 	}
 
-	ip := net.ParseIP(s)
-	if ip == nil {
-		return nil, fmt.Errorf("not an IP: %q", s)
+	parsedIP := net.ParseIP(selector)
+	if parsedIP == nil {
+		slog.Warn("rules: selector is not an IP", "selector", selector, "err", errNotIPAddress)
+
+		return nil, fmt.Errorf("%w: %q", errNotIPAddress, selector)
 	}
 
-	bits := 128
+	bits := ipv6AddressBits
 	if family == tunnelEndpointRouteFamily {
-		bits = 32
-		ip = ip.To4()
-		if ip == nil {
-			return nil, fmt.Errorf("not an IPv4 address: %q", s)
+		bits = ipv4HostPrefixBits
+		parsedIP = parsedIP.To4()
+		if parsedIP == nil {
+			slog.Warn("rules: selector is not IPv4", "selector", selector, "err", errNotIPv4Address)
+
+			return nil, fmt.Errorf("%w: %q", errNotIPv4Address, selector)
 		}
 	}
 
-	return &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}, nil
+	return &net.IPNet{IP: parsedIP, Mask: net.CIDRMask(bits, bits)}, nil
 }
 
-func parseUIDRangeUint32(s string) (uint32, uint32, error) {
-	parts := strings.SplitN(s, "-", 2)
-	lo, err := strconv.ParseUint(parts[0], 10, 32)
+func parseUIDRangeUint32(rawRange string) (uint32, uint32, error) {
+	parts := strings.SplitN(rawRange, "-", uidRangeSplitParts)
+	low, err := strconv.ParseUint(parts[0], 10, ipv4HostPrefixBits)
 	if err != nil {
-		slog.Warn("rules: ParseUint failed", "uidrange", s, "part", parts[0], "err", err)
+		slog.Warn("rules: ParseUint failed", "uidrange", rawRange, "part", parts[0], "err", err)
+
 		return 0, 0, fmt.Errorf("ParseUint(%q): %w", parts[0], err)
 	}
 
 	if len(parts) == 1 {
-		return uint32(lo), uint32(lo), nil
+		return uint32(low), uint32(low), nil
 	}
 
-	hi, err := strconv.ParseUint(parts[1], 10, 32)
+	high, err := strconv.ParseUint(parts[1], 10, ipv4HostPrefixBits)
 	if err != nil {
-		slog.Warn("rules: ParseUint failed", "uidrange", s, "part", parts[1], "err", err)
+		slog.Warn("rules: ParseUint failed", "uidrange", rawRange, "part", parts[1], "err", err)
+
 		return 0, 0, fmt.Errorf("ParseUint(%q): %w", parts[1], err)
 	}
 
-	return uint32(lo), uint32(hi), nil
+	return uint32(low), uint32(high), nil
 }
 
 // af_unspec_unused is here to silence unused-import warnings on unix when

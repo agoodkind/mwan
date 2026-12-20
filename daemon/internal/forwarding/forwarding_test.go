@@ -57,11 +57,14 @@ func TestFamilyStatusState(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := tc.status.State(); got != tc.want {
-				t.Fatalf("FamilyStatus(%+v).State() = %+v, want %+v", tc.status, got, tc.want)
-			}
-		})
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+				if got := tc.status.State(); got != tc.want {
+					t.Fatalf("FamilyStatus(%+v).State() = %+v, want %+v", tc.status, got, tc.want)
+				}
+			},
+		)
 	}
 }

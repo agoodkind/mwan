@@ -2,6 +2,7 @@ package bgp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -21,6 +22,11 @@ import (
 // only outbound connections and the internal speaker owns the BGP listening
 // port.
 const sessionListenPort = -1
+
+var (
+	errSessionServerPanic       = errors.New("bgp session server panic")
+	errUnsupportedSessionFamily = errors.New("bgp session family has no GoBGP mapping")
+)
 
 type retainTimerFunc func() bool
 
@@ -72,7 +78,17 @@ type Session struct {
 	delivering       bool
 }
 
-// NewSession validates cfg and creates a stopped session.
+// NewSession validates cfg and constructs a stopped external BGP Session
+// during controller startup with production clock and kernel route writers.
+//
+// It delegates to NewSessionWithDependencies with zero-value overrides and
+// returns a wrapped validation error without starting GoBGP if cfg or
+// cfg.RouterID is invalid.
+//
+// Example:
+//
+//	Input:  validated SessionConfig for eBGP peer 2001:db8::1 on enatt0
+//	Output: stopped Session wired to real GoBGP and kernel netlink FIB.
 func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 	return NewSessionWithDependencies(
 		cfg,
@@ -81,8 +97,17 @@ func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 	)
 }
 
-// NewSessionWithDependencies validates cfg and creates a stopped session with
-// optional clock, timer, and route writer overrides.
+// NewSessionWithDependencies validates cfg and constructs a stopped external
+// BGP Session with injectable clock, timer, and RouteWriter seams for tests.
+//
+// Nil fields in deps fall back to clock.Real, [time.AfterFunc], and
+// netifRouteWriter. Invalid session configuration or router IDs are logged
+// through log and returned wrapped.
+//
+// Example:
+//
+//	Input:  SessionConfig with fake clock and mock route writer in tests
+//	Output: isolated Session without opening live sockets or kernel FIB.
 func NewSessionWithDependencies(
 	cfg SessionConfig,
 	log *slog.Logger,
@@ -99,6 +124,7 @@ func NewSessionWithDependencies(
 
 	if err != nil {
 		log.Error("bgp session configuration rejected", "session", cfg.Name, "error", err)
+
 		return nil, fmt.Errorf("bgp session %q: %w", cfg.Name, err)
 	}
 
@@ -162,10 +188,17 @@ func NewSessionWithDependencies(
 	}, nil
 }
 
-// Start creates the GoBGP server, adds the peer, and begins connecting. After
-// KeepRoutes, Start creates the server without adding the peer, and Connect
-// adds the peer later. The context bounds only the Start call and supplies
-// logging values. The session runs until Stop even after the context ends.
+// Start launches the embedded GoBGP server for this external BGP session
+// and connects to the configured peer unless KeepRoutes armed retention.
+//
+// After KeepRoutes, Start omits peer registration so Connect can add the
+// peer once initial export state is ready. The context bounds Start only;
+// the session runs until Stop or StopRetaining is called.
+//
+// Example:
+//
+//	Input:  controller starts external IPv6 peering session on enatt0
+//	Output: GoBGP speaker started, peer 2001:db8::1 added, watch active.
 func (s *Session) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -195,6 +228,53 @@ func (s *Session) Start(ctx context.Context) error {
 	return nil
 }
 
+// Stop shuts down the embedded GoBGP server, ends its BFD loop, and removes
+// every kernel route installed by this external BGP session.
+//
+// Calling Stop on an already stopped session returns nil. If route removal
+// fails, Stop still resets in-memory session state and returns a wrapped
+// error so a subsequent Start can restart the session cleanly.
+//
+// Example:
+//
+//	Input:  WAN provider removed during reload or daemon shutdown
+//	Output: GoBGP stopped and kernel routes learned from peer withdrawn.
+func (s *Session) Stop(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
+	s.mu.Lock()
+	if !s.started {
+		s.mu.Unlock()
+
+		return nil
+	}
+
+	// The server's management loop handles the watch goroutine's
+	// deregistration. The management loop exits during the server's Stop.
+	s.cancelWatch()
+	// BgpServer.Stop logs a StopBgp failure. BgpServer.Stop ends the BFD loop.
+	// StopBgp alone does not stop the BFD loop.
+	s.server.Stop()
+	stateChanged := s.established || len(s.retained) > 0
+	s.dropRetainedLocked(ctx)
+	withdrawErr := s.fib.WithdrawPeer(ctx, s.peerKey)
+	s.resetStoppedLocked()
+	if stateChanged {
+		s.enqueueChangeLocked()
+	}
+
+	s.mu.Unlock()
+
+	s.deliverChanges()
+	s.log.InfoContext(ctx, "bgp session stopped")
+	if withdrawErr != nil {
+		s.log.ErrorContext(ctx, "remove bgp session routes failed", "error", withdrawErr)
+
+		return fmt.Errorf("remove bgp session %q routes: %w", s.cfg.Name, withdrawErr)
+	}
+
+	return nil
+}
+
 // startServerLocked adds the peer only when connect is true. The GoBGP server
 // does not initiate a peer connection until Connect adds the peer.
 func (s *Session) startServerLocked(ctx context.Context, connect bool) error {
@@ -204,7 +284,7 @@ func (s *Session) startServerLocked(ctx context.Context, connect bool) error {
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				recoveredErr := fmt.Errorf("panic: %v", recovered)
+				recoveredErr := fmt.Errorf("%w: %v", errSessionServerPanic, recovered)
 				s.log.ErrorContext(ctx, "bgp session server panic", "error", recoveredErr)
 			}
 		}()
@@ -244,6 +324,7 @@ func (s *Session) configureServer(
 
 	if err := bgpServer.StartBgp(ctx, &apipb.StartBgpRequest{Global: global}); err != nil {
 		s.log.ErrorContext(ctx, "start bgp session server failed", "error", err)
+
 		return fmt.Errorf("start bgp session %q: %w", s.cfg.Name, err)
 	}
 
@@ -265,6 +346,7 @@ func (s *Session) configureServer(
 
 	if err := bgpServer.WatchEvent(ctx, callbacks, options...); err != nil {
 		s.log.ErrorContext(ctx, "bgp session watch registration failed", "error", err)
+
 		return fmt.Errorf("watch bgp session %q events: %w", s.cfg.Name, err)
 	}
 
@@ -279,11 +361,13 @@ func (s *Session) addPeer(ctx context.Context, bgpServer *server.BgpServer) erro
 	peer, err := s.peer()
 	if err != nil {
 		s.log.ErrorContext(ctx, "build bgp session peer failed", "peer", s.peerKey, "error", err)
+
 		return fmt.Errorf("build bgp session %q peer %s: %w", s.cfg.Name, s.peerKey, err)
 	}
 
 	if err := bgpServer.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
 		s.log.ErrorContext(ctx, "add bgp session peer failed", "peer", s.peerKey, "error", err)
+
 		return fmt.Errorf("add bgp session %q peer %s: %w", s.cfg.Name, s.peerKey, err)
 	}
 
@@ -393,44 +477,16 @@ func apiFamily(family Family) (*apipb.Family, error) {
 	case FamilyIPv6Unicast:
 		return &apipb.Family{Afi: apipb.Family_AFI_IP6, Safi: apipb.Family_SAFI_UNICAST}, nil
 	default:
-		return nil, fmt.Errorf("bgp session family %d has no GoBGP mapping", family)
+		slog.Warn(
+			"unsupported BGP session family",
+			"family",
+			family,
+			"err",
+			errUnsupportedSessionFamily,
+		)
+
+		return nil, fmt.Errorf("%w: %d", errUnsupportedSessionFamily, family)
 	}
-}
-
-// Stop shuts down the GoBGP server and removes the installed kernel routes. A
-// later Start can restart the stopped session after a route removal error.
-func (s *Session) Stop(ctx context.Context) error {
-	ctx = context.WithoutCancel(ctx)
-	s.mu.Lock()
-	if !s.started {
-		s.mu.Unlock()
-		return nil
-	}
-
-	// The server's management loop handles the watch goroutine's
-	// deregistration. The management loop exits during the server's Stop.
-	s.cancelWatch()
-	// BgpServer.Stop logs a StopBgp failure. BgpServer.Stop ends the BFD loop.
-	// StopBgp alone does not stop the BFD loop.
-	s.server.Stop()
-	stateChanged := s.established || len(s.retained) > 0
-	s.dropRetainedLocked(ctx)
-	withdrawErr := s.fib.WithdrawPeer(ctx, s.peerKey)
-	s.resetStoppedLocked()
-	if stateChanged {
-		s.enqueueChangeLocked()
-	}
-
-	s.mu.Unlock()
-
-	s.deliverChanges()
-	s.log.InfoContext(ctx, "bgp session stopped")
-	if withdrawErr != nil {
-		s.log.ErrorContext(ctx, "remove bgp session routes failed", "error", withdrawErr)
-		return fmt.Errorf("remove bgp session %q routes: %w", s.cfg.Name, withdrawErr)
-	}
-
-	return nil
 }
 
 // resetStoppedLocked clears the server, peer, and route state after Stop or

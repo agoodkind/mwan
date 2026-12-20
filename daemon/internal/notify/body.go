@@ -27,16 +27,24 @@ var buildKeys = map[string]struct{}{
 // whereKeys collapse into a single Where: line in this order.
 var whereKeys = []string{"iface", "role", "daemon", "phase"}
 
-// BuildEmailBody renders a tight body for the alert email above the
-// host-snapshot footer that send-email appends downstream. boundAttrs
-// represents attrs already bound on the handler (e.g. via WithAttrs)
-// and are merged with the record's per-call attrs; per-call attrs win
-// on key collision.
-func BuildEmailBody(r slog.Record, boundAttrs []slog.Attr) string {
-	merged := mergeAttrs(boundAttrs, r)
+// BuildEmailBody formats the plain-text alert body for emailSink.Send before
+// send-email appends its host-snapshot footer.
+//
+// It merges boundAttrs with per-record attributes from record, giving
+// per-record attributes precedence on key collision and stripping keys
+// already present in the email header or footer. Non-empty What, Where,
+// Trace/Build, and remaining extra attribute sections are joined with blank
+// lines in a deterministic order.
+//
+// Example:
+//
+//	Input:  ERROR record "uplink down" with iface="enatt0" and phase="probe"
+//	Output: plain-text body starting with "uplink down" and a Where: line.
+func BuildEmailBody(record slog.Record, boundAttrs []slog.Attr) string {
+	merged := mergeAttrs(boundAttrs, record)
 
 	var sections []string
-	sections = append(sections, r.Message)
+	sections = append(sections, record.Message)
 
 	if what := buildWhat(merged); what != "" {
 		sections = append(sections, what)
@@ -60,22 +68,22 @@ func BuildEmailBody(r slog.Record, boundAttrs []slog.Attr) string {
 // mergeAttrs returns a single ordered map keyed by attr name. Per-record
 // attrs override pre-bound handler attrs because the call site is more
 // specific than the bound context.
-func mergeAttrs(bound []slog.Attr, r slog.Record) map[string]string {
-	out := make(map[string]string, r.NumAttrs()+len(bound))
-	for _, a := range bound {
-		if _, drop := dropKeys[a.Key]; drop {
+func mergeAttrs(bound []slog.Attr, record slog.Record) map[string]string {
+	out := make(map[string]string, record.NumAttrs()+len(bound))
+	for _, attr := range bound {
+		if _, drop := dropKeys[attr.Key]; drop {
 			continue
 		}
 
-		out[a.Key] = a.Value.String()
+		out[attr.Key] = attr.Value.String()
 	}
 
-	r.Attrs(func(a slog.Attr) bool {
-		if _, drop := dropKeys[a.Key]; drop {
+	record.Attrs(func(attr slog.Attr) bool {
+		if _, drop := dropKeys[attr.Key]; drop {
 			return true
 		}
 
-		out[a.Key] = a.Value.String()
+		out[attr.Key] = attr.Value.String()
 
 		return true
 	})
@@ -130,14 +138,14 @@ func splitStderr(err string) (string, string) {
 func buildWhere(attrs map[string]string) string {
 	var parts []string
 
-	for _, k := range whereKeys {
-		v, ok := attrs[k]
+	for _, key := range whereKeys {
+		val, ok := attrs[key]
 		if !ok {
 			continue
 		}
 
-		parts = append(parts, k+"="+v)
-		delete(attrs, k)
+		parts = append(parts, key+"="+val)
+		delete(attrs, key)
 	}
 
 	if len(parts) == 0 {
@@ -187,28 +195,28 @@ func buildSummary(attrs map[string]string) string {
 		return ""
 	}
 
-	var b strings.Builder
+	var builder strings.Builder
 	if commit != "" {
-		b.WriteString(commit)
+		builder.WriteString(commit)
 	}
 
 	if dirty != "" {
-		if b.Len() > 0 {
-			b.WriteByte(' ')
+		if builder.Len() > 0 {
+			builder.WriteByte(' ')
 		}
 
-		b.WriteString("(" + dirty + ")")
+		builder.WriteString("(" + dirty + ")")
 	}
 
 	if binhash != "" {
-		if b.Len() > 0 {
-			b.WriteByte(' ')
+		if builder.Len() > 0 {
+			builder.WriteByte(' ')
 		}
 
-		b.WriteString("binhash=" + binhash)
+		builder.WriteString("binhash=" + binhash)
 	}
 
-	return b.String()
+	return builder.String()
 }
 
 // firstNonEmpty returns the value for the first key in keys present in

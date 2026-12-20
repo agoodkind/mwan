@@ -33,9 +33,17 @@ type FamilyStatus struct {
 	IPv6 Status
 }
 
-// State converts both per-family status values into booleans, returning true
-// only for families whose status is StatusUp and false for StatusDown,
-// StatusUnknown, or any unrecognized value.
+// State projects per-family forwarding readiness to booleans for the BGP
+// speaker and API status handlers inside the daemon process.
+//
+// Each family maps to true only when its status equals StatusUp; StatusDown,
+// StatusUnknown, and any unrecognized string map to false. Calling State has
+// no side effects and does not mutate the receiver.
+//
+// Example:
+//
+//	Input:  IPv4 StatusUp and IPv6 StatusDown on gateway reconcile
+//	Output: State with IPv4 true and IPv6 false for BGP announcements.
 func (s FamilyStatus) State() State {
 	return State{
 		IPv4: s.IPv4 == StatusUp,

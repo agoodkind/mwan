@@ -207,7 +207,7 @@ func (r *OwnedLinkReconciler) virtualLink(
 		return r.handleVirtualAddError(connection, parent, record, err)
 	}
 
-	if err := netlink.LinkAdd(requested); err != nil {
+	if err := netlink.LinkAdd(requested.link); err != nil {
 		return r.handleVirtualAddError(connection, parent, record, err)
 	}
 

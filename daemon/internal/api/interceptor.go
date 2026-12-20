@@ -45,16 +45,27 @@ func newTraceStatsHandler(
 	services ...*grpc.ServiceDesc,
 ) *traceStatsHandler {
 	unaryMethods := make(map[string]struct{})
+
 	for _, service := range services {
 		for _, method := range service.Methods {
 			unaryMethods["/"+service.ServiceName+"/"+method.MethodName] = struct{}{}
 		}
 	}
+
 	return &traceStatsHandler{logger: logger, unaryMethods: unaryMethods}
 }
 
-// TagRPC attaches the trace ID from the incoming metadata, or a new one, to a
-// unary RPC's context.
+// TagRPC attaches incoming or freshly generated trace identifiers to ctx
+// when gRPC begins handling a registered unary method.
+//
+// Non-unary or unregistered methods receive ctx unchanged. Registered unary
+// methods receive a derived context carrying trace_id, operation, span_id,
+// and tracedRPCKey so HandleRPC and the RPC handler log under one trace.
+//
+// Example:
+//
+//	Input:  unary gRPC GetHealth call with no incoming x-trace-id header
+//	Output: derived context carrying a new trace_id and span_id.
 func (h *traceStatsHandler) TagRPC(
 	ctx context.Context,
 	info *stats.RPCTagInfo,
@@ -62,23 +73,37 @@ func (h *traceStatsHandler) TagRPC(
 	if _, unary := h.unaryMethods[info.FullMethodName]; !unary {
 		return ctx
 	}
+
 	methodName := path.Base(info.FullMethodName)
 	traceID := incomingTraceID(ctx)
 	if traceID == "" {
 		traceID = tracing.NewID()
 	}
+
 	ctx = tracing.WithTraceID(ctx, traceID)
 	ctx = tracing.WithOperation(ctx, methodName)
 	ctx, _ = tracing.StartTrace(ctx, "", methodName)
+
 	return context.WithValue(ctx, tracedRPCKey{}, info.FullMethodName)
 }
 
-// HandleRPC logs the start and the finish of an RPC that TagRPC traced.
+// HandleRPC logs start and completion records for unary RPCs marked by
+// TagRPC during gRPC stats callbacks.
+//
+// On *stats.Begin it logs rpc_method, peer_addr, and transport; on
+// *stats.End it logs rpc_method, grpc_code, and duration_ms. Contexts
+// without tracedRPCKey are ignored without logging.
+//
+// Example:
+//
+//	Input:  unary gRPC GetStatus finishes after 12ms with status OK
+//	Output: INFO log emitted with rpc_method, grpc_code OK, duration_ms 12.
 func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCStats) {
 	fullMethod, traced := ctx.Value(tracedRPCKey{}).(string)
 	if !traced {
 		return
 	}
+
 	log := tracing.Logger(ctx, h.logger)
 	switch event := rpcStats.(type) {
 	case *stats.Begin:
@@ -88,6 +113,7 @@ func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCSta
 			peerAddr = peerInfo.Addr.String()
 			transport = peerInfo.Addr.Network()
 		}
+
 		log.InfoContext(
 			ctx,
 			"grpc request started",
@@ -112,7 +138,17 @@ func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCSta
 	}
 }
 
-// TagConn returns ctx unchanged; the handler traces RPCs, not connections.
+// TagConn implements grpc/stats.Handler for connection lifecycle callbacks
+// on the daemon gRPC server.
+//
+// Because traceStatsHandler scopes tracing to individual unary RPCs rather
+// than TCP or Unix connections, TagConn returns ctx unchanged with no
+// allocations or side effects.
+//
+// Example:
+//
+//	Input:  new Unix socket client connects to /run/mwan-daemon.sock
+//	Output: connection context returned unchanged without trace fields.
 func (h *traceStatsHandler) TagConn(
 	ctx context.Context,
 	_ *stats.ConnTagInfo,
@@ -120,7 +156,17 @@ func (h *traceStatsHandler) TagConn(
 	return ctx
 }
 
-// HandleConn records nothing; the handler traces RPCs, not connections.
+// HandleConn implements grpc/stats.Handler for connection stats events on
+// the daemon gRPC server.
+//
+// Connection-level events are intentionally ignored because per-RPC start
+// and finish records in HandleRPC already capture peer address and
+// transport.
+//
+// Example:
+//
+//	Input:  TCP client disconnects from [::]:50052
+//	Output: event ignored with no log record emitted.
 func (h *traceStatsHandler) HandleConn(context.Context, stats.ConnStats) {}
 
 func incomingTraceID(ctx context.Context) string {
@@ -128,6 +174,7 @@ func incomingTraceID(ctx context.Context) string {
 	if !ok {
 		return ""
 	}
+
 	for _, key := range traceMetadataKeys {
 		values := metadataMap.Get(key)
 		for _, value := range values {
@@ -137,5 +184,6 @@ func incomingTraceID(ctx context.Context) string {
 			}
 		}
 	}
+
 	return ""
 }

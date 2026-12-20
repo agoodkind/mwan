@@ -17,14 +17,27 @@ type State struct {
 	ConfigManifest string `json:"config_manifest"`
 }
 
-// Read hashes file paths and contents, skipping unreadable files.
-// An empty root uses absolute gateway paths.
+// Read computes the SHA-256 configuration hash and per-file manifest for the
+// gRPC GetConfigState handler and gateway inspection commands.
+//
+// Passing an empty root inspects the live host paths under /etc/mwan,
+// /etc/iproute2, /etc/sysctl.d, /etc/wpa_supplicant, and systemd-networkd
+// directories; a non-empty root prefixes those paths for tests or chroots.
+// Read sorts all discovered files, skips unreadable paths or directories,
+// and hashes each path and its raw bytes separated by a NUL byte into
+// State.ConfigHash while recording "<sha256>  <path>" lines in
+// State.ConfigManifest.
+//
+// Example:
+//
+//	Input:  empty root during mwan-cli status against /etc/mwan
+//	Output: composite SHA-256 ConfigHash and per-file ConfigManifest.
 func Read(root string) State {
 	composite := sha256.New()
 	var manifest strings.Builder
 
-	for _, p := range criticalPaths(root) {
-		data, err := os.ReadFile(p)
+	for _, filePath := range criticalPaths(root) {
+		data, err := os.ReadFile(filePath)
 		if err != nil {
 			continue
 		}
@@ -33,9 +46,9 @@ func Read(root string) State {
 		fileSum := hex.EncodeToString(sum[:])
 		manifest.WriteString(fileSum)
 		manifest.WriteString("  ")
-		manifest.WriteString(p)
+		manifest.WriteString(filePath)
 		manifest.WriteByte('\n')
-		_, _ = composite.Write([]byte(p))
+		_, _ = composite.Write([]byte(filePath))
 		_, _ = composite.Write([]byte{0})
 		_, _ = composite.Write(data)
 	}
@@ -66,13 +79,13 @@ func criticalPaths(root string) []string {
 			continue
 		}
 
-		for _, m := range matches {
-			st, err := os.Stat(m)
+		for _, matchPath := range matches {
+			st, err := os.Stat(matchPath)
 			if err != nil || st.IsDir() {
 				continue
 			}
 
-			add(m)
+			add(matchPath)
 		}
 	}
 

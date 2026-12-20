@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -8,6 +9,8 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
+
+var errNonPositiveMaxStateAge = errors.New("max_state_age must be greater than zero")
 
 // DaemonModulesSection is the explicit TOML schema for [daemon.modules].
 // Each field maps to one supported module table.
@@ -91,7 +94,16 @@ type DaemonWANEntry struct {
 	BGPSessions []BGPSession
 }
 
-// ConnectionSelectionEnabled treats omitted selection permission as enabled.
+// ConnectionSelectionEnabled resolves whether a WAN provider may participate
+// in traffic selection during controller routing builds.
+//
+// A nil pointer means the field was omitted in network.json and defaults to
+// enabled (true); a non-nil pointer returns its explicit boolean value.
+//
+// Example:
+//
+//	Input:  omitted selection flag (nil) on provider wan-att
+//	Output: true so wan-att participates in routing selection.
 func ConnectionSelectionEnabled(enabled *bool) bool {
 	return enabled == nil || *enabled
 }
@@ -132,9 +144,19 @@ type IPv6Translation struct {
 	NPT  *NPTv6Translation
 }
 
-// PolicySource provides the values callers pass to interfaceintent.NewPolicyProvider.
-// The returned prefix is unmasked; interfaceintent.IPv6PolicySource masks the prefix.
-// A nil receiver is valid.
+// PolicySource extracts NPTv6 policy inputs for
+// interfaceintent.NewPolicyProvider when the network loader builds
+// per-connection IPv6 intent.
+//
+// It returns (enabled, configured, externalPrefix). A nil receiver, a mode
+// other than TranslationNPTv6, or a nil NPT block yields (false, false,
+// zero). The returned prefix is unmasked; interfaceintent.IPv6PolicySource
+// masks it before comparison.
+//
+// Example:
+//
+//	Input:  NPTv6 mode with configured external prefix 2001:db8:10::/56
+//	Output: enabled=true, configured=true, prefix 2001:db8:10::/56.
 func (t *IPv6Translation) PolicySource() (bool, bool, netip.Prefix) {
 	if t == nil || t.Mode != TranslationNPTv6 || t.NPT == nil {
 		return false, false, netip.Prefix{}
@@ -152,7 +174,8 @@ type NPTv6Translation struct {
 	AddressMappings []IPv6AddressMapping
 }
 
-// DelegatedPrefixBits selects the external prefix length for a delegated policy.
+// DelegatedPrefixBits selects the external prefix length for a delegated
+// policy.
 //
 // The expected prefix sets the length when the policy supplies one. Otherwise
 // the gateway uses the internal prefix length.
@@ -194,9 +217,17 @@ type DaemonHealthSection struct {
 	WAN                     map[string]DaemonHealthWANSection `toml:"-"`
 }
 
-// ParseMaxStateAge returns a false presence flag when MaxStateAge is empty. It
-// returns the parsed duration and a true presence flag for positive values.
-// Invalid or nonpositive values return an error.
+// ParseMaxStateAge parses DaemonHealthSection.MaxStateAge when the health
+// module loads its runtime freshness threshold.
+//
+// An empty string returns (0, false, nil) to indicate no limit is set. A
+// positive Go duration returns (duration, true, nil); invalid or
+// non-positive strings log a warning and return a wrapped error.
+//
+// Example:
+//
+//	Input:  MaxStateAge set to "90s" in /etc/mwan/config.toml
+//	Output: 90s duration, present=true, and nil error.
 func (section DaemonHealthSection) ParseMaxStateAge() (time.Duration, bool, error) {
 	if section.MaxStateAge == "" {
 		return 0, false, nil
@@ -205,16 +236,14 @@ func (section DaemonHealthSection) ParseMaxStateAge() (time.Duration, bool, erro
 	maxAge, err := time.ParseDuration(section.MaxStateAge)
 	if err != nil {
 		slog.Warn("health max_state_age rejected", "value", section.MaxStateAge, "err", err)
+
 		return 0, true, fmt.Errorf("max_state_age %q: %w", section.MaxStateAge, err)
 	}
 
 	if maxAge <= 0 {
 		slog.Warn("health max_state_age rejected", "value", section.MaxStateAge)
 
-		return 0, true, fmt.Errorf(
-			"max_state_age %q must be greater than zero",
-			section.MaxStateAge,
-		)
+		return 0, true, fmt.Errorf("%w: %q", errNonPositiveMaxStateAge, section.MaxStateAge)
 	}
 
 	return maxAge, true, nil

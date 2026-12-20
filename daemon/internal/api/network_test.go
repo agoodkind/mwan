@@ -179,6 +179,7 @@ func networkSchemaDirForTest(t *testing.T) string {
 	if _, err := yangpub.WriteSchema(dir); err != nil {
 		t.Fatalf("write the embedded schema: %v", err)
 	}
+
 	return dir
 }
 
@@ -189,6 +190,7 @@ func writeNetworkDocument(t *testing.T, body string) string {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write network document: %v", err)
 	}
+
 	return path
 }
 
@@ -199,6 +201,7 @@ func parseGatewayConfig(t *testing.T) *config.Config {
 	if err := toml.Unmarshal([]byte(gatewayConfigTOML), &cfg); err != nil {
 		t.Fatalf("toml.Unmarshal: %v", err)
 	}
+
 	return &cfg
 }
 
@@ -214,9 +217,11 @@ func newTestSpeaker(t *testing.T, cfg *config.Config, log *slog.Logger) *bgp.Spe
 	if err != nil {
 		t.Fatalf("newBGPSpeaker: %v", err)
 	}
+
 	if speaker == nil {
 		t.Fatal("newBGPSpeaker returned no speaker for an enabled [bgp] section")
 	}
+
 	return speaker
 }
 

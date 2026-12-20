@@ -26,13 +26,25 @@ import (
 	"goodkind.io/mwan/daemon/internal/notify"
 )
 
-const maxNetworkdTimeoutSeconds = int64(1<<63-1) / int64(time.Second)
+const (
+	maxNetworkdTimeoutSeconds  = int64(1<<63-1) / int64(time.Second)
+	defaultGracefulRestartTime = 30
+)
 
 var (
 	errNetworkdTimeoutPositive = errors.New(
 		"[daemon] networkd_timeout_seconds must be greater than zero",
 	)
-	errNetworkdTimeoutExceeded = errors.New("[daemon] networkd_timeout_seconds must not exceed")
+	errNetworkdTimeoutExceeded  = errors.New("[daemon] networkd_timeout_seconds must not exceed")
+	errMissingLearnedRouteIface = errors.New(
+		"[bgp] learned_route_iface is required when dynamic_neighbors is configured",
+	)
+	errInvalidDynamicNeighborCIDR = errors.New(
+		"[bgp] dynamic_neighbors entry must be a CIDR prefix",
+	)
+	errDefaultRouteDynamicNeighbor = errors.New(
+		"[bgp] dynamic_neighbors entry must not be a default route",
+	)
 )
 
 // EmailConfig is the email notification settings type.
@@ -105,7 +117,7 @@ type APISection struct {
 }
 
 // Config is the single TOML configuration for the mwan daemon.
-// Default path: /etc/mwan/config.toml, override with --config or MWAN_CONFIG env.
+// Default path: /etc/mwan/config.toml; override via --config or MWAN_CONFIG.
 type Config struct {
 	Path     string      `toml:"-"`
 	Hostname string      `toml:"hostname"`
@@ -153,20 +165,23 @@ type DaemonSection struct {
 	Connections           []interfaceintent.Connection `toml:"-"`
 }
 
-// NetworkdTimeout converts NetworkdTimeoutSeconds into a time.Duration used
-// as the wait limit for systemd-networkd operations.
+// NetworkdTimeout converts NetworkdTimeoutSeconds into a [time.Duration] for
+// controller startup and link-readiness waits against systemd-networkd.
+//
+// The value is validated to be positive and within int64 duration bounds by
+// loadConfig; multiplying by [time.Second] yields the exact deadline passed
+// to [context.WithTimeout] without side effects.
+//
+// Example:
+//
+//	Input:  NetworkdTimeoutSeconds set to 60 in /etc/mwan/config.toml
+//	Output: 60s [time.Duration] deadline for systemd-networkd readiness.
 func (section DaemonSection) NetworkdTimeout() time.Duration {
 	return time.Duration(section.NetworkdTimeoutSeconds) * time.Second
 }
 
 func defaultConfig() Config {
 	return defaultConfigBase()
-}
-
-// APIDefaults returns the built-in [api] listener and logging defaults so CLI
-// flag definitions share one source of truth with TOML config loading.
-func APIDefaults() APISection {
-	return defaultConfigBase().API
 }
 
 func defaultConfigBase() Config {
@@ -182,14 +197,24 @@ func defaultConfigBase() Config {
 	}
 	cfg.BGP.GracefulRestart = BGPGracefulRestart{
 		Enabled:             true,
-		RestartTime:         30,
+		RestartTime:         defaultGracefulRestartTime,
 		NotificationEnabled: true,
 	}
 
 	return cfg
 }
 
-// LoadPath validates gateway settings from the selected TOML file.
+// LoadPath loads and validates the daemon TOML configuration file during
+// startup and CLI subcommand initialization.
+//
+// When path is empty, it checks the MWAN_CONFIG environment variable and
+// falls back to /etc/mwan/config.toml. Missing files, unknown keys, or
+// invalid field values return a wrapped error after logging.
+//
+// Example:
+//
+//	Input:  empty path with MWAN_CONFIG unset on a Linux gateway
+//	Output: validated Config loaded from /etc/mwan/config.toml.
 func LoadPath(path string) (*Config, error) {
 	if path == "" {
 		path = os.Getenv("MWAN_CONFIG")
@@ -208,18 +233,21 @@ func loadConfig(path string) (*Config, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		slog.Error("resolve config path failed", "path", path, "error", err)
+
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
 	absPath, err = filepath.EvalSymlinks(absPath)
 	if err != nil {
 		slog.Error("resolve config path failed", "path", path, "error", err)
+
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
 	root, err := os.OpenRoot(string(filepath.Separator))
 	if err != nil {
 		slog.Error("open filesystem root failed", "error", err)
+
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	defer root.Close()
@@ -227,12 +255,14 @@ func loadConfig(path string) (*Config, error) {
 	relativePath, err := filepath.Rel(string(filepath.Separator), absPath)
 	if err != nil {
 		slog.Error("resolve config path failed", "path", path, "error", err)
+
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
 	data, err := root.ReadFile(relativePath)
 	if err != nil {
 		slog.Error("read config failed", "path", path, "error", err)
+
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
@@ -259,12 +289,14 @@ func loadConfig(path string) (*Config, error) {
 	if cfg.Daemon.Modules.Health != nil {
 		if _, _, err := cfg.Daemon.Modules.Health.ParseMaxStateAge(); err != nil {
 			slog.Error("validate health max state age failed", "error", err)
+
 			return nil, fmt.Errorf("validate [daemon.modules.health]: %w", err)
 		}
 	}
 
 	if err := validateBGPDynamicConfig(&cfg.BGP); err != nil {
 		slog.Error("validate BGP dynamic configuration failed", "error", err)
+
 		return nil, fmt.Errorf("validate BGP dynamic configuration: %w", err)
 	}
 
@@ -280,9 +312,7 @@ func validateBGPDynamicConfig(b *BGPSection) error {
 	}
 
 	if len(b.DynamicNeighbors) > 0 && b.LearnedRouteIface == "" {
-		return errors.New(
-			"[bgp] learned_route_iface is required when dynamic_neighbors is configured",
-		)
+		return errMissingLearnedRouteIface
 	}
 
 	return nil
@@ -292,20 +322,37 @@ func validateBGPDynamicNeighbors(prefixes []string) error {
 	for index, prefixText := range prefixes {
 		prefix, err := netip.ParsePrefix(prefixText)
 		if err != nil {
+			slog.Warn(
+				"invalid dynamic BGP neighbor CIDR",
+				"index",
+				index,
+				"prefix",
+				prefixText,
+				"err",
+				err,
+			)
+
 			return fmt.Errorf(
-				"[bgp] dynamic_neighbors[%d] %q must be a CIDR prefix: %s",
+				"%w: index %d %q: %w",
+				errInvalidDynamicNeighborCIDR,
 				index,
 				prefixText,
-				err.Error(),
+				err,
 			)
 		}
 
 		if prefix.Bits() == 0 {
-			return fmt.Errorf(
-				"[bgp] dynamic_neighbors[%d] %q must not be a default route",
+			slog.Warn(
+				"dynamic BGP neighbor rejects default route",
+				"index",
 				index,
+				"prefix",
 				prefixText,
+				"err",
+				errDefaultRouteDynamicNeighbor,
 			)
+
+			return fmt.Errorf("%w: index %d %q", errDefaultRouteDynamicNeighbor, index, prefixText)
 		}
 	}
 

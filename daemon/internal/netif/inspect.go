@@ -9,30 +9,16 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 )
 
-var errLinkStatisticsUnavailable = errors.New("link statistics are unavailable")
+var (
+	errNotIPAddress   = errors.New("not an IP address")
+	errNotIPv4Address = errors.New("not an IPv4 address")
+	errNotIPv6Address = errors.New("not an IPv6 address")
+)
 
-// LinkState is the current operational and carrier state of one interface.
-type LinkState struct {
-	OperState string
-	Carrier   bool
-}
-
-// LinkStats is the current receive and transmit counters for one interface.
-type LinkStats struct {
-	RxBytes   uint64
-	RxPackets uint64
-	RxErrors  uint64
-	RxDropped uint64
-	TxBytes   uint64
-	TxPackets uint64
-	TxErrors  uint64
-	TxDropped uint64
-}
-
-// RouteLookupResult is the selected output interface, gateway, and source address.
+// RouteLookupResult is the selected output interface, gateway, and source
+// address.
 type RouteLookupResult struct {
 	OIF     string
 	Gateway string
@@ -54,33 +40,15 @@ func ListRules(ctx context.Context, log *slog.Logger, family string) ([]CurrentR
 	rules, err := listRulesNetlink(log, family)
 	if err != nil {
 		log.WarnContext(ctx, "rules: list failed", "err", err)
+
 		return nil, fmt.Errorf("list %s rules: %w", family, err)
 	}
 
 	return rules, nil
 }
 
-// ListDHCPRoutes returns routes installed with the DHCP protocol for one family.
-// It returns an empty slice when the kernel has no matching routes.
-//
-// Example:
-//
-//	routes, err := ListDHCPRoutes(ctx, log, "inet")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(routes))
-func ListDHCPRoutes(
-	ctx context.Context,
-	log *slog.Logger,
-	family string,
-) ([]CurrentRoute, error) {
-	filter := &netlink.Route{Protocol: unix.RTPROT_DHCP}
-
-	return listRoutesFiltered(ctx, log, family, filter, netlink.RT_FILTER_PROTOCOL, "dhcp")
-}
-
-// ListProtocolRoutes returns routes installed with protocol in tableID for one family.
+// ListProtocolRoutes returns routes installed with protocol in tableID for
+// one address family.
 // It returns an empty slice when the kernel has no matching routes.
 //
 // Example:
@@ -182,74 +150,17 @@ func listRoutesFiltered(
 	return current, nil
 }
 
-// ReadLinkState returns the current operational and carrier state for iface.
-// It logs and wraps kernel link lookup errors.
+// RouteLookup resolves the kernel route for target, source, and fwmark in
+// one address family during WAN routing and probe diagnostics.
+//
+// It returns (result, false, nil) when the kernel reports no route or an
+// unreachable destination so callers can treat absence as a normal negative
+// outcome. Invalid IP inputs or netlink lookup errors return a non-nil error.
 //
 // Example:
 //
-//	state, err := ReadLinkState(log, "wan0")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(state.OperState, state.Carrier)
-func ReadLinkState(log *slog.Logger, iface string) (LinkState, error) {
-	link, err := netlink.LinkByName(iface)
-	if err != nil {
-		log.Warn("link: state lookup failed", "iface", iface, "err", err)
-
-		return LinkState{}, fmt.Errorf("link %q: %w", iface, err)
-	}
-
-	attrs := link.Attrs()
-
-	return LinkState{
-		OperState: attrs.OperState.String(),
-		Carrier:   attrs.RawFlags&unix.IFF_LOWER_UP != 0,
-	}, nil
-}
-
-// ReadLinkStats returns the current receive and transmit counters for iface.
-// It logs and wraps kernel link lookup errors.
-//
-// Example:
-//
-//	stats, err := ReadLinkStats(log, "wan0")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(stats.RxBytes, stats.TxBytes)
-func ReadLinkStats(log *slog.Logger, iface string) (LinkStats, error) {
-	link, err := netlink.LinkByName(iface)
-	if err != nil {
-		log.Warn("link: statistics lookup failed", "iface", iface, "err", err)
-
-		return LinkStats{}, fmt.Errorf("link %q: %w", iface, err)
-	}
-
-	statistics := link.Attrs().Statistics
-	if statistics == nil {
-		log.Warn("link: statistics unavailable", "iface", iface)
-
-		return LinkStats{}, errLinkStatisticsUnavailable
-	}
-
-	return LinkStats{
-		RxBytes:   statistics.RxBytes,
-		RxPackets: statistics.RxPackets,
-		RxErrors:  statistics.RxErrors,
-		RxDropped: statistics.RxDropped,
-		TxBytes:   statistics.TxBytes,
-		TxPackets: statistics.TxPackets,
-		TxErrors:  statistics.TxErrors,
-		TxDropped: statistics.TxDropped,
-	}, nil
-}
-
-// RouteLookup resolves a route for target, source, and fwmark in one address
-// family. ok is false when the kernel returns no route, which includes an
-// unreachable answer; that is a normal negative outcome, not an error, so a
-// probe caller can report it and keep going. err is reserved for real failures
-// such as an unparseable address or a link lookup that fails.
+//	Input:  IPv4 route lookup for 1.1.1.1 with source 198.51.100.10
+//	Output: RouteLookupResult with output interface enatt0 and gateway.
 func RouteLookup(
 	ctx context.Context,
 	log *slog.Logger,
@@ -339,25 +250,31 @@ func isNoRouteError(err error) bool {
 }
 
 func parseFamilyIP(family string, rawIP string) (net.IP, error) {
-	ip := net.ParseIP(rawIP)
-	if ip == nil {
-		return nil, fmt.Errorf("parse %q: not an IP address", rawIP)
+	parsedIP := net.ParseIP(rawIP)
+	if parsedIP == nil {
+		slog.Warn("parse family IP failed", "ip", rawIP, "err", errNotIPAddress)
+
+		return nil, fmt.Errorf("parse %q: %w", rawIP, errNotIPAddress)
 	}
 
 	if family == tunnelEndpointRouteFamily {
-		ip = ip.To4()
-		if ip == nil {
-			return nil, fmt.Errorf("parse %q: not an IPv4 address", rawIP)
+		parsedIP = parsedIP.To4()
+		if parsedIP == nil {
+			slog.Warn("parse IPv4 address failed", "ip", rawIP, "err", errNotIPv4Address)
+
+			return nil, fmt.Errorf("parse %q: %w", rawIP, errNotIPv4Address)
 		}
 
-		return ip, nil
+		return parsedIP, nil
 	}
 
-	if family != string(httpFamilyV6) || ip.To4() != nil {
-		return nil, fmt.Errorf("parse %q: not an IPv6 address", rawIP)
+	if family != string(httpFamilyV6) || parsedIP.To4() != nil {
+		slog.Warn("parse IPv6 address failed", "ip", rawIP, "err", errNotIPv6Address)
+
+		return nil, fmt.Errorf("parse %q: %w", rawIP, errNotIPv6Address)
 	}
 
-	return ip, nil
+	return parsedIP, nil
 }
 
 func routeLookupResult(
@@ -382,6 +299,7 @@ func routeLookupResult(
 		link, err := netlink.LinkByIndex(linkIndex)
 		if err != nil {
 			log.Warn("route: LinkByIndex failed", "index", linkIndex, "err", err)
+
 			return RouteLookupResult{}, fmt.Errorf("LinkByIndex(%d): %w", linkIndex, err)
 		}
 

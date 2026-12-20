@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"goodkind.io/mwan/daemon/internal/tracing"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -43,6 +43,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = conn.Close() })
 
 	client := mwanv1.NewMwanDaemonClient(conn)
@@ -53,6 +54,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	if _, err := client.GetConfigState(ctx, &mwanv1.GetConfigStateRequest{}); err != nil {
 		t.Fatal(err)
 	}
+
 	// The finish record is written after the response is sent, so the client
 	// can return first. GracefulStop waits for the RPC to end, which orders the
 	// read below after both records.
@@ -62,12 +64,15 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	if !strings.Contains(output, "trace_id=trace-abc") {
 		t.Fatalf("output=%q", output)
 	}
+
 	if !strings.Contains(output, "grpc request started") {
 		t.Fatalf("output=%q", output)
 	}
+
 	if !strings.Contains(output, "rpc_method=/mwan.v1.MwanDaemon/GetConfigState") {
 		t.Fatalf("output=%q", output)
 	}
+
 	if !strings.Contains(output, "grpc request finished") ||
 		!strings.Contains(output, "grpc_code=OK") {
 		t.Fatalf("output=%q", output)

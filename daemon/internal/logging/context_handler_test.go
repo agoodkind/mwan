@@ -31,6 +31,7 @@ func (h *captureHandler) Handle(_ context.Context, record slog.Record) error {
 
 	record.Attrs(func(attr slog.Attr) bool {
 		out[attr.Key] = attr.Value.String()
+
 		return true
 	})
 	h.last = out

@@ -27,14 +27,18 @@ import (
 // naturally without dropping the gklog import on every line.
 type Config = gklog.Config
 
-// New constructs a logger via gklog and wraps the result in mwan's
-// ContextHandler so trace attrs from the request/operation context
-// flow into every record. Returns the logger plus a Closer that
-// releases any file-backed handlers; daemons should
-// `defer closer.Close()` at the end of their lifetime to flush rotation
-// state cleanly. Long-running daemons that exit only on SIGTERM can
-// safely discard the closer (the OS reclaims open file handles on
-// exit) but doing so leaks any in-flight rotation buffers.
+// New builds the daemon logger during startup and wraps the gklog handler in
+// ContextHandler so context trace attributes appear on every record.
+//
+// When cfg.BuildVersion is non-empty, New attaches a permanent "build"
+// attribute to the returned logger. The returned [io.Closer] flushes and
+// closes any file-backed rotating handlers; callers should defer closer.Close
+// before exit so buffered log records are not lost.
+//
+// Example:
+//
+//	Input:  BuildVersion "1.0.0" with stdout JSON and file text handlers
+//	Output: context-aware slog.Logger and io.Closer for daemon shutdown.
 func New(cfg Config) (*slog.Logger, io.Closer) {
 	logger, closer := gklog.New(cfg)
 	wrapped := slog.New(NewContextHandler(logger.Handler()))
@@ -52,11 +56,8 @@ func New(cfg Config) (*slog.Logger, io.Closer) {
 //
 // Example:
 //
-//	logger, closer := logging.NewCommandLogger(
-//		os.Stderr, version.BuildVersionString(),
-//	)
-//	defer closer.Close()
-//	logger.Info("started")
+//	Input:  stderr diagnostics writer and build version during mwan-cli run
+//	Output: text slog.Logger attaching build version to every CLI record.
 func NewCommandLogger(diagnostics io.Writer, buildVersion string) (*slog.Logger, io.Closer) {
 	return New(Config{
 		BuildVersion: buildVersion,
@@ -69,22 +70,54 @@ func NewCommandLogger(diagnostics io.Writer, buildVersion string) (*slog.Logger,
 // maxRotatedLogFiles limits retention to 20 rotated files.
 const maxRotatedLogFiles = 20
 
-// StdoutJSON returns a JSON-to-stdout handler at LevelDebug. Re-exports
-// gklog.StdoutJSON for short imports.
+// StdoutJSON builds a debug-level JSON handler writing to stdout for
+// ContextHandler fallback logging and daemon startup defaults.
+//
+// It delegates to StdoutJSONLevel at [slog.LevelDebug] and performs no file
+// I/O or rotation setup.
+//
+// Example:
+//
+//	Input:  daemon startup initializing stdout fallback logging
+//	Output: debug-level JSON handler writing structured lines to stdout.
 func StdoutJSON() slog.Handler { return StdoutJSONLevel(slog.LevelDebug) }
 
-// StdoutJSONLevel exists because some daemons need DEBUG off in syslog by default.
-// rsyslog copies those daemons' standard output into syslog.
+// StdoutJSONLevel builds a JSON handler writing to stdout at level for
+// daemons whose stdout rsyslog copies into syslog.
+//
+// Setting level above [slog.LevelDebug] suppresses verbose debug records in
+// syslog without changing the JSON format.
+//
+// Example:
+//
+//	Input:  minimum level INFO for systemd service stdout forwarded to rsyslog
+//	Output: JSON handler omitting DEBUG records while keeping INFO and above.
 func StdoutJSONLevel(level slog.Level) slog.Handler { return gklog.StdoutJSON(level) }
 
-// FileText uses gklog.FileText to return a [slog.Handler] that writes text
-// records to the file at path with label.
+// FileText builds a rotating text-format [slog.Handler] writing to path
+// during daemon logging initialization.
+//
+// Each line is prefixed with label and rotated with maxRotatedLogFiles (20)
+// backup files through gklog.FileText.
+//
+// Example:
+//
+//	Input:  path "/var/log/mwan.log" and prefix "[mwan]"
+//	Output: rotating text handler retaining up to 20 backup log files.
 func FileText(path, label string) slog.Handler {
 	return gklog.FileText(path, label, rotationConfig())
 }
 
-// FileJSON uses gklog.FileJSON to return a [slog.Handler] that writes JSON
-// records at [slog.LevelDebug] to the file at path.
+// FileJSON builds a rotating debug-level JSON [slog.Handler] writing to path
+// during daemon logging initialization.
+//
+// Records are written at [slog.LevelDebug] and rotated with
+// maxRotatedLogFiles (20) backup files through gklog.FileJSON.
+//
+// Example:
+//
+//	Input:  path "/var/log/mwan.jsonl" at daemon startup
+//	Output: rotating debug-level JSON handler retaining 20 backup files.
 func FileJSON(path string) slog.Handler {
 	return gklog.FileJSON(path, slog.LevelDebug, rotationConfig())
 }

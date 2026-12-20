@@ -7,7 +7,19 @@ import (
 	"slices"
 )
 
-// OnLinkMappedAddresses excludes ordinary addresses and uses only connected IPv4 subnets.
+const ipv4HostPrefixBits = 32
+
+// OnLinkMappedAddresses filters static IPv4 NAT mapped addresses down to
+// addresses covered by non-/32 connected subnets on the interface.
+//
+// It excludes addresses already assigned to the link and ignores non-IPv4
+// entries in current. A malformed CIDR in current logs a warning and returns
+// a wrapped parse error.
+//
+// Example:
+//
+//	Input:  link enatt0 has 198.51.100.2/29 and NAT maps 198.51.100.3
+//	Output: [198.51.100.3] returned for on-link proxy installation.
 func OnLinkMappedAddresses(current []CurrentAddr, mapped []netip.Addr) ([]netip.Addr, error) {
 	var subnets []netip.Prefix
 	assigned := make(map[netip.Addr]bool)
@@ -20,10 +32,11 @@ func OnLinkMappedAddresses(current []CurrentAddr, mapped []netip.Addr) ([]netip.
 		prefix, err := netip.ParsePrefix(address.CIDR)
 		if err != nil {
 			slog.Warn("mapped address subnet parse failed", "cidr", address.CIDR, "err", err)
+
 			return nil, fmt.Errorf("parse link address %q: %w", address.CIDR, err)
 		}
 
-		if prefix.Bits() < 32 {
+		if prefix.Bits() < ipv4HostPrefixBits {
 			subnets = append(subnets, prefix.Masked())
 			assigned[prefix.Addr()] = true
 		}

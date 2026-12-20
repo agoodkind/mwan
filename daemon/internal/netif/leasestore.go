@@ -21,6 +21,21 @@ const (
 	maxLeaseRecordSize = 1048576
 )
 
+var (
+	errLeaseStoreRequired      = errors.New("lease store is required")
+	errLeaseRecordTooLarge     = errors.New("lease record exceeds maximum size")
+	errUnsupportedLeaseVersion = errors.New("unsupported lease record version")
+	errLeaseIdentityMismatch   = errors.New("lease record identity mismatch")
+	errLeaseChecksumMismatch   = errors.New("lease record checksum mismatch")
+	errLeaseEnvelopeMismatch   = errors.New("lease record envelope identity mismatch")
+	errLeasePathNotAbsolute    = errors.New("absolute lease record path is required")
+	errLeaseDirNotDirectory    = errors.New("lease directory path component is not a directory")
+	errLeaseDirModeInvalid     = errors.New("lease directory must have mode 0700")
+	errLeaseIdentityIncomplete = errors.New("lease record identity is incomplete")
+	errLeaseClockPayload       = errors.New("lease record clock or payload is invalid")
+	errTrailingJSONValue       = errors.New("trailing JSON value")
+)
+
 // LeaseProtocol identifies the protocol that produced a saved assignment.
 type LeaseProtocol string
 
@@ -63,15 +78,34 @@ type LeaseStore struct {
 	path string
 }
 
-// NewLeaseStore selects the exact file used for a lease record.
+// NewLeaseStore constructs a LeaseStore bound to the exact file path used
+// by LeaseRecoveryStore for one connection and protocol record.
+//
+// Path validation is deferred until Save, Load, or Delete runs so
+// construction never fails or performs filesystem I/O.
+//
+// Example:
+//
+//	Input:  path "/var/lib/mwan/leases/wan-att-dhcpv4.json"
+//	Output: LeaseStore bound to that path without touching the filesystem.
 func NewLeaseStore(path string) *LeaseStore {
 	return &LeaseStore{mu: sync.Mutex{}, path: path}
 }
 
-// Save atomically replaces the record and syncs its file and parent directory.
+// Save atomically writes record with a SHA-256 envelope checksum and syncs
+// both the record file and its parent directory.
+//
+// It creates the parent directory with mode 0700 if absent, rejects records
+// larger than maxLeaseRecordSize, and replaces the target file via rename so
+// concurrent readers never see partial writes.
+//
+// Example:
+//
+//	Input:  DHCPv4 LeaseRecord for wan-att after acquiring 198.51.100.10/24
+//	Output: SHA-256 envelope written atomically and parent directory synced.
 func (store *LeaseStore) Save(record LeaseRecord) error {
 	if store == nil {
-		return errors.New("lease store is required")
+		return errLeaseStoreRequired
 	}
 
 	store.mu.Lock()
@@ -103,7 +137,15 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 	}
 
 	if len(encodedEnvelope) > maxLeaseRecordSize {
-		return fmt.Errorf("lease record exceeds %d bytes", maxLeaseRecordSize)
+		slog.Warn(
+			"lease record exceeds size limit",
+			"limit",
+			maxLeaseRecordSize,
+			"err",
+			errLeaseRecordTooLarge,
+		)
+
+		return fmt.Errorf("%w: %d bytes", errLeaseRecordTooLarge, maxLeaseRecordSize)
 	}
 
 	if err := store.prepareDirectory(); err != nil {
@@ -117,16 +159,19 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 	defer os.Remove(temporary.Name())
 	if err := temporary.Chmod(0o600); err != nil {
 		temporary.Close()
+
 		return leaseStoreError("set lease record permissions", err)
 	}
 
 	if _, err := temporary.Write(encodedEnvelope); err != nil {
 		temporary.Close()
+
 		return leaseStoreError("write lease record", err)
 	}
 
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
+
 		return leaseStoreError("sync lease record", err)
 	}
 
@@ -147,10 +192,20 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 	return nil
 }
 
-// Load reads a record only when its saved connection and protocol match.
+// Load reads and verifies the persisted LeaseRecord for connectionID and
+// protocol during restart lease recovery.
+//
+// It checks file size, strict JSON decoding, envelope version, SHA-256
+// checksum, and matching identity fields. Returns [os.ErrNotExist] when the
+// file is absent.
+//
+// Example:
+//
+//	Input:  connection wan-att protocol dhcpv4 on daemon startup
+//	Output: verified LeaseRecord from /var/lib/mwan/leases or [os.ErrNotExist].
 func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (LeaseRecord, error) {
 	if store == nil {
-		return LeaseRecord{}, errors.New("lease store is required")
+		return LeaseRecord{}, errLeaseStoreRequired
 	}
 
 	store.mu.Lock()
@@ -174,7 +229,15 @@ func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (Leas
 	}
 
 	if len(data) > maxLeaseRecordSize {
-		return LeaseRecord{}, fmt.Errorf("lease record exceeds %d bytes", maxLeaseRecordSize)
+		slog.Warn(
+			"lease record exceeds size limit",
+			"limit",
+			maxLeaseRecordSize,
+			"err",
+			errLeaseRecordTooLarge,
+		)
+
+		return LeaseRecord{}, fmt.Errorf("%w: %d bytes", errLeaseRecordTooLarge, maxLeaseRecordSize)
 	}
 
 	var envelope leaseRecordEnvelope
@@ -192,16 +255,24 @@ func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (Leas
 	}
 
 	if envelope.Version != leaseRecordVersion {
-		return LeaseRecord{}, fmt.Errorf("unsupported lease record version %d", envelope.Version)
+		slog.Warn(
+			"unsupported lease record version",
+			"version",
+			envelope.Version,
+			"err",
+			errUnsupportedLeaseVersion,
+		)
+
+		return LeaseRecord{}, fmt.Errorf("%w: %d", errUnsupportedLeaseVersion, envelope.Version)
 	}
 
 	if envelope.ConnectionID != connectionID || envelope.Protocol != protocol {
-		return LeaseRecord{}, errors.New("lease record identity mismatch")
+		return LeaseRecord{}, errLeaseIdentityMismatch
 	}
 
 	sum := sha256.Sum256(envelope.Record)
 	if envelope.Checksum != hex.EncodeToString(sum[:]) {
-		return LeaseRecord{}, errors.New("lease record checksum mismatch")
+		return LeaseRecord{}, errLeaseChecksumMismatch
 	}
 
 	var record LeaseRecord
@@ -223,7 +294,7 @@ func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (Leas
 	}
 
 	if record.ConnectionID != envelope.ConnectionID || record.Protocol != envelope.Protocol {
-		return LeaseRecord{}, errors.New("lease record envelope identity mismatch")
+		return LeaseRecord{}, errLeaseEnvelopeMismatch
 	}
 
 	slog.Debug("lease record loaded", "path", store.path)
@@ -231,10 +302,18 @@ func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (Leas
 	return record, nil
 }
 
-// Delete removes the record and syncs its parent directory.
+// Delete removes the lease record file and fsyncs its parent directory when
+// a lease expires or a connection is pruned.
+//
+// Returns [os.ErrNotExist] when the file is already absent.
+//
+// Example:
+//
+//	Input:  DHCPv4 lease on enatt0 expires and is discarded
+//	Output: lease file removed and parent directory fsynced.
 func (store *LeaseStore) Delete() error {
 	if store == nil {
-		return errors.New("lease store is required")
+		return errLeaseStoreRequired
 	}
 
 	store.mu.Lock()
@@ -264,7 +343,7 @@ func (store *LeaseStore) validatePath() error {
 	if store.path == "" || !filepath.IsAbs(store.path) ||
 		store.path != filepath.Clean(store.path) ||
 		filepath.Base(store.path) == string(filepath.Separator) {
-		return errors.New("absolute lease record path is required")
+		return errLeasePathNotAbsolute
 	}
 
 	leafDirectory := filepath.Dir(store.path)
@@ -275,7 +354,15 @@ func (store *LeaseStore) validatePath() error {
 				return leaseStoreError("inspect lease directory path", err)
 			}
 		} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("lease directory path component %q is not a directory", directory)
+			slog.Warn(
+				"lease path component is not a directory",
+				"dir",
+				directory,
+				"err",
+				errLeaseDirNotDirectory,
+			)
+
+			return fmt.Errorf("%w: %q", errLeaseDirNotDirectory, directory)
 		}
 
 		if directory == filepath.Dir(directory) {
@@ -308,7 +395,7 @@ func (store *LeaseStore) prepareDirectory() error {
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		return errors.New("lease directory must have mode 0700")
+		return errLeaseDirModeInvalid
 	}
 
 	if created {
@@ -339,16 +426,16 @@ func validateLeaseRecord(record LeaseRecord) error {
 	if record.ConnectionID == "" || record.InterfaceName == "" ||
 		len(record.LinkHardwareAddr) == 0 ||
 		len(record.ProtocolIdentity) == 0 {
-		return errors.New("lease record identity is incomplete")
+		return errLeaseIdentityIncomplete
 	}
 
 	if record.Protocol != LeaseProtocolDHCPv4 && record.Protocol != LeaseProtocolDHCPv6 {
-		return errors.New("unsupported lease protocol")
+		return errUnsupportedLeaseProtocol
 	}
 
 	if record.Clock.WallTime.IsZero() || record.Clock.BootID == "" || record.Clock.Uptime < 0 ||
 		!json.Valid(record.Payload) {
-		return errors.New("lease record clock or payload is invalid")
+		return errLeaseClockPayload
 	}
 
 	return nil
@@ -363,7 +450,7 @@ func decodeStrictLeaseJSON(data []byte, decode func(*json.Decoder) error) error 
 
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
 		if err == nil {
-			return errors.New("trailing JSON value")
+			return errTrailingJSONValue
 		}
 
 		return leaseStoreError("decode trailing data", err)

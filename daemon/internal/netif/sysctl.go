@@ -31,25 +31,41 @@ type ProcSysctlRunner struct {
 	clock  clock
 }
 
-// NewProcSysctlRunner constructs a runner that reads and writes the host's own
-// kernel through /proc/sys. log must be non-nil.
+// NewProcSysctlRunner constructs a ProcSysctlRunner that reads and writes
+// Linux kernel tunables under /proc/sys during interface reconciliation.
+//
+// Passing a nil logger falls back to [slog.Default]. When dryRun is true,
+// Set logs intended writes without modifying /proc/sys.
+//
+// Example:
+//
+//	Input:  daemon logger with dryRun=false on a Linux gateway
+//	Output: ProcSysctlRunner bound to /proc/sys for live sysctl updates.
 func NewProcSysctlRunner(log *slog.Logger, dryRun bool) *ProcSysctlRunner {
 	if log == nil {
 		log = slog.Default()
 	}
 
-	r := &ProcSysctlRunner{
+	runner := &ProcSysctlRunner{
 		log:    log.With("component", "sysctl"),
 		dryRun: dryRun,
 		clock:  realClock{},
 	}
-	r.log.Debug("sysctl: constructed", "dry_run", dryRun)
+	runner.log.Debug("sysctl: constructed", "dry_run", dryRun)
 
-	return r
+	return runner
 }
 
-// Get reads the sysctl value at key (e.g. "net.ipv6.conf.eth0.disable_ipv6").
-// Returns the trimmed string contents.
+// Get reads the current kernel tunable value for dotted key from /proc/sys
+// during interface policy reconciliation and health checks.
+//
+// Trailing newlines, tabs, and spaces are trimmed. Read errors log a warning
+// and return a wrapped error naming the sysctl key.
+//
+// Example:
+//
+//	Input:  key "net.ipv6.conf.enatt0.accept_ra"
+//	Output: trimmed value "2" read from /proc/sys/net/ipv6/conf/enatt0.
 func (r *ProcSysctlRunner) Get(ctx context.Context, key string) (string, error) {
 	path := keyToPath(key)
 	startTime := r.clock.Now()
@@ -72,15 +88,24 @@ func (r *ProcSysctlRunner) Get(ctx context.Context, key string) (string, error) 
 	)
 	if err != nil {
 		r.log.WarnContext(ctx, "sysctl: read failed", "key", key, "path", path, "err", err)
+
 		return "", fmt.Errorf("sysctl read %s: %w", key, err)
 	}
 
 	return val, nil
 }
 
-// Set writes value to the sysctl. In dry-run mode, logs and returns nil.
-// Returns wrapped error if the write fails (most commonly EACCES when the
-// process lacks the systemd capability or ProtectKernelTunables blocks it).
+// Set writes value to the /proc/sys tunable identified by dotted key during
+// kernel policy reconciliation.
+//
+// In dry-run mode Set logs the intended write and returns nil. Write errors
+// log a warning and return a wrapped error, highlighting permission hints
+// when [os.ErrPermission] occurs.
+//
+// Example:
+//
+//	Input:  key "net.ipv6.conf.enatt0.accept_ra" with value "2"
+//	Output: "2" written to /proc/sys/net/ipv6/conf/enatt0/accept_ra.
 func (r *ProcSysctlRunner) Set(ctx context.Context, key, value string) error {
 	path := keyToPath(key)
 	if r.dryRun {
@@ -145,7 +170,16 @@ func (r *ProcSysctlRunner) Set(ctx context.Context, key, value string) error {
 	return nil
 }
 
-// DryRun reports whether mutating sysctl operations are skipped.
+// DryRun reports whether ProcSysctlRunner skips kernel /proc/sys writes
+// when the daemon or CLI runs in read-only inspection mode.
+//
+// When DryRun returns true, Set logs the intended key and value without
+// writing to /proc/sys while Get continues reading live kernel values.
+//
+// Example:
+//
+//	Input:  dry-run reconciliation checking net.ipv6.conf.enatt0.accept_ra=2
+//	Output: true returned so writes are logged without altering /proc/sys.
 func (r *ProcSysctlRunner) DryRun() bool { return r.dryRun }
 
 // keyToPath translates a sysctl dotted key into the corresponding /proc/sys
@@ -172,13 +206,11 @@ func keyToPath(key string) string {
 		if ok {
 			// rest is "<NAME>.<leaf>" where leaf is a single token without
 			// dots in the kernel's tree. Split on the LAST dot.
-			lastDot := strings.LastIndex(rest, ".")
-			if lastDot < 0 {
+			name, leaf, found := strings.CutLast(rest, ".")
+			if !found {
 				return procSys + strings.ReplaceAll(key, ".", "/")
 			}
 
-			name := rest[:lastDot]
-			leaf := rest[lastDot+1:]
 			head := strings.ReplaceAll(strings.TrimSuffix(prefix, "."), ".", "/")
 
 			return procSys + head + "/" + name + "/" + leaf

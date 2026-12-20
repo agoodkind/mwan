@@ -2,7 +2,6 @@ package netif
 
 import (
 	"context"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -92,7 +91,7 @@ func TestHTTPCheck4ReturnsStatusCode(t *testing.T) {
 	}
 }
 
-func TestHTTPGetReturnsStatusAndTrimmedBody(t *testing.T) {
+func TestHTTPProbeReturnsStatusAndTrimmedBody(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(
@@ -110,28 +109,31 @@ func TestHTTPGetReturnsStatusAndTrimmedBody(t *testing.T) {
 	)
 	defer server.Close()
 
-	result, err := HTTPGet(
+	result, err := HTTPProbe(
 		context.Background(),
-		slog.Default(),
-		"",
-		"inet",
-		server.URL,
-		time.Second,
+		HTTPProbeSpec{
+			Interface: "",
+			Family:    "inet",
+			Source:    netip.Addr{},
+			URL:       server.URL,
+			Method:    http.MethodGet,
+			Timeout:   time.Second,
+		},
 	)
 	if err != nil {
-		t.Fatalf("HTTPGet: %v", err)
+		t.Fatalf("HTTPProbe: %v", err)
 	}
 
 	if result.StatusCode != http.StatusTeapot {
-		t.Fatalf("HTTPGet status = %d, want %d", result.StatusCode, http.StatusTeapot)
+		t.Fatalf("HTTPProbe status = %d, want %d", result.StatusCode, http.StatusTeapot)
 	}
 
 	if result.Body != "192.0.2.10" {
-		t.Fatalf("HTTPGet body = %q, want %q", result.Body, "192.0.2.10")
+		t.Fatalf("HTTPProbe body = %q, want %q", result.Body, "192.0.2.10")
 	}
 }
 
-func TestHTTPGetRejectsResponseBodyOverLimit(t *testing.T) {
+func TestHTTPProbeRejectsResponseBodyOverLimit(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(
@@ -148,9 +150,19 @@ func TestHTTPGetRejectsResponseBodyOverLimit(t *testing.T) {
 	)
 	defer server.Close()
 
-	_, err := HTTPGet(context.Background(), slog.Default(), "", "", server.URL, time.Second)
+	_, err := HTTPProbe(
+		context.Background(),
+		HTTPProbeSpec{
+			Interface: "",
+			Family:    "",
+			Source:    netip.Addr{},
+			URL:       server.URL,
+			Method:    http.MethodGet,
+			Timeout:   time.Second,
+		},
+	)
 	if err == nil {
-		t.Fatal("HTTPGet accepted a response body larger than 4 KiB")
+		t.Fatal("HTTPProbe accepted a response body larger than 4 KiB")
 	}
 }
 

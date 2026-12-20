@@ -211,7 +211,9 @@ func NewMonitor(
 		err  error
 	)
 	if cfg.Connection != nil {
-		link, err = resolveConnectionLink(mlog, *cfg.Connection)
+		var resolved resolvedLink
+		resolved, err = resolveConnectionLink(mlog, *cfg.Connection)
+		link = resolved.link
 	} else {
 		link, err = netlink.LinkByName(cfg.Iface)
 	}
@@ -452,7 +454,9 @@ func (m *Monitor) readSnapshot() (*Snapshot, uint64, error) {
 
 	if m.cfg.Connection != nil {
 		snapshot.ConnectionID = m.cfg.Connection.ID.String()
-		link, err = resolveConnectionLink(m.log, *m.cfg.Connection)
+		var resolved resolvedLink
+		resolved, err = resolveConnectionLink(m.log, *m.cfg.Connection)
+		link = resolved.link
 	} else {
 		link, err = netlink.LinkByName(m.cfg.Iface)
 		if IsLinkNotFound(err) {
@@ -858,7 +862,8 @@ func (m *Monitor) invalidateBinding() {
 }
 
 func (m *Monitor) rebindConfiguredLocked() {
-	link, err := resolveConnectionLink(m.log, *m.cfg.Connection)
+	resolved, err := resolveConnectionLink(m.log, *m.cfg.Connection)
+	link := resolved.link
 	if err != nil {
 		m.log.Warn("monitor: configured link match failed", "err", err)
 		if errors.Is(err, netlink.ErrDumpInterrupted) || errors.Is(err, unix.EINTR) {

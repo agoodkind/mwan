@@ -23,7 +23,17 @@ const (
 // HealthStates maps WAN names to the state strings from the health state file.
 type HealthStates map[string]string
 
-// ReadHealthState reads and parses a health state file.
+// ReadHealthState parses per-WAN health verdicts from the state file at path
+// when wanroutes or CLI helpers check health daemon output.
+//
+// A missing file returns an empty HealthStates map with a nil error.
+// Non-missing open errors and scanner errors are logged through [slog.Error]
+// and returned wrapped.
+//
+// Example:
+//
+//	Input:  /run/mwan/health.state containing "wan-att: healthy"
+//	Output: HealthStates map with wan-att mapped to "healthy".
 func ReadHealthState(path string) (HealthStates, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -59,13 +69,23 @@ func ReadHealthState(path string) (HealthStates, error) {
 
 	if err := scanner.Err(); err != nil {
 		slog.Error("netif: ReadHealthState scan failed", "path", path, "err", err)
+
 		return nil, fmt.Errorf("scan health state %q: %w", path, err)
 	}
 
 	return states, nil
 }
 
-// State returns the recorded state for wanName, or unknown when it is absent.
+// State looks up the recorded health verdict for wanName in a parsed
+// HealthStates map.
+//
+// When wanName is absent from the map, State returns HealthStateUnknown
+// without mutating the receiver.
+//
+// Example:
+//
+//	Input:  lookup "wan-backup" absent from /run/mwan/health.state
+//	Output: "unknown" returned without mutating HealthStates.
 func (s HealthStates) State(wanName string) string {
 	state, ok := s[wanName]
 	if !ok {
@@ -75,7 +95,17 @@ func (s HealthStates) State(wanName string) string {
 	return state
 }
 
-// HealthIsHealthy reports whether a health state should be treated as usable.
+// HealthIsHealthy reports whether a health state string allows routing
+// traffic over a WAN interface.
+//
+// Both HealthStateHealthy and HealthStateUnknown return true so unprobed
+// interfaces are not prematurely drained; only HealthStateUnhealthy returns
+// false.
+//
+// Example:
+//
+//	Input:  health verdict "unhealthy" for enatt0
+//	Output: false so wanroutes drains flows away from enatt0.
 func HealthIsHealthy(state string) bool {
 	return state != HealthStateUnhealthy
 }

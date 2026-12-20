@@ -24,7 +24,13 @@ import (
 	"goodkind.io/mwan/daemon/internal/clock"
 )
 
-// Server accepts real SMTP sessions and retains each accepted message for assertions.
+const (
+	messageBufferCapacity = 128
+	smtpSessionTimeout    = 30 * time.Second
+)
+
+// Server accepts real SMTP sessions and retains each accepted message for
+// test assertions.
 type Server struct {
 	listener net.Listener
 	mu       sync.Mutex
@@ -35,7 +41,17 @@ type Server struct {
 	Path     string
 }
 
-// Start configures a local mail account for a receiver that runs until test cleanup.
+// Start launches a local SMTP receiver and writes a matching msmtprc file
+// for email delivery integration tests until t.Cleanup closes the listener.
+//
+// It binds an ephemeral loopback TCP port, spawns an accept loop that
+// buffers accepted messages in Server.Messages, and calls t.Fatal if
+// binding or writing the msmtprc file fails.
+//
+// Example:
+//
+//	Input:  email delivery test starts a local SMTP receiver
+//	Output: Server listening on 127.0.0.1 with Server.Path msmtprc file.
 func Start(t *testing.T) *Server {
 	t.Helper()
 	var listenConfig net.ListenConfig
@@ -50,7 +66,7 @@ func Start(t *testing.T) *Server {
 		reject:   false,
 		paused:   nil,
 		resume:   nil,
-		Messages: make(chan []byte, 128),
+		Messages: make(chan []byte, messageBufferCapacity),
 		Path:     filepath.Join(t.TempDir(), "msmtprc"),
 	}
 	address, ok := listener.Addr().(*net.TCPAddr)
@@ -59,7 +75,9 @@ func Start(t *testing.T) *Server {
 	}
 
 	text := fmt.Sprintf(
-		"account local\nhost 127.0.0.1\nport %d\nfrom sender@example.com\nuser test\npassword test\ntls off\ntls_starttls off\naccount default : local\n",
+		"account local\nhost 127.0.0.1\nport %d\n"+
+			"from sender@example.com\nuser test\npassword test\n"+
+			"tls off\ntls_starttls off\naccount default : local\n",
 		address.Port,
 	)
 	if err := os.WriteFile(server.Path, []byte(text), 0o600); err != nil {
@@ -106,14 +124,35 @@ func Start(t *testing.T) *Server {
 	return server
 }
 
-// Reject controls whether subsequent DATA commands receive a temporary failure.
+// Reject toggles temporary 451 delivery failures on subsequent SMTP DATA
+// commands during email retry and failure-handling integration tests.
+//
+// Setting reject to true causes Server.receive to reply with "451 temporary
+// delivery failure" instead of queuing the message on Server.Messages;
+// setting reject to false restores normal 250 acceptance. The flag is
+// guarded by Server.mu so tests may toggle it concurrently with deliveries.
+//
+// Example:
+//
+//	Input:  rejection enabled on local SMTP server before alert retry test
+//	Output: SMTP DATA receives "451 temporary delivery failure" reply.
 func (server *Server) Reject(reject bool) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	server.reject = reject
 }
 
-// PauseDelivery delays the DATA reply until release runs and signals receipt of a message.
+// PauseDelivery holds the SMTP DATA reply until the returned release
+// function runs during concurrent email-delivery tests.
+//
+// When a message body arrives, received is signaled before blocking on
+// release. Calling release is idempotent and unblocks the pending DATA
+// command so the server replies 250 or 451.
+//
+// Example:
+//
+//	Input:  test pauses delivery before sending an alert email
+//	Output: received signals on DATA arrival and release resumes 250 reply.
 func (server *Server) PauseDelivery() (received <-chan struct{}, release func()) {
 	paused, resume := make(chan struct{}, 1), make(chan struct{})
 	server.mu.Lock()
@@ -131,10 +170,33 @@ func (server *Server) PauseDelivery() (received <-chan struct{}, release func())
 	}
 }
 
+// Next waits for the next accepted SMTP message from Server.Messages during
+// delivery integration tests.
+//
+// It returns the raw RFC 5322 message bytes as soon as one arrives, or
+// calls t.Fatal if smtpSessionTimeout (30s) elapses without a delivery.
+//
+// Example:
+//
+//	Input:  notifier sends WAN down alert to loopback SMTP receiver
+//	Output: raw RFC 5322 message bytes returned within 30s timeout.
+func (server *Server) Next(t *testing.T) []byte {
+	t.Helper()
+	select {
+	case data := <-server.Messages:
+		return data
+	case <-time.After(smtpSessionTimeout):
+		t.Fatal("SMTP did not accept a message")
+
+		return nil
+	}
+}
+
 func (server *Server) receive(connection net.Conn) error {
 	defer connection.Close()
-	if err := connection.SetDeadline(clock.Real{}.Now().Add(30 * time.Second)); err != nil {
+	if err := connection.SetDeadline(clock.Real{}.Now().Add(smtpSessionTimeout)); err != nil {
 		slog.Error("set SMTP receiver deadline failed", "error", err)
+
 		return fmt.Errorf("set SMTP receiver deadline: %w", err)
 	}
 
@@ -199,19 +261,17 @@ func (server *Server) receive(connection net.Conn) error {
 	}
 }
 
-// Next waits for the next accepted message and fails the test after the deadline.
-func (server *Server) Next(t *testing.T) []byte {
-	t.Helper()
-	select {
-	case data := <-server.Messages:
-		return data
-	case <-time.After(30 * time.Second):
-		t.Fatal("SMTP did not accept a message")
-		return nil
-	}
-}
-
-// HTML decodes a MIME message and returns its HTML part for content assertions.
+// HTML decodes a raw RFC 5322 MIME message returned by Server.Next and
+// extracts its text/html part for email-content assertions.
+//
+// It recursively traverses multipart bodies, decodes quoted-printable and
+// base64 transfer encodings, and calls t.Fatal on malformed MIME headers or
+// read failures.
+//
+// Example:
+//
+//	Input:  multipart RFC 5322 message bytes captured by Server.Next
+//	Output: decoded text/html body string for alert content assertions.
 func HTML(t *testing.T, data []byte) string {
 	t.Helper()
 	message, err := mail.ReadMessage(bytes.NewReader(data))
@@ -235,6 +295,7 @@ func htmlPart(contentType, encoding string, body io.Reader) (string, error) {
 	mediaType, parameters, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		slog.Error("parse message content type failed", "content_type", contentType, "error", err)
+
 		return "", fmt.Errorf("parse message content type: %w", err)
 	}
 
@@ -249,6 +310,7 @@ func htmlPart(contentType, encoding string, body io.Reader) (string, error) {
 
 			if err != nil {
 				slog.Error("read MIME message part failed", "error", err)
+
 				return "", fmt.Errorf("read MIME part: %w", err)
 			}
 
@@ -278,6 +340,7 @@ func htmlPart(contentType, encoding string, body io.Reader) (string, error) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		slog.Error("decode HTML message failed", "encoding", encoding, "error", err)
+
 		return "", fmt.Errorf("decode HTML message: %w", err)
 	}
 
