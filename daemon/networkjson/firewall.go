@@ -18,10 +18,29 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 )
 
+const (
+	dhcpv4ServerPort = 67
+	dhcpv4ClientPort = 68
+	dhcpv6ServerPort = 547
+	dhcpv6ClientPort = 546
+	bgpTCPPort       = 179
+	bfdSingleHopPort = 3784
+	bfdEchoPort      = 3785
+	maxDSCPValue     = 63
+)
+
 var (
-	errPolicyFirewall       = errors.New("steering-group/policy requires firewall ownership")
-	errVXLANPermitPort      = errors.New("VXLAN firewall permit requires a destination UDP port")
-	errTunnelPermitProtocol = errors.New("firewall does not support tunnel protocol")
+	errPolicyFirewall         = errors.New("steering-group/policy requires firewall ownership")
+	errVXLANPermitPort        = errors.New("VXLAN firewall permit requires a destination UDP port")
+	errTunnelPermitProtocol   = errors.New("firewall does not support tunnel protocol")
+	errFirewallContainerAbs   = errors.New("steering-group/firewall is absent")
+	errProviderInterfaceTwice = errors.New("provider interface appears twice")
+	errInterfaceTwice         = errors.New("interface appears twice")
+	errMgmtOrInternalMissing  = errors.New("firewall management or internal interface is not declared")
+	errMgmtServiceNoPort      = errors.New("firewall management-service has no port")
+	errMgmtServiceDup         = errors.New("firewall management-service is duplicated")
+	errProviderMarkInvalid    = errors.New("firewall provider has invalid mark")
+	errProviderDSCPInvalid    = errors.New("firewall provider has invalid DSCP")
 )
 
 type firewallWire struct {
@@ -67,8 +86,15 @@ func presentMember(raw json.RawMessage) bool {
 	return len(raw) > 0 && string(raw) != "null"
 }
 
-// LoadBaseline reads only the local settings needed before full network
-// validation. A nil result means that daemon firewall ownership is disabled.
+// LoadBaseline reads only the local firewall settings needed before full
+// network configuration validation.
+//
+// Daemon startup calls LoadBaseline early on WAN roles so management SSH
+// and protocol ports are allowed before libyang and provider validation
+// finish. A nil return value means steering-group/firewall is absent.
+//
+// For example, when /etc/mwan/network.json allows SSH port 22 on enmgmt0,
+// LoadBaseline permits that port before full provider validation runs.
 func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -123,7 +149,7 @@ func buildBaseline(
 	providers []baselineProvider,
 ) (firewall.BaselineConfig, error) {
 	if wire == nil {
-		return firewall.BaselineConfig{}, fmt.Errorf("steering-group/firewall is absent")
+		return firewall.BaselineConfig{}, errFirewallContainerAbs
 	}
 
 	services, err := buildManagementServices(wire.ManagementServices)
@@ -144,10 +170,7 @@ func buildBaseline(
 	for _, provider := range providers {
 		name := provider.name
 		if seen[name] {
-			return firewall.BaselineConfig{}, fmt.Errorf(
-				"provider interface %q appears twice",
-				name,
-			)
+			return firewall.BaselineConfig{}, fmt.Errorf("%w: %q", errProviderInterfaceTwice, name)
 		}
 
 		seen[name] = true
@@ -159,8 +182,8 @@ func buildBaseline(
 
 		baseline.LocalPermits = append(
 			baseline.LocalPermits,
-			newPermit(name, firewall.IPv4, "udp", 67, 68),
-			newPermit(name, firewall.IPv6, "udp", 547, 546),
+			newPermit(name, firewall.IPv4, "udp", dhcpv4ServerPort, dhcpv4ClientPort),
+			newPermit(name, firewall.IPv6, "udp", dhcpv6ServerPort, dhcpv6ClientPort),
 		)
 	}
 
@@ -168,22 +191,23 @@ func buildBaseline(
 		for _, family := range []firewall.Family{firewall.IPv4, firewall.IPv6} {
 			baseline.LocalPermits = append(
 				baseline.LocalPermits,
-				newPermit(iface, family, "tcp", 0, 179),
-				newPermit(iface, family, "udp", 0, 3784),
-				newPermit(iface, family, "udp", 0, 3785),
+				newPermit(iface, family, "tcp", 0, bgpTCPPort),
+				newPermit(iface, family, "udp", 0, bfdSingleHopPort),
+				newPermit(iface, family, "udp", 0, bfdEchoPort),
 			)
 		}
 	}
 
 	if err := baseline.Validate(); err != nil {
 		slog.Warn("networkjson: firewall baseline invalid", "err", err)
+
 		return firewall.BaselineConfig{}, fmt.Errorf("steering-group/firewall baseline: %w", err)
 	}
 
 	known := make(map[string]bool, len(declared))
 	for _, name := range declared {
 		if known[name] {
-			return firewall.BaselineConfig{}, fmt.Errorf("interface %q appears twice", name)
+			return firewall.BaselineConfig{}, fmt.Errorf("%w: %q", errInterfaceTwice, name)
 		}
 
 		known[name] = true
@@ -200,9 +224,7 @@ func buildBaseline(
 	}
 
 	if !known[baseline.ManagementInterface] {
-		return firewall.BaselineConfig{}, fmt.Errorf(
-			"firewall management or internal interface is not declared",
-		)
+		return firewall.BaselineConfig{}, errMgmtOrInternalMissing
 	}
 
 	return baseline, nil
@@ -214,12 +236,12 @@ func buildManagementServices(entries []managementServiceWire) ([]firewall.Servic
 
 	for _, entry := range entries {
 		if entry.Port == nil {
-			return nil, fmt.Errorf("firewall management-service %s has no port", entry.Protocol)
+			return nil, fmt.Errorf("%w: %s", errMgmtServiceNoPort, entry.Protocol)
 		}
 
 		key := fmt.Sprintf("%s/%d", entry.Protocol, *entry.Port)
 		if seen[key] {
-			return nil, fmt.Errorf("firewall management-service %s is duplicated", key)
+			return nil, fmt.Errorf("%w: %s", errMgmtServiceDup, key)
 		}
 
 		seen[key] = true
@@ -420,15 +442,17 @@ func populateFirewallProviders(
 		tunnel := tunnels[entry.Name]
 		if wan.FwMark < 0 || uint64(wan.FwMark) > math.MaxUint32 {
 			return fmt.Errorf(
-				"firewall provider %s has invalid mark %d",
+				"%w: %s (%d)",
+				errProviderMarkInvalid,
 				entry.WAN.Name,
 				wan.FwMark,
 			)
 		}
 
-		if wan.ForcedDSCP < 0 || wan.ForcedDSCP > 63 {
+		if wan.ForcedDSCP < 0 || wan.ForcedDSCP > maxDSCPValue {
 			return fmt.Errorf(
-				"firewall provider %s has invalid DSCP %d",
+				"%w: %s (%d)",
+				errProviderDSCPInvalid,
 				entry.WAN.Name,
 				wan.ForcedDSCP,
 			)

@@ -1,6 +1,7 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -10,6 +11,26 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
+)
+
+const maxNPTPrefixBits = 64
+
+var (
+	errTranslatedIfaceUnusable = errors.New("translated family requires a usable outgoing interface")
+	errTranslationRequired     = errors.New("translation policy is required")
+	errTranslationModeInvalid  = errors.New("is not supported")
+	errNPTv6NotValidForIPv4    = errors.New("nptv6 data is not valid for IPv4")
+	errStaticMappingsNeedNAPT  = errors.New("static mappings require NAPT44")
+	errIPv4MappingsNotForIPv6  = errors.New("IPv4 static mappings are not valid for IPv6")
+	errModeCannotConfigureNPT  = errors.New("mode cannot configure NPTv6")
+	errNPTv6PrefixRequired     = errors.New("NPTv6 prefix data is required")
+	errExpectedPrefixDelegated = errors.New("expected-prefix requires a delegated source")
+	errDelegatedNeedsDHCPv6    = errors.New("delegated NPTv6 requires DHCPv6 delegation configuration")
+	errDelegatedNoExternal     = errors.New("delegated source cannot configure external-prefix")
+	errNPTExternalSource       = errors.New("NPTv6 external-source must be configured or delegated")
+	errNPTPrefixNotIPv6        = errors.New("requires an IPv6 prefix")
+	errNPTPrefixHostBits       = errors.New("NPTv6 prefix has host bits set")
+	errNPTPrefixTooLong        = errors.New("NPTv6 prefix must be /64 or shorter")
 )
 
 type familyTranslation struct {
@@ -75,7 +96,7 @@ func translationInterface(label, name string, mode config.TranslationMode) error
 		(name == "" || name == "." || name == ".." || len(
 			name,
 		) >= unix.IFNAMSIZ || strings.ContainsAny(name, "/: \t\n\v\f\r")) {
-		return fmt.Errorf("%s: translated family requires a usable outgoing interface", label)
+		return fmt.Errorf("%s: %w", label, errTranslatedIfaceUnusable)
 	}
 
 	return nil
@@ -88,11 +109,11 @@ func buildTranslationV4(label string, entry ifaceEntry) (*config.IPv4Translation
 
 	policy := entry.IPv4.Translation
 	if policy == nil {
-		return nil, fmt.Errorf("%s: translation policy is required", label)
+		return nil, fmt.Errorf("%s: %w", label, errTranslationRequired)
 	}
 
 	if policy.Mode != config.TranslationNative && policy.Mode != config.TranslationNAPT44 {
-		return nil, fmt.Errorf("%s: translation mode %q is not supported", label, policy.Mode)
+		return nil, fmt.Errorf("%s: translation mode %q %w", label, policy.Mode, errTranslationModeInvalid)
 	}
 
 	if err := translationInterface(label, entry.Name, policy.Mode); err != nil {
@@ -100,11 +121,11 @@ func buildTranslationV4(label string, entry ifaceEntry) (*config.IPv4Translation
 	}
 
 	if policy.NPT != nil {
-		return nil, fmt.Errorf("%s: nptv6 data is not valid for IPv4", label)
+		return nil, fmt.Errorf("%s: %w", label, errNPTv6NotValidForIPv4)
 	}
 
 	if policy.Mode == config.TranslationNative && len(policy.StaticMappings) != 0 {
-		return nil, fmt.Errorf("%s: static mappings require NAPT44", label)
+		return nil, fmt.Errorf("%s: %w", label, errStaticMappingsNeedNAPT)
 	}
 
 	mappings, err := buildStaticMappings(label, policy.StaticMappings)
@@ -122,12 +143,12 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 
 	policy := entry.IPv6.Translation
 	if policy == nil {
-		return nil, fmt.Errorf("%s: translation policy is required", label)
+		return nil, fmt.Errorf("%s: %w", label, errTranslationRequired)
 	}
 
 	if policy.Mode != config.TranslationNative && policy.Mode != config.TranslationNPTv6 &&
 		policy.Mode != config.TranslationMasquerade {
-		return nil, fmt.Errorf("%s: translation mode %q is not supported", label, policy.Mode)
+		return nil, fmt.Errorf("%s: translation mode %q %w", label, policy.Mode, errTranslationModeInvalid)
 	}
 
 	if err := translationInterface(label, entry.Name, policy.Mode); err != nil {
@@ -135,19 +156,19 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 	}
 
 	if len(policy.StaticMappings) != 0 {
-		return nil, fmt.Errorf("%s: IPv4 static mappings are not valid for IPv6", label)
+		return nil, fmt.Errorf("%s: %w", label, errIPv4MappingsNotForIPv6)
 	}
 
 	if policy.Mode == config.TranslationNative || policy.Mode == config.TranslationMasquerade {
 		if policy.NPT != nil {
-			return nil, fmt.Errorf("%s: mode %s cannot configure NPTv6", label, policy.Mode)
+			return nil, fmt.Errorf("%s: %w: %s", label, errModeCannotConfigureNPT, policy.Mode)
 		}
 
 		return &config.IPv6Translation{Mode: policy.Mode, NPT: nil}, nil
 	}
 
 	if policy.NPT == nil {
-		return nil, fmt.Errorf("%s: NPTv6 prefix data is required", label)
+		return nil, fmt.Errorf("%s: %w", label, errNPTv6PrefixRequired)
 	}
 
 	wire := policy.NPT
@@ -171,18 +192,15 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 		}
 
 		if wire.ExpectedPrefix != "" {
-			return nil, fmt.Errorf("%s: expected-prefix requires a delegated source", label)
+			return nil, fmt.Errorf("%s: %w", label, errExpectedPrefixDelegated)
 		}
 	case config.PrefixDelegated:
 		if !requestsDHCPv6Prefix(entry.IPv6) {
-			return nil, fmt.Errorf(
-				"%s: delegated NPTv6 requires DHCPv6 delegation configuration",
-				label,
-			)
+			return nil, fmt.Errorf("%s: %w", label, errDelegatedNeedsDHCPv6)
 		}
 
 		if wire.ExternalPrefix != "" {
-			return nil, fmt.Errorf("%s: delegated source cannot configure external-prefix", label)
+			return nil, fmt.Errorf("%s: %w", label, errDelegatedNoExternal)
 		}
 
 		if wire.ExpectedPrefix != "" {
@@ -196,7 +214,7 @@ func buildTranslationV6(label string, entry ifaceEntry) (*config.IPv6Translation
 			}
 		}
 	default:
-		return nil, fmt.Errorf("%s: NPTv6 external-source must be configured or delegated", label)
+		return nil, fmt.Errorf("%s: %w", label, errNPTExternalSource)
 	}
 
 	npt.AddressMappings, err = buildIPv6AddressMappings(
@@ -311,24 +329,20 @@ func translationPrefix(label, leaf, value string) (netip.Prefix, error) {
 	prefix, err := netip.ParsePrefix(value)
 	if err != nil || !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
 		return netip.Prefix{}, fmt.Errorf(
-			"%s: NPTv6 %s requires an IPv6 prefix, got %q",
+			"%s: NPTv6 %s %w, got %q",
 			label,
 			leaf,
+			errNPTPrefixNotIPv6,
 			value,
 		)
 	}
 
 	if prefix != prefix.Masked() {
-		return netip.Prefix{}, fmt.Errorf("%s: NPTv6 %s %q has host bits set", label, leaf, value)
+		return netip.Prefix{}, fmt.Errorf("%s: %s: %w: %q", label, leaf, errNPTPrefixHostBits, value)
 	}
 
-	if prefix.Bits() > 64 {
-		return netip.Prefix{}, fmt.Errorf(
-			"%s: NPTv6 %s %q must be /64 or shorter",
-			label,
-			leaf,
-			value,
-		)
+	if prefix.Bits() > maxNPTPrefixBits {
+		return netip.Prefix{}, fmt.Errorf("%s: %s: %w: %q", label, leaf, errNPTPrefixTooLong, value)
 	}
 
 	return prefix, nil

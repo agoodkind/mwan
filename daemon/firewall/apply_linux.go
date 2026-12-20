@@ -11,6 +11,15 @@ import (
 )
 
 // Apply installs the desired chains and sets in one nftables transaction.
+//
+// Daemon startup, reload, and firewall CLI commands call Apply after
+// Compile or CompileBaseline produces a Ruleset. Apply reads the live kernel
+// ruleset, checks that existing chains and sets match the desired types,
+// hooks, priorities, and policies, then executes one atomic nft -f script.
+//
+// For example, when an operator adds a management SSH rule for 192.0.2.0/24,
+// Apply installs the updated inet filter input chain atomically without
+// dropping established TCP sessions.
 func Apply(ctx context.Context, desired Ruleset) error {
 	readback, err := readKernel(ctx)
 	if err != nil {
@@ -95,6 +104,7 @@ func Apply(ctx context.Context, desired Ruleset) error {
 
 	if _, err := runNFT(ctx, []byte(script.String()), "-f", "-"); err != nil {
 		slog.ErrorContext(ctx, "apply firewall rules failed", "err", err)
+
 		return fmt.Errorf("apply firewall rules: %w", err)
 	}
 

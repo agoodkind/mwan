@@ -22,7 +22,8 @@ const (
 	PolicyRuleSource PolicyRuleKind = "source"
 )
 
-// PolicySourceKind classifies a source selector as absent, configured, or runtime.
+// PolicySourceKind classifies a source selector as absent, configured, or
+// runtime.
 type PolicySourceKind string
 
 const (
@@ -40,7 +41,8 @@ type PolicyCondition string
 const (
 	// PolicyConditionTranslation requires the family's translation readiness flag.
 	PolicyConditionTranslation PolicyCondition = "translation-ready"
-	// PolicyConditionGateway requires a nonempty default gateway for the rule's family.
+	// PolicyConditionGateway requires a nonempty default gateway for the
+	// rule's family.
 	PolicyConditionGateway PolicyCondition = "default-gateway-discovered"
 	// PolicyConditionHealth requires a healthy provider state.
 	PolicyConditionHealth PolicyCondition = "provider-healthy"
@@ -90,9 +92,22 @@ func IPv6PolicySource(
 	return &PolicySource{Kind: PolicySourceRuntime, Prefix: netip.Prefix{}}
 }
 
+// PolicyProvider stores a provider's routing table, mark, priorities, and
+// family selectors. A nil IPv4 or IPv6 disables rule generation for that
+// family.
+type PolicyProvider struct {
+	ConnectionID   connectionid.ID
+	TableID        int
+	Mark           uint32
+	MarkPriority   int
+	SourcePriority int
+	IPv4           *PolicySource
+	IPv6           *PolicySource
+}
+
 // NewPolicyProvider creates provider policy input from configuration.
 func NewPolicyProvider(
-	id connectionid.ID,
+	connID connectionid.ID,
 	tableID int,
 	mark uint32,
 	markPriority int,
@@ -105,7 +120,7 @@ func NewPolicyProvider(
 	external netip.Prefix,
 ) PolicyProvider {
 	provider := PolicyProvider{
-		ConnectionID:   id,
+		ConnectionID:   connID,
 		TableID:        tableID,
 		Mark:           mark,
 		MarkPriority:   markPriority,
@@ -124,20 +139,8 @@ func NewPolicyProvider(
 	return provider
 }
 
-// PolicyProvider stores a provider's routing table, mark, priorities, and family selectors.
-// A nil IPv4 or IPv6 disables rule generation for that family.
-type PolicyProvider struct {
-	ConnectionID   connectionid.ID
-	TableID        int
-	Mark           uint32
-	MarkPriority   int
-	SourcePriority int
-	IPv4           *PolicySource
-	IPv6           *PolicySource
-}
-
 // PolicyRule defines a provider rule and its activation conditions.
-// The daemon requires every activation condition to pass before installing the rule.
+// Every activation condition must pass before installing the rule.
 type PolicyRule struct {
 	ConnectionID         connectionid.ID
 	Family               string
@@ -150,7 +153,15 @@ type PolicyRule struct {
 	ActivationConditions []PolicyCondition
 }
 
-// PolicyFamilyConditions returns the shared activation conditions for a family.
+// PolicyFamilyConditions returns the activation conditions required for every
+// provider policy rule before installation.
+//
+// ConfiguredPolicyRules calls PolicyFamilyConditions to build the baseline
+// condition slice shared by IPv4 and IPv6 mark and source rules. IPv6 source
+// rules append PolicyConditionSourcePrefix to the returned slice.
+//
+// For example, a fwmark rule for provider link enatt0 waits until translation
+// is ready, a default gateway is discovered, and health probes pass.
 func PolicyFamilyConditions() []PolicyCondition {
 	return []PolicyCondition{
 		PolicyConditionTranslation,
@@ -159,7 +170,7 @@ func PolicyFamilyConditions() []PolicyCondition {
 	}
 }
 
-// ConfiguredPolicyRules returns mark and source rules for each configured family.
+// ConfiguredPolicyRules returns mark and source rules for each family.
 // IPv4 rules precede IPv6 rules.
 // Mark rules precede source rules within each family.
 func ConfiguredPolicyRules(provider PolicyProvider) []PolicyRule {

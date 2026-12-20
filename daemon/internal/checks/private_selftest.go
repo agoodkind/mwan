@@ -32,7 +32,7 @@ const SelftestTimeout = 30 * time.Second
 // Keep the provider registered while a RESTCONF client reads it.
 const selftestHoldTime = 20 * time.Second
 
-// SysrepoSHMDir is the directory where sysrepo allocates shared memory segments.
+// SysrepoSHMDir is where sysrepo allocates shared memory segments.
 const SysrepoSHMDir = "/dev/shm"
 
 const (
@@ -357,8 +357,15 @@ func selftestFirewallConfig() firewall.Config {
 	return firewallConfig
 }
 
-// SelftestGateway constructs the synthetic gateway fixture used by the private
-// WANCONFIG selftest and sysrepo round-trip tests.
+// SelftestGateway constructs the synthetic gateway fixture used by the
+// private WANCONFIG selftest and sysrepo round-trip tests.
+//
+// Callers pass the returned Gateway to wanconfig.Publish alongside
+// SelftestStore so the private repository exercises static NAT mappings,
+// NPTv6 prefixes, health probes, and routing metadata without host config.
+//
+// For example, wanconfig-selftest publishes provider enexample0 with static
+// mapping 203.0.113.3 -> 192.0.2.3 and NPTv6 prefix 2001:db8:a::/60.
 func SelftestGateway() wanconfig.Gateway {
 	return wanconfig.Gateway{
 		ConnectionIDs:      nil,

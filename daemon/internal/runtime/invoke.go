@@ -17,7 +17,15 @@ type Execution struct {
 	explicit    bool
 }
 
-// Execute builds and runs the command tree with the supplied process streams.
+// Execute builds and runs the command tree returned by rootCommand with the
+// supplied streams and returns the Execution summary plus any typed error E.
+//
+// runtime.Run invokes Execute to capture whether Cobra started executing a
+// subcommand before failing, allowing ExitCode to suppress usage text on
+// runtime errors.
+//
+// For example, when mwan-daemon link-setup fails after starting because
+// /etc/mwan/network.json is unreadable, ExitCode omits CLI usage text.
 func Execute[E error](
 	rootCommand func(*bool, func(string)) *cobra.Command,
 	boundary func(string),

@@ -184,6 +184,7 @@ func (b *builder) writeUnpacked(ctx context.Context, target string, content io.R
 
 	if _, err := io.Copy(out, content); err != nil {
 		_ = out.Close()
+
 		return b.fail(ctx, "write unpacked file", err, slog.String("path", target))
 	}
 

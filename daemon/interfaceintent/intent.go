@@ -1,4 +1,5 @@
-// Package interfaceintent defines the configured interface and acquired assignment contracts.
+// Package interfaceintent defines configured interface and acquired assignment
+// contracts.
 package interfaceintent
 
 import (
@@ -59,7 +60,7 @@ const TunnelProtocol6in4 TunnelProtocol = "6in4"
 const (
 	// IPv6MinimumMTU is the smallest MTU of an IPv6 link under RFC 8200 section 5.
 	IPv6MinimumMTU = 1280
-	// Tunnel6in4Overhead is the length in bytes of the outer IPv4 header of a 6in4 packet.
+	// Tunnel6in4Overhead is the outer IPv4 header length in bytes for 6in4.
 	Tunnel6in4Overhead = 20
 	// DefaultTunnelTTL is the outer hop limit of a tunnel with no configured TTL.
 	DefaultTunnelTTL uint8 = 64
@@ -157,6 +158,7 @@ type Family struct {
 // IPv4 defines IPv4 settings for a connection.
 type IPv4 struct {
 	Family
+
 	SourceAddresses []netip.Addr
 	DHCPv4          *DHCPv4
 }
@@ -164,6 +166,7 @@ type IPv4 struct {
 // IPv6 defines IPv6 settings for a connection.
 type IPv6 struct {
 	Family
+
 	AcceptRA             *bool
 	AutoConf             *bool
 	AcceptRADefaultRoute *bool

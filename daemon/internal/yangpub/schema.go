@@ -10,10 +10,18 @@ import (
 	"goodkind.io/mwan/daemon/yangpub/schema"
 )
 
-// WriteSchema preserves timestamps when installed module bytes already match.
-// The returned models use installation order and resolve imports from dir.
+// WriteSchema writes embedded YANG modules into dir while preserving file
+// timestamps when the installed bytes already match.
+//
+// Installer commands call WriteSchema when configuring sysrepo model search
+// paths. The returned Model slice lists modules in dependency installation
+// order referencing files inside dir.
+//
+// For example, running mwan-daemon link-setup against an unchanged
+// /usr/local/share/wanconfig/yang keeps existing module mtimes intact.
 func WriteSchema(dir string) ([]Model, error) {
 	models, _, err := WriteSchemaChanges(dir)
+
 	return models, err
 }
 
@@ -51,5 +59,6 @@ func WriteSchemaChanges(dir string) ([]Model, []string, error) {
 
 func schemaFailed(operation string, name string, err error) error {
 	slog.Warn("yangpub: "+operation+" failed", "name", name, "err", err)
+
 	return fmt.Errorf("%s %s: %w", operation, name, err)
 }

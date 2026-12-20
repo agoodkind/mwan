@@ -7,7 +7,15 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 )
 
-// TranslationInstanceID is independent of member order and routing numbers.
+// TranslationInstanceID computes the deterministic 32-bit FNV-1a instance ID
+// for a member and address family pair.
+//
+// Configuration projection and validation call TranslationInstanceID so
+// ietf-nat instance keys remain independent of member order and routing
+// table numbers.
+//
+// For example, member "att" for family "ipv6" maps to the same ietf-nat
+// instance ID regardless of where "att" appears in network.json.
 func TranslationInstanceID(member string, family string) uint32 {
 	hasher := fnv.New32a()
 	_, _ = hasher.Write([]byte(member + "\x00" + family))

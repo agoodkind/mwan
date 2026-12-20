@@ -14,6 +14,17 @@ import (
 
 const maxNetworkctlPrefixBits = 60
 
+var (
+	errDecodeNetworkctlJSON     = errors.New("decode networkctl JSON")
+	errDecodeNetworkctlPrefixes = errors.New("decode networkctl delegated prefixes")
+	errScanNetworkctlCIDRs      = errors.New("scan networkctl CIDRs")
+	errDecodeNetworkctlObject   = errors.New("decode networkctl object")
+	errDecodeNetworkctlArray    = errors.New("decode networkctl array")
+	errDecodeCIDRString         = errors.New("decode CIDR string")
+	errDecodeCIDRArray          = errors.New("decode CIDR array")
+	errDecodeCIDRObject         = errors.New("decode CIDR object")
+)
+
 func (s *DefaultSource) prefixFromNetworkctl(
 	ctx context.Context,
 	iface string,
@@ -26,12 +37,14 @@ func (s *DefaultSource) prefixFromNetworkctl(
 	output, err := s.command(ctx, log, "networkctl", []string{"status", iface, "--json=short"})
 	if err != nil {
 		log.WarnContext(ctx, "pd: networkctl failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("networkctl status %s: %w", iface, err)
 	}
 
 	prefixes, err := UnmarshalNetworkctlPrefixes(output)
 	if err != nil {
 		log.WarnContext(ctx, "pd: parse networkctl JSON failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("parse networkctl status %s: %w", iface, err)
 	}
 
@@ -42,16 +55,24 @@ func (s *DefaultSource) prefixFromNetworkctl(
 	return prefixes[0], true, nil
 }
 
-// UnmarshalNetworkctlPrefixes decodes networkctl delegated-prefix fields.
+// UnmarshalNetworkctlPrefixes extracts sorted unique delegated IPv6 prefixes
+// from a networkctl status --json output payload.
+//
+// DefaultSource.prefixFromNetworkctl and unit tests invoke this function to
+// read DelegatedPrefix and DelegatedPrefixes fields. When neither field is
+// present, it scans all JSON string values for IPv6 CIDRs of length <= /60.
+//
+// For example, a networkctl JSON payload reporting DelegatedPrefixes
+// ["2001:db8:b::/56", "2001:db8:a::/60"] returns those prefixes sorted.
 func UnmarshalNetworkctlPrefixes(data []byte) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0)
 	var raw json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, errors.New("decode networkctl JSON: " + err.Error())
+		return nil, fmt.Errorf("%w: %w", errDecodeNetworkctlJSON, err)
 	}
 
 	if err := unmarshalNetworkctlPrefixFields(raw, &prefixes); err != nil {
-		return nil, errors.New("decode networkctl delegated prefixes: " + err.Error())
+		return nil, fmt.Errorf("%w: %w", errDecodeNetworkctlPrefixes, err)
 	}
 
 	// Fallback matching find-pd-prefixes.sh: networkctl output shape varies
@@ -60,7 +81,7 @@ func UnmarshalNetworkctlPrefixes(data []byte) ([]netip.Prefix, error) {
 	// this a valid delegation can be missed and the slower probes take over.
 	if len(prefixes) == 0 {
 		if err := unmarshalCIDRStrings(raw, maxNetworkctlPrefixBits, &prefixes); err != nil {
-			return nil, errors.New("scan networkctl CIDRs: " + err.Error())
+			return nil, fmt.Errorf("%w: %w", errScanNetworkctlCIDRs, err)
 		}
 	}
 
@@ -77,7 +98,7 @@ func unmarshalNetworkctlPrefixFields(raw json.RawMessage, prefixes *[]netip.Pref
 	case '{':
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {
-			return errors.New("decode networkctl object: " + err.Error())
+			return fmt.Errorf("%w: %w", errDecodeNetworkctlObject, err)
 		}
 
 		for key, value := range object {
@@ -100,7 +121,7 @@ func unmarshalNetworkctlPrefixFields(raw json.RawMessage, prefixes *[]netip.Pref
 	case '[':
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
-			return errors.New("decode networkctl array: " + err.Error())
+			return fmt.Errorf("%w: %w", errDecodeNetworkctlArray, err)
 		}
 
 		for _, item := range items {
@@ -131,7 +152,7 @@ func unmarshalCIDRStrings(
 	case '"':
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return errors.New("decode CIDR string: " + err.Error())
+			return fmt.Errorf("%w: %w", errDecodeCIDRString, err)
 		}
 
 		prefix, ok := parseIPv6PrefixText(value, maxBits)
@@ -141,7 +162,7 @@ func unmarshalCIDRStrings(
 	case '[':
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
-			return errors.New("decode CIDR array: " + err.Error())
+			return fmt.Errorf("%w: %w", errDecodeCIDRArray, err)
 		}
 
 		for _, item := range items {
@@ -152,7 +173,7 @@ func unmarshalCIDRStrings(
 	case '{':
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {
-			return errors.New("decode CIDR object: " + err.Error())
+			return fmt.Errorf("%w: %w", errDecodeCIDRObject, err)
 		}
 
 		for _, value := range object {

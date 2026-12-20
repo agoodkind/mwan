@@ -31,7 +31,21 @@ type DefaultSource struct {
 	runCommand commandRunner
 }
 
-// New returns the default delegated-prefix source.
+var (
+	errIfaceEmpty         = errors.New("iface is empty")
+	errIfaceContainsSlash = errors.New("iface contains slash")
+	errIfaceContainsNUL   = errors.New("iface contains NUL")
+)
+
+// New returns the default delegated-prefix observer backed by D-Bus,
+// networkctl, and kernel DHCPv6 routes.
+//
+// Runtime initialization calls New when constructing the AssignmentSource
+// fallback for networkd-managed links. Passing a nil log defaults to
+// slog.Default.
+//
+// For example, when querying link enatt0 fails over D-Bus, DefaultSource
+// falls back to networkctl and then to kernel DHCPv6 routes.
 func New(log *slog.Logger) *DefaultSource {
 	if log == nil {
 		log = slog.Default()
@@ -55,6 +69,7 @@ func (s *DefaultSource) Prefix(
 
 	if err := validateIface(iface); err != nil {
 		log.WarnContext(ctx, "pd: invalid iface", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, err
 	}
 
@@ -69,13 +84,14 @@ func (s *DefaultSource) Prefix(
 
 	sourceErrors := make([]error, 0, len(probes))
 	for _, probe := range probes {
-		prefix, ok, err := probe.run(ctx, iface)
+		prefix, found, err := probe.run(ctx, iface)
 		if err != nil {
 			sourceErrors = append(sourceErrors, fmt.Errorf("%s: %w", probe.name, err))
+
 			continue
 		}
 
-		if !ok {
+		if !found {
 			continue
 		}
 
@@ -94,15 +110,15 @@ func (s *DefaultSource) Prefix(
 
 func validateIface(iface string) error {
 	if iface == "" {
-		return errors.New("iface is empty")
+		return errIfaceEmpty
 	}
 
 	if strings.Contains(iface, "/") {
-		return fmt.Errorf("iface %q contains slash", iface)
+		return fmt.Errorf("%w: %q", errIfaceContainsSlash, iface)
 	}
 
 	if strings.ContainsRune(iface, '\x00') {
-		return fmt.Errorf("iface %q contains NUL", iface)
+		return fmt.Errorf("%w: %q", errIfaceContainsNUL, iface)
 	}
 
 	return nil

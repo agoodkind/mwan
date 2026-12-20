@@ -28,7 +28,7 @@ type EndpointKind = contract.EndpointKind
 // Endpoint identifies the local probe machine.
 type Endpoint = contract.Endpoint
 
-// CheckSpec defines the path, reply, identity, and freshness acceptance contract.
+// CheckSpec defines path, reply, identity, and freshness requirements.
 type CheckSpec = contract.CheckSpec
 
 // Availability distinguishes completed replies from unavailable evidence.
@@ -55,11 +55,11 @@ const (
 	OperationPing = contract.OperationPing
 	// OperationPublicIP records the externally reported source address.
 	OperationPublicIP = contract.OperationPublicIP
-	// OperationDistribution requires independent provider distribution observations.
+	// OperationDistribution requires independent provider observations.
 	OperationDistribution = contract.OperationDistribution
 	// OperationCloudflarePool reads provider pool health.
 	OperationCloudflarePool = contract.OperationCloudflarePool
-	// OperationSSHBanner requires the advertised SSH server version, without authentication.
+	// OperationSSHBanner requires the advertised SSH server version.
 	OperationSSHBanner = contract.OperationSSHBanner
 	// DimensionDownstreamApplication checks a downstream client application reply.
 	DimensionDownstreamApplication = contract.DimensionDownstreamApplication
@@ -73,7 +73,7 @@ const (
 	DimensionProviderEgress = contract.DimensionProviderEgress
 	// DimensionPingPath checks an ICMP source and selected kernel route.
 	DimensionPingPath = contract.DimensionPingPath
-	// DimensionPublicIP checks the externally reported address independently of balancing.
+	// DimensionPublicIP checks the externally reported address.
 	DimensionPublicIP = contract.DimensionPublicIP
 	// FamilyIPv4 requires IPv4 execution and results.
 	FamilyIPv4 = contract.FamilyIPv4
@@ -83,7 +83,7 @@ const (
 	RouterPrimary = contract.RouterPrimary
 	// RouterBackup identifies the configured backup next hop.
 	RouterBackup = contract.RouterBackup
-	// PublicIPFamilyOnly accepts the reported family without provider-prefix attribution.
+	// PublicIPFamilyOnly accepts the reported family without attribution.
 	PublicIPFamilyOnly = contract.PublicIPFamilyOnly
 	// PublicIPCurrentAssignment requires a current valid provider assignment.
 	PublicIPCurrentAssignment = contract.PublicIPCurrentAssignment
@@ -105,10 +105,24 @@ const (
 	OutcomeUnknown = contract.OutcomeUnknown
 )
 
-// RequiredPassed rejects replies from another endpoint, family, target, or expired check.
+// RequiredPassed reports whether result satisfies spec's identity, freshness,
+// path, and reply requirements at time now.
+//
+// Acceptance checks and observation consumers call RequiredPassed after
+// running a probe or reading stored evidence. Any mismatch in check ID,
+// dimension, operation, target, public IP policy, family, observer, or
+// expiration returns false.
+//
+// For example, an HTTP check result observed 120 seconds ago fails when
+// MaxAgeSeconds is 60 even if the server returned HTTP 200.
 func RequiredPassed(spec CheckSpec, result Result, now time.Time) bool {
-	if result.CheckID != spec.ID || result.Dimension != spec.Dimension ||
-		result.Operation != spec.Operation || result.Target != spec.Target || result.PublicIPPolicy != spec.PublicIPPolicy || result.Family != spec.Family || result.Observer != spec.Observer {
+	if result.CheckID != spec.ID ||
+		result.Dimension != spec.Dimension ||
+		result.Operation != spec.Operation ||
+		result.Target != spec.Target ||
+		result.PublicIPPolicy != spec.PublicIPPolicy ||
+		result.Family != spec.Family ||
+		result.Observer != spec.Observer {
 		return false
 	}
 

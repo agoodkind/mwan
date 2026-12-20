@@ -1,12 +1,24 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/internal/bgpsession"
+)
+
+var (
+	errBGPPrefixNotIPv6       = errors.New("is not an IPv6 prefix")
+	errBGPImportLengthBounds  = errors.New("import requires min-length and max-length")
+	errBGPExportModeInvalid   = errors.New("export mode is not always or backup")
+	errBGPBackupForRequired   = errors.New("mode backup requires backup-for")
+	errBGPBackupForDisallowed = errors.New("backup-for requires mode backup")
+	errBGPNextHopRequired     = errors.New("next-hop is required")
+	errBGPCommunityFormat     = errors.New("community is not ASN:value with two 16-bit decimal numbers")
+	errBGPLargeCommFormat     = errors.New("large-community is not three 32-bit decimal numbers separated by colons")
 )
 
 type bgpImportWire struct {
@@ -46,7 +58,7 @@ func parseBGPPrefix(label string, leaf string, raw string) (netip.Prefix, error)
 	}
 
 	if !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
-		return netip.Prefix{}, fmt.Errorf("%s: %s %s is not an IPv6 prefix", label, leaf, raw)
+		return netip.Prefix{}, fmt.Errorf("%s: %s %s %w", label, leaf, raw, errBGPPrefixNotIPv6)
 	}
 
 	return prefix, nil
@@ -61,11 +73,7 @@ func buildBGPImports(label string, wires []bgpImportWire) ([]bgpsession.ImportRu
 		}
 
 		if wire.MinLength == nil || wire.MaxLength == nil {
-			return nil, fmt.Errorf(
-				"%s: import %s requires min-length and max-length",
-				label,
-				prefix,
-			)
+			return nil, fmt.Errorf("%s: %w: %s", label, errBGPImportLengthBounds, prefix)
 		}
 
 		rules = append(
@@ -97,11 +105,7 @@ func buildBGPExports(
 		exportLabel := label + " export " + prefix.String()
 		mode, known := bgpsession.ParseExportMode(wire.Mode)
 		if !known {
-			return nil, nil, fmt.Errorf(
-				"%s: mode %q is not always or backup",
-				exportLabel,
-				wire.Mode,
-			)
+			return nil, nil, fmt.Errorf("%s: %w: %q", exportLabel, errBGPExportModeInvalid, wire.Mode)
 		}
 
 		rule := bgpsession.ExportRule{
@@ -116,11 +120,11 @@ func buildBGPExports(
 		}
 		backup := mode == bgpsession.ExportBackup
 		if backup && len(wire.BackupFor) == 0 {
-			return nil, nil, fmt.Errorf("%s: mode backup requires backup-for", exportLabel)
+			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPBackupForRequired)
 		}
 
 		if !backup && len(wire.BackupFor) != 0 {
-			return nil, nil, fmt.Errorf("%s: backup-for requires mode backup", exportLabel)
+			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPBackupForDisallowed)
 		}
 
 		for _, id := range wire.BackupFor {
@@ -128,7 +132,7 @@ func buildBGPExports(
 		}
 
 		if wire.NextHop == "" {
-			return nil, nil, fmt.Errorf("%s: next-hop is required", exportLabel)
+			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPNextHopRequired)
 		}
 
 		if rule.NextHop, err = parseAddress(exportLabel, "next-hop", wire.NextHop); err != nil {
@@ -157,11 +161,7 @@ func parseCommunities(label string, raws []string) ([]bgpsession.Community, erro
 	for _, raw := range raws {
 		community, canonical := bgpsession.ParseCommunity(raw)
 		if !canonical {
-			return nil, fmt.Errorf(
-				"%s: community %q is not ASN:value with two 16-bit decimal numbers",
-				label,
-				raw,
-			)
+			return nil, fmt.Errorf("%s: %w: %q", label, errBGPCommunityFormat, raw)
 		}
 
 		communities = append(communities, community)
@@ -175,11 +175,7 @@ func parseLargeCommunities(label string, raws []string) ([]bgpsession.LargeCommu
 	for _, raw := range raws {
 		community, canonical := bgpsession.ParseLargeCommunity(raw)
 		if !canonical {
-			return nil, fmt.Errorf(
-				"%s: large-community %q is not three 32-bit decimal numbers separated by colons",
-				label,
-				raw,
-			)
+			return nil, fmt.Errorf("%s: %w: %q", label, errBGPLargeCommFormat, raw)
 		}
 
 		communities = append(communities, community)

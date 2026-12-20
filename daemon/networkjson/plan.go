@@ -1,6 +1,7 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -11,6 +12,8 @@ import (
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
+
+var errTableIDOutOfRange = errors.New("is outside 0 to")
 
 // Family uses the YANG address-family identifiers in projection keys.
 type Family string
@@ -48,7 +51,8 @@ func encodeKey(components ...string) string {
 	return strings.Join(encoded, keySeparator)
 }
 
-// RouteKey matches the YANG route key path of interface, family, and destination.
+// RouteKey matches the YANG route key path of interface, family, and
+// destination.
 type RouteKey struct {
 	Interface   string
 	Family      Family
@@ -61,20 +65,23 @@ func (k RouteKey) String() string {
 	return k.Interface + keySeparator + string(k.Family) + keySeparator + k.Destination.String()
 }
 
-// ConfiguredRoute records the route-list or gateway leaf source of a main-table route.
+// ConfiguredRoute records the route-list or gateway leaf source of a main
+// table route.
 type ConfiguredRoute struct {
 	interfaceintent.RouteIntent
+
 	Source RouteSource
 }
 
-// ProviderDefaultKey uses a derived connection ID, family, and provider table ID.
+// ProviderDefaultKey uses a derived connection ID, family, and table ID.
 type ProviderDefaultKey struct {
 	ConnectionID connectionid.ID
 	Family       Family
 	TableID      uint32
 }
 
-// String formats <connection-id>|<family>|<table-id> using the derived connection ID.
+// String formats <connection-id>|<family>|<table-id> using the derived
+// connection ID.
 func (k ProviderDefaultKey) String() string {
 	return k.ConnectionID.String() + keySeparator + string(k.Family) + keySeparator +
 		strconv.FormatUint(uint64(k.TableID), 10)
@@ -91,10 +98,8 @@ type ProviderDefault struct {
 	InternalInterfaces   []string
 }
 
-// ConfiguredRoutes projects route-list entries and gateway leaves from accepted connections.
-// A gateway leaf becomes a family default route in table 254.
-// The gateway metric is route-metric or zero when route-metric is absent.
-// Decode rejects a gateway leaf with a /0 route-list entry in the same family.
+// ConfiguredRoutes projects route-list entries and gateway leaves from
+// accepted connections into table 254.
 func (c *Config) ConfiguredRoutes() map[RouteKey]ConfiguredRoute {
 	routes := make(map[RouteKey]ConfiguredRoute)
 
@@ -143,19 +148,24 @@ func defaultPrefix(family Family) netip.Prefix {
 	return netip.PrefixFrom(netip.IPv6Unspecified(), 0)
 }
 
-// ProviderDefaults projects each accepted provider's translated families.
-// Keys use the derived connection ID, family, and table ID.
-// ProviderDefaults rejects invalid internal destinations and table IDs outside uint32.
-// Only libyang checks the table-id range during loading.
+// ProviderDefaults projects each accepted provider's translated families
+// keyed by derived connection ID, family, and table ID.
+//
+// Routing planners invoke ProviderDefaults after decoding network.json.
+// It rejects table IDs outside uint32 and invalid internal IPv4 prefixes.
+//
+// For example, provider "att" with table 100 and both IPv4 and IPv6
+// translation emits two ProviderDefault entries targeting table 100.
 func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, error) {
 	defaults := make(map[ProviderDefaultKey]ProviderDefault)
 
-	for id, provider := range c.WAN {
+	for connID, provider := range c.WAN {
 		if provider.TableID < 0 || uint64(provider.TableID) > math.MaxUint32 {
 			err := fmt.Errorf(
-				"wan %s: table-id %d is outside 0 to %d",
-				id,
+				"wan %s: table-id %d %w %d",
+				connID,
 				provider.TableID,
+				errTableIDOutOfRange,
 				uint32(math.MaxUint32),
 			)
 			slog.Error("networkjson: provider table-id outside uint32", "err", err)
@@ -181,7 +191,7 @@ func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, err
 			}
 
 			key := ProviderDefaultKey{
-				ConnectionID: connectionid.ID(id),
+				ConnectionID: connectionid.ID(connID),
 				Family:       family,
 				TableID:      tableID,
 			}

@@ -16,8 +16,9 @@ const RecentTransitionLimit = 32
 type addressFamily string
 
 const (
-	familyIPv4 addressFamily = "ipv4"
-	familyIPv6 addressFamily = "ipv6"
+	familyIPv4        addressFamily = "ipv4"
+	familyIPv6        addressFamily = "ipv6"
+	netlinkFamilyIPv6               = "inet6"
 )
 
 // FamilyState keeps protocol decisions separate from observed kernel state.
@@ -155,14 +156,14 @@ func cloneConnection(value ConnectionState) ConnectionState {
 
 func newFamilyState() FamilyState {
 	return FamilyState{
-		Acquisition:            "unknown",
-		AssignmentValid:        "unknown",
-		LeasePersistence:       "unknown",
+		Acquisition:            string(HealthUnknown),
+		AssignmentValid:        string(HealthUnknown),
+		LeasePersistence:       string(HealthUnknown),
 		leasePersistenceReason: "",
-		Firewall:               "unknown",
-		Routing:                "unknown",
+		Firewall:               string(HealthUnknown),
+		Routing:                string(HealthUnknown),
 		routingReason:          "",
-		Readiness:              "unknown",
+		Readiness:              string(HealthUnknown),
 		Path:                   noPath(),
 		Assignments:            nil,
 		LastApply: ApplyResult{
@@ -177,12 +178,21 @@ func newFamilyState() FamilyState {
 	}
 }
 
-// SetLeasePersistence records lease storage separately from forwarding state.
-func (s *Store) SetLeasePersistence(id, family, result, reason string) {
+// SetLeasePersistence records lease storage outcome for a connection family
+// separately from forwarding readiness.
+//
+// DHCP lease persistence writers invoke SetLeasePersistence after saving or
+// failing to save a lease file. It appends a transition when the result or
+// reason changes from the stored value and logs outside the store lock.
+//
+// For example, when saving the DHCPv6-PD lease file for enatt0 fails on a
+// read-only filesystem, SetLeasePersistence logs the failure transition.
+func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -194,6 +204,7 @@ func (s *Store) SetLeasePersistence(id, family, result, reason string) {
 		state = &current.IPv6
 	default:
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -215,22 +226,24 @@ func (s *Store) SetLeasePersistence(id, family, result, reason string) {
 	}
 
 	state.leasePersistenceReason = reason
-	s.connections[id] = current
+	s.connections[connID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connID, transition)
 }
 
-// SetFamilyApplyResult records a family's kernel operation separately from assignment validity.
-func (s *Store) SetFamilyApplyResult(id, family string, result ApplyResult) {
+// SetFamilyApplyResult records a family's kernel operation separately from
+// assignment validity.
+func (s *Store) SetFamilyApplyResult(connID, family string, result ApplyResult) {
 	if result.At.IsZero() {
 		result.At = s.clock.Now()
 	}
 
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -242,13 +255,14 @@ func (s *Store) SetFamilyApplyResult(id, family string, result ApplyResult) {
 		state = &current.IPv6
 	default:
 		s.mu.Unlock()
+
 		return
 	}
 
 	previous := state.LastApply.Result
 	previousReason := state.LastApply.Reason
 	if previous == "" {
-		previous = "unknown"
+		previous = string(HealthUnknown)
 	}
 
 	state.LastApply = result
@@ -268,10 +282,10 @@ func (s *Store) SetFamilyApplyResult(id, family string, result ApplyResult) {
 		transition = &value
 	}
 
-	s.connections[id] = current
+	s.connections[connID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connID, transition)
 }
 
 // SetConnections replaces configured identities and keeps state by ID.
@@ -281,23 +295,23 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 
 	next := make(map[string]ConnectionState, len(connections))
 	for _, connection := range connections {
-		id := connection.ID.String()
-		if current, exists := s.connections[id]; exists {
+		connID := connection.ID.String()
+		if current, exists := s.connections[connID]; exists {
 			current.ConfiguredName = connection.Name
 			current.Owner = connection.Owner
-			next[id] = current
+			next[connID] = current
 
 			continue
 		}
 
-		next[id] = ConnectionState{
-			ID:                id,
+		next[connID] = ConnectionState{
+			ID:                connID,
 			ConfiguredName:    connection.Name,
 			Owner:             connection.Owner,
 			ActualName:        "",
 			IfIndex:           0,
-			LinkState:         "unknown",
-			Observation:       "unknown",
+			LinkState:         string(HealthUnknown),
+			Observation:       string(HealthUnknown),
 			ObservationAt:     time.Time{},
 			ObservationReason: "",
 			ObservedAt:        time.Time{},
@@ -317,7 +331,8 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 	s.connections = next
 }
 
-// SetAssignment records protocol evidence separately from observed kernel lifetimes.
+// SetAssignment records protocol evidence separately from observed kernel
+// lifetimes.
 func (s *Store) SetAssignment(
 	id string,
 	family string,
@@ -415,7 +430,8 @@ func (s *Store) SetReadiness(id, family, readiness string) {
 	logOwnershipTransition(logger, id, transition)
 }
 
-// SetApplyResult records the last owner operation without consulting the kernel.
+// SetApplyResult records the last owner operation without consulting the
+// kernel.
 func (s *Store) SetApplyResult(id string, result ApplyResult) {
 	if result.At.IsZero() {
 		result.At = s.clock.Now()
@@ -498,55 +514,36 @@ func (s *Store) SetFirewallProtection(id, family, verdict string) {
 	logOwnershipTransition(logger, id, transition)
 }
 
-// RecordObservation applies the production monitor's complete snapshots and ordered deltas.
-// The initial snapshot establishes a baseline and does not report a transition.
+// RecordObservation applies the production monitor's complete snapshots and
+// ordered deltas. The initial snapshot establishes a baseline and does not
+// report a transition.
 func (s *Store) RecordObservation(event netif.Event) {
-	id := event.ConnectionID
-	if id == "" {
+	connID := event.ConnectionID
+	if connID == "" {
 		return
 	}
 
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
 	if event.Kind == netif.EvObservationStale || event.Kind == netif.EvObservationFailed {
-		previous := current.Observation
-		current.Observation = "stale"
-		if event.Kind == netif.EvObservationFailed {
-			current.Observation = "failed"
-		}
-
-		current.ObservationAt = event.ObservedAt
-		current.ObservationReason = event.Reason
-		var transition *Transition
-		if previous != current.Observation {
-			value := s.addTransitionLocked(
-				&current,
-				"link",
-				previous,
-				current.Observation,
-				"observe",
-				"netlink",
-				event.Reason,
-				event.ObservedAt,
-			)
-			transition = &value
-		}
-
-		s.connections[id] = current
+		transition := s.recordObservationHealthLocked(&current, event)
+		s.connections[connID] = current
 		logger := s.transitionLog
 		s.mu.Unlock()
-		logOwnershipTransition(logger, id, transition)
+		logOwnershipTransition(logger, connID, transition)
 
 		return
 	}
 
 	if current.Observation != "fresh" && event.Kind != netif.EvResync {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -556,53 +553,82 @@ func (s *Store) RecordObservation(event netif.Event) {
 	} else {
 		if event.SnapshotReplay {
 			s.mu.Unlock()
+
 			return
 		}
 
 		applyObservedDelta(&current, event)
 	}
 
-	var transitions []Transition
-	if previous.Observation != "unknown" {
-		if previous.LinkState != current.LinkState {
-			transitions = append(
-				transitions,
-				s.addTransitionLocked(
-					&current,
-					"link",
-					previous.LinkState,
-					current.LinkState,
-					"observe-link",
-					"kernel",
-					"kernel link state changed",
-					current.ObservedAt,
-				),
-			)
-		}
-
-		s.appendFamilyObservationTransitionsLocked(
-			&current,
-			"ipv4",
-			previous.IPv4,
-			current.IPv4,
-			&transitions,
-		)
-		s.appendFamilyObservationTransitionsLocked(
-			&current,
-			"ipv6",
-			previous.IPv6,
-			current.IPv6,
-			&transitions,
-		)
-	}
-
-	s.connections[id] = current
+	transitions := s.collectObservationTransitionsLocked(&current, previous)
+	s.connections[connID] = current
 	log := s.transitionLog
 	s.mu.Unlock()
 
 	for i := range transitions {
-		logOwnershipTransition(log, id, &transitions[i])
+		logOwnershipTransition(log, connID, &transitions[i])
 	}
+}
+
+func (s *Store) recordObservationHealthLocked(
+	current *ConnectionState,
+	event netif.Event,
+) *Transition {
+	previous := current.Observation
+	current.Observation = "stale"
+	if event.Kind == netif.EvObservationFailed {
+		current.Observation = "failed"
+	}
+
+	current.ObservationAt = event.ObservedAt
+	current.ObservationReason = event.Reason
+	if previous == current.Observation {
+		return nil
+	}
+
+	value := s.addTransitionLocked(
+		current,
+		"link",
+		previous,
+		current.Observation,
+		"observe",
+		"netlink",
+		event.Reason,
+		event.ObservedAt,
+	)
+
+	return &value
+}
+
+func (s *Store) collectObservationTransitionsLocked(
+	current *ConnectionState,
+	previous ConnectionState,
+) []Transition {
+	if previous.Observation == string(HealthUnknown) {
+		return nil
+	}
+
+	var transitions []Transition
+	if previous.LinkState != current.LinkState {
+		transitions = append(
+			transitions,
+			s.addTransitionLocked(
+				current,
+				"link",
+				previous.LinkState,
+				current.LinkState,
+				"observe-link",
+				"kernel",
+				"kernel link state changed",
+				current.ObservedAt,
+			),
+		)
+	}
+
+	s.appendFamilyObservationTransitionsLocked(current, "ipv4", previous.IPv4, current.IPv4, &transitions)
+	s.appendFamilyObservationTransitionsLocked(current, "ipv6", previous.IPv6, current.IPv6, &transitions)
+
+	return transitions
 }
 
 func (s *Store) appendFamilyObservationTransitionsLocked(
@@ -612,9 +638,20 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 	next FamilyState,
 	transitions *[]Transition,
 ) {
-	for _, address := range previous.Addresses {
+	s.appendAddressTransitionsLocked(current, family, previous.Addresses, next.Addresses, transitions)
+	s.appendRouteTransitionsLocked(current, family, previous.Routes, next.Routes, transitions)
+}
+
+func (s *Store) appendAddressTransitionsLocked(
+	current *ConnectionState,
+	family string,
+	previous []netif.CurrentAddr,
+	next []netif.CurrentAddr,
+	transitions *[]Transition,
+) {
+	for _, address := range previous {
 		if !slices.ContainsFunc(
-			next.Addresses,
+			next,
 			func(candidate netif.CurrentAddr) bool { return candidate.CIDR == address.CIDR },
 		) {
 			*transitions = append(
@@ -633,9 +670,9 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 		}
 	}
 
-	for _, address := range next.Addresses {
+	for _, address := range next {
 		oldIndex := slices.IndexFunc(
-			previous.Addresses,
+			previous,
 			func(candidate netif.CurrentAddr) bool { return candidate.CIDR == address.CIDR },
 		)
 		if oldIndex < 0 {
@@ -653,7 +690,7 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 				),
 			)
 		} else if before, after := addressObservationState(
-			previous.Addresses[oldIndex],
+			previous[oldIndex],
 		), addressObservationState(address); before != after {
 			*transitions = append(
 				*transitions,
@@ -670,10 +707,18 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 			)
 		}
 	}
+}
 
-	for _, route := range previous.Routes {
+func (s *Store) appendRouteTransitionsLocked(
+	current *ConnectionState,
+	family string,
+	previous []netif.CurrentRoute,
+	next []netif.CurrentRoute,
+	transitions *[]Transition,
+) {
+	for _, route := range previous {
 		if !slices.ContainsFunc(
-			next.Routes,
+			next,
 			func(candidate netif.CurrentRoute) bool { return sameRoute(candidate, route) },
 		) {
 			*transitions = append(
@@ -692,9 +737,9 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 		}
 	}
 
-	for _, route := range next.Routes {
+	for _, route := range next {
 		if !slices.ContainsFunc(
-			previous.Routes,
+			previous,
 			func(candidate netif.CurrentRoute) bool { return sameRoute(candidate, route) },
 		) {
 			*transitions = append(
@@ -760,7 +805,7 @@ func applyObservedSnapshot(current *ConnectionState, snapshot *netif.Snapshot) {
 	current.IPv4.Routes, current.IPv6.Routes = nil, nil
 
 	for _, address := range snapshot.Addresses {
-		if address.Family == "inet6" {
+		if address.Family == netlinkFamilyIPv6 {
 			current.IPv6.Addresses = append(current.IPv6.Addresses, address)
 		} else {
 			current.IPv4.Addresses = append(current.IPv4.Addresses, address)
@@ -769,7 +814,7 @@ func applyObservedSnapshot(current *ConnectionState, snapshot *netif.Snapshot) {
 
 	for _, route := range snapshot.Routes {
 		route.NextHops = slices.Clone(route.NextHops)
-		if route.Family == "inet6" {
+		if route.Family == netlinkFamilyIPv6 {
 			current.IPv6.Routes = append(current.IPv6.Routes, route)
 		} else {
 			current.IPv4.Routes = append(current.IPv4.Routes, route)
@@ -781,7 +826,7 @@ func applyObservedDelta(current *ConnectionState, event netif.Event) {
 	current.ObservedAt = event.ObservedAt
 	current.ActualName, current.IfIndex = event.ActualIface, event.IfIndex
 	state := &current.IPv4
-	if event.Family == "inet6" {
+	if event.Family == netlinkFamilyIPv6 {
 		state = &current.IPv6
 	}
 
@@ -847,7 +892,8 @@ func (s *Store) addTransitionLocked(
 	return value
 }
 
-// SetTransitionLogger sends complete transitions to the daemon's persistent JSON logger.
+// SetTransitionLogger sends complete transitions to the daemon's persistent
+// JSON logger.
 func (s *Store) SetTransitionLogger(runID string, logger *slog.Logger) {
 	s.mu.Lock()
 	s.runID, s.transitionLog = runID, logger

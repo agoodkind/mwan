@@ -10,34 +10,38 @@ import (
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
-// BeginNPTChange keeps registration stable until the returned completion runs.
-// Callbacks may read Snapshot; the writer must publish success or failed readiness
-// before completion. An unchanged semantic policy does not acquire an admission fence.
+// BeginNPTChange identifies connections whose NPTv6 prefix pair changed
+// relative to the store's current snapshot.
+//
+// NPT reconciliation calls BeginNPTChange before modifying kernel rules.
+// When no semantic policy differs, it returns empty changed and nil finish.
+// Otherwise it checks ctx and returns the changed connection IDs.
+//
+// For example, when delegated prefix 2001:db8:a::/60 rotates to
+// 2001:db8:b::/60 on connection "att", BeginNPTChange returns ["att"].
 func (s *Store) BeginNPTChange(
 	ctx context.Context,
 	next map[string]nptpolicy.PrefixPair,
-) (changed []string, finish func(), resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			slog.WarnContext(
-				ctx,
-				"NPT mutation guard rejected policy change",
-				"connections",
-				changed,
-				"err",
-				resultErr,
-			)
-		}
-	}()
+) ([]string, func(), error) {
 	s.mu.RLock()
-	changed = changedNPTPolicies(s.nptPolicies, next)
+	changed := changedNPTPolicies(s.nptPolicies, next)
 	s.mu.RUnlock()
 	if len(changed) == 0 {
 		return nil, nil, nil
 	}
 
 	if err := ctx.Err(); err != nil {
-		return changed, nil, fmt.Errorf("begin NPT policy change: %w", err)
+		resultErr := fmt.Errorf("begin NPT policy change: %w", err)
+		slog.WarnContext(
+			ctx,
+			"NPT mutation guard rejected policy change",
+			"connections",
+			changed,
+			"err",
+			resultErr,
+		)
+
+		return changed, nil, resultErr
 	}
 
 	return changed, func() {}, nil

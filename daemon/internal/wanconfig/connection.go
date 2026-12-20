@@ -8,18 +8,18 @@ import (
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
-func validateFirewall(g Gateway) error {
-	if !g.Firewall.Enabled {
+func validateFirewall(gateway Gateway) error {
+	if !gateway.Firewall.Enabled {
 		return nil
 	}
 
-	if err := g.Firewall.Validate(); err != nil {
+	if err := gateway.Firewall.Validate(); err != nil {
 		return invalid(fmt.Sprintf("firewall: %v", err))
 	}
 
-	managementInterface := g.Firewall.ManagementInterface
-	if g.Firewall.HostBaseline != nil {
-		managementInterface = g.Firewall.HostBaseline.ManagementInterface
+	managementInterface := gateway.Firewall.ManagementInterface
+	if gateway.Firewall.HostBaseline != nil {
+		managementInterface = gateway.Firewall.HostBaseline.ManagementInterface
 	}
 
 	return validateKey("management link", managementInterface)
@@ -78,21 +78,21 @@ func validateMember(member Member, seen map[string]bool, instances map[uint32]st
 		return invalid(fmt.Sprintf("member %s interface %q is absent", member.Name, member.Iface))
 	}
 
-	for family, id := range map[string]uint32{
+	for family, instanceID := range map[string]uint32{
 		"ipv4": member.TranslationIDV4,
 		"ipv6": member.TranslationIDV6,
 	} {
-		if id != TranslationInstanceID(member.Name, family) {
+		if instanceID != TranslationInstanceID(member.Name, family) {
 			return invalid("member " + member.Name + " has an invalid translation instance ID")
 		}
 
-		if prior, exists := instances[id]; exists {
+		if prior, exists := instances[instanceID]; exists {
 			return invalid(
 				"translation instance ID collision between " + prior + " and " + member.Name + "/" + family,
 			)
 		}
 
-		instances[id] = member.Name + "/" + family
+		instances[instanceID] = member.Name + "/" + family
 	}
 
 	if err := validateTranslation(member); err != nil {

@@ -21,7 +21,15 @@ type AssignmentSource struct {
 	clock       clock.Clock
 }
 
-// NewAssignmentSource checks current ownership for each delegated prefix read.
+// NewAssignmentSource builds an AssignmentSource that checks interface
+// ownership on every delegated prefix lookup.
+//
+// Runtime callers wire NewAssignmentSource with the live connection list,
+// DHCPv6-PD lease store, fallback observer for networkd-managed links, and
+// clock so leases are checked against the current time.
+//
+// For example, when enatt0 is owned by mwan, Prefix reads its valid lease
+// from DHCPv6PDStore instead of querying systemd-networkd over D-Bus.
 func NewAssignmentSource(
 	connections func() []interfaceintent.Connection,
 	leases *netif.DHCPv6PDStore,
@@ -42,7 +50,7 @@ func (source *AssignmentSource) Prefix(
 	iface string,
 ) (netip.Prefix, bool, error) {
 	if !source.owns(iface) {
-		prefix, ok, err := source.fallback.Prefix(ctx, iface)
+		prefix, found, err := source.fallback.Prefix(ctx, iface)
 		if err != nil {
 			slog.WarnContext(
 				ctx,
@@ -56,7 +64,7 @@ func (source *AssignmentSource) Prefix(
 			return netip.Prefix{}, false, fmt.Errorf("observe delegated prefix: %w", err)
 		}
 
-		return prefix, ok, nil
+		return prefix, found, nil
 	}
 
 	if source.leases == nil {

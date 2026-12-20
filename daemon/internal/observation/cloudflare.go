@@ -102,6 +102,7 @@ func (executor *Executor) cloudflarePool(
 	result.Availability, result.Outcome = AvailabilityComplete, OutcomeFail
 	if !poolHealthy(spec, health) {
 		result.Reason = "cloudflare region or expected origin is unhealthy"
+
 		return result
 	}
 

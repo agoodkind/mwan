@@ -1,11 +1,19 @@
 package networkd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
+
+const (
+	sectionLink   = "Link"
+	sectionDHCPv6 = "DHCPv6"
+)
+
+var errDuplicateTypedKey = errors.New("remove one")
 
 // FileKind identifies the networkd unit file category.
 type FileKind string
@@ -26,35 +34,35 @@ type placement struct {
 }
 
 var placements = map[string]placement{
-	"match.driver":                    {FileLink, "Match", "Driver"},
-	"match.hardware-address":          {FileLink, "Match", "MACAddress"},
-	"name":                            {FileLink, "Link", "Name"},
-	"hardware-address":                {FileLink, "Link", "MACAddress"},
-	"mtu":                             {FileLink, "Link", "MTUBytes"},
+	"match.driver":                    {FileLink, sectionMatch, "Driver"},
+	"match.hardware-address":          {FileLink, sectionMatch, "MACAddress"},
+	"name":                            {FileLink, sectionLink, "Name"},
+	"hardware-address":                {FileLink, sectionLink, "MACAddress"},
+	"mtu":                             {FileLink, sectionLink, "MTUBytes"},
 	"vlan.id":                         {FileNetdev, "VLAN", "Id"},
-	"bridge-master":                   {FileNetwork, "Network", "Bridge"},
-	"ipv4.address":                    {FileNetwork, "Network", "Address"},
-	"ipv6.address":                    {FileNetwork, "Network", "Address"},
-	"ipv4.dns":                        {FileNetwork, "Network", "DNS"},
-	"ipv6.dns":                        {FileNetwork, "Network", "DNS"},
-	"ipv4.search":                     {FileNetwork, "Network", "Domains"},
-	"ipv6.search":                     {FileNetwork, "Network", "Domains"},
-	"ipv4.dhcp":                       {FileNetwork, "Network", "DHCP"},
-	"ipv6.dhcp":                       {FileNetwork, "Network", "DHCP"},
-	"ipv6.accept-ra":                  {FileNetwork, "Network", "IPv6AcceptRA"},
-	"ipv4.forwarding":                 {FileNetwork, "Network", "IPv4Forwarding"},
-	"ipv6.forwarding":                 {FileNetwork, "Network", "IPv6Forwarding"},
+	"bridge-master":                   {FileNetwork, sectionNetwork, "Bridge"},
+	"ipv4.address":                    {FileNetwork, sectionNetwork, "Address"},
+	"ipv6.address":                    {FileNetwork, sectionNetwork, "Address"},
+	"ipv4.dns":                        {FileNetwork, sectionNetwork, "DNS"},
+	"ipv6.dns":                        {FileNetwork, sectionNetwork, "DNS"},
+	"ipv4.search":                     {FileNetwork, sectionNetwork, "Domains"},
+	"ipv6.search":                     {FileNetwork, sectionNetwork, "Domains"},
+	"ipv4.dhcp":                       {FileNetwork, sectionNetwork, "DHCP"},
+	"ipv6.dhcp":                       {FileNetwork, sectionNetwork, "DHCP"},
+	"ipv6.accept-ra":                  {FileNetwork, sectionNetwork, "IPv6AcceptRA"},
+	"ipv4.forwarding":                 {FileNetwork, sectionNetwork, "IPv4Forwarding"},
+	"ipv6.forwarding":                 {FileNetwork, sectionNetwork, "IPv6Forwarding"},
 	"ipv4.route-metric":               {FileNetwork, "DHCPv4", "RouteMetric"},
 	"ipv6.route-metric":               {FileNetwork, "IPv6AcceptRA", "RouteMetric"},
-	"route.destination":               {FileNetwork, "Route", "Destination"},
-	"route.gateway":                   {FileNetwork, "Route", "Gateway"},
-	"route.table":                     {FileNetwork, "Route", "Table"},
-	"route.metric":                    {FileNetwork, "Route", "Metric"},
-	"delegation.duid-type":            {FileNetwork, "DHCPv6", "DUIDType"},
-	"delegation.duid":                 {FileNetwork, "DHCPv6", "DUIDRawData"},
-	"delegation.hint":                 {FileNetwork, "DHCPv6", "PrefixDelegationHint"},
-	"delegation.without-ra":           {FileNetwork, "DHCPv6", "WithoutRA"},
-	"delegation.use-delegated-prefix": {FileNetwork, "DHCPv6", "UseDelegatedPrefix"},
+	"route.destination":               {FileNetwork, sectionRoute, "Destination"},
+	"route.gateway":                   {FileNetwork, sectionRoute, "Gateway"},
+	"route.table":                     {FileNetwork, sectionRoute, "Table"},
+	"route.metric":                    {FileNetwork, sectionRoute, "Metric"},
+	"delegation.duid-type":            {FileNetwork, sectionDHCPv6, "DUIDType"},
+	"delegation.duid":                 {FileNetwork, sectionDHCPv6, "DUIDRawData"},
+	"delegation.hint":                 {FileNetwork, sectionDHCPv6, "PrefixDelegationHint"},
+	"delegation.without-ra":           {FileNetwork, sectionDHCPv6, "WithoutRA"},
+	"delegation.use-delegated-prefix": {FileNetwork, sectionDHCPv6, "UseDelegatedPrefix"},
 	"delegation.router-lifetime-seconds": {
 		FileNetwork,
 		"IPv6PrefixDelegation",
@@ -62,7 +70,15 @@ var placements = map[string]placement{
 	},
 }
 
-// Validate rejects free-form keys that a typed field already sets.
+// Validate rejects free-form unit entries that collide with keys generated
+// from typed connection fields.
+//
+// Configuration decoding calls Validate on networkd-owned connections before
+// rendering unit files. It returns an error identifying the colliding
+// section, key, and typed leaf name so operators remove one duplicate.
+//
+// For example, a free-form Network/Address entry on a link that already sets
+// typed ipv4/address fails validation before any unit file is written.
 func Validate(connection interfaceintent.Connection) error {
 	occupied := make(map[placement]string, len(placements))
 
@@ -76,10 +92,11 @@ func Validate(connection interfaceintent.Connection) error {
 				key := placement{File: FileKind(file.Kind), Section: section.Name, Key: entry.Key}
 				if leaf, taken := occupied[key]; taken {
 					return fmt.Errorf(
-						"networkd section %s key %s is set by the %s leaf; remove one",
+						"networkd section %s key %s is set by the %s leaf; %w",
 						section.Name,
 						entry.Key,
 						leafLabel(leaf),
+						errDuplicateTypedKey,
 					)
 				}
 			}
@@ -146,6 +163,7 @@ func familyLeaves(name string, family interfaceintent.Family) []string {
 		for _, route := range family.Routes {
 			if route.Gateway.IsValid() {
 				leaves = append(leaves, "route.gateway")
+
 				break
 			}
 		}

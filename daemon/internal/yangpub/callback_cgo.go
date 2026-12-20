@@ -9,10 +9,16 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/cgo"
 	"time"
 	"unsafe"
+)
+
+var (
+	errProviderPanicked = errors.New("yangpub: provider panicked")
+	errCallbackNewPath  = errors.New("yangpub: lyd_new_path failed")
 )
 
 // providerTimeout bounds one provider call. A provider that blocks past
@@ -136,14 +142,24 @@ func yangpubNotifCB(
 // thread that entered Go from C, and a panic that unwinds past this
 // frame aborts the whole process, so one bad provider would take the
 // daemon down with it.
-func callProvider(registration *providerReg, xpath string) (items []Item, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("yangpub: provider panicked: %v", recovered)
-		}
-	}()
+func callProvider(registration *providerReg, xpath string) ([]Item, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), providerTimeout)
 	defer cancel()
+
+	return callProviderSafe(registration, ctx, xpath)
+}
+
+func callProviderSafe(
+	registration *providerReg,
+	ctx context.Context,
+	xpath string,
+) (items []Item, resultErr error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			resultErr = fmt.Errorf("%w: %v", errProviderPanicked, recovered)
+		}
+	}()
+
 	return registration.fn(ctx, xpath)
 }
 
@@ -198,7 +214,8 @@ func yangpubOperCB(
 		C.free(unsafe.Pointer(cValue))
 		if lyFailed(lyErr) {
 			buildErr := fmt.Errorf(
-				"yangpub: lyd_new_path %s: libyang code %d",
+				"%w: %s: libyang code %d",
+				errCallbackNewPath,
 				item.Path,
 				int(lyErr),
 			)

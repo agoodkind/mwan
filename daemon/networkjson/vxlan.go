@@ -41,6 +41,7 @@ var (
 	errVXLANPortRange       = errors.New(
 		"VXLAN requires nonzero UDP ports and source-port-min less than source-port-max",
 	)
+	errVXLANSharedReceiver = errors.New("interfaces share VXLAN receiver VNI and destination port")
 )
 
 type vxlanReceiver struct {
@@ -61,7 +62,8 @@ func validateVXLANReceiver(
 	key := vxlanReceiver{vni: settings.VNI, port: settings.DestinationPort}
 	if prior, found := receivers[key]; found {
 		return fmt.Errorf(
-			"interfaces %s and %s share VXLAN receiver VNI %d and destination UDP port %d",
+			"%w: %s and %s (VNI %d, port %d)",
+			errVXLANSharedReceiver,
 			prior,
 			name,
 			key.vni,

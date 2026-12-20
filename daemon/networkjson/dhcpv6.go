@@ -2,6 +2,7 @@ package networkjson
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -10,10 +11,32 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
-// ValidateOwnedDHCPv6 checks the client settings shared by the loader and served tree.
+var (
+	errDHCPv6RequiresTrue     = errors.New("DHCPv6 acquisition requires ipv6/dhcp true")
+	errDHCPv6RequestRequired  = errors.New("DHCPv6 client must request an address or prefix")
+	errDHCPv6DelegationPrefix = errors.New("DHCPv6 delegation requires a prefix request")
+	errDHCPv6InfoRequest      = errors.New(
+		"without-ra information-request cannot acquire an IA_NA address or IA_PD prefix",
+	)
+	errDHCPv6WithoutRA        = errors.New("DHCPv6 acquisition requires without-ra no or solicit")
+	errDHCPv6DUIDRequired     = errors.New("DHCPv6 acquisition requires a configured DUID")
+	errDHCPv6AddrIAIDRequired = errors.New("DHCPv6 address request requires address IAID")
+	errDHCPv6PrefIAIDRequired = errors.New("DHCPv6 prefix request requires prefix IAID")
+)
+
+// ValidateOwnedDHCPv6 verifies DHCPv6 client settings shared by the loader
+// and the published datastore tree.
+//
+// Interface validation and wanconfig projection call ValidateOwnedDHCPv6 for
+// mwan-owned interfaces that configure DHCPv6 or prefix delegation. It
+// rejects missing DUIDs, missing IAIDs, invalid without-ra modes, and
+// malformed DUID hex strings.
+//
+// For example, an mwan-owned link enatt0 requesting an IA_PD prefix without
+// a prefix IAID fails validation before DHCPv6 negotiation starts.
 func ValidateOwnedDHCPv6(name string, intent *interfaceintent.IPv6) error {
 	if intent == nil || intent.DHCP == nil || !*intent.DHCP {
-		return fmt.Errorf("interface %s: DHCPv6 acquisition requires ipv6/dhcp true", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6RequiresTrue)
 	}
 
 	delegation := intent.Delegation
@@ -51,47 +74,43 @@ func ValidateOwnedDHCPv6(name string, intent *interfaceintent.IPv6) error {
 	}
 
 	if !requestAddress && !requestPrefix {
-		return fmt.Errorf("interface %s: DHCPv6 client must request an address or prefix", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6RequestRequired)
 	}
 
 	if delegation != nil && !requestPrefix {
-		return fmt.Errorf("interface %s: DHCPv6 delegation requires a prefix request", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6DelegationPrefix)
 	}
 
 	if withoutRA == "information-request" {
-		return fmt.Errorf(
-			"interface %s: without-ra information-request cannot acquire an IA_NA address or IA_PD prefix",
-			name,
-		)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6InfoRequest)
 	}
 
 	if withoutRA != "solicit" && withoutRA != "no" {
-		return fmt.Errorf(
-			"interface %s: DHCPv6 acquisition requires without-ra no or solicit",
-			name,
-		)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6WithoutRA)
 	}
 
 	if duid == "" {
-		return fmt.Errorf("interface %s: DHCPv6 acquisition requires a configured DUID", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6DUIDRequired)
 	}
 
 	if requestAddress && addressIAID == nil {
-		return fmt.Errorf("interface %s: DHCPv6 address request requires address IAID", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6AddrIAIDRequired)
 	}
 
 	if requestPrefix && prefixIAID == nil {
-		return fmt.Errorf("interface %s: DHCPv6 prefix request requires prefix IAID", name)
+		return fmt.Errorf("interface %s: %w", name, errDHCPv6PrefIAIDRequired)
 	}
 
 	decoded, err := hex.DecodeString(strings.ReplaceAll(duid, ":", ""))
 	if err != nil {
 		slog.Warn("networkjson: DHCPv6 DUID invalid", "interface", name, "err", err)
+
 		return fmt.Errorf("interface %s: invalid DHCPv6 DUID: %w", name, err)
 	}
 
 	if _, err := dhcpv6packet.DUIDFromBytes(decoded); err != nil {
 		slog.Warn("networkjson: DHCPv6 DUID invalid", "interface", name, "err", err)
+
 		return fmt.Errorf("interface %s: invalid DHCPv6 DUID: %w", name, err)
 	}
 

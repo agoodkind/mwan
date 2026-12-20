@@ -14,23 +14,44 @@ import (
 	"unicode/utf8"
 )
 
-// Canonicalize sorts object members by decoded name and emits compact JSON.
-// Canonicalize writes array elements in input order, re-encodes decoded strings with encoding/json and HTML escaping disabled, and writes numbers with their original literal text.
-// Canonicalize rejects invalid JSON, invalid UTF-8, trailing data, and lone
-// UTF-16 surrogate escapes. Canonicalize rejects objects containing two decoded
-// member names equal under [strings.EqualFold].
+const (
+	unicodeEscapeLength = len(`\u0000`)
+	surrogatePairCount  = 2
+)
+
+var (
+	errInvalidUTF8       = errors.New("canonicalize: document is not valid UTF-8")
+	errLoneSurrogate     = errors.New("canonicalize: lone UTF-16 surrogate escape")
+	errTrailingData      = errors.New("canonicalize: trailing data after the top-level value")
+	errUnexpectedDelim   = errors.New("unexpected delimiter")
+	errUnexpectedToken   = errors.New("unexpected token")
+	errMemberNameType    = errors.New("object member name is not a string")
+	errDuplicateMember   = errors.New("appears more than once")
+	errCaseVariantMember = errors.New("differ only in letter case")
+)
+
+// Canonicalize encodes JSON with object keys sorted by decoded name and
+// compact whitespace.
+//
+// Validation and signing paths call Canonicalize before libyang parsing.
+// Array elements remain in input order, strings encode without HTML escaping,
+// and numbers preserve their literal text. Invalid UTF-8, trailing tokens,
+// lone UTF-16 surrogates, duplicate keys, and case-colliding keys return
+// errors.
+//
+// For example, a network.json containing both "mtu" and "MTU" on interface
+// enatt0 fails because encoding/json matches keys case-insensitively.
 func Canonicalize(data []byte) ([]byte, error) {
 	// The decoder would replace invalid UTF-8 with U+FFFD in string values.
 	if !utf8.Valid(data) {
-		err := errors.New("canonicalize: document is not valid UTF-8")
-		slog.Error("networkjson: canonicalize found invalid UTF-8", "err", err)
+		slog.Error("networkjson: canonicalize found invalid UTF-8", "err", errInvalidUTF8)
 
-		return nil, err
+		return nil, errInvalidUTF8
 	}
 
 	// json.Decoder.Token replaces lone UTF-16 surrogate escapes with U+FFFD.
 	if offset, found := loneSurrogateOffset(data); found {
-		err := fmt.Errorf("canonicalize: lone UTF-16 surrogate escape at byte offset %d", offset)
+		err := fmt.Errorf("%w at byte offset %d", errLoneSurrogate, offset)
 		slog.Error("networkjson: canonicalize found a lone surrogate escape", "err", err)
 
 		return nil, err
@@ -41,12 +62,14 @@ func Canonicalize(data []byte) ([]byte, error) {
 	var output bytes.Buffer
 	if err := writeCanonicalValue(decoder, &output); err != nil {
 		slog.Error("networkjson: canonicalize failed", "err", err)
+
 		return nil, fmt.Errorf("canonicalize: %w", err)
 	}
 
 	if token, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		slog.Error("networkjson: canonicalize found trailing data", "token", token, "err", err)
-		return nil, errors.New("canonicalize: trailing data after the top-level value")
+
+		return nil, errTrailingData
 	}
 
 	return output.Bytes(), nil
@@ -55,34 +78,34 @@ func Canonicalize(data []byte) ([]byte, error) {
 // The scan does not track string boundaries because valid JSON permits
 // backslashes only inside strings.
 func loneSurrogateOffset(data []byte) (int, bool) {
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
+	for idx := 0; idx < len(data); idx++ {
+		if data[idx] != '\\' {
 			continue
 		}
 
-		unit, isUnicode := unicodeEscape(data, i)
+		unit, isUnicode := unicodeEscape(data, idx)
 		if !isUnicode {
-			i++
+			idx++
+
 			continue
 		}
 
 		if !utf16.IsSurrogate(unit) {
-			i += unicodeEscapeLength - 1
+			idx += unicodeEscapeLength - 1
+
 			continue
 		}
 
-		low, hasLow := unicodeEscape(data, i+unicodeEscapeLength)
+		low, hasLow := unicodeEscape(data, idx+unicodeEscapeLength)
 		if !hasLow || utf16.DecodeRune(unit, low) == utf8.RuneError {
-			return i, true
+			return idx, true
 		}
 
-		i += 2*unicodeEscapeLength - 1
+		idx += surrogatePairCount*unicodeEscapeLength - 1
 	}
 
 	return 0, false
 }
-
-const unicodeEscapeLength = len(`\u0000`)
 
 func unicodeEscape(data []byte, offset int) (rune, bool) {
 	end := offset + unicodeEscapeLength
@@ -128,7 +151,7 @@ func writeCanonicalValue(decoder *json.Decoder, output *bytes.Buffer) error {
 			value.String(),
 		)
 
-		return fmt.Errorf("unexpected delimiter %s", value)
+		return fmt.Errorf("%w: %s", errUnexpectedDelim, value)
 	case string:
 		return writeCanonicalString(output, value)
 	case json.Number:
@@ -143,7 +166,8 @@ func writeCanonicalValue(decoder *json.Decoder, output *bytes.Buffer) error {
 		output.WriteString("null")
 	default:
 		slog.Warn("networkjson: canonicalize found an unexpected token", "token", token)
-		return fmt.Errorf("unexpected token %v", token)
+
+		return fmt.Errorf("%w: %v", errUnexpectedToken, token)
 	}
 
 	return nil
@@ -171,7 +195,7 @@ func writeCanonicalObject(decoder *json.Decoder, output *bytes.Buffer) error {
 				token,
 			)
 
-			return fmt.Errorf("object member name %v is not a string", token)
+			return fmt.Errorf("%w: %v", errMemberNameType, token)
 		}
 
 		if err := checkMemberName(members, name); err != nil {
@@ -222,7 +246,8 @@ func checkMemberName(members []canonicalMember, name string) error {
 	for _, member := range members {
 		if member.name == name {
 			slog.Warn("networkjson: canonicalize found a duplicate member", "member", name)
-			return fmt.Errorf("object member %q appears more than once", name)
+
+			return fmt.Errorf("object member %q %w", name, errDuplicateMember)
 		}
 
 		if strings.EqualFold(member.name, name) {
@@ -234,11 +259,7 @@ func checkMemberName(members []canonicalMember, name string) error {
 				member.name,
 			)
 
-			return fmt.Errorf(
-				"object members %q and %q differ only in letter case",
-				member.name,
-				name,
-			)
+			return fmt.Errorf("object members %q and %q %w", member.name, name, errCaseVariantMember)
 		}
 	}
 
@@ -282,7 +303,7 @@ func requireDelim(decoder *json.Decoder, want json.Delim) error {
 			want.String(),
 		)
 
-		return fmt.Errorf("unexpected token %v, want %s", token, want)
+		return fmt.Errorf("%w: %v, want %s", errUnexpectedToken, token, want)
 	}
 
 	return nil
@@ -294,6 +315,7 @@ func writeCanonicalString(output *bytes.Buffer, value string) error {
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
 		slog.Error("networkjson: canonical string encoding failed", "err", err)
+
 		return fmt.Errorf("encode string: %w", err)
 	}
 

@@ -15,8 +15,15 @@ const (
 	tempFileMode   fs.FileMode = 0o600
 )
 
-// LoadEmbedded loads embedded modules from temporary files.
-// [Schema.Close] removes the temporary directory.
+// LoadEmbedded loads the embedded YANG modules into a libyang context.
+//
+// Unit tests and validation tools without an installed schema directory call
+// LoadEmbedded to extract all modules from schema.Modules into a temporary
+// directory. Callers must call Schema.Close to release the libyang context
+// and remove that temporary directory.
+//
+// For example, running mwan-daemon check-network tests against the embedded
+// models uses a temporary directory removed when validation finishes.
 func LoadEmbedded() (*Schema, error) {
 	tempDir, err := os.MkdirTemp("", tempDirPattern)
 	if err != nil {
@@ -57,6 +64,7 @@ func loadEmbeddedFrom(tempDir string) (*Schema, error) {
 	ctx, err := newContext(tempDir)
 	if err != nil {
 		slog.Error("yangschema: load the embedded schema failed", "dir", tempDir, "err", err)
+
 		return nil, fmt.Errorf("yangschema: load the embedded schema from %s: %w", tempDir, err)
 	}
 

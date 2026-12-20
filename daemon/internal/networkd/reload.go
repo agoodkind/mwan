@@ -15,10 +15,17 @@ const networkdUnit = "systemd-networkd.service"
 
 const activeStateActive = "active"
 
-// ReloadIfRunning reloads changed .network and .netdev files when networkd is active.
-// Inactive networkd reads the files during startup. Udev applies .link files when devices appear.
-// A systemd reload job waits for this daemon's Before ordering and READY notification.
-// The manager method waits for networkd's reload without scheduling that job.
+// ReloadIfRunning requests a systemd-networkd reload when the service is
+// active so updated .network and .netdev files take effect without a restart.
+//
+// Early-boot link setup and runtime reload invoke ReloadIfRunning after
+// WriteDir reports changed units. It returns nil when the system bus socket
+// is absent or systemd-networkd is inactive because networkd reads the unit
+// files when it starts. Calling org.freedesktop.network1.Manager.Reload
+// directly avoids a systemd job deadlock with Before ordering.
+//
+// For example, after mwan-daemon updates 20-enatt0.network while
+// systemd-networkd is active, ReloadIfRunning calls Manager.Reload on D-Bus.
 func ReloadIfRunning(ctx context.Context) error {
 	conn, err := systemddbus.NewSystemConnectionContext(ctx)
 	if errors.Is(err, os.ErrNotExist) {
@@ -34,6 +41,7 @@ func ReloadIfRunning(ctx context.Context) error {
 
 	if err != nil {
 		slog.ErrorContext(ctx, "networkd: connecting to systemd failed", "err", err)
+
 		return fmt.Errorf("connect to systemd: %w", err)
 	}
 

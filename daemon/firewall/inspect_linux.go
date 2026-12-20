@@ -6,12 +6,53 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+)
+
+const (
+	priorityValueFilter = 0
+	priorityValueDstNAT = -100
+	priorityValueSrcNAT = 100
+	priorityValueMangle = -150
+
+	dscpCS0  = 0
+	dscpLE   = 1
+	dscpCS1  = 8
+	dscpAF11 = 10
+	dscpAF12 = 12
+	dscpAF13 = 14
+	dscpCS2  = 16
+	dscpAF21 = 18
+	dscpAF22 = 20
+	dscpAF23 = 22
+	dscpCS3  = 24
+	dscpAF31 = 26
+	dscpAF32 = 28
+	dscpAF33 = 30
+	dscpCS4  = 32
+	dscpAF41 = 34
+	dscpAF42 = 36
+	dscpAF43 = 38
+	dscpCS5  = 40
+	dscpVA   = 44
+	dscpEF   = 46
+	dscpCS6  = 48
+	dscpCS7  = 56
+)
+
+var (
+	errMissingChain      = errors.New("missing chain")
+	errIncompatibleChain = errors.New("incompatible chain")
+	errMissingSet        = errors.New("missing set")
+	errIncompatibleSet   = errors.New("incompatible set")
+	errChainRuleCount    = errors.New("chain rule count mismatch")
+	errChainRuleDiffers  = errors.New("chain rule differs")
 )
 
 type kernelItem struct {
@@ -118,17 +159,18 @@ const (
 func kernelPriority(name string) (int, error) {
 	switch chainPriority(name) {
 	case priorityFilter:
-		return 0, nil
+		return priorityValueFilter, nil
 	case priorityDstNAT:
-		return -100, nil
+		return priorityValueDstNAT, nil
 	case prioritySrcNAT:
-		return 100, nil
+		return priorityValueSrcNAT, nil
 	case priorityMangle:
-		return -150, nil
+		return priorityValueMangle, nil
 	default:
 		value, err := strconv.Atoi(name)
 		if err != nil {
 			slog.Warn("invalid nft chain priority", "priority", name, "err", err)
+
 			return 0, fmt.Errorf("nft priority %q: %w", name, err)
 		}
 
@@ -141,7 +183,8 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 		item, found := kernelChain(readback.Items, chain)
 		if !found {
 			return fmt.Errorf(
-				"missing %s %s chain %s",
+				"%w: %s %s %s",
+				errMissingChain,
 				chain.Table.Family,
 				chain.Table.Name,
 				chain.Name,
@@ -157,7 +200,8 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 			item.Chain.Priority != priority ||
 			item.Chain.Policy != chain.Policy {
 			return fmt.Errorf(
-				"incompatible chain %s %s %s: got %s/%s/%d/%s, want %s/%s/%d/%s",
+				"%w: %s %s %s: got %s/%s/%d/%s, want %s/%s/%d/%s",
+				errIncompatibleChain,
 				chain.Table.Family,
 				chain.Table.Name,
 				chain.Name,
@@ -176,7 +220,7 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 	for _, set := range desired.Sets {
 		item, found := kernelSet(readback.Items, set)
 		if !found {
-			return fmt.Errorf("missing %s %s set %s", set.Table.Family, set.Table.Name, set.Name)
+			return fmt.Errorf("%w: %s %s %s", errMissingSet, set.Table.Family, set.Table.Name, set.Name)
 		}
 
 		interval := false
@@ -190,7 +234,8 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 		// nft applies auto-merge in user space and does not reliably report it back.
 		if item.Set.Type != set.KeyType || !interval {
 			return fmt.Errorf(
-				"incompatible set %s %s %s: expected %s interval",
+				"%w: %s %s %s: expected %s interval",
+				errIncompatibleSet,
 				set.Table.Family,
 				set.Table.Name,
 				set.Name,
@@ -202,8 +247,16 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 	return nil
 }
 
-// Inspect verifies each configured chain and rule in the kernel and returns a
-// normalized text representation. Handles and counters are excluded.
+// Inspect reads the live nftables ruleset and verifies each desired chain,
+// set, and rule expression, returning a normalized text snapshot.
+//
+// Firewall verification commands and integration tests call Inspect after
+// Apply to confirm that kernel state matches compiled rules. Handles and
+// packet counters are omitted from the returned text so repeated runs can
+// compare snapshots directly.
+//
+// For example, running mwan-daemon inspect-firewall compares the live inet
+// filter input chain on the host against the compiled SSH and BGP rules.
 func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	readback, err := readKernel(ctx)
 	if err != nil {
@@ -233,7 +286,8 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 		actual := readRuleLines(string(output))
 		if len(actual) != len(chain.Rules) {
 			return "", fmt.Errorf(
-				"chain %s %s %s has %d rules, expected %d",
+				"%w: %s %s %s has %d rules, expected %d",
+				errChainRuleCount,
 				chain.Table.Family,
 				chain.Table.Name,
 				chain.Name,
@@ -245,7 +299,8 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 		for index, rule := range chain.Rules {
 			if normalizeRule(actual[index]) != normalizeRule(rule.Expression) {
 				return "", fmt.Errorf(
-					"chain %s %s %s rule %d differs: got %q, expected %q",
+					"%w: %s %s %s rule %d: got %q, expected %q",
+					errChainRuleDiffers,
 					chain.Table.Family,
 					chain.Table.Name,
 					chain.Name,
@@ -360,27 +415,27 @@ var dscpMatch = regexp.MustCompile(`\bdscp \S+`)
 var markSetHex = regexp.MustCompile(`meta mark set 0x[0-9a-fA-F]+`)
 
 var dscpLabels = map[string]int{
-	"cs0":  0,
-	"cs1":  8,
-	"cs2":  16,
-	"cs3":  24,
-	"cs4":  32,
-	"cs5":  40,
-	"cs6":  48,
-	"cs7":  56,
-	"af11": 10,
-	"af12": 12,
-	"af13": 14,
-	"af21": 18,
-	"af22": 20,
-	"af23": 22,
-	"af31": 26,
-	"af32": 28,
-	"af33": 30,
-	"af41": 34,
-	"af42": 36,
-	"af43": 38,
-	"ef":   46,
-	"va":   44,
-	"le":   1,
+	"cs0":  dscpCS0,
+	"cs1":  dscpCS1,
+	"cs2":  dscpCS2,
+	"cs3":  dscpCS3,
+	"cs4":  dscpCS4,
+	"cs5":  dscpCS5,
+	"cs6":  dscpCS6,
+	"cs7":  dscpCS7,
+	"af11": dscpAF11,
+	"af12": dscpAF12,
+	"af13": dscpAF13,
+	"af21": dscpAF21,
+	"af22": dscpAF22,
+	"af23": dscpAF23,
+	"af31": dscpAF31,
+	"af32": dscpAF32,
+	"af33": dscpAF33,
+	"af41": dscpAF41,
+	"af42": dscpAF42,
+	"af43": dscpAF43,
+	"ef":   dscpEF,
+	"va":   dscpVA,
+	"le":   dscpLE,
 }

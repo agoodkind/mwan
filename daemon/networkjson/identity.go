@@ -1,11 +1,18 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 
 	"goodkind.io/mwan/daemon/connectionid"
+)
+
+var (
+	errInvalidConnectionID   = errors.New("invalid connection-id")
+	errDuplicateConnectionID = errors.New("is shared by interfaces")
+	errDuplicateMappedExtern = errors.New("static-mapping external address is already mapped")
 )
 
 func normalizeConnectionIDs(
@@ -21,25 +28,26 @@ func normalizeConnectionIDs(
 			provider = entry.WAN.Name
 		}
 
-		id := connectionid.Resolve(entry.ConnectionID, provider, entry.Name)
-		if id == "" || strings.TrimSpace(id.String()) != id.String() ||
-			strings.ContainsAny(id.String(), "'\"[]/:\r\n") {
-			return nil, nil, fmt.Errorf("interface %q has invalid connection-id %q", entry.Name, id)
+		connID := connectionid.Resolve(entry.ConnectionID, provider, entry.Name)
+		if connID == "" || strings.TrimSpace(connID.String()) != connID.String() ||
+			strings.ContainsAny(connID.String(), "'\"[]/:\r\n") {
+			return nil, nil, fmt.Errorf("interface %q: %w: %q", entry.Name, errInvalidConnectionID, connID)
 		}
 
-		if previous, exists := seen[id]; exists {
+		if previous, exists := seen[connID]; exists {
 			return nil, nil, fmt.Errorf(
-				"connection-id %q is shared by interfaces %q and %q",
-				id,
+				"connection-id %q %w %q and %q",
+				connID,
+				errDuplicateConnectionID,
 				previous,
 				entry.Name,
 			)
 		}
 
-		seen[id] = entry.Name
-		ids[entry.Name] = id
+		seen[connID] = entry.Name
+		ids[entry.Name] = connID
 		if entry.ConnectionID != "" {
-			explicit[entry.Name] = id
+			explicit[entry.Name] = connID
 		}
 	}
 
@@ -57,8 +65,9 @@ func checkMappedExternals(loaded *Config, names []string) error {
 		for _, mapping := range policy.StaticMappings {
 			if taken, seen := mappedBy[mapping.External]; seen {
 				return fmt.Errorf(
-					"wan %s ipv4: static-mapping external %s is already mapped by wan %s",
+					"wan %s ipv4: %w: %s (mapped by wan %s)",
 					name,
+					errDuplicateMappedExtern,
 					mapping.External,
 					taken,
 				)

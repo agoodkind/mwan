@@ -40,90 +40,47 @@ type ingressCapture struct {
 	clock       clock.Clock
 }
 
+const captureReadBufferBytes = 65536
+
+var (
+	errCaptureBridgeMissing    = errors.New("provider capture bridge is unavailable")
+	errCaptureNotBridge        = errors.New("provider capture interface is not a bridge")
+	errCapturePortNotAttached  = errors.New("provider capture port is not attached to the configured bridge")
+	errCaptureMACInvalid       = errors.New("provider capture destination MAC is invalid")
+	errCaptureFDBMissing       = errors.New("provider capture forwarding database is unavailable")
+	errCaptureMACMismatch      = errors.New("provider capture MAC does not match the current bridge forwarding database")
+	errCaptureIfaceMissing     = errors.New("provider capture kernel interface is unavailable")
+	errCaptureSocketOpen       = errors.New("provider capture socket cannot be opened")
+	errCapturePromiscuous      = errors.New("provider capture cannot observe forwarded bridge traffic")
+	errCaptureDeadlineMissing  = errors.New("provider capture deadline is unavailable")
+	errCaptureDeadlineFailed   = errors.New("provider capture deadline cannot be set")
+	errCaptureRawUnavailable   = errors.New("provider capture raw socket is unavailable")
+	errCaptureTimestampUnavail = errors.New("provider capture kernel timestamps are unavailable")
+	errCapturePanic            = errors.New("provider ingress capture panicked")
+	errCaptureFrameBound       = errors.New("provider ingress capture exceeded its frame bound")
+	errCaptureTruncated        = errors.New("provider capture packet or timestamp was truncated")
+	errCaptureTimestampSize    = errors.New("provider capture kernel timestamp has an invalid size")
+	errCaptureTimestampInvalid = errors.New("provider capture kernel timestamp is invalid")
+	errCaptureTimestampMissing = errors.New("provider capture packet has no kernel timestamp")
+	errCaptureStatsInvalid     = errors.New(
+		"provider ingress capture statistics are unavailable or report dropped packets",
+	)
+)
+
 func (executor *Executor) openIngressCapture(
 	ctx context.Context,
 	provider ProviderIngress,
 	limit int,
 	notify chan<- struct{},
 ) (*ingressCapture, error) {
-	bridge, err := netlink.LinkByName(provider.Bridge)
+	bridge, port, mac, err := verifyCaptureBridgePort(provider)
 	if err != nil {
-		return nil, errors.New("provider capture bridge is unavailable")
+		return nil, err
 	}
 
-	if bridge.Type() != "bridge" {
-		return nil, errors.New("provider capture interface is not a bridge")
-	}
-
-	port, err := netlink.LinkByName(provider.PortInterface)
-	if err != nil || port.Attrs().MasterIndex != bridge.Attrs().Index {
-		return nil, errors.New("provider capture port is not attached to the configured bridge")
-	}
-
-	mac, err := net.ParseMAC(provider.DestinationMAC)
+	connection, raw, device, err := openCaptureSocket(ctx, bridge.Attrs().Index)
 	if err != nil {
-		return nil, errors.New("provider capture destination MAC is invalid")
-	}
-
-	entries, err := netlink.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
-	if err != nil {
-		return nil, errors.New("provider capture forwarding database is unavailable")
-	}
-
-	matched := false
-
-	for _, entry := range entries {
-		if entry.LinkIndex == port.Attrs().Index && bytes.Equal(entry.HardwareAddr, mac) &&
-			entry.State&unix.NUD_FAILED == 0 {
-			matched = true
-		}
-	}
-
-	if !matched {
-		return nil, errors.New(
-			"provider capture MAC does not match the current bridge forwarding database",
-		)
-	}
-
-	device, err := net.InterfaceByIndex(bridge.Attrs().Index)
-	if err != nil {
-		return nil, errors.New("provider capture kernel interface is unavailable")
-	}
-
-	connection, err := packet.Listen(device, packet.Raw, unix.ETH_P_ALL, nil)
-	if err != nil {
-		return nil, errors.New("provider capture socket cannot be opened")
-	}
-
-	if err := connection.SetPromiscuous(true); err != nil {
-		_ = connection.Close()
-		return nil, errors.New("provider capture cannot observe forwarded bridge traffic")
-	}
-
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		_ = connection.Close()
-		return nil, errors.New("provider capture deadline is unavailable")
-	}
-
-	if err := connection.SetReadDeadline(deadline); err != nil {
-		_ = connection.Close()
-		return nil, errors.New("provider capture deadline cannot be set")
-	}
-
-	raw, err := connection.SyscallConn()
-	if err != nil {
-		_ = connection.Close()
-		return nil, errors.New("provider capture raw socket is unavailable")
-	}
-
-	var optionErr error
-	err = raw.Control(func(fd uintptr) {
-		optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_TIMESTAMPNS_NEW, 1)
-	})
-	if err != nil || optionErr != nil {
-		_ = connection.Close()
-		return nil, errors.New("provider capture kernel timestamps are unavailable")
+		return nil, err
 	}
 
 	capture := &ingressCapture{
@@ -156,7 +113,7 @@ func (executor *Executor) openIngressCapture(
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				capture.mu.Lock()
-				capture.err = fmt.Errorf("provider ingress capture panicked: %v", recovered)
+				capture.err = fmt.Errorf("%w: %v", errCapturePanic, recovered)
 				capture.mu.Unlock()
 			}
 
@@ -168,17 +125,113 @@ func (executor *Executor) openIngressCapture(
 	return capture, nil
 }
 
+func verifyCaptureBridgePort(
+	provider ProviderIngress,
+) (netlink.Link, netlink.Link, net.HardwareAddr, error) {
+	bridge, err := netlink.LinkByName(provider.Bridge)
+	if err != nil {
+		return nil, nil, nil, errCaptureBridgeMissing
+	}
+
+	if bridge.Type() != "bridge" {
+		return nil, nil, nil, errCaptureNotBridge
+	}
+
+	port, err := netlink.LinkByName(provider.PortInterface)
+	if err != nil || port.Attrs().MasterIndex != bridge.Attrs().Index {
+		return nil, nil, nil, errCapturePortNotAttached
+	}
+
+	mac, err := net.ParseMAC(provider.DestinationMAC)
+	if err != nil {
+		return nil, nil, nil, errCaptureMACInvalid
+	}
+
+	entries, err := netlink.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
+	if err != nil {
+		return nil, nil, nil, errCaptureFDBMissing
+	}
+
+	matched := false
+
+	for _, entry := range entries {
+		if entry.LinkIndex == port.Attrs().Index && bytes.Equal(entry.HardwareAddr, mac) &&
+			entry.State&unix.NUD_FAILED == 0 {
+			matched = true
+		}
+	}
+
+	if !matched {
+		return nil, nil, nil, errCaptureMACMismatch
+	}
+
+	return bridge, port, mac, nil
+}
+
+func openCaptureSocket(
+	ctx context.Context,
+	bridgeIndex int,
+) (*packet.Conn, syscall.RawConn, *net.Interface, error) {
+	device, err := net.InterfaceByIndex(bridgeIndex)
+	if err != nil {
+		return nil, nil, nil, errCaptureIfaceMissing
+	}
+
+	connection, err := packet.Listen(device, packet.Raw, unix.ETH_P_ALL, nil)
+	if err != nil {
+		return nil, nil, nil, errCaptureSocketOpen
+	}
+
+	if err := connection.SetPromiscuous(true); err != nil {
+		_ = connection.Close()
+
+		return nil, nil, nil, errCapturePromiscuous
+	}
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		_ = connection.Close()
+
+		return nil, nil, nil, errCaptureDeadlineMissing
+	}
+
+	if err := connection.SetReadDeadline(deadline); err != nil {
+		_ = connection.Close()
+
+		return nil, nil, nil, errCaptureDeadlineFailed
+	}
+
+	raw, err := connection.SyscallConn()
+	if err != nil {
+		_ = connection.Close()
+
+		return nil, nil, nil, errCaptureRawUnavailable
+	}
+
+	var optionErr error
+	err = raw.Control(func(fd uintptr) {
+		optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_TIMESTAMPNS_NEW, 1)
+	})
+	if err != nil || optionErr != nil {
+		_ = connection.Close()
+
+		return nil, nil, nil, errCaptureTimestampUnavail
+	}
+
+	return connection, raw, device, nil
+}
+
 func (capture *ingressCapture) read(
 	ctx context.Context,
 	provider ProviderIngress,
 	limit int,
 	log *slog.Logger,
 ) {
-	buffer := make([]byte, 65536)
+	buffer := make([]byte, captureReadBufferBytes)
 	control := make([]byte, unix.CmsgSpace(binary.Size(unix.Timespec{})))
 
 	for {
-		count, at, err := capture.receive(buffer, control)
+		count, observedAt, err := capture.receive(buffer, control)
 		if err != nil {
 			if !capture.closing.Load() && ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
 				capture.mu.Lock()
@@ -204,14 +257,14 @@ func (capture *ingressCapture) read(
 			return
 		}
 
-		frame, matched := decodeIngress(buffer[:count], provider, at)
+		frame, matched := decodeIngress(buffer[:count], provider, observedAt)
 		if !matched {
 			continue
 		}
 
 		capture.mu.Lock()
 		if len(capture.frames) >= limit {
-			capture.err = errors.New("provider ingress capture exceeded its frame bound")
+			capture.err = errCaptureFrameBound
 			capture.mu.Unlock()
 
 			return
@@ -242,10 +295,7 @@ func (capture *ingressCapture) receive(buffer, control []byte) (int, time.Time, 
 	}
 
 	if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
-		return 0, time.Time{}, capture.receiveError(
-			"recvmsg",
-			errors.New("provider capture packet or timestamp was truncated"),
-		)
+		return 0, time.Time{}, capture.receiveError("recvmsg", errCaptureTruncated)
 	}
 
 	messages, err := unix.ParseSocketControlMessage(control[:controlCount])
@@ -262,10 +312,7 @@ func (capture *ingressCapture) receive(buffer, control []byte) (int, time.Time, 
 		// SO_TIMESTAMPNS_NEW uses two native-endian 64-bit values on both architectures.
 		var timestamp unix.Timespec
 		if len(message.Data) != binary.Size(timestamp) {
-			return 0, time.Time{}, capture.receiveError(
-				"decode-timestamp",
-				errors.New("provider capture kernel timestamp has an invalid size"),
-			)
+			return 0, time.Time{}, capture.receiveError("decode-timestamp", errCaptureTimestampSize)
 		}
 
 		if _, err := binary.Decode(message.Data, binary.NativeEndian, &timestamp); err != nil {
@@ -275,17 +322,14 @@ func (capture *ingressCapture) receive(buffer, control []byte) (int, time.Time, 
 		if timestamp.Sec <= 0 || timestamp.Nsec < 0 || timestamp.Nsec >= int64(time.Second) {
 			return 0, time.Time{}, capture.receiveError(
 				"decode-timestamp",
-				errors.New("provider capture kernel timestamp is invalid"),
+				errCaptureTimestampInvalid,
 			)
 		}
 
 		return count, time.Unix(timestamp.Sec, timestamp.Nsec).UTC(), nil
 	}
 
-	return 0, time.Time{}, capture.receiveError(
-		"decode-timestamp",
-		errors.New("provider capture packet has no kernel timestamp"),
-	)
+	return 0, time.Time{}, capture.receiveError("decode-timestamp", errCaptureTimestampMissing)
 }
 
 func (capture *ingressCapture) receiveError(operation string, err error) error {
@@ -298,16 +342,16 @@ func (capture *ingressCapture) receiveError(operation string, err error) error {
 	}
 }
 
-func decodeIngress(data []byte, provider ProviderIngress, at time.Time) (TCPIngress, bool) {
+func decodeIngress(data []byte, provider ProviderIngress, observedAt time.Time) (TCPIngress, bool) {
 	var absent TCPIngress
 	decoded := gopacket.NewPacket(data, layers.LayerTypeEthernet, gopacket.Default)
-	ethernet, ok := decoded.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
-	if !ok || ethernet.DstMAC.String() != provider.DestinationMAC {
+	ethernet, foundEth := decoded.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
+	if !foundEth || ethernet.DstMAC.String() != provider.DestinationMAC {
 		return absent, false
 	}
 
-	tcp, ok := decoded.Layer(layers.LayerTypeTCP).(*layers.TCP)
-	if !ok || !tcp.SYN || tcp.ACK {
+	tcp, foundTCP := decoded.Layer(layers.LayerTypeTCP).(*layers.TCP)
+	if !foundTCP || !tcp.SYN || tcp.ACK {
 		return absent, false
 	}
 
@@ -334,7 +378,7 @@ func decodeIngress(data []byte, provider ProviderIngress, at time.Time) (TCPIngr
 	}
 
 	return TCPIngress{
-		At:              at,
+		At:              observedAt,
 		Source:          source.Unmap(),
 		Destination:     destination.Unmap(),
 		SourcePort:      uint16(tcp.SrcPort),
@@ -370,9 +414,7 @@ func (capture *ingressCapture) finish() error {
 		}
 
 		if statsErr != nil || stats.Drops != 0 {
-			capture.finishError = errors.New(
-				"provider ingress capture statistics are unavailable or report dropped packets",
-			)
+			capture.finishError = errCaptureStatsInvalid
 		}
 	})
 	capture.mu.Lock()

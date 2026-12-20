@@ -7,14 +7,14 @@ import (
 	"time"
 )
 
-// PathHistoryLimit bounds the served readiness history of one provider address family.
+// PathHistoryLimit bounds served readiness history per provider family.
 const PathHistoryLimit = 16
 
-// PathState is the readiness a provider address family reports to an operator.
+// PathState is the readiness a provider address family reports.
 type PathState string
 
 const (
-	// PathStarting means a dependency has no completed evaluation in this daemon run.
+	// PathStarting means no evaluation completed in this daemon run.
 	PathStarting PathState = "starting"
 	// PathReady means every dependency is met and the family forwards traffic.
 	PathReady PathState = "ready"
@@ -22,35 +22,35 @@ const (
 	PathUnavailable PathState = "unavailable"
 )
 
-// DependencyState is the evaluation result of one dependency of a provider address family.
+// DependencyState is the evaluation result of one family dependency.
 type DependencyState string
 
 const (
 	// DependencyMet means the evaluation found the dependency satisfied.
 	DependencyMet DependencyState = "met"
-	// DependencyPending means the first evaluation of the dependency has not completed.
+	// DependencyPending means the first evaluation has not completed.
 	DependencyPending DependencyState = "pending"
 	// DependencyUnmet means the evaluation found the dependency not satisfied.
 	DependencyUnmet DependencyState = "unmet"
-	// DependencyNotEvaluated means an earlier dependency in the order is not met.
+	// DependencyNotEvaluated means an earlier dependency is not met.
 	DependencyNotEvaluated DependencyState = "not-evaluated"
 )
 
-// DependencyResult is the state of one named dependency with the reason for a pending or unmet state.
+// DependencyResult is the state of one named dependency and its reason.
 type DependencyResult struct {
 	Name   string
 	State  DependencyState
 	Reason string
 }
 
-// PathVerdict is one evaluation, and Dependency and Reason identify the first unmet dependency.
+// PathVerdict is one evaluation with the first unmet dependency and reason.
 type PathVerdict struct {
 	State      PathState
 	Dependency string
 	Reason     string
 }
 
-// PathTransition records one change of the state, the dependency, or the reason.
+// PathTransition records a change of state, dependency, or reason.
 type PathTransition struct {
 	ID       string
 	At       time.Time
@@ -58,18 +58,18 @@ type PathTransition struct {
 	Current  PathVerdict
 }
 
-// PathReadiness is the current verdict of one provider address family, and Since is the start of the current state.
+// PathReadiness is the current verdict for a provider address family.
 type PathReadiness struct {
 	PathVerdict
+
 	Since   time.Time
 	History []PathTransition
 }
 
 func noPath() PathReadiness {
 	return PathReadiness{
-		PathVerdict: PathVerdict{State: "", Dependency: "", Reason: ""},
-		Since:       time.Time{},
-		History:     nil,
+		Since:   time.Time{},
+		History: nil,
 	}
 }
 
@@ -90,10 +90,10 @@ func (s *Store) applyPathLocked(state *FamilyState, verdict PathVerdict) *PathTr
 	}
 
 	s.transitionSequence++
-	at := s.clock.Now().UTC()
+	now := s.clock.Now().UTC()
 	transition := PathTransition{
 		ID:       fmt.Sprintf("%s:%d", s.runID, s.transitionSequence),
-		At:       at,
+		At:       now,
 		Previous: state.Path.State,
 		Current:  verdict,
 	}
@@ -104,7 +104,7 @@ func (s *Store) applyPathLocked(state *FamilyState, verdict PathVerdict) *PathTr
 
 	since := state.Path.Since
 	if state.Path.State != verdict.State {
-		since = at
+		since = now
 	}
 
 	state.Path = PathReadiness{PathVerdict: verdict, Since: since, History: history}
@@ -126,40 +126,49 @@ func logPathTransition(logger *slog.Logger, id, family string, transition *PathT
 	}
 }
 
-// SetPathReadiness records a verdict and appends a transition when the verdict differs from the current one.
-func (s *Store) SetPathReadiness(id, family string, verdict PathVerdict) {
+// SetPathReadiness records a verdict for one connection family and appends
+// a transition when the verdict differs from the stored value.
+//
+// Readiness evaluators call SetPathReadiness after checking dependencies for
+// connID and family. Unknown connections or unsupported families are ignored.
+//
+// For example, when provider enatt0 IPv6 loses its delegated prefix,
+// SetPathReadiness records PathUnavailable and logs a transition event.
+func (s *Store) SetPathReadiness(connID, family string, verdict PathVerdict) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connID]
 	state := familyState(&current, family)
 	if !ok || state == nil {
 		s.mu.Unlock()
+
 		return
 	}
 
 	transition := s.applyPathLocked(state, verdict)
-	s.connections[id] = current
+	s.connections[connID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logPathTransition(logger, id, family, transition)
+	logPathTransition(logger, connID, family, transition)
 }
 
-// SetFamilyReadiness records the forwarding result and the path verdict of one provider address family in one write.
-func (s *Store) SetFamilyReadiness(id, family, readiness string, verdict PathVerdict) {
+// SetFamilyReadiness records forwarding readiness and path verdict together.
+func (s *Store) SetFamilyReadiness(connID, family, readiness string, verdict PathVerdict) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connID]
 	state := familyState(&current, family)
 	if !ok || state == nil {
 		s.mu.Unlock()
+
 		return
 	}
 
 	forwarding := s.applyReadinessLocked(&current, state, family, readiness)
 	path := s.applyPathLocked(state, verdict)
-	s.connections[id] = current
+	s.connections[connID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, forwarding)
-	logPathTransition(logger, id, family, path)
+	logOwnershipTransition(logger, connID, forwarding)
+	logPathTransition(logger, connID, family, path)
 }
 
 func (s *Store) applyReadinessLocked(

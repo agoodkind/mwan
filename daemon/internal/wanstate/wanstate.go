@@ -150,7 +150,13 @@ type Store struct {
 	failedProbeListener func()
 }
 
-// New returns an empty store.
+// New returns an empty snapshot store backed by the real wall clock.
+//
+// Daemon startup and tests call New when no injected clock is needed. The
+// zero value of Store is unusable because its internal maps are nil.
+//
+// For example, daemon startup constructs one Store shared between routing
+// reconcilers and the operational datastore provider.
 func New() *Store {
 	return NewWithClock(clock.Real{})
 }
@@ -288,8 +294,8 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 	s.tierValid = true
 	s.routing = copied
 
-	for id, member := range members {
-		connection, present := s.connections[id]
+	for connID, member := range members {
+		connection, present := s.connections[connID]
 		if !present {
 			continue
 		}
@@ -313,7 +319,7 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 			{"ipv6", oldV6, connection.IPv6.Routing, oldReasonV6, member.V6Reason},
 		} {
 			unchanged := change.previous == change.current && change.previousReason == change.reason
-			if change.previous == "unknown" || unchanged {
+			if change.previous == string(HealthUnknown) || unchanged {
 				continue
 			}
 
@@ -332,10 +338,10 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 				reason,
 				s.clock.Now(),
 			)
-			transitions = append(transitions, routingTransition{id: id, value: value})
+			transitions = append(transitions, routingTransition{id: connID, value: value})
 		}
 
-		s.connections[id] = connection
+		s.connections[connID] = connection
 	}
 
 	s.routingGeneration++
@@ -352,7 +358,8 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 	}
 }
 
-// SetTranslation replaces the translation snapshot and reports whether it changed.
+// SetTranslation replaces the translation snapshot and reports whether it
+// changed.
 func (s *Store) SetTranslation(members map[string]MemberTranslation) bool {
 	copied := make(map[string]MemberTranslation, len(members))
 	maps.Copy(copied, members)
@@ -364,7 +371,8 @@ func (s *Store) SetTranslation(members map[string]MemberTranslation) bool {
 	return changed
 }
 
-// SetIntendedRuleset writes the NPT module's intended ruleset without an apply error.
+// SetIntendedRuleset writes the NPT module's intended ruleset without an
+// apply error.
 func (s *Store) SetIntendedRuleset(text string) {
 	s.SetOwnedIntendedRuleset("npt", text, nil)
 }
@@ -441,6 +449,7 @@ func (s *Store) Snapshot() Snapshot {
 		copied, err := cloneCheckState(check)
 		if err != nil {
 			snap.ObservationError = err
+
 			continue
 		}
 

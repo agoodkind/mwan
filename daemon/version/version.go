@@ -39,16 +39,16 @@ const (
 // binary. This ensures that even an uncommitted build gets a stable,
 // log-searchable identifier that matches the file on disk.
 func BuildVersion() string {
-	var sb strings.Builder
-	sb.WriteString(GitCommit())
+	var builder strings.Builder
+	builder.WriteString(GitCommit())
 	if GitDirty() == "dirty" {
-		sb.WriteString("-dirty")
+		builder.WriteString("-dirty")
 	}
 
-	sb.WriteString("+")
-	sb.WriteString(BinaryHash())
+	builder.WriteString("+")
+	builder.WriteString(BinaryHash())
 
-	return sb.String()
+	return builder.String()
 }
 
 // BinaryHash returns the first 12 hex characters of SHA-256 of the running
@@ -68,18 +68,18 @@ func binaryHashFrom(path string) string {
 		}
 	}
 
-	f, err := os.Open(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return unknown
 	}
 
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	defer func() { _ = file.Close() }()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
 		return unknown
 	}
 
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	return hex.EncodeToString(hasher.Sum(nil))[:12]
 }
 
 // BuildVersionString returns a full one-line summary for startup logs.
@@ -95,10 +95,18 @@ func GitCommit() string {
 // StampedCommit reports whether a linker-provided commit is available.
 func StampedCommit() (string, bool) {
 	commit := GitCommit()
+
 	return commit, commit != unknown
 }
 
-// GitDirty returns "clean", "dirty", or "unknown".
+// GitDirty reports the working-tree cleanliness stamped into the binary.
+//
+// Startup logging and RPC responses call GitDirty to normalize the linker
+// stamp written by gklog. True and dirty map to "dirty"; false and clean
+// map to "clean"; missing or unrecognized stamps return "unknown".
+//
+// For example, running mwan-daemon version on a binary built from a clean
+// checkout prints "clean", while uncommitted edits report "dirty".
 func GitDirty() string {
 	switch dirtyStamp(gklogversion.Dirty) {
 	case dirtyStampTrue, dirtyStampDirty:

@@ -38,7 +38,8 @@ func warnRenamedLinks(
 	for _, rename := range renamedLinks(changes, connections, live) {
 		log.WarnContext(
 			ctx,
-			"daemon: a rendered .link file asks for a name the link does not carry; the new name takes effect at the next reboot",
+			"daemon: a rendered .link file asks for a name the link does not carry; "+
+				"the new name takes effect at the next reboot",
 			"current",
 			rename.Current,
 			"wanted",

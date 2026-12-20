@@ -63,6 +63,7 @@ func cmd(p program, args ...string) command {
 
 func (c command) in(dir string) command {
 	c.dir = dir
+
 	return c
 }
 
@@ -83,16 +84,16 @@ func (b *builder) fail(ctx context.Context, msg string, err error, attrs ...slog
 }
 
 // Preserve compiler and packaging diagnostics in the container's stderr.
-func (b *builder) run(ctx context.Context, c command) error {
-	argv := strings.Join(c.args, " ")
-	proc, err := c.program.process(ctx, c.args)
+func (b *builder) run(ctx context.Context, cmdSpec command) error {
+	argv := strings.Join(cmdSpec.args, " ")
+	proc, err := cmdSpec.program.process(ctx, cmdSpec.args)
 	if err != nil {
 		return b.fail(ctx, "resolve program", err)
 	}
 
-	b.log.InfoContext(ctx, "wanconfigstack: run", "program", proc.Path, "args", argv, "dir", c.dir)
-	proc.Dir = c.dir
-	proc.Env = append(os.Environ(), c.env...)
+	b.log.InfoContext(ctx, "wanconfigstack: run", "program", proc.Path, "args", argv, "dir", cmdSpec.dir)
+	proc.Dir = cmdSpec.dir
+	proc.Env = append(os.Environ(), cmdSpec.env...)
 	proc.Stdout = os.Stderr
 	proc.Stderr = os.Stderr
 	if err := proc.Run(); err != nil {

@@ -22,6 +22,7 @@ func MarshalObservationItems(check contract.CheckSpec, intervalSeconds int) ([]I
 	definition, err := json.Marshal(check)
 	if err != nil {
 		slog.Error("observation definition could not be encoded", "check_id", check.ID, "err", err)
+
 		return nil, fmt.Errorf("encode observation definition: %w", err)
 	}
 
@@ -169,30 +170,38 @@ const (
 // ErrInvalidGateway marks gateway values that the model cannot accept.
 var ErrInvalidGateway = errors.New("wanconfig: invalid gateway")
 
-// ConfigItems returns model items in a stable order. It returns an error when
-// a key, translation pair, or value violates the model.
-func ConfigItems(g Gateway) ([]Item, error) {
-	if err := validate(g); err != nil {
+// ConfigItems projects gateway into ordered YANG path-value items for
+// publication to sysrepo.
+//
+// Publish and unit tests call ConfigItems after constructing a Gateway. It
+// validates keys, member weights, translation instance IDs, and firewall
+// settings before emitting connection, steering, WAN, group, firewall, and
+// NAT instance items.
+//
+// For example, a gateway with provider enatt0 emits interface, steering,
+// wan, health, firewall, and ietf-nat items under their YANG module paths.
+func ConfigItems(gateway Gateway) ([]Item, error) {
+	if err := validate(gateway); err != nil {
 		return nil, err
 	}
 
-	items := make([]Item, 0, itemsPerMember*len(g.Members)+itemsForGroup)
+	items := make([]Item, 0, itemsPerMember*len(gateway.Members)+itemsForGroup)
 
-	for _, connection := range g.Connections {
-		items = append(items, connectionItems(connection, g.ConnectionIDs)...)
+	for _, connection := range gateway.Connections {
+		items = append(items, connectionItems(connection, gateway.ConnectionIDs)...)
 	}
 
-	for _, member := range g.Members {
+	for _, member := range gateway.Members {
 		items = append(items, steeringItems(member)...)
 		items = append(items, wanItems(member)...)
 	}
 
-	items = append(items, steeringGroupItems(g)...)
+	items = append(items, steeringGroupItems(gateway)...)
 
-	items = append(items, firewallItems(g)...)
-	items = append(items, policyItems(g.Firewall.Policies)...)
+	items = append(items, firewallItems(gateway)...)
+	items = append(items, policyItems(gateway.Firewall.Policies)...)
 
-	for _, member := range g.Members {
+	for _, member := range gateway.Members {
 		items = append(items, natInstanceItems(member)...)
 	}
 
@@ -383,7 +392,7 @@ func dhcpv6Items(base string, client *interfaceintent.DHCPv6) []Item {
 }
 
 func resolverItems(base string, servers []netip.Addr, domains []string) []Item {
-	var items []Item
+	items := make([]Item, 0, len(servers)+len(domains))
 
 	for _, server := range servers {
 		items = append(items, Item{Path: base + "/dns", Value: server.String()})

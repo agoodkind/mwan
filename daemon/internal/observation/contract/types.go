@@ -11,11 +11,19 @@ import (
 	"github.com/cloudflare/cloudflare-go/v7/load_balancers"
 )
 
-// CloneResult copies the SDK's nested pool metadata and distribution evidence.
+// CloneResult copies nested pool metadata and distribution evidence via JSON
+// round-trip so callers cannot mutate shared slices or pointers.
+//
+// wanstate.Store and continuous observation runners call CloneResult before
+// storing or delivering a Result across goroutines.
+//
+// For example, copying a Cloudflare pool health result isolates its nested
+// origin slices before storing the snapshot in wanstate.Store.
 func CloneResult(result Result) (Result, error) {
 	data, err := json.Marshal(result)
 	if err != nil {
 		slog.Warn("observation result could not be encoded", "check_id", result.CheckID, "err", err)
+
 		return Result{}, fmt.Errorf("encode observation copy: %w", err)
 	}
 
@@ -49,11 +57,15 @@ func CloneCheck(check CheckSpec) (CheckSpec, error) {
 func FreshResult(check CheckSpec, result Result, now time.Time) Result {
 	age := now.Sub(result.ObservedAt)
 	if result.ObservedAt.IsZero() {
-		result.Availability, result.Outcome, result.Reason = AvailabilityMissing, OutcomeUnknown, "observation has no timestamp"
+		result.Availability = AvailabilityMissing
+		result.Outcome = OutcomeUnknown
+		result.Reason = "observation has no timestamp"
 	} else if age < 0 || check.MaxAgeSeconds <= 0 || age > time.Duration(
 		check.MaxAgeSeconds,
 	)*time.Second {
-		result.Availability, result.Outcome, result.Reason = AvailabilityStale, OutcomeUnknown, "observation freshness expired"
+		result.Availability = AvailabilityStale
+		result.Outcome = OutcomeUnknown
+		result.Reason = "observation freshness expired"
 	}
 
 	return result
@@ -75,7 +87,7 @@ const (
 	OperationDistribution Operation = "distribution"
 	// OperationCloudflarePool reads provider pool health.
 	OperationCloudflarePool Operation = "cloudflare_pool"
-	// OperationSSHBanner requires the advertised SSH server version, without authentication.
+	// OperationSSHBanner checks the advertised SSH server version.
 	OperationSSHBanner Operation = "ssh_banner"
 )
 
@@ -95,7 +107,7 @@ const (
 	DimensionProviderEgress Dimension = "provider_egress"
 	// DimensionPingPath checks an ICMP source and selected kernel route.
 	DimensionPingPath Dimension = "ping_path"
-	// DimensionPublicIP checks the externally reported address independently of balancing.
+	// DimensionPublicIP checks the externally reported address.
 	DimensionPublicIP Dimension = "public_ip"
 )
 
@@ -123,7 +135,7 @@ const (
 type PublicIPPolicy string
 
 const (
-	// PublicIPFamilyOnly accepts the reported family without provider-prefix attribution.
+	// PublicIPFamilyOnly accepts the reported family without attribution.
 	PublicIPFamilyOnly PublicIPPolicy = "family_only"
 	// PublicIPCurrentAssignment requires a current valid provider assignment.
 	PublicIPCurrentAssignment PublicIPPolicy = "current_assignment"
@@ -253,7 +265,7 @@ type Result struct {
 	CloudflarePool        *PoolHealth          `json:"cloudflare_pool,omitempty"`
 }
 
-// ProviderIngress separates current selection policy from the verified capture mapping.
+// ProviderIngress separates selection policy from verified capture mapping.
 type ProviderIngress struct {
 	ConnectionID   string    `json:"connection_id"`
 	Family         Family    `json:"family"`
@@ -266,7 +278,7 @@ type ProviderIngress struct {
 	ObservedAt     time.Time `json:"observed_at"`
 }
 
-// DistributionPlan requires current provider policy and explicit downstream probes.
+// DistributionPlan requires provider policy and explicit downstream probes.
 type DistributionPlan struct {
 	HashMode          string                   `json:"hash_mode"`
 	ActiveTier        uint8                    `json:"active_tier"`
@@ -307,7 +319,7 @@ type TCPIngress struct {
 	ConnectionID    string     `json:"connection_id"`
 }
 
-// CaptureReady records the verified kernel mapping and successful socket binding before probes.
+// CaptureReady records the kernel mapping and socket binding before probes.
 type CaptureReady struct {
 	ConnectionID    string             `json:"connection_id"`
 	Interface       string             `json:"interface"`
@@ -327,7 +339,7 @@ type CaptureStatistics struct {
 	FreezeQueueCount uint32 `json:"freeze_queue_count"`
 }
 
-// ProviderShare reports configured weights and actual request counts without a statistical guarantee.
+// ProviderShare reports configured weights and actual request counts.
 type ProviderShare struct {
 	Provider ProviderIngress `json:"provider"`
 	Samples  int             `json:"samples"`

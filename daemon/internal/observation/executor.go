@@ -1,4 +1,5 @@
-// Package observation executes configured health checks and separates missing evidence from target failures.
+// Package observation executes configured health checks and separates
+// missing evidence from target failures.
 package observation
 
 import (
@@ -22,9 +23,31 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-var errProbeObserverMustBeLocal = errors.New("probe observer must be local")
+const sshBannerBufferSize = 256
 
-// PublicAssignment projects the current provider assignment and its acquisition lifetime.
+var (
+	errProbeObserverMustBeLocal = errors.New("probe observer must be local")
+	errCheckIdentityRequired    = errors.New("check ID, target and observer machine ID are required")
+	errCheckTimeoutsInvalid     = errors.New("positive timeout and maximum age are required")
+	errCheckFamilyInvalid       = errors.New("IPv4 or IPv6 family is required")
+	errCheckSourceFamily        = errors.New("source address does not match check family")
+	errUnsupportedDimension     = errors.New("unsupported observation dimension")
+	errDNSServerFamily          = errors.New("DNS server address and port must match check family")
+	errDNSExpectedRequired      = errors.New("expected DNS addresses are required")
+	errPingTargetFamily         = errors.New("ping target must match check family")
+	errSSHTargetInvalid         = errors.New("invalid SSH target address and port")
+	errSSHVersionPrefix         = errors.New("expected SSH server version must begin with SSH-2.0-")
+	errCloudflarePoolRequired   = errors.New("cloudflare pool ID and expected origins are required")
+	errUnsupportedOperation     = errors.New("unsupported observation operation")
+	errPublicIPPolicyRequired   = errors.New("public address expectation policy is required")
+	errPublicIPConnectionReq    = errors.New("current assignment public address policy requires a connection")
+	errHTTPTargetInvalid        = errors.New("HTTP target must be an HTTP or HTTPS URL without credentials")
+	errHTTPMethodInvalid        = errors.New("HTTP method must be GET or HEAD")
+	errHTTPStatusRequired       = errors.New("positive HTTP status expectations are required")
+	errHTTPStatusInvalid        = errors.New("invalid expected HTTP status")
+)
+
+// PublicAssignment projects a provider assignment and its lifetime.
 type PublicAssignment struct {
 	Value      netip.Prefix `json:"value"`
 	Source     string       `json:"source"`
@@ -33,7 +56,7 @@ type PublicAssignment struct {
 	Valid      bool         `json:"valid"`
 }
 
-// PathIdentity maps a measured route to current configured provider and router identities.
+// PathIdentity maps a measured route to configured provider identities.
 type PathIdentity struct {
 	Interface    string             `json:"interface,omitempty"`
 	ConnectionID string             `json:"connection_id,omitempty"`
@@ -76,19 +99,19 @@ func NewExecutor(cfg RuntimeConfig, log *slog.Logger) *Executor {
 // Validate rejects incomplete probe expectations and observer identities.
 func Validate(spec CheckSpec) error {
 	if spec.ID == "" || spec.Target == "" || spec.Observer.MachineID == "" {
-		return errors.New("check ID, target and observer machine ID are required")
+		return errCheckIdentityRequired
 	}
 
 	if spec.TimeoutSeconds <= 0 || spec.MaxAgeSeconds <= 0 {
-		return errors.New("positive timeout and maximum age are required")
+		return errCheckTimeoutsInvalid
 	}
 
 	if spec.Family != FamilyIPv4 && spec.Family != FamilyIPv6 {
-		return errors.New("IPv4 or IPv6 family is required")
+		return errCheckFamilyInvalid
 	}
 
 	if spec.Source.IsValid() && spec.Source.Is4() != (spec.Family == FamilyIPv4) {
-		return errors.New("source address does not match check family")
+		return errCheckSourceFamily
 	}
 
 	switch spec.Observer.Kind {
@@ -106,7 +129,7 @@ func Validate(spec CheckSpec) error {
 		DimensionPingPath,
 		DimensionPublicIP:
 	default:
-		return errors.New("unsupported observation dimension")
+		return errUnsupportedDimension
 	}
 
 	return validateOperation(spec)
@@ -121,31 +144,31 @@ func validateOperation(spec CheckSpec) error {
 	case OperationDNS:
 		server, err := netip.ParseAddrPort(spec.DNSServer)
 		if err != nil || server.Addr().Is4() != (spec.Family == FamilyIPv4) || server.Port() == 0 {
-			return errors.New("DNS server address and port must match check family")
+			return errDNSServerFamily
 		}
 
 		if len(spec.DNSExpectedAddresses) == 0 {
-			return errors.New("expected DNS addresses are required")
+			return errDNSExpectedRequired
 		}
 	case OperationPing:
 		address, err := netip.ParseAddr(spec.Target)
 		if err != nil || address.Is4() != (spec.Family == FamilyIPv4) {
-			return errors.New("ping target must match check family")
+			return errPingTargetFamily
 		}
 	case OperationSSHBanner:
 		if _, _, err := net.SplitHostPort(spec.Target); err != nil {
-			return errors.New("invalid SSH target address and port")
+			return errSSHTargetInvalid
 		}
 
 		if !strings.HasPrefix(spec.ExpectedSSHVersion, "SSH-2.0-") {
-			return errors.New("expected SSH server version must begin with SSH-2.0-")
+			return errSSHVersionPrefix
 		}
 	case OperationCloudflarePool:
 		if spec.CloudflarePoolID == "" || len(spec.CloudflareExpectedOrigins) == 0 {
-			return errors.New("cloudflare pool ID and expected origins are required")
+			return errCloudflarePoolRequired
 		}
 	default:
-		return errors.New("unsupported observation operation")
+		return errUnsupportedOperation
 	}
 
 	return nil
@@ -155,39 +178,49 @@ func validateHTTP(spec CheckSpec) error {
 	if spec.Operation == OperationPublicIP {
 		if spec.PublicIPPolicy != PublicIPFamilyOnly &&
 			spec.PublicIPPolicy != PublicIPCurrentAssignment {
-			return errors.New("public address expectation policy is required")
+			return errPublicIPPolicyRequired
 		}
 
 		if spec.PublicIPPolicy == PublicIPCurrentAssignment && spec.ConnectionID == "" {
-			return errors.New("current assignment public address policy requires a connection")
+			return errPublicIPConnectionReq
 		}
 	}
 
 	target, err := url.Parse(spec.Target)
 	if err != nil || target.Host == "" || target.User != nil ||
 		(target.Scheme != "http" && target.Scheme != "https") {
-		return errors.New("HTTP target must be an HTTP or HTTPS URL without credentials")
+		return errHTTPTargetInvalid
 	}
 
 	if spec.HTTPMethod != "" && spec.HTTPMethod != http.MethodGet &&
 		spec.HTTPMethod != http.MethodHead {
-		return errors.New("HTTP method must be GET or HEAD")
+		return errHTTPMethodInvalid
 	}
 
 	if len(spec.ExpectedHTTPStatus) == 0 {
-		return errors.New("positive HTTP status expectations are required")
+		return errHTTPStatusRequired
 	}
 
 	for _, status := range spec.ExpectedHTTPStatus {
 		if status < 100 || status > 599 {
-			return errors.New("invalid expected HTTP status")
+			return errHTTPStatusInvalid
 		}
 	}
 
 	return nil
 }
 
-// Run executes the configured probe and verifies its observer and required path.
+// Run executes the configured probe and verifies its observer and required
+// path against spec.
+//
+// Continuous workers and acceptance commands call Run with a bounded context
+// and a validated CheckSpec. It returns AvailabilityError when validation or
+// local identity checks fail, AvailabilityMissing when path proof is absent,
+// and AvailabilityComplete with OutcomePass or OutcomeFail once the probe
+// finishes.
+//
+// For example, an ICMP ping check on enatt0 targeting 192.0.2.10 returns
+// AvailabilityComplete with OutcomeFail when the probe times out.
 func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	var result Result
 	result.CheckID, result.Dimension, result.Operation = spec.ID, spec.Dimension, spec.Operation
@@ -196,6 +229,7 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	result.Availability, result.Outcome = AvailabilityError, OutcomeUnknown
 	if err := Validate(spec); err != nil {
 		result.Reason = err.Error()
+
 		return result
 	}
 
@@ -461,7 +495,7 @@ func (executor *Executor) sshBanner(ctx context.Context, spec CheckSpec, result 
 		return result
 	}
 
-	reader := bufio.NewReaderSize(connection, 256)
+	reader := bufio.NewReaderSize(connection, sshBannerBufferSize)
 
 	for range 32 {
 		line, readErr := reader.ReadSlice('\n')

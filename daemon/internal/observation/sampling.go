@@ -11,7 +11,8 @@ type DistributionPlan = contract.DistributionPlan
 // DistributionCalibration records eligible providers before sample acceptance.
 type DistributionCalibration = contract.DistributionCalibration
 
-// CalibratedProvider records a provider's expected share under the current policy.
+// CalibratedProvider records a provider's expected share under current
+// policy.
 type CalibratedProvider = contract.CalibratedProvider
 
 // TCPIngress records the packet tuple and kernel capture timestamp.

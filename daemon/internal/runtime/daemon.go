@@ -24,7 +24,6 @@ import (
 
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/api"
-	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -55,9 +54,9 @@ import (
 )
 
 const (
-	daemonWANRole                 = "wan"
+	daemonWANRole                  = "wan"
 	defaultDaemonReconcileInterval = 60 * time.Second
-	configFlagDescription         = "Read TOML from this path. The default is " +
+	configFlagDescription          = "Read TOML from this path. The default is " +
 		"MWAN_CONFIG or /etc/mwan/config.toml. The first --config value takes precedence."
 )
 
@@ -225,7 +224,13 @@ func runDaemonPath(
 }
 
 // RunDaemon starts the unified gateway daemon for a loaded configuration.
-// When reloadSignals is nil, RunDaemon subscribes to SIGHUP before initialization.
+//
+// The run subcommand and integration tests call RunDaemon after loading the
+// TOML config. When reloadSignals is nil, RunDaemon subscribes to SIGHUP
+// before initialization so reload requests are not missed during startup.
+//
+// For example, running mwan-daemon run --role wan loads /etc/mwan/network.json,
+// applies the baseline nftables ruleset, and serves the gRPC API until SIGTERM.
 func RunDaemon(
 	parent context.Context,
 	cfg *config.Config,
@@ -317,29 +322,11 @@ func RunDaemon(
 		return err
 	}
 
-	var bgpSpeaker *bgp.Speaker
-	if cfg.BGP.Enabled {
-		bgpSpeaker, err = api.NewBGPSpeaker(ctx, cfg, logger, flags.NetworkPath, flags.SchemaDir)
-		if err != nil {
-			return fmt.Errorf("start BGP speaker: %w", err)
-		}
-		defer func() {
-			if bgpSpeaker == nil {
-				return
-			}
-			if !cfg.BGP.GracefulRestart.Enabled {
-				if withdrawErr := bgpSpeaker.WithdrawDefault(); withdrawErr != nil {
-					logger.Error("withdraw BGP defaults on shutdown failed", "err", withdrawErr)
-				}
-			}
-			bgpSpeaker.Stop()
-		}()
+	bgpCtrl, stopBGP, err := startOptionalBGP(ctx, cfg, logger, flags)
+	if err != nil {
+		return err
 	}
-
-	var bgpCtrl api.BGPController
-	if bgpSpeaker != nil {
-		bgpCtrl = bgpSpeaker
-	}
+	defer stopBGP()
 
 	apiServer = api.NewServer(logger, api.Dependencies{
 		BGP:                bgpCtrl,
@@ -379,6 +366,41 @@ func RunDaemon(
 	)
 }
 
+func startOptionalBGP(
+	ctx context.Context,
+	cfg *config.Config,
+	logger *slog.Logger,
+	flags RunOptions,
+) (api.BGPController, func(), error) {
+	if !cfg.BGP.Enabled {
+		return nil, func() {}, nil
+	}
+
+	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, logger, flags.NetworkPath, flags.SchemaDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("start BGP speaker: %w", err)
+	}
+
+	stop := func() {
+		if !cfg.BGP.GracefulRestart.Enabled {
+			if withdrawErr := bgpSpeaker.WithdrawDefault(); withdrawErr != nil {
+				logger.ErrorContext(
+					ctx,
+					"withdraw BGP defaults on shutdown failed",
+					"err",
+					withdrawErr,
+				)
+			}
+		}
+
+		if stopErr := bgpSpeaker.Stop(); stopErr != nil {
+			logger.ErrorContext(ctx, "stop BGP speaker failed", "err", stopErr)
+		}
+	}
+
+	return bgpSpeaker, stop, nil
+}
+
 func newOVSRulesReader(
 	store *networkload.Store,
 ) func(context.Context) (bool, string, []ovsreport.Rule, error) {
@@ -395,7 +417,7 @@ func newOVSRulesReader(
 		settings := *current.OVS
 		ctlPath, err := ovs.ControlSocketPath(ctx, settings)
 		if err != nil {
-			return true, settings.Bridge, nil, err
+			return true, settings.Bridge, nil, fmt.Errorf("OVS control socket path: %w", err)
 		}
 
 		timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
@@ -406,8 +428,11 @@ func newOVSRulesReader(
 		readCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		rules, err := ovsreport.Read(readCtx, ctlPath, settings)
+		if err != nil {
+			return true, settings.Bridge, nil, fmt.Errorf("read OVS rules: %w", err)
+		}
 
-		return true, settings.Bridge, rules, err
+		return true, settings.Bridge, rules, nil
 	}
 }
 
@@ -565,7 +590,7 @@ func prepareController(
 
 	rejections, err := boot.WriteInterfaceConfig(ctx, logger, loaded)
 	if err != nil {
-		return nil, controller.Config{}, nil, err
+		return nil, controller.Config{}, nil, fmt.Errorf("write interface config: %w", err)
 	}
 
 	return ctrl, dcfg, rejections, nil

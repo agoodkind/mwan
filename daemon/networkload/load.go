@@ -15,7 +15,7 @@ import (
 	"goodkind.io/mwan/daemon/yangschema"
 )
 
-// JSONError wraps errors from [networkjson.Canonicalize] for [errors.As] matching.
+// JSONError wraps errors from [networkjson.Canonicalize] for [errors.As].
 type JSONError struct {
 	err error
 }
@@ -98,6 +98,7 @@ func Load(path string, schemaDir string) (*networkjson.Config, error) {
 	schema, err := yangschema.LoadSchema(schemaDir)
 	if err != nil {
 		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
+
 		return nil, fmt.Errorf("load schema from %s: %w", schemaDir, err)
 	}
 	defer schema.Close()
@@ -110,21 +111,21 @@ func Load(path string, schemaDir string) (*networkjson.Config, error) {
 }
 
 func loadFailed(path string, err error) error {
-	var rejected *SchemaError
-	if errors.As(err, &rejected) {
+	if rejected, ok := errors.AsType[*SchemaError](err); ok {
 		slog.Error("networkjson: schema validation failed", "err", rejected.Unwrap(), "path", path)
+
 		return fmt.Errorf("validate %s: %w", path, rejected.Unwrap())
 	}
 
-	var malformed *JSONError
-	if errors.As(err, &malformed) {
+	if malformed, ok := errors.AsType[*JSONError](err); ok {
 		slog.Error("networkjson: decode failed", "err", malformed.Unwrap(), "path", path)
+
 		return fmt.Errorf("decode %s: %w", path, malformed.Unwrap())
 	}
 
-	var syntax *networkjson.SyntaxError
-	if errors.As(err, &syntax) {
+	if syntax, ok := errors.AsType[*networkjson.SyntaxError](err); ok {
 		slog.Error("networkjson: decode failed", "err", syntax.Unwrap(), "path", path)
+
 		return fmt.Errorf("decode %s: %w", path, syntax.Unwrap())
 	}
 
@@ -136,8 +137,14 @@ func loadFailed(path string, err error) error {
 	return fmt.Errorf("%s: %w", path, err)
 }
 
-// ApplyFrom loads the network configuration at path, validates it against the
-// models in schemaDir, and updates cfg only after loading succeeds.
+// ApplyFrom loads and validates path and updates cfg only on success.
+//
+// Daemon startup and reload callers invoke ApplyFrom with the configured
+// network document path and YANG schema directory. It leaves cfg unchanged
+// if reading, schema validation, or semantic decoding fails.
+//
+// For example, when /etc/mwan/network.json fails YANG validation during
+// SIGHUP reload, the daemon keeps forwarding with its prior configuration.
 func ApplyFrom(cfg *config.Config, path string, schemaDir string) error {
 	loaded, err := Load(path, schemaDir)
 	if err != nil {

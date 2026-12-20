@@ -101,7 +101,14 @@ func CompileBaseline(config BaselineConfig) (Ruleset, error) {
 	}), nil
 }
 
-// Ruleset uses only host firewall rules on an OVS gateway.
+// Ruleset returns the compiled nftables chains and sets for config.
+//
+// Callers use this method when config may represent either an OVS host
+// baseline or a full Linux forwarding gateway. When HostBaseline is set, it
+// delegates to CompileBaseline; otherwise it delegates to Compile.
+//
+// For example, on a BlueField-2 gateway running Open vSwitch, HostBaseline
+// is non-nil so Ruleset emits only host input rules allowing SSH and BGP.
 func (config Config) Ruleset() (Ruleset, error) {
 	if config.HostBaseline != nil {
 		return CompileBaseline(*config.HostBaseline)

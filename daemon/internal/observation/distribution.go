@@ -10,8 +10,34 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-var errDistributionRequiresLocalObservation = errors.New(
-	"distribution coordinator must use local gateway observation",
+const captureFramesPerSample = 16
+
+var (
+	errDistributionRequiresLocalObservation = errors.New(
+		"distribution coordinator must use local gateway observation",
+	)
+	errDistributionIncomplete = errors.New(
+		"distribution requires providers, probes and positive sample requirements",
+	)
+	errDistributionHashMode = errors.New("unsupported configured distribution hash mode")
+	errDistributionProvider = errors.New(
+		"distribution provider requires unique identity, family, kernel mapping, " +
+			"canonical MAC and positive weight",
+	)
+	errDistributionTransit = errors.New(
+		"distribution transit requires verified bridge, gateway port and MAC",
+	)
+	errDistributionRequest = errors.New(
+		"distribution requires downstream HTTP over an explicit primary gateway " +
+			"without provider binding",
+	)
+	errDistributionMappingStale = errors.New("distribution capture mapping is stale")
+	errDistributionReplyInvalid = errors.New(
+		"distribution request lacks an expected application reply or required path",
+	)
+	errDistributionIngressTuple = errors.New(
+		"distribution request has ambiguous, rewritten or unobserved ingress tuple",
+	)
 )
 
 func validateDistribution(spec CheckSpec) error {
@@ -19,9 +45,7 @@ func validateDistribution(spec CheckSpec) error {
 	if plan == nil || spec.DistributionSamples <= 0 || len(plan.Providers) == 0 ||
 		len(plan.Requests) == 0 ||
 		len(plan.Transit) == 0 {
-		return errors.New(
-			"distribution requires providers, probes and positive sample requirements",
-		)
+		return errDistributionIncomplete
 	}
 
 	if spec.Observer.Kind != EndpointLocal {
@@ -30,16 +54,14 @@ func validateDistribution(spec CheckSpec) error {
 
 	if plan.HashMode != "random" && plan.HashMode != "source" &&
 		plan.HashMode != "source-destination" {
-		return errors.New("unsupported configured distribution hash mode")
+		return errDistributionHashMode
 	}
 
 	identities := make(map[string]bool, len(plan.Providers))
 	for _, provider := range plan.Providers {
 		if !captureMappingValid(provider, spec.Family) || identities[provider.ConnectionID] ||
 			provider.Weight <= 0 {
-			return errors.New(
-				"distribution provider requires unique identity, family, kernel mapping, canonical MAC and positive weight",
-			)
+			return errDistributionProvider
 		}
 
 		identities[provider.ConnectionID] = true
@@ -53,7 +75,7 @@ func validateDistribution(spec CheckSpec) error {
 
 	for _, transit := range plan.Transit {
 		if !captureMappingValid(transit, spec.Family) {
-			return errors.New("distribution transit requires verified bridge, gateway port and MAC")
+			return errDistributionTransit
 		}
 	}
 
@@ -77,9 +99,7 @@ func validateDistributionRequest(request CheckSpec, family Family) error {
 		!request.ExpectedNextHop.IsValid() ||
 		!request.Source.IsValid() ||
 		request.ConnectionID != "" {
-		return errors.New(
-			"distribution requires downstream HTTP over an explicit primary gateway without provider binding",
-		)
+		return errDistributionRequest
 	}
 
 	return Validate(request)
@@ -89,17 +109,23 @@ func (executor *Executor) distribution(
 	ctx context.Context,
 	spec CheckSpec,
 	initial Result,
-) (result Result) {
-	result = initial
+) Result {
+	result := initial
 	plan := spec.DistributionPlan
 	if !distributionCalibrated(spec) {
-		result.Availability, result.Reason = AvailabilityMissing, "distribution lacks calibration for the exact sample count, hash policy and eligible provider tiers and weights"
+		result.Availability = AvailabilityMissing
+		result.Reason = "distribution lacks calibration for the exact sample count, " +
+			"hash policy and eligible provider tiers and weights"
+
 		return result
 	}
 
 	providers, current := executor.distributionProviders(spec)
 	if !current {
-		result.Availability, result.Reason = AvailabilityStale, "distribution provider policy is absent, stale or inconsistent with current state"
+		result.Availability = AvailabilityStale
+		result.Reason = "distribution provider policy is absent, stale or inconsistent " +
+			"with current state"
+
 		return result
 	}
 
@@ -117,10 +143,23 @@ func (executor *Executor) distribution(
 	}
 
 	if eligible == 0 {
-		result.Availability, result.Reason = AvailabilityMissing, "distribution has no current eligible providers"
+		result.Availability = AvailabilityMissing
+		result.Reason = "distribution has no current eligible providers"
+
 		return result
 	}
 
+	return executor.runDistributionCaptures(ctx, spec, providers, eligible, result)
+}
+
+func (executor *Executor) runDistributionCaptures(
+	ctx context.Context,
+	spec CheckSpec,
+	providers []ProviderIngress,
+	eligible int,
+	result Result,
+) Result {
+	plan := spec.DistributionPlan
 	notify := make(chan struct{}, 1)
 	var captures []*ingressCapture
 	var transitCaptures []*ingressCapture
@@ -137,6 +176,7 @@ func (executor *Executor) distribution(
 	)
 	if captureError != nil {
 		result.Reason = captureError.Error()
+
 		return result
 	}
 
@@ -148,6 +188,7 @@ func (executor *Executor) distribution(
 	)
 	if captureError != nil {
 		result.Reason = captureError.Error()
+
 		return result
 	}
 
@@ -160,6 +201,7 @@ func (executor *Executor) distribution(
 		&result,
 	); err != nil {
 		result.Availability, result.Reason = AvailabilityMissing, err.Error()
+
 		return result
 	}
 
@@ -171,9 +213,20 @@ func (executor *Executor) distribution(
 
 	if captureError != nil {
 		result.Reason = captureError.Error()
+
 		return result
 	}
 
+	return tallyDistributionSamples(plan, captures, transitCaptures, eligible, result)
+}
+
+func tallyDistributionSamples(
+	plan *DistributionPlan,
+	captures []*ingressCapture,
+	transitCaptures []*ingressCapture,
+	eligible int,
+	result Result,
+) Result {
 	for index := range result.Distribution {
 		sample := &result.Distribution[index]
 		frame, transit, matched := capturedIngress(
@@ -184,7 +237,9 @@ func (executor *Executor) distribution(
 			sample.Path,
 		)
 		if !matched {
-			result.Availability, result.Reason = AvailabilityMissing, "completed capture contains ambiguous or unmatched provider ingress"
+			result.Availability = AvailabilityMissing
+			result.Reason = "completed capture contains ambiguous or unmatched provider ingress"
+
 			return result
 		}
 
@@ -198,17 +253,23 @@ func (executor *Executor) distribution(
 	}
 
 	if !distributionDiverse(plan.HashMode, result.Distribution, eligible) {
-		result.Availability, result.Reason = AvailabilityMissing, "distribution samples lack the source or destination diversity required by the configured hash mode"
+		result.Availability = AvailabilityMissing
+		result.Reason = "distribution samples lack the source or destination diversity " +
+			"required by the configured hash mode"
+
 		return result
 	}
 
 	result.Availability, result.Outcome = AvailabilityComplete, OutcomeFail
 	if !distributionSharesPassed(plan, result.DistributionProviders) {
-		result.Reason = "observed distribution violates calibrated provider shares or selects an ineligible provider"
+		result.Reason = "observed distribution violates calibrated provider shares or " +
+			"selects an ineligible provider"
+
 		return result
 	}
 
-	result.Outcome, result.Reason = OutcomePass, "actual ingress samples satisfy calibrated provider shares"
+	result.Outcome = OutcomePass
+	result.Reason = "actual ingress samples satisfy calibrated provider shares"
 
 	return result
 }
@@ -235,13 +296,13 @@ func (executor *Executor) openDistributionCaptures(
 			executor.config.Clock.Now(),
 			spec.MaxAgeSeconds,
 		) {
-			return captures, readiness, errors.New("distribution capture mapping is stale")
+			return captures, readiness, errDistributionMappingStale
 		}
 
 		capture, err := executor.openIngressCapture(
 			ctx,
 			mapping,
-			spec.DistributionSamples*16,
+			spec.DistributionSamples*captureFramesPerSample,
 			notify,
 		)
 		if err != nil {
@@ -274,9 +335,7 @@ func (executor *Executor) distributionRequests(
 		sample.Reason = reply.Reason
 		result.Distribution = append(result.Distribution, sample)
 		if !RequiredPassed(request, reply, executor.config.Clock.Now()) {
-			return errors.New(
-				"distribution request lacks an expected application reply or required path",
-			)
+			return errDistributionReplyInvalid
 		}
 
 		frame, transit, matched := awaitIngress(
@@ -289,9 +348,7 @@ func (executor *Executor) distributionRequests(
 			reply.Path,
 		)
 		if !matched {
-			return errors.New(
-				"distribution request has ambiguous, rewritten or unobserved ingress tuple",
-			)
+			return errDistributionIngressTuple
 		}
 
 		sample.Ingress, sample.Transit, sample.ConnectionID = frame, transit, frame.ConnectionID
@@ -663,9 +720,18 @@ func requiredProviderReady(
 
 func requiredDistributionSample(request CheckSpec, sample DistributionSample, now time.Time) bool {
 	var reply Result
-	reply.CheckID, reply.Dimension, reply.Operation, reply.Target, reply.Family = sample.CheckID, request.Dimension, OperationHTTP, request.Target, request.Family
-	reply.Observer, reply.ObservedAt, reply.Availability, reply.Outcome = sample.Observer, sample.At, sample.Availability, sample.Outcome
-	reply.Path, reply.HTTPStatus, reply.ResponseBody = sample.Path, sample.HTTPStatus, sample.ResponseBody
+	reply.CheckID = sample.CheckID
+	reply.Dimension = request.Dimension
+	reply.Operation = OperationHTTP
+	reply.Target = request.Target
+	reply.Family = request.Family
+	reply.Observer = sample.Observer
+	reply.ObservedAt = sample.At
+	reply.Availability = sample.Availability
+	reply.Outcome = sample.Outcome
+	reply.Path = sample.Path
+	reply.HTTPStatus = sample.HTTPStatus
+	reply.ResponseBody = sample.ResponseBody
 
 	return RequiredPassed(request, reply, now) && !sample.StartedAt.IsZero() &&
 		!sample.StartedAt.After(sample.At) &&

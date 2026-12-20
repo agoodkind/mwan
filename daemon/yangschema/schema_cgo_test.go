@@ -393,6 +393,7 @@ func TestValidateConfigJSONAlwaysReturnsTheMessage(t *testing.T) {
 			loaded, err := yangschema.LoadSchema(dir)
 			if err != nil {
 				failures <- "load schema: " + err.Error()
+
 				return
 			}
 			defer loaded.Close()

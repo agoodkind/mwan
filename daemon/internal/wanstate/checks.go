@@ -8,7 +8,8 @@ import (
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
 
-// CheckTransition retains the failed or recovered observation in bounded history.
+// CheckTransition retains a failed or recovered observation in bounded
+// history.
 type CheckTransition struct {
 	ID       string
 	Previous string
@@ -23,11 +24,19 @@ type CheckState struct {
 	Recent          []CheckTransition
 }
 
-// ConfigureCheck initializes unknown evidence before the first execution completes.
+// ConfigureCheck initializes an unknown check result before the first probe
+// completes.
+//
+// Observation setup calls ConfigureCheck once per configured check spec so
+// Snapshot reports missing evidence until RecordCheck writes an outcome.
+//
+// For example, registering HTTP check "egress-v4" with a 30-second interval
+// records AvailabilityMissing and OutcomeUnknown until the first probe ends.
 func (s *Store) ConfigureCheck(spec contract.CheckSpec, intervalSeconds int) error {
 	copied, err := contract.CloneCheck(spec)
 	if err != nil {
 		slog.Error("observation definition could not be copied", "check_id", spec.ID, "err", err)
+
 		return fmt.Errorf("copy configured observation: %w", err)
 	}
 
@@ -53,17 +62,20 @@ func (s *Store) ConfigureCheck(spec contract.CheckSpec, intervalSeconds int) err
 	return nil
 }
 
-// RecordCheck retains completed replies while recording freshness transitions separately.
+// RecordCheck retains completed replies while recording freshness transitions
+// separately.
 func (s *Store) RecordCheck(spec contract.CheckSpec, result contract.Result) error {
 	check, err := contract.CloneCheck(spec)
 	if err != nil {
 		slog.Error("observation definition could not be copied", "check_id", spec.ID, "err", err)
+
 		return fmt.Errorf("copy check definition: %w", err)
 	}
 
 	copied, err := contract.CloneResult(result)
 	if err != nil {
 		slog.Error("observation result could not be copied", "check_id", spec.ID, "err", err)
+
 		return fmt.Errorf("copy check result: %w", err)
 	}
 

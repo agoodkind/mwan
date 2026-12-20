@@ -23,6 +23,7 @@ func (s *DefaultSource) prefixFromKernelRoutes(
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
 		log.WarnContext(ctx, "pd: netlink LinkByName failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("LinkByName(%s): %w", iface, err)
 	}
 

@@ -39,11 +39,18 @@ const (
 // ExitCodeError carries a requested nonzero process exit status through Cobra.
 type ExitCodeError int
 
+// Error formats the nonzero exit status for Cobra error reporting.
 func (code ExitCodeError) Error() string {
 	return fmt.Sprintf("command exited with status %d", int(code))
 }
 
 // Result converts an exit status into nil or an ExitCodeError.
+//
+// Subcommand RunE handlers wrap integer helper return values with Result so
+// Cobra exits with the helper's status without printing usage text.
+//
+// For example, when check-network finds an invalid prefix in network.json,
+// Result wraps exit status 1 so mwan-daemon exits 1 cleanly.
 func Result(code int) error {
 	if code == 0 {
 		return nil
@@ -53,9 +60,9 @@ func Result(code int) error {
 }
 
 var (
-	errEmptyArgument              = errors.New("must not be empty")
-	errEmptyConnectionID          = errors.New("connection ID is empty")
-	errInvalidPreviousOwner       = errors.New("previous owner must be networkd or mwan")
+	errEmptyArgument               = errors.New("must not be empty")
+	errEmptyConnectionID           = errors.New("connection ID is empty")
+	errInvalidPreviousOwner        = errors.New("previous owner must be networkd or mwan")
 	errRepositoryAndModelsTogether = errors.New(
 		"--repository and --models-dir must be supplied together",
 	)
@@ -67,8 +74,8 @@ type SelftestOptions struct {
 	ModelsDir  string
 }
 
-// SelftestSurface injects the runtime package's datastore publication and live
-// provider wiring into wanconfig-selftest without introducing a package cycle.
+// SelftestSurface injects runtime datastore publication and live provider
+// wiring into wanconfig-selftest without introducing a package cycle.
 type SelftestSurface struct {
 	PublishedModules           []string
 	NewReplacer                func(pub yangpub.Publisher) wanconfig.Publisher
@@ -120,6 +127,8 @@ func requiredArguments(count int) cobra.PositionalArgs {
 
 		for index, argument := range arguments {
 			if argument == "" {
+				slog.Warn("invalid command argument", "index", index+1, "err", errEmptyArgument)
+
 				return fmt.Errorf("argument %d %w", index+1, errEmptyArgument)
 			}
 		}

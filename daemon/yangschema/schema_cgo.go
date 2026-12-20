@@ -25,6 +25,14 @@ import (
 // rejected rather than handed back to libyang as a freed context.
 var ErrSchemaClosed = errors.New("yangschema: schema is closed")
 
+var (
+	errContextCreate  = errors.New("yangschema: ly_ctx_new failed")
+	errModuleNoName   = errors.New("yangschema: module file has no name before its revision")
+	errModuleLoad     = errors.New("yangschema: load module failed")
+	errValidateFailed = errors.New("yangschema: validation failed")
+	errObsoleteNode   = errors.New("yangschema: obsolete schema node instantiated in data")
+)
+
 // libyang rejects undefined nodes and state nodes.
 // libyang validates only modules with data in the document.
 const (
@@ -62,7 +70,7 @@ func newContext(schemaDir string) (*C.struct_ly_ctx, error) {
 	var ctx *C.struct_ly_ctx
 	newErr := C.ly_ctx_new(cSearchDir, C.uint16_t(C.LY_CTX_NO_YANGLIBRARY), &ctx)
 	if lyFailed(newErr) {
-		return nil, fmt.Errorf("yangschema: ly_ctx_new %s: libyang code %d", schemaDir, int(newErr))
+		return nil, fmt.Errorf("%w: %s: libyang code %d", errContextCreate, schemaDir, int(newErr))
 	}
 	for _, module := range schema.Modules() {
 		if err := loadSchemaModule(ctx, module); err != nil {
@@ -92,8 +100,9 @@ func moduleName(file string) (string, error) {
 	base := strings.TrimSuffix(file, filepath.Ext(file))
 	name, _, _ := strings.Cut(base, revisionSeparator)
 	if name == "" {
-		err := fmt.Errorf("yangschema: module file %s has no name before its revision", file)
+		err := fmt.Errorf("%w: %s", errModuleNoName, file)
 		slog.Error("yangschema: module name parse failed", "file", file, "err", err)
+
 		return "", err
 	}
 	return name, nil
@@ -129,13 +138,22 @@ func loadSchemaModule(ctx *C.struct_ly_ctx, module schema.Module) error {
 		cFeatures = (**C.char)(block)
 	}
 	if loaded := C.ly_ctx_load_module(ctx, cName, nil, cFeatures); loaded == nil {
-		return fmt.Errorf("yangschema: load module %s: %s", name, lastSchemaError(ctx))
+		return fmt.Errorf("%w: %s: %s", errModuleLoad, name, lastSchemaError(ctx))
 	}
 	return nil
 }
 
-// ValidateConfigJSON validates data as a configuration instance of the loaded
-// modules and returns the first violation libyang reports.
+// ValidateConfigJSON validates a JSON configuration document against the
+// loaded YANG modules using libyang.
+//
+// networkload.ValidateAndDecode and validation commands invoke this method
+// before decoding configuration structs. It pins the goroutine to one OS
+// thread across parsing and error retrieval because libyang stores error
+// records per thread, and it rejects obsolete schema nodes even when
+// libyang only emits a warning.
+//
+// For example, a network.json containing an obsolete steering leaf fails
+// validation with an error naming the instantiated node path.
 func (s *Schema) ValidateConfigJSON(data []byte) error {
 	if s == nil || s.ctx == nil {
 		return ErrSchemaClosed
@@ -164,7 +182,7 @@ func (s *Schema) ValidateConfigJSON(data []byte) error {
 		defer C.lyd_free_all(tree)
 	}
 	if lyFailed(parseErr) {
-		return fmt.Errorf("yangschema: %s", lastSchemaError(s.ctx))
+		return fmt.Errorf("%w: %s", errValidateFailed, lastSchemaError(s.ctx))
 	}
 	if obsolete := firstObsoleteNode(tree); obsolete != nil {
 		return obsoleteNodeError(obsolete)
@@ -197,9 +215,9 @@ func instantiated(node *C.struct_lyd_node) bool {
 	return node.schema.nodetype&C.LYD_NODE_INNER == 0 || C.lyd_child(node) != nil
 }
 
-// Choices and cases do not appear as data nodes. Obsolete-node validation must
-// also check a node's choice and case ancestors. This check returns the obsolete
-// schema node, or nil if neither the node nor those ancestors are obsolete.
+// Choices and cases do not appear as data nodes. Obsolete-node validation
+// must also check a node's choice and case ancestors. This check returns
+// the obsolete schema node, or nil if neither node nor ancestors match.
 func obsoleteSchemaNode(schemaNode *C.struct_lysc_node) *C.struct_lysc_node {
 	current := schemaNode
 	for current != nil {
@@ -219,7 +237,8 @@ func obsoleteNodeError(node *C.struct_lyd_node) error {
 	defer C.free(unsafe.Pointer(cPath))
 	schemaNode := obsoleteSchemaNode(node.schema)
 	return fmt.Errorf(
-		"yangschema: Obsolete schema node %q instantiated in data. (path %q)",
+		"%w: %q (path %q)",
+		errObsoleteNode,
 		C.GoString(schemaNode.name),
 		C.GoString(cPath),
 	)

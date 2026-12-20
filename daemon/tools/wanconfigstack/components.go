@@ -21,6 +21,7 @@ var (
 
 func (b *builder) aptInstall(ctx context.Context, packages ...string) error {
 	args := append([]string{"install", "-y", "--no-install-recommends"}, packages...)
+
 	return b.run(ctx, cmd(programAptGet, args...).with(aptEnv...))
 }
 
@@ -96,11 +97,11 @@ func (b *builder) apkgBuild(ctx context.Context, comp component, archivePath str
 // package named mwan-wanconfig-NAME. CMAKE_PREFIX_PATH points cmake's
 // pkg-config lookup at the /opt tree so each component finds the packaged
 // ones before it.
-func (b *builder) nfpmBuild(ctx context.Context, c component) error {
-	src := b.srcDir(c)
+func (b *builder) nfpmBuild(ctx context.Context, comp component) error {
+	src := b.srcDir(comp)
 	buildDir := filepath.Join(src, "build")
-	stage := b.stageDir(c)
-	b.log.InfoContext(ctx, "wanconfigstack: cmake stage", "component", c.name, "stage", stage)
+	stage := b.stageDir(comp)
+	b.log.InfoContext(ctx, "wanconfigstack: cmake stage", "component", comp.name, "stage", stage)
 	if err := os.RemoveAll(stage); err != nil {
 		return b.fail(ctx, "clear stage", err, slog.String("stage", stage))
 	}
@@ -116,7 +117,7 @@ func (b *builder) nfpmBuild(ctx context.Context, c component) error {
 			"-DCMAKE_PREFIX_PATH=" + stackPrefix,
 			"-DBUILD_TESTING=OFF",
 		},
-		c.cmakeFlags...,
+		comp.cmakeFlags...,
 	)
 	if err := b.runAll(
 		ctx,
@@ -127,22 +128,22 @@ func (b *builder) nfpmBuild(ctx context.Context, c component) error {
 		return err
 	}
 
-	if c.loaderConf {
+	if comp.loaderConf {
 		if err := b.writeLoaderConf(ctx, stage); err != nil {
 			return err
 		}
 	}
 
-	version, err := b.packageVersion(ctx, c)
+	version, err := b.packageVersion(ctx, comp)
 	if err != nil {
 		return err
 	}
 
-	if err := b.nfpmPackage(ctx, c, version); err != nil {
+	if err := b.nfpmPackage(ctx, comp, version); err != nil {
 		return err
 	}
 
-	return b.installBuilt(ctx, b.pkgDir(c))
+	return b.installBuilt(ctx, b.pkgDir(comp))
 }
 
 // installBuilt installs every package in dir with apt, so Depends resolve

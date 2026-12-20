@@ -156,6 +156,7 @@ type resolver struct {
 
 type familyV4 struct {
 	familyWire
+
 	SourceAddresses []string `json:"goodkind-mwan-steering:source-addresses"`
 	DHCPv4          *dhcpv4  `json:"goodkind-mwan-steering:dhcpv4"`
 }
@@ -168,6 +169,7 @@ type dhcpv4 struct {
 
 type familyV6 struct {
 	familyWire
+
 	AcceptRA             *bool               `json:"goodkind-mwan-steering:accept-ra"`
 	AutoConf             *bool               `json:"goodkind-mwan-steering:autoconf"`
 	AcceptRADefaultRoute *bool               `json:"goodkind-mwan-steering:accept-ra-default-route"`
@@ -382,7 +384,7 @@ func build(doc *document) (*Config, error) {
 			)
 		}
 
-		return nil, errors.New("no interface declares a provider")
+		return nil, errNoProviderDeclared
 	}
 
 	if err := checkProviderSet(loaded); err != nil {
@@ -391,6 +393,29 @@ func build(doc *document) (*Config, error) {
 
 	return finishNetwork(doc, loaded, loaded.WAN)
 }
+
+var (
+	errNoProviderDeclared  = errors.New("no interface declares a provider")
+	errMissingProbeTimeout = errors.New("steering-group/health/probe-timeout is required")
+	errForcedDSCPTaken     = errors.New("is already taken by wan")
+	errRoutingSlotTaken    = errors.New("is already taken by wan")
+	errPrioritySlotTaken   = errors.New("is already taken by wan")
+	errTableIDReserved     = errors.New("table-id is reserved")
+	errWeightTooSmall      = errors.New("steering/weight must be at least 1")
+	errStaticMappingIPv4   = errors.New("static-mapping requires IPv4 addresses")
+	errStaticMappingDup    = errors.New("static-mapping external address is duplicated")
+	errProviderNoName      = errors.New("interface carries a provider with no name")
+	errProviderFieldReq    = errors.New("is required")
+	errV4SourceDerived     = errors.New(
+		"v4-source is derived from the link's static ipv4 address and must not be typed",
+	)
+	errSteeringRequired  = errors.New("steering is required")
+	errSteeringTierReq   = errors.New("steering/tier is required")
+	errSteeringWeightReq = errors.New("steering/weight is required")
+	errSteeringTierRange = errors.New("steering/tier is outside 0 to 255")
+	errHealthEnabledReq  = errors.New("health/enabled is required")
+	errHealthCountReq    = errors.New("health field is required")
+)
 
 func finishNetwork(
 	doc *document,
@@ -429,7 +454,7 @@ func loadKernelSettings(doc *document, loaded *Config) error {
 	}
 
 	if group.Health.ProbeTimeout == nil {
-		return errors.New("steering-group/health/probe-timeout is required")
+		return errMissingProbeTimeout
 	}
 
 	loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
@@ -523,7 +548,7 @@ func compileProviderProjections(
 			continue
 		}
 
-		id := loaded.ConnectionIDs[entry.Name].String()
+		connID := loaded.ConnectionIDs[entry.Name].String()
 
 		routing, probe, err := buildProvider(entry)
 		if err != nil {
@@ -550,21 +575,22 @@ func compileProviderProjections(
 			value := *entry.WAN.ForcedDSCP
 			if owner, taken := dscpOwners[value]; taken {
 				return fmt.Errorf(
-					"wan %s: forced-dscp %d is already taken by wan %s",
-					id,
+					"wan %s: forced-dscp %d %w %s",
+					connID,
 					value,
+					errForcedDSCPTaken,
 					owner,
 				)
 			}
 
-			dscpOwners[value] = id
+			dscpOwners[value] = connID
 		}
 
 		routing.ProviderName = entry.WAN.Name
 
-		loaded.WAN[id] = routing
+		loaded.WAN[connID] = routing
 		if probe != nil {
-			loaded.Health[id] = *probe
+			loaded.Health[connID] = *probe
 		}
 	}
 
@@ -623,10 +649,11 @@ func checkProviderSet(loaded *Config) error {
 			value := slot.value(loaded.WAN[name])
 			if taken, seen := owner[value]; seen {
 				return fmt.Errorf(
-					"wan %s: %s %d is already taken by wan %s",
+					"wan %s: %s %d %w %s",
 					name,
 					slot.leaf,
 					value,
+					errRoutingSlotTaken,
 					taken,
 				)
 			}
@@ -665,10 +692,11 @@ func checkProviderSet(loaded *Config) error {
 			value := priorityLeaf.value(entry)
 			if taken, seen := priorityOwners[value]; seen {
 				return fmt.Errorf(
-					"wan %s: %s %d is already taken by wan %s's %s",
+					"wan %s: %s %d %w %s's %s",
 					name,
 					priorityLeaf.leaf,
 					value,
+					errPrioritySlotTaken,
 					taken.provider,
 					taken.leaf,
 				)
@@ -689,7 +717,13 @@ func checkProviderSet(loaded *Config) error {
 	for _, name := range names {
 		entry := loaded.WAN[name]
 		if owner, isReserved := reserved[entry.TableID]; isReserved {
-			return fmt.Errorf("wan %s: table-id %d is reserved by %s", name, entry.TableID, owner)
+			return fmt.Errorf(
+				"wan %s: %w: %d (%s)",
+				name,
+				errTableIDReserved,
+				entry.TableID,
+				owner,
+			)
 		}
 
 		// The schema already ranges weight at 1..max, so libyang rejects a zero
@@ -699,11 +733,7 @@ func checkProviderSet(loaded *Config) error {
 		// revision that drops or loosens the range must not silently let a
 		// zero-weight provider through it.
 		if entry.Weight < 1 {
-			return fmt.Errorf(
-				"wan %s: steering/weight must be at least 1, got %d",
-				name,
-				entry.Weight,
-			)
+			return fmt.Errorf("wan %s: %w: got %d", name, errWeightTooSmall, entry.Weight)
 		}
 	}
 
@@ -751,16 +781,12 @@ func buildStaticMappings(label string, entries []staticMapping) ([]config.Static
 		}
 
 		if !external.Is4() || !internal.Is4() {
-			return nil, fmt.Errorf("%s: static-mapping requires IPv4 addresses", label)
+			return nil, fmt.Errorf("%s: %w", label, errStaticMappingIPv4)
 		}
 
 		for _, existing := range mappings {
 			if existing.External == external {
-				return nil, fmt.Errorf(
-					"%s: static-mapping external %s is duplicated",
-					label,
-					external,
-				)
+				return nil, fmt.Errorf("%s: %w: %s", label, errStaticMappingDup, external)
 			}
 		}
 
@@ -803,8 +829,9 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 	provider := entry.WAN
 	if provider.Name == "" {
 		return config.DaemonWANEntry{}, nil, fmt.Errorf(
-			"interface %q carries a provider with no name",
+			"interface %q: %w",
 			entry.Name,
+			errProviderNoName,
 		)
 	}
 
@@ -821,15 +848,17 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 	}
 	for _, number := range numbers {
 		if number.value == nil {
-			return config.DaemonWANEntry{}, nil, fmt.Errorf("%s: %s is required", label, number.leaf)
+			return config.DaemonWANEntry{}, nil, fmt.Errorf(
+				"%s: %s %w",
+				label,
+				number.leaf,
+				errProviderFieldReq,
+			)
 		}
 	}
 
 	if provider.V4Source != "" {
-		return config.DaemonWANEntry{}, nil, fmt.Errorf(
-			"%s: v4-source is derived from the link's static ipv4 address and must not be typed",
-			label,
-		)
+		return config.DaemonWANEntry{}, nil, fmt.Errorf("%s: %w", label, errV4SourceDerived)
 	}
 
 	tier, weight, err := buildSteering(label, entry.Steering)
@@ -896,20 +925,20 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 // be given a share of its tier.
 func buildSteering(label string, member *steering) (uint8, int, error) {
 	if member == nil {
-		return 0, 0, fmt.Errorf("%s: steering is required", label)
+		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringRequired)
 	}
 
 	if member.Tier == nil {
-		return 0, 0, fmt.Errorf("%s: steering/tier is required", label)
+		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringTierReq)
 	}
 
 	if member.Weight == nil {
-		return 0, 0, fmt.Errorf("%s: steering/weight is required", label)
+		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringWeightReq)
 	}
 
 	tier := *member.Tier
 	if tier < 0 || tier > int(^uint8(0)) {
-		return 0, 0, fmt.Errorf("%s: steering/tier %d is outside 0 to 255", label, tier)
+		return 0, 0, fmt.Errorf("%s: %w: %d", label, errSteeringTierRange, tier)
 	}
 
 	return uint8(tier), *member.Weight, nil
@@ -925,7 +954,7 @@ func buildSteering(label string, member *steering) (uint8, int, error) {
 // here would make the served tree disagree with the file.
 func buildHealth(label string, probe *health) (*config.DaemonHealthWANSection, error) {
 	if probe.Enabled == nil {
-		return nil, fmt.Errorf("%s: health/enabled is required", label)
+		return nil, fmt.Errorf("%s: %w", label, errHealthEnabledReq)
 	}
 
 	requiredInterfaces, err := buildRequiredInterfaces(label, probe.RequiredInterfaces)
@@ -961,7 +990,7 @@ func buildHealth(label string, probe *health) (*config.DaemonHealthWANSection, e
 	}
 	for _, count := range counts {
 		if count.value == nil {
-			return nil, fmt.Errorf("%s: health/%s is required", label, count.leaf)
+			return nil, fmt.Errorf("%s: %w: %s", label, errHealthCountReq, count.leaf)
 		}
 	}
 

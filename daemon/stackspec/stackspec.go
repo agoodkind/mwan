@@ -25,7 +25,14 @@ type YangModule struct {
 	Features []string
 }
 
-// File uses name@revision.yang to match the stack package filenames.
+// File formats the YANG module filename expected under the stack directory.
+//
+// Installation scripts and verification checks call File to match the
+// revisioned filename layout shipped inside Debian packages, combining
+// Name, "@", Revision, and ".yang".
+//
+// For example, ietf-restconf revision 2017-01-26 maps to filename
+// ietf-restconf@2017-01-26.yang under /opt/mwan-wanconfig.
 func (m YangModule) File() string {
 	return m.Name + yangRevisionSeparator + m.Revision + yangFileSuffix
 }

@@ -1,7 +1,9 @@
-// Package networkd renders configured interface intent as systemd-networkd unit files.
+// Package networkd renders configured interface intent as systemd-networkd
+// unit files.
 package networkd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +19,25 @@ import (
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/atomicfile"
+)
+
+const (
+	unitFileKindsCount  = 3
+	renderedFilesPerSet = 2
+	leafName            = "name"
+)
+
+var (
+	errRenderedNoLink   = errors.New("rendered interface has no link")
+	errVLANHardwareAddr = errors.New(
+		"hardware-address is set on a VLAN, which has no .link file to carry it",
+	)
+	errInvalidFileKind    = errors.New("networkd file kind is not link, network, or netdev")
+	errKeepConfigConflict = errors.New("KeepConfiguration conflicts with NPT static preservation")
+	errRenderedTwice      = errors.New("rendered twice")
+	errVLANParentMissing  = errors.New(
+		"has no rendered .network file to name the VLAN in",
+	)
 )
 
 // Marker opens every file this package writes. Pruning removes a file only
@@ -96,7 +117,7 @@ func render(
 	preserveStatic bool,
 ) (*fileSet, error) {
 	if connection.Link == nil {
-		return nil, fmt.Errorf("%s: rendered interface has no link", connection.Name)
+		return nil, fmt.Errorf("%s: %w", connection.Name, errRenderedNoLink)
 	}
 
 	link := connection.Link
@@ -104,10 +125,7 @@ func render(
 		// The address lands in the .link file and a VLAN has no device match
 		// to put in one; a .link file with no [Match] applies to every
 		// device.
-		return nil, fmt.Errorf(
-			"%s: hardware-address is set on a VLAN, which has no .link file to carry it",
-			connection.Name,
-		)
+		return nil, fmt.Errorf("%s: %w", connection.Name, errVLANHardwareAddr)
 	}
 
 	files := newFileSet()
@@ -134,11 +152,7 @@ func render(
 	for _, file := range connection.Networkd {
 		kind := FileKind(file.Kind)
 		if kind != FileLink && kind != FileNetwork && kind != FileNetdev {
-			return nil, fmt.Errorf(
-				"%s: networkd file kind %q is not link, network, or netdev",
-				connection.Name,
-				file.Kind,
-			)
+			return nil, fmt.Errorf("%s: %w: %q", connection.Name, errInvalidFileKind, file.Kind)
 		}
 
 		for _, section := range file.Sections {
@@ -165,14 +179,16 @@ func staticPreservationEntries(
 	for _, entry := range entries {
 		if entry.Key != keyKeepConfiguration {
 			retained = append(retained, entry)
+
 			continue
 		}
 
 		if entry.Value != "static" {
 			return nil, fmt.Errorf(
-				"%s: Network/KeepConfiguration=%s conflicts with NPT static preservation",
+				"%s: Network/KeepConfiguration=%s: %w",
 				iface,
 				entry.Value,
+				errKeepConfigConflict,
 			)
 		}
 	}
@@ -235,17 +251,16 @@ type Change struct {
 	Removed   bool
 }
 
-// WriteDir renders every spec, writes into dir each file whose content
-// differs from what is on disk, removes every file in dir that opens with
-// the marker and that no spec produced, and returns what changed, sorted by
-// file name. A file without the marker is never touched, which is what keeps
-// the management link, the internal bridge, and the hand-authored files
-// safe. An unchanged file keeps its modification time, because a changed
-// time on a .link file is a reason for udev to act.
+// WriteDir renders every connection into dir and removes stale unit files
+// that open with Marker.
 //
-// The whole set is rendered before anything is written, so a spec the
-// renderer refuses leaves the directory as it was: a partial set is a
-// gateway whose links come up differently after a reboot.
+// Early-boot link setup and daemon reload call WriteDir with the target unit
+// directory, all connections, provider table IDs, and the NPT static
+// preservation map. Rendering completes before any file is written so a
+// rejected connection leaves dir unchanged.
+//
+// For example, when /etc/mwan/network.json removes VLAN enatt0.100, WriteDir
+// deletes 20-enatt0.100.netdev and 20-enatt0.100.network after rendering.
 func WriteDir(
 	dir string,
 	connections []interfaceintent.Connection,
@@ -328,7 +343,7 @@ func renderAll(
 		}
 
 		if _, seen := sets[connection.Name]; seen {
-			return nil, fmt.Errorf("%s: rendered twice", connection.Name)
+			return nil, fmt.Errorf("%s: %w", connection.Name, errRenderedTwice)
 		}
 
 		files, err := render(connection, tables[connection.ID], preserveStatic[connection.ID])
@@ -348,16 +363,17 @@ func renderAll(
 		parent, rendered := sets[connection.Link.VLAN.Parent]
 		if !rendered {
 			return nil, fmt.Errorf(
-				"%s: vlan parent %s has no rendered .network file to name the VLAN in",
+				"%s: vlan parent %s %w",
 				connection.Name,
 				connection.Link.VLAN.Parent,
+				errVLANParentMissing,
 			)
 		}
 
 		parent.add(FileNetwork, sectionNetwork, keyVLAN, connection.Name)
 	}
 
-	rendered := make(map[string]renderedFile, len(sets)*2)
+	rendered := make(map[string]renderedFile, len(sets)*renderedFilesPerSet)
 
 	for _, connection := range connections {
 		fileset, selected := sets[connection.Name]
@@ -394,6 +410,7 @@ func prune(dir string, rendered map[string]renderedFile) ([]Change, error) {
 		path := filepath.Join(dir, change.File)
 		if err := os.Remove(path); err != nil {
 			slog.Error("networkd: removing a stale unit file failed", "path", path, "err", err)
+
 			return nil, fmt.Errorf("remove %s: %w", path, err)
 		}
 	}
@@ -442,14 +459,13 @@ type typedLine struct {
 	value string
 }
 
-// typedLines is every typed leaf the connection sets, in the order the lines are
-// emitted, with each value in the form the network manager reads. The order
-// within a section follows the hand-authored files this rendering replaced,
-// so a diff against one reads line for line. The two dhcp leaves fold into
-// one line, named for the first family that sets one.
-func typedLines(s interfaceintent.Connection) []typedLine {
+// typedLines is every typed leaf the connection sets, in emitted order.
+// Each value uses the form systemd-networkd reads. The order within a
+// section matches hand-authored unit files. The two dhcp leaves fold into
+// one line named for the first family that sets one.
+func typedLines(connection interfaceintent.Connection) []typedLine {
 	var lines []typedLine
-	link := s.Link
+	link := connection.Link
 	if link.Match.Driver != "" {
 		lines = append(lines, typedLine{leaf: "match.driver", value: link.Match.Driver})
 	}
@@ -462,7 +478,7 @@ func typedLines(s interfaceintent.Connection) []typedLine {
 	}
 
 	if link.VLAN == nil {
-		lines = append(lines, typedLine{leaf: "name", value: s.Name})
+		lines = append(lines, typedLine{leaf: leafName, value: connection.Name})
 	}
 
 	if link.HardwareAddress != "" {
@@ -481,7 +497,7 @@ func typedLines(s interfaceintent.Connection) []typedLine {
 		lines = append(lines, typedLine{leaf: "bridge-master", value: link.BridgeMaster})
 	}
 
-	for _, family := range families(s) {
+	for _, family := range families(connection) {
 		for _, address := range family.shared.Addresses {
 			lines = append(
 				lines,
@@ -493,16 +509,19 @@ func typedLines(s interfaceintent.Connection) []typedLine {
 		}
 	}
 
-	lines = append(lines, resolverLines(s)...)
-	if dhcp, set := dhcpLine(s); set {
+	lines = append(lines, resolverLines(connection)...)
+	if dhcp, set := dhcpLine(connection); set {
 		lines = append(lines, dhcp)
 	}
 
-	if s.IPv6 != nil && s.IPv6.AcceptRA != nil {
-		lines = append(lines, typedLine{leaf: "ipv6.accept-ra", value: yesNo(*s.IPv6.AcceptRA)})
+	if connection.IPv6 != nil && connection.IPv6.AcceptRA != nil {
+		lines = append(
+			lines,
+			typedLine{leaf: "ipv6.accept-ra", value: yesNo(*connection.IPv6.AcceptRA)},
+		)
 	}
 
-	for _, family := range families(s) {
+	for _, family := range families(connection) {
 		if family.shared.Forwarding != nil {
 			lines = append(
 				lines,
@@ -514,21 +533,27 @@ func typedLines(s interfaceintent.Connection) []typedLine {
 		}
 	}
 
-	if s.IPv4 != nil && leasesMetric(s.IPv4.Family) {
+	if connection.IPv4 != nil && leasesMetric(connection.IPv4.Family) {
 		lines = append(
 			lines,
-			typedLine{leaf: "ipv4.route-metric", value: decimal(uint64(*s.IPv4.RouteMetric))},
+			typedLine{
+				leaf:  "ipv4.route-metric",
+				value: decimal(uint64(*connection.IPv4.RouteMetric)),
+			},
 		)
 	}
 
-	if s.IPv6 != nil && s.IPv6.Delegation != nil {
-		lines = append(lines, delegationLines(*s.IPv6.Delegation)...)
+	if connection.IPv6 != nil && connection.IPv6.Delegation != nil {
+		lines = append(lines, delegationLines(*connection.IPv6.Delegation)...)
 	}
 
-	if s.IPv6 != nil && leasesMetric(s.IPv6.Family) {
+	if connection.IPv6 != nil && leasesMetric(connection.IPv6.Family) {
 		lines = append(
 			lines,
-			typedLine{leaf: "ipv6.route-metric", value: decimal(uint64(*s.IPv6.RouteMetric))},
+			typedLine{
+				leaf:  "ipv6.route-metric",
+				value: decimal(uint64(*connection.IPv6.RouteMetric)),
+			},
 		)
 	}
 
@@ -563,22 +588,22 @@ func resolverLines(connection interfaceintent.Connection) []typedLine {
 // manager takes, which names the families a client runs for. A family the
 // spec does not configure runs none. The line is absent when neither family
 // sets the leaf.
-func dhcpLine(s interfaceintent.Connection) (typedLine, bool) {
+func dhcpLine(connection interfaceintent.Connection) (typedLine, bool) {
 	var none typedLine
 	leaf := ""
-	v4 := false
-	v6 := false
-	if s.IPv4 != nil && s.IPv4.DHCP != nil {
+	hasIPv4 := false
+	hasIPv6 := false
+	if connection.IPv4 != nil && connection.IPv4.DHCP != nil {
 		leaf = "ipv4.dhcp"
-		v4 = *s.IPv4.DHCP
+		hasIPv4 = *connection.IPv4.DHCP
 	}
 
-	if s.IPv6 != nil && s.IPv6.DHCP != nil {
+	if connection.IPv6 != nil && connection.IPv6.DHCP != nil {
 		if leaf == "" {
 			leaf = "ipv6.dhcp"
 		}
 
-		v6 = *s.IPv6.DHCP
+		hasIPv6 = *connection.IPv6.DHCP
 	}
 
 	if leaf == "" {
@@ -587,11 +612,11 @@ func dhcpLine(s interfaceintent.Connection) (typedLine, bool) {
 
 	value := valueNo
 	switch {
-	case v4 && v6:
+	case hasIPv4 && hasIPv6:
 		value = valueYes
-	case v4:
+	case hasIPv4:
 		value = valueIPv4
-	case v6:
+	case hasIPv6:
 		value = valueIPv6
 	}
 
@@ -735,7 +760,10 @@ type fileSet struct {
 }
 
 func newFileSet() *fileSet {
-	return &fileSet{kinds: nil, sections: make(map[FileKind][]*unit.UnitSection, 3)}
+	return &fileSet{
+		kinds:    nil,
+		sections: make(map[FileKind][]*unit.UnitSection, unitFileKindsCount),
+	}
 }
 
 // add writes one line under a heading, into the section already carrying

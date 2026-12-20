@@ -98,6 +98,7 @@ func (r Rule) from(source netip.Prefix) Rule {
 
 func (r Rule) to(destination netip.Prefix) Rule {
 	r.Destination = destination
+
 	return r
 }
 
@@ -127,7 +128,8 @@ type ruleIdentity struct {
 	scope   string
 }
 
-// Duplicate purpose and scope pairs receive #2, #3, and later suffixes in slice order.
+// Duplicate purpose and scope pairs receive #2, #3, and later suffixes in
+// slice order.
 func disambiguate(rules []Rule) {
 	seen := make(map[ruleIdentity]int, len(rules))
 	for i := range rules {

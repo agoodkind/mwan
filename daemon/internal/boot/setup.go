@@ -24,7 +24,8 @@ type interfaceConfigTarget struct {
 	reload  func(context.Context) error
 }
 
-// Run writes udev .link and systemd-networkd unit files into the default host directory.
+// Run writes udev .link and systemd-networkd unit files into the default
+// host directory.
 func Run(ctx context.Context, options Options) error {
 	return RunDir(ctx, options, networkd.DefaultUnitDir)
 }
@@ -86,8 +87,9 @@ func RunDir(
 	return nil
 }
 
-// WriteInterfaceConfig renders networkd and udev link files from loaded into
-// the default host unit directory and reloads systemd-networkd when files change.
+// WriteInterfaceConfig renders networkd and udev link files from loaded
+// into the default host unit directory and reloads systemd-networkd when
+// files change.
 func WriteInterfaceConfig(
 	ctx context.Context,
 	log *slog.Logger,
@@ -102,7 +104,14 @@ func WriteInterfaceConfig(
 }
 
 // NPTPreservation reports which connections require preserving static IPv6
-// addresses in networkd because NPTv6 translates their prefix.
+// addresses in systemd-networkd because NPTv6 translates their prefix.
+//
+// writeInterfaceConfigDir passes the returned map to networkd.WriteDir and
+// networkd.ObsoleteLinkFiles so unit rendering disables KeepConfiguration
+// conflicts on NPTv6 provider links.
+//
+// For example, an NPTv6 provider link enatt0 is marked true so networkd
+// writes KeepConfiguration=static in its rendered .network unit.
 func NPTPreservation(loaded *networkjson.Config) map[connectionid.ID]bool {
 	preserveStatic := make(map[connectionid.ID]bool)
 

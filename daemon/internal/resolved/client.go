@@ -1,14 +1,18 @@
-// Package resolved manages per-link static resolver settings through systemd-resolved.
+// Package resolved manages per-link static resolver settings through
+// systemd-resolved.
 package resolved
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 
 	"github.com/godbus/dbus/v5"
 )
+
+var errInvalidResolverLinkIndex = errors.New("invalid resolver link index")
 
 const (
 	service          = "org.freedesktop.resolve1"
@@ -59,7 +63,7 @@ func openClient() (*client, error) {
 
 func (c *client) property(ctx context.Context, index int, name string) (dbus.Variant, error) {
 	if index <= 0 || index > math.MaxInt32 {
-		return dbus.Variant{}, fmt.Errorf("invalid resolver link index %d", index)
+		return dbus.Variant{}, fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 
 	var path dbus.ObjectPath
@@ -115,7 +119,7 @@ func (c *client) domains(ctx context.Context, index int) ([]Domain, error) {
 
 func (c *client) setDNS(ctx context.Context, index int, values []DNS) error {
 	if index <= 0 || index > math.MaxInt32 {
-		return fmt.Errorf("invalid resolver link index %d", index)
+		return fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 
 	if values == nil {
@@ -137,7 +141,7 @@ func (c *client) setDNS(ctx context.Context, index int, values []DNS) error {
 
 func (c *client) setDomains(ctx context.Context, index int, values []Domain) error {
 	if index <= 0 || index > math.MaxInt32 {
-		return fmt.Errorf("invalid resolver link index %d", index)
+		return fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 
 	if values == nil {
@@ -159,5 +163,6 @@ func (c *client) setDomains(ctx context.Context, index int, values []Domain) err
 
 func failure(operation string, err error) error {
 	slog.Warn("resolver operation failed", "operation", operation, "result", "failed")
+
 	return fmt.Errorf("%s: %w", operation, err)
 }

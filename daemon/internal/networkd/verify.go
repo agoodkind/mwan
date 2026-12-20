@@ -15,7 +15,22 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
-// VerifyDir compares the complete render, including parent VLAN references, without changing files.
+var (
+	errStaleGeneratedUnit = errors.New("stale generated unit")
+	errExpectedRegular    = errors.New("expected a regular unit file")
+	errContentDiffers     = errors.New("content differs from configured intent")
+)
+
+// VerifyDir compares the rendered systemd-networkd unit files against the
+// contents of dir without modifying any file on disk.
+//
+// Validation commands such as check-networkd call VerifyDir with the host
+// unit directory, configured connections, table IDs, and NPT preservation
+// flags. It reports missing, non-regular, divergent, and stale mwan-marked
+// unit files as a joined error.
+//
+// For example, running mwan-daemon check-networkd flags an edited
+// 20-enatt0.network or an orphaned mwan-marked unit file under unitDir.
 func VerifyDir(
 	dir string,
 	connections []interfaceintent.Connection,
@@ -39,6 +54,7 @@ func VerifyDir(
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		slog.Error("networkd: reading unit directory failed", "dir", dir, "err", err)
+
 		return errors.Join(append(failures, fmt.Errorf("read %s: %w", dir, err))...)
 	}
 
@@ -53,12 +69,13 @@ func VerifyDir(
 		if err != nil {
 			slog.Error("networkd: reading additional unit failed", "path", path, "err", err)
 			failures = append(failures, fmt.Errorf("read %s: %w", path, err))
+
 			continue
 		}
 
 		firstLine, _, _ := strings.Cut(string(content), "\n")
 		if firstLine == Marker {
-			failures = append(failures, fmt.Errorf("%s: stale generated unit", path))
+			failures = append(failures, fmt.Errorf("%s: %w", path, errStaleGeneratedUnit))
 		}
 	}
 
@@ -69,21 +86,23 @@ func verifyExpectedUnit(path string, expected string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		slog.Error("networkd: inspecting expected unit failed", "path", path, "err", err)
+
 		return fmt.Errorf("inspect %s: %w", path, err)
 	}
 
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s: expected a regular unit file", path)
+		return fmt.Errorf("%s: %w", path, errExpectedRegular)
 	}
 
 	content, err := os.ReadFile(path)
 	if err != nil {
 		slog.Error("networkd: reading expected unit failed", "path", path, "err", err)
+
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 
 	if !bytes.Equal(content, []byte(expected)) {
-		return fmt.Errorf("%s: content differs from configured intent", path)
+		return fmt.Errorf("%s: %w", path, errContentDiffers)
 	}
 
 	return nil

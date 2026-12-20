@@ -20,19 +20,39 @@ import (
 
 const continuousSettingsLimit = 1024 * 1024
 
+var (
+	errSettingsPathRelative = errors.New("observation settings path must be absolute")
+	errSettingsFileInvalid  = errors.New("observation settings require a regular file below 1 MiB")
+	errSettingsSingleJSON   = errors.New("observation settings require exactly one JSON object")
+	errRecurringChecksEmpty = errors.New("recurring observation checks are required")
+	errCheckIDQuotes        = errors.New("recurring check IDs cannot contain XPath quotation marks")
+	errCheckIntervalUnique  = errors.New(
+		"recurring checks require positive intervals and unique IDs",
+	)
+	errRecurringPathsReq   = errors.New("recurring observations require identity and probe executable paths")
+	errRecurringPathsAbs   = errors.New("recurring identity and executable paths must be absolute")
+	errRecurringPathMiss   = errors.New("recurring identity or executable is unavailable")
+	errProbeNotExec        = errors.New("recurring probe binary is not executable")
+	errCredPathRelative    = errors.New("recurring credential file path must be absolute")
+	errConsumerNotifierReq = errors.New("recurring observations require a consumer and notifier")
+	errRecurringPanic      = errors.New("recurring check panicked")
+)
+
 // ScheduledCheck waits its interval after each bounded execution completes.
 type ScheduledCheck struct {
 	Check           CheckSpec `json:"check"`
 	IntervalSeconds int       `json:"interval_seconds"`
 }
 
-// ContinuousSettings uses the same executor identities and checks as deployment acceptance.
+// ContinuousSettings uses the same executor identities and checks as
+// deployment acceptance.
 type ContinuousSettings struct {
 	Runtime RuntimeConfig    `json:"runtime"`
 	Checks  []ScheduledCheck `json:"checks"`
 }
 
-// CheckCounts separates completed verdicts from availability and recovery transitions.
+// CheckCounts separates completed verdicts from availability and recovery
+// transitions.
 type CheckCounts struct {
 	Pass        uint64 `json:"pass"`
 	Fail        uint64 `json:"fail"`
@@ -49,54 +69,58 @@ type Summary struct {
 	Checks     map[string]CheckCounts `json:"checks"`
 }
 
-// LoadContinuousSettings rejects unknown fields and implicit runtime identities.
+// LoadContinuousSettings rejects unknown fields and implicit runtime
+// identities.
 func LoadContinuousSettings(path string) (ContinuousSettings, error) {
 	var settings ContinuousSettings
 	if !filepath.IsAbs(path) {
-		return settings, errors.New("observation settings path must be absolute")
+		return settings, errSettingsPathRelative
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
 		slog.Warn("recurring observation settings could not be opened", "path", path, "err", err)
+
 		return settings, fmt.Errorf("open observation settings: %w", err)
 	}
 
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > continuousSettingsLimit {
-		return settings, errors.New("observation settings require a regular file below 1 MiB")
+		return settings, errSettingsFileInvalid
 	}
 
 	decoder := json.NewDecoder(io.LimitReader(file, continuousSettingsLimit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
 		slog.Warn("recurring observation settings could not be decoded", "path", path, "err", err)
+
 		return settings, fmt.Errorf("decode observation settings: %w", err)
 	}
 
 	var trailing json.RawMessage
 	if err := decoder.Decode(&trailing); err != io.EOF {
-		return settings, errors.New("observation settings require exactly one JSON object")
+		return settings, errSettingsSingleJSON
 	}
 
 	return settings, settings.Validate()
 }
 
-// Validate requires distinct checks, bounded schedules, and explicit executable identities.
+// Validate requires distinct checks, bounded schedules, and explicit
+// executable identities.
 func (settings ContinuousSettings) Validate() error {
 	if len(settings.Checks) == 0 {
-		return errors.New("recurring observation checks are required")
+		return errRecurringChecksEmpty
 	}
 
 	ids := make(map[string]bool, len(settings.Checks))
 	for _, scheduled := range settings.Checks {
 		if strings.ContainsAny(scheduled.Check.ID, "'\"") {
-			return errors.New("recurring check IDs cannot contain XPath quotation marks")
+			return errCheckIDQuotes
 		}
 
 		if scheduled.IntervalSeconds <= 0 || ids[scheduled.Check.ID] {
-			return errors.New("recurring checks require positive intervals and unique IDs")
+			return errCheckIntervalUnique
 		}
 
 		if err := Validate(scheduled.Check); err != nil {
@@ -115,27 +139,27 @@ func (settings ContinuousSettings) Validate() error {
 	}
 
 	if settings.Runtime.MachineIDPath == "" || settings.Runtime.ProbeBinary == "" {
-		return errors.New("recurring observations require identity and probe executable paths")
+		return errRecurringPathsReq
 	}
 
 	for _, path := range []string{settings.Runtime.MachineIDPath, settings.Runtime.ProbeBinary} {
 		if !filepath.IsAbs(path) {
-			return errors.New("recurring identity and executable paths must be absolute")
+			return errRecurringPathsAbs
 		}
 
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
-			return errors.New("recurring identity or executable is unavailable")
+			return errRecurringPathMiss
 		}
 
 		if path == settings.Runtime.ProbeBinary && info.Mode().Perm()&0o111 == 0 {
-			return errors.New("recurring probe binary is not executable")
+			return errProbeNotExec
 		}
 	}
 
 	if settings.Runtime.CloudflareTokenFile != "" &&
 		!filepath.IsAbs(settings.Runtime.CloudflareTokenFile) {
-		return errors.New("recurring credential file path must be absolute")
+		return errCredPathRelative
 	}
 
 	return nil
@@ -147,7 +171,15 @@ type checkCompletion struct {
 	err    error
 }
 
-// RunContinuous joins independent workers before returning the terminal counts.
+// RunContinuous executes scheduled checks concurrently, forwards each verdict
+// to consume and notifier, and waits for all workers to exit before returning.
+//
+// The daemon runtime calls RunContinuous with validated settings, an alert
+// notifier, a logger, and a state store consumer. If consume returns an error
+// or a worker panics, RunContinuous cancels remaining workers and joins them.
+//
+// For example, when an HTTP check against example.test fails twice in a row,
+// RunContinuous emits an observation_failed alert and increments Failures.
 func RunContinuous(
 	ctx context.Context,
 	settings ContinuousSettings,
@@ -163,7 +195,7 @@ func RunContinuous(
 	}
 
 	if consume == nil || notifier == nil {
-		return summary, errors.New("recurring observations require a consumer and notifier")
+		return summary, errConsumerNotifierReq
 	}
 
 	runContext, cancel := context.WithCancel(ctx)
@@ -195,7 +227,7 @@ func RunContinuous(
 		workers.Go(func() {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					err := fmt.Errorf("recurring check panicked: %v", recovered)
+					err := fmt.Errorf("%w: %v", errRecurringPanic, recovered)
 					log.ErrorContext(
 						runContext,
 						"recurring observation worker panicked",
@@ -259,12 +291,14 @@ func consumeContinuous(
 		case completed, open := <-completions:
 			if !open {
 				summary.FinishedAt = internalclock.Real{}.Now().UTC()
+
 				return summary, consumerError
 			}
 
 			if completed.err != nil {
 				consumerError = completed.err
 				cancel()
+
 				continue
 			}
 

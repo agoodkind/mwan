@@ -12,7 +12,27 @@ import (
 
 const defaultBGPPeerPort = 179
 
-var errBFDListener = errors.New("BGP sessions cannot share BFD listener ports")
+var (
+	errBFDListener            = errors.New("BGP sessions cannot share BFD listener ports")
+	errBGPSessionRequiresIPv6 = errors.New("a bgp-session requires an ipv6 family")
+	errBGPSessionNameRequired = errors.New("bgp-session name is required")
+	errBGPSessionNameDup      = errors.New("is duplicated")
+	errBGPRouteMetricRequired = errors.New("route-metric is required")
+	errBGPRouteMetricCollide  = errors.New("collides with the kernel default metric")
+	errBGPPeerAddrRequired    = errors.New("peer-address is required")
+	errBGPAddrFamilyMismatch  = errors.New("use different address families")
+	errBGPRequiredNumber      = errors.New("is required")
+	errBGPZeroNumber          = errors.New("must not be 0")
+	errBGPMultihopTTLRange    = errors.New("multihop-ttl must be between 1 and 255")
+	errBGPFamilyUnsupported   = errors.New("unsupported BGP family")
+	errBGPHoldRequired        = errors.New("hold is required")
+	errBGPKeepaliveRequired   = errors.New("keepalive is required")
+	errBGPHoldRange           = errors.New("must be 0 or between")
+	errBGPHoldDisabled        = errors.New("hold 0 disables the hold timer, and the embedded speaker cannot disable it")
+	errBGPKeepaliveTooHigh    = errors.New("must be below hold")
+	errBGPConnectRetryMin     = errors.New("must be at least")
+	errBGPGracefulRestartRng  = errors.New("must be between 1 and")
+)
 
 type bgpSessionWire struct {
 	Name                string          `json:"name"`
@@ -40,7 +60,7 @@ func buildBGPSessions(label string, entry ifaceEntry) ([]config.BGPSession, erro
 	}
 
 	if entry.IPv6 == nil {
-		return nil, fmt.Errorf("%s: a bgp-session requires an ipv6 family", label)
+		return nil, fmt.Errorf("%s: %w", label, errBGPSessionRequiresIPv6)
 	}
 
 	sessions := make([]config.BGPSession, 0, len(wires))
@@ -50,11 +70,11 @@ func buildBGPSessions(label string, entry ifaceEntry) ([]config.BGPSession, erro
 	names := make(map[string]bool, len(wires))
 	for _, wire := range wires {
 		if wire.Name == "" {
-			return nil, fmt.Errorf("%s: bgp-session name is required", label)
+			return nil, fmt.Errorf("%s: %w", label, errBGPSessionNameRequired)
 		}
 
 		if names[wire.Name] {
-			return nil, fmt.Errorf("%s: bgp-session name %q is duplicated", label, wire.Name)
+			return nil, fmt.Errorf("%s: bgp-session name %q %w", label, wire.Name, errBGPSessionNameDup)
 		}
 
 		if wire.BFD != nil {
@@ -124,14 +144,15 @@ func buildBGPSession(label string, wire bgpSessionWire) (config.BGPSession, erro
 	}
 
 	if wire.RouteMetric == nil {
-		return none, fmt.Errorf("%s: route-metric is required", label)
+		return none, fmt.Errorf("%s: %w", label, errBGPRouteMetricRequired)
 	}
 
 	if *wire.RouteMetric == 0 || *wire.RouteMetric == bgpsession.KernelDefaultIPv6Metric {
 		return none, fmt.Errorf(
-			"%s: route-metric %d collides with the kernel default metric %d",
+			"%s: route-metric %d %w %d",
 			label,
 			*wire.RouteMetric,
+			errBGPRouteMetricCollide,
 			bgpsession.KernelDefaultIPv6Metric,
 		)
 	}
@@ -152,6 +173,7 @@ func buildBGPSession(label string, wire bgpSessionWire) (config.BGPSession, erro
 	validated, err := bgpsession.Validated(session)
 	if err != nil {
 		slog.Error("networkjson: bgp-session invalid", "session", label, "err", err)
+
 		return none, fmt.Errorf("%s: %w", label, err)
 	}
 
@@ -160,7 +182,7 @@ func buildBGPSession(label string, wire bgpSessionWire) (config.BGPSession, erro
 
 func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.Config) error {
 	if wire.PeerAddress == "" {
-		return fmt.Errorf("%s: peer-address is required", label)
+		return fmt.Errorf("%s: %w", label, errBGPPeerAddrRequired)
 	}
 
 	peer, err := parseAddress(label, "peer-address", wire.PeerAddress)
@@ -181,10 +203,11 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 
 		if local.Is4() != peer.Is4() {
 			return fmt.Errorf(
-				"%s: local-address %s and peer-address %s use different address families",
+				"%s: local-address %s and peer-address %s %w",
 				label,
 				local,
 				peer,
+				errBGPAddrFamilyMismatch,
 			)
 		}
 
@@ -201,11 +224,11 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 	}
 	for _, number := range numbers {
 		if number.value == nil {
-			return fmt.Errorf("%s: %s is required", label, number.leaf)
+			return fmt.Errorf("%s: %s %w", label, number.leaf, errBGPRequiredNumber)
 		}
 
 		if *number.value == 0 {
-			return fmt.Errorf("%s: %s must not be 0", label, number.leaf)
+			return fmt.Errorf("%s: %s %w", label, number.leaf, errBGPZeroNumber)
 		}
 
 		*number.target = *number.value
@@ -213,7 +236,7 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 
 	if wire.MultihopTTL != nil {
 		if *wire.MultihopTTL == 0 {
-			return fmt.Errorf("%s: multihop-ttl must be between 1 and 255", label)
+			return fmt.Errorf("%s: %w", label, errBGPMultihopTTLRange)
 		}
 
 		session.MultihopTTL = *wire.MultihopTTL
@@ -235,8 +258,9 @@ func buildBGPFamilies(label string, raws []string) ([]bgpsession.Family, error) 
 		family, known := bgpsession.ParseFamily(raw)
 		if !known {
 			return nil, fmt.Errorf(
-				"%s: family %q must be %s",
+				"%s: %w: %q (must be %s)",
 				label,
+				errBGPFamilyUnsupported,
 				raw,
 				bgpsession.FamilyIPv6Unicast,
 			)
@@ -250,32 +274,30 @@ func buildBGPFamilies(label string, raws []string) ([]bgpsession.Family, error) 
 
 func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.Config) error {
 	if wire.Hold == nil {
-		return fmt.Errorf("%s: hold is required", label)
+		return fmt.Errorf("%s: %w", label, errBGPHoldRequired)
 	}
 
 	if wire.Keepalive == nil {
-		return fmt.Errorf("%s: keepalive is required", label)
+		return fmt.Errorf("%s: %w", label, errBGPKeepaliveRequired)
 	}
 
 	hold := *wire.Hold
 	if hold != 0 && hold < bgpsession.MinHoldSeconds {
 		return fmt.Errorf(
-			"%s: hold %d must be 0 or between %d and 65535",
+			"%s: hold %d %w %d and 65535",
 			label,
 			hold,
+			errBGPHoldRange,
 			bgpsession.MinHoldSeconds,
 		)
 	}
 
 	if hold == 0 {
-		return fmt.Errorf(
-			"%s: hold 0 disables the hold timer, and the embedded speaker cannot disable it",
-			label,
-		)
+		return fmt.Errorf("%s: %w", label, errBGPHoldDisabled)
 	}
 
 	if *wire.Keepalive >= hold {
-		return fmt.Errorf("%s: keepalive %d must be below hold %d", label, *wire.Keepalive, hold)
+		return fmt.Errorf("%s: keepalive %d %w %d", label, *wire.Keepalive, errBGPKeepaliveTooHigh, hold)
 	}
 
 	session.HoldSeconds = uint32(hold)
@@ -283,9 +305,10 @@ func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.
 	if wire.ConnectRetry != nil {
 		if *wire.ConnectRetry < bgpsession.MinConnectRetrySeconds {
 			return fmt.Errorf(
-				"%s: connect-retry %d must be at least %d",
+				"%s: connect-retry %d %w %d",
 				label,
 				*wire.ConnectRetry,
+				errBGPConnectRetryMin,
 				bgpsession.MinConnectRetrySeconds,
 			)
 		}
@@ -297,9 +320,10 @@ func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.
 		restart := *wire.GracefulRestartTime
 		if restart == 0 || restart > bgpsession.MaxGracefulRestartSeconds {
 			return fmt.Errorf(
-				"%s: graceful-restart-time %d must be between 1 and %d",
+				"%s: graceful-restart-time %d %w %d",
 				label,
 				restart,
+				errBGPGracefulRestartRng,
 				bgpsession.MaxGracefulRestartSeconds,
 			)
 		}

@@ -37,6 +37,7 @@ func runConnectChild() int {
 	publisher, err := yangpub.New(slog.New(slog.DiscardHandler))
 	if err != nil {
 		fmt.Fprint(os.Stdout, err.Error())
+
 		return connectChildFailed
 	}
 

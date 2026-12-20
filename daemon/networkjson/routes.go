@@ -1,11 +1,24 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+)
+
+const (
+	defaultMainTableID     uint32 = 254
+	defaultIPv6RouteMetric uint32 = 1024
+	addressFamilyMapCap           = 2
+)
+
+var (
+	errRouteDestInvalid    = errors.New("route destination must be a canonical same-family network prefix")
+	errRouteGatewayInvalid = errors.New("route has invalid same-family gateway")
+	errRouteGatewayConf    = errors.New("configured route conflicts with gateway")
 )
 
 func buildIntentRoutes(
@@ -20,14 +33,15 @@ func buildIntentRoutes(
 		destination, err := netip.ParsePrefix(route.Destination)
 		if err != nil {
 			return built, fmt.Errorf(
-				"interface %s: %s route destination %q must be a canonical same-family network prefix",
+				"interface %s: %s %w: %q",
 				name,
 				family,
+				errRouteDestInvalid,
 				route.Destination,
 			)
 		}
 
-		table := uint32(254)
+		table := defaultMainTableID
 		if route.TableID != nil {
 			table = *route.TableID
 		}
@@ -37,9 +51,10 @@ func buildIntentRoutes(
 			gateway, err = netip.ParseAddr(route.Gateway)
 			if err != nil {
 				return built, fmt.Errorf(
-					"interface %s: %s route %s has invalid same-family gateway %q",
+					"interface %s: %s %w: %s -> %q",
 					name,
 					family,
+					errRouteGatewayInvalid,
 					destination,
 					route.Gateway,
 				)
@@ -76,7 +91,7 @@ func buildIntentRoutes(
 
 func mainRouteMetric(family string, metric uint32) uint32 {
 	if family == "ipv6" && metric == 0 {
-		return 1024
+		return defaultIPv6RouteMetric
 	}
 
 	return metric
@@ -94,7 +109,8 @@ func validateConfiguredGatewayClaims(connections []interfaceintent.Connection) e
 				key := fmt.Sprintf("%s/main/default/%d", name, mainRouteMetric(name, route.Metric))
 				if prior, exists := gateways[key]; exists {
 					return fmt.Errorf(
-						"configured route %s on %s conflicts with gateway on %s",
+						"%w: %s on %s conflicts with %s",
+						errRouteGatewayConf,
 						key,
 						connection.Name,
 						prior,
@@ -130,7 +146,7 @@ func gatewayRouteSlots(connections []interfaceintent.Connection) map[string]stri
 }
 
 func routeClaimFamilies(connection interfaceintent.Connection) map[string]interfaceintent.Family {
-	families := make(map[string]interfaceintent.Family, 2)
+	families := make(map[string]interfaceintent.Family, addressFamilyMapCap)
 	if connection.IPv4 != nil {
 		families["ipv4"] = connection.IPv4.Family
 	}

@@ -11,7 +11,13 @@ type SyntaxError struct {
 	err error
 }
 
-// Error prefixes the JSON error with "decode: ".
+// Error formats the wrapped JSON syntax error with a "decode: " prefix.
+//
+// networkload.Load inspects SyntaxError with errors.As so malformed JSON
+// documents report decode failures alongside the source file path.
+//
+// For example, a truncated /etc/mwan/network.json fails decoding and reports
+// "decode /etc/mwan/network.json: unexpected end of JSON input".
 func (e *SyntaxError) Error() string {
 	return "decode: " + e.err.Error()
 }

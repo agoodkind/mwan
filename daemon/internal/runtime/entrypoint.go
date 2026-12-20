@@ -34,7 +34,15 @@ const (
 
 var errProcessArgumentsMissing = errors.New("process arguments do not contain the executable path")
 
-// Run executes the mwan-daemon command tree with the supplied arguments and streams.
+// Run executes the mwan-daemon command tree with the supplied arguments and
+// standard streams, returning the process exit status.
+//
+// RunProcess and CLI integration tests call Run after configuring logging.
+// It delegates subcommand dispatch to Execute and maps Cobra usage errors to
+// command-specific exit codes.
+//
+// For example, invoking mwan-daemon check-network with missing arguments
+// writes usage text to diagnostics and returns exit status checks.ExitCheckUsage.
 func Run(
 	arguments []string,
 	input io.Reader,
@@ -63,7 +71,8 @@ func Run(
 	return result.ExitCode(int(exit), nil, usageExitCode)
 }
 
-// RunProcess executes mwan-daemon with the OS argument vector and closes closer before returning.
+// RunProcess executes mwan-daemon with the OS argument vector and closes
+// closer before returning.
 func RunProcess(
 	processArguments []string,
 	input io.Reader,
@@ -123,6 +132,7 @@ func selftestSurface() checks.SelftestSurface {
 			unobserve := store.Observe(notifier)
 			notifierCtx, stopNotifier := context.WithCancel(ctx)
 			senderDone := startNotifierSender(notifierCtx, log, notifier, pub)
+
 			return func() {
 				stopNotifier()
 				<-senderDone
@@ -143,7 +153,8 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
 	}
-	root.Example = "  mwan-daemon run --role wan --config /etc/mwan/config.toml\n  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
+	root.Example = "  mwan-daemon run --role wan --config /etc/mwan/config.toml\n" +
+		"  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(

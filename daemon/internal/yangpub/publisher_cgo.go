@@ -95,12 +95,13 @@ type notifReg struct {
 func New(log *slog.Logger) (Publisher, error) {
 	if _, testMode := os.LookupEnv(sysrepoTestModeName); !testMode {
 		if _, lookupErr := user.LookupGroup(sysrepoGroupName); lookupErr != nil {
-			var unknownGroup user.UnknownGroupError
-			if errors.As(lookupErr, &unknownGroup) {
+			if _, unknown := errors.AsType[user.UnknownGroupError](lookupErr); unknown {
 				log.Error("sysrepo group missing", "group", sysrepoGroupName, "err", lookupErr)
+
 				return nil, errSysrepoGroupMissing
 			}
 			log.Error("sysrepo group lookup failed", "group", sysrepoGroupName, "err", lookupErr)
+
 			return nil, fmt.Errorf("yangpub: look up group %q: %w", sysrepoGroupName, lookupErr)
 		}
 	}
@@ -124,14 +125,27 @@ const (
 	sysrepoTestModeName = "SR_ENV_RUN_TESTS"
 )
 
-var errSysrepoGroupMissing = errors.New(
-	"yangpub: group \"" + sysrepoGroupName + "\" does not exist",
+var (
+	errSysrepoGroupMissing = errors.New(
+		"yangpub: group \"" + sysrepoGroupName + "\" does not exist",
+	)
+	errSysrepoCall     = errors.New("yangpub: sysrepo call failed")
+	errLibyangParse    = errors.New("yangpub: libyang parse failed")
+	errLibyangPrint    = errors.New("yangpub: lyd_print_mem failed")
+	errLibyangNewPath  = errors.New("yangpub: lyd_new_path failed")
+	errSysrepoValToStr = errors.New("yangpub: sr_val_to_str returned no value")
 )
 
-// RepositoryPath returns the repository sysrepo uses in this process. sysrepo
-// resolves it from SYSREPO_REPOSITORY_PATH, or its compiled default, the
-// first time anything asks, and keeps that answer for the life of the
-// process, so a later change to the environment does not move it.
+// RepositoryPath returns the sysrepo repository directory used by this
+// process.
+//
+// Diagnostics and startup checks call RepositoryPath to inspect the path
+// resolved from SYSREPO_REPOSITORY_PATH or sysrepo's compiled default.
+// Sysrepo caches that path on first lookup, so later environment changes do
+// not affect it.
+//
+// For example, when SYSREPO_REPOSITORY_PATH points to a temporary selftest
+// directory, RepositoryPath returns that path for the process lifetime.
 func RepositoryPath() string {
 	return C.GoString(C.sr_get_repo_path())
 }
@@ -152,22 +166,22 @@ func srFailed(returnCode C.int) bool {
 // caller returns and logs one value instead of formatting the same text
 // twice.
 func srError(operation string, returnCode C.int) error {
-	return fmt.Errorf("yangpub: %s: %s", operation, srErrorString(returnCode))
+	return fmt.Errorf("%w: %s: %s", errSysrepoCall, operation, srErrorString(returnCode))
 }
 
-// startSession opens a sysrepo session on ds over the live connection.
+// startSession opens a sysrepo session on datastore over the live connection.
 // Every entry point needs one, and each previously repeated the same
 // call, check, and error wording.
 func (p *publisher) startSession(
 	ctx context.Context,
-	ds C.sr_datastore_t,
+	datastore C.sr_datastore_t,
 ) (*C.sr_session_ctx_t, error) {
 	conn, err := p.connection()
 	if err != nil {
 		return nil, err
 	}
 	var session *C.sr_session_ctx_t
-	returnCode := C.sr_session_start(conn, ds, &session)
+	returnCode := C.sr_session_start(conn, datastore, &session)
 	if srFailed(returnCode) {
 		startErr := srError("sr_session_start", returnCode)
 		p.log.ErrorContext(ctx, "sysrepo session start failed", "err", startErr)
@@ -208,7 +222,8 @@ func (p *publisher) ImportConfig(
 	lyErr := C.lyd_parse_data_mem(lyCtx, cData, C.LYD_XML, C.uint32_t(importParseOptions), 0, &tree)
 	if lyFailed(lyErr) {
 		parseErr := fmt.Errorf(
-			"yangpub: parse the %s configuration: libyang code %d",
+			"%w: %s: libyang code %d",
+			errLibyangParse,
 			module,
 			int(lyErr),
 		)
@@ -276,7 +291,8 @@ func (p *publisher) ConfigMatches(
 	)
 	if lyFailed(lyErr) {
 		parseErr := fmt.Errorf(
-			"yangpub: parse the %s configuration: libyang code %d",
+			"%w: %s: libyang code %d",
+			errLibyangParse,
 			module,
 			int(lyErr),
 		)
@@ -320,7 +336,7 @@ func printTreeJSON(tree *C.struct_lyd_node) (string, error) {
 	if lyErr := C.lyd_print_mem(&printed, tree, C.LYD_JSON, C.LYD_PRINT_WITHSIBLINGS); lyFailed(
 		lyErr,
 	) {
-		return "", fmt.Errorf("yangpub: lyd_print_mem: libyang code %d", int(lyErr))
+		return "", fmt.Errorf("%w: libyang code %d", errLibyangPrint, int(lyErr))
 	}
 	defer C.free(unsafe.Pointer(printed))
 	return C.GoString(printed), nil
@@ -407,7 +423,7 @@ func (p *publisher) RegisterProvider(
 	ctx context.Context,
 	module string,
 	xpath string,
-	fn ProviderFunc,
+	providerFn ProviderFunc,
 ) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "provider registration aborted before start", "err", err)
@@ -421,7 +437,7 @@ func (p *publisher) RegisterProvider(
 
 	handle := cgo.NewHandle(&providerReg{
 		log: p.log,
-		fn:  fn,
+		fn:  providerFn,
 	})
 	handleCell := C.malloc(C.size_t(unsafe.Sizeof(C.uintptr_t(0))))
 	*(*C.uintptr_t)(handleCell) = C.uintptr_t(handle)
@@ -434,7 +450,7 @@ func (p *publisher) RegisterProvider(
 	// every existing node under the path before the callback runs, which
 	// discards the owned configuration an operational read is meant to
 	// carry beside the state.
-	rc := C.sr_oper_get_subscribe(
+	retCode := C.sr_oper_get_subscribe(
 		session,
 		cModule,
 		cPath,
@@ -445,11 +461,11 @@ func (p *publisher) RegisterProvider(
 	)
 	C.free(unsafe.Pointer(cModule))
 	C.free(unsafe.Pointer(cPath))
-	if srFailed(rc) {
+	if srFailed(retCode) {
 		C.free(handleCell)
 		handle.Delete()
 		C.sr_session_stop(session)
-		subscribeErr := srError("sr_oper_get_subscribe "+xpath, rc)
+		subscribeErr := srError("sr_oper_get_subscribe "+xpath, retCode)
 		p.log.ErrorContext(
 			ctx,
 			"sysrepo oper subscribe failed",
@@ -559,7 +575,7 @@ func (p *publisher) SendNotification(ctx context.Context, path string, items []I
 	lyErr := C.lyd_new_path(nil, lyContext, cPath, nil, 0, &tree)
 	C.free(unsafe.Pointer(cPath))
 	if lyFailed(lyErr) {
-		buildErr := fmt.Errorf("yangpub: lyd_new_path %s: libyang code %d", path, int(lyErr))
+		buildErr := fmt.Errorf("%w: %s: libyang code %d", errLibyangNewPath, path, int(lyErr))
 		p.log.ErrorContext(ctx, "notification build failed", "path", path, "err", buildErr)
 		return buildErr
 	}
@@ -573,7 +589,8 @@ func (p *publisher) SendNotification(ctx context.Context, path string, items []I
 		C.free(unsafe.Pointer(cValue))
 		if lyFailed(lyErr) {
 			buildErr := fmt.Errorf(
-				"yangpub: lyd_new_path %s/%s: libyang code %d",
+				"%w: %s/%s: libyang code %d",
+				errLibyangNewPath,
 				path,
 				item.Path,
 				int(lyErr),
@@ -883,7 +900,8 @@ func (p *publisher) ExportJSON(
 		C.LYD_PRINT_WITHSIBLINGS,
 	); lyFailed(lyErr) {
 		return "", false, fmt.Errorf(
-			"yangpub: lyd_print_mem %s: libyang code %d",
+			"%w: %s: libyang code %d",
+			errLibyangPrint,
 			xpath,
 			int(lyErr),
 		)
@@ -925,7 +943,7 @@ func (p *publisher) GetItem(ctx context.Context, ds Datastore, path string) (str
 
 	printed := C.sr_val_to_str(value)
 	if printed == nil {
-		return "", false, fmt.Errorf("yangpub: sr_val_to_str %s returned no value", path)
+		return "", false, fmt.Errorf("%w: %s", errSysrepoValToStr, path)
 	}
 	defer C.free(unsafe.Pointer(printed))
 	return C.GoString(printed), true, nil

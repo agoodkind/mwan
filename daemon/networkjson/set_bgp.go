@@ -1,9 +1,16 @@
 package networkjson
 
 import (
+	"errors"
 	"fmt"
 
 	"goodkind.io/mwan/daemon/connectionid"
+)
+
+var (
+	errBGPMetricTaken   = errors.New("is already taken by")
+	errBGPBackupOwnConn = errors.New("is the session's own connection")
+	errBGPBackupUnknown = errors.New("is not a connection ID")
 )
 
 func configuredIPv6RouteMetrics(loaded *Config) map[uint32]string {
@@ -44,9 +51,10 @@ func checkBGPSessionSet(loaded *Config, names []string) error {
 			metric := session.Session.RouteMetric
 			if owner, taken := metricOwners[metric]; taken {
 				return fmt.Errorf(
-					"%s: route-metric %d is already taken by %s",
+					"%s: route-metric %d %w %s",
 					label,
 					metric,
+					errBGPMetricTaken,
 					owner,
 				)
 			}
@@ -54,22 +62,24 @@ func checkBGPSessionSet(loaded *Config, names []string) error {
 			metricOwners[metric] = label
 
 			for prefix, backedUp := range session.BackupFor {
-				for _, id := range backedUp {
-					if id.String() == name {
+				for _, connID := range backedUp {
+					if connID.String() == name {
 						return fmt.Errorf(
-							"%s: export %s backup-for %s is the session's own connection",
+							"%s: export %s backup-for %s %w",
 							label,
 							prefix,
-							id,
+							connID,
+							errBGPBackupOwnConn,
 						)
 					}
 
-					if !known[id] {
+					if !known[connID] {
 						return fmt.Errorf(
-							"%s: export %s backup-for %s is not a connection ID",
+							"%s: export %s backup-for %s %w",
 							label,
 							prefix,
-							id,
+							connID,
+							errBGPBackupUnknown,
 						)
 					}
 				}

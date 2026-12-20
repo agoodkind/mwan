@@ -1,4 +1,5 @@
-// Package schema provides the YANG modules for installation without linking to libyang.
+// Package schema provides the embedded YANG modules for installation
+// without linking to libyang.
 package schema
 
 import (
@@ -32,10 +33,15 @@ type Module struct {
 	Update bool
 }
 
-// Modules orders extensions after the modules they augment.
-// The NAT module requires enabled nat-type features for its enum values.
-// Modules disables revision updates for the base type modules ietf-yang-types
-// and ietf-inet-types and the IANA interface-type registry iana-if-type.
+// Modules returns the embedded YANG module list in sysrepo install order.
+//
+// Installers iterate through Modules so base type definitions and registries
+// load before the modules that augment them. The NAT module enables its
+// nat-type features for enum validation, and base registry modules disable
+// revision updates.
+//
+// For example, ietf-interfaces@2018-02-20.yang installs before
+// goodkind-mwan-steering.yang because the steering module augments it.
 func Modules() []Module {
 	return []Module{
 		{File: "ietf-yang-types@2025-12-22.yang", Features: nil, Update: false},
@@ -58,6 +64,7 @@ func Read(file string) ([]byte, error) {
 	content, err := files.ReadFile(file)
 	if err != nil {
 		slog.Warn("schema: read the embedded module failed", "name", file, "err", err)
+
 		return nil, fmt.Errorf("read the embedded module %s: %w", file, err)
 	}
 

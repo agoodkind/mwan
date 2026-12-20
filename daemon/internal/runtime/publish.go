@@ -153,7 +153,7 @@ func (s *wanconfigSurface) initialize(
 		return
 	}
 
-	s.initializePublished(ctx, pub, cfg, gateway, rejections, notifier)
+	s.initializePublished(ctx, pub, gateway, rejections, notifier)
 }
 
 func (s *wanconfigSurface) initializeObservation(
@@ -172,7 +172,6 @@ func (s *wanconfigSurface) initializeObservation(
 func (s *wanconfigSurface) initializePublished(
 	ctx context.Context,
 	pub yangpub.Publisher,
-	cfg *config.Config,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
 	notifier *surfaceNotifier,

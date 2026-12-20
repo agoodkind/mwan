@@ -6,6 +6,7 @@ package networkjson
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -111,6 +112,59 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 	return connection, nil
 }
 
+var (
+	errUnknownOwner          = errors.New("unknown owner")
+	errExternalLinkFiles     = errors.New("external owner cannot set link-files")
+	errNetworkdLinkFilesReq  = errors.New("networkd owner requires link-files")
+	errLeaseStoreRelative    = errors.New("lease-store must be an absolute path")
+	errHandAuthoredIntent    = errors.New("hand-authored files cannot include a renderable link or address intent")
+	errInvalidLinkFiles      = errors.New("invalid link-files")
+	errRenderedLinkNoCont    = errors.New("rendered link requires a link container")
+	errMWANConnIDRequired    = errors.New("mwan owner requires connection-id")
+	errMWANLinkRequired      = errors.New("mwan owner requires a link")
+	errMWANOwnerUnsupported  = errors.New("mwan owner cannot use networkd files, a lease store, or steering without a provider")
+	errMWANProvNeedsFamily   = errors.New("mwan provider requires an address family")
+	errMWANMappingDelivery   = errors.New("mwan provider mapping requires delivery local or routed")
+	errMWANIPv4Unsupported   = errors.New("mwan ipv4 supports local addresses, forwarding, DHCPv4, and an optional gateway or DHCP route metric only")
+	errMWANFamilyUnsupported = errors.New("mwan family supports static local addresses and an optional gateway with route metric only")
+	errGatewayWrongFamily    = errors.New("gateway has wrong address family")
+	errInvalidLocalAddress   = errors.New("invalid local address")
+	errMWANIPv4SourceAddr    = errors.New("mwan ipv4 does not support source addresses")
+	errMWANIPv6ForwardAddr   = errors.New("mwan ipv6 does not support forwarding addresses")
+	errIPv6RARequiresAccept  = errors.New("ipv6 autoconf, RA default route and RA DNS require accept-ra")
+	errIPv6RAMetricNeedsDef  = errors.New("ipv6 RA route metric requires an accepted RA default route")
+	errIPv6RAMetricZero      = errors.New("ipv6 RA route metric must be greater than zero")
+	errIPv4GWWithDHCPRoutes  = errors.New("ipv4 cannot combine a static gateway with DHCP routes")
+	errIPv4DHCPv4NeedsDHCP   = errors.New("ipv4/dhcpv4 requires ipv4/dhcp true")
+	errIPv4DHCPRouteMetric   = errors.New("ipv4 DHCP routes require route-metric")
+	errDHCPv4ClientIDFormat  = errors.New("expected hex: followed by 2 to 255 bytes")
+	errMWANLinkNameLen       = errors.New("mwan link name must contain 1 to 15 ASCII characters")
+	errMWANLinkNameChar      = errors.New("mwan link name contains an invalid character")
+	errMWANLinkNameReserved  = errors.New("mwan link name is reserved")
+	errIPv4DHCPRequired      = errors.New("ipv4/dhcp is required")
+	errIPv6DHCPRequired      = errors.New("ipv6/dhcp is required")
+	errNetdDisabledIface     = errors.New("networkd renderer does not support disabled interfaces")
+	errNetdBridgeCreate      = errors.New("networkd renderer does not support bridge creation")
+	errNetdLeaseStore        = errors.New("networkd owner does not support lease-store")
+	errNetdDisabledIPv4      = errors.New("networkd renderer does not support disabled ipv4")
+	errNetdTypedIPv4Client   = errors.New("networkd renderer does not support typed ipv4 client options")
+	errNetdDisabledIPv6      = errors.New("networkd renderer does not support disabled ipv6")
+	errNetdDelegationIAID    = errors.New("networkd renderer does not support delegation iaid")
+	errNetdTypedIPv6Client   = errors.New("networkd renderer does not support typed ipv6 client, router, or forwarding options")
+	errBridgeNoVLAN          = errors.New("bridge link cannot include a vlan")
+	errVLANIDRequired        = errors.New("link/vlan/id is required")
+	errBridgeMatchOrVLAN     = errors.New("bridge link cannot include a device match or vlan")
+	errLinkIdentityCount     = errors.New("link requires exactly one identity (driver, hardware-address, or vlan)")
+	errMWANPhysicalMACReq    = errors.New("mwan physical link requires a hardware-address match")
+	errAddrMissingPrefixLen  = errors.New("address has no prefix-length")
+	errDelegDUIDTypeConflict = errors.New("delegation and dhcpv6-client duid-type conflict")
+	errDelegDUIDConflict     = errors.New("delegation and dhcpv6-client duid conflict")
+	errDelegWithoutRAConfl   = errors.New("delegation and dhcpv6-client without-ra conflict")
+	errDelegIAIDConflict     = errors.New("delegation and dhcpv6-client ia-pd-iaid conflict")
+	errUnitSectionNoIndex    = errors.New("networkd file has a section with no index")
+	errUnitEntryNoIndex      = errors.New("networkd file section has an entry with no index")
+)
+
 func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 	owner := interfaceintent.Owner(entry.Owner)
 	if owner == "" {
@@ -126,39 +180,33 @@ func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 	}
 
 	if owner != interfaceintent.OwnerNetworkd && owner != interfaceintent.OwnerExternal {
-		return owner, fmt.Errorf("interface %s: unknown owner %q", entry.Name, owner)
+		return owner, fmt.Errorf("interface %s: %w: %q", entry.Name, errUnknownOwner, owner)
 	}
 
 	if owner == interfaceintent.OwnerExternal && entry.LinkFiles != "" {
-		return owner, fmt.Errorf("interface %s: external owner cannot set link-files", entry.Name)
+		return owner, fmt.Errorf("interface %s: %w", entry.Name, errExternalLinkFiles)
 	}
 
 	if owner == interfaceintent.OwnerNetworkd && entry.LinkFiles == "" {
-		return owner, fmt.Errorf("interface %s: networkd owner requires link-files", entry.Name)
+		return owner, fmt.Errorf("interface %s: %w", entry.Name, errNetworkdLinkFilesReq)
 	}
 
 	if entry.LeaseStore != "" && !filepath.IsAbs(entry.LeaseStore) {
-		return owner, fmt.Errorf("interface %s: lease-store must be an absolute path", entry.Name)
+		return owner, fmt.Errorf("interface %s: %w", entry.Name, errLeaseStoreRelative)
 	}
 
 	if entry.LinkFiles == linkFilesHandAuthored &&
 		(entry.Link != nil || entry.Networkd != nil || handAuthoredAddressing(entry)) {
-		return owner, fmt.Errorf(
-			"interface %s: hand-authored files cannot include a renderable link or address intent",
-			entry.Name,
-		)
+		return owner, fmt.Errorf("interface %s: %w", entry.Name, errHandAuthoredIntent)
 	}
 
 	if entry.LinkFiles != "" && entry.LinkFiles != linkFilesRendered &&
 		entry.LinkFiles != linkFilesHandAuthored {
-		return owner, fmt.Errorf("interface %s: invalid link-files %q", entry.Name, entry.LinkFiles)
+		return owner, fmt.Errorf("interface %s: %w: %q", entry.Name, errInvalidLinkFiles, entry.LinkFiles)
 	}
 
 	if entry.LinkFiles == linkFilesRendered && entry.Link == nil {
-		return owner, fmt.Errorf(
-			"interface %s: rendered link requires a link container",
-			entry.Name,
-		)
+		return owner, fmt.Errorf("interface %s: %w", entry.Name, errRenderedLinkNoCont)
 	}
 
 	return owner, nil
@@ -167,23 +215,21 @@ func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 func validateMWANOwner(entry ifaceEntry) error {
 	if err := validateOwnedLinkName(entry.Name); err != nil {
 		slog.Warn("networkjson: invalid owned link name", "interface", entry.Name, "err", err)
+
 		return fmt.Errorf("interface %q: %w", entry.Name, err)
 	}
 
 	if entry.ConnectionID == "" {
-		return fmt.Errorf("interface %s: mwan owner requires connection-id", entry.Name)
+		return fmt.Errorf("interface %s: %w", entry.Name, errMWANConnIDRequired)
 	}
 
 	if entry.Link == nil && entry.Type == ethernetLinkType {
-		return fmt.Errorf("interface %s: mwan owner requires a link", entry.Name)
+		return fmt.Errorf("interface %s: %w", entry.Name, errMWANLinkRequired)
 	}
 
 	if entry.LinkFiles != "" || entry.Networkd != nil || entry.LeaseStore != "" ||
 		(entry.WAN == nil && entry.Steering != nil) {
-		return fmt.Errorf(
-			"interface %s: mwan owner cannot use networkd files, a lease store, or steering without a provider",
-			entry.Name,
-		)
+		return fmt.Errorf("interface %s: %w", entry.Name, errMWANOwnerUnsupported)
 	}
 
 	if err := validateMWANFamily(
@@ -213,7 +259,7 @@ func validateMWANOwner(entry ifaceEntry) error {
 
 func validateMWANProvider(entry ifaceEntry) error {
 	if entry.IPv4 == nil && entry.IPv6 == nil {
-		return fmt.Errorf("interface %s: mwan provider requires an address family", entry.Name)
+		return fmt.Errorf("interface %s: %w", entry.Name, errMWANProvNeedsFamily)
 	}
 
 	if entry.IPv4 != nil && entry.IPv4.Translation != nil {
@@ -221,8 +267,9 @@ func validateMWANProvider(entry ifaceEntry) error {
 			if mapping.Delivery != string(interfaceintent.DeliveryLocal) &&
 				mapping.Delivery != string(interfaceintent.DeliveryRouted) {
 				return fmt.Errorf(
-					"interface %s: mwan provider mapping %s requires delivery local or routed",
+					"interface %s: %w: %s",
 					entry.Name,
+					errMWANMappingDelivery,
 					mapping.External,
 				)
 			}
@@ -259,17 +306,10 @@ func validateMWANFamily(name, family string, wire *familyWire, provider bool) er
 		(wire.Translation != nil && !provider) ||
 		wire.RouteMetric != nil && wire.Gateway == "" && !dhcpv4 && !raMetric {
 		if family == string(FamilyIPv4) {
-			return fmt.Errorf(
-				"interface %s: mwan ipv4 supports local addresses, forwarding, DHCPv4, and an optional gateway or DHCP route metric only",
-				name,
-			)
+			return fmt.Errorf("interface %s: %w", name, errMWANIPv4Unsupported)
 		}
 
-		return fmt.Errorf(
-			"interface %s: mwan %s supports static local addresses and an optional gateway with route metric only",
-			name,
-			family,
-		)
+		return fmt.Errorf("interface %s: %s: %w", name, family, errMWANFamilyUnsupported)
 	}
 
 	return nil
@@ -277,7 +317,7 @@ func validateMWANFamily(name, family string, wire *familyWire, provider bool) er
 
 func validateMWANStaticFamily(name, family string, intent *interfaceintent.Family) error {
 	if intent.Gateway.IsValid() && intent.Gateway.Is4() != (family == string(FamilyIPv4)) {
-		return fmt.Errorf("interface %s: %s gateway has wrong address family", name, family)
+		return fmt.Errorf("interface %s: %s: %w", name, family, errGatewayWrongFamily)
 	}
 
 	for _, address := range intent.Addresses {
@@ -287,9 +327,10 @@ func validateMWANStaticFamily(name, family string, intent *interfaceintent.Famil
 			address.Prefix.Addr().IsMulticast() ||
 			address.Prefix.Addr().IsUnspecified() {
 			return fmt.Errorf(
-				"interface %s: %s has invalid local address %s",
+				"interface %s: %s: %w: %s",
 				name,
 				family,
+				errInvalidLocalAddress,
 				address.Prefix,
 			)
 		}
@@ -301,10 +342,7 @@ func validateMWANStaticFamily(name, family string, intent *interfaceintent.Famil
 func validateMWANConnection(entry ifaceEntry, connection interfaceintent.Connection) error {
 	if entry.IPv4 != nil {
 		if len(entry.IPv4.SourceAddresses) != 0 {
-			return fmt.Errorf(
-				"interface %s: mwan ipv4 does not support source addresses",
-				entry.Name,
-			)
+			return fmt.Errorf("interface %s: %w", entry.Name, errMWANIPv4SourceAddr)
 		}
 
 		if err := validateMWANDHCPv4(entry.Name, entry.IPv4); err != nil {
@@ -329,7 +367,7 @@ func validateMWANConnection(entry ifaceEntry, connection interfaceintent.Connect
 
 func validateMWANIPv6(name string, wire *familyV6, intent *interfaceintent.IPv6) error {
 	if len(wire.ForwardingAddresses) != 0 {
-		return fmt.Errorf("interface %s: mwan ipv6 does not support forwarding addresses", name)
+		return fmt.Errorf("interface %s: %w", name, errMWANIPv6ForwardAddr)
 	}
 
 	if wire.DHCP != nil && *wire.DHCP || wire.Delegation != nil || wire.DHCPv6 != nil {
@@ -340,23 +378,18 @@ func validateMWANIPv6(name string, wire *familyV6, intent *interfaceintent.IPv6)
 
 	acceptsRA := wire.AcceptRA != nil && *wire.AcceptRA
 	if !acceptsRA && (wire.AutoConf != nil && *wire.AutoConf ||
-		wire.AcceptRADefaultRoute != nil && *wire.AcceptRADefaultRoute || wire.UseRADNS != nil && *wire.UseRADNS) {
-		return fmt.Errorf(
-			"interface %s: ipv6 autoconf, RA default route and RA DNS require accept-ra",
-			name,
-		)
+		wire.AcceptRADefaultRoute != nil && *wire.AcceptRADefaultRoute ||
+		wire.UseRADNS != nil && *wire.UseRADNS) {
+		return fmt.Errorf("interface %s: %w", name, errIPv6RARequiresAccept)
 	}
 
 	if wire.RouteMetric != nil && wire.Gateway == "" {
 		if !acceptsRA || wire.AcceptRADefaultRoute != nil && !*wire.AcceptRADefaultRoute {
-			return fmt.Errorf(
-				"interface %s: ipv6 RA route metric requires an accepted RA default route",
-				name,
-			)
+			return fmt.Errorf("interface %s: %w", name, errIPv6RAMetricNeedsDef)
 		}
 
 		if *wire.RouteMetric == 0 {
-			return fmt.Errorf("interface %s: ipv6 RA route metric must be greater than zero", name)
+			return fmt.Errorf("interface %s: %w", name, errIPv6RAMetricZero)
 		}
 	}
 
@@ -368,43 +401,48 @@ func validateMWANDHCPv4(name string, family *familyV4) error {
 	routesEnabled := family.DHCPv4 == nil || family.DHCPv4.UseRoutes == nil ||
 		*family.DHCPv4.UseRoutes
 	if dhcp && family.Gateway != "" && routesEnabled {
-		return fmt.Errorf(
-			"interface %s: ipv4 cannot combine a static gateway with DHCP routes",
-			name,
-		)
+		return fmt.Errorf("interface %s: %w", name, errIPv4GWWithDHCPRoutes)
 	}
 
 	if family.DHCPv4 != nil && !dhcp {
-		return fmt.Errorf("interface %s: ipv4/dhcpv4 requires ipv4/dhcp true", name)
+		return fmt.Errorf("interface %s: %w", name, errIPv4DHCPv4NeedsDHCP)
 	}
 
 	if family.DHCPv4 != nil {
 		if _, err := DecodeDHCPv4ClientID(family.DHCPv4.ClientID); err != nil {
 			slog.Error("networkjson: DHCPv4 client ID invalid", "interface", name, "err", err)
+
 			return fmt.Errorf("interface %s: ipv4/dhcpv4/client-id: %w", name, err)
 		}
 	}
 
 	if dhcp && routesEnabled && family.RouteMetric == nil {
-		return fmt.Errorf("interface %s: ipv4 DHCP routes require route-metric", name)
+		return fmt.Errorf("interface %s: %w", name, errIPv4DHCPRouteMetric)
 	}
 
 	return nil
 }
 
-// DecodeDHCPv4ClientID decodes the complete DHCP option 61 payload.
+// DecodeDHCPv4ClientID decodes a hex-encoded DHCP option 61 client ID.
+//
+// Interface validation and DHCPv4 client setup call DecodeDHCPv4ClientID
+// with the raw configuration string. Empty input returns nil bytes; nonempty
+// values must start with "hex:" and decode to between 2 and 255 bytes.
+//
+// For example, DHCP option 61 value "hex:010203040506" decodes to 6 bytes,
+// while a value missing the "hex:" prefix is rejected.
 func DecodeDHCPv4ClientID(value string) ([]byte, error) {
 	if value == "" {
 		return nil, nil
 	}
 
 	if !strings.HasPrefix(value, "hex:") {
-		return nil, fmt.Errorf("expected hex: followed by 2 to 255 bytes")
+		return nil, errDHCPv4ClientIDFormat
 	}
 
 	decoded, err := hex.DecodeString(strings.TrimPrefix(value, "hex:"))
 	if err != nil || len(decoded) < 2 || len(decoded) > 255 {
-		return nil, fmt.Errorf("expected hex: followed by 2 to 255 bytes")
+		return nil, errDHCPv4ClientIDFormat
 	}
 
 	return decoded, nil
@@ -412,7 +450,7 @@ func DecodeDHCPv4ClientID(value string) ([]byte, error) {
 
 func validateOwnedLinkName(name string) error {
 	if len(name) == 0 || len(name) > 15 {
-		return fmt.Errorf("mwan link name must contain 1 to 15 ASCII characters")
+		return errMWANLinkNameLen
 	}
 
 	for index := range len(name) {
@@ -422,11 +460,11 @@ func validateOwnedLinkName(name string) error {
 			continue
 		}
 
-		return fmt.Errorf("mwan link name contains an invalid character")
+		return errMWANLinkNameChar
 	}
 
 	if name == "." || name == ".." {
-		return fmt.Errorf("mwan link name cannot be %q", name)
+		return fmt.Errorf("%w: %q", errMWANLinkNameReserved, name)
 	}
 
 	return nil
@@ -439,11 +477,11 @@ func validateRenderedConnection(entry ifaceEntry, connection interfaceintent.Con
 
 	if entry.WAN != nil {
 		if connection.IPv4 != nil && connection.IPv4.DHCP == nil {
-			return fmt.Errorf("interface %s: ipv4/dhcp is required", entry.Name)
+			return fmt.Errorf("interface %s: %w", entry.Name, errIPv4DHCPRequired)
 		}
 
 		if connection.IPv6 != nil && connection.IPv6.DHCP == nil {
-			return fmt.Errorf("interface %s: ipv6/dhcp is required", entry.Name)
+			return fmt.Errorf("interface %s: %w", entry.Name, errIPv6DHCPRequired)
 		}
 	}
 
@@ -468,66 +506,42 @@ func validateRenderedConnection(entry ifaceEntry, connection interfaceintent.Con
 
 func unsupportedNetworkdIntent(connection interfaceintent.Connection) error {
 	if connection.Enabled != nil && !*connection.Enabled {
-		return fmt.Errorf(
-			"interface %s: networkd renderer does not support disabled interfaces",
-			connection.Name,
-		)
+		return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIface)
 	}
 
 	if connection.Link != nil && connection.Link.Kind == interfaceintent.KindBridge {
-		return fmt.Errorf(
-			"interface %s: networkd renderer does not support bridge creation",
-			connection.Name,
-		)
+		return fmt.Errorf("interface %s: %w", connection.Name, errNetdBridgeCreate)
 	}
 
 	if connection.LeaseStore != "" {
-		return fmt.Errorf(
-			"interface %s: networkd owner does not support lease-store",
-			connection.Name,
-		)
+		return fmt.Errorf("interface %s: %w", connection.Name, errNetdLeaseStore)
 	}
 
 	if connection.IPv4 != nil {
 		ipv4 := connection.IPv4
 		if ipv4.Enabled != nil && !*ipv4.Enabled {
-			return fmt.Errorf(
-				"interface %s: networkd renderer does not support disabled ipv4",
-				connection.Name,
-			)
+			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIPv4)
 		}
 
 		if ipv4.DHCPv4 != nil {
-			return fmt.Errorf(
-				"interface %s: networkd renderer does not support typed ipv4 client options",
-				connection.Name,
-			)
+			return fmt.Errorf("interface %s: %w", connection.Name, errNetdTypedIPv4Client)
 		}
 	}
 
 	if connection.IPv6 != nil {
 		ipv6 := connection.IPv6
 		if ipv6.Enabled != nil && !*ipv6.Enabled {
-			return fmt.Errorf(
-				"interface %s: networkd renderer does not support disabled ipv6",
-				connection.Name,
-			)
+			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIPv6)
 		}
 
 		if ipv6.Delegation != nil && ipv6.Delegation.IAID != nil {
-			return fmt.Errorf(
-				"interface %s: networkd renderer does not support delegation iaid",
-				connection.Name,
-			)
+			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDelegationIAID)
 		}
 
 		if ipv6.DHCPv6 != nil || ipv6.AutoConf != nil || ipv6.AcceptRADefaultRoute != nil ||
 			ipv6.UseRADNS != nil ||
 			len(ipv6.ForwardingAddresses) > 0 {
-			return fmt.Errorf(
-				"interface %s: networkd renderer does not support typed ipv6 client, router, or forwarding options",
-				connection.Name,
-			)
+			return fmt.Errorf("interface %s: %w", connection.Name, errNetdTypedIPv6Client)
 		}
 	}
 
@@ -579,12 +593,12 @@ func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 	if wire.VLAN != nil {
 		if link.Kind == interfaceintent.KindBridge &&
 			entry.Owner == string(interfaceintent.OwnerMWAN) {
-			return nil, fmt.Errorf("interface %s: bridge link cannot include a vlan", entry.Name)
+			return nil, fmt.Errorf("interface %s: %w", entry.Name, errBridgeNoVLAN)
 		}
 
 		identities++
 		if wire.VLAN.ID == nil {
-			return nil, fmt.Errorf("interface %s: link/vlan/id is required", entry.Name)
+			return nil, fmt.Errorf("interface %s: %w", entry.Name, errVLANIDRequired)
 		}
 
 		link.Kind = interfaceintent.KindVLAN
@@ -596,21 +610,20 @@ func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 		entry.Type != ethernetLinkType &&
 		identities == 0 {
 		link.Kind = interfaceintent.KindNamed
+
 		return link, nil
 	}
 
 	if entry.LinkFiles == linkFilesRendered || entry.Owner == string(interfaceintent.OwnerMWAN) {
 		if link.Kind == interfaceintent.KindBridge {
 			if identities != 0 {
-				return nil, fmt.Errorf(
-					"interface %s: bridge link cannot include a device match or vlan",
-					entry.Name,
-				)
+				return nil, fmt.Errorf("interface %s: %w", entry.Name, errBridgeMatchOrVLAN)
 			}
 		} else if identities != 1 {
 			return nil, fmt.Errorf(
-				"interface %s: link requires exactly one identity (driver, hardware-address, or vlan), got %d",
+				"interface %s: %w, got %d",
 				entry.Name,
+				errLinkIdentityCount,
 				identities,
 			)
 		}
@@ -619,10 +632,7 @@ func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 	if entry.Owner == string(interfaceintent.OwnerMWAN) &&
 		link.Kind == interfaceintent.KindPhysical &&
 		link.Match.HardwareAddress == "" {
-		return nil, fmt.Errorf(
-			"interface %s: mwan physical link requires a hardware-address match",
-			entry.Name,
-		)
+		return nil, fmt.Errorf("interface %s: %w", entry.Name, errMWANPhysicalMACReq)
 	}
 
 	return link, nil
@@ -645,21 +655,22 @@ func buildIntentFamily(
 		Routes:        nil,
 	}
 	for _, address := range wire.Address {
-		ip, err := parseAddress("interface "+name, family+"/address", address.IP)
+		addr, err := parseAddress("interface "+name, family+"/address", address.IP)
 		if err != nil {
 			return built, err
 		}
 
 		if address.PrefixLength == nil {
 			return built, fmt.Errorf(
-				"interface %s: %s/address %s has no prefix-length",
+				"interface %s: %s/address %s: %w",
 				name,
 				family,
 				address.IP,
+				errAddrMissingPrefixLen,
 			)
 		}
 
-		prefix := netip.PrefixFrom(ip, int(*address.PrefixLength))
+		prefix := netip.PrefixFrom(addr, int(*address.PrefixLength))
 		built.Addresses = append(
 			built.Addresses,
 			interfaceintent.Address{Prefix: prefix, Purpose: interfaceintent.PurposeLocal},
@@ -807,20 +818,20 @@ func validateDelegationClient(
 ) error {
 	if delegation.DUIDType != "" && client.DUIDType != "" &&
 		delegation.DUIDType != client.DUIDType {
-		return fmt.Errorf("interface %s: delegation and dhcpv6-client duid-type conflict", name)
+		return fmt.Errorf("interface %s: %w", name, errDelegDUIDTypeConflict)
 	}
 
 	if delegation.DUID != "" && client.DUID != "" && delegation.DUID != client.DUID {
-		return fmt.Errorf("interface %s: delegation and dhcpv6-client duid conflict", name)
+		return fmt.Errorf("interface %s: %w", name, errDelegDUIDConflict)
 	}
 
 	if delegation.WithoutRA != "" && client.WithoutRA != "" &&
 		delegation.WithoutRA != client.WithoutRA {
-		return fmt.Errorf("interface %s: delegation and dhcpv6-client without-ra conflict", name)
+		return fmt.Errorf("interface %s: %w", name, errDelegWithoutRAConfl)
 	}
 
 	if delegation.IAID != nil && client.IAPDIAID != nil && *delegation.IAID != *client.IAPDIAID {
-		return fmt.Errorf("interface %s: delegation and dhcpv6-client ia-pd-iaid conflict", name)
+		return fmt.Errorf("interface %s: %w", name, errDelegIAIDConflict)
 	}
 
 	return nil
@@ -832,7 +843,7 @@ func buildIntentFiles(container networkdContainer) ([]interfaceintent.UnitFile, 
 		built := interfaceintent.UnitFile{Kind: file.Kind, Sections: nil}
 		for _, section := range file.Sections {
 			if section.Index == nil {
-				return nil, fmt.Errorf("networkd file %s has a section with no index", file.Kind)
+				return nil, fmt.Errorf("%w: %s", errUnitSectionNoIndex, file.Kind)
 			}
 
 			builtSection := interfaceintent.UnitSection{
@@ -843,7 +854,8 @@ func buildIntentFiles(container networkdContainer) ([]interfaceintent.UnitFile, 
 			for _, entry := range section.Entries {
 				if entry.Index == nil {
 					return nil, fmt.Errorf(
-						"networkd file %s section %s has an entry with no index",
+						"%w: %s section %s",
+						errUnitEntryNoIndex,
 						file.Kind,
 						section.Name,
 					)

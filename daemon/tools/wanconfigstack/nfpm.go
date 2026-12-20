@@ -24,8 +24,8 @@ const ldconfigHook = "#!/bin/sh\nldconfig\n"
 
 // nfpmPackage wraps a component's stage as the Debian package
 // mwan-wanconfig-NAME, with Depends read off the staged ELF files.
-func (b *builder) nfpmPackage(ctx context.Context, c component, version string) error {
-	stage := b.stageDir(c)
+func (b *builder) nfpmPackage(ctx context.Context, comp component, version string) error {
+	stage := b.stageDir(comp)
 	owners, err := b.fileOwners(ctx)
 	if err != nil {
 		return err
@@ -47,27 +47,25 @@ func (b *builder) nfpmPackage(ctx context.Context, c component, version string) 
 	}
 
 	info := nfpm.WithDefaults(&nfpm.Info{
-		Name:            "mwan-wanconfig-" + c.name,
+		Name:            "mwan-wanconfig-" + comp.name,
 		Arch:            b.arch,
 		Platform:        "linux",
 		Version:         version,
 		Section:         "libs",
 		Priority:        "optional",
 		Maintainer:      packageMaintainer,
-		Description:     c.description,
+		Description:     comp.description,
 		Homepage:        "https://github.com/agoodkind/configs",
 		DisableGlobbing: true,
-		Overridables: nfpm.Overridables{
-			Depends:  depends,
-			Contents: contents,
-			Scripts:  nfpm.Scripts{PostInstall: hook, PostRemove: hook},
-		},
+		Depends:         depends,
+		Contents:        contents,
+		Scripts:         nfpm.Scripts{PostInstall: hook, PostRemove: hook},
 	})
 	if err := nfpm.PrepareForPackager(info, "deb"); err != nil {
 		return b.fail(ctx, "prepare package", err, slog.String("name", info.Name))
 	}
 
-	pkgDir := b.pkgDir(c)
+	pkgDir := b.pkgDir(comp)
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		return b.fail(ctx, "create package dir", err, slog.String("path", pkgDir))
 	}
@@ -92,6 +90,7 @@ func (b *builder) nfpmPackage(ctx context.Context, c component, version string) 
 
 	if err := deb.Default.Package(info, out); err != nil {
 		_ = out.Close()
+
 		return b.fail(ctx, "write package", err, slog.String("name", info.Name))
 	}
 

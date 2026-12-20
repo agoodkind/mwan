@@ -5,10 +5,17 @@ package networkjson
 // host baseline from the same compiler as the daemon.
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"goodkind.io/mwan/daemon/firewall"
+)
+
+var (
+	errFirewallChainDup = errors.New("firewall chain is compiled twice")
+	errFirewallRuleDup  = errors.New("firewall rule is compiled twice")
+	errFirewallSetDup   = errors.New("firewall set is compiled twice")
 )
 
 // FirewallChainKey identifies a chain by family, table, and chain name.
@@ -19,11 +26,18 @@ type FirewallChainKey struct {
 }
 
 // String joins the encoded family, table, and chain with "|".
+//
+// Management readers and plan diffing use String to build stable map keys
+// that distinguish nftables chains across families and tables.
+//
+// For example, chain input in table filter of family inet formats as
+// "inet|filter|input" for comparison across compiled firewall plans.
 func (k FirewallChainKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Chain)
 }
 
-// FirewallRuleKey identifies a rule by family, table, chain, purpose, and scope.
+// FirewallRuleKey identifies a rule by family, table, chain, purpose, and
+// scope.
 type FirewallRuleKey struct {
 	Family  string
 	Table   string
@@ -52,6 +66,7 @@ func (k FirewallSetKey) String() string {
 // FirewallChain includes a compiled chain and its rule keys in compiler order.
 type FirewallChain struct {
 	firewall.Chain
+
 	RuleOrder []FirewallRuleKey
 }
 
@@ -73,6 +88,7 @@ func (c *Config) FirewallPlan() (FirewallPlan, error) {
 	compiled, err := c.Firewall.Ruleset()
 	if err != nil {
 		slog.Error("networkjson: firewall compile failed", "err", err)
+
 		return FirewallPlan{}, fmt.Errorf("steering-group/firewall: %w", err)
 	}
 
@@ -83,7 +99,7 @@ func (c *Config) FirewallPlan() (FirewallPlan, error) {
 			Chain:  chain.Name,
 		}
 		if _, duplicated := plan.Chains[chainKey]; duplicated {
-			return FirewallPlan{}, fmt.Errorf("firewall chain %s is compiled twice", chainKey)
+			return FirewallPlan{}, fmt.Errorf("%w: %s", errFirewallChainDup, chainKey)
 		}
 
 		order := make([]FirewallRuleKey, 0, len(chain.Rules))
@@ -96,7 +112,7 @@ func (c *Config) FirewallPlan() (FirewallPlan, error) {
 				Scope:   rule.Scope,
 			}
 			if _, duplicated := plan.Rules[ruleKey]; duplicated {
-				return FirewallPlan{}, fmt.Errorf("firewall rule %s is compiled twice", ruleKey)
+				return FirewallPlan{}, fmt.Errorf("%w: %s", errFirewallRuleDup, ruleKey)
 			}
 
 			plan.Rules[ruleKey] = rule
@@ -109,7 +125,7 @@ func (c *Config) FirewallPlan() (FirewallPlan, error) {
 	for _, set := range compiled.Sets {
 		setKey := FirewallSetKey{Family: set.Table.Family, Table: set.Table.Name, Set: set.Name}
 		if _, duplicated := plan.Sets[setKey]; duplicated {
-			return FirewallPlan{}, fmt.Errorf("firewall set %s is compiled twice", setKey)
+			return FirewallPlan{}, fmt.Errorf("%w: %s", errFirewallSetDup, setKey)
 		}
 
 		plan.Sets[setKey] = set

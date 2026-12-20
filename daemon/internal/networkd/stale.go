@@ -5,7 +5,14 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
-// ObsoleteLinkFiles uses the complete render and pruning rules without changing the directory.
+// ObsoleteLinkFiles lists generated .link filenames in directory that the
+// current configuration would prune, without modifying directory.
+//
+// Early-boot link setup passes the returned slice to linkboot.ValidateDir so
+// retiring networkd-generated .link files do not trigger conflict errors.
+//
+// For example, when enatt0 transitions from networkd to mwan ownership,
+// 20-enatt0.link is returned so linkboot validation allows replacing it.
 func ObsoleteLinkFiles(
 	directory string,
 	connections []interfaceintent.Connection,

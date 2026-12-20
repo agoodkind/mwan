@@ -100,8 +100,7 @@ func (b *builder) elfNeeded(ctx context.Context, dir string) ([]string, error) {
 // format error for a file with a foreign header, or an EOF for a file too
 // short to hold one. Either is a text or data file in the staged tree.
 func isNotELF(err error) bool {
-	var formatErr *elf.FormatError
-	if errors.As(err, &formatErr) {
+	if _, ok := errors.AsType[*elf.FormatError](err); ok {
 		return true
 	}
 
