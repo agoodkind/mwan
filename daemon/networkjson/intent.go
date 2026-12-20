@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/networkd"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
 const (

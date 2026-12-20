@@ -12,9 +12,9 @@ import (
 	"net/netip"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestConnectionTranslationTables(t *testing.T) {

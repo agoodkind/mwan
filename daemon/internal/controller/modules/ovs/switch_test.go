@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 type readinessDatabase struct {

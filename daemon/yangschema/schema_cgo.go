@@ -18,7 +18,7 @@ import (
 	"strings"
 	"unsafe"
 
-	"goodkind.io/mwan/gateway/yangpub/schema"
+	"goodkind.io/mwan/daemon/yangpub/schema"
 )
 
 // ErrSchemaClosed means the schema was already closed. A closed handle is

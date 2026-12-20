@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"goodkind.io/mwan/gateway/internal/installfile"
-	"goodkind.io/mwan/gateway/yangpub/schema"
+	"goodkind.io/mwan/daemon/internal/atomicfile"
+	"goodkind.io/mwan/daemon/yangpub/schema"
 )
 
 // WriteSchema preserves timestamps when installed module bytes already match.
@@ -34,7 +34,7 @@ func WriteSchemaChanges(dir string) ([]Model, []string, error) {
 		}
 
 		path := filepath.Join(dir, module.File)
-		wrote, err := installfile.Write(path, content, schema.FileMode)
+		wrote, err := atomicfile.Write(path, content, schema.FileMode)
 		if err != nil {
 			return nil, changed, schemaFailed("write the schema module", module.File, err)
 		}

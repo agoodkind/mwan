@@ -9,9 +9,9 @@ package moduleconfig
 import (
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 )
 
 const kernelDefaultIPv6Metric = 1024
@@ -78,7 +78,7 @@ func configuredIPv6Routes(connections []interfaceintent.Connection) []bgpsession
 
 func buildBGPSessionsConfig(
 	shared WANInputs,
-	section *config.IfMgrBGPSessionsSection,
+	section *config.DaemonBGPSessionsSection,
 	connections []interfaceintent.Connection,
 	ovsDataplane bool,
 ) bgpsessions.Config {

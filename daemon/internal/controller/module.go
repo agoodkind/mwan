@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // Module defines one feature that the ifmgr daemon manages. The WAN role

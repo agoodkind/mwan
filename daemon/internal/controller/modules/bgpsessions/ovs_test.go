@@ -12,17 +12,17 @@ import (
 	"slices"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 	prefix := netip.MustParsePrefix("2001:db8:ab::/48")
 	session := bgpsessions.Session{
-		WANRef: ifmgr.WANRef{ID: "upstream", Name: "upstream", Iface: "lo"},
+		WANRef: controller.WANRef{ID: "upstream", Name: "upstream", Iface: "lo"},
 		Config: bgp.SessionConfig{
 			Name:             "upstream",
 			Families:         []bgp.Family{bgp.FamilyIPv6Unicast},
@@ -56,7 +56,7 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 		cancel()
 		module.Wait()
 	})
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 func TestNewSessionRejectsInvalidConfiguration(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/clock"
+	"goodkind.io/mwan/daemon/internal/clock"
 )
 
 func TestFakeTimerAdvanceAndSet(t *testing.T) {

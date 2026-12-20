@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileKeepsCoveredIPv4RoutesAndWithdrawsReadiness(t *testing.T) {

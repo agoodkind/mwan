@@ -59,7 +59,7 @@ RUN cmake -S /usr/local/src/libyang -B /tmp/libyang-static \
     && cmake --build /tmp/sysrepo-static --parallel \
     && DESTDIR=/tmp/sysrepo-install cmake --install /tmp/sysrepo-static \
     && cp -R /tmp/sysrepo-install/opt/mwan/cgo/. /opt/mwan/cgo/
-COPY gateway/pkgconfig.awk /tmp/pkgconfig.awk
+COPY daemon/pkgconfig.awk /tmp/pkgconfig.awk
 RUN awk -f /tmp/pkgconfig.awk /opt/mwan/cgo/lib/pkgconfig/libyang.pc > /tmp/libyang.pc \
     && mv /tmp/libyang.pc /opt/mwan/cgo/lib/pkgconfig/libyang.pc
 
@@ -79,10 +79,14 @@ RUN make -j"$(nproc)"
 RUN strip --strip-debug lib/.libs/libopenvswitch.a
 
 FROM base AS builder
-ENV GOWORK=off
-WORKDIR /src/gateway
+WORKDIR /src/daemon
+COPY daemon/go.mod /src/daemon/go.mod
+COPY proto/go.mod /src/proto/go.mod
+COPY install/go.mod /src/install/go.mod
+RUN mkdir -p /etc/mwan && cd /etc/mwan && go work init /src/daemon /src/proto /src/install
+ENV GOWORK=/etc/mwan/go.work
 COPY --from=ovs-parser /usr/src/openvswitch/lib/.libs/libopenvswitch.a /opt/parser/lib/
-# gateway/internal/ifmgr/modules/ovs/text_linux.c includes config.h and lib/nx-match.h.
+# daemon/internal/controller/modules/ovs/text_linux.c includes config.h and lib/nx-match.h.
 COPY --from=ovs-parser --parents /usr/src/openvswitch/./config.h /usr/src/openvswitch/./include/**/*.h /usr/src/openvswitch/./lib/**/*.h /opt/parser/include/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -115,15 +119,3 @@ RUN apt-get update \
 ENV container=docker
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
-
-FROM builder AS drift
-RUN --mount=type=bind,source=gateway,target=/src/gateway \
-    --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -buildvcs=false -o /usr/local/bin/mwan ./cmd/mwan
-COPY gateway/go.mod /src/gateway/go.mod
-COPY provider/go.mod /src/provider/go.mod
-WORKDIR /tmp
-RUN go work init /src/gateway /src/provider
-ENV GOWORK=/tmp/go.work
-WORKDIR /src/provider

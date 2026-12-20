@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestDesiredState(t *testing.T) {
@@ -314,7 +314,7 @@ func TestValidateWANAcceptsAnyPositivePriority(t *testing.T) {
 	t.Parallel()
 
 	fourth := WAN{
-		WANRef:        ifmgr.WANRef{Name: "astount", Iface: "astount0"},
+		WANRef:        controller.WANRef{Name: "astount", Iface: "astount0"},
 		TableID:       600,
 		FwMark:        4,
 		FwMarkPrio:    600,
@@ -372,8 +372,8 @@ func TestInitReturnsDisabledSentinelWhenWANsEmpty(t *testing.T) {
 		t.Fatal("Init returned nil error for empty WANs, want ErrModuleDisabled")
 	}
 
-	if !errors.Is(initErr, ifmgr.ErrModuleDisabled) {
-		t.Fatalf("Init returned err=%v, want errors.Is(err, ifmgr.ErrModuleDisabled)", initErr)
+	if !errors.Is(initErr, controller.ErrModuleDisabled) {
+		t.Fatalf("Init returned err=%v, want errors.Is(err, controller.ErrModuleDisabled)", initErr)
 	}
 }
 
@@ -417,7 +417,7 @@ func testConfig() Config {
 		HealthStateFile:    "/run/mwan-health.state",
 		WANs: []WAN{
 			{
-				WANRef:        ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{Name: "att", Iface: "att0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -429,7 +429,7 @@ func testConfig() Config {
 				Weight:        1,
 			},
 			{
-				WANRef:        ifmgr.WANRef{Name: "webpass", Iface: "webpass0"},
+				WANRef:        controller.WANRef{Name: "webpass", Iface: "webpass0"},
 				TableID:       200,
 				FwMark:        2,
 				FwMarkPrio:    200,
@@ -441,7 +441,7 @@ func testConfig() Config {
 				Weight:        1,
 			},
 			{
-				WANRef:        ifmgr.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
+				WANRef:        controller.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
 				TableID:       300,
 				FwMark:        3,
 				FwMarkPrio:    300,
@@ -633,10 +633,10 @@ func configWithWebpassInTierOne(cfg Config) Config {
 	return cfg
 }
 
-func testEnv() *ifmgr.Env {
+func testEnv() *controller.Env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	return &ifmgr.Env{
+	return &controller.Env{
 		Log: slog.New(
 			slog.NewTextHandler(
 				io.Discard,
@@ -645,13 +645,13 @@ func testEnv() *ifmgr.Env {
 				},
 			),
 		),
-		Alerts: ifmgr.WrapNotifier(
+		Alerts: controller.WrapNotifier(
 			notify.FromConfig(notify.EmailConfig{}, notify.Config{}, log, "mwan-ifmgr"),
 		),
 	}
 }
 
-func testEnvWithStore(store *wanstate.Store) *ifmgr.Env {
+func testEnvWithStore(store *wanstate.Store) *controller.Env {
 	env := testEnv()
 	env.LiveState = store
 

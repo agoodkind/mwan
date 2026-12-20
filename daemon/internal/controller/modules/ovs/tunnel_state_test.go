@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var errSimulatedTunnelRead = errors.New("simulated OVS control socket failure")

@@ -1,6 +1,6 @@
-package agent
+package api
 
-import internalclock "goodkind.io/mwan/gateway/internal/clock"
+import internalclock "goodkind.io/mwan/daemon/internal/clock"
 
 type clock = internalclock.Clock
 

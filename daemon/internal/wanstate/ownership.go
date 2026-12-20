@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // RecentTransitionLimit bounds operational history per connection.

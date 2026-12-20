@@ -14,14 +14,14 @@ import (
 	"runtime"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 func TestHairpinPacketKeepsInternalRoute(t *testing.T) {

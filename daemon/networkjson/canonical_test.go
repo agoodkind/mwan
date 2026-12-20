@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func requireCanonical(t *testing.T, input string, want string) {

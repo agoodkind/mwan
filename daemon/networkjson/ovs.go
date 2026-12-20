@@ -11,9 +11,9 @@ import (
 	"slices"
 	"strings"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const (
@@ -168,7 +168,7 @@ func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 			return nil, err
 		}
 
-		var provider config.IfMgrWANEntry
+		var provider config.DaemonWANEntry
 
 		for _, session := range sessions {
 			if len(session.BackupFor) != 0 {

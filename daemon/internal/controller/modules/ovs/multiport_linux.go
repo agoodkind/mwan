@@ -17,8 +17,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const multiportParameter = "esw_multiport"

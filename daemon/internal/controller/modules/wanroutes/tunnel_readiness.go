@@ -1,8 +1,8 @@
 package wanroutes
 
 import (
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func (m *Module) tunnelLinkApplied(wan WAN) bool {

@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"strconv"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 type tunnelOption struct {

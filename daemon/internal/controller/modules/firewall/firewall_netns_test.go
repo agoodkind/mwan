@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/vishvananda/netns"
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T) {
@@ -54,7 +54,7 @@ func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T)
 	store := wanstate.New()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := selected.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := selected.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 	if err := selected.Reconcile(ctx, log); err != nil {
@@ -113,7 +113,7 @@ func TestReconcileRepairsExternallyDeletedChains(t *testing.T) {
 	store := wanstate.New()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := selected.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := selected.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 	events, closeMonitor, err := subscribeNFTEvents(ctx, log)
@@ -142,7 +142,7 @@ func assertFirewallRepairAfterExternalDeletion(
 	t.Helper()
 	module := &Module{}
 	requests := 0
-	module.InitBase(&ifmgr.Env{
+	module.InitBase(&controller.Env{
 		Log:              log,
 		RequestReconcile: func(string) { requests++ },
 	})

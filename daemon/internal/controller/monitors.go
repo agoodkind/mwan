@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import (
 	"context"
@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // MonitorEventHandler handles one kernel event from an interface monitor.

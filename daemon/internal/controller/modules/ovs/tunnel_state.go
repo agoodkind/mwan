@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const (
@@ -316,6 +316,12 @@ func readRevReconfigureCounter(ctx context.Context, client *ovsControlClient) (u
 	}
 
 	return revCount, nil
+}
+
+// ControlSocketPath resolves the ovs-vswitchd control socket from the PID file
+// beside the configured OVSDB or OpenFlow socket.
+func ControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, error) {
+	return ovsControlSocketPath(ctx, settings)
 }
 
 func ovsControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, error) {

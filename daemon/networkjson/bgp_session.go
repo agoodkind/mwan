@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/internal/bgpsession"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 const defaultBGPPeerPort = 179

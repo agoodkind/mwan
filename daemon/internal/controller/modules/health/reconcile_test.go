@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileRequestReadsCommittedConnectionHealth(t *testing.T) {
@@ -39,7 +39,7 @@ func TestReconcileRequestReadsCommittedConnectionHealth(t *testing.T) {
 	store := wanstate.New()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var verdicts []wanstate.Health
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		Log:       log,
 		LiveState: store,
 		RequestReconcile: func(string) {
@@ -93,8 +93,8 @@ func TestInitPublishesPendingWANHealth(t *testing.T) {
 			defer cancel()
 
 			wans := []WAN{
-				{WANRef: ifmgr.WANRef{ID: "first", Iface: "eth0"}},
-				{WANRef: ifmgr.WANRef{ID: "second", Iface: "eth1"}},
+				{WANRef: controller.WANRef{ID: "first", Iface: "eth0"}},
+				{WANRef: controller.WANRef{ID: "second", Iface: "eth1"}},
 			}
 			module, err := New(Config{
 				StateFile: filepath.Join(t.TempDir(), "health.state"),
@@ -107,7 +107,7 @@ func TestInitPublishesPendingWANHealth(t *testing.T) {
 			store := wanstate.New()
 			if err := module.Init(
 				ctx,
-				&ifmgr.Env{Log: slog.New(slog.DiscardHandler), LiveState: store},
+				&controller.Env{Log: slog.New(slog.DiscardHandler), LiveState: store},
 			); err != nil {
 				t.Fatal(err)
 			}

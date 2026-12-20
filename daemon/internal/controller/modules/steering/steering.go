@@ -19,10 +19,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -43,7 +43,7 @@ type readHealthFunc func(path string) (netif.HealthStates, error)
 // that selects its routing table, the tier it sits in, and its share of that
 // tier.
 type Member struct {
-	ifmgr.WANRef
+	controller.WANRef
 	SelectionEnabled *bool
 	TranslationV6    *config.IPv6Translation
 	Mark             uint32
@@ -65,7 +65,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module owns the inet steering table and its prerouting chain.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	cfg          Config
 	stopMonitors context.CancelFunc
@@ -85,19 +85,19 @@ type Module struct {
 
 // Reconfigure validates replacement steering settings. Changing an
 // internal interface from lan0 to lan1 restarts link monitors.
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
 		m.Log.ErrorContext(
 			ctx,
 			"invalid module settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 			"type",
 			fmt.Sprintf("%T", settings),
 		)
 
-		return fmt.Errorf("%w: steering received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: steering received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()
@@ -120,9 +120,9 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 	return nil
 }
 
-// Init implements ifmgr.Module. It self-disables when the provider list is
+// Init implements controller.Module. It self-disables when the provider list is
 // empty, so the wan role can list the module unconditionally.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
 		ctx,
@@ -137,7 +137,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 	if len(m.cfg.Members) == 0 {
 		log.WarnContext(ctx, "steering: no providers configured; disabling module")
-		return fmt.Errorf("%w: steering: no providers", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: steering: no providers", controller.ErrModuleDisabled)
 	}
 
 	if err := m.parse(); err != nil {
@@ -266,7 +266,7 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
-// Reconcile implements ifmgr.Module. It reads the current verdicts, computes
+// Reconcile implements controller.Module. It reads the current verdicts, computes
 // the split across the active tier, and replaces the chain's contents with it.
 // The applier is called even when nothing is healthy, so a stale split is
 // cleared rather than left marking traffic at a provider that failed.
@@ -307,7 +307,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	}
 
 	if ipv6RouteErrors != nil {
-		return fmt.Errorf("update IPv6 steering: %w", ifmgr.IPv6ForwardingFailure(ipv6RouteErrors))
+		return fmt.Errorf("update IPv6 steering: %w", controller.IPv6ForwardingFailure(ipv6RouteErrors))
 	}
 
 	return nil
@@ -403,8 +403,8 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 }
 
-// New is the Constructor registered with ifmgr.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	c := Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
@@ -427,7 +427,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 func newConfiguredModule(configuration Config) *Module {
 	return &Module{
-		BaseModule:         ifmgr.NewBaseModule(moduleName),
+		BaseModule:         controller.NewBaseModule(moduleName),
 		cfg:                configuration.withDefaults(),
 		internalNetworksV4: nil,
 		stopMonitors:       nil,
@@ -446,7 +446,7 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

@@ -18,12 +18,12 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const moduleName = "addresses"
@@ -63,7 +63,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module applies configured and acquired family intent after links are ready.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 	connections     []interfaceintent.Connection
 	providers       map[string]Provider
 	clientIDs       map[string][]byte
@@ -109,7 +109,7 @@ type dhcpv6Session struct {
 }
 
 // New rejects address module settings that cannot be applied safely.
-func New(moduleConfig ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(moduleConfig controller.ModuleConfig) (controller.Module, error) {
 	module := newModule()
 	if moduleConfig == nil {
 		return module, nil
@@ -129,7 +129,7 @@ func New(moduleConfig ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 func newModule() *Module {
 	return &Module{
-		BaseModule:      ifmgr.NewBaseModule(moduleName),
+		BaseModule:      controller.NewBaseModule(moduleName),
 		connections:     nil,
 		providers:       nil,
 		clientIDs:       nil,
@@ -232,7 +232,7 @@ func validateStateFileOmission(settings Config) error {
 }
 
 // Init permits scoped NPT journals without an MWAN-owned link store.
-func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.leaseStore != nil {
 		active := make(map[string]bool)
@@ -249,14 +249,14 @@ func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	}
 
 	if module.reconciler == nil {
-		return ifmgr.ErrModuleDisabled
+		return controller.ErrModuleDisabled
 	}
 
 	if err := validateOwnedLinks(module.connections, env); err != nil {
 		return err
 	}
 
-	env.OwnedAddresses = &ifmgr.OwnedAddressResults{}
+	env.OwnedAddresses = &controller.OwnedAddressResults{}
 	env.Delegations = netif.NewDHCPv6PDStore()
 	env.NPTAddresses = module
 	env.TunnelEndpointRoutes = module
@@ -998,11 +998,11 @@ func familyV6(value *interfaceintent.IPv6) *interfaceintent.Family {
 	return &value.Family
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }
 
 // EqualSettings compares address settings without comparing DHCPv4
 // startup functions. Go cannot compare non-nil function values.
-func (cfg Config) EqualSettings(other ifmgr.ModuleConfig) bool {
+func (cfg Config) EqualSettings(other controller.ModuleConfig) bool {
 	current, ok := other.(Config)
 	if !ok {
 		return false

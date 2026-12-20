@@ -1,5 +1,6 @@
-// Package ifmgr runs the Linux interface-manager daemon.
+// Package controller runs the Linux gateway reconciliation controller.
 //
-// The daemon reconciles configured modules and processes kernel events. The
-// WAN role selects the module set at startup.
-package ifmgr
+// The controller reconciles configured modules, processes kernel link events,
+// and publishes per-family forwarding status. The WAN role selects the module
+// set at startup.
+package controller

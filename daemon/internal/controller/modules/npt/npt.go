@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
-	"goodkind.io/mwan/gateway/internal/pd"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/pd"
 )
 
 const (
@@ -32,7 +32,7 @@ type listAddrsFunc func(context.Context, *slog.Logger, string) ([]netif.CurrentA
 
 // WAN is one provider and its configured IPv6 translation policy.
 type WAN struct {
-	ifmgr.WANRef
+	controller.WANRef
 	Owned         bool
 	TranslationV4 *config.IPv4Translation
 	Translation   *config.IPv6Translation
@@ -55,7 +55,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module configures prefix translation and edge address exceptions for WANs.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	cfg          Config
 	stopMonitors context.CancelFunc
@@ -81,19 +81,19 @@ type Module struct {
 
 // Reconfigure replaces NPT settings for future reconciliation.
 // Changing a WAN interface from wan0 to wan1 restarts link monitors.
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
 		m.Log.ErrorContext(
 			ctx,
 			"invalid module settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 			"type",
 			fmt.Sprintf("%T", settings),
 		)
 
-		return fmt.Errorf("%w: npt received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: npt received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()
@@ -113,13 +113,13 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 }
 
 // Init enables cleanup when the final configured WAN leaves journaled edges.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(ctx, "npt: Init", "wan_count", len(m.cfg.WANs))
 
 	if len(m.cfg.WANs) == 0 && (env.NPTAddresses == nil || len(env.NPTAddresses.Recorded()) == 0) {
 		log.WarnContext(ctx, "npt: no WAN config; disabling module")
-		return fmt.Errorf("%w: npt: no [ifmgr.wan] WANs", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: npt: no [daemon.wan] WANs", controller.ErrModuleDisabled)
 	}
 
 	if err := m.parse(); err != nil {
@@ -209,7 +209,7 @@ func validateWANs(wans []WAN) error {
 	return nil
 }
 
-// Reconcile implements ifmgr.Module. It resolves each WAN's external prefix,
+// Reconcile implements controller.Module. It resolves each WAN's external prefix,
 // applies edge exceptions, and reconciles the prefix translator.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
@@ -773,8 +773,8 @@ func watchedIfaces(cfg Config) []string {
 	return ifaces
 }
 
-// New is the Constructor registered with ifmgr.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	c := Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
@@ -792,7 +792,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 	return &Module{
 		stopMonitors:    nil,
-		BaseModule:      ifmgr.NewBaseModule(moduleName),
+		BaseModule:      controller.NewBaseModule(moduleName),
 		cfg:             c,
 		src:             nil,
 		listAddrs:       nil,
@@ -805,7 +805,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}, nil
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"

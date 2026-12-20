@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
-	"goodkind.io/mwan/gateway/internal/observation/contract"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
 
 // Health is a member's combined verdict, mirroring the health module's

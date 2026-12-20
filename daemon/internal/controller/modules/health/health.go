@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/observation"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -51,7 +51,7 @@ const (
 // WAN embeds the shared identity and defines probe-policy overrides and its
 // provider-selection tier.
 type WAN struct {
-	ifmgr.WANRef
+	controller.WANRef
 
 	Tier               uint8
 	TargetsV4          []netip.Addr
@@ -193,7 +193,7 @@ type transition struct {
 // Module serializes probe cycles so the interval loop and reconcile-triggered
 // cycle cannot advance hysteresis from overlapping observations.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	cfg                Config
 	configured         bool
@@ -223,9 +223,9 @@ type Module struct {
 	checkInterfaceReady interfaceReadinessFunc
 }
 
-// Init implements ifmgr.Module and binds the steady-state loop to daemon
+// Init implements controller.Module and binds the steady-state loop to daemon
 // cancellation so no probe worker outlives the role instance.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	cfg := m.configSnapshot()
 	log.InfoContext(
@@ -238,7 +238,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	)
 	if !m.configured && len(cfg.WANs) == 0 && cfg.Observations == nil {
 		log.WarnContext(ctx, "health: no WAN config; disabling module")
-		return fmt.Errorf("%w: health: no [ifmgr.wan] WANs", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: health: no [daemon.wan] WANs", controller.ErrModuleDisabled)
 	}
 
 	if err := validateConfig(cfg); err != nil {
@@ -330,7 +330,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 }
 
 type healthObservationNotifier struct {
-	alerts *ifmgr.AlertManager
+	alerts *controller.AlertManager
 	clock  internalclock.Clock
 }
 
@@ -360,7 +360,7 @@ func (adapter healthObservationNotifier) Active(kind, key string) bool {
 	return adapter.alerts.Active(kind, key)
 }
 
-// EvaluateAlerts implements ifmgr.Module; transitions emit synchronously from
+// EvaluateAlerts implements controller.Module; transitions emit synchronously from
 // the probe cycle so the ten-second driver does not wait for daemon reconcile.
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
 
@@ -373,7 +373,7 @@ func (m *Module) configSnapshot() Config {
 
 func (m *Module) initObservations(
 	ctx context.Context,
-	env *ifmgr.Env,
+	env *controller.Env,
 	log *slog.Logger,
 	cfg Config,
 ) error {

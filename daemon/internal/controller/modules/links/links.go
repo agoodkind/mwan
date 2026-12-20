@@ -13,10 +13,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const moduleName = "links"
@@ -32,7 +32,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module applies link intent without changing legacy-owned connections.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 	connections []interfaceintent.Connection
 	stateFile   string
 	reconciler  *netif.OwnedLinkReconciler
@@ -43,9 +43,9 @@ type Module struct {
 }
 
 // New validates link ownership before the daemon writes networkd files.
-func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(config controller.ModuleConfig) (controller.Module, error) {
 	module := &Module{
-		BaseModule:  ifmgr.NewBaseModule(moduleName),
+		BaseModule:  controller.NewBaseModule(moduleName),
 		connections: nil,
 		stateFile:   "",
 		reconciler:  nil,
@@ -94,17 +94,17 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 // Reconfigure replaces link intent. Reconciliation updates links and monitors
 // once mwan successfully applies its network configuration.
-func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
-		module.Log.WarnContext(ctx, "invalid link settings", "err", ifmgr.ErrReloadSettings)
+		module.Log.WarnContext(ctx, "invalid link settings", "err", controller.ErrReloadSettings)
 
-		return fmt.Errorf("%w: links received %T", ifmgr.ErrReloadSettings, config)
+		return fmt.Errorf("%w: links received %T", controller.ErrReloadSettings, config)
 	}
 
 	if settings.StateFile != module.stateFile {
 		module.Log.WarnContext(ctx, "link journal path requires restart")
-		return fmt.Errorf("%w: links journal path requires a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: links journal path requires a restart", controller.ErrReloadSettings)
 	}
 
 	if _, err := validateOwnedIntent(settings.Connections); err != nil {
@@ -165,13 +165,13 @@ func observedLinks(connections []interfaceintent.Connection) map[string]bool {
 }
 
 // Init subscribes to link changes that can satisfy pending dependencies.
-func (module *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.reconciler == nil {
-		return ifmgr.ErrModuleDisabled
+		return controller.ErrModuleDisabled
 	}
 
-	env.OwnedLinks = &ifmgr.OwnedLinkResults{}
+	env.OwnedLinks = &controller.OwnedLinkResults{}
 	module.startMonitors(ctx)
 
 	return nil
@@ -353,4 +353,4 @@ func (module *Module) startMonitors(parent context.Context) {
 	)
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

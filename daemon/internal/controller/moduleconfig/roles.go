@@ -1,7 +1,7 @@
 // Package moduleconfig builds configuration for the modules in an ifmgr role.
 //
-// Build calls ifmgr.ModulesForRole for Linux dataplanes and
-// ifmgr.ModulesForOVS for OVS dataplanes. On OVS gateways, ModulesForOVS omits
+// Build calls controller.ModulesForRole for Linux dataplanes and
+// controller.ModulesForOVS for OVS dataplanes. On OVS gateways, ModulesForOVS omits
 // the npt, steering, and wan.routes modules, retains host modules including
 // firewall and health, and adds the ovs module to install OpenFlow rules.
 package moduleconfig
@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 // Build returns settings for each module selected by a supported role.
@@ -22,19 +22,19 @@ import (
 //
 // Example:
 //
-//	moduleConfigs, err := moduleconfig.Build(settings.IfMgr, "wan")
+//	moduleConfigs, err := moduleconfig.Build(settings.Daemon, "wan")
 //	if err != nil {
 //	    return err
 //	}
 //	_ = moduleConfigs
 func Build(
-	ifmgrCfg config.IfMgrSection,
+	daemonCfg config.DaemonSection,
 	role string,
-) (ifmgr.ModuleConfigSet, error) {
+) (controller.ModuleConfigSet, error) {
 	logger := slog.Default().With("component", "ifmgr")
-	selectModules := ifmgr.ModulesForRole
-	if ifmgrCfg.OVSDataplane {
-		selectModules = ifmgr.ModulesForOVS
+	selectModules := controller.ModulesForRole
+	if daemonCfg.OVSDataplane {
+		selectModules = controller.ModulesForOVS
 	}
 
 	names, err := selectModules(role)
@@ -49,8 +49,8 @@ func Build(
 		want[name] = true
 	}
 
-	moduleConfigs := make(ifmgr.ModuleConfigSet)
-	if err := addWANRoleConfigs(moduleConfigs, want, ifmgrCfg); err != nil {
+	moduleConfigs := make(controller.ModuleConfigSet)
+	if err := addWANRoleConfigs(moduleConfigs, want, daemonCfg); err != nil {
 		return nil, err
 	}
 

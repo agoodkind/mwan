@@ -16,7 +16,7 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 var errCurrentTable = errors.New(

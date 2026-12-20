@@ -3,7 +3,7 @@ package networkjson
 import (
 	"fmt"
 
-	"goodkind.io/mwan/gateway/connectionid"
+	"goodkind.io/mwan/daemon/connectionid"
 )
 
 func configuredIPv6RouteMetrics(loaded *Config) map[uint32]string {

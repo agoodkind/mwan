@@ -1,4 +1,4 @@
-package agent
+package api
 
 import (
 	"context"
@@ -10,11 +10,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const staleSweepReconcileInterval = time.Minute
@@ -94,12 +94,12 @@ func configureBGPFIB(
 		log,
 	)
 	speaker.SetFIB(fib)
-	ifmgr.StartIfaceMonitors(
+	controller.StartIfaceMonitors(
 		ctx,
 		log,
 		"BGP next hops",
 		[]string{cfg.BGP.LearnedRouteIface},
-		cfg.IfMgr.Connections,
+		cfg.Daemon.Connections,
 		func(ctx context.Context, log *slog.Logger, event netif.Event) {
 			if !affectsBGPNextHops(event, staticRoutes) {
 				return
@@ -141,7 +141,7 @@ func affectsBGPNextHops(event netif.Event, staticRoutes []netif.OwnedRoute) bool
 
 func configuredInternalRoutes(cfg *config.Config) []netif.OwnedRoute {
 	var routes []netif.OwnedRoute
-	for _, connection := range cfg.IfMgr.Connections {
+	for _, connection := range cfg.Daemon.Connections {
 		if connection.Name != cfg.BGP.LearnedRouteIface || connection.IPv6 == nil {
 			continue
 		}
@@ -222,13 +222,13 @@ func (r staleSweepReconciler) sweep(ctx context.Context) {
 
 func tablesFromConfig(cfg *config.Config) []int {
 	tables := []int{unix.RT_TABLE_MAIN}
-	wanNames := make([]string, 0, len(cfg.IfMgr.WAN))
-	for wanName := range cfg.IfMgr.WAN {
+	wanNames := make([]string, 0, len(cfg.Daemon.WAN))
+	for wanName := range cfg.Daemon.WAN {
 		wanNames = append(wanNames, wanName)
 	}
 	sort.Strings(wanNames)
 	for _, wanName := range wanNames {
-		tables = append(tables, cfg.IfMgr.WAN[wanName].TableID)
+		tables = append(tables, cfg.Daemon.WAN[wanName].TableID)
 	}
 	return tables
 }

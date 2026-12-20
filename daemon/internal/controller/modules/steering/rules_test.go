@@ -5,19 +5,19 @@ import (
 	"reflect"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // membersForTest is three providers in two tiers with equal weights: the shape
 // the gateway runs today.
 func membersForTest() []Member {
 	return []Member{
-		{WANRef: ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"}, Mark: 1, Tier: 0, Weight: 1},
-		{WANRef: ifmgr.WANRef{Name: "webpass", Iface: "enwebpass0"}, Mark: 2, Tier: 0, Weight: 1},
+		{WANRef: controller.WANRef{Name: "att", Iface: "enatt0.3242"}, Mark: 1, Tier: 0, Weight: 1},
+		{WANRef: controller.WANRef{Name: "webpass", Iface: "enwebpass0"}, Mark: 2, Tier: 0, Weight: 1},
 		{
-			WANRef: ifmgr.WANRef{Name: "monkeybrains", Iface: "enmbrains0"},
+			WANRef: controller.WANRef{Name: "monkeybrains", Iface: "enmbrains0"},
 			Mark:   3,
 			Tier:   1,
 			Weight: 1,
@@ -54,13 +54,13 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name: "unequal weights take proportional slots",
 			members: []Member{
 				{
-					WANRef: ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"},
+					WANRef: controller.WANRef{Name: "att", Iface: "enatt0.3242"},
 					Mark:   1,
 					Tier:   0,
 					Weight: 2,
 				},
 				{
-					WANRef: ifmgr.WANRef{Name: "webpass", Iface: "enwebpass0"},
+					WANRef: controller.WANRef{Name: "webpass", Iface: "enwebpass0"},
 					Mark:   2,
 					Tier:   0,
 					Weight: 1,

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/internal/tracing"
+	"goodkind.io/mwan/daemon/internal/tracing"
 )
 
 // ContextHandler copies the trace attributes held on a context onto every

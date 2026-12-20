@@ -3,7 +3,7 @@
 package protocol_test
 
 import (
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"fmt"
 	"os"
 	"testing"

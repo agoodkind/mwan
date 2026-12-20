@@ -9,11 +9,11 @@ import (
 	"net/netip"
 	"sync"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/resolved"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/resolved"
 )
 
 const moduleName = "resolver"
@@ -29,7 +29,7 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module combines configured DNS with valid acquired DNS in one resolver journal.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 	mu          sync.Mutex
 	connections []interfaceintent.Connection
 	stateFile   string
@@ -39,7 +39,7 @@ type Module struct {
 }
 
 // New loads the resolver journal before the module starts.
-func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(config controller.ModuleConfig) (controller.Module, error) {
 	settings := Config{Connections: nil, StateFile: ""}
 	if config != nil {
 		var ok bool
@@ -50,7 +50,7 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	module := &Module{
-		BaseModule:  ifmgr.NewBaseModule(moduleName),
+		BaseModule:  controller.NewBaseModule(moduleName),
 		mu:          sync.Mutex{},
 		connections: settings.Connections,
 		stateFile:   settings.StateFile,
@@ -75,17 +75,17 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 // Reconfigure replaces DNS intent. Reconciliation retires observers for
 // removed WANs and starts observers for newly configured links.
-func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
-		module.Log.WarnContext(ctx, "invalid resolver settings", "err", ifmgr.ErrReloadSettings)
+		module.Log.WarnContext(ctx, "invalid resolver settings", "err", controller.ErrReloadSettings)
 
-		return fmt.Errorf("%w: resolver received %T", ifmgr.ErrReloadSettings, config)
+		return fmt.Errorf("%w: resolver received %T", controller.ErrReloadSettings, config)
 	}
 
 	if settings.StateFile != module.stateFile {
 		module.Log.WarnContext(ctx, "resolver journal path requires restart")
-		return fmt.Errorf("%w: resolver journal path requires a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: resolver journal path requires a restart", controller.ErrReloadSettings)
 	}
 
 	if err := validateOwnedLinks(module.Env, settings.Connections); err != nil {
@@ -118,16 +118,16 @@ func hasStaticSettings(connections []interfaceintent.Connection) bool {
 }
 
 // Init requires link results when enabled MWAN connections remain configured.
-func (module *Module) Init(_ context.Context, env *ifmgr.Env) error {
+func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.ownership == nil {
-		return ifmgr.ErrModuleDisabled
+		return controller.ErrModuleDisabled
 	}
 
 	return validateOwnedLinks(env, module.connections)
 }
 
-func validateOwnedLinks(env *ifmgr.Env, connections []interfaceintent.Connection) error {
+func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Connection) error {
 	if env.OwnedLinks != nil {
 		return nil
 	}
@@ -359,4 +359,4 @@ func aggregate(connection interfaceintent.Connection) resolved.Intent {
 	return intent
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

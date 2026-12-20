@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const (

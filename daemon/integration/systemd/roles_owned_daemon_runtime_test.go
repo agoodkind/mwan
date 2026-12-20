@@ -21,15 +21,15 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/observation"
-	"goodkind.io/mwan/gateway/internal/resolved"
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/daemon/internal/resolved"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 func TestOwnedRolesDaemonRuntime(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 type returnTrafficMatch uint8

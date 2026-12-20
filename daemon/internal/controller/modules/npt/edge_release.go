@@ -9,20 +9,20 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
-func edgeLinkCurrent(record ifmgr.NPTEdgeRecord) bool {
+func edgeLinkCurrent(record controller.NPTEdgeRecord) bool {
 	link, err := netlink.LinkByIndex(record.InterfaceIndex)
 
 	return err == nil && link.Attrs().Name == record.Interface &&
 		netif.LinkMatchesIdentity(link, record.InterfaceIndex, record.LinkIdentity)
 }
 
-func (m *Module) markDesiredEdges(desired map[ifmgr.NPTEdgeRecord]bool, wan WAN, cidr string) {
+func (m *Module) markDesiredEdges(desired map[controller.NPTEdgeRecord]bool, wan WAN, cidr string) {
 	if m.Env.NPTAddresses == nil {
 		return
 	}
@@ -36,7 +36,7 @@ func (m *Module) markDesiredEdges(desired map[ifmgr.NPTEdgeRecord]bool, wan WAN,
 	}
 }
 
-func (m *Module) markRecoveringEdges(desired map[ifmgr.NPTEdgeRecord]bool, wan WAN) {
+func (m *Module) markRecoveringEdges(desired map[controller.NPTEdgeRecord]bool, wan WAN) {
 	if m.Env.NPTAddresses == nil {
 		return
 	}
@@ -66,7 +66,7 @@ func (m *Module) journaledEdge(iface string, address netip.Addr) bool {
 func (m *Module) releaseObsoleteEdges(
 	ctx context.Context,
 	log *slog.Logger,
-	desired map[ifmgr.NPTEdgeRecord]bool,
+	desired map[controller.NPTEdgeRecord]bool,
 	ready map[string]bool,
 	policies []bpf.InterfacePolicy,
 	resolved map[string][]resolvedAddressMapping,
@@ -98,7 +98,7 @@ func (m *Module) releaseObsoleteEdges(
 			continue
 		}
 
-		if err := m.Env.NPTAddresses.Release(ctx, log, []ifmgr.NPTEdgeRecord{record}); err != nil {
+		if err := m.Env.NPTAddresses.Release(ctx, log, []controller.NPTEdgeRecord{record}); err != nil {
 			ready[record.ConnectionID.String()] = false
 			failures = errors.Join(failures, err)
 		} else if m.Env.RequestReconcile != nil {
@@ -117,7 +117,7 @@ var (
 func (m *Module) verifyAddressRelease(
 	ctx context.Context,
 	log *slog.Logger,
-	record ifmgr.NPTEdgeRecord,
+	record controller.NPTEdgeRecord,
 	ready bool,
 	policies []bpf.InterfacePolicy,
 	mappings []resolvedAddressMapping,
@@ -168,7 +168,7 @@ func (m *Module) verifyAddressRelease(
 func verifyReleaseNAT(
 	ctx context.Context,
 	log *slog.Logger,
-	record ifmgr.NPTEdgeRecord,
+	record controller.NPTEdgeRecord,
 	ready bool,
 	mappings []resolvedAddressMapping,
 	rules desiredRules,
@@ -202,7 +202,7 @@ func verifyReleaseNAT(
 	return verifyNFTEdgeUnused(ctx, record)
 }
 
-func verifyNFTEdgeUnused(ctx context.Context, record ifmgr.NPTEdgeRecord) (resultErr error) {
+func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) (resultErr error) {
 	defer func() {
 		if resultErr != nil {
 			slog.WarnContext(

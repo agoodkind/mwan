@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/firewall"
+	"goodkind.io/mwan/daemon/firewall"
 )
 
 // FirewallChainKey identifies a chain by family, table, and chain name.

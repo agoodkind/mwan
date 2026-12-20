@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/wanconfig"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/wanconfig"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const vxlanInstancePath = "../yang/instances/network-vxlan.json"
@@ -28,7 +28,7 @@ func TestVXLANLoadApplyAndPublish(t *testing.T) {
 
 	var configured *interfaceintent.Tunnel
 
-	for _, connection := range cfg.IfMgr.Connections {
+	for _, connection := range cfg.Daemon.Connections {
 		if connection.Name == "vxlan0" {
 			configured = connection.Link.Tunnel
 			if connection.IPv4 == nil || connection.IPv6 == nil {
@@ -60,7 +60,7 @@ func TestVXLANLoadApplyAndPublish(t *testing.T) {
 	var gateway wanconfig.Gateway
 
 	gateway.InternalInterfaces = loaded.InternalInterfaces
-	gateway.Connections = cfg.IfMgr.Connections
+	gateway.Connections = cfg.Daemon.Connections
 
 	items, err := wanconfig.ConfigItems(gateway)
 	if err != nil {

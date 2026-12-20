@@ -18,10 +18,10 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/vishvananda/netlink"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -43,7 +43,7 @@ func startModule(t *testing.T, cfg bgpsessions.Config) func() {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: wanstate.New()}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: wanstate.New()}); err != nil {
 		cancel()
 		t.Fatalf("Init: %v", err)
 	}
@@ -94,7 +94,7 @@ func readSweepJournal(t *testing.T, stateFile string) sweepJournal {
 
 func sweepRestartSession() bgpsessions.Session {
 	return bgpsessions.Session{
-		WANRef: ifmgr.WANRef{ID: "transit", Name: "transit", Iface: sweepDevice},
+		WANRef: controller.WANRef{ID: "transit", Name: "transit", Iface: sweepDevice},
 		Config: bgp.SessionConfig{
 			Name:                   "upstream",
 			RouterID:               netip.MustParseAddr("192.0.2.1"),

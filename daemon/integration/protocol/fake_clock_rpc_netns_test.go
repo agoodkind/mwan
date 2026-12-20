@@ -23,12 +23,12 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/commandline"
-	"goodkind.io/mwan/gateway/internal/commandline/commandopts"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/commandline"
+	"goodkind.io/mwan/daemon/internal/commandline/commandopts"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (

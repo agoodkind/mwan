@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"math"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // PolicyRuleKey identifies a policy rule by connection ID, family, and kind.

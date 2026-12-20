@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/wanconfig"
-	"goodkind.io/mwan/gateway/networkjson"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/wanconfig"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 func TestIPv6AddressMappingsDecodeAndPublish(t *testing.T) {
@@ -31,7 +31,7 @@ func TestIPv6AddressMappingsDecodeAndPublish(t *testing.T) {
 
 	var cfg config.Config
 	loaded.Apply(&cfg)
-	provider := cfg.IfMgr.WAN["webpass"]
+	provider := cfg.Daemon.WAN["webpass"]
 	if provider.TranslationV6 == nil || provider.TranslationV6.NPT == nil {
 		t.Fatalf("missing NPT policy: %+v", loaded.Rejected)
 	}
@@ -58,7 +58,7 @@ func TestIPv6AddressMappingsDecodeAndPublish(t *testing.T) {
 
 	gateway := wanconfig.Gateway{
 		InternalInterfaces: loaded.InternalInterfaces,
-		Connections:        cfg.IfMgr.Connections,
+		Connections:        cfg.Daemon.Connections,
 		Members: []wanconfig.Member{
 			{
 				Name:            "webpass",

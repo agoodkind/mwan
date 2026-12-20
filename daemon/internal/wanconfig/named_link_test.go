@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 func TestConfigItems_KindNamedOmitsEmptyLinkLeaves(t *testing.T) {

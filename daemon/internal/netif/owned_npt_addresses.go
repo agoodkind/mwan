@@ -13,8 +13,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 const nptEdgeScope = "npt-edge"

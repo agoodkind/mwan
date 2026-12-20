@@ -21,10 +21,10 @@ import (
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/ovstest"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestLivePortRollbackUpdatesRealOpenFlowOnRestoredPortsAndRetriesOnSIGHUP(t *testing.T) {
@@ -109,7 +109,7 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 	requests := make(chan string, 32)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	env := testOVSEnv(logger, store, 10*time.Second)
-	env.Alerts = ifmgr.WrapNotifier(recorder)
+	env.Alerts = controller.WrapNotifier(recorder)
 	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
 	if err := mod.Init(ctx, env); err != nil {
 		t.Fatal(err)

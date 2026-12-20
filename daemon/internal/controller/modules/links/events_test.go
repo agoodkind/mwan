@@ -4,9 +4,9 @@ import (
 	"log/slog"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
@@ -14,10 +14,10 @@ func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
 
 	const bridge = "wanbr0"
 	var verified []string
-	handler := &ifmgr.OwnedLinkUpHandler{}
+	handler := &controller.OwnedLinkUpHandler{}
 	handler.Set(func(name string) { verified = append(verified, name) })
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		connections: []interfaceintent.Connection{
 			{
 				Name:  bridge,
@@ -26,7 +26,7 @@ func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
 			},
 		},
 	}
-	module.InitBase(&ifmgr.Env{Log: slog.Default(), VerifyDHCPv4: handler}, "module", moduleName)
+	module.InitBase(&controller.Env{Log: slog.Default(), VerifyDHCPv4: handler}, "module", moduleName)
 
 	for _, iface := range []string{"unused0", bridge} {
 		event := netif.Event{Kind: netif.EvUplinkReturned, Iface: iface, Reason: "wanport0"}

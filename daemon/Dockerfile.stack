@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 FROM golang:1.27.5-trixie AS tool
-WORKDIR /src/gateway
+WORKDIR /src/daemon
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
-COPY gateway/go.mod gateway/go.sum ./
+COPY daemon/go.mod daemon/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY gateway/stackspec/ ./stackspec/
-COPY gateway/tools/wanconfigstack/*.go ./tools/wanconfigstack/
+COPY daemon/stackspec/ ./stackspec/
+COPY daemon/tools/wanconfigstack/*.go ./tools/wanconfigstack/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /usr/local/bin/wanconfigstack ./tools/wanconfigstack

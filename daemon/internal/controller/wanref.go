@@ -1,6 +1,6 @@
-package ifmgr
+package controller
 
-import "goodkind.io/mwan/gateway/connectionid"
+import "goodkind.io/mwan/daemon/connectionid"
 
 // WANRef identifies one connection. Name is its provider display label.
 // ID selects state, routing, translation, and health records.

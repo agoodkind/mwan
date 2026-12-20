@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 )
 
 func TestMain(m *testing.M) {

@@ -19,11 +19,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/links"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/links"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -81,7 +81,7 @@ func startLinksModule(
 	ctx context.Context,
 	t *testing.T,
 	connections []interfaceintent.Connection,
-) (ifmgr.Module, *ifmgr.Env, *wanstate.Store, <-chan string) {
+) (controller.Module, *controller.Env, *wanstate.Store, <-chan string) {
 	t.Helper()
 	module, err := links.New(links.Config{
 		Connections: connections,
@@ -93,7 +93,7 @@ func startLinksModule(
 	store := wanstate.New()
 	store.SetConnections(connections)
 	requests := make(chan string, 64)
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		Connections: connections,
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LiveState:   store,

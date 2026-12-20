@@ -5,7 +5,7 @@ package firewall_test
 import (
 	"testing"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 )
 
 func TestTunnelRuntimeIPv4SelectionRejectsAMissingAssignment(t *testing.T) {

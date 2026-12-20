@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"sync"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 // Store retains a validated network document. Callers must treat

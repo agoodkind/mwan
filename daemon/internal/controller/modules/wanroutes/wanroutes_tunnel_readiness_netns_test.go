@@ -5,7 +5,7 @@ package wanroutes
 import (
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestTunnelReadinessReportsTheFailedDependency(t *testing.T) {

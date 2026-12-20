@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/wanstate"
-	"goodkind.io/mwan/gateway/internal/yangpub"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/yangpub"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 func TestAdvanceHealthAppliesConsecutiveThresholds(t *testing.T) {
@@ -255,7 +255,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "valid overrides",
 			wan: WAN{
-				WANRef:            ifmgr.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
+				WANRef:            controller.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
 				TargetsV4:         []netip.Addr{netip.MustParseAddr("198.51.100.1")},
 				TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8:1::1")},
 				HTTPURLs:          nil,
@@ -270,7 +270,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "success threshold exceeds IPv6 targets",
 			wan: WAN{
-				WANRef:           ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:           controller.WANRef{Name: "att", Iface: "att0"},
 				TargetsV6:        []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 				SuccessThreshold: 2,
 			},
@@ -279,7 +279,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "IPv4-only provider is valid",
 			wan: WAN{
-				WANRef: ifmgr.WANRef{Name: "astound", Iface: "astound0"},
+				WANRef: controller.WANRef{Name: "astound", Iface: "astound0"},
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("198.51.100.1"),
 					netip.MustParseAddr("198.51.100.2"),
@@ -292,7 +292,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "no targets in either family",
 			wan: WAN{
-				WANRef:    ifmgr.WANRef{Name: "astound", Iface: "astound0"},
+				WANRef:    controller.WANRef{Name: "astound", Iface: "astound0"},
 				TargetsV4: []netip.Addr{},
 				TargetsV6: []netip.Addr{},
 			},
@@ -301,7 +301,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative ping count",
 			wan: WAN{
-				WANRef:    ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:    controller.WANRef{Name: "att", Iface: "att0"},
 				PingCount: -1,
 			},
 			wantError: "ping_count must be > 0",
@@ -309,7 +309,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative failure threshold",
 			wan: WAN{
-				WANRef:           ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:           controller.WANRef{Name: "att", Iface: "att0"},
 				FailureThreshold: -1,
 			},
 			wantError: "failure_threshold must be > 0",
@@ -317,7 +317,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative recovery threshold",
 			wan: WAN{
-				WANRef:            ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:            controller.WANRef{Name: "att", Iface: "att0"},
 				RecoveryThreshold: -1,
 			},
 			wantError: "recovery_threshold must be > 0",
@@ -488,7 +488,7 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 		RecoveryThreshold: 1,
 		WANs: []WAN{
 			{
-				WANRef:    ifmgr.WANRef{Name: "astound", Iface: "enastound0"},
+				WANRef:    controller.WANRef{Name: "astound", Iface: "enastound0"},
 				TargetsV4: []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 				// Declared empty: this provider carries no IPv6 at all.
 				TargetsV6: []netip.Addr{},
@@ -502,7 +502,7 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	store := wanstate.New()
 	now := time.Date(2026, time.September, 16, 0, 0, 0, 0, time.UTC)
 	module := &Module{
-		BaseModule:          ifmgr.NewBaseModule(moduleName),
+		BaseModule:          controller.NewBaseModule(moduleName),
 		cfg:                 cfg,
 		clock:               fixedClock{now: now},
 		statuses:            map[string]wanStatus{"astound": {State: StateUnknown}},
@@ -513,7 +513,7 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 		checkInterfaceReady: alwaysReadyInterface,
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+	module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 
 	if err := module.runCycle(context.Background(), log); err != nil {
 		t.Fatalf("runCycle: %v", err)
@@ -584,11 +584,11 @@ func TestProbeWANUsesPerWANSuccessThreshold(t *testing.T) {
 	)
 	module.cfg.WANs = []WAN{
 		{
-			WANRef:           ifmgr.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
+			WANRef:           controller.WANRef{Name: "monkeybrains", Iface: "mbrains0"},
 			SuccessThreshold: 1,
 		},
 		{
-			WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"},
+			WANRef: controller.WANRef{Name: "att", Iface: "att0"},
 		},
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -747,8 +747,8 @@ func TestWriteStateFileUsesShellFormat(t *testing.T) {
 		cfg: Config{
 			StateFile: stateFile,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
-				{WANRef: ifmgr.WANRef{Name: "webpass", Iface: "webpass0"}},
+				{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+				{WANRef: controller.WANRef{Name: "webpass", Iface: "webpass0"}},
 			},
 		},
 		statuses: map[string]wanStatus{
@@ -842,9 +842,9 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 		cfg: Config{
 			StateFile: stateFile,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{ID: "sonic-a", Name: first.ProviderName, Iface: first.Iface}},
+				{WANRef: controller.WANRef{ID: "sonic-a", Name: first.ProviderName, Iface: first.Iface}},
 				{
-					WANRef: ifmgr.WANRef{
+					WANRef: controller.WANRef{
 						ID:    "sonic-b",
 						Name:  second.ProviderName,
 						Iface: second.Iface,
@@ -924,7 +924,7 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
-			WANs:              []WAN{{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}}},
+			WANs:              []WAN{{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}},
 		},
 		probeV4: unreachable,
 		probeV6: unreachable,
@@ -934,7 +934,7 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	// at the end of the test stops that goroutine.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	env := &ifmgr.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	env := &controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := module.Init(ctx, env); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -984,10 +984,10 @@ func TestInitFailsWhenRuntimeStateUnwritable(t *testing.T) {
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
-			WANs:              []WAN{{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}}},
+			WANs:              []WAN{{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}},
 		},
 	}
-	env := &ifmgr.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	env := &controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	// The runtime state file lives under an unwritable path. The runtime file is
 	// the module's only output, so Init must fail rather than start the loop
@@ -1022,7 +1022,7 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 		return 0, errors.New("no http")
 	}
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule("health"),
+		BaseModule: controller.NewBaseModule("health"),
 		cfg: Config{
 			StateFile:         filepath.Join(tempDir, "mwan-health.state"),
 			TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.10")},
@@ -1034,8 +1034,8 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{Name: "att", Iface: "enatt0"}, Tier: 0},
-				{WANRef: ifmgr.WANRef{Name: "monkeybrains", Iface: "enmbrains0"}, Tier: 1},
+				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}, Tier: 0},
+				{WANRef: controller.WANRef{Name: "monkeybrains", Iface: "enmbrains0"}, Tier: 1},
 			},
 		},
 		statuses: map[string]wanStatus{
@@ -1214,15 +1214,15 @@ func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
 	notifier := &recordingNotifier{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        Config{},
 		clock:      fixedClock{now: now},
 	}
 	module.InitBase(
-		&ifmgr.Env{
+		&controller.Env{
 			Sysctl: nil,
 			Log:    log,
-			Alerts: ifmgr.WrapNotifier(notifier),
+			Alerts: controller.WrapNotifier(notifier),
 		},
 		"module",
 		moduleName,
@@ -1233,7 +1233,7 @@ func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
 				From: StateHealthy,
 				To:   StateUnhealthy,
 			},
@@ -1255,12 +1255,12 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 	notifier := &recordingNotifier{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        Config{},
 		clock:      fixedClock{now: time.Date(2026, time.July, 24, 0, 0, 0, 0, time.UTC)},
 	}
 	module.InitBase(
-		&ifmgr.Env{Log: log, Alerts: ifmgr.WrapNotifier(notifier)},
+		&controller.Env{Log: log, Alerts: controller.WrapNotifier(notifier)},
 		"module",
 		moduleName,
 	)
@@ -1271,7 +1271,7 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
 				From: StateUnknown,
 				To:   StateUnhealthy,
 			},
@@ -1287,7 +1287,7 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: ifmgr.WANRef{Name: "webpass", Iface: "webpass0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "webpass", Iface: "webpass0"}},
 				From: StateUnknown,
 				To:   StateHealthy,
 			},
@@ -1307,14 +1307,14 @@ func TestEmitTransitionRequestsReconcile(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var reconcileReasons []string
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        Config{},
 		clock:      fixedClock{now: time.Date(2026, time.July, 24, 0, 0, 0, 0, time.UTC)},
 	}
 	module.InitBase(
-		&ifmgr.Env{
+		&controller.Env{
 			Log:    log,
-			Alerts: ifmgr.WrapNotifier(&recordingNotifier{}),
+			Alerts: controller.WrapNotifier(&recordingNotifier{}),
 			RequestReconcile: func(reason string) {
 				reconcileReasons = append(reconcileReasons, reason)
 			},
@@ -1330,7 +1330,7 @@ func TestEmitTransitionRequestsReconcile(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
 				From: StateHealthy,
 				To:   StateUnhealthy,
 			},
@@ -1357,7 +1357,7 @@ func testProbeModule(probeV6 pingFunc, probeV4 pingFunc) *Module {
 			PingCount:        1,
 			SuccessThreshold: 2,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}},
+				{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
 			},
 		},
 		probeV6:             probeV6,

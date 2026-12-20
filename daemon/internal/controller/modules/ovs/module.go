@@ -16,11 +16,11 @@ import (
 	"reflect"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var (
@@ -37,8 +37,8 @@ func (e *noForwardingImpactError) Error() string { return e.err.Error() }
 
 func (e *noForwardingImpactError) Unwrap() error { return e.err }
 
-func (*noForwardingImpactError) ForwardingFailureImpact() forwardingready.State {
-	return forwardingready.State{IPv4: false, IPv6: false}
+func (*noForwardingImpactError) ForwardingFailureImpact() forwarding.State {
+	return forwarding.State{IPv4: false, IPv6: false}
 }
 
 type backoffRuleFailureError struct {
@@ -50,7 +50,7 @@ func (e *backoffRuleFailureError) Error() string { return e.joined.Error() }
 
 func (e *backoffRuleFailureError) Unwrap() error { return e.joined }
 
-func newModule(settings ifmgr.ModuleConfig) (*module, error) {
+func newModule(settings controller.ModuleConfig) (*module, error) {
 	load, ok := settings.(Loader)
 	if !ok || load == nil {
 		slog.Error(
@@ -67,7 +67,7 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 	var emptyTunnelState tunnelNeighborSnapshot
 
 	return &module{
-		BaseModule:              ifmgr.NewBaseModule(moduleName),
+		BaseModule:              controller.NewBaseModule(moduleName),
 		load:                    load,
 		setup:                   setupMode,
 		readTunnelState:         readOVSTunnelState,
@@ -110,15 +110,15 @@ func newModule(settings ifmgr.ModuleConfig) (*module, error) {
 }
 
 func init() {
-	ifmgr.Register(
+	controller.Register(
 		moduleName,
-		func(settings ifmgr.ModuleConfig) (ifmgr.Module, error) {
+		func(settings controller.ModuleConfig) (controller.Module, error) {
 			return newModule(settings)
 		},
 	)
 }
 
-func (m *module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *module) Init(ctx context.Context, env *controller.Env) error {
 	if env == nil || env.ReconcileInterval <= 0 {
 		return errReconcileInterval
 	}
@@ -137,7 +137,7 @@ func (m *module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-func (m *module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	load, ok := settings.(Loader)
 	if !ok || load == nil {
 		slog.WarnContext(
@@ -146,10 +146,10 @@ func (m *module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 			"type",
 			fmt.Sprintf("%T", settings),
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 		)
 
-		return fmt.Errorf("%w: ovs received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: ovs received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()

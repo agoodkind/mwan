@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var errDistributionRequiresLocalObservation = errors.New(

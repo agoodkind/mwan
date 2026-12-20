@@ -10,9 +10,9 @@ import (
 	"log/slog"
 	"os"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/networkjson"
-	"goodkind.io/mwan/gateway/yangschema"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/yangschema"
 )
 
 // JSONError wraps errors from [networkjson.Canonicalize] for [errors.As] matching.

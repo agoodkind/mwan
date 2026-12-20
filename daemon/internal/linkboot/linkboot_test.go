@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/linkboot"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/linkboot"
 )
 
 func TestWriteDirManagesOnlyOwnedPhysicalNames(t *testing.T) {

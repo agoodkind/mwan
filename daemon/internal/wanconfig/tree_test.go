@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 // testMember returns a member carrying every value the model requires of a

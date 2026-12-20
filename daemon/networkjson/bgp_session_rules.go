@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/internal/bgpsession"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
 )
 
 type bgpImportWire struct {

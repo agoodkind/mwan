@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 func TestSessionsWithSameASNsReportIndependentState(t *testing.T) {

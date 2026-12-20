@@ -1,12 +1,12 @@
-package agent
+package api
 
 import (
 	"fmt"
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*bgp.Speaker, error) {
@@ -15,7 +15,7 @@ func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*bgp.Speaker, error) {
 	}
 	bgpCfg := bgp.Config{
 		Enabled:          true,
-		RequireReady:     cfg.BGP.ForwardingReadinessEnabled(),
+		RequireReady:     true,
 		ASN:              cfg.BGP.ASN,
 		RouterID:         cfg.BGP.RouterID,
 		NextHopV6:        cfg.BGP.NextHopV6,

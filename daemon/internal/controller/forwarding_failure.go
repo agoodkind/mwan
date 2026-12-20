@@ -1,17 +1,17 @@
-package ifmgr
+package controller
 
 import (
 	"context"
 	"errors"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // An error can report a narrower impact than its module's default.
 type forwardingFailureReporter interface {
-	ForwardingFailureImpact() forwardingready.State
+	ForwardingFailureImpact() forwarding.State
 }
 
 type ipv6ForwardingError struct {
@@ -20,8 +20,8 @@ type ipv6ForwardingError struct {
 
 func (e *ipv6ForwardingError) Unwrap() error { return e.error }
 
-func (*ipv6ForwardingError) ForwardingFailureImpact() forwardingready.State {
-	return forwardingready.State{IPv4: false, IPv6: true}
+func (*ipv6ForwardingError) ForwardingFailureImpact() forwarding.State {
+	return forwarding.State{IPv4: false, IPv6: true}
 }
 
 // IPv6ForwardingFailure reports a reconcile error that affects IPv6 only.
@@ -42,20 +42,20 @@ type FamilyReadinessObserver interface {
 
 // ForwardingReadinessReporter supplies family readiness for roles that do not use WAN routing state.
 type ForwardingReadinessReporter interface {
-	ForwardingReadiness() forwardingready.State
+	ForwardingReadiness() forwarding.State
 }
 
-func (d *Daemon) reportedForwardingReadiness() forwardingready.State {
-	for _, module := range d.modules {
+func (c *Controller) reportedForwardingReadiness() forwarding.State {
+	for _, module := range c.modules {
 		if reporter, ok := module.(ForwardingReadinessReporter); ok {
 			return reporter.ForwardingReadiness()
 		}
 	}
 
-	return forwardingready.State{IPv4: false, IPv6: false}
+	return forwarding.State{IPv4: false, IPv6: false}
 }
 
-func forwardingFailureImpact(module Module, err error) forwardingready.State {
+func forwardingFailureImpact(module Module, err error) forwarding.State {
 	var reporter forwardingFailureReporter
 	if errors.As(err, &reporter) {
 		return reporter.ForwardingFailureImpact()
@@ -65,7 +65,7 @@ func forwardingFailureImpact(module Module, err error) forwardingready.State {
 		return reporter.ForwardingFailureImpact()
 	}
 
-	return forwardingready.State{IPv4: true, IPv6: true}
+	return forwarding.State{IPv4: true, IPv6: true}
 }
 
 type openFlowApply struct {
@@ -78,8 +78,8 @@ type openFlowApplyReporter interface {
 	OpenFlowApplied() (map[string]wanstate.MemberHealth, bool)
 }
 
-func (d *Daemon) openFlowApply() *openFlowApply {
-	for _, module := range d.modules {
+func (c *Controller) openFlowApply() *openFlowApply {
+	for _, module := range c.modules {
 		if reporter, ok := module.(openFlowApplyReporter); ok {
 			health, applied := reporter.OpenFlowApplied()
 

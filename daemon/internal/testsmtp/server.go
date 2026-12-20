@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/clock"
+	"goodkind.io/mwan/daemon/internal/clock"
 )
 
 // Server accepts real SMTP sessions and retains each accepted message for assertions.

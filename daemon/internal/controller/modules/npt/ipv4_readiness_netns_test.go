@@ -15,11 +15,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestIPv4TranslationReadinessKernel(t *testing.T) {
@@ -118,7 +118,7 @@ func TestIPv4TranslationReadinessKernel(t *testing.T) {
 				)
 				loadIPv4Rules(t, rules)
 				wan := WAN{
-					WANRef:        ifmgr.WANRef{Name: "provider", Iface: "wan0"},
+					WANRef:        controller.WANRef{Name: "provider", Iface: "wan0"},
 					TranslationV4: &config.IPv4Translation{Mode: config.TranslationNAPT44},
 				}
 				if test.mappings {
@@ -243,7 +243,7 @@ func TestNativeIPv6WaitsForStaleTranslationCleanup(t *testing.T) {
 	cfg := testConfig()
 	cfg.WANs = []WAN{
 		{
-			WANRef:      ifmgr.WANRef{Name: "native", Iface: "wan0"},
+			WANRef:      controller.WANRef{Name: "native", Iface: "wan0"},
 			Translation: &config.IPv6Translation{Mode: config.TranslationNative},
 		},
 	}

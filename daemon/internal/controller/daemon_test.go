@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import (
 	"context"
@@ -13,12 +13,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/tracing"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/tracing"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // fakeModule is a Module implementation that records every dispatch the
@@ -67,8 +67,8 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 	module := &reconfigurableModule{fakeModule: fakeModule{name: moduleName}, settings: current}
 	oldConnections := []interfaceintent.Connection{{ID: "wan-a", Name: "wan0"}}
 	newConnections := []interfaceintent.Connection{{ID: "wan-b", Name: "wan1"}}
-	daemon := &Daemon{
-		cfg: DaemonConfig{
+	daemon := &Controller{
+		cfg: Config{
 			ModuleConfigs: ModuleConfigSet{moduleName: current},
 			Connections:   oldConnections,
 		},
@@ -81,7 +81,7 @@ func TestReconfigureRestoresRunningSettingsWhenApplyFails(t *testing.T) {
 
 	err := daemon.Reconfigure(
 		t.Context(),
-		DaemonConfig{
+		Config{
 			ModuleConfigs: ModuleConfigSet{moduleName: next},
 			Connections:   newConnections,
 		},
@@ -185,8 +185,8 @@ func testReloadMonitorEvents(
 		Alerts:          NewAlertManager(logger, AlertConfig{}),
 		monitorDispatch: make(chan func(), 2),
 	}
-	daemon := &Daemon{
-		cfg: DaemonConfig{
+	daemon := &Controller{
+		cfg: Config{
 			ModuleConfigs:     ModuleConfigSet{moduleName: current},
 			ReconcileInterval: time.Hour,
 		},
@@ -206,7 +206,7 @@ func testReloadMonitorEvents(
 		func(ctx context.Context) error {
 			err := daemon.Reconfigure(
 				ctx,
-				DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: next}},
+				Config{ModuleConfigs: ModuleConfigSet{moduleName: next}},
 				func() error {
 					applying <- module.settings
 					<-finishApply
@@ -221,7 +221,7 @@ func testReloadMonitorEvents(
 	)
 	loopResult := make(chan error, 1)
 	go func() {
-		loopResult <- daemon.runLoop(ctx, nil, nil)
+		loopResult <- daemon.runLoop(ctx)
 	}()
 	reloadSignals <- syscall.SIGHUP
 	synctest.Wait()
@@ -379,11 +379,11 @@ func TestReconfigureContinuesAfterRestoreFailure(t *testing.T) {
 	}
 	modules := []Module{first, second}
 	previous := ModuleConfigSet{first.Name(): current, second.Name(): current}
-	requested := DaemonConfig{
+	requested := Config{
 		ModuleConfigs: ModuleConfigSet{first.Name(): next, second.Name(): next},
 	}
-	daemon := &Daemon{
-		cfg:              DaemonConfig{ModuleConfigs: previous},
+	daemon := &Controller{
+		cfg:              Config{ModuleConfigs: previous},
 		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		modules:          modules,
 		attemptedModules: modules,
@@ -417,8 +417,8 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	module := &fakeModule{name: moduleName}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	alerts := NewAlertManager(logger, AlertConfig{})
-	daemon := &Daemon{
-		cfg:              DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+	daemon := &Controller{
+		cfg:              Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		log:              logger,
 		clock:            internalclock.Real{},
 		env:              &Env{Alerts: alerts},
@@ -429,7 +429,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	apply := func() error { return nil }
 	if err := daemon.Reconfigure(
 		t.Context(),
-		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: next}},
+		Config{ModuleConfigs: ModuleConfigSet{moduleName: next}},
 		apply,
 	); err != nil {
 		t.Fatal(err)
@@ -442,7 +442,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	applyFailed := func() error { return io.ErrClosedPipe }
 	if err := daemon.Reconfigure(
 		t.Context(),
-		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+		Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		applyFailed,
 	); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("reload error = %v, want %v", err, io.ErrClosedPipe)
@@ -454,7 +454,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 
 	if err := daemon.Reconfigure(
 		t.Context(),
-		DaemonConfig{ModuleConfigs: ModuleConfigSet{moduleName: current}},
+		Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		apply,
 	); err != nil {
 		t.Fatal(err)
@@ -479,21 +479,21 @@ func TestSuccessfulReloadStopsMonitoringRemovedConnection(t *testing.T) {
 	}
 	oldEvents := make(chan netif.Event)
 	stopped := false
-	daemon := &Daemon{
-		cfg:           DaemonConfig{Connections: connections},
+	daemon := &Controller{
+		cfg:           Config{Connections: connections},
 		log:           slog.Default(),
 		clock:         internalclock.Real{},
 		env:           &Env{Connections: connections},
 		monitorEvents: oldEvents,
 		stopMonitors:  func() { stopped = true },
 	}
-	ready := forwardingready.State{IPv4: true}
+	ready := forwarding.State{IPv4: true}
 	if daemon.internalForwardingReadiness(ready).IPv4 {
 		t.Fatal("missing owned internal link did not suppress IPv4 readiness")
 	}
 
 	apply := func() error { return nil }
-	if err := daemon.Reconfigure(t.Context(), DaemonConfig{}, apply); err != nil {
+	if err := daemon.Reconfigure(t.Context(), Config{}, apply); err != nil {
 		t.Fatal(err)
 	}
 
@@ -573,16 +573,16 @@ func TestDaemonInitAndReconcile(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	d, err := NewDaemon(
+	d, err := New(
 		log,
-		DaemonConfig{
+		Config{
 			Role:              "test-role",
 			Connections:       []interfaceintent.Connection{{ID: "loopback", Name: "lo"}},
 			ReconcileInterval: 50 * time.Millisecond,
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewDaemon: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -674,10 +674,10 @@ func TestReconcileRoutingFailureDuringShutdown(t *testing.T) {
 					"ready",
 					wanstate.PathVerdict{State: wanstate.PathReady},
 				)
-				daemon := &Daemon{
+				daemon := &Controller{
 					role:    "wan",
 					modules: []Module{routes},
-					cfg:     DaemonConfig{Connections: connections, LiveState: store},
+					cfg:     Config{Connections: connections, LiveState: store},
 				}
 				daemon.reconcileAll(ctx, slog.Default())
 				family := store.Snapshot().Connections["transit"].IPv6
@@ -738,10 +738,10 @@ func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
 		Module:    &fakeModule{name: "steering"},
 		reconcile: func() error { return steeringError },
 	}
-	daemon := &Daemon{
+	daemon := &Controller{
 		role:    "wan",
 		modules: []Module{routes, steering},
-		cfg:     DaemonConfig{Connections: connections, LiveState: store},
+		cfg:     Config{Connections: connections, LiveState: store},
 	}
 
 	for _, pass := range []struct {
@@ -779,9 +779,9 @@ func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
 func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	_, err := NewDaemon(
+	_, err := New(
 		log,
-		DaemonConfig{
+		Config{
 			Role: "test-role",
 			Connections: []interfaceintent.Connection{
 				{ID: "first", Name: "enwan0"},
@@ -790,20 +790,20 @@ func TestDaemonRejectsDuplicateConfiguredInterface(t *testing.T) {
 		},
 	)
 	if err == nil {
-		t.Fatal("NewDaemon accepted two connections for enwan0")
+		t.Fatal("New accepted two connections for enwan0")
 	}
 
-	if got, want := err.Error(), `ifmgr.NewDaemon: multiple connections use interface "enwan0"`; got != want {
-		t.Fatalf("NewDaemon error = %q, want %q", got, want)
+	if got, want := err.Error(), `controller.New: multiple connections use interface "enwan0"`; got != want {
+		t.Fatalf("New error = %q, want %q", got, want)
 	}
 }
 
 func TestUnknownRoleErrors(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	_, err := NewDaemon(
+	_, err := New(
 		log,
-		DaemonConfig{
+		Config{
 			Role:              "no-such-role",
 			ReconcileInterval: 50 * time.Millisecond,
 		},
@@ -828,9 +828,9 @@ func TestUnknownModuleErrors(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	_, err := NewDaemon(
+	_, err := New(
 		log,
-		DaemonConfig{
+		Config{
 			Role:              "test-role-with-missing",
 			ReconcileInterval: 50 * time.Millisecond,
 		},

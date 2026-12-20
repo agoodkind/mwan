@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 // Daemon.reconcileAll computes IPv4 and IPv6 provider readiness from both the
 // current LiveState health snapshot and the health snapshot last applied by the
@@ -12,10 +12,10 @@ import (
 	"log/slog"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type readinessSwitch struct {
@@ -70,16 +70,16 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 
 	store.SetFirewallProtection("dual", "ipv6", "ready")
 	module := &readinessSwitch{fakeModule: fakeModule{name: "ovs"}, store: store, success: true}
-	daemon := &Daemon{
+	ctrl := &Controller{
 		role:    "wan",
-		cfg:     DaemonConfig{LiveState: store, Connections: connections},
+		cfg:     Config{LiveState: store, Connections: connections},
 		modules: []Module{module},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
 	check := func(v4, v6 bool) {
 		t.Helper()
-		daemon.reconcileAll(t.Context(), logger)
+		ctrl.reconcileAll(t.Context(), logger)
 		state := store.Snapshot().Connections["dual"]
 		if state.IPv4.Readiness != readinessVerdict(v4) ||
 			state.IPv6.Readiness != readinessVerdict(v6) ||
@@ -115,15 +115,14 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 	check(true, true)
 	module.changed = map[string]wanstate.MemberHealth{"dual": {Verdict: wanstate.HealthUnhealthy}}
 	check(false, false)
-	daemon.cfg.ForwardingReadySocket = "readiness.sock"
 	check(false, false)
-	if got := daemon.ForwardingReadiness(); got != (forwardingready.State{IPv4: true, IPv6: false}) {
-		t.Fatalf("IPv4-only provider gave aggregate readiness %+v", got)
+	if got := ctrl.ForwardingState(); got != (forwarding.State{IPv4: true, IPv6: false}) {
+		t.Fatalf("IPv4-only provider gave aggregate state %+v", got)
 	}
 
 	module.success = false
 	check(false, false)
-	if got := daemon.ForwardingReadiness(); got.IPv4 || got.IPv6 {
+	if got := ctrl.ForwardingState(); got.IPv4 || got.IPv6 {
 		t.Fatalf("unconfirmed OpenFlow update reported %+v", got)
 	}
 
@@ -133,14 +132,14 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 	store.SetFirewallProtection("dual", "ipv6", "not-ready")
 	check(true, false)
 	store.SetFirewallProtection("dual", "ipv6", "ready")
-	daemon.modules = append(
-		daemon.modules,
+	ctrl.modules = append(
+		ctrl.modules,
 		&failedRoutingCheck{fakeModule: fakeModule{name: "addresses"}},
 	)
 	check(false, false)
-	daemon.modules = daemon.modules[:1]
-	daemon.cfg.Connections = append(
-		daemon.cfg.Connections,
+	ctrl.modules = ctrl.modules[:1]
+	ctrl.cfg.Connections = append(
+		ctrl.cfg.Connections,
 		interfaceintent.Connection{
 			ID:    "lan",
 			Owner: interfaceintent.OwnerMWAN,
@@ -148,19 +147,19 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 			IPv6:  new(interfaceintent.IPv6),
 		},
 	)
-	daemon.env = &Env{OwnedLinks: new(OwnedLinkResults), OwnedAddresses: new(OwnedAddressResults)}
-	daemon.env.OwnedAddresses.Replace()
+	ctrl.env = &Env{OwnedLinks: new(OwnedLinkResults), OwnedAddresses: new(OwnedAddressResults)}
+	ctrl.env.OwnedAddresses.Replace()
 	check(true, false)
-	daemon.env.OwnedLinks.Replace([]netif.OwnedLinkResult{
+	ctrl.env.OwnedLinks.Replace([]netif.OwnedLinkResult{
 		{ConnectionID: "lan", Status: netif.OwnedLinkReady},
 	})
 	check(true, false)
-	daemon.env.OwnedAddresses.SetFamilyReady("lan", "ipv6")
+	ctrl.env.OwnedAddresses.SetFamilyReady("lan", "ipv6")
 	check(true, true)
 	enabled := false
-	daemon.cfg.Connections[0].IPv6.Enabled = &enabled
+	ctrl.cfg.Connections[0].IPv6.Enabled = &enabled
 	check(true, false)
-	daemon.cfg.Connections[0].Enabled = &enabled
+	ctrl.cfg.Connections[0].Enabled = &enabled
 	check(false, false)
 }
 
@@ -190,21 +189,20 @@ func TestLinuxReadinessRequiresCurrentRoutingGeneration(t *testing.T) {
 	store.SetConnections(connections)
 	store.SetFirewallProtection("wan", "ipv6", "ready")
 	routes := &readinessRoutes{fakeModule: fakeModule{name: wanRoutesModule}, store: store}
-	daemon := &Daemon{
+	ctrl := &Controller{
 		role:    roleWAN,
 		modules: []Module{routes},
-		cfg: DaemonConfig{
-			LiveState:             store,
-			Connections:           connections,
-			ForwardingReadySocket: "ready.sock",
+		cfg: Config{
+			LiveState:   store,
+			Connections: connections,
 		},
 	}
 
 	for _, publish := range []bool{true, false, true} {
 		routes.publish = publish
-		daemon.reconcileAll(t.Context(), slog.New(slog.DiscardHandler))
-		if got := daemon.ForwardingReadiness(); got.IPv6 != publish || got.IPv4 {
-			t.Fatalf("routing published %t, socket readiness %+v", publish, got)
+		ctrl.reconcileAll(t.Context(), slog.New(slog.DiscardHandler))
+		if got := ctrl.ForwardingState(); got.IPv6 != publish || got.IPv4 {
+			t.Fatalf("routing published %t, forwarding state %+v", publish, got)
 		}
 
 		if got := store.Snapshot().Connections["wan"].IPv6.Readiness; got != readinessVerdict(

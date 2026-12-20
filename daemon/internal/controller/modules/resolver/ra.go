@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/mdlayher/ndp"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 type raSession struct {

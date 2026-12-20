@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 )
 
 func TestOwnedDHCPv4UnrelatedBridgePortFlapDoesNotVerifyLease(t *testing.T) {

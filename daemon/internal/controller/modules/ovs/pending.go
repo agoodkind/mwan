@@ -17,7 +17,7 @@ package ovs
 // marking them not ready.
 //
 //	if ovsModule.InitialApplyPending() {
-//		return forwardingready.StatusNotDetermined
+//		return forwarding.StatusUnknown
 //	}
 func (m *module) InitialApplyPending() bool {
 	m.Lock()

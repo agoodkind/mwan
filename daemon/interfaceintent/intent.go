@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"time"
 
-	"goodkind.io/mwan/gateway/connectionid"
+	"goodkind.io/mwan/daemon/connectionid"
 )
 
 // Owner selects the component responsible for an interface.

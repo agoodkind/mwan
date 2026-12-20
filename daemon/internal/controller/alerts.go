@@ -1,11 +1,11 @@
-package ifmgr
+package controller
 
 import (
 	"context"
 	"log/slog"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 // AlertManager is the ifmgr-facing adapter over the notify package.
@@ -23,7 +23,7 @@ type AlertManager struct {
 // WrapNotifier adapts an existing notify.Notifier to the AlertManager
 // surface. The daemon path uses this so cmd/mwan can build the
 // underlying Manager once via notify.FromConfig (with the email sink
-// wired) and pass it through DaemonConfig.
+// wired) and pass it through Config.
 func WrapNotifier(n notify.Notifier) *AlertManager {
 	if n == nil {
 		n = notify.NullNotifier{}

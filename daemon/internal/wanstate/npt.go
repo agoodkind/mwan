@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 // BeginNPTChange keeps registration stable until the returned completion runs.

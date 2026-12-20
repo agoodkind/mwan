@@ -21,11 +21,11 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func setTestDHCPv4Lease(store *wanstate.Store, id string, address string) {
@@ -238,7 +238,7 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 	// SIGHUP clears rolledBack immediately so the next pass retries port reconciliation.
 	if err := f.mod.Reconfigure(t.Context(), otherModuleConfig{}); !errors.Is(
 		err,
-		ifmgr.ErrReloadSettings,
+		controller.ErrReloadSettings,
 	) {
 		t.Fatalf("Reconfigure(otherModuleConfig) = %v, want ErrReloadSettings", err)
 	}

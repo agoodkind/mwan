@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/logging"
+	"goodkind.io/mwan/daemon/internal/logging"
 )
 
 const (

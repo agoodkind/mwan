@@ -13,9 +13,9 @@ import (
 	"net/netip"
 	"os"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 var (

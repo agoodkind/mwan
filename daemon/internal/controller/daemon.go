@@ -1,8 +1,8 @@
-package ifmgr
+package controller
 
-// Interface manager startup loads the role's modules for link and lease events
-// and forwarding readiness. During reconciliation on an OVS gateway, the
-// daemon runs the health module before the OVS module.
+// Controller startup loads the role's modules for link and lease events and
+// forwarding status evaluation. During reconciliation on an OVS gateway, the
+// controller runs the health module before the OVS module.
 
 import (
 	"context"
@@ -17,21 +17,19 @@ import (
 	"sync/atomic"
 	"time"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/tracing"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/tracing"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-// Daemon runs modules for one gateway role.
-//
-// When wan1 loses its link, mwan ifmgr passes a kernel event to each
-// module in its WAN role.
-type Daemon struct {
-	cfg              DaemonConfig
+// Controller runs modules for one gateway role, dispatches kernel link events,
+// and publishes per-family forwarding status after each reconciliation pass.
+type Controller struct {
+	cfg              Config
 	log              *slog.Logger
 	role             string
 	modules          []Module
@@ -49,25 +47,20 @@ type Daemon struct {
 
 	mu               sync.Mutex
 	startedAt        time.Time
-	forwardingReport forwardingready.Report
-	readinessServer  *forwardingready.Server
+	forwardingStatus forwarding.FamilyStatus
 }
 
-// DaemonConfig supplies links to monitor and a reconciliation interval.
-// For example, listing wan0 and wan1 in WANCONFIG makes mwan ifmgr monitor
-// both links. TOML sets how often mwan ifmgr reconciles.
-type DaemonConfig struct {
+// Config supplies the gateway role, monitored connections, module settings,
+// live state store, and optional forwarding status callback for Controller.
+type Config struct {
 	Role              string
 	Connections       []interfaceintent.Connection
 	ReconcileInterval time.Duration
 
-	// Notifier is the boundary every email exits through. The daemon wires
+	// Notifier is the boundary every email exits through. The controller wires
 	// it into env.Alerts via WrapNotifier so existing module call sites
-	// keep using the AlertManager surface. cmd/mwan builds the Notifier
-	// from cfg.Email plus cfg.Notify (via notify.FromConfig) so the
-	// per-(kind, key) state machine and the email sink share one path.
-	// A nil Notifier degrades to NullNotifier (journald-only via the
-	// daemon's own logger; no email).
+	// keep using the AlertManager surface. A nil Notifier degrades to
+	// NullNotifier (journald-only via the controller's logger; no email).
 	Notifier notify.Notifier
 
 	// Each module's Constructor receives ModuleConfigs[Name()].
@@ -77,22 +70,24 @@ type DaemonConfig struct {
 	// management surface reads the same store when available.
 	LiveState *wanstate.Store
 
-	ForwardingReadySocket  string
-	ForwardingReadyTimeout time.Duration
+	// OnForwardingStatus is called synchronously outside the controller lock
+	// whenever reconciliation stores a new per-family forwarding status.
+	OnForwardingStatus func(forwarding.FamilyStatus)
 }
 
-var errDuplicateInterface = errors.New("ifmgr.NewDaemon: multiple connections use interface")
+var errDuplicateInterface = errors.New("controller.New: multiple connections use interface")
 
-// NewDaemon constructs the modules registered for the configured role.
-// If a WAN configuration assigns wan0 to two connections, NewDaemon
-// rejects it before starting any workers.
-func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
+// New validates cfg and constructs the modules registered for cfg.Role.
+// It rejects a nil logger, an empty role, duplicate interface names across
+// cfg.Connections, unknown roles, unregistered modules, or module constructor
+// errors before starting any background monitors.
+func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	if log == nil {
-		return nil, fmt.Errorf("ifmgr.NewDaemon: log is required")
+		return nil, fmt.Errorf("controller.New: log is required")
 	}
 
 	if cfg.Role == "" {
-		return nil, fmt.Errorf("ifmgr.NewDaemon: cfg.Role is required")
+		return nil, fmt.Errorf("controller.New: cfg.Role is required")
 	}
 
 	seen := make(map[string]bool, len(cfg.Connections))
@@ -108,9 +103,9 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		cfg.ReconcileInterval = 60 * time.Second
 	}
 
-	dlog := log.With("daemon", "ifmgr", "role", cfg.Role)
+	dlog := log.With("component", "controller", "role", cfg.Role)
 	dlog.Info(
-		"ifmgr: NewDaemon entry",
+		"controller: New entry",
 		"reconcile_interval",
 		cfg.ReconcileInterval.String(),
 		"registered_modules",
@@ -119,7 +114,7 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 
 	names, err := cfg.moduleNames()
 	if err != nil {
-		dlog.Warn("ifmgr: cannot select modules", "err", err)
+		dlog.Warn("controller: cannot select modules", "err", err)
 		return nil, err
 	}
 
@@ -127,10 +122,10 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 	for _, name := range names {
 		ctor, ok := Lookup(name)
 		if !ok {
-			dlog.Warn("ifmgr: module not registered", "module", name)
+			dlog.Warn("controller: module not registered", "module", name)
 
 			return nil, fmt.Errorf(
-				"ifmgr: role %q references module %q which is not registered "+
+				"controller: role %q references module %q which is not registered "+
 					"(registered: %v)",
 				cfg.Role,
 				name,
@@ -142,12 +137,12 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 
 		mod, err := ctor(mcfg)
 		if err != nil {
-			dlog.Warn("ifmgr: construct module failed", "module", name, "err", err)
+			dlog.Warn("controller: construct module failed", "module", name, "err", err)
 			return nil, fmt.Errorf("construct module %q: %w", name, err)
 		}
 
 		dlog.Debug(
-			"ifmgr: module constructed",
+			"controller: module constructed",
 			"module",
 			name,
 			"config_type",
@@ -157,7 +152,7 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		modules = append(modules, mod)
 	}
 
-	d := &Daemon{
+	c := &Controller{
 		cfg:              cfg,
 		log:              dlog,
 		role:             cfg.Role,
@@ -172,18 +167,14 @@ func NewDaemon(log *slog.Logger, cfg DaemonConfig) (*Daemon, error) {
 		stopMonitors:     nil,
 		mu:               sync.Mutex{},
 		startedAt:        time.Time{},
-		forwardingReport: forwardingready.Report{
-			IPv4:             forwardingready.StatusNotDetermined,
-			IPv6:             forwardingready.StatusNotDetermined,
-			Stopped:          false,
-			IPv4StaysInPlace: false,
-			IPv6StaysInPlace: false,
+		forwardingStatus: forwarding.FamilyStatus{
+			IPv4: forwarding.StatusUnknown,
+			IPv6: forwarding.StatusUnknown,
 		},
-		readinessServer: nil,
 	}
-	dlog.Info("ifmgr: Daemon ready", "module_count", len(modules))
+	dlog.Info("controller: ready", "module_count", len(modules))
 
-	return d, nil
+	return c, nil
 }
 
 // ErrReloadSettings identifies settings a module cannot apply.
@@ -194,43 +185,45 @@ type ModuleReconfigure interface {
 	Reconfigure(ctx context.Context, settings ModuleConfig) error
 }
 
-// SetReloadHandler registers the signal source before Run starts.
-func (d *Daemon) SetReloadHandler(signals <-chan os.Signal, handler func(context.Context) error) {
-	d.reloadSignals = signals
-	d.reload = handler
+// SetReloadHandler registers the signal source and reload callback invoked by
+// the main loop before Run starts.
+func (c *Controller) SetReloadHandler(signals <-chan os.Signal, handler func(context.Context) error) {
+	c.reloadSignals = signals
+	c.reload = handler
 }
 
-// Reconfigure applies module settings from Run's reload handler.
-// If a networkd write fails, Reconfigure restores previous module settings
-// and requests reconciliation.
-func (d *Daemon) Reconfigure(
+// Reconfigure applies updated module settings and connections from Run's reload
+// handler, then runs apply. If module reconfiguration or apply fails, it
+// restores prior module settings, queues a reconciliation pass, and returns the
+// joined apply and rollback errors.
+func (c *Controller) Reconfigure(
 	ctx context.Context,
-	settings DaemonConfig,
+	settings Config,
 	apply func() error,
 ) error {
-	previous := maps.Clone(d.cfg.ModuleConfigs)
+	previous := maps.Clone(c.cfg.ModuleConfigs)
 	requested := maps.Clone(settings.ModuleConfigs)
-	previousConnections := d.env.reloadedConnections.Load()
-	d.env.reloadedConnections.Store(&settings.Connections)
-	err := d.configureModules(ctx, settings.ModuleConfigs, false)
+	previousConnections := c.env.reloadedConnections.Load()
+	c.env.reloadedConnections.Store(&settings.Connections)
+	err := c.configureModules(ctx, settings.ModuleConfigs, false)
 	if err == nil {
 		err = apply()
 	}
 
 	if err == nil {
-		d.reportReloadFields(ctx, requested)
-		d.replaceConnectionMonitors(ctx, settings.Connections)
+		c.reportReloadFields(ctx, requested)
+		c.replaceConnectionMonitors(ctx, settings.Connections)
 
 		return nil
 	}
 
-	d.env.reloadedConnections.Store(previousConnections)
-	rollbackErr := d.configureModules(ctx, previous, true)
+	c.env.reloadedConnections.Store(previousConnections)
+	rollbackErr := c.configureModules(ctx, previous, true)
 	if rollbackErr != nil {
-		d.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
+		c.log.ErrorContext(ctx, "restore module settings after failed reload", "err", rollbackErr)
 	}
 
-	d.requestReconcile("restore dataplane after failed reload")
+	c.requestReconcile("restore dataplane after failed reload")
 
 	return errors.Join(err, rollbackErr)
 }
@@ -243,52 +236,44 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 	return reflect.DeepEqual(next, current)
 }
 
-// Run starts gateway modules and monitors their configured links.
-// On shutdown, mwan's addresses module stops its DHCPv4 clients for
-// active WAN connections.
-func (d *Daemon) Run(ctx context.Context) (resultErr error) {
+// Run initializes gateway modules, starts link monitors, and runs the
+// reconciliation loop until ctx is cancelled. On shutdown it stops monitors,
+// shuts down modules in reverse order, and joins any shutdown errors.
+func (c *Controller) Run(ctx context.Context) (resultErr error) {
 	parentCtx := ctx
 	moduleCtx, cancelModules := context.WithCancel(parentCtx)
-	d.attemptedModules = nil
+	c.attemptedModules = nil
 
-	if d.clock == nil {
-		d.clock = internalclock.Real{}
+	if c.clock == nil {
+		c.clock = internalclock.Real{}
 	}
 
-	d.mu.Lock()
-	d.startedAt = d.clock.Now()
-	d.mu.Unlock()
+	c.mu.Lock()
+	c.startedAt = c.clock.Now()
+	c.mu.Unlock()
 
-	d.log.InfoContext(moduleCtx, "ifmgr: Run entry")
-
-	readiness, err := d.startReadinessServer(parentCtx)
-	if err != nil {
-		cancelModules()
-		return err
-	}
+	c.log.InfoContext(moduleCtx, "controller: Run entry")
 
 	defer func() {
-		if d.stopMonitors != nil {
-			d.stopMonitors()
+		if c.stopMonitors != nil {
+			c.stopMonitors()
 		}
 
 		cancelModules()
-		cleanStop := parentCtx.Err() != nil
-		resultErr = errors.Join(resultErr, d.shutdownModules(context.WithoutCancel(parentCtx)))
-		d.stopReadinessServer(readiness, cleanStop)
+		resultErr = errors.Join(resultErr, c.shutdownModules(context.WithoutCancel(parentCtx)))
 	}()
 
-	d.startConnectionMonitors(moduleCtx)
+	c.startConnectionMonitors(moduleCtx)
 
-	d.env = &Env{
+	c.env = &Env{
 		monitorDispatch:      make(chan func()),
-		Connections:          d.cfg.Connections,
+		Connections:          c.cfg.Connections,
 		reloadedConnections:  atomic.Pointer[[]interfaceintent.Connection]{},
-		Sysctl:               netif.NewProcSysctlRunner(d.log, false),
-		Log:                  d.log,
-		Alerts:               WrapNotifier(d.cfg.Notifier),
-		RequestReconcile:     d.requestReconcile,
-		LiveState:            d.cfg.LiveState,
+		Sysctl:               netif.NewProcSysctlRunner(c.log, false),
+		Log:                  c.log,
+		Alerts:               WrapNotifier(c.cfg.Notifier),
+		RequestReconcile:     c.requestReconcile,
+		LiveState:            c.cfg.LiveState,
 		OwnedLinks:           nil,
 		OwnedAddresses:       nil,
 		NPTAddresses:         nil,
@@ -298,64 +283,52 @@ func (d *Daemon) Run(ctx context.Context) (resultErr error) {
 		PrepareOwnedLink:     nil,
 		OwnedLinkUp:          &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
 		VerifyDHCPv4:         &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
-		ReconcileInterval:    d.cfg.ReconcileInterval,
+		ReconcileInterval:    c.cfg.ReconcileInterval,
 	}
-	d.publishStartingPaths()
+	c.publishStartingPaths()
 
-	if err := d.initModules(moduleCtx); err != nil {
+	if err := c.initModules(moduleCtx); err != nil {
 		return err
 	}
 
-	var readinessDone <-chan struct{}
-	var readinessError *error
-	if readiness != nil {
-		readinessDone = readiness.done
-		readinessError = &readiness.err
-	}
-
-	return d.runLoop(moduleCtx, readinessDone, readinessError)
+	return c.runLoop(moduleCtx)
 }
 
-// ForwardingReadiness reports the latest forwarding state for each IP family.
-func (d *Daemon) ForwardingReadiness() forwardingready.State {
-	return d.ForwardingReadinessReport().State()
-}
-
-// ModuleRunning reports whether the named module initialized and runs in this
-// daemon.
-func (d *Daemon) ModuleRunning(name string) bool {
+// ModuleRunning reports whether the named module initialized and remains active
+// in this controller.
+func (c *Controller) ModuleRunning(name string) bool {
 	return slices.ContainsFunc(
-		d.modules,
+		c.modules,
 		func(module Module) bool {
 			return module.Name() == name
 		},
 	)
 }
 
-func (d *Daemon) configureModules(
+func (c *Controller) configureModules(
 	ctx context.Context,
 	settings ModuleConfigSet,
 	restoring bool,
 ) error {
 	var failures error
 
-	for _, attempted := range d.attemptedModules {
+	for _, attempted := range c.attemptedModules {
 		name := attempted.Name()
 		next := settings[name]
 		mod, supported := attempted.(ModuleReconfigure)
-		unchanged := equalModuleSettings(next, d.cfg.ModuleConfigs[name])
+		unchanged := equalModuleSettings(next, c.cfg.ModuleConfigs[name])
 		if unchanged &&
-			(restoring || !supported || next == nil || !slices.Contains(d.modules, attempted)) {
+			(restoring || !supported || next == nil || !slices.Contains(c.modules, attempted)) {
 			continue
 		}
 
-		if !supported || !slices.Contains(d.modules, attempted) {
-			settings[name] = d.cfg.ModuleConfigs[name]
+		if !supported || !slices.Contains(c.modules, attempted) {
+			settings[name] = c.cfg.ModuleConfigs[name]
 			continue
 		}
 
 		if err := mod.Reconfigure(ctx, next); err != nil {
-			d.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
+			c.log.ErrorContext(ctx, "module reload failed", "module", name, "err", err)
 			failure := fmt.Errorf("reconfigure %s: %w", name, err)
 			if !restoring {
 				return failure
@@ -366,18 +339,18 @@ func (d *Daemon) configureModules(
 			continue
 		}
 
-		d.cfg.ModuleConfigs[name] = next
+		c.cfg.ModuleConfigs[name] = next
 	}
 
 	return failures
 }
 
-func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigSet) {
-	now := d.clock.Now()
-	for _, attempted := range d.attemptedModules {
+func (c *Controller) reportReloadFields(ctx context.Context, requested ModuleConfigSet) {
+	now := c.clock.Now()
+	for _, attempted := range c.attemptedModules {
 		name := attempted.Name()
-		if equalModuleSettings(requested[name], d.cfg.ModuleConfigs[name]) {
-			d.env.Alerts.ResolveContext(
+		if equalModuleSettings(requested[name], c.cfg.ModuleConfigs[name]) {
+			c.env.Alerts.ResolveContext(
 				ctx,
 				now,
 				"reload-field",
@@ -387,7 +360,7 @@ func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigS
 			continue
 		}
 
-		d.env.Alerts.NotifyContext(
+		c.env.Alerts.NotifyContext(
 			ctx,
 			now,
 			slog.LevelWarn,
@@ -399,20 +372,20 @@ func (d *Daemon) reportReloadFields(ctx context.Context, requested ModuleConfigS
 	}
 }
 
-func (d *Daemon) monitorConnections(ctx context.Context) <-chan netif.Event {
+func (c *Controller) monitorConnections(ctx context.Context) <-chan netif.Event {
 	events := make(chan netif.Event)
 
-	interfaces := make([]string, 0, len(d.cfg.Connections))
-	for _, connection := range d.cfg.Connections {
+	interfaces := make([]string, 0, len(c.cfg.Connections))
+	for _, connection := range c.cfg.Connections {
 		interfaces = append(interfaces, connection.Name)
 	}
 
 	StartIfaceMonitors(
 		ctx,
-		d.log,
-		"ifmgr",
+		c.log,
+		"controller",
 		interfaces,
-		d.cfg.Connections,
+		c.cfg.Connections,
 		func(ctx context.Context, _ *slog.Logger, event netif.Event) {
 			select {
 			case events <- event:
@@ -424,43 +397,39 @@ func (d *Daemon) monitorConnections(ctx context.Context) <-chan netif.Event {
 	return events
 }
 
-func (d *Daemon) startConnectionMonitors(ctx context.Context) {
+func (c *Controller) startConnectionMonitors(ctx context.Context) {
 	monitorCtx, stop := context.WithCancel(ctx)
-	d.stopMonitors = stop
-	d.monitorEvents = d.monitorConnections(monitorCtx)
+	c.stopMonitors = stop
+	c.monitorEvents = c.monitorConnections(monitorCtx)
 }
 
-func (d *Daemon) replaceConnectionMonitors(
+func (c *Controller) replaceConnectionMonitors(
 	ctx context.Context,
 	connections []interfaceintent.Connection,
 ) {
-	if reflect.DeepEqual(d.cfg.Connections, connections) {
+	if reflect.DeepEqual(c.cfg.Connections, connections) {
 		return
 	}
 
-	d.stopMonitors()
-	d.cfg.Connections = connections
-	d.startConnectionMonitors(ctx)
+	c.stopMonitors()
+	c.cfg.Connections = connections
+	c.startConnectionMonitors(ctx)
 }
 
-func (d *Daemon) setForwardingReadiness(state forwardingready.State) {
-	d.setForwardingReadinessReport(reportFromState(state))
-}
-
-func (d *Daemon) initModules(ctx context.Context) error {
+func (c *Controller) initModules(ctx context.Context) error {
 	// Init each module in role order. Other initialization errors stop startup.
 	// ErrModuleDisabled excludes a module with absent or unusable optional
 	// configuration from the remaining dispatch calls.
-	enabledModules := make([]Module, 0, len(d.modules))
-	for _, m := range d.modules {
-		mlog := d.log.With("module", m.Name(), "phase", "init")
-		mlog.DebugContext(ctx, "ifmgr: module Init")
-		d.attemptedModules = append(d.attemptedModules, m)
-		err := m.Init(ctx, d.env)
+	enabledModules := make([]Module, 0, len(c.modules))
+	for _, m := range c.modules {
+		mlog := c.log.With("module", m.Name(), "phase", "init")
+		mlog.DebugContext(ctx, "controller: module Init")
+		c.attemptedModules = append(c.attemptedModules, m)
+		err := m.Init(ctx, c.env)
 		if errors.Is(err, ErrModuleDisabled) {
 			mlog.DebugContext(
 				ctx,
-				"ifmgr: module disabled, skipping for daemon lifetime",
+				"controller: module disabled, skipping for controller lifetime",
 				"reason",
 				err.Error(),
 			)
@@ -468,26 +437,26 @@ func (d *Daemon) initModules(ctx context.Context) error {
 		}
 
 		if err != nil {
-			mlog.WarnContext(ctx, "ifmgr: module init failed", "err", err)
+			mlog.WarnContext(ctx, "controller: module init failed", "err", err)
 			return fmt.Errorf("module %s Init: %w", m.Name(), err)
 		}
 
 		enabledModules = append(enabledModules, m)
 	}
 
-	d.modules = enabledModules
+	c.modules = enabledModules
 
 	return nil
 }
 
-func (d *Daemon) shutdownModules(ctx context.Context) error {
+func (c *Controller) shutdownModules(ctx context.Context) error {
 	var failures error
 
-	for _, module := range slices.Backward(d.attemptedModules) {
+	for _, module := range slices.Backward(c.attemptedModules) {
 		if closer, ok := module.(ModuleShutdown); ok {
 			if err := closer.Shutdown(
 				ctx,
-				d.log.With("module", module.Name(), "phase", "shutdown"),
+				c.log.With("module", module.Name(), "phase", "shutdown"),
 			); err != nil {
 				failures = errors.Join(
 					failures,
@@ -497,7 +466,7 @@ func (d *Daemon) shutdownModules(ctx context.Context) error {
 		}
 	}
 
-	for _, module := range slices.Backward(d.attemptedModules) {
+	for _, module := range slices.Backward(c.attemptedModules) {
 		if worker, ok := module.(interface{ Wait() }); ok {
 			worker.Wait()
 		}
@@ -506,46 +475,29 @@ func (d *Daemon) shutdownModules(ctx context.Context) error {
 	return failures
 }
 
-func (d *Daemon) runLoop(
-	ctx context.Context,
-	readinessDone <-chan struct{},
-	readinessError *error,
-) error {
+func (c *Controller) runLoop(ctx context.Context) error {
 	// Initial reconcile pass.
 	initialCtx := tracing.WithOperation(ctx, "initial_reconcile")
 	initialCtx, _ = tracing.StartTrace(initialCtx, "", "initial_reconcile")
-	initLog := tracing.Logger(initialCtx, d.log).With("phase", "initial-reconcile")
-	d.reconcileAll(initialCtx, initLog)
+	initLog := tracing.Logger(initialCtx, c.log).With("phase", "initial-reconcile")
+	c.reconcileAll(initialCtx, initLog)
 
-	tick := time.NewTicker(d.cfg.ReconcileInterval)
+	tick := time.NewTicker(c.cfg.ReconcileInterval)
 	defer tick.Stop()
 
-	d.log.InfoContext(ctx, "ifmgr: entering main loop")
+	c.log.InfoContext(ctx, "controller: entering main loop")
 
 	for {
 		select {
-		case <-readinessDone:
-			if *readinessError != nil {
-				d.log.ErrorContext(
-					ctx,
-					"forwarding readiness socket failed",
-					"err",
-					*readinessError,
-				)
-
-				return fmt.Errorf("forwarding readiness socket: %w", *readinessError)
-			}
-
-			readinessDone = nil
 		case <-ctx.Done():
-			d.log.DebugContext(ctx, "ifmgr: ctx cancelled; exiting (kernel state preserved)")
+			c.log.DebugContext(ctx, "controller: ctx cancelled; exiting (kernel state preserved)")
 			return nil
-		case ev := <-d.monitorEvents:
+		case ev := <-c.monitorEvents:
 			eventCtx := tracing.WithOperation(ctx, "kernel_event")
 			eventCtx = tracing.WithEvent(eventCtx, ev.Kind.String())
 			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", ev.Iface))
 			eventCtx, _ = tracing.StartTrace(eventCtx, "", "kernel_event")
-			elog := tracing.Logger(eventCtx, d.log).With(
+			elog := tracing.Logger(eventCtx, c.log).With(
 				"phase",
 				"kernel-event",
 				"kind",
@@ -553,91 +505,91 @@ func (d *Daemon) runLoop(
 				"iface",
 				ev.Iface,
 			)
-			d.dispatchEvent(eventCtx, elog, ev)
+			c.dispatchEvent(eventCtx, elog, ev)
 
 			if ev.Kind == netif.EvResync {
-				d.reconcileAll(eventCtx, elog)
+				c.reconcileAll(eventCtx, elog)
 			}
 
 		case <-tick.C:
 			tickCtx := tracing.WithOperation(ctx, "periodic_reconcile")
 			tickCtx, _ = tracing.StartTrace(tickCtx, "", "periodic_reconcile")
-			tlog := tracing.Logger(tickCtx, d.log).With("phase", "periodic-reconcile")
-			tlog.DebugContext(tickCtx, "ifmgr: tick")
-			d.reconcileAll(tickCtx, tlog)
-			d.evaluateAlertsAll(tickCtx, tlog, d.clock.Now())
+			tlog := tracing.Logger(tickCtx, c.log).With("phase", "periodic-reconcile")
+			tlog.DebugContext(tickCtx, "controller: tick")
+			c.reconcileAll(tickCtx, tlog)
+			c.evaluateAlertsAll(tickCtx, tlog, c.clock.Now())
 
-		case <-d.reloadSignals:
-			// Use daemon context for replacement link monitors so those
+		case <-c.reloadSignals:
+			// Use controller context for replacement link monitors so those
 			// monitors continue running after reload.
-			d.reloadDocument(ctx)
+			c.reloadDocument(ctx)
 
-		case dispatch := <-d.env.monitorDispatch:
+		case dispatch := <-c.env.monitorDispatch:
 			dispatch()
 
-		case <-d.reconcileReq:
+		case <-c.reconcileReq:
 			reqCtx := tracing.WithOperation(ctx, "requested_reconcile")
 			reqCtx, _ = tracing.StartTrace(reqCtx, "", "requested_reconcile")
-			rlog := tracing.Logger(reqCtx, d.log).With("phase", "requested-reconcile")
-			rlog.DebugContext(reqCtx, "ifmgr: reconcile on request")
-			d.reconcileAll(reqCtx, rlog)
-			d.evaluateAlertsAll(reqCtx, rlog, d.clock.Now())
+			rlog := tracing.Logger(reqCtx, c.log).With("phase", "requested-reconcile")
+			rlog.DebugContext(reqCtx, "controller: reconcile on request")
+			c.reconcileAll(reqCtx, rlog)
+			c.evaluateAlertsAll(reqCtx, rlog, c.clock.Now())
 		}
 	}
 }
 
-func (d *Daemon) reloadDocument(ctx context.Context) {
-	if err := d.reload(ctx); err != nil {
-		d.log.ErrorContext(ctx, "ifmgr: network document reload failed", "err", err)
-		d.env.Alerts.NotifyContext(
+func (c *Controller) reloadDocument(ctx context.Context) {
+	if err := c.reload(ctx); err != nil {
+		c.log.ErrorContext(ctx, "controller: network document reload failed", "err", err)
+		c.env.Alerts.NotifyContext(
 			ctx,
-			d.clock.Now(),
+			c.clock.Now(),
 			slog.LevelError,
 			"network_reload",
-			d.role,
+			c.role,
 			err.Error(),
 		)
 
 		return
 	}
 
-	d.env.Alerts.ResolveContext(
+	c.env.Alerts.ResolveContext(
 		ctx,
-		d.clock.Now(),
+		c.clock.Now(),
 		"network_reload",
-		d.role,
+		c.role,
 		"network document reloaded",
 	)
-	d.reconcileAll(ctx, d.log)
+	c.reconcileAll(ctx, c.log)
 }
 
-func (d *Daemon) requestReconcile(reason string) {
+func (c *Controller) requestReconcile(reason string) {
 	select {
-	case d.reconcileReq <- struct{}{}:
-		d.log.Debug("ifmgr: reconcile requested", "reason", reason)
+	case c.reconcileReq <- struct{}{}:
+		c.log.Debug("controller: reconcile requested", "reason", reason)
 	default:
-		d.log.Debug("ifmgr: reconcile already queued; coalescing", "reason", reason)
+		c.log.Debug("controller: reconcile already queued; coalescing", "reason", reason)
 	}
 }
 
 // The remaining modules still run after one module reports an error.
-func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
+func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 	var routingGeneration uint64
-	if d.cfg.LiveState != nil {
-		routingGeneration = d.cfg.LiveState.Snapshot().RoutingGeneration
+	if c.cfg.LiveState != nil {
+		routingGeneration = c.cfg.LiveState.Snapshot().RoutingGeneration
 	}
 
 	var (
-		failed         forwardingready.State
+		failed         forwarding.State
 		routingFailure error
 	)
 
-	for _, m := range d.modules {
+	for _, m := range c.modules {
 		mlog := log.With("module", m.Name())
-		mlog.DebugContext(ctx, "ifmgr: Reconcile")
+		mlog.DebugContext(ctx, "controller: Reconcile")
 
 		if err := m.Reconcile(ctx, mlog); err != nil {
-			mlog.WarnContext(ctx, "ifmgr: module Reconcile failed", "err", err)
+			mlog.WarnContext(ctx, "controller: module Reconcile failed", "err", err)
 			if m.Name() == wanRoutesModule {
 				routingFailure = err
 			} else if !isInitialApplyPending(m) {
@@ -653,52 +605,47 @@ func (d *Daemon) reconcileAll(ctx context.Context, log *slog.Logger) {
 		return
 	}
 
-	if d.role != "wan" {
-		if d.cfg.ForwardingReadySocket != "" {
-			d.setForwardingReadiness(d.reportedForwardingReadiness())
-		}
+	if c.role != roleWAN {
+		c.setForwardingStatus(statusFromState(c.reportedForwardingReadiness()))
 
 		return
 	}
 
-	var state forwardingready.State
-	if d.cfg.LiveState != nil {
-		snapshot := d.cfg.LiveState.Snapshot()
+	var state forwarding.State
+	if c.cfg.LiveState != nil {
+		snapshot := c.cfg.LiveState.Snapshot()
 		evaluation := newRoutingEvaluation(
 			snapshot.RoutingGeneration != routingGeneration,
 			routingFailure,
 		)
-		apply := d.openFlowApply()
-		state = d.publishFamilyReadiness(snapshot, evaluation, failed, apply)
+		apply := c.openFlowApply()
+		state = c.publishFamilyReadiness(snapshot, evaluation, failed, apply)
 		if apply == nil {
-			state = forwardingready.State{IPv4: false, IPv6: false}
+			state = forwarding.State{IPv4: false, IPv6: false}
 			if snapshot.RoutingGeneration != routingGeneration {
-				state = d.internalForwardingReadiness(forwardingReadiness(snapshot))
+				state = c.internalForwardingReadiness(forwardingReadiness(snapshot))
 				state.IPv4 = state.IPv4 && !failed.IPv4
 				state.IPv6 = state.IPv6 && !failed.IPv6
 			}
 		}
 
-		for _, m := range d.modules {
+		for _, m := range c.modules {
 			if observer, ok := m.(FamilyReadinessObserver); ok {
 				observer.OnFamilyReadiness(ctx, log.With("module", m.Name()))
 			}
 		}
 	}
 
-	pending := d.ovsInitialApplyPending() || d.healthStartupProbePending()
-	report := forwardingready.Report{
-		IPv4:             familyReadinessStatus(state.IPv4, failed.IPv4, pending),
-		IPv6:             familyReadinessStatus(state.IPv6, failed.IPv6, pending),
-		Stopped:          false,
-		IPv4StaysInPlace: false,
-		IPv6StaysInPlace: false,
+	pending := c.ovsInitialApplyPending() || c.healthStartupProbePending()
+	status := forwarding.FamilyStatus{
+		IPv4: familyForwardingStatus(state.IPv4, failed.IPv4, pending),
+		IPv6: familyForwardingStatus(state.IPv6, failed.IPv6, pending),
 	}
-	d.setForwardingReadinessReport(report)
+	c.setForwardingStatus(status)
 }
 
-func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwardingready.State {
-	for _, connection := range d.cfg.Connections {
+func (c *Controller) internalForwardingReadiness(state forwarding.State) forwarding.State {
+	for _, connection := range c.cfg.Connections {
 		if connection.Owner != interfaceintent.OwnerMWAN ||
 			connection.Roles&interfaceintent.RoleInternal == 0 ||
 			connection.Enabled != nil && !*connection.Enabled {
@@ -706,8 +653,8 @@ func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwar
 		}
 
 		linkReady := false
-		if d.env.OwnedLinks != nil {
-			result, found := d.env.OwnedLinks.Get(connection.ID.String())
+		if c.env.OwnedLinks != nil {
+			result, found := c.env.OwnedLinks.Get(connection.ID.String())
 			linkReady = found && result.Status == netif.OwnedLinkReady
 		}
 
@@ -716,8 +663,8 @@ func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwar
 				return false
 			}
 
-			return linkReady && d.env.OwnedAddresses != nil &&
-				d.env.OwnedAddresses.FamilyReady(connection.ID.String(), family)
+			return linkReady && c.env.OwnedAddresses != nil &&
+				c.env.OwnedAddresses.FamilyReady(connection.ID.String(), family)
 		}
 		if connection.IPv4 != nil {
 			state.IPv4 = state.IPv4 && familyReady("ipv4", &connection.IPv4.Family)
@@ -731,8 +678,8 @@ func (d *Daemon) internalForwardingReadiness(state forwardingready.State) forwar
 	return state
 }
 
-func forwardingReadiness(snapshot wanstate.Snapshot) forwardingready.State {
-	var state forwardingready.State
+func forwardingReadiness(snapshot wanstate.Snapshot) forwarding.State {
+	var state forwarding.State
 
 	for name, routing := range snapshot.Routing {
 		// Steering cannot activate a tier for ordinary traffic without an eligible member.
@@ -750,17 +697,17 @@ func forwardingReadiness(snapshot wanstate.Snapshot) forwardingready.State {
 }
 
 // dispatchEvent fans out one kernel event to every module.
-func (d *Daemon) dispatchEvent(ctx context.Context, log *slog.Logger, ev netif.Event) {
-	for _, m := range d.modules {
+func (c *Controller) dispatchEvent(ctx context.Context, log *slog.Logger, ev netif.Event) {
+	for _, m := range c.modules {
 		mlog := log.With("module", m.Name())
 		if err := m.OnKernelEvent(ctx, mlog, ev); err != nil {
-			mlog.WarnContext(ctx, "ifmgr: module OnKernelEvent failed", "err", err)
+			mlog.WarnContext(ctx, "controller: module OnKernelEvent failed", "err", err)
 		}
 	}
 }
 
-func (d *Daemon) evaluateAlertsAll(ctx context.Context, log *slog.Logger, now time.Time) {
-	for _, m := range d.modules {
+func (c *Controller) evaluateAlertsAll(ctx context.Context, log *slog.Logger, now time.Time) {
+	for _, m := range c.modules {
 		mlog := log.With("module", m.Name())
 		m.EvaluateAlerts(ctx, mlog, now)
 	}

@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 // natOp is the NAT primitive one desired rule applies. It stays independent of

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/firewall"
+	"goodkind.io/mwan/daemon/firewall"
 )
 
 const (

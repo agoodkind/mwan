@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestReloadKeepsRunningClientsUntilReconcile(t *testing.T) {
@@ -39,7 +39,7 @@ func TestReloadKeepsRunningClientsUntilReconcile(t *testing.T) {
 
 	module.sessions[connectionID] = &dhcpSession{cancel: stop4}
 	module.dhcpv6Sessions[connectionID] = &dhcpv6Session{cancel: stop6}
-	if err := module.Init(t.Context(), &ifmgr.Env{Log: slog.Default()}); err != nil {
+	if err := module.Init(t.Context(), &controller.Env{Log: slog.Default()}); err != nil {
 		t.Fatal(err)
 	}
 

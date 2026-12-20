@@ -9,10 +9,10 @@ package networkjson_test
 import (
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr/moduleconfig"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller/moduleconfig"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 func TestOVSLoadsHostServicesWithoutKernelTranslation(t *testing.T) {
@@ -24,7 +24,7 @@ func TestOVSLoadsHostServicesWithoutKernelTranslation(t *testing.T) {
 
 	var settings config.Config
 	loaded.Apply(&settings)
-	modules, err := moduleconfig.Build(settings.IfMgr, "wan")
+	modules, err := moduleconfig.Build(settings.Daemon, "wan")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,18 +19,18 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const moduleName = "bgp_sessions"
 
 // Session is one configured session, and an empty EndpointDest selects an interface without a tunnel.
 type Session struct {
-	ifmgr.WANRef
+	controller.WANRef
 	Config        bgp.SessionConfig
 	BackupFor     map[netip.Prefix][]connectionid.ID
 	EndpointDest  string
@@ -69,7 +69,7 @@ type managedSession struct {
 
 // Module starts, stops, and advertises through one bgp.Session for each configured session.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	cfg      Config
 	sessions []*managedSession
@@ -87,12 +87,12 @@ type Module struct {
 }
 
 // Init creates the stopped sessions and continues with an empty journal after a journal read error.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if m.cfg.StateFile == "" {
 		if len(m.cfg.Sessions) > 0 {
 			err := errors.New(
-				"bgp_sessions: a configured bgp-session requires [ifmgr.modules.bgp_sessions] state_file",
+				"bgp_sessions: a configured bgp-session requires [daemon.modules.bgp_sessions] state_file",
 			)
 			log.ErrorContext(
 				ctx,
@@ -108,7 +108,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 
 		log.DebugContext(ctx, "bgp_sessions: module disabled without a session and a state file")
 
-		return fmt.Errorf("%w: bgp_sessions: no session and no state_file", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: bgp_sessions: no session and no state_file", controller.ErrModuleDisabled)
 	}
 
 	document, err := loadJournal(m.cfg.StateFile)
@@ -177,17 +177,17 @@ func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bo
 // Reconfigure replaces the configured BGP sessions during a runtime reload.
 // Unchanged sessions stay running, changed and removed sessions stop, and the
 // next Reconcile pass starts added or replaced sessions.
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	next, ok := settings.(Config)
 	if !ok {
 		m.Log.WarnContext(
 			ctx,
 			"bgp_sessions: invalid reload settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 		)
 
-		return fmt.Errorf("%w: bgp_sessions received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: bgp_sessions received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()
@@ -196,13 +196,13 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 	if next.StateFile != m.cfg.StateFile {
 		m.Log.WarnContext(ctx, "bgp_sessions: state_file change requires restart")
 
-		return fmt.Errorf("%w: bgp_sessions state_file requires a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: bgp_sessions state_file requires a restart", controller.ErrReloadSettings)
 	}
 
 	if next.OVSDataplane != m.cfg.OVSDataplane {
 		m.Log.WarnContext(ctx, "bgp_sessions: dataplane mode change requires restart")
 
-		return fmt.Errorf("%w: bgp_sessions dataplane requires a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: bgp_sessions dataplane requires a restart", controller.ErrReloadSettings)
 	}
 
 	reused := make([]bool, len(m.sessions))
@@ -268,8 +268,8 @@ func (m *Module) Wait() {
 }
 
 // ForwardingFailureImpact reports no impact because a session that fails to start already makes its provider's IPv6 family not ready.
-func (m *Module) ForwardingFailureImpact() forwardingready.State {
-	return forwardingready.State{IPv4: false, IPv6: false}
+func (m *Module) ForwardingFailureImpact() forwarding.State {
+	return forwarding.State{IPv4: false, IPv6: false}
 }
 
 func (m *Module) publishReconfiguredLocked(previous, nextSessions []*managedSession) {
@@ -383,7 +383,7 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 }
 
 // New returns a module without sessions for a nil config and rejects a config of another type.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	var typed Config
 	if cfg != nil {
 		value, ok := cfg.(Config)
@@ -395,7 +395,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
-		BaseModule:       ifmgr.NewBaseModule(moduleName),
+		BaseModule:       controller.NewBaseModule(moduleName),
 		cfg:              typed,
 		sessions:         nil,
 		publishMu:        sync.Mutex{},
@@ -410,4 +410,4 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}, nil
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

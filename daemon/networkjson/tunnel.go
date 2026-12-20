@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 func buildIntentTunnel(entry ifaceEntry) (*interfaceintent.Tunnel, error) {

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/observation"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/observation"
 )
 
 func TestObservationExecutorRuntime(t *testing.T) {

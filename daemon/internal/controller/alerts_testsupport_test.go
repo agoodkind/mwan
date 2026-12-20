@@ -1,10 +1,10 @@
-package ifmgr
+package controller
 
 import (
 	"log/slog"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 // AlertConfig is the test-only entry point for constructing an AlertManager

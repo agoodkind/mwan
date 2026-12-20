@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	dhcpv6packet "github.com/insomniacslk/dhcp/dhcpv6"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // ValidateOwnedDHCPv6 checks the client settings shared by the loader and served tree.

@@ -11,19 +11,19 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/networkd"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
 // Ensure authorizes configured NPT intent independently of acquisition ownership.
 func (module *Module) Ensure(
 	ctx context.Context,
 	log *slog.Logger,
-	request ifmgr.NPTEdgeRequest,
-) (record ifmgr.NPTEdgeRecord, resultErr error) {
+	request controller.NPTEdgeRequest,
+) (record controller.NPTEdgeRecord, resultErr error) {
 	defer func() {
 		if resultErr != nil {
 			log.WarnContext(
@@ -37,7 +37,7 @@ func (module *Module) Ensure(
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return ifmgr.NPTEdgeRecord{}, fmt.Errorf("ensure NPT edge: %w", err)
+		return controller.NPTEdgeRecord{}, fmt.Errorf("ensure NPT edge: %w", err)
 	}
 
 	connections, providers := module.connectionIntent()
@@ -48,7 +48,7 @@ func (module *Module) Ensure(
 
 		provider := providers[connection.ID.String()]
 		if provider.IPv6 == nil || provider.IPv6.Mode != config.TranslationNPTv6 {
-			return ifmgr.NPTEdgeRecord{}, fmt.Errorf(
+			return controller.NPTEdgeRecord{}, fmt.Errorf(
 				"connection %s has no NPT intent",
 				connection.ID,
 			)
@@ -56,12 +56,12 @@ func (module *Module) Ensure(
 
 		link, err := module.nptLink(log, connection)
 		if err != nil {
-			return ifmgr.NPTEdgeRecord{}, err
+			return controller.NPTEdgeRecord{}, err
 		}
 
 		reused, err := module.reuseLegacyNPTAddress(ctx, log, connection, link, request.Prefix)
 		if err != nil || reused {
-			return ifmgr.NPTEdgeRecord{}, err
+			return controller.NPTEdgeRecord{}, err
 		}
 
 		record, err := module.reconciler.EnsureNPTEdge(request, link)
@@ -72,7 +72,7 @@ func (module *Module) Ensure(
 		return record, nil
 	}
 
-	return ifmgr.NPTEdgeRecord{}, fmt.Errorf(
+	return controller.NPTEdgeRecord{}, fmt.Errorf(
 		"NPT edge request does not match a configured connection",
 	)
 }
@@ -110,7 +110,7 @@ func (module *Module) nptLink(
 		return nil, fmt.Errorf(
 			"NPT connection %s link is not ready: %w",
 			connection.ID,
-			ifmgr.ErrOwnedLinkPending,
+			controller.ErrOwnedLinkPending,
 		)
 	}
 
@@ -132,12 +132,12 @@ func (module *Module) nptLink(
 }
 
 // Recorded returns only separately scoped NPT producer receipts.
-func (module *Module) Recorded() []ifmgr.NPTEdgeRecord {
+func (module *Module) Recorded() []controller.NPTEdgeRecord {
 	return module.reconciler.RecordedNPTEdges()
 }
 
 // RetainDuringRecovery authorizes an existing edge while its own cached delegation remains valid.
-func (module *Module) RetainDuringRecovery(record ifmgr.NPTEdgeRecord) bool {
+func (module *Module) RetainDuringRecovery(record controller.NPTEdgeRecord) bool {
 	connections, providers := module.connectionIntent()
 	for _, connection := range connections {
 		if connection.ID != record.ConnectionID || connection.Name != record.Interface ||
@@ -234,7 +234,7 @@ func retainsLocalMapping(
 func (module *Module) Release(
 	ctx context.Context,
 	log *slog.Logger,
-	records []ifmgr.NPTEdgeRecord,
+	records []controller.NPTEdgeRecord,
 ) (resultErr error) {
 	defer func() {
 		if resultErr != nil {

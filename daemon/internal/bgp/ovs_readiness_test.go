@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
@@ -30,7 +30,7 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 		OVSDataplane: true,
 		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
 		Sessions: []bgpsessions.Session{
-			{WANRef: ifmgr.WANRef{ID: "wan-a", Name: "wan-a", Iface: "lo"}, Config: session},
+			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "lo"}, Config: session},
 		},
 	})
 	if err != nil {
@@ -50,7 +50,7 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 		module.Wait()
 	})
 
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 

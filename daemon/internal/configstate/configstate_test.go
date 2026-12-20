@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/configstate"
 )
 
 func TestReadHashesConfigurationAndManifest(t *testing.T) {

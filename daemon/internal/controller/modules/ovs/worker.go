@@ -17,8 +17,8 @@ import (
 	"reflect"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var errWorkerPanic = errors.New("OVS worker panicked")

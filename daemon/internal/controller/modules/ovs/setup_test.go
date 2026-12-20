@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovstest"
 )
 
 func TestInterfaceMonitorIgnoresStatistics(t *testing.T) {

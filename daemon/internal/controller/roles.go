@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 // Role modules run in reconciliation order. When a WAN gateway uses OVS,
 // the role retains host services and inserts OVS immediately after health.
@@ -77,7 +77,7 @@ func ModulesForRole(role string) ([]string, error) {
 	return modulesForRole(role)
 }
 
-func (cfg DaemonConfig) moduleNames() ([]string, error) {
+func (cfg Config) moduleNames() ([]string, error) {
 	if _, selected := cfg.ModuleConfigs["ovs"]; selected {
 		return ModulesForOVS(cfg.Role)
 	}

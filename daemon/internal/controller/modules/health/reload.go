@@ -18,7 +18,7 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 // Reconfigure replaces the health probe policy during a runtime SIGHUP reload.
@@ -30,7 +30,7 @@ import (
 //	if err := mod.Reconfigure(ctx, nextCfg); err != nil {
 //		return err
 //	}
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	log := m.Log
 	if log == nil {
 		log = slog.Default()
@@ -38,9 +38,9 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 
 	next, ok := settings.(Config)
 	if !ok {
-		log.WarnContext(ctx, "health: invalid reload settings", "err", ifmgr.ErrReloadSettings)
+		log.WarnContext(ctx, "health: invalid reload settings", "err", controller.ErrReloadSettings)
 
-		return fmt.Errorf("%w: health received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: health received %T", controller.ErrReloadSettings, settings)
 	}
 
 	applyDefaults(&next)
@@ -104,13 +104,13 @@ func validateReloadSettings(
 	if next.StateFile != current.StateFile {
 		log.WarnContext(ctx, "health: state_file change requires restart")
 
-		return fmt.Errorf("%w: health state_file requires a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: health state_file requires a restart", controller.ErrReloadSettings)
 	}
 
 	if !reflect.DeepEqual(next.Observations, current.Observations) {
 		log.WarnContext(ctx, "health: observations change requires restart")
 
-		return fmt.Errorf("%w: health observations require a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: health observations require a restart", controller.ErrReloadSettings)
 	}
 
 	if err := validateConfig(next); err != nil {

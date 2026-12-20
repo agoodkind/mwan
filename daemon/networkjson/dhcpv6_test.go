@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const testDUID = "00:01:2a:5b:3c:4d:02:00:5e:00:53:01"

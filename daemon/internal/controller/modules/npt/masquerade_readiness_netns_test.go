@@ -10,11 +10,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestMasqueradeAddressReadinessWithoutDHCPv6Lease(t *testing.T) {
@@ -33,10 +33,10 @@ func TestMasqueradeAddressReadinessWithoutDHCPv6Lease(t *testing.T) {
 			AutoConf: &enabled,
 		},
 	}
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		Log:         slog.Default(),
 		Connections: []interfaceintent.Connection{connection},
-		OwnedLinks:  &ifmgr.OwnedLinkResults{},
+		OwnedLinks:  &controller.OwnedLinkResults{},
 	}
 	env.OwnedLinks.Replace([]netif.OwnedLinkResult{
 		{

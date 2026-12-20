@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"goodkind.io/mwan/gateway/yangpub/schema"
-	"goodkind.io/mwan/gateway/yangschema"
+	"goodkind.io/mwan/daemon/yangpub/schema"
+	"goodkind.io/mwan/daemon/yangschema"
 )
 
 const (

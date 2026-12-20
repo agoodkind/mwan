@@ -14,8 +14,8 @@ import (
 	"sync"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/internal/installfile"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/atomicfile"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // Intent supplies one configured connection and its current ready link.
@@ -126,7 +126,7 @@ func (o *Ownership) save() error {
 		return failure("encode resolver journal", err)
 	}
 
-	if _, err := installfile.Write(o.path, append(data, '\n'), 0o600); err != nil {
+	if _, err := atomicfile.Write(o.path, append(data, '\n'), 0o600); err != nil {
 		return failure("write resolver journal", err)
 	}
 

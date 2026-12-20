@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // BaseModule stores shared ifmgr module state and supplies default no-op hooks.

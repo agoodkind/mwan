@@ -9,7 +9,7 @@ package ovs
 import (
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 func TestBridgePortNumbers(t *testing.T) {

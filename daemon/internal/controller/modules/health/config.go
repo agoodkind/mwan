@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -232,7 +232,7 @@ func validateRequiredInterfaces(wanLabel string, ifaces []string) error {
 
 // New applies shell-compatible defaults before constructing the registered
 // module so omitted TOML fields still produce the same baseline probe cadence.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	healthConfig := Config{
 		Observations:      nil,
 		StateFile:         "",
@@ -260,7 +260,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 	return &Module{
 		observationWorkers:    sync.WaitGroup{},
-		BaseModule:            ifmgr.NewBaseModule(moduleName),
+		BaseModule:            controller.NewBaseModule(moduleName),
 		cfg:                   healthConfig,
 		configured:            cfg != nil,
 		loopReset:             make(chan struct{}, 1),
@@ -338,4 +338,4 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

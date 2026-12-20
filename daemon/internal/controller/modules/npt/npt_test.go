@@ -11,13 +11,13 @@ import (
 	"sync"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 // fakeSource is an injected pd.Source: it returns a canned prefix/ok/err per
@@ -74,11 +74,11 @@ func testConfig() Config {
 	return Config{
 		WANs: []WAN{
 			{
-				WANRef:      ifmgr.WANRef{Name: "att", Iface: "enatt0.3242"},
+				WANRef:      controller.WANRef{Name: "att", Iface: "enatt0.3242"},
 				Translation: testDelegatedTranslation("2001:db8:a::/60"),
 			},
 			{
-				WANRef:      ifmgr.WANRef{Name: "webpass", Iface: "webpass0"},
+				WANRef:      controller.WANRef{Name: "webpass", Iface: "webpass0"},
 				Translation: testDelegatedTranslation("2001:db8:b::/60"),
 			},
 		},
@@ -114,10 +114,10 @@ func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 	}
 
 	notifier := &recordingNotifier{mu: sync.Mutex{}, notifies: nil, resolves: nil}
-	m.Env = &ifmgr.Env{
+	m.Env = &controller.Env{
 		Sysctl: nil,
 		Log:    slog.Default(),
-		Alerts: ifmgr.WrapNotifier(notifier),
+		Alerts: controller.WrapNotifier(notifier),
 	}
 	m.Log = slog.Default()
 
@@ -229,10 +229,10 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		Sysctl: nil,
 		Log:    slog.Default(),
-		Alerts: ifmgr.WrapNotifier(notify.NullNotifier{}),
+		Alerts: controller.WrapNotifier(notify.NullNotifier{}),
 	}
 
 	err = mod.Init(context.Background(), env)

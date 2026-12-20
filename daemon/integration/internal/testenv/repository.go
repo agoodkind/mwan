@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 func WithPrivateRepository(

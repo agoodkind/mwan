@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/bgpsession"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 func TestConfigItemsBGPBFD(t *testing.T) {

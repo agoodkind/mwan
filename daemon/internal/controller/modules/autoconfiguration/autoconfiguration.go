@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const moduleName = "autoconfiguration"
@@ -27,16 +27,16 @@ func (Config) ModuleConfigName() string { return moduleName }
 
 // Module applies kernel router discovery policy to owned links.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 	connections []interfaceintent.Connection
 	stateFile   string
 	reconciler  *netif.OwnedKernelPolicyReconciler
 }
 
 // New validates the connection policies before the module starts.
-func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(config controller.ModuleConfig) (controller.Module, error) {
 	module := &Module{
-		BaseModule:  ifmgr.NewBaseModule(moduleName),
+		BaseModule:  controller.NewBaseModule(moduleName),
 		connections: nil,
 		stateFile:   "",
 		reconciler:  nil,
@@ -68,17 +68,17 @@ func New(config ifmgr.ModuleConfig) (ifmgr.Module, error) {
 }
 
 // Reconfigure updates router discovery and forwarding policy for owned links.
-func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
 		module.Log.WarnContext(
 			ctx,
 			"invalid kernel policy settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 		)
 
-		return fmt.Errorf("%w: autoconfiguration received %T", ifmgr.ErrReloadSettings, config)
+		return fmt.Errorf("%w: autoconfiguration received %T", controller.ErrReloadSettings, config)
 	}
 
 	if settings.StateFile != module.stateFile {
@@ -86,7 +86,7 @@ func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig
 
 		return fmt.Errorf(
 			"%w: autoconfiguration journal path requires a restart",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 		)
 	}
 
@@ -155,10 +155,10 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 }
 
 // Init receives the owned-link state and sysctl writer.
-func (module *Module) Init(_ context.Context, env *ifmgr.Env) error {
+func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if len(module.connections) == 0 && module.stateFile == "" {
-		return ifmgr.ErrModuleDisabled
+		return controller.ErrModuleDisabled
 	}
 
 	if env.Sysctl == nil || len(module.connections) != 0 && env.OwnedLinks == nil {
@@ -230,4 +230,4 @@ func (module *Module) prepareOwnedLink(
 	return nil
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 type familyTranslation struct {

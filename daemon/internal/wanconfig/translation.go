@@ -4,7 +4,7 @@ import (
 	"hash/fnv"
 	"strconv"
 
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 // TranslationInstanceID is independent of member order and routing numbers.

@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"

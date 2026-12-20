@@ -3,7 +3,7 @@ package interfaceintent
 import (
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/connectionid"
+	"goodkind.io/mwan/daemon/connectionid"
 )
 
 // PolicyFamilyIPv4 and PolicyFamilyIPv6 identify rule address families.

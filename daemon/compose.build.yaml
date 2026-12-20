@@ -1,6 +1,6 @@
 x-build: &build
   context: ..
-  dockerfile: gateway/Dockerfile
+  dockerfile: daemon/Dockerfile
   target: builder
   args:
     LIBYANG_COMMIT: ${WANCONFIG_LIBYANG_COMMIT:?Supply the libyang commit}
@@ -10,10 +10,9 @@ x-builder: &builder
   build: *build
   cpus: ${WANCONFIG_DOCKER_CPUS:-3}
   mem_limit: ${WANCONFIG_DOCKER_MEMORY:-6g}
-  working_dir: /src/gateway
+  working_dir: /src/daemon
   init: true
   environment: &environment
-    GOWORK: "off"
     GIT_CONFIG_COUNT: "1"
     GIT_CONFIG_KEY_0: safe.directory
     GIT_CONFIG_VALUE_0: /src
@@ -23,15 +22,15 @@ x-builder: &builder
     RELEASE_PLATFORMS: ${RELEASE_PLATFORMS:-linux/amd64 linux/arm64}
     GO_MK_TARGET_GOOS: ${GO_MK_TARGET_GOOS:-}
     GO_MK_TARGET_GOARCH: ${GO_MK_TARGET_GOARCH:-}
-    BINARY: mwan
-    CMD: ./cmd/mwan
+    BINARY: mwan-daemon
+    CMD: ./cmd/mwan-daemon
     GKLOG_VPKG: goodkind.io/gklog/version
     GO_BUILD_EXTRA_FLAGS: -trimpath -buildvcs=false
     GO_MK_MODULES: go-build.mk go-release.mk
     GO_MK_NOTICE_MAKEFILE: bootstrap.mk
     GO_MK_CGO_OPTIONAL: github.com/osrg/gobgp/v4/internal/pkg/table
     GOVULNCHECK_INSTALL: golang.org/x/vuln/cmd/govulncheck@v1.11.0
-    RELEASE_BINS: mwan:./cmd/mwan:cgo=1,platforms=linux/amd64,platforms=linux/arm64
+    RELEASE_BINS: mwan-daemon:./cmd/mwan-daemon:cgo=1,platforms=linux/amd64,platforms=linux/arm64
     GO_MK_API_REPO: ${GO_MK_API_REPO:-agoodkind/go-makefile}
     GO_MK_API_REF: ${GO_MK_API_REF:-main}
     YANG_SCHEMA_DIR: ${YANG_SCHEMA_DIR:-yangpub/schema}
@@ -56,7 +55,7 @@ x-network-tests: &network-tests
 x-stack: &stack
   build:
     context: ..
-    dockerfile: gateway/Dockerfile.stack
+    dockerfile: daemon/Dockerfile.stack
     target: stack-runtime
     args:
       WANCONFIG_LIBYANG_VERSION: ${WANCONFIG_LIBYANG_VERSION:?Supply the libyang pin}
@@ -92,13 +91,9 @@ services:
       GOFLAGS: -tags=osusergo,netgo
     command: [go-mk, release]
 
-  proto:
-    <<: *builder
-    command: [buf, generate]
-
   bpf:
     <<: *builder
-    working_dir: /src/gateway/internal/ifmgr/modules/npt/bpf
+    working_dir: /src/daemon/internal/controller/modules/npt/bpf
     command: [clang, -O2, -g, -Wall, -Werror, -target, bpfel, -c, npt.c, -o, npt_bpfel.o]
 
   test:
@@ -116,18 +111,6 @@ services:
   yang-validate-instances:
     <<: *builder
     command: *validate-config
-
-  provider-drift:
-    <<: *builder
-    build:
-      <<: *build
-      target: drift
-    working_dir: /src/provider
-    environment:
-      <<: *environment
-      GOWORK: /tmp/go.work
-      MWAN_BINARY: /usr/local/bin/mwan
-    command: [go, test, -v, -count=1, -tags, drift, ./...]
 
   firewall:
     <<: *builder

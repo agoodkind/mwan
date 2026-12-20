@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/bfd"
-	"goodkind.io/mwan/gateway/internal/bgpsession"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 func TestOVSPortBFD(t *testing.T) {

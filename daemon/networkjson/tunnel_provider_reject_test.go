@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func TestDecodeRejectsEmptyAndMixedFamilyPolicies(t *testing.T) {

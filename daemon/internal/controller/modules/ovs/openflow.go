@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func installOpenFlow(

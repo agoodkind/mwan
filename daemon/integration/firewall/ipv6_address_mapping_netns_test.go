@@ -16,8 +16,8 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 const (

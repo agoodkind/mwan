@@ -16,19 +16,17 @@ package yangpub
 
 import (
 	"context"
-
-	"goodkind.io/mwan/gateway/installspec"
 )
 
 // Datastore names a sysrepo datastore a publish targets.
-type Datastore = installspec.Datastore
+type Datastore string
 
 const (
 	// DatastoreRunning is the running configuration datastore.
-	DatastoreRunning = installspec.DatastoreRunning
+	DatastoreRunning Datastore = "running"
 	// DatastoreStartup is the configuration datastore sysrepo loads into
 	// running when it starts with no running data.
-	DatastoreStartup = installspec.DatastoreStartup
+	DatastoreStartup Datastore = "startup"
 	// DatastoreOperational is the read-only operational datastore.
 	DatastoreOperational Datastore = "operational"
 )

@@ -13,7 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 )
 
 const (

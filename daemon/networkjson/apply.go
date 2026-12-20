@@ -3,8 +3,8 @@ package networkjson
 // The gateway combines WANCONFIG and TOML settings in its runtime configuration.
 
 import (
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 // Apply writes WANCONFIG values into the runtime configuration.
@@ -16,42 +16,42 @@ import (
 //	// Effect:
 //	// Copies WANCONFIG settings into cfg while keeping TOML file paths.
 func (c *Config) Apply(cfg *config.Config) {
-	cfg.IfMgr.OVSDataplane = c.OVS != nil
-	cfg.IfMgr.Firewall = c.Firewall
+	cfg.Daemon.OVSDataplane = c.OVS != nil
+	cfg.Daemon.Firewall = c.Firewall
 
-	cfg.IfMgr.HashMode = c.HashMode
-	cfg.IfMgr.ReservedTables = c.ReservedTables
-	cfg.IfMgr.WAN = c.WAN
-	cfg.IfMgr.ConnectionIDs = c.ConnectionIDs
-	cfg.IfMgr.ExplicitConnectionIDs = c.ExplicitConnectionIDs
-	cfg.IfMgr.Connections = interfaceintent.CloneNativeBindings(c.Connections)
+	cfg.Daemon.HashMode = c.HashMode
+	cfg.Daemon.ReservedTables = c.ReservedTables
+	cfg.Daemon.WAN = c.WAN
+	cfg.Daemon.ConnectionIDs = c.ConnectionIDs
+	cfg.Daemon.ExplicitConnectionIDs = c.ExplicitConnectionIDs
+	cfg.Daemon.Connections = interfaceintent.CloneNativeBindings(c.Connections)
 
-	if cfg.IfMgr.Modules.WAN != nil {
-		section := *cfg.IfMgr.Modules.WAN
-		cfg.IfMgr.Modules.WAN = &section
+	if cfg.Daemon.Modules.WAN != nil {
+		section := *cfg.Daemon.Modules.WAN
+		cfg.Daemon.Modules.WAN = &section
 	} else {
-		cfg.IfMgr.Modules.WAN = &config.IfMgrModulesWANSection{Routes: nil}
+		cfg.Daemon.Modules.WAN = &config.DaemonModulesWANSection{Routes: nil}
 	}
 
-	if cfg.IfMgr.Modules.WAN.Routes != nil {
-		routes := *cfg.IfMgr.Modules.WAN.Routes
-		cfg.IfMgr.Modules.WAN.Routes = &routes
+	if cfg.Daemon.Modules.WAN.Routes != nil {
+		routes := *cfg.Daemon.Modules.WAN.Routes
+		cfg.Daemon.Modules.WAN.Routes = &routes
 	} else {
-		cfg.IfMgr.Modules.WAN.Routes = &config.IfMgrWANRoutesSection{
+		cfg.Daemon.Modules.WAN.Routes = &config.DaemonWANRoutesSection{
 			InternalInterfaces: nil,
 			InternalNetworksV4: nil,
 			HealthStateFile:    "",
 		}
 	}
 
-	cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces = c.InternalInterfaces
-	cfg.IfMgr.Modules.WAN.Routes.InternalNetworksV4 = c.InternalNetworksV4
+	cfg.Daemon.Modules.WAN.Routes.InternalInterfaces = c.InternalInterfaces
+	cfg.Daemon.Modules.WAN.Routes.InternalNetworksV4 = c.InternalNetworksV4
 
-	if cfg.IfMgr.Modules.Health != nil {
-		health := *cfg.IfMgr.Modules.Health
-		cfg.IfMgr.Modules.Health = &health
+	if cfg.Daemon.Modules.Health != nil {
+		health := *cfg.Daemon.Modules.Health
+		cfg.Daemon.Modules.Health = &health
 	} else {
-		cfg.IfMgr.Modules.Health = &config.IfMgrHealthSection{
+		cfg.Daemon.Modules.Health = &config.DaemonHealthSection{
 			ObservationSettingsFile: "",
 			StateFile:               "",
 			MaxStateAge:             "",
@@ -60,6 +60,6 @@ func (c *Config) Apply(cfg *config.Config) {
 		}
 	}
 
-	cfg.IfMgr.Modules.Health.ProbeTimeoutMillis = c.ProbeTimeoutMillis
-	cfg.IfMgr.Modules.Health.WAN = c.Health
+	cfg.Daemon.Modules.Health.ProbeTimeoutMillis = c.ProbeTimeoutMillis
+	cfg.Daemon.Modules.Health.WAN = c.Health
 }

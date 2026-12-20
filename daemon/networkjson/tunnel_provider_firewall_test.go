@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func TestCompileProtocolPolicyForWANFamilies(t *testing.T) {

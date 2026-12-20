@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 func writeConfig(t *testing.T, text string) string {
@@ -20,30 +20,34 @@ func writeConfig(t *testing.T, text string) string {
 	return configPath
 }
 
-func TestLoadPathReadsAgentSocketAndTCPSettings(t *testing.T) {
+func TestLoadPathReadsAPISocketAndTCPSettings(t *testing.T) {
 	configPath := writeConfig(
 		t,
-		"[agent]\nsocket_path = \"/run/mwan/agent.sock\"\ntcp_addr = \"127.0.0.1:50052\"\n",
+		"[api]\nsocket_path = \"/run/mwan/daemon.sock\"\ntcp_addr = \"127.0.0.1:50052\"\n",
 	)
 	cfg, err := config.LoadPath(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if cfg.Agent.SocketPath != "/run/mwan/agent.sock" ||
-		cfg.Agent.TCPAddr != "127.0.0.1:50052" {
-		t.Fatalf("agent settings = %+v", cfg.Agent)
+	if cfg.API.SocketPath != "/run/mwan/daemon.sock" ||
+		cfg.API.TCPAddr != "127.0.0.1:50052" {
+		t.Fatalf("api settings = %+v", cfg.API)
 	}
 }
 
-func TestLoadPathLeavesAgentSocketUnconfiguredByDefault(t *testing.T) {
+func TestLoadPathUsesDefaultAPISocket(t *testing.T) {
 	cfg, err := config.LoadPath(writeConfig(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if cfg.Agent.SocketPath != "" {
-		t.Fatalf("agent socket path = %q", cfg.Agent.SocketPath)
+	if cfg.API.SocketPath != "/run/mwan-daemon.sock" {
+		t.Fatalf("api socket path = %q, want /run/mwan-daemon.sock", cfg.API.SocketPath)
+	}
+
+	if cfg.API.LogFile != "" {
+		t.Fatalf("api log file = %q, want empty", cfg.API.LogFile)
 	}
 }
 
@@ -80,18 +84,18 @@ func TestLoadPathNetworkdTimeout(t *testing.T) {
 		wantError string
 	}{
 		{"default", "", 60 * time.Second, ""},
-		{"configured", "[ifmgr]\nnetworkd_timeout_seconds = 17\n", 17 * time.Second, ""},
-		{"zero", "[ifmgr]\nnetworkd_timeout_seconds = 0\n", 0, "must be greater than zero"},
-		{"negative", "[ifmgr]\nnetworkd_timeout_seconds = -1\n", 0, "must be greater than zero"},
+		{"configured", "[daemon]\nnetworkd_timeout_seconds = 17\n", 17 * time.Second, ""},
+		{"zero", "[daemon]\nnetworkd_timeout_seconds = 0\n", 0, "must be greater than zero"},
+		{"negative", "[daemon]\nnetworkd_timeout_seconds = -1\n", 0, "must be greater than zero"},
 		{
 			"maximum duration",
-			"[ifmgr]\nnetworkd_timeout_seconds = 9223372036\n",
+			"[daemon]\nnetworkd_timeout_seconds = 9223372036\n",
 			9223372036 * time.Second,
 			"",
 		},
 		{
 			"duration overflow",
-			"[ifmgr]\nnetworkd_timeout_seconds = 9223372037\n",
+			"[daemon]\nnetworkd_timeout_seconds = 9223372037\n",
 			0,
 			"must not exceed 9223372036",
 		},
@@ -104,7 +108,7 @@ func TestLoadPathNetworkdTimeout(t *testing.T) {
 					if err == nil ||
 						!strings.Contains(
 							err.Error(),
-							"[ifmgr] networkd_timeout_seconds "+test.wantError,
+							"[daemon] networkd_timeout_seconds "+test.wantError,
 						) {
 						t.Fatalf("LoadPath error = %v", err)
 					}
@@ -116,7 +120,7 @@ func TestLoadPathNetworkdTimeout(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if actual := cfg.IfMgr.NetworkdTimeout(); actual != test.want {
+				if actual := cfg.Daemon.NetworkdTimeout(); actual != test.want {
 					t.Fatalf("networkd timeout = %s, want %s", actual, test.want)
 				}
 			},

@@ -1,4 +1,4 @@
-package agent
+package api
 
 import (
 	"context"
@@ -7,14 +7,19 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
-	"goodkind.io/mwan/gateway/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/ovsreport"
+	"goodkind.io/mwan/daemon/internal/wanstate"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -25,11 +30,11 @@ import (
 
 const bufSize = 1024 * 1024
 
-func startTestServer(t *testing.T, srv *Server) mwanv1.MWANAgentClient {
+func startTestServer(t *testing.T, srv *Server) mwanv1.MwanDaemonClient {
 	t.Helper()
 	lis := bufconn.Listen(bufSize)
 	s := grpc.NewServer()
-	mwanv1.RegisterMWANAgentServer(s, srv)
+	mwanv1.RegisterMwanDaemonServer(s, srv)
 	go func() { _ = s.Serve(lis) }()
 	t.Cleanup(func() { s.Stop() })
 	conn, err := grpc.NewClient(
@@ -43,7 +48,7 @@ func startTestServer(t *testing.T, srv *Server) mwanv1.MWANAgentClient {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return mwanv1.NewMWANAgentClient(conn)
+	return mwanv1.NewMwanDaemonClient(conn)
 }
 
 func testLogger(t *testing.T) *slog.Logger {
@@ -51,10 +56,8 @@ func testLogger(t *testing.T) *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func TestAgentServesOnTCP(t *testing.T) {
-	dir := writeGetHealthBinDir(t, 0, 0, "", false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
+func TestServerServesOnTCP(t *testing.T) {
+	t.Parallel()
 	lis, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +65,9 @@ func TestAgentServesOnTCP(t *testing.T) {
 	addr := lis.Addr().String()
 
 	grpcServer := grpc.NewServer()
-	mwanv1.RegisterMWANAgentServer(
+	mwanv1.RegisterMwanDaemonServer(
 		grpcServer,
-		NewServer(slog.New(slog.NewTextHandler(io.Discard, nil)), nil),
+		NewServer(testLogger(t), Dependencies{}),
 	)
 
 	go func() { _ = grpcServer.Serve(lis) }()
@@ -76,145 +79,277 @@ func TestAgentServesOnTCP(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	cli := mwanv1.NewMWANAgentClient(conn)
-	ctx := context.Background()
-	_, err = cli.GetHealth(ctx, &mwanv1.GetHealthRequest{})
+	cli := mwanv1.NewMwanDaemonClient(conn)
+	_, err = cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-// writeGetHealthBinDir writes ping, ping6, and systemctl into one directory for PATH.
-func writeGetHealthBinDir(
-	t *testing.T,
-	pingExit int,
-	ping6Exit int,
-	systemctlBody string,
-	systemctlFail bool,
-) string {
-	t.Helper()
-	tmp := t.TempDir()
-	write := func(name string, mode os.FileMode, content string) {
-		path := filepath.Join(tmp, name)
-		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+func TestGetHealthFromLiveStateAndBGP(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"att": {
+			Verdict:   wanstate.HealthHealthy,
+			V4Verdict: wanstate.HealthHealthy,
+			V6Verdict: wanstate.HealthUnhealthy,
+		},
+		"webpass": {
+			Verdict:   wanstate.HealthHealthy,
+			V4Verdict: wanstate.HealthUnhealthy,
+			V6Verdict: wanstate.HealthHealthy,
+		},
+	})
+	store.SetRouting(0, map[string]wanstate.MemberRouting{
+		"att":     {V4Ready: true, V6Ready: false},
+		"webpass": {V4Ready: false, V6Ready: true},
+	})
+
+	controller := &fakeBGPController{
+		announcingV4: true,
+		announcingV6: true,
+		established:  true,
+	}
+
+	srv := NewServer(testLogger(t), Dependencies{
+		BGP:       controller,
+		LiveState: store,
+		ForwardingStatus: func() forwarding.FamilyStatus {
+			return forwarding.FamilyStatus{
+				IPv4: forwarding.StatusUp,
+				IPv6: forwarding.StatusDown,
+			}
+		},
+	})
+	cli := startTestServer(t, srv)
+
+	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GetIpv4Ok() || res.GetIpv6Ok() {
+		t.Fatalf("ipv4_ok=%v ipv6_ok=%v want true,false", res.GetIpv4Ok(), res.GetIpv6Ok())
+	}
+	if !res.GetBgpAnnouncing() || !res.GetBgpAllEstablished() {
+		t.Fatalf("bgp announcing=%v established=%v want true,true", res.GetBgpAnnouncing(), res.GetBgpAllEstablished())
+	}
+	if len(res.GetWanInterfaces()) != 2 {
+		t.Fatalf("wan_interfaces=%v want 2 entries", res.GetWanInterfaces())
+	}
+	att := res.GetWanInterfaces()[0]
+	if att.GetName() != "att" || !att.GetLinkUp() || !att.GetIpv4Reachable() || att.GetIpv6Reachable() {
+		t.Fatalf("att status=%+v", att)
+	}
+	webpass := res.GetWanInterfaces()[1]
+	if webpass.GetName() != "webpass" || !webpass.GetLinkUp() || webpass.GetIpv4Reachable() || !webpass.GetIpv6Reachable() {
+		t.Fatalf("webpass status=%+v", webpass)
+	}
+}
+
+func TestGetHealthFallsBackToLiveStateWhenForwardingUnknown(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"att": {
+			Verdict:   wanstate.HealthHealthy,
+			V4Verdict: wanstate.HealthHealthy,
+			V6Verdict: wanstate.HealthUnhealthy,
+		},
+	})
+
+	srv := NewServer(testLogger(t), Dependencies{LiveState: store})
+	cli := startTestServer(t, srv)
+
+	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GetIpv4Ok() || res.GetIpv6Ok() {
+		t.Fatalf("ipv4_ok=%v ipv6_ok=%v want true,false", res.GetIpv4Ok(), res.GetIpv6Ok())
+	}
+}
+
+func TestGetForwardingStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	srv := NewServer(testLogger(t), Dependencies{})
+	cli := startTestServer(t, srv)
+
+	res, err := cli.GetForwardingStatus(ctx, &mwanv1.GetForwardingStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetIpv4() != mwanv1.ForwardingState_FORWARDING_STATE_UNKNOWN ||
+		res.GetIpv6() != mwanv1.ForwardingState_FORWARDING_STATE_UNKNOWN {
+		t.Fatalf("initial forwarding status=%+v want UNKNOWN/UNKNOWN", res)
+	}
+
+	srv.UpdateForwardingStatus(ctx, forwarding.FamilyStatus{
+		IPv4: forwarding.StatusUp,
+		IPv6: forwarding.StatusDown,
+	})
+	res, err = cli.GetForwardingStatus(ctx, &mwanv1.GetForwardingStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetIpv4() != mwanv1.ForwardingState_FORWARDING_STATE_UP ||
+		res.GetIpv6() != mwanv1.ForwardingState_FORWARDING_STATE_DOWN {
+		t.Fatalf("updated forwarding status=%+v want UP/DOWN", res)
+	}
+}
+
+func TestGetStatusCombinesSubsystems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"webpass": {Verdict: wanstate.HealthHealthy, V4Verdict: wanstate.HealthHealthy, V6Verdict: wanstate.HealthHealthy},
+		"att":     {Verdict: wanstate.HealthUnhealthy, V4Verdict: wanstate.HealthUnhealthy, V6Verdict: wanstate.HealthUnhealthy},
+	})
+	store.SetRouting(0, map[string]wanstate.MemberRouting{
+		"webpass": {V4Ready: true, V6Ready: true},
+		"att":     {V4Ready: false, V6Ready: false},
+	})
+	store.SetTranslation(map[string]wanstate.MemberTranslation{
+		"webpass": {
+			V6: wanstate.FamilyTranslation{
+				Mode:           "nptv6",
+				Ready:          true,
+				ExternalPrefix: netip.MustParsePrefix("2001:db8:beef:200::/60"),
+			},
+		},
+	})
+
+	controller := &fakeBGPController{
+		announcingV4: true,
+		announcingV6: true,
+		established:  true,
+		peers: []bgp.PeerState{
+			{
+				Address:     "192.0.2.1",
+				AFI:         "ipv4",
+				State:       "ESTABLISHED",
+				Established: true,
+				UpSince:     1700000000,
+			},
+		},
+	}
+
+	srv := NewServer(testLogger(t), Dependencies{
+		BGP:       controller,
+		LiveState: store,
+		Role:      "primary",
+		Dataplane: "ovs",
+		ForwardingStatus: func() forwarding.FamilyStatus {
+			return forwarding.FamilyStatus{IPv4: forwarding.StatusUp, IPv6: forwarding.StatusUp}
+		},
+	})
+	cli := startTestServer(t, srv)
+
+	res, err := cli.GetStatus(ctx, &mwanv1.GetStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetRole() != "primary" || res.GetDataplane() != "ovs" {
+		t.Fatalf("role=%q dataplane=%q", res.GetRole(), res.GetDataplane())
+	}
+	if res.GetForwarding().GetIpv4() != mwanv1.ForwardingState_FORWARDING_STATE_UP ||
+		res.GetForwarding().GetIpv6() != mwanv1.ForwardingState_FORWARDING_STATE_UP {
+		t.Fatalf("forwarding=%+v", res.GetForwarding())
+	}
+	if len(res.GetProviders()) != 2 {
+		t.Fatalf("providers=%+v want 2", res.GetProviders())
+	}
+	if res.GetProviders()[0].GetName() != "att" || res.GetProviders()[1].GetName() != "webpass" {
+		t.Fatalf("providers not sorted: %+v", res.GetProviders())
+	}
+	wp := res.GetProviders()[1]
+	if !wp.GetIpv4Healthy() || !wp.GetIpv6Healthy() || !wp.GetIpv4Eligible() || !wp.GetIpv6Eligible() ||
+		wp.GetDelegatedPrefix() != "2001:db8:beef:200::/60" {
+		t.Fatalf("webpass provider=%+v", wp)
+	}
+	if res.GetBgp() == nil || !res.GetBgp().GetAnnouncing() || len(res.GetBgp().GetPeers()) != 1 {
+		t.Fatalf("bgp=%+v", res.GetBgp())
+	}
+	if res.GetHealth() == nil || !res.GetHealth().GetIpv4Ok() || !res.GetHealth().GetIpv6Ok() {
+		t.Fatalf("health=%+v", res.GetHealth())
+	}
+}
+
+func TestGetOVSRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("nil callback returns unconfigured", func(t *testing.T) {
+		t.Parallel()
+		cli := startTestServer(t, NewServer(testLogger(t), Dependencies{}))
+		res, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	write("ping", 0o755, fmt.Sprintf("#!/bin/sh\nexit %d\n", pingExit))
-	write("ping6", 0o755, fmt.Sprintf("#!/bin/sh\nexit %d\n", ping6Exit))
-	var sc string
-	if systemctlFail {
-		sc = "#!/bin/sh\nexit 1\n"
-	} else {
-		sc = fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\nexit 0\n", systemctlBody)
-	}
-	write("systemctl", 0o755, sc)
-	return tmp
-}
-
-func TestGetHealth_HappyPath(t *testing.T) {
-	dir := writeGetHealthBinDir(t, 0, 0, "", false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	ctx := context.Background()
-	res, err := cli.GetHealth(ctx, &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.GetIpv4Ok() || !res.GetIpv6Ok() {
-		t.Fatalf("ipv4_ok=%v ipv6_ok=%v want both true", res.GetIpv4Ok(), res.GetIpv6Ok())
-	}
-}
-
-func TestGetHealth_IPv4FailsIPv6OK(t *testing.T) {
-	dir := writeGetHealthBinDir(t, 1, 0, "", false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.GetIpv4Ok() || !res.GetIpv6Ok() {
-		t.Fatalf("ipv4_ok=%v ipv6_ok=%v want false,true", res.GetIpv4Ok(), res.GetIpv6Ok())
-	}
-}
-
-func TestGetHealth_BothFail(t *testing.T) {
-	dir := writeGetHealthBinDir(t, 1, 1, "", false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.GetIpv4Ok() || res.GetIpv6Ok() {
-		t.Fatalf("ipv4_ok=%v ipv6_ok=%v want both false", res.GetIpv4Ok(), res.GetIpv6Ok())
-	}
-}
-
-func TestGetHealth_FailedUnits(t *testing.T) {
-	body := "failed-unit.service loaded failed failed\n"
-	dir := writeGetHealthBinDir(t, 0, 0, body, false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, u := range res.GetFailedUnits() {
-		if u == "failed-unit.service" {
-			found = true
-			break
+		if res.GetConfigured() {
+			t.Fatalf("configured=%v want false", res.GetConfigured())
 		}
-	}
-	if !found {
-		t.Fatalf("failed_units=%v want failed-unit.service", res.GetFailedUnits())
-	}
-}
+	})
 
-func TestGetHealth_FailedUnitsSkipsNoiseLines(t *testing.T) {
-	body := "failed-unit.service loaded failed failed\n" +
-		"0 loaded units listed. Pass --all to see loaded but inactive units, too.\n" +
-		"notadot\n" +
-		"●\n" +
-		"good-fail.service loaded failed failed\n"
-	dir := writeGetHealthBinDir(t, 0, 0, body, false)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Run("configured preserves optional counters", func(t *testing.T) {
+		t.Parallel()
+		packets := uint64(42)
+		offloaded := uint64(40)
+		cli := startTestServer(t, NewServer(testLogger(t), Dependencies{
+			OVSRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
+				return true, "br0", []ovsreport.Rule{
+					{
+						Name:       "wan-att",
+						Definition: "cookie=0x1, actions=output:1",
+						Forwarding: "mixed",
+						Packets:    &packets,
+						Offloaded:  &offloaded,
+					},
+					{
+						Name:       "wan-down",
+						Definition: "",
+						Forwarding: "unavailable",
+						Packets:    nil,
+						Offloaded:  nil,
+					},
+				}, nil
+			},
+		}))
+		res, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.GetConfigured() || res.GetBridge() != "br0" || len(res.GetRules()) != 2 {
+			t.Fatalf("response=%+v", res)
+		}
+		r0 := res.GetRules()[0]
+		if r0.Packets == nil || *r0.Packets != 42 || r0.OffloadedPackets == nil || *r0.OffloadedPackets != 40 {
+			t.Fatalf("rule 0=%+v", r0)
+		}
+		r1 := res.GetRules()[1]
+		if r1.Packets != nil || r1.OffloadedPackets != nil {
+			t.Fatalf("rule 1=%+v want nil counters", r1)
+		}
+	})
 
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := res.GetFailedUnits()
-	if len(names) != 2 || names[0] != "failed-unit.service" || names[1] != "good-fail.service" {
-		t.Fatalf("failed_units=%v want [failed-unit.service good-fail.service]", names)
-	}
-}
-
-func TestGetHealth_SystemctlFails(t *testing.T) {
-	dir := writeGetHealthBinDir(t, 0, 0, "", true)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.GetFailedUnits()) != 0 {
-		t.Fatalf("want empty failed_units on systemctl error, got %v", res.GetFailedUnits())
-	}
+	t.Run("callback error returns Internal", func(t *testing.T) {
+		t.Parallel()
+		cli := startTestServer(t, NewServer(testLogger(t), Dependencies{
+			OVSRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
+				return false, "", nil, errors.New("socket unavailable")
+			},
+		}))
+		_, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
+		if status.Code(err) != codes.Internal {
+			t.Fatalf("err=%v want Internal", err)
+		}
+	})
 }
 
 func writeFakePingScript(t *testing.T, exitCode int, stdout string) string {
@@ -247,7 +382,7 @@ func TestPing_IPv4UsesPingBinary(t *testing.T) {
 	}
 	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(
 		context.Background(),
@@ -288,7 +423,7 @@ func TestPing_IPv6UsesPing6Binary(t *testing.T) {
 	}
 	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(
 		context.Background(),
@@ -325,7 +460,7 @@ func TestPing_BindInterfaceAddsIFlag(t *testing.T) {
 	}
 	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(
 		context.Background(),
@@ -363,7 +498,7 @@ func TestPing_CountAndTimeoutDefaults(t *testing.T) {
 	}
 	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(
 		context.Background(),
@@ -385,7 +520,7 @@ func TestPing_FailsExitOne(t *testing.T) {
 	dir := writeFakePingScript(t, 1, "2 packets transmitted, 0 received")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	res, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
 	if err != nil {
@@ -403,7 +538,7 @@ func TestPing_PacketsReceivedParsed(t *testing.T) {
 	dir := writeFakePingScript(t, 0, "2 packets transmitted, 7 received")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	res, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
 	if err != nil {
@@ -416,7 +551,7 @@ func TestPing_PacketsReceivedParsed(t *testing.T) {
 
 func TestPing_EmptyTarget(t *testing.T) {
 	t.Parallel()
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "  "})
 	if err == nil {
@@ -430,7 +565,7 @@ func TestPing_EmptyTarget(t *testing.T) {
 func TestPing_MissingBinary(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	_, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
 	if err == nil {
@@ -441,16 +576,25 @@ func TestPing_MissingBinary(t *testing.T) {
 	}
 }
 
-func TestGetConfigStateWithoutDeploymentFile(t *testing.T) {
+func TestGetConfigStateReadsConfiguredRoot(t *testing.T) {
 	t.Parallel()
-	srv := NewServer(testLogger(t), nil)
+	root := t.TempDir()
+	path := filepath.Join(root, "etc/mwan/network.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(testLogger(t), Dependencies{ConfigPath: root})
 	cli := startTestServer(t, srv)
 	before := time.Now().Unix()
 	res, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := configstate.Read("")
+	expected := configstate.Read(root)
 	if res.GetConfigHash() != expected.ConfigHash || res.GetConfigManifest() != expected.ConfigManifest {
 		t.Fatalf("configuration state differs: response=%v expected=%+v", res, expected)
 	}
@@ -469,7 +613,7 @@ type fakeWatchStream struct {
 	ctx context.Context
 }
 
-func (f *fakeWatchStream) Send(*mwanv1.AgentEvent) error { return nil }
+func (f *fakeWatchStream) Send(*mwanv1.DaemonEvent) error { return nil }
 
 func (f *fakeWatchStream) SetHeader(metadata.MD) error { return nil }
 
@@ -487,7 +631,7 @@ func TestWatchEvents_DirectHandlerReturnsContextErr(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	err := srv.WatchEvents(&mwanv1.WatchEventsRequest{}, &fakeWatchStream{ctx: ctx})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err=%v want Canceled", err)
@@ -495,7 +639,8 @@ func TestWatchEvents_DirectHandlerReturnsContextErr(t *testing.T) {
 }
 
 func TestWatchEvents_ContextCancelled(t *testing.T) {
-	srv := NewServer(testLogger(t), nil)
+	t.Parallel()
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	stream, err := cli.WatchEvents(ctx, &mwanv1.WatchEventsRequest{})
@@ -521,7 +666,6 @@ func TestParsePingReceivedCount(t *testing.T) {
 		{"bad transmitted, notreceived", 0},
 	}
 	for _, tc := range tests {
-		tc := tc
 		t.Run(
 			tc.in,
 			func(t *testing.T) {
@@ -788,7 +932,7 @@ func TestGetSystemInfo_InjectablePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	srv.uptimePath = uptimePath
 	srv.loadAvgPath = loadAvgPath
 	srv.meminfoPath = meminfoPath
@@ -821,7 +965,7 @@ func TestGetSystemInfo_InjectablePaths(t *testing.T) {
 
 func TestGetSystemInfo_UptimeError(t *testing.T) {
 	t.Parallel()
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	srv.uptimePath = filepath.Join(t.TempDir(), "nope")
 	cli := startTestServer(t, srv)
 	_, err := cli.GetSystemInfo(context.Background(), &mwanv1.GetSystemInfoRequest{})
@@ -837,7 +981,7 @@ func TestGetSystemInfo_LoadAvgError(t *testing.T) {
 	if err := os.WriteFile(uptimePath, []byte("100.0 200.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	srv.uptimePath = uptimePath
 	srv.loadAvgPath = filepath.Join(tmp, "nope")
 	cli := startTestServer(t, srv)
@@ -858,7 +1002,7 @@ func TestGetSystemInfo_MeminfoError(t *testing.T) {
 	if err := os.WriteFile(loadAvgPath, []byte("0.1 0.2 0.3 1/50 123\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	srv.uptimePath = uptimePath
 	srv.loadAvgPath = loadAvgPath
 	srv.meminfoPath = filepath.Join(tmp, "nope")
@@ -888,7 +1032,7 @@ func TestGetSystemInfo_StatfsError(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	srv.uptimePath = uptimePath
 	srv.loadAvgPath = loadAvgPath
 	srv.meminfoPath = meminfoPath
@@ -897,23 +1041,5 @@ func TestGetSystemInfo_StatfsError(t *testing.T) {
 	_, err := cli.GetSystemInfo(context.Background(), &mwanv1.GetSystemInfoRequest{})
 	if err == nil || status.Code(err) != codes.Internal {
 		t.Fatalf("expected Internal, got %v", err)
-	}
-}
-
-func TestGetHealth_PingExecMissing(t *testing.T) {
-	// PATH omits ping and ping6. GetHealth logs command errors and returns a response.
-	t.Setenv("PATH", t.TempDir())
-	srv := NewServer(testLogger(t), nil)
-	cli := startTestServer(t, srv)
-	res, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.GetIpv4Ok() || res.GetIpv6Ok() {
-		t.Fatalf(
-			"expected both false with missing ping, got ipv4=%v ipv6=%v",
-			res.GetIpv4Ok(),
-			res.GetIpv6Ok(),
-		)
 	}
 }

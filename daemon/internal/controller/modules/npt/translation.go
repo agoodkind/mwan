@@ -9,10 +9,10 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // NPT module tracks active translation pairs and publishes verified WAN state.

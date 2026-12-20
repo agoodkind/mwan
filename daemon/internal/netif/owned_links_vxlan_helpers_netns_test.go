@@ -12,8 +12,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	clockpkg "goodkind.io/mwan/gateway/internal/clock"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	clockpkg "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const (

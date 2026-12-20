@@ -17,11 +17,11 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/yangpub"
-	"goodkind.io/mwan/gateway/networkjson"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/yangpub"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 // The loader tests use the same embedded schema that the gateway installs.
@@ -1083,7 +1083,7 @@ func TestLoadCarriesADeclaredEmptyIPv6TargetList(t *testing.T) {
 
 	var cfg config.Config
 	loaded.Apply(&cfg)
-	applied := cfg.IfMgr.Modules.Health.WAN["webpass"]
+	applied := cfg.Daemon.Modules.Health.WAN["webpass"]
 	if applied.TargetsV6 == nil {
 		t.Fatal("Apply turned a declared-empty targets-v6 into nil")
 	}
@@ -1215,8 +1215,8 @@ func TestLoadCarriesTheLinkIdentity(t *testing.T) {
 
 	var cfg config.Config
 	loaded.Apply(&cfg)
-	if !reflect.DeepEqual(cfg.IfMgr.Connections, loaded.Connections) {
-		t.Fatalf("applied connections = %+v, want %+v", cfg.IfMgr.Connections, loaded.Connections)
+	if !reflect.DeepEqual(cfg.Daemon.Connections, loaded.Connections) {
+		t.Fatalf("applied connections = %+v, want %+v", cfg.Daemon.Connections, loaded.Connections)
 	}
 }
 

@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/internal/installfile"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/internal/atomicfile"
 )
 
 func writeOwnedJournal[T ownedStaticJournal | ownedLinkState](
@@ -25,7 +25,7 @@ func writeOwnedJournal[T ownedStaticJournal | ownedLinkState](
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
 
-	if _, err := installfile.Write(path, append(data, '\n'), 0o600); err != nil {
+	if _, err := atomicfile.Write(path, append(data, '\n'), 0o600); err != nil {
 		slog.Warn(name+" write failed", "path", path, "err", err)
 
 		return fmt.Errorf("write %s: %w", name, err)

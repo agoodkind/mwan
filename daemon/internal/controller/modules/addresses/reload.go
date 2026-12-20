@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 var errOwnedLinksRequired = errors.New(
@@ -21,18 +21,18 @@ var errOwnedLinksRequired = errors.New(
 //
 //	Failed networkd write  isp-a clients continue
 //	Successful reload      isp-a clients stop after reconciliation
-func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig) error {
+func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
-		module.Log.WarnContext(ctx, "invalid address settings", "err", ifmgr.ErrReloadSettings)
+		module.Log.WarnContext(ctx, "invalid address settings", "err", controller.ErrReloadSettings)
 
-		return fmt.Errorf("%w: addresses received %T", ifmgr.ErrReloadSettings, config)
+		return fmt.Errorf("%w: addresses received %T", controller.ErrReloadSettings, config)
 	}
 
 	if settings.StateFile != module.stateFile || settings.LeaseDirectory != module.leaseDirectory {
 		module.Log.WarnContext(ctx, "address journal paths require restart")
 
-		return fmt.Errorf("%w: addresses journal paths require a restart", ifmgr.ErrReloadSettings)
+		return fmt.Errorf("%w: addresses journal paths require a restart", controller.ErrReloadSettings)
 	}
 
 	if err := validateDHCPv4ClientIDs(settings); err != nil {
@@ -57,7 +57,7 @@ func (module *Module) Reconfigure(ctx context.Context, config ifmgr.ModuleConfig
 	return nil
 }
 
-func validateOwnedLinks(connections []interfaceintent.Connection, env *ifmgr.Env) error {
+func validateOwnedLinks(connections []interfaceintent.Connection, env *controller.Env) error {
 	for _, connection := range connections {
 		if connection.Owner == interfaceintent.OwnerMWAN &&
 			(connection.IPv4 != nil || connection.IPv6 != nil) &&

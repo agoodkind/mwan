@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
@@ -29,7 +29,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/observation"
+	"goodkind.io/mwan/daemon/internal/observation"
 )
 
 const distributionRuntimeChild = "MWAN_DISTRIBUTION_RUNTIME_CHILD"

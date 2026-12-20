@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 func wanInputForTest() wanRuleInput {

@@ -11,7 +11,7 @@ import (
 	"log/slog"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 var errDuplicateFlow = errors.New("OpenFlow rules have identical tables, priorities, and matches")

@@ -1,16 +1,16 @@
-package agent
+package api
 
 import (
 	"strings"
 	"testing"
 
 	"context"
-	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
 func TestGetSystemInfo_LiveHost(t *testing.T) {
 	t.Parallel()
-	srv := NewServer(testLogger(t), nil)
+	srv := NewServer(testLogger(t), Dependencies{})
 	cli := startTestServer(t, srv)
 	res, err := cli.GetSystemInfo(context.Background(), &mwanv1.GetSystemInfoRequest{})
 	if err != nil {

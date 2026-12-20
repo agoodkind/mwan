@@ -3,7 +3,7 @@ package networkjson_test
 import (
 	"testing"
 
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (

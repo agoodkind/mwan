@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // FileKind identifies the networkd unit file category.

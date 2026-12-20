@@ -1,8 +1,8 @@
 package wanconfig
 
 import (
-	"goodkind.io/mwan/gateway/internal/bgpsession"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 func bgpSessionItems(base string, sessions []config.BGPSession) []Item {

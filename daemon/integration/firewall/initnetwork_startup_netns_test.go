@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const (

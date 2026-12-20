@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 	hostPrefixBitsV4 = 32
 )
 
-// Config is the parsed [ifmgr.modules.wan.routes] runtime config.
+// Config is the parsed [daemon.modules.wan.routes] runtime config.
 type Config struct {
 	InternalInterfaces []string
 	InternalNetworksV4 []string
@@ -45,11 +45,11 @@ type Config struct {
 func (Config) ModuleConfigName() string { return moduleName }
 
 // WAN is one configured uplink and its owned policy-routing slots. The
-// embedded ifmgr.WANRef carries the shared per-WAN identity (Name, Iface); the
+// embedded controller.WANRef carries the shared per-WAN identity (Name, Iface); the
 // remaining fields are the wan.routes-specific per-WAN routing and steering
 // data.
 type WAN struct {
-	ifmgr.WANRef
+	controller.WANRef
 	SelectionEnabled *bool
 	Owned            bool
 	TableID          int
@@ -99,7 +99,7 @@ type ruleSlot struct {
 
 // Module owns the WAN policy-routing rules and routes.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	cfg          Config
 	stopMonitors context.CancelFunc
@@ -124,19 +124,19 @@ type gatewayDiscovery struct {
 
 // Reconfigure validates replacement routing settings. A change to
 // monitored interfaces makes WAN routing restart its link monitors.
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
 		m.Log.ErrorContext(
 			ctx,
 			"invalid module settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 			"type",
 			fmt.Sprintf("%T", settings),
 		)
 
-		return fmt.Errorf("%w: wanroutes received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: wanroutes received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()
@@ -155,8 +155,8 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 	return nil
 }
 
-// Init implements ifmgr.Module.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+// Init implements controller.Module.
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
 		ctx,
@@ -171,8 +171,8 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 		log.WarnContext(ctx, "wan.routes: missing WAN config; disabling module")
 
 		return fmt.Errorf(
-			"%w: wan.routes: no [ifmgr.modules.wan.routes] section",
-			ifmgr.ErrModuleDisabled,
+			"%w: wan.routes: no [daemon.modules.wan.routes] section",
+			controller.ErrModuleDisabled,
 		)
 	}
 
@@ -212,7 +212,7 @@ func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
 	return nil
 }
 
-// Reconcile implements ifmgr.Module.
+// Reconcile implements controller.Module.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -851,8 +851,8 @@ func isDefaultRouteEvent(event netif.Event) bool {
 	return event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted
 }
 
-// New is the Constructor registered with ifmgr.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+// New is the Constructor registered with controller.
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	c := Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
@@ -871,7 +871,7 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 
 	return &Module{
 		stopMonitors:   nil,
-		BaseModule:     ifmgr.NewBaseModule(moduleName),
+		BaseModule:     controller.NewBaseModule(moduleName),
 		cfg:            c.withDefaults(),
 		ownedAddresses: nil,
 		endpointRoutes: nil,
@@ -889,7 +889,7 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }
 
 func (m *Module) startMonitors(ctx context.Context) {
 	monitorCtx, cancel := context.WithCancel(ctx)

@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestBaseModuleStoresSharedModuleState(t *testing.T) {

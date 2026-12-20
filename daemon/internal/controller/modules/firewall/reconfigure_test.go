@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const (
@@ -88,7 +88,7 @@ func TestReconfigureValidatesHostBaselineRuleset(t *testing.T) {
 
 	disabled := reloaded
 	disabled.Enabled = false
-	if err := module.Reconfigure(t.Context(), disabled); !errors.Is(err, ifmgr.ErrModuleDisabled) {
+	if err := module.Reconfigure(t.Context(), disabled); !errors.Is(err, controller.ErrModuleDisabled) {
 		t.Fatalf("Reconfigure disabled error = %v, want ErrModuleDisabled", err)
 	}
 }

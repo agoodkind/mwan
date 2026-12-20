@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/ovstest"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileLeaseOperands(t *testing.T) {

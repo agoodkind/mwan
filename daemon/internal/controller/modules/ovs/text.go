@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 type expressionType int

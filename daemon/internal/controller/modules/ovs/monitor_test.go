@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type reconcileHookClock struct {
@@ -500,7 +500,7 @@ func checkSwitchMonitor(t *testing.T) {
 		cancel()
 		_ = instance.Shutdown(context.Background(), log)
 	})
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		LiveState:         store,
 		Log:               log,
 		RequestReconcile:  func(reason string) { requests <- reason },

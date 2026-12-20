@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
+	"goodkind.io/mwan/daemon/connectionid"
 )
 
 func normalizeConnectionIDs(

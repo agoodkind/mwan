@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // The kernel keeps connected routes in the main table.

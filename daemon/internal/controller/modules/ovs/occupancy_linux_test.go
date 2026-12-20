@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovstest"
 )
 
 type changeDuringRead struct {

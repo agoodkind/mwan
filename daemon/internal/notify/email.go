@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"goodkind.io/mwan/gateway/internal/email"
+	"goodkind.io/mwan/daemon/internal/email"
 )
 
 type emailSink struct {

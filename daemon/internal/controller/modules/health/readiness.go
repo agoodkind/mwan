@@ -23,7 +23,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 var ipv6LinkLocalPrefix = netip.MustParsePrefix("fe80::/10")

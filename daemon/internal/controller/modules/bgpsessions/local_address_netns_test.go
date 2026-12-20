@@ -26,8 +26,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestSessionTransportLinkLocalScopeNetns(t *testing.T) {
@@ -100,7 +100,7 @@ func TestSessionTransportLinkLocalScopeNetns(t *testing.T) {
 		t.Context(),
 		log,
 		Session{
-			WANRef: ifmgr.WANRef{Iface: "bgp-link1"},
+			WANRef: controller.WANRef{Iface: "bgp-link1"},
 			Config: bgp.SessionConfig{LocalAddress: linkLocal},
 		},
 	)
@@ -112,7 +112,7 @@ func TestSessionTransportLinkLocalScopeNetns(t *testing.T) {
 		t.Context(),
 		log,
 		Session{
-			WANRef: ifmgr.WANRef{Iface: "bgp-link1"},
+			WANRef: controller.WANRef{Iface: "bgp-link1"},
 			Config: bgp.SessionConfig{LocalAddress: global},
 		},
 	)
@@ -130,7 +130,7 @@ func TestSessionTransportLinkLocalScopeNetns(t *testing.T) {
 		t.Context(),
 		log,
 		Session{
-			WANRef: ifmgr.WANRef{Iface: "bgp-link1"},
+			WANRef: controller.WANRef{Iface: "bgp-link1"},
 			Config: bgp.SessionConfig{LocalAddress: linkLocal},
 		},
 	)

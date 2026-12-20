@@ -10,16 +10,16 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type tunnelRouteFixture struct {
 	module      *Module
 	store       *wanstate.Store
-	links       *ifmgr.OwnedLinkResults
+	links       *controller.OwnedLinkResults
 	applied     []netif.OwnedLinkResult
 	repairs     chan string
 	healthPath  string
@@ -130,7 +130,7 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 	t.Helper()
 	fixture := &tunnelRouteFixture{
 		store:       wanstate.New(),
-		links:       &ifmgr.OwnedLinkResults{},
+		links:       &controller.OwnedLinkResults{},
 		repairs:     make(chan string, 256),
 		healthPath:  filepath.Join(t.TempDir(), "mwan-health.state"),
 		journalPath: filepath.Join(t.TempDir(), "owned-addresses.json"),

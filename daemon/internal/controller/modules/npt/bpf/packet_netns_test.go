@@ -17,7 +17,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 func TestKernelTranslation(t *testing.T) {

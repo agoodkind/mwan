@@ -15,7 +15,7 @@ import (
 	"runtime"
 	"strings"
 
-	"goodkind.io/mwan/gateway/stackspec"
+	"goodkind.io/mwan/daemon/stackspec"
 )
 
 type packaging int

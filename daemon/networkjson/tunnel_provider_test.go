@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (

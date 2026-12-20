@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/bfd"
 )
 
 func TestTimersValidate(t *testing.T) {

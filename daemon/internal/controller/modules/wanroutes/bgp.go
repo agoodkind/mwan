@@ -1,6 +1,6 @@
 package wanroutes
 
-import "goodkind.io/mwan/gateway/internal/bgp"
+import "goodkind.io/mwan/daemon/internal/bgp"
 
 const (
 	reasonBGPNotEstablished  = "bgp session not established"

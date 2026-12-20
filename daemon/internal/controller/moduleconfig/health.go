@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/health"
-	"goodkind.io/mwan/gateway/internal/observation"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller/modules/health"
+	"goodkind.io/mwan/daemon/internal/observation"
 )
 
 // HealthConfig adds daemon observation and state settings to the probe policy.
@@ -23,7 +23,7 @@ import (
 //	fmt.Println(cfg.StateFile)
 func HealthConfig(
 	shared WANInputs,
-	section *config.IfMgrHealthSection,
+	section *config.DaemonHealthSection,
 ) (health.Config, error) {
 	var observations *observation.ContinuousSettings
 	if section != nil && section.ObservationSettingsFile != "" {
@@ -71,7 +71,7 @@ func HealthConfig(
 //	fmt.Println(len(cfg.WANs))
 func HealthProviderConfig(
 	shared WANInputs,
-	section *config.IfMgrHealthSection,
+	section *config.DaemonHealthSection,
 ) (health.Config, error) {
 	cfg := health.Config{
 		Observations:      nil,
@@ -181,7 +181,7 @@ func tunnelTargetsV4(wan sharedWAN, configured []netip.Addr) []netip.Addr {
 
 // A provider may probe either address family. Every family with targets
 // must have enough targets to meet the success threshold.
-func validateHealthWANSection(name string, section config.IfMgrHealthWANSection) error {
+func validateHealthWANSection(name string, section config.DaemonHealthWANSection) error {
 	const positive = "must be > 0"
 
 	prefix := "network.json wan " + name + " health"

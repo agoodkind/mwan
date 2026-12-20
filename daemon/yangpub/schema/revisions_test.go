@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/yangpub/schema"
+	"goodkind.io/mwan/daemon/yangpub/schema"
 )
 
 func TestRevisionLock(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func endpointDestination(wan WAN) string {
@@ -43,7 +43,7 @@ func endpointRoutes(cfg Config, current gateways) map[string]netif.RouteSpec {
 	return routes
 }
 
-func (m *Module) endpointJournal() ifmgr.TunnelEndpointRoutes {
+func (m *Module) endpointJournal() controller.TunnelEndpointRoutes {
 	if m.Env == nil {
 		return nil
 	}

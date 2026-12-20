@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 type policyWire struct {
@@ -36,7 +36,7 @@ func populateFirewallPolicies(cfg *firewall.Config, loaded *Config, entries []po
 	return nil
 }
 
-func decodeFirewallPolicy(entry policyWire, wan config.IfMgrWANEntry) (firewall.Policy, error) {
+func decodeFirewallPolicy(entry policyWire, wan config.DaemonWANEntry) (firewall.Policy, error) {
 	policy := firewall.Policy{
 		Name:                entry.Name,
 		ConnectionID:        entry.ConnectionID,
@@ -73,7 +73,7 @@ func decodeFirewallPolicy(entry policyWire, wan config.IfMgrWANEntry) (firewall.
 	return policy, nil
 }
 
-func policyWANFamilies(wan config.IfMgrWANEntry) []firewall.Family {
+func policyWANFamilies(wan config.DaemonWANEntry) []firewall.Family {
 	families := []firewall.Family{}
 	if wan.TranslationV4 != nil {
 		families = append(families, firewall.IPv4)

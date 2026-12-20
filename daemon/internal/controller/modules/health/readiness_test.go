@@ -19,8 +19,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestValidateConfigRejectsEmptyRequiredInterface(t *testing.T) {
@@ -35,7 +35,7 @@ func TestValidateConfigRejectsEmptyRequiredInterface(t *testing.T) {
 		PingCount: 1,
 		WANs: []WAN{
 			{
-				WANRef:             ifmgr.WANRef{Name: "att", Iface: "att0"},
+				WANRef:             controller.WANRef{Name: "att", Iface: "att0"},
 				RequiredInterfaces: []string{"eth0", "   "},
 			},
 		},
@@ -311,7 +311,7 @@ func TestWANAddressRequirementMatchesProbeScope(t *testing.T) {
 	linkLocalV4 := Config{
 		TargetsV4: []netip.Addr{netip.MustParseAddr("169.254.1.1")},
 	}
-	wan := WAN{WANRef: ifmgr.WANRef{Name: "att", Iface: "att0"}}
+	wan := WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}
 
 	if got := wan.ipv4AddressRequirement(linkLocalV4); got != requireIPv4LinkLocalAddress {
 		t.Fatalf(
@@ -384,11 +384,11 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 		RecoveryThreshold: 1,
 		WANs: []WAN{
 			{
-				WANRef:             ifmgr.WANRef{Name: "att", Iface: "enatt0"},
+				WANRef:             controller.WANRef{Name: "att", Iface: "enatt0"},
 				RequiredInterfaces: []string{"underlay"},
 			},
 			{
-				WANRef: ifmgr.WANRef{Name: "comcast", Iface: "encom0"},
+				WANRef: controller.WANRef{Name: "comcast", Iface: "encom0"},
 			},
 		},
 	}
@@ -396,7 +396,7 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 	now := time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        cfg,
 		clock:      fixedClock{now: now},
 		statuses: map[string]wanStatus{
@@ -415,7 +415,7 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 			return false, "not ready"
 		},
 	}
-	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+	module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 
 	// att is unready while comcast is ready: comcast probes and turns healthy, att stays unknown.
 	if err := module.runCycle(context.Background(), log); err != nil {
@@ -554,7 +554,7 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 				clock := &stepClock{now: time.Date(2026, time.December, 18, 0, 0, 0, 0, time.UTC)}
 				log := slog.New(slog.NewTextHandler(io.Discard, nil))
 				module := &Module{
-					BaseModule: ifmgr.NewBaseModule(moduleName),
+					BaseModule: controller.NewBaseModule(moduleName),
 					cfg: Config{
 						StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 						TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
@@ -567,7 +567,7 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						RecoveryThreshold: 1,
 						WANs: []WAN{
 							{
-								WANRef:             ifmgr.WANRef{Name: "att", Iface: "enatt0"},
+								WANRef:             controller.WANRef{Name: "att", Iface: "enatt0"},
 								RequiredInterfaces: []string{"underlay"},
 							},
 						},
@@ -586,7 +586,7 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						return false, "not ready"
 					},
 				}
-				module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+				module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 
 				// While StateUnknown, an unready interface delays probes and keeps StateUnknown.
 				if err := module.runCycle(context.Background(), log); err != nil {
@@ -722,7 +722,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 	clock := &stepClock{now: time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
 			StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 			TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
@@ -734,7 +734,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 			FailureThreshold:  2,
 			RecoveryThreshold: 1,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{Name: "att", Iface: "enatt0"}},
+				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}},
 			},
 		},
 		clock:      clock,
@@ -767,7 +767,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 			return false, "unexpected requirement"
 		},
 	}
-	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+	module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 	module.initStatuses(module.cfg)
 
 	// IPv4 is ready while IPv6 is still tentative: only IPv4 probes run.
@@ -857,7 +857,7 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := wanstate.New()
 	module := &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
 			StateFile: filepath.Join(t.TempDir(), "mwan-health.state"),
 			TargetsV4: []netip.Addr{
@@ -868,7 +868,7 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 			Interval:  time.Minute,
 			PingCount: 1,
 			WANs: []WAN{
-				{WANRef: ifmgr.WANRef{Name: "att", Iface: "enatt0"}},
+				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}},
 			},
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
@@ -883,7 +883,7 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 		probeHTTP6:          noHTTP,
 		checkInterfaceReady: func(string, addressRequirement) (bool, string) { return true, "" },
 	}
-	module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+	module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 	module.initStatuses(module.cfg)
 
 	reconcileCtx, cancel := context.WithCancel(t.Context())
@@ -1036,7 +1036,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 				}
 				log := slog.New(slog.NewTextHandler(io.Discard, nil))
 				module := &Module{
-					BaseModule: ifmgr.NewBaseModule(moduleName),
+					BaseModule: controller.NewBaseModule(moduleName),
 					cfg: Config{
 						StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 						TargetsV6:         []netip.Addr{globalTarget},
@@ -1049,7 +1049,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 						RecoveryThreshold: 1,
 						WANs: []WAN{
 							{
-								WANRef:             ifmgr.WANRef{Name: "att", Iface: "enatt0"},
+								WANRef:             controller.WANRef{Name: "att", Iface: "enatt0"},
 								RequiredInterfaces: testCase.requiredInterfaces,
 							},
 						},
@@ -1066,7 +1066,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 						return addressesReady(addrsByIface[iface], require)
 					},
 				}
-				module.InitBase(&ifmgr.Env{Log: log, LiveState: store}, "module", moduleName)
+				module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 				module.initStatuses(module.cfg)
 
 				// Tentative fe80::1 alone delays IPv6 probes.

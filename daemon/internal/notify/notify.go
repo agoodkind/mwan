@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"goodkind.io/gklog"
-	"goodkind.io/mwan/gateway/internal/email"
+	"goodkind.io/mwan/daemon/internal/email"
 	"goodkind.io/send-email/mailer"
 )
 

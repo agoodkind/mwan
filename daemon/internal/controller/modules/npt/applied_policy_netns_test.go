@@ -16,13 +16,13 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -105,11 +105,11 @@ func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) poli
 		IPv6:  &interfaceintent.IPv6{Family: interfaceintent.Family{Addresses: local}},
 	}
 	store := wanstate.New()
-	env := &ifmgr.Env{
+	env := &controller.Env{
 		Log:         slog.Default(),
 		LiveState:   store,
 		Connections: []interfaceintent.Connection{connection},
-		OwnedLinks:  &ifmgr.OwnedLinkResults{},
+		OwnedLinks:  &controller.OwnedLinkResults{},
 	}
 	env.OwnedLinks.Replace([]netif.OwnedLinkResult{
 		{
@@ -142,7 +142,7 @@ func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) poli
 		InternalInterfaces: []string{policyLANName},
 		WANs: []WAN{
 			{
-				WANRef: ifmgr.WANRef{
+				WANRef: controller.WANRef{
 					ID:    policyConnectionID,
 					Name:  policyConnectionID,
 					Iface: policyWANName,

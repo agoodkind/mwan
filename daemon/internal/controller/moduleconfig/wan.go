@@ -12,46 +12,46 @@ import (
 	"log/slog"
 	"sort"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/links"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/steering"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/wanroutes"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/links"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt"
+	"goodkind.io/mwan/daemon/internal/controller/modules/steering"
+	"goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
 )
 
 func addWANRoleConfigs(
-	moduleConfigs ifmgr.ModuleConfigSet,
+	moduleConfigs controller.ModuleConfigSet,
 	want map[string]bool,
-	ifmgrCfg config.IfMgrSection,
+	daemonCfg config.DaemonSection,
 ) error {
-	shared := WANRefs(ifmgrCfg)
-	var routesSection *config.IfMgrWANRoutesSection
-	if ifmgrCfg.Modules.WAN != nil {
-		routesSection = ifmgrCfg.Modules.WAN.Routes
+	shared := WANRefs(daemonCfg)
+	var routesSection *config.DaemonWANRoutesSection
+	if daemonCfg.Modules.WAN != nil {
+		routesSection = daemonCfg.Modules.WAN.Routes
 	}
 
 	if want["links"] {
-		linksConfig := links.Config{Connections: ifmgrCfg.Connections, StateFile: ""}
-		if ifmgrCfg.Modules.Links != nil {
-			linksConfig.StateFile = ifmgrCfg.Modules.Links.StateFile
+		linksConfig := links.Config{Connections: daemonCfg.Connections, StateFile: ""}
+		if daemonCfg.Modules.Links != nil {
+			linksConfig.StateFile = daemonCfg.Modules.Links.StateFile
 		}
 
 		moduleConfigs["links"] = linksConfig
 	}
 
 	if want["autoconfiguration"] {
-		moduleConfigs["autoconfiguration"] = buildAutoconfigurationConfig(ifmgrCfg)
+		moduleConfigs["autoconfiguration"] = buildAutoconfigurationConfig(daemonCfg)
 	}
 
 	if want["resolver"] {
-		moduleConfigs["resolver"] = buildResolverConfig(ifmgrCfg)
+		moduleConfigs["resolver"] = buildResolverConfig(daemonCfg)
 	}
 
 	if want["addresses"] {
-		addressesConfig, err := buildAddressesConfig(ifmgrCfg)
+		addressesConfig, err := buildAddressesConfig(daemonCfg)
 		if err != nil {
 			return err
 		}
@@ -60,7 +60,7 @@ func addWANRoleConfigs(
 	}
 
 	if want["health"] {
-		healthConfig, err := HealthConfig(shared, ifmgrCfg.Modules.Health)
+		healthConfig, err := HealthConfig(shared, daemonCfg.Modules.Health)
 		if err != nil {
 			return err
 		}
@@ -78,7 +78,7 @@ func addWANRoleConfigs(
 	}
 
 	if want["steering"] {
-		steeringConfig, err := buildSteeringConfig(shared, ifmgrCfg, routesSection)
+		steeringConfig, err := buildSteeringConfig(shared, daemonCfg, routesSection)
 		if err != nil {
 			return err
 		}
@@ -93,14 +93,14 @@ func addWANRoleConfigs(
 	if want["bgp_sessions"] {
 		moduleConfigs["bgp_sessions"] = buildBGPSessionsConfig(
 			shared,
-			ifmgrCfg.Modules.BGPSessions,
-			ifmgrCfg.Connections,
-			ifmgrCfg.OVSDataplane,
+			daemonCfg.Modules.BGPSessions,
+			daemonCfg.Connections,
+			daemonCfg.OVSDataplane,
 		)
 	}
 
 	if want["firewall"] {
-		moduleConfigs["firewall"] = ifmgrCfg.Firewall
+		moduleConfigs["firewall"] = daemonCfg.Firewall
 	}
 
 	return nil
@@ -108,13 +108,13 @@ func addWANRoleConfigs(
 
 func buildSteeringConfig(
 	shared WANInputs,
-	ifmgrCfg config.IfMgrSection,
-	section *config.IfMgrWANRoutesSection,
+	daemonCfg config.DaemonSection,
+	section *config.DaemonWANRoutesSection,
 ) (steering.Config, error) {
 	cfg := steering.Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
-		HashMode:           ifmgrCfg.HashMode,
+		HashMode:           daemonCfg.HashMode,
 		HealthStateFile:    "",
 		Members:            nil,
 	}
@@ -158,7 +158,7 @@ func buildNPTConfig(shared WANInputs) npt.Config {
 }
 
 type sharedWAN struct {
-	ifmgr.WANRef
+	controller.WANRef
 
 	SelectionEnabled *bool
 	Owned            bool
@@ -179,7 +179,7 @@ type sharedWAN struct {
 //
 // WANRefs builds these inputs from the configured providers and connections.
 //
-//	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	shared := moduleconfig.WANRefs(settings.Daemon)
 //	fmt.Println(len(shared.WANs))
 type WANInputs struct {
 	InternalInterfaces []string
@@ -208,41 +208,41 @@ func (s WANInputs) nptWANs() []npt.WAN {
 //
 // It matches each provider to its connection for link and ownership settings.
 //
-//	shared := moduleconfig.WANRefs(settings.IfMgr)
+//	shared := moduleconfig.WANRefs(settings.Daemon)
 //	fmt.Println(len(shared.WANs))
-func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
+func WANRefs(daemonCfg config.DaemonSection) WANInputs {
 	inputs := WANInputs{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
-		WANs:               make([]sharedWAN, 0, len(ifmgrCfg.WAN)),
+		WANs:               make([]sharedWAN, 0, len(daemonCfg.WAN)),
 	}
-	if ifmgrCfg.Modules.WAN != nil && ifmgrCfg.Modules.WAN.Routes != nil {
-		inputs.InternalInterfaces = ifmgrCfg.Modules.WAN.Routes.InternalInterfaces
-		inputs.InternalNetworksV4 = ifmgrCfg.Modules.WAN.Routes.InternalNetworksV4
+	if daemonCfg.Modules.WAN != nil && daemonCfg.Modules.WAN.Routes != nil {
+		inputs.InternalInterfaces = daemonCfg.Modules.WAN.Routes.InternalInterfaces
+		inputs.InternalNetworksV4 = daemonCfg.Modules.WAN.Routes.InternalNetworksV4
 	}
 
-	names := make([]string, 0, len(ifmgrCfg.WAN))
-	for name := range ifmgrCfg.WAN {
+	names := make([]string, 0, len(daemonCfg.WAN))
+	for name := range daemonCfg.WAN {
 		names = append(names, name)
 	}
 
 	sort.Strings(names)
 
-	connections := make(map[string]interfaceintent.Connection, len(ifmgrCfg.Connections))
+	connections := make(map[string]interfaceintent.Connection, len(daemonCfg.Connections))
 
-	for _, connection := range ifmgrCfg.Connections {
+	for _, connection := range daemonCfg.Connections {
 		connections[connection.ID.String()] = connection
 	}
 
 	for _, name := range names {
-		entry := ifmgrCfg.WAN[name]
+		entry := daemonCfg.WAN[name]
 
 		providerName := entry.ProviderName
 		if providerName == "" {
 			providerName = name
 		}
 
-		ref := ifmgr.WANRef{ID: connectionid.ID(name), Name: providerName, Iface: entry.Iface}
+		ref := controller.WANRef{ID: connectionid.ID(name), Name: providerName, Iface: entry.Iface}
 		connection := connections[name]
 
 		var tunnel *interfaceintent.Tunnel
@@ -276,7 +276,7 @@ func WANRefs(ifmgrCfg config.IfMgrSection) WANInputs {
 
 func buildWANRoutesConfig(
 	shared WANInputs,
-	section *config.IfMgrWANRoutesSection,
+	section *config.DaemonWANRoutesSection,
 ) (wanroutes.Config, error) {
 	cfg := wanroutes.Config{
 		InternalInterfaces: nil,

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func validateFirewall(g Gateway) error {

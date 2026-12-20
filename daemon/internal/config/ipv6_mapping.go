@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // AddressMappingDirection selects when an IPv6 address mapping applies.

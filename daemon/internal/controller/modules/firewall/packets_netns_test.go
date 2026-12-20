@@ -20,8 +20,8 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 type packetPeer struct {
@@ -171,7 +171,7 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := selected.Init(ctx, &ifmgr.Env{Log: logger}); err != nil {
+	if err := selected.Init(ctx, &controller.Env{Log: logger}); err != nil {
 		t.Fatal(err)
 	}
 	if err := selected.Reconcile(ctx, logger); err != nil {

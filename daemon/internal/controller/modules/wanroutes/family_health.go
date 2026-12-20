@@ -3,7 +3,7 @@ package wanroutes
 import (
 	"maps"
 
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type familyProbeReasons struct {

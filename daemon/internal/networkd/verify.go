@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // VerifyDir compares the complete render, including parent VLAN references, without changing files.

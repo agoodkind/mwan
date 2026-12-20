@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 var (
@@ -25,7 +25,7 @@ var (
 
 func compileClaims(
 	connections []interfaceintent.Connection,
-	providers map[string]config.IfMgrWANEntry,
+	providers map[string]config.DaemonWANEntry,
 ) ([]interfaceintent.Claim, error) {
 	if err := validateConfiguredGatewayClaims(connections); err != nil {
 		return nil, err
@@ -333,7 +333,7 @@ func claimDHCPResources(
 
 func claimProviderResources(
 	connection interfaceintent.Connection,
-	provider config.IfMgrWANEntry,
+	provider config.DaemonWANEntry,
 	add func(interfaceintent.Claim) error,
 ) error {
 	addressWriter := interfaceintent.WriterMWANAddress

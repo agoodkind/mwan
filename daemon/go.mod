@@ -1,4 +1,4 @@
-module goodkind.io/mwan/gateway
+module goodkind.io/mwan/daemon
 
 go 1.27.4
 

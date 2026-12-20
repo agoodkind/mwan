@@ -4,8 +4,8 @@
 package ovsconfig
 
 import (
-	"goodkind.io/mwan/gateway/internal/bfd"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/config"
 )
 
 // Schema defaults for OVS timing fields in milliseconds.

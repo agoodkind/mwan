@@ -9,8 +9,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func addForeignTableRoute(t *testing.T, destination string, protocol int) {
@@ -63,7 +63,7 @@ func restartTunnelRouteModule(
 	t *testing.T,
 	fixture *tunnelRouteFixture,
 	withTunnel bool,
-	journal ifmgr.TunnelEndpointRoutes,
+	journal controller.TunnelEndpointRoutes,
 ) *Module {
 	t.Helper()
 	created, err := New(tunnelRouteConfig(fixture.healthPath, withTunnel))

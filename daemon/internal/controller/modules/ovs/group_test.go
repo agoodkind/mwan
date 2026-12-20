@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 func TestGroupRejectsInvalidBuckets(t *testing.T) {

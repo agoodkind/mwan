@@ -14,8 +14,8 @@ import (
 	"os"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // Setup configures an OVS bridge, its ports, and its OpenFlow rules.

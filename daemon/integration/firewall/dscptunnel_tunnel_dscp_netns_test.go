@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"

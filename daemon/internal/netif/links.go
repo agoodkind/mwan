@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // sysClassNet is where the kernel exposes each link's device, whose driver

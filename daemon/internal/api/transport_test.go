@@ -1,37 +1,28 @@
-package agent
+package api
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
-	"goodkind.io/mwan/gateway/internal/config"
+	"goodkind.io/mwan/daemon/internal/config"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const (
-	transportTestTCPAddress = "MWAN_AGENT_TRANSPORT_TEST_TCP_ADDRESS"
-	transportTestSocketPath = "MWAN_AGENT_TRANSPORT_TEST_SOCKET_PATH"
-	transportTestDeadline   = 10 * time.Second
-)
+const transportTestDeadline = 10 * time.Second
 
 func TestUnixListenerServesGRPCAndRemovesItsSocket(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "agent.sock")
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	listener, closeListener, err := listenUnix(logger, socketPath)
 	if err != nil {
@@ -39,7 +30,7 @@ func TestUnixListenerServesGRPCAndRemovesItsSocket(t *testing.T) {
 	}
 
 	grpcServer := grpc.NewServer()
-	mwanv1.RegisterMWANAgentServer(grpcServer, NewServer(logger, nil))
+	mwanv1.RegisterMwanDaemonServer(grpcServer, NewServer(logger, Dependencies{}))
 	go func() {
 		_ = grpcServer.Serve(listener)
 	}()
@@ -49,7 +40,7 @@ func TestUnixListenerServesGRPCAndRemovesItsSocket(t *testing.T) {
 	})
 
 	connection, err := grpc.NewClient(
-		"passthrough:///agent",
+		"passthrough:///daemon",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
@@ -64,7 +55,7 @@ func TestUnixListenerServesGRPCAndRemovesItsSocket(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), transportTestDeadline)
 	defer cancel()
-	response, err := mwanv1.NewMWANAgentClient(connection).GetSystemInfo(
+	response, err := mwanv1.NewMwanDaemonClient(connection).GetSystemInfo(
 		ctx,
 		&mwanv1.GetSystemInfoRequest{},
 	)
@@ -85,153 +76,88 @@ func TestUnixListenerServesGRPCAndRemovesItsSocket(t *testing.T) {
 	}
 }
 
-func TestAgentRunServesConfiguredTransports(t *testing.T) {
-	for _, unixEnabled := range []bool{false, true} {
-		name := "tcp"
-		if unixEnabled {
-			name = "tcp-and-unix"
+func TestServeConfiguredTransports(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty options returns immediately", func(t *testing.T) {
+		t.Parallel()
+		logger := testLogger(t)
+		srv := NewServer(logger, Dependencies{})
+		if err := Serve(t.Context(), config.APISection{}, srv, logger); err != nil {
+			t.Fatalf("Serve empty options: %v", err)
 		}
-		t.Run(
-			name,
-			func(t *testing.T) {
-				directory := t.TempDir()
-				socketPath := ""
-				if unixEnabled {
-					socketPath = filepath.Join(directory, "agent.sock")
-				}
-				tcpAddress := unusedTCPAddress(t)
-				ctx, cancel := context.WithTimeout(t.Context(), transportTestDeadline)
-				defer cancel()
-				command := exec.CommandContext(
-					ctx,
-					os.Args[0],
-					"-test.run=^TestAgentRunTransportChild$",
-				)
-				command.Dir = directory
-				command.Env = append(
-					os.Environ(),
-					transportTestTCPAddress+"="+tcpAddress,
-					transportTestSocketPath+"="+socketPath,
-				)
-				var diagnostics bytes.Buffer
-				command.Stdout, command.Stderr = &diagnostics, &diagnostics
-				if err := command.Start(); err != nil {
-					t.Fatal(err)
-				}
-				waited := false
-				t.Cleanup(func() {
-					if !waited {
-						_ = command.Process.Kill()
-						_ = command.Wait()
-					}
-				})
-				requestTransportConfigState(t, ctx, "tcp", tcpAddress)
-				if unixEnabled {
-					requestTransportConfigState(t, ctx, "unix", socketPath)
-				} else {
-					assertNoUnixListener(t, command.Process.Pid)
-				}
-				if err := command.Process.Signal(syscall.SIGTERM); err != nil {
-					t.Fatal(err)
-				}
-				err := command.Wait()
-				waited = true
-				if err != nil {
-					t.Fatalf("agent shutdown: %v\n%s", err, diagnostics.String())
-				}
-				assertTCPAddressReleased(t, tcpAddress)
-				entries, err := os.ReadDir(directory)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(entries) != 0 {
-					t.Fatalf("agent left socket paths after shutdown: %v", entries)
-				}
-			},
-		)
-	}
-}
+	})
 
-func assertNoUnixListener(t *testing.T, processID int) {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("Unix listener descriptor check requires Linux procfs")
-	}
-
-	descriptorPath := fmt.Sprintf("/proc/%d/fd", processID)
-	descriptors, err := os.ReadDir(descriptorPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inodes := make(map[string]bool)
-	for _, descriptor := range descriptors {
-		path := filepath.Join(descriptorPath, descriptor.Name())
-		target, err := os.Readlink(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+	for _, tc := range []struct {
+		name string
+		tcp  bool
+		unix bool
+	}{
+		{"tcp only", true, false},
+		{"unix only", false, true},
+		{"tcp and unix", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			var options config.APISection
+			if tc.tcp {
+				options.TCPAddr = unusedTCPAddress(t)
 			}
-			t.Fatal(err)
-		}
-		inode, found := strings.CutPrefix(target, "socket:[")
-		if found {
-			inode = strings.TrimSuffix(inode, "]")
-			inodes[inode] = true
-		}
-	}
+			if tc.unix {
+				options.SocketPath = filepath.Join(directory, "daemon.sock")
+			}
 
-	entries, err := os.ReadFile("/proc/net/unix")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range strings.Split(strings.TrimSpace(string(entries)), "\n")[1:] {
-		fields := strings.Fields(entry)
-		if len(fields) < 7 || !inodes[fields[6]] {
-			continue
-		}
-		flags, err := strconv.ParseUint(fields[3], 16, 32)
-		if err != nil {
-			t.Fatalf("parse Unix socket flags %q: %v", fields[3], err)
-		}
-		if flags&0x10000 != 0 {
-			t.Fatalf("agent process %d opened a Unix listening socket: %s", processID, entry)
-		}
+			ctx, cancel := context.WithCancel(t.Context())
+			logger := testLogger(t)
+			srv := NewServer(logger, Dependencies{})
+			serveDone := make(chan error, 1)
+			go func() {
+				serveDone <- Serve(ctx, options, srv, logger)
+			}()
+
+			reqCtx, reqCancel := context.WithTimeout(t.Context(), transportTestDeadline)
+			defer reqCancel()
+			if tc.tcp {
+				requestTransportConfigState(t, reqCtx, "tcp", options.TCPAddr)
+			}
+			if tc.unix {
+				requestTransportConfigState(t, reqCtx, "unix", options.SocketPath)
+			}
+
+			cancel()
+			if err := <-serveDone; err != nil {
+				t.Fatalf("Serve shutdown: %v", err)
+			}
+			if tc.tcp {
+				assertTCPAddressReleased(t, options.TCPAddr)
+			}
+			if tc.unix {
+				if _, err := os.Lstat(options.SocketPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("socket path remained after shutdown: %v", err)
+				}
+			}
+		})
 	}
 }
 
-func TestAgentRunTransportChild(t *testing.T) {
-	tcpAddress := os.Getenv(transportTestTCPAddress)
-	if tcpAddress == "" {
-		return
-	}
-	var cfg config.Config
-	options := config.AgentSection{
-		SocketPath: os.Getenv(transportTestSocketPath),
-		TCPAddr:    tcpAddress,
-		LogFile:    "",
-		Debug:      false,
-	}
-	if err := Run(&cfg, options); err != nil {
-		t.Fatal(err)
-	}
-}
+func TestServeClosesListenersAfterStartupFailure(t *testing.T) {
+	t.Parallel()
 
-func TestAgentRunClosesListenersAfterStartupFailure(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		existingFile  bool
 		missingParent bool
-		invalidBGP    bool
 		wantError     string
 	}{
-		{"existing Unix path", true, false, false, "unix listen"},
-		{"missing Unix directory", false, true, false, "unix listen"},
-		{"BGP failure after both listeners open", false, false, true, "parse BGP dynamic neighbor"},
+		{"existing Unix path", true, false, "unix listen"},
+		{"missing Unix directory", false, true, "unix listen"},
 	} {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				socketPath := filepath.Join(t.TempDir(), "agent.sock")
+				t.Parallel()
+				socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 				contents := []byte("existing path")
 				if test.existingFile {
 					if err := os.WriteFile(socketPath, contents, 0o600); err != nil {
@@ -239,22 +165,18 @@ func TestAgentRunClosesListenersAfterStartupFailure(t *testing.T) {
 					}
 				}
 				if test.missingParent {
-					socketPath = filepath.Join(t.TempDir(), "missing", "agent.sock")
-				}
-				var cfg config.Config
-				if test.invalidBGP {
-					cfg.BGP.Enabled = true
-					cfg.BGP.DynamicNeighbors = []string{"invalid-prefix"}
+					socketPath = filepath.Join(t.TempDir(), "missing", "daemon.sock")
 				}
 				tcpAddress := unusedTCPAddress(t)
-				err := Run(
-					&cfg,
-					config.AgentSection{
+				logger := testLogger(t)
+				err := Serve(
+					t.Context(),
+					config.APISection{
 						SocketPath: socketPath,
 						TCPAddr:    tcpAddress,
-						LogFile:    "",
-						Debug:      false,
 					},
+					NewServer(logger, Dependencies{}),
+					logger,
 				)
 				if err == nil || !strings.Contains(err.Error(), test.wantError) {
 					t.Fatalf("startup error = %v, want %q", err, test.wantError)
@@ -272,6 +194,27 @@ func TestAgentRunClosesListenersAfterStartupFailure(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestNewBGPSpeakerDisabledAndInvalidDynamicNeighbor(t *testing.T) {
+	t.Parallel()
+	logger := testLogger(t)
+
+	speaker, err := NewBGPSpeaker(t.Context(), &config.Config{}, logger, "", "")
+	if err != nil || speaker != nil {
+		t.Fatalf("disabled BGP speaker = (%v, %v), want (nil, nil)", speaker, err)
+	}
+
+	cfg := &config.Config{
+		BGP: config.BGPSection{
+			Enabled:          true,
+			DynamicNeighbors: []string{"invalid-prefix"},
+		},
+	}
+	_, err = NewBGPSpeaker(t.Context(), cfg, logger, "", "")
+	if err == nil || !strings.Contains(err.Error(), "parse BGP dynamic neighbor") {
+		t.Fatalf("invalid dynamic neighbor error = %v", err)
 	}
 }
 
@@ -302,7 +245,7 @@ func assertTCPAddressReleased(t *testing.T, address string) {
 func requestTransportConfigState(t *testing.T, ctx context.Context, network, address string) {
 	t.Helper()
 	connection, err := grpc.NewClient(
-		"passthrough:///agent",
+		"passthrough:///daemon",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, address)
@@ -312,7 +255,7 @@ func requestTransportConfigState(t *testing.T, ctx context.Context, network, add
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	response, err := mwanv1.NewMWANAgentClient(connection).GetConfigState(
+	response, err := mwanv1.NewMwanDaemonClient(connection).GetConfigState(
 		ctx,
 		&mwanv1.GetConfigStateRequest{},
 		grpc.WaitForReady(true),
@@ -326,7 +269,7 @@ func requestTransportConfigState(t *testing.T, ctx context.Context, network, add
 }
 
 func TestUnixListenerPreservesExistingPath(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "agent.sock")
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 	contents := []byte("existing file")
 	if err := os.WriteFile(socketPath, contents, 0o600); err != nil {
 		t.Fatal(err)
@@ -346,7 +289,7 @@ func TestUnixListenerPreservesExistingPath(t *testing.T) {
 }
 
 func TestUnixListenerPreservesReplacedPath(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "agent.sock")
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	listener, closeListener, err := listenUnix(logger, socketPath)
 	if err != nil {

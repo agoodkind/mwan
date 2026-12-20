@@ -13,8 +13,8 @@ import (
 	"sync"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/installfile"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/atomicfile"
 )
 
 const arpIgnoreIncomingInterface = "1"
@@ -113,7 +113,7 @@ func (r *OwnedKernelPolicyReconciler) save() error {
 		return fmt.Errorf("encode kernel policy journal: %w", err)
 	}
 
-	if _, err := installfile.Write(r.path, append(data, '\n'), 0o600); err != nil {
+	if _, err := atomicfile.Write(r.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("persist kernel policy journal: %w", err)
 	}
 

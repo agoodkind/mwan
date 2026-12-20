@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // Callers must lock the module before address reconciliation.

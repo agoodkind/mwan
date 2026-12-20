@@ -12,40 +12,40 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const moduleName = "firewall"
 
 // Module applies and inspects the configured gateway policy on each pass.
 type Module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 	cfg firewall.Config
 }
 
 // Reconfigure validates replacement firewall settings before accepting
 // them. Disabling firewall ownership requires a daemon restart.
-func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) error {
+func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(firewall.Config)
 	if !ok {
 		m.Log.ErrorContext(
 			ctx,
 			"invalid module settings",
 			"err",
-			ifmgr.ErrReloadSettings,
+			controller.ErrReloadSettings,
 			"type",
 			fmt.Sprintf("%T", settings),
 		)
 
-		return fmt.Errorf("%w: firewall received %T", ifmgr.ErrReloadSettings, settings)
+		return fmt.Errorf("%w: firewall received %T", controller.ErrReloadSettings, settings)
 	}
 
 	m.Lock()
 	defer m.Unlock()
 	if !cfg.Enabled {
 		m.Log.WarnContext(ctx, "firewall ownership requires a restart")
-		return fmt.Errorf("%w: firewall.enabled", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: firewall.enabled", controller.ErrModuleDisabled)
 	}
 
 	if _, err := cfg.Ruleset(); err != nil {
@@ -59,10 +59,10 @@ func (m *Module) Reconfigure(ctx context.Context, settings ifmgr.ModuleConfig) e
 }
 
 // Init validates the policy before the daemon starts reconciliation.
-func (m *Module) Init(ctx context.Context, env *ifmgr.Env) error {
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if !m.cfg.Enabled {
-		return fmt.Errorf("%w: firewall ownership is absent", ifmgr.ErrModuleDisabled)
+		return fmt.Errorf("%w: firewall ownership is absent", controller.ErrModuleDisabled)
 	}
 
 	if _, err := m.cfg.Ruleset(); err != nil {
@@ -144,7 +144,7 @@ func (m *Module) publishProtection(verdict string) {
 }
 
 // New constructs the gateway module from the shared typed policy.
-func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
+func New(cfg controller.ModuleConfig) (controller.Module, error) {
 	var policy firewall.Config
 	if cfg != nil {
 		var ok bool
@@ -155,9 +155,9 @@ func New(cfg ifmgr.ModuleConfig) (ifmgr.Module, error) {
 	}
 
 	return &Module{
-		BaseModule: ifmgr.NewBaseModule(moduleName),
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        policy,
 	}, nil
 }
 
-func init() { ifmgr.Register(moduleName, New) }
+func init() { controller.Register(moduleName, New) }

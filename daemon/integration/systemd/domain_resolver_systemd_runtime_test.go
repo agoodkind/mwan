@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/godbus/dbus/v5"
@@ -30,8 +30,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/resolved"
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/resolved"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 func TestStaticResolverDaemonRuntime(t *testing.T) {

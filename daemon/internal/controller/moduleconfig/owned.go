@@ -4,38 +4,38 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/autoconfiguration"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/resolver"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/internal/controller/modules/autoconfiguration"
+	"goodkind.io/mwan/daemon/internal/controller/modules/resolver"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
-func buildResolverConfig(ifmgrCfg config.IfMgrSection) resolver.Config {
-	resolverConfig := resolver.Config{Connections: ifmgrCfg.Connections, StateFile: ""}
-	if ifmgrCfg.Modules.Resolver != nil {
-		resolverConfig.StateFile = ifmgrCfg.Modules.Resolver.StateFile
+func buildResolverConfig(daemonCfg config.DaemonSection) resolver.Config {
+	resolverConfig := resolver.Config{Connections: daemonCfg.Connections, StateFile: ""}
+	if daemonCfg.Modules.Resolver != nil {
+		resolverConfig.StateFile = daemonCfg.Modules.Resolver.StateFile
 	}
 
 	return resolverConfig
 }
 
-func buildAutoconfigurationConfig(ifmgrCfg config.IfMgrSection) autoconfiguration.Config {
-	policyConfig := autoconfiguration.Config{Connections: ifmgrCfg.Connections, StateFile: ""}
-	if ifmgrCfg.Modules.Autoconfiguration != nil {
-		policyConfig.StateFile = ifmgrCfg.Modules.Autoconfiguration.StateFile
+func buildAutoconfigurationConfig(daemonCfg config.DaemonSection) autoconfiguration.Config {
+	policyConfig := autoconfiguration.Config{Connections: daemonCfg.Connections, StateFile: ""}
+	if daemonCfg.Modules.Autoconfiguration != nil {
+		policyConfig.StateFile = daemonCfg.Modules.Autoconfiguration.StateFile
 	}
 
 	return policyConfig
 }
 
-func buildAddressesConfig(ifmgrCfg config.IfMgrSection) (addresses.Config, error) {
+func buildAddressesConfig(daemonCfg config.DaemonSection) (addresses.Config, error) {
 	providers := make(map[string]addresses.Provider)
 	clientIDs := make(map[string][]byte)
 
-	for _, connection := range ifmgrCfg.Connections {
-		if provider, found := ifmgrCfg.WAN[connection.ID.String()]; found {
+	for _, connection := range daemonCfg.Connections {
+		if provider, found := daemonCfg.WAN[connection.ID.String()]; found {
 			providers[connection.ID.String()] = addresses.Provider{
 				IPv4: provider.TranslationV4,
 				IPv6: provider.TranslationV6,
@@ -70,16 +70,16 @@ func buildAddressesConfig(ifmgrCfg config.IfMgrSection) (addresses.Config, error
 	}
 
 	settings := addresses.Config{
-		Connections:     ifmgrCfg.Connections,
+		Connections:     daemonCfg.Connections,
 		Providers:       providers,
 		ClientIDs:       clientIDs,
 		StateFile:       "",
-		LeaseDirectory:  ifmgrCfg.LeaseDirectory,
+		LeaseDirectory:  daemonCfg.LeaseDirectory,
 		NetworkdTimeout: 0,
 		StartDHCPv4:     nil,
 	}
-	if ifmgrCfg.Modules.Addresses != nil {
-		settings.StateFile = ifmgrCfg.Modules.Addresses.StateFile
+	if daemonCfg.Modules.Addresses != nil {
+		settings.StateFile = daemonCfg.Modules.Addresses.StateFile
 	}
 
 	return settings, nil

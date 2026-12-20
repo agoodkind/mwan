@@ -23,11 +23,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/observation"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type wrongHealthConfig struct{}
@@ -84,7 +84,7 @@ func (n *trackingNotifier) resolveCount(kind, key string) int {
 
 func reloadTestWAN(id, iface, targetV4 string) WAN {
 	return WAN{
-		WANRef: ifmgr.WANRef{
+		WANRef: controller.WANRef{
 			ID:    connectionid.ID(id),
 			Name:  id,
 			Iface: iface,
@@ -134,30 +134,30 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := mod.Reconfigure(ctx, wrongHealthConfig{}); !errors.Is(err, ifmgr.ErrReloadSettings) {
+	if err := mod.Reconfigure(ctx, wrongHealthConfig{}); !errors.Is(err, controller.ErrReloadSettings) {
 		t.Fatalf("wrong type error = %v, want ErrReloadSettings", err)
 	}
 
 	changedStateFile := initial
 	changedStateFile.StateFile = filepath.Join(t.TempDir(), "other.state")
-	if err := mod.Reconfigure(ctx, changedStateFile); !errors.Is(err, ifmgr.ErrReloadSettings) {
+	if err := mod.Reconfigure(ctx, changedStateFile); !errors.Is(err, controller.ErrReloadSettings) {
 		t.Fatalf("changed state_file error = %v, want ErrReloadSettings", err)
 	}
 
 	changedObs := initial
 	changedObs.Observations = &observation.ContinuousSettings{}
-	if err := mod.Reconfigure(ctx, changedObs); !errors.Is(err, ifmgr.ErrReloadSettings) {
+	if err := mod.Reconfigure(ctx, changedObs); !errors.Is(err, controller.ErrReloadSettings) {
 		t.Fatalf("changed observations error = %v, want ErrReloadSettings", err)
 	}
 
 	invalidWAN := initial
 	invalidWAN.WANs = []WAN{
 		{
-			WANRef:            ifmgr.WANRef{ID: "isp-a", Name: "isp-a", Iface: "en0"},
+			WANRef:            controller.WANRef{ID: "isp-a", Name: "isp-a", Iface: "en0"},
 			TargetsV4:         []netip.Addr{},
 			TargetsV6:         []netip.Addr{},
 			PingCount:         1,
@@ -209,14 +209,14 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := wanstate.New()
-	alerts := ifmgr.WrapNotifier(&trackingNotifier{})
+	alerts := controller.WrapNotifier(&trackingNotifier{})
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
 		cancel()
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &ifmgr.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
+	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -345,7 +345,7 @@ func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 			}()
 
 			// Starts with 0 WANs without returning ErrModuleDisabled.
-			if err := mod.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+			if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 				t.Fatalf("Init with 0 WANs failed: %v", err)
 			}
 
@@ -496,7 +496,7 @@ func newRequiredInterfacesTestFixture(
 
 	if err := fixture.mod.Init(
 		ctx,
-		&ifmgr.Env{Log: fixture.log, LiveState: fixture.store},
+		&controller.Env{Log: fixture.log, LiveState: fixture.store},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -682,14 +682,14 @@ func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := wanstate.New()
 	notifier := &trackingNotifier{}
-	alerts := ifmgr.WrapNotifier(notifier)
+	alerts := controller.WrapNotifier(notifier)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
 		cancel()
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &ifmgr.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
+	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store, Alerts: alerts}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -803,7 +803,7 @@ func TestSameEffectiveWANPolicyComparesEffectiveIntervals(t *testing.T) {
 		mod.Wait()
 	})
 
-	if err := mod.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := mod.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 

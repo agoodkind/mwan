@@ -28,7 +28,7 @@ var errStartupProbePanicked = errors.New("health: startup probe cycle panicked")
 // cycle completes.
 //
 //	if healthModule.StartupProbePending() {
-//		return forwardingready.StatusNotDetermined
+//		return forwarding.StatusUnknown
 //	}
 func (m *Module) StartupProbePending() bool {
 	m.reconcileMu.Lock()

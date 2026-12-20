@@ -12,8 +12,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestSessionTransportReadiness(t *testing.T) {
@@ -46,7 +46,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 				},
 			)
 			if err != nil || got != "" {
@@ -71,7 +71,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
 				},
 			)
@@ -97,7 +97,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 				},
 			)
 			if err != nil || got != "index=7" {
@@ -129,7 +129,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				warnLog,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
 				},
 			)
@@ -174,7 +174,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				warnLog,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
 				},
 			)
@@ -211,7 +211,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
 				},
 			)
@@ -247,7 +247,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				warnLog,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6LinkLocal},
 				},
 			)
@@ -287,7 +287,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6LinkLocal},
 				},
 			)
@@ -317,7 +317,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v4LinkLocal},
 				},
 			)
@@ -343,7 +343,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v4LinkLocal},
 				},
 			)
@@ -376,7 +376,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v4Local},
 				},
 			)
@@ -405,7 +405,7 @@ func TestSessionTransportReadiness(t *testing.T) {
 				t.Context(),
 				log,
 				Session{
-					WANRef: ifmgr.WANRef{Iface: "ovsbr0"},
+					WANRef: controller.WANRef{Iface: "ovsbr0"},
 					Config: bgp.SessionConfig{LocalAddress: v6Local},
 				},
 			)

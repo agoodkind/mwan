@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 const (

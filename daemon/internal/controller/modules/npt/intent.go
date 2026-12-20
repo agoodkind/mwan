@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 type translationPlan struct {
@@ -17,7 +17,7 @@ type translationPlan struct {
 	external  map[string]netip.Prefix
 	pairs     map[string]nptpolicy.PrefixPair
 	rules     map[string][]natRule
-	addresses map[ifmgr.NPTEdgeRecord]bool
+	addresses map[controller.NPTEdgeRecord]bool
 	mappings  map[string][]resolvedAddressMapping
 }
 
@@ -33,7 +33,7 @@ func (m *Module) selectTranslation(ctx context.Context, log *slog.Logger) (trans
 		external:  make(map[string]netip.Prefix, count),
 		pairs:     make(map[string]nptpolicy.PrefixPair, count),
 		rules:     make(map[string][]natRule, count),
-		addresses: make(map[ifmgr.NPTEdgeRecord]bool),
+		addresses: make(map[controller.NPTEdgeRecord]bool),
 		mappings:  make(map[string][]resolvedAddressMapping, count),
 	}
 	var reconcileErr error
@@ -78,7 +78,7 @@ func (m *Module) selectTranslation(ctx context.Context, log *slog.Logger) (trans
 			plan.addresses,
 		); err != nil {
 			reconcileErr = errors.Join(reconcileErr, err)
-			if errors.Is(err, ifmgr.ErrOwnedLinkPending) {
+			if errors.Is(err, controller.ErrOwnedLinkPending) {
 				m.retainCurrentTranslation(wan, &plan)
 
 				continue

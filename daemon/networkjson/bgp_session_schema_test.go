@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/bgpsession"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const (

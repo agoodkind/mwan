@@ -1,4 +1,4 @@
-package agent
+package api
 
 import (
 	"bytes"
@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
-	"goodkind.io/mwan/gateway/internal/tracing"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
+	"goodkind.io/mwan/daemon/internal/tracing"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -22,14 +22,14 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	var buffer bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buffer, nil)).
 		With(
-			slog.String(tracing.ComponentKey, "agent"),
+			slog.String(tracing.ComponentKey, "api"),
 		)
 
 	listener := bufconn.Listen(bufSize)
 	server := grpc.NewServer(
-		grpc.StatsHandler(newTraceStatsHandler(logger, &mwanv1.MWANAgent_ServiceDesc)),
+		grpc.StatsHandler(newTraceStatsHandler(logger, &mwanv1.MwanDaemon_ServiceDesc)),
 	)
-	mwanv1.RegisterMWANAgentServer(server, NewServer(testLogger(t), nil))
+	mwanv1.RegisterMwanDaemonServer(server, NewServer(testLogger(t), Dependencies{}))
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop() })
 
@@ -45,7 +45,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	client := mwanv1.NewMWANAgentClient(conn)
+	client := mwanv1.NewMwanDaemonClient(conn)
 	ctx := metadata.NewOutgoingContext(
 		context.Background(),
 		metadata.Pairs("x-trace-id", "trace-abc"),
@@ -65,7 +65,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	if !strings.Contains(output, "grpc request started") {
 		t.Fatalf("output=%q", output)
 	}
-	if !strings.Contains(output, "rpc_method=/mwan.v1.MWANAgent/GetConfigState") {
+	if !strings.Contains(output, "rpc_method=/mwan.v1.MwanDaemon/GetConfigState") {
 		t.Fatalf("output=%q", output)
 	}
 	if !strings.Contains(output, "grpc request finished") ||

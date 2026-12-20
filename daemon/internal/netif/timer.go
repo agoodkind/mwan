@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const (

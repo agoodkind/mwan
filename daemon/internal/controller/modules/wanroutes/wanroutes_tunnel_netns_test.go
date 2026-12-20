@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const (
@@ -65,7 +65,7 @@ func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
 		HealthStateFile:    healthPath,
 		WANs: []WAN{
 			{
-				WANRef:     ifmgr.WANRef{ID: "isp", Name: "isp", Iface: tunnelRouteUnderlay},
+				WANRef:     controller.WANRef{ID: "isp", Name: "isp", Iface: tunnelRouteUnderlay},
 				TableID:    tunnelRouteUnderTbl,
 				FwMark:     tunnelRouteUnderMark,
 				FwMarkPrio: 100,
@@ -77,7 +77,7 @@ func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
 				Weight: 1,
 			},
 			{
-				WANRef:     ifmgr.WANRef{ID: "other", Name: "other", Iface: tunnelRouteOther},
+				WANRef:     controller.WANRef{ID: "other", Name: "other", Iface: tunnelRouteOther},
 				TableID:    tunnelRouteOtherTbl,
 				FwMark:     3,
 				FwMarkPrio: 300,
@@ -94,7 +94,7 @@ func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
 		cfg.WANs = append(
 			cfg.WANs,
 			WAN{
-				WANRef: ifmgr.WANRef{
+				WANRef: controller.WANRef{
 					ID:    tunnelRouteID,
 					Name:  "tunnel",
 					Iface: tunnelRouteIface,

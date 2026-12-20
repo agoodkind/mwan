@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/networkjson"
-	"goodkind.io/mwan/gateway/networkload"
-	"goodkind.io/mwan/gateway/yangpub/schema"
-	"goodkind.io/mwan/gateway/yangschema"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkload"
+	"goodkind.io/mwan/daemon/yangpub/schema"
+	"goodkind.io/mwan/daemon/yangschema"
 )
 
 const (

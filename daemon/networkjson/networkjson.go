@@ -20,12 +20,12 @@ import (
 	"slices"
 	"strings"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/yangpub/schema"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/yangpub/schema"
 )
 
 // DefaultPath is where the deploy writes the network configuration.
@@ -281,8 +281,8 @@ type Config struct {
 	HashMode              string
 	ReservedTables        []int
 	ProbeTimeoutMillis    int
-	WAN                   map[string]config.IfMgrWANEntry
-	Health                map[string]config.IfMgrHealthWANSection
+	WAN                   map[string]config.DaemonWANEntry
+	Health                map[string]config.DaemonHealthWANSection
 	ConnectionIDs         map[string]connectionid.ID
 	ExplicitConnectionIDs map[string]connectionid.ID
 	Connections           []interfaceintent.Connection
@@ -395,7 +395,7 @@ func build(doc *document) (*Config, error) {
 func finishNetwork(
 	doc *document,
 	loaded *Config,
-	policyProviders map[string]config.IfMgrWANEntry,
+	policyProviders map[string]config.DaemonWANEntry,
 ) (*Config, error) {
 	claims, err := compileClaims(loaded.Connections, policyProviders)
 	if err != nil {
@@ -464,7 +464,7 @@ func loadConnections(doc *document, loaded *Config) error {
 
 func acceptedConnections(
 	connections []interfaceintent.Connection,
-	providers map[string]config.IfMgrWANEntry,
+	providers map[string]config.DaemonWANEntry,
 ) []interfaceintent.Connection {
 	active := connections[:0]
 	for _, connection := range connections {
@@ -494,9 +494,9 @@ func newWANNetworkConfig(doc *document) *Config {
 		HashMode:           group.HashMode,
 		ReservedTables:     group.ReservedTables,
 		ProbeTimeoutMillis: 0,
-		WAN:                make(map[string]config.IfMgrWANEntry, len(doc.Interfaces.Interface)),
+		WAN:                make(map[string]config.DaemonWANEntry, len(doc.Interfaces.Interface)),
 		Health: make(
-			map[string]config.IfMgrHealthWANSection,
+			map[string]config.DaemonHealthWANSection,
 			len(doc.Interfaces.Interface),
 		),
 		ConnectionIDs:         make(map[string]connectionid.ID, len(doc.Interfaces.Interface)),
@@ -612,10 +612,10 @@ func checkProviderSet(loaded *Config) error {
 
 	slots := []struct {
 		leaf  string
-		value func(entry config.IfMgrWANEntry) int
+		value func(entry config.DaemonWANEntry) int
 	}{
-		{leaf: "table-id", value: func(entry config.IfMgrWANEntry) int { return entry.TableID }},
-		{leaf: "fw-mark", value: func(entry config.IfMgrWANEntry) int { return entry.FwMark }},
+		{leaf: "table-id", value: func(entry config.DaemonWANEntry) int { return entry.TableID }},
+		{leaf: "fw-mark", value: func(entry config.DaemonWANEntry) int { return entry.FwMark }},
 	}
 	for _, slot := range slots {
 		owner := make(map[int]string, len(names))
@@ -648,13 +648,13 @@ func checkProviderSet(loaded *Config) error {
 
 	priorityLeaves := []struct {
 		leaf  string
-		value func(entry config.IfMgrWANEntry) int
+		value func(entry config.DaemonWANEntry) int
 	}{
 		{
 			leaf:  "fw-mark-prio",
-			value: func(entry config.IfMgrWANEntry) int { return entry.FwMarkPrio },
+			value: func(entry config.DaemonWANEntry) int { return entry.FwMarkPrio },
 		},
-		{leaf: "from-prio", value: func(entry config.IfMgrWANEntry) int { return entry.FromPrio }},
+		{leaf: "from-prio", value: func(entry config.DaemonWANEntry) int { return entry.FromPrio }},
 	}
 
 	priorityOwners := make(map[int]priorityOwner, len(names)*len(priorityLeaves))
@@ -799,10 +799,10 @@ func parseAddress(label string, leaf string, raw string) (netip.Addr, error) {
 	return parsed, nil
 }
 
-func buildProvider(entry ifaceEntry) (config.IfMgrWANEntry, *config.IfMgrHealthWANSection, error) {
+func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealthWANSection, error) {
 	provider := entry.WAN
 	if provider.Name == "" {
-		return config.IfMgrWANEntry{}, nil, fmt.Errorf(
+		return config.DaemonWANEntry{}, nil, fmt.Errorf(
 			"interface %q carries a provider with no name",
 			entry.Name,
 		)
@@ -821,12 +821,12 @@ func buildProvider(entry ifaceEntry) (config.IfMgrWANEntry, *config.IfMgrHealthW
 	}
 	for _, number := range numbers {
 		if number.value == nil {
-			return config.IfMgrWANEntry{}, nil, fmt.Errorf("%s: %s is required", label, number.leaf)
+			return config.DaemonWANEntry{}, nil, fmt.Errorf("%s: %s is required", label, number.leaf)
 		}
 	}
 
 	if provider.V4Source != "" {
-		return config.IfMgrWANEntry{}, nil, fmt.Errorf(
+		return config.DaemonWANEntry{}, nil, fmt.Errorf(
 			"%s: v4-source is derived from the link's static ipv4 address and must not be typed",
 			label,
 		)
@@ -834,22 +834,22 @@ func buildProvider(entry ifaceEntry) (config.IfMgrWANEntry, *config.IfMgrHealthW
 
 	tier, weight, err := buildSteering(label, entry.Steering)
 	if err != nil {
-		return config.IfMgrWANEntry{}, nil, err
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	policyV4, err := buildTranslationV4(label+" ipv4", entry)
 	if err != nil {
-		return config.IfMgrWANEntry{}, nil, err
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	policyV6, err := buildTranslationV6(label+" ipv6", entry)
 	if err != nil {
-		return config.IfMgrWANEntry{}, nil, err
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	sessions, err := buildBGPSessions(label, entry)
 	if err != nil {
-		return config.IfMgrWANEntry{}, nil, err
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	forcedDSCP := 0
@@ -857,7 +857,7 @@ func buildProvider(entry ifaceEntry) (config.IfMgrWANEntry, *config.IfMgrHealthW
 		forcedDSCP = *provider.ForcedDSCP
 	}
 
-	routing := config.IfMgrWANEntry{
+	routing := config.DaemonWANEntry{
 		ProviderName:  provider.Name,
 		Iface:         entry.Name,
 		TableID:       *provider.TableID,
@@ -882,7 +882,7 @@ func buildProvider(entry ifaceEntry) (config.IfMgrWANEntry, *config.IfMgrHealthW
 
 	probe, err := buildHealth(label, provider.Health)
 	if err != nil {
-		return config.IfMgrWANEntry{}, nil, err
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	return routing, probe, nil
@@ -923,7 +923,7 @@ func buildSteering(label string, member *steering) (uint8, int, error) {
 // nothing beyond the flag, but it keeps every setting the file carries: the
 // management surface serves the probe from this section, and a setting dropped
 // here would make the served tree disagree with the file.
-func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, error) {
+func buildHealth(label string, probe *health) (*config.DaemonHealthWANSection, error) {
 	if probe.Enabled == nil {
 		return nil, fmt.Errorf("%s: health/enabled is required", label)
 	}
@@ -933,7 +933,7 @@ func buildHealth(label string, probe *health) (*config.IfMgrHealthWANSection, er
 		return nil, err
 	}
 
-	section := &config.IfMgrHealthWANSection{
+	section := &config.DaemonHealthWANSection{
 		Enabled:              *probe.Enabled,
 		PingCount:            probe.PingCount,
 		SuccessThreshold:     probe.SuccessThreshold,

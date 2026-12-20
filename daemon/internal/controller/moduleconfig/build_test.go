@@ -9,19 +9,19 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	health "goodkind.io/mwan/gateway/internal/ifmgr/modules/health"
-	npt "goodkind.io/mwan/gateway/internal/ifmgr/modules/npt"
-	steering "goodkind.io/mwan/gateway/internal/ifmgr/modules/steering"
-	wanroutes "goodkind.io/mwan/gateway/internal/ifmgr/modules/wanroutes"
-	"goodkind.io/mwan/gateway/networkjson"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	health "goodkind.io/mwan/daemon/internal/controller/modules/health"
+	npt "goodkind.io/mwan/daemon/internal/controller/modules/npt"
+	steering "goodkind.io/mwan/daemon/internal/controller/modules/steering"
+	wanroutes "goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
+	"goodkind.io/mwan/daemon/networkjson"
 )
 
 // sharedWANForTest supplies providers and shared network settings to builder tests.
-func sharedWANForTest() config.IfMgrSection {
-	return config.IfMgrSection{
-		WAN: map[string]config.IfMgrWANEntry{
+func sharedWANForTest() config.DaemonSection {
+	return config.DaemonSection{
+		WAN: map[string]config.DaemonWANEntry{
 			"att": {
 				Iface:         "att0",
 				TableID:       100,
@@ -61,7 +61,7 @@ func sharedWANForTest() config.IfMgrSection {
 	}
 }
 
-func ifmgrForTest(mods config.IfMgrModulesSection) config.IfMgrSection {
+func daemonForTest(mods config.DaemonModulesSection) config.DaemonSection {
 	s := sharedWANForTest()
 	s.Modules = mods
 
@@ -76,7 +76,7 @@ func TestBuildWANRefs(t *testing.T) {
 	want := WANInputs{
 		WANs: []sharedWAN{
 			{
-				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -86,7 +86,7 @@ func TestBuildWANRefs(t *testing.T) {
 				Weight:        1,
 			},
 			{
-				WANRef:        ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				WANRef:        controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
 				TableID:       200,
 				FwMark:        2,
 				FwMarkPrio:    200,
@@ -123,7 +123,7 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 
 	cfg, err := buildWANRoutesConfig(
 		shared,
-		&config.IfMgrWANRoutesSection{
+		&config.DaemonWANRoutesSection{
 			InternalInterfaces: []string{"vmbr250"},
 			InternalNetworksV4: []string{"10.250.250.0/29"},
 			HealthStateFile:    "/var/run/mwan-health.state",
@@ -140,7 +140,7 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 		HealthStateFile:    "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{
 			{
-				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -150,7 +150,7 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 				Weight:        1,
 			},
 			{
-				WANRef:        ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				WANRef:        controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
 				TableID:       200,
 				FwMark:        2,
 				FwMarkPrio:    200,
@@ -198,10 +198,10 @@ func TestBuildWANRoutesConfigNilSection(t *testing.T) {
 	}
 }
 
-func TestBuildIfMgrModuleConfigsUnknownRole(t *testing.T) {
+func TestBuildDaemonModuleConfigsUnknownRole(t *testing.T) {
 	t.Parallel()
 
-	if _, err := Build(config.IfMgrSection{}, "bogus"); err == nil {
+	if _, err := Build(config.DaemonSection{}, "bogus"); err == nil {
 		t.Fatal("Build with an unknown role must error")
 	}
 }
@@ -212,10 +212,10 @@ func TestBuildHealthConfig(t *testing.T) {
 	shared := WANRefs(sharedWANForTest())
 	cfg, err := HealthConfig(
 		shared,
-		&config.IfMgrHealthSection{
+		&config.DaemonHealthSection{
 			StateFile:          "/run/health",
 			ProbeTimeoutMillis: 3000,
-			WAN: map[string]config.IfMgrHealthWANSection{
+			WAN: map[string]config.DaemonHealthWANSection{
 				"att": {
 					Enabled:              true,
 					PingCount:            new(4),
@@ -258,7 +258,7 @@ func TestBuildHealthConfig(t *testing.T) {
 		RecoveryThreshold: 0,
 		WANs: []health.WAN{
 			{
-				WANRef: ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef: controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
 				Tier:   0,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("192.0.2.1"),
@@ -276,7 +276,7 @@ func TestBuildHealthConfig(t *testing.T) {
 				CheckInterval:     15 * time.Second,
 			},
 			{
-				WANRef: ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				WANRef: controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
 				Tier:   1,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("198.51.100.1"),
@@ -301,8 +301,8 @@ func TestBuildHealthConfig(t *testing.T) {
 }
 
 // enabledHealthWANSection returns settings that pass HealthConfig validation.
-func enabledHealthWANSection(intervalSeconds int) config.IfMgrHealthWANSection {
-	return config.IfMgrHealthWANSection{
+func enabledHealthWANSection(intervalSeconds int) config.DaemonHealthWANSection {
+	return config.DaemonHealthWANSection{
 		Enabled:              true,
 		PingCount:            new(3),
 		SuccessThreshold:     new(2),
@@ -320,12 +320,12 @@ func TestBuildHealthConfigSkipsDisabledAndAbsentWANs(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		wan      map[string]config.IfMgrHealthWANSection
+		wan      map[string]config.DaemonHealthWANSection
 		wantName string
 	}{
 		{
 			name: "disabled WAN",
-			wan: map[string]config.IfMgrHealthWANSection{
+			wan: map[string]config.DaemonHealthWANSection{
 				"att":     {Enabled: false, CheckIntervalSeconds: new(10)},
 				"webpass": enabledHealthWANSection(30),
 			},
@@ -333,7 +333,7 @@ func TestBuildHealthConfigSkipsDisabledAndAbsentWANs(t *testing.T) {
 		},
 		{
 			name: "absent WAN",
-			wan: map[string]config.IfMgrHealthWANSection{
+			wan: map[string]config.DaemonHealthWANSection{
 				"att": enabledHealthWANSection(10),
 			},
 			wantName: "att",
@@ -347,7 +347,7 @@ func TestBuildHealthConfigSkipsDisabledAndAbsentWANs(t *testing.T) {
 
 				cfg, err := HealthConfig(
 					WANRefs(sharedWANForTest()),
-					&config.IfMgrHealthSection{WAN: test.wan},
+					&config.DaemonHealthSection{WAN: test.wan},
 				)
 				if err != nil {
 					t.Fatalf("buildHealthConfig returned error: %v", err)
@@ -372,12 +372,12 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		mutate  func(s config.IfMgrHealthWANSection) config.IfMgrHealthWANSection
+		mutate  func(s config.DaemonHealthWANSection) config.DaemonHealthWANSection
 		wantSub string
 	}{
 		{
 			name: "zero ping_count",
-			mutate: func(s config.IfMgrHealthWANSection) config.IfMgrHealthWANSection {
+			mutate: func(s config.DaemonHealthWANSection) config.DaemonHealthWANSection {
 				s.PingCount = new(0)
 
 				return s
@@ -386,7 +386,7 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 		},
 		{
 			name: "zero success_threshold",
-			mutate: func(s config.IfMgrHealthWANSection) config.IfMgrHealthWANSection {
+			mutate: func(s config.DaemonHealthWANSection) config.DaemonHealthWANSection {
 				s.SuccessThreshold = new(0)
 
 				return s
@@ -395,7 +395,7 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 		},
 		{
 			name: "no targets in either family",
-			mutate: func(s config.IfMgrHealthWANSection) config.IfMgrHealthWANSection {
+			mutate: func(s config.DaemonHealthWANSection) config.DaemonHealthWANSection {
 				s.TargetsV4 = nil
 				s.TargetsV6 = nil
 
@@ -405,7 +405,7 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 		},
 		{
 			name: "success_threshold exceeds targets",
-			mutate: func(s config.IfMgrHealthWANSection) config.IfMgrHealthWANSection {
+			mutate: func(s config.DaemonHealthWANSection) config.DaemonHealthWANSection {
 				s.SuccessThreshold = new(3)
 
 				return s
@@ -421,8 +421,8 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 
 				_, err := HealthConfig(
 					WANRefs(sharedWANForTest()),
-					&config.IfMgrHealthSection{
-						WAN: map[string]config.IfMgrHealthWANSection{
+					&config.DaemonHealthSection{
+						WAN: map[string]config.DaemonHealthWANSection{
 							"att": test.mutate(base),
 						},
 					},
@@ -486,7 +486,7 @@ func TestHealthProviderConfigRequiredInterfaces(t *testing.T) {
 	var cfg config.Config
 	decoded.Apply(&cfg)
 
-	healthCfg, err := HealthProviderConfig(WANRefs(cfg.IfMgr), cfg.IfMgr.Modules.Health)
+	healthCfg, err := HealthProviderConfig(WANRefs(cfg.Daemon), cfg.Daemon.Modules.Health)
 	if err != nil {
 		t.Fatalf("HealthProviderConfig returned error: %v", err)
 	}
@@ -532,8 +532,8 @@ func TestHealthProviderConfigRequiredInterfaces(t *testing.T) {
 				section.RequiredInterfaces = test.required
 				_, err := HealthProviderConfig(
 					WANRefs(sharedWANForTest()),
-					&config.IfMgrHealthSection{
-						WAN: map[string]config.IfMgrHealthWANSection{"att": section},
+					&config.DaemonHealthSection{
+						WAN: map[string]config.DaemonHealthWANSection{"att": section},
 					},
 				)
 				if err == nil {
@@ -560,8 +560,8 @@ func TestBuildHealthConfigAcceptsSingleFamilyProvider(t *testing.T) {
 	section.TargetsV6 = []string{}
 	cfg, err := HealthConfig(
 		WANRefs(sharedWANForTest()),
-		&config.IfMgrHealthSection{
-			WAN: map[string]config.IfMgrHealthWANSection{"att": section},
+		&config.DaemonHealthSection{
+			WAN: map[string]config.DaemonHealthWANSection{"att": section},
 		},
 	)
 	if err != nil {
@@ -593,8 +593,8 @@ func TestBuildHealthConfigKeepsAnOmittedTargetFamilyNil(t *testing.T) {
 	section.TargetsV6 = nil
 	cfg, err := HealthConfig(
 		WANRefs(sharedWANForTest()),
-		&config.IfMgrHealthSection{
-			WAN: map[string]config.IfMgrHealthWANSection{"att": section},
+		&config.DaemonHealthSection{
+			WAN: map[string]config.DaemonHealthWANSection{"att": section},
 		},
 	)
 	if err != nil {
@@ -626,17 +626,17 @@ func TestBuildHealthConfigNilSection(t *testing.T) {
 	}
 }
 
-func TestBuildIfMgrModuleConfigsWANRoleBuildsAll(t *testing.T) {
+func TestBuildDaemonModuleConfigsWANRoleBuildsAll(t *testing.T) {
 	t.Parallel()
 
-	modules := config.IfMgrModulesSection{
-		Health: &config.IfMgrHealthSection{},
-		WAN: &config.IfMgrModulesWANSection{
-			Routes: &config.IfMgrWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
+	modules := config.DaemonModulesSection{
+		Health: &config.DaemonHealthSection{},
+		WAN: &config.DaemonModulesWANSection{
+			Routes: &config.DaemonWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
 		},
 	}
 
-	set, err := Build(ifmgrForTest(modules), "wan")
+	set, err := Build(daemonForTest(modules), "wan")
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
 	}
@@ -667,14 +667,14 @@ func TestBuildIfMgrModuleConfigsWANRoleBuildsAll(t *testing.T) {
 func TestBuildSteeringConfig(t *testing.T) {
 	t.Parallel()
 
-	ifmgrCfg := sharedWANForTest()
-	ifmgrCfg.HashMode = "source"
-	shared := WANRefs(ifmgrCfg)
+	daemonCfg := sharedWANForTest()
+	daemonCfg.HashMode = "source"
+	shared := WANRefs(daemonCfg)
 
 	cfg, err := buildSteeringConfig(
 		shared,
-		ifmgrCfg,
-		&config.IfMgrWANRoutesSection{
+		daemonCfg,
+		&config.DaemonWANRoutesSection{
 			InternalInterfaces: []string{"vmbr250"},
 			InternalNetworksV4: []string{"10.250.250.0/29"},
 			HealthStateFile:    "/var/run/mwan-health.state",
@@ -691,18 +691,18 @@ func TestBuildSteeringConfig(t *testing.T) {
 		HealthStateFile:    "/var/run/mwan-health.state",
 		Members: []steering.Member{
 			{
-				WANRef:        ifmgr.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
 				Mark:          1,
 				Tier:          0,
 				Weight:        1,
-				TranslationV6: ifmgrCfg.WAN["att"].TranslationV6,
+				TranslationV6: daemonCfg.WAN["att"].TranslationV6,
 			},
 			{
-				WANRef:        ifmgr.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				WANRef:        controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
 				Mark:          2,
 				Tier:          1,
 				Weight:        3,
-				TranslationV6: ifmgrCfg.WAN["webpass"].TranslationV6,
+				TranslationV6: daemonCfg.WAN["webpass"].TranslationV6,
 			},
 		},
 	}
@@ -711,17 +711,17 @@ func TestBuildSteeringConfig(t *testing.T) {
 	}
 }
 
-func TestBuildIfMgrModuleConfigsWANRoleBuildsSteering(t *testing.T) {
+func TestBuildDaemonModuleConfigsWANRoleBuildsSteering(t *testing.T) {
 	t.Parallel()
 
-	ifmgrCfg := ifmgrForTest(config.IfMgrModulesSection{
-		WAN: &config.IfMgrModulesWANSection{
-			Routes: &config.IfMgrWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
+	daemonCfg := daemonForTest(config.DaemonModulesSection{
+		WAN: &config.DaemonModulesWANSection{
+			Routes: &config.DaemonWANRoutesSection{InternalInterfaces: []string{"enmwanbr0"}},
 		},
 	})
-	ifmgrCfg.HashMode = "random"
+	daemonCfg.HashMode = "random"
 
-	set, err := Build(ifmgrCfg, "wan")
+	set, err := Build(daemonCfg, "wan")
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
 	}
@@ -744,25 +744,25 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 	t.Parallel()
 
 	const configTOML = `
-[ifmgr]
+[daemon]
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
 
-[ifmgr.wan.att]
+[daemon.wan.att]
 iface = "stale0"
 table_id = 999
 
-[ifmgr.modules.wan.routes]
+[daemon.modules.wan.routes]
 internal_iface = "stale0"
 internal_net_v4 = "192.0.2.240/29"
 health_state_file = "/run/mwan-health.state"
 
-[ifmgr.modules.health]
+[daemon.modules.health]
 state_file = "/run/mwan-health.state"
 persist_state_file = "/var/lib/mwan/health-state"
 timeout = "2s"
 
-[ifmgr.modules.health.wan.att]
+[daemon.modules.health.wan.att]
 enabled = true
 ping_count = 99
 `
@@ -772,33 +772,33 @@ ping_count = 99
 		t.Fatalf("toml.Unmarshal: %v", err)
 	}
 
-	if len(cfg.IfMgr.WAN) != 0 {
-		t.Fatalf("[ifmgr.wan] still decodes from TOML: %#v", cfg.IfMgr.WAN)
+	if len(cfg.Daemon.WAN) != 0 {
+		t.Fatalf("[daemon.wan] still decodes from TOML: %#v", cfg.Daemon.WAN)
 	}
 
-	if len(cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces) != 0 {
+	if len(cfg.Daemon.Modules.WAN.Routes.InternalInterfaces) != 0 {
 		t.Fatalf(
 			"internal_iface still decodes from TOML: %q",
-			cfg.IfMgr.Modules.WAN.Routes.InternalInterfaces,
+			cfg.Daemon.Modules.WAN.Routes.InternalInterfaces,
 		)
 	}
 
-	if len(cfg.IfMgr.Modules.Health.WAN) != 0 {
+	if len(cfg.Daemon.Modules.Health.WAN) != 0 {
 		t.Fatalf(
-			"[ifmgr.modules.health.wan] still decodes from TOML: %#v",
-			cfg.IfMgr.Modules.Health.WAN,
+			"[daemon.modules.health.wan] still decodes from TOML: %#v",
+			cfg.Daemon.Modules.Health.WAN,
 		)
 	}
 
 	// TOML retains the health and route state paths.
-	if cfg.IfMgr.Modules.Health.StateFile != "/run/mwan-health.state" {
-		t.Fatalf("health state_file did not parse: %q", cfg.IfMgr.Modules.Health.StateFile)
+	if cfg.Daemon.Modules.Health.StateFile != "/run/mwan-health.state" {
+		t.Fatalf("health state_file did not parse: %q", cfg.Daemon.Modules.Health.StateFile)
 	}
 
-	if cfg.IfMgr.Modules.WAN.Routes.HealthStateFile != "/run/mwan-health.state" {
+	if cfg.Daemon.Modules.WAN.Routes.HealthStateFile != "/run/mwan-health.state" {
 		t.Fatalf(
 			"wan.routes health_state_file did not parse: %q",
-			cfg.IfMgr.Modules.WAN.Routes.HealthStateFile,
+			cfg.Daemon.Modules.WAN.Routes.HealthStateFile,
 		)
 	}
 
@@ -806,7 +806,7 @@ ping_count = 99
 		InternalInterfaces: []string{"enmwanbr0"},
 		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
-		WAN: map[string]config.IfMgrWANEntry{
+		WAN: map[string]config.DaemonWANEntry{
 			"att": {
 				Iface:         "enatt0",
 				TableID:       100,
@@ -826,7 +826,7 @@ ping_count = 99
 				V4Source:      "10.241.204.2",
 			},
 		},
-		Health: map[string]config.IfMgrHealthWANSection{
+		Health: map[string]config.DaemonHealthWANSection{
 			"att": {
 				Enabled:              true,
 				PingCount:            new(3),
@@ -853,7 +853,7 @@ ping_count = 99
 	}
 	network.Apply(&cfg)
 
-	set, err := Build(cfg.IfMgr, "wan")
+	set, err := Build(cfg.Daemon, "wan")
 	if err != nil {
 		t.Fatalf("Build(wan): %v", err)
 	}
@@ -912,13 +912,13 @@ func TestGatewayLoadWithoutNetworkTOML(t *testing.T) {
 	t.Parallel()
 
 	const configTOML = `
-[ifmgr]
+[daemon]
 role = "wan"
 
-[ifmgr.modules.wan.routes]
+[daemon.modules.wan.routes]
 health_state_file = "/run/mwan-health.state"
 
-[ifmgr.modules.health]
+[daemon.modules.health]
 state_file = "/run/mwan-health.state"
 `
 
@@ -931,7 +931,7 @@ state_file = "/run/mwan-health.state"
 		InternalInterfaces: []string{"enmwanbr0"},
 		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
-		WAN: map[string]config.IfMgrWANEntry{
+		WAN: map[string]config.DaemonWANEntry{
 			"att": {
 				Iface:         "enatt0",
 				TableID:       100,
@@ -942,7 +942,7 @@ state_file = "/run/mwan-health.state"
 				V4Source:      "",
 			},
 		},
-		Health: map[string]config.IfMgrHealthWANSection{
+		Health: map[string]config.DaemonHealthWANSection{
 			"att": {
 				Enabled:              true,
 				PingCount:            new(3),
@@ -958,7 +958,7 @@ state_file = "/run/mwan-health.state"
 	}
 	network.Apply(&cfg)
 
-	set, err := Build(cfg.IfMgr, "wan")
+	set, err := Build(cfg.Daemon, "wan")
 	if err != nil {
 		t.Fatalf("Build(wan): %v", err)
 	}

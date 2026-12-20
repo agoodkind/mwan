@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/testsmtp"
+	"goodkind.io/mwan/daemon/internal/testsmtp"
 )
 
 func TestNotifyDeliversConfiguredAlert(t *testing.T) {

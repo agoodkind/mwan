@@ -13,7 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {

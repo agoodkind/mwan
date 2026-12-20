@@ -1,6 +1,6 @@
 package wanconfig
 
-import "goodkind.io/mwan/gateway/firewall"
+import "goodkind.io/mwan/daemon/firewall"
 
 func firewallItems(g Gateway) []Item {
 	cfg := g.Firewall

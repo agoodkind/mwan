@@ -14,9 +14,9 @@ import (
 
 	"github.com/coreos/go-systemd/v22/unit"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/installfile"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/atomicfile"
 )
 
 // Marker opens every file this package writes. Pruning removes a file only
@@ -260,7 +260,7 @@ func WriteDir(
 	var changes []Change
 
 	for name, file := range rendered {
-		written, err := installfile.Write(
+		written, err := atomicfile.Write(
 			filepath.Join(dir, name),
 			[]byte(file.content),
 			unitFileMode,

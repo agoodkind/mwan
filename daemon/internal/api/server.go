@@ -1,4 +1,4 @@
-package agent
+package api
 
 import (
 	"bufio"
@@ -7,21 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	mwanv1 "goodkind.io/mwan/gateway/gen/mwan/v1"
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/configstate"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/tracing"
+	"goodkind.io/mwan/daemon/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/ovsreport"
+	"goodkind.io/mwan/daemon/internal/tracing"
+	"goodkind.io/mwan/daemon/internal/wanstate"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
@@ -31,67 +32,63 @@ import (
 var pingReceivedRE = regexp.MustCompile(`(\d+)\s+received`)
 
 type Server struct {
-	mwanv1.UnimplementedMWANAgentServer
-	log                    *slog.Logger
-	bgp                    bgpController // nil when BGP is disabled
-	clock                  clock
-	forwardingMu           sync.Mutex
-	forwardingPath         string
-	forwardingPollInterval time.Duration
-	forwardingReadTimeout  time.Duration
-	announceIPv4           bool
-	announceIPv6           bool
-	requireAllFamilies     bool
-	manualWithdraw         bool
-	determinedIPv4         bool
-	determinedIPv6         bool
-	retainedIPv4           bool
-	retainedIPv6           bool
-	lastReadError          string
+	mwanv1.UnimplementedMwanDaemonServer
+	log                *slog.Logger
+	bgp                BGPController
+	liveState          *wanstate.Store
+	forwardingStatus   func() forwarding.FamilyStatus
+	ovsRules           func(ctx context.Context) (configured bool, bridge string, rules []ovsreport.Rule, err error)
+	role               string
+	dataplane          string
+	configPath         string
+	clock              clock
+	forwardingMu       sync.Mutex
+	announceIPv4       bool
+	announceIPv6       bool
+	requireAllFamilies bool
+	manualWithdraw     bool
+	hasForwarding      bool
+	lastForwarding     forwarding.FamilyStatus
 
-	// The constructor sets these paths to local system files. Tests can replace them.
+	// Overridable filesystem paths so unit tests can inject synthetic host metrics.
 	uptimePath  string
 	loadAvgPath string
 	meminfoPath string
 	statfsPath  string
 }
 
-func NewServer(log *slog.Logger, bgpSpeaker *bgp.Speaker) *Server {
-	var controller bgpController
-	if bgpSpeaker != nil {
-		controller = bgpSpeaker
-	}
-
+func NewServer(log *slog.Logger, deps Dependencies) *Server {
 	return &Server{
-		UnimplementedMWANAgentServer: mwanv1.UnimplementedMWANAgentServer{},
-		log:                          log,
-		bgp:                          controller,
-		clock:                        realClock{},
-		forwardingMu:                 sync.Mutex{},
-		forwardingPath:               "",
-		forwardingPollInterval:       0,
-		forwardingReadTimeout:        0,
-		announceIPv4:                 false,
-		announceIPv6:                 false,
-		requireAllFamilies:           false,
-		manualWithdraw:               false,
-		determinedIPv4:               false,
-		determinedIPv6:               false,
-		retainedIPv4:                 false,
-		retainedIPv6:                 false,
-		lastReadError:                "",
-		uptimePath:                   "/proc/uptime",
-		loadAvgPath:                  "/proc/loadavg",
-		meminfoPath:                  "/proc/meminfo",
-		statfsPath:                   "/",
+		UnimplementedMwanDaemonServer: mwanv1.UnimplementedMwanDaemonServer{},
+		log:                           log,
+		bgp:                           deps.BGP,
+		liveState:                     deps.LiveState,
+		forwardingStatus:              deps.ForwardingStatus,
+		ovsRules:                      deps.OVSRules,
+		role:                          deps.Role,
+		dataplane:                     deps.Dataplane,
+		configPath:                    deps.ConfigPath,
+		clock:                         realClock{},
+		forwardingMu:                  sync.Mutex{},
+		announceIPv4:                  deps.AnnounceIPv4,
+		announceIPv6:                  deps.AnnounceIPv6,
+		requireAllFamilies:            deps.RequireAllFamilies,
+		manualWithdraw:                false,
+		hasForwarding:                 false,
+		lastForwarding: forwarding.FamilyStatus{
+			IPv4: forwarding.StatusUnknown,
+			IPv6: forwarding.StatusUnknown,
+		},
+		uptimePath:  "/proc/uptime",
+		loadAvgPath: "/proc/loadavg",
+		meminfoPath: "/proc/meminfo",
+		statfsPath:  "/",
 	}
 }
 
-func (a *Server) enrichRPCContext(
-	ctx context.Context,
-	peerInfo *peer.Peer,
-	metadataMap metadata.MD,
-) context.Context {
+func (s *Server) enrichRPCContext(ctx context.Context) context.Context {
+	peerInfo, _ := peer.FromContext(ctx)
+	metadataMap, _ := metadata.FromIncomingContext(ctx)
 	attrs := make([]slog.Attr, 0, 4)
 	if peerInfo != nil && peerInfo.Addr != nil {
 		attrs = append(
@@ -106,133 +103,164 @@ func (a *Server) enrichRPCContext(
 	return tracing.WithAttrs(ctx, attrs...)
 }
 
-func (a *Server) GetHealth(
+func (s *Server) GetHealth(
 	ctx context.Context,
 	_ *mwanv1.GetHealthRequest,
 ) (*mwanv1.GetHealthResponse, error) {
-	peerInfo, _ := peer.FromContext(ctx)
-	metadataMap, _ := metadata.FromIncomingContext(ctx)
-	ctx = a.enrichRPCContext(ctx, peerInfo, metadataMap)
+	ctx = s.enrichRPCContext(ctx)
+	var snapshot *wanstate.Snapshot
+	if s.liveState != nil {
+		snap := s.liveState.Snapshot()
+		snapshot = &snap
+	}
+	return s.buildHealthResponse(ctx, snapshot), nil
+}
+
+func (s *Server) buildHealthResponse(
+	ctx context.Context,
+	snapshot *wanstate.Snapshot,
+) *mwanv1.GetHealthResponse {
 	resp := &mwanv1.GetHealthResponse{}
 
-	ipv4OK := a.pingExitZero(ctx, "ping", "-c", "1", "-W", "2", "1.1.1.1")
-	resp.Ipv4Ok = ipv4OK
+	var anyV4Reachable, anyV6Reachable bool
+	if snapshot != nil {
+		names := collectMemberNames(snapshot)
+		for _, name := range names {
+			conn, hasConn := snapshot.Connections[name]
+			health, hasHealth := snapshot.Health[name]
+			routing, hasRouting := snapshot.Routing[name]
 
-	// Linux ping6 sends a 56-byte payload by default. Webpass drops ICMPv6
-	// packets with payloads of 8 bytes or less.
-	ipv6OK := a.pingExitZero(ctx, "ping6", "-c", "1", "-W", "2", "2606:4700:4700::1111")
-	resp.Ipv6Ok = ipv6OK
+			ifaceName := resolveInterfaceName(name, conn, hasConn)
+			v4Reachable := memberFamilyHealthy(health, hasHealth, true) || (!hasHealth && routing.V4Ready)
+			v6Reachable := memberFamilyHealthy(health, hasHealth, false) || (!hasHealth && routing.V6Ready)
+			linkUp := resolveLinkUp(conn, hasConn, health, hasHealth, routing, hasRouting)
 
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		a.log.ErrorContext(ctx, "list network interfaces", "error", err)
-	} else {
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagLoopback != 0 {
-				continue
+			if v4Reachable || routing.V4Ready {
+				anyV4Reachable = true
 			}
-			st := &mwanv1.WANStatus{Name: iface.Name}
-			st.LinkUp = iface.Flags&net.FlagUp != 0
-			if st.LinkUp {
-				st.Ipv4Reachable = a.pingExitZero(
-					ctx,
-					"ping",
-					"-I",
-					iface.Name,
-					"-c",
-					"1",
-					"-W",
-					"2",
-					"1.1.1.1",
-				)
-				st.Ipv6Reachable = a.pingExitZero(
-					ctx,
-					"ping6",
-					"-I",
-					iface.Name,
-					"-c",
-					"1",
-					"-W",
-					"2",
-					"2606:4700:4700::1111",
-				)
+			if v6Reachable || routing.V6Ready {
+				anyV6Reachable = true
 			}
-			resp.WanInterfaces = append(resp.WanInterfaces, st)
+
+			resp.WanInterfaces = append(resp.WanInterfaces, &mwanv1.WANStatus{
+				Name:          ifaceName,
+				LinkUp:        linkUp,
+				Ipv4Reachable: v4Reachable,
+				Ipv6Reachable: v6Reachable,
+			})
 		}
 	}
 
-	failed, ferr := a.listFailedSystemdUnits(ctx)
-	if ferr != nil {
-		a.log.WarnContext(ctx, "list failed systemd units", "error", ferr)
-	} else {
-		resp.FailedUnits = failed
+	fwd, _ := s.currentForwardingStatus()
+	switch fwd.IPv4 {
+	case forwarding.StatusUp:
+		resp.Ipv4Ok = true
+	case forwarding.StatusDown:
+		resp.Ipv4Ok = false
+	default:
+		resp.Ipv4Ok = anyV4Reachable
+	}
+	switch fwd.IPv6 {
+	case forwarding.StatusUp:
+		resp.Ipv6Ok = true
+	case forwarding.StatusDown:
+		resp.Ipv6Ok = false
+	default:
+		resp.Ipv6Ok = anyV6Reachable
 	}
 
-	if a.bgp != nil {
-		st := a.bgp.Status(ctx)
+	if s.bgp != nil {
+		st := s.bgp.Status(ctx)
 		resp.BgpAnnouncing = st.Announcing
-		resp.BgpAllEstablished = a.bgp.IsEstablished(ctx)
+		resp.BgpAllEstablished = s.bgp.IsEstablished(ctx)
 	}
 
-	return resp, nil
+	return resp
 }
 
-func (a *Server) pingExitZero(ctx context.Context, name string, args ...string) bool {
-	slog.DebugContext(ctx, "agent: pingExitZero", "name", name, "args", args)
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, name, args...)
-	err := cmd.Run()
-	return err == nil
+func collectMemberNames(snapshot *wanstate.Snapshot) []string {
+	seen := make(map[string]struct{})
+	for name := range snapshot.Connections {
+		seen[name] = struct{}{}
+	}
+	for name := range snapshot.Health {
+		seen[name] = struct{}{}
+	}
+	for name := range snapshot.Routing {
+		seen[name] = struct{}{}
+	}
+	for name := range snapshot.Translation {
+		seen[name] = struct{}{}
+	}
+	for name := range snapshot.NPTPolicies {
+		seen[name] = struct{}{}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
-func (a *Server) listFailedSystemdUnits(ctx context.Context) ([]string, error) {
-	slog.DebugContext(ctx, "agent: listFailedSystemdUnits")
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(
-		runCtx,
-		"systemctl",
-		"list-units",
-		"--state=failed",
-		"--no-legend",
-		"--no-pager",
-	)
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "0 loaded") {
-			continue
+func resolveInterfaceName(name string, conn wanstate.ConnectionState, hasConn bool) string {
+	if hasConn {
+		if conn.ActualName != "" {
+			return conn.ActualName
 		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
+		if conn.ConfiguredName != "" {
+			return conn.ConfiguredName
 		}
-		unit := strings.TrimPrefix(fields[0], "●")
-		unit = strings.TrimSpace(unit)
-		if unit == "" || !strings.Contains(unit, ".") {
-			continue
-		}
-		names = append(names, unit)
 	}
-	if err := sc.Err(); err != nil {
-		return names, err
-	}
-	return names, nil
+	return name
 }
 
-func (a *Server) Ping(
+func resolveLinkUp(
+	conn wanstate.ConnectionState,
+	hasConn bool,
+	health wanstate.MemberHealth,
+	hasHealth bool,
+	routing wanstate.MemberRouting,
+	hasRouting bool,
+) bool {
+	if hasConn {
+		return conn.LinkState == "up"
+	}
+	if hasRouting && (routing.V4Ready || routing.V6Ready) {
+		return true
+	}
+	if hasHealth {
+		return health.Verdict == wanstate.HealthHealthy ||
+			health.V4 == wanstate.ProbePass ||
+			health.V6 == wanstate.ProbePass
+	}
+	return false
+}
+
+func memberFamilyHealthy(health wanstate.MemberHealth, hasHealth bool, ipv4 bool) bool {
+	if !hasHealth {
+		return false
+	}
+	familyVerdict := health.V6Verdict
+	familyProbe := health.V6
+	if ipv4 {
+		familyVerdict = health.V4Verdict
+		familyProbe = health.V4
+	}
+	if familyVerdict != "" && familyVerdict != wanstate.HealthUnknown {
+		return familyVerdict == wanstate.HealthHealthy
+	}
+	if familyProbe != "" && familyProbe != wanstate.ProbeNone {
+		return familyProbe == wanstate.ProbePass
+	}
+	return health.Verdict == wanstate.HealthHealthy
+}
+
+func (s *Server) Ping(
 	ctx context.Context,
 	req *mwanv1.PingRequest,
 ) (*mwanv1.PingResponse, error) {
-	peerInfo, _ := peer.FromContext(ctx)
-	metadataMap, _ := metadata.FromIncomingContext(ctx)
-	ctx = a.enrichRPCContext(ctx, peerInfo, metadataMap)
+	ctx = s.enrichRPCContext(ctx)
 	target := strings.TrimSpace(req.GetTarget())
 	if target == "" {
 		return nil, status.Error(codes.InvalidArgument, "target is required")
@@ -280,7 +308,7 @@ func (a *Server) Ping(
 			resp.Success = exitErr.ExitCode() == 0
 			return resp, nil
 		}
-		a.log.ErrorContext(ctx, "ping exec", "binary", bin, "error", err)
+		s.log.ErrorContext(ctx, "ping exec", "binary", bin, "error", err)
 		return nil, status.Errorf(codes.Internal, "ping: %v", err)
 	}
 	resp.Success = true
@@ -292,60 +320,59 @@ func parsePingReceivedCount(stdout string) int32 {
 	if len(m) < 2 {
 		return 0
 	}
-	// m[1] is guaranteed to be \d+ by the regex; ParseInt cannot fail here.
+	// The regex capture is strictly digits, so ParseInt cannot fail on syntax.
 	n, _ := strconv.ParseInt(m[1], 10, 32)
 	return int32(n)
 }
 
-func (a *Server) GetConfigState(
-	_ context.Context,
+func (s *Server) GetConfigState(
+	ctx context.Context,
 	_ *mwanv1.GetConfigStateRequest,
 ) (*mwanv1.GetConfigStateResponse, error) {
-	state := configstate.Read("")
+	_ = s.enrichRPCContext(ctx)
+	state := configstate.Read(s.configPath)
 	return &mwanv1.GetConfigStateResponse{
 		ConfigHash:      state.ConfigHash,
 		ConfigManifest:  state.ConfigManifest,
-		LastChangeEpoch: a.clock.Now().Unix(),
+		LastChangeEpoch: s.clock.Now().Unix(),
 	}, nil
 }
 
-func (a *Server) GetSystemInfo(
+func (s *Server) GetSystemInfo(
 	ctx context.Context,
 	_ *mwanv1.GetSystemInfoRequest,
 ) (*mwanv1.GetSystemInfoResponse, error) {
-	peerInfo, _ := peer.FromContext(ctx)
-	metadataMap, _ := metadata.FromIncomingContext(ctx)
-	ctx = a.enrichRPCContext(ctx, peerInfo, metadataMap)
+	ctx = s.enrichRPCContext(ctx)
 	host, err := os.Hostname()
 	if err != nil {
-		a.log.ErrorContext(ctx, "hostname", "error", err)
+		s.log.ErrorContext(ctx, "hostname", "error", err)
 		return nil, status.Errorf(codes.Internal, "hostname: %v", err)
 	}
 
-	uptimeSec, err := readUptimeSecondsFrom(a.uptimePath)
+	uptimeSec, err := readUptimeSecondsFrom(s.uptimePath)
 	if err != nil {
-		a.log.ErrorContext(ctx, "read uptime", "error", err)
+		s.log.ErrorContext(ctx, "read uptime", "error", err)
 		return nil, status.Errorf(codes.Internal, "uptime: %v", err)
 	}
 
-	loadAvg, err := readLoadAverageFrom(a.loadAvgPath)
+	loadAvg, err := readLoadAverageFrom(s.loadAvgPath)
 	if err != nil {
-		a.log.ErrorContext(ctx, "read loadavg", "error", err)
+		s.log.ErrorContext(ctx, "read loadavg", "error", err)
 		return nil, status.Errorf(codes.Internal, "loadavg: %v", err)
 	}
 
-	memTotal, memAvail, err := readMeminfoKBFrom(a.meminfoPath)
+	memTotal, memAvail, err := readMeminfoKBFrom(s.meminfoPath)
 	if err != nil {
-		a.log.ErrorContext(ctx, "read meminfo", "error", err)
+		s.log.ErrorContext(ctx, "read meminfo", "error", err)
 		return nil, status.Errorf(codes.Internal, "meminfo: %v", err)
 	}
 	memTotalBytes := memTotal * 1024
 	memAvailBytes := memAvail * 1024
 	memUsedBytes := memTotalBytes - memAvailBytes
 
-	diskTotal, diskAvail, err := statfsDiskBytes(a.statfsPath)
+	diskTotal, diskAvail, err := statfsDiskBytes(s.statfsPath)
 	if err != nil {
-		a.log.ErrorContext(ctx, "statfs root", "error", err)
+		s.log.ErrorContext(ctx, "statfs root", "error", err)
 		return nil, status.Errorf(codes.Internal, "disk: %v", err)
 	}
 	diskUsed := diskTotal - diskAvail
@@ -455,19 +482,24 @@ func statfsDiskBytes(path string) (total int64, avail int64, err error) {
 	return total, avail, nil
 }
 
-func (a *Server) GetBGPStatus(
+func (s *Server) GetBGPStatus(
 	ctx context.Context,
 	_ *mwanv1.GetBGPStatusRequest,
 ) (*mwanv1.GetBGPStatusResponse, error) {
-	if a.bgp == nil {
+	ctx = s.enrichRPCContext(ctx)
+	if s.bgp == nil {
 		return nil, status.Error(codes.Unavailable, "BGP not enabled")
 	}
-	st := a.bgp.Status(ctx)
+	return s.buildBGPStatus(ctx), nil
+}
+
+func (s *Server) buildBGPStatus(ctx context.Context) *mwanv1.GetBGPStatusResponse {
+	st := s.bgp.Status(ctx)
 	resp := &mwanv1.GetBGPStatusResponse{
 		Announcing:     st.Announcing,
 		AnnouncingIpv4: st.AnnouncingV4,
 		AnnouncingIpv6: st.AnnouncingV6,
-		AllEstablished: a.bgp.IsEstablished(ctx),
+		AllEstablished: s.bgp.IsEstablished(ctx),
 	}
 	for _, p := range st.Peers {
 		resp.Peers = append(
@@ -481,77 +513,220 @@ func (a *Server) GetBGPStatus(
 			},
 		)
 	}
-	return resp, nil
+	return resp
 }
 
-func (a *Server) AnnounceRoutes(
+func (s *Server) AnnounceRoutes(
 	ctx context.Context,
 	_ *mwanv1.AnnounceRoutesRequest,
 ) (*mwanv1.AnnounceRoutesResponse, error) {
-	if a.bgp == nil {
+	ctx = s.enrichRPCContext(ctx)
+	if s.bgp == nil {
 		return nil, status.Error(codes.Unavailable, "BGP not enabled")
 	}
-	if a.forwardingPath != "" {
-		a.forwardingMu.Lock()
-		defer a.forwardingMu.Unlock()
-		report, err := a.readForwardingReport(ctx)
-		if err != nil {
-			return &mwanv1.AnnounceRoutesResponse{Success: false, Error: err.Error()}, nil
+
+	s.forwardingMu.Lock()
+	defer s.forwardingMu.Unlock()
+
+	gating := (s.announceIPv4 || s.announceIPv6) && (s.forwardingStatus != nil || s.hasForwarding)
+	if gating {
+		st := s.lastForwarding
+		if s.forwardingStatus != nil {
+			st = s.forwardingStatus()
 		}
 
-		ipv4Ready := report.IPv4 == forwardingready.StatusReady
-		ipv6Ready := report.IPv6 == forwardingready.StatusReady
-		if a.requireAllFamilies && ((a.announceIPv4 && !ipv4Ready) || (a.announceIPv6 && !ipv6Ready)) {
+		ipv4Ready := st.IPv4 == forwarding.StatusUp
+		ipv6Ready := st.IPv6 == forwarding.StatusUp
+		if s.requireAllFamilies && ((s.announceIPv4 && !ipv4Ready) || (s.announceIPv6 && !ipv6Ready)) {
 			return &mwanv1.AnnounceRoutesResponse{
 				Success: false,
 				Error:   "primary forwarding is not ready",
 			}, nil
 		}
 
-		// Require at least one configured announcement family when requireAllFamilies is false.
-		if !a.requireAllFamilies && !(a.announceIPv4 && ipv4Ready) && !(a.announceIPv6 && ipv6Ready) {
+		// When requireAllFamilies is false, at least one configured family must be up.
+		if !s.requireAllFamilies && !(s.announceIPv4 && ipv4Ready) && !(s.announceIPv6 && ipv6Ready) {
 			return &mwanv1.AnnounceRoutesResponse{
 				Success: false,
 				Error:   "no announced address families are ready",
 			}, nil
 		}
 
-		if err := a.bgp.ReconcileReadiness(ctx, report.IPv4, report.IPv6); err != nil {
+		if err := s.bgp.ReconcileForwarding(ctx, st.IPv4, st.IPv6); err != nil {
 			return &mwanv1.AnnounceRoutesResponse{Success: false, Error: err.Error()}, nil
 		}
 
-		a.recordDeterminedLocked(report)
-		a.manualWithdraw = false
+		s.manualWithdraw = false
 		return &mwanv1.AnnounceRoutesResponse{Success: true}, nil
 	}
-	if err := a.bgp.AnnounceDefault(); err != nil {
+
+	if err := s.bgp.AnnounceDefault(); err != nil {
 		return &mwanv1.AnnounceRoutesResponse{Success: false, Error: err.Error()}, nil
 	}
+	s.manualWithdraw = false
 	return &mwanv1.AnnounceRoutesResponse{Success: true}, nil
 }
 
-func (a *Server) WithdrawRoutes(
+func (s *Server) WithdrawRoutes(
 	ctx context.Context,
 	_ *mwanv1.WithdrawRoutesRequest,
 ) (*mwanv1.WithdrawRoutesResponse, error) {
-	if a.bgp == nil {
+	ctx = s.enrichRPCContext(ctx)
+	if s.bgp == nil {
 		return nil, status.Error(codes.Unavailable, "BGP not enabled")
 	}
-	if a.forwardingPath != "" {
-		a.forwardingMu.Lock()
-		defer a.forwardingMu.Unlock()
-		a.manualWithdraw = true
-	}
-	if err := a.bgp.WithdrawDefault(); err != nil {
+
+	s.forwardingMu.Lock()
+	defer s.forwardingMu.Unlock()
+	s.manualWithdraw = true
+
+	if err := s.bgp.WithdrawDefault(); err != nil {
 		return &mwanv1.WithdrawRoutesResponse{Success: false, Error: err.Error()}, nil
 	}
 	return &mwanv1.WithdrawRoutesResponse{Success: true}, nil
 }
 
-func (a *Server) WatchEvents(
+func (s *Server) GetForwardingStatus(
+	ctx context.Context,
+	_ *mwanv1.GetForwardingStatusRequest,
+) (*mwanv1.GetForwardingStatusResponse, error) {
+	_ = s.enrichRPCContext(ctx)
+	st, _ := s.currentForwardingStatus()
+	return &mwanv1.GetForwardingStatusResponse{
+		Ipv4: mapForwardingState(st.IPv4),
+		Ipv6: mapForwardingState(st.IPv6),
+	}, nil
+}
+
+func mapForwardingState(st forwarding.Status) mwanv1.ForwardingState {
+	switch st {
+	case forwarding.StatusUp:
+		return mwanv1.ForwardingState_FORWARDING_STATE_UP
+	case forwarding.StatusDown:
+		return mwanv1.ForwardingState_FORWARDING_STATE_DOWN
+	default:
+		return mwanv1.ForwardingState_FORWARDING_STATE_UNKNOWN
+	}
+}
+
+func (s *Server) GetStatus(
+	ctx context.Context,
+	_ *mwanv1.GetStatusRequest,
+) (*mwanv1.GetStatusResponse, error) {
+	ctx = s.enrichRPCContext(ctx)
+	var snapshot *wanstate.Snapshot
+	if s.liveState != nil {
+		snap := s.liveState.Snapshot()
+		snapshot = &snap
+	}
+
+	fwdStatus, _ := s.currentForwardingStatus()
+	resp := &mwanv1.GetStatusResponse{
+		Role:      s.role,
+		Dataplane: s.dataplane,
+		Forwarding: &mwanv1.GetForwardingStatusResponse{
+			Ipv4: mapForwardingState(fwdStatus.IPv4),
+			Ipv6: mapForwardingState(fwdStatus.IPv6),
+		},
+		Health: s.buildHealthResponse(ctx, snapshot),
+	}
+
+	if snapshot != nil {
+		resp.Providers = buildProviderStatuses(snapshot)
+	}
+
+	if s.bgp != nil {
+		resp.Bgp = s.buildBGPStatus(ctx)
+	}
+
+	return resp, nil
+}
+
+func buildProviderStatuses(snapshot *wanstate.Snapshot) []*mwanv1.ProviderStatus {
+	names := collectMemberNames(snapshot)
+	providers := make([]*mwanv1.ProviderStatus, 0, len(names))
+	for _, name := range names {
+		conn, hasConn := snapshot.Connections[name]
+		health, hasHealth := snapshot.Health[name]
+		routing, hasRouting := snapshot.Routing[name]
+
+		ifaceName := ""
+		if hasConn {
+			ifaceName = conn.ActualName
+			if ifaceName == "" {
+				ifaceName = conn.ConfiguredName
+			}
+		}
+
+		var delegatedPrefix string
+		if tr, ok := snapshot.Translation[name]; ok && tr.V6.ExternalPrefix.IsValid() {
+			delegatedPrefix = tr.V6.ExternalPrefix.String()
+		} else if pair, ok := snapshot.NPTPolicies[name]; ok && pair.External.IsValid() {
+			delegatedPrefix = pair.External.String()
+		}
+
+		providers = append(providers, &mwanv1.ProviderStatus{
+			Name:            name,
+			InterfaceName:   ifaceName,
+			LinkUp:          resolveLinkUp(conn, hasConn, health, hasHealth, routing, hasRouting),
+			Ipv4Healthy:     memberFamilyHealthy(health, hasHealth, true),
+			Ipv6Healthy:     memberFamilyHealthy(health, hasHealth, false),
+			Ipv4Eligible:    hasRouting && routing.V4Ready,
+			Ipv6Eligible:    hasRouting && routing.V6Ready,
+			DelegatedPrefix: delegatedPrefix,
+		})
+	}
+	return providers
+}
+
+func (s *Server) GetOVSRules(
+	ctx context.Context,
+	_ *mwanv1.GetOVSRulesRequest,
+) (*mwanv1.GetOVSRulesResponse, error) {
+	ctx = s.enrichRPCContext(ctx)
+	if s.ovsRules == nil {
+		return &mwanv1.GetOVSRulesResponse{Configured: false}, nil
+	}
+
+	configured, bridge, rules, err := s.ovsRules(ctx)
+	if err != nil {
+		s.log.ErrorContext(ctx, "read OVS rules", "error", err)
+		return nil, status.Errorf(codes.Internal, "read OVS rules: %v", err)
+	}
+	if !configured {
+		return &mwanv1.GetOVSRulesResponse{Configured: false}, nil
+	}
+
+	protoRules := make([]*mwanv1.OVSRule, 0, len(rules))
+	for _, rule := range rules {
+		entry := &mwanv1.OVSRule{
+			Name:       rule.Name,
+			Definition: rule.Definition,
+			Forwarding: rule.Forwarding,
+		}
+		if rule.Packets != nil {
+			packets := *rule.Packets
+			entry.Packets = &packets
+		}
+		if rule.Offloaded != nil {
+			offloaded := *rule.Offloaded
+			entry.OffloadedPackets = &offloaded
+		}
+		protoRules = append(protoRules, entry)
+	}
+
+	return &mwanv1.GetOVSRulesResponse{
+		Configured: true,
+		Bridge:     bridge,
+		Rules:      protoRules,
+	}, nil
+}
+
+func (s *Server) WatchEvents(
 	_ *mwanv1.WatchEventsRequest,
-	stream mwanv1.MWANAgent_WatchEventsServer,
+	stream mwanv1.MwanDaemon_WatchEventsServer,
 ) error {
+	_ = s.enrichRPCContext(stream.Context())
 	<-stream.Context().Done()
 	return stream.Context().Err()
 }

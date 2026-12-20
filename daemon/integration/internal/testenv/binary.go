@@ -32,7 +32,7 @@ func BuildTestBinary(t *testing.T) string {
 		ctx, cancel := context.WithTimeout(context.Background(), BinaryBuildTimeout)
 		defer cancel()
 		path := filepath.Join(testBinary.dir, "mwan")
-		build := exec.CommandContext(ctx, "go", "build", "-o", path, "goodkind.io/mwan/gateway/cmd/mwan")
+		build := exec.CommandContext(ctx, "go", "build", "-o", path, "goodkind.io/mwan/daemon/cmd/mwan")
 		if output, err := build.CombinedOutput(); err != nil {
 			testBinary.err = fmt.Errorf("go build: %w\n%s", err, output)
 		}

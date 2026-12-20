@@ -15,7 +15,7 @@ import (
 
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 const BgpRuntimeStateFile = "bgp-sessions.json"

@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // fakeApplier records the rule set the module hands it, so a test can assert on
@@ -98,9 +98,9 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 
 	store.SetRouting(0, routing)
 	store.SetTranslation(translation)
-	typed.Env = &ifmgr.Env{
+	typed.Env = &controller.Env{
 		Log:       slog.Default(),
-		Alerts:    ifmgr.WrapNotifier(notify.NullNotifier{}),
+		Alerts:    controller.WrapNotifier(notify.NullNotifier{}),
 		LiveState: store,
 	}
 	typed.Log = slog.Default()
@@ -257,8 +257,8 @@ func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
 		t.Fatalf("reconcile error = %v, want an IPv6 route read error for lan1", err)
 	}
 
-	var impact interface{ ForwardingFailureImpact() forwardingready.State }
-	wantImpact := forwardingready.State{IPv4: false, IPv6: true}
+	var impact interface{ ForwardingFailureImpact() forwarding.State }
+	wantImpact := forwarding.State{IPv4: false, IPv6: true}
 	if !errors.As(err, &impact) || impact.ForwardingFailureImpact() != wantImpact {
 		t.Fatalf("reconcile error %v must report an IPv6 forwarding failure", err)
 	}
@@ -356,7 +356,7 @@ func TestModuleDisablesWithoutMembers(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	env := &ifmgr.Env{Log: slog.Default(), Alerts: ifmgr.WrapNotifier(notify.NullNotifier{})}
+	env := &controller.Env{Log: slog.Default(), Alerts: controller.WrapNotifier(notify.NullNotifier{})}
 	initErr := module.Init(context.Background(), env)
 	if initErr == nil {
 		t.Fatal("Init should disable when no providers are configured")
@@ -443,7 +443,7 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 
 	store := wanstate.New()
-	m.Env = &ifmgr.Env{LiveState: store}
+	m.Env = &controller.Env{LiveState: store}
 	store.SetRouting(
 		0,
 		map[string]wanstate.MemberRouting{

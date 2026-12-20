@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
-	"goodkind.io/mwan/gateway/internal/networkd"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/networkd"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"

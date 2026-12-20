@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/ovstest"
 )
 
 func TestRequestedPortNumbers(t *testing.T) {

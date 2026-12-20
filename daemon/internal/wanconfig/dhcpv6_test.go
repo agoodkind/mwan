@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 func TestConfigItemsPublishesMWANOwnedDHCPv6RequestModes(t *testing.T) {

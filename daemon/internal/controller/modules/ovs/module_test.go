@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/gateway/internal/forwardingready"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/notify"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type otherModuleConfig struct{}
@@ -48,8 +48,8 @@ func (c *fakeClock) Advance(step time.Duration) {
 	c.mu.Unlock()
 }
 
-func testOVSEnv(logger *slog.Logger, store *wanstate.Store, interval time.Duration) *ifmgr.Env {
-	return &ifmgr.Env{
+func testOVSEnv(logger *slog.Logger, store *wanstate.Store, interval time.Duration) *controller.Env {
+	return &controller.Env{
 		Connections:          nil,
 		Sysctl:               nil,
 		Log:                  logger,
@@ -194,10 +194,10 @@ func assertZeroForwardingImpact(t *testing.T, err error) {
 	t.Helper()
 
 	var impact interface {
-		ForwardingFailureImpact() forwardingready.State
+		ForwardingFailureImpact() forwarding.State
 	}
 	if !errors.As(err, &impact) ||
-		impact.ForwardingFailureImpact() != (forwardingready.State{IPv4: false, IPv6: false}) {
+		impact.ForwardingFailureImpact() != (forwarding.State{IPv4: false, IPv6: false}) {
 		t.Fatalf("error %v missing zero forwarding impact", err)
 	}
 }
@@ -206,10 +206,10 @@ func assertBlockingForwardingImpact(t *testing.T, err error) {
 	t.Helper()
 
 	var impact interface {
-		ForwardingFailureImpact() forwardingready.State
+		ForwardingFailureImpact() forwarding.State
 	}
 	if errors.As(err, &impact) &&
-		impact.ForwardingFailureImpact() == (forwardingready.State{IPv4: false, IPv6: false}) {
+		impact.ForwardingFailureImpact() == (forwarding.State{IPv4: false, IPv6: false}) {
 		t.Fatalf("error %v unexpectedly reported zero forwarding impact", err)
 	}
 }
@@ -882,7 +882,7 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 		"wan-a": {Verdict: wanstate.HealthHealthy},
 	})
 	env := testOVSEnv(fixture.logger, fixture.store, 10*time.Second)
-	env.Alerts = ifmgr.WrapNotifier(fixture.recorder)
+	env.Alerts = controller.WrapNotifier(fixture.recorder)
 	env.RequestReconcile = func(reason string) { sendRequestReason(fixture.requests, reason) }
 	if err := mod.Init(t.Context(), env); err != nil {
 		t.Fatal(err)

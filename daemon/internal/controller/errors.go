@@ -1,4 +1,4 @@
-package ifmgr
+package controller
 
 import "errors"
 

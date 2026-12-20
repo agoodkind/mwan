@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 
 	"github.com/vishvananda/netns"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const (
@@ -60,7 +60,7 @@ func TestApplyCommitsBatchLargerThanDefaultReceiveBuffer(t *testing.T) {
 		members = append(
 			members,
 			Member{
-				WANRef: ifmgr.WANRef{Name: name, Iface: name},
+				WANRef: controller.WANRef{Name: name, Iface: name},
 				Mark:   uint32(index + 1),
 			},
 		)

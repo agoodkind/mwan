@@ -26,9 +26,9 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -137,7 +137,7 @@ func testSteeringMapRoutes(t *testing.T, mode hashMode, family int) {
 		t.Fatal(err)
 	}
 	monitorContext, stop := context.WithCancel(ctx)
-	err = writer.Init(monitorContext, &ifmgr.Env{Log: slog.Default(), LiveState: store})
+	err = writer.Init(monitorContext, &controller.Env{Log: slog.Default(), LiveState: store})
 	stop()
 	if err != nil {
 		t.Fatal(err)
@@ -161,12 +161,12 @@ func markProofPolicy(t *testing.T, mode hashMode, input, first, second netlink.L
 		HealthStateFile:    healthPath,
 		Members: []Member{
 			{
-				WANRef: ifmgr.WANRef{Name: "wan0", Iface: first.Attrs().Name},
+				WANRef: controller.WANRef{Name: "wan0", Iface: first.Attrs().Name},
 				Mark:   markProofFirstMark,
 				Weight: 1,
 			},
 			{
-				WANRef: ifmgr.WANRef{Name: "wan1", Iface: second.Attrs().Name},
+				WANRef: controller.WANRef{Name: "wan1", Iface: second.Attrs().Name},
 				Mark:   markProofSecondMark,
 				Weight: 1,
 			},

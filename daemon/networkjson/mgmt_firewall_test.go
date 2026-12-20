@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const managementGatewayInstance = "../yang/instances/network-min.json"

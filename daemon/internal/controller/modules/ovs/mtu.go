@@ -20,8 +20,8 @@ import (
 
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
-	"goodkind.io/mwan/gateway/internal/bfd"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const maxAssignableOFPort = 65279

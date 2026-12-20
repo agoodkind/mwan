@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // hashMode selects how a new connection is assigned to a provider of the active

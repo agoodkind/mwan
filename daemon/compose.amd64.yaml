@@ -4,7 +4,7 @@ x-platform: &platform
     WANCONFIG_DOCKER_ARCH: amd64
     GO_MK_PLATFORMS: linux/amd64
   volumes:
-    - ./.make/linux-amd64:/src/gateway/.make
+    - ./.make/linux-amd64:/src/daemon/.make
 
 x-builder: &builder
   <<: *platform
@@ -17,7 +17,6 @@ x-network-tests: &network-tests
 services:
   build: *builder
   check: *builder
-  proto: *builder
   bpf:
     <<: *builder
     environment:
@@ -35,9 +34,6 @@ services:
   systemd:
     <<: *platform
     image: mwan-systemd-tests:amd64
-  provider-drift:
-    <<: *platform
-    image: mwan-provider-drift:amd64
   stack-build:
     platform: linux/amd64
     command: [-verify, /bundle/wanconfig-stack_linux_amd64.tar.gz, -out, /out]

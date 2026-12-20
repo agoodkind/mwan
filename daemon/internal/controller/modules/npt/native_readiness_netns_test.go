@@ -12,14 +12,14 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/addresses"
-	"goodkind.io/mwan/gateway/internal/ifmgr/modules/npt/bpf"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
@@ -206,7 +206,7 @@ func TestReconcileRetainsNPTAttachmentsWhenInternalLinkIsMissing(t *testing.T) {
 
 func configuredNPTWAN() WAN {
 	return WAN{
-		WANRef: ifmgr.WANRef{ID: "otherwan", Name: "otherwan", Iface: "otherwan"},
+		WANRef: controller.WANRef{ID: "otherwan", Name: "otherwan", Iface: "otherwan"},
 		Translation: &config.IPv6Translation{
 			Mode: config.TranslationNPTv6,
 			NPT: &config.NPTv6Translation{
@@ -228,7 +228,7 @@ func newNativeReadinessModule(
 		WANs: append(
 			[]WAN{
 				{
-					WANRef:      ifmgr.WANRef{Name: "nativewan", Iface: "nativewan"},
+					WANRef:      controller.WANRef{Name: "nativewan", Iface: "nativewan"},
 					Translation: &config.IPv6Translation{Mode: config.TranslationNative},
 				},
 			},
@@ -243,7 +243,7 @@ func newNativeReadinessModule(
 	store := wanstate.New()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	env := &ifmgr.Env{LiveState: store, Log: slog.Default()}
+	env := &controller.Env{LiveState: store, Log: slog.Default()}
 	if len(other) != 0 {
 		connections := make([]interfaceintent.Connection, 0, len(other))
 		providers := make(map[string]addresses.Provider, len(other))

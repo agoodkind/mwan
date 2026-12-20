@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/bfd"
 )
 
 // ExportMode selects the condition under which a session originates an export prefix, and validation rejects the zero value.

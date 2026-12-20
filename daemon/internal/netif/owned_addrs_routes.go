@@ -14,8 +14,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	internalclock "goodkind.io/mwan/gateway/internal/clock"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const familyIPv4 = "ipv4"

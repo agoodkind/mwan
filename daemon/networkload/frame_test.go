@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/gateway/networkload"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 func TestOVSLinkMTUOperand(t *testing.T) {

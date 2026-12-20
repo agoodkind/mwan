@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 const (
@@ -53,13 +53,13 @@ func TestNotifyConfigRepeatCadence(t *testing.T) {
 			text: "[notify]\nrepeat_every = \"30m\"\n\n[notify.per_kind]\nservice-unavailable = \"2h\"\n",
 		},
 		{
-			name: "ifmgr alerts fallback",
-			text: "[ifmgr.alerts]\nrepeat_every = \"30m\"\n\n[ifmgr.alerts.per_module]\nservice-unavailable = \"2h\"\n",
+			name: "daemon alerts fallback",
+			text: "[daemon.alerts]\nrepeat_every = \"30m\"\n\n[daemon.alerts.per_module]\nservice-unavailable = \"2h\"\n",
 		},
 		{
-			name: "notify section over ifmgr alerts",
+			name: "notify section over daemon alerts",
 			text: "[notify]\nrepeat_every = \"30m\"\n\n[notify.per_kind]\nservice-unavailable = \"2h\"\n\n" +
-				"[ifmgr.alerts]\nrepeat_every = \"1m\"\n\n[ifmgr.alerts.per_module]\nservice-unavailable = \"1m\"\n",
+				"[daemon.alerts]\nrepeat_every = \"1m\"\n\n[daemon.alerts.per_module]\nservice-unavailable = \"1m\"\n",
 		},
 	}
 	for _, tc := range cases {

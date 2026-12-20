@@ -7,9 +7,9 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // AssignmentSource selects negotiated leases for owned links and the legacy

@@ -2,7 +2,7 @@
 // reports whether that changed anything. Every install path in the program
 // uses it, so "changed" means the same thing for a unit file, a schema
 // module, and anything added later.
-package installfile
+package atomicfile
 
 import (
 	"bytes"

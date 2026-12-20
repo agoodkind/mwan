@@ -19,11 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/clock"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/ovsconfig"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -57,14 +57,14 @@ func (Loader) ModuleConfigName() string { return moduleName }
 //	}
 //	first, second := ovs.Loader(empty), ovs.Loader(empty)
 //	fmt.Println(first.EqualSettings(second)) // true
-func (Loader) EqualSettings(other ifmgr.ModuleConfig) bool {
+func (Loader) EqualSettings(other controller.ModuleConfig) bool {
 	_, ok := other.(Loader)
 
 	return ok
 }
 
 type module struct {
-	ifmgr.BaseModule
+	controller.BaseModule
 
 	load  Loader
 	setup func(

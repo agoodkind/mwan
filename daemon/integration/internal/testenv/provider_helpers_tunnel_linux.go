@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/vishvananda/netns"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 const (

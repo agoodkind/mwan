@@ -4,7 +4,7 @@
 // section is validated by the subsystem that reads it, at the point it is
 // used.
 //
-// WANCONFIG supplies the OVS dataplane selection to the interface manager.
+// WANCONFIG supplies the OVS dataplane selection to the daemon controller.
 // TOML supplies application settings and does not set that selection.
 package config
 
@@ -20,19 +20,19 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/firewall"
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 const maxNetworkdTimeoutSeconds = int64(1<<63-1) / int64(time.Second)
 
 var (
 	errNetworkdTimeoutPositive = errors.New(
-		"[ifmgr] networkd_timeout_seconds must be greater than zero",
+		"[daemon] networkd_timeout_seconds must be greater than zero",
 	)
-	errNetworkdTimeoutExceeded = errors.New("[ifmgr] networkd_timeout_seconds must not exceed")
+	errNetworkdTimeoutExceeded = errors.New("[daemon] networkd_timeout_seconds must not exceed")
 )
 
 // EmailConfig is the email notification settings type.
@@ -44,9 +44,9 @@ type NotifySection struct {
 	PerKind     map[string]string `toml:"per_kind"`
 }
 
-// IfMgrAlertsSection configures the default repeat cadence for each alert
-// kind and optional per-kind overrides.
-type IfMgrAlertsSection struct {
+// DaemonAlertsSection configures the default repeat cadence for controller
+// alerts and optional per-module duration overrides in [daemon.alerts].
+type DaemonAlertsSection struct {
 	RepeatEvery string            `toml:"repeat_every"`
 	PerModule   map[string]string `toml:"per_module"`
 }
@@ -57,48 +57,27 @@ type BGPSection struct {
 	ASN      uint32 `toml:"asn"`
 	RouterID string `toml:"router_id"`
 	// The IPv6 next hop defaults to RouterID when this value is empty.
-	NextHopV6           string                 `toml:"next_hop_v6"`
-	KeepaliveSeconds    uint32                 `toml:"keepalive_seconds"`
-	HoldSeconds         uint32                 `toml:"hold_seconds"`
-	ListenPort          int32                  `toml:"listen_port"`
-	Neighbors           []BGPNeighbor          `toml:"neighbors"`
-	NeighborsV6         []BGPNeighbor          `toml:"neighbors_v6"`
-	DynamicNeighbors    []string               `toml:"dynamic_neighbors"`
-	LearnedRouteIface   string                 `toml:"learned_route_iface"`
-	Announce            BGPAnnounce            `toml:"announce"`
-	GracefulRestart     BGPGracefulRestart     `toml:"graceful_restart"`
-	ForwardingReadiness BGPForwardingReadiness `toml:"forwarding_readiness"`
+	NextHopV6         string             `toml:"next_hop_v6"`
+	KeepaliveSeconds  uint32             `toml:"keepalive_seconds"`
+	HoldSeconds       uint32             `toml:"hold_seconds"`
+	ListenPort        int32              `toml:"listen_port"`
+	Neighbors         []BGPNeighbor      `toml:"neighbors"`
+	NeighborsV6       []BGPNeighbor      `toml:"neighbors_v6"`
+	DynamicNeighbors  []string           `toml:"dynamic_neighbors"`
+	LearnedRouteIface string             `toml:"learned_route_iface"`
+	Announce          BGPAnnounce        `toml:"announce"`
+	GracefulRestart   BGPGracefulRestart `toml:"graceful_restart"`
 }
 
-// ForwardingReadinessEnabled reports whether BGP checks a readiness socket.
-func (b *BGPSection) ForwardingReadinessEnabled() bool {
-	return b.ForwardingReadiness.SocketPath != ""
-}
-
-// BGPForwardingReadiness configures the ifmgr readiness check for BGP announcements.
-type BGPForwardingReadiness struct {
-	SocketPath               string `toml:"socket_path"`
-	PollIntervalMilliseconds int    `toml:"poll_interval_milliseconds"`
-	ReadTimeoutMilliseconds  int    `toml:"read_timeout_milliseconds"`
-}
-
-// PollInterval returns the configured readiness polling period.
-func (r BGPForwardingReadiness) PollInterval() time.Duration {
-	return time.Duration(r.PollIntervalMilliseconds) * time.Millisecond
-}
-
-// ReadTimeout returns the configured socket read deadline.
-func (r BGPForwardingReadiness) ReadTimeout() time.Duration {
-	return time.Duration(r.ReadTimeoutMilliseconds) * time.Millisecond
-}
-
-// BGPGracefulRestart configures Graceful Restart (RFC 4724) for GoBGP.
-// When Enabled is true, GoBGP negotiates Graceful Restart with each peer.
-// A downstream router can retain mwan's routes during an agent restart.
+// BGPGracefulRestart configures Graceful Restart (RFC 4724) for the embedded
+// GoBGP speaker in mwan-daemon. Because the interface controller and internal
+// BGP speaker run in one process, operators must configure BFD and BGP
+// Graceful Restart on internal BGP peers so clean restarts retain routes and
+// sudden crashes or host freezes fail over promptly.
 //
-// GoBGP advertises RestartTime to tell peers how many seconds they may
-// keep routes after a session drops. With NotificationEnabled, Graceful
-// Restart also applies when a BGP Notification resets a session (RFC 8538).
+// When Enabled is true, GoBGP advertises RestartTime in seconds to internal
+// peers. With NotificationEnabled, Graceful Restart also applies when a BGP
+// Notification resets a session (RFC 8538).
 type BGPGracefulRestart struct {
 	Enabled             bool   `toml:"enabled"`
 	RestartTime         uint32 `toml:"restart_time"`
@@ -116,39 +95,41 @@ type BGPAnnounce struct {
 	IPv6 []string `toml:"ipv6"`
 }
 
-// AgentSection stores the local agent listener and logging settings.
-type AgentSection struct {
+// APISection stores the daemon's gRPC listener addresses and logging settings
+// from the [api] TOML table.
+type APISection struct {
 	SocketPath string `toml:"socket_path"`
 	TCPAddr    string `toml:"tcp_addr"`
 	LogFile    string `toml:"log_file"`
 	Debug      bool   `toml:"debug"`
 }
 
-// Config is the single TOML configuration for the mwan monolith.
+// Config is the single TOML configuration for the mwan daemon.
 // Default path: /etc/mwan/config.toml, override with --config or MWAN_CONFIG env.
 type Config struct {
 	Path     string      `toml:"-"`
 	Hostname string      `toml:"hostname"`
 	Email    EmailConfig `toml:"email"`
 
-	Agent     AgentSection     `toml:"agent"`
+	API       APISection       `toml:"api"`
 	BGP       BGPSection       `toml:"bgp"`
-	IfMgr     IfMgrSection     `toml:"ifmgr"`
+	Daemon    DaemonSection    `toml:"daemon"`
 	Notify    NotifySection    `toml:"notify"`
 	Wanconfig WanconfigSection `toml:"wanconfig"`
 }
 
-// WanconfigSection controls whether ifmgr publishes its loaded gateway
+// WanconfigSection controls whether the daemon publishes its loaded gateway
 // configuration to sysrepo for RESTCONF readers. A publish failure does not
 // stop gateway operation.
 type WanconfigSection struct {
 	Publish bool `toml:"publish"`
 }
 
-// IfMgrSection stores the mwan ifmgr daemon's role-pluggable configuration.
-// Each role is a list of modules (see internal/ifmgr/roles.go), and the
-// module config schema is explicitly modeled in IfMgrModulesSection.
-type IfMgrSection struct {
+// DaemonSection stores the controller's role-pluggable configuration and
+// network.json-derived runtime fields under the [daemon] TOML table.
+// Each role selects a module list in internal/controller/roles.go, and the
+// module config schema is modeled in DaemonModulesSection.
+type DaemonSection struct {
 	OVSDataplane           bool            `toml:"-"`
 	Firewall               firewall.Config `toml:"-"`
 	Role                   string          `toml:"role"`
@@ -164,16 +145,17 @@ type IfMgrSection struct {
 	// connection; ReservedTables is the set no provider may route into.
 	HashMode              string                       `toml:"-"`
 	ReservedTables        []int                        `toml:"-"`
-	Modules               IfMgrModulesSection          `toml:"modules"`
-	Alerts                IfMgrAlertsSection           `toml:"alerts"`
-	WAN                   map[string]IfMgrWANEntry     `toml:"-"`
+	Modules               DaemonModulesSection         `toml:"modules"`
+	Alerts                DaemonAlertsSection          `toml:"alerts"`
+	WAN                   map[string]DaemonWANEntry    `toml:"-"`
 	ConnectionIDs         map[string]connectionid.ID   `toml:"-"`
 	ExplicitConnectionIDs map[string]connectionid.ID   `toml:"-"`
 	Connections           []interfaceintent.Connection `toml:"-"`
 }
 
-// NetworkdTimeout returns the configured wait for networkd operations.
-func (section IfMgrSection) NetworkdTimeout() time.Duration {
+// NetworkdTimeout converts NetworkdTimeoutSeconds into a time.Duration used
+// as the wait limit for systemd-networkd operations.
+func (section DaemonSection) NetworkdTimeout() time.Duration {
 	return time.Duration(section.NetworkdTimeoutSeconds) * time.Second
 }
 
@@ -181,20 +163,21 @@ func defaultConfig() Config {
 	return defaultConfigBase()
 }
 
-// AgentDefaults avoids a second set of CLI flag defaults.
-func AgentDefaults() AgentSection {
-	return defaultConfigBase().Agent
+// APIDefaults returns the built-in [api] listener and logging defaults so CLI
+// flag definitions share one source of truth with TOML config loading.
+func APIDefaults() APISection {
+	return defaultConfigBase().API
 }
 
 func defaultConfigBase() Config {
 	var cfg Config
 	cfg.Email.MinLevel = "ERROR"
 	cfg.Email.Cooldown = "5m"
-	cfg.IfMgr.NetworkdTimeoutSeconds = 60
-	cfg.Agent = AgentSection{
-		SocketPath: "",
+	cfg.Daemon.NetworkdTimeoutSeconds = 60
+	cfg.API = APISection{
+		SocketPath: "/run/mwan-daemon.sock",
 		TCPAddr:    "[::]:50052",
-		LogFile:    "/var/log/mwan-agent.log",
+		LogFile:    "",
 		Debug:      false,
 	}
 	cfg.BGP.GracefulRestart = BGPGracefulRestart{
@@ -265,29 +248,24 @@ func loadConfig(path string) (*Config, error) {
 		cfg.Email.SMTP2GOAPIKey = value
 	}
 
-	if cfg.IfMgr.NetworkdTimeoutSeconds <= 0 {
+	if cfg.Daemon.NetworkdTimeoutSeconds <= 0 {
 		return nil, errNetworkdTimeoutPositive
 	}
 
-	if int64(cfg.IfMgr.NetworkdTimeoutSeconds) > maxNetworkdTimeoutSeconds {
+	if int64(cfg.Daemon.NetworkdTimeoutSeconds) > maxNetworkdTimeoutSeconds {
 		return nil, fmt.Errorf("%w %d", errNetworkdTimeoutExceeded, maxNetworkdTimeoutSeconds)
 	}
 
-	if cfg.IfMgr.Modules.Health != nil {
-		if _, _, err := cfg.IfMgr.Modules.Health.ParseMaxStateAge(); err != nil {
+	if cfg.Daemon.Modules.Health != nil {
+		if _, _, err := cfg.Daemon.Modules.Health.ParseMaxStateAge(); err != nil {
 			slog.Error("validate health max state age failed", "error", err)
-			return nil, fmt.Errorf("validate [ifmgr.modules.health]: %w", err)
+			return nil, fmt.Errorf("validate [daemon.modules.health]: %w", err)
 		}
 	}
 
 	if err := validateBGPDynamicConfig(&cfg.BGP); err != nil {
 		slog.Error("validate BGP dynamic configuration failed", "error", err)
 		return nil, fmt.Errorf("validate BGP dynamic configuration: %w", err)
-	}
-
-	if err := validateBGPForwardingReadiness(&cfg); err != nil {
-		slog.Error("validate BGP forwarding readiness failed", "error", err)
-		return nil, fmt.Errorf("validate BGP forwarding readiness: %w", err)
 	}
 
 	return &cfg, nil
@@ -329,32 +307,6 @@ func validateBGPDynamicNeighbors(prefixes []string) error {
 				prefixText,
 			)
 		}
-	}
-
-	return nil
-}
-
-func validateBGPForwardingReadiness(cfg *Config) error {
-	b := &cfg.BGP
-	if !b.Enabled || !b.ForwardingReadinessEnabled() {
-		return nil
-	}
-
-	readiness := b.ForwardingReadiness
-	if !filepath.IsAbs(readiness.SocketPath) {
-		return errors.New("[bgp.forwarding_readiness] socket_path must be an absolute path")
-	}
-
-	if readiness.PollIntervalMilliseconds <= 0 {
-		return errors.New(
-			"[bgp.forwarding_readiness] poll_interval_milliseconds must be greater than zero",
-		)
-	}
-
-	if readiness.ReadTimeoutMilliseconds <= 0 {
-		return errors.New(
-			"[bgp.forwarding_readiness] read_timeout_milliseconds must be greater than zero",
-		)
 	}
 
 	return nil

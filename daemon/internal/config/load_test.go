@@ -17,14 +17,14 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 	}{
 		{
 			name:        "a duration",
-			text:        "[ifmgr.modules.health]\nmax_state_age = \"90s\"\n",
+			text:        "[daemon.modules.health]\nmax_state_age = \"90s\"\n",
 			wantAge:     90 * time.Second,
 			wantPresent: true,
 			wantFail:    false,
 		},
 		{
 			name:        "the setting is absent",
-			text:        "[ifmgr.modules.health]\nstate_file = \"/run/mwan-health.state\"\n",
+			text:        "[daemon.modules.health]\nstate_file = \"/run/mwan-health.state\"\n",
 			wantAge:     0,
 			wantPresent: false,
 			wantFail:    false,
@@ -38,14 +38,14 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 		},
 		{
 			name:        "a malformed duration",
-			text:        "[ifmgr.modules.health]\nmax_state_age = \"soon\"\n",
+			text:        "[daemon.modules.health]\nmax_state_age = \"soon\"\n",
 			wantAge:     0,
 			wantPresent: false,
 			wantFail:    true,
 		},
 		{
 			name:        "a zero duration",
-			text:        "[ifmgr.modules.health]\nmax_state_age = \"0s\"\n",
+			text:        "[daemon.modules.health]\nmax_state_age = \"0s\"\n",
 			wantAge:     0,
 			wantPresent: false,
 			wantFail:    true,
@@ -76,7 +76,7 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 					t.Fatalf("Load: %v", err)
 				}
 
-				if cfg.IfMgr.Modules.Health == nil {
+				if cfg.Daemon.Modules.Health == nil {
 					if tc.wantPresent {
 						t.Fatal("health section did not load")
 					}
@@ -84,7 +84,7 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 					return
 				}
 
-				gotAge, gotPresent, parseErr := cfg.IfMgr.Modules.Health.ParseMaxStateAge()
+				gotAge, gotPresent, parseErr := cfg.Daemon.Modules.Health.ParseMaxStateAge()
 				if parseErr != nil {
 					t.Fatalf("ParseMaxStateAge: %v", parseErr)
 				}

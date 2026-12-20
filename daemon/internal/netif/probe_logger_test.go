@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/logging"
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/logging"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestHTTPGetPreservesResponseAndDiagnostics(t *testing.T) {

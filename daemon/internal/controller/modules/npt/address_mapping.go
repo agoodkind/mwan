@@ -8,11 +8,11 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/gateway/interfaceintent"
-	"goodkind.io/mwan/gateway/internal/config"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/nptpolicy"
+	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 var errMappingAddressAuthority = errors.New("NPT address authority is unavailable")
@@ -133,7 +133,7 @@ func (m *Module) ensureMappingAddresses(
 	log *slog.Logger,
 	wan WAN,
 	mappings []resolvedAddressMapping,
-	desired map[ifmgr.NPTEdgeRecord]bool,
+	desired map[controller.NPTEdgeRecord]bool,
 ) error {
 	seen := make(map[netip.Addr]bool)
 
@@ -151,7 +151,7 @@ func (m *Module) ensureMappingAddresses(
 		record, err := m.Env.NPTAddresses.Ensure(
 			ctx,
 			log,
-			ifmgr.NPTEdgeRequest{
+			controller.NPTEdgeRequest{
 				ConnectionID: wan.ID,
 				Interface:    wan.Iface,
 				Prefix:       prefix,

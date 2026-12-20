@@ -1,5 +1,5 @@
 x-ci: &ci
-  working_dir: ${GITHUB_WORKSPACE:?Supply the CI workspace}/gateway
+  working_dir: ${GITHUB_WORKSPACE:?Supply the CI workspace}/daemon
   environment:
     GIT_CONFIG_VALUE_0: ${GITHUB_WORKSPACE}
     GITHUB_OUTPUT: /github/output

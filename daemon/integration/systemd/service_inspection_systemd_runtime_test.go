@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	systemddbus "github.com/coreos/go-systemd/v22/dbus"
-	"goodkind.io/mwan/gateway/installspec"
+	"goodkind.io/mwan/install"
 )
 
 func TestDebugSystemdPublicRuntime(t *testing.T) {

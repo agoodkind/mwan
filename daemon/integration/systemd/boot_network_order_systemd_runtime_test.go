@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/gateway/installspec"
-	"goodkind.io/mwan/gateway/internal/networkd"
+	"goodkind.io/mwan/install"
+	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
 func TestNetworkdOrderedDaemonStartup(t *testing.T) {

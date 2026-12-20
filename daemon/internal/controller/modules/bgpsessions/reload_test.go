@@ -15,12 +15,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/internal/bfd"
-	"goodkind.io/mwan/gateway/internal/bgp"
-	"goodkind.io/mwan/gateway/internal/ifmgr"
-	"goodkind.io/mwan/gateway/internal/netif"
-	"goodkind.io/mwan/gateway/internal/wanstate"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type wrongModuleConfig struct{}
@@ -47,7 +47,7 @@ func loopbackInterfaceName(t *testing.T) string {
 
 func testSession(connID, name, iface, peer string, metric uint32, timers *bfd.Timers) Session {
 	return Session{
-		WANRef: ifmgr.WANRef{ID: connectionid.ID(connID), Name: connID, Iface: iface},
+		WANRef: controller.WANRef{ID: connectionid.ID(connID), Name: connID, Iface: iface},
 		Config: bgp.SessionConfig{
 			Name:             name,
 			Families:         []bgp.Family{bgp.FamilyIPv6Unicast},
@@ -88,7 +88,7 @@ func TestReconfigureValidationErrors(t *testing.T) {
 		module.Wait()
 	})
 
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -102,20 +102,20 @@ func TestReconfigureValidationErrors(t *testing.T) {
 	}
 
 	err = module.Reconfigure(ctx, wrongModuleConfig{})
-	if !errors.Is(err, ifmgr.ErrReloadSettings) {
-		t.Fatalf("wrong config type returned %v, want %v", err, ifmgr.ErrReloadSettings)
+	if !errors.Is(err, controller.ErrReloadSettings) {
+		t.Fatalf("wrong config type returned %v, want %v", err, controller.ErrReloadSettings)
 	}
 
 	badStateFile := baseCfg
 	badStateFile.StateFile = filepath.Join(t.TempDir(), "other.json")
-	if err := module.Reconfigure(ctx, badStateFile); !errors.Is(err, ifmgr.ErrReloadSettings) {
-		t.Fatalf("changed state_file returned %v, want %v", err, ifmgr.ErrReloadSettings)
+	if err := module.Reconfigure(ctx, badStateFile); !errors.Is(err, controller.ErrReloadSettings) {
+		t.Fatalf("changed state_file returned %v, want %v", err, controller.ErrReloadSettings)
 	}
 
 	badDataplane := baseCfg
 	badDataplane.OVSDataplane = false
-	if err := module.Reconfigure(ctx, badDataplane); !errors.Is(err, ifmgr.ErrReloadSettings) {
-		t.Fatalf("changed OVSDataplane returned %v, want %v", err, ifmgr.ErrReloadSettings)
+	if err := module.Reconfigure(ctx, badDataplane); !errors.Is(err, controller.ErrReloadSettings) {
+		t.Fatalf("changed OVSDataplane returned %v, want %v", err, controller.ErrReloadSettings)
 	}
 
 	invalidTimers := &bfd.Timers{MinTxMillis: bfd.MaxIntervalMillis + 1}
@@ -157,7 +157,7 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 		module.Wait()
 	})
 
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -411,7 +411,7 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 		module.Wait()
 	})
 
-	if err := module.Init(ctx, &ifmgr.Env{Log: log, LiveState: store}); err != nil {
+	if err := module.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
 

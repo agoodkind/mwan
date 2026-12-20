@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/netif"
+	"goodkind.io/mwan/daemon/internal/netif"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
@@ -23,7 +23,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/gateway/internal/ifmgr"
+	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
@@ -109,8 +109,8 @@ func TestPinnedFlowRespectsFamilyEligibility(t *testing.T) {
 		Mode:     hashModeRandom,
 		AssignV4: balancer{Mark: 2},
 		Members: []Member{
-			{WANRef: ifmgr.WANRef{Name: "bad", Iface: "badwan"}, Mark: 1},
-			{WANRef: ifmgr.WANRef{Name: "good", Iface: "goodwan"}, Mark: 2},
+			{WANRef: controller.WANRef{Name: "bad", Iface: "badwan"}, Mark: 1},
+			{WANRef: controller.WANRef{Name: "good", Iface: "goodwan"}, Mark: 2},
 		},
 		EligibleV4: map[uint32]bool{2: true},
 	}

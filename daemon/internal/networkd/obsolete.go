@@ -1,8 +1,8 @@
 package networkd
 
 import (
-	"goodkind.io/mwan/gateway/connectionid"
-	"goodkind.io/mwan/gateway/interfaceintent"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
 // ObsoleteLinkFiles uses the complete render and pruning rules without changing the directory.

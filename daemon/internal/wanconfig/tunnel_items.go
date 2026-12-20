@@ -3,7 +3,7 @@ package wanconfig
 // WANCONFIG management readers see Linux tunnel intent as YANG path and
 // value pairs. A VXLAN VNI such as 42 becomes options[name='vni']/value.
 
-import "goodkind.io/mwan/gateway/interfaceintent"
+import "goodkind.io/mwan/daemon/interfaceintent"
 
 func tunnelItems(base string, tunnel *interfaceintent.Tunnel) []Item {
 	if tunnel == nil {

@@ -3,23 +3,24 @@ package config
 import (
 	"time"
 
-	"goodkind.io/mwan/gateway/internal/notify"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
-// NotifyConfig uses IfMgr.Alerts.RepeatEvery when Notify.RepeatEvery is
-// empty. NotifyConfig uses IfMgr.Alerts.PerModule when Notify.PerKind is
-// empty. Invalid durations do not trigger fallback.
+// NotifyConfig builds the notification cadence from [notify], falling back to
+// [daemon.alerts] only when the matching [notify] field is empty. Invalid
+// duration strings are ignored without triggering fallback.
 func (c *Config) NotifyConfig() notify.Config {
 	if c == nil {
 		return notify.Config{RepeatEvery: 0, PerKind: nil}
 	}
 
-	return NotifyCadence(c.Notify, c.IfMgr.Alerts)
+	return NotifyCadence(c.Notify, c.Daemon.Alerts)
 }
 
-// NotifyCadence uses fallback values only when the matching setting is empty.
-// Invalid durations do not trigger fallback.
-func NotifyCadence(section NotifySection, fallback IfMgrAlertsSection) notify.Config {
+// NotifyCadence parses repeat intervals from section and falls back to
+// fallback only when the matching setting in section is empty. Unparseable
+// durations are skipped rather than falling back.
+func NotifyCadence(section NotifySection, fallback DaemonAlertsSection) notify.Config {
 	var repeat time.Duration
 	if section.RepeatEvery != "" {
 		if duration, err := time.ParseDuration(section.RepeatEvery); err == nil {
