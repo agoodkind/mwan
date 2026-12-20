@@ -9,6 +9,9 @@
 // implementation it has. The module ships one platform and builds with cgo
 // on, and the go-makefile cgo hook provisions the pinned libraries where the
 // gates run, so the gates check these files fully.
+//
+// Gateway installation uses this interface to install YANG modules in
+// sysrepo.
 package yangpub
 
 import (
