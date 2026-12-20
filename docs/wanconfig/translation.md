@@ -1,5 +1,3 @@
-> Read the [repository context](../../README.md) before using copied commands or historical plans.
-
 # Four: translation becomes typed instances
 
 Each address family of each provider declares how its traffic is translated,

@@ -65,6 +65,21 @@ Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one 
 - During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is enabled (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
 - Because a separate BGP daemon does not run to send an explicit withdrawal after a sudden process crash or host freeze, internal peers rely on BFD for millisecond path-loss detection or on BGP Graceful Restart and hold timers to fail over promptly.
 
+## Configuration ownership
+
+`mwan-daemon` reads two configuration files. Each file owns a distinct set of sections so settings do not duplicate across formats.
+
+Configuration file ownership:
+
+| File | Owned settings |
+| --- | --- |
+| `/etc/mwan/network.json` | YANG-validated network tree: providers, routing numbers, translation prefixes, IPv4 source pins, health probes, link identity, delegation client identity, group-wide translation values, internal-link values, and probe timeouts. |
+| `/etc/mwan/config.toml` | Non-network runtime settings: alert mail, notify cadence, API server, internal peer settings, embedded BGP speaker, publish gate, controller settings, standalone policy rules, and credentials. |
+
+Do not store secrets in `/etc/mwan/network.json`. Delegation client identity is a public identifier.
+
+The daemon validates `/etc/mwan/network.json` against the embedded YANG schema modules at startup before programming kernel or switch state. Deployment tooling validates rendered bytes against the same schema modules before copying the file onto a host. A missing required value fails at load time instead of applying a default.
+
 ## gRPC boundary between daemon and CLI
 
 `mwan-cli` does not link Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).

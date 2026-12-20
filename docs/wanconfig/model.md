@@ -1,7 +1,7 @@
 # WANCONFIG model
 
 The gateway uses one interface list for provider, tunnel, internal, and
-management links. The [MWAN steering module](../../../gateway/yangpub/schema/goodkind-mwan-steering.yang)
+management links. The [MWAN steering module](../../daemon/yangpub/schema/goodkind-mwan-steering.yang)
 extends the IETF models with provider selection, interface ownership, link
 configuration, and operational state.
 
@@ -144,13 +144,45 @@ corresponding portion of the shorter prefix. An external delegation must
 have enough space for the required prefix. A path that requires NPTv6
 needs usable translation state before steering can select it for IPv6.
 
+## Read-only RESTCONF and sysrepo surface
+
+`libyang` validates the YANG models and network documents. `sysrepo` provides
+the datastore. `rousette` serves read-only RESTCONF JSON requests on the
+management interface only, and NETCONF is available from the same stack.
+
+Setting `[wanconfig] publish = true` enables two startup actions in
+`mwan-daemon`:
+
+- Configuration publish: after validating `/etc/mwan/network.json` and before
+  programming the dataplane, `mwan-daemon` replaces its owned subtrees in one
+  transaction using the typed in-memory configuration. Editing the file on disk
+  without restarting or reloading the daemon does not change the served tree.
+- Operational provider registration: `mwan-daemon` registers callbacks for its
+  owned operational subtrees and reads live snapshots maintained by its modules.
+  Callbacks finish within a bounded timeout without taking reconcile locks or
+  probing interfaces on demand.
+
+`mwan-daemon` registers a read-only change subscription for the modules it
+publishes so one operational read returns both configuration and live state.
+If the datastore is unreachable or rejects a publish, `mwan-daemon` logs the
+error and continues running without blocking startup.
+
+Operational state nodes exposed by the steering module:
+
+| Subtree or leaf | Source in `mwan-daemon` |
+| --- | --- |
+| Delegated prefix | Prefix tracking state under each member interface's `ipv6` container; omitted when a member does not hold a delegation. |
+| Health and probe results | Health module snapshot with verdict, per-family last result, consecutive failures, and last transition time. |
+| Active tier and carrier | Routing module's last reconciled decision. |
+| Translation realization | Local steering augmentation on each NAT instance indicating whether the last reconcile found its rules in the kernel. |
+| BGP session state | Short-lived cache refreshed outside the callback; reports an explicit stale marker when session state cannot refresh. |
+| Intended firewall ruleset | Text rendering of the last reconciled desired firewall ruleset. |
+
 ## Operational notifications
 
 The `health-transition` notification identifies the interface and gives
 the old and new combined health verdicts after the configured thresholds
 confirm a change. The `tier-change` notification gives the old and new
-published active tier.
-
-Libyang validates the models and network documents. The daemon publishes
-configuration and operational values through sysrepo. Rousette serves
-those values through the read-only RESTCONF interface.
+published active tier. The notifier uses a bounded queue with a five-second
+send timeout and drops notifications when the queue is full so reconcile passes
+do not block.

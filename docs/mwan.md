@@ -56,7 +56,7 @@ The model uses [RFC 8343 for interfaces](https://www.rfc-editor.org/rfc/rfc8343)
 [RFC 8344 for IP addresses](https://www.rfc-editor.org/rfc/rfc8344),
 [RFC 8349 for routing](https://www.rfc-editor.org/rfc/rfc8349), and
 [RFC 8512 for translation](https://www.rfc-editor.org/rfc/rfc8512).
-The [local steering model](superpowers/wanconfig/model.md) adds provider
+The [local steering model](wanconfig/model.md) adds provider
 settings. BGP peers and credentials still use TOML.
 
 ## Provider health and steering

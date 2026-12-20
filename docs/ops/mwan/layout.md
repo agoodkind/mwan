@@ -27,9 +27,8 @@ It selects Monkeybrains as a health fallback.
 - The `enmbrains0` interface connects to Monkeybrains. It receives a static
   public IPv4 address, a SLAAC IPv6 address, and a DHCPv6 delegated prefix.
   Network Prefix Translation maps the internal IPv6 range onto that prefix.
-  The prefix can change, so inspect its current value with `mwan pd enmbrains0`.
+  The prefix can change, so inspect its current value through the read-only
+  RESTCONF operational surface.
 
 The untagged `enatt0` interface connects to the AT&T optical network terminal
-and parents the tagged `enatt0.3242` interface. See the
-[ONT access and 802.1X procedure](ont.md) for terminal access and VLAN
-authentication diagnosis.
+and parents the tagged `enatt0.3242` interface.
