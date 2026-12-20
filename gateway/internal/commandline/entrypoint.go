@@ -20,6 +20,7 @@ import (
 	"goodkind.io/mwan/gateway/internal/commandline/healthcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/ifmgrcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/installcmd"
+	"goodkind.io/mwan/gateway/internal/commandline/linksetupcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/pdcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/selftestcmd"
 	"goodkind.io/mwan/gateway/internal/commandline/statuscmd"
@@ -162,6 +163,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 	root.AddCommand(
 		agentcmd.New(),
 		newIfMgrCommand(bootstrapWANFirewall),
+		linksetupcmd.New(runLinkSetup),
 		healthcmd.New(runHealthOptions),
 		pdcmd.New(runPDProbe),
 		debugcmd.New(
