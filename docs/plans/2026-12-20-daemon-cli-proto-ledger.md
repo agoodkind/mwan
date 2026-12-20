@@ -42,7 +42,7 @@
 - Recommend `make build` instead of `make build-check` in docs and root `Makefile` (`README.md`, `Makefile` updated in `e9223821`).
 - Keep the three currently running subagents active to completion; use `Gemini Helium (Medium)` for all subsequent bounded subagents (starting with Lint Slice 3).
 - Zero lint baseline files across all 5 modules, zero `//nolint` directives, zero synthetic reachability calls, zero no-op `Close` methods.
-- Hard Go doc comment rule on every new or edited Go comment across all 5 modules (context + role, inputs/returns/side effects, invariants/failure behavior, never restate signature, never gesture vaguely).
+- Hard Go doc comment rule on every new or edited Go comment across all 5 modules (context + role, inputs/returns/side effects, invariants/failure behavior, never restate signature, never gesture vaguely, avoid Go code snippets in comments and show concrete real-life operational examples instead).
 
 ## Active Subagents (in flight at compaction checkpoint)
 
