@@ -1,4 +1,4 @@
-//go:build linux && (firewall || protocol || systemd)
+//go:build firewall || protocol || systemd || netns
 
 package testenv
 
@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
 
 	"golang.org/x/sys/unix"
 )

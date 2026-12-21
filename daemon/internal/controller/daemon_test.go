@@ -17,6 +17,7 @@ import (
 	internalclock "goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -862,4 +863,72 @@ func TestAlertManagerNotifyTransitionAndRepeat(t *testing.T) {
 	if am.Active("kind", "key") {
 		t.Fatal("should not be active after Resolve")
 	}
+}
+
+func TestBaseModuleStoresSharedModuleState(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	env := &Env{
+		Sysctl: nil,
+		Log:    log,
+		Alerts: nil,
+	}
+	base := NewBaseModule("test_module")
+	base.InitBase(env, "module", "test_module")
+
+	if got := base.Name(); got != "test_module" {
+		t.Fatalf("Name() = %q, want %q", got, "test_module")
+	}
+
+	if got := base.Env; got != env {
+		t.Fatalf("Env = %p, want %p", got, env)
+	}
+
+	if got := base.Log; got == nil {
+		t.Fatal("Log is nil after InitBase")
+	}
+
+	base.Lock()
+	base.Unlock()
+}
+
+func TestBaseModuleDefaultLifecycleHooksAreNoOps(t *testing.T) {
+	t.Parallel()
+
+	base := NewBaseModule("test_module")
+	if err := base.OnKernelEvent(
+		context.Background(),
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		netif.Event{},
+	); err != nil {
+		t.Fatalf("OnKernelEvent returned error: %v", err)
+	}
+
+	base.EvaluateAlerts(
+		context.Background(),
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		time.Now(),
+	)
+}
+
+// AlertConfig is the test-only entry point for constructing an AlertManager
+// with a repeat cadence.
+type AlertConfig struct {
+	RepeatEvery time.Duration
+}
+
+// NewAlertManager builds an AlertManager wired to notify.FromConfig for
+// package-local tests.
+func NewAlertManager(log *slog.Logger, cfg AlertConfig) *AlertManager {
+	if log == nil {
+		log = slog.Default()
+	}
+
+	notifyCfg := notify.Config{RepeatEvery: 0, PerKind: nil}
+	if cfg.RepeatEvery > 0 {
+		notifyCfg.RepeatEvery = cfg.RepeatEvery
+	}
+
+	return WrapNotifier(notify.FromConfig(notify.EmailConfig{}, notifyCfg, log, "mwan-daemon"))
 }

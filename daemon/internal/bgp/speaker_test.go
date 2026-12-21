@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/apiutil"
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
+
+	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 // fakeBGPServer captures calls into the bgpServerAPI surface. Tests
@@ -630,5 +634,300 @@ func TestStopOmitsAllowGracefulRestartWhenDisabled(t *testing.T) {
 
 	if fake.stopReq.AllowGracefulRestart {
 		t.Error("StopBgpRequest.AllowGracefulRestart = true; want false when GR disabled")
+	}
+}
+
+func TestProviderBFDLinkLocalScope(t *testing.T) {
+	var session Session
+	session.cfg.Interface = "wan0"
+	session.cfg.LocalAddress = netip.MustParseAddr("fe80::1")
+	session.cfg.PeerAddress = netip.MustParseAddr("fe80::2")
+	session.peerKey = session.cfg.PeerAddress.String()
+	check := func(local, remote string) {
+		t.Helper()
+		peer, err := session.peer()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if peer.Transport.LocalAddress != local || peer.Conf.NeighborAddress != remote {
+			t.Fatalf(
+				"got local %s and remote %s, want %s and %s",
+				peer.Transport.LocalAddress,
+				peer.Conf.NeighborAddress,
+				local,
+				remote,
+			)
+		}
+	}
+
+	check("fe80::1", "fe80::2")
+	session.cfg.BFD = new(bgpsession.BFD)
+	check("fe80::1%wan0", "fe80::2%wan0")
+	session.cfg.LocalAddress = netip.Addr{}
+	session.cfg.PeerAddress = netip.MustParseAddr("2001:db8::2")
+	check("", "2001:db8::2")
+}
+
+func TestProviderBFDParameters(t *testing.T) {
+	var session Session
+	session.cfg.Interface = "wan0"
+	session.cfg.Families = []Family{FamilyIPv6Unicast}
+	plain, err := session.peer()
+	if err != nil || plain.Bfd != nil {
+		t.Fatalf("peer without BFD: %v, %v", plain, err)
+	}
+
+	session.cfg.BFD = &bgpsession.BFD{MinTxMillis: 100, MinRxMillis: 300, Multiplier: 5}
+
+	for _, test := range []struct {
+		ttl      uint8
+		port     uint32
+		multihop bool
+	}{
+		{0, 3784, false},
+		{1, 3784, false},
+		{4, 4784, true},
+	} {
+		session.cfg.MultihopTTL = test.ttl
+		peer, err := session.peer()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		bfd := peer.Bfd
+		if bfd == nil || !bfd.Enabled || bfd.Port != test.port || bfd.Multihop != test.multihop ||
+			bfd.DesiredMinimumTxInterval != 100000 || bfd.RequiredMinimumReceive != 300000 ||
+			bfd.DetectionMultiplier != 5 || peer.Transport.BindInterface != "wan0" {
+			t.Fatalf("TTL %d produced peer %v", test.ttl, peer)
+		}
+	}
+}
+
+type recordingBGPServer struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (r *recordingBGPServer) record(event string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+}
+
+func (r *recordingBGPServer) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Clone(r.events)
+}
+
+func (*recordingBGPServer) Serve() {}
+
+func (r *recordingBGPServer) StartBgp(_ context.Context, _ *apipb.StartBgpRequest) error {
+	r.record("StartBgp")
+
+	return nil
+}
+
+func (r *recordingBGPServer) StopBgp(_ context.Context, _ *apipb.StopBgpRequest) error {
+	r.record("StopBgp")
+
+	return nil
+}
+
+func (r *recordingBGPServer) AddPeer(_ context.Context, req *apipb.AddPeerRequest) error {
+	family := "ipv4"
+
+	for _, afi := range req.GetPeer().GetAfiSafis() {
+		if afi.GetConfig().GetFamily().GetAfi() == apipb.Family_AFI_IP6 {
+			family = "ipv6"
+		}
+	}
+
+	r.record("AddPeer:" + family)
+
+	return nil
+}
+
+func (r *recordingBGPServer) AddPeerGroup(_ context.Context, _ *apipb.AddPeerGroupRequest) error {
+	r.record("AddPeerGroup")
+
+	return nil
+}
+
+func (r *recordingBGPServer) AddDynamicNeighbor(
+	_ context.Context,
+	_ *apipb.AddDynamicNeighborRequest,
+) error {
+	r.record("AddDynamicNeighbor")
+
+	return nil
+}
+
+func (r *recordingBGPServer) WatchEvent(
+	_ context.Context,
+	_ server.WatchEventMessageCallbacks,
+	_ ...server.WatchOption,
+) error {
+	r.record("WatchEvent")
+
+	return nil
+}
+
+func (r *recordingBGPServer) ListPeer(
+	_ context.Context,
+	_ *apipb.ListPeerRequest,
+	_ func(*apipb.Peer),
+) error {
+	r.record("ListPeer")
+
+	return nil
+}
+
+func (r *recordingBGPServer) AddPath(
+	req apiutil.AddPathRequest,
+) ([]apiutil.AddPathResponse, error) {
+	for _, path := range req.Paths {
+		if path.Family == bgppkt.RF_IPv6_UC {
+			r.record("AddPath:ipv6")
+		} else {
+			r.record("AddPath:ipv4")
+		}
+	}
+
+	return nil, nil
+}
+
+func (r *recordingBGPServer) DeletePath(req apiutil.DeletePathRequest) error {
+	for _, path := range req.Paths {
+		if path.Family == bgppkt.RF_IPv6_UC {
+			r.record("DeletePath:ipv6")
+		} else {
+			r.record("DeletePath:ipv4")
+		}
+	}
+
+	return nil
+}
+
+func (*recordingBGPServer) ListPath(
+	_ apiutil.ListPathRequest,
+	_ func(bgppkt.NLRI, []*apiutil.Path),
+) error {
+	return nil
+}
+
+func newRecordingSpeaker(cfg Config, rec *recordingBGPServer) *Speaker {
+	speaker := New(cfg, discardLogger())
+	speaker.newServer = func(_ *slog.Logger) bgpServerAPI { return rec }
+
+	return speaker
+}
+
+func readinessTestConfig() Config {
+	cfg := baseGRConfig(true)
+	cfg.RequireReady = true
+	cfg.NextHopV6 = "fd00::1"
+	cfg.DynamicNeighborPrefixes = []netip.Prefix{netip.MustParsePrefix("fd00::/64")}
+
+	return cfg
+}
+
+func TestRequireReadyDelaysPeeringWhileUndetermined(t *testing.T) {
+	rec := &recordingBGPServer{}
+	speaker := newRecordingSpeaker(readinessTestConfig(), rec)
+	ctx := context.Background()
+	undetermined := forwarding.StatusUnknown
+
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := speaker.ReconcileForwarding(ctx, undetermined, undetermined); err != nil {
+		t.Fatalf("ReconcileForwarding unknown: %v", err)
+	}
+
+	if events := rec.snapshot(); len(events) != 0 {
+		t.Fatalf("events while undetermined = %v, want empty", events)
+	}
+
+	status := speaker.Status(ctx)
+	if status.Announcing || status.AnnouncingV4 || status.AnnouncingV6 || len(status.Peers) != 0 {
+		t.Fatalf("Status while undetermined = %+v", status)
+	}
+
+	if err := speaker.Stop(ctx); err != nil {
+		t.Fatalf("Stop before peering: %v", err)
+	}
+
+	if events := rec.snapshot(); len(events) != 0 {
+		t.Fatalf("events after Stop before StartBgp = %v, want empty", events)
+	}
+}
+
+func TestRequireReadyPopulatesRIBBeforeAddingPeers(t *testing.T) {
+	rec := &recordingBGPServer{}
+	speaker := newRecordingSpeaker(readinessTestConfig(), rec)
+	ctx := context.Background()
+	ready := forwarding.StatusUp
+	undetermined := forwarding.StatusUnknown
+
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := speaker.ReconcileForwarding(ctx, ready, undetermined); err != nil {
+		t.Fatalf("ReconcileForwarding IPv4 up: %v", err)
+	}
+
+	wantV4 := []string{"StartBgp", "WatchEvent", "AddPath:ipv4", "AddPeer:ipv4"}
+	if got := rec.snapshot(); !slices.Equal(got, wantV4) {
+		t.Fatalf("events after IPv4 up = %v, want %v", got, wantV4)
+	}
+
+	if err := speaker.ReconcileForwarding(ctx, ready, ready); err != nil {
+		t.Fatalf("ReconcileForwarding IPv6 up: %v", err)
+	}
+
+	wantBoth := []string{
+		"StartBgp",
+		"WatchEvent",
+		"AddPath:ipv4",
+		"AddPeer:ipv4",
+		"AddPath:ipv6",
+		"AddPeer:ipv6",
+		"AddPeerGroup",
+		"AddDynamicNeighbor",
+	}
+	if got := rec.snapshot(); !slices.Equal(got, wantBoth) {
+		t.Fatalf("events after both ready = %v, want %v", got, wantBoth)
+	}
+}
+
+func TestRequireReadyActivatesPeerWithEmptyRIBWhenNotReady(t *testing.T) {
+	rec := &recordingBGPServer{}
+	speaker := newRecordingSpeaker(readinessTestConfig(), rec)
+	ctx := context.Background()
+	notReady := forwarding.StatusDown
+
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := speaker.ReconcileForwarding(ctx, notReady, notReady); err != nil {
+		t.Fatalf("ReconcileForwarding down: %v", err)
+	}
+
+	want := []string{
+		"StartBgp",
+		"WatchEvent",
+		"AddPeer:ipv4",
+		"AddPeer:ipv6",
+		"AddPeerGroup",
+		"AddDynamicNeighbor",
+	}
+	if got := rec.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("events after not ready = %v, want %v", got, want)
 	}
 }

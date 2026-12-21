@@ -1,12 +1,5 @@
 package ovs
 
-// Live port rollback tests verify that an already-active bridge keeps its
-// applied OpenFlow rules and continues rule-only updates while a rejected port
-// edit backs off up to PortRetryMaxMillis. For example, when an operator sets
-// an unsupported option on port p0, mwan restores p0 to its prior OVSDB state,
-// updates group buckets on health and DHCP lease changes during the retry
-// delay, and retries p0 immediately on SIGHUP.
-
 import (
 	"context"
 	"errors"
@@ -21,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"antrea.io/libOpenflow/openflow15"
+
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -805,4 +801,127 @@ func TestSetupCancelsStartupContextBeforeOpenFlowInstall(t *testing.T) {
 	if db.closeCount() != 0 {
 		t.Fatalf("OVSDB client closed %d times during install, want 0", db.closeCount())
 	}
+}
+
+func TestGroupChangesPlan(t *testing.T) {
+	current := make(map[uint32]installedGroup)
+
+	for _, id := range []uint32{2, 3, 9, 4} {
+		desc := openflow15.NewGroupDesc()
+		desc.GroupId = groupNamespace | id
+		desc.Type = openflow15.GT_ALL
+		data, err := desc.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		key, err := groupDescriptionKey(data, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		current[desc.GroupId] = installedGroup{key: key}
+	}
+
+	create := openflow15.NewGroupMod()
+	create.GroupId = groupNamespace | 1
+	create.Type = openflow15.GT_ALL
+	modify := openflow15.NewGroupMod()
+	modify.GroupId = groupNamespace | 2
+	modify.Type = openflow15.GT_SELECT
+	retain := openflow15.NewGroupMod()
+	retain.GroupId = groupNamespace | 3
+	retain.Type = openflow15.GT_ALL
+	desired := []*openflow15.GroupMod{create, modify, retain}
+
+	for _, group := range desired {
+		group.Command = openflow15.OFPGC_DELETE
+	}
+
+	changed, err := groupChanges(current, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type change struct {
+		id      uint32
+		command uint16
+	}
+
+	var actual []change
+
+	for _, group := range changed {
+		actual = append(actual, change{group.GroupId, group.Command})
+	}
+
+	want := []change{
+		{groupNamespace | 1, openflow15.OFPGC_ADD},
+		{groupNamespace | 2, openflow15.OFPGC_MODIFY},
+		{groupNamespace | 4, openflow15.OFPGC_DELETE},
+		{groupNamespace | 9, openflow15.OFPGC_DELETE},
+	}
+	if !slices.Equal(actual, want) {
+		t.Fatalf("group changes = %+v, want %+v", actual, want)
+	}
+
+	for _, group := range desired {
+		if group.Command != openflow15.OFPGC_DELETE {
+			t.Errorf("groupChanges modified the desired command for group %d", group.GroupId)
+		}
+	}
+}
+
+func TestDelegatedMappingUsesCurrentAssignment(t *testing.T) {
+	const connection = "isp-b"
+	internal := netip.MustParsePrefix("fd01:203:405::/56")
+	expected := netip.MustParsePrefix("2001:db8:1234::/60")
+	cfg := ovsconfig.OpenFlowConfig{
+		Mappings: map[string]config.NPTv6Translation{
+			connection: {
+				InternalPrefix: internal,
+				ExternalSource: config.PrefixDelegated,
+				ExpectedPrefix: expected,
+			},
+		},
+	}
+	if !hasLeaseValues(&cfg) {
+		t.Fatal("reconciliation would skip the WAN lease snapshot")
+	}
+
+	now := time.Unix(100, 0)
+	expires := now.Add(time.Hour)
+	var state wanstate.ConnectionState
+	assignment := interfaceintent.Assignment{
+		Kind:       interfaceintent.AssignmentDHCPv6IAPD,
+		Value:      netip.MustParsePrefix("2001:db8:4567::/48"),
+		Valid:      true,
+		ValidUntil: &expires,
+	}
+	state.IPv6.Assignments = []interfaceintent.Assignment{assignment}
+	values := leaseValues{
+		connections: map[string]wanstate.ConnectionState{connection: state},
+		now:         now,
+	}
+	check := func(want netip.Prefix) {
+		t.Helper()
+		resolved, err := values.openFlow(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, found := resolved.Mappings[connection]
+		if !found || got.InternalPrefix != internal || got.ExternalPrefix != want {
+			t.Fatalf("resolved mapping = %+v, want %s to %s", got, internal, want)
+		}
+
+		if cfg.Mappings[connection].ExternalPrefix.IsValid() {
+			t.Fatal("lease resolution modified the configured mapping")
+		}
+	}
+	check(netip.MustParsePrefix("2001:db8:4567::/60"))
+	values.now = expires
+	check(netip.Prefix{})
+	values.now = now
+	state.IPv6.Assignments[0].Value = netip.MustParsePrefix("2001:db8:9876::/64")
+	check(netip.Prefix{})
 }

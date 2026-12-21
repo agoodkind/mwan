@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
 	"goodkind.io/mwan/daemon/internal/config"
 )
 
@@ -821,6 +823,98 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 					t.Fatalf("items = %v, want none", items)
 				}
 			},
+		)
+	}
+}
+
+func TestConfigItemsBGPBFD(t *testing.T) {
+	member := testMember("transit", "wan0")
+	member.BGPSessions = []config.BGPSession{
+		{Session: bgpsession.Config{Name: "plain"}},
+		{Session: bgpsession.Config{Name: "upstream", BFD: &bgpsession.BFD{MinRxMillis: 300}}},
+	}
+	items, err := ConfigItems(testGateway(member))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []Item
+
+	for _, item := range items {
+		if strings.Contains(item.Path, "/bfd") {
+			got = append(got, item)
+		}
+	}
+
+	const base = "/ietf-interfaces:interfaces/interface[name='wan0']/goodkind-mwan-steering:wan/bgp-session[name='upstream']/bfd"
+	want := []Item{{Path: base}, {Path: base + "/min-rx-millis", Value: "300"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("BFD items = %+v, want %+v", got, want)
+	}
+}
+
+const (
+	baselineManagementInterface = "enmgmt0"
+	invalidBaselineKeyInterface = "enmgmt0/bad"
+	baselineAllowedSource       = "192.0.2.0/24"
+	baselineServiceProtocol     = "tcp"
+	baselineServicePort         = uint16(22)
+	firewallGroupPath           = steeringGroupPath + "/firewall"
+)
+
+func TestConfigItems_HostBaselineFirewall(t *testing.T) {
+	t.Parallel()
+
+	gateway := testGateway(testMember("att", "enatt0"))
+	gateway.Connections = append(gateway.Connections, testConnection(baselineManagementInterface))
+	gateway.Firewall = firewall.Config{
+		Enabled: true,
+		HostBaseline: &firewall.BaselineConfig{
+			ManagementInterface: baselineManagementInterface,
+			ManagementServices: []firewall.Service{
+				{
+					Protocol: baselineServiceProtocol,
+					Port:     baselineServicePort,
+					Sources:  []netip.Prefix{netip.MustParsePrefix(baselineAllowedSource)},
+				},
+			},
+		},
+	}
+
+	items, err := ConfigItems(gateway)
+	if err != nil {
+		t.Fatalf("ConfigItems rejected valid HostBaseline: %v", err)
+	}
+
+	var got []Item
+
+	for _, item := range items {
+		if strings.HasPrefix(item.Path, firewallGroupPath+"/") {
+			got = append(got, item)
+		}
+	}
+
+	const servicePath = firewallGroupPath + "/management-service[protocol='tcp'][port='22']"
+	want := []Item{
+		{Path: firewallGroupPath + "/management-interface", Value: baselineManagementInterface},
+		{Path: servicePath, Value: ""},
+		{Path: servicePath + "/allowed-source", Value: baselineAllowedSource},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("firewall items differ\n got: %v\nwant: %v", got, want)
+	}
+
+	rejected := gateway
+	rejected.Firewall.HostBaseline = &firewall.BaselineConfig{
+		ManagementInterface: invalidBaselineKeyInterface,
+		ManagementServices: []firewall.Service{
+			{Protocol: baselineServiceProtocol, Port: baselineServicePort},
+		},
+	}
+	if _, err := ConfigItems(rejected); !errors.Is(err, ErrInvalidGateway) {
+		t.Fatalf(
+			"ConfigItems invalid baseline management key error = %v, want ErrInvalidGateway",
+			err,
 		)
 	}
 }

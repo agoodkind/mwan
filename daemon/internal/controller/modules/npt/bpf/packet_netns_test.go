@@ -1,4 +1,4 @@
-//go:build linux && netns
+//go:build netns
 
 package bpf
 
@@ -13,10 +13,10 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
-
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 

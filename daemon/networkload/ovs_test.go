@@ -1,11 +1,5 @@
 package networkload_test
 
-// LoadOVS reads bridge and port settings, then validates how OpenFlow
-// entries refer to WAN connections. Cases vary one setting at a time,
-// including health conditions and the source of an IPv6 translation prefix.
-// A fixed prefix supplies the external mapping at load time. A delegated
-// prefix supplies an expectation for later lease processing.
-
 import (
 	"os"
 	"reflect"
@@ -839,6 +833,99 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 					schema,
 				); err == nil || !strings.Contains(err.Error(), test.schemaWant) {
 					t.Fatalf("LoadOVS error = %v, want %q", err, test.schemaWant)
+				}
+			},
+		)
+	}
+}
+
+func TestOVSLinkMTUOperand(t *testing.T) {
+	const reference = "${link-mtu:mwan-of-a}->reg0[1]"
+	base := readFile(t, "testdata/ovs-openflow.json")
+	base = replaceOnce(
+		t,
+		base,
+		`"name": "set_field", "argument": "203.0.113.45->ip_src"`,
+		`"name": "check_pkt_larger", "argument": "`+reference+`"`,
+	)
+
+	for _, test := range []struct {
+		name, mtu, operand, want, rejection string
+	}{
+		{"tunnel", "1450", reference, "1464->reg0[1]", ""},
+		{"larger link", "1550", reference, "1564->reg0[1]", ""},
+		{"literal bytes", "", "1500->reg0[1]", "1500->reg0[1]", ""},
+		{"missing MTU", "", reference, "", "set link/mtu"},
+		{"missing interface", "1450", "${link-mtu:bad}->reg0[1]", "", "unknown interface"},
+		{"frame too large", "65522", reference, "", "check_pkt_larger limit"},
+		{"missing destination", "1450", "${link-mtu:mwan-of-a}", "", "field[bit]"},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				document := replaceOnce(t, base, reference, test.operand)
+				if test.mtu != "" {
+					document = replaceOnce(
+						t,
+						document,
+						`"name": "mwan-of-a", "type": "iana-if-type:other"`,
+						`"name": "mwan-of-a", "type": "iana-if-type:other",`+
+							`"goodkind-mwan-steering:link":{"mtu":`+test.mtu+`}`,
+					)
+				}
+
+				settings, err := networkload.LoadOVS(
+					writeDocument(t, document),
+					"../yangpub/schema",
+				)
+				if test.rejection != "" {
+					if err == nil || !strings.Contains(err.Error(), test.rejection) {
+						t.Fatalf("LoadOVS error = %v, want %q", err, test.rejection)
+					}
+
+					return
+				}
+
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got := settings.OpenFlow.Flows[0].Actions[0].Argument; got != test.want {
+					t.Fatalf("check_pkt_larger argument = %q, want %q", got, test.want)
+				}
+			},
+		)
+	}
+}
+
+func TestLoadOVSRejectsUnknownRuleFields(t *testing.T) {
+	base := readFile(t, "testdata/ovs-health.json")
+
+	for _, test := range []struct {
+		name, entry, field string
+	}{
+		{"flow raw match", `"name": "send-to-uplink",`, `"raw-match": ["gAAKAggA"],`},
+		{
+			"flow raw instruction",
+			`"name": "send-to-uplink",`,
+			`"raw-instruction": ["AAEACAEAAAA="],`,
+		},
+		{"flow input", `"name": "send-to-uplink",`, `"in-port": "wan0",`},
+		{"flow protocol", `"name": "send-to-uplink",`, `"ether-type": 2048,`},
+		{"flow output", `"name": "send-to-uplink",`, `"output": ["wan0"],`},
+		{"flow group", `"name": "send-to-uplink",`, `"group-id": 1,`},
+		{"group property", `"type": "select",`, `"raw-property": ["AAAAAAA="],`},
+		{"bucket action", `"id": 7,`, `"raw-action": ["AAAAAAA="],`},
+		{"bucket property", `"id": 7,`, `"raw-property": ["AAAAAAA="],`},
+		{"bucket output", `"id": 7,`, `"output": "wan0",`},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				document := replaceOnce(t, base, test.entry, test.entry+test.field)
+				_, err := networkload.LoadOVS(writeDocument(t, document), "../yangpub/schema")
+				if err == nil || !strings.Contains(err.Error(), "not found") {
+					t.Fatalf("LoadOVS did not reject an unsupported rule field: %v", err)
 				}
 			},
 		)

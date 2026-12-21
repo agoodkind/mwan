@@ -1,10 +1,6 @@
-//go:build linux && cgo && netns
+//go:build cgo && netns
 
 package ovs
-
-// The installer reconciles a disposable OVS bridge through its management
-// socket. A packet increments a rule counter before a bucket update. A second
-// bridge checks that NPTv6 avoids tables occupied or referenced by foreign flows.
 
 import (
 	"context"
@@ -24,6 +20,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/ovstest"
