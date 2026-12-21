@@ -10,8 +10,8 @@ import (
 	"net/netip"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 )
 
 const kernelDefaultIPv6Metric = 1024
@@ -24,8 +24,8 @@ func ipv6MainMetric(metric uint32) int {
 	return int(metric)
 }
 
-func configuredIPv6Routes(connections []interfaceintent.Connection) []bgpsessions.ConfiguredRoute {
-	var routes []bgpsessions.ConfiguredRoute
+func configuredIPv6Routes(connections []interfaceintent.Connection) []ebgp.ConfiguredRoute {
+	var routes []ebgp.ConfiguredRoute
 
 	for _, connection := range connections {
 		if connection.IPv6 == nil {
@@ -46,7 +46,7 @@ func configuredIPv6Routes(connections []interfaceintent.Connection) []bgpsession
 
 			routes = append(
 				routes,
-				bgpsessions.ConfiguredRoute{
+				ebgp.ConfiguredRoute{
 					Interface: connection.Name,
 					Dest:      netip.PrefixFrom(netip.IPv6Unspecified(), 0).String(),
 					Via:       via,
@@ -63,7 +63,7 @@ func configuredIPv6Routes(connections []interfaceintent.Connection) []bgpsession
 
 			routes = append(
 				routes,
-				bgpsessions.ConfiguredRoute{
+				ebgp.ConfiguredRoute{
 					Interface: connection.Name,
 					Dest:      route.Destination.Masked().String(),
 					Via:       via,
@@ -81,8 +81,8 @@ func buildBGPSessionsConfig(
 	section *config.DaemonBGPSessionsSection,
 	connections []interfaceintent.Connection,
 	ovsDataplane bool,
-) bgpsessions.Config {
-	cfg := bgpsessions.Config{
+) ebgp.Config {
+	cfg := ebgp.Config{
 		OVSDataplane:     ovsDataplane,
 		Sessions:         nil,
 		StateFile:        "",
@@ -99,7 +99,7 @@ func buildBGPSessionsConfig(
 
 	for _, wan := range shared.WANs {
 		for _, configured := range wan.BGPSessions {
-			session := bgpsessions.Session{
+			session := ebgp.Session{
 				WANRef:        wan.WANRef,
 				Config:        configured.Session,
 				BackupFor:     configured.BackupFor,

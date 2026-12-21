@@ -2,6 +2,7 @@ package controller
 
 import (
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -66,7 +67,7 @@ func (c *Controller) publishFamilyReadiness(
 	snapshot wanstate.Snapshot,
 	evaluation routingEvaluation,
 	failed forwarding.State,
-	apply *openFlowApply,
+	apply *dataplane.OpenFlowApply,
 ) forwarding.State {
 	var aggregate forwarding.State
 
@@ -130,7 +131,7 @@ func (c *Controller) publishProviderReadiness(
 	connection interfaceintent.Connection,
 	snapshot wanstate.Snapshot,
 	evaluation routingEvaluation,
-	apply *openFlowApply,
+	apply *dataplane.OpenFlowApply,
 	internal forwarding.State,
 	failed forwarding.State,
 ) forwarding.State {
@@ -139,15 +140,15 @@ func (c *Controller) publishProviderReadiness(
 	routing, published := snapshot.Routing[connID]
 	health, configured := snapshot.Health[connID]
 	probeV4, probeV6 := memberProbeStates(health, configured)
-	dataplane := routingResult(evaluation.forMember(published))
+	dataplaneResult := routingResult(evaluation.forMember(published))
 	ready := forwarding.State{IPv4: routing.V4Ready, IPv6: routing.V6Ready}
 	if apply != nil {
-		dataplane = flagResult("openflow", "OpenFlow update not confirmed", apply.success)
-		prior, known := apply.health[connID]
+		dataplaneResult = flagResult("openflow", "OpenFlow update not confirmed", apply.Success)
+		prior, known := apply.Health[connID]
 		appliedV4, appliedV6 := memberProbeStates(prior, known)
 		probeV4 = appliedProbeState(probeV4, appliedV4)
 		probeV6 = appliedProbeState(probeV6, appliedV6)
-		ready = forwarding.State{IPv4: apply.success, IPv6: apply.success}
+		ready = forwarding.State{IPv4: apply.Success, IPv6: apply.Success}
 		routing.V4Dependencies = nil
 		routing.V6Dependencies = nil
 	}
@@ -156,12 +157,12 @@ func (c *Controller) publishProviderReadiness(
 	ready.IPv6 = ready.IPv6 && probeV6.permitsForwarding()
 	state := snapshot.Connections[connID]
 	publish := func(family familyEvaluation) bool {
-		familyReady := family.ready(dataplane)
+		familyReady := family.ready(dataplaneResult)
 		c.cfg.LiveState.SetFamilyReadiness(
 			connID,
 			family.name,
 			readinessVerdict(familyReady),
-			pathVerdict(familyReady, family.dependencies(dataplane)),
+			pathVerdict(familyReady, family.dependencies(dataplaneResult)),
 		)
 
 		return familyReady

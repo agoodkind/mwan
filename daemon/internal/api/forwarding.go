@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/ovsreport"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -11,7 +11,7 @@ import (
 
 // BGPController isolates Server from the concrete GoBGP speaker for testing.
 type BGPController interface {
-	Status(ctx context.Context) bgp.Status
+	Status(ctx context.Context) ibgp.Status
 	IsEstablished(ctx context.Context) bool
 	AnnounceDefault() error
 	WithdrawDefault() error

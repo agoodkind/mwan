@@ -5,17 +5,16 @@ import (
 	"log/slog"
 	"net/netip"
 
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/bgpsession"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 )
 
 // All BGP sessions share the router ID from [bgp].
 func withSessionRouterID(
-	settings bgpsessions.Config,
+	settings ebgp.Config,
 	routerIDText string,
 	logger *slog.Logger,
-) (bgpsessions.Config, error) {
+) (ebgp.Config, error) {
 	if len(settings.Sessions) == 0 {
 		return settings, nil
 	}
@@ -35,7 +34,7 @@ func withSessionRouterID(
 		)
 	}
 
-	sessions := make([]bgpsessions.Session, 0, len(settings.Sessions))
+	sessions := make([]ebgp.Session, 0, len(settings.Sessions))
 	for _, session := range settings.Sessions {
 		session.Config.RouterID = routerID
 		sessions = append(sessions, session)
@@ -44,12 +43,4 @@ func withSessionRouterID(
 	settings.Sessions = sessions
 
 	return settings, nil
-}
-
-func bgpSessionsFromConfig(cfg *config.Config, name string) []config.BGPSession {
-	if cfg == nil {
-		return nil
-	}
-
-	return cfg.Daemon.WAN[name].BGPSessions
 }

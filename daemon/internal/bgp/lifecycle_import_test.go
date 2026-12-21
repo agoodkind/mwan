@@ -15,8 +15,8 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -381,10 +381,10 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 		{Prefix: prefix, Mode: bgp.ExportAlways, NextHop: netip.MustParseAddr("2001:db8:ffff::2")},
 	}
 
-	module, err := bgpsessions.New(bgpsessions.Config{
+	module, err := ebgp.New(ebgp.Config{
 		OVSDataplane: true,
 		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
-		Sessions: []bgpsessions.Session{
+		Sessions: []ebgp.Session{
 			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "lo"}, Config: session},
 		},
 	})

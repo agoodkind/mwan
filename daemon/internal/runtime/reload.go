@@ -1,0 +1,336 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
+	"goodkind.io/mwan/daemon/internal/boot"
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
+	"goodkind.io/mwan/daemon/internal/dataplane"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkload"
+)
+
+const defaultDaemonReconcileInterval = 60 * time.Second
+
+var (
+	errWANFirewallPolicyAbsent = errors.New("WAN firewall policy is absent")
+	errDataplaneRestart        = errors.New("a dataplane change requires a restart of mwan-daemon")
+	errOVSNotConfigured        = errors.New("set dataplane to ovs")
+	errReconcileInterval       = errors.New("daemon.reconcile_interval must be positive")
+)
+
+type publishReload func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection)
+
+func newDocumentReloader(
+	store *networkload.Store,
+	baseConfig config.Config,
+	role string,
+	flags RunOptions,
+	activeDataplane dataplane.Dataplane,
+	startDHCPv4 addresses.DHCPv4Starter,
+	logger *slog.Logger,
+	ctrl *controller.Controller,
+) func(context.Context, publishReload) error {
+	return func(
+		ctx context.Context,
+		publish publishReload,
+	) error {
+		if store == nil {
+			return nil
+		}
+
+		previous := store.Current()
+		if _, err := store.Reload(); err != nil {
+			logger.WarnContext(ctx, "document reload failed", "err", err)
+
+			return fmt.Errorf("reload network document: %w", err)
+		}
+
+		loaded := store.Current()
+		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, startDHCPv4)
+		if err != nil {
+			store.Restore(previous)
+
+			return err
+		}
+
+		nextDataplane := selectDataplane(loaded, store)
+		if nextDataplane.backend.Name() != activeDataplane.Name() {
+			store.Restore(previous)
+
+			return errDataplaneRestart
+		}
+
+		settings.Dataplane = activeDataplane
+
+		var rejected []networkjson.Rejection
+		err = ctrl.Reconfigure(
+			ctx,
+			settings,
+			func() error {
+				var applyErr error
+				rejected, applyErr = boot.WriteInterfaceConfig(ctx, logger, loaded)
+				if applyErr == nil && role == daemonWANRole && !ctrl.ModuleRunning("firewall") {
+					applyErr = bootstrapWANFirewall(ctx, flags.NetworkPath)
+				}
+
+				if applyErr == nil {
+					return nil
+				}
+
+				_, restoreErr := boot.WriteInterfaceConfig(
+					context.WithoutCancel(ctx),
+					logger,
+					previous,
+				)
+
+				return errors.Join(applyErr, restoreErr)
+			},
+		)
+		if err != nil {
+			store.Restore(previous)
+			logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
+
+			return fmt.Errorf("apply new module settings: %w", err)
+		}
+
+		publish(&applied, settings.ModuleConfigs, rejected)
+
+		return nil
+	}
+}
+
+func buildModuleSettings(
+	cfg config.Config,
+	loaded *networkjson.Config,
+	store *networkload.Store,
+	role string,
+	startDHCPv4 addresses.DHCPv4Starter,
+) (config.Config, controller.Config, error) {
+	if loaded != nil {
+		loaded.Apply(&cfg)
+	}
+
+	dcfg, err := buildControllerConfig(&cfg, role, cfg.Daemon.NetworkdTimeout())
+	if err != nil {
+		return cfg, dcfg, err
+	}
+
+	if loaded != nil && loaded.OVS != nil && store != nil {
+		dcfg.ModuleConfigs["ovs"] = ovs.Loader(func() (ovsconfig.Config, error) {
+			current := store.Current()
+			if current == nil || current.OVS == nil {
+				return ovsconfig.Config{}, errOVSNotConfigured
+			}
+
+			return *current.OVS, nil
+		})
+	}
+
+	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
+		settings.StartDHCPv4 = startDHCPv4
+		dcfg.ModuleConfigs["addresses"] = settings
+	}
+
+	return cfg, dcfg, nil
+}
+
+func buildControllerConfig(
+	cfg *config.Config,
+	role string,
+	timeout time.Duration,
+) (controller.Config, error) {
+	logger := slog.Default().With("component", "daemon")
+
+	interval, err := daemonReconcileInterval(cfg.Daemon.ReconcileInterval)
+	if err != nil {
+		return controller.Config{}, err
+	}
+
+	moduleConfigs, err := buildDaemonModuleConfigs(cfg.Daemon, role)
+	if err != nil {
+		logger.Warn("daemon: build module configs failed", "role", role, "err", err)
+
+		return controller.Config{}, err
+	}
+
+	if settings, found := moduleConfigs["addresses"].(addresses.Config); found {
+		settings.NetworkdTimeout = timeout
+		moduleConfigs["addresses"] = settings
+	}
+
+	if settings, found := moduleConfigs["bgp_sessions"].(ebgp.Config); found {
+		settings, err = withSessionRouterID(settings, cfg.BGP.RouterID, logger)
+		if err != nil {
+			return controller.Config{}, err
+		}
+
+		moduleConfigs["bgp_sessions"] = settings
+	}
+
+	return controller.Config{
+		Role:               role,
+		Connections:        cfg.Daemon.Connections,
+		ReconcileInterval:  interval,
+		Dataplane:          nil,
+		Notifier:           nil,
+		ModuleConfigs:      moduleConfigs,
+		LiveState:          nil,
+		OnForwardingStatus: nil,
+	}, nil
+}
+
+func daemonReconcileInterval(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultDaemonReconcileInterval, nil
+	}
+
+	interval, err := time.ParseDuration(value)
+	if err != nil {
+		slog.Warn("invalid daemon reconcile interval", "value", value, "err", err)
+
+		return 0, fmt.Errorf("daemon.reconcile_interval: %w", err)
+	}
+
+	if interval <= 0 {
+		return 0, errReconcileInterval
+	}
+
+	return interval, nil
+}
+
+// Provider settings must validate before the function writes networkd files.
+func parseNetworkConfig(
+	ctx context.Context,
+	log *slog.Logger,
+	role string,
+	flags RunOptions,
+) (*networkload.Store, error) {
+	steers, err := roleSteersProviders(role)
+	if err != nil {
+		return nil, err
+	}
+
+	if !steers {
+		return nil, nil
+	}
+
+	loaded, err := networkload.NewStore(flags.NetworkPath, flags.SchemaDir)
+	if err != nil {
+		log.ErrorContext(
+			ctx,
+			"daemon: load network configuration failed",
+			"path",
+			flags.NetworkPath,
+			"role",
+			role,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("load network configuration: %w", err)
+	}
+
+	for _, rejected := range loaded.Current().Rejected {
+		log.ErrorContext(
+			ctx,
+			"daemon: provider entry rejected; steering the remaining providers",
+			"path",
+			flags.NetworkPath,
+			"interface",
+			rejected.Interface,
+			"provider",
+			rejected.Provider,
+			"err",
+			rejected.Err,
+		)
+	}
+
+	return loaded, nil
+}
+
+func bootstrapWANFirewall(ctx context.Context, path string) error {
+	baseline, err := networkjson.LoadBaseline(path)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"daemon: load protective firewall baseline failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("load protective firewall baseline: %w", err)
+	}
+
+	if baseline == nil {
+		return fmt.Errorf("%w in %s", errWANFirewallPolicyAbsent, path)
+	}
+
+	desired, err := firewall.CompileBaseline(*baseline)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"daemon: compile protective firewall baseline failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("compile protective firewall baseline: %w", err)
+	}
+
+	if err := firewall.Apply(ctx, desired); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"daemon: apply protective firewall baseline failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("apply protective firewall baseline: %w", err)
+	}
+
+	if _, err := firewall.Inspect(ctx, desired); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"daemon: inspect protective firewall baseline failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("inspect protective firewall baseline: %w", err)
+	}
+
+	return nil
+}
+
+// The WAN role loads WANCONFIG when its module list includes wan.routes.
+func roleSteersProviders(role string) (bool, error) {
+	logger := slog.Default().With("component", "daemon")
+	names, err := controller.ModulesForRole(role)
+	if err != nil {
+		logger.Warn("daemon: modules for role failed", "role", role, "err", err)
+
+		return false, fmt.Errorf("ModulesForRole(%q): %w", role, err)
+	}
+
+	return slices.Contains(names, "wan.routes"), nil
+}

@@ -23,7 +23,7 @@ x-builder: &builder
     GO_MK_TARGET_GOOS: ${GO_MK_TARGET_GOOS:-}
     GO_MK_TARGET_GOARCH: ${GO_MK_TARGET_GOARCH:-}
     BINARY: mwan-daemon
-    CMD: ./cmd/mwan-daemon
+    CMD: .
     GKLOG_VPKG: goodkind.io/gklog/version
     GO_BUILD_EXTRA_FLAGS: -trimpath -buildvcs=false
     GO_MK_WORKSPACE_USE: . ../proto ../install
@@ -31,7 +31,7 @@ x-builder: &builder
     GO_MK_NOTICE_MAKEFILE: bootstrap.mk
     GO_MK_CGO_OPTIONAL: github.com/osrg/gobgp/v4/internal/pkg/table
     GOVULNCHECK_INSTALL: golang.org/x/vuln/cmd/govulncheck@v1.11.0
-    RELEASE_BINS: mwan-daemon:./cmd/mwan-daemon:cgo=1,platforms=linux/amd64,platforms=linux/arm64
+    RELEASE_BINS: mwan-daemon:.:cgo=1,platforms=linux/amd64,platforms=linux/arm64
     GO_MK_API_REPO: ${GO_MK_API_REPO:-agoodkind/go-makefile}
     GO_MK_API_REF: ${GO_MK_API_REF:-main}
     YANG_SCHEMA_DIR: ${YANG_SCHEMA_DIR:-yangpub/schema}

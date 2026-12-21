@@ -24,8 +24,10 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/daemon/internal/watch"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -79,8 +81,12 @@ func assertOwnershipObserversFollowReplacement(t *testing.T) {
 		{ID: "stable-example", Name: oldName},
 		{ID: "removed", Name: "watch-removed"},
 	}
-	replace, stop := manageOwnershipObservers(ctx, log, store, initial, cancel)
-	defer stop()
+	watcher := watch.New(log, store)
+	watcher.Start(ctx, initial, cancel)
+	replace := func(next []interfaceintent.Connection) {
+		watcher.Replace(ctx, next)
+	}
+	defer watcher.Stop()
 	waitOwnershipState(
 		t,
 		store,
@@ -152,12 +158,12 @@ func runOwnershipOperationalChild(t *testing.T) {
 			if err := wanconfig.Publish(
 				ctx,
 				log,
-				runningReplacer{pub: provider},
+				restconf.RunningReplacer{Pub: provider},
 				gateway,
 			); err != nil {
 				t.Fatal(err)
 			}
-			for _, module := range publishedModules {
+			for _, module := range restconf.PublishedModules {
 				if err := provider.OwnModule(ctx, module); err != nil {
 					t.Fatal(err)
 				}
@@ -165,7 +171,9 @@ func runOwnershipOperationalChild(t *testing.T) {
 			store := wanstate.New()
 			store.SetTransitionLogger("first-run", log)
 			monitorCtx, stopMonitor := context.WithCancelCause(ctx)
-			startOwnershipObservers(monitorCtx, log, store, gateway.Connections, stopMonitor)
+			watcher := watch.New(log, store)
+			watcher.Start(monitorCtx, gateway.Connections, stopMonitor)
+			defer watcher.Stop()
 			defer stopMonitor(nil)
 			store.SetRouting(
 				0,
@@ -178,7 +186,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 					},
 				},
 			)
-			if err := registerLiveStateProviders(
+			if err := restconf.RegisterLiveStateProviders(
 				ctx,
 				log,
 				provider,
@@ -471,7 +479,9 @@ func runOwnershipOperationalChild(t *testing.T) {
 			secondStore.SetTransitionLogger("second-run", log)
 			secondCtx, stopSecond := context.WithCancelCause(ctx)
 			defer stopSecond(nil)
-			startOwnershipObservers(secondCtx, log, secondStore, gateway.Connections, stopSecond)
+			secondWatcher := watch.New(log, secondStore)
+			secondWatcher.Start(secondCtx, gateway.Connections, stopSecond)
+			defer secondWatcher.Stop()
 			waitOwnershipState(
 				t,
 				secondStore,

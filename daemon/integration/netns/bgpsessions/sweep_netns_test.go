@@ -28,7 +28,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -43,10 +43,10 @@ const (
 
 // startModule runs Init and one Reconcile. The returned function cancels the
 // module context and waits for the shutdown path.
-func startModule(t *testing.T, cfg bgpsessions.Config) func() {
+func startModule(t *testing.T, cfg ebgp.Config) func() {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	module, err := bgpsessions.New(cfg)
+	module, err := ebgp.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func readSweepJournal(t *testing.T, stateFile string) sweepJournal {
 	return document
 }
 
-func sweepRestartSession() bgpsessions.Session {
-	return bgpsessions.Session{
+func sweepRestartSession() ebgp.Session {
+	return ebgp.Session{
 		WANRef: controller.WANRef{ID: "transit", Name: "transit", Iface: sweepDevice},
 		Config: bgp.SessionConfig{
 			Name:                   "upstream",
@@ -141,7 +141,7 @@ func TestSweepRelearnsARouteLeftByACrashedSession(t *testing.T) {
 	}
 	startModule(
 		t,
-		bgpsessions.Config{Sessions: []bgpsessions.Session{session}, StateFile: stateFile},
+		ebgp.Config{Sessions: []ebgp.Session{session}, StateFile: stateFile},
 	)
 	waitSweepPeerEstablished(t, peer)
 	if sweepRoutePresent(t, link, sweepStale) {
@@ -189,8 +189,8 @@ func TestSweepRetainsRoutesUntilTheRestartDeadline(t *testing.T) {
 	}
 	link, peer := startSweepPeer(t)
 	stateFile := filepath.Join(t.TempDir(), "bgp-sessions.json")
-	cfg := bgpsessions.Config{
-		Sessions:  []bgpsessions.Session{sweepRestartSession()},
+	cfg := ebgp.Config{
+		Sessions:  []ebgp.Session{sweepRestartSession()},
 		StateFile: stateFile,
 	}
 
@@ -418,9 +418,9 @@ func reconcileSweepModule(t *testing.T, stateFile string) {
 	t.Helper()
 	startModule(
 		t,
-		bgpsessions.Config{
+		ebgp.Config{
 			StateFile: stateFile,
-			ConfiguredRoutes: []bgpsessions.ConfiguredRoute{
+			ConfiguredRoutes: []ebgp.ConfiguredRoute{
 				{
 					Interface: sweepDevice,
 					Dest:      sweepConfigured,

@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/bgpsession"
 )
 
@@ -266,7 +267,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 	fib := bgp.NewFIB(fibConfig, sessionLogger())
 	fib.ArmSweep()
 	listenPort := unusedPort(t, transport)
-	speaker := bgp.New(
+	speaker := ibgp.New(
 		bgp.Config{
 			Enabled:                 true,
 			ASN:                     sessionASN,

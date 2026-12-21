@@ -163,6 +163,20 @@ func NewFIB(cfg FIBConfig, log *slog.Logger) *FIB {
 	return newFIB(cfg, log, netifRouteWriter{})
 }
 
+// NewFIBWithWriter constructs a FIB backed by writer.
+//
+// Internal and external BGP tests call NewFIBWithWriter with a fake
+// RouteWriter to observe route installs and deletions without modifying kernel
+// tables.
+//
+// Example:
+//
+//	Passing an in-memory RouteWriter lets Speaker tests verify stale-route
+//	sweeps and peer-down withdrawals without root privileges.
+func NewFIBWithWriter(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
+	return newFIB(cfg, log, writer)
+}
+
 func newFIB(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
 	if log == nil {
 		log = slog.Default()
@@ -405,6 +419,20 @@ func (f *FIB) WithdrawPeer(ctx context.Context, peer string) error {
 	}
 
 	return withdrawErr
+}
+
+// CoversConnected reports whether prefix overlaps a connected route in the
+// configured kernel routing table.
+//
+// The internal BGP speaker calls CoversConnected before installing a learned
+// path so connected subnets are not shadowed by BGP routes.
+//
+// Example:
+//
+//	A learned 10.0.0.0/24 route returns true when 10.0.0.0/24 is already
+//	directly connected on a local interface.
+func (f *FIB) CoversConnected(ctx context.Context, prefix netip.Prefix) (bool, error) {
+	return f.coversConnected(ctx, prefix)
 }
 
 func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error {

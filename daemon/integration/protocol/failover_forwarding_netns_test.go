@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
@@ -347,7 +348,7 @@ func runForwardingPrimaryPeer(t *testing.T) {
 	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	speaker := bgp.New(bgp.Config{
+	speaker := ibgp.New(bgp.Config{
 		Enabled:          true,
 		ASN:              forwardingASN,
 		RouterID:         forwardingPrimaryNH4,

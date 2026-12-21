@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/configstate"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/ovsreport"
@@ -268,7 +268,7 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 		announcingV4: true,
 		announcingV6: true,
 		established:  true,
-		peers: []bgp.PeerState{
+		peers: []ibgp.PeerState{
 			{
 				Address:     "192.0.2.1",
 				AFI:         "ipv4",

@@ -21,6 +21,7 @@ import (
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -153,7 +154,16 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reload := documentReload(store, baseConfig, daemonWANRole, flags, false, nil, logger, daemon)
+	reload := newDocumentReloader(
+		store,
+		baseConfig,
+		daemonWANRole,
+		flags,
+		kerneldp.New(),
+		nil,
+		logger,
+		daemon,
+	)
 	if err := reload(
 		ctx,
 		func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection) {},
