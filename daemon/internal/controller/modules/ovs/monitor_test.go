@@ -1,16 +1,10 @@
 package ovs
 
-// Switch monitor and worker completion tests verify lock ordering and
-// connection lifecycle transitions with deterministic hooks.
-//
-// Example:
-//
-//	worker finishes setup before reconcileLoaded acquires m.Lock -> single apply
-
 import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -20,6 +14,7 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
+
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -860,4 +855,58 @@ func TestWatchBFDClosesMonitorWhenDatabaseDisconnectsWithoutNotify(t *testing.T)
 			}
 		},
 	)
+}
+
+func TestConditionRequiresRuntimeEvaluation(t *testing.T) {
+	config := ovsconfig.Config{
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 300000,
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			ReconnectMaxMillis: 1000,
+			Flows: []ovsconfig.Flow{
+				{
+					Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
+				},
+			},
+		},
+	}
+	if err := Setup(t.Context(), config, nil); !errors.Is(err, errHealthStore) {
+		t.Fatalf("Setup error = %v, want missing health snapshot", err)
+	}
+
+	mod, err := newModule(Loader(func() (ovsconfig.Config, error) { return config, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mod.listen = func(
+		_ monitorTarget,
+		ctx context.Context,
+		_ func(*tableWatch),
+		_ func(string),
+	) error {
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+
+	requests := make(chan string, 8)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	env := testOVSEnv(logger, nil, time.Minute)
+	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+	if err := mod.Init(t.Context(), env); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = mod.Shutdown(context.Background(), logger) })
+
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errApplyPending) {
+		t.Fatalf("initial Reconcile error = %v, want errApplyPending", err)
+	}
+
+	waitForRequestReason(t, requests, "OVS configuration failed", "missing health store apply")
+
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errHealthStore) {
+		t.Fatalf("Reconcile error = %v, want missing health store", err)
+	}
 }

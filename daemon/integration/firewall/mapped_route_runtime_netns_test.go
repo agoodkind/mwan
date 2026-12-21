@@ -1,4 +1,4 @@
-//go:build linux && firewall
+//go:build firewall
 
 package firewall_test
 

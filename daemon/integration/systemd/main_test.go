@@ -1,13 +1,12 @@
-//go:build linux && systemd
+//go:build systemd
 
 package systemd_test
 
 import (
-	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"fmt"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"os"
 	"testing"
-
 )
 
 func TestMain(m *testing.M) {

@@ -1,16 +1,6 @@
-//go:build linux && netns
+//go:build netns
 
 package bgpsessions
-
-// Link-local unicast BGP source addresses require assignment on the session's
-// own network interface, while global unicast BGP source addresses remain
-// usable across interfaces on the same Linux host.
-//
-// Example:
-//
-//	bgp-link0 has fe80::55/64 and 2001:db8:55::1/128
-//	session on bgp-link1 with local-address fe80::55 waits until bgp-link1 gets fe80::55/64
-//	session on bgp-link1 with local-address 2001:db8:55::1 starts immediately
 
 import (
 	"context"

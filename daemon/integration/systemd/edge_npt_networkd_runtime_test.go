@@ -1,4 +1,4 @@
-//go:build linux && systemd
+//go:build systemd
 
 package systemd_test
 

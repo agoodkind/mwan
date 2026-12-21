@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/nftables"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
@@ -330,5 +333,275 @@ func TestAddressMappingExceptionLimitRejectsDesiredSet(t *testing.T) {
 	_, present, err := module.buildWANDesired(t.Context(), slog.Default(), wan)
 	if present || err == nil || !strings.Contains(err.Error(), "exceeds 16") {
 		t.Fatalf("oversized mapping policy: present=%t err=%v", present, err)
+	}
+}
+
+func TestRenderedTableHasInterface(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		table RenderedTable
+		iface string
+		want  bool
+	}{
+		{
+			name: "prerouting exact match",
+			table: RenderedTable{
+				Prerouting: []string{
+					`iif "enatt0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+				},
+			},
+			iface: "enatt0",
+			want:  true,
+		},
+		{
+			name: "postrouting exact match",
+			table: RenderedTable{
+				Postrouting: []string{
+					`oif "enatt0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
+				},
+			},
+			iface: "enatt0",
+			want:  true,
+		},
+		{
+			name: "absent interface",
+			table: RenderedTable{
+				Prerouting: []string{
+					`iif "enatt0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+				},
+			},
+			iface: "enwebpass0",
+			want:  false,
+		},
+		{
+			name: "shorter substring collision",
+			table: RenderedTable{
+				Prerouting: []string{
+					`iif "enatt0.3242" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+				},
+			},
+			iface: "enatt0",
+			want:  false,
+		},
+		{
+			name: "longer substring collision",
+			table: RenderedTable{
+				Postrouting: []string{
+					`oif "enatt0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
+				},
+			},
+			iface: "enatt0.3242",
+			want:  false,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got := testCase.table.HasInterface(testCase.iface)
+				if got != testCase.want {
+					t.Fatalf("HasInterface(%q) = %v, want %v", testCase.iface, got, testCase.want)
+				}
+			},
+		)
+	}
+}
+
+// TestRenderIntended pins the text form of the intended ruleset the
+// management surface serves: one heading per chain, rules in program
+// order, in the same wording the inspector renders live rules.
+func TestRenderIntended(t *testing.T) {
+	t.Parallel()
+	desired := desiredRules{
+		Prerouting: []natRule{
+			{
+				Chain: chainPrerouting,
+				Iface: "enatt0",
+				Match: netip.MustParsePrefix("2001:db8:a::/60"),
+				Op:    opDNATPrefix,
+				ToPfx: netip.MustParsePrefix("3d06:bad:b01::/60"),
+			},
+		},
+		Postrouting: []natRule{
+			{
+				Chain: chainPostrouting,
+				Iface: "enatt0",
+				Match: netip.MustParsePrefix("3d06:bad:b01::/60"),
+				Op:    opSNATPrefix,
+				ToPfx: netip.MustParsePrefix("2001:db8:a::/60"),
+			},
+		},
+	}
+	want := "chain prerouting:\n" +
+		"  iif \"enatt0\" ip6 daddr 2001:db8:a::/60 dnat prefix to 3d06:bad:b01::/60\n" +
+		"chain postrouting:\n" +
+		"  oif \"enatt0\" ip6 saddr 3d06:bad:b01::/60 snat prefix to 2001:db8:a::/60\n"
+	if got := renderIntended(desired); got != want {
+		t.Fatalf("renderIntended =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestNftEventWipesNAT(t *testing.T) {
+	t.Parallel()
+
+	natTable := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: NATTableName}
+	otherV6Table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: "nat"}
+	v4NatTable := &nftables.Table{Family: nftables.TableFamilyIPv4, Name: NATTableName}
+
+	tests := []struct {
+		name  string
+		event *nftables.MonitorEvent
+		want  bool
+	}{
+		{
+			name:  "delete ip6 mwan_npt table",
+			event: &nftables.MonitorEvent{Type: nftables.MonitorEventTypeDelTable, Data: natTable},
+			want:  true,
+		},
+		{
+			name: "delete ip6 mwan_npt chain",
+			event: &nftables.MonitorEvent{
+				Type: nftables.MonitorEventTypeDelChain,
+				Data: &nftables.Chain{Name: postroutingChain, Table: natTable},
+			},
+			want: true,
+		},
+		{
+			// A rule delete must NOT count as a wipe: npt's own Apply flushes
+			// both chains (DelRule events) on every reconcile, so matching
+			// DelRule would make each reconcile request another and spin.
+			name: "delete ip6 mwan_npt rule is not a wipe (self-trigger guard)",
+			event: &nftables.MonitorEvent{
+				Type: nftables.MonitorEventTypeDelRule,
+				Data: &nftables.Rule{
+					Table: natTable,
+					Chain: &nftables.Chain{Name: postroutingChain},
+				},
+			},
+			want: false,
+		},
+		{
+			name:  "create ip6 mwan_npt table is not a wipe",
+			event: &nftables.MonitorEvent{Type: nftables.MonitorEventTypeNewTable, Data: natTable},
+			want:  false,
+		},
+		{
+			name: "delete a different ip6 table",
+			event: &nftables.MonitorEvent{
+				Type: nftables.MonitorEventTypeDelTable,
+				Data: otherV6Table,
+			},
+			want: false,
+		},
+		{
+			name: "delete a table with the same name in ip4",
+			event: &nftables.MonitorEvent{
+				Type: nftables.MonitorEventTypeDelTable,
+				Data: v4NatTable,
+			},
+			want: false,
+		},
+		{
+			name:  "nil event",
+			event: nil,
+			want:  false,
+		},
+		{
+			name: "delete chain with nil table",
+			event: &nftables.MonitorEvent{
+				Type: nftables.MonitorEventTypeDelChain,
+				Data: &nftables.Chain{},
+			},
+			want: false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				if got := nftEventWipesNAT(test.event); got != test.want {
+					t.Fatalf("nftEventWipesNAT = %t, want %t", got, test.want)
+				}
+			},
+		)
+	}
+}
+
+func wanInputForTest() wanRuleInput {
+	return wanRuleInput{
+		Iface: "enatt0.3242",
+		Mappings: []resolvedAddressMapping{
+			{
+				Internal:  netip.MustParseAddr("3d06:bad:b01:201::1"),
+				External:  netip.MustParseAddr("2600:1700:2f71:c80::1"),
+				Direction: config.AddressMappingBoth,
+			},
+			{
+				Internal:  netip.MustParseAddr("3d06:bad:b01:200::1"),
+				External:  netip.MustParseAddr("2600:1700:2f71:c85::abcd"),
+				Direction: config.AddressMappingInbound,
+			},
+			{
+				Internal:  netip.MustParseAddr("3d06:bad:b01:200::1"),
+				External:  netip.MustParseAddr("2600:1700:2f71:c80::1"),
+				Direction: config.AddressMappingOutbound,
+			},
+		},
+	}
+}
+
+func TestBuildWANRules(t *testing.T) {
+	t.Parallel()
+	input := wanInputForTest()
+	first, second, third := input.Mappings[0], input.Mappings[1], input.Mappings[2]
+	firstSource := netip.PrefixFrom(first.Internal, 128)
+	thirdSource := netip.PrefixFrom(third.Internal, 128)
+	want := []natRule{
+		{
+			Chain:  chainPrerouting,
+			Iface:  input.Iface,
+			Match:  netip.PrefixFrom(first.External, 128),
+			Op:     opDNAT,
+			ToAddr: first.Internal,
+		},
+		{Chain: chainPostrouting, Iface: input.Iface, Match: firstSource, Op: opGuard},
+		{
+			Chain:  chainPostrouting,
+			Iface:  input.Iface,
+			Match:  firstSource,
+			Op:     opSNAT,
+			ToAddr: first.External,
+		},
+		{
+			Chain:  chainPrerouting,
+			Iface:  input.Iface,
+			Match:  netip.PrefixFrom(second.External, 128),
+			Op:     opDNAT,
+			ToAddr: second.Internal,
+		},
+		{Chain: chainPostrouting, Iface: input.Iface, Match: thirdSource, Op: opGuard},
+		{
+			Chain:  chainPostrouting,
+			Iface:  input.Iface,
+			Match:  thirdSource,
+			Op:     opSNAT,
+			ToAddr: third.External,
+		},
+	}
+
+	if got := buildWANRules(input); !slices.Equal(got, want) {
+		t.Fatalf("buildWANRules = %v, want %v", got, want)
+	}
+
+	input.Mappings = nil
+	if got := buildWANRules(input); len(got) != 0 {
+		t.Fatalf("empty mappings produced %v", got)
 	}
 }

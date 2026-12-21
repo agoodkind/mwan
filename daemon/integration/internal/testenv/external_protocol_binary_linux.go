@@ -1,4 +1,4 @@
-//go:build linux && (firewall || protocol || systemd)
+//go:build firewall || protocol || systemd || netns
 
 package testenv
 
@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
 )
 
 func ProtocolTestBinary(t *testing.T) string {

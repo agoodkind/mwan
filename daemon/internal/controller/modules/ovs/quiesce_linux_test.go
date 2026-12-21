@@ -1,10 +1,6 @@
-//go:build linux && cgo && netns
+//go:build cgo && netns
 
 package ovs
-
-// Bridge setup applies combined MTU and port updates in one reconciliation
-// pass and restores all owned ports when OVS explicitly rejects a change.
-// Hard timeouts and dropped sockets raise ovs_slow without rolling ports back.
 
 import (
 	"context"
@@ -25,6 +21,7 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
+
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/ovstest"

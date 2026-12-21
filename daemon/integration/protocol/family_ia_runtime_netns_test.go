@@ -1,4 +1,4 @@
-//go:build linux && protocol
+//go:build protocol
 
 package protocol_test
 

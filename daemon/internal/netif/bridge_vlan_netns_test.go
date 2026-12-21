@@ -1,4 +1,4 @@
-//go:build linux && netns
+//go:build netns
 
 package netif
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 

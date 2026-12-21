@@ -1,4 +1,4 @@
-//go:build linux && protocol
+//go:build protocol
 
 package protocol_test
 
@@ -37,27 +37,27 @@ const (
 	forwardingChildEnv       = "MWAN_FAILOVER_FORWARDING_CHILD"
 	forwardingBinaryEnv      = "MWAN_FAILOVER_FORWARDING_BINARY"
 	forwardingPrimaryPeerEnv = "MWAN_FAILOVER_PRIMARY_PEER"
-	forwardingChildTimeout = 5 * time.Minute
-	forwardingRPCTimeout   = 10 * time.Second
-	forwardingStopTimeout  = 5 * time.Second
-	forwardingASN          = 65000
-	forwardingTransitV4    = "192.0.2.8/30"
-	forwardingDSCP         = 8
-	forwardingFailoverNH4  = "192.0.2.10"
-	forwardingPrimaryNH4   = "192.0.2.18"
-	forwardingFailoverNH6  = "2001:db8:10::2"
-	forwardingPrimaryNH6   = "2001:db8:20::2"
-	forwardingRouter4A     = "192.0.2.9"
-	forwardingRouter4B     = "192.0.2.17"
-	forwardingRouter6A     = "2001:db8:10::1"
-	forwardingRouter6B     = "2001:db8:20::1"
-	forwardingTarget4      = "203.0.113.2"
-	forwardingTarget6      = "2001:db8:f::2"
-	forwardingClient4      = "192.0.2.34"
-	forwardingClientNetV4  = "192.0.2.32/29"
-	forwardingClient6      = "2001:db8:c::2"
-	forwardingPort         = 30611
-	forwardingAgentPort    = 50052
+	forwardingChildTimeout   = 5 * time.Minute
+	forwardingRPCTimeout     = 10 * time.Second
+	forwardingStopTimeout    = 5 * time.Second
+	forwardingASN            = 65000
+	forwardingTransitV4      = "192.0.2.8/30"
+	forwardingDSCP           = 8
+	forwardingFailoverNH4    = "192.0.2.10"
+	forwardingPrimaryNH4     = "192.0.2.18"
+	forwardingFailoverNH6    = "2001:db8:10::2"
+	forwardingPrimaryNH6     = "2001:db8:20::2"
+	forwardingRouter4A       = "192.0.2.9"
+	forwardingRouter4B       = "192.0.2.17"
+	forwardingRouter6A       = "2001:db8:10::1"
+	forwardingRouter6B       = "2001:db8:20::1"
+	forwardingTarget4        = "203.0.113.2"
+	forwardingTarget6        = "2001:db8:f::2"
+	forwardingClient4        = "192.0.2.34"
+	forwardingClientNetV4    = "192.0.2.32/29"
+	forwardingClient6        = "2001:db8:c::2"
+	forwardingPort           = 30611
+	forwardingAgentPort      = 50052
 )
 
 type forwardingNamespaces struct {
