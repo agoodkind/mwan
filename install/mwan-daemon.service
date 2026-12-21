@@ -1,0 +1,32 @@
+[Unit]
+Description=MWAN unified gateway daemon
+Documentation=https://github.com/agoodkind/mwan
+DefaultDependencies=no
+After=systemd-journald.socket local-fs.target mwan-link-setup.service systemd-modules-load.service ovs-vswitchd.service
+Before=systemd-networkd.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/mwan/secrets.env
+ExecStart=/usr/local/bin/mwan-daemon run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mwan-daemon
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelTunables=false
+StateDirectory=mwan
+ReadWritePaths=/var/log /var/run /run /var/lib/mwan /etc/systemd/network /proc/sys/net/ipv4/conf /proc/sys/net/ipv6/conf -/etc/sysrepo
+SupplementaryGroups=sysrepo
+
+[Install]
+WantedBy=multi-user.target

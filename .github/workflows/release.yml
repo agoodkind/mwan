@@ -14,5 +14,5 @@ jobs:
       attestations: write
     secrets: inherit
     with:
-      modules: '[{"working_directory":"gateway","cgo":true,"apt_packages":"libpcre2-dev"},{"working_directory":"provider","cgo":true,"apt_packages":"cmake pkg-config"}]'
-      binary: mwan terraform-provider-mwan
+      modules: '[{"working_directory":"daemon","cgo":true,"apt_packages":"libpcre2-dev"},{"working_directory":"cli","cgo":false},{"working_directory":"provider","cgo":true,"apt_packages":"cmake pkg-config"}]'
+      binary: mwan-daemon mwan-cli terraform-provider-mwan

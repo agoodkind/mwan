@@ -8,14 +8,22 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"goodkind.io/mwan/gateway/installspec"
-	moduleschema "goodkind.io/mwan/gateway/yangpub/schema"
+	"goodkind.io/mwan/daemon/stackspec"
+	moduleschema "goodkind.io/mwan/daemon/yangpub/schema"
+	"goodkind.io/mwan/install"
 )
 
-const fileModeFormat = "%04o"
+const (
+	fileModeFormat = "%04o"
+
+	attrPath    = "path"
+	attrContent = "content"
+	attrName    = "name"
+)
 
 type roleDataSource struct{}
 
@@ -64,10 +72,6 @@ type yangModuleModel struct {
 	Update   types.Bool   `tfsdk:"update"`
 }
 
-func newRoleDataSource() datasource.DataSource {
-	return &roleDataSource{}
-}
-
 func (d *roleDataSource) Metadata(
 	_ context.Context,
 	req datasource.MetadataRequest,
@@ -77,7 +81,7 @@ func (d *roleDataSource) Metadata(
 }
 
 func roleNames() []string {
-	roles := installspec.Roles()
+	roles := install.Roles()
 
 	names := make([]string, 0, len(roles))
 	for _, role := range roles {
@@ -93,93 +97,105 @@ func (d *roleDataSource) Schema(
 	resp *datasource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Description: "The data source returns role files, service settings, YANG modules, and sysrepo imports. " +
-			"The installer and provider use shared definitions.",
+		Description: "The data source returns role files, service settings, YANG modules, " +
+			"and sysrepo imports from the shared host provisioning definitions.",
 		Attributes: map[string]schema.Attribute{
 			"role": schema.StringAttribute{
 				Required:    true,
 				Description: "Select the wan role.",
 				Validators:  []validator.String{stringvalidator.OneOf(roleNames()...)},
 			},
-			"files": schema.ListNestedAttribute{
-				Computed:    true,
-				Description: "The data source lists files in installation order with absolute destination paths.",
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"path": schema.StringAttribute{
-							Computed:    true,
-							Description: "The destination path is absolute.",
-						},
-						"content": schema.StringAttribute{
-							Computed:    true,
-							Description: "The value contains the file content.",
-						},
-						"mode": schema.StringAttribute{
-							Computed:    true,
-							Description: "The file mode uses four octal digits, such as 0644.",
-						},
-					},
-				},
-			},
+			"files": roleFilesAttribute(),
 			"binary_path": schema.StringAttribute{
 				Computed:    true,
-				Description: "The service commands execute the MWAN binary at this path.",
+				Description: "The service commands execute mwan-daemon at this path.",
 			},
-			"units": roleUnitsAttribute(),
-			"sysrepo_data": schema.ListNestedAttribute{
-				Computed: true,
-				Description: "The data source returns sysrepo imports in order for the wan role. " +
-					"The data source returns an empty list for other roles.",
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"datastore": schema.StringAttribute{
-							Computed:    true,
-							Description: "The datastore is startup or running.",
-						},
-						"module": schema.StringAttribute{
-							Computed:    true,
-							Description: "The import configures this sysrepo module.",
-						},
-						"content": schema.StringAttribute{
-							Computed:    true,
-							Description: "The value contains the XML configuration to import.",
-						},
-					},
+			"units":              roleUnitsAttribute(),
+			"sysrepo_data":       roleSysrepoDataAttribute(),
+			"stack_yang_modules": stackYangModulesAttribute(),
+			"yang_modules":       roleYangModulesAttribute(),
+		},
+	}
+}
+
+func roleFilesAttribute() schema.ListNestedAttribute {
+	return schema.ListNestedAttribute{
+		Computed:    true,
+		Description: "The data source lists files in installation order with absolute paths.",
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				attrPath: schema.StringAttribute{
+					Computed:    true,
+					Description: "The destination path is absolute.",
+				},
+				attrContent: schema.StringAttribute{
+					Computed:    true,
+					Description: "The value contains the file content.",
+				},
+				"mode": schema.StringAttribute{
+					Computed:    true,
+					Description: "The file mode uses four octal digits, such as 0644.",
 				},
 			},
-			"stack_yang_modules": stackYangModulesAttribute(),
-			"yang_modules": schema.ListNestedAttribute{
-				Computed: true,
-				Description: "The data source returns YANG modules in installation order for the wan role. " +
-					"The data source returns an empty list for other roles.",
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"file": schema.StringAttribute{
-							Computed:    true,
-							Description: "The filename includes the YANG module revision.",
-						},
-						"path": schema.StringAttribute{
-							Computed:    true,
-							Description: "The module destination path is absolute.",
-						},
-						"content": schema.StringAttribute{
-							Computed:    true,
-							Description: "The value contains the YANG module source.",
-						},
-						"mode": schema.StringAttribute{
-							Computed:    true,
-							Description: "The file mode uses four octal digits.",
-						},
-						"features": schema.ListAttribute{
-							Computed:    true,
-							ElementType: types.StringType,
-							Description: "The installer enables these YANG features.",
-						},
-						"update": schema.BoolAttribute{
-							Computed:    true,
-							Description: "The value permits replacement of a different installed module revision.",
-						},
-					},
+		},
+	}
+}
+
+func roleSysrepoDataAttribute() schema.ListNestedAttribute {
+	return schema.ListNestedAttribute{
+		Computed: true,
+		Description: "The data source returns sysrepo imports in order for the wan role. " +
+			"The data source returns an empty list for other roles.",
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				"datastore": schema.StringAttribute{
+					Computed:    true,
+					Description: "The datastore is startup or running.",
+				},
+				"module": schema.StringAttribute{
+					Computed:    true,
+					Description: "The import configures this sysrepo module.",
+				},
+				attrContent: schema.StringAttribute{
+					Computed:    true,
+					Description: "The value contains the XML configuration to import.",
+				},
+			},
+		},
+	}
+}
+
+func roleYangModulesAttribute() schema.ListNestedAttribute {
+	return schema.ListNestedAttribute{
+		Computed: true,
+		Description: "The data source returns YANG modules in installation order for the wan role. " +
+			"The data source returns an empty list for other roles.",
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				"file": schema.StringAttribute{
+					Computed:    true,
+					Description: "The filename includes the YANG module revision.",
+				},
+				attrPath: schema.StringAttribute{
+					Computed:    true,
+					Description: "The module destination path is absolute.",
+				},
+				attrContent: schema.StringAttribute{
+					Computed:    true,
+					Description: "The value contains the YANG module source.",
+				},
+				"mode": schema.StringAttribute{
+					Computed:    true,
+					Description: "The file mode uses four octal digits.",
+				},
+				"features": schema.ListAttribute{
+					Computed:    true,
+					ElementType: types.StringType,
+					Description: "Host provisioning enables these YANG features in sysrepo.",
+				},
+				"update": schema.BoolAttribute{
+					Computed:    true,
+					Description: "The value permits replacement of a different installed module revision.",
 				},
 			},
 		},
@@ -197,7 +213,7 @@ func (d *roleDataSource) Read(
 		return
 	}
 
-	spec, known := installspec.For(installspec.Role(model.Role.ValueString()))
+	spec, known := install.For(install.Role(model.Role.ValueString()))
 	if !known {
 		resp.Diagnostics.AddError(
 			"Unknown role",
@@ -207,75 +223,117 @@ func (d *roleDataSource) Read(
 		return
 	}
 
-	model.Files = make([]roleFileModel, 0, len(spec.Files))
-	for _, file := range spec.Files {
-		content, err := installspec.Read(file.Embedded)
-		if err != nil {
-			resp.Diagnostics.AddError("Cannot read an embedded file", err.Error())
-			return
-		}
-
-		model.Files = append(model.Files, newRoleFile(file.Dest, content))
-	}
-
-	model.YangModules = make([]yangModuleModel, 0, len(moduleschema.Modules()))
-	if spec.Schema {
-		for _, module := range moduleschema.Modules() {
-			content, err := moduleschema.Read(module.File)
-			if err != nil {
-				resp.Diagnostics.AddError("Cannot read an embedded YANG module", err.Error())
-				return
-			}
-
-			path := filepath.Join(moduleschema.InstallDir, module.File)
-
-			features := module.Features
-			if features == nil {
-				features = []string{}
-			}
-
-			model.YangModules = append(
-				model.YangModules,
-				yangModuleModel{
-					File:    types.StringValue(module.File),
-					Path:    types.StringValue(path),
-					Content: types.StringValue(string(content)),
-					Mode: types.StringValue(
-						fmt.Sprintf(fileModeFormat, moduleschema.FileMode.Perm()),
-					),
-					Features: features,
-					Update:   types.BoolValue(module.Update),
-				},
-			)
-		}
-	}
-
-	model.StackYangModules = stackYangModuleModels(spec)
-	units, err := spec.Units()
-	if err != nil {
-		resp.Diagnostics.AddError("Cannot read the units", err.Error())
+	files, filesLoaded := readRoleFiles(spec, &resp.Diagnostics)
+	if !filesLoaded {
 		return
 	}
 
-	model.BinaryPath = types.StringValue(installspec.BinaryPath)
+	yangModules, yangLoaded := readRoleYangModules(spec, &resp.Diagnostics)
+	if !yangLoaded {
+		return
+	}
 
+	units, err := spec.Units()
+	if err != nil {
+		resp.Diagnostics.AddError("Cannot read the units", err.Error())
+
+		return
+	}
+
+	sysrepoData, sysrepoLoaded := readRoleSysrepoData(spec, &resp.Diagnostics)
+	if !sysrepoLoaded {
+		return
+	}
+
+	model.Files = files
+	model.YangModules = yangModules
+	model.StackYangModules = stackYangModuleModels(spec)
+	model.BinaryPath = types.StringValue(install.BinaryPath)
 	model.Units = roleUnitModels(units)
+	model.SysrepoData = sysrepoData
 
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+}
+
+func readRoleFiles(spec install.Spec, diagnostics *diag.Diagnostics) ([]roleFileModel, bool) {
+	files := make([]roleFileModel, 0, len(spec.Files))
+	for _, file := range spec.Files {
+		content, err := install.Read(file.Embedded)
+		if err != nil {
+			diagnostics.AddError("Cannot read an embedded file", err.Error())
+
+			return nil, false
+		}
+
+		files = append(files, newRoleFile(file.Dest, content))
+	}
+
+	return files, true
+}
+
+func readRoleYangModules(
+	spec install.Spec,
+	diagnostics *diag.Diagnostics,
+) ([]yangModuleModel, bool) {
+	modules := make([]yangModuleModel, 0, len(moduleschema.Modules()))
+	if !spec.Schema {
+		return modules, true
+	}
+
+	for _, module := range moduleschema.Modules() {
+		content, err := moduleschema.Read(module.File)
+		if err != nil {
+			diagnostics.AddError("Cannot read an embedded YANG module", err.Error())
+
+			return nil, false
+		}
+
+		path := filepath.Join(moduleschema.InstallDir, module.File)
+
+		features := module.Features
+		if features == nil {
+			features = []string{}
+		}
+
+		modules = append(
+			modules,
+			yangModuleModel{
+				File:    types.StringValue(module.File),
+				Path:    types.StringValue(path),
+				Content: types.StringValue(string(content)),
+				Mode: types.StringValue(
+					fmt.Sprintf(fileModeFormat, moduleschema.FileMode.Perm()),
+				),
+				Features: features,
+				Update:   types.BoolValue(module.Update),
+			},
+		)
+	}
+
+	return modules, true
+}
+
+func readRoleSysrepoData(
+	spec install.Spec,
+	diagnostics *diag.Diagnostics,
+) ([]sysrepoDataModel, bool) {
 	var policy []byte
 	if spec.Schema {
-		policy, err = installspec.NACMPolicy()
+		var err error
+		policy, err = install.NACMPolicy()
 		if err != nil {
-			resp.Diagnostics.AddError("Cannot read the sysrepo data", err.Error())
-			return
+			diagnostics.AddError("Cannot read the sysrepo data", err.Error())
+
+			return nil, false
 		}
 	}
 
 	imports := spec.SysrepoImports(policy)
 
-	model.SysrepoData = make([]sysrepoDataModel, 0, len(imports))
+	data := make([]sysrepoDataModel, 0, len(imports))
 	for _, entry := range imports {
-		model.SysrepoData = append(
-			model.SysrepoData,
+		data = append(
+			data,
 			sysrepoDataModel{
 				Datastore: types.StringValue(string(entry.Datastore)),
 				Module:    types.StringValue(entry.Module),
@@ -284,17 +342,17 @@ func (d *roleDataSource) Read(
 		)
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+	return data, true
 }
 
 func roleUnitsAttribute() schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
 		Computed: true,
 		Description: "The list includes role services and system services that read installed files. " +
-			"It uses instance names instead of service templates.",
+			"It uses concrete systemd unit names.",
 		NestedObject: schema.NestedAttributeObject{
 			Attributes: map[string]schema.Attribute{
-				"name": schema.StringAttribute{
+				attrName: schema.StringAttribute{
 					Computed:    true,
 					Description: "The name identifies a systemd unit.",
 				},
@@ -304,21 +362,20 @@ func roleUnitsAttribute() schema.ListNestedAttribute {
 				},
 				"active": schema.BoolAttribute{
 					Computed: true,
-					Description: "The value specifies the desired active state. It is false for a oneshot unit " +
-						"without RemainAfterExit.",
+					Description: "The value specifies the desired active state. " +
+						"It is false for a oneshot unit without RemainAfterExit.",
 				},
 				"files": schema.ListAttribute{
 					Computed:    true,
 					ElementType: types.StringType,
-					Description: "These installation paths configure the service: its unit or instance template " +
-						"and their drop-ins.",
+					Description: "These installation paths configure the service.",
 				},
 			},
 		},
 	}
 }
 
-func roleUnitModels(units []installspec.Unit) []unitModel {
+func roleUnitModels(units []install.Unit) []unitModel {
 	models := make([]unitModel, 0, len(units))
 	for _, unit := range units {
 		models = append(
@@ -338,11 +395,11 @@ func roleUnitModels(units []installspec.Unit) []unitModel {
 func stackYangModulesAttribute() schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
 		Computed: true,
-		Description: "The data source returns package YANG modules in installation order for the wan role. " +
-			"The stack packages supply these files; mwan does not embed them.",
+		Description: "The data source returns package YANG modules in installation order " +
+			"for the wan role. The stack packages supply these files.",
 		NestedObject: schema.NestedAttributeObject{
 			Attributes: map[string]schema.Attribute{
-				"name": schema.StringAttribute{
+				attrName: schema.StringAttribute{
 					Computed:    true,
 					Description: "Sysrepo installs the module with this name.",
 				},
@@ -350,7 +407,7 @@ func stackYangModulesAttribute() schema.ListNestedAttribute {
 					Computed:    true,
 					Description: "Sysrepo installs this schema revision.",
 				},
-				"path": schema.StringAttribute{
+				attrPath: schema.StringAttribute{
 					Computed:    true,
 					Description: "The stack package installs the schema file at this absolute path.",
 				},
@@ -365,8 +422,12 @@ func stackYangModulesAttribute() schema.ListNestedAttribute {
 	}
 }
 
-func stackYangModuleModels(spec installspec.Spec) []stackYangModuleModel {
-	stackModules := spec.StackYangModules()
+func stackYangModuleModels(spec install.Spec) []stackYangModuleModel {
+	if !spec.Schema {
+		return []stackYangModuleModel{}
+	}
+
+	stackModules := stackspec.RousetteYangModules()
 
 	models := make([]stackYangModuleModel, 0, len(stackModules))
 	for _, module := range stackModules {
@@ -388,6 +449,6 @@ func newRoleFile(path string, content []byte) roleFileModel {
 	return roleFileModel{
 		Path:    types.StringValue(path),
 		Content: types.StringValue(string(content)),
-		Mode:    types.StringValue(fmt.Sprintf(fileModeFormat, installspec.FileMode.Perm())),
+		Mode:    types.StringValue(fmt.Sprintf(fileModeFormat, install.FileMode.Perm())),
 	}
 }

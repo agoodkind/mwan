@@ -1,4 +1,4 @@
-name: Attest gateway archives
+name: Attest daemon archives
 
 on:
   workflow_call:
@@ -21,13 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        archive: [mwan, wanconfig-stack]
+        archive: [mwan-daemon, wanconfig-stack]
     env:
       ARCHIVE: ${{ matrix.archive }}_linux_${{ inputs.arch }}.tar.gz
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: ci-gateway-linux-${{ inputs.arch }}-archives
+          name: ci-daemon-linux-${{ inputs.arch }}-archives
       - id: attest
         uses: actions/attest@v4
         with:
@@ -38,17 +38,17 @@ jobs:
         run: cp "$BUNDLE_PATH" "$ARCHIVE.sigstore.json"
       - uses: actions/upload-artifact@v7
         with:
-          name: ci-gateway-linux-${{ inputs.arch }}-${{ matrix.archive }}-attestation
+          name: ci-daemon-linux-${{ inputs.arch }}-${{ matrix.archive }}-attestation
           path: ${{ env.ARCHIVE }}.sigstore.json
           if-no-files-found: error
 
   release-artifacts:
-    name: Assemble gateway archives and attestations
+    name: Assemble daemon archives and attestations
     needs: attest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/upload-artifact/merge@v7
         with:
-          name: release-gateway-linux-${{ inputs.arch }}
-          pattern: ci-gateway-linux-${{ inputs.arch }}-*
+          name: release-daemon-linux-${{ inputs.arch }}
+          pattern: ci-daemon-linux-${{ inputs.arch }}-*
           compression-level: 0

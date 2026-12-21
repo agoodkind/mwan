@@ -7,7 +7,7 @@ These pages are for running and recovering the homelab.
 Production hosts serve live traffic for people who cannot recover from a bad
 change on their own. Read the live host before you trust repo templates. State a
 hypothesis, test the smallest reversible change, verify no regression, and only
-then codify the change in git. Do not bulk-change MWAN, OPNsense, or the vault
+then codify the change in git. Do not bulk-change MWAN, the internal router, or the vault
 hypervisor, and do not restart networking services without a rollback path.
 
 Run OpenTofu and Ansible through configsctl from the repository root. The
@@ -21,14 +21,14 @@ script.
 ./configsctl deploy <name> [--limit <host>] [--check] [--diff]
 ```
 
-A play that installs the MWAN binary or opnsensectl pulls the release its
+A play that installs the MWAN binaries pulls the release its
 environment pins onto the controller first. It downloads each archive against
 the pinned checksum, verifies the GitHub attestation, and unpacks it under the
 ignored `.make/releases` directory. No release is named on the command line,
 and a check run stages the release without touching a host. After it copies
-the binary onto a Linux host, the play runs `mwan version` on that copy and
+the binary onto a Linux host, the play runs `mwan-daemon version` on that copy and
 fails unless the reported commit is a prefix of the release's commit.
-`deploy-opnsense` checks opnsensectl the same way. To move an environment to a
+To move an environment to a
 newer release, set its tag, the archive checksums from that release's
 `checksums.txt`, and for MWAN the repository that publishes the release in
 [mwan_prod_all.yml](https://github.com/agoodkind/configs/blob/main/ansible/inventory/group_vars/mwan_prod_all.yml) or
@@ -61,6 +61,5 @@ holds for every other tofu subcommand; only `plan`, `refresh`, and an
 auto-approved `apply` or `destroy` write to a file.
 
 - [MWAN](mwan/layout.md)
-- [OPNsense](opnsense/operations.md)
 - [Ansible](https://github.com/agoodkind/configs/blob/main/docs/ops/ansible/quality.md)
 - [Infrastructure](https://github.com/agoodkind/configs/blob/main/docs/ops/infra/access.md)

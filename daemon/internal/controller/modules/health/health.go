@@ -1,0 +1,1110 @@
+package health
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"net/netip"
+	"sync"
+	"time"
+
+	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/daemon/internal/wanstate"
+)
+
+const (
+	moduleName            = "health"
+	alertKindWANUnhealthy = "wan-health"
+
+	// startupCycleWait bounds how long the startup reconcile pass waits for the
+	// first probe cycle.
+	startupCycleWait = 5 * time.Second
+)
+
+type pingFunc func(
+	context.Context,
+	string,
+	netip.Addr,
+	time.Duration,
+) (time.Duration, error)
+
+type httpFunc func(context.Context, string, string, time.Duration) (int, error)
+
+// State stays wire-compatible with the shell state file while preventing
+// arbitrary strings from entering the module's hysteresis state machine.
+type State string
+
+const (
+	// StateUnknown preserves the shell warmup state until a threshold is met.
+	StateUnknown State = "unknown"
+	// StateHealthy records that consecutive cycles met recovery.
+	StateHealthy State = "healthy"
+	// StateUnhealthy records that consecutive cycles met failure.
+	StateUnhealthy State = "unhealthy"
+)
+
+// WAN embeds the shared identity and defines probe-policy overrides and its
+// provider-selection tier.
+type WAN struct {
+	controller.WANRef
+
+	Tier               uint8
+	TargetsV4          []netip.Addr
+	TargetsV6          []netip.Addr
+	HTTPURLs           []string
+	RequiredInterfaces []string
+	PingCount          int
+	SuccessThreshold   int
+	FailureThreshold   int
+	RecoveryThreshold  int
+	CheckInterval      time.Duration
+}
+
+// targetsV4 and targetsV6 read nil and empty differently, unlike every other
+// resolver here. A nil list is a family the provider named no targets for,
+// which inherits the module-wide list; an empty list is a family the provider
+// declared it has none of, which stays empty so the module probes nothing in
+// it. Without that distinction an IPv4-only provider would inherit the public
+// resolvers applyDefaults installs and ping them out a link with no IPv6.
+//
+// These two lists are the only statement of whether a provider's link carries
+// an address family. Three facts about a link are independent and must not be
+// read off one another: whether the link has IPv6 at all, which these lists
+// declare; whether the ISP delegates a prefix, which npt-prefix carries; and
+// whether the link has a static IPv4 address, which v4-source carries. An ISP
+// can advertise working IPv6 on the link and delegate no prefix, and such a
+// provider is probed over IPv6 and routed over IPv6 while getting no
+// translation and no IPv6 source rule.
+func (wan WAN) targetsV4(cfg Config) []netip.Addr {
+	if wan.TargetsV4 != nil {
+		return wan.TargetsV4
+	}
+
+	return cfg.TargetsV4
+}
+
+func (wan WAN) targetsV6(cfg Config) []netip.Addr {
+	if wan.TargetsV6 != nil {
+		return wan.TargetsV6
+	}
+
+	return cfg.TargetsV6
+}
+
+func (wan WAN) httpURLs(cfg Config) []string {
+	if len(wan.HTTPURLs) > 0 {
+		return wan.HTTPURLs
+	}
+
+	return cfg.HTTPURLs
+}
+
+func (wan WAN) pingCount(cfg Config) int {
+	if wan.PingCount != 0 {
+		return wan.PingCount
+	}
+
+	return cfg.PingCount
+}
+
+func (wan WAN) successThreshold(cfg Config) int {
+	if wan.SuccessThreshold != 0 {
+		return wan.SuccessThreshold
+	}
+
+	return cfg.SuccessThreshold
+}
+
+func (wan WAN) failureThreshold(cfg Config) int {
+	if wan.FailureThreshold != 0 {
+		return wan.FailureThreshold
+	}
+
+	return cfg.FailureThreshold
+}
+
+func (wan WAN) recoveryThreshold(cfg Config) int {
+	if wan.RecoveryThreshold != 0 {
+		return wan.RecoveryThreshold
+	}
+
+	return cfg.RecoveryThreshold
+}
+
+func (wan WAN) checkInterval(cfg Config) time.Duration {
+	if wan.CheckInterval > 0 {
+		return wan.CheckInterval
+	}
+
+	return cfg.Interval
+}
+
+// Config keeps module-wide probe policy as the fallback for per-WAN overrides.
+type Config struct {
+	Observations      *observation.ContinuousSettings
+	StateFile         string
+	TargetsV4         []netip.Addr
+	TargetsV6         []netip.Addr
+	HTTPURLs          []string
+	Timeout           time.Duration
+	Interval          time.Duration
+	PingCount         int
+	SuccessThreshold  int
+	FailureThreshold  int
+	RecoveryThreshold int
+	WANs              []WAN
+}
+
+// ModuleConfigName supplies the registry key that Controller.New and
+// moduleconfig.Build use to match health.Config to the health module.
+//
+// It performs no I/O and always returns the constant "health" string so role
+// configuration lookup stays deterministic.
+//
+// Example:
+//
+//	Config storage: moduleconfig.Build stores health.Config under "health"
+//	Config lookup:  Controller.New retrieves it via ModuleConfigName
+func (Config) ModuleConfigName() string { return moduleName }
+
+type wanStatus struct {
+	State     State
+	OKCount   int
+	FailCount int
+}
+
+type probeResult struct {
+	Passed bool
+	// V6Probed and V4Probed record whether the provider carries that family at
+	// all. A provider with no targets in a family is not probed in it, and its
+	// zero counts below are the absence of a probe rather than a failed one.
+	V6Probed       bool
+	V4Probed       bool
+	V6Passed       bool
+	V4Passed       bool
+	V6Successes    int
+	V4Successes    int
+	HTTP6Successes int
+	HTTP4Successes int
+}
+
+type transition struct {
+	WAN  WAN
+	From State
+	To   State
+}
+
+// Module serializes probe cycles so the interval loop and reconcile-triggered
+// cycle cannot advance hysteresis from overlapping observations.
+type Module struct {
+	controller.BaseModule
+
+	cfg                Config
+	configured         bool
+	loopReset          chan struct{}
+	observationWorkers sync.WaitGroup
+
+	clock                 internalclock.Clock
+	cycleMu               sync.Mutex
+	reconcileMu           sync.Mutex
+	reconcilePending      bool
+	reconcileCycleRunning bool
+	statuses              map[string]wanStatus
+	familyStates          map[string]familyStatuses
+	lastProbeAt           map[string]time.Time
+	lastFamilyProbeAt     map[string]familyProbeTimes
+	// lastTransition records when each WAN's verdict last changed, for
+	// the management surface. Guarded by cycleMu: only runCycle writes it.
+	lastTransition map[string]time.Time
+	// cycleMu guards families and lastResults: only runCycle writes them.
+	families    map[string]familyStatuses
+	lastResults map[string]probeResult
+
+	probeV4             pingFunc
+	probeV6             pingFunc
+	probeHTTP6          httpFunc
+	probeHTTP4          httpFunc
+	checkInterfaceReady interfaceReadinessFunc
+}
+
+// Init binds the health module probe loop to daemon cancellation so every
+// probe worker exits when the role stops.
+//
+// When no WAN config or observations are configured, Init returns
+// controller.ErrModuleDisabled after logging the reason.
+//
+// Example:
+//
+//	Input:  startup with two configured WANs and a 10s probe interval
+//	Output: state file seeded and probe loop started under ctx
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
+	log := m.InitBase(env, "module", moduleName)
+	cfg := m.configSnapshot()
+	log.InfoContext(
+		ctx,
+		"health: Init",
+		"wan_count",
+		len(cfg.WANs),
+		"interval",
+		cfg.Interval.String(),
+	)
+	if !m.configured && len(cfg.WANs) == 0 && cfg.Observations == nil {
+		log.WarnContext(ctx, "health: no WAN config; disabling module")
+
+		return fmt.Errorf("%w: health: no [daemon.wan] WANs", controller.ErrModuleDisabled)
+	}
+
+	if err := validateConfig(cfg); err != nil {
+		log.WarnContext(ctx, "health: invalid config", "err", err)
+
+		return fmt.Errorf("health: invalid config: %w", err)
+	}
+
+	if m.clock == nil {
+		m.clock = internalclock.Real{}
+	}
+
+	if m.loopReset == nil {
+		m.loopReset = make(chan struct{}, 1)
+	}
+
+	if err := m.initObservations(ctx, env, log, cfg); err != nil {
+		return err
+	}
+
+	m.setDefaultProbes()
+
+	if len(cfg.WANs) > 0 {
+		m.initStatuses(cfg)
+		// Seed the state file. It is the module's required output, so fail Init
+		// rather than run blind on a broken /var/run.
+		if err := m.writeStateFile(ctx, log, cfg, m.snapshotStatuses()); err != nil {
+			log.WarnContext(ctx, "health: initialize runtime state failed", "err", err)
+
+			return fmt.Errorf("health: initialize state file: %w", err)
+		}
+	}
+
+	// The per-cycle recover in runCycleGuarded keeps a panicking cycle from
+	// killing the loop; this outer recover is a required last-resort backstop for
+	// a panic in the loop's own control code (it should effectively never fire).
+	m.observationWorkers.Go(func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.ErrorContext(ctx, "health: probe loop panicked", "err", fmt.Sprint(recovered))
+			}
+		}()
+		m.probeLoop(ctx, log)
+	})
+
+	return nil
+}
+
+// Wait blocks until all observation and probe workers exit on shutdown.
+//
+// Controller calls Wait after canceling the module context so logging closes
+// only after background probe goroutines return.
+//
+// Example:
+//
+//	Input:  SIGTERM cancels daemon context during active probe cycle
+//	Output: Wait returns once the probe loop and observation workers exit
+func (m *Module) Wait() {
+	m.observationWorkers.Wait()
+}
+
+// Reconcile waits at most startupCycleWait for probing to finish.
+//
+// Probing continues in the background after that wait expires. When a cycle
+// is already running or probes are already known, Reconcile returns nil.
+//
+// Example:
+//
+//	Input:  initial startup reconcile pass with two WAN links in unknown state
+//	Output: triggers a probe cycle and waits up to startupCycleWait
+func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
+	if len(m.configSnapshot().WANs) == 0 {
+		return nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		log.WarnContext(ctx, "health: reconcile canceled", "err", err)
+
+		return fmt.Errorf("health: reconcile canceled: %w", err)
+	}
+
+	m.reconcileMu.Lock()
+	if m.reconcileCycleRunning {
+		m.reconcileMu.Unlock()
+
+		return nil
+	}
+
+	pending := m.reconcilePending
+	m.reconcileMu.Unlock()
+
+	if !pending && !m.needsUnknownProbe(ctx, log) {
+		return nil
+	}
+
+	m.reconcileMu.Lock()
+	if m.reconcileCycleRunning {
+		m.reconcileMu.Unlock()
+
+		return nil
+	}
+
+	m.reconcilePending = false
+	m.reconcileCycleRunning = true
+	m.reconcileMu.Unlock()
+
+	return m.runStartupProbeCycle(ctx, log)
+}
+
+type healthObservationNotifier struct {
+	alerts *controller.AlertManager
+	clock  internalclock.Clock
+}
+
+func (adapter healthObservationNotifier) Notify(ctx context.Context, event notify.Event) {
+	adapter.alerts.NotifyContext(
+		ctx,
+		event.Now,
+		event.Level,
+		event.Kind,
+		event.Key,
+		event.Message,
+		event.Fields...,
+	)
+}
+
+func (adapter healthObservationNotifier) Resolve(
+	ctx context.Context,
+	kind string,
+	key string,
+	message string,
+	fields ...slog.Attr,
+) {
+	adapter.alerts.ResolveContext(ctx, adapter.clock.Now(), kind, key, message, fields...)
+}
+
+func (adapter healthObservationNotifier) Active(kind, key string) bool {
+	return adapter.alerts.Active(kind, key)
+}
+
+// EvaluateAlerts satisfies controller.Module without emitting alerts here.
+//
+// Health transitions emit alerts synchronously from the probe cycle so the
+// ten-second driver does not wait for periodic daemon reconciliation.
+//
+// Example:
+//
+//	Input:  periodic tick calls EvaluateAlerts after Reconcile finishes
+//	Output: returns immediately because emitTransition already fired alerts
+func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
+
+var errObservationsRequireLiveStateAndAlerts = errors.New(
+	"recurring observations require live state and alerts",
+)
+
+func (m *Module) configSnapshot() Config {
+	m.Lock()
+	defer m.Unlock()
+
+	return m.cfg
+}
+
+func (m *Module) initObservations(
+	ctx context.Context,
+	env *controller.Env,
+	log *slog.Logger,
+	cfg Config,
+) error {
+	if cfg.Observations == nil {
+		return nil
+	}
+
+	if env.LiveState == nil || env.Alerts == nil {
+		return errObservationsRequireLiveStateAndAlerts
+	}
+
+	settings := *cfg.Observations
+	settings.Runtime.State = env.LiveState
+
+	for _, scheduled := range settings.Checks {
+		if err := env.LiveState.ConfigureCheck(
+			scheduled.Check,
+			scheduled.IntervalSeconds,
+		); err != nil {
+			log.ErrorContext(
+				ctx,
+				"health observation state could not be initialized",
+				"check_id",
+				scheduled.Check.ID,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("configure health observation: %w", err)
+		}
+	}
+
+	m.observationWorkers.Go(func() {
+		summary, err := observation.RunContinuous(
+			ctx,
+			settings,
+			healthObservationNotifier{alerts: env.Alerts, clock: m.clock},
+			log,
+			env.LiveState.RecordCheck,
+		)
+		if err != nil {
+			log.ErrorContext(ctx, "recurring health observations failed", "err", err)
+		}
+
+		log.Info("recurring health observations stopped", "summary", summary)
+	})
+
+	return nil
+}
+
+func (m *Module) probeLoop(ctx context.Context, log *slog.Logger) {
+	// Use a timer reset after each cycle rather than a ticker so the full
+	// interval always elapses between the end of one cycle and the start of the
+	// next. A ticker queues a tick during a long cycle and fires it immediately,
+	// collapsing the shell's post-cycle delay and probing back to back.
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	arm := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+			timerC = nil
+		}
+
+		cfg := m.configSnapshot()
+		if len(cfg.WANs) == 0 {
+			return
+		}
+
+		timer = time.NewTimer(cfg.Interval)
+		timerC = timer.C
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	arm()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.loopReset:
+			arm()
+		case <-timerC:
+			m.runCycleGuarded(ctx, log)
+			arm()
+		}
+	}
+}
+
+// runCycleGuarded runs one probe cycle and recovers from a panic so a single
+// bad cycle (for example inside a netif primitive) logs and the interval loop
+// keeps publishing state, instead of the goroutine dying for the rest of the
+// process lifetime. health is the sole source of WAN state for later WAN-role
+// modules, so a permanently dead loop is a quiet, serious degradation.
+func (m *Module) runCycleGuarded(ctx context.Context, log *slog.Logger) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.ErrorContext(ctx, "health: probe cycle panicked", "err", fmt.Sprint(recovered))
+		}
+	}()
+	if err := m.runCycle(ctx, log); err != nil {
+		log.WarnContext(ctx, "health: interval probe cycle failed", "err", err)
+	}
+}
+
+func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
+	if err := ctx.Err(); err != nil {
+		log.WarnContext(ctx, "health: reconcile canceled", "err", err)
+
+		return fmt.Errorf("health: reconcile canceled: %w", err)
+	}
+
+	m.cycleMu.Lock()
+	defer m.cycleMu.Unlock()
+
+	cfg := m.configSnapshot()
+	if len(cfg.WANs) == 0 {
+		return nil
+	}
+
+	nextStatuses := m.snapshotStatuses()
+	transitions := make([]transition, 0, len(cfg.WANs))
+	results := make(map[string]probeResult, len(cfg.WANs))
+	familyChanged := false
+	failedProbeCycles := 0
+
+	for _, wan := range cfg.WANs {
+		if err := ctx.Err(); err != nil {
+			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
+
+			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		}
+
+		current := nextStatuses[wan.Key()]
+		plan := m.planWANReadiness(ctx, cfg, wan, current, m.families[wan.Key()], log)
+		if !plan.v6Active && !plan.v4Active {
+			continue
+		}
+
+		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
+		result := m.probeWANFamilies(ctx, cfg, wan, plan, log)
+		if err := ctx.Err(); err != nil {
+			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
+
+			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		}
+
+		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
+
+		results[wan.Key()] = result
+		if !result.Passed {
+			failedProbeCycles++
+		}
+
+		next, changed := advanceHealth(
+			current,
+			result.Passed,
+			wan.failureThreshold(cfg),
+			wan.recoveryThreshold(cfg),
+		)
+		nextStatuses[wan.Key()] = next
+		familyChanged = m.advanceFamilies(cfg, wan, result) || familyChanged
+		if changed {
+			transitions = m.appendTransition(transitions, wan, current.State, next.State)
+		}
+
+		logProbeResult(ctx, log, wan, result, next)
+	}
+
+	return m.commitCycleResults(
+		ctx,
+		log,
+		cfg,
+		nextStatuses,
+		results,
+		transitions,
+		failedProbeCycles,
+		familyChanged,
+	)
+}
+
+func (m *Module) appendTransition(
+	transitions []transition,
+	wan WAN,
+	fromState State,
+	toState State,
+) []transition {
+	transitions = append(
+		transitions,
+		transition{
+			WAN:  wan,
+			From: fromState,
+			To:   toState,
+		},
+	)
+	// The clock is set by the constructor; a test that builds the
+	// struct bare records the transition without its timestamp.
+	if m.clock != nil {
+		if m.lastTransition == nil {
+			m.lastTransition = map[string]time.Time{}
+		}
+
+		m.lastTransition[wan.Key()] = m.clock.Now()
+	}
+
+	return transitions
+}
+
+func (m *Module) commitCycleResults(
+	ctx context.Context,
+	log *slog.Logger,
+	cfg Config,
+	nextStatuses map[string]wanStatus,
+	results map[string]probeResult,
+	transitions []transition,
+	failedProbeCycles int,
+	familyChanged bool,
+) error {
+	if err := m.writeStateFile(ctx, log, cfg, nextStatuses); err != nil {
+		log.WarnContext(ctx, "health: write state file failed", "err", err)
+
+		return fmt.Errorf("health: write state file: %w", err)
+	}
+
+	if m.lastResults == nil {
+		m.lastResults = make(map[string]probeResult, len(results))
+	}
+
+	maps.Copy(m.lastResults, results)
+
+	m.Lock()
+	m.statuses = nextStatuses
+	m.familyStates = maps.Clone(m.families)
+	m.Unlock()
+	m.publishLiveState(cfg, nextStatuses, m.lastResults)
+	if m.Env != nil && m.Env.LiveState != nil {
+		for range failedProbeCycles {
+			m.Env.LiveState.RecordFailedProbeCycle()
+		}
+	}
+
+	m.emitTransitions(ctx, log, transitions)
+	if familyChanged && m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile("health address family verdict changed")
+	}
+
+	return nil
+}
+
+// publishLiveState updates the local snapshot when this process serves the
+// management API. It preserves each stored verdict and marks unprobed families
+// with ProbeNone.
+func (m *Module) publishLiveState(
+	cfg Config,
+	statuses map[string]wanStatus,
+	results map[string]probeResult,
+) {
+	if m.Env == nil || m.Env.LiveState == nil {
+		return
+	}
+
+	members := make(map[string]wanstate.MemberHealth, len(cfg.WANs))
+	for _, wan := range cfg.WANs {
+		status := statuses[wan.Key()]
+		member := wanstate.MemberHealth{
+			Verdict:             verdictOf(status.State),
+			ConsecutiveFailures: 0,
+			LastTransition:      m.lastTransition[wan.Key()],
+			V4:                  wanstate.ProbeNone,
+			V6:                  wanstate.ProbeNone,
+			V4Verdict:           verdictOf(m.families[wan.Key()].v4.State),
+			V6Verdict:           verdictOf(m.families[wan.Key()].v6.State),
+		}
+		if status.FailCount > 0 && status.FailCount <= math.MaxUint32 {
+			member.ConsecutiveFailures = uint32(status.FailCount)
+		}
+
+		if result, ran := results[wan.Key()]; ran {
+			threshold := wan.successThreshold(cfg)
+			if result.V6Probed {
+				member.V6 = legResult(result.V6Successes, result.HTTP6Successes, threshold)
+			}
+
+			if result.V4Probed {
+				member.V4 = legResult(result.V4Successes, result.HTTP4Successes, threshold)
+			}
+		}
+
+		members[wan.Key()] = member
+	}
+
+	m.Env.LiveState.SetHealth(members)
+}
+
+// verdictOf maps the module's hysteresis state onto the management
+// surface's verdict values.
+func verdictOf(state State) wanstate.Health {
+	switch state {
+	case StateHealthy:
+		return wanstate.HealthHealthy
+	case StateUnhealthy:
+		return wanstate.HealthUnhealthy
+	case StateUnknown:
+		return wanstate.HealthUnknown
+	}
+
+	return wanstate.HealthUnknown
+}
+
+// legResult reduces one family's probe counts to its served outcome.
+func legResult(pingSuccesses int, httpSuccesses int, threshold int) wanstate.ProbeResult {
+	if pingSuccesses >= threshold || httpSuccesses >= 1 {
+		return wanstate.ProbePass
+	}
+
+	return wanstate.ProbeFail
+}
+
+func (m *Module) probeWANFamilies(
+	ctx context.Context,
+	cfg Config,
+	wan WAN,
+	plan familyReadinessPlan,
+	log *slog.Logger,
+) probeResult {
+	// A family the provider lists no ping targets for is a family it does not
+	// carry, so neither leg of it runs: no echo request and no HTTP request
+	// forced onto it. A provider on an IPv4-only link would otherwise spend
+	// every cycle failing IPv6 probes it can never answer. The target lists are
+	// the only input to this decision. Whether the ISP delegates a prefix is a
+	// separate fact and never decides whether a family is probed: a provider
+	// given IPv6 by router advertisement with no DHCPv6-PD delegation carries
+	// IPv6 targets and is probed over IPv6 like any other.
+	v6Targets := wan.targetsV6(cfg)
+	v4Targets := wan.targetsV4(cfg)
+	result := probeResult{
+		Passed:         false,
+		V6Probed:       plan.v6Active,
+		V4Probed:       plan.v4Active,
+		V6Passed:       false,
+		V4Passed:       false,
+		V6Successes:    0,
+		V4Successes:    0,
+		HTTP6Successes: 0,
+		HTTP4Successes: 0,
+	}
+	if plan.v6Ready {
+		result.V6Successes = m.probeTargets(ctx, cfg, wan, v6Targets, m.probeV6)
+		result.HTTP6Successes = m.probeHTTPURLs(ctx, cfg, wan, "inet6", m.probeHTTP6, log)
+	}
+
+	if plan.v4Ready {
+		result.V4Successes = m.probeTargets(ctx, cfg, wan, v4Targets, m.probeV4)
+		result.HTTP4Successes = m.probeHTTPURLs(ctx, cfg, wan, "inet", m.probeHTTP4, log)
+	}
+
+	// Verdict matches health-check.sh check_wan_health: each address family the
+	// provider carries forms its own leg (ping threshold OR at least one HTTP
+	// success in that family), and the WAN is healthy when the IPv6 leg
+	// (preferred, the P0 signal) or the IPv4 leg (fallback) passes. Every family
+	// the provider carries is probed every cycle regardless of outcome (v6
+	// primary, v4 always), so a v4 flap never fails a healthy-v6 WAN and a v6
+	// outage can still fall back to v4. An IPv4-only HTTP success never vouches
+	// for IPv6 and the reverse, and a family the provider does not carry votes
+	// neither way.
+	successThreshold := wan.successThreshold(cfg)
+	v6Passed := plan.v6Active &&
+		(result.V6Successes >= successThreshold || result.HTTP6Successes >= 1)
+	v4Passed := plan.v4Active &&
+		(result.V4Successes >= successThreshold || result.HTTP4Successes >= 1)
+	result.V6Passed, result.V4Passed = v6Passed, v4Passed
+	result.Passed = v6Passed || v4Passed
+
+	return result
+}
+
+// probeHTTPURLs runs every configured HTTP URL through one family-forced
+// probe and counts successes for that family's verdict leg.
+func (m *Module) probeHTTPURLs(
+	ctx context.Context,
+	cfg Config,
+	wan WAN,
+	family string,
+	probe httpFunc,
+	log *slog.Logger,
+) int {
+	successes := 0
+
+	for _, url := range wan.httpURLs(cfg) {
+		if ctx.Err() != nil {
+			break
+		}
+
+		statusCode, err := probe(ctx, wan.Iface, url, cfg.Timeout)
+		reachable := err == nil
+		if reachable {
+			successes++
+		}
+
+		log.DebugContext(
+			ctx,
+			"health: HTTP probe result",
+			"wan",
+			wan.Key(),
+			"iface",
+			wan.Iface,
+			"family",
+			family,
+			"url",
+			url,
+			"status_code",
+			statusCode,
+			"reachable",
+			reachable,
+			"err",
+			err,
+		)
+	}
+
+	return successes
+}
+
+func (m *Module) probeTargets(
+	ctx context.Context,
+	cfg Config,
+	wan WAN,
+	targets []netip.Addr,
+	probe pingFunc,
+) int {
+	successes := 0
+
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+
+		targetReached := false
+
+		for range wan.pingCount(cfg) {
+			if ctx.Err() != nil {
+				break
+			}
+
+			if _, err := probe(ctx, wan.Iface, target, cfg.Timeout); err == nil {
+				targetReached = true
+			}
+		}
+
+		if targetReached {
+			successes++
+		}
+	}
+
+	return successes
+}
+
+func (m *Module) now() time.Time {
+	if m.clock != nil {
+		return m.clock.Now()
+	}
+
+	return internalclock.Real{}.Now()
+}
+
+func logProbeResult(
+	ctx context.Context,
+	log *slog.Logger,
+	wan WAN,
+	result probeResult,
+	next wanStatus,
+) {
+	log.DebugContext(
+		ctx,
+		"health: probe result",
+		"wan",
+		wan.Key(),
+		"iface",
+		wan.Iface,
+		"passed",
+		result.Passed,
+		"v6_successes",
+		result.V6Successes,
+		"v4_successes",
+		result.V4Successes,
+		"http6_successes",
+		result.HTTP6Successes,
+		"http4_successes",
+		result.HTTP4Successes,
+		"state",
+		next.State,
+		"ok_count",
+		next.OKCount,
+		"fail_count",
+		next.FailCount,
+	)
+}
+
+func (m *Module) recordLastProbe(
+	key string,
+	timestamp time.Time,
+	v6Active bool,
+	v4Active bool,
+) {
+	m.Lock()
+	if m.lastProbeAt == nil {
+		m.lastProbeAt = make(map[string]time.Time, len(m.cfg.WANs))
+	}
+
+	if m.lastFamilyProbeAt == nil {
+		m.lastFamilyProbeAt = make(map[string]familyProbeTimes, len(m.cfg.WANs))
+	}
+
+	m.lastProbeAt[key] = timestamp
+	familyTimes := m.lastFamilyProbeAt[key]
+	if v6Active {
+		familyTimes.v6 = timestamp
+	}
+
+	if v4Active {
+		familyTimes.v4 = timestamp
+	}
+
+	m.lastFamilyProbeAt[key] = familyTimes
+	m.Unlock()
+}
+
+func (m *Module) needsUnknownProbe(ctx context.Context, log *slog.Logger) bool {
+	m.Lock()
+	cfg := m.cfg
+	statuses := maps.Clone(m.statuses)
+	familyStates := maps.Clone(m.familyStates)
+	lastProbes := maps.Clone(m.lastProbeAt)
+	lastFamilyProbes := maps.Clone(m.lastFamilyProbeAt)
+	m.Unlock()
+
+	now := m.now()
+
+	for _, wan := range cfg.WANs {
+		status, present := statuses[wan.Key()]
+		if m.wanNeedsUnknownProbe(
+			ctx,
+			cfg,
+			wan,
+			status,
+			present,
+			familyStates[wan.Key()],
+			lastProbes[wan.Key()],
+			lastFamilyProbes[wan.Key()],
+			now,
+			log,
+		) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (m *Module) snapshotStatuses() map[string]wanStatus {
+	m.Lock()
+	defer m.Unlock()
+
+	statuses := make(map[string]wanStatus, len(m.statuses))
+	maps.Copy(statuses, m.statuses)
+
+	return statuses
+}
+
+func advanceHealth(
+	current wanStatus,
+	cyclePassed bool,
+	failureThreshold int,
+	recoveryThreshold int,
+) (wanStatus, bool) {
+	next := current
+	if cyclePassed {
+		next.OKCount++
+		next.FailCount = 0
+		if current.State == StateUnknown || next.OKCount >= recoveryThreshold {
+			next.State = StateHealthy
+		}
+	} else {
+		next.FailCount++
+		next.OKCount = 0
+		if next.FailCount >= failureThreshold {
+			next.State = StateUnhealthy
+		}
+	}
+
+	return next, next.State != current.State
+}
+
+func (m *Module) emitTransitions(
+	ctx context.Context,
+	log *slog.Logger,
+	transitions []transition,
+) {
+	for _, event := range transitions {
+		m.emitTransition(ctx, log, event)
+	}
+}
+
+func (m *Module) emitTransition(
+	ctx context.Context,
+	log *slog.Logger,
+	event transition,
+) {
+	log.InfoContext(
+		ctx,
+		"health: WAN state transition",
+		"wan",
+		event.WAN.Name,
+		"iface",
+		event.WAN.Iface,
+		"from",
+		event.From,
+		"to",
+		event.To,
+	)
+	// The management surface streams the committed transition, so a
+	// subscriber learns of it at the moment it happens rather than on the
+	// next poll. Hysteresis already ran; this is never a raw probe result.
+	// It enqueues before the reconcile request so the tier change the
+	// reconcile may cause cannot reach the stream ahead of the health
+	// transition that caused it.
+	if m.Env != nil && m.Env.LiveState != nil {
+		m.Env.LiveState.NotifyHealthTransition(
+			event.WAN.Key(),
+			verdictOf(event.From),
+			verdictOf(event.To),
+		)
+	}
+
+	// A health transition changes routing eligibility, so ask the daemon to
+	// reconcile now rather than wait for the periodic tick; this makes
+	// This lets wan.routes update routing promptly after health changes.
+	if m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile(
+			"health " + event.WAN.Name + " " + string(event.From) + "->" + string(event.To),
+		)
+	}
+
+	if m.Env == nil || m.Env.Alerts == nil {
+		return
+	}
+
+	now := m.clock.Now()
+	if event.To == StateUnhealthy {
+		// Alert even from the unknown warmup state: a WAN that is broken from
+		// startup must raise its first unhealthy alert, not stay silent until it
+		// has been healthy once.
+		m.Env.Alerts.NotifyContext(
+			ctx,
+			now,
+			slog.LevelWarn,
+			alertKindWANUnhealthy,
+			event.WAN.Key(),
+			"health: WAN became unhealthy",
+			slog.String("iface", event.WAN.Iface),
+		)
+
+		return
+	}
+
+	if event.To == StateHealthy {
+		// Skip resolving on initial warmup when an unhealthy alert is not active.
+		if event.From == StateUnknown &&
+			!m.Env.Alerts.Active(alertKindWANUnhealthy, event.WAN.Key()) {
+			return
+		}
+
+		m.Env.Alerts.ResolveContext(
+			ctx,
+			now,
+			alertKindWANUnhealthy,
+			event.WAN.Key(),
+			"health: WAN recovered",
+			slog.String("iface", event.WAN.Iface),
+		)
+	}
+}

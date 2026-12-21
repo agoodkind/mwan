@@ -3,9 +3,7 @@
 MWAN-305 replaces networkd management of gateway interfaces with explicit
 ownership of links, addresses, leases, and routes. This specification defines
 the intended behavior. It does not claim that the migration is implemented
-or deployed. The [coordination plan](plans/2026-09-26-link-ownership.md)
-defines work plans, PR boundaries, parallel execution, agent roles, and
-deployment order.
+or deployed.
 
 At the inspected baseline, `03dd43a`, MWAN renders networkd units and also
 changes kernel addresses and routes directly. Networkd still manages provider
@@ -14,7 +12,7 @@ required interface without networkd.
 
 ## Configuration and identity
 
-Extend the existing [interface and routing model](superpowers/wanconfig/model.md).
+Extend the existing [interface and routing model](wanconfig/model.md).
 Keep one configuration representation from inventory through validation and
 the served model. Reuse shared types; separate link intent from the networkd
 renderer where required.
@@ -76,7 +74,7 @@ replies, or the ISP may route it to MWAN. Represent that distinction explicitly.
 A translation mapping alone must not imply local assignment.
 
 Distinguish local DHCPv6 interface addresses, called IA_NA assignments, from
-addresses intentionally forwarded to OPNsense. Exclude local assignments from
+addresses intentionally forwarded to an internal router. Exclude local assignments from
 destination NAT selection. Keep them in the BPF prefix translator's destination
 exceptions wherever prefix translation would otherwise rewrite their
 destination. Preserve destination NAT and prefix-translation exceptions for

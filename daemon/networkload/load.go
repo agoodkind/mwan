@@ -1,0 +1,235 @@
+// Package networkload validates network documents with libyang before
+// semantic decoding.
+//
+// Both dataplanes use this loader to validate WANCONFIG before starting.
+package networkload
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+
+	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/yangschema"
+)
+
+// JSONError wraps errors from [networkjson.Canonicalize] for [errors.As].
+type JSONError struct {
+	err error
+}
+
+// Error prefixes JSON canonicalization error text with "decode: ".
+//
+// Callers print Error output when displaying malformed network documents.
+// The prefix identifies the canonicalization stage before schema validation.
+//
+// Example:
+//
+//	A file with a trailing comma fails canonicalization and formats as
+//	"decode: invalid character '}' looking for beginning of object key".
+func (e *JSONError) Error() string {
+	return "decode: " + e.err.Error()
+}
+
+// Unwrap returns the underlying JSON canonicalization error.
+//
+// Load inspects Unwrap to format decode errors together with the source
+// document path.
+//
+// Example:
+//
+//	Errors.As matches *JSONError and unwraps the json.SyntaxError so
+//	the loader logs the exact byte offset in /etc/mwan/network.json.
+func (e *JSONError) Unwrap() error {
+	return e.err
+}
+
+// SchemaError wraps schema validation errors for [errors.As] matching.
+// SchemaError wraps [yangschema.ErrSchemaClosed] for nil or closed schemas.
+type SchemaError struct {
+	err error
+}
+
+// Error prefixes schema validation error text with "validate: ".
+//
+// Callers display Error output when libyang rejects a network document.
+// The prefix separates YANG constraint failures from JSON syntax errors.
+//
+// Example:
+//
+//	A missing required leaf in network.json formats as
+//	"validate: yangschema: validation failed: missing mandatory node".
+func (e *SchemaError) Error() string {
+	return "validate: " + e.err.Error()
+}
+
+// Unwrap returns the underlying schema validation error.
+//
+// Load calls Unwrap when reporting schema rejections alongside the file
+// path that failed validation.
+//
+// Example:
+//
+//	Errors.As matches *SchemaError and unwraps the libyang error string
+//	for inclusion in the startup error log.
+func (e *SchemaError) Unwrap() error {
+	return e.err
+}
+
+// SemanticError wraps [networkjson.Decode] errors for [errors.As] matching.
+type SemanticError struct {
+	err error
+}
+
+// Error returns the semantic decoding error text without a prefix.
+//
+// Callers display Error output when semantic checks reject a document that
+// passed JSON and YANG validation.
+//
+// Example:
+//
+//	Two providers using table 100 fail decoding and format as
+//	"wan backup: table-id 100 is already taken by wan primary".
+func (e *SemanticError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the underlying semantic decoding error.
+//
+// Load calls Unwrap to distinguish syntax errors from semantic rejections
+// during error logging.
+//
+// Example:
+//
+//	Errors.As matches *SemanticError and unwraps the duplicate table-id
+//	error returned by networkjson.Decode.
+func (e *SemanticError) Unwrap() error {
+	return e.err
+}
+
+// ValidateAndDecode runs canonicalization, YANG validation, and semantic
+// decoding on raw JSON bytes.
+//
+// Each stage reads the original byte slice and returns JSONError,
+// SchemaError, or SemanticError on failure. Callers pass an open libyang
+// schema handle.
+//
+// Example:
+//
+//	The reload handler calls ValidateAndDecode on the contents of
+//	/etc/mwan/network.json before swapping the active gateway config.
+func ValidateAndDecode(data []byte, schema *yangschema.Schema) (*networkjson.Config, error) {
+	if _, err := networkjson.Canonicalize(data); err != nil {
+		return nil, &JSONError{err: err}
+	}
+
+	if err := schema.ValidateConfigJSON(data); err != nil {
+		return nil, &SchemaError{err: err}
+	}
+
+	loaded, err := networkjson.Decode(data)
+	if err != nil {
+		return nil, &SemanticError{err: err}
+	}
+
+	return loaded, nil
+}
+
+// Load reads path, validates it against schemaDir, and decodes the network
+// configuration tree.
+//
+// Unreadable files, schema rejections, missing group-wide values, and
+// conflicts between providers fail fatally. A defect inside one provider
+// entry rejects that entry in Config.Rejected while keeping the remaining
+// providers active. A document with zero loadable providers fails fatally.
+//
+// Example:
+//
+//	Daemon startup calls Load with /etc/mwan/network.json and
+//	/usr/local/share/wanconfig/yang to compile WAN and firewall intent.
+func Load(path string, schemaDir string) (*networkjson.Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		slog.Error("networkjson: read failed", "err", err, "path", path)
+
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	schema, err := yangschema.LoadSchema(schemaDir)
+	if err != nil {
+		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
+
+		return nil, fmt.Errorf("load schema from %s: %w", schemaDir, err)
+	}
+	defer schema.Close()
+	loaded, err := ValidateAndDecode(data, schema)
+	if err != nil {
+		return nil, loadFailed(path, err)
+	}
+
+	return loaded, nil
+}
+
+func loadFailed(path string, err error) error {
+	if rejected, ok := errors.AsType[*SchemaError](err); ok {
+		slog.Error("networkjson: schema validation failed", "err", rejected.Unwrap(), "path", path)
+
+		return fmt.Errorf("validate %s: %w", path, rejected.Unwrap())
+	}
+
+	if malformed, ok := errors.AsType[*JSONError](err); ok {
+		slog.Error("networkjson: decode failed", "err", malformed.Unwrap(), "path", path)
+
+		return fmt.Errorf("decode %s: %w", path, malformed.Unwrap())
+	}
+
+	if syntax, ok := errors.AsType[*networkjson.SyntaxError](err); ok {
+		slog.Error("networkjson: decode failed", "err", syntax.Unwrap(), "path", path)
+
+		return fmt.Errorf("decode %s: %w", path, syntax.Unwrap())
+	}
+
+	// build returns a missing group-wide value, a provider-set conflict (a
+	// duplicate routing number, a reserved table), and a document with no
+	// loadable provider. The wrapped error text states which.
+	slog.Error("networkjson: configuration rejected", "err", err, "path", path)
+
+	return fmt.Errorf("%s: %w", path, err)
+}
+
+// ApplyFrom loads and validates path and updates cfg only on success.
+//
+// Daemon startup and reload callers invoke ApplyFrom with the configured
+// network document path and YANG schema directory. It leaves cfg unchanged
+// if reading, schema validation, or semantic decoding fails.
+//
+// Example:
+//
+//	When /etc/mwan/network.json fails YANG validation during SIGHUP
+//	reload, the daemon keeps forwarding with its prior configuration.
+func ApplyFrom(cfg *config.Config, path string, schemaDir string) error {
+	loaded, err := Load(path, schemaDir)
+	if err != nil {
+		return err
+	}
+
+	loaded.Apply(cfg)
+
+	return nil
+}
+
+// ApplyDefault loads the default network document using the default schema
+// directory and applies it to cfg.
+//
+// It delegates to ApplyFrom with /etc/mwan/network.json and
+// /usr/local/share/wanconfig/yang. Failures leave cfg unchanged.
+//
+// Example:
+//
+//	A gateway running with standard deploy paths calls ApplyDefault to
+//	populate its daemon configuration from /etc/mwan/network.json.
+func ApplyDefault(cfg *config.Config) error {
+	return ApplyFrom(cfg, networkjson.DefaultPath, networkjson.DefaultSchemaDir)
+}
