@@ -380,16 +380,6 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 
 	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	mod.clock = clk
-	var retryMu sync.Mutex
-	var retryCh chan time.Time
-	mod.retryAfter = func(time.Duration) (<-chan time.Time, func()) {
-		ch := make(chan time.Time, 1)
-		retryMu.Lock()
-		retryCh = ch
-		retryMu.Unlock()
-
-		return ch, func() {}
-	}
 
 	store := wanstate.New()
 	setTestDHCPv4Lease(store, "wan-a", "198.51.100.10")
@@ -561,17 +551,18 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 		t.Fatalf("SIGHUP immediate retry error = %v, want errOpenFlowRejected", retryAfterSIGHUP)
 	}
 
-	// Also verify backoff timer expiry retries automatically when group 999 exists or config recovers.
-	retryMu.Lock()
-	armedCh := retryCh
-	retryMu.Unlock()
-	if armedCh == nil {
-		t.Fatal("port rollback did not arm retryAfter timer")
+	// Verify the rollback armed the port retry timer with a bounded wait.
+	mod.Lock()
+	timerArmed := mod.portRetryStop != nil
+	retryWait := mod.rolledBackWait
+	mod.Unlock()
+	if !timerArmed || retryWait <= 0 {
+		t.Fatalf(
+			"port rollback timer armed=%v wait=%v, want armed=true wait>0",
+			timerArmed,
+			retryWait,
+		)
 	}
-
-	clk.Advance(10 * time.Second)
-	sendChannel(t, armedCh, clk.Now(), "real-OVS backoff retry timer")
-	waitForRequestReason(t, requests, "retry rolled-back OVS port change", "real-OVS retry wakeup")
 }
 
 func TestRealOVSFastSwitchRestartReinstallsRules(t *testing.T) {

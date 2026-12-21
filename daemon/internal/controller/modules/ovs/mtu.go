@@ -138,8 +138,8 @@ func (snapshot *portSnapshot) restore(
 	pollMillis uint32,
 	alert slowAlert,
 ) error {
-	rollbackParent := context.WithValue(context.WithoutCancel(parent), startupTimeoutKey{}, nil)
-	ctx, cancel := startStartupTimeout(rollbackParent, timeout, alert.after)
+	rollbackParent := context.WithoutCancel(parent)
+	ctx, cancel := startStartupTimeout(rollbackParent, timeout)
 	defer cancel()
 
 	stopClose := closeOnContextDone(ctx, database.Client)
@@ -290,7 +290,6 @@ func (snapshot *portSnapshot) applyRollbackPorts(
 		events:     events,
 		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
-		deadline:   nil,
 		onSlow:     notifySlow,
 	}
 
@@ -450,7 +449,6 @@ func (snapshot *portSnapshot) restoreUnpinnedLiveMTUs(
 		events:     events,
 		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
-		deadline:   nil,
 		onSlow:     notifySlow,
 	}
 
@@ -553,7 +551,6 @@ func waitForBridgeRemoval(
 		events:     events,
 		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
-		deadline:   nil,
 		onSlow:     notifySlow,
 	}
 

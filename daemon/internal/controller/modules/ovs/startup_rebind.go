@@ -355,44 +355,19 @@ func (m *module) scheduleStartupRetryLocked(
 
 	m.stopStartupRetryTimerLocked()
 
-	retryTimer := m.retryAfter
-	if retryTimer == nil {
-		retryTimer = defaultRetryTimer
-	}
-
 	seq := m.startupRetrySeq
-	retryCh, stopTimer := retryTimer(wait)
-	stopCh := make(chan struct{})
-	stopped := false
-	m.startupRetryDeadline = deadline
-	m.startupRetryStop = func() {
-		if !stopped {
-			stopped = true
-			close(stopCh)
-		}
-
-		if stopTimer != nil {
-			stopTimer()
-		}
+	stop := m.scheduleRetryTimerLocked(
+		ctx,
+		wait,
+		"OVS startup rebind timer panicked",
+		func() { m.onStartupRetryTimer(seq) },
+	)
+	if stop == nil {
+		return false
 	}
 
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(ctx, "OVS startup rebind timer panicked", "err", recovered)
-			}
-		}()
-
-		select {
-		case <-ctx.Done():
-			if stopTimer != nil {
-				stopTimer()
-			}
-		case <-stopCh:
-		case <-retryCh:
-			m.onStartupRetryTimer(seq)
-		}
-	}()
+	m.startupRetryDeadline = deadline
+	m.startupRetryStop = stop
 
 	return false
 }
