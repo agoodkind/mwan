@@ -122,7 +122,37 @@ for the required runtime settings.
    Parameter `esw_multiport` must report `value true`. Field `HugePages_Total`
    must be nonzero.
 
-4. Install the required host packages on the card before installing
+4. Prevent `systemd-networkd` from claiming Sub-Function interfaces that mwan
+   manages. Stock BlueField file `/usr/lib/systemd/network/05-mlnx-dp.network`
+   matches Sub-Function interfaces. That default unit starts a DHCPv6 client
+   that binds UDP port `546` and blocks the mwan DHCPv6 client.
+
+   Create `/etc/systemd/network/00-mwan-unmanaged.network` with `Unmanaged=yes`
+   in the `[Link]` section. Scope the `[Match]` section to the Sub-Function
+   interface names that mwan manages. Adjust the interface list in the example
+   to match the local topology.
+
+   Example network file `/etc/systemd/network/00-mwan-unmanaged.network`:
+
+   ```ini
+   [Match]
+   Name=enp3s0f0s12 enp3s0f1s0
+
+   [Link]
+   Unmanaged=yes
+   ```
+
+   Reload `systemd-networkd` and check each managed Sub-Function interface:
+
+   ```sh
+   networkctl reload
+   networkctl status enp3s0f0s12
+   ```
+
+   Command `networkctl status` must report `unmanaged` in the `State` line for
+   each matched interface.
+
+5. Install the required host packages on the card before installing
    `mwan-daemon`. Install `sysrepo` and `rousette` first. Install `nghttpx` as
    well and provide its reverse proxy configuration.
 
@@ -159,7 +189,7 @@ for the required runtime settings.
 
    Every unit must report `enabled`.
 
-5. Reboot the card once and verify readiness after boot.
+6. Reboot the card once and verify readiness after boot.
 
    ```sh
    reboot

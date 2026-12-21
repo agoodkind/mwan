@@ -28,6 +28,8 @@ type reconcileRequest struct {
 	snapshot         wanstate.Snapshot
 	leaseEvaluatedAt time.Time
 	leases           map[string]resolvedConnectionLeases
+	startupPending   bool
+	startupDeadline  time.Time
 	failedProbeEpoch uint64
 	monitor          *switchMonitor
 	monitorGen       uint64
@@ -55,6 +57,8 @@ func (req reconcileRequest) matches(other reconcileRequest) bool {
 		req.monitorGen != other.monitorGen ||
 		req.watchRev != other.watchRev ||
 		req.failedProbeEpoch != other.failedProbeEpoch ||
+		req.startupPending != other.startupPending ||
+		(req.startupPending && !req.startupDeadline.Equal(other.startupDeadline)) ||
 		req.skipPorts != other.skipPorts {
 		return false
 	}
@@ -328,6 +332,7 @@ func (m *module) startWorker(parent context.Context) {
 func (m *module) stopWorker() {
 	m.Lock()
 	m.stopPortRetryTimerLocked()
+	m.stopStartupRetryTimerLocked()
 	cancel := m.workerCancel
 	done := m.workerDone
 	m.workerCancel = nil
@@ -445,6 +450,7 @@ func (m *module) finishSkipPortsRequestLocked(
 	case outcome.err == nil:
 		if applied {
 			m.hasApplied = true
+			m.completeStartupRebindLocked()
 			copied := req
 			m.lastAppliedOpenFlow = &copied
 			m.recordAppliedTunnelStateLocked(req, outcome)
@@ -489,56 +495,20 @@ func (m *module) finishWorkerRequest(
 	m.workerRunning = false
 	m.workerActive = nil
 
-	applied := false
-	if err == nil {
-		if req.monitor == nil {
-			applied = true
-		} else {
-			_, applied = req.monitor.report()
+	if outcome.deferred {
+		expired := m.scheduleStartupRetryLocked(ctx, outcome.deferUntil, now)
+		m.lastResult = nil
+		m.Unlock()
+
+		if expired && m.Env != nil && m.Env.RequestReconcile != nil {
+			m.Env.RequestReconcile(startupRebindExpiredReason)
 		}
+
+		return
 	}
 
-	switch {
-	case req.skipPorts:
-		m.finishSkipPortsRequestLocked(req, outcome, applied)
-	case err == nil:
-		if applied {
-			m.hasApplied = true
-			m.lastAppliedConfig = &raw
-			copied := req
-			m.lastAppliedOpenFlow = &copied
-			m.recordAppliedTunnelStateLocked(req, outcome)
-		} else {
-			m.resetTunnelRefreshStateLocked()
-		}
-
-		m.clearPortBackoffLocked()
-		m.slowWait = false
-		m.slowWaitTimeout = 0
-	case isRollback:
-		if m.hasApplied && req.monitor != nil && !req.monitor.isAppliedFor(req.monitorGen) {
-			m.hasApplied = false
-			m.lastAppliedOpenFlow = nil
-			m.resetTunnelRefreshStateLocked()
-		}
-
-		m.recordPortRollbackLocked(ctx, raw, rollback, err, now)
-		m.slowWait = false
-		m.slowWaitTimeout = 0
-	case isTimeoutOrSocketClose(err):
-		if !outcome.slowFired {
-			m.slowWait = true
-		}
-	default:
-		m.hasApplied = false
-		m.lastAppliedOpenFlow = nil
-		m.resetTunnelRefreshStateLocked()
-		if !outcome.slowFired {
-			m.slowWait = false
-			m.slowWaitTimeout = 0
-		}
-	}
-
+	applied := workerRequestApplied(req, err)
+	m.applyWorkerOutcomeLocked(ctx, req, raw, rollback, isRollback, outcome, applied, now)
 	m.lastResult = &workerResult{
 		request:  req,
 		err:      err,
@@ -553,6 +523,77 @@ func (m *module) finishWorkerRequest(
 		}
 
 		m.Env.RequestReconcile(reason)
+	}
+}
+
+func workerRequestApplied(req reconcileRequest, err error) bool {
+	if err != nil {
+		return false
+	}
+
+	if req.monitor == nil {
+		return true
+	}
+
+	_, applied := req.monitor.report()
+
+	return applied
+}
+
+func (m *module) applyWorkerOutcomeLocked(
+	ctx context.Context,
+	req reconcileRequest,
+	raw ovsconfig.Config,
+	rollback *portRollbackError,
+	isRollback bool,
+	outcome applyOutcome,
+	applied bool,
+	now time.Time,
+) {
+	switch {
+	case req.skipPorts:
+		m.finishSkipPortsRequestLocked(req, outcome, applied)
+	case outcome.err == nil:
+		if applied {
+			m.hasApplied = true
+			m.completeStartupRebindLocked()
+			m.lastAppliedConfig = &raw
+			copied := req
+			m.lastAppliedOpenFlow = &copied
+			m.recordAppliedTunnelStateLocked(req, outcome)
+		} else {
+			m.completeStartupRebindLocked()
+			m.resetTunnelRefreshStateLocked()
+		}
+
+		m.clearPortBackoffLocked()
+		m.slowWait = false
+		m.slowWaitTimeout = 0
+	case isRollback:
+		m.stopStartupRetryTimerLocked()
+		if m.hasApplied && req.monitor != nil && !req.monitor.isAppliedFor(req.monitorGen) {
+			m.hasApplied = false
+			m.lastAppliedOpenFlow = nil
+			m.resetTunnelRefreshStateLocked()
+		}
+
+		m.recordPortRollbackLocked(ctx, raw, rollback, outcome.err, now)
+		m.slowWait = false
+		m.slowWaitTimeout = 0
+	case isTimeoutOrSocketClose(outcome.err):
+		m.stopStartupRetryTimerLocked()
+		if !outcome.slowFired {
+			m.slowWait = true
+		}
+	default:
+		m.stopStartupRetryTimerLocked()
+		m.hasApplied = false
+		m.lastAppliedOpenFlow = nil
+		m.resetTunnelRefreshStateLocked()
+		if !outcome.slowFired {
+			m.slowWait = false
+			m.slowWaitTimeout = 0
+		}
 	}
 }
 
