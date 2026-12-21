@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/cache"
@@ -630,99 +631,114 @@ func TestStartupTimeoutAbortsSetup(t *testing.T) {
 	t.Run(
 		"reconcileBridge aborts port wait on startup timeout",
 		func(t *testing.T) {
-			db := newBridgeStatusDatabase(bridgeStatus{revision: 0})
-			timeoutCh := make(chan time.Time)
-			done := make(chan error, 1)
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					db := newBridgeStatusDatabase(bridgeStatus{revision: 0})
+					done := make(chan error, 1)
 
-			var gotTimeout time.Duration
-			var alerts atomic.Int32
-			alert := slowAlert{
-				after: func(timeout time.Duration) <-chan time.Time {
-					gotTimeout = timeout
+					var alerts atomic.Int32
+					alert := slowAlert{
+						onSlow: func() {
+							alerts.Add(1)
+						},
+					}
 
-					return timeoutCh
+					go func() {
+						done <- reconcileBridge(
+							t.Context(),
+							databaseClient{Client: db},
+							config,
+							alert,
+						)
+					}()
+
+					<-db.switchRead
+					synctest.Wait()
+					select {
+					case err := <-done:
+						t.Fatalf("reconcileBridge finished early with %v", err)
+					default:
+					}
+
+					time.Sleep(3 * time.Second)
+					synctest.Wait()
+
+					err := <-done
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("reconcileBridge returned %v, want context.DeadlineExceeded", err)
+					}
+
+					if alerts.Load() != 1 {
+						t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
+					}
+
+					if db.closeCount() == 0 {
+						t.Fatal("reconcileBridge did not close OVSDB client on startup timeout")
+					}
+
+					if db.interfaceReadCount() != 0 {
+						t.Fatalf("interface reads = %d, want 0", db.interfaceReadCount())
+					}
 				},
-				onSlow: func() {
-					alerts.Add(1)
-				},
-			}
-
-			go func() {
-				done <- reconcileBridge(t.Context(), databaseClient{Client: db}, config, alert)
-			}()
-
-			receiveChannel(t, db.switchRead, "initial switch status read")
-			assertPending(t, done, "reconcileBridge")
-			sendChannel(t, timeoutCh, time.Unix(1_700_000_003, 0), "startup timeout")
-
-			err := receiveChannel(t, done, "reconcileBridge timeout result")
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("reconcileBridge returned %v, want context.DeadlineExceeded", err)
-			}
-
-			if gotTimeout != 3*time.Second {
-				t.Fatalf("startup timeout = %v, want 3s", gotTimeout)
-			}
-
-			if alerts.Load() != 1 {
-				t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
-			}
-
-			if db.closeCount() == 0 {
-				t.Fatal("reconcileBridge did not close OVSDB client on startup timeout")
-			}
-
-			if db.interfaceReadCount() != 0 {
-				t.Fatalf("interface reads = %d, want 0", db.interfaceReadCount())
-			}
+			)
 		},
 	)
 
 	t.Run(
 		"reconcileBridge closes stuck OVSDB client on startup timeout",
 		func(t *testing.T) {
-			db := newBridgeStatusDatabase()
-			db.blockTransact = true
-			timeoutCh := make(chan time.Time)
-			done := make(chan error, 1)
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					db := newBridgeStatusDatabase()
+					db.blockTransact = true
+					done := make(chan error, 1)
 
-			var gotTimeout time.Duration
-			var alerts atomic.Int32
-			alert := slowAlert{
-				after: func(timeout time.Duration) <-chan time.Time {
-					gotTimeout = timeout
+					var alerts atomic.Int32
+					alert := slowAlert{
+						onSlow: func() {
+							alerts.Add(1)
+						},
+					}
 
-					return timeoutCh
+					go func() {
+						done <- reconcileBridge(
+							t.Context(),
+							databaseClient{Client: db},
+							config,
+							alert,
+						)
+					}()
+
+					<-db.transactStarted
+					synctest.Wait()
+					select {
+					case err := <-done:
+						t.Fatalf("reconcileBridge finished early with %v", err)
+					default:
+					}
+
+					time.Sleep(3 * time.Second)
+					synctest.Wait()
+
+					err := <-done
+					if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, net.ErrClosed) {
+						t.Fatalf(
+							"reconcileBridge = %v, want DeadlineExceeded and net.ErrClosed",
+							err,
+						)
+					}
+
+					if alerts.Load() != 1 {
+						t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
+					}
+
+					if db.closeCount() == 0 {
+						t.Fatal("reconcileBridge did not close stuck OVSDB client on timeout")
+					}
 				},
-				onSlow: func() {
-					alerts.Add(1)
-				},
-			}
-
-			go func() {
-				done <- reconcileBridge(t.Context(), databaseClient{Client: db}, config, alert)
-			}()
-
-			receiveChannel(t, db.transactStarted, "blocked OVSDB transact")
-			assertPending(t, done, "reconcileBridge")
-			sendChannel(t, timeoutCh, time.Unix(1_700_000_003, 0), "startup timeout")
-
-			err := receiveChannel(t, done, "reconcileBridge stuck transact result")
-			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, net.ErrClosed) {
-				t.Fatalf("reconcileBridge = %v, want DeadlineExceeded and net.ErrClosed", err)
-			}
-
-			if gotTimeout != 3*time.Second {
-				t.Fatalf("startup timeout = %v, want 3s", gotTimeout)
-			}
-
-			if alerts.Load() != 1 {
-				t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
-			}
-
-			if db.closeCount() == 0 {
-				t.Fatal("reconcileBridge did not close stuck OVSDB client on timeout")
-			}
+			)
 		},
 	)
 
@@ -731,16 +747,9 @@ func TestStartupTimeoutAbortsSetup(t *testing.T) {
 		func(t *testing.T) {
 			status := bridgeStatus{revision: 1, interfaces: []*interfaceRow{readyBridge, readyPort}}
 			db := newBridgeStatusDatabase(status)
-			timeoutCh := make(chan time.Time)
 
-			var gotTimeout time.Duration
 			var alerts atomic.Int32
 			alert := slowAlert{
-				after: func(timeout time.Duration) <-chan time.Time {
-					gotTimeout = timeout
-
-					return timeoutCh
-				},
 				onSlow: func() {
 					alerts.Add(1)
 				},
@@ -749,10 +758,6 @@ func TestStartupTimeoutAbortsSetup(t *testing.T) {
 			err := reconcileBridge(t.Context(), databaseClient{Client: db}, config, alert)
 			if err != nil {
 				t.Fatalf("reconcileBridge returned %v, want nil", err)
-			}
-
-			if gotTimeout != 3*time.Second {
-				t.Fatalf("startup timeout = %v, want 3s", gotTimeout)
 			}
 
 			if alerts.Load() != 0 {
@@ -766,51 +771,55 @@ func TestStartupTimeoutAbortsSetup(t *testing.T) {
 	)
 
 	t.Run(
-		"waitForPorts aborts on portWait deadline",
+		"waitForPorts aborts on startup context deadline",
 		func(t *testing.T) {
-			db := newBridgeStatusDatabase(bridgeStatus{revision: 1})
-			deadline := make(chan time.Time)
-			done := make(chan error, 1)
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					db := newBridgeStatusDatabase(bridgeStatus{revision: 1})
+					done := make(chan error, 1)
 
-			var gotTimeout time.Duration
-			var alerts atomic.Int32
-			alert := slowAlert{
-				after: func(timeout time.Duration) <-chan time.Time {
-					gotTimeout = timeout
+					var alerts atomic.Int32
+					alert := slowAlert{
+						onSlow: func() {
+							alerts.Add(1)
+						},
+					}
 
-					return deadline
+					ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					defer cancel()
+
+					go func() {
+						done <- waitForPorts(
+							ctx,
+							databaseClient{Client: db},
+							switchRow{UUID: "switch", NextConfig: 2},
+							[]ovsconfig.Port{{Name: "p0", Type: "internal"}},
+							portWait{onSlow: alert.once()},
+						)
+					}()
+
+					<-db.switchRead
+					synctest.Wait()
+					select {
+					case err := <-done:
+						t.Fatalf("waitForPorts finished early with %v", err)
+					default:
+					}
+
+					time.Sleep(3 * time.Second)
+					synctest.Wait()
+
+					err := <-done
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("waitForPorts returned %v, want context.DeadlineExceeded", err)
+					}
+
+					if alerts.Load() != 1 {
+						t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
+					}
 				},
-				onSlow: func() {
-					alerts.Add(1)
-				},
-			}
-
-			go func() {
-				done <- waitForPorts(
-					t.Context(),
-					databaseClient{Client: db},
-					switchRow{UUID: "switch", NextConfig: 2},
-					[]ovsconfig.Port{{Name: "p0", Type: "internal"}},
-					portWait{deadline: alert.start(3 * time.Second), onSlow: alert.once()},
-				)
-			}()
-
-			receiveChannel(t, db.switchRead, "initial switch status read")
-			assertPending(t, done, "waitForPorts")
-			sendChannel(t, deadline, time.Unix(1_700_000_003, 0), "port wait deadline")
-
-			err := receiveChannel(t, done, "waitForPorts deadline result")
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("waitForPorts returned %v, want context.DeadlineExceeded", err)
-			}
-
-			if gotTimeout != 3*time.Second {
-				t.Fatalf("port wait deadline = %v, want 3s", gotTimeout)
-			}
-
-			if alerts.Load() != 1 {
-				t.Fatalf("slow alert fired %d times, want 1", alerts.Load())
-			}
+			)
 		},
 	)
 }
@@ -886,12 +895,10 @@ func TestOVSDBDisconnectAbortsSetup(t *testing.T) {
 				Type: "internal",
 				MTU:  new(1600),
 			})
-			timeoutCh := make(chan time.Time)
 			done := make(chan error, 1)
 
 			var alerts atomic.Int32
 			alert := slowAlert{
-				after:  func(time.Duration) <-chan time.Time { return timeoutCh },
 				onSlow: func() { alerts.Add(1) },
 			}
 
@@ -944,11 +951,8 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 				Name: "p0",
 				Type: "internal",
 			})
-			timeoutCh := make(chan time.Time)
-
 			var alerts atomic.Int32
 			alert := slowAlert{
-				after:  func(time.Duration) <-chan time.Time { return timeoutCh },
 				onSlow: func() { alerts.Add(1) },
 			}
 
@@ -980,11 +984,8 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 			db := newBridgeStatusDatabase(status)
 			port := ovsconfig.Port{Name: "p0", Type: "internal", OFPortRequest: new(42)}
 			config := testBridgeConfig(port)
-			timeoutCh := make(chan time.Time)
-
 			var alerts atomic.Int32
 			alert := slowAlert{
-				after:  func(time.Duration) <-chan time.Time { return timeoutCh },
 				onSlow: func() { alerts.Add(1) },
 			}
 
@@ -1007,9 +1008,7 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 		"finishStartupError returns MTU rejection without slow alert or close",
 		func(t *testing.T) {
 			db := newBridgeStatusDatabase()
-			timeoutCh := make(chan time.Time)
-			after := func(time.Duration) <-chan time.Time { return timeoutCh }
-			setupCtx, cancel := startStartupTimeout(t.Context(), 3*time.Second, after)
+			setupCtx, cancel := startStartupTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 
 			var alerts atomic.Int32
@@ -1028,17 +1027,4 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 			}
 		},
 	)
-}
-
-func (alert slowAlert) start(timeout time.Duration) <-chan time.Time {
-	if timeout <= 0 {
-		return nil
-	}
-
-	after := alert.after
-	if after == nil {
-		after = time.After
-	}
-
-	return after(timeout)
 }

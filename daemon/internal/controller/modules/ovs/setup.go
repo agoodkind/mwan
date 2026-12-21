@@ -262,7 +262,7 @@ func setupWithInstaller(
 		health,
 		refreshTable0,
 		install,
-		slowAlert{after: nil, onSlow: nil},
+		slowAlert{onSlow: nil},
 	)
 }
 
@@ -320,7 +320,7 @@ func setupWithAlert(
 	}
 
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
-	setupCtx, cancelSetup := startStartupTimeout(parent, timeout, alert.after)
+	setupCtx, cancelSetup := startStartupTimeout(parent, timeout)
 	defer cancelSetup()
 
 	notifySlow := alert.once()
@@ -349,7 +349,7 @@ func setupWithAlert(
 	}
 	defer database.Close()
 
-	sharedAlert := slowAlert{after: alert.after, onSlow: notifySlow}
+	sharedAlert := slowAlert{onSlow: notifySlow}
 	driver := buildSetupDriver(
 		parent,
 		setupCtx,

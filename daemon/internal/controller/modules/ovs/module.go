@@ -84,7 +84,6 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		lastAlertKey:            "",
 		monitor:                 nil,
 		after:                   time.After,
-		retryAfter:              defaultRetryTimer,
 		listen:                  monitorTarget.listen,
 		pendingSnapshot:         nil,
 		lastAppliedConfig:       nil,

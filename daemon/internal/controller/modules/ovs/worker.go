@@ -224,49 +224,51 @@ func (m *module) recordPortRollbackLocked(
 	m.schedulePortRetryLocked(ctx, wait)
 }
 
+func (m *module) scheduleRetryTimerLocked(
+	ctx context.Context,
+	wait time.Duration,
+	panicMessage string,
+	onFire func(),
+) func() {
+	if wait <= 0 || ctx.Err() != nil {
+		return nil
+	}
+
+	timer := time.AfterFunc(
+		wait,
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.ErrorContext(ctx, panicMessage, "err", recovered)
+				}
+			}()
+
+			onFire()
+		},
+	)
+
+	stopCancel := context.AfterFunc(
+		ctx,
+		func() {
+			timer.Stop()
+		},
+	)
+
+	return func() {
+		stopCancel()
+		timer.Stop()
+	}
+}
+
 func (m *module) schedulePortRetryLocked(ctx context.Context, wait time.Duration) {
 	m.stopPortRetryTimerLocked()
-	if wait <= 0 || ctx.Err() != nil {
-		return
-	}
-
-	retryTimer := m.retryAfter
-	if retryTimer == nil {
-		retryTimer = defaultRetryTimer
-	}
-
 	seq := m.portRetrySeq
-	retryCh, stopTimer := retryTimer(wait)
-	stopCh := make(chan struct{})
-	stopped := false
-	m.portRetryStop = func() {
-		if !stopped {
-			stopped = true
-			close(stopCh)
-		}
-
-		if stopTimer != nil {
-			stopTimer()
-		}
-	}
-
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(ctx, "OVS port retry timer panicked", "err", recovered)
-			}
-		}()
-
-		select {
-		case <-ctx.Done():
-			if stopTimer != nil {
-				stopTimer()
-			}
-		case <-stopCh:
-		case <-retryCh:
-			m.onPortRetryTimer(seq)
-		}
-	}()
+	m.portRetryStop = m.scheduleRetryTimerLocked(
+		ctx,
+		wait,
+		"OVS port retry timer panicked",
+		func() { m.onPortRetryTimer(seq) },
+	)
 }
 
 func (m *module) onPortRetryTimer(seq uint64) {

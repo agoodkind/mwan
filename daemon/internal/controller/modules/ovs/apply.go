@@ -90,7 +90,6 @@ type module struct {
 	lastAlertKey            string
 	monitor                 *switchMonitor
 	after                   func(time.Duration) <-chan time.Time
-	retryAfter              func(time.Duration) (<-chan time.Time, func())
 	listen                  listenFunc
 	pendingSnapshot         *portSnapshot
 	lastAppliedConfig       *ovsconfig.Config
@@ -123,12 +122,6 @@ type module struct {
 	workerPending           *reconcileRequest
 	workerActive            *reconcileRequest
 	lastResult              *workerResult
-}
-
-func defaultRetryTimer(delay time.Duration) (<-chan time.Time, func()) {
-	timer := time.NewTimer(delay)
-
-	return timer.C, func() { timer.Stop() }
 }
 
 func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfig {
@@ -294,7 +287,6 @@ func (m *module) slowAlertFor(
 	timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
 
 	return slowAlert{
-		after: m.after,
 		onSlow: func() {
 			fired.Store(true)
 			m.recordSlowWait(ctx, settings.Bridge, timeout)

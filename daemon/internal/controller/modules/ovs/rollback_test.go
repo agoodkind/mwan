@@ -12,12 +12,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
@@ -280,107 +282,139 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 }
 
 func TestPortRollbackExponentialBackoffHonorsPortRetryMaxMillis(t *testing.T) {
-	f := newWorkerModuleFixture(t)
-	initialReconciles := f.harness.snapshotStats().reconciles
-
-	rejectedErr := fmt.Errorf("interface %q: %w: unsupported MTU", "p0", errInterfaceRejected)
-	f.harness.setErrors(rejectedErr, nil, nil)
-	f.setPortMTU(1500)
-
-	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
-		t.Fatalf("attempt 1 enqueue error = %v, want nil", err)
-	}
-
-	err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "backoff attempt 1")
-	if !errors.Is(err, errInterfaceRejected) {
-		t.Fatalf("attempt 1 error = %v, want errInterfaceRejected", err)
-	}
-
-	wantSchedule := []time.Duration{
-		10 * time.Second,
-		20 * time.Second,
-		35 * time.Second,
-		35 * time.Second,
-	}
-
-	for index, stepWait := range wantSchedule[:3] {
-		gotWaits := f.recordedRetryWaits()
-		if !slices.Equal(gotWaits, wantSchedule[:index+1]) {
-			t.Fatalf(
-				"retry waits after attempt %d = %v, want %v",
-				index+1,
-				gotWaits,
-				wantSchedule[:index+1],
-			)
-		}
-
-		// Reconciling 1s before the backoff deadline keeps the port edit suppressed.
-		f.clk.Advance(stepWait - time.Second)
-		reconcilesBefore := f.harness.snapshotStats().reconciles
-		suppressedErr := f.mod.Reconcile(t.Context(), f.logger)
-		if !errors.Is(suppressedErr, errInterfaceRejected) {
-			t.Fatalf("suppressed reconcile error = %v, want errInterfaceRejected", suppressedErr)
-		}
-
-		if got := f.harness.snapshotStats().reconciles; got != reconcilesBefore {
-			t.Fatalf("port reconcile ran early during %v backoff window", stepWait)
-		}
-
-		// Reaching the deadline and firing the controllable retry timer schedules the next attempt.
-		f.clk.Advance(time.Second)
-		f.fireRetryTimer(t)
-		waitForRequestReason(
-			t,
-			f.requests,
-			"retry rolled-back OVS port change",
-			"backoff timer wakeup",
-		)
-
-		enqueueErr := f.mod.Reconcile(t.Context(), f.logger)
-		if !errors.Is(enqueueErr, errInterfaceRejected) {
-			t.Fatalf("retry %d enqueue error = %v, want errInterfaceRejected", index+2, enqueueErr)
-		}
-
-		attemptErr := waitForWorkerReconcile(
-			t,
-			f.mod,
-			f.logger,
-			f.requests,
-			"backoff retry attempt",
-		)
-		if !errors.Is(attemptErr, errInterfaceRejected) {
-			t.Fatalf("retry %d error = %v, want errInterfaceRejected", index+2, attemptErr)
-		}
-	}
-
-	if gotWaits := f.recordedRetryWaits(); !slices.Equal(gotWaits, wantSchedule) {
-		t.Fatalf("recorded backoff schedule = %v, want %v", gotWaits, wantSchedule)
-	}
-
-	if got := f.harness.snapshotStats().reconciles; got != initialReconciles+4 {
-		t.Fatalf("reconcile attempts = %d, want %d", got, initialReconciles+4)
-	}
-
-	// Once the capped 35s backoff expires and OVS accepts the edit, port reconciliation succeeds.
-	f.harness.setErrors(nil, nil, nil)
-	f.clk.Advance(35 * time.Second)
-	f.fireRetryTimer(t)
-	waitForRequestReason(t, f.requests, "retry rolled-back OVS port change", "final backoff wakeup")
-
-	_ = f.mod.Reconcile(t.Context(), f.logger)
-	if err := waitForWorkerReconcile(
+	synctest.Test(
 		t,
-		f.mod,
-		f.logger,
-		f.requests,
-		"final backoff recovery",
-	); err != nil {
-		t.Fatalf("recovery error = %v, want nil", err)
-	}
+		func(t *testing.T) {
+			f := newWorkerModuleFixture(t)
+			f.mod.clock = clock.Real{}
+			defer func() { _ = f.mod.Shutdown(context.Background(), f.logger) }()
 
-	if gotMTU := *f.harness.snapshotStats().ports[0].MTU; gotMTU != 1500 {
-		t.Fatalf("recovered live MTU = %d, want 1500", gotMTU)
-	}
+			initialReconciles := f.harness.snapshotStats().reconciles
+
+			rejectedErr := fmt.Errorf(
+				"interface %q: %w: unsupported MTU",
+				"p0",
+				errInterfaceRejected,
+			)
+			f.harness.setErrors(rejectedErr, nil, nil)
+			f.setPortMTU(1500)
+
+			if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+				t.Fatalf("attempt 1 enqueue error = %v, want nil", err)
+			}
+
+			err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "backoff attempt 1")
+			if !errors.Is(err, errInterfaceRejected) {
+				t.Fatalf("attempt 1 error = %v, want errInterfaceRejected", err)
+			}
+
+			wantSchedule := []time.Duration{
+				10 * time.Second,
+				20 * time.Second,
+				35 * time.Second,
+				35 * time.Second,
+			}
+			var gotWaits []time.Duration
+
+			for index, stepWait := range wantSchedule[:3] {
+				f.mod.Lock()
+				gotWait := f.mod.rolledBackWait
+				f.mod.Unlock()
+				gotWaits = append(gotWaits, gotWait)
+				if !slices.Equal(gotWaits, wantSchedule[:index+1]) {
+					t.Fatalf(
+						"retry waits after attempt %d = %v, want %v",
+						index+1,
+						gotWaits,
+						wantSchedule[:index+1],
+					)
+				}
+
+				// Reconciling 1s before the backoff deadline keeps the port edit suppressed.
+				time.Sleep(stepWait - time.Second)
+				synctest.Wait()
+				reconcilesBefore := f.harness.snapshotStats().reconciles
+				suppressedErr := f.mod.Reconcile(t.Context(), f.logger)
+				if !errors.Is(suppressedErr, errInterfaceRejected) {
+					t.Fatalf(
+						"suppressed reconcile error = %v, want errInterfaceRejected",
+						suppressedErr,
+					)
+				}
+
+				if got := f.harness.snapshotStats().reconciles; got != reconcilesBefore {
+					t.Fatalf("port reconcile ran early during %v backoff window", stepWait)
+				}
+
+				// Reaching the deadline fires the time.AfterFunc retry timer automatically.
+				time.Sleep(time.Second)
+				synctest.Wait()
+				waitForRequestReason(
+					t,
+					f.requests,
+					"retry rolled-back OVS port change",
+					"backoff timer wakeup",
+				)
+
+				enqueueErr := f.mod.Reconcile(t.Context(), f.logger)
+				if !errors.Is(enqueueErr, errInterfaceRejected) {
+					t.Fatalf(
+						"retry %d enqueue error = %v, want errInterfaceRejected",
+						index+2,
+						enqueueErr,
+					)
+				}
+
+				attemptErr := waitForWorkerReconcile(
+					t,
+					f.mod,
+					f.logger,
+					f.requests,
+					"backoff retry attempt",
+				)
+				if !errors.Is(attemptErr, errInterfaceRejected) {
+					t.Fatalf("retry %d error = %v, want errInterfaceRejected", index+2, attemptErr)
+				}
+			}
+
+			f.mod.Lock()
+			gotWaits = append(gotWaits, f.mod.rolledBackWait)
+			f.mod.Unlock()
+			if !slices.Equal(gotWaits, wantSchedule) {
+				t.Fatalf("recorded backoff schedule = %v, want %v", gotWaits, wantSchedule)
+			}
+
+			if got := f.harness.snapshotStats().reconciles; got != initialReconciles+4 {
+				t.Fatalf("reconcile attempts = %d, want %d", got, initialReconciles+4)
+			}
+
+			// Once the capped 35s backoff expires and OVS accepts the edit, port reconciliation succeeds.
+			f.harness.setErrors(nil, nil, nil)
+			time.Sleep(35 * time.Second)
+			synctest.Wait()
+			waitForRequestReason(
+				t,
+				f.requests,
+				"retry rolled-back OVS port change",
+				"final backoff wakeup",
+			)
+
+			_ = f.mod.Reconcile(t.Context(), f.logger)
+			if err := waitForWorkerReconcile(
+				t,
+				f.mod,
+				f.logger,
+				f.requests,
+				"final backoff recovery",
+			); err != nil {
+				t.Fatalf("recovery error = %v, want nil", err)
+			}
+
+			if gotMTU := *f.harness.snapshotStats().ports[0].MTU; gotMTU != 1500 {
+				t.Fatalf("recovered live MTU = %d, want 1500", gotMTU)
+			}
+		},
+	)
 }
 
 func TestPendingSnapshotPersistsAcrossTimeoutsUntilRollback(t *testing.T) {
@@ -583,7 +617,6 @@ func TestFastSwitchRestartRecoveryDistinguishesMonitorStateAndReapplies(t *testi
 	var attemptMu sync.Mutex
 	attempt := 0
 	mod.after = func(time.Duration) <-chan time.Time { return immediateTick }
-	mod.retryAfter = func(time.Duration) (<-chan time.Time, func()) { return nil, nil }
 	mod.listen = func(
 		_ monitorTarget,
 		ctx context.Context,
@@ -689,15 +722,13 @@ func TestSetupCancelsStartupContextBeforeOpenFlowInstall(t *testing.T) {
 		Socket:              "/run/openvswitch/br-mwan.mgmt",
 	}
 
-	startupTick := make(chan time.Time, 1)
 	var slowAlerts atomic.Int32
 	alert := slowAlert{
-		after:  func(time.Duration) <-chan time.Time { return startupTick },
 		onSlow: func() { slowAlerts.Add(1) },
 	}
 
 	timeout := time.Duration(cfg.TimeoutMillis) * time.Millisecond
-	setupCtx, cancelSetup := startStartupTimeout(t.Context(), timeout, alert.after)
+	setupCtx, cancelSetup := startStartupTimeout(t.Context(), timeout)
 	defer cancelSetup()
 
 	notifySlow := alert.once()
@@ -753,7 +784,7 @@ func TestSetupCancelsStartupContextBeforeOpenFlowInstall(t *testing.T) {
 		return updateCtx.Err()
 	}
 
-	sharedAlert := slowAlert{after: alert.after, onSlow: notifySlow}
+	sharedAlert := slowAlert{onSlow: notifySlow}
 	driver := buildSetupDriver(
 		t.Context(),
 		setupCtx,
@@ -786,8 +817,8 @@ func TestSetupCancelsStartupContextBeforeOpenFlowInstall(t *testing.T) {
 		)
 	}
 
-	// Firing the startup timer channel during OpenFlow install must not raise ovs_slow or close db.
-	startupTick <- time.Unix(1_700_000_010, 0)
+	// Waiting past the startup timeout during OpenFlow install must not raise ovs_slow or close db.
+	time.Sleep(timeout + 50*time.Millisecond)
 	unlockInstall()
 
 	if err := receiveChannel(t, done, "runSetupSteps completion"); err != nil {

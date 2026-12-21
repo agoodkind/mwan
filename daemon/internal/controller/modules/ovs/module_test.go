@@ -748,18 +748,16 @@ func stubConnectedMonitor(mod *module) {
 }
 
 type workerModuleFixture struct {
-	mod        *module
-	loader     Loader
-	harness    *simulatedOVSHarness
-	clk        *fakeClock
-	store      *wanstate.Store
-	recorder   *ovsAlertRecorder
-	requests   chan string
-	mu         sync.Mutex
-	current    ovsconfig.Config
-	retryWaits []time.Duration
-	retryCh    chan time.Time
-	logger     *slog.Logger
+	mod      *module
+	loader   Loader
+	harness  *simulatedOVSHarness
+	clk      *fakeClock
+	store    *wanstate.Store
+	recorder *ovsAlertRecorder
+	requests chan string
+	mu       sync.Mutex
+	current  ovsconfig.Config
+	logger   *slog.Logger
 }
 
 func (f *workerModuleFixture) setPortMTU(mtu int) {
@@ -779,26 +777,6 @@ func (f *workerModuleFixture) bridgeName() string {
 	defer f.mu.Unlock()
 
 	return f.current.Bridge
-}
-
-func (f *workerModuleFixture) recordedRetryWaits() []time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]time.Duration(nil), f.retryWaits...)
-}
-
-func (f *workerModuleFixture) fireRetryTimer(t *testing.T) {
-	t.Helper()
-
-	f.mu.Lock()
-	ch := f.retryCh
-	f.mu.Unlock()
-	if ch == nil {
-		t.Fatal("retry timer channel was not armed")
-	}
-
-	sendChannel(t, ch, f.clk.Now(), "port retry backoff timer")
 }
 
 func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
@@ -840,15 +818,6 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 	}
 
 	mod.clock = fixture.clk
-	mod.retryAfter = func(delay time.Duration) (<-chan time.Time, func()) {
-		ch := make(chan time.Time, 1)
-		fixture.mu.Lock()
-		fixture.retryWaits = append(fixture.retryWaits, delay)
-		fixture.retryCh = ch
-		fixture.mu.Unlock()
-
-		return ch, func() {}
-	}
 	stubConnectedMonitor(mod)
 	mod.setup = fixture.harness.setup
 	mod.subscribeNeigh = func(
@@ -1096,7 +1065,6 @@ func TestNewBridgeTimeoutKeepsNotReadyAndRejectionRemovesBridge(t *testing.T) {
 	}
 
 	mod.clock = &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	mod.retryAfter = func(time.Duration) (<-chan time.Time, func()) { return nil, nil }
 	stubConnectedMonitor(mod)
 	harness := new(simulatedOVSHarness)
 	mod.setup = harness.setup
@@ -1185,15 +1153,6 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 	var seenMTUsMu sync.Mutex
 	var seenMTUs []int
 
-	f.mod.after = func(time.Duration) <-chan time.Time {
-		select {
-		case slowArmed <- struct{}{}:
-		default:
-		}
-
-		return slowTick
-	}
-
 	f.harness.mu.Lock()
 	f.harness.onReconcile = func(
 		_ context.Context,
@@ -1212,8 +1171,12 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 				return err
 			}
 
-			slow := alert.start(time.Duration(settings.TimeoutMillis) * time.Millisecond)
-			if _, err := receiveChannelErr(slow, "slow timer tick"); err != nil {
+			select {
+			case slowArmed <- struct{}{}:
+			default:
+			}
+
+			if _, err := receiveChannelErr(slowTick, "slow timer tick"); err != nil {
 				return err
 			}
 
