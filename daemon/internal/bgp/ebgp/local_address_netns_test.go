@@ -1,6 +1,6 @@
 //go:build netns
 
-package bgpsessions
+package ebgp
 
 import (
 	"context"

@@ -8,20 +8,22 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
 	"goodkind.io/mwan/daemon/internal/api"
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/ovsreport"
+	"goodkind.io/mwan/daemon/internal/dataplane"
+	"goodkind.io/mwan/daemon/internal/restconf"
+	"goodkind.io/mwan/daemon/internal/watch"
 	"goodkind.io/mwan/daemon/networkjson"
-	"goodkind.io/mwan/daemon/networkload"
 )
+
+type namedService string
+
+func (n namedService) Name() string { return string(n) }
 
 var errAPIServerPanicked = errors.New("gRPC API server panicked")
 
@@ -33,6 +35,7 @@ func runService(
 	ctrl *controller.Controller,
 	daemonConfig controller.Config,
 	apiServer *api.Server,
+	bgpEnabled bool,
 	rejections []networkjson.Rejection,
 	signals <-chan os.Signal,
 	reload func(context.Context, publishReload) error,
@@ -40,29 +43,35 @@ func runService(
 	ctx, cancelService := context.WithCancelCause(ctx)
 	defer cancelService(nil)
 
-	replaceObservers, stopObservers := manageOwnershipObservers(
-		ctx,
-		logger,
-		daemonConfig.LiveState,
-		daemonConfig.Connections,
-		cancelService,
+	watcher := watch.New(logger, daemonConfig.LiveState)
+	publisher := restconf.New(logger, daemonConfig.LiveState)
+
+	var speaker Service
+	if bgpEnabled {
+		speaker = namedService("bgp")
+	}
+
+	manifest := daemonServices(
+		watcher,
+		publisher,
+		speaker,
+		namedService("api"),
+		namedService("controller"),
 	)
-	defer stopObservers()
+
+	names := make([]string, 0, len(manifest))
+	for _, svc := range manifest {
+		names = append(names, svc.Name())
+	}
+
+	logger.InfoContext(ctx, "daemon: starting services", "services", names)
+
+	watcher.Start(ctx, daemonConfig.Connections, cancelService)
+	defer watcher.Stop()
 
 	// Forwarding readiness uses the live store when management publication is unavailable.
-	surface := startWanconfigSurface(
-		ctx,
-		logger,
-		cfg,
-		daemonConfig.ModuleConfigs,
-		rejections,
-		daemonConfig.LiveState,
-	)
-	defer func() {
-		if surface != nil {
-			surface.Close()
-		}
-	}()
+	publisher.Start(ctx, cfg, daemonConfig.ModuleConfigs, rejections)
+	defer publisher.Stop()
 
 	apiDone := startAPIServer(ctx, cfg.API, apiServer, logger, cancelService)
 
@@ -76,19 +85,8 @@ func runService(
 					settings controller.ModuleConfigSet,
 					rejected []networkjson.Rejection,
 				) {
-					replaceObservers(applied.Daemon.Connections)
-					if surface != nil {
-						surface.Close()
-					}
-
-					surface = startWanconfigSurface(
-						ctx,
-						logger,
-						applied,
-						settings,
-						rejected,
-						daemonConfig.LiveState,
-					)
+					watcher.Replace(ctx, applied.Daemon.Connections)
+					publisher.Start(ctx, applied, settings, rejected)
 				},
 			)
 		},
@@ -177,17 +175,11 @@ func buildDaemonAPIServer(
 	logger *slog.Logger,
 	cfg *config.Config,
 	role string,
-	startupOVS bool,
-	bgpSpeaker *bgp.Speaker,
+	backend dataplane.Dataplane,
+	bgpSpeaker *ibgp.Speaker,
 	daemonConfig controller.Config,
 	ctrl *controller.Controller,
-	store *networkload.Store,
 ) *api.Server {
-	dataplane := "kernel"
-	if startupOVS {
-		dataplane = "ovs"
-	}
-
 	var bgpCtrl api.BGPController
 	if bgpSpeaker != nil {
 		bgpCtrl = bgpSpeaker
@@ -199,9 +191,9 @@ func buildDaemonAPIServer(
 			BGP:                bgpCtrl,
 			LiveState:          daemonConfig.LiveState,
 			ForwardingStatus:   ctrl.ForwardingStatus,
-			OVSRules:           newOVSRulesReader(store),
+			OVSRules:           backend.ReadOVSRules,
 			Role:               role,
-			Dataplane:          dataplane,
+			Dataplane:          backend.Name(),
 			ConfigPath:         cfg.Path,
 			AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
 			AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
@@ -215,7 +207,7 @@ func startOptionalBGP(
 	cfg *config.Config,
 	logger *slog.Logger,
 	flags RunOptions,
-) (*bgp.Speaker, func(), error) {
+) (*ibgp.Speaker, func(), error) {
 	if !cfg.BGP.Enabled {
 		return nil, func() {}, nil
 	}
@@ -233,7 +225,7 @@ func startOptionalBGP(
 func newBGPStopFunc(
 	ctx context.Context,
 	cfg *config.Config,
-	bgpSpeaker *bgp.Speaker,
+	bgpSpeaker *ibgp.Speaker,
 	logger *slog.Logger,
 ) func() {
 	return func() {
@@ -252,52 +244,6 @@ func newBGPStopFunc(
 		if stopErr := bgpSpeaker.Stop(stopCtx); stopErr != nil {
 			logger.ErrorContext(stopCtx, "stop BGP speaker failed", "err", stopErr)
 		}
-	}
-}
-
-func newOVSRulesReader(
-	store *networkload.Store,
-) func(context.Context) (bool, string, []ovsreport.Rule, error) {
-	return func(ctx context.Context) (bool, string, []ovsreport.Rule, error) {
-		if store == nil {
-			return false, "", nil, nil
-		}
-
-		current := store.Current()
-		if current == nil || current.OVS == nil {
-			return false, "", nil, nil
-		}
-
-		settings := *current.OVS
-		ctlPath, err := ovs.ControlSocketPath(ctx, settings)
-		if err != nil {
-			slog.WarnContext(ctx, "daemon: resolve OVS control socket failed", "err", err)
-
-			return true, settings.Bridge, nil, fmt.Errorf("OVS control socket path: %w", err)
-		}
-
-		timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
-		if timeout <= 0 {
-			timeout = time.Duration(ovsconfig.DefaultUpdateTimeoutMillis) * time.Millisecond
-		}
-
-		readCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		rules, err := ovsreport.Read(readCtx, ctlPath, settings)
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"daemon: read OVS rules failed",
-				"bridge",
-				settings.Bridge,
-				"err",
-				err,
-			)
-
-			return true, settings.Bridge, nil, fmt.Errorf("read OVS rules: %w", err)
-		}
-
-		return true, settings.Bridge, rules, nil
 	}
 }
 

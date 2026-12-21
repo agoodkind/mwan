@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -67,7 +68,7 @@ type staleSweepReconciler struct {
 func configureBGPFIB(
 	ctx context.Context,
 	cfg *config.Config,
-	speaker *bgp.Speaker,
+	speaker *ibgp.Speaker,
 	log *slog.Logger,
 	networkPath string,
 	schemaDir string,

@@ -98,6 +98,15 @@ func ModulesForRole(role string) ([]string, error) {
 }
 
 func (cfg Config) moduleNames() ([]string, error) {
+	if cfg.Dataplane != nil {
+		base, err := modulesForRole(cfg.Role)
+		if err != nil {
+			return nil, err
+		}
+
+		return cfg.Dataplane.ModuleNames(base), nil
+	}
+
 	if _, selected := cfg.ModuleConfigs["ovs"]; selected {
 		return ModulesForOVS(cfg.Role)
 	}

@@ -6,10 +6,11 @@ import (
 	"net/netip"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 )
 
-func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*bgp.Speaker, error) {
+func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*ibgp.Speaker, error) {
 	if !cfg.BGP.Enabled {
 		return nil, nil
 	}
@@ -65,5 +66,5 @@ func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*bgp.Speaker, error) {
 		bgpCfg.DynamicNeighborPrefixes = append(bgpCfg.DynamicNeighborPrefixes, prefix.Masked())
 	}
 
-	return bgp.New(bgpCfg, log), nil
+	return ibgp.New(bgpCfg, log), nil
 }

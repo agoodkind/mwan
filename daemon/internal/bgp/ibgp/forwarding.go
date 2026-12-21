@@ -1,4 +1,6 @@
-package bgp
+// Package ibgp implements the embedded internal BGP speaker that announces
+// default routes to internal routers.
+package ibgp
 
 // A BGP speaker with RequireReady waits for the controller to determine
 // forwarding status before starting GoBGP peering. The speaker populates the
@@ -23,7 +25,6 @@ import (
 	apipb "github.com/osrg/gobgp/v4/api"
 	"github.com/osrg/gobgp/v4/pkg/apiutil"
 	"github.com/osrg/gobgp/v4/pkg/server"
-
 	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 

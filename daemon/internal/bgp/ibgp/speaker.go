@@ -1,4 +1,4 @@
-package bgp
+package ibgp
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/apiutil"
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
+
+	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 // PeerState represents the BGP session state of a single neighbor.
@@ -69,10 +71,10 @@ type bgpServerRIB interface {
 
 // Speaker wraps a GoBGP embedded server for programmatic route control.
 type Speaker struct {
-	cfg    Config
+	cfg    bgp.Config
 	log    *slog.Logger
 	server bgpServerAPI
-	fib    *FIB
+	fib    *bgp.FIB
 
 	// newServer constructs the underlying GoBGP server. Production code
 	// leaves this nil so Start defaults to server.NewBgpServer; tests
@@ -96,32 +98,27 @@ type Speaker struct {
 	afterFunc         func(time.Duration, func()) sweepTimer
 }
 
-type sweepTimer interface {
-	Stop() bool
-}
+type sweepTimer = bgp.SweepTimer
 
 const (
 	dynamicPeerGroupName        = "dynamic-neighbors"
 	staleSweepStartupGraceDelay = 5 * time.Minute
 )
 
-var (
-	errSpeakerServerPanic = errors.New("bgp server panic")
-	errMissingNextHop     = errors.New("missing next hop")
-)
+var errSpeakerServerPanic = errors.New("bgp server panic")
 
 // New constructs a stopped internal BGP Speaker from cfg and log during
 // daemon API initialization.
 //
 // No sockets are opened and no GoBGP goroutines start until Start runs.
-// Callers that install learned routes into kernel tables attach a FIB via
+// Callers that install learned routes into kernel tables attach a bgp.FIB via
 // SetFIB before calling Start.
 //
 // Example:
 //
 //	Input:  ASN 65001, RouterID 10.0.0.1, peer 10.0.0.2 in config.toml
-//	Output: stopped Speaker ready for optional FIB attachment and Start.
-func New(cfg Config, log *slog.Logger) *Speaker {
+//	Output: stopped Speaker ready for optional bgp.FIB attachment and Start.
+func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 	return &Speaker{
 		cfg:               cfg,
 		log:               log,
@@ -146,7 +143,7 @@ func New(cfg Config, log *slog.Logger) *Speaker {
 	}
 }
 
-// SetFIB attaches a kernel route FIB to Speaker before Start so accepted
+// SetFIB attaches a kernel route bgp.FIB to Speaker before Start so accepted
 // best paths from internal BGP peers are programmed into kernel tables.
 //
 // Passing nil leaves learned-route installation disabled. SetFIB acquires
@@ -154,9 +151,9 @@ func New(cfg Config, log *slog.Logger) *Speaker {
 //
 // Example:
 //
-//	Input:  FIB targeting kernel tables 100 and 101 attached before Start
+//	Input:  bgp.FIB targeting kernel tables 100 and 101 attached before Start
 //	Output: learned BGP paths install routes into tables 100 and 101.
-func (s *Speaker) SetFIB(fib *FIB) {
+func (s *Speaker) SetFIB(fib *bgp.FIB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fib = fib
@@ -237,8 +234,8 @@ func (s *Speaker) Start(ctx context.Context) error {
 //
 // It first re-applies current non-stale best paths from the GoBGP global
 // table so routes removed during a peer flap recover, then delegates to
-// FIB.SweepStale to prune routes absent from desired state. Returns nil when
-// no FIB is attached.
+// bgp.FIB.SweepStale to prune routes absent from desired state. Returns nil
+// when no bgp.FIB is attached.
 //
 // Example:
 //
@@ -253,7 +250,13 @@ func (s *Speaker) SweepStale(ctx context.Context) error {
 		return nil
 	}
 
-	return fib.SweepStale(ctx)
+	if err := fib.SweepStale(ctx); err != nil {
+		s.log.WarnContext(ctx, "bgp: sweep stale FIB routes failed", "err", err)
+
+		return fmt.Errorf("sweep stale BGP FIB routes: %w", err)
+	}
+
+	return nil
 }
 
 // Stop shuts down the embedded GoBGP server and cancels watches and startup
@@ -514,7 +517,7 @@ func (s *Speaker) handleBestPaths(ctx context.Context, paths []*apiutil.Path) {
 	}
 }
 
-// applyBestPath converts one accepted best path into a FIB event and
+// applyBestPath converts one accepted best path into a bgp.FIB event and
 // applies it. Paths without a peer address are locally originated
 // announcements and never touch the kernel.
 func (s *Speaker) applyBestPath(ctx context.Context, path *apiutil.Path) {
@@ -551,7 +554,7 @@ func (s *Speaker) applyBestPath(ctx context.Context, path *apiutil.Path) {
 		return
 	}
 
-	event := PathEvent{
+	event := bgp.PathEvent{
 		Peer:      peer,
 		Prefix:    prefix,
 		NextHop:   netip.Addr{},
@@ -575,7 +578,7 @@ func (s *Speaker) applyBestPath(ctx context.Context, path *apiutil.Path) {
 		}
 
 		event.NextHop = nextHop
-		coversConnected, err := s.fib.coversConnected(ctx, prefix)
+		coversConnected, err := s.fib.CoversConnected(ctx, prefix)
 		if err != nil {
 			s.log.ErrorContext(
 				ctx,
@@ -623,7 +626,7 @@ func learnedRouteFamily(family bgppkt.Family) bool {
 	return family == bgppkt.RF_IPv4_UC || family == bgppkt.RF_IPv6_UC
 }
 
-// reapplyBestPaths re-applies the table's current best paths into the FIB.
+// reapplyBestPaths re-applies the table's current best paths into the bgp.FIB.
 // The watch reports only best-path changes, and a peer flap deletes that
 // peer's kernel routes; when the session comes back re-announcing a path
 // identical to the one the table retained, no change event fires and the
@@ -680,20 +683,14 @@ func (s *Speaker) reapplyFamilyBestPaths(
 }
 
 func bestPathNextHop(path *apiutil.Path) (netip.Addr, error) {
-	for _, attribute := range path.Attrs {
-		switch value := attribute.(type) {
-		case *bgppkt.PathAttributeMpReachNLRI:
-			if value.Nexthop.IsValid() {
-				return value.Nexthop, nil
-			}
-		case *bgppkt.PathAttributeNextHop:
-			if value.Value.IsValid() {
-				return value.Value, nil
-			}
-		}
+	addr, err := bgp.BestPathNextHop(path)
+	if err != nil {
+		slog.Warn("bgp: resolve best path next hop failed", "err", err)
+
+		return netip.Addr{}, fmt.Errorf("best path next hop: %w", err)
 	}
 
-	return netip.Addr{}, errMissingNextHop
+	return addr, nil
 }
 
 func (s *Speaker) handlePeerDown(ctx context.Context, peer string) {

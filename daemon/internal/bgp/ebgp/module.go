@@ -1,10 +1,10 @@
-// Package bgpsessions runs the external BGP sessions of the WAN providers.
+// Package ebgp runs the external BGP sessions of the WAN providers.
 //
 // controller uses this module to manage BGP sessions and publish their state on
 // both Linux and OVS gateways. When Config.OVSDataplane is true,
 // OnFamilyReadiness reconnects retained sessions after updating advertisements
 // without waiting for an IPv6 path verdict.
-package bgpsessions
+package ebgp
 
 import (
 	"context"
@@ -72,7 +72,7 @@ type ConfiguredRoute struct {
 //
 // Example:
 //
-//	Input:  moduleconfig.Build stores bgpsessions.Config in the set
+//	Input:  moduleconfig.Build stores ebgp.Config in the set
 //	Output: returns "bgp_sessions" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 

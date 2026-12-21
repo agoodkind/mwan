@@ -1,4 +1,4 @@
-package bgpsessions
+package ebgp
 
 // OnFamilyReadiness reads the LiveState snapshot and calls SetAdvertisement
 // on each running BGP session. A session is eligible when its connection

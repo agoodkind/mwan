@@ -1,4 +1,4 @@
-package bgpsessions
+package ebgp
 
 import (
 	"context"

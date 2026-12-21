@@ -19,6 +19,7 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	internalclock "goodkind.io/mwan/daemon/internal/clock"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -56,6 +57,10 @@ type Config struct {
 	Role              string
 	Connections       []interfaceintent.Connection
 	ReconcileInterval time.Duration
+
+	// Dataplane selects forwarding modules and forwarding readiness rules.
+	// When nil, controller infers kernel or OVS mode from ModuleConfigs.
+	Dataplane dataplane.Dataplane
 
 	// Notifier is the boundary every email exits through. The controller wires
 	// it into env.Alerts via WrapNotifier so existing module call sites

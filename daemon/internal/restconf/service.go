@@ -1,10 +1,13 @@
-package runtime
+// Package restconf publishes validated WAN configuration and live operational
+// state to sysrepo for RESTCONF readers.
+package restconf
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"sync"
 	"time"
 
 	"goodkind.io/mwan/daemon/connectionid"
@@ -22,7 +25,96 @@ import (
 
 const wanconfigPublishTimeout = 10 * time.Second
 
-type wanconfigSurface struct {
+// Service manages the active sysrepo publication surface across startup,
+// SIGHUP reload, and shutdown.
+//
+// Daemon startup creates one Service per process, calls Start after preparing
+// the controller, replaces the published tree on SIGHUP reload, and calls Stop
+// during shutdown.
+type Service struct {
+	log     *slog.Logger
+	store   *wanstate.Store
+	surface *Surface
+	mu      sync.Mutex
+}
+
+// New constructs a RESTCONF publisher Service backed by store.
+//
+// Startup calls New before Start binds the initial configuration snapshot and
+// runtime context.
+//
+// Example:
+//
+//	Daemon startup creates one Service so RESTCONF publication starts only when
+//	[wanconfig] publish = true is enabled in config.toml.
+func New(log *slog.Logger, store *wanstate.Store) *Service {
+	return &Service{
+		log:     log,
+		store:   store,
+		surface: nil,
+		mu:      sync.Mutex{},
+	}
+}
+
+// Name returns the service identifier for daemon lifecycle logging.
+//
+// Daemon startup reads Name when logging service start and shutdown events.
+//
+// Example:
+//
+//	Startup logs show component "restconf" when sysrepo publication starts.
+func (*Service) Name() string {
+	return "restconf"
+}
+
+// Start publishes cfg and moduleConfigs to sysrepo when cfg.Wanconfig.Publish
+// is enabled.
+//
+// Calling Start while a prior Surface is active closes the previous surface
+// before starting the new one.
+//
+// Example:
+//
+//	When [wanconfig] publish = true is configured, Start connects to sysrepo,
+//	writes running configuration, and registers operational state providers.
+func (s *Service) Start(
+	ctx context.Context,
+	cfg *config.Config,
+	moduleConfigs controller.ModuleConfigSet,
+	rejections []networkjson.Rejection,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.surface != nil {
+		s.surface.Close()
+		s.surface = nil
+	}
+
+	s.surface = StartSurface(ctx, s.log, cfg, moduleConfigs, rejections, s.store)
+}
+
+// Stop cancels active publication and removes any registered state observer.
+//
+// Daemon shutdown calls Stop so sysrepo callbacks stop before the process
+// exits.
+//
+// Example:
+//
+//	Receiving SIGTERM calls Stop and blocks until sysrepo closes cleanly.
+func (s *Service) Stop() {
+	s.mu.Lock()
+	surface := s.surface
+	s.surface = nil
+	s.mu.Unlock()
+
+	if surface != nil {
+		surface.Close()
+	}
+}
+
+// Surface owns one running sysrepo publication goroutine and state observer.
+type Surface struct {
 	store     *wanstate.Store
 	log       *slog.Logger
 	done      chan struct{}
@@ -39,7 +131,7 @@ type wanconfigSurface struct {
 //	surface.Close()
 //	// Effect:
 //	// Cancels publication and removes the state observer before returning.
-func (s *wanconfigSurface) Close() {
+func (s *Surface) Close() {
 	if s.stop != nil {
 		s.stop()
 		<-s.done
@@ -50,20 +142,31 @@ func (s *wanconfigSurface) Close() {
 	}
 }
 
-func startWanconfigSurface(
+// StartSurface starts one sysrepo publication surface when publishing is
+// enabled in cfg.
+//
+// It returns nil when cfg.Wanconfig.Publish is false, when projection fails,
+// or when the active role has neither WAN configuration nor observations to
+// publish.
+//
+// Example:
+//
+//	A SIGHUP reload closes the old Surface and calls StartSurface with the
+//	validated network document and updated rejection list.
+func StartSurface(
 	ctx context.Context,
 	logger *slog.Logger,
 	cfg *config.Config,
 	moduleConfigs controller.ModuleConfigSet,
 	rejections []networkjson.Rejection,
 	store *wanstate.Store,
-) *wanconfigSurface {
+) *Surface {
 	if !cfg.Wanconfig.Publish {
 		return nil
 	}
 
 	log := logger.With("component", "wanconfig")
-	gateway, gatewayAvailable, err := gatewayFromModuleConfigs(cfg, moduleConfigs)
+	gateway, gatewayAvailable, err := GatewayFromModuleConfigs(cfg, moduleConfigs)
 	if err != nil {
 		log.ErrorContext(ctx, "wanconfig: projection from module configs failed", "err", err)
 
@@ -80,16 +183,16 @@ func startWanconfigSurface(
 	}
 
 	surfaceCtx, stopSurface := context.WithCancel(ctx)
-	surface := &wanconfigSurface{
+	surface := &Surface{
 		store:     store,
 		log:       log,
 		stop:      stopSurface,
 		done:      make(chan struct{}),
 		unobserve: nil,
 	}
-	var notifier *surfaceNotifier
+	var notifier *SurfaceNotifier
 	if gatewayAvailable {
-		notifier = newSurfaceNotifier(log, gateway)
+		notifier = NewSurfaceNotifier(log, gateway)
 		surface.unobserve = store.Observe(notifier)
 	}
 
@@ -115,11 +218,11 @@ func startWanconfigSurface(
 	return surface
 }
 
-func (s *wanconfigSurface) initialize(
+func (s *Surface) initialize(
 	ctx context.Context,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
-	notifier *surfaceNotifier,
+	notifier *SurfaceNotifier,
 ) {
 	if ctx.Err() != nil {
 		return
@@ -155,7 +258,7 @@ func (s *wanconfigSurface) initialize(
 	s.initializePublished(ctx, pub, gateway, rejections, notifier)
 }
 
-func (s *wanconfigSurface) initializeObservation(
+func (s *Surface) initializeObservation(
 	ctx context.Context,
 	pub yangpub.Publisher,
 ) {
@@ -168,15 +271,15 @@ func (s *wanconfigSurface) initializeObservation(
 	<-ctx.Done()
 }
 
-func (s *wanconfigSurface) initializePublished(
+func (s *Surface) initializePublished(
 	ctx context.Context,
 	pub yangpub.Publisher,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
-	notifier *surfaceNotifier,
+	notifier *SurfaceNotifier,
 ) {
 	publishCtx, cancel := context.WithTimeout(ctx, wanconfigPublishTimeout)
-	_ = wanconfig.Publish(publishCtx, s.log, runningReplacer{pub: pub}, gateway)
+	_ = wanconfig.Publish(publishCtx, s.log, RunningReplacer{Pub: pub}, gateway)
 	cancel()
 	if ctx.Err() != nil {
 		return
@@ -190,12 +293,12 @@ func (s *wanconfigSurface) initializePublished(
 	}
 
 	senderCtx, stopSender := context.WithCancel(ctx)
-	senderDone := startNotifierSender(senderCtx, s.log, notifier, pub)
+	senderDone := StartNotifierSender(senderCtx, s.log, notifier, pub)
 	defer func() {
 		stopSender()
 		<-senderDone
 	}()
-	if err := registerLiveStateProviders(
+	if err := RegisterLiveStateProviders(
 		ctx,
 		s.log,
 		pub,
@@ -263,12 +366,21 @@ func clampUint32(value int) uint32 {
 	return uint32(value)
 }
 
-// Replace all owned subtrees in one sysrepo transaction.
-type runningReplacer struct {
-	pub yangpub.Publisher
+// RunningReplacer replaces all owned subtrees in one sysrepo transaction.
+type RunningReplacer struct {
+	Pub yangpub.Publisher
 }
 
-func (r runningReplacer) ReplaceConfig(
+// ReplaceConfig writes items into the running datastore under ownedPaths.
+//
+// wanconfig.Publish invokes ReplaceConfig when applying a projected gateway
+// tree to sysrepo.
+//
+// Example:
+//
+//	Publishing a WAN gateway replaces /ietf-interfaces:interfaces items in a
+//	single sysrepo running datastore transaction.
+func (r RunningReplacer) ReplaceConfig(
 	ctx context.Context,
 	ownedPaths []string,
 	items []wanconfig.Item,
@@ -278,7 +390,7 @@ func (r runningReplacer) ReplaceConfig(
 		published = append(published, yangpub.Item{Path: item.Path, Value: item.Value})
 	}
 
-	if err := r.pub.ReplaceItems(ctx, yangpub.DatastoreRunning, ownedPaths, published); err != nil {
+	if err := r.Pub.ReplaceItems(ctx, yangpub.DatastoreRunning, ownedPaths, published); err != nil {
 		slog.ErrorContext(
 			ctx,
 			"wanconfig: datastore replace failed",
@@ -294,13 +406,17 @@ func (r runningReplacer) ReplaceConfig(
 	return nil
 }
 
-// gatewayFromModuleConfigs builds the published tree from WAN modules.
+// GatewayFromModuleConfigs builds the published tree from WAN modules.
 //
 // The routing module provides interface data. Other modules provide probes,
-// firewall, translation, and ownership settings.
+// firewall, translation, and ownership settings. A health module adds probe
+// data for WANs with health checks.
 //
-// A health module adds probe data for WANs with health checks.
-func gatewayFromModuleConfigs(
+// Example:
+//
+//	Building a gateway tree from wan.routes and health module configs produces
+//	a wanconfig.Gateway ready for sysrepo publication.
+func GatewayFromModuleConfigs(
 	cfg *config.Config,
 	configs controller.ModuleConfigSet,
 ) (wanconfig.Gateway, bool, error) {
@@ -390,6 +506,14 @@ func memberFromWAN(
 	}
 
 	return member, nil
+}
+
+func bgpSessionsFromConfig(cfg *config.Config, name string) []config.BGPSession {
+	if cfg == nil {
+		return nil
+	}
+
+	return cfg.Daemon.WAN[name].BGPSessions
 }
 
 // Omit unavailable group fields from the running datastore.
@@ -527,6 +651,17 @@ func probeSettings(cfg *config.Config, name string) (*wanconfig.ProbeSettings, e
 	}
 
 	return probe, nil
+}
+
+func parseAddrList(values []string, fieldName string) ([]netip.Addr, error) {
+	result, err := config.ParseAddrList(values, fieldName)
+	if err != nil {
+		slog.Warn("Published probe target configuration failed.", "field", fieldName, "err", err)
+
+		return nil, fmt.Errorf("configuring published probe targets: %w", err)
+	}
+
+	return result, nil
 }
 
 func uint8Setting(setting *int) *uint8 {

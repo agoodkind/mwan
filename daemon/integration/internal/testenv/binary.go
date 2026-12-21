@@ -46,7 +46,7 @@ func BuildTestBinary(t *testing.T) string {
 			"build",
 			"-o",
 			path,
-			"goodkind.io/mwan/daemon/cmd/mwan-daemon",
+			"goodkind.io/mwan/daemon",
 		)
 		if output, err := build.CombinedOutput(); err != nil {
 			testBinary.err = fmt.Errorf("go build mwan-daemon: %w\n%s", err, output)

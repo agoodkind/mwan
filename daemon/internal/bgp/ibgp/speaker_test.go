@@ -1,4 +1,4 @@
-package bgp
+package ibgp
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
 
-	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
@@ -208,10 +208,10 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// newSpeakerWithFake returns a Speaker with the given Config wired to
+// newSpeakerWithFake returns a Speaker with the given bgp.Config wired to
 // the supplied fakeBGPServer. The newServer hook bypasses the real
 // GoBGP constructor so Start does not bind a TCP listener.
-func newSpeakerWithFake(cfg Config, fake *fakeBGPServer) *Speaker {
+func newSpeakerWithFake(cfg bgp.Config, fake *fakeBGPServer) *Speaker {
 	return &Speaker{
 		cfg:               cfg,
 		log:               discardLogger(),
@@ -227,11 +227,11 @@ func newSpeakerWithFake(cfg Config, fake *fakeBGPServer) *Speaker {
 	}
 }
 
-// baseGRConfig builds a minimal Config that drives the addPeer path
+// baseGRConfig builds a minimal bgp.Config that drives the addPeer path
 // through both v4 and v6 branches so the test can assert MpGracefulRestart
 // on every AfiSafi entry.
-func baseGRConfig(grEnabled bool) Config {
-	return Config{
+func baseGRConfig(grEnabled bool) bgp.Config {
+	return bgp.Config{
 		Enabled:          true,
 		ASN:              65001,
 		RouterID:         "10.0.0.1",
@@ -239,13 +239,13 @@ func baseGRConfig(grEnabled bool) Config {
 		KeepaliveSeconds: 10,
 		HoldSeconds:      30,
 		ListenPort:       179,
-		Neighbors:        []NeighborConfig{{Address: "10.0.0.2"}},
-		NeighborsV6:      []NeighborConfig{{Address: "fd00::2"}},
-		Announce: AnnounceConfig{
+		Neighbors:        []bgp.NeighborConfig{{Address: "10.0.0.2"}},
+		NeighborsV6:      []bgp.NeighborConfig{{Address: "fd00::2"}},
+		Announce: bgp.AnnounceConfig{
 			IPv4: []string{"0.0.0.0/0"},
 			IPv6: []string{"::/0"},
 		},
-		GracefulRestart: GracefulRestartConfig{
+		GracefulRestart: bgp.GracefulRestartConfig{
 			Enabled:             grEnabled,
 			RestartTime:         30,
 			NotificationEnabled: true,
@@ -637,73 +637,6 @@ func TestStopOmitsAllowGracefulRestartWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestProviderBFDLinkLocalScope(t *testing.T) {
-	var session Session
-	session.cfg.Interface = "wan0"
-	session.cfg.LocalAddress = netip.MustParseAddr("fe80::1")
-	session.cfg.PeerAddress = netip.MustParseAddr("fe80::2")
-	session.peerKey = session.cfg.PeerAddress.String()
-	check := func(local, remote string) {
-		t.Helper()
-		peer, err := session.peer()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if peer.Transport.LocalAddress != local || peer.Conf.NeighborAddress != remote {
-			t.Fatalf(
-				"got local %s and remote %s, want %s and %s",
-				peer.Transport.LocalAddress,
-				peer.Conf.NeighborAddress,
-				local,
-				remote,
-			)
-		}
-	}
-
-	check("fe80::1", "fe80::2")
-	session.cfg.BFD = new(bgpsession.BFD)
-	check("fe80::1%wan0", "fe80::2%wan0")
-	session.cfg.LocalAddress = netip.Addr{}
-	session.cfg.PeerAddress = netip.MustParseAddr("2001:db8::2")
-	check("", "2001:db8::2")
-}
-
-func TestProviderBFDParameters(t *testing.T) {
-	var session Session
-	session.cfg.Interface = "wan0"
-	session.cfg.Families = []Family{FamilyIPv6Unicast}
-	plain, err := session.peer()
-	if err != nil || plain.Bfd != nil {
-		t.Fatalf("peer without BFD: %v, %v", plain, err)
-	}
-
-	session.cfg.BFD = &bgpsession.BFD{MinTxMillis: 100, MinRxMillis: 300, Multiplier: 5}
-
-	for _, test := range []struct {
-		ttl      uint8
-		port     uint32
-		multihop bool
-	}{
-		{0, 3784, false},
-		{1, 3784, false},
-		{4, 4784, true},
-	} {
-		session.cfg.MultihopTTL = test.ttl
-		peer, err := session.peer()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		bfd := peer.Bfd
-		if bfd == nil || !bfd.Enabled || bfd.Port != test.port || bfd.Multihop != test.multihop ||
-			bfd.DesiredMinimumTxInterval != 100000 || bfd.RequiredMinimumReceive != 300000 ||
-			bfd.DetectionMultiplier != 5 || peer.Transport.BindInterface != "wan0" {
-			t.Fatalf("TTL %d produced peer %v", test.ttl, peer)
-		}
-	}
-}
-
 type recordingBGPServer struct {
 	mu     sync.Mutex
 	events []string
@@ -818,14 +751,14 @@ func (*recordingBGPServer) ListPath(
 	return nil
 }
 
-func newRecordingSpeaker(cfg Config, rec *recordingBGPServer) *Speaker {
+func newRecordingSpeaker(cfg bgp.Config, rec *recordingBGPServer) *Speaker {
 	speaker := New(cfg, discardLogger())
 	speaker.newServer = func(_ *slog.Logger) bgpServerAPI { return rec }
 
 	return speaker
 }
 
-func readinessTestConfig() Config {
+func readinessTestConfig() bgp.Config {
 	cfg := baseGRConfig(true)
 	cfg.RequireReady = true
 	cfg.NextHopV6 = "fd00::1"

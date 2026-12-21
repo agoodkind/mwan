@@ -1,4 +1,4 @@
-package runtime
+package restconf
 
 import (
 	"context"
@@ -33,13 +33,13 @@ const (
 	moduleSteering   = steeringPrefix
 )
 
-// Claim the steering module before operational reads use its settings.
-var publishedModules = []string{moduleInterfaces, moduleNAT, moduleSteering}
+// PublishedModules lists the YANG modules owned by RESTCONF publication.
+var PublishedModules = []string{moduleInterfaces, moduleNAT, moduleSteering}
 
 // A failed claim leaves configuration reads on the running datastore.
 // Operational reads continue to report live state.
 func ownPublishedModules(ctx context.Context, log *slog.Logger, pub yangpub.Publisher) {
-	for _, module := range publishedModules {
+	for _, module := range PublishedModules {
 		if err := pub.OwnModule(ctx, module); err != nil {
 			log.ErrorContext(
 				ctx,
@@ -53,8 +53,17 @@ func ownPublishedModules(ctx context.Context, log *slog.Logger, pub yangpub.Publ
 	}
 }
 
-// Register providers that read the latest snapshot outside reconciliation.
-func registerLiveStateProviders(
+// RegisterLiveStateProviders registers operational state providers that read
+// the latest snapshot from store outside reconciliation.
+//
+// RESTCONF publication and the wanconfig selftest call this helper after
+// opening the sysrepo datastore connection.
+//
+// Example:
+//
+//	Registering providers exposes /ietf-interfaces:interfaces, /ietf-nat:nat,
+//	and observation state to RESTCONF readers.
+func RegisterLiveStateProviders(
 	ctx context.Context,
 	log *slog.Logger,
 	pub yangpub.Publisher,
@@ -63,7 +72,7 @@ func registerLiveStateProviders(
 	rejections []networkjson.Rejection,
 ) error {
 	interfacesProvider := func(_ context.Context, _ string) ([]yangpub.Item, error) {
-		return interfacesLiveItems(store.Snapshot(), gateway, rejections, clock.Real{}.Now()), nil
+		return InterfacesLiveItems(store.Snapshot(), gateway, rejections, clock.Real{}.Now()), nil
 	}
 	if err := pub.RegisterProvider(
 		ctx,
@@ -77,7 +86,7 @@ func registerLiveStateProviders(
 	}
 
 	natProvider := func(_ context.Context, _ string) ([]yangpub.Item, error) {
-		return natLiveItems(store.Snapshot(), gateway), nil
+		return NATLiveItems(store.Snapshot(), gateway), nil
 	}
 	if err := pub.RegisterProvider(ctx, moduleNAT, "/ietf-nat:nat", natProvider); err != nil {
 		log.ErrorContext(ctx, "wanconfig: register nat provider failed", "err", err)
@@ -233,7 +242,17 @@ func marshalObservationResult(base string, result contract.Result) ([]yangpub.It
 	return items, nil
 }
 
-func interfacesLiveItems(
+// InterfacesLiveItems projects interface, ownership, routing, health, and BGP
+// state from snap into sysrepo YANG items.
+//
+// The registered interfaces provider and runtime state tests invoke this
+// projection directly.
+//
+// Example:
+//
+//	Projecting a snapshot after link enatt0 becomes healthy emits its health
+//	verdict and carrying status under /ietf-interfaces:interfaces.
+func InterfacesLiveItems(
 	snap wanstate.Snapshot,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
@@ -420,7 +439,16 @@ func translationLiveItems(
 	return items
 }
 
-func natLiveItems(snap wanstate.Snapshot, gateway wanconfig.Gateway) []yangpub.Item {
+// NATLiveItems projects translation readiness and delegated NPTv6 prefix
+// mappings from snap into /ietf-nat:nat YANG items.
+//
+// The registered NAT provider and runtime state tests invoke this projection.
+//
+// Example:
+//
+//	Projecting a ready NPTv6 instance emits kernel-present=true and its
+//	resolved external IPv6 prefix.
+func NATLiveItems(snap wanstate.Snapshot, gateway wanconfig.Gateway) []yangpub.Item {
 	var items []yangpub.Item
 
 	for _, member := range gateway.Members {

@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -36,7 +37,7 @@ func newDocumentReloader(
 	baseConfig config.Config,
 	role string,
 	flags RunOptions,
-	startupOVS bool,
+	activeDataplane dataplane.Dataplane,
 	startDHCPv4 addresses.DHCPv4Starter,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
@@ -64,12 +65,14 @@ func newDocumentReloader(
 			return err
 		}
 
-		_, nextOVS := settings.ModuleConfigs["ovs"]
-		if nextOVS != startupOVS {
+		nextDataplane := selectDataplane(loaded, store)
+		if nextDataplane.backend.Name() != activeDataplane.Name() {
 			store.Restore(previous)
 
 			return errDataplaneRestart
 		}
+
+		settings.Dataplane = activeDataplane
 
 		var rejected []networkjson.Rejection
 		err = ctrl.Reconfigure(
@@ -167,7 +170,7 @@ func buildControllerConfig(
 		moduleConfigs["addresses"] = settings
 	}
 
-	if settings, found := moduleConfigs["bgp_sessions"].(bgpsessions.Config); found {
+	if settings, found := moduleConfigs["bgp_sessions"].(ebgp.Config); found {
 		settings, err = withSessionRouterID(settings, cfg.BGP.RouterID, logger)
 		if err != nil {
 			return controller.Config{}, err
@@ -180,6 +183,7 @@ func buildControllerConfig(
 		Role:               role,
 		Connections:        cfg.Daemon.Connections,
 		ReconcileInterval:  interval,
+		Dataplane:          nil,
 		Notifier:           nil,
 		ModuleConfigs:      moduleConfigs,
 		LiveState:          nil,

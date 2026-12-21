@@ -1,4 +1,4 @@
-package bgpsessions_test
+package ebgp_test
 
 // OVS mode still needs BGP to originate configured routes. A test session uses a
 // loopback neighbor and checks the advertisement in mwan's live session state.
@@ -14,14 +14,14 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/bgpsessions"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 	prefix := netip.MustParsePrefix("2001:db8:ab::/48")
-	session := bgpsessions.Session{
+	session := ebgp.Session{
 		WANRef: controller.WANRef{ID: "upstream", Name: "upstream", Iface: "lo"},
 		Config: bgp.SessionConfig{
 			Name:             "upstream",
@@ -39,9 +39,9 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 			},
 		},
 	}
-	module, err := bgpsessions.New(bgpsessions.Config{
+	module, err := ebgp.New(ebgp.Config{
 		OVSDataplane: true,
-		Sessions:     []bgpsessions.Session{session},
+		Sessions:     []ebgp.Session{session},
 		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
 	})
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 	"net"
 	"os"
 
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
@@ -42,7 +42,7 @@ func NewBGPSpeaker(
 	logger *slog.Logger,
 	networkPath string,
 	schemaDir string,
-) (*bgp.Speaker, error) {
+) (*ibgp.Speaker, error) {
 	if !cfg.BGP.Enabled {
 		return nil, nil
 	}

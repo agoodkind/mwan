@@ -1,18 +1,14 @@
-package runtime
+package restconf
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
-	"os"
-	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
-	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -84,7 +80,7 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 		errors.New("chain input was not installed"),
 	)
 
-	items := interfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
+	items := InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
 
 	attBase := "/ietf-interfaces:interfaces/interface[name='enatt0']/goodkind-mwan-steering:steering/state"
 	peerBase := "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/bgp-peer[address='3d06:bad:b01:201::2']"
@@ -138,7 +134,7 @@ func TestInterfacesLiveItems_ServesOwnedAddresses(t *testing.T) {
 		},
 	)
 
-	items := interfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, time.Now())
+	items := InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, time.Now())
 
 	served := map[string][]string{}
 
@@ -174,7 +170,7 @@ func TestInterfacesLiveItems_MarksAStaleAgentAnswer(t *testing.T) {
 		ReadAt:        now.Add(-time.Hour),
 		PollSucceeded: true,
 	})
-	items := interfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
+	items := InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
 	stalePath := "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/bgp-peer[address='3d06:bad:b01:201::2']/stale"
 
 	for _, item := range items {
@@ -202,7 +198,7 @@ func TestNatLiveItems_NumbersInstancesLikeTheConfigPublish(t *testing.T) {
 		},
 		"webpass": {V6: wanstate.FamilyTranslation{Ready: false}},
 	})
-	items := natLiveItems(store.Snapshot(), liveTestGateway())
+	items := NATLiveItems(store.Snapshot(), liveTestGateway())
 	want := []yangpub.Item{
 		{
 			Path: fmt.Sprintf(
@@ -230,68 +226,145 @@ func TestNatLiveItems_NumbersInstancesLikeTheConfigPublish(t *testing.T) {
 	}
 }
 
-func TestIfMgrStdoutHonorsDebugSetting(t *testing.T) {
-	const message = "test debug record"
+func quietLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
+}
 
-	cases := []struct {
-		name        string
-		flagDebug   bool
-		configDebug bool
-		wantStdout  bool
-	}{
-		{name: "debug off", flagDebug: false, configDebug: false, wantStdout: false},
-		{name: "debug flag", flagDebug: true, configDebug: false, wantStdout: true},
-		{name: "debug config", flagDebug: false, configDebug: true, wantStdout: true},
+func TestSurfaceNotifier_RendersTheNotifications(t *testing.T) {
+	t.Parallel()
+	notifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
+
+	notifier.HealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	notifier.TierChange(0, 1)
+
+	health := <-notifier.queue
+	if health.path != "/goodkind-mwan-steering:health-transition" {
+		t.Fatalf("health path = %s", health.path)
 	}
-	for _, test := range cases {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				var cfg config.Config
-				cfg.Daemon.Debug = test.configDebug
-				cfg.Daemon.JSONLogFile = filepath.Join(t.TempDir(), "mwan-daemon.json")
-				var stdout bytes.Buffer
-				logger, closer := buildDaemonLogger(&cfg, test.flagDebug, &stdout)
-				logger.Debug(message)
-				if err := closer.Close(); err != nil {
-					t.Fatalf("close logger: %v", err)
-				}
 
-				if got := bytes.Contains(stdout.Bytes(), []byte(message)); got != test.wantStdout {
-					t.Errorf(
-						"stdout contains the debug record = %t, want %t: %s",
-						got,
-						test.wantStdout,
-						stdout.String(),
-					)
-				}
+	wantHealth := map[string]string{
+		"interface":       "enatt0",
+		"health":          "unhealthy",
+		"previous-health": "healthy",
+	}
+	assertItems(t, health, wantHealth)
 
-				records, err := os.ReadFile(cfg.Daemon.JSONLogFile)
-				if err != nil {
-					t.Fatal(err)
-				}
+	tier := <-notifier.queue
+	if tier.path != "/goodkind-mwan-steering:tier-change" {
+		t.Fatalf("tier path = %s", tier.path)
+	}
 
-				if !bytes.Contains(records, []byte(message)) {
-					t.Errorf("JSON log omitted the debug record: %s", records)
-				}
-			},
+	assertItems(t, tier, map[string]string{"active-tier": "1", "previous-tier": "0"})
+}
+
+func TestSurfaceObserverRemovalPreservesNewRegistration(t *testing.T) {
+	t.Parallel()
+	store := wanstate.New()
+	oldNotifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
+	currentNotifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
+	removeOld := store.Observe(oldNotifier)
+	removeCurrent := store.Observe(currentNotifier)
+
+	removeOld()
+	store.NotifyHealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	if len(oldNotifier.queue) != 0 || len(currentNotifier.queue) != 1 {
+		t.Fatalf(
+			"observer events: old=%d current=%d",
+			len(oldNotifier.queue),
+			len(currentNotifier.queue),
 		)
+	}
+
+	removeCurrent()
+	store.NotifyHealthTransition("att", wanstate.HealthUnhealthy, wanstate.HealthHealthy)
+	if len(currentNotifier.queue) != 1 {
+		t.Fatalf("removed observer received %d events", len(currentNotifier.queue))
 	}
 }
 
-func CommandPathsForTest() [][]string {
-	started := false
-	root := newRootCommand(&started, func(string) {})
-	var paths [][]string
-	var collect func(*cobra.Command, []string)
-	collect = func(command *cobra.Command, path []string) {
-		paths = append(paths, path)
+func assertItems(t *testing.T, event surfaceEvent, want map[string]string) {
+	t.Helper()
+	got := map[string]string{}
 
-		for _, child := range command.Commands() {
-			collect(child, append(slices.Clone(path), child.Name()))
+	for _, item := range event.items {
+		got[item.Path] = item.Value
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("items = %v, want %v", got, want)
+	}
+
+	for leaf, value := range want {
+		if got[leaf] != value {
+			t.Fatalf("leaf %s = %q, want %q", leaf, got[leaf], value)
 		}
 	}
-	collect(root, nil)
+}
 
-	return paths
+// Block one notification send until the test releases it.
+type blockingNotifier struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingNotifier) SendNotification(_ context.Context, _ string, _ []yangpub.Item) error {
+	close(b.entered)
+	<-b.release
+
+	return nil
+}
+
+func (b *blockingNotifier) SubscribeNotifications(
+	_ context.Context,
+	_ string,
+	_ yangpub.NotificationFunc,
+) error {
+	return nil
+}
+
+// Wait for the sender before closing its sysrepo connection. A native send may still use
+// it.
+func TestStartNotifierSender_DoneWaitsForTheInFlightSend(t *testing.T) {
+	t.Parallel()
+	notifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
+	binding := &blockingNotifier{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := StartNotifierSender(ctx, quietLogger(), notifier, binding)
+
+	notifier.TierChange(0, 1)
+	<-binding.entered
+	cancel()
+	select {
+	case <-done:
+		t.Fatal("done closed while the send was still inside the binding")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(binding.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("done never closed after the send returned")
+	}
+}
+
+func TestSurfaceNotifier_UnknownMemberAndFullQueue(t *testing.T) {
+	t.Parallel()
+	notifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
+
+	notifier.HealthTransition("stranger", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	if len(notifier.queue) != 0 {
+		t.Fatalf("unknown member queued %d events", len(notifier.queue))
+	}
+
+	for range notifyQueueDepth + 3 {
+		notifier.TierChange(0, 1)
+	}
+
+	if len(notifier.queue) != notifyQueueDepth {
+		t.Fatalf("queue holds %d events, want the cap %d", len(notifier.queue), notifyQueueDepth)
+	}
 }

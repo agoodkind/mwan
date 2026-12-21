@@ -20,6 +20,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -130,7 +131,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 					filepath.Base(document),
 					func(t *testing.T) {
 						items := servedConfigItems(t, document, schemaDir)
-						replacer := runningReplacer{pub: daemon}
+						replacer := restconf.RunningReplacer{Pub: daemon}
 						if err := replacer.ReplaceConfig(
 							ctx,
 							wanconfig.OwnedPaths,
@@ -195,7 +196,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 				if err := wanconfig.Publish(
 					ctx,
 					log,
-					runningReplacer{pub: daemon},
+					restconf.RunningReplacer{Pub: daemon},
 					gateway,
 				); err != nil {
 					t.Fatalf("publish translation identities: %v", err)
@@ -271,13 +272,13 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 					if err := wanconfig.Publish(
 						ctx,
 						log,
-						runningReplacer{pub: daemon},
+						restconf.RunningReplacer{Pub: daemon},
 						gateway,
 					); err != nil {
 						t.Fatalf("publish masquerade: %v", err)
 					}
 
-					for _, module := range publishedModules {
+					for _, module := range restconf.PublishedModules {
 						if err := daemon.OwnModule(ctx, module); err != nil {
 							t.Fatal(err)
 						}
@@ -296,7 +297,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 							},
 						},
 					})
-					if err := registerLiveStateProviders(
+					if err := restconf.RegisterLiveStateProviders(
 						ctx,
 						log,
 						daemon,
@@ -467,149 +468,6 @@ func modifiedNetwork(t *testing.T, replacements ...networkReplacement) string {
 	return path
 }
 
-func quietLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
-}
-
-func TestSurfaceNotifier_RendersTheNotifications(t *testing.T) {
-	t.Parallel()
-	notifier := newSurfaceNotifier(quietLogger(), liveTestGateway())
-
-	notifier.HealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
-	notifier.TierChange(0, 1)
-
-	health := <-notifier.queue
-	if health.path != "/goodkind-mwan-steering:health-transition" {
-		t.Fatalf("health path = %s", health.path)
-	}
-
-	wantHealth := map[string]string{
-		"interface":       "enatt0",
-		"health":          "unhealthy",
-		"previous-health": "healthy",
-	}
-	assertItems(t, health, wantHealth)
-
-	tier := <-notifier.queue
-	if tier.path != "/goodkind-mwan-steering:tier-change" {
-		t.Fatalf("tier path = %s", tier.path)
-	}
-
-	assertItems(t, tier, map[string]string{"active-tier": "1", "previous-tier": "0"})
-}
-
-func TestSurfaceObserverRemovalPreservesNewRegistration(t *testing.T) {
-	t.Parallel()
-	store := wanstate.New()
-	oldNotifier := newSurfaceNotifier(quietLogger(), liveTestGateway())
-	currentNotifier := newSurfaceNotifier(quietLogger(), liveTestGateway())
-	removeOld := store.Observe(oldNotifier)
-	removeCurrent := store.Observe(currentNotifier)
-
-	removeOld()
-	store.NotifyHealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
-	if len(oldNotifier.queue) != 0 || len(currentNotifier.queue) != 1 {
-		t.Fatalf(
-			"observer events: old=%d current=%d",
-			len(oldNotifier.queue),
-			len(currentNotifier.queue),
-		)
-	}
-
-	removeCurrent()
-	store.NotifyHealthTransition("att", wanstate.HealthUnhealthy, wanstate.HealthHealthy)
-	if len(currentNotifier.queue) != 1 {
-		t.Fatalf("removed observer received %d events", len(currentNotifier.queue))
-	}
-}
-
-func assertItems(t *testing.T, event surfaceEvent, want map[string]string) {
-	t.Helper()
-	got := map[string]string{}
-
-	for _, item := range event.items {
-		got[item.Path] = item.Value
-	}
-
-	if len(got) != len(want) {
-		t.Fatalf("items = %v, want %v", got, want)
-	}
-
-	for leaf, value := range want {
-		if got[leaf] != value {
-			t.Fatalf("leaf %s = %q, want %q", leaf, got[leaf], value)
-		}
-	}
-}
-
-// Block one notification send until the test releases it.
-type blockingNotifier struct {
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (b *blockingNotifier) SendNotification(_ context.Context, _ string, _ []yangpub.Item) error {
-	close(b.entered)
-	<-b.release
-
-	return nil
-}
-
-func (b *blockingNotifier) SubscribeNotifications(
-	_ context.Context,
-	_ string,
-	_ yangpub.NotificationFunc,
-) error {
-	return nil
-}
-
-// Wait for the sender before closing its sysrepo connection. A native send may still use
-// it.
-func TestStartNotifierSender_DoneWaitsForTheInFlightSend(t *testing.T) {
-	t.Parallel()
-	notifier := newSurfaceNotifier(quietLogger(), liveTestGateway())
-	binding := &blockingNotifier{
-		entered: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := startNotifierSender(ctx, quietLogger(), notifier, binding)
-
-	notifier.TierChange(0, 1)
-	<-binding.entered
-	cancel()
-	select {
-	case <-done:
-		t.Fatal("done closed while the send was still inside the binding")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(binding.release)
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("done never closed after the send returned")
-	}
-}
-
-func TestSurfaceNotifier_UnknownMemberAndFullQueue(t *testing.T) {
-	t.Parallel()
-	notifier := newSurfaceNotifier(quietLogger(), liveTestGateway())
-
-	notifier.HealthTransition("stranger", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
-	if len(notifier.queue) != 0 {
-		t.Fatalf("unknown member queued %d events", len(notifier.queue))
-	}
-
-	for range notifyQueueDepth + 3 {
-		notifier.TierChange(0, 1)
-	}
-
-	if len(notifier.queue) != notifyQueueDepth {
-		t.Fatalf("queue holds %d events, want the cap %d", len(notifier.queue), notifyQueueDepth)
-	}
-}
-
 const testBinaryBuildTimeout = 5 * time.Minute
 
 var testBinary struct {
@@ -629,7 +487,7 @@ func BuildTestBinary(t *testing.T) string {
 		ctx, cancel := context.WithTimeout(context.Background(), testBinaryBuildTimeout)
 		defer cancel()
 		path := filepath.Join(testBinary.dir, "mwan")
-		build := exec.CommandContext(ctx, "go", "build", "-o", path, "../../cmd/mwan-daemon")
+		build := exec.CommandContext(ctx, "go", "build", "-o", path, "../..")
 		if output, err := build.CombinedOutput(); err != nil {
 			testBinary.err = fmt.Errorf("go build: %w\n%s", err, output)
 		}
@@ -684,16 +542,7 @@ func TestVersionReportsTheStampedBuild(t *testing.T) {
 		" -X goodkind.io/gklog/version.Dirty=false"
 	ctx, cancel := context.WithTimeout(t.Context(), testBinaryBuildTimeout)
 	defer cancel()
-	build := exec.CommandContext(
-		ctx,
-		"go",
-		"build",
-		"-ldflags",
-		ldflags,
-		"-o",
-		binaryPath,
-		"../../cmd/mwan-daemon",
-	)
+	build := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", binaryPath, "../..")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, output)
 	}

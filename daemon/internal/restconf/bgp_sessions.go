@@ -1,4 +1,4 @@
-package runtime
+package restconf
 
 import (
 	"goodkind.io/mwan/daemon/internal/bgp"

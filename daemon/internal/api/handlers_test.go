@@ -23,7 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/tracing"
@@ -36,7 +36,7 @@ type fakeBGPController struct {
 	announcingV4   bool
 	announcingV6   bool
 	established    bool
-	peers          []bgp.PeerState
+	peers          []ibgp.PeerState
 	reconcileCalls []forwarding.FamilyStatus
 	announceCalls  int
 	withdrawCalls  int
@@ -46,13 +46,13 @@ type fakeBGPController struct {
 	setDefaultErr  error
 }
 
-func (f *fakeBGPController) Status(context.Context) bgp.Status {
+func (f *fakeBGPController) Status(context.Context) ibgp.Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	peers := make([]bgp.PeerState, len(f.peers))
+	peers := make([]ibgp.PeerState, len(f.peers))
 	copy(peers, f.peers)
 
-	return bgp.Status{
+	return ibgp.Status{
 		Announcing:   f.announcingV4 && f.announcingV6,
 		AnnouncingV4: f.announcingV4,
 		AnnouncingV6: f.announcingV6,
@@ -611,7 +611,7 @@ func discardLogger() *slog.Logger {
 }
 
 // newTestSpeaker creates a BGP speaker without starting its sessions.
-func newTestSpeaker(t *testing.T, cfg *config.Config, log *slog.Logger) *bgp.Speaker {
+func newTestSpeaker(t *testing.T, cfg *config.Config, log *slog.Logger) *ibgp.Speaker {
 	t.Helper()
 	speaker, err := newBGPSpeaker(cfg, log)
 	if err != nil {

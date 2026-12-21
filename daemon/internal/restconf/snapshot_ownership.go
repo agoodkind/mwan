@@ -1,4 +1,4 @@
-package runtime
+package restconf
 
 import (
 	"crypto/sha256"

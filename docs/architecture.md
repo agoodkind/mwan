@@ -22,20 +22,22 @@ Repository modules:
 
 ```mermaid
 flowchart TD
-  entry["daemon/cmd/mwan-daemon"] --> rt["daemon/internal/runtime"]
+  entry["daemon/ (main.go, daemon.go)"] --> rt["daemon/internal/runtime"]
   rt --> store["wanstate.Store"]
-  rt --> ctrl["controller.Controller.runLoop"]
-  rt --> pub["wanconfig publisher (sysrepo)"]
-  rt --> bgp["Embedded GoBGP speaker"]
-  rt --> api["api.Server (gRPC Unix + TCP)"]
+  rt --> watch["internal/watch (netlink)"]
+  rt --> restconf["internal/restconf (sysrepo)"]
+  rt --> bgp["internal/bgp (ibgp + ebgp)"]
+  rt --> api["internal/api (gRPC Unix + TCP)"]
+  rt --> ctrl["internal/controller (loop.go)"]
+  ctrl --> dp["internal/dataplane (kernel / ovs)"]
   ctrl --> store
   ctrl -->|"OnForwardingStatus"| api
   api -->|"ReconcileForwarding"| bgp
-  store --> pub
+  store --> restconf
   store --> api
 ```
 
-1. `daemon/cmd/mwan-daemon` parses subcommand flags (`run`, `link-setup`, `version`) and delegates long-running execution to `daemon/internal/runtime`.
+1. `daemon/main.go` and `daemon/daemon.go` parse subcommand flags (`run`, `link-setup`, `version`) and delegate long-running execution to `daemon/internal/runtime`.
 2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module.
 4. `daemon/internal/runtime` constructs the `controller.Controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory.

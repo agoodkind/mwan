@@ -1,4 +1,4 @@
-package runtime
+package restconf
 
 import (
 	"context"
@@ -28,28 +28,48 @@ type surfaceEvent struct {
 	items []yangpub.Item
 }
 
-// Send notifications in a goroutine to keep reconciliation responsive.
-type surfaceNotifier struct {
+// SurfaceNotifier buffers health-transition and tier-change notifications for
+// asynchronous delivery to sysrepo.
+type SurfaceNotifier struct {
 	log *slog.Logger
 	// Use interface names to identify notifications in the datastore.
 	ifaces map[string]string
 	queue  chan surfaceEvent
 }
 
-func newSurfaceNotifier(log *slog.Logger, gateway wanconfig.Gateway) *surfaceNotifier {
+// NewSurfaceNotifier builds a notifier mapping WAN keys to interface names.
+//
+// Surface startup and the wanconfig selftest create one SurfaceNotifier before
+// registering it as a wanstate observer.
+//
+// Example:
+//
+//	Creating a notifier for gateway members maps each member key to its Linux
+//	interface name before emitting health transitions.
+func NewSurfaceNotifier(log *slog.Logger, gateway wanconfig.Gateway) *SurfaceNotifier {
 	ifaces := make(map[string]string, len(gateway.Members))
 	for _, member := range gateway.Members {
 		ifaces[member.Name] = member.Iface
 	}
 
-	return &surfaceNotifier{
+	return &SurfaceNotifier{
 		log:    log,
 		ifaces: ifaces,
 		queue:  make(chan surfaceEvent, notifyQueueDepth),
 	}
 }
 
-func (n *surfaceNotifier) HealthTransition(
+// HealthTransition enqueues a health state change notification for member when
+// member belongs to the published gateway tree.
+//
+// wanstate calls HealthTransition after a probe verdict changes. Events are
+// dropped with a warning when the notification queue is full.
+//
+// Example:
+//
+//	When uplink enatt0 transitions from healthy to unhealthy, HealthTransition
+//	enqueues a /goodkind-mwan-steering:health-transition notification.
+func (n *SurfaceNotifier) HealthTransition(
 	member string,
 	from wanstate.Health,
 	currentHealth wanstate.Health,
@@ -70,7 +90,16 @@ func (n *surfaceNotifier) HealthTransition(
 	})
 }
 
-func (n *surfaceNotifier) TierChange(from uint8, activeTier uint8) {
+// TierChange enqueues an active steering tier change notification.
+//
+// wanstate calls TierChange when routing moves traffic between tiers. Events
+// are dropped with a warning when the notification queue is full.
+//
+// Example:
+//
+//	When active routing shifts from tier 0 to tier 1, TierChange enqueues a
+//	/goodkind-mwan-steering:tier-change notification.
+func (n *SurfaceNotifier) TierChange(from uint8, activeTier uint8) {
 	n.enqueue(surfaceEvent{
 		path: notifTierPath,
 		items: []yangpub.Item{
@@ -80,7 +109,7 @@ func (n *surfaceNotifier) TierChange(from uint8, activeTier uint8) {
 	})
 }
 
-func (n *surfaceNotifier) enqueue(event surfaceEvent) {
+func (n *SurfaceNotifier) enqueue(event surfaceEvent) {
 	select {
 	case n.queue <- event:
 	default:
@@ -88,12 +117,20 @@ func (n *surfaceNotifier) enqueue(event surfaceEvent) {
 	}
 }
 
-// Wait for the sender before closing the datastore connection.
-// Sysrepo uses the connection until each send returns.
-func startNotifierSender(
+// StartNotifierSender launches the goroutine that drains notifier events into
+// sysrepo until ctx is canceled.
+//
+// Callers wait on the returned channel before closing the datastore connection
+// because sysrepo uses the connection until each send returns.
+//
+// Example:
+//
+//	Starting the sender drains queued health transitions into sysrepo without
+//	blocking controller reconciliation.
+func StartNotifierSender(
 	ctx context.Context,
 	log *slog.Logger,
-	notifier *surfaceNotifier,
+	notifier *SurfaceNotifier,
 	pub yangpub.Notifier,
 ) <-chan struct{} {
 	done := make(chan struct{})
@@ -115,7 +152,7 @@ func startNotifierSender(
 	return done
 }
 
-func (n *surfaceNotifier) run(ctx context.Context, pub yangpub.Notifier) {
+func (n *SurfaceNotifier) run(ctx context.Context, pub yangpub.Notifier) {
 	for {
 		select {
 		case <-ctx.Done():

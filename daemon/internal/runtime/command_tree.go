@@ -14,6 +14,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
+	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -277,11 +278,11 @@ func usageExitCode(command *cobra.Command) int {
 
 func selftestSurface() checks.SelftestSurface {
 	return checks.SelftestSurface{
-		PublishedModules: publishedModules,
+		PublishedModules: restconf.PublishedModules,
 		NewReplacer: func(pub yangpub.Publisher) wanconfig.Publisher {
-			return runningReplacer{pub: pub}
+			return restconf.RunningReplacer{Pub: pub}
 		},
-		RegisterLiveStateProviders: registerLiveStateProviders,
+		RegisterLiveStateProviders: restconf.RegisterLiveStateProviders,
 		StartNotifications: func(
 			ctx context.Context,
 			log *slog.Logger,
@@ -289,10 +290,10 @@ func selftestSurface() checks.SelftestSurface {
 			store *wanstate.Store,
 			gateway wanconfig.Gateway,
 		) func() {
-			notifier := newSurfaceNotifier(log, gateway)
+			notifier := restconf.NewSurfaceNotifier(log, gateway)
 			unobserve := store.Observe(notifier)
 			notifierCtx, stopNotifier := context.WithCancel(ctx)
-			senderDone := startNotifierSender(notifierCtx, log, notifier, pub)
+			senderDone := restconf.StartNotifierSender(notifierCtx, log, notifier, pub)
 
 			return func() {
 				stopNotifier()

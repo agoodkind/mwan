@@ -19,6 +19,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -48,11 +49,11 @@ var errDaemonRoleRequired = errors.New(
 )
 
 type startupState struct {
-	store      *networkload.Store
-	loaded     *networkjson.Config
-	applied    config.Config
-	settings   controller.Config
-	startupOVS bool
+	store     *networkload.Store
+	loaded    *networkjson.Config
+	applied   config.Config
+	settings  controller.Config
+	dataplane dataplane.Dataplane
 }
 
 // RunDaemon starts the unified gateway daemon for a loaded configuration.
@@ -147,18 +148,17 @@ func runDaemonWithBootstrap(
 		logger,
 		cfg,
 		role,
-		state.startupOVS,
+		state.dataplane,
 		bgpSpeaker,
 		daemonConfig,
 		ctrl,
-		state.store,
 	)
 	reload := newDocumentReloader(
 		state.store,
 		baseConfig,
 		role,
 		flags,
-		state.startupOVS,
+		state.dataplane,
 		startDHCPv4,
 		logger,
 		ctrl,
@@ -172,6 +172,7 @@ func runDaemonWithBootstrap(
 		ctrl,
 		daemonConfig,
 		apiServer,
+		bgpSpeaker != nil,
 		rejections,
 		reloadSignals,
 		reload,
@@ -315,14 +316,15 @@ func loadStartupState(
 		return startupState{}, err
 	}
 
-	_, startupOVS := settings.ModuleConfigs["ovs"]
+	choice := selectDataplane(loaded, store)
+	settings.Dataplane = choice.backend
 
 	return startupState{
-		store:      store,
-		loaded:     loaded,
-		applied:    applied,
-		settings:   settings,
-		startupOVS: startupOVS,
+		store:     store,
+		loaded:    loaded,
+		applied:   applied,
+		settings:  settings,
+		dataplane: choice.backend,
 	}, nil
 }
 

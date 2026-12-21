@@ -1,8 +1,7 @@
-package bgp
+package ibgp
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/netip"
 	"testing"
@@ -12,8 +11,106 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
+
+const (
+	ipv4RouteFamily    = "inet"
+	ipv6RouteFamily    = "inet6"
+	listedDefaultRoute = "default"
+	ipv4DefaultPrefix  = "0.0.0.0/0"
+	ipv6DefaultPrefix  = "::/0"
+)
+
+type recordedRouteWriter struct {
+	installs  []netif.RouteSpec
+	deletes   []netif.RouteSpec
+	routes    map[int][]netif.CurrentRoute
+	connected []netif.CurrentRoute
+}
+
+func (w *recordedRouteWriter) ListTableRoutes(
+	_ context.Context,
+	_ *slog.Logger,
+	family string,
+	tableID int,
+) ([]netif.CurrentRoute, error) {
+	routes := make([]netif.CurrentRoute, 0, len(w.routes[tableID])+len(w.connected))
+	for _, route := range w.routes[tableID] {
+		if listedRouteFamily(route) == family {
+			routes = append(routes, route)
+		}
+	}
+
+	if tableID == unix.RT_TABLE_MAIN {
+		for _, route := range w.connected {
+			if listedRouteFamily(route) == family {
+				routes = append(routes, route)
+			}
+		}
+	}
+
+	return routes, nil
+}
+
+func (w *recordedRouteWriter) ReconcileTableRoute(
+	_ context.Context,
+	_ *slog.Logger,
+	route netif.RouteSpec,
+) error {
+	w.installs = append(w.installs, route)
+
+	return nil
+}
+
+func (w *recordedRouteWriter) DeleteTableRoute(
+	_ context.Context,
+	_ *slog.Logger,
+	route netif.RouteSpec,
+) error {
+	w.deletes = append(w.deletes, route)
+
+	return nil
+}
+
+func (w *recordedRouteWriter) ListProtocolRoutes(
+	_ context.Context,
+	_ *slog.Logger,
+	family string,
+	tableID int,
+	protocol int,
+) ([]netif.CurrentRoute, error) {
+	listed := w.routes[tableID]
+	if protocol == unix.RTPROT_KERNEL {
+		listed = w.connected
+	}
+
+	routes := make([]netif.CurrentRoute, 0, len(listed))
+	for _, route := range listed {
+		if listedRouteFamily(route) == family {
+			routes = append(routes, route)
+		}
+	}
+
+	return routes, nil
+}
+
+func listedRouteFamily(route netif.CurrentRoute) string {
+	if route.Family != "" {
+		return route.Family
+	}
+
+	if prefix, err := netip.ParsePrefix(route.Dest); err == nil && prefix.Addr().Is4() {
+		return ipv4RouteFamily
+	}
+
+	return "inet6"
+}
+
+func testFIBLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
+}
 
 func TestBestPathWatchInstallsRemotePathAndSkipsLocalPath(t *testing.T) {
 	t.Parallel()
@@ -28,7 +125,11 @@ func TestBestPathWatchInstallsRemotePathAndSkipsLocalPath(t *testing.T) {
 			{Dest: "10.250.250.0/29", Dev: "vmbr251"},
 		},
 	}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	if err := speaker.Start(context.Background()); err != nil {
@@ -129,7 +230,11 @@ func TestPeerDownWithdrawsTrackedRoutes(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
 	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	if err := speaker.Start(context.Background()); err != nil {
@@ -177,7 +282,11 @@ func TestSweepStaleReinstallsRoutesDeletedByPeerFlap(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
 	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	if err := speaker.Start(context.Background()); err != nil {
@@ -249,7 +358,11 @@ func TestSweepStaleSkipsStaleLocalAndNonBestPaths(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
 	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	if err := speaker.Start(context.Background()); err != nil {
@@ -324,7 +437,11 @@ func TestStaleSweepDoesNotArmBeforePeerEstablishes(t *testing.T) {
 		Metric: 0,
 	}
 	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	scheduled := captureSweepArms(speaker)
@@ -364,7 +481,11 @@ func TestFirstEstablishedPeerDoesNotArmStaleSweepEarly(t *testing.T) {
 		Metric: 0,
 	}
 	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	scheduled := captureSweepArms(speaker)
@@ -411,7 +532,11 @@ func TestStaleSweepArmsAfterStartupGraceWithoutPeerEstablishment(t *testing.T) {
 		Metric: 0,
 	}
 	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 	speaker := newSpeakerWithFake(cfg, fake)
 	speaker.SetFIB(fib)
 	scheduled := captureSweepArms(speaker)
@@ -434,104 +559,18 @@ func TestStaleSweepArmsAfterStartupGraceWithoutPeerEstablishment(t *testing.T) {
 	}
 }
 
-type recordedRouteWriter struct {
-	installs  []netif.RouteSpec
-	deletes   []netif.RouteSpec
-	routes    map[int][]netif.CurrentRoute
-	connected []netif.CurrentRoute
-}
-
-func (w *recordedRouteWriter) ListTableRoutes(
-	_ context.Context,
-	_ *slog.Logger,
-	family string,
-	tableID int,
-) ([]netif.CurrentRoute, error) {
-	routes := make([]netif.CurrentRoute, 0, len(w.routes[tableID])+len(w.connected))
-	for _, route := range w.routes[tableID] {
-		if listedRouteFamily(route) == family {
-			routes = append(routes, route)
-		}
-	}
-
-	if tableID == unix.RT_TABLE_MAIN {
-		for _, route := range w.connected {
-			if listedRouteFamily(route) == family {
-				routes = append(routes, route)
-			}
-		}
-	}
-
-	return routes, nil
-}
-
-func (w *recordedRouteWriter) ReconcileTableRoute(
-	_ context.Context,
-	_ *slog.Logger,
-	route netif.RouteSpec,
-) error {
-	w.installs = append(w.installs, route)
-
-	return nil
-}
-
-func (w *recordedRouteWriter) DeleteTableRoute(
-	_ context.Context,
-	_ *slog.Logger,
-	route netif.RouteSpec,
-) error {
-	w.deletes = append(w.deletes, route)
-
-	return nil
-}
-
-func (w *recordedRouteWriter) ListProtocolRoutes(
-	_ context.Context,
-	_ *slog.Logger,
-	family string,
-	tableID int,
-	protocol int,
-) ([]netif.CurrentRoute, error) {
-	listed := w.routes[tableID]
-	if protocol == unix.RTPROT_KERNEL {
-		listed = w.connected
-	}
-
-	routes := make([]netif.CurrentRoute, 0, len(listed))
-	for _, route := range listed {
-		if listedRouteFamily(route) == family {
-			routes = append(routes, route)
-		}
-	}
-
-	return routes, nil
-}
-
-func listedRouteFamily(route netif.CurrentRoute) string {
-	if route.Family != "" {
-		return route.Family
-	}
-
-	prefix, err := netip.ParsePrefix(route.Dest)
-	if err != nil {
-		return ""
-	}
-
-	return prefixFamily(prefix)
-}
-
 func TestFIBApplyInstallsEveryTable(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
 		name   string
 		family string
-		event  PathEvent
+		event  bgp.PathEvent
 	}{
 		{
 			name:   "IPv4",
 			family: ipv4RouteFamily,
-			event: PathEvent{
+			event: bgp.PathEvent{
 				Peer:      "router-2",
 				Prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 				NextHop:   netip.MustParseAddr("10.230.230.5"),
@@ -541,7 +580,7 @@ func TestFIBApplyInstallsEveryTable(t *testing.T) {
 		{
 			name:   "IPv6",
 			family: ipv6RouteFamily,
-			event: PathEvent{
+			event: bgp.PathEvent{
 				Peer:      "router-2",
 				Prefix:    netip.MustParsePrefix("3d06:bad:b01:4::/64"),
 				NextHop:   netip.MustParseAddr("3d06:bad:b01:fe::5"),
@@ -557,8 +596,8 @@ func TestFIBApplyInstallsEveryTable(t *testing.T) {
 
 				tables := []int{100, 200, 300}
 				writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
-				fib := newFIB(
-					FIBConfig{Tables: tables, InternalIface: "vmbr250"},
+				fib := bgp.NewFIBWithWriter(
+					bgp.FIBConfig{Tables: tables, InternalIface: "vmbr250"},
 					testFIBLogger(),
 					writer,
 				)
@@ -606,19 +645,19 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 	testCases := []struct {
 		name   string
 		family string
-		first  PathEvent
-		second PathEvent
+		first  bgp.PathEvent
+		second bgp.PathEvent
 	}{
 		{
 			name:   "IPv4",
 			family: ipv4RouteFamily,
-			first: PathEvent{
+			first: bgp.PathEvent{
 				Peer:      "router-1",
 				Prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 				NextHop:   netip.MustParseAddr("10.230.230.2"),
 				Withdrawn: false,
 			},
-			second: PathEvent{
+			second: bgp.PathEvent{
 				Peer:      "router-2",
 				Prefix:    netip.MustParsePrefix("203.0.113.0/24"),
 				NextHop:   netip.MustParseAddr("10.230.230.5"),
@@ -628,13 +667,13 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 		{
 			name:   "IPv6",
 			family: ipv6RouteFamily,
-			first: PathEvent{
+			first: bgp.PathEvent{
 				Peer:      "router-1",
 				Prefix:    netip.MustParsePrefix("3d06:bad:b01::/64"),
 				NextHop:   netip.MustParseAddr("3d06:bad:b01:fe::2"),
 				Withdrawn: false,
 			},
-			second: PathEvent{
+			second: bgp.PathEvent{
 				Peer:      "router-2",
 				Prefix:    netip.MustParsePrefix("3d06:bad:b01:4::/64"),
 				NextHop:   netip.MustParseAddr("3d06:bad:b01:fe::5"),
@@ -650,8 +689,8 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 
 				tables := []int{100, 200}
 				writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
-				fib := newFIB(
-					FIBConfig{Tables: tables, InternalIface: "vmbr250"},
+				fib := bgp.NewFIBWithWriter(
+					bgp.FIBConfig{Tables: tables, InternalIface: "vmbr250"},
 					testFIBLogger(),
 					writer,
 				)
@@ -666,7 +705,7 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 					t.Fatalf("apply second path: %v", err)
 				}
 
-				withdraw := PathEvent{Peer: first.Peer, Prefix: first.Prefix, Withdrawn: true}
+				withdraw := bgp.PathEvent{Peer: first.Peer, Prefix: first.Prefix, Withdrawn: true}
 				if err := fib.Apply(context.Background(), withdraw); err != nil {
 					t.Fatalf("withdraw first path: %v", err)
 				}
@@ -706,13 +745,13 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 func TestFIBSweepStaleRemovesOnlyUndesiredRoutes(t *testing.T) {
 	t.Parallel()
 
-	desired := PathEvent{
+	desired := bgp.PathEvent{
 		Peer:      "router-1",
 		Prefix:    netip.MustParsePrefix("3d06:bad:b01::/64"),
 		NextHop:   netip.MustParseAddr("3d06:bad:b01:fe::2"),
 		Withdrawn: false,
 	}
-	desiredIPv4 := PathEvent{
+	desiredIPv4 := bgp.PathEvent{
 		Peer:      "router-1",
 		Prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 		NextHop:   netip.MustParseAddr("10.230.230.2"),
@@ -765,7 +804,11 @@ func TestFIBSweepStaleRemovesOnlyUndesiredRoutes(t *testing.T) {
 			},
 		},
 	}
-	fib := newFIB(FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"}, testFIBLogger(), writer)
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
 
 	if err := fib.Apply(context.Background(), desired); err != nil {
 		t.Fatalf("apply desired path: %v", err)
@@ -808,8 +851,4 @@ func TestFIBSweepStaleRemovesOnlyUndesiredRoutes(t *testing.T) {
 			t.Fatalf("delete[%d] family = %s, want %s", index, got, want)
 		}
 	}
-}
-
-func testFIBLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
