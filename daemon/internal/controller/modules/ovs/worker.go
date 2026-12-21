@@ -486,7 +486,7 @@ func (m *module) finishWorkerRequest(
 
 	raw := cloneOVSConfig(req.settings)
 	rollback, isRollback := errors.AsType[*portRollbackError](err)
-	now := m.clock.Now()
+	now := time.Now()
 
 	m.Lock()
 	m.workerRunning = false

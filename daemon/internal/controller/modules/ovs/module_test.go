@@ -31,24 +31,6 @@ type otherModuleConfig struct{}
 
 func (otherModuleConfig) ModuleConfigName() string { return "other" }
 
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.now
-}
-
-func (c *fakeClock) Advance(step time.Duration) {
-	c.mu.Lock()
-	c.now = c.now.Add(step)
-	c.mu.Unlock()
-}
-
 func testOVSEnv(
 	logger *slog.Logger,
 	store *wanstate.Store,
@@ -751,7 +733,6 @@ type workerModuleFixture struct {
 	mod      *module
 	loader   Loader
 	harness  *simulatedOVSHarness
-	clk      *fakeClock
 	store    *wanstate.Store
 	recorder *ovsAlertRecorder
 	requests chan string
@@ -783,7 +764,6 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 	t.Helper()
 
 	fixture := &workerModuleFixture{
-		clk:      &fakeClock{now: time.Unix(1_700_000_000, 0)},
 		harness:  new(simulatedOVSHarness),
 		store:    wanstate.New(),
 		recorder: new(ovsAlertRecorder),
@@ -817,7 +797,6 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 		t.Fatal(err)
 	}
 
-	mod.clock = fixture.clk
 	stubConnectedMonitor(mod)
 	mod.setup = fixture.harness.setup
 	mod.subscribeNeigh = func(
@@ -897,7 +876,7 @@ func TestReconcileHardTimeoutSkipsRollbackKeepsReadinessAndRetriesNextPass(t *te
 		t.Fatal("OpenFlowApplied() = false after hard timeout, want true")
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if !f.recorder.Active(ovsSlowAlertKind, f.bridgeName()) {
 		t.Fatal("ovs_slow alert inactive after hard timeout")
 	}
@@ -931,7 +910,7 @@ func TestReconcileHardTimeoutSkipsRollbackKeepsReadinessAndRetriesNextPass(t *te
 		)
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if f.recorder.Active(ovsSlowAlertKind, f.bridgeName()) {
 		t.Fatal("ovs_slow alert remained active after recovery")
 	}
@@ -975,7 +954,7 @@ func TestReconcileSkipsRepeatedPortChangeAfterRollback(t *testing.T) {
 		t.Fatal("OpenFlowApplied() = false after live port rollback, want true")
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if !f.recorder.Active("ovs_reconcile", f.bridgeName()) {
 		t.Fatal("ovs_reconcile alert inactive after OVS rejection")
 	}
@@ -985,7 +964,6 @@ func TestReconcileSkipsRepeatedPortChangeAfterRollback(t *testing.T) {
 	}
 
 	// Unchanged config stays suppressed during the backoff window without invoking port reconcile.
-	f.clk.Advance(5 * time.Second)
 	f.harness.setErrors(nil, nil, nil)
 	cachedErr := f.mod.Reconcile(t.Context(), f.logger)
 	if !errors.Is(cachedErr, errOpenFlowRejected) {
@@ -1064,7 +1042,6 @@ func TestNewBridgeTimeoutKeepsNotReadyAndRejectionRemovesBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mod.clock = &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	stubConnectedMonitor(mod)
 	harness := new(simulatedOVSHarness)
 	mod.setup = harness.setup
@@ -1213,15 +1190,14 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 		t.Fatalf("coalesced reload 2 error = %v, want nil", err)
 	}
 
-	f.clk.Advance(6 * time.Second)
-	sendChannel(t, slowTick, f.clk.Now(), "slow timer trigger")
+	sendChannel(t, slowTick, time.Now(), "slow timer trigger")
 	receiveChannel(t, slowFired, "slow alert fired")
 
 	if _, ready := f.mod.OpenFlowApplied(); !ready {
 		t.Fatal("OpenFlowApplied() = false while worker runs, want true")
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if !f.recorder.Active(ovsSlowAlertKind, f.bridgeName()) {
 		t.Fatal("ovs_slow alert inactive after startup timeout elapsed")
 	}
@@ -1248,7 +1224,7 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 		t.Fatalf("worker applied MTUs %v, want [1500 1400]", gotMTUs)
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if f.recorder.Active(ovsSlowAlertKind, f.bridgeName()) {
 		t.Fatal("ovs_slow alert remained active after apply completed")
 	}
@@ -1286,7 +1262,6 @@ func TestReconcileRollsBackOnOVSReportedInterfaceRejection(t *testing.T) {
 		t.Fatal("OpenFlowApplied() = false after live interface rejection rollback, want true")
 	}
 
-	f.clk.Advance(5 * time.Second)
 	f.harness.setErrors(nil, nil, nil)
 	cachedErr := f.mod.Reconcile(t.Context(), f.logger)
 	if !errors.Is(cachedErr, errInterfaceRejected) {
@@ -1300,7 +1275,7 @@ func TestReconcileRollsBackOnOVSReportedInterfaceRejection(t *testing.T) {
 		t.Fatal("OVS-reported interface rejection retried before backoff elapsed")
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if !f.recorder.Active("ovs_reconcile", f.bridgeName()) {
 		t.Fatal("ovs_reconcile alert inactive after interface rejection")
 	}

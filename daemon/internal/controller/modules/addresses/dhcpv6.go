@@ -15,7 +15,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
@@ -460,7 +459,6 @@ func dhcpv6PDConfig(
 		RequestAddress: requestAddress,
 		RequestPrefix:  requestPrefix,
 		Hint:           hint,
-		Clock:          clock.Real{},
 		WaitForRA:      withoutRA == "no",
 		CachedLease:    nil,
 		UseDNS:         client.UseDNS != nil && *client.UseDNS,
@@ -485,8 +483,8 @@ func (module *Module) watchDHCPv6(
 	var expiry <-chan time.Time
 	var recoveryDone <-chan struct{}
 	if session.recoveryPending {
-		deadline := nextDHCPv6RecoveryDeadline(session.cachedLease, module.clock.Now())
-		expiry = time.After(max(deadline.Sub(module.clock.Now()), 0))
+		deadline := nextDHCPv6RecoveryDeadline(session.cachedLease, time.Now())
+		expiry = time.After(max(time.Until(deadline), 0))
 		recoveryDone = session.client.RecoveryDone()
 	}
 
@@ -504,9 +502,9 @@ func (module *Module) watchDHCPv6(
 				continue
 			}
 
-			if module.clock.Now().Before(session.recoveryUntil) {
-				deadline := nextDHCPv6RecoveryDeadline(session.cachedLease, module.clock.Now())
-				expiry = time.After(max(deadline.Sub(module.clock.Now()), 0))
+			if time.Now().Before(session.recoveryUntil) {
+				deadline := nextDHCPv6RecoveryDeadline(session.cachedLease, time.Now())
+				expiry = time.After(max(time.Until(deadline), 0))
 				module.requestLeaseReconcile("dhcpv6 saved association expired")
 
 				continue
@@ -672,7 +670,7 @@ func (module *Module) declineFailedDHCPv6Address(
 
 	lease := session.client.LastLease()
 	for _, assigned := range lease.Addresses {
-		if assigned.Address != prefix.Addr() || !module.clock.Now().Before(assigned.ValidUntil) {
+		if assigned.Address != prefix.Addr() || !time.Now().Before(assigned.ValidUntil) {
 			continue
 		}
 
@@ -709,7 +707,7 @@ func (module *Module) delegationAssignments(
 		return nil
 	}
 
-	now := module.clock.Now()
+	now := time.Now()
 
 	assignments := make([]interfaceintent.Assignment, 0, len(lease.Prefixes))
 	for _, prefix := range lease.Prefixes {
@@ -751,7 +749,7 @@ func (module *Module) localDHCPv6Assignments(
 		return nil, nil
 	}
 
-	now := module.clock.Now()
+	now := time.Now()
 	addresses := make([]interfaceintent.Address, 0, len(lease.Addresses))
 
 	assignments := make([]interfaceintent.Assignment, 0, len(lease.Addresses))
@@ -827,7 +825,7 @@ func (module *Module) dhcpv6State(connection interfaceintent.Connection) (string
 		return "acquiring", "pending", false
 	}
 
-	now := module.clock.Now()
+	now := time.Now()
 	hasAddress := false
 
 	for _, address := range lease.Addresses {

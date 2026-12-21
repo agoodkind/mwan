@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mdlayher/ndp"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
@@ -24,7 +23,6 @@ type raSession struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	servers map[netip.Addr]map[netip.Addr]time.Time
-	clock   clock.Clock
 	failure error
 }
 
@@ -64,7 +62,6 @@ func (module *Module) routerDNS(
 			cancel:  nil,
 			done:    nil,
 			servers: map[netip.Addr]map[netip.Addr]time.Time{},
-			clock:   module.clock,
 			failure: nil,
 		}
 		module.ra[connID] = session
@@ -101,7 +98,7 @@ func (module *Module) routerDNS(
 		}()
 	}
 
-	return session.current(module.clock.Now()), failure
+	return session.current(time.Now()), failure
 }
 
 func (session *raSession) current(now time.Time) []netip.Addr {
@@ -145,7 +142,7 @@ func (session *raSession) observe(
 		return fmt.Errorf("open resolver RA observer on %s: %w", session.name, err)
 	}
 	defer client.Close()
-	previous := session.current(session.clock.Now())
+	previous := session.current(time.Now())
 	solicit := true
 
 	for ctx.Err() == nil {
@@ -169,10 +166,10 @@ func (session *raSession) observe(
 		}
 
 		if err == nil {
-			session.update(router, advertisement, session.clock.Now())
+			session.update(router, advertisement, time.Now())
 		}
 
-		current := session.current(session.clock.Now())
+		current := session.current(time.Now())
 		if !slices.Equal(previous, current) && request != nil {
 			request("router advertisement DNS changed")
 		}

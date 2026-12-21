@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 )
@@ -102,9 +103,9 @@ func listRoutesFiltered(
 	filterName string,
 ) ([]CurrentRoute, error) {
 	log = log.With("component", "route", "op", "list", "family", family, "filter", filterName)
-	startTime := realClock{}.Now()
+	startTime := time.Now()
 	routes, err := listUsableRoutes(familyToNetlink(family), filter, filterMask)
-	duration := realClock{}.Now().Sub(startTime)
+	duration := time.Since(startTime)
 	log.DebugContext(
 		ctx,
 		"route: RouteListFiltered",
@@ -167,7 +168,7 @@ func RouteLookup(
 		return RouteLookupResult{}, false, fmt.Errorf("source: %w", err)
 	}
 
-	startTime := realClock{}.Now()
+	startTime := time.Now()
 	routes, err := netlink.RouteGetWithOptions(
 		targetIP,
 		&netlink.RouteGetOptions{
@@ -182,7 +183,7 @@ func RouteLookup(
 			FIBMatch: false,
 		},
 	)
-	duration := realClock{}.Now().Sub(startTime)
+	duration := time.Since(startTime)
 	log.DebugContext(
 		ctx,
 		"route: RouteGetWithOptions",

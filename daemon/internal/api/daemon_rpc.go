@@ -60,7 +60,6 @@ type Server struct {
 	dataplane          string
 	configPath         string
 	networkPath        string
-	clock              clock
 	ping               pingFunc
 	forwardingMu       sync.Mutex
 	announceIPv4       bool
@@ -100,7 +99,6 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 		dataplane:                     deps.Dataplane,
 		configPath:                    deps.ConfigPath,
 		networkPath:                   deps.NetworkPath,
-		clock:                         realClock{},
 		ping:                          runICMPPing,
 		forwardingMu:                  sync.Mutex{},
 		announceIPv4:                  deps.AnnounceIPv4,
@@ -209,7 +207,7 @@ func (s *Server) Ping(
 // manifest, and server timestamp for the MwanDaemon.GetConfigState RPC.
 //
 // It delegates hashing to configstate.Read using Server.configPath and
-// Server.networkPath and stamps LastChangeEpoch from Server.clock without
+// Server.networkPath and stamps LastChangeEpoch from the wall clock without
 // mutating host files.
 //
 // Example:
@@ -226,7 +224,7 @@ func (s *Server) GetConfigState(
 	return &mwanv1.GetConfigStateResponse{
 		ConfigHash:      state.ConfigHash,
 		ConfigManifest:  state.ConfigManifest,
-		LastChangeEpoch: s.clock.Now().Unix(),
+		LastChangeEpoch: time.Now().Unix(),
 	}, nil
 }
 

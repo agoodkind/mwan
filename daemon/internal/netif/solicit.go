@@ -69,7 +69,7 @@ func (client *DHCPv6PDClient) recoverCachedDHCPv6(
 	}
 
 	for ctx.Err() == nil {
-		cached := expireDHCPv6Assignments(*config.CachedLease, config.Clock.Now())
+		cached := expireDHCPv6Assignments(*config.CachedLease, time.Now())
 		if len(cached.Prefixes) == 0 && len(cached.Addresses) == 0 {
 			break
 		}
@@ -151,7 +151,7 @@ func exchangeDHCPv6Restart(
 		end:      latestDHCPv6Validity(cached),
 	}
 	prepare := func(message *dhcpv6.Message) error {
-		current := expireDHCPv6Assignments(cached, config.Clock.Now())
+		current := expireDHCPv6Assignments(cached, time.Now())
 		if len(current.Prefixes) == 0 && len(current.Addresses) == 0 {
 			return errDHCPv6RestartRejected
 		}

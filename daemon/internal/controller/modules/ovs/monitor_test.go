@@ -20,39 +20,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-type reconcileHookClock struct {
-	mu     sync.Mutex
-	now    time.Time
-	once   sync.Once
-	armed  bool
-	onOnce func()
-}
-
-func (c *reconcileHookClock) arm(hook func()) {
-	c.mu.Lock()
-	c.onOnce = hook
-	c.armed = true
-	c.mu.Unlock()
-}
-
-func (c *reconcileHookClock) Now() time.Time {
-	c.mu.Lock()
-	now := c.now
-	armed := c.armed
-	hook := c.onOnce
-	c.mu.Unlock()
-
-	if armed {
-		fire := false
-		c.once.Do(func() { fire = true })
-		if fire && hook != nil {
-			hook()
-		}
-	}
-
-	return now
-}
-
 func TestReconcileLoadedObservesWorkerCompletionBeforeLock(t *testing.T) {
 	t.Parallel()
 
@@ -75,7 +42,17 @@ func TestReconcileLoadedObservesWorkerCompletionBeforeLock(t *testing.T) {
 		},
 	}
 
+	var loadHookMu sync.Mutex
+	var loadHookOnce sync.Once
+	var loadHook func()
 	loader := Loader(func() (ovsconfig.Config, error) {
+		loadHookMu.Lock()
+		hook := loadHook
+		loadHookMu.Unlock()
+		if hook != nil {
+			loadHookOnce.Do(hook)
+		}
+
 		return cloneOVSConfig(settings), nil
 	})
 	instance, err := newModule(loader)
@@ -99,14 +76,6 @@ func TestReconcileLoadedObservesWorkerCompletionBeforeLock(t *testing.T) {
 	store.SetHealth(healthy)
 
 	requests := make(chan string, 16)
-	clock := &reconcileHookClock{
-		mu:     sync.Mutex{},
-		now:    time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC),
-		once:   sync.Once{},
-		armed:  false,
-		onOnce: nil,
-	}
-	instance.clock = clock
 
 	permit := make(chan bool, 1)
 	instance.listen = func(
@@ -197,11 +166,12 @@ func TestReconcileLoadedObservesWorkerCompletionBeforeLock(t *testing.T) {
 
 	<-setupEntered
 
-	onFirstClockRead := func() {
+	loadHookMu.Lock()
+	loadHook = func() {
 		release()
 		waitWorkerCompletion()
 	}
-	clock.arm(onFirstClockRead)
+	loadHookMu.Unlock()
 
 	if err := instance.Reconcile(ctx, logger); err != nil {
 		t.Fatalf("concurrent completion reconcile = %v, want nil", err)

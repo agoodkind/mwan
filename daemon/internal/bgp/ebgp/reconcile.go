@@ -51,7 +51,8 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	var reconcileErr error
 
-	now := m.clock.Now()
+	now := time.Now()
+
 	for _, entry := range m.sessions {
 		if err := m.reconcileSession(ctx, log, entry, now); err != nil {
 			reconcileErr = errors.Join(reconcileErr, err)

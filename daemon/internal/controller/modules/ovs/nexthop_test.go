@@ -12,6 +12,7 @@ import (
 	"context"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -213,93 +214,96 @@ func testNextHopProbeSnapshot(neighbors []netif.CurrentNeighbor) wanstate.Snapsh
 }
 
 func TestTriggerMissingNeighborProbesRateLimitsAndResets(t *testing.T) {
-	clk := &fakeClock{now: time.Unix(testNextHopProbeEpoch, 0)}
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			var probed []netip.Addr
 
-	var probed []netip.Addr
+			mod := &module{
+				probeNeighbor: func(
+					_ context.Context,
+					gotIface string,
+					gotIndex int,
+					target netip.Addr,
+				) error {
+					if gotIface != testNextHopIface || gotIndex != testNextHopIfIndex {
+						t.Errorf(
+							"probe iface=%q index=%d, want %q %d",
+							gotIface,
+							gotIndex,
+							testNextHopIface,
+							testNextHopIfIndex,
+						)
+					}
 
-	mod := &module{
-		clock: clk,
-		probeNeighbor: func(
-			_ context.Context,
-			gotIface string,
-			gotIndex int,
-			target netip.Addr,
-		) error {
-			if gotIface != testNextHopIface || gotIndex != testNextHopIfIndex {
-				t.Errorf(
-					"probe iface=%q index=%d, want %q %d",
-					gotIface,
-					gotIndex,
-					testNextHopIface,
-					testNextHopIfIndex,
-				)
+					probed = append(probed, target)
+
+					return nil
+				},
+				neighborProbes: make(map[neighborProbeKey]time.Time),
 			}
+			mod.Env = &controller.Env{ReconcileInterval: testNextHopInterval}
 
-			probed = append(probed, target)
-
-			return nil
-		},
-		neighborProbes: make(map[neighborProbeKey]time.Time),
-	}
-	mod.Env = &controller.Env{ReconcileInterval: testNextHopInterval}
-
-	settings := ovsconfig.Config{
-		OpenFlow: &ovsconfig.OpenFlowConfig{
-			Flows: []ovsconfig.Flow{
-				{
-					Name: "prefix-out",
-					Actions: []ovsconfig.Action{
-						{ID: 1, Name: "mod_dl_dst", Argument: "${ipv6-next-hop-mac:isp}"},
+			settings := ovsconfig.Config{
+				OpenFlow: &ovsconfig.OpenFlowConfig{
+					Flows: []ovsconfig.Flow{
+						{
+							Name: "prefix-out",
+							Actions: []ovsconfig.Action{
+								{ID: 1, Name: "mod_dl_dst", Argument: "${ipv6-next-hop-mac:isp}"},
+							},
+						},
 					},
 				},
-			},
+			}
+
+			unresolved := testNextHopProbeSnapshot(nil)
+			resolvedSnap := testNextHopProbeSnapshot([]netif.CurrentNeighbor{
+				{
+					Family:       testNextHopFamilyV6,
+					IP:           testNextHopV6GW,
+					HardwareAddr: testNextHopRouterMAC,
+					State:        netlink.NUD_REACHABLE,
+				},
+			})
+
+			runPass := func(snap wanstate.Snapshot) {
+				now := time.Now()
+				leases := resolveLeaseSnapshot(snap.Connections, now)
+				mod.triggerMissingNeighborProbes(t.Context(), settings, snap, leases, now)
+			}
+
+			runPass(unresolved)
+
+			if len(probed) != 1 || probed[0] != netip.MustParseAddr(testNextHopV6GW) {
+				t.Fatalf("first pass probes = %v, want [%s]", probed, testNextHopV6GW)
+			}
+
+			time.Sleep(testNextHopInterval / testNextHopHalfDiv)
+			runPass(unresolved)
+
+			if len(probed) != 1 {
+				t.Fatalf("rate-limited probes = %v, want count 1", probed)
+			}
+
+			time.Sleep(testNextHopInterval)
+			runPass(unresolved)
+
+			if len(probed) != 2 {
+				t.Fatalf("post-interval probes = %v, want count 2", probed)
+			}
+
+			runPass(resolvedSnap)
+
+			if len(probed) != 2 {
+				t.Fatalf("resolved pass probes = %v, want count 2", probed)
+			}
+
+			runPass(unresolved)
+
+			if len(probed) != 3 {
+				t.Fatalf("post-loss immediate probe = %v, want count 3", probed)
+			}
 		},
-	}
-
-	unresolved := testNextHopProbeSnapshot(nil)
-	resolvedSnap := testNextHopProbeSnapshot([]netif.CurrentNeighbor{
-		{
-			Family:       testNextHopFamilyV6,
-			IP:           testNextHopV6GW,
-			HardwareAddr: testNextHopRouterMAC,
-			State:        netlink.NUD_REACHABLE,
-		},
-	})
-
-	runPass := func(snap wanstate.Snapshot) {
-		leases := resolveLeaseSnapshot(snap.Connections, clk.Now())
-		mod.triggerMissingNeighborProbes(t.Context(), settings, snap, leases, clk.Now())
-	}
-
-	runPass(unresolved)
-
-	if len(probed) != 1 || probed[0] != netip.MustParseAddr(testNextHopV6GW) {
-		t.Fatalf("first pass probes = %v, want [%s]", probed, testNextHopV6GW)
-	}
-
-	clk.Advance(testNextHopInterval / testNextHopHalfDiv)
-	runPass(unresolved)
-
-	if len(probed) != 1 {
-		t.Fatalf("rate-limited probes = %v, want count 1", probed)
-	}
-
-	clk.Advance(testNextHopInterval)
-	runPass(unresolved)
-
-	if len(probed) != 2 {
-		t.Fatalf("post-interval probes = %v, want count 2", probed)
-	}
-
-	runPass(resolvedSnap)
-
-	if len(probed) != 2 {
-		t.Fatalf("resolved pass probes = %v, want count 2", probed)
-	}
-
-	runPass(unresolved)
-
-	if len(probed) != 3 {
-		t.Fatalf("post-loss immediate probe = %v, want count 3", probed)
-	}
+	)
 }

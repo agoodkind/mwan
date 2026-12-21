@@ -212,7 +212,6 @@ func newDHCPTimingClient(
 			MinimumRenewalWait: 12 * time.Second,
 		},
 		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		clock:       realClock{},
 		origin:      LeaseInfo{LinkIndex: link.Index, LinkHardwareAddr: link.HardwareAddr},
 		Events:      make(chan LeaseInfo, 16),
 		linkChanged: make(chan struct{}, 1),

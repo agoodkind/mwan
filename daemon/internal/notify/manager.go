@@ -17,10 +17,9 @@ import (
 //
 // Concurrency: safe for concurrent Notify and Resolve calls.
 type Manager struct {
-	cfg   Config
-	log   *slog.Logger
-	sink  Sink
-	clock clock
+	cfg  Config
+	log  *slog.Logger
+	sink Sink
 
 	mu    sync.Mutex
 	state map[string]alertState
@@ -66,7 +65,6 @@ func newManager(log *slog.Logger, cfg Config, sink Sink) (*Manager, error) {
 		cfg:   cfg,
 		log:   log.With("component", "notify"),
 		sink:  sink,
-		clock: realClock{},
 		mu:    sync.Mutex{},
 		state: map[string]alertState{},
 	}, nil
@@ -91,7 +89,7 @@ func (m *Manager) Notify(ctx context.Context, event Event) {
 
 	now := event.Now
 	if now.IsZero() {
-		now = m.clock.Now()
+		now = time.Now()
 	}
 
 	m.notifyAt(ctx, now, event.Level, event.Kind, event.Key, event.Message, event.Fields...)
@@ -114,7 +112,7 @@ func (m *Manager) Resolve(ctx context.Context, kind, key, msg string, fields ...
 		return
 	}
 
-	m.resolveAt(ctx, m.clock.Now(), kind, key, msg, fields...)
+	m.resolveAt(ctx, time.Now(), kind, key, msg, fields...)
 }
 
 // Active reports whether an alert for (kind, key) is currently open in the

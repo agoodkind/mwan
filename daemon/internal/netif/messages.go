@@ -269,7 +269,7 @@ func (client *DHCPv6PDClient) renewalService(
 			return nextDHCPv6Deadline(*lease, *notifiedThrough)
 		},
 		expire: func(context.Context) bool {
-			now := config.Clock.Now()
+			now := time.Now()
 			deadline := nextDHCPv6Deadline(*lease, *notifiedThrough)
 			if deadline.IsZero() || now.Before(deadline) {
 				return true

@@ -41,7 +41,7 @@ func transmitDHCPv6(
 			"xid",
 			message.TransactionID,
 			"wait",
-			until.Sub(config.Clock.Now()),
+			time.Until(until),
 		)
 	}
 
@@ -52,7 +52,7 @@ func transmitDHCPv6(
 	woken := false
 
 	for {
-		dueTimer, due, declines, wake := dhcpv6ServiceChannels(service, abandoned, config)
+		dueTimer, due, declines, wake := dhcpv6ServiceChannels(service, abandoned)
 
 		// Any SendAndRead error, from the send or the receive, counts as the transmission.
 		// The wait ends at until, the next retransmission time or the end of the exchange.
@@ -120,13 +120,12 @@ func transmitDHCPv6(
 func dhcpv6ServiceChannels(
 	service *dhcpv6ExchangeService,
 	abandoned bool,
-	config DHCPv6PDConfig,
 ) (*time.Timer, <-chan time.Time, <-chan netip.Addr, <-chan struct{}) {
 	if service == nil || abandoned {
 		return nil, nil, nil, nil
 	}
 
-	dueTimer := service.dueTimer(config)
+	dueTimer := service.dueTimer()
 	var due <-chan time.Time
 	if dueTimer != nil {
 		due = dueTimer.C
@@ -171,7 +170,7 @@ func startDHCPv6Send(
 	return results
 }
 
-func (service *dhcpv6ExchangeService) dueTimer(config DHCPv6PDConfig) *time.Timer {
+func (service *dhcpv6ExchangeService) dueTimer() *time.Timer {
 	if service.next == nil {
 		return nil
 	}
@@ -181,7 +180,7 @@ func (service *dhcpv6ExchangeService) dueTimer(config DHCPv6PDConfig) *time.Time
 		return nil
 	}
 
-	return time.NewTimer(max(next.Sub(config.Clock.Now()), 0))
+	return time.NewTimer(max(time.Until(next), 0))
 }
 
 func endedDHCPv6Transmission(ctx context.Context, abandoned, woken bool) error {

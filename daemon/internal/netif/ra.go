@@ -28,7 +28,6 @@ type RAClient struct {
 	iface *net.Interface
 	conn  *ndp.Conn
 	log   *slog.Logger
-	clock clock
 	mu    sync.Mutex // serialises SolicitRA so concurrent callers don't fight on the conn
 }
 
@@ -106,7 +105,6 @@ func openRAClient(iface string, log *slog.Logger) (*RAClient, error) {
 		iface: netIface,
 		conn:  conn,
 		log:   log,
-		clock: realClock{},
 		mu:    sync.Mutex{},
 	}, nil
 }
@@ -152,7 +150,7 @@ func (c *RAClient) ReceiveRA(
 	opLog := c.log.With("op", "SolicitRA", "timeout_ms", timeout.Milliseconds())
 	opLog.DebugContext(ctx, "ra: SolicitRA entry")
 
-	startTime := c.clock.Now()
+	startTime := time.Now()
 	if err := c.prepareReceiveRA(ctx, opLog, startTime.Add(timeout), solicit); err != nil {
 		return nil, netip.Addr{}, err
 	}
@@ -167,7 +165,7 @@ func (c *RAClient) ReceiveRA(
 		}
 
 		msg, control, from, err := c.conn.ReadFrom()
-		dur := c.clock.Now().Sub(startTime)
+		dur := time.Since(startTime)
 
 		if err != nil {
 			// Treat netConn timeout as DeadlineExceeded for the caller.

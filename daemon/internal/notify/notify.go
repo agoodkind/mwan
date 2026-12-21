@@ -129,7 +129,6 @@ func FromConfig(
 			cfg:   Config{RepeatEvery: 0, PerKind: nil},
 			log:   nil,
 			sink:  nil,
-			clock: nil,
 			mu:    sync.Mutex{},
 			state: nil,
 		}
@@ -143,7 +142,6 @@ func FromConfig(
 			cfg:   Config{RepeatEvery: 0, PerKind: nil},
 			log:   nil,
 			sink:  nil,
-			clock: nil,
 			mu:    sync.Mutex{},
 			state: nil,
 		}

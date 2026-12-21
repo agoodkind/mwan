@@ -57,10 +57,6 @@ func TestAddrFromPrefixBytes(t *testing.T) {
 	}
 }
 
-type assignmentClock struct{ now time.Time }
-
-func (clock assignmentClock) Now() time.Time { return clock.now }
-
 type assignmentFallback struct{ value netip.Prefix }
 
 func (fallback assignmentFallback) Prefix(context.Context, string) (netip.Prefix, bool, error) {
@@ -71,7 +67,7 @@ func TestAssignmentSourceUsesNewOwnershipAfterReload(t *testing.T) {
 	t.Parallel()
 
 	const iface = "wan1"
-	now := time.Unix(1700000000, 0)
+	now := time.Now()
 	ownedPrefix := netip.MustParsePrefix("2001:db8:1::/56")
 	legacyPrefix := netip.MustParsePrefix("2001:db8:2::/56")
 	leases := netif.NewDHCPv6PDStore()
@@ -81,7 +77,6 @@ func TestAssignmentSourceUsesNewOwnershipAfterReload(t *testing.T) {
 		func() []interfaceintent.Connection { return connections },
 		leases,
 		assignmentFallback{value: legacyPrefix},
-		assignmentClock{now: now},
 	)
 
 	checkPrefix := func(want netip.Prefix) {

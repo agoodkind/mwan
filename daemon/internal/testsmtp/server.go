@@ -20,8 +20,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"goodkind.io/mwan/daemon/internal/clock"
 )
 
 const (
@@ -162,7 +160,7 @@ func (server *Server) Next(t *testing.T) []byte {
 
 func (server *Server) receive(connection net.Conn) error {
 	defer connection.Close()
-	if err := connection.SetDeadline(clock.Real{}.Now().Add(smtpSessionTimeout)); err != nil {
+	if err := connection.SetDeadline(time.Now().Add(smtpSessionTimeout)); err != nil {
 		slog.Error("set SMTP receiver deadline failed", "error", err)
 
 		return fmt.Errorf("set SMTP receiver deadline: %w", err)

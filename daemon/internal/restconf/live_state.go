@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
@@ -79,7 +78,7 @@ func RegisterLiveStateProviders(
 	readBGPPeers BGPPeerReader,
 ) error {
 	interfacesProvider := func(reqCtx context.Context, _ string) ([]yangpub.Item, error) {
-		now := clock.Real{}.Now()
+		now := time.Now()
 		refreshBGPState(reqCtx, log, store, readBGPPeers, now)
 
 		return InterfacesLiveItems(store.Snapshot(), gateway, rejections, now), nil

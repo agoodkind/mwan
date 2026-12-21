@@ -21,7 +21,6 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 )
@@ -100,7 +99,6 @@ type Module struct {
 	published   []*managedSession
 	owners      []routeOwner
 	retaining   []retention
-	clock       clock.Clock
 	makeSession func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
 	stopped     bool
 	done        chan struct{}
@@ -137,7 +135,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 		published:   nil,
 		owners:      nil,
 		retaining:   nil,
-		clock:       clock.Real{},
 		makeSession: bgp.NewSession,
 		stopped:     false,
 		done:        nil,
@@ -201,7 +198,8 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 
 	m.setPublished(m.sessions)
 
-	now := m.clock.Now()
+	now := time.Now()
+
 	for _, entry := range m.sessions {
 		m.retainRoutes(ctx, log, entry, now)
 		m.publish(entry.cfg.Key())
@@ -311,7 +309,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 		}
 	}
 
-	now := m.clock.Now()
+	now := time.Now()
 
 	for _, entry := range added {
 		m.retainRoutes(ctx, m.Log, entry, now)
@@ -435,7 +433,7 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	defer m.Unlock()
 	m.stopped = true
 
-	retainedOwners := m.persistShutdownRetention(stopContext, log, m.clock.Now())
+	retainedOwners := m.persistShutdownRetention(stopContext, log, time.Now())
 
 	for _, entry := range m.sessions {
 		owner := sessionOwner(entry.cfg)

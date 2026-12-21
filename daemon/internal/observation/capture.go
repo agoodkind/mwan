@@ -20,7 +20,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
 
@@ -37,7 +36,6 @@ type ingressCapture struct {
 	closing     atomic.Bool
 	finishOnce  sync.Once
 	finishError error
-	clock       clock.Clock
 }
 
 const captureReadBufferBytes = 65536
@@ -97,7 +95,7 @@ func (executor *Executor) openIngressCapture(
 			Interface:       device.Name,
 			PortInterface:   target.portName,
 			DestinationMAC:  target.mac.String(),
-			At:              executor.config.Clock.Now().UTC(),
+			At:              time.Now().UTC(),
 			FinishedAt:      time.Time{},
 			Statistics:      nil,
 			StatisticsError: "",
@@ -112,7 +110,6 @@ func (executor *Executor) openIngressCapture(
 		closing:     atomic.Bool{},
 		finishOnce:  sync.Once{},
 		finishError: nil,
-		clock:       executor.config.Clock,
 	}
 	capture.stopContext = context.AfterFunc(ctx, func() { _ = connection.Close() })
 	go func() {
@@ -415,7 +412,7 @@ func (capture *ingressCapture) finish() error {
 		<-capture.done
 		capture.mu.Lock()
 		defer capture.mu.Unlock()
-		capture.ready.FinishedAt = capture.clock.Now().UTC()
+		capture.ready.FinishedAt = time.Now().UTC()
 		if statsErr != nil {
 			capture.ready.StatisticsError = statsErr.Error()
 		} else {

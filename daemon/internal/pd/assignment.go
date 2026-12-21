@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
@@ -18,15 +18,14 @@ type AssignmentSource struct {
 	connections func() []interfaceintent.Connection
 	leases      *netif.DHCPv6PDStore
 	fallback    Source
-	clock       clock.Clock
 }
 
 // NewAssignmentSource builds an AssignmentSource that checks interface
 // ownership on every delegated prefix lookup.
 //
 // Runtime callers wire NewAssignmentSource with the live connection list,
-// DHCPv6-PD lease store, fallback observer for networkd-managed links, and
-// clock so leases are checked against the current time.
+// DHCPv6-PD lease store, and fallback observer for networkd-managed links so
+// leases are checked against the current time.
 //
 // Example:
 //
@@ -36,13 +35,11 @@ func NewAssignmentSource(
 	connections func() []interfaceintent.Connection,
 	leases *netif.DHCPv6PDStore,
 	fallback Source,
-	currentClock clock.Clock,
 ) *AssignmentSource {
 	return &AssignmentSource{
 		connections: connections,
 		leases:      leases,
 		fallback:    fallback,
-		clock:       currentClock,
 	}
 }
 
@@ -88,7 +85,7 @@ func (source *AssignmentSource) Prefix(
 		return netip.Prefix{}, false, nil
 	}
 
-	now := source.clock.Now()
+	now := time.Now()
 
 	for _, prefix := range lease.Prefixes {
 		if now.Before(prefix.ValidUntil) {

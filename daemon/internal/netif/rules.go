@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -308,9 +309,9 @@ func rulesMatch(cur CurrentRule, want DesiredRule) bool {
 func listRulesNetlink(log *slog.Logger, family string) ([]CurrentRule, error) {
 	famConst := familyToNetlink(family)
 
-	startTime := realClock{}.Now()
+	startTime := time.Now()
 	rules, err := netlink.RuleList(famConst)
-	dur := realClock{}.Now().Sub(startTime)
+	dur := time.Since(startTime)
 	log.Debug(
 		"rules: RuleList",
 		"family",
@@ -403,9 +404,9 @@ func addRuleNetlink(
 		return err
 	}
 
-	startTime := realClock{}.Now()
+	startTime := time.Now()
 	err = netlink.RuleAdd(nlRule)
-	dur := realClock{}.Now().Sub(startTime)
+	dur := time.Since(startTime)
 	log.DebugContext(
 		ctx,
 		"rules: RuleAdd",
@@ -473,9 +474,9 @@ func delRuleNetlink(
 		return err
 	}
 
-	startTime := realClock{}.Now()
+	startTime := time.Now()
 	err = netlink.RuleDel(nlRule)
-	dur := realClock{}.Now().Sub(startTime)
+	dur := time.Since(startTime)
 	log.DebugContext(
 		ctx,
 		"rules: RuleDel",

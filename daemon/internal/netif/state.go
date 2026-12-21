@@ -8,6 +8,7 @@ import (
 	"net"
 	"reflect"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -56,9 +57,9 @@ func getTableDefaultNetlink(
 	famConst := familyToNetlink(family)
 	filter := &netlink.Route{Table: tableID}
 
-	start := realClock{}.Now()
+	start := time.Now()
 	routes, err := listUsableRoutes(famConst, filter, netlink.RT_FILTER_TABLE)
-	dur := realClock{}.Now().Sub(start)
+	dur := time.Since(start)
 	log.Debug(
 		"route: RouteListFiltered (default lookup)",
 		"family",
@@ -242,9 +243,9 @@ func replaceTableDefaultNetlink(
 	}
 	// Dst nil means "default" for the family.
 
-	start := realClock{}.Now()
+	start := time.Now()
 	err = netlink.RouteReplace(route)
-	dur := realClock{}.Now().Sub(start)
+	dur := time.Since(start)
 	log.DebugContext(
 		ctx,
 		"route: RouteReplace (default)",
@@ -319,9 +320,9 @@ func replaceTableRouteNetlink(
 		}
 	}
 
-	start := realClock{}.Now()
+	start := time.Now()
 	err = netlink.RouteReplace(route)
-	dur := realClock{}.Now().Sub(start)
+	dur := time.Since(start)
 	log.DebugContext(
 		ctx,
 		"route: RouteReplace (prefix)",
@@ -458,9 +459,9 @@ func delTableDefaultNetlink(
 	}
 
 	r := &netlink.Route{Table: tableID, Family: famConst, Dst: destination}
-	start := realClock{}.Now()
+	start := time.Now()
 	err := netlink.RouteDel(r)
-	dur := realClock{}.Now().Sub(start)
+	dur := time.Since(start)
 	log.DebugContext(
 		ctx,
 		"route: RouteDel (default)",
@@ -543,9 +544,9 @@ func delTableRouteNetlink(ctx context.Context, log *slog.Logger, want RouteSpec)
 		route.Gw = gateway
 	}
 
-	start := realClock{}.Now()
+	start := time.Now()
 	err = netlink.RouteDel(route)
-	duration := realClock{}.Now().Sub(start)
+	duration := time.Since(start)
 	log.DebugContext(
 		ctx,
 		"route: RouteDel (prefix)",
@@ -627,9 +628,9 @@ func IfaceDefaultGateway(family string, iface string) (string, error) {
 	}
 	mask := netlink.RT_FILTER_OIF | netlink.RT_FILTER_TABLE
 
-	start := realClock{}.Now()
+	start := time.Now()
 	routes, err := listUsableRoutes(famConst, filter, mask)
-	dur := realClock{}.Now().Sub(start)
+	dur := time.Since(start)
 	log.Debug(
 		"route: RouteListFiltered (iface default gateway)",
 		"count",

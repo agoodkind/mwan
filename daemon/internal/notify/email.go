@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"goodkind.io/mwan/daemon/internal/email"
 )
@@ -14,7 +15,6 @@ type emailSink struct {
 	to            string
 	subjectPrefix string
 	minLevel      slog.Level
-	clock         clock
 }
 
 func newEmailSink(
@@ -32,7 +32,6 @@ func newEmailSink(
 		to:            recipient,
 		subjectPrefix: subjectPrefix,
 		minLevel:      minLevel,
-		clock:         realClock{},
 	}
 }
 
@@ -47,7 +46,7 @@ func (s *emailSink) Send(
 	}
 
 	subject := buildSubject(s.subjectPrefix, level, msg)
-	r := slog.NewRecord(s.clock.Now(), level, msg, 0)
+	r := slog.NewRecord(time.Now(), level, msg, 0)
 	r.AddAttrs(fields...)
 	body := BuildEmailBody(r, nil)
 	err := s.sender.Send(ctx, s.to, subject, body)

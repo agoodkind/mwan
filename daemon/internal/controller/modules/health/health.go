@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/observation"
@@ -210,7 +209,6 @@ type Module struct {
 	loopReset          chan struct{}
 	observationWorkers sync.WaitGroup
 
-	clock                 internalclock.Clock
 	cycleMu               sync.Mutex
 	reconcileMu           sync.Mutex
 	reconcilePending      bool
@@ -264,10 +262,6 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		log.WarnContext(ctx, "health: invalid config", "err", err)
 
 		return fmt.Errorf("health: invalid config: %w", err)
-	}
-
-	if m.clock == nil {
-		m.clock = internalclock.Real{}
 	}
 
 	if m.loopReset == nil {
@@ -591,15 +585,11 @@ func (m *Module) appendTransition(
 			To:   toState,
 		},
 	)
-	// The clock is set by the constructor; a test that builds the
-	// struct bare records the transition without its timestamp.
-	if m.clock != nil {
-		if m.lastTransition == nil {
-			m.lastTransition = map[string]time.Time{}
-		}
-
-		m.lastTransition[wan.Key()] = m.clock.Now()
+	if m.lastTransition == nil {
+		m.lastTransition = map[string]time.Time{}
 	}
+
+	m.lastTransition[wan.Key()] = time.Now()
 
 	return transitions
 }
@@ -853,11 +843,7 @@ func (m *Module) probeTargets(
 }
 
 func (m *Module) now() time.Time {
-	if m.clock != nil {
-		return m.clock.Now()
-	}
-
-	return internalclock.Real{}.Now()
+	return time.Now()
 }
 
 func logProbeResult(
@@ -1042,7 +1028,7 @@ func (m *Module) emitTransition(
 		return
 	}
 
-	now := m.clock.Now()
+	now := time.Now()
 	if event.To == StateUnhealthy {
 		// Alert even from the unknown warmup state: a WAN that is broken from
 		// startup must raise its first unhealthy alert, not stay silent until it

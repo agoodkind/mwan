@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
@@ -207,7 +206,7 @@ func RunContinuous(
 	consume func(CheckSpec, Result) error,
 ) (Summary, error) {
 	var summary Summary
-	summary.StartedAt = internalclock.Real{}.Now().UTC()
+	summary.StartedAt = time.Now().UTC()
 	summary.Checks = make(map[string]CheckCounts, len(settings.Checks))
 	if err := settings.Validate(); err != nil {
 		return summary, err
@@ -309,7 +308,7 @@ func consumeContinuous(
 		select {
 		case completed, open := <-completions:
 			if !open {
-				summary.FinishedAt = internalclock.Real{}.Now().UTC()
+				summary.FinishedAt = time.Now().UTC()
 
 				return summary, consumerError
 			}
@@ -362,7 +361,7 @@ func consumeStaleChecks(
 	consume func(CheckSpec, Result) error,
 ) error {
 	for id, completed := range latest {
-		fresh := contract.FreshResult(completed.spec, completed.result, internalclock.Real{}.Now())
+		fresh := contract.FreshResult(completed.spec, completed.result, time.Now())
 		if fresh.Availability != AvailabilityStale || states[id] == "stale/unknown" {
 			continue
 		}
@@ -431,7 +430,7 @@ func resetFreshnessTimer(
 	states map[string]string,
 ) {
 	var duration time.Duration
-	now := internalclock.Real{}.Now()
+	now := time.Now()
 
 	for _, completed := range latest {
 		if states[completed.spec.ID] == "stale/unknown" || completed.result.ObservedAt.IsZero() {
@@ -467,14 +466,14 @@ func recordContinuousVerdict(
 	states map[string]string,
 	summary *Summary,
 ) {
-	result := contract.FreshResult(completed.spec, completed.result, internalclock.Real{}.Now())
+	result := contract.FreshResult(completed.spec, completed.result, time.Now())
 	counts := summary.Checks[result.CheckID]
 	verdict := string(result.Availability) + "/" + string(result.Outcome)
 	fields := []slog.Attr{
 		slog.Any("result", result),
 		slog.String("connection_id", completed.spec.ConnectionID),
 	}
-	passed := RequiredPassed(completed.spec, result, internalclock.Real{}.Now())
+	passed := RequiredPassed(completed.spec, result, time.Now())
 	switch {
 	case passed:
 		counts.Pass++
@@ -546,7 +545,7 @@ func notifyContinuousTransition(
 	notifier.Notify(
 		ctx,
 		notify.Event{
-			Now:     internalclock.Real{}.Now().UTC(),
+			Now:     time.Now().UTC(),
 			Level:   slog.LevelWarn,
 			Kind:    kind,
 			Key:     result.CheckID,

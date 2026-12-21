@@ -17,7 +17,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
@@ -71,7 +70,7 @@ func requireMultiport(ctx context.Context, ports []ovsconfig.Port) error {
 
 			if deadline, ok := ctx.Deadline(); ok {
 				if err := handle.SetSocketTimeout(
-					max(deadline.Sub(clock.Real{}.Now()), time.Millisecond),
+					max(time.Until(deadline), time.Millisecond),
 				); err != nil {
 					slog.ErrorContext(
 						ctx,

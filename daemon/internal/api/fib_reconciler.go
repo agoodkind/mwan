@@ -26,39 +26,8 @@ type staleSweeper interface {
 	SweepStale(ctx context.Context) error
 }
 
-type staleSweepTicker struct {
-	channel <-chan time.Time
-	stop    func()
-}
-
-func (t staleSweepTicker) Channel() <-chan time.Time {
-	return t.channel
-}
-
-func (t staleSweepTicker) Stop() {
-	if t.stop != nil {
-		t.stop()
-	}
-}
-
-type staleSweepClock interface {
-	NewTicker(interval time.Duration) staleSweepTicker
-}
-
-type realStaleSweepClock struct{}
-
-func (realStaleSweepClock) NewTicker(interval time.Duration) staleSweepTicker {
-	ticker := time.NewTicker(interval)
-
-	return staleSweepTicker{
-		channel: ticker.C,
-		stop:    ticker.Stop,
-	}
-}
-
 type staleSweepReconciler struct {
 	sweeper staleSweeper
-	clock   staleSweepClock
 	log     *slog.Logger
 }
 
@@ -103,7 +72,7 @@ func configureBGPFIB(
 			}
 		},
 	)
-	startStaleSweepReconciler(ctx, speaker, log, realStaleSweepClock{})
+	startStaleSweepReconciler(ctx, speaker, log)
 }
 
 func affectsBGPNextHops(event netif.Event, staticRoutes []netif.OwnedRoute) bool {
@@ -173,9 +142,8 @@ func startStaleSweepReconciler(
 	ctx context.Context,
 	sweeper staleSweeper,
 	log *slog.Logger,
-	clock staleSweepClock,
 ) {
-	reconciler := staleSweepReconciler{sweeper: sweeper, clock: clock, log: log}
+	reconciler := staleSweepReconciler{sweeper: sweeper, log: log}
 	go func() {
 		// Last resort only: each tick recovers its own sweep panic in
 		// sweep(), so this catches nothing short of a loop-level failure.
@@ -194,14 +162,14 @@ func startStaleSweepReconciler(
 }
 
 func (r staleSweepReconciler) run(ctx context.Context) {
-	ticker := r.clock.NewTicker(staleSweepReconcileInterval)
+	ticker := time.NewTicker(staleSweepReconcileInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.Channel():
+		case <-ticker.C:
 			r.sweep(ctx)
 		}
 	}

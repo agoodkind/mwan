@@ -113,7 +113,7 @@ func exchangeDHCPv6Retransmitting(
 		return nil, err
 	}
 
-	started := config.Clock.Now()
+	started := time.Now()
 	end := timing.end
 	if timing.duration > 0 {
 		end = earliestDHCPv6Time(end, started.Add(timing.duration))
@@ -150,7 +150,7 @@ func exchangeDHCPv6Retransmitting(
 		)
 	}
 
-	replied := config.Clock.Now()
+	replied := time.Now()
 	log.InfoContext(
 		ctx,
 		"dhcpv6: exchange completed",
@@ -192,7 +192,7 @@ func dhcpv6ExchangeTimeoutErr(
 		"transmissions",
 		transmission,
 		"elapsed",
-		config.Clock.Now().Sub(started),
+		time.Since(started),
 	)
 
 	return fmt.Errorf("DHCPv6 %s xid %s: %w", messageType, transactionID, errDHCPv6ExchangeTimeout)
@@ -254,7 +254,7 @@ func runDHCPv6RetransmitLoop(
 
 	transmission := 0
 	for response == nil && (timing.count == 0 || transmission < timing.count) {
-		sent = config.Clock.Now()
+		sent = time.Now()
 		if !end.IsZero() && !sent.Before(end) {
 			break
 		}

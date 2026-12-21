@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -92,170 +93,133 @@ func (s *recordedStaleSweeper) callCount() int {
 	return s.calls
 }
 
-type recordedStaleSweepTicker struct {
-	channel chan time.Time
-	stopped bool
-}
-
-func (t *recordedStaleSweepTicker) Channel() <-chan time.Time {
-	return t.channel
-}
-
-func (t *recordedStaleSweepTicker) Stop() {
-	t.stopped = true
-}
-
-type recordedStaleSweepClock struct {
-	mu       sync.Mutex
-	interval time.Duration
-	ticker   *recordedStaleSweepTicker
-}
-
-func (c *recordedStaleSweepClock) NewTicker(interval time.Duration) staleSweepTicker {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.interval = interval
-
-	return staleSweepTicker{
-		channel: c.ticker.Channel(),
-		stop:    c.ticker.Stop,
-	}
-}
-
 func TestStaleSweepReconcilerCallsSweepStaleOnEachTick(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
-	sweeper := &recordedStaleSweeper{called: make(chan struct{}, 2)}
-	ticker := &recordedStaleSweepTicker{channel: make(chan time.Time, 2)}
-	clock := &recordedStaleSweepClock{ticker: ticker}
-	reconciler := staleSweepReconciler{
-		sweeper: sweeper,
-		clock:   clock,
-		log:     testLogger(t),
-	}
-	done := make(chan struct{})
-	go func() {
-		reconciler.run(ctx)
-		close(done)
-	}()
+			sweeper := &recordedStaleSweeper{called: make(chan struct{}, 2)}
+			reconciler := staleSweepReconciler{
+				sweeper: sweeper,
+				log:     testLogger(t),
+			}
+			done := make(chan struct{})
+			go func() {
+				reconciler.run(ctx)
+				close(done)
+			}()
 
-	ticker.channel <- time.Time{}
-	ticker.channel <- time.Time{}
+			synctest.Wait()
+			if got := sweeper.callCount(); got != 0 {
+				t.Fatalf("SweepStale call count before first interval = %d, want 0", got)
+			}
 
-	for i := 0; i < 2; i++ {
-		select {
-		case <-sweeper.called:
-		case <-time.After(time.Second):
-			t.Fatal("periodic stale sweep did not call SweepStale")
-		}
-	}
+			time.Sleep(staleSweepReconcileInterval)
+			synctest.Wait()
+			if got := sweeper.callCount(); got != 1 {
+				t.Fatalf("SweepStale call count after first interval = %d, want 1", got)
+			}
 
-	if got, want := sweeper.callCount(), 2; got != want {
-		t.Fatalf("SweepStale call count = %d, want %d", got, want)
-	}
+			time.Sleep(staleSweepReconcileInterval)
+			synctest.Wait()
+			if got := sweeper.callCount(); got != 2 {
+				t.Fatalf("SweepStale call count after second interval = %d, want 2", got)
+			}
 
-	if got, want := clock.interval, staleSweepReconcileInterval; got != want {
-		t.Fatalf("stale sweep reconcile interval = %s, want %s", got, want)
-	}
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("periodic stale sweep did not stop after context cancellation")
-	}
-
-	if !ticker.stopped {
-		t.Fatal("periodic stale sweep did not stop its ticker")
-	}
+			cancel()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("periodic stale sweep did not stop after context cancellation")
+			}
+		},
+	)
 }
 
 func TestStaleSweepReconcilerContinuesAfterSweepError(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
-	sweeper := &recordedStaleSweeper{
-		called: make(chan struct{}, 2),
-		err:    errors.New("list routes failed"),
-	}
-	ticker := &recordedStaleSweepTicker{channel: make(chan time.Time, 2)}
-	clock := &recordedStaleSweepClock{ticker: ticker}
-	reconciler := staleSweepReconciler{
-		sweeper: sweeper,
-		clock:   clock,
-		log:     testLogger(t),
-	}
-	done := make(chan struct{})
-	go func() {
-		reconciler.run(ctx)
-		close(done)
-	}()
+			sweeper := &recordedStaleSweeper{
+				called: make(chan struct{}, 2),
+				err:    errors.New("list routes failed"),
+			}
+			reconciler := staleSweepReconciler{
+				sweeper: sweeper,
+				log:     testLogger(t),
+			}
+			done := make(chan struct{})
+			go func() {
+				reconciler.run(ctx)
+				close(done)
+			}()
 
-	ticker.channel <- time.Time{}
-	ticker.channel <- time.Time{}
+			time.Sleep(2 * staleSweepReconcileInterval)
+			synctest.Wait()
 
-	for i := 0; i < 2; i++ {
-		select {
-		case <-sweeper.called:
-		case <-time.After(time.Second):
-			t.Fatal("periodic stale sweep stopped after an error")
-		}
-	}
+			if got := sweeper.callCount(); got != 2 {
+				t.Fatalf("SweepStale call count = %d, want 2", got)
+			}
 
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("periodic stale sweep did not stop after context cancellation")
-	}
+			cancel()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("periodic stale sweep did not stop after context cancellation")
+			}
+		},
+	)
 }
 
 func TestStaleSweepReconcilerContinuesAfterSweepPanic(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
-	sweeper := &recordedStaleSweeper{
-		called:       make(chan struct{}, 2),
-		panicOnFirst: true,
-	}
-	ticker := &recordedStaleSweepTicker{channel: make(chan time.Time, 2)}
-	clock := &recordedStaleSweepClock{ticker: ticker}
-	reconciler := staleSweepReconciler{
-		sweeper: sweeper,
-		clock:   clock,
-		log:     testLogger(t),
-	}
-	done := make(chan struct{})
-	go func() {
-		reconciler.run(ctx)
-		close(done)
-	}()
+			sweeper := &recordedStaleSweeper{
+				called:       make(chan struct{}, 2),
+				panicOnFirst: true,
+			}
+			reconciler := staleSweepReconciler{
+				sweeper: sweeper,
+				log:     testLogger(t),
+			}
+			done := make(chan struct{})
+			go func() {
+				reconciler.run(ctx)
+				close(done)
+			}()
 
-	ticker.channel <- time.Time{}
-	select {
-	case <-sweeper.called:
-	case <-time.After(time.Second):
-		t.Fatal("periodic stale sweep did not call SweepStale")
-	}
+			time.Sleep(staleSweepReconcileInterval)
+			synctest.Wait()
+			if got := sweeper.callCount(); got != 1 {
+				t.Fatalf("SweepStale call count after panic = %d, want 1", got)
+			}
 
-	ticker.channel <- time.Time{}
-	select {
-	case <-sweeper.called:
-	case <-time.After(time.Second):
-		t.Fatal("periodic stale sweep stopped after a panic")
-	}
+			time.Sleep(staleSweepReconcileInterval)
+			synctest.Wait()
+			if got := sweeper.callCount(); got != 2 {
+				t.Fatalf("SweepStale call count = %d, want 2", got)
+			}
 
-	if got, want := sweeper.callCount(), 2; got != want {
-		t.Fatalf("SweepStale call count = %d, want %d", got, want)
-	}
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("periodic stale sweep did not stop after context cancellation")
-	}
+			cancel()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("periodic stale sweep did not stop after context cancellation")
+			}
+		},
+	)
 }
 
 const transportTestDeadline = 10 * time.Second

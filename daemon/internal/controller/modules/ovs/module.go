@@ -16,7 +16,6 @@ import (
 	"reflect"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -73,7 +72,6 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		subscribeNeigh:          nil,
 		readPreservedSwitch:     readOVSPreservedSwitch,
 		probeNeighbor:           netif.ProbeNeighbor,
-		clock:                   clock.Real{},
 		lastError:               nil,
 		openFlowBlocked:         false,
 		hasApplied:              false,
@@ -361,7 +359,7 @@ func (m *module) buildReconcileRequest(
 	var leaseEvaluatedAt time.Time
 	var leases map[string]resolvedConnectionLeases
 	if hasLeaseValues(settings.OpenFlow) {
-		leaseEvaluatedAt = m.clock.Now()
+		leaseEvaluatedAt = time.Now()
 		leases = resolveLeaseSnapshot(snapshot.Connections, leaseEvaluatedAt)
 		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
@@ -522,7 +520,7 @@ func (m *module) reconcileDuringBackoffLocked(
 
 func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config) error {
 	req := m.buildReconcileRequest(ctx, settings)
-	now := m.clock.Now()
+	now := time.Now()
 
 	m.Lock()
 	monitorReady, monitorLost := populateMonitorStatus(&req)

@@ -509,8 +509,6 @@ func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *
 		t.Fatal(err)
 	}
 
-	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	mod.clock = clk
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthHealthy}})
 	recorder := new(ovsAlertRecorder)
@@ -575,7 +573,7 @@ func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *
 		t.Fatal("OpenFlowApplied() = false after hard timeout, want true")
 	}
 
-	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	mod.EvaluateAlerts(ctx, logger, time.Now())
 	if !recorder.Active(ovsSlowAlertKind, pending.Bridge) {
 		t.Fatal("ovs_slow alert inactive after hard timeout")
 	}
@@ -598,7 +596,7 @@ func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *
 		t.Fatal("OpenFlowApplied() = false after timeout recovery, want true")
 	}
 
-	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	mod.EvaluateAlerts(ctx, logger, time.Now())
 	if recorder.Active(ovsSlowAlertKind, pending.Bridge) {
 		t.Fatal("ovs_slow alert remained active after recovery")
 	}
@@ -642,8 +640,6 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		t.Fatal(err)
 	}
 
-	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	mod.clock = clk
 	recorder := new(ovsAlertRecorder)
 	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -699,7 +695,7 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		t.Fatal("OpenFlowApplied() = false after dropped socket, want true")
 	}
 
-	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	mod.EvaluateAlerts(ctx, logger, time.Now())
 	if !recorder.Active(ovsSlowAlertKind, transient.Bridge) {
 		t.Fatal("ovs_slow alert inactive after dropped OpenFlow socket")
 	}
@@ -717,7 +713,7 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		t.Fatalf("OVS did not install priority=101 after retry: %s", flows)
 	}
 
-	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	mod.EvaluateAlerts(ctx, logger, time.Now())
 	if recorder.Active(ovsSlowAlertKind, transient.Bridge) {
 		t.Fatal("ovs_slow alert remained active after recovery")
 	}
@@ -757,7 +753,7 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		t.Fatal("OpenFlowApplied() = false after live port rollback, want true")
 	}
 
-	mod.EvaluateAlerts(ctx, logger, clk.Now())
+	mod.EvaluateAlerts(ctx, logger, time.Now())
 	if !recorder.Active("ovs_reconcile", bad.Bridge) {
 		t.Fatal("ovs_reconcile alert inactive after explicit OVS rejection")
 	}
@@ -768,7 +764,6 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 
 	afterRollbackCfg := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
 	for attempt := range 2 {
-		clk.Advance(4 * time.Second)
 		cachedErr := mod.Reconcile(ctx, logger)
 		if !errors.Is(cachedErr, errOpenFlowRejected) {
 			t.Fatalf(
