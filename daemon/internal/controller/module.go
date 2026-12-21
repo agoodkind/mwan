@@ -15,7 +15,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-// Module defines one feature that the ifmgr daemon manages. The WAN role
+// Module defines one feature that the controller daemon manages. The WAN role
 // selects the modules in dependency order. The daemon constructs each module
 // through its registered Constructor and dispatches lifecycle calls to it.
 // Methods must support concurrent calls because Reconcile and OnKernelEvent
@@ -446,7 +446,7 @@ func Register(name string, ctor Constructor) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	if _, exists := registry[name]; exists {
-		slog.Default().Error("ifmgr: duplicate module registration", "module", name)
+		slog.Default().Error("controller: duplicate module registration", "module", name)
 
 		return
 	}

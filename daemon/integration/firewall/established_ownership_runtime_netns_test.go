@@ -110,7 +110,7 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 	}
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
-	jsonLogPath := filepath.Join(root, "ifmgr.jsonl")
+	jsonLogPath := filepath.Join(root, "mwan-daemon.jsonl")
 	config := fmt.Sprintf(
 		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\njson_log_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 		jsonLogPath,
@@ -279,7 +279,7 @@ func attLinkTransitions(t *testing.T, history []byte) []string {
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatalf("decode daemon log record: %v: %q", err, line)
 		}
-		if record.Message != "ifmgr: interface transition" || record.ConnectionID != "att" {
+		if record.Message != "controller: interface transition" || record.ConnectionID != "att" {
 			continue
 		}
 		var transition struct {

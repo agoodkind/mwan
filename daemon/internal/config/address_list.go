@@ -16,14 +16,14 @@ import (
 //	}
 //	fmt.Println(len(targets))
 func ParseAddrList(values []string, fieldName string) ([]netip.Addr, error) {
-	logger := slog.Default().With("component", "ifmgr")
+	logger := slog.Default().With("component", "controller")
 
 	addresses := make([]netip.Addr, 0, len(values))
 	for index, value := range values {
 		address, err := netip.ParseAddr(value)
 		if err != nil {
 			logger.Warn(
-				"ifmgr: parse address failed",
+				"controller: parse address failed",
 				"field",
 				fieldName,
 				"index",

@@ -38,7 +38,7 @@ func NewStore(path, schemaDir string) (*Store, error) {
 }
 
 // Current returns a validated document. A caller can keep reading its
-// snapshot while mwan ifmgr validates an edit.
+// snapshot while mwan-daemon validates an edit.
 //
 // A module can finish reconciling an earlier mapping after a reload.
 // Its next read returns a snapshot with an updated mapping.
@@ -55,7 +55,7 @@ func (s *Store) Current() *networkjson.Config {
 // Reload replaces its current document when a valid edit changes settings.
 // An invalid edit leaves existing settings in use.
 //
-// Mwan ifmgr accepts a different valid IPv6 address for an NPTv6 mapping.
+// mwan-daemon accepts a different valid IPv6 address for an NPTv6 mapping.
 // It rejects an invalid address.
 //
 //	Current mapping destination    fd00:10:1::10
@@ -78,11 +78,11 @@ func (s *Store) Reload() (bool, error) {
 	return true, nil
 }
 
-// Restore reinstates a previous document when mwan ifmgr cannot apply
+// Restore reinstates a previous document when mwan-daemon cannot apply
 // a valid edit.
 //
-// A read-only networkd directory can prevent mwan ifmgr from writing
-// new settings. Mwan ifmgr then restores its previous document.
+// A read-only networkd directory can prevent mwan-daemon from writing
+// new settings. mwan-daemon then restores its previous document.
 //
 //	Before reload        fd00:10:1::10
 //	Validated edit       fd00:10:2::12

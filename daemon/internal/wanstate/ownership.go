@@ -872,7 +872,7 @@ func logOwnershipTransition(logger *slog.Logger, id string, transition *Transiti
 		return
 	}
 
-	logger.Info("ifmgr: interface transition", "connection_id", id, "transition", *transition)
+	logger.Info("controller: interface transition", "connection_id", id, "transition", *transition)
 }
 
 func applyObservedSnapshot(current *ConnectionState, snapshot *netif.Snapshot) {

@@ -2,7 +2,7 @@
 
 package runtime_test
 
-// Sending SIGHUP to a running mwan ifmgr process reloads WAN health probe
+// Sending SIGHUP to a running mwan-daemon process reloads WAN health probe
 // targets in place on both OVS and Linux kernel dataplanes without restarting
 // the daemon process.
 //

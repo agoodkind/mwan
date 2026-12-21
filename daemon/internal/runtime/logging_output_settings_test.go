@@ -28,7 +28,7 @@ func TestIfMgrStdoutHonorsDebugSetting(t *testing.T) {
 			func(t *testing.T) {
 				var cfg config.Config
 				cfg.Daemon.Debug = test.configDebug
-				cfg.Daemon.JSONLogFile = filepath.Join(t.TempDir(), "ifmgr.json")
+				cfg.Daemon.JSONLogFile = filepath.Join(t.TempDir(), "mwan-daemon.json")
 				var stdout bytes.Buffer
 				logger, closer := buildDaemonLogger(&cfg, test.flagDebug, &stdout)
 				logger.Debug(message)

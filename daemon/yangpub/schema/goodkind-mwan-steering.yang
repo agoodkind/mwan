@@ -1513,7 +1513,7 @@ module goodkind-mwan-steering {
       description
         "While a WAN health verdict is unknown, preserve the entry's current membership in OVS.
          Identify the WAN by connection-id if present, or by WAN name otherwise.
-         Enable a health probe for this WAN. Restart mwan-ifmgr@wan.service after changing
+         Enable a health probe for this WAN. Restart mwan-daemon.service after changing
          probe definitions. Verdict changes apply during service operation.";
       choice connection-verdict {
         mandatory true;

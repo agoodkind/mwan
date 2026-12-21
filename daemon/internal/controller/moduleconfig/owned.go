@@ -57,7 +57,13 @@ func buildAddressesConfig(daemonCfg config.DaemonSection) (addresses.Config, err
 
 		decoded, err := networkjson.DecodeDHCPv4ClientID(clientID)
 		if err != nil {
-			slog.Warn("ifmgr: invalid DHCPv4 client ID", "interface", connection.Name, "err", err)
+			slog.Warn(
+				"controller: invalid DHCPv4 client ID",
+				"interface",
+				connection.Name,
+				"err",
+				err,
+			)
 
 			return addresses.Config{}, fmt.Errorf(
 				"interface %s dhcpv4 client-id: %w",

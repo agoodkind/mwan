@@ -37,7 +37,7 @@ type Loader func() (ovsconfig.Config, error)
 
 // ModuleConfigName returns the registry key "ovs" for a WAN settings loader.
 //
-// ifmgr uses this key to find the OVS module constructor and reads the
+// controller uses this key to find the OVS module constructor and reads the
 // network document when reconciling the bridge.
 //
 //	loader := ovs.Loader(func() (ovsconfig.Config, error) {

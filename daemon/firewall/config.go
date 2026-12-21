@@ -133,7 +133,7 @@ type Config struct {
 	Policies             []Policy
 }
 
-// ModuleConfigName returns the ifmgr module configuration key for firewall
+// ModuleConfigName returns the controller module configuration key for firewall
 // settings when the controller registers this package's configuration.
 //
 // The controller matches the returned string against the configuration

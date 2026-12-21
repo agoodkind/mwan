@@ -8,7 +8,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/notify"
 )
 
-// AlertManager is the ifmgr-facing adapter over the notify package.
+// AlertManager is the controller-facing adapter over the notify package.
 // The state machine (per-(kind, key) active/lastEmit/lastLevel plus
 // repeat cadence) lives in notify.Manager. This wrapper keeps the
 // existing module call surface centered on [time.Time] plus

@@ -118,7 +118,7 @@ func (s *Store) applyPathLocked(state *FamilyState, verdict PathVerdict) *PathTr
 func logPathTransition(logger *slog.Logger, id, family string, transition *PathTransition) {
 	if logger != nil && transition != nil {
 		logger.Info(
-			"ifmgr: path readiness transition",
+			"controller: path readiness transition",
 			"connection_id",
 			id,
 			"family",

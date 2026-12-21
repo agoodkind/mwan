@@ -53,7 +53,7 @@ func TestIfMgrWANStartupNetworkPath(t *testing.T) {
 			command.SetErr(io.Discard)
 			command.SetArgs(test.args)
 			if err := command.ExecuteContext(t.Context()); !errors.Is(err, errBootstrap) {
-				t.Fatalf("ifmgr returned %v, want firewall bootstrap error", err)
+				t.Fatalf("mwan-daemon returned %v, want firewall bootstrap error", err)
 			}
 
 			if bootstrapPath != test.wantPath {

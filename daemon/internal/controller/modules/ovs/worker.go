@@ -1,7 +1,7 @@
 package ovs
 
 // Background worker execution isolates OVSDB and OpenFlow calls from the
-// ifmgr main loop. While the worker applies an MTU change on br-mwan,
+// controller main loop. While the worker applies an MTU change on br-mwan,
 // SIGHUP reloads enqueue a newer network document and return immediately.
 //
 // Example:

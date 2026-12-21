@@ -641,7 +641,7 @@ func testEnv() *controller.Env {
 			),
 		),
 		Alerts: controller.WrapNotifier(
-			notify.FromConfig(notify.EmailConfig{}, notify.Config{}, log, "mwan-ifmgr"),
+			notify.FromConfig(notify.EmailConfig{}, notify.Config{}, log, "mwan-daemon"),
 		),
 	}
 }

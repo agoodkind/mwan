@@ -25,7 +25,7 @@ func TestNotifyDeliversConfiguredAlert(t *testing.T) {
 		},
 		Config{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		"mwan-ifmgr",
+		"mwan-daemon",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestNotifyDeliversConfiguredAlert(t *testing.T) {
 		t.Fatalf("Subject = %q, want %q", got, subject)
 	}
 
-	if html := testsmtp.HTML(t, accepted); !strings.Contains(html, "mwan-ifmgr") {
+	if html := testsmtp.HTML(t, accepted); !strings.Contains(html, "mwan-daemon") {
 		t.Fatal("alert email omitted the caller name")
 	}
 }
@@ -71,7 +71,7 @@ func TestBuildEmailBodyShape(t *testing.T) {
 	t.Parallel()
 	r := recordFromAttrs(
 		"Service status check failed",
-		slog.String("daemon", "ifmgr"),
+		slog.String("daemon", "mwan-daemon"),
 		slog.String("role", "wan"),
 		slog.String("iface", "mbrains"),
 		slog.String("trace", "4df84777"),
@@ -94,7 +94,7 @@ func TestBuildEmailBodyShape(t *testing.T) {
 	want := "Service status check failed\n\n" +
 		"What:    ssh agoodkind@host: exit status 255\n" +
 		"         stderr: Permission denied (publickey)\n\n" +
-		"Where:   iface=mbrains, role=wan, daemon=ifmgr, phase=periodic-reconcile\n\n" +
+		"Where:   iface=mbrains, role=wan, daemon=mwan-daemon, phase=periodic-reconcile\n\n" +
 		"Trace:   4df84777    Build: bcf4019 (dirty) binhash=b80490fd54b5"
 
 	if got != want {

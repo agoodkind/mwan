@@ -13,7 +13,7 @@ import (
 
 const wanRoutesModule = "wan.routes"
 
-var errUnknownRole = errors.New("unknown ifmgr role")
+var errUnknownRole = errors.New("unknown controller role")
 
 // The daemon reconciles modules in the order listed for each role.
 var roleModules = map[string][]string{
@@ -34,7 +34,7 @@ var roleModules = map[string][]string{
 }
 
 func modulesForRole(role string) ([]string, error) {
-	logger := slog.Default().With("component", "ifmgr")
+	logger := slog.Default().With("component", "controller")
 	names, ok := roleModules[role]
 	if !ok {
 		valid := make([]string, 0, len(roleModules))
@@ -42,7 +42,7 @@ func modulesForRole(role string) ([]string, error) {
 			valid = append(valid, k)
 		}
 
-		logger.Warn("ifmgr: unknown role requested", "role", role, "valid", valid)
+		logger.Warn("controller: unknown role requested", "role", role, "valid", valid)
 
 		return nil, fmt.Errorf("%w %q (valid: %v)", errUnknownRole, role, valid)
 	}
@@ -105,7 +105,7 @@ func (cfg Config) moduleNames() ([]string, error) {
 	return modulesForRole(cfg.Role)
 }
 
-// KnownRoles returns each registered ifmgr role.
+// KnownRoles returns each registered controller role.
 //
 // It iterates roleModules to list every role name accepted during daemon
 // startup validation without hardcoding role names at call sites.

@@ -1,5 +1,5 @@
 // Package wanroutes ports the MWAN update-routes policy-routing inventory into
-// an ifmgr module.
+// a controller module.
 package wanroutes
 
 import (

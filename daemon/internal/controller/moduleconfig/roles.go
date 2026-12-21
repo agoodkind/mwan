@@ -1,4 +1,5 @@
-// Package moduleconfig builds configuration for the modules in an ifmgr role.
+// Package moduleconfig builds configuration for the modules in a controller
+// role.
 //
 // Build calls controller.ModulesForRole for Linux dataplanes and
 // controller.ModulesForOVS for OVS dataplanes. On OVS gateways,
@@ -32,7 +33,7 @@ func Build(
 	daemonCfg config.DaemonSection,
 	role string,
 ) (controller.ModuleConfigSet, error) {
-	logger := slog.Default().With("component", "ifmgr")
+	logger := slog.Default().With("component", "controller")
 	selectModules := controller.ModulesForRole
 	if daemonCfg.OVSDataplane {
 		selectModules = controller.ModulesForOVS
@@ -40,7 +41,7 @@ func Build(
 
 	names, err := selectModules(role)
 	if err != nil {
-		logger.Warn("ifmgr: ModulesForRole failed", "role", role, "err", err)
+		logger.Warn("controller: ModulesForRole failed", "role", role, "err", err)
 
 		return nil, fmt.Errorf("ModulesForRole(%q): %w", role, err)
 	}

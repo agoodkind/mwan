@@ -1,6 +1,6 @@
 // Package ovsreport reads forwarding counters for OpenFlow rules.
 //
-// ovs-rule-status uses this package to match ovs-vswitchd counters to
+// mwan-daemon uses this package to match ovs-vswitchd counters to
 // configured rules by cookie. A configured rule can still appear in status
 // when health conditions keep it out of the installed flow table. Generated
 // rules that share FlowCookiePrefix appear after the configured rules.
@@ -57,17 +57,10 @@ var (
 // Set a context deadline for the control socket request. Check Offloaded
 // before displaying the number of packets OVS counted in hardware.
 //
-//	rules, err := ovsreport.Read(ctx, socket, settings)
-//	if err != nil {
-//	    return err
-//	}
-//	for _, rule := range rules {
-//	    if rule.Offloaded == nil {
-//	        fmt.Printf("%s: hardware counters unavailable\n", rule.Name)
-//	        continue
-//	    }
-//	    fmt.Printf("%s: %d hardware packets\n", rule.Name, *rule.Offloaded)
-//	}
+// Example:
+//
+//	OpenFlow rule "wan-a-egress" reports 100 total packets and 100 offloaded
+//	packets, so Read returns Forwarding "hardware" with both counters set.
 func Read(ctx context.Context, socket string, settings ovsconfig.Config) ([]Rule, error) {
 	if settings.OpenFlow == nil {
 		return []Rule{}, nil

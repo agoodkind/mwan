@@ -274,7 +274,7 @@ func startOwnedRuntimeWithPendingReload(t *testing.T, binary, root string, confi
 		writer := os.NewFile(uintptr(fd), path)
 		defer writer.Close()
 
-		// Queue a reload while ifmgr waits to read its startup configuration.
+		// Queue a reload while mwan-daemon waits to read its startup configuration.
 		reloadRuntimeNetwork(t, daemon)
 		if _, err := writer.Write(config); err != nil {
 			t.Fatal(err)

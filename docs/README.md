@@ -1,7 +1,6 @@
 # MWAN documentation
 
-This guide links the gateway specifications, implementation plans, and
-operator guides.
+This guide links the gateway specifications and operator guides.
 
 ## Repository context
 
@@ -30,12 +29,6 @@ IPv6 use by internal BGP peers alongside synthetic-address clients.
 The [network planning contract](networkplan/spec.md) requires native
 plan-time validation and stable configured interface, route, policy-rule, and
 firewall projections from `network.json`.
-
-## Implementation plans
-
-Read the [daemon, CLI, and proto split plan](plans/2026-12-20-daemon-cli-proto-split.md)
-and its [execution ledger](plans/2026-12-20-daemon-cli-proto-ledger.md) for
-the active repository reorganization.
 
 ## Operation and testbed
 

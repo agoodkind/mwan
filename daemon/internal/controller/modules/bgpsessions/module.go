@@ -1,6 +1,6 @@
 // Package bgpsessions runs the external BGP sessions of the WAN providers.
 //
-// ifmgr uses this module to manage BGP sessions and publish their state on
+// controller uses this module to manage BGP sessions and publish their state on
 // both Linux and OVS gateways. When Config.OVSDataplane is true,
 // OnFamilyReadiness reconnects retained sessions after updating advertisements
 // without waiting for an IPv6 path verdict.

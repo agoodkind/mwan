@@ -26,6 +26,7 @@ x-builder: &builder
     CMD: ./cmd/mwan-daemon
     GKLOG_VPKG: goodkind.io/gklog/version
     GO_BUILD_EXTRA_FLAGS: -trimpath -buildvcs=false
+    GO_MK_WORKSPACE_USE: . ../proto ../install
     GO_MK_MODULES: go-build.mk go-release.mk
     GO_MK_NOTICE_MAKEFILE: bootstrap.mk
     GO_MK_CGO_OPTIONAL: github.com/osrg/gobgp/v4/internal/pkg/table

@@ -70,7 +70,7 @@ func startOwnershipObservers(
 					)
 					log.ErrorContext(
 						ctx,
-						"ifmgr: ownership observer panicked",
+						"controller: ownership observer panicked",
 						"connection",
 						connection.ID.String(),
 						"recovered",

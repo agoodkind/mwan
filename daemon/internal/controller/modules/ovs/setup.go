@@ -1,6 +1,6 @@
 package ovs
 
-// ifmgr invokes Setup after the OVS module loads settings and binds any
+// controller invokes Setup after the OVS module loads settings and binds any
 // lease values. Bridge startup and rule updates use independent deadlines.
 //
 // Example:

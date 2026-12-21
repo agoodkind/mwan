@@ -25,5 +25,5 @@ func NewAlertManager(log *slog.Logger, cfg AlertConfig) *AlertManager {
 		notifyCfg.RepeatEvery = cfg.RepeatEvery
 	}
 
-	return WrapNotifier(notify.FromConfig(notify.EmailConfig{}, notifyCfg, log, "mwan-ifmgr"))
+	return WrapNotifier(notify.FromConfig(notify.EmailConfig{}, notifyCfg, log, "mwan-daemon"))
 }

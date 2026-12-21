@@ -1,7 +1,7 @@
 package ovs
 
 // OVS applies bridge, port, and OpenFlow changes on a background worker so the
-// ifmgr main loop stays responsive. Until that worker finishes its first apply
+// controller main loop stays responsive. Until that worker finishes its first apply
 // attempt, forwarding readiness remains undetermined instead of failing early.
 //
 // Example:

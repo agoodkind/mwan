@@ -121,7 +121,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	logPath := filepath.Join(t.TempDir(), "ifmgr.jsonl")
+	logPath := filepath.Join(t.TempDir(), "mwan-daemon.jsonl")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)

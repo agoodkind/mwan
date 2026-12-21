@@ -11,7 +11,8 @@ import (
 
 const slogPairStride = 2
 
-// BaseModule stores shared ifmgr module state and supplies default no-op hooks.
+// BaseModule stores shared controller module state and supplies default
+// no-op hooks.
 type BaseModule struct {
 	sync.Mutex
 

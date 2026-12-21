@@ -59,7 +59,7 @@ func Write(path string, content []byte, mode fs.FileMode) (bool, error) {
 // same words, so an operator reads the same cause in the journal and in the
 // message the command prints.
 func failed(operation string, path string, err error) error {
-	slog.Warn("installfile: "+operation+" failed", "path", path, "err", err)
+	slog.Warn("atomicfile: "+operation+" failed", "path", path, "err", err)
 
 	return fmt.Errorf("%s %s: %w", operation, path, err)
 }
