@@ -603,11 +603,7 @@ func delTableRouteNetlink(ctx context.Context, log *slog.Logger, want RouteSpec)
 //
 // Example:
 //
-//	gw, err := IfaceDefaultGateway("inet", "wan0")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(gw) // 192.0.2.1
+//	("inet", "wan0") -> "192.0.2.1"
 func IfaceDefaultGateway(family string, iface string) (string, error) {
 	log := slog.Default().With(
 		"component",

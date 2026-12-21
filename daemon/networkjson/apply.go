@@ -12,9 +12,9 @@ import (
 // The health and route sections keep the filesystem paths supplied by TOML.
 // Apply clones interface settings before assigning them to the runtime.
 //
-//	loaded.Apply(&cfg)
-//	// Effect:
-//	// Copies WANCONFIG settings into cfg while keeping TOML file paths.
+// Example:
+//
+//	{"hash_mode": "l3", "health_state_file": "/var/lib/mwan/health.json"}
 func (c *Config) Apply(cfg *config.Config) {
 	cfg.Daemon.OVSDataplane = c.OVS != nil
 	cfg.Daemon.Firewall = c.Firewall

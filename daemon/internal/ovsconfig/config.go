@@ -108,9 +108,9 @@ type Condition struct {
 // For a backup route that activates when wan-a fails, read wan-a's verdict
 // even if the route sends traffic through wan-b.
 //
-//	condition := Condition{UnhealthyConnection: "wan-a"}
-//	verdict := snapshot.Health[condition.ConnectionID()].Verdict
-//	fmt.Println(verdict)
+// Example:
+//
+//	Condition{UnhealthyConnection: "wan-a"} -> "wan-a"
 func (condition Condition) ConnectionID() string {
 	if condition.UnhealthyConnection != "" {
 		return condition.UnhealthyConnection

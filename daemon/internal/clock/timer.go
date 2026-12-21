@@ -5,15 +5,9 @@ package clock
 // tests. Fake tracks active timers and wakes WaitForTimer whenever a caller
 // schedules a new timer.
 //
-//	fake := clock.NewFake(start)
-//	timer := fake.NewTimer(30 * time.Minute)
-//	deadline, err := fake.WaitForTimer(ctx)
-//	if err != nil {
-//		return err
-//	}
-//	fake.Set(deadline)
-//	firedAt := <-timer.C()
-//	_ = firedAt
+// Example:
+//
+//	2026-01-01T00:00:00Z + 30m -> timer fires at 2026-01-01T00:30:00Z
 
 import (
 	"context"
@@ -35,10 +29,9 @@ type Timer struct {
 // Production code calls NewWallTimer when the configured clock does not
 // implement TimerClock, keeping standard library timers on wall time.
 //
-//	timer := clock.NewWallTimer(10 * time.Second)
-//	defer timer.Stop()
-//	firedAt := <-timer.C()
-//	// Output: firedAt is at least 10 seconds after creation.
+// Example:
+//
+//	10s -> timer fires at least 10 seconds after creation
 func NewWallTimer(delay time.Duration) *Timer {
 	timer := time.NewTimer(delay)
 
@@ -53,10 +46,9 @@ func NewWallTimer(delay time.Duration) *Timer {
 // Callers select on this channel alongside context cancellation to wait for
 // scheduled lease renewals or retries.
 //
-//	timer := clk.NewTimer(30 * time.Minute)
-//	defer timer.Stop()
-//	firedAt := <-timer.C()
-//	// Output: firedAt contains the clock timestamp when the timer expired.
+// Example:
+//
+//	30m -> receives 2026-01-01T00:30:00Z when the timer expires
 func (t *Timer) C() <-chan time.Time {
 	return t.channel
 }
@@ -66,9 +58,10 @@ func (t *Timer) C() <-chan time.Time {
 // Callers invoke Stop when exiting a wait loop early so inactive timers do not
 // remain registered on Fake or leak runtime resources on Real.
 //
-//	timer := clk.NewTimer(5 * time.Second)
-//	stopped := timer.Stop()
-//	// Output: stopped == true when cancelled before firing.
+// Example:
+//
+//	active 5s timer -> true
+//	already fired   -> false
 func (t *Timer) Stop() bool {
 	return t.stop()
 }
@@ -100,10 +93,9 @@ type fakeTimer struct {
 // Tests start Fake at a known timestamp so lease deadlines and timer advances
 // remain deterministic across slow runners.
 //
-//	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-//	fake := clock.NewFake(start)
-//	now := fake.Now()
-//	// Output: now == 2026-01-01 00:00:00 +0000 UTC
+// Example:
+//
+//	2026-01-01T00:00:00Z -> &Fake{now: 2026-01-01 00:00:00 +0000 UTC}
 func NewFake(start time.Time) *Fake {
 	return &Fake{
 		mu:      sync.Mutex{},
@@ -118,9 +110,9 @@ func NewFake(start time.Time) *Fake {
 // Concurrent goroutines can read Now safely while another goroutine advances
 // Fake with Set or Advance.
 //
-//	now := fake.Now()
-//	expiresAt := now.Add(time.Hour)
-//	// Output: expiresAt is one hour after fake.Now().
+// Example:
+//
+//	2026-01-01T00:00:00Z
 func (f *Fake) Now() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,11 +125,9 @@ func (f *Fake) Now() time.Time {
 // A non-positive delay fires immediately on the returned channel without
 // registering an active entry. A positive delay notifies WaitForTimer callers.
 //
-//	timer := fake.NewTimer(30 * time.Minute)
-//	defer timer.Stop()
-//	fake.Advance(30 * time.Minute)
-//	firedAt := <-timer.C()
-//	// Output: firedAt == start.Add(30 * time.Minute)
+// Example:
+//
+//	30m at 2026-01-01T00:00:00Z -> fires at 2026-01-01T00:30:00Z
 func (f *Fake) NewTimer(delay time.Duration) *Timer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -173,11 +163,9 @@ func (f *Fake) NewTimer(delay time.Duration) *Timer {
 // Tests use Set with the deadline returned by WaitForTimer to jump straight to
 // T1, T2, or lease expiry without waiting for real time.
 //
-//	timer := fake.NewTimer(30 * time.Minute)
-//	fake.Set(start.Add(30 * time.Minute))
-//	firedAt := <-timer.C()
-//	now := fake.Now()
-//	// Output: firedAt == now == start.Add(30 * time.Minute)
+// Example:
+//
+//	target 2026-01-01T00:30:00Z -> fires timers due at or before 2026-01-01T00:30:00Z
 func (f *Fake) Set(target time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -191,11 +179,9 @@ func (f *Fake) Set(target time.Time) {
 // Active timers with deadlines after the updated time remain registered until
 // a later Set or Advance reaches them.
 //
-//	timer := fake.NewTimer(30 * time.Minute)
-//	fake.Advance(30 * time.Minute)
-//	firedAt := <-timer.C()
-//	now := fake.Now()
-//	// Output: firedAt == now == start.Add(30 * time.Minute)
+// Example:
+//
+//	delta 30m from 2026-01-01T00:00:00Z -> now becomes 2026-01-01T00:30:00Z
 func (f *Fake) Advance(delta time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -209,12 +195,9 @@ func (f *Fake) Advance(delta time.Duration) {
 // On success, WaitForTimer returns the earliest scheduled timer deadline so a
 // test can confirm the client parked before advancing Fake.
 //
-//	deadline, err := fake.WaitForTimer(ctx)
-//	if err != nil {
-//		return err
-//	}
-//	fake.Set(deadline)
-//	// Output: fake.Now() == deadline
+// Example:
+//
+//	active timer at 2026-01-01T00:30:00Z -> 2026-01-01T00:30:00Z
 func (f *Fake) WaitForTimer(ctx context.Context) (time.Time, error) {
 	return f.WaitForTimerAtLeast(ctx, time.Time{})
 }
@@ -225,12 +208,9 @@ func (f *Fake) WaitForTimer(ctx context.Context) (time.Time, error) {
 // Callers use WaitForTimerAtLeast to skip short request deadlines and wait
 // until the client parks on a longer lease timer such as T1 renewal.
 //
-//	deadline, err := fake.WaitForTimerAtLeast(ctx, start.Add(15*time.Minute))
-//	if err != nil {
-//		return err
-//	}
-//	fake.Set(deadline)
-//	// Output: !deadline.Before(start.Add(15 * time.Minute))
+// Example:
+//
+//	minDeadline 2026-01-01T00:15:00Z -> 2026-01-01T00:30:00Z
 func (f *Fake) WaitForTimerAtLeast(
 	ctx context.Context,
 	minDeadline time.Time,
@@ -358,12 +338,9 @@ func (c *deadlineContext) finish(err error) {
 // When clk implements TimerClock, WithDeadline schedules a timer on clk and
 // returns [context.DeadlineExceeded] if that timer fires before parent cancels.
 //
-//	ctx, cancel := clock.WithDeadline(parent, fake, fake.Now().Add(10*time.Second))
-//	defer cancel()
-//	fake.Advance(10 * time.Second)
-//	<-ctx.Done()
-//	err := ctx.Err()
-//	// Output: err == context.DeadlineExceeded
+// Example:
+//
+//	deadline +10s -> ctx.Err() == context.DeadlineExceeded after 10s
 func WithDeadline(
 	parent context.Context,
 	clk Clock,

@@ -68,7 +68,7 @@ const (
 //
 // Example:
 //
-//	fmt.Println(EventKind(EvLinkUp).String()) // link-up
+//	EvLinkUp -> "link-up"
 func (k EventKind) String() string {
 	switch k {
 	case EvUnknown:
@@ -216,10 +216,7 @@ type Monitor struct {
 //
 // Example:
 //
-//	ctx, cancel := context.WithCancel(context.Background())
-//	defer cancel()
-//	monitor := NewMonitor(ctx, log, MonitorConfig{Iface: "wan0"})
-//	fmt.Println(<-monitor.Events)
+//	MonitorConfig{Iface: "wan0"}
 func NewMonitor(
 	ctx context.Context,
 	log *slog.Logger,

@@ -18,13 +18,9 @@ var errOVSSelection = errors.New("set dataplane to ovs")
 // LoadOVS validates the document against the supplied YANG schema. A valid
 // document that uses kernel forwarding still returns an error.
 //
-// A bridge inventory can print the validated bridge name and port count:
+// Example:
 //
-//	settings, err := networkload.LoadOVS(networkPath, schemaDir)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Printf("%s: %d configured ports\n", settings.Bridge, len(settings.Ports))
+//	{"bridge": "br-mwan", "ports": [{"name": "wan0", "type": "system"}]}
 func LoadOVS(path, schemaDir string) (ovsconfig.Config, error) {
 	loaded, err := Load(path, schemaDir)
 	if err != nil {

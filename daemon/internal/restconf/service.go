@@ -132,9 +132,7 @@ type Surface struct {
 //
 // Example:
 //
-//	surface.Close()
-//	// Effect:
-//	// Cancels publication and removes the state observer before returning.
+//	active publication -> canceled and state observer removed
 func (s *Surface) Close() {
 	if s.stop != nil {
 		s.stop()

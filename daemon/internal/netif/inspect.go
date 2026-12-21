@@ -30,11 +30,7 @@ type RouteLookupResult struct {
 //
 // Example:
 //
-//	rules, err := ListRules(ctx, log, "inet")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(rules))
+//	"inet" -> []CurrentRule{{Priority: 100, Table: 100}}
 func ListRules(ctx context.Context, log *slog.Logger, family string) ([]CurrentRule, error) {
 	log = log.With("component", "rules", "op", "list", "family", family)
 	rules, err := listRulesNetlink(log, family)
@@ -53,11 +49,7 @@ func ListRules(ctx context.Context, log *slog.Logger, family string) ([]CurrentR
 //
 // Example:
 //
-//	routes, err := ListProtocolRoutes(ctx, log, "inet", 100, unix.RTPROT_STATIC)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(routes))
+//	("inet", 100, unix.RTPROT_STATIC) -> []CurrentRoute{{Dest: "192.0.2.0/24"}}
 func ListProtocolRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -82,11 +74,7 @@ func ListProtocolRoutes(
 //
 // Example:
 //
-//	routes, err := ListTableRoutes(ctx, log, "inet", 100)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(routes))
+//	("inet", 100) -> []CurrentRoute{{Dest: "192.0.2.0/24"}}
 func ListTableRoutes(
 	ctx context.Context,
 	log *slog.Logger,

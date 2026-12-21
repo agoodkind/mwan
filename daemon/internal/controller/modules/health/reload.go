@@ -27,9 +27,10 @@ import (
 // or changed WANs reset to StateUnknown for probing, and removed WANs resolve
 // active unhealthy alerts.
 //
-//	if err := mod.Reconfigure(ctx, nextCfg); err != nil {
-//		return err
-//	}
+// Example:
+//
+//	isp-a targets unchanged -> keep StateHealthy
+//	isp-b target changed    -> reset to StateUnknown
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	log := m.Log
 	if log == nil {

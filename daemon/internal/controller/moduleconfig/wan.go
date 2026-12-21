@@ -208,8 +208,9 @@ func (s WANInputs) nptWANs() []npt.WAN {
 //
 // It matches each provider to its connection for link and ownership settings.
 //
-//	shared := moduleconfig.WANRefs(settings.Daemon)
-//	fmt.Println(len(shared.WANs))
+// Example:
+//
+//	{"wan-a", "wan-b"} -> []sharedWAN{{ID: "wan-a"}, {ID: "wan-b"}}
 func WANRefs(daemonCfg config.DaemonSection) WANInputs {
 	inputs := WANInputs{
 		InternalInterfaces: nil,

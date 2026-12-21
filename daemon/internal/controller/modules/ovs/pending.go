@@ -16,9 +16,10 @@ package ovs
 // pending OpenFlow installation keeps address families undetermined instead of
 // marking them not ready.
 //
-//	if ovsModule.InitialApplyPending() {
-//		return forwarding.StatusUnknown
-//	}
+// Example:
+//
+//	first apply in progress -> true
+//	first apply finished    -> false
 func (m *module) InitialApplyPending() bool {
 	m.Lock()
 	defer m.Unlock()

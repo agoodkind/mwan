@@ -27,10 +27,9 @@ type Timers struct {
 // Values above MaxIntervalMillis overflow the wire representation and return
 // ErrInterval.
 //
-//	timers := bfd.Timers{MinTxMillis: 100, MinRxMillis: 300, Multiplier: 3}
-//	if err := timers.Validate(); err != nil {
-//	    return err
-//	}
+// Example:
+//
+//	{"min-tx-millis": 100, "min-rx-millis": 300, "multiplier": 3}
 func (t Timers) Validate() error {
 	if max(t.MinTxMillis, t.MinRxMillis) > MaxIntervalMillis {
 		return ErrInterval

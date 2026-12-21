@@ -16,11 +16,9 @@ import (
 //
 // It reads the observation settings file when the health section specifies one.
 //
-//	cfg, err := moduleconfig.HealthConfig(shared, settings.Modules.Health)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(cfg.StateFile)
+// Example:
+//
+//	{"state_file": "/var/lib/mwan/health.json"}
 func HealthConfig(
 	shared WANInputs,
 	section *config.DaemonHealthSection,
@@ -62,13 +60,9 @@ func HealthConfig(
 //
 // Operator probes use this policy without reading daemon observation files.
 //
-//	cfg, err := moduleconfig.HealthProviderConfig(
-//		shared, settings.Modules.Health,
-//	)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(cfg.WANs))
+// Example:
+//
+//	{"wans": [{"name": "wan-a", "targets_v4": ["192.0.2.1"]}]}
 func HealthProviderConfig(
 	shared WANInputs,
 	section *config.DaemonHealthSection,

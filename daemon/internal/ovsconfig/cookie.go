@@ -34,13 +34,9 @@ func (flow Flow) Cookie() uint64 {
 // mwan rejects duplicate cookies and cookies that equal the reserved
 // ownership prefix before installing flows or displaying packet counters.
 //
-//	names, err := ovsconfig.RuleCookies(settings.OpenFlow.Flows)
-//	if err != nil {
-//	    return err
-//	}
-//	if name, found := names[installedCookie]; found {
-//	    fmt.Printf("%s counted %d packets\n", name, packets)
-//	}
+// Example:
+//
+//	map[uint64]string{0x6d77616e12345678: "allow-lan"}
 func RuleCookies(flows []Flow) (map[uint64]string, error) {
 	names := make(map[uint64]string, len(flows))
 	for _, flow := range flows {
