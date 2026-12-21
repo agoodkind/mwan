@@ -30,6 +30,7 @@ const (
 	MwanDaemon_GetForwardingStatus_FullMethodName = "/mwan.v1.MwanDaemon/GetForwardingStatus"
 	MwanDaemon_GetStatus_FullMethodName           = "/mwan.v1.MwanDaemon/GetStatus"
 	MwanDaemon_GetOVSRules_FullMethodName         = "/mwan.v1.MwanDaemon/GetOVSRules"
+	MwanDaemon_GetCardMetrics_FullMethodName      = "/mwan.v1.MwanDaemon/GetCardMetrics"
 )
 
 // MwanDaemonClient is the client API for MwanDaemon service.
@@ -49,6 +50,7 @@ type MwanDaemonClient interface {
 	GetForwardingStatus(ctx context.Context, in *GetForwardingStatusRequest, opts ...grpc.CallOption) (*GetForwardingStatusResponse, error)
 	GetStatus(ctx context.Context, in *GetStatusRequest, opts ...grpc.CallOption) (*GetStatusResponse, error)
 	GetOVSRules(ctx context.Context, in *GetOVSRulesRequest, opts ...grpc.CallOption) (*GetOVSRulesResponse, error)
+	GetCardMetrics(ctx context.Context, in *GetCardMetricsRequest, opts ...grpc.CallOption) (*GetCardMetricsResponse, error)
 }
 
 type mwanDaemonClient struct {
@@ -178,6 +180,16 @@ func (c *mwanDaemonClient) GetOVSRules(ctx context.Context, in *GetOVSRulesReque
 	return out, nil
 }
 
+func (c *mwanDaemonClient) GetCardMetrics(ctx context.Context, in *GetCardMetricsRequest, opts ...grpc.CallOption) (*GetCardMetricsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCardMetricsResponse)
+	err := c.cc.Invoke(ctx, MwanDaemon_GetCardMetrics_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MwanDaemonServer is the server API for MwanDaemon service.
 // All implementations must embed UnimplementedMwanDaemonServer
 // for forward compatibility.
@@ -195,6 +207,7 @@ type MwanDaemonServer interface {
 	GetForwardingStatus(context.Context, *GetForwardingStatusRequest) (*GetForwardingStatusResponse, error)
 	GetStatus(context.Context, *GetStatusRequest) (*GetStatusResponse, error)
 	GetOVSRules(context.Context, *GetOVSRulesRequest) (*GetOVSRulesResponse, error)
+	GetCardMetrics(context.Context, *GetCardMetricsRequest) (*GetCardMetricsResponse, error)
 	mustEmbedUnimplementedMwanDaemonServer()
 }
 
@@ -237,6 +250,9 @@ func (UnimplementedMwanDaemonServer) GetStatus(context.Context, *GetStatusReques
 }
 func (UnimplementedMwanDaemonServer) GetOVSRules(context.Context, *GetOVSRulesRequest) (*GetOVSRulesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetOVSRules not implemented")
+}
+func (UnimplementedMwanDaemonServer) GetCardMetrics(context.Context, *GetCardMetricsRequest) (*GetCardMetricsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCardMetrics not implemented")
 }
 func (UnimplementedMwanDaemonServer) mustEmbedUnimplementedMwanDaemonServer() {}
 func (UnimplementedMwanDaemonServer) testEmbeddedByValue()                    {}
@@ -450,6 +466,24 @@ func _MwanDaemon_GetOVSRules_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _MwanDaemon_GetCardMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCardMetricsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MwanDaemonServer).GetCardMetrics(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MwanDaemon_GetCardMetrics_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MwanDaemonServer).GetCardMetrics(ctx, req.(*GetCardMetricsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // MwanDaemon_ServiceDesc is the grpc.ServiceDesc for MwanDaemon service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -496,6 +530,10 @@ var MwanDaemon_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetOVSRules",
 			Handler:    _MwanDaemon_GetOVSRules_Handler,
+		},
+		{
+			MethodName: "GetCardMetrics",
+			Handler:    _MwanDaemon_GetCardMetrics_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
