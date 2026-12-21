@@ -55,6 +55,12 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-21 {
+    description
+      "Add OVS card metrics polling configuration, alert thresholds, and
+       operational daemon card-metrics state.";
+  }
+
   revision 2026-12-13 {
     description "Allow mwan ownership of named non-Ethernet interfaces without link match leaves.";
   }
@@ -1788,6 +1794,69 @@ module goodkind-mwan-steering {
           uses ovs-actions;
         }
       }
+      container metrics {
+        presence "Collect and publish card, switch, and offload metrics.";
+        description
+          "Configures polling intervals, optional telemetry paths, capacity limits,
+           and alert thresholds for card and Open vSwitch metrics.";
+        leaf interval-millis {
+          type uint32 { range "100..max"; }
+          mandatory true;
+          units "milliseconds";
+          description "Interval between card and switch metric samples.";
+        }
+        leaf dpdk-telemetry-socket {
+          type string { pattern '/.+'; }
+          description "Optional absolute path to the DPDK telemetry v2 Unix socket.";
+        }
+        leaf hwmon-temp-path {
+          type string { pattern '/.+'; }
+          description "Optional absolute path to a sysfs hwmon temperature input file.";
+        }
+        leaf-list local-interfaces {
+          type string { length "1..15"; }
+          description "Linux interface names of local Sub-Function or representor ports to sample.";
+        }
+        leaf conntrack-limit {
+          type uint32 { range "1..max"; }
+          description "Configured connection tracking table capacity for utilization reporting and alerts.";
+        }
+        leaf nat-port-limit {
+          type uint32 { range "1..65535"; }
+          description "Configured per-ISP translated port pool ceiling for NAT utilization reporting.";
+        }
+        container alerts {
+          presence "Evaluate threshold alerts on sampled card and switch metrics.";
+          description "Alert thresholds for software fallback, card drops, and connection tracking.";
+          leaf software-fallback-pps {
+            type uint32 { range "1..max"; }
+            units "packets-per-second";
+            description "Alert when software-path packet rate exceeds this value.";
+          }
+          leaf software-fallback-percent {
+            type uint8 { range "1..100"; }
+            units "percent";
+            description "Alert when software-path share of forwarded packets exceeds this percent.";
+          }
+          leaf card-drops-per-interval {
+            type uint32 { range "1..max"; }
+            units "packets";
+            description "Alert when combined port, chip internal, and DPDK drops in one sample interval exceed this count.";
+          }
+          leaf conntrack-utilization-percent {
+            type uint8 { range "1..100"; }
+            units "percent";
+            must "../../conntrack-limit" {
+              error-message "conntrack-utilization-percent requires ovs/metrics/conntrack-limit.";
+            }
+            description "Alert when tracked connections reach or exceed this percentage of conntrack-limit.";
+          }
+          leaf conntrack-ipv6-destinations-max {
+            type uint32 { range "1..max"; }
+            description "Alert when tracked distinct IPv6 destinations reach or exceed this count.";
+          }
+        }
+      }
     }
     container steering-group {
       description
@@ -2053,6 +2122,37 @@ module goodkind-mwan-steering {
           leaf previous { type string; }
           container result { uses application-observation-result; }
         }
+      }
+    }
+    container card-metrics {
+      config false;
+      description "Live card, switch, offload, and daemon telemetry published by mwan.";
+      leaf collected-at { type yang:date-and-time; }
+      leaf bridge { type string; }
+      leaf interval-millis { type uint32; }
+      leaf sample-sequence { type uint64; }
+      leaf chip-internal-oob-total { type uint64; }
+      leaf chip-internal-oob-per-sec { type uint64; }
+      leaf hairpin-oob-total { type uint64; }
+      leaf dp-flows-total { type uint64; }
+      leaf dp-flows-offloaded { type uint64; }
+      leaf dp-flows-software { type uint64; }
+      leaf sw-packets-per-sec { type uint64; }
+      leaf chip-share-percent { type uint8; }
+      leaf stuck-drop-flows { type uint32; }
+      leaf conntrack-total { type uint64; }
+      leaf conntrack-ipv6-destinations { type uint32; }
+      leaf learned-table6-entries { type uint64; }
+      leaf rev-flow-table-per-sec { type uint64; }
+      leaf table0-refreshes-per-min { type uint64; }
+      leaf ovs-pid { type uint32; }
+      leaf ovs-restarts { type uint64; }
+      leaf ovs-uptime-seconds { type uint64; }
+      leaf temperature-millicelsius { type int32; }
+      leaf-list active-alerts { type string; }
+      leaf snapshot-json {
+        type string;
+        description "Complete structured JSON snapshot covering all native card, switch, offload, BGP/BFD, and daemon metric groups.";
       }
     }
     description

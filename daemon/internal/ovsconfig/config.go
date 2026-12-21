@@ -4,20 +4,27 @@
 package ovsconfig
 
 import (
+	"slices"
+
 	"goodkind.io/mwan/daemon/internal/bfd"
 	"goodkind.io/mwan/daemon/internal/config"
 )
 
-// Schema defaults for OVS timing fields in milliseconds.
+// Schema defaults and bounds for OVS timing and metrics fields.
 const (
 	DefaultStartupTimeoutMillis = 10000
 	DefaultStatusPollMillis     = 50
 	DefaultPortRetryMaxMillis   = 300000
 	DefaultUpdateTimeoutMillis  = 10000
 	DefaultReconnectMaxMillis   = 1000
+	MinMetricsIntervalMillis    = 100
+	MaxNATPortLimit             = 65535
+	MaxPercentThreshold         = 100
+	MaxInterfaceNameLength      = 15
 )
 
-// Config specifies a local database, bridge, and ports.
+// Config specifies a local database, bridge, ports, rules, and optional
+// card and switch metrics settings.
 type Config struct {
 	Socket             string          `json:"database-socket"`
 	TimeoutMillis      uint32          `json:"startup-timeout-millis"`
@@ -28,6 +35,77 @@ type Config struct {
 	Offload            string          `json:"offload"`
 	Ports              []Port          `json:"port"`
 	OpenFlow           *OpenFlowConfig `json:"openflow"`
+	Metrics            *MetricsConfig  `json:"metrics,omitempty"`
+}
+
+// MetricsConfig controls card, switch, and offload counter sampling and
+// alert evaluation on an OVS gateway.
+type MetricsConfig struct {
+	IntervalMillis      uint32               `json:"interval-millis"`
+	DPDKTelemetrySocket string               `json:"dpdk-telemetry-socket,omitempty"`
+	HwmonTempPath       string               `json:"hwmon-temp-path,omitempty"`
+	LocalInterfaces     []string             `json:"local-interfaces,omitempty"`
+	ConntrackLimit      *uint32              `json:"conntrack-limit,omitempty"`
+	NATPortLimit        *uint32              `json:"nat-port-limit,omitempty"`
+	Alerts              *MetricsAlertsConfig `json:"alerts,omitempty"`
+}
+
+// MetricsAlertsConfig defines operator-configured alert thresholds for
+// software fallback, card drops, and connection tracking capacity.
+type MetricsAlertsConfig struct {
+	SoftwareFallbackPPS          *uint32 `json:"software-fallback-pps,omitempty"`
+	SoftwareFallbackPercent      *uint8  `json:"software-fallback-percent,omitempty"`
+	CardDropsPerInterval         *uint32 `json:"card-drops-per-interval,omitempty"`
+	ConntrackUtilizationPercent  *uint8  `json:"conntrack-utilization-percent,omitempty"`
+	ConntrackIPv6DestinationsMax *uint32 `json:"conntrack-ipv6-destinations-max,omitempty"`
+}
+
+// Clone returns a deep copy of m so callers can mutate slices or pointers
+// without modifying shared configuration snapshots.
+//
+// OVS reconciliation copies configuration before passing snapshots to worker
+// goroutines. A nil receiver returns nil.
+//
+// Example:
+//
+//	Input:  MetricsConfig with IntervalMillis 1000 and two local interfaces
+//	Output: independent MetricsConfig copy with cloned slices and pointers
+func (m *MetricsConfig) Clone() *MetricsConfig {
+	if m == nil {
+		return nil
+	}
+
+	copied := *m
+	copied.LocalInterfaces = slices.Clone(m.LocalInterfaces)
+	copied.ConntrackLimit = cloneUint32Ptr(m.ConntrackLimit)
+	copied.NATPortLimit = cloneUint32Ptr(m.NATPortLimit)
+	if m.Alerts != nil {
+		copied.Alerts = &MetricsAlertsConfig{
+			SoftwareFallbackPPS:          cloneUint32Ptr(m.Alerts.SoftwareFallbackPPS),
+			SoftwareFallbackPercent:      cloneUint8Ptr(m.Alerts.SoftwareFallbackPercent),
+			CardDropsPerInterval:         cloneUint32Ptr(m.Alerts.CardDropsPerInterval),
+			ConntrackUtilizationPercent:  cloneUint8Ptr(m.Alerts.ConntrackUtilizationPercent),
+			ConntrackIPv6DestinationsMax: cloneUint32Ptr(m.Alerts.ConntrackIPv6DestinationsMax),
+		}
+	}
+
+	return &copied
+}
+
+func cloneUint32Ptr(value *uint32) *uint32 {
+	if value == nil {
+		return nil
+	}
+
+	return new(*value)
+}
+
+func cloneUint8Ptr(value *uint8) *uint8 {
+	if value == nil {
+		return nil
+	}
+
+	return new(*value)
 }
 
 // OpenFlowConfig specifies a local management socket and forwarding rules.

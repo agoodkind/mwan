@@ -164,6 +164,7 @@ func cloneOVSConfig(cfg ovsconfig.Config) ovsconfig.Config {
 	cloned := cfg
 	cloned.Ports = cloneOVSPorts(cfg.Ports)
 	cloned.OpenFlow = cloneOpenFlowConfig(cfg.OpenFlow)
+	cloned.Metrics = cfg.Metrics.Clone()
 
 	return cloned
 }
