@@ -222,7 +222,6 @@ var errDHCPInterfaceChanged = errors.New("DHCP interface changed during exchange
 // StartDHCPClient starts a background DHCPv4 client goroutine for one WAN
 // interface using the host wall clock.
 //
-// It delegates to StartDHCPClientWithClock(ctx, log, cfg, realClock{}).
 // Cancel ctx to stop the client; the first event arrives after a valid ACK.
 //
 // Example:
@@ -234,7 +233,38 @@ func StartDHCPClient(
 	log *slog.Logger,
 	cfg DHCPConfig,
 ) *DHCPClient {
-	return StartDHCPClientWithClock(ctx, log, cfg, realClock{})
+	cfg = normalizeDHCPConfig(cfg)
+
+	client := &DHCPClient{
+		cfg:           cfg,
+		log:           log.With("component", "dhcp", "iface", cfg.Iface),
+		clock:         realClock{},
+		mu:            sync.Mutex{},
+		last:          leaseState(LeaseInit, time.Time{}, nil),
+		origin:        leaseState(LeaseInit, time.Time{}, nil),
+		epoch:         0,
+		expiryPending: false,
+		linkDownSeen:  false,
+		linkChanged:   make(chan struct{}, 1),
+		lookupLink:    net.InterfaceByName,
+		openClient:    dhcpPacketClient(cfg.Iface),
+		Events:        make(chan LeaseInfo, 1),
+	}
+
+	go func() {
+		defer func() {
+			recovered := recover()
+			if recovered == nil {
+				return
+			}
+
+			client.log.ErrorContext(ctx, "dhcp: run panicked", "err", fmt.Sprint(recovered))
+		}()
+
+		client.run(ctx)
+	}()
+
+	return client
 }
 
 // LastLease returns a cloned snapshot of the most recent LeaseInfo acquired
@@ -436,7 +466,7 @@ func (c *DHCPClient) waitForAcquireRetry(ctx context.Context, wait time.Duration
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C():
+		case <-timer.C:
 			return
 		case <-c.linkChanged:
 			linkWasDown = c.takeLinkDown() || linkWasDown

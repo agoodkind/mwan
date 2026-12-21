@@ -28,12 +28,11 @@ import (
 )
 
 // These tests verify end-to-end DHCPv4 acquisition, classless static routes,
-// T2 rebinding, NAK recovery, lease expiry, and rejected lease recovery inside
-// isolated network namespaces with Kea DHCPv4 servers.
+// rejected lease recovery, and gateway connectivity inside isolated network
+// namespaces with Kea DHCPv4 servers.
 //
-// For example, TestOwnedDHCPv4RebindDaemonRuntime acquires a 1-hour lease from
-// 198.51.100.2, stops that server, starts a second Kea server on 198.51.100.3,
-// and advances the fake clock to T1 and T2 to verify rebinding before expiry.
+// Timer-driven T1 renewal, T2 rebinding, NAK handling, and lease expiry run in
+// unit tests inside daemon/internal/netif using testing/synctest.
 
 const (
 	dhcpv4RuntimeChildEnv  = "MWAN_DHCPV4_RUNTIME_TEST_CHILD"
@@ -41,39 +40,25 @@ const (
 )
 
 func TestOwnedDHCPv4DaemonRuntime(t *testing.T) {
-	testOwnedDHCPv4DaemonRuntime(t, false, false, false, false)
+	testOwnedDHCPv4DaemonRuntime(t, false, false)
 }
 
 func TestOwnedDHCPv4ClasslessDaemonRuntime(t *testing.T) {
-	testOwnedDHCPv4DaemonRuntime(t, true, false, false, false)
-}
-
-func TestOwnedDHCPv4RebindDaemonRuntime(t *testing.T) {
-	testOwnedDHCPv4DaemonRuntime(t, true, true, false, false)
-}
-
-func TestOwnedDHCPv4NAKDaemonRuntime(t *testing.T) {
-	testOwnedDHCPv4DaemonRuntime(t, true, true, true, false)
+	testOwnedDHCPv4DaemonRuntime(t, true, false)
 }
 
 func TestOwnedDHCPv4RejectedRecoveryRuntime(t *testing.T) {
-	testOwnedDHCPv4DaemonRuntime(t, false, false, false, true)
+	testOwnedDHCPv4DaemonRuntime(t, false, true)
 }
 
 func testOwnedDHCPv4DaemonRuntime(
 	t *testing.T,
 	classless bool,
-	recoverAtT2 bool,
-	replaceAddress bool,
 	rejectedRecovery bool,
 ) {
 	t.Helper()
-	if configPath := os.Getenv(dhcpFakeClockDaemonConfigEnv); configPath != "" {
-		runDHCPFakeClockDaemon(t, configPath)
-		return
-	}
 	if os.Getenv(dhcpv4RuntimeChildEnv) == "1" {
-		runOwnedDHCPv4DaemonRuntime(t, classless, recoverAtT2, replaceAddress, rejectedRecovery)
+		runOwnedDHCPv4DaemonRuntime(t, classless, rejectedRecovery)
 		return
 	}
 	t.Parallel()
@@ -91,8 +76,6 @@ func testOwnedDHCPv4DaemonRuntime(
 func runOwnedDHCPv4DaemonRuntime(
 	t *testing.T,
 	classless bool,
-	recoverAtT2 bool,
-	replaceAddress bool,
 	rejectedRecovery bool,
 ) {
 	testenv.MountPrivateRuntimeDirectories(t)
@@ -196,21 +179,13 @@ func runOwnedDHCPv4DaemonRuntime(
 				}
 				return compact.String()
 			}
-			var (
-				daemon    *testenv.RuntimeDaemon
-				fakeClock *fakeClockClient
+			daemon := testenv.StartRuntimeDaemon(
+				t,
+				os.Getenv(dhcpv4RuntimeBinaryEnv),
+				configPath,
+				root,
+				"dhcpv4",
 			)
-			if rejectedRecovery {
-				daemon = testenv.StartRuntimeDaemon(
-					t,
-					os.Getenv(dhcpv4RuntimeBinaryEnv),
-					configPath,
-					root,
-					"dhcpv4",
-				)
-			} else {
-				daemon, fakeClock = startDHCPFakeClockDaemon(t, root, configPath, 0)
-			}
 			defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
 			prefix := "198.51.100.100/24"
 			if classless {
@@ -293,23 +268,6 @@ func runOwnedDHCPv4DaemonRuntime(
 				testenv.WaitRuntimeOwnershipRead(t, daemon, read, `"acquisition":"bound"`)
 				return
 			}
-			served := read()
-			index := strings.Index(served, `"valid-until":"`)
-			if index < 0 {
-				t.Fatal("DHCPv4 assignment has no valid-until timestamp")
-			}
-			validUntil, found := strings.CutPrefix(served[index:], `"valid-until":"`)
-			if !found {
-				t.Fatal("DHCPv4 assignment has no valid-until timestamp")
-			}
-			value, _, found := strings.Cut(validUntil, `"`)
-			if !found {
-				t.Fatal("DHCPv4 valid-until timestamp is unterminated")
-			}
-			initialExpiry, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil {
-				t.Fatal(err)
-			}
 			testenv.WaitRuntimeTCP(
 				t,
 				daemon,
@@ -321,124 +279,6 @@ func runOwnedDHCPv4DaemonRuntime(
 				"192.0.2.2:0",
 				time.Now().Add(15*time.Second),
 			)
-			testenv.SetRuntimeNamespace(t, provider.Namespace)
-			testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
-			serviceRunning = false
-			testenv.SetRuntimeNamespace(t, gateway)
-
-			fakeClock.WaitForTimer(t, 10*time.Second)
-			t1Deadline := initialExpiry.Add(-30 * time.Minute)
-			fakeClock.Set(t, t1Deadline)
-			waitDHCPv4RuntimeState(t, daemon, "state=RENEWING", 10*time.Second)
-			t2Deadline := initialExpiry.Add(-450 * time.Second)
-
-			if recoverAtT2 {
-				testenv.SetRuntimeNamespace(t, provider.Namespace)
-				link, err := netlink.LinkByName("wan-vlan")
-				if err != nil {
-					t.Fatal(err)
-				}
-				address, err := netlink.ParseAddr("198.51.100.3/24")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := netlink.AddrAdd(link, address); err != nil {
-					t.Fatal(err)
-				}
-				reserved := "198.51.100.100"
-				if replaceAddress {
-					reserved = "198.51.100.101"
-				}
-				initialKeaLog := filepath.Join(root, "kea-dhcp4-initial.log")
-				if err := os.Rename(service.LogPath, initialKeaLog); err != nil {
-					t.Fatalf("preserve initial Kea log: %v", err)
-				}
-				service = testenv.StartDHCPv4RuntimeKea(
-					t,
-					root,
-					classless,
-					leaseSeconds,
-					"198.51.100.3",
-					reserved,
-					false,
-				)
-				serviceRunning = true
-				testenv.SetRuntimeNamespace(t, gateway)
-				defer logDHCPv4RebindFailure(t, daemon, service, gateway, root, initialKeaLog, initialExpiry)
-				fakeClock.Set(t, t2Deadline)
-				if replaceAddress {
-					waitDHCPv4RuntimeState(t, daemon, `"type":"NAK"`, 10*time.Second)
-					testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
-					if !fakeClock.Now(t).Before(initialExpiry) {
-						t.Fatal("DHCPv4 NAK withdrew the old lease only after expiry")
-					}
-					prefix = "198.51.100.101/32"
-					testenv.SetRuntimeNamespace(t, provider.Namespace)
-					_, destination, err := net.ParseCIDR("192.0.2.0/29")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := netlink.RouteReplace(&netlink.Route{
-						Dst: destination,
-						Gw:  net.ParseIP("198.51.100.101"),
-					}); err != nil {
-						t.Fatal(err)
-					}
-					testenv.SetRuntimeNamespace(t, gateway)
-					testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, true)
-					testenv.WaitRuntimeOwnershipRead(t, daemon, read, "198.51.100.101/32")
-				}
-				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.3", 20, true)
-				waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 10*time.Second)
-				if !fakeClock.Now(t).Before(initialExpiry) {
-					t.Fatalf("changed DHCPv4 route appeared after the original lease expired at %s", initialExpiry)
-				}
-				testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
-				waitDHCPv4RuntimeOnLinkRoute(t, daemon, "198.51.100.3", true)
-				waitDHCPv4RuntimeOnLinkRoute(t, daemon, "198.51.100.2", false)
-				testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, true)
-				testenv.WaitRuntimeTCP(
-					t,
-					daemon,
-					gateway,
-					provider.Namespace,
-					downstream.Namespace,
-					"tcp4",
-					"198.51.100.2:30524",
-					"192.0.2.2:0",
-					time.Now().Add(15*time.Second),
-				)
-				return
-			}
-			fakeClock.Set(t, t2Deadline)
-			waitDHCPv4RuntimeState(t, daemon, "state=REBINDING", 10*time.Second)
-			fakeClock.Set(t, initialExpiry)
-			waitDHCPv4RuntimeState(t, daemon, "state=EXPIRED", 10*time.Second)
-			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
-			testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, false)
-			if classless {
-				waitDHCPv4RuntimeOnLinkRoute(t, daemon, "198.51.100.2", false)
-			}
-			logContent := testenv.RuntimeDaemonLog(t, daemon)
-			for _, state := range []string{"state=RENEWING", "state=REBINDING", "state=EXPIRED"} {
-				if !strings.Contains(logContent, state) {
-					t.Fatalf(
-						"DHCPv4 %s transition absent: %s",
-						state,
-						testenv.RuntimeLogTail(t, daemon, 30),
-					)
-				}
-			}
-			testenv.AssertRuntimeTCP(
-				t,
-				provider.Namespace,
-				downstream.Namespace,
-				"tcp4",
-				"198.51.100.2:30523",
-				"192.0.2.2:0",
-				false,
-			)
-			testenv.SetRuntimeNamespace(t, gateway)
 			testenv.AssertRuntimeDaemonRunning(t, daemon)
 		},
 	)
@@ -682,70 +522,4 @@ func TestOwnedDHCPv4UnrelatedBridgePortFlapDoesNotVerifyLease(t *testing.T) {
 			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 		)
 	}
-}
-
-func logDHCPv4RebindFailure(
-	t *testing.T,
-	daemon *testenv.RuntimeDaemon,
-	service testenv.ProtocolService,
-	gateway netns.NsHandle,
-	root string,
-	initialKeaLog string,
-	initialExpiry time.Time,
-) {
-	t.Helper()
-	if !t.Failed() {
-		return
-	}
-	t.Logf("DHCPv4 failure state observed_at=%s original_lease_expiry=%s",
-		time.Now().UTC().Format(time.RFC3339Nano), initialExpiry.UTC().Format(time.RFC3339Nano))
-	if err := netns.Set(gateway); err != nil {
-		t.Logf("inspect gateway network namespace: %v", err)
-	} else {
-		logDHCPv4RebindKernelState(t)
-	}
-	leaseDirectory := filepath.Join(root, "leases", "wan")
-	entries, err := os.ReadDir(leaseDirectory)
-	t.Logf("WAN lease directory entries=%v err=%v", entries, err)
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) == ".json" {
-			logDHCPv4RebindFile(t, filepath.Join(leaseDirectory, entry.Name()))
-		}
-	}
-	for _, journal := range []string{"owned-links.json", "owned-addresses.json", "kernel-policy.json"} {
-		logDHCPv4RebindFile(t, filepath.Join(root, journal))
-	}
-	logDHCPv4RebindFile(t, "/var/lib/kea/leases4.csv")
-	logDHCPv4RebindFile(t, initialKeaLog)
-	logDHCPv4RebindFile(t, service.LogPath)
-	logDHCPv4RebindFile(t, daemon.LogPath)
-}
-
-func logDHCPv4RebindKernelState(t *testing.T) {
-	t.Helper()
-	link, err := netlink.LinkByName("enatt0")
-	if err != nil {
-		t.Logf("enatt0 lookup: %v", err)
-	} else {
-		attributes := link.Attrs()
-		addresses, err := netlink.AddrList(link, netlink.FAMILY_ALL)
-		t.Logf("enatt0 index=%d alias=%q flags=%s addresses=%v err=%v",
-			attributes.Index, attributes.Alias, attributes.Flags, addresses, err)
-	}
-	for _, table := range []int{unix.RT_TABLE_MAIN, 100} {
-		routes, err := netlink.RouteListFiltered(
-			netlink.FAMILY_V4, &netlink.Route{Table: table}, netlink.RT_FILTER_TABLE,
-		)
-		t.Logf("IPv4 table %d routes=%v err=%v", table, routes, err)
-		for _, route := range routes {
-			t.Logf("IPv4 table %d route destination=%v gateway=%v index=%d metric=%d scope=%d protocol=%d",
-				table, route.Dst, route.Gw, route.LinkIndex, route.Priority, route.Scope, route.Protocol)
-		}
-	}
-}
-
-func logDHCPv4RebindFile(t *testing.T, path string) {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	t.Logf("%s read error=%v\n%s", path, err, data)
 }

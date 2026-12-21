@@ -22,7 +22,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/logging"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -31,7 +30,7 @@ import (
 	"goodkind.io/mwan/daemon/version"
 
 	// Each imported module registers with controller at initialization.
-	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	_ "goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/autoconfiguration"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/firewall"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/health"
@@ -93,7 +92,7 @@ func runDaemonWithBootstrap(
 		reloadSignals = signals
 	}
 
-	role, flags, startDHCPv4, err := resolveRoleAndOptions(cfg, flags)
+	role, flags, err := resolveRoleAndOptions(cfg, flags)
 	if err != nil {
 		return err
 	}
@@ -105,15 +104,7 @@ func runDaemonWithBootstrap(
 	defer cancel()
 
 	baseConfig := *cfg
-	state, err := loadStartupState(
-		ctx,
-		logger,
-		role,
-		flags,
-		baseConfig,
-		startDHCPv4,
-		firewallBootstrapped,
-	)
+	state, err := loadStartupState(ctx, logger, role, flags, baseConfig, firewallBootstrapped)
 	if err != nil {
 		return err
 	}
@@ -159,7 +150,6 @@ func runDaemonWithBootstrap(
 		role,
 		flags,
 		state.dataplane,
-		startDHCPv4,
 		logger,
 		ctrl,
 	)
@@ -182,16 +172,15 @@ func runDaemonWithBootstrap(
 func resolveRoleAndOptions(
 	cfg *config.Config,
 	flags RunOptions,
-) (string, RunOptions, addresses.DHCPv4Starter, error) {
+) (string, RunOptions, error) {
 	role, err := daemonRole(cfg, flags)
 	if err != nil {
-		return "", RunOptions{}, nil, err
+		return "", RunOptions{}, err
 	}
 
 	flags = defaultRunOptions(flags)
-	startDHCPv4 := resolveDHCPv4Starter(flags.DHCPv4Starter)
 
-	return role, flags, startDHCPv4, nil
+	return role, flags, nil
 }
 
 func daemonRole(cfg *config.Config, flags RunOptions) (string, error) {
@@ -217,14 +206,6 @@ func defaultRunOptions(flags RunOptions) RunOptions {
 	}
 
 	return flags
-}
-
-func resolveDHCPv4Starter(starter addresses.DHCPv4Starter) addresses.DHCPv4Starter {
-	if starter != nil {
-		return starter
-	}
-
-	return netif.StartDHCPClient
 }
 
 func initDaemonLogger(
@@ -292,7 +273,6 @@ func loadStartupState(
 	role string,
 	flags RunOptions,
 	baseConfig config.Config,
-	startDHCPv4 addresses.DHCPv4Starter,
 	firewallBootstrapped bool,
 ) (startupState, error) {
 	if role == daemonWANRole && !firewallBootstrapped {
@@ -311,7 +291,7 @@ func loadStartupState(
 		loaded = store.Current()
 	}
 
-	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, startDHCPv4)
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role)
 	if err != nil {
 		return startupState{}, err
 	}

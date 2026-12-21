@@ -37,9 +37,6 @@ var (
 	)
 )
 
-// DHCPv4Starter starts a DHCPv4 client with its runtime configuration.
-type DHCPv4Starter func(context.Context, *slog.Logger, netif.DHCPConfig) *netif.DHCPClient
-
 // Config supplies connection intent, provider translations, runtime deadlines,
 // and the lease journal path.
 type Config struct {
@@ -49,7 +46,6 @@ type Config struct {
 	StateFile       string
 	LeaseDirectory  string
 	NetworkdTimeout time.Duration
-	StartDHCPv4     DHCPv4Starter
 }
 
 // Provider supplies translation addresses for a WAN connection.
@@ -100,7 +96,6 @@ type Module struct {
 	leaseDirectory  string
 	clock           clock.Clock
 	networkdTimeout time.Duration
-	startDHCPv4     DHCPv4Starter
 	reconcileMu     sync.Mutex
 	sessionMu       sync.Mutex
 	sessions        map[string]*dhcpSession
@@ -176,7 +171,6 @@ func newModule() *Module {
 		leaseDirectory:  "",
 		clock:           clock.Real{},
 		networkdTimeout: 0,
-		startDHCPv4:     netif.StartDHCPClient,
 		reconcileMu:     sync.Mutex{},
 		sessionMu:       sync.Mutex{},
 		sessions:        make(map[string]*dhcpSession),
@@ -192,9 +186,6 @@ func configure(module *Module, settings Config) error {
 	module.providers = settings.Providers
 	module.clientIDs = settings.ClientIDs
 	module.networkdTimeout = settings.NetworkdTimeout
-	if settings.StartDHCPv4 != nil {
-		module.startDHCPv4 = settings.StartDHCPv4
-	}
 
 	if settings.LeaseDirectory != "" {
 		store, err := netif.NewLeaseRecoveryStore(filepath.Join(settings.LeaseDirectory, "wan"))
@@ -580,7 +571,7 @@ func (module *Module) currentDHCPClient(
 	module.sessionMu.Lock()
 	clientContext, cancel := context.WithCancel(ctx)
 	module.nextGeneration++
-	client := module.startDHCPv4(
+	client := netif.StartDHCPClient(
 		clientContext,
 		log,
 		netif.DHCPConfig{
@@ -1080,9 +1071,8 @@ func init() {
 // EqualSettings compares two addresses.Config values during Controller reload
 // to decide whether Module.Reconfigure must run.
 //
-// Because Go cannot compare non-nil function fields, EqualSettings clears
-// StartDHCPv4 on both copies before calling [reflect.DeepEqual]. Any other
-// controller.ModuleConfig type returns false without mutating either config.
+// Any other controller.ModuleConfig type returns false without mutating either
+// config.
 //
 // Example:
 //
@@ -1093,9 +1083,6 @@ func (cfg Config) EqualSettings(other controller.ModuleConfig) bool {
 	if !ok {
 		return false
 	}
-
-	cfg.StartDHCPv4 = nil
-	current.StartDHCPv4 = nil
 
 	return reflect.DeepEqual(cfg, current)
 }

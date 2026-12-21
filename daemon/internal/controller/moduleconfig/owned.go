@@ -82,7 +82,6 @@ func buildAddressesConfig(daemonCfg config.DaemonSection) (addresses.Config, err
 		StateFile:       "",
 		LeaseDirectory:  daemonCfg.LeaseDirectory,
 		NetworkdTimeout: 0,
-		StartDHCPv4:     nil,
 	}
 	if daemonCfg.Modules.Addresses != nil {
 		settings.StateFile = daemonCfg.Modules.Addresses.StateFile
