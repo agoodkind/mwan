@@ -12,13 +12,20 @@ require (
 	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/godbus/dbus/v5 v5.2.4
-	github.com/google/nftables v0.3.0
+	// Pin past v0.3.0 for the NFTA_CT_SREG unmarshaling fix from
+	// https://github.com/google/nftables/issues/300 and
+	// https://github.com/google/nftables/pull/301 until a release tag is cut
+	// per https://github.com/google/nftables/issues/360.
+	github.com/google/nftables v0.3.1-0.20261118114458-97a5c85e1ae2
 	github.com/google/renameio/v2 v2.0.2
 	github.com/gopacket/gopacket v1.8.1
 	github.com/goreleaser/nfpm/v2 v2.49.1
 	github.com/insomniacslk/dhcp v0.0.0-20261014062924-c6bb46ad3f3a
 	github.com/mdlayher/ndp v1.1.0
-	github.com/mdlayher/netlink v1.9.0 // v1.11.2 blocks conntrack replies; see https://github.com/mdlayher/netlink/pull/315.
+	// v1.11.2 blocks conntrack replies; pin to include the fix from
+	// https://github.com/mdlayher/netlink/pull/315 until a release past
+	// v1.11.2 is tagged.
+	github.com/mdlayher/netlink v1.11.3-0.20261216192638-206fb4e59b6c
 	github.com/mdlayher/packet v1.2.0
 	github.com/osrg/gobgp/v4 v4.12.0
 	github.com/ovn-kubernetes/libovsdb v0.9.1

@@ -230,7 +230,6 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 			Chain:    target,
 			Position: 0,
 			Handle:   0,
-			Flags:    0,
 			Exprs:    exprs,
 			UserData: nil,
 		})

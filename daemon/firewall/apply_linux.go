@@ -8,14 +8,36 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
+	"github.com/mdlayher/netlink"
 )
+
+const firewallReceiveBufferBytes = 8 << 20
+
+func openNFTConn() (*nftables.Conn, error) {
+	conn, err := nftables.New(
+		nftables.WithSockOptions(func(socket *netlink.Conn) error {
+			return socket.SetReadBuffer(firewallReceiveBufferBytes)
+		}),
+	)
+	if err != nil {
+		slog.Error("open nftables netlink connection failed", "err", err)
+
+		return nil, fmt.Errorf("open nftables netlink connection: %w", err)
+	}
+
+	return conn, nil
+}
 
 // Apply installs the desired chains and sets in one nftables transaction.
 //
 // Daemon startup, reload, and firewall CLI commands call Apply after
 // Compile or CompileBaseline produces a Ruleset. Apply reads the live kernel
-// ruleset, checks that existing chains and sets match the desired types,
-// hooks, priorities, and policies, then executes one atomic nft -f script.
+// ruleset via netlink, checks that existing chains and sets match the desired
+// types, hooks, priorities, and policies, then commits one atomic netlink
+// batch.
 //
 // Example:
 //
@@ -23,88 +45,37 @@ import (
 //	installs the updated inet filter input chain atomically without
 //	dropping established TCP sessions.
 func Apply(ctx context.Context, desired Ruleset) error {
-	readback, err := readKernel(ctx)
+	if err := ctx.Err(); err != nil {
+		slog.WarnContext(ctx, "apply firewall canceled before opening netlink", "err", err)
+
+		return fmt.Errorf("apply firewall context: %w", err)
+	}
+
+	conn, err := openNFTConn()
 	if err != nil {
 		return err
 	}
 
-	for _, chain := range desired.Chains {
-		if item, found := kernelChain(readback.Items, chain); found {
-			if err := checkDefinitions(
-				kernelRuleset{Items: []kernelItem{item}},
-				Ruleset{Chains: []Chain{chain}, Sets: nil},
-			); err != nil {
-				return err
-			}
-		}
+	readback, err := readKernel(conn)
+	if err != nil {
+		return err
 	}
 
-	for _, set := range desired.Sets {
-		if item, found := kernelSet(readback.Items, set); found {
-			if err := checkDefinitions(
-				kernelRuleset{Items: []kernelItem{item}},
-				Ruleset{Chains: nil, Sets: []Set{set}},
-			); err != nil {
-				return err
-			}
-		}
+	if err := checkExistingDefinitions(readback, desired); err != nil {
+		return err
 	}
 
-	var script strings.Builder
-	tables := make(map[Table]bool)
-
-	for _, chain := range desired.Chains {
-		if !tables[chain.Table] {
-			fmt.Fprintf(&script, "add table %s %s\n", chain.Table.Family, chain.Table.Name)
-			tables[chain.Table] = true
-		}
-
-		fmt.Fprintf(
-			&script,
-			"add chain %s %s %s { type %s hook %s priority %s; policy %s; }\n",
-			chain.Table.Family,
-			chain.Table.Name,
-			chain.Name,
-			chain.Type,
-			chain.Hook,
-			chain.Priority,
-			chain.Policy,
-		)
+	if err := queueRulesetBatch(ctx, conn, readback, desired); err != nil {
+		return err
 	}
 
-	for _, set := range desired.Sets {
-		if !tables[set.Table] {
-			fmt.Fprintf(&script, "add table %s %s\n", set.Table.Family, set.Table.Name)
-			tables[set.Table] = true
-		}
+	if err := ctx.Err(); err != nil {
+		slog.WarnContext(ctx, "apply firewall canceled before commit", "err", err)
 
-		writeSet(&script, set, readback.Items)
+		return fmt.Errorf("apply firewall context: %w", err)
 	}
 
-	for _, chain := range desired.Chains {
-		fmt.Fprintf(
-			&script,
-			"flush chain %s %s %s\n",
-			chain.Table.Family,
-			chain.Table.Name,
-			chain.Name,
-		)
-
-		for _, rule := range chain.Rules {
-			fmt.Fprintf(
-				&script,
-				"add rule %s %s %s %s\n",
-				chain.Table.Family,
-				chain.Table.Name,
-				chain.Name,
-				rule.Expression,
-			)
-		}
-	}
-
-	deleteObsoletePolicySets(&script, readback.Items, desired.Sets, tables[mangleTable()])
-
-	if _, err := runNFT(ctx, []byte(script.String()), "-f", "-"); err != nil {
+	if err := conn.Flush(); err != nil {
 		slog.ErrorContext(ctx, "apply firewall rules failed", "err", err)
 
 		return fmt.Errorf("apply firewall rules: %w", err)
@@ -113,41 +84,223 @@ func Apply(ctx context.Context, desired Ruleset) error {
 	return nil
 }
 
-func writeSet(script *strings.Builder, set Set, existing []kernelItem) {
-	fmt.Fprintf(
-		script,
-		"add set %s %s %s { type %s; flags interval; auto-merge; }\n",
-		set.Table.Family,
-		set.Table.Name,
-		set.Name,
-		set.KeyType,
-	)
-	if _, found := kernelSet(existing, set); found {
-		fmt.Fprintf(script, "flush set %s %s %s\n", set.Table.Family, set.Table.Name, set.Name)
+func checkExistingDefinitions(readback kernelRuleset, desired Ruleset) error {
+	for _, chain := range desired.Chains {
+		if existing, found := kernelChain(readback, chain); found {
+			if err := checkKernelChain(existing, chain); err != nil {
+				return err
+			}
+		}
 	}
 
-	if len(set.Elements) == 0 {
-		return
+	for _, set := range desired.Sets {
+		if existing, found := kernelSet(readback, set); found {
+			if err := checkKernelSet(existing, set); err != nil {
+				return err
+			}
+		}
 	}
 
-	values := make([]string, 0, len(set.Elements))
-	for _, prefix := range set.Elements {
-		values = append(values, prefix.String())
+	return nil
+}
+
+func queueRulesetBatch(
+	ctx context.Context,
+	conn *nftables.Conn,
+	readback kernelRuleset,
+	desired Ruleset,
+) error {
+	tables := make(map[Table]*nftables.Table)
+	ensureTable := func(key Table) (*nftables.Table, error) {
+		if table, ok := tables[key]; ok {
+			return table, nil
+		}
+
+		family, err := nftTableFamily(key.Family)
+		if err != nil {
+			return nil, err
+		}
+
+		table := conn.AddTable(&nftables.Table{
+			Family: family,
+			Name:   key.Name,
+		})
+		tables[key] = table
+
+		return table, nil
 	}
 
-	fmt.Fprintf(
-		script,
-		"add element %s %s %s { %s }\n",
-		set.Table.Family,
-		set.Table.Name,
-		set.Name,
-		strings.Join(values, ", "),
-	)
+	nftChains := make([]*nftables.Chain, len(desired.Chains))
+	for index, chain := range desired.Chains {
+		table, err := ensureTable(chain.Table)
+		if err != nil {
+			return err
+		}
+
+		spec, err := nftChainSpec(table, chain)
+		if err != nil {
+			return err
+		}
+
+		nftChains[index] = conn.AddChain(spec)
+	}
+
+	for _, set := range desired.Sets {
+		table, err := ensureTable(set.Table)
+		if err != nil {
+			return err
+		}
+
+		if err := applyNamedSet(conn, table, set, readback); err != nil {
+			return err
+		}
+	}
+
+	if err := queueChainRules(ctx, conn, tables, nftChains, desired.Chains); err != nil {
+		return err
+	}
+
+	_, ownsMangle := tables[mangleTable()]
+	deleteObsoletePolicySets(conn, readback, desired.Sets, ownsMangle)
+
+	return nil
+}
+
+func queueChainRules(
+	ctx context.Context,
+	conn *nftables.Conn,
+	tables map[Table]*nftables.Table,
+	nftChains []*nftables.Chain,
+	chains []Chain,
+) error {
+	for index, chain := range chains {
+		table := tables[chain.Table]
+		nftChain := nftChains[index]
+		conn.FlushChain(nftChain)
+
+		for _, rule := range chain.Rules {
+			compiled, err := compileRule(rule.Expression)
+			if err != nil {
+				slog.ErrorContext(ctx, "compile firewall rule failed", "err", err)
+
+				return err
+			}
+
+			if err := attachAnonSets(conn, table, &compiled); err != nil {
+				return err
+			}
+
+			conn.AddRule(&nftables.Rule{
+				Table: table,
+				Chain: nftChain,
+				Exprs: compiled.exprs,
+			})
+		}
+	}
+
+	return nil
+}
+
+func applyNamedSet(
+	conn *nftables.Conn,
+	table *nftables.Table,
+	set Set,
+	readback kernelRuleset,
+) error {
+	keyType, ipv6, err := nftSetKeyType(set.KeyType)
+	if err != nil {
+		return err
+	}
+
+	elements, err := intervalElements(set.Elements, ipv6)
+	if err != nil {
+		return err
+	}
+
+	if existing, found := kernelSet(readback, set); found {
+		conn.FlushSet(existing)
+		if len(elements) == 0 {
+			return nil
+		}
+
+		if err := conn.SetAddElements(existing, elements); err != nil {
+			slog.Error("add elements to nftables set failed", "set", set.Name, "err", err)
+
+			return fmt.Errorf("add elements to set %s: %w", set.Name, err)
+		}
+
+		return nil
+	}
+
+	spec := &nftables.Set{
+		Table:     table,
+		Name:      set.Name,
+		KeyType:   keyType,
+		Interval:  true,
+		AutoMerge: true,
+	}
+	if err := conn.AddSet(spec, elements); err != nil {
+		slog.Error("add nftables set failed", "set", set.Name, "err", err)
+
+		return fmt.Errorf("add set %s: %w", set.Name, err)
+	}
+
+	return nil
+}
+
+func attachAnonSets(
+	conn *nftables.Conn,
+	table *nftables.Table,
+	compiled *compiledRule,
+) error {
+	if len(compiled.anonSets) == 0 {
+		return nil
+	}
+
+	added := make(map[string]*nftables.Set, len(compiled.anonSets))
+	for placeholder, spec := range compiled.anonSets {
+		elements := make([]nftables.SetElement, 0, len(spec.elements))
+		for _, key := range spec.elements {
+			elements = append(elements, nftables.SetElement{Key: key})
+		}
+
+		set := &nftables.Set{
+			Table:     table,
+			Anonymous: true,
+			Constant:  true,
+			KeyType:   spec.keyType,
+		}
+
+		if err := conn.AddSet(set, elements); err != nil {
+			slog.Error("add anonymous nftables set failed", "set", placeholder, "err", err)
+
+			return fmt.Errorf("add anonymous set %s: %w", placeholder, err)
+		}
+
+		added[placeholder] = set
+	}
+
+	for _, item := range compiled.exprs {
+		lookup, ok := item.(*expr.Lookup)
+		if !ok {
+			continue
+		}
+
+		set, isAnon := added[lookup.SetName]
+		if !isAnon {
+			continue
+		}
+
+		lookup.SetID = set.ID
+		lookup.SetName = set.Name
+	}
+
+	return nil
 }
 
 func deleteObsoletePolicySets(
-	script *strings.Builder,
-	existing []kernelItem,
+	conn *nftables.Conn,
+	readback kernelRuleset,
 	desired []Set,
 	ownsMangle bool,
 ) {
@@ -156,17 +309,18 @@ func deleteObsoletePolicySets(
 	}
 
 	table := mangleTable()
-	names := make(map[string]bool, len(desired))
 
+	names := make(map[string]bool, len(desired))
 	for _, set := range desired {
 		names[set.Name] = true
 	}
 
-	for _, item := range existing {
-		set := item.Set
-		if set != nil && set.Family == table.Family && set.Table == table.Name &&
-			strings.HasPrefix(set.Name, policySetPrefix) && !names[set.Name] {
-			fmt.Fprintf(script, "delete set %s %s %s\n", table.Family, table.Name, set.Name)
+	for _, set := range readback.sets {
+		if set.Table != nil && tableFamilyName(set.Table.Family) == table.Family &&
+			set.Table.Name == table.Name &&
+			strings.HasPrefix(set.Name, policySetPrefix) &&
+			!names[set.Name] {
+			conn.DelSet(set)
 		}
 	}
 }
