@@ -5,6 +5,14 @@ package connectionid
 type ID string
 
 // String returns the identity used in persisted state and runtime maps.
+//
+// Runtime caches, health records, and log entries call String to serialize
+// a typed connection identifier without losing its canonical value.
+//
+// Example:
+//
+//	Connection ID "att" formats as "att" when written into the health
+//	state file on disk.
 func (id ID) String() string { return string(id) }
 
 // Resolve selects the stable connection identifier used across runtime maps
@@ -14,9 +22,11 @@ func (id ID) String() string { return string(id) }
 // label, and finally the interface name so configurations without an
 // explicit connection-id retain their existing identifiers.
 //
-// For example, an interface enatt0 with provider label "att" and no explicit
-// connection-id resolves to "att"; an interface enlan0 with neither resolves
-// to "enlan0".
+// Example:
+//
+//	Interface enatt0 with provider label "att" and no explicit
+//	connection-id resolves to "att". Interface enlan0 with neither
+//	resolves to "enlan0".
 func Resolve(explicit string, provider string, iface string) ID {
 	if explicit != "" {
 		return ID(explicit)

@@ -26,12 +26,30 @@ type interfaceConfigTarget struct {
 
 // Run writes udev .link and systemd-networkd unit files into the default
 // host directory.
+//
+// CLI subcommands call Run during host provisioning to validate WANCONFIG
+// and apply network units under /etc/systemd/network. It delegates to
+// RunDir with networkd.DefaultUnitDir and reloads systemd-networkd when
+// that service is active.
+//
+// Example:
+//
+//	Running link-setup on a gateway host validates /etc/mwan/network.json
+//	and installs updated unit files for wan0 in /etc/systemd/network.
 func Run(ctx context.Context, options Options) error {
 	return RunDir(ctx, options, networkd.DefaultUnitDir)
 }
 
-// RunDir validates WANCONFIG and writes unit files into unitDir, reloading
-// systemd-networkd only when targeting the host default unit directory.
+// RunDir validates WANCONFIG and writes unit files into unitDir.
+//
+// Tests pass a temporary directory to inspect generated files without
+// modifying host units. RunDir reloads systemd-networkd only when unitDir
+// matches networkd.DefaultUnitDir.
+//
+// Example:
+//
+//	Calling RunDir with a temporary folder renders udev and networkd files
+//	for wan0 without invoking systemctl reload.
 func RunDir(
 	ctx context.Context,
 	options Options,
@@ -87,9 +105,15 @@ func RunDir(
 	return nil
 }
 
-// WriteInterfaceConfig renders networkd and udev link files from loaded
-// into the default host unit directory and reloads systemd-networkd when
-// files change.
+// WriteInterfaceConfig renders networkd and udev link files from loaded.
+//
+// It targets networkd.DefaultUnitDir and reloads systemd-networkd when
+// generated files change on disk.
+//
+// Example:
+//
+//	Startup calls WriteInterfaceConfig after loading /etc/mwan/network.json
+//	so renamed WAN links receive current unit files before DHCP begins.
 func WriteInterfaceConfig(
 	ctx context.Context,
 	log *slog.Logger,
@@ -110,8 +134,10 @@ func WriteInterfaceConfig(
 // networkd.ObsoleteLinkFiles so unit rendering disables KeepConfiguration
 // conflicts on NPTv6 provider links.
 //
-// For example, an NPTv6 provider link enatt0 is marked true so networkd
-// writes KeepConfiguration=static in its rendered .network unit.
+// Example:
+//
+//	An NPTv6 provider link enatt0 is marked true so networkd writes
+//	KeepConfiguration=static in its rendered .network unit.
 func NPTPreservation(loaded *networkjson.Config) map[connectionid.ID]bool {
 	preserveStatic := make(map[connectionid.ID]bool)
 

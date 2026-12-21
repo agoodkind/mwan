@@ -17,6 +17,98 @@ extern int yangpubChangeCB(sr_session_ctx_t *session, uint32_t sub_id, const cha
         const char *xpath, sr_event_t event, uint32_t request_id, void *private_data);
 extern void yangpubNotifCB(sr_session_ctx_t *session, uint32_t sub_id, sr_ev_notif_type_t notif_type,
         struct lyd_node *notif, struct timespec *timestamp, void *private_data);
+
+struct yangpub_parse_result {
+        struct lyd_node *tree;
+        LY_ERR err;
+};
+
+static struct yangpub_parse_result yangpub_parse_data_mem(
+        const struct ly_ctx *ctx,
+        const char *data,
+        LYD_FORMAT format,
+        uint32_t parse_options,
+        uint32_t validate_options
+) {
+        struct yangpub_parse_result res;
+        res.tree = NULL;
+        res.err = lyd_parse_data_mem(ctx, data, format, parse_options, validate_options, &res.tree);
+        return res;
+}
+
+struct yangpub_subscribe_result {
+        sr_subscription_ctx_t *subscription;
+        int rc;
+};
+
+static struct yangpub_subscribe_result yangpub_oper_get_subscribe(
+        sr_session_ctx_t *session,
+        const char *module_name,
+        const char *path,
+        sr_oper_get_items_cb callback,
+        void *private_data,
+        sr_subscr_options_t opts
+) {
+        struct yangpub_subscribe_result res;
+        res.subscription = NULL;
+        res.rc = sr_oper_get_subscribe(
+                session,
+                module_name,
+                path,
+                callback,
+                private_data,
+                opts,
+                &res.subscription
+        );
+        return res;
+}
+
+static struct yangpub_subscribe_result yangpub_module_change_subscribe(
+        sr_session_ctx_t *session,
+        const char *module_name,
+        sr_module_change_cb callback,
+        sr_subscr_options_t opts
+) {
+        struct yangpub_subscribe_result res;
+        res.subscription = NULL;
+        res.rc = sr_module_change_subscribe(
+                session,
+                module_name,
+                NULL,
+                callback,
+                NULL,
+                0,
+                opts,
+                &res.subscription
+        );
+        return res;
+}
+
+static struct yangpub_subscribe_result yangpub_notif_subscribe_tree(
+        sr_session_ctx_t *session,
+        const char *module_name,
+        sr_event_notif_tree_cb callback,
+        void *private_data,
+        sr_subscr_options_t opts
+) {
+        struct yangpub_subscribe_result res;
+        const char *xpath = NULL;
+        const struct timespec *start_time = NULL;
+        const struct timespec *stop_time = NULL;
+        res.subscription = NULL;
+        res.rc = sr_notif_subscribe_tree(
+                session,
+                module_name,
+                xpath,
+                start_time,
+                stop_time,
+                callback,
+                private_data,
+                opts,
+                &res.subscription
+        );
+        return res;
+}
 */
 import "C"
 
@@ -40,27 +132,16 @@ import (
 // into sysrepo.
 var ErrClosed = errors.New("yangpub: publisher is closed")
 
-// publisher is the cgo-backed Publisher over one sysrepo connection.
-// Every field below mu is guarded by it, including the connection itself,
-// because Close frees the connection and any later call must see that.
-type publisher struct {
+// Client is the cgo-backed Publisher over one sysrepo connection.
+// Every field below mu is guarded by mu, including the connection itself,
+// because Close frees the connection and any later call observes that state.
+type Client struct {
 	log *slog.Logger
 
 	mu            sync.Mutex
 	conn          *C.sr_conn_ctx_t
 	closed        bool
 	subscriptions []*operSubscription
-}
-
-// connection returns the live connection, or an error once Close ran.
-// The caller holds no lock; this takes and releases mu itself.
-func (p *publisher) connection() (*C.sr_conn_ctx_t, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.conn == nil {
-		return nil, ErrClosed
-	}
-	return p.conn, nil
 }
 
 // operSubscription holds everything one registration owns: the
@@ -89,10 +170,16 @@ type notifReg struct {
 	fn  NotificationFunc
 }
 
-// New connects to sysrepo and returns the cgo-backed publisher. A failed
-// connect leaves nothing behind; the caller keeps running without a
-// management surface.
-func New(log *slog.Logger) (Publisher, error) {
+// New connects to sysrepo and returns a cgo-backed Client.
+//
+// Callers verify that the sysrepo group exists unless SR_ENV_RUN_TESTS is
+// set, then open one connection shared across sessions until Close runs.
+//
+// Example:
+//
+//	Starting mwan-daemon calls New to open a sysrepo connection before
+//	registering operational state providers and publishing WANCONFIG data.
+func New(log *slog.Logger) (*Client, error) {
 	if _, testMode := os.LookupEnv(sysrepoTestModeName); !testMode {
 		if _, lookupErr := user.LookupGroup(sysrepoGroupName); lookupErr != nil {
 			if _, unknown := errors.AsType[user.UnknownGroupError](lookupErr); unknown {
@@ -109,9 +196,11 @@ func New(log *slog.Logger) (Publisher, error) {
 	if rc := C.sr_connect(C.sr_conn_options_t(0), &conn); srFailed(rc) {
 		connectErr := srError("sr_connect", rc)
 		log.Error("sysrepo connect failed", "err", connectErr)
+
 		return nil, connectErr
 	}
-	return &publisher{
+
+	return &Client{
 		log:           log,
 		mu:            sync.Mutex{},
 		conn:          conn,
@@ -144,8 +233,10 @@ var (
 // Sysrepo caches that path on first lookup, so later environment changes do
 // not affect it.
 //
-// For example, when SYSREPO_REPOSITORY_PATH points to a temporary selftest
-// directory, RepositoryPath returns that path for the process lifetime.
+// Example:
+//
+//	When SYSREPO_REPOSITORY_PATH points to a temporary selftest directory,
+//	RepositoryPath returns that path for the process lifetime.
 func RepositoryPath() string {
 	return C.GoString(C.sr_get_repo_path())
 }
@@ -166,45 +257,37 @@ func srFailed(returnCode C.int) bool {
 // caller returns and logs one value instead of formatting the same text
 // twice.
 func srError(operation string, returnCode C.int) error {
-	return fmt.Errorf("%w: %s: %s", errSysrepoCall, operation, srErrorString(returnCode))
+	err := fmt.Errorf("%w: %s: %s", errSysrepoCall, operation, srErrorString(returnCode))
+	slog.Warn("yangpub: sysrepo call failed", "operation", operation, "err", err)
+
+	return err
 }
 
-// startSession opens a sysrepo session on datastore over the live connection.
-// Every entry point needs one, and each previously repeated the same
-// call, check, and error wording.
-func (p *publisher) startSession(
+// ImportConfig parses xml and replaces module configuration in datastore.
+//
+// It acquires the libyang schema context from sysrepo, parses xml into a
+// data tree through yangpub_parse_data_mem, and hands ownership of that tree
+// to sr_replace_config.
+//
+// Example:
+//
+//	Importing rendered WANCONFIG XML replaces the running configuration of
+//	module goodkind-mwan-steering in one sysrepo transaction.
+func (p *Client) ImportConfig(
 	ctx context.Context,
-	datastore C.sr_datastore_t,
-) (*C.sr_session_ctx_t, error) {
-	conn, err := p.connection()
-	if err != nil {
-		return nil, err
-	}
-	var session *C.sr_session_ctx_t
-	returnCode := C.sr_session_start(conn, datastore, &session)
-	if srFailed(returnCode) {
-		startErr := srError("sr_session_start", returnCode)
-		p.log.ErrorContext(ctx, "sysrepo session start failed", "err", startErr)
-		return nil, startErr
-	}
-	return session, nil
-}
-
-// ImportConfig parses xml against the connection's schema context and
-// replaces module's configuration in ds with it.
-func (p *publisher) ImportConfig(
-	ctx context.Context,
-	ds Datastore,
+	datastore Datastore,
 	module string,
 	xml []byte,
 ) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "import aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: import aborted: %w", err)
 	}
-	srDS, err := datastoreOf(ds)
+	srDS, err := datastoreOf(datastore)
 	if err != nil {
 		p.log.ErrorContext(ctx, "import rejected", "err", err)
+
 		return err
 	}
 	session, err := p.startSession(ctx, srDS)
@@ -218,55 +301,64 @@ func (p *publisher) ImportConfig(
 
 	cData := C.CString(string(xml))
 	defer C.free(unsafe.Pointer(cData))
-	var tree *C.struct_lyd_node
-	lyErr := C.lyd_parse_data_mem(lyCtx, cData, C.LYD_XML, C.uint32_t(importParseOptions), 0, &tree)
-	if lyFailed(lyErr) {
-		parseErr := fmt.Errorf(
-			"%w: %s: libyang code %d",
-			errLibyangParse,
-			module,
-			int(lyErr),
-		)
+	parsed := C.yangpub_parse_data_mem(lyCtx, cData, C.LYD_XML, C.uint32_t(importParseOptions), 0)
+	if lyFailed(parsed.err) {
+		parseErr := fmt.Errorf("%w: %s: libyang code %d", errLibyangParse, module, int(parsed.err))
 		p.log.ErrorContext(ctx, "configuration parse failed", "module", module, "err", parseErr)
+
 		return parseErr
 	}
 	cModule := C.CString(module)
 	defer C.free(unsafe.Pointer(cModule))
 	// sr_replace_config takes ownership of tree whether it succeeds or not.
-	if rc := C.sr_replace_config(session, cModule, tree, C.uint32_t(applyTimeoutMS)); srFailed(rc) {
-		replaceErr := srError("sr_replace_config "+module, rc)
+	if returnCode := C.sr_replace_config(
+		session,
+		cModule,
+		parsed.tree,
+		C.uint32_t(applyTimeoutMS),
+	); srFailed(returnCode) {
+		replaceErr := srError("sr_replace_config "+module, returnCode)
 		p.log.ErrorContext(
 			ctx,
 			"sysrepo replace config failed",
 			"module",
 			module,
 			"datastore",
-			string(ds),
+			string(datastore),
 			"err",
 			replaceErr,
 		)
+
 		return replaceErr
 	}
+
 	return nil
 }
 
-// ConfigMatches parses xml the way ImportConfig does and compares it with
-// module's configuration in ds. Both sides are printed as JSON with only
-// explicitly set nodes, so defaults sysrepo fills in never count as a
-// difference.
-func (p *publisher) ConfigMatches(
+// ConfigMatches compares xml with stored configuration for module.
+//
+// Both sides are rendered as JSON containing explicitly set nodes, so
+// defaults supplied by sysrepo do not produce mismatches.
+//
+// Example:
+//
+//	Checking a gateway reload compares candidate WANCONFIG XML against the
+//	running datastore before deciding whether to replace the module.
+func (p *Client) ConfigMatches(
 	ctx context.Context,
-	ds Datastore,
+	datastore Datastore,
 	module string,
 	xml []byte,
 ) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "comparison aborted before start", "err", err)
+
 		return false, fmt.Errorf("yangpub: comparison aborted: %w", err)
 	}
-	srDS, err := datastoreOf(ds)
+	srDS, err := datastoreOf(datastore)
 	if err != nil {
 		p.log.ErrorContext(ctx, "comparison rejected", "err", err)
+
 		return false, err
 	}
 	session, err := p.startSession(ctx, srDS)
@@ -280,27 +372,15 @@ func (p *publisher) ConfigMatches(
 
 	cData := C.CString(string(xml))
 	defer C.free(unsafe.Pointer(cData))
-	var wantTree *C.struct_lyd_node
-	lyErr := C.lyd_parse_data_mem(
-		lyCtx,
-		cData,
-		C.LYD_XML,
-		C.uint32_t(importParseOptions),
-		0,
-		&wantTree,
-	)
-	if lyFailed(lyErr) {
-		parseErr := fmt.Errorf(
-			"%w: %s: libyang code %d",
-			errLibyangParse,
-			module,
-			int(lyErr),
-		)
+	parsed := C.yangpub_parse_data_mem(lyCtx, cData, C.LYD_XML, C.uint32_t(importParseOptions), 0)
+	if lyFailed(parsed.err) {
+		parseErr := fmt.Errorf("%w: %s: libyang code %d", errLibyangParse, module, int(parsed.err))
 		p.log.ErrorContext(ctx, "configuration parse failed", "module", module, "err", parseErr)
+
 		return false, parseErr
 	}
-	defer C.lyd_free_all(wantTree)
-	want, err := printTreeJSON(wantTree)
+	defer C.lyd_free_all(parsed.tree)
+	want, err := printTreeJSON(parsed.tree)
 	if err != nil {
 		return false, err
 	}
@@ -312,6 +392,7 @@ func (p *publisher) ConfigMatches(
 	if srFailed(rc) {
 		getErr := srError("sr_get_data "+module, rc)
 		p.log.ErrorContext(ctx, "sysrepo get data failed", "module", module, "err", getErr)
+
 		return false, getErr
 	}
 	got := ""
@@ -323,6 +404,7 @@ func (p *publisher) ConfigMatches(
 			}
 		}
 	}
+
 	return got == want, nil
 }
 
@@ -336,90 +418,57 @@ func printTreeJSON(tree *C.struct_lyd_node) (string, error) {
 	if lyErr := C.lyd_print_mem(&printed, tree, C.LYD_JSON, C.LYD_PRINT_WITHSIBLINGS); lyFailed(
 		lyErr,
 	) {
-		return "", fmt.Errorf("%w: libyang code %d", errLibyangPrint, int(lyErr))
+		err := fmt.Errorf("%w: libyang code %d", errLibyangPrint, int(lyErr))
+		slog.Warn("yangpub: libyang print failed", "err", err)
+
+		return "", err
 	}
 	defer C.free(unsafe.Pointer(printed))
+
 	return C.GoString(printed), nil
 }
 
-// SetItems sets every item by path in ds and applies them as one change.
-func (p *publisher) SetItems(ctx context.Context, ds Datastore, items []Item) error {
-	return p.edit(ctx, ds, nil, items)
+// SetItems sets every item by path in datastore as one change.
+//
+// It delegates to edit with an empty delete list so callers apply all leaf
+// updates in a single sysrepo transaction.
+//
+// Example:
+//
+//	Updating hash-mode in the running datastore writes the new leaf path
+//	and commits it atomically.
+func (p *Client) SetItems(ctx context.Context, datastore Datastore, items []Item) error {
+	return p.edit(ctx, datastore, nil, items)
 }
 
-// ReplaceItems deletes deletePaths, sets items, and applies the edit as one
-// change. Deletes are non-strict, so a path that holds nothing is a no-op
-// rather than an error; that is what lets a publisher clear a subtree it
-// may or may not have written on an earlier run.
-func (p *publisher) ReplaceItems(
+// ReplaceItems deletes deletePaths and writes items in one change.
+//
+// Deletes run non-strict so an absent path does not produce an error,
+// allowing callers to clear a subtree written on an earlier run.
+//
+// Example:
+//
+//	Republishing WANCONFIG clears the previous steering subtree before
+//	writing updated providers in the same sysrepo transaction.
+func (p *Client) ReplaceItems(
 	ctx context.Context,
-	ds Datastore,
+	datastore Datastore,
 	deletePaths []string,
 	items []Item,
 ) error {
-	return p.edit(ctx, ds, deletePaths, items)
+	return p.edit(ctx, datastore, deletePaths, items)
 }
 
-// edit is the one write path: open a session on ds, stage every delete and
-// then every set, and apply once. SetItems and ReplaceItems are the two
-// public shapes of it.
-func (p *publisher) edit(
-	ctx context.Context,
-	ds Datastore,
-	deletePaths []string,
-	items []Item,
-) error {
-	if err := ctx.Err(); err != nil {
-		p.log.ErrorContext(ctx, "publish aborted before start", "err", err)
-		return fmt.Errorf("yangpub: publish aborted: %w", err)
-	}
-	srDS, err := datastoreOf(ds)
-	if err != nil {
-		p.log.ErrorContext(ctx, "publish rejected", "err", err)
-		return err
-	}
-
-	session, err := p.startSession(ctx, srDS)
-	if err != nil {
-		return err
-	}
-	defer C.sr_session_stop(session)
-
-	for _, path := range deletePaths {
-		cPath := C.CString(path)
-		rc := C.sr_delete_item(session, cPath, C.sr_edit_options_t(0))
-		C.free(unsafe.Pointer(cPath))
-		if srFailed(rc) {
-			deleteErr := srError("sr_delete_item "+path, rc)
-			p.log.ErrorContext(ctx, "sysrepo delete failed", "path", path, "err", deleteErr)
-			return deleteErr
-		}
-	}
-
-	for _, item := range items {
-		cPath := C.CString(item.Path)
-		cValue := C.CString(item.Value)
-		rc := C.sr_set_item_str(session, cPath, cValue, nil, C.sr_edit_options_t(0))
-		C.free(unsafe.Pointer(cPath))
-		C.free(unsafe.Pointer(cValue))
-		if srFailed(rc) {
-			setErr := srError("sr_set_item_str "+item.Path, rc)
-			p.log.ErrorContext(ctx, "sysrepo set failed", "path", item.Path, "err", setErr)
-			return setErr
-		}
-	}
-
-	if rc := C.sr_apply_changes(session, C.uint32_t(applyTimeoutMS)); srFailed(rc) {
-		applyErr := srError("sr_apply_changes", rc)
-		p.log.ErrorContext(ctx, "sysrepo apply failed", "err", applyErr)
-		return applyErr
-	}
-	return nil
-}
-
-// RegisterProvider registers fn as the operational provider of xpath
-// inside module. The subscription and its session live until Close.
-func (p *publisher) RegisterProvider(
+// RegisterProvider registers providerFn for xpath inside module.
+//
+// It opens an operational session and attaches a merge-mode callback so
+// sysrepo keeps owned configuration beside live state until Close runs.
+//
+// Example:
+//
+//	Registering a live state provider for /goodkind-mwan-steering:state
+//	supplies health readouts to NETCONF clients querying that subtree.
+func (p *Client) RegisterProvider(
 	ctx context.Context,
 	module string,
 	xpath string,
@@ -427,6 +476,7 @@ func (p *publisher) RegisterProvider(
 ) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "provider registration aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: registration aborted: %w", err)
 	}
 
@@ -444,21 +494,21 @@ func (p *publisher) RegisterProvider(
 
 	cModule := C.CString(module)
 	cPath := C.CString(xpath)
-	var subscription *C.sr_subscription_ctx_t
 	// Merge mode keeps whatever the datastore already holds under xpath
 	// and grafts the provider's items onto it. Without it sysrepo removes
 	// every existing node under the path before the callback runs, which
 	// discards the owned configuration an operational read is meant to
 	// carry beside the state.
-	retCode := C.sr_oper_get_subscribe(
+	subResult := C.yangpub_oper_get_subscribe(
 		session,
 		cModule,
 		cPath,
 		C.sr_oper_get_items_cb(C.yangpubOperCB),
 		handleCell,
 		C.sr_subscr_options_t(C.SR_SUBSCR_OPER_MERGE),
-		&subscription,
 	)
+	retCode := subResult.rc
+	subscription := subResult.subscription
 	C.free(unsafe.Pointer(cModule))
 	C.free(unsafe.Pointer(cPath))
 	if srFailed(retCode) {
@@ -476,6 +526,7 @@ func (p *publisher) RegisterProvider(
 			"err",
 			subscribeErr,
 		)
+
 		return subscribeErr
 	}
 
@@ -490,19 +541,24 @@ func (p *publisher) RegisterProvider(
 		},
 	)
 	p.mu.Unlock()
+
 	return nil
 }
 
-// OwnModule holds a change subscription on module until Close. The
-// subscription is registered done-only, so sysrepo never asks it to
-// verify or deny a change and the surface stays read-only through its
-// access control. Its one effect is that sysrepo treats the module's
-// running data as in use, which is what makes the configuration appear in
-// the operational datastore beside the live state; without it an
-// operational read returns only the state nodes.
-func (p *publisher) OwnModule(ctx context.Context, module string) error {
+// OwnModule registers a done-only change subscription on module until Close.
+//
+// Because the subscription uses SR_SUBSCR_DONE_ONLY, sysrepo treats running
+// data for module as active and includes it in operational datastore reads
+// without invoking change verification callbacks.
+//
+// Example:
+//
+//	Owning goodkind-mwan-steering makes its configured providers visible in
+//	the operational datastore alongside live health measurements.
+func (p *Client) OwnModule(ctx context.Context, module string) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "module ownership aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: ownership aborted: %w", err)
 	}
 
@@ -512,21 +568,18 @@ func (p *publisher) OwnModule(ctx context.Context, module string) error {
 	}
 
 	cModule := C.CString(module)
-	var subscription *C.sr_subscription_ctx_t
-	rc := C.sr_module_change_subscribe(
+	subRes := C.yangpub_module_change_subscribe(
 		session,
 		cModule,
-		nil,
 		C.sr_module_change_cb(C.yangpubChangeCB),
-		nil,
-		0,
 		C.sr_subscr_options_t(C.SR_SUBSCR_DONE_ONLY),
-		&subscription,
 	)
+	returnCode := subRes.rc
+	subscription := subRes.subscription
 	C.free(unsafe.Pointer(cModule))
-	if srFailed(rc) {
+	if srFailed(returnCode) {
 		C.sr_session_stop(session)
-		subscribeErr := srError("sr_module_change_subscribe "+module, rc)
+		subscribeErr := srError("sr_module_change_subscribe "+module, returnCode)
 		p.log.ErrorContext(
 			ctx,
 			"sysrepo change subscribe failed",
@@ -535,6 +588,7 @@ func (p *publisher) OwnModule(ctx context.Context, module string) error {
 			"err",
 			subscribeErr,
 		)
+
 		return subscribeErr
 	}
 
@@ -549,15 +603,23 @@ func (p *publisher) OwnModule(ctx context.Context, module string) error {
 		},
 	)
 	p.mu.Unlock()
+
 	return nil
 }
 
-// SendNotification builds the notification instance with libyang and
-// publishes it without waiting for any subscriber, so delivery cost never
-// reaches the caller beyond the send itself.
-func (p *publisher) SendNotification(ctx context.Context, path string, items []Item) error {
+// SendNotification publishes a YANG notification tree to sysrepo.
+//
+// It builds the root container and leaf values with libyang, then calls
+// sr_notif_send_tree without waiting for subscriber callbacks.
+//
+// Example:
+//
+//	Sending a link-state transition notification informs connected NETCONF
+//	subscribers when provider wan0 becomes unhealthy.
+func (p *Client) SendNotification(ctx context.Context, path string, items []Item) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "notification aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: notification aborted: %w", err)
 	}
 	session, err := p.startSession(ctx, C.SR_DS_RUNNING)
@@ -577,6 +639,7 @@ func (p *publisher) SendNotification(ctx context.Context, path string, items []I
 	if lyFailed(lyErr) {
 		buildErr := fmt.Errorf("%w: %s: libyang code %d", errLibyangNewPath, path, int(lyErr))
 		p.log.ErrorContext(ctx, "notification build failed", "path", path, "err", buildErr)
+
 		return buildErr
 	}
 	defer C.lyd_free_all(tree)
@@ -605,6 +668,7 @@ func (p *publisher) SendNotification(ctx context.Context, path string, items []I
 				"err",
 				buildErr,
 			)
+
 			return buildErr
 		}
 	}
@@ -614,20 +678,30 @@ func (p *publisher) SendNotification(ctx context.Context, path string, items []I
 	if rc := C.sr_notif_send_tree(session, tree, 0, 0); srFailed(rc) {
 		sendErr := srError("sr_notif_send_tree "+path, rc)
 		p.log.ErrorContext(ctx, "notification send failed", "path", path, "err", sendErr)
+
 		return sendErr
 	}
+
 	return nil
 }
 
-// SubscribeNotifications registers fn for every notification sent under
-// module. The subscription and its session live until Close.
-func (p *publisher) SubscribeNotifications(
+// SubscribeNotifications registers handler for notifications under module.
+//
+// It starts a running session and stores the cgo handle until Close frees
+// the subscription and session.
+//
+// Example:
+//
+//	Subscribing during wanconfig-selftest verifies that a notification sent
+//	under goodkind-mwan-steering arrives in JSON form.
+func (p *Client) SubscribeNotifications(
 	ctx context.Context,
 	module string,
-	fn NotificationFunc,
+	handler NotificationFunc,
 ) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "notification subscription aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: subscription aborted: %w", err)
 	}
 
@@ -638,30 +712,27 @@ func (p *publisher) SubscribeNotifications(
 
 	handle := cgo.NewHandle(&notifReg{
 		log: p.log,
-		fn:  fn,
+		fn:  handler,
 	})
 	handleCell := C.malloc(C.size_t(unsafe.Sizeof(C.uintptr_t(0))))
 	*(*C.uintptr_t)(handleCell) = C.uintptr_t(handle)
 
 	cModule := C.CString(module)
-	var subscription *C.sr_subscription_ctx_t
-	rc := C.sr_notif_subscribe_tree(
+	subRes := C.yangpub_notif_subscribe_tree(
 		session,
 		cModule,
-		nil,
-		nil,
-		nil,
 		C.sr_event_notif_tree_cb(C.yangpubNotifCB),
 		handleCell,
 		C.sr_subscr_options_t(0),
-		&subscription,
 	)
+	returnCode := subRes.rc
+	subscription := subRes.subscription
 	C.free(unsafe.Pointer(cModule))
-	if srFailed(rc) {
+	if srFailed(returnCode) {
 		C.free(handleCell)
 		handle.Delete()
 		C.sr_session_stop(session)
-		subscribeErr := srError("sr_notif_subscribe_tree "+module, rc)
+		subscribeErr := srError("sr_notif_subscribe_tree "+module, returnCode)
 		p.log.ErrorContext(
 			ctx,
 			"sysrepo notification subscribe failed",
@@ -670,6 +741,7 @@ func (p *publisher) SubscribeNotifications(
 			"err",
 			subscribeErr,
 		)
+
 		return subscribeErr
 	}
 
@@ -684,23 +756,28 @@ func (p *publisher) SubscribeNotifications(
 		},
 	)
 	p.mu.Unlock()
+
 	return nil
 }
 
-// InstallModules installs or updates each model in order over the live
-// connection and returns what it changed.
+// InstallModules installs or updates each YANG model in order.
 //
-// sr_install_module matches an installed module by name alone and leaves its
-// revision as it is, so a module installed at another revision has to go
-// through sr_update_module to take the file's. That is the same split the
-// deploy made with sysrepoctl --install and sysrepoctl --update.
-func (p *publisher) InstallModules(
+// Modules already present with Update false stay unchanged. Modules marked
+// for update run through sr_update_module so their revision advances to the
+// file inside searchDirs.
+//
+// Example:
+//
+//	Installing embedded models into a fresh sysrepo repository creates the
+//	schema needed for goodkind-mwan-steering before importing configuration.
+func (p *Client) InstallModules(
 	ctx context.Context,
 	models []Model,
 	searchDirs string,
 ) ([]ModuleChange, error) {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "module install aborted before start", "err", err)
+
 		return nil, fmt.Errorf("yangpub: install aborted: %w", err)
 	}
 	conn, err := p.connection()
@@ -732,6 +809,7 @@ func (p *publisher) InstallModules(
 				"err",
 				readErr,
 			)
+
 			return changes, readErr
 		}
 		revision := newestRevision(text)
@@ -746,6 +824,7 @@ func (p *publisher) InstallModules(
 					"err",
 					err,
 				)
+
 				return changes, err
 			}
 			changes = append(
@@ -769,6 +848,7 @@ func (p *publisher) InstallModules(
 					"err",
 					err,
 				)
+
 				return changes, err
 			}
 			changes = append(
@@ -782,6 +862,7 @@ func (p *publisher) InstallModules(
 			)
 		}
 	}
+
 	return changes, nil
 }
 
@@ -797,6 +878,7 @@ func newestRevision(text []byte) string {
 			revision = date
 		}
 	}
+
 	return revision
 }
 
@@ -815,6 +897,7 @@ func implementedRevision(conn *C.sr_conn_ctx_t, name string) (string, bool) {
 	if module.revision == nil {
 		return "", true
 	}
+
 	return C.GoString(module.revision), true
 }
 
@@ -826,6 +909,7 @@ func updateModule(conn *C.sr_conn_ctx_t, model Model, cSearch *C.char) error {
 	if rc := C.sr_update_module(conn, cPath, cSearch); srFailed(rc) {
 		return srError("sr_update_module "+model.Path, rc)
 	}
+
 	return nil
 }
 
@@ -851,22 +935,33 @@ func installModule(conn *C.sr_conn_ctx_t, model Model, cSearch *C.char) error {
 	if rc := C.sr_install_module(conn, cPath, cSearch, cFeatures); srFailed(rc) {
 		return srError("sr_install_module "+model.Path, rc)
 	}
+
 	return nil
 }
 
-// ExportJSON reads the subtree at xpath in ds and prints it as JSON.
-func (p *publisher) ExportJSON(
+// ExportJSON reads the subtree at xpath in datastore as JSON.
+//
+// It returns found false when sysrepo has empty data for xpath, and prints
+// all sibling nodes with LYD_PRINT_WITHSIBLINGS when data exists.
+//
+// Example:
+//
+//	Exporting /goodkind-mwan-steering:steering from the running datastore
+//	serializes current gateway configuration for comparison or diagnostics.
+func (p *Client) ExportJSON(
 	ctx context.Context,
-	ds Datastore,
+	datastore Datastore,
 	xpath string,
 ) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "export aborted before start", "err", err)
+
 		return "", false, fmt.Errorf("yangpub: export aborted: %w", err)
 	}
-	srDS, err := datastoreOf(ds)
+	srDS, err := datastoreOf(datastore)
 	if err != nil {
 		p.log.ErrorContext(ctx, "export rejected", "err", err)
+
 		return "", false, err
 	}
 	session, err := p.startSession(ctx, srDS)
@@ -882,12 +977,14 @@ func (p *publisher) ExportJSON(
 	if srFailed(rc) {
 		getErr := srError("sr_get_data "+xpath, rc)
 		p.log.ErrorContext(ctx, "sysrepo get data failed", "path", xpath, "err", getErr)
+
 		return "", false, getErr
 	}
 	if data == nil || data.tree == nil {
 		if data != nil {
 			C.sr_release_data(data)
 		}
+
 		return "", false, nil
 	}
 	defer C.sr_release_data(data)
@@ -899,26 +996,36 @@ func (p *publisher) ExportJSON(
 		C.LYD_JSON,
 		C.LYD_PRINT_WITHSIBLINGS,
 	); lyFailed(lyErr) {
-		return "", false, fmt.Errorf(
-			"%w: %s: libyang code %d",
-			errLibyangPrint,
-			xpath,
-			int(lyErr),
-		)
+		return "", false, fmt.Errorf("%w: %s: libyang code %d", errLibyangPrint, xpath, int(lyErr))
 	}
 	defer C.free(unsafe.Pointer(printed))
+
 	return C.GoString(printed), true, nil
 }
 
-// GetItem reads one value by path in ds.
-func (p *publisher) GetItem(ctx context.Context, ds Datastore, path string) (string, bool, error) {
+// GetItem reads one leaf value by path from datastore.
+//
+// It returns found false when sysrepo reports SR_ERR_NOT_FOUND so callers
+// distinguish missing paths from transport errors.
+//
+// Example:
+//
+//	Reading hash-mode during wanconfig-selftest saves the previous leaf
+//	value before writing and restoring a temporary test value.
+func (p *Client) GetItem(
+	ctx context.Context,
+	datastore Datastore,
+	path string,
+) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "read aborted before start", "err", err)
+
 		return "", false, fmt.Errorf("yangpub: read aborted: %w", err)
 	}
-	srDS, err := datastoreOf(ds)
+	srDS, err := datastoreOf(datastore)
 	if err != nil {
 		p.log.ErrorContext(ctx, "read rejected", "err", err)
+
 		return "", false, err
 	}
 	session, err := p.startSession(ctx, srDS)
@@ -937,6 +1044,7 @@ func (p *publisher) GetItem(ctx context.Context, ds Datastore, path string) (str
 	if srFailed(rc) {
 		getErr := srError("sr_get_item "+path, rc)
 		p.log.ErrorContext(ctx, "sysrepo get failed", "path", path, "err", getErr)
+
 		return "", false, getErr
 	}
 	defer C.sr_free_val(value)
@@ -946,18 +1054,29 @@ func (p *publisher) GetItem(ctx context.Context, ds Datastore, path string) (str
 		return "", false, fmt.Errorf("%w: %s", errSysrepoValToStr, path)
 	}
 	defer C.free(unsafe.Pointer(printed))
+
 	return C.GoString(printed), true, nil
 }
 
-// DeleteItem removes the value at path in ds and applies the change.
-func (p *publisher) DeleteItem(ctx context.Context, ds Datastore, path string) error {
+// DeleteItem removes the value at path in datastore and commits it.
+//
+// It opens a session, calls sr_delete_item, and applies the edit with
+// sr_apply_changes before returning.
+//
+// Example:
+//
+//	Deleting a temporary selftest leaf restores the running datastore after
+//	the selftest finishes when that leaf did not exist beforehand.
+func (p *Client) DeleteItem(ctx context.Context, datastore Datastore, path string) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "delete aborted before start", "err", err)
+
 		return fmt.Errorf("yangpub: delete aborted: %w", err)
 	}
-	srDS, err := datastoreOf(ds)
+	srDS, err := datastoreOf(datastore)
 	if err != nil {
 		p.log.ErrorContext(ctx, "delete rejected", "err", err)
+
 		return err
 	}
 	session, err := p.startSession(ctx, srDS)
@@ -972,23 +1091,33 @@ func (p *publisher) DeleteItem(ctx context.Context, ds Datastore, path string) e
 	if srFailed(rc) {
 		deleteErr := srError("sr_delete_item "+path, rc)
 		p.log.ErrorContext(ctx, "sysrepo delete failed", "path", path, "err", deleteErr)
+
 		return deleteErr
 	}
 	if rc := C.sr_apply_changes(session, C.uint32_t(applyTimeoutMS)); srFailed(rc) {
 		applyErr := srError("sr_apply_changes", rc)
 		p.log.ErrorContext(ctx, "sysrepo apply failed", "err", applyErr)
+
 		return applyErr
 	}
+
 	return nil
 }
 
-// Close releases every registration and the connection. It is idempotent:
-// a second call finds the connection already surrendered and returns nil
-// rather than handing a freed pointer back to sysrepo.
-func (p *publisher) Close() error {
+// Close releases every subscription and disconnects from sysrepo.
+//
+// Close is safe to call more than once. After the first call sets closed
+// to true, subsequent calls return nil without touching the freed handle.
+//
+// Example:
+//
+//	Shutting down mwan-daemon calls Close on the sysrepo client so active
+//	provider subscriptions unsubscribe cleanly before process exit.
+func (p *Client) Close() error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+
 		return nil
 	}
 	p.closed = true
@@ -1011,7 +1140,104 @@ func (p *publisher) Close() error {
 	if rc := C.sr_disconnect(conn); srFailed(rc) {
 		disconnectErr := srError("sr_disconnect", rc)
 		p.log.Error("sysrepo disconnect failed", "err", disconnectErr)
+
 		return disconnectErr
 	}
+
+	return nil
+}
+
+// connection returns the live connection, or an error once Close ran.
+// The caller takes no lock; connection locks and releases mu itself.
+func (p *Client) connection() (*C.sr_conn_ctx_t, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.conn == nil {
+		return nil, ErrClosed
+	}
+
+	return p.conn, nil
+}
+
+// startSession opens a sysrepo session on datastore over the live connection.
+func (p *Client) startSession(
+	ctx context.Context,
+	datastore C.sr_datastore_t,
+) (*C.sr_session_ctx_t, error) {
+	conn, err := p.connection()
+	if err != nil {
+		return nil, err
+	}
+	var session *C.sr_session_ctx_t
+	returnCode := C.sr_session_start(conn, datastore, &session)
+	if srFailed(returnCode) {
+		startErr := srError("sr_session_start", returnCode)
+		p.log.ErrorContext(ctx, "sysrepo session start failed", "err", startErr)
+
+		return nil, startErr
+	}
+
+	return session, nil
+}
+
+// edit is the single write path: open a session on datastore, stage every
+// delete and then every set, and apply once.
+func (p *Client) edit(
+	ctx context.Context,
+	datastore Datastore,
+	deletePaths []string,
+	items []Item,
+) error {
+	if err := ctx.Err(); err != nil {
+		p.log.ErrorContext(ctx, "publish aborted before start", "err", err)
+
+		return fmt.Errorf("yangpub: publish aborted: %w", err)
+	}
+	srDS, err := datastoreOf(datastore)
+	if err != nil {
+		p.log.ErrorContext(ctx, "publish rejected", "err", err)
+
+		return err
+	}
+
+	session, err := p.startSession(ctx, srDS)
+	if err != nil {
+		return err
+	}
+	defer C.sr_session_stop(session)
+
+	for _, path := range deletePaths {
+		cPath := C.CString(path)
+		rc := C.sr_delete_item(session, cPath, C.sr_edit_options_t(0))
+		C.free(unsafe.Pointer(cPath))
+		if srFailed(rc) {
+			deleteErr := srError("sr_delete_item "+path, rc)
+			p.log.ErrorContext(ctx, "sysrepo delete failed", "path", path, "err", deleteErr)
+
+			return deleteErr
+		}
+	}
+
+	for _, item := range items {
+		cPath := C.CString(item.Path)
+		cValue := C.CString(item.Value)
+		rc := C.sr_set_item_str(session, cPath, cValue, nil, C.sr_edit_options_t(0))
+		C.free(unsafe.Pointer(cPath))
+		C.free(unsafe.Pointer(cValue))
+		if srFailed(rc) {
+			setErr := srError("sr_set_item_str "+item.Path, rc)
+			p.log.ErrorContext(ctx, "sysrepo set failed", "path", item.Path, "err", setErr)
+
+			return setErr
+		}
+	}
+
+	if rc := C.sr_apply_changes(session, C.uint32_t(applyTimeoutMS)); srFailed(rc) {
+		applyErr := srError("sr_apply_changes", rc)
+		p.log.ErrorContext(ctx, "sysrepo apply failed", "err", applyErr)
+
+		return applyErr
+	}
+
 	return nil
 }

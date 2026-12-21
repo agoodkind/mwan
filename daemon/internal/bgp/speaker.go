@@ -267,7 +267,7 @@ func (s *Speaker) SweepStale(ctx context.Context) error {
 //
 //	Input:  SIGTERM received by mwan-daemon during service shutdown
 //	Output: watch loop stopped and GoBGP server shut down cleanly.
-func (s *Speaker) Stop() error {
+func (s *Speaker) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -281,7 +281,6 @@ func (s *Speaker) Stop() error {
 	}
 
 	if s.bgpStarted {
-		ctx := context.Background()
 		stopReq := &apipb.StopBgpRequest{}
 		if s.cfg.GracefulRestart.Enabled {
 			stopReq.AllowGracefulRestart = true

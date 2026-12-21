@@ -26,7 +26,7 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 		{Prefix: prefix, Mode: bgp.ExportAlways, NextHop: netip.MustParseAddr("2001:db8:ffff::2")},
 	}
 
-	instance, err := bgpsessions.New(bgpsessions.Config{
+	module, err := bgpsessions.New(bgpsessions.Config{
 		OVSDataplane: true,
 		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
 		Sessions: []bgpsessions.Session{
@@ -37,7 +37,6 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module := instance.(*bgpsessions.Module)
 	store := wanstate.New()
 	store.SetConnections([]interfaceintent.Connection{
 		{ID: "wan-a", Name: "lo", IPv6: new(interfaceintent.IPv6)},

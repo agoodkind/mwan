@@ -77,7 +77,11 @@ func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
 				Weight: 1,
 			},
 			{
-				WANRef:     controller.WANRef{ID: "other", Name: "other", Iface: tunnelRouteOther},
+				WANRef: controller.WANRef{
+					ID:    "other",
+					Name:  "other",
+					Iface: tunnelRouteOther,
+				},
 				TableID:    tunnelRouteOtherTbl,
 				FwMark:     3,
 				FwMarkPrio: 300,

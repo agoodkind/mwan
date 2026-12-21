@@ -39,8 +39,10 @@ var (
 // lone UTF-16 surrogates, duplicate keys, and case-colliding keys return
 // errors.
 //
-// For example, a network.json containing both "mtu" and "MTU" on interface
-// enatt0 fails because encoding/json matches keys case-insensitively.
+// Example:
+//
+//	A network.json containing both "mtu" and "MTU" on interface enatt0
+//	fails because encoding/json matches keys case-insensitively.
 func Canonicalize(data []byte) ([]byte, error) {
 	// The decoder would replace invalid UTF-8 with U+FFFD in string values.
 	if !utf8.Valid(data) {
@@ -259,7 +261,12 @@ func checkMemberName(members []canonicalMember, name string) error {
 				member.name,
 			)
 
-			return fmt.Errorf("object members %q and %q %w", member.name, name, errCaseVariantMember)
+			return fmt.Errorf(
+				"object members %q and %q %w",
+				member.name,
+				name,
+				errCaseVariantMember,
+			)
 		}
 	}
 

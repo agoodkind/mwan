@@ -58,10 +58,10 @@ func modulesForRole(role string) ([]string, error) {
 // probe verdicts. It returns an error wrapping errUnknownRole for unsupported
 // roles.
 //
-// For example, on a gateway with OVS dataplane enabled for the "wan" role:
+// Example:
 //
-//	Linux dataplane  ... -> health -> firewall -> npt -> wan.routes -> steering
-//	OVS dataplane    ... -> health -> ovs -> firewall -> bgp_sessions
+//	Linux dataplane: health, firewall, npt, wan.routes, steering
+//	OVS dataplane:   health, ovs, firewall, bgp_sessions
 func ModulesForOVS(role string) ([]string, error) {
 	names, err := modulesForRole(role)
 	if err != nil {
@@ -85,6 +85,14 @@ func ModulesForOVS(role string) ([]string, error) {
 }
 
 // ModulesForRole returns module identifiers in reconciliation order.
+//
+// Controller calls this helper when building a Linux dataplane role so each
+// module initializes and reconciles after its dependencies.
+//
+// Example:
+//
+//	Input:  role "wan" during gateway startup
+//	Output: ordered slice starting with "links" and ending with "steering"
 func ModulesForRole(role string) ([]string, error) {
 	return modulesForRole(role)
 }
@@ -98,6 +106,14 @@ func (cfg Config) moduleNames() ([]string, error) {
 }
 
 // KnownRoles returns each registered ifmgr role.
+//
+// It iterates roleModules to list every role name accepted during daemon
+// startup validation without hardcoding role names at call sites.
+//
+// Example:
+//
+//	Input:  startup check on an edge router configuration
+//	Output: slice containing all registered role names such as "gateway"
 func KnownRoles() []string {
 	out := make([]string, 0, len(roleModules))
 	for k := range roleModules {

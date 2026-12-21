@@ -163,6 +163,7 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 
 	if link.Flags&net.FlagUp == 0 {
 		log.DebugContext(ctx, "bgp_sessions: session interface down", "iface", cfg.Iface)
+
 		return "", nil
 	}
 
@@ -280,6 +281,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 	routes, err := netif.ListProtocolRoutes(ctx, log, familyV6, unix.RT_TABLE_MAIN, unix.RTPROT_BGP)
 	if err != nil {
 		log.WarnContext(ctx, "bgp_sessions: BGP route read failed", "err", err)
+
 		return fmt.Errorf("read main-table BGP routes: %w", err)
 	}
 

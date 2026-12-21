@@ -31,20 +31,36 @@ type YangModule struct {
 // revisioned filename layout shipped inside Debian packages, combining
 // Name, "@", Revision, and ".yang".
 //
-// For example, ietf-restconf revision 2017-01-26 maps to filename
-// ietf-restconf@2017-01-26.yang under /opt/mwan-wanconfig.
+// Example:
+//
+//	Module ietf-restconf at revision 2017-01-26 maps to filename
+//	ietf-restconf@2017-01-26.yang under /opt/mwan-wanconfig.
 func (m YangModule) File() string {
 	return m.Name + yangRevisionSeparator + m.Revision + yangFileSuffix
 }
 
-// Path uses the stack installation directory because mwan does not embed
-// package schemas.
+// Path returns the full filesystem path for a package YANG module.
+//
+// Installation checks join Dir with the revisioned filename from File so
+// callers locate the exact file installed by the Debian package.
+//
+// Example:
+//
+//	Module ietf-restconf at revision 2017-01-26 resolves to
+//	/opt/mwan-wanconfig/share/yang/modules/rousette/ietf-restconf@2017-01-26.yang.
 func (m YangModule) Path() string {
 	return m.Dir + "/" + m.File()
 }
 
-// RousetteYangModules excludes iana-if-type because mwan already embeds it.
-// Installation enables no features for these modules.
+// RousetteYangModules returns the package YANG modules required by rousette.
+//
+// The list excludes iana-if-type because mwan embeds that module.
+// Installation enables zero optional features for these modules.
+//
+// Example:
+//
+//	The stack installer installs ietf-restconf and ietf-yang-patch from
+//	RousetteYangDir before starting the rousette RESTCONF server.
 func RousetteYangModules() []YangModule {
 	return []YangModule{
 		{Dir: RousetteYangDir, Name: "ietf-restconf", Revision: "2017-01-26", Features: []string{}},

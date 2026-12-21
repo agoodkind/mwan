@@ -29,7 +29,9 @@ var (
 	errCheckIntervalUnique  = errors.New(
 		"recurring checks require positive intervals and unique IDs",
 	)
-	errRecurringPathsReq   = errors.New("recurring observations require identity and probe executable paths")
+	errRecurringPathsReq = errors.New(
+		"recurring observations require identity and probe executable paths",
+	)
 	errRecurringPathsAbs   = errors.New("recurring identity and executable paths must be absolute")
 	errRecurringPathMiss   = errors.New("recurring identity or executable is unavailable")
 	errProbeNotExec        = errors.New("recurring probe binary is not executable")
@@ -69,8 +71,15 @@ type Summary struct {
 	Checks     map[string]CheckCounts `json:"checks"`
 }
 
-// LoadContinuousSettings rejects unknown fields and implicit runtime
-// identities.
+// LoadContinuousSettings reads and validates recurring observation settings.
+//
+// It requires an absolute path to a regular JSON file, rejects unknown
+// fields and trailing tokens, and calls Validate before returning.
+//
+// Example:
+//
+//	Loading /etc/mwan/observations.json returns parsed check schedules or
+//	fails immediately when a field name contains a typo.
 func LoadContinuousSettings(path string) (ContinuousSettings, error) {
 	var settings ContinuousSettings
 	if !filepath.IsAbs(path) {
@@ -108,6 +117,15 @@ func LoadContinuousSettings(path string) (ContinuousSettings, error) {
 
 // Validate requires distinct checks, bounded schedules, and explicit
 // executable identities.
+//
+// Settings loading calls Validate before starting recurring observations so
+// duplicate identifiers, quoted identifiers, and non-positive intervals fail
+// before any schedule runs.
+//
+// Example:
+//
+//	A check named wan-http with a 30-second interval passes validation,
+//	while a second check with the same identifier fails validation.
 func (settings ContinuousSettings) Validate() error {
 	if len(settings.Checks) == 0 {
 		return errRecurringChecksEmpty
@@ -171,15 +189,16 @@ type checkCompletion struct {
 	err    error
 }
 
-// RunContinuous executes scheduled checks concurrently, forwards each verdict
-// to consume and notifier, and waits for all workers to exit before returning.
+// RunContinuous executes scheduled checks concurrently until canceled.
 //
-// The daemon runtime calls RunContinuous with validated settings, an alert
-// notifier, a logger, and a state store consumer. If consume returns an error
-// or a worker panics, RunContinuous cancels remaining workers and joins them.
+// Each completed verdict passes to consume and notifier. When consume
+// returns an error or a worker panics, RunContinuous cancels remaining
+// workers and waits for them to exit before returning.
 //
-// For example, when an HTTP check against example.test fails twice in a row,
-// RunContinuous emits an observation_failed alert and increments Failures.
+// Example:
+//
+//	When an HTTP check against example.test fails twice in a row,
+//	RunContinuous sends an observation_failed alert and increments Failures.
 func RunContinuous(
 	ctx context.Context,
 	settings ContinuousSettings,
@@ -367,12 +386,14 @@ func consumeCopiedCheck(
 	spec, err := contract.CloneCheck(completed.spec)
 	if err != nil {
 		log.Error("recurring check could not be copied", "check_id", completed.spec.ID, "err", err)
+
 		return fmt.Errorf("copy recurring check: %w", err)
 	}
 
 	result, err := contract.CloneResult(completed.result)
 	if err != nil {
 		log.Error("recurring result could not be copied", "check_id", completed.spec.ID, "err", err)
+
 		return fmt.Errorf("copy recurring result: %w", err)
 	}
 
@@ -397,6 +418,7 @@ func runScheduledCheck(
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+
 			return
 		case <-timer.C:
 		}
@@ -431,6 +453,7 @@ func resetFreshnessTimer(
 
 	if duration == 0 {
 		timer.Stop()
+
 		return
 	}
 
@@ -464,6 +487,7 @@ func recordContinuousVerdict(
 	previous := states[result.CheckID]
 	if previous == verdict {
 		summary.Checks[result.CheckID] = counts
+
 		return
 	}
 

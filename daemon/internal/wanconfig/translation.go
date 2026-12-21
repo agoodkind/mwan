@@ -14,8 +14,10 @@ import (
 // ietf-nat instance keys remain independent of member order and routing
 // table numbers.
 //
-// For example, member "att" for family "ipv6" maps to the same ietf-nat
-// instance ID regardless of where "att" appears in network.json.
+// Example:
+//
+//	Member "att" for family "ipv6" maps to the same ietf-nat instance ID
+//	regardless of where "att" appears in network.json.
 func TranslationInstanceID(member string, family string) uint32 {
 	hasher := fnv.New32a()
 	_, _ = hasher.Write([]byte(member + "\x00" + family))

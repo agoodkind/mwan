@@ -83,10 +83,7 @@ func TestReconfigureValidatesHostBaselineRuleset(t *testing.T) {
 
 	disabled := reloaded
 	disabled.Enabled = false
-	if err := module.Reconfigure(
-		t.Context(),
-		disabled,
-	); !errors.Is(
+	if err := module.Reconfigure(t.Context(), disabled); !errors.Is(
 		err,
 		controller.ErrModuleDisabled,
 	) {

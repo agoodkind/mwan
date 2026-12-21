@@ -402,11 +402,13 @@ func TestValidateConfigJSONAlwaysReturnsTheMessage(t *testing.T) {
 				err := loaded.ValidateConfigJSON([]byte(rejectedDocument))
 				if err == nil {
 					failures <- "a document with an undefined leaf was accepted"
+
 					return
 				}
 
 				if !strings.Contains(err.Error(), "no-such-leaf") {
 					failures <- "rejection lost its message: " + err.Error()
+
 					return
 				}
 			}

@@ -18,8 +18,10 @@ import (
 // libyang and writes udev .link and systemd-networkd unit files into
 // networkd.DefaultUnitDir.
 //
-// For example, during early boot systemd runs mwan-daemon link-setup before
-// systemd-networkd starts so 20-enatt0.network exists on disk.
+// Example:
+//
+//	During early boot systemd runs mwan-daemon link-setup before
+//	systemd-networkd starts so 20-enatt0.network exists on disk.
 func NewCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "link-setup",

@@ -36,12 +36,15 @@ type Module struct {
 // Modules returns the embedded YANG module list in sysrepo install order.
 //
 // Installers iterate through Modules so base type definitions and registries
-// load before the modules that augment them. The NAT module enables its
+// load before the modules that augment them. Module ietf-nat enables its
 // nat-type features for enum validation, and base registry modules disable
 // revision updates.
 //
-// For example, ietf-interfaces@2018-02-20.yang installs before
-// goodkind-mwan-steering.yang because the steering module augments it.
+// Example:
+//
+//	Installer loads ietf-interfaces@2018-02-20.yang before
+//	goodkind-mwan-steering.yang so the steering augmentation finds its
+//	target interface nodes.
 func Modules() []Module {
 	return []Module{
 		{File: "ietf-yang-types@2025-12-22.yang", Features: nil, Update: false},
@@ -59,7 +62,16 @@ func Modules() []Module {
 	}
 }
 
-// Read returns an error when an embedded module file is absent.
+// Read returns the raw bytes of an embedded YANG module file.
+//
+// Schema installers and tests call Read with a filename from Modules. Read
+// logs a warning and returns an error when the embedded filesystem omits
+// the requested file.
+//
+// Example:
+//
+//	Installer calls Read with "goodkind-mwan-steering.yang" to copy the
+//	steering module into /usr/local/share/wanconfig/yang.
 func Read(file string) ([]byte, error) {
 	content, err := files.ReadFile(file)
 	if err != nil {

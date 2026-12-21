@@ -49,8 +49,10 @@ type linkDescription struct {
 // networkd still manages an interface. It returns an error if the D-Bus call
 // fails or if networkd reports no administrative state.
 //
-// For example, release verification queries wan0 and confirms networkd
-// reports unmanaged or absent rather than configured.
+// Example:
+//
+//	Release verification queries wan0 and confirms networkd reports
+//	unmanaged or absent rather than configured.
 func AdministrativeState(ctx context.Context, name string) (string, error) {
 	link, err := describeLink(ctx, name)
 	if err != nil {
@@ -61,6 +63,16 @@ func AdministrativeState(ctx context.Context, name string) (string, error) {
 }
 
 // Addresses observes acquisition sources without activating networkd.
+//
+// Ownership and reconciliation checks call Addresses to read the current
+// address prefixes and config sources reported over D-Bus for name. It logs
+// a warning and returns an error when the D-Bus query fails or reports an
+// invalid address or prefix.
+//
+// Example:
+//
+//	A release check queries enatt0 and verifies whether systemd-networkd
+//	still reports an active DHCPv6 address on that link.
 func Addresses(ctx context.Context, name string) ([]Address, error) {
 	result, failure := observeAddresses(ctx, name)
 	if failure != nil {
@@ -90,11 +102,29 @@ func observeAddresses(ctx context.Context, name string) ([]Address, error) {
 		if !valid || (address.Family != 2 && address.Family != 10) ||
 			(address.Family == 2 && !addr.Is4()) ||
 			(address.Family == 10 && !addr.Is6()) {
+			slog.WarnContext(
+				ctx,
+				"networkd link has invalid address",
+				"interface",
+				name,
+				"err",
+				errInvalidAddress,
+			)
+
 			return nil, fmt.Errorf("%w: %s", errInvalidAddress, name)
 		}
 
 		prefix := netip.PrefixFrom(addr, address.PrefixLength)
 		if !prefix.IsValid() {
+			slog.WarnContext(
+				ctx,
+				"networkd link has invalid address prefix",
+				"interface",
+				name,
+				"err",
+				errInvalidAddressPrefix,
+			)
+
 			return nil, fmt.Errorf("%w: %s", errInvalidAddressPrefix, name)
 		}
 
@@ -132,6 +162,8 @@ func describeLinkNoLog(ctx context.Context, name string) (linkDescription, error
 	var result linkDescription
 	bus, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
 	if err != nil {
+		slog.WarnContext(ctx, "networkd bus connect failed", "interface", name, "err", err)
+
 		return result, fmt.Errorf("connect to networkd bus: %w", err)
 	}
 	defer bus.Close()
@@ -147,6 +179,8 @@ func describeLinkNoLog(ctx context.Context, name string) (linkDescription, error
 		&index,
 		&path,
 	); err != nil {
+		slog.WarnContext(ctx, "networkd link lookup failed", "interface", name, "err", err)
+
 		return result, fmt.Errorf("find networkd link %s: %w", name, err)
 	}
 
@@ -158,14 +192,27 @@ func describeLinkNoLog(ctx context.Context, name string) (linkDescription, error
 	).Store(
 		&data,
 	); err != nil {
+		slog.WarnContext(ctx, "networkd link describe call failed", "interface", name, "err", err)
+
 		return result, fmt.Errorf("describe networkd link %s: %w", name, err)
 	}
 
 	if err := json.Unmarshal([]byte(data), &result); err != nil {
+		slog.WarnContext(ctx, "networkd link decode failed", "interface", name, "err", err)
+
 		return result, fmt.Errorf("decode networkd link %s: %w", name, err)
 	}
 
 	if result.AdministrativeState == "" {
+		slog.WarnContext(
+			ctx,
+			"networkd link missing administrative state",
+			"interface",
+			name,
+			"err",
+			errNoAdminState,
+		)
+
 		return result, fmt.Errorf("%w: %s", errNoAdminState, name)
 	}
 

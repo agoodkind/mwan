@@ -43,15 +43,21 @@ type ingressCapture struct {
 const captureReadBufferBytes = 65536
 
 var (
-	errCaptureBridgeMissing    = errors.New("provider capture bridge is unavailable")
-	errCaptureNotBridge        = errors.New("provider capture interface is not a bridge")
-	errCapturePortNotAttached  = errors.New("provider capture port is not attached to the configured bridge")
-	errCaptureMACInvalid       = errors.New("provider capture destination MAC is invalid")
-	errCaptureFDBMissing       = errors.New("provider capture forwarding database is unavailable")
-	errCaptureMACMismatch      = errors.New("provider capture MAC does not match the current bridge forwarding database")
-	errCaptureIfaceMissing     = errors.New("provider capture kernel interface is unavailable")
-	errCaptureSocketOpen       = errors.New("provider capture socket cannot be opened")
-	errCapturePromiscuous      = errors.New("provider capture cannot observe forwarded bridge traffic")
+	errCaptureBridgeMissing   = errors.New("provider capture bridge is unavailable")
+	errCaptureNotBridge       = errors.New("provider capture interface is not a bridge")
+	errCapturePortNotAttached = errors.New(
+		"provider capture port is not attached to the configured bridge",
+	)
+	errCaptureMACInvalid  = errors.New("provider capture destination MAC is invalid")
+	errCaptureFDBMissing  = errors.New("provider capture forwarding database is unavailable")
+	errCaptureMACMismatch = errors.New(
+		"provider capture MAC does not match the current bridge forwarding database",
+	)
+	errCaptureIfaceMissing = errors.New("provider capture kernel interface is unavailable")
+	errCaptureSocketOpen   = errors.New("provider capture socket cannot be opened")
+	errCapturePromiscuous  = errors.New(
+		"provider capture cannot observe forwarded bridge traffic",
+	)
 	errCaptureDeadlineMissing  = errors.New("provider capture deadline is unavailable")
 	errCaptureDeadlineFailed   = errors.New("provider capture deadline cannot be set")
 	errCaptureRawUnavailable   = errors.New("provider capture raw socket is unavailable")
@@ -73,12 +79,12 @@ func (executor *Executor) openIngressCapture(
 	limit int,
 	notify chan<- struct{},
 ) (*ingressCapture, error) {
-	bridge, port, mac, err := verifyCaptureBridgePort(provider)
+	target, err := verifyCaptureBridgePort(provider)
 	if err != nil {
 		return nil, err
 	}
 
-	connection, raw, device, err := openCaptureSocket(ctx, bridge.Attrs().Index)
+	connection, raw, device, err := openCaptureSocket(ctx, target.bridgeIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -89,8 +95,8 @@ func (executor *Executor) openIngressCapture(
 		ready: CaptureReady{
 			ConnectionID:    provider.ConnectionID,
 			Interface:       device.Name,
-			PortInterface:   port.Attrs().Name,
-			DestinationMAC:  mac.String(),
+			PortInterface:   target.portName,
+			DestinationMAC:  target.mac.String(),
 			At:              executor.config.Clock.Now().UTC(),
 			FinishedAt:      time.Time{},
 			Statistics:      nil,
@@ -125,31 +131,37 @@ func (executor *Executor) openIngressCapture(
 	return capture, nil
 }
 
+type captureBridgePort struct {
+	bridgeIndex int
+	portName    string
+	mac         net.HardwareAddr
+}
+
 func verifyCaptureBridgePort(
 	provider ProviderIngress,
-) (netlink.Link, netlink.Link, net.HardwareAddr, error) {
+) (captureBridgePort, error) {
 	bridge, err := netlink.LinkByName(provider.Bridge)
 	if err != nil {
-		return nil, nil, nil, errCaptureBridgeMissing
+		return captureBridgePort{}, errCaptureBridgeMissing
 	}
 
 	if bridge.Type() != "bridge" {
-		return nil, nil, nil, errCaptureNotBridge
+		return captureBridgePort{}, errCaptureNotBridge
 	}
 
 	port, err := netlink.LinkByName(provider.PortInterface)
 	if err != nil || port.Attrs().MasterIndex != bridge.Attrs().Index {
-		return nil, nil, nil, errCapturePortNotAttached
+		return captureBridgePort{}, errCapturePortNotAttached
 	}
 
 	mac, err := net.ParseMAC(provider.DestinationMAC)
 	if err != nil {
-		return nil, nil, nil, errCaptureMACInvalid
+		return captureBridgePort{}, errCaptureMACInvalid
 	}
 
 	entries, err := netlink.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
 	if err != nil {
-		return nil, nil, nil, errCaptureFDBMissing
+		return captureBridgePort{}, errCaptureFDBMissing
 	}
 
 	matched := false
@@ -162,10 +174,14 @@ func verifyCaptureBridgePort(
 	}
 
 	if !matched {
-		return nil, nil, nil, errCaptureMACMismatch
+		return captureBridgePort{}, errCaptureMACMismatch
 	}
 
-	return bridge, port, mac, nil
+	return captureBridgePort{
+		bridgeIndex: bridge.Attrs().Index,
+		portName:    port.Attrs().Name,
+		mac:         mac,
+	}, nil
 }
 
 func openCaptureSocket(
@@ -284,6 +300,7 @@ func (capture *ingressCapture) receive(buffer, control []byte) (int, time.Time, 
 	var receiveErr error
 	err := capture.raw.Read(func(fd uintptr) bool {
 		count, controlCount, flags, _, receiveErr = unix.Recvmsg(int(fd), buffer, control, 0)
+
 		return !errors.Is(receiveErr, unix.EAGAIN) && !errors.Is(receiveErr, unix.EINTR)
 	})
 	if err != nil {

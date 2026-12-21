@@ -230,11 +230,15 @@ func verifyNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) e
 
 func checkNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) error {
 	if err := ctx.Err(); err != nil {
+		slog.WarnContext(ctx, "npt: edge translation inspection cancelled", "err", err)
+
 		return fmt.Errorf("inspect NPT edge translation: %w", err)
 	}
 
 	conn, err := nftables.New()
 	if err != nil {
+		slog.WarnContext(ctx, "npt: open nftables inspection failed", "err", err)
+
 		return fmt.Errorf("open NPT edge translation inspection: %w", err)
 	}
 
@@ -247,6 +251,8 @@ func checkNFTEdgeUnused(ctx context.Context, record controller.NPTEdgeRecord) er
 		}
 
 		if err != nil {
+			slog.WarnContext(ctx, "npt: inspect managed chain failed", "chain", name, "err", err)
+
 			return fmt.Errorf("inspect managed NPT chain %s: %w", name, err)
 		}
 

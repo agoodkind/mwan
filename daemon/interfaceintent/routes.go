@@ -3,6 +3,7 @@ package interfaceintent
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 )
 
@@ -25,8 +26,10 @@ var (
 // non-canonical prefixes, tables other than 254, duplicate destinations, and
 // gateways with a mismatched family, zone, unspecified, or multicast value.
 //
-// For example, a static IPv4 route to 198.51.100.0/24 via 192.0.2.1 in table
-// 254 passes, while a route targeting table 100 is rejected.
+// Example:
+//
+//	Static IPv4 route to 198.51.100.0/24 via 192.0.2.1 in table 254
+//	passes validation. A route targeting table 100 fails validation.
 func ValidateConfiguredRoutes(family string, routes []RouteIntent, defaultGateway bool) error {
 	seen := make(map[netip.Prefix]bool)
 
@@ -35,19 +38,38 @@ func ValidateConfiguredRoutes(family string, routes []RouteIntent, defaultGatewa
 		if !destination.IsValid() || destination != destination.Masked() ||
 			destination.Addr().Is4In6() ||
 			destination.Addr().Is4() != (family == "ipv4") {
-			return fmt.Errorf(
-				"%s %w: %q",
+			slog.Warn(
+				"interfaceintent: invalid route destination",
+				"family",
 				family,
-				errRouteDestNotCanonical,
+				"destination",
 				destination,
 			)
+
+			return fmt.Errorf("%s %w: %q", family, errRouteDestNotCanonical, destination)
 		}
 
 		if route.TableID != mainRouteTableID {
+			slog.Warn(
+				"interfaceintent: invalid route table id",
+				"family",
+				family,
+				"table_id",
+				route.TableID,
+			)
+
 			return fmt.Errorf("%s %w", family, errRouteTableNotMain)
 		}
 
 		if seen[destination] || destination.Bits() == 0 && defaultGateway {
+			slog.Warn(
+				"interfaceintent: duplicate route destination",
+				"family",
+				family,
+				"destination",
+				destination,
+			)
+
 			return fmt.Errorf(
 				"%s route destination %s %w",
 				family,
@@ -64,6 +86,16 @@ func ValidateConfiguredRoutes(family string, routes []RouteIntent, defaultGatewa
 				gateway.IsUnspecified() ||
 				gateway.IsMulticast() ||
 				gateway.Zone() != "") {
+			slog.Warn(
+				"interfaceintent: invalid route gateway",
+				"family",
+				family,
+				"destination",
+				destination,
+				"gateway",
+				gateway,
+			)
+
 			return fmt.Errorf(
 				"%s %w: %s -> %q",
 				family,

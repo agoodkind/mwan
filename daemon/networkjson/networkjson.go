@@ -519,7 +519,10 @@ func newWANNetworkConfig(doc *document) *Config {
 		HashMode:           group.HashMode,
 		ReservedTables:     group.ReservedTables,
 		ProbeTimeoutMillis: 0,
-		WAN:                make(map[string]config.DaemonWANEntry, len(doc.Interfaces.Interface)),
+		WAN: make(
+			map[string]config.DaemonWANEntry,
+			len(doc.Interfaces.Interface),
+		),
 		Health: make(
 			map[string]config.DaemonHealthWANSection,
 			len(doc.Interfaces.Interface),
@@ -648,6 +651,18 @@ func checkProviderSet(loaded *Config) error {
 		for _, name := range names {
 			value := slot.value(loaded.WAN[name])
 			if taken, seen := owner[value]; seen {
+				slog.Warn(
+					"networkjson: duplicate provider routing slot",
+					"provider",
+					name,
+					"leaf",
+					slot.leaf,
+					"value",
+					value,
+					"owner",
+					taken,
+				)
+
 				return fmt.Errorf(
 					"wan %s: %s %d %w %s",
 					name,
@@ -662,12 +677,63 @@ func checkProviderSet(loaded *Config) error {
 		}
 	}
 
-	// fw-mark-prio and from-prio both select an ip rule by the same numeric
-	// priority, and the routing module already treats them as one slot space,
-	// so they are checked against one shared set rather than two independent
-	// ones. That set catches a collision across providers and a collision
-	// between a single provider's own two leaves, whichever leaf is checked
-	// second.
+	if err := checkPrioritySlots(loaded, names); err != nil {
+		return err
+	}
+
+	if err := checkMappedExternals(loaded, names); err != nil {
+		return err
+	}
+
+	if err := checkBGPSessionSet(loaded, names); err != nil {
+		return err
+	}
+
+	for _, name := range names {
+		entry := loaded.WAN[name]
+		if owner, isReserved := reserved[entry.TableID]; isReserved {
+			slog.Warn(
+				"networkjson: provider table id is reserved",
+				"provider",
+				name,
+				"table_id",
+				entry.TableID,
+				"owner",
+				owner,
+			)
+
+			return fmt.Errorf("wan %s: %w: %d (%s)", name, errTableIDReserved, entry.TableID, owner)
+		}
+
+		// The schema already ranges weight at 1..max, so libyang rejects a zero
+		// before build ever runs, and no test through Load can reach this branch
+		// today. It stays as a decode-boundary guard: checkProviderSet is the
+		// one place that reasons about the whole provider set, and a schema
+		// revision that drops or loosens the range must not silently let a
+		// zero-weight provider through it.
+		if entry.Weight < 1 {
+			slog.Warn(
+				"networkjson: provider weight below minimum",
+				"provider",
+				name,
+				"weight",
+				entry.Weight,
+			)
+
+			return fmt.Errorf("wan %s: %w: got %d", name, errWeightTooSmall, entry.Weight)
+		}
+	}
+
+	return nil
+}
+
+// fw-mark-prio and from-prio both select an ip rule by the same numeric
+// priority, and the routing module already treats them as one slot space,
+// so they are checked against one shared set rather than two independent
+// ones. That set catches a collision across providers and a collision
+// between a single provider's own two leaves, whichever leaf is checked
+// second.
+func checkPrioritySlots(loaded *Config, names []string) error {
 	type priorityOwner struct {
 		provider string
 		leaf     string
@@ -691,6 +757,20 @@ func checkProviderSet(loaded *Config) error {
 		for _, priorityLeaf := range priorityLeaves {
 			value := priorityLeaf.value(entry)
 			if taken, seen := priorityOwners[value]; seen {
+				slog.Warn(
+					"networkjson: duplicate provider priority slot",
+					"provider",
+					name,
+					"leaf",
+					priorityLeaf.leaf,
+					"value",
+					value,
+					"owner",
+					taken.provider,
+					"owner_leaf",
+					taken.leaf,
+				)
+
 				return fmt.Errorf(
 					"wan %s: %s %d %w %s's %s",
 					name,
@@ -703,37 +783,6 @@ func checkProviderSet(loaded *Config) error {
 			}
 
 			priorityOwners[value] = priorityOwner{provider: name, leaf: priorityLeaf.leaf}
-		}
-	}
-
-	if err := checkMappedExternals(loaded, names); err != nil {
-		return err
-	}
-
-	if err := checkBGPSessionSet(loaded, names); err != nil {
-		return err
-	}
-
-	for _, name := range names {
-		entry := loaded.WAN[name]
-		if owner, isReserved := reserved[entry.TableID]; isReserved {
-			return fmt.Errorf(
-				"wan %s: %w: %d (%s)",
-				name,
-				errTableIDReserved,
-				entry.TableID,
-				owner,
-			)
-		}
-
-		// The schema already ranges weight at 1..max, so libyang rejects a zero
-		// before build ever runs, and no test through Load can reach this branch
-		// today. It stays as a decode-boundary guard: checkProviderSet is the
-		// one place that reasons about the whole provider set, and a schema
-		// revision that drops or loosens the range must not silently let a
-		// zero-weight provider through it.
-		if entry.Weight < 1 {
-			return fmt.Errorf("wan %s: %w: got %d", name, errWeightTooSmall, entry.Weight)
 		}
 	}
 
@@ -825,9 +874,13 @@ func parseAddress(label string, leaf string, raw string) (netip.Addr, error) {
 	return parsed, nil
 }
 
-func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealthWANSection, error) {
+func buildProvider(
+	entry ifaceEntry,
+) (config.DaemonWANEntry, *config.DaemonHealthWANSection, error) {
 	provider := entry.WAN
 	if provider.Name == "" {
+		slog.Warn("networkjson: provider missing name", "interface", entry.Name)
+
 		return config.DaemonWANEntry{}, nil, fmt.Errorf(
 			"interface %q: %w",
 			entry.Name,
@@ -837,28 +890,8 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 
 	label := "wan " + provider.Name
 
-	numbers := []struct {
-		leaf  string
-		value *int
-	}{
-		{leaf: "table-id", value: provider.TableID},
-		{leaf: "fw-mark", value: provider.FwMark},
-		{leaf: "fw-mark-prio", value: provider.FwMarkPrio},
-		{leaf: "from-prio", value: provider.FromPrio},
-	}
-	for _, number := range numbers {
-		if number.value == nil {
-			return config.DaemonWANEntry{}, nil, fmt.Errorf(
-				"%s: %s %w",
-				label,
-				number.leaf,
-				errProviderFieldReq,
-			)
-		}
-	}
-
-	if provider.V4Source != "" {
-		return config.DaemonWANEntry{}, nil, fmt.Errorf("%s: %w", label, errV4SourceDerived)
+	if err := validateProviderFields(label, provider); err != nil {
+		return config.DaemonWANEntry{}, nil, err
 	}
 
 	tier, weight, err := buildSteering(label, entry.Steering)
@@ -917,6 +950,39 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 	return routing, probe, nil
 }
 
+func validateProviderFields(label string, provider *wan) error {
+	numbers := []struct {
+		leaf  string
+		value *int
+	}{
+		{leaf: "table-id", value: provider.TableID},
+		{leaf: "fw-mark", value: provider.FwMark},
+		{leaf: "fw-mark-prio", value: provider.FwMarkPrio},
+		{leaf: "from-prio", value: provider.FromPrio},
+	}
+	for _, number := range numbers {
+		if number.value == nil {
+			slog.Warn(
+				"networkjson: provider missing required field",
+				"wan",
+				label,
+				"leaf",
+				number.leaf,
+			)
+
+			return fmt.Errorf("%s: %s %w", label, number.leaf, errProviderFieldReq)
+		}
+	}
+
+	if provider.V4Source != "" {
+		slog.Warn("networkjson: provider sets derived v4-source", "wan", label)
+
+		return fmt.Errorf("%s: %w", label, errV4SourceDerived)
+	}
+
+	return nil
+}
+
 // buildSteering reads one provider's tier and weight. The schema cannot require
 // the container, because an interface carrying no provider must be free of it,
 // and the schema's weight default fills only the served tree rather than the
@@ -925,19 +991,27 @@ func buildProvider(entry ifaceEntry) (config.DaemonWANEntry, *config.DaemonHealt
 // be given a share of its tier.
 func buildSteering(label string, member *steering) (uint8, int, error) {
 	if member == nil {
+		slog.Warn("networkjson: missing steering container", "wan", label)
+
 		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringRequired)
 	}
 
 	if member.Tier == nil {
+		slog.Warn("networkjson: missing steering tier", "wan", label)
+
 		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringTierReq)
 	}
 
 	if member.Weight == nil {
+		slog.Warn("networkjson: missing steering weight", "wan", label)
+
 		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringWeightReq)
 	}
 
 	tier := *member.Tier
 	if tier < 0 || tier > int(^uint8(0)) {
+		slog.Warn("networkjson: steering tier out of range", "wan", label, "tier", tier)
+
 		return 0, 0, fmt.Errorf("%s: %w: %d", label, errSteeringTierRange, tier)
 	}
 
@@ -954,6 +1028,8 @@ func buildSteering(label string, member *steering) (uint8, int, error) {
 // here would make the served tree disagree with the file.
 func buildHealth(label string, probe *health) (*config.DaemonHealthWANSection, error) {
 	if probe.Enabled == nil {
+		slog.Warn("networkjson: health probe missing enabled flag", "wan", label)
+
 		return nil, fmt.Errorf("%s: %w", label, errHealthEnabledReq)
 	}
 
@@ -990,6 +1066,14 @@ func buildHealth(label string, probe *health) (*config.DaemonHealthWANSection, e
 	}
 	for _, count := range counts {
 		if count.value == nil {
+			slog.Warn(
+				"networkjson: health probe missing required count",
+				"wan",
+				label,
+				"leaf",
+				count.leaf,
+			)
+
 			return nil, fmt.Errorf("%s: %w: %s", label, errHealthCountReq, count.leaf)
 		}
 	}

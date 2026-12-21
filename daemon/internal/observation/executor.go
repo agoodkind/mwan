@@ -27,24 +27,30 @@ const sshBannerBufferSize = 256
 
 var (
 	errProbeObserverMustBeLocal = errors.New("probe observer must be local")
-	errCheckIdentityRequired    = errors.New("check ID, target and observer machine ID are required")
-	errCheckTimeoutsInvalid     = errors.New("positive timeout and maximum age are required")
-	errCheckFamilyInvalid       = errors.New("IPv4 or IPv6 family is required")
-	errCheckSourceFamily        = errors.New("source address does not match check family")
-	errUnsupportedDimension     = errors.New("unsupported observation dimension")
-	errDNSServerFamily          = errors.New("DNS server address and port must match check family")
-	errDNSExpectedRequired      = errors.New("expected DNS addresses are required")
-	errPingTargetFamily         = errors.New("ping target must match check family")
-	errSSHTargetInvalid         = errors.New("invalid SSH target address and port")
-	errSSHVersionPrefix         = errors.New("expected SSH server version must begin with SSH-2.0-")
-	errCloudflarePoolRequired   = errors.New("cloudflare pool ID and expected origins are required")
-	errUnsupportedOperation     = errors.New("unsupported observation operation")
-	errPublicIPPolicyRequired   = errors.New("public address expectation policy is required")
-	errPublicIPConnectionReq    = errors.New("current assignment public address policy requires a connection")
-	errHTTPTargetInvalid        = errors.New("HTTP target must be an HTTP or HTTPS URL without credentials")
-	errHTTPMethodInvalid        = errors.New("HTTP method must be GET or HEAD")
-	errHTTPStatusRequired       = errors.New("positive HTTP status expectations are required")
-	errHTTPStatusInvalid        = errors.New("invalid expected HTTP status")
+	errCheckIdentityRequired    = errors.New(
+		"check ID, target and observer machine ID are required",
+	)
+	errCheckTimeoutsInvalid   = errors.New("positive timeout and maximum age are required")
+	errCheckFamilyInvalid     = errors.New("IPv4 or IPv6 family is required")
+	errCheckSourceFamily      = errors.New("source address does not match check family")
+	errUnsupportedDimension   = errors.New("unsupported observation dimension")
+	errDNSServerFamily        = errors.New("DNS server address and port must match check family")
+	errDNSExpectedRequired    = errors.New("expected DNS addresses are required")
+	errPingTargetFamily       = errors.New("ping target must match check family")
+	errSSHTargetInvalid       = errors.New("invalid SSH target address and port")
+	errSSHVersionPrefix       = errors.New("expected SSH server version must begin with SSH-2.0-")
+	errCloudflarePoolRequired = errors.New("cloudflare pool ID and expected origins are required")
+	errUnsupportedOperation   = errors.New("unsupported observation operation")
+	errPublicIPPolicyRequired = errors.New("public address expectation policy is required")
+	errPublicIPConnectionReq  = errors.New(
+		"current assignment public address policy requires a connection",
+	)
+	errHTTPTargetInvalid = errors.New(
+		"HTTP target must be an HTTP or HTTPS URL without credentials",
+	)
+	errHTTPMethodInvalid  = errors.New("HTTP method must be GET or HEAD")
+	errHTTPStatusRequired = errors.New("positive HTTP status expectations are required")
+	errHTTPStatusInvalid  = errors.New("invalid expected HTTP status")
 )
 
 // PublicAssignment projects a provider assignment and its lifetime.
@@ -66,7 +72,7 @@ type PathIdentity struct {
 	Assignments  []PublicAssignment `json:"assignments,omitempty"`
 }
 
-// RuntimeConfig supplies execution dependencies and protected credential file references.
+// RuntimeConfig supplies execution dependencies and credential file paths.
 type RuntimeConfig struct {
 	MachineIDPath       string          `json:"machine_id_path"`
 	ProbeBinary         string          `json:"probe_binary"`
@@ -83,7 +89,15 @@ type Executor struct {
 	log    *slog.Logger
 }
 
-// NewExecutor uses the current operational state.
+// NewExecutor constructs an Executor using operational state settings.
+//
+// When log is nil, NewExecutor uses [slog.Default]. When cfg.Clock is nil,
+// NewExecutor installs clock.Real so timestamps use the host clock.
+//
+// Example:
+//
+//	Creating an executor with a fake clock allows unit tests to verify
+//	stale observation timestamps deterministically.
 func NewExecutor(cfg RuntimeConfig, log *slog.Logger) *Executor {
 	if log == nil {
 		log = slog.Default()
@@ -97,6 +111,14 @@ func NewExecutor(cfg RuntimeConfig, log *slog.Logger) *Executor {
 }
 
 // Validate rejects incomplete probe expectations and observer identities.
+//
+// It checks required identifiers, positive timeout and age bounds, valid
+// address family, and source address family agreement before a check runs.
+//
+// Example:
+//
+//	Passing an IPv4 source address with FamilyIPv6 returns
+//	errCheckSourceFamily before opening any probe socket.
 func Validate(spec CheckSpec) error {
 	if spec.ID == "" || spec.Target == "" || spec.Observer.MachineID == "" {
 		return errCheckIdentityRequired
@@ -219,8 +241,10 @@ func validateHTTP(spec CheckSpec) error {
 // and AvailabilityComplete with OutcomePass or OutcomeFail once the probe
 // finishes.
 //
-// For example, an ICMP ping check on enatt0 targeting 192.0.2.10 returns
-// AvailabilityComplete with OutcomeFail when the probe times out.
+// Example:
+//
+//	An ICMP ping check on enatt0 targeting 192.0.2.10 returns
+//	AvailabilityComplete with OutcomeFail when the probe times out.
 func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	var result Result
 	result.CheckID, result.Dimension, result.Operation = spec.ID, spec.Dimension, spec.Operation
@@ -235,12 +259,14 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 
 	if ctx.Err() != nil {
 		result.Reason = "observation context has ended"
+
 		return result
 	}
 
 	identity, err := os.ReadFile(executor.config.MachineIDPath)
 	if err != nil {
 		result.Reason = "observer machine identity is unavailable"
+
 		return result
 	}
 
@@ -248,12 +274,14 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	result.Observer.MachineID = machineID
 	if machineID != spec.Observer.MachineID {
 		result.Reason = "observer machine identity does not match"
+
 		return result
 	}
 
 	if spec.Interface != "" {
 		if _, err := net.InterfaceByName(spec.Interface); err != nil {
 			result.Reason = "configured observer interface is unavailable"
+
 			return result
 		}
 	}
@@ -277,6 +305,7 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 
 	if ctx.Err() != nil {
 		result.Availability, result.Outcome, result.Reason = AvailabilityError, OutcomeUnknown, "observation context ended"
+
 		return result
 	}
 
@@ -292,7 +321,10 @@ func verifyRequiredPath(spec CheckSpec, result Result) Result {
 			(spec.Interface != "" && result.Path.Interface == "") ||
 			(spec.ConnectionID != "" && result.Path.ConnectionID == "") ||
 			(spec.Router != "" && result.Path.Router == "") {
-			result.Availability, result.Outcome, result.Reason = AvailabilityMissing, OutcomeUnknown, "successful reply lacks the required source or selected path proof"
+			result.Availability = AvailabilityMissing
+			result.Outcome = OutcomeUnknown
+			result.Reason = "successful reply lacks the required source or selected path proof"
+
 			return result
 		}
 
@@ -349,11 +381,13 @@ func (executor *Executor) http(ctx context.Context, spec CheckSpec, result Resul
 
 	if !slices.Contains(spec.ExpectedHTTPStatus, probe.StatusCode) {
 		result.Reason = "HTTP status does not match the expected response"
+
 		return result
 	}
 
 	if spec.ExpectedBody != "" && probe.Body != spec.ExpectedBody {
 		result.Reason = "HTTP body does not match the expected response"
+
 		return result
 	}
 
@@ -374,18 +408,23 @@ func (executor *Executor) checkPublicIP(spec CheckSpec, result Result, body stri
 	result.PublicIP = address.Unmap()
 	if err != nil || result.PublicIP.Is4() != (spec.Family == FamilyIPv4) {
 		result.Reason = "public address response does not match the requested family"
+
 		return result
 	}
 
 	if spec.PublicIPPolicy == PublicIPCurrentAssignment {
 		valid, available := executor.publicAddressValid(spec, result.PublicIP)
 		if !available {
-			result.Availability, result.Outcome, result.Reason = AvailabilityMissing, OutcomeUnknown, "current connection assignments are unavailable"
+			result.Availability = AvailabilityMissing
+			result.Outcome = OutcomeUnknown
+			result.Reason = "current connection assignments are unavailable"
+
 			return result
 		}
 
 		if !valid {
 			result.Reason = "public address is outside the current valid connection assignments"
+
 			return result
 		}
 	}
@@ -413,7 +452,10 @@ func (executor *Executor) dns(ctx context.Context, spec CheckSpec, result Result
 	}
 
 	if !probe.Source.IsValid() || !probe.Server.IsValid() {
-		result.Availability, result.Outcome, result.Reason = AvailabilityMissing, OutcomeUnknown, "configured DNS resolver query was not observed"
+		result.Availability = AvailabilityMissing
+		result.Outcome = OutcomeUnknown
+		result.Reason = "configured DNS resolver query was not observed"
+
 		return result
 	}
 
@@ -422,6 +464,7 @@ func (executor *Executor) dns(ctx context.Context, spec CheckSpec, result Result
 	for _, address := range spec.DNSExpectedAddresses {
 		if !slices.Contains(probe.Addresses, address) {
 			result.Reason = "DNS response omits an expected address"
+
 			return result
 		}
 	}
@@ -440,6 +483,7 @@ func (executor *Executor) ping(ctx context.Context, spec CheckSpec, result Resul
 	address, err := netip.ParseAddr(spec.Target)
 	if err != nil {
 		result.Reason = "invalid ping target"
+
 		return result
 	}
 
@@ -487,11 +531,13 @@ func (executor *Executor) sshBanner(ctx context.Context, spec CheckSpec, result 
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		result.Reason = "SSH banner deadline is unavailable"
+
 		return result
 	}
 
 	if err := connection.SetReadDeadline(deadline); err != nil {
 		result.Reason = "SSH banner deadline failed"
+
 		return result
 	}
 
@@ -512,6 +558,7 @@ func (executor *Executor) sshBanner(ctx context.Context, spec CheckSpec, result 
 		result.Availability, result.Outcome = AvailabilityComplete, OutcomeFail
 		if version != spec.ExpectedSSHVersion {
 			result.Reason = "SSH server version does not match"
+
 			return result
 		}
 
@@ -525,7 +572,9 @@ func (executor *Executor) sshBanner(ctx context.Context, spec CheckSpec, result 
 		return result
 	}
 
-	result.Availability, result.Outcome, result.Reason = AvailabilityComplete, OutcomeFail, "SSH response contains no server version"
+	result.Availability = AvailabilityComplete
+	result.Outcome = OutcomeFail
+	result.Reason = "SSH response contains no server version"
 
 	return result
 }
@@ -533,6 +582,7 @@ func (executor *Executor) sshBanner(ctx context.Context, spec CheckSpec, result 
 func failedProbe(result Result, err error) Result {
 	if errors.Is(err, context.Canceled) {
 		result.Reason = "observation canceled"
+
 		return result
 	}
 
@@ -540,6 +590,7 @@ func failedProbe(result Result, err error) Result {
 		errors.Is(err, unix.EADDRNOTAVAIL) ||
 		errors.Is(err, unix.ENODEV) {
 		result.Reason = "observer lacks the required socket permission or source device"
+
 		return result
 	}
 
@@ -548,6 +599,7 @@ func failedProbe(result Result, err error) Result {
 	if errors.As(err, &operationError) &&
 		(operationError.Op == "control" || operationError.Op == "listen") {
 		result.Reason = "observer socket setup failed"
+
 		return result
 	}
 
@@ -580,12 +632,18 @@ func (executor *Executor) route(ctx context.Context, spec CheckSpec, result *Res
 		0,
 	)
 	if err != nil {
-		result.Availability, result.Outcome, result.Reason = AvailabilityError, OutcomeUnknown, "selected path query failed"
+		result.Availability = AvailabilityError
+		result.Outcome = OutcomeUnknown
+		result.Reason = "selected path query failed"
+
 		return
 	}
 
 	if !found {
-		result.Availability, result.Outcome, result.Reason = AvailabilityMissing, OutcomeUnknown, "selected path is unavailable"
+		result.Availability = AvailabilityMissing
+		result.Outcome = OutcomeUnknown
+		result.Reason = "selected path is unavailable"
+
 		return
 	}
 

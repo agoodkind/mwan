@@ -42,10 +42,12 @@ var (
 //
 // Runtime initialization calls New when constructing the AssignmentSource
 // fallback for networkd-managed links. Passing a nil log defaults to
-// slog.Default.
+// [slog.Default].
 //
-// For example, when querying link enatt0 fails over D-Bus, DefaultSource
-// falls back to networkctl and then to kernel DHCPv6 routes.
+// Example:
+//
+//	When querying link enatt0 fails over D-Bus, DefaultSource falls back to
+//	networkctl and then to kernel DHCPv6 routes.
 func New(log *slog.Logger) *DefaultSource {
 	if log == nil {
 		log = slog.Default()
@@ -58,6 +60,15 @@ func New(log *slog.Logger) *DefaultSource {
 }
 
 // Prefix returns the first delegated prefix found for iface.
+//
+// Fallback callers invoke Prefix on DefaultSource to query D-Bus, networkctl,
+// and kernel DHCPv6 routes in order. It validates iface before probing and
+// returns the first discovered prefix or joins probe errors when none succeed.
+//
+// Example:
+//
+//	A lookup for networkd-managed link enatt0 queries D-Bus first, then
+//	tries networkctl and kernel DHCPv6 routes if D-Bus returns an error.
 func (s *DefaultSource) Prefix(
 	ctx context.Context,
 	iface string,
@@ -114,10 +125,14 @@ func validateIface(iface string) error {
 	}
 
 	if strings.Contains(iface, "/") {
+		slog.Warn("pd: iface contains slash", "iface", iface, "err", errIfaceContainsSlash)
+
 		return fmt.Errorf("%w: %q", errIfaceContainsSlash, iface)
 	}
 
 	if strings.ContainsRune(iface, '\x00') {
+		slog.Warn("pd: iface contains NUL", "iface", iface, "err", errIfaceContainsNUL)
+
 		return fmt.Errorf("%w: %q", errIfaceContainsNUL, iface)
 	}
 

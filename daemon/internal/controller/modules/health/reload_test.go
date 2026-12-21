@@ -141,19 +141,13 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 	if err := mod.Reconfigure(
 		ctx,
 		wrongHealthConfig{},
-	); !errors.Is(
-		err,
-		controller.ErrReloadSettings,
-	) {
+	); !errors.Is(err, controller.ErrReloadSettings) {
 		t.Fatalf("wrong type error = %v, want ErrReloadSettings", err)
 	}
 
 	changedStateFile := initial
 	changedStateFile.StateFile = filepath.Join(t.TempDir(), "other.state")
-	if err := mod.Reconfigure(
-		ctx,
-		changedStateFile,
-	); !errors.Is(
+	if err := mod.Reconfigure(ctx, changedStateFile); !errors.Is(
 		err,
 		controller.ErrReloadSettings,
 	) {

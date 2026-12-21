@@ -41,7 +41,15 @@ type Config struct {
 	WANs               []WAN
 }
 
-// ModuleConfigName returns the registry key for this module's config block.
+// ModuleConfigName returns the registry key for this module config block.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores wanroutes.Config in the module set
+//	Output: returns "wan.routes" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // WAN is one configured uplink and its owned policy-routing slots. The
@@ -115,7 +123,15 @@ type Module struct {
 	probeReasons   map[string]familyProbeReasons
 }
 
-// New is the Constructor registered with controller.
+// New constructs a wanroutes module registered with controller.
+//
+// Passing nil returns a module with default settings; passing a value other
+// than Config returns errInvalidConfigType.
+//
+// Example:
+//
+//	Input:  Config with WAN enatt0 and internal interface lan0
+//	Output: wanroutes Module ready for Controller.Run Init
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	routeCfg := Config{
 		InternalInterfaces: nil,
@@ -127,6 +143,8 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {
+			slog.Warn("wanroutes: unexpected config type", "type", fmt.Sprintf("%T", cfg))
+
 			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 
@@ -160,10 +178,10 @@ type gatewayDiscovery struct {
 // wrapping controller.ErrReloadSettings without modifying active state.
 // Invalid WAN or tunnel fields also fail before replacing m.cfg.
 //
-// For example, when a reload moves provider att from enatt0 to enatt1:
+// Example:
 //
-//   - Valid settings stop the old enatt0 monitor and start one on enatt1.
-//   - Invalid priorities return an error and keep the prior monitors running.
+//	Valid reload:    stops old enatt0 monitor and starts one on enatt1
+//	Invalid reload:  returns error and keeps prior monitors running
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -195,7 +213,15 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init implements controller.Module.
+// Init validates routing config and starts policy-rule and link monitors.
+//
+// When WANs is empty, Init returns ErrModuleDisabled. Tunnel providers fail
+// startup when Env.TunnelEndpointRoutes is nil.
+//
+// Example:
+//
+//	Input:  startup with provider enatt0 and a valid tunnel route journal
+//	Output: policy-rule and link monitors start for reconciliation
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
@@ -250,7 +276,16 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile implements controller.Module.
+// Reconcile updates policy routes, rules, fallbacks, and live routing state.
+//
+// It discovers provider gateways, excludes unready families, and updates
+// endpoint and table routes. It then reconciles policy rules and removes
+// disabled rule slots.
+//
+// Example:
+//
+//	Input:  reconcile pass after ISP-A gateway changes on enatt0
+//	Output: table default route and fallback rules updated for enatt0
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -624,12 +659,7 @@ func reconcileTableDefault(ctx context.Context, log *slog.Logger, desired netif.
 		}
 
 		if route.Via != desired.Via || route.Dev != desired.Dev {
-			return fmt.Errorf(
-				"%w: got %+v, want %+v",
-				errDefaultRouteDiffers,
-				route,
-				desired,
-			)
+			return fmt.Errorf("%w: got %+v, want %+v", errDefaultRouteDiffers, route, desired)
 		}
 
 		matched = true
@@ -903,6 +933,8 @@ func validateWAN(wan WAN) error {
 	}
 
 	if wan.FwMarkPrio == catchAllPriority || wan.FromPrio == catchAllPriority {
+		slog.Warn("wanroutes: rule priority matches catch-all", "priority", catchAllPriority)
+
 		return fmt.Errorf("%w %d", errPriorityEqualsCatchAll, catchAllPriority)
 	}
 

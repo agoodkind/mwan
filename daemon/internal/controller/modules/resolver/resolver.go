@@ -34,6 +34,14 @@ type Config struct {
 }
 
 // ModuleConfigName identifies the resolver module.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores resolver.Config in the module set
+//	Output: returns "resolver" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // Module combines configured DNS with valid acquired DNS in one resolver
@@ -50,6 +58,15 @@ type Module struct {
 }
 
 // New loads the resolver journal before the module starts.
+//
+// Passing nil returns an unconfigured module; passing any other type returns
+// errInvalidConfigType. Non-empty StateFile or static DNS settings open the
+// resolved.Ownership journal before Init runs.
+//
+// Example:
+//
+//	Input:  Config with static DNS servers on enatt0 and a journal path
+//	Output: Module ready for Init with loaded resolver ownership state
 func New(config controller.ModuleConfig) (*Module, error) {
 	settings := Config{Connections: nil, StateFile: ""}
 	if config != nil {
@@ -85,8 +102,15 @@ func New(config controller.ModuleConfig) (*Module, error) {
 	return module, nil
 }
 
-// Reconfigure replaces DNS intent. Reconciliation retires observers for
-// removed WANs and starts observers for newly configured links.
+// Reconfigure replaces DNS intent for future reconciliation passes.
+//
+// Changing StateFile requires a restart and returns ErrReloadSettings.
+// Reconciliation retires observers for removed WANs and starts new ones.
+//
+// Example:
+//
+//	Input:  reloaded Config adding search domain example.internal on enatt0
+//	Output: next Reconcile updates systemd-resolved for enatt0
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -141,15 +165,15 @@ func hasStaticSettings(connections []interfaceintent.Connection) bool {
 // Init binds controller.Env during Controller.Run startup and verifies that
 // Env.OwnedLinks is available for enabled MWAN connections.
 //
-// When New left the ownership journal nil because no state file or static DNS
-// intent was configured, Init returns controller.ErrModuleDisabled. Otherwise
-// it validates that Env.OwnedLinks is non-nil when any enabled MWAN
-// connection is present and returns errOwnedLinkResultsEmpty if missing.
+// When New left the ownership journal nil because StateFile and static DNS
+// settings were omitted, Init returns controller.ErrModuleDisabled.
+// Otherwise it rejects a nil Env.OwnedLinks when any enabled MWAN connection
+// exists.
 //
-// For example, on a gateway with MWAN-owned uplink enatt0 using DHCPv4 DNS:
+// Example:
 //
-//   - Env.OwnedLinks set: Init succeeds and Reconcile applies resolved DNS.
-//   - Env.OwnedLinks nil: Init fails startup before writing resolver state.
+//	OwnedLinks present: Init succeeds and Reconcile updates resolved DNS
+//	OwnedLinks nil:     Init fails startup before writing resolver state
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.ownership == nil {
@@ -174,7 +198,16 @@ func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Conne
 	return nil
 }
 
-// Reconcile applies current resolver contributions or restores removed fields.
+// Reconcile applies current resolver contributions to systemd-resolved and
+// restores removed fields.
+//
+// It iterates every enabled MWAN-owned connection under the module lock and
+// collects active Router Advertisement DNS entries before writing state.
+//
+// Example:
+//
+//	Input:  enatt0 gains DNS server 192.0.2.53 during DHCPv4 renewal
+//	Output: systemd-resolved updates DNS servers for enatt0
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.mu.Lock()
 	defer module.mu.Unlock()

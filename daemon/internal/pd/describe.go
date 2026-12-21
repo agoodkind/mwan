@@ -106,12 +106,14 @@ func (s *DefaultSource) prefixFromNetworkdDBus(
 	var describeJSON string
 	if err := describeCall.Store(&describeJSON); err != nil {
 		log.WarnContext(ctx, "pd: networkd Link.Describe decode failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("decode Describe(%s): %w", iface, err)
 	}
 
 	prefixes, err := UnmarshalDescribePrefixes([]byte(describeJSON))
 	if err != nil {
 		log.WarnContext(ctx, "pd: parse networkd Describe JSON failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("parse Describe(%s): %w", iface, err)
 	}
 
@@ -129,11 +131,15 @@ func (s *DefaultSource) prefixFromNetworkdDBus(
 // returned over D-Bus. It reads DHCPv6.Prefixes first and falls back to
 // DHCPv6Client.Prefixes for older networkd output formats.
 //
-// For example, a networkd Describe response listing 2001:db8:a::/60 under
-// DHCPv6.Prefixes decodes to that masked netip.Prefix.
+// Example:
+//
+//	A networkd Describe response listing 2001:db8:a::/60 under
+//	DHCPv6.Prefixes decodes to that masked [netip.Prefix].
 func UnmarshalDescribePrefixes(data []byte) ([]netip.Prefix, error) {
 	var document describeDocument
 	if err := json.Unmarshal(data, &document); err != nil {
+		slog.Warn("pd: decode describe JSON failed", "err", err)
+
 		return nil, fmt.Errorf("%w: %w", errDecodeDescribeJSON, err)
 	}
 
@@ -175,6 +181,14 @@ func prefixFromDescribeEntry(entry describePrefix) (netip.Prefix, error) {
 	}
 
 	if entry.PrefixLength < 0 || entry.PrefixLength > maxIPv6PrefixBits {
+		slog.Warn(
+			"pd: describe prefix length out of range",
+			"length",
+			entry.PrefixLength,
+			"err",
+			errPrefixLengthRange,
+		)
+
 		return netip.Prefix{}, fmt.Errorf("%w: %d", errPrefixLengthRange, entry.PrefixLength)
 	}
 
@@ -183,17 +197,35 @@ func prefixFromDescribeEntry(entry describePrefix) (netip.Prefix, error) {
 
 func addrFromPrefixBytes(prefixBytes []int) (netip.Addr, error) {
 	if len(prefixBytes) != ipv6ByteLength {
+		slog.Warn(
+			"pd: describe prefix byte length invalid",
+			"length",
+			len(prefixBytes),
+			"err",
+			errPrefixByteLength,
+		)
+
 		return netip.Addr{}, fmt.Errorf("%w: got %d", errPrefixByteLength, len(prefixBytes))
 	}
 
 	var addrBytes [ipv6ByteLength]byte
 
-	for i, value := range prefixBytes {
+	for index, value := range prefixBytes {
 		if value < 0 || value > 255 {
-			return netip.Addr{}, fmt.Errorf("%w: byte[%d]=%d", errPrefixByteRange, i, value)
+			slog.Warn(
+				"pd: describe prefix byte value invalid",
+				"index",
+				index,
+				"value",
+				value,
+				"err",
+				errPrefixByteRange,
+			)
+
+			return netip.Addr{}, fmt.Errorf("%w: byte[%d]=%d", errPrefixByteRange, index, value)
 		}
 
-		addrBytes[i] = byte(value)
+		addrBytes[index] = byte(value)
 	}
 
 	return netip.AddrFrom16(addrBytes), nil

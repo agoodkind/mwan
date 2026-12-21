@@ -50,6 +50,8 @@ func ReadNativeProgramID(program *ebpf.Program, policies *ebpf.Map) (uint32, err
 func readNativeProgramID(program *ebpf.Program, policies *ebpf.Map) (uint32, error) {
 	info, err := program.Info()
 	if err != nil {
+		slog.Warn("npt: inspect program info failed", "err", err)
+
 		return 0, fmt.Errorf("inspect current NPTv6 program: %w", err)
 	}
 
@@ -60,6 +62,8 @@ func readNativeProgramID(program *ebpf.Program, policies *ebpf.Map) (uint32, err
 
 	mapInfo, err := policies.Info()
 	if err != nil {
+		slog.Warn("npt: inspect policy map info failed", "err", err)
+
 		return 0, fmt.Errorf("inspect current NPTv6 policy map: %w", err)
 	}
 

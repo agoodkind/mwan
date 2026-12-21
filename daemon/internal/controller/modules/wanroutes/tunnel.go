@@ -3,6 +3,7 @@ package wanroutes
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 )
 
 var (
@@ -53,6 +54,12 @@ func validateTunnelWAN(cfg Config, wan WAN) error {
 
 	underlay, found := tunnelUnderlay(cfg, wan)
 	if !found || underlay.Tunnel != nil || underlay.TranslationV4 == nil {
+		slog.Warn(
+			"wanroutes: tunnel underlay missing IPv4 translation",
+			"underlay",
+			wan.Tunnel.Underlay,
+		)
+
 		return fmt.Errorf("%w: %q", errTunnelUnderlayRequiresV4, wan.Tunnel.Underlay)
 	}
 

@@ -17,9 +17,11 @@ import (
 // ruleset, checks that existing chains and sets match the desired types,
 // hooks, priorities, and policies, then executes one atomic nft -f script.
 //
-// For example, when an operator adds a management SSH rule for 192.0.2.0/24,
-// Apply installs the updated inet filter input chain atomically without
-// dropping established TCP sessions.
+// Example:
+//
+//	When an operator adds a management SSH rule for 192.0.2.0/24, Apply
+//	installs the updated inet filter input chain atomically without
+//	dropping established TCP sessions.
 func Apply(ctx context.Context, desired Ruleset) error {
 	readback, err := readKernel(ctx)
 	if err != nil {

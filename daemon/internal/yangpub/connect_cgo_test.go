@@ -43,6 +43,7 @@ func runConnectChild() int {
 
 	if err := publisher.Close(); err != nil {
 		fmt.Fprint(os.Stdout, err.Error())
+
 		return connectChildFailed
 	}
 
@@ -61,6 +62,7 @@ func TestNewWithoutSysrepoGroupReturnsErrorNamingTheGroup(t *testing.T) {
 		segments, err := filepath.Glob(filepath.Join(sharedMemoryDir, shmPrefix+"*"))
 		if err != nil {
 			t.Errorf("list shared memory: %v", err)
+
 			return
 		}
 

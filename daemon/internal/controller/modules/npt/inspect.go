@@ -34,6 +34,14 @@ type RenderedTable struct {
 
 // HasInterface reports whether either rendered chain contains an exact
 // interface match for iface.
+//
+// It searches both Prerouting for iif matches and Postrouting for oif matches
+// using quoted interface names so substrings do not match.
+//
+// Example:
+//
+//	Input:  RenderedTable with rules matching iif "enatt0"
+//	Output: true for "enatt0", false for "enatt"
 func (table RenderedTable) HasInterface(iface string) bool {
 	inputToken := fmt.Sprintf(`iif %q`, iface)
 	outputToken := fmt.Sprintf(`oif %q`, iface)

@@ -17,8 +17,10 @@ import "C"
 // libsysrepo statically and sysrepo provides no runtime version API. Reading
 // SR_VERSION opens no sysrepo connection.
 //
-// For example, running mwan-daemon version prints the libsysrepo header
-// version string compiled into the static daemon binary.
+// Example:
+//
+//	Running mwan-daemon version prints the libsysrepo header version string
+//	compiled into the static daemon binary.
 func SysrepoVersion() (string, error) {
 	return C.GoString(C.yangpub_sysrepo_version()), nil
 }

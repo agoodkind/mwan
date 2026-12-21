@@ -54,8 +54,17 @@ func filterTable() Table { return Table{Family: "inet", Name: filterName} }
 func natTable() Table    { return Table{Family: "ip", Name: "nat"} }
 func mangleTable() Table { return Table{Family: "inet", Name: "mangle"} }
 
-// CompileBaseline creates the restrictive policy that startup can install
-// before the full provider document passes validation.
+// CompileBaseline builds the restrictive host ruleset applied before full
+// provider validation completes.
+//
+// Startup calls CompileBaseline to permit loopback, ICMP, management
+// services, and local protocol ports while dropping unexpected input and
+// forward packets.
+//
+// Example:
+//
+//	An OVS gateway compiles a baseline allowing SSH port 22 and BGP
+//	port 179 while setting input and forward chain policies to drop.
 func CompileBaseline(config BaselineConfig) (Ruleset, error) {
 	if err := config.Validate(); err != nil {
 		return Ruleset{}, err
@@ -107,8 +116,10 @@ func CompileBaseline(config BaselineConfig) (Ruleset, error) {
 // baseline or a full Linux forwarding gateway. When HostBaseline is set, it
 // delegates to CompileBaseline; otherwise it delegates to Compile.
 //
-// For example, on a BlueField-2 gateway running Open vSwitch, HostBaseline
-// is non-nil so Ruleset emits only host input rules allowing SSH and BGP.
+// Example:
+//
+//	On a BlueField-2 gateway running Open vSwitch, HostBaseline is
+//	non-nil so Ruleset emits only host input rules allowing SSH and BGP.
 func (config Config) Ruleset() (Ruleset, error) {
 	if config.HostBaseline != nil {
 		return CompileBaseline(*config.HostBaseline)
@@ -117,7 +128,16 @@ func (config Config) Ruleset() (Ruleset, error) {
 	return Compile(config)
 }
 
-// Compile builds all firewall-owned chains and destination sets.
+// Compile builds all firewall-owned nftables chains and destination sets.
+//
+// When HostBaseline is set, Compile delegates to CompileBaseline. On full
+// Linux gateways it validates config and emits filter, nat, and mangle
+// chains with forwarding, marking, and translation rules.
+//
+// Example:
+//
+//	A Linux gateway with two WAN providers compiles seven chains
+//	covering input, forward, output, prerouting, and postrouting hooks.
 func Compile(config Config) (Ruleset, error) {
 	if config.HostBaseline != nil {
 		return CompileBaseline(*config.HostBaseline)
@@ -617,7 +637,15 @@ func addressToken(prefix netip.Prefix, source bool) string {
 	return name + " " + field + " " + prefix.String()
 }
 
-// String formats the desired rules for diagnostics.
+// String formats compiled chains, rules, and sets as diagnostic text.
+//
+// Inspection commands and tests call String to print a readable snapshot
+// of desired nftables chains and interval sets.
+//
+// Example:
+//
+//	Output lists "inet filter input: filter/input/filter policy drop"
+//	followed by each rule expression indented by two spaces.
 func (r Ruleset) String() string {
 	var lines []string
 

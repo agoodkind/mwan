@@ -245,14 +245,13 @@ func validateRequiredInterfaces(wanLabel string, ifaces []string) error {
 // Config entry in Config.ModuleConfigs.
 //
 // Omitted timeout, interval, target, and threshold fields receive baseline
-// defaults so partial configurations match the daemon's standard cadence. Any
-// non-nil cfg other than Config returns an error wrapping errInvalidConfigType
-// without starting probe goroutines.
+// defaults so partial configurations match the daemon cadence. Any non-nil
+// cfg other than Config returns an error wrapping errInvalidConfigType.
 //
-// For example, when network.json defines provider att without custom targets:
+// Example:
 //
-//   - Default IPv4 targets (1.1.1.1, 8.8.8.8) and 10s interval are applied.
-//   - Probe goroutines start only after Controller.Run calls Init.
+//	Default targets: applies 1.1.1.1 and 8.8.8.8 with a 10s interval
+//	Probe startup:   goroutines start only after Controller.Run calls Init
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	healthConfig := Config{
 		Observations:      nil,
@@ -271,6 +270,8 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {
+			slog.Warn("health: unexpected config type", "type", fmt.Sprintf("%T", cfg))
+
 			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 
@@ -305,8 +306,16 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// StateFilePath returns StateFile or /var/run/mwan-health.state when
-// StateFile is empty.
+// StateFilePath returns the configured health state file path or the default
+// path under /var/run.
+//
+// When StateFile is empty, StateFilePath returns /var/run/mwan-health.state so
+// callers share one runtime status location.
+//
+// Example:
+//
+//	Input:  Config with empty StateFile
+//	Output: "/var/run/mwan-health.state"
 func (cfg Config) StateFilePath() string {
 	if cfg.StateFile == "" {
 		return defaultStateFile
@@ -316,6 +325,14 @@ func (cfg Config) StateFilePath() string {
 }
 
 // TierMembers returns provider keys and tiers in configuration order.
+//
+// Consumers use this slice to group WAN providers by failover tier without
+// copying full probe settings.
+//
+// Example:
+//
+//	Input:  Config with att at tier 1 and webpass at tier 2
+//	Output: ordered slice pairing "att"->1 and "webpass"->2
 func (cfg Config) TierMembers() []netif.TierMember {
 	members := make([]netif.TierMember, 0, len(cfg.WANs))
 	for _, wan := range cfg.WANs {

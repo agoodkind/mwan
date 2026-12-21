@@ -59,6 +59,14 @@ type Provider struct {
 }
 
 // ModuleConfigName selects the registered address module.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores addresses.Config in the module set
+//	Output: returns "addresses" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 const ipv4HostPrefixBits = 32
@@ -127,7 +135,15 @@ type dhcpv6Session struct {
 	addrDone         chan struct{}
 }
 
-// New rejects address module settings that cannot be applied safely.
+// New validates moduleConfig and returns an initialized addresses module.
+//
+// Passing nil returns an unconfigured module; passing any value other than
+// Config returns errInvalidConfigType.
+//
+// Example:
+//
+//	Input:  Config with connection enatt0 and DHCPv4 client IDs
+//	Output: addresses Module ready for Controller.Run Init
 func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 	module := newModule()
 	if moduleConfig == nil {
@@ -136,6 +152,8 @@ func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 
 	settings, ok := moduleConfig.(Config)
 	if !ok {
+		slog.Warn("addresses: unexpected config type", "type", fmt.Sprintf("%T", moduleConfig))
+
 		return nil, fmt.Errorf("%w: %T", errInvalidConfigType, moduleConfig)
 	}
 
@@ -220,6 +238,8 @@ func validateDHCPv4ClientIDs(settings Config) error {
 		}
 
 		if _, ok := settings.ClientIDs[connection.ID.String()]; !ok {
+			slog.Warn("addresses: missing DHCPv4 client ID", "connection", connection.ID)
+
 			return fmt.Errorf("%w: %s", errMissingDHCPv4ClientID, connection.ID)
 		}
 	}
@@ -249,6 +269,15 @@ func validateStateFileOmission(settings Config) error {
 }
 
 // Init permits scoped NPT journals without an MWAN-owned link store.
+//
+// It prunes unconfigured recovery leases when a lease directory is set,
+// returns ErrModuleDisabled when the reconciler is nil, and registers
+// OwnedAddresses, Delegations, NPTAddresses, and link-up callbacks on Env.
+//
+// Example:
+//
+//	Input:  startup with an absolute state file and MWAN connection enatt0
+//	Output: Env exposes address stores and DHCPv4/DHCPv6 wake callbacks
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.leaseStore != nil {
@@ -288,7 +317,16 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile applies owned addresses and routes, then removes deleted families.
+// Reconcile applies owned addresses and routes, then removes deleted ones.
+//
+// It stops clients for removed connections, resets OwnedAddresses, and
+// reconciles legacy static mappings and MWAN families. It prunes removed
+// state and updates LiveState pending removals on failure.
+//
+// Example:
+//
+//	Input:  reconcile pass after removing static mapping on enatt0
+//	Output: removed address pruned and OwnedAddresses updated cleanly
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.reconcileMu.Lock()
 	defer module.reconcileMu.Unlock()
@@ -880,10 +918,7 @@ func (module *Module) publishInstalled(
 		}
 
 		if dadFailed {
-			unready = errors.Join(
-				unready,
-				fmt.Errorf("%w: %s", errDHCPv6DADFailed, desired.Prefix),
-			)
+			unready = errors.Join(unready, fmt.Errorf("%w: %s", errDHCPv6DADFailed, desired.Prefix))
 
 			continue
 		}
@@ -1049,10 +1084,10 @@ func init() {
 // StartDHCPv4 on both copies before calling [reflect.DeepEqual]. Any other
 // controller.ModuleConfig type returns false without mutating either config.
 //
-// For example, during `systemctl reload mwan-daemon` when only BGP changed:
+// Example:
 //
-//   - Unchanged connections and journal paths return true; DHCP clients stay.
-//   - A new static IPv4 mapping on enatt0 returns false and triggers reload.
+//	Unchanged connections and paths: returns true and keeps DHCP clients
+//	New static mapping on enatt0:    returns false and triggers reload
 func (cfg Config) EqualSettings(other controller.ModuleConfig) bool {
 	current, ok := other.(Config)
 	if !ok {

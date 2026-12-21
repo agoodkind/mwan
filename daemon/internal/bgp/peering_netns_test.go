@@ -3,6 +3,7 @@
 package bgp_test
 
 import (
+	"context"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -96,7 +97,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		t.Fatalf("start speaker: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := speaker.Stop(); err != nil {
+		if err := speaker.Stop(context.WithoutCancel(t.Context())); err != nil {
 			t.Errorf("stop speaker: %v", err)
 		}
 	})

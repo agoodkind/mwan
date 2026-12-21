@@ -55,6 +55,11 @@ type NPTEdgeRecord struct {
 	Prefix         netip.Prefix    `json:"prefix"`
 }
 
+// ObservedLink wraps a verified kernel link returned by ObserveLegacyLink.
+type ObservedLink struct {
+	Link netlink.Link
+}
+
 // ObserveLegacyLink looks up connection.Name and verifies its configured
 // permanent MAC, driver, and current MAC without modifying kernel settings.
 //
@@ -65,15 +70,19 @@ type NPTEdgeRecord struct {
 // Example:
 //
 //	Input:  connection for enatt0 with expected permanent MAC address
-//	Output: live netlink.Link verified before installing a /128 NPT edge.
-func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, error) {
+//	Output: ObservedLink wrapping the verified link before NPT edge install.
+func ObserveLegacyLink(connection interfaceintent.Connection) (ObservedLink, error) {
 	link, err := netlink.LinkByName(connection.Name)
 	if err != nil {
 		if !IsLinkNotFound(err) {
 			slog.Warn("Configured link lookup failed", "link", connection.Name, "err", err)
 		}
 
-		return nil, fmt.Errorf("read configured link %s: %w", connection.Name, err)
+		return ObservedLink{Link: nil}, fmt.Errorf(
+			"read configured link %s: %w",
+			connection.Name,
+			err,
+		)
 	}
 
 	if connection.Link != nil &&
@@ -81,7 +90,7 @@ func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, err
 		connection.Link.Match.HardwareAddress != "" {
 		matched, err := physicalLink(connection)
 		if err != nil {
-			return nil, err
+			return ObservedLink{Link: nil}, err
 		}
 
 		if matched.link == nil || matched.link.Attrs().Index != link.Attrs().Index ||
@@ -96,7 +105,7 @@ func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, err
 				errLegacyPermanentMAC,
 			)
 
-			return nil, fmt.Errorf(
+			return ObservedLink{Link: nil}, fmt.Errorf(
 				"%w: connection %s name %s",
 				errLegacyPermanentMAC,
 				connection.ID,
@@ -114,7 +123,11 @@ func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, err
 			if err != nil {
 				slog.Warn("resolve legacy link driver failed", "link", connection.Name, "err", err)
 
-				return nil, fmt.Errorf("resolve driver for %s: %w", connection.Name, err)
+				return ObservedLink{Link: nil}, fmt.Errorf(
+					"resolve driver for %s: %w",
+					connection.Name,
+					err,
+				)
 			}
 
 			driver = filepath.Base(path)
@@ -129,7 +142,11 @@ func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, err
 				errLegacyDriverMismatch,
 			)
 
-			return nil, fmt.Errorf("%w: %s", errLegacyDriverMismatch, connection.ID)
+			return ObservedLink{Link: nil}, fmt.Errorf(
+				"%w: %s",
+				errLegacyDriverMismatch,
+				connection.ID,
+			)
 		}
 	}
 
@@ -143,10 +160,10 @@ func ObserveLegacyLink(connection interfaceintent.Connection) (netlink.Link, err
 			errLegacyConfiguredMAC,
 		)
 
-		return nil, fmt.Errorf("%w: %s", errLegacyConfiguredMAC, connection.ID)
+		return ObservedLink{Link: nil}, fmt.Errorf("%w: %s", errLegacyConfiguredMAC, connection.ID)
 	}
 
-	return link, nil
+	return ObservedLink{Link: link}, nil
 }
 
 func nptEdgeObject(record NPTEdgeRecord) ownedStaticObject {

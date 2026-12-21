@@ -8,9 +8,11 @@ package interfaceintent
 // inner slices are copied as-is, while non-nil Link and Tunnel structs are
 // duplicated via Tunnel.Clone.
 //
-// For example, when reload updates tunnel TTL on a 6in4 interface he0, the
-// active consumer keeps its previous Tunnel struct until reconciliation
-// swaps in the cloned slice.
+// Example:
+//
+//	When reload updates tunnel TTL on 6in4 interface he0, the active
+//	consumer keeps its previous Tunnel struct until reconciliation swaps
+//	in the cloned slice.
 func CloneNativeBindings(connections []Connection) []Connection {
 	cloned := append([]Connection(nil), connections...)
 	for i := range cloned {

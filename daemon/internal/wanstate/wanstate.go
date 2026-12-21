@@ -155,13 +155,23 @@ type Store struct {
 // Daemon startup and tests call New when no injected clock is needed. The
 // zero value of Store is unusable because its internal maps are nil.
 //
-// For example, daemon startup constructs one Store shared between routing
-// reconcilers and the operational datastore provider.
+// Example:
+//
+//	Daemon startup constructs one Store shared between routing reconcilers
+//	and the operational datastore provider.
 func New() *Store {
 	return NewWithClock(clock.Real{})
 }
 
 // NewWithClock constructs a store with an injected wall clock.
+//
+// Tests supply a fake clock to verify transition timestamps and freshness
+// calculations without waiting on host time.
+//
+// Example:
+//
+//	Unit tests pass a fake clock to NewWithClock so recorded apply times
+//	stay deterministic across runs.
 func NewWithClock(wallClock clock.Clock) *Store {
 	return &Store{
 		mu:                  sync.RWMutex{},
@@ -190,9 +200,16 @@ func NewWithClock(wallClock clock.Clock) *Store {
 	}
 }
 
-// Observe registers the store's one observer. Set it before the modules
-// start writing; events from earlier writes are not replayed. The returned
-// function removes this registration without replacing a newer observer.
+// Observe registers the store observer and returns an unregister function.
+//
+// Register the observer before modules begin writing because earlier events
+// are not replayed. The returned function clears the observer only when no
+// newer registration replaced it.
+//
+// Example:
+//
+//	Daemon startup calls Observe to wire health transition notifications
+//	and defers the returned cleanup function on shutdown.
 func (s *Store) Observe(observer Observer) func() {
 	s.mu.Lock()
 	s.observerGeneration++
@@ -210,11 +227,16 @@ func (s *Store) Observe(observer Observer) func() {
 	}
 }
 
-// NotifyHealthTransition forwards a committed verdict change to the
-// observer. The health module calls it at its real transition point,
-// after hysteresis, because the store cannot infer transitions from
-// snapshot writes alone: the first write after a restart restores
-// persisted verdicts without any transition having happened.
+// NotifyHealthTransition sends a committed verdict change to the observer.
+//
+// The health module calls NotifyHealthTransition after hysteresis commits
+// a change because initial snapshot writes after restart do not represent
+// live transitions.
+//
+// Example:
+//
+//	When provider wan0 moves from healthy to down after consecutive probe
+//	failures, the health module calls NotifyHealthTransition.
 func (s *Store) NotifyHealthTransition(member string, from Health, to Health) {
 	s.mu.RLock()
 	observer := s.observer
@@ -225,6 +247,14 @@ func (s *Store) NotifyHealthTransition(member string, from Health, to Health) {
 }
 
 // SetHealth replaces the health snapshot for every member in one write.
+//
+// It clones the incoming map before taking the store lock so callers can
+// continue updating local state safely.
+//
+// Example:
+//
+//	After a probe sweep completes, the health module calls SetHealth with
+//	updated verdicts for every configured WAN provider.
 func (s *Store) SetHealth(members map[string]MemberHealth) {
 	copied := make(map[string]MemberHealth, len(members))
 	maps.Copy(copied, members)
@@ -233,31 +263,30 @@ func (s *Store) SetHealth(members map[string]MemberHealth) {
 	s.mu.Unlock()
 }
 
-// SetFailedProbeListener registers a callback for failed health probe cycles.
+// SetFailedProbeListener registers a callback for failed probe cycles.
 //
-// Callers use this to wake reconciliation after a provider fails a probe cycle
-// without polling the store. Passing nil clears the active callback.
+// Callers use this listener to wake reconciliation after a provider fails
+// a probe cycle without polling the store. Passing nil clears the callback.
 //
-//	store.SetFailedProbeListener(func() {
-//		requestReconcile("health probe cycle failed")
-//	})
-//	store.RecordFailedProbeCycle()
-//	// Effect:
-//	// Calling RecordFailedProbeCycle runs the registered listener.
+// Example:
+//
+//	Registering a reconciliation wakeup callback runs it whenever health
+//	probing calls RecordFailedProbeCycle after a ready provider fails.
 func (s *Store) SetFailedProbeListener(listener func()) {
 	s.mu.Lock()
 	s.failedProbeListener = listener
 	s.mu.Unlock()
 }
 
-// RecordFailedProbeCycle advances FailedProbeEpoch and notifies the listener.
+// RecordFailedProbeCycle advances FailedProbeEpoch and runs the listener.
 //
-// Health probing calls this after a ready provider fails its probe cycle so
-// downstream subscribers can compare Snapshot.FailedProbeEpoch across passes.
+// Health probing calls RecordFailedProbeCycle after a ready provider fails
+// its probe cycle so subscribers can compare epochs across passes.
 //
-//	store.RecordFailedProbeCycle()
-//	// Effect:
-//	// Snapshot().FailedProbeEpoch increments by 1 and runs the listener.
+// Example:
+//
+//	When a ready WAN link fails a probe sweep, calling
+//	RecordFailedProbeCycle increments FailedProbeEpoch by one and wakes it.
 func (s *Store) RecordFailedProbeCycle() {
 	s.mu.Lock()
 	s.failedProbeEpoch++
@@ -268,10 +297,15 @@ func (s *Store) RecordFailedProbeCycle() {
 	}
 }
 
-// SetRouting replaces the routing decision snapshot, the active tier and
-// each member's carrying flag, in one write. A write whose tier differs
-// from the previous valid write is a tier change and reaches the
-// observer; the first valid write only establishes the baseline.
+// SetRouting replaces the routing decision snapshot in one write.
+//
+// When activeTier differs from the previous valid write, SetRouting notifies
+// the observer of a tier change. The first valid write sets the baseline.
+//
+// Example:
+//
+//	When primary tier 1 becomes unavailable and routing switches to tier 2,
+//	SetRouting updates active members and emits a tier change notification.
 func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 	type routingTransition struct {
 		id    string
@@ -358,8 +392,15 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 	}
 }
 
-// SetTranslation replaces the translation snapshot and reports whether it
-// changed.
+// SetTranslation replaces the translation snapshot and reports changes.
+//
+// It clones members before acquiring the store lock and compares the new
+// map against stored state using [maps.Equal].
+//
+// Example:
+//
+//	Publishing updated NPTv6 statuses returns true when a member flips
+//	between active and pending translation.
 func (s *Store) SetTranslation(members map[string]MemberTranslation) bool {
 	copied := make(map[string]MemberTranslation, len(members))
 	maps.Copy(copied, members)
@@ -371,13 +412,28 @@ func (s *Store) SetTranslation(members map[string]MemberTranslation) bool {
 	return changed
 }
 
-// SetIntendedRuleset writes the NPT module's intended ruleset without an
-// apply error.
+// SetIntendedRuleset writes the NPT module ruleset with a nil apply error.
+//
+// It delegates to SetOwnedIntendedRuleset under the npt owner key so all
+// ruleset writers share one stored map.
+//
+// Example:
+//
+//	Rendering updated NPTv6 rules stores the generated nftables text for
+//	operational inspection under owner npt.
 func (s *Store) SetIntendedRuleset(text string) {
 	s.SetOwnedIntendedRuleset("npt", text, nil)
 }
 
-// SetOwnedIntendedRuleset replaces one writer's intent and last error.
+// SetOwnedIntendedRuleset replaces one writer ruleset and last error.
+//
+// It records reconcileError text when non-nil and updates intendedRulesets
+// under the store mutex.
+//
+// Example:
+//
+//	When firewall reconciliation fails to apply a rendered table, it calls
+//	SetOwnedIntendedRuleset with the rendered text and apply error message.
 func (s *Store) SetOwnedIntendedRuleset(owner string, text string, reconcileError error) {
 	state := OwnedRuleset{Rules: text, Error: ""}
 	if reconcileError != nil {
@@ -389,7 +445,15 @@ func (s *Store) SetOwnedIntendedRuleset(owner string, text string, reconcileErro
 	s.mu.Unlock()
 }
 
-// SetBGP replaces the routing-session snapshot.
+// SetBGP replaces the routing-session snapshot under the store lock.
+//
+// It copies the peer slice before storing so callers cannot mutate stored
+// peer entries after SetBGP returns.
+//
+// Example:
+//
+//	After polling the local GoBGP speaker, SetBGP publishes the latest peer
+//	states and poll timestamp for operational datastore reads.
 func (s *Store) SetBGP(bgp BGP) {
 	peers := make([]BGPPeer, len(bgp.Peers))
 	copy(peers, bgp.Peers)
@@ -420,7 +484,15 @@ type Snapshot struct {
 	FailedProbeEpoch    uint64
 }
 
-// Snapshot returns a copy the caller may read without further locking.
+// Snapshot returns a complete copy callers can read without locking.
+//
+// It acquires a read lock, clones every map and slice field in the store,
+// and releases the lock before returning the consistent view.
+//
+// Example:
+//
+//	The gRPC status handler calls Snapshot once per request to assemble a
+//	consistent view of health, routing, and BGP state.
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -445,7 +517,7 @@ func (s *Store) Snapshot() Snapshot {
 	}
 	maps.Copy(snap.Health, s.health)
 
-	for id, check := range s.checks {
+	for checkID, check := range s.checks {
 		copied, err := cloneCheckState(check)
 		if err != nil {
 			snap.ObservationError = err
@@ -454,7 +526,7 @@ func (s *Store) Snapshot() Snapshot {
 		}
 
 		copied.Result = contract.FreshResult(copied.Check, copied.Result, s.clock.Now())
-		snap.Checks[id] = copied
+		snap.Checks[checkID] = copied
 	}
 
 	maps.Copy(snap.PendingRemovals, s.pendingRemovals)
@@ -484,7 +556,15 @@ func (s *Store) Snapshot() Snapshot {
 	return snap
 }
 
-// ForwardingGenerations avoids cloning policy records for an evidence check.
+// ForwardingGenerations returns current routing and NPT generation counts.
+//
+// Callers use ForwardingGenerations to detect policy changes without
+// cloning full Snapshot maps and slices.
+//
+// Example:
+//
+//	An observation pass checks ForwardingGenerations before and after a
+//	probe to confirm routing policy did not change mid-measurement.
 func (s *Store) ForwardingGenerations() (routing, npt uint64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

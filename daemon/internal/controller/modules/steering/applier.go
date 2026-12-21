@@ -238,6 +238,7 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired []stee
 
 	if err := conn.Flush(); err != nil {
 		log.WarnContext(ctx, "steering: nft flush failed", "err", err)
+
 		return fmt.Errorf("nft flush: %w", err)
 	}
 
@@ -473,6 +474,8 @@ func generatorExprs(rule steerRule) ([]expr.Any, error) {
 	case hashModeSourceDestination:
 		return hashExprs(rule.Source, rule.Assign.Modulus, true), nil
 	}
+
+	slog.Warn("steering: unknown hash mode", "mode", string(rule.Mode))
 
 	return nil, fmt.Errorf("%w: %q", errUnknownHashMode, string(rule.Mode))
 }

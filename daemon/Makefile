@@ -25,13 +25,16 @@ help: ## List daemon commands.
 # Build and quality
 ################################################################################
 
-.PHONY: build build-check
+.PHONY: build build-check fmt
 
 build: ## Build daemon in the Linux builder.
 	$(BUILD) run --build --rm build
 
 build-check: ## Run shared quality checks in Linux builder.
 	$(BUILD) run --build --rm check
+
+fmt: ## Format daemon sources in Linux builder.
+	$(BUILD) run --build --rm build make -f bootstrap.mk fmt
 
 ################################################################################
 # Tests

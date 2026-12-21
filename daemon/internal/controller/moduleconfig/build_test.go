@@ -150,7 +150,11 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 				Weight:        1,
 			},
 			{
-				WANRef:        controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
+				WANRef: controller.WANRef{
+					ID:    "webpass",
+					Name:  "webpass",
+					Iface: "webpass0",
+				},
 				TableID:       200,
 				FwMark:        2,
 				FwMarkPrio:    200,
@@ -276,8 +280,12 @@ func TestBuildHealthConfig(t *testing.T) {
 				CheckInterval:     15 * time.Second,
 			},
 			{
-				WANRef: controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
-				Tier:   1,
+				WANRef: controller.WANRef{
+					ID:    "webpass",
+					Name:  "webpass",
+					Iface: "webpass0",
+				},
+				Tier: 1,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("198.51.100.1"),
 					netip.MustParseAddr("198.51.100.2"),

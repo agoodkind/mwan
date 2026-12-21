@@ -113,6 +113,7 @@ func readKernel(ctx context.Context) (kernelRuleset, error) {
 	var readback kernelRuleset
 	if err := json.Unmarshal(output, &readback); err != nil {
 		slog.ErrorContext(ctx, "decode nft ruleset failed", "err", err)
+
 		return kernelRuleset{}, fmt.Errorf("decode nft ruleset: %w", err)
 	}
 
@@ -180,68 +181,134 @@ func kernelPriority(name string) (int, error) {
 
 func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 	for _, chain := range desired.Chains {
-		item, found := kernelChain(readback.Items, chain)
-		if !found {
-			return fmt.Errorf(
-				"%w: %s %s %s",
-				errMissingChain,
-				chain.Table.Family,
-				chain.Table.Name,
-				chain.Name,
-			)
-		}
-
-		priority, err := kernelPriority(chain.Priority)
-		if err != nil {
+		if err := checkKernelChain(readback.Items, chain); err != nil {
 			return err
-		}
-
-		if item.Chain.Type != chain.Type || item.Chain.Hook != chain.Hook ||
-			item.Chain.Priority != priority ||
-			item.Chain.Policy != chain.Policy {
-			return fmt.Errorf(
-				"%w: %s %s %s: got %s/%s/%d/%s, want %s/%s/%d/%s",
-				errIncompatibleChain,
-				chain.Table.Family,
-				chain.Table.Name,
-				chain.Name,
-				item.Chain.Type,
-				item.Chain.Hook,
-				item.Chain.Priority,
-				item.Chain.Policy,
-				chain.Type,
-				chain.Hook,
-				priority,
-				chain.Policy,
-			)
 		}
 	}
 
 	for _, set := range desired.Sets {
-		item, found := kernelSet(readback.Items, set)
-		if !found {
-			return fmt.Errorf("%w: %s %s %s", errMissingSet, set.Table.Family, set.Table.Name, set.Name)
+		if err := checkKernelSet(readback.Items, set); err != nil {
+			return err
 		}
+	}
 
-		interval := false
+	return nil
+}
 
-		for _, flag := range item.Set.Flags {
-			if flag == "interval" {
-				interval = true
-			}
+func checkKernelChain(items []kernelItem, chain Chain) error {
+	item, found := kernelChain(items, chain)
+	if !found {
+		slog.Error(
+			"firewall: missing kernel chain",
+			"family",
+			chain.Table.Family,
+			"table",
+			chain.Table.Name,
+			"chain",
+			chain.Name,
+			"err",
+			errMissingChain,
+		)
+
+		return fmt.Errorf(
+			"%w: %s %s %s",
+			errMissingChain,
+			chain.Table.Family,
+			chain.Table.Name,
+			chain.Name,
+		)
+	}
+
+	priority, err := kernelPriority(chain.Priority)
+	if err != nil {
+		return err
+	}
+
+	if item.Chain.Type != chain.Type || item.Chain.Hook != chain.Hook ||
+		item.Chain.Priority != priority ||
+		item.Chain.Policy != chain.Policy {
+		slog.Error(
+			"firewall: incompatible kernel chain",
+			"family",
+			chain.Table.Family,
+			"table",
+			chain.Table.Name,
+			"chain",
+			chain.Name,
+			"err",
+			errIncompatibleChain,
+		)
+
+		return fmt.Errorf(
+			"%w: %s %s %s: got %s/%s/%d/%s, want %s/%s/%d/%s",
+			errIncompatibleChain,
+			chain.Table.Family,
+			chain.Table.Name,
+			chain.Name,
+			item.Chain.Type,
+			item.Chain.Hook,
+			item.Chain.Priority,
+			item.Chain.Policy,
+			chain.Type,
+			chain.Hook,
+			priority,
+			chain.Policy,
+		)
+	}
+
+	return nil
+}
+
+func checkKernelSet(items []kernelItem, set Set) error {
+	item, found := kernelSet(items, set)
+	if !found {
+		slog.Error(
+			"firewall: missing kernel set",
+			"family",
+			set.Table.Family,
+			"table",
+			set.Table.Name,
+			"set",
+			set.Name,
+			"err",
+			errMissingSet,
+		)
+
+		return fmt.Errorf("%w: %s %s %s", errMissingSet, set.Table.Family, set.Table.Name, set.Name)
+	}
+
+	interval := false
+
+	for _, flag := range item.Set.Flags {
+		if flag == "interval" {
+			interval = true
 		}
+	}
 
-		// nft applies auto-merge in user space and does not reliably report it back.
-		if item.Set.Type != set.KeyType || !interval {
-			return fmt.Errorf(
-				"%w: %s %s %s: expected %s interval",
-				errIncompatibleSet,
-				set.Table.Family,
-				set.Table.Name,
-				set.Name,
-				set.KeyType,
-			)
-		}
+	// nft applies auto-merge in user space and does not reliably report it back.
+	if item.Set.Type != set.KeyType || !interval {
+		slog.Error(
+			"firewall: incompatible kernel set",
+			"family",
+			set.Table.Family,
+			"table",
+			set.Table.Name,
+			"set",
+			set.Name,
+			"expected_type",
+			set.KeyType,
+			"err",
+			errIncompatibleSet,
+		)
+
+		return fmt.Errorf(
+			"%w: %s %s %s: expected %s interval",
+			errIncompatibleSet,
+			set.Table.Family,
+			set.Table.Name,
+			set.Name,
+			set.KeyType,
+		)
 	}
 
 	return nil
@@ -255,8 +322,10 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 // packet counters are omitted from the returned text so repeated runs can
 // compare snapshots directly.
 //
-// For example, running mwan-daemon inspect-firewall compares the live inet
-// filter input chain on the host against the compiled SSH and BGP rules.
+// Example:
+//
+//	Command mwan-daemon inspect-firewall compares the live inet filter
+//	input chain on the host against the compiled SSH and BGP rules.
 func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	readback, err := readKernel(ctx)
 	if err != nil {
@@ -270,53 +339,8 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	var normalized strings.Builder
 
 	for _, chain := range desired.Chains {
-		output, err := runNFT(
-			ctx,
-			nil,
-			"list",
-			"chain",
-			chain.Table.Family,
-			chain.Table.Name,
-			chain.Name,
-		)
-		if err != nil {
+		if err := inspectChain(ctx, chain, &normalized); err != nil {
 			return "", err
-		}
-
-		actual := readRuleLines(string(output))
-		if len(actual) != len(chain.Rules) {
-			return "", fmt.Errorf(
-				"%w: %s %s %s has %d rules, expected %d",
-				errChainRuleCount,
-				chain.Table.Family,
-				chain.Table.Name,
-				chain.Name,
-				len(actual),
-				len(chain.Rules),
-			)
-		}
-
-		for index, rule := range chain.Rules {
-			if normalizeRule(actual[index]) != normalizeRule(rule.Expression) {
-				return "", fmt.Errorf(
-					"%w: %s %s %s rule %d: got %q, expected %q",
-					errChainRuleDiffers,
-					chain.Table.Family,
-					chain.Table.Name,
-					chain.Name,
-					index+1,
-					actual[index],
-					rule.Expression,
-				)
-			}
-		}
-
-		normalized.WriteString(
-			chain.Table.Family + " " + chain.Table.Name + " " + chain.Name + "\n",
-		)
-
-		for _, rule := range actual {
-			normalized.WriteString("  " + rule + "\n")
 		}
 	}
 
@@ -327,6 +351,89 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	}
 
 	return normalized.String(), nil
+}
+
+func inspectChain(ctx context.Context, chain Chain, normalized *strings.Builder) error {
+	output, err := runNFT(
+		ctx,
+		nil,
+		"list",
+		"chain",
+		chain.Table.Family,
+		chain.Table.Name,
+		chain.Name,
+	)
+	if err != nil {
+		return err
+	}
+
+	actual := readRuleLines(string(output))
+	if len(actual) != len(chain.Rules) {
+		slog.ErrorContext(
+			ctx,
+			"firewall: chain rule count differs",
+			"family",
+			chain.Table.Family,
+			"table",
+			chain.Table.Name,
+			"chain",
+			chain.Name,
+			"got",
+			len(actual),
+			"expected",
+			len(chain.Rules),
+			"err",
+			errChainRuleCount,
+		)
+
+		return fmt.Errorf(
+			"%w: %s %s %s has %d rules, expected %d",
+			errChainRuleCount,
+			chain.Table.Family,
+			chain.Table.Name,
+			chain.Name,
+			len(actual),
+			len(chain.Rules),
+		)
+	}
+
+	for index, rule := range chain.Rules {
+		if normalizeRule(actual[index]) != normalizeRule(rule.Expression) {
+			slog.ErrorContext(
+				ctx,
+				"firewall: chain rule differs",
+				"family",
+				chain.Table.Family,
+				"table",
+				chain.Table.Name,
+				"chain",
+				chain.Name,
+				"rule_index",
+				index+1,
+				"err",
+				errChainRuleDiffers,
+			)
+
+			return fmt.Errorf(
+				"%w: %s %s %s rule %d: got %q, expected %q",
+				errChainRuleDiffers,
+				chain.Table.Family,
+				chain.Table.Name,
+				chain.Name,
+				index+1,
+				actual[index],
+				rule.Expression,
+			)
+		}
+	}
+
+	normalized.WriteString(chain.Table.Family + " " + chain.Table.Name + " " + chain.Name + "\n")
+
+	for _, rule := range actual {
+		normalized.WriteString("  " + rule + "\n")
+	}
+
+	return nil
 }
 
 func readRuleLines(output string) []string {

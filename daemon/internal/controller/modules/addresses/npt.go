@@ -34,6 +34,15 @@ type nptResolvedLink struct {
 
 // Ensure authorizes configured NPT intent independently of acquisition
 // ownership.
+//
+// It checks context cancellation, verifies NPTv6 intent on the matching
+// connection, resolves the link, reuses matching legacy or DHCPv6 addresses,
+// and installs the journaled NPT edge record.
+//
+// Example:
+//
+//	Input:  npt requests edge 2001:db8:beef:a00::1/128 on enwebpass0
+//	Output: edge verified or installed and recorded in the journal
 func (module *Module) Ensure(
 	ctx context.Context,
 	log *slog.Logger,
@@ -60,6 +69,8 @@ func (module *Module) ensureNPTEdge(
 	request controller.NPTEdgeRequest,
 ) (controller.NPTEdgeRecord, error) {
 	if err := ctx.Err(); err != nil {
+		log.WarnContext(ctx, "addresses: NPT edge context cancelled", "err", err)
+
 		return controller.NPTEdgeRecord{}, fmt.Errorf("ensure NPT edge: %w", err)
 	}
 
@@ -107,13 +118,7 @@ func (module *Module) nptLink(
 ) (nptResolvedLink, error) {
 	resolved, err := module.resolveNPTLink(connection)
 	if err != nil {
-		log.Warn(
-			"addresses: NPT link inspection failed",
-			"connection",
-			connection.ID,
-			"err",
-			err,
-		)
+		log.Warn("addresses: NPT link inspection failed", "connection", connection.ID, "err", err)
 	}
 
 	return resolved, err
@@ -123,15 +128,23 @@ func (module *Module) resolveNPTLink(
 	connection interfaceintent.Connection,
 ) (nptResolvedLink, error) {
 	if connection.Owner != interfaceintent.OwnerMWAN {
-		link, err := netif.ObserveLegacyLink(connection)
+		observed, err := netif.ObserveLegacyLink(connection)
 		if err != nil {
+			slog.Warn(
+				"addresses: inspect legacy NPT link failed",
+				"connection",
+				connection.ID,
+				"err",
+				err,
+			)
+
 			return nptResolvedLink{link: nil}, fmt.Errorf(
 				"inspect configured legacy NPT link: %w",
 				err,
 			)
 		}
 
-		return nptResolvedLink{link: link}, nil
+		return nptResolvedLink{link: observed.Link}, nil
 	}
 
 	if module.Env.OwnedLinks == nil {
@@ -176,19 +189,27 @@ func (module *Module) resolveNPTLink(
 // addresses module during npt.Module reconciliation.
 //
 // Only separately scoped NPT edge records written by Ensure are returned;
-// ordinary static or DHCP addresses are excluded. Recorded performs no
-// netlink mutations and returns a snapshot slice.
+// ordinary static or DHCP addresses are excluded. Recorded skips netlink
+// mutations and returns a snapshot slice.
 //
-// For example, after enwebpass0 removes NPTv6 edge 2001:db8:beef:a00::1/128:
+// Example:
 //
-//   - npt.Module reads Recorded to find stale receipts still on disk.
-//   - Once BPF and nftables drop the edge, Release deletes the address.
+//	Stale receipt on disk: npt.Module reads Recorded to detect it
+//	After rule removal:    Release deletes the stale edge address
 func (module *Module) Recorded() []controller.NPTEdgeRecord {
 	return module.reconciler.RecordedNPTEdges()
 }
 
-// RetainDuringRecovery authorizes an existing edge while its own cached
-// delegation remains valid.
+// RetainDuringRecovery reports whether an existing NPT edge may remain on its
+// link while its cached DHCPv6-PD lease stays valid.
+//
+// Only MWAN-owned delegated NPTv6 connections with a pending recovery session
+// and an unexpired cached lease match this check.
+//
+// Example:
+//
+//	Input:  receipt for enwebpass0 edge during a DHCPv6 renewal timeout
+//	Output: true while the cached lease for enwebpass0 remains valid
 func (module *Module) RetainDuringRecovery(record controller.NPTEdgeRecord) bool {
 	connections, providers := module.connectionIntent()
 	for _, connection := range connections {
@@ -284,6 +305,14 @@ func retainsLocalMapping(
 
 // Release removes exact scoped receipts after the caller verifies translation
 // removal.
+//
+// It stops early when ctx is canceled and joins per-record errors so later
+// receipts still attempt release when cancellation did not happen.
+//
+// Example:
+//
+//	Input:  npt confirms BPF and nftables dropped an old edge on enwebpass0
+//	Output: reconciler deletes the journaled edge address and receipt
 func (module *Module) Release(
 	ctx context.Context,
 	log *slog.Logger,

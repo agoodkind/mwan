@@ -106,11 +106,15 @@ func (translator *Translator) checkEdgePolicy(
 	var policy nptPolicy
 	err = translator.objects.Policies.Lookup(key, &policy)
 	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		slog.Warn("npt: read edge policy failed", "interface", index, "err", err)
+
 		return fmt.Errorf("read NPTv6 policy for interface %d: %w", index, err)
 	}
 
 	if errors.Is(err, ebpf.ErrKeyNotExist) {
 		if configured {
+			slog.Warn("npt: desired edge policy absent", "interface", index)
+
 			return fmt.Errorf("interface %d: %w", index, errDesiredPolicyAbsent)
 		}
 
@@ -118,6 +122,8 @@ func (translator *Translator) checkEdgePolicy(
 	}
 
 	if !configured || policy != expected.value {
+		slog.Warn("npt: edge policy differs", "interface", index)
+
 		return fmt.Errorf("interface %d: %w", index, errPolicyDiffers)
 	}
 
@@ -127,13 +133,7 @@ func (translator *Translator) checkEdgePolicy(
 func (translator *Translator) verifyEdgeAttachments(index int, configured bool) error {
 	err := translator.checkEdgeAttachments(index, configured)
 	if err != nil {
-		slog.Warn(
-			"NPTv6 edge attachment verification failed",
-			"interface",
-			index,
-			"err",
-			err,
-		)
+		slog.Warn("NPTv6 edge attachment verification failed", "interface", index, "err", err)
 	}
 
 	return err
@@ -146,12 +146,16 @@ func (translator *Translator) checkEdgeAttachments(index int, configured bool) e
 	}
 
 	if err != nil {
+		slog.Warn("npt: read edge interface failed", "interface", index, "err", err)
+
 		return fmt.Errorf("read NPTv6 edge interface %d: %w", index, err)
 	}
 
 	for _, direction := range []Direction{Ingress, Egress} {
 		filters, err := netlink.FilterList(link, filterParent(direction))
 		if err != nil {
+			slog.Warn("npt: list edge filters failed", "interface", index, "err", err)
+
 			return fmt.Errorf("inspect NPTv6 edge attachments: %w", err)
 		}
 
@@ -161,6 +165,8 @@ func (translator *Translator) checkEdgeAttachments(index int, configured bool) e
 			}
 
 			if !configured {
+				slog.Warn("npt: obsolete edge attachment found", "interface", index)
+
 				return fmt.Errorf("interface %d: %w", index, errObsoleteAttachment)
 			}
 
@@ -170,6 +176,8 @@ func (translator *Translator) checkEdgeAttachments(index int, configured bool) e
 			}
 
 			if err := readFilter(link, direction, program); err != nil {
+				slog.Warn("npt: verify edge attachment failed", "interface", index, "err", err)
+
 				return fmt.Errorf("verify relevant NPTv6 attachment: %w", err)
 			}
 		}
@@ -192,12 +200,16 @@ func policyDoesNotUseEdge(policy nptPolicy, address netip.Addr) error {
 
 		for _, exception := range pair.SourceExceptions[:pair.SourceCount] {
 			if netip.AddrFrom16(exception) == address {
+				slog.Warn("npt: source exception uses edge", "address", address)
+
 				return fmt.Errorf("%w: %s", errSourceExceptionUsesEdge, address)
 			}
 		}
 
 		for _, exception := range pair.DestinationExceptions[:pair.DestinationCount] {
 			if netip.AddrFrom16(exception) == address {
+				slog.Warn("npt: destination exception uses edge", "address", address)
+
 				return fmt.Errorf("%w: %s", errDestinationExceptionUsesEd, address)
 			}
 		}

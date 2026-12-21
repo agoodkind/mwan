@@ -65,7 +65,8 @@ const (
 	DimensionDownstreamApplication = contract.DimensionDownstreamApplication
 	// DimensionInboundApplication checks an inbound application reply.
 	DimensionInboundApplication = contract.DimensionInboundApplication
-	// DimensionConnectionDistribution checks provider selection across new requests.
+	// DimensionConnectionDistribution checks provider selection across
+	// new requests.
 	DimensionConnectionDistribution = contract.DimensionConnectionDistribution
 	// DimensionInboundPool checks an external load balancer pool.
 	DimensionInboundPool = contract.DimensionInboundPool
@@ -113,8 +114,10 @@ const (
 // dimension, operation, target, public IP policy, family, observer, or
 // expiration returns false.
 //
-// For example, an HTTP check result observed 120 seconds ago fails when
-// MaxAgeSeconds is 60 even if the server returned HTTP 200.
+// Example:
+//
+//	An HTTP check result observed 120 seconds ago fails when MaxAgeSeconds
+//	is 60 even if the server returned HTTP 200.
 func RequiredPassed(spec CheckSpec, result Result, now time.Time) bool {
 	if result.CheckID != spec.ID ||
 		result.Dimension != spec.Dimension ||

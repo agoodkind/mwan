@@ -36,16 +36,18 @@ type Module struct {
 // firewall.Config returns an error wrapping errInvalidConfigType without
 // modifying nftables state.
 //
-// For example, on a gateway with firewall ownership enabled at startup:
+// Example:
 //
-//   - Valid firewall.Config: prepares Module to compile and apply nftables.
-//   - Nil config: creates a dormant Module that disables itself in Init.
+//	Valid firewall.Config: prepares Module to compile and apply nftables
+//	Nil config:            creates a dormant Module disabled during Init
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	var policy firewall.Config
 	if cfg != nil {
 		var ok bool
 		policy, ok = cfg.(firewall.Config)
 		if !ok {
+			slog.Warn("firewall: unexpected config type", "type", fmt.Sprintf("%T", cfg))
+
 			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 	}
@@ -56,8 +58,15 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// Reconfigure validates replacement firewall settings before accepting
-// them. Disabling firewall ownership requires a daemon restart.
+// Reconfigure validates replacement firewall settings before accepting them.
+//
+// Disabling firewall ownership requires a daemon restart and returns
+// ErrModuleDisabled. Invalid rulesets fail compilation before replacing cfg.
+//
+// Example:
+//
+//	Input:  reloaded firewall.Config updating WAN ingress rules on enatt0
+//	Output: m.cfg updates so next Reconcile installs the new ruleset
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(firewall.Config)
 	if !ok {
@@ -93,6 +102,14 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 }
 
 // Init validates the policy before the daemon starts reconciliation.
+//
+// When Enabled is false, Init returns ErrModuleDisabled. Otherwise it
+// compiles Ruleset and starts the background nftables change monitor.
+//
+// Example:
+//
+//	Input:  startup with firewall ownership enabled and valid ruleset
+//	Output: nft monitor starts and prepares for initial Reconcile pass
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if !m.cfg.Enabled {
@@ -115,7 +132,16 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile installs the full policy and confirms the kernel accepted it.
+// Reconcile installs the full firewall policy and confirms the kernel accepted
+// the updated ruleset.
+//
+// It checks ctx cancellation, compiles the desired nftables ruleset, and
+// publishes protection status when the reconcile pass finishes.
+//
+// Example:
+//
+//	Input:  reconcile pass after firewall config updates WAN ingress rules
+//	Output: kernel nftables table updated and protection published as ready
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()

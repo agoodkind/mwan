@@ -35,6 +35,7 @@ func (s *DefaultSource) prefixFromKernelRoutes(
 	routes, err := netlink.RouteListFiltered(unix.AF_INET6, filter, mask)
 	if err != nil {
 		log.WarnContext(ctx, "pd: netlink RouteListFiltered failed", "iface", iface, "err", err)
+
 		return netip.Prefix{}, false, fmt.Errorf("RouteListFiltered(%s): %w", iface, err)
 	}
 

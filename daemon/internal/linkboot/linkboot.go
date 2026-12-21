@@ -33,6 +33,16 @@ var (
 )
 
 // WriteDir installs udev naming files for owned physical links.
+//
+// Boot provisioning calls WriteDir to reconcile mwan-managed .link files in
+// directory against desired connections. It checks for conflicts before
+// writing and returns an error when directory is missing or contains a
+// conflicting unmanaged link file.
+//
+// Example:
+//
+//	Provisioning wan0 writes a managed .link file under /etc/systemd/network
+//	so udev assigns wan0 to the matching physical NIC across reboots.
 func WriteDir(
 	directory string,
 	connections []interfaceintent.Connection,
@@ -70,8 +80,18 @@ func writeDir(
 				return changed, nil
 			}
 
+			slog.Error(
+				"linkboot: link name directory missing",
+				"directory",
+				directory,
+				"err",
+				errLinkDirMissing,
+			)
+
 			return nil, fmt.Errorf("%w: %s", errLinkDirMissing, directory)
 		}
+
+		slog.Error("linkboot: read link name directory failed", "directory", directory, "err", err)
 
 		return nil, fmt.Errorf("read link name directory: %w", err)
 	}
@@ -88,6 +108,8 @@ func writeDir(
 		path := filepath.Join(directory, entry.Name())
 		content, err := os.ReadFile(path)
 		if err != nil {
+			slog.Error("linkboot: read old link name failed", "path", path, "err", err)
+
 			return nil, fmt.Errorf("read link name %s: %w", path, err)
 		}
 
@@ -96,6 +118,8 @@ func writeDir(
 		}
 
 		if err := os.Remove(path); err != nil {
+			slog.Error("linkboot: remove old link name failed", "path", path, "err", err)
+
 			return nil, fmt.Errorf("remove old link name %s: %w", path, err)
 		}
 
@@ -105,6 +129,8 @@ func writeDir(
 	for name, content := range desired {
 		written, err := atomicfile.Write(filepath.Join(directory, name), []byte(content), fileMode)
 		if err != nil {
+			slog.Error("linkboot: write owned link name failed", "name", name, "err", err)
+
 			return nil, fmt.Errorf("write owned link name %s: %w", name, err)
 		}
 
@@ -125,8 +151,10 @@ func writeDir(
 // Retiring entries must be regular files beginning with networkd.Marker, and
 // desired targets must be regular files managed by mwan.
 //
-// For example, if an administrator manually wrote 10-custom.link matching
-// MAC 02:00:00:00:00:01, ValidateDir rejects writing the mwan .link file.
+// Example:
+//
+//	If an administrator manually wrote 10-custom.link matching MAC
+//	02:00:00:00:00:01, ValidateDir rejects writing the mwan .link file.
 func ValidateDir(
 	directory string,
 	connections []interfaceintent.Connection,
@@ -177,6 +205,7 @@ func desiredFiles(connections []interfaceintent.Connection) map[string]string {
 
 func fileName(id string) string {
 	digest := sha256.Sum256([]byte(id))
+
 	return "10-mwan-" + hex.EncodeToString(digest[:]) + ".link"
 }
 
@@ -199,7 +228,8 @@ func checkConflicts(
 
 	for _, connection := range connections {
 		if connection.Owner != interfaceintent.OwnerMWAN || connection.Link == nil ||
-			connection.Link.Kind != interfaceintent.KindPhysical || connection.Link.Match.HardwareAddress == "" {
+			connection.Link.Kind != interfaceintent.KindPhysical ||
+			connection.Link.Match.HardwareAddress == "" {
 			continue
 		}
 
@@ -233,6 +263,7 @@ func checkConnectionConflict(
 		content, err := os.ReadFile(path)
 		if err != nil {
 			slog.Error("linkboot: read existing name file failed", "path", path, "err", err)
+
 			return fmt.Errorf("read link name %s: %w", path, err)
 		}
 
@@ -265,12 +296,7 @@ func checkConnectionConflict(
 
 		if !strings.HasPrefix(string(content), marker+"\n") &&
 			mayMatch(content, connection.Link.Match.HardwareAddress) {
-			return fmt.Errorf(
-				"interface %s: %w: %s",
-				connection.Name,
-				errLinkFileConflict,
-				path,
-			)
+			return fmt.Errorf("interface %s: %w: %s", connection.Name, errLinkFileConflict, path)
 		}
 	}
 

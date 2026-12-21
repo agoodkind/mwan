@@ -21,11 +21,13 @@ type Execution struct {
 // supplied streams and returns the Execution summary plus any typed error E.
 //
 // runtime.Run invokes Execute to capture whether Cobra started executing a
-// subcommand before failing, allowing ExitCode to suppress usage text on
-// runtime errors.
+// subcommand before failing. ExitCode reads that execution state to omit
+// usage text on runtime errors.
 //
-// For example, when mwan-daemon link-setup fails after starting because
-// /etc/mwan/network.json is unreadable, ExitCode omits CLI usage text.
+// Example:
+//
+//	When mwan-daemon link-setup fails after starting because
+//	/etc/mwan/network.json is unreadable, ExitCode omits CLI usage text.
 func Execute[E error](
 	rootCommand func(*bool, func(string)) *cobra.Command,
 	boundary func(string),
@@ -60,8 +62,16 @@ func Execute[E error](
 	}, exit
 }
 
-// ExitCode converts a command result into the process status and writes
-// diagnostics and usage text to the configured diagnostics stream.
+// ExitCode converts a command result into a process exit status.
+//
+// It writes diagnostics and optional usage text to the configured stream,
+// suppressing usage when a subcommand started executing and set
+// SilenceUsage.
+//
+// Example:
+//
+//	When check-network exits after reading a malformed JSON file, ExitCode
+//	returns status 1 and omits CLI help text from stderr.
 func (result Execution) ExitCode(code int, cause error, usageCode func(*cobra.Command) int) int {
 	if result.err == nil {
 		return 0

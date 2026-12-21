@@ -336,6 +336,8 @@ func actionExprs(rule natRule) ([]expr.Any, error) {
 		return []expr.Any{&expr.Masq{}}, nil
 	}
 
+	slog.Warn("npt: unknown NAT operation", "op", rule.Op)
+
 	return nil, fmt.Errorf("%w: %s", errUnknownNATOp, rule.Op)
 }
 

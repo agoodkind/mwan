@@ -25,8 +25,10 @@ type VXLAN struct {
 // configuration consumer can mutate tunnel settings without aliasing the
 // caller's Tunnel. A nil receiver returns nil.
 //
-// For example, cloning a VXLAN tunnel carrying VNI 100 lets a reload change
-// its outer TOS byte without modifying the active runtime copy.
+// Example:
+//
+//	Cloning VXLAN tunnel with VNI 100 lets a reload change its outer TOS
+//	byte without modifying the active runtime copy.
 func (tunnel *Tunnel) Clone() *Tunnel {
 	if tunnel == nil {
 		return nil

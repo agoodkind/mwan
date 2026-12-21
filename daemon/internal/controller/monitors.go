@@ -94,11 +94,15 @@ func (env *Env) dispatchMonitorEvent(
 	}
 }
 
-// StartIfaceMonitors starts one netif.Monitor per interface in ifaces. Each
-// monitor is drained in its own panic-guarded goroutine that invokes handle for
-// every event it receives. The goroutines exit when ctx is cancelled or the
-// monitor's event channel closes. moduleName tags the log messages so multiple
-// modules using this helper stay distinguishable in the journal.
+// StartIfaceMonitors starts one netif.Monitor per interface in ifaces.
+//
+// Each monitor runs in a panic-guarded goroutine that passes events to handle.
+// Goroutines exit when ctx is cancelled or the event channel closes.
+//
+// Example:
+//
+//	Input:  ifaces enatt0 and enwebpass0 with moduleName "addresses"
+//	Output: two monitors running with journal entries tagged addresses
 func StartIfaceMonitors(
 	ctx context.Context,
 	log *slog.Logger,

@@ -28,13 +28,7 @@ type pinTarget struct {
 func openPinnedObjects(directory string) (*nptObjects, bool, error) {
 	objects, found, err := loadPinnedObjects(directory)
 	if err != nil {
-		slog.Warn(
-			"NPTv6 pinned objects could not be opened",
-			"directory",
-			directory,
-			"err",
-			err,
-		)
+		slog.Warn("NPTv6 pinned objects could not be opened", "directory", directory, "err", err)
 	}
 
 	return objects, found, err
@@ -49,12 +43,15 @@ func loadPinnedObjects(directory string) (*nptObjects, bool, error) {
 	}
 
 	if err != nil {
+		slog.Warn("npt: open pinned program failed", "pin", pinIngressName, "err", err)
+
 		return nil, false, fmt.Errorf("open pinned %s: %w", pinIngressName, err)
 	}
 
 	opened.NptEgress, err = ebpf.LoadPinnedProgram(filepath.Join(directory, pinEgressName), nil)
 	if err != nil {
 		closeErr := opened.Close()
+		slog.Warn("npt: open pinned program failed", "pin", pinEgressName, "err", err)
 
 		return nil, false, errors.Join(
 			fmt.Errorf("open pinned %s: %w", pinEgressName, err),
@@ -65,6 +62,7 @@ func loadPinnedObjects(directory string) (*nptObjects, bool, error) {
 	opened.Policies, err = ebpf.LoadPinnedMap(filepath.Join(directory, pinPoliciesName), nil)
 	if err != nil {
 		closeErr := opened.Close()
+		slog.Warn("npt: open pinned map failed", "pin", pinPoliciesName, "err", err)
 
 		return nil, false, errors.Join(
 			fmt.Errorf("open pinned %s: %w", pinPoliciesName, err),
@@ -97,10 +95,14 @@ func checkPinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) error {
 	for name, program := range programs {
 		info, err := program.Info()
 		if err != nil {
+			slog.Warn("npt: inspect pinned program failed", "pin", name, "err", err)
+
 			return fmt.Errorf("inspect pinned %s: %w", name, err)
 		}
 
 		if info.Type != ebpf.SchedCLS || info.Name != name {
+			slog.Warn("npt: pinned program mismatch", "pin", name, "actual", info.Name)
+
 			return fmt.Errorf(
 				"%w: pinned %s is a %s program named %q",
 				errPinnedProgramMismatch,
@@ -113,6 +115,8 @@ func checkPinnedObjects(previous *nptObjects, expected *ebpf.MapInfo) error {
 
 	info, err := previous.Policies.Info()
 	if err != nil {
+		slog.Warn("npt: inspect pinned map failed", "pin", pinPoliciesName, "err", err)
+
 		return fmt.Errorf("inspect pinned %s: %w", pinPoliciesName, err)
 	}
 
@@ -177,13 +181,7 @@ func (translator *Translator) replacePins() {
 func (translator *Translator) pinObjects() error {
 	err := translator.replacePinnedObjects()
 	if err != nil {
-		slog.Warn(
-			"NPTv6 pin replacement failed",
-			"directory",
-			translator.pinDirectory,
-			"err",
-			err,
-		)
+		slog.Warn("NPTv6 pin replacement failed", "directory", translator.pinDirectory, "err", err)
 	}
 
 	return err
@@ -191,6 +189,8 @@ func (translator *Translator) pinObjects() error {
 
 func (translator *Translator) replacePinnedObjects() error {
 	if err := os.MkdirAll(translator.pinDirectory, pinDirectoryMode); err != nil {
+		slog.Warn("npt: create pin directory failed", "dir", translator.pinDirectory, "err", err)
+
 		return fmt.Errorf("create pin directory: %w", err)
 	}
 
@@ -201,12 +201,16 @@ func (translator *Translator) replacePinnedObjects() error {
 	}
 	for _, target := range targets {
 		if err := os.Remove(target.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("npt: remove earlier pin failed", "path", target.path, "err", err)
+
 			return fmt.Errorf("remove earlier pin: %w", err)
 		}
 	}
 
 	for _, target := range targets {
 		if err := target.pin(target.path); err != nil {
+			slog.Warn("npt: pin object failed", "path", target.path, "err", err)
+
 			return errors.Join(fmt.Errorf("pin %s: %w", target.path, err), removePins(targets))
 		}
 	}

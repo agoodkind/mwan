@@ -67,9 +67,12 @@ type PathReadiness struct {
 }
 
 func noPath() PathReadiness {
+	var emptyVerdict PathVerdict
+
 	return PathReadiness{
-		Since:   time.Time{},
-		History: nil,
+		PathVerdict: emptyVerdict,
+		Since:       time.Time{},
+		History:     nil,
 	}
 }
 
@@ -130,10 +133,13 @@ func logPathTransition(logger *slog.Logger, id, family string, transition *PathT
 // a transition when the verdict differs from the stored value.
 //
 // Readiness evaluators call SetPathReadiness after checking dependencies for
-// connID and family. Unknown connections or unsupported families are ignored.
+// connID and family. Unknown connections and unsupported families are
+// ignored.
 //
-// For example, when provider enatt0 IPv6 loses its delegated prefix,
-// SetPathReadiness records PathUnavailable and logs a transition event.
+// Example:
+//
+//	When provider enatt0 IPv6 loses its delegated prefix, SetPathReadiness
+//	records PathUnavailable and logs a transition event.
 func (s *Store) SetPathReadiness(connID, family string, verdict PathVerdict) {
 	s.mu.Lock()
 	current, ok := s.connections[connID]
@@ -152,6 +158,14 @@ func (s *Store) SetPathReadiness(connID, family string, verdict PathVerdict) {
 }
 
 // SetFamilyReadiness records forwarding readiness and path verdict together.
+//
+// It acquires the store lock once so observers do not see a forwarding
+// update without its matching path verdict for connID and family.
+//
+// Example:
+//
+//	When IPv4 forwarding becomes ready on wan0 with a passing probe,
+//	SetFamilyReadiness updates both fields atomically and logs transitions.
 func (s *Store) SetFamilyReadiness(connID, family, readiness string, verdict PathVerdict) {
 	s.mu.Lock()
 	current, ok := s.connections[connID]

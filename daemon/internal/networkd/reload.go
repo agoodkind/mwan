@@ -24,8 +24,10 @@ const activeStateActive = "active"
 // files when it starts. Calling org.freedesktop.network1.Manager.Reload
 // directly avoids a systemd job deadlock with Before ordering.
 //
-// For example, after mwan-daemon updates 20-enatt0.network while
-// systemd-networkd is active, ReloadIfRunning calls Manager.Reload on D-Bus.
+// Example:
+//
+//	After mwan-daemon updates 20-enatt0.network while systemd-networkd is
+//	active, ReloadIfRunning calls Manager.Reload on D-Bus.
 func ReloadIfRunning(ctx context.Context) error {
 	conn, err := systemddbus.NewSystemConnectionContext(ctx)
 	if errors.Is(err, os.ErrNotExist) {
@@ -83,6 +85,7 @@ func ReloadIfRunning(ctx context.Context) error {
 	bus, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
 	if err != nil {
 		slog.ErrorContext(ctx, "networkd: connecting to the network manager failed", "err", err)
+
 		return fmt.Errorf("connect to network manager: %w", err)
 	}
 	defer bus.Close()
@@ -93,6 +96,7 @@ func ReloadIfRunning(ctx context.Context) error {
 		0,
 	).Err; err != nil {
 		slog.ErrorContext(ctx, "networkd: reload request failed", "unit", networkdUnit, "err", err)
+
 		return fmt.Errorf("reload %s: %w", networkdUnit, err)
 	}
 

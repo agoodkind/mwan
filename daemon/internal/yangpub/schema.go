@@ -17,15 +17,25 @@ import (
 // paths. The returned Model slice lists modules in dependency installation
 // order referencing files inside dir.
 //
-// For example, running mwan-daemon link-setup against an unchanged
-// /usr/local/share/wanconfig/yang keeps existing module mtimes intact.
+// Example:
+//
+//	Running mwan-daemon link-setup against an unchanged
+//	/usr/local/share/wanconfig/yang keeps existing module mtimes intact.
 func WriteSchema(dir string) ([]Model, error) {
 	models, _, err := WriteSchemaChanges(dir)
 
 	return models, err
 }
 
-// WriteSchemaChanges also returns changed file paths for installer reporting.
+// WriteSchemaChanges writes embedded YANG modules and reports changed paths.
+//
+// It creates dir if absent, reads each embedded module from schema.Modules,
+// and writes files atomically so unchanged modules keep existing mtimes.
+//
+// Example:
+//
+//	Running link-setup on a fresh host writes goodkind-mwan-steering.yang
+//	and returns that path in the changed slice for installer logging.
 func WriteSchemaChanges(dir string) ([]Model, []string, error) {
 	if err := os.MkdirAll(dir, schema.DirMode); err != nil {
 		return nil, nil, schemaFailed("create the schema directory", dir, err)

@@ -11,8 +11,10 @@ import (
 // Early-boot link setup passes the returned slice to linkboot.ValidateDir so
 // retiring networkd-generated .link files do not trigger conflict errors.
 //
-// For example, when enatt0 transitions from networkd to mwan ownership,
-// 20-enatt0.link is returned so linkboot validation allows replacing it.
+// Example:
+//
+//	When enatt0 transitions from networkd to mwan ownership, 20-enatt0.link
+//	is returned so linkboot validation allows replacing it.
 func ObsoleteLinkFiles(
 	directory string,
 	connections []interfaceintent.Connection,

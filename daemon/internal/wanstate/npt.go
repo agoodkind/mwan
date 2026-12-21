@@ -10,15 +10,17 @@ import (
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
-// BeginNPTChange identifies connections whose NPTv6 prefix pair changed
-// relative to the store's current snapshot.
+// BeginNPTChange identifies connections with an NPTv6 prefix pair that
+// changed relative to the store's current snapshot.
 //
 // NPT reconciliation calls BeginNPTChange before modifying kernel rules.
 // When no semantic policy differs, it returns empty changed and nil finish.
 // Otherwise it checks ctx and returns the changed connection IDs.
 //
-// For example, when delegated prefix 2001:db8:a::/60 rotates to
-// 2001:db8:b::/60 on connection "att", BeginNPTChange returns ["att"].
+// Example:
+//
+//	When delegated prefix 2001:db8:a::/60 rotates to 2001:db8:b::/60 on
+//	connection "att", BeginNPTChange returns ["att"].
 func (s *Store) BeginNPTChange(
 	ctx context.Context,
 	next map[string]nptpolicy.PrefixPair,
@@ -47,8 +49,15 @@ func (s *Store) BeginNPTChange(
 	return changed, func() {}, nil
 }
 
-// SetNPTTranslation commits readiness and the applied pairs in one snapshot.
-// Only a semantic pair change advances the policy generation.
+// SetNPTTranslation commits readiness and applied pairs in one snapshot.
+//
+// It clones both maps before locking the store. Only a semantic change to
+// the prefix pairs increments the NPT policy generation counter.
+//
+// Example:
+//
+//	Updating delegated prefix mappings for wan0 replaces the active pair
+//	map and bumps the generation when an address prefix actually changes.
 func (s *Store) SetNPTTranslation(
 	members map[string]MemberTranslation,
 	pairs map[string]nptpolicy.PrefixPair,

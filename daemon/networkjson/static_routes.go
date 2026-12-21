@@ -16,7 +16,9 @@ const (
 )
 
 var (
-	errRouteDestInvalid    = errors.New("route destination must be a canonical same-family network prefix")
+	errRouteDestInvalid = errors.New(
+		"route destination must be a canonical same-family network prefix",
+	)
 	errRouteGatewayInvalid = errors.New("route has invalid same-family gateway")
 	errRouteGatewayConf    = errors.New("configured route conflicts with gateway")
 )
@@ -108,6 +110,16 @@ func validateConfiguredGatewayClaims(connections []interfaceintent.Connection) e
 
 				key := fmt.Sprintf("%s/main/default/%d", name, mainRouteMetric(name, route.Metric))
 				if prior, exists := gateways[key]; exists {
+					slog.Warn(
+						"networkjson: configured gateway route conflict",
+						"key",
+						key,
+						"interface",
+						connection.Name,
+						"prior",
+						prior,
+					)
+
 					return fmt.Errorf(
 						"%w: %s on %s conflicts with %s",
 						errRouteGatewayConf,

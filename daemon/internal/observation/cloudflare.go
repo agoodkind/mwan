@@ -32,17 +32,20 @@ func (executor *Executor) cloudflarePool(
 ) Result {
 	if executor.config.CloudflareAccountID == "" || executor.config.CloudflareTokenFile == "" {
 		result.Availability, result.Reason = AvailabilityMissing, "cloudflare account or protected token file is unavailable"
+
 		return result
 	}
 
 	if !filepath.IsAbs(executor.config.CloudflareTokenFile) {
 		result.Reason = "cloudflare credential file path must be absolute"
+
 		return result
 	}
 
 	file, err := os.Open(executor.config.CloudflareTokenFile)
 	if err != nil {
 		result.Reason = "cloudflare credential file cannot be opened"
+
 		return result
 	}
 
@@ -51,18 +54,21 @@ func (executor *Executor) cloudflarePool(
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
 		info.Size() > 4096 {
 		result.Reason = "cloudflare credential file requires private regular-file permissions"
+
 		return result
 	}
 
 	tokenBytes := make([]byte, info.Size())
 	if _, err := io.ReadFull(file, tokenBytes); err != nil {
 		result.Reason = "cloudflare credential file cannot be read"
+
 		return result
 	}
 
 	token := strings.TrimSpace(string(tokenBytes))
 	if token == "" {
 		result.Reason = "cloudflare credential file is empty"
+
 		return result
 	}
 
@@ -79,11 +85,13 @@ func (executor *Executor) cloudflarePool(
 	)
 	if err != nil {
 		result.Reason = "cloudflare pool health read failed"
+
 		return result
 	}
 
 	if reply == nil || reply.PoolID != spec.CloudflarePoolID {
 		result.Reason = "cloudflare response pool identity does not match"
+
 		return result
 	}
 
@@ -91,11 +99,13 @@ func (executor *Executor) cloudflarePool(
 	result.CloudflarePool = &health
 	if !valid {
 		result.Availability, result.Reason = AvailabilityMissing, "cloudflare response omits required region or origin health"
+
 		return result
 	}
 
 	if !poolOriginsPresent(spec, health) {
 		result.Availability, result.Reason = AvailabilityMissing, "cloudflare response omits an expected origin"
+
 		return result
 	}
 

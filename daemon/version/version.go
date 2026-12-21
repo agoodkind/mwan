@@ -31,13 +31,18 @@ const (
 	dirtyStampClean dirtyStamp = "clean"
 )
 
-// BuildVersion returns a human-readable build fingerprint of the form:
+// BuildVersion returns a build fingerprint containing commit, dirtiness, and
+// binary hash.
 //
-//	<commit>[-dirty]+<binhash>
+// Logs and RPC responses use this format: <commit>[-dirty]+<binhash>, where
+// <binhash> is the first 12 hex characters of the running binary's SHA-256
+// digest. Uncommitted builds include "-dirty" so logs match the file on
+// disk.
 //
-// where <binhash> is the first 12 hex characters of SHA-256 of the running
-// binary. This ensures that even an uncommitted build gets a stable,
-// log-searchable identifier that matches the file on disk.
+// Example:
+//
+//	A clean binary built from commit a1b2c3d with hash 0123456789ab
+//	reports "a1b2c3d+0123456789ab".
 func BuildVersion() string {
 	var builder strings.Builder
 	builder.WriteString(GitCommit())
@@ -51,8 +56,16 @@ func BuildVersion() string {
 	return builder.String()
 }
 
-// BinaryHash returns the first 12 hex characters of SHA-256 of the running
-// binary. Returns "unknown" on any error.
+// BinaryHash returns the first 12 hex characters of the running binary's
+// SHA-256 digest.
+//
+// Diagnostics call BinaryHash to identify the exact executable on disk.
+// BinaryHash returns "unknown" if opening or reading the executable fails.
+//
+// Example:
+//
+//	Two mwan-daemon builds stamped with the same commit produce distinct
+//	12-character hashes when their compiled binaries differ.
 func BinaryHash() string {
 	return binaryHashFrom("")
 }
@@ -82,17 +95,42 @@ func binaryHashFrom(path string) string {
 	return hex.EncodeToString(hasher.Sum(nil))[:12]
 }
 
-// BuildVersionString returns a full one-line summary for startup logs.
+// BuildVersionString returns a one-line key-value summary for startup logs.
+//
+// Startup logging calls BuildVersionString to record the stamped commit,
+// working-tree state, and binary hash in one log field.
+//
+// Example:
+//
+//	Daemon startup writes
+//	"commit=a1b2c3d dirty=clean binhash=0123456789ab" to the journal.
 func BuildVersionString() string {
 	return fmt.Sprintf("commit=%s dirty=%s binhash=%s", GitCommit(), GitDirty(), BinaryHash())
 }
 
-// GitCommit returns the stamped git commit, or "unknown".
+// GitCommit returns the stamped git commit identifier.
+//
+// Startup logs and RPC responses call GitCommit to read the commit written
+// at link time by gklog. Missing stamps return "unknown".
+//
+// Example:
+//
+//	A release binary built from commit a1b2c3d reports "a1b2c3d". An
+//	unstamped local test binary reports "unknown".
 func GitCommit() string {
 	return stampedOrUnknown(gklogversion.Commit)
 }
 
-// StampedCommit reports whether a linker-provided commit is available.
+// StampedCommit returns the linker-provided commit and reports whether a
+// commit stamp was set.
+//
+// Callers use the boolean return value to distinguish a stamped release
+// binary from an unstamped local build that returns "unknown".
+//
+// Example:
+//
+//	A release binary returns ("a1b2c3d", true). An unstamped build
+//	returns ("unknown", false).
 func StampedCommit() (string, bool) {
 	commit := GitCommit()
 
@@ -105,8 +143,11 @@ func StampedCommit() (string, bool) {
 // stamp written by gklog. True and dirty map to "dirty"; false and clean
 // map to "clean"; missing or unrecognized stamps return "unknown".
 //
-// For example, running mwan-daemon version on a binary built from a clean
-// checkout prints "clean", while uncommitted edits report "dirty".
+// Example:
+//
+//	Running mwan-daemon version on a binary built from a clean checkout
+//	prints "clean". A build from a tree with uncommitted edits prints
+//	"dirty".
 func GitDirty() string {
 	switch dirtyStamp(gklogversion.Dirty) {
 	case dirtyStampTrue, dirtyStampDirty:

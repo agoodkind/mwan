@@ -59,8 +59,14 @@ type RouteKey struct {
 	Destination netip.Prefix
 }
 
-// String formats <interface>|<family>|<destination> with [netip.Prefix.String].
-// IPv6 destinations use lowercase.
+// String formats <interface>|<family>|<destination> with prefix text.
+//
+// Routing planners and tests call String to inspect table 254 route map
+// keys. IPv6 destinations format in lowercase.
+//
+// Example:
+//
+//	IPv4 default route on enatt0 formats as "enatt0|ipv4|0.0.0.0/0".
 func (k RouteKey) String() string {
 	return k.Interface + keySeparator + string(k.Family) + keySeparator + k.Destination.String()
 }
@@ -82,6 +88,13 @@ type ProviderDefaultKey struct {
 
 // String formats <connection-id>|<family>|<table-id> using the derived
 // connection ID.
+//
+// Routing planners and tests call String to inspect provider table map
+// keys across connections and address families.
+//
+// Example:
+//
+//	IPv4 table 100 for connection "att" formats as "att|ipv4|100".
 func (k ProviderDefaultKey) String() string {
 	return k.ConnectionID.String() + keySeparator + string(k.Family) + keySeparator +
 		strconv.FormatUint(uint64(k.TableID), 10)
@@ -100,6 +113,14 @@ type ProviderDefault struct {
 
 // ConfiguredRoutes projects route-list entries and gateway leaves from
 // accepted connections into table 254.
+//
+// Routing planners and tests call ConfiguredRoutes to inspect configured
+// static routes and default gateways for each accepted connection family.
+//
+// Example:
+//
+//	Default gateway 192.0.2.1 on enatt0 produces a table 254 IPv4 entry
+//	keyed by interface name and destination prefix.
 func (c *Config) ConfiguredRoutes() map[RouteKey]ConfiguredRoute {
 	routes := make(map[RouteKey]ConfiguredRoute)
 
@@ -154,8 +175,10 @@ func defaultPrefix(family Family) netip.Prefix {
 // Routing planners invoke ProviderDefaults after decoding network.json.
 // It rejects table IDs outside uint32 and invalid internal IPv4 prefixes.
 //
-// For example, provider "att" with table 100 and both IPv4 and IPv6
-// translation emits two ProviderDefault entries targeting table 100.
+// Example:
+//
+//	Provider "att" with table 100 and both IPv4 and IPv6 translation
+//	emits two ProviderDefault entries targeting table 100.
 func (c *Config) ProviderDefaults() (map[ProviderDefaultKey]ProviderDefault, error) {
 	defaults := make(map[ProviderDefaultKey]ProviderDefault)
 

@@ -37,6 +37,14 @@ type Config struct {
 }
 
 // ModuleConfigName selects the registered link module.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores links.Config in the module set
+//	Output: returns "links" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // Module applies link intent without changing legacy-owned connections.
@@ -53,6 +61,15 @@ type Module struct {
 }
 
 // New validates link ownership before the daemon writes networkd files.
+//
+// Passing nil returns an unconfigured module; passing any other type returns
+// errInvalidConfigType. Non-empty StateFile or owned links open ownership
+// reconciler before Init runs.
+//
+// Example:
+//
+//	Input:  Config with owned VLAN enatt0.3242 and an absolute journal path
+//	Output: Module ready for Init with an active OwnedLinkReconciler
 func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
 		BaseModule:  controller.NewBaseModule(moduleName),
@@ -101,8 +118,15 @@ func New(config controller.ModuleConfig) (*Module, error) {
 	return module, nil
 }
 
-// Reconfigure replaces link intent. Reconciliation updates links and monitors
-// once mwan successfully applies its network configuration.
+// Reconfigure validates and replaces link intent for MWAN-owned connections.
+//
+// Reconciliation updates kernel links and monitors once mwan applies the new
+// network configuration. Changing StateFile requires a daemon restart.
+//
+// Example:
+//
+//	Input:  reloaded Config adding owned link enwebpass0
+//	Output: module connection slice updated for the next reconcile pass
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -139,6 +163,8 @@ func validateOwnedIntent(connections []interfaceintent.Connection) (bool, error)
 		owned = true
 		if connection.ID == "" || connection.Link == nil ||
 			connection.LeaseStore != "" || len(connection.Networkd) != 0 {
+			slog.Warn("links: unsupported owned intent", "connection", connection.Name)
+
 			return false, fmt.Errorf("%w: %s", errUnsupportedOwnedIntent, connection.Name)
 		}
 	}
@@ -174,15 +200,14 @@ func observedLinks(connections []interfaceintent.Connection) map[string]bool {
 // Init initializes Env.OwnedLinks and starts interface monitors during
 // Controller.Run startup before downstream modules bind link state.
 //
-// When New left the owned-link reconciler nil because no MWAN-owned links or
-// state file were configured, Init returns controller.ErrModuleDisabled.
-// Otherwise Init allocates Env.OwnedLinks and spawns one monitor goroutine
-// per watched link via Env.StartModuleMonitors.
+// When New left the owned-link reconciler nil because MWAN lacks owned links
+// or a state file, Init returns controller.ErrModuleDisabled. Otherwise Init
+// allocates Env.OwnedLinks and spawns monitors via Env.StartModuleMonitors.
 //
-// For example, when enatt0.3242 is an MWAN-owned VLAN over parent enatt0:
+// Example:
 //
-//   - Init allocates Env.OwnedLinks and monitors both enatt0 and enatt0.3242.
-//   - When enatt0 gains carrier, the monitor wakes reconciliation promptly.
+//	Owned VLAN enatt0.3242: monitors both enatt0 and enatt0.3242
+//	Parent carrier up:      wakes reconciliation immediately
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.reconciler == nil {
@@ -195,7 +220,15 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// OnKernelEvent handles bridge uplink recovery reported by the daemon monitor.
+// OnKernelEvent handles bridge uplink recovery reported by the monitor.
+//
+// When event.Kind equals EvUplinkReturned, it triggers DHCPv4 lease checking
+// for owned bridge interfaces. Other event kinds return nil immediately.
+//
+// Example:
+//
+//	Input:  bridge br-wan0 receives EvUplinkReturned after carrier flap
+//	Output: VerifyDHCPv4 wakes the DHCPv4 client for br-wan0
 func (module *Module) OnKernelEvent(
 	_ context.Context,
 	_ *slog.Logger,
@@ -209,6 +242,14 @@ func (module *Module) OnKernelEvent(
 }
 
 // Reconcile applies owned links and publishes per-connection results.
+//
+// It restarts link monitors when connections changed, delegates link setup
+// to OwnedLinkReconciler, and publishes apply outcomes to LiveState.
+//
+// Example:
+//
+//	Input:  reconcile pass creating owned VLAN enatt0.3242 on enatt0
+//	Output: OwnedLinks and LiveState record ready status for enatt0.3242
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("prepare owned link change: %w", err)

@@ -3,6 +3,7 @@ package networkjson
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 
@@ -31,10 +32,33 @@ func normalizeConnectionIDs(
 		connID := connectionid.Resolve(entry.ConnectionID, provider, entry.Name)
 		if connID == "" || strings.TrimSpace(connID.String()) != connID.String() ||
 			strings.ContainsAny(connID.String(), "'\"[]/:\r\n") {
-			return nil, nil, fmt.Errorf("interface %q: %w: %q", entry.Name, errInvalidConnectionID, connID)
+			slog.Warn(
+				"networkjson: invalid connection-id",
+				"interface",
+				entry.Name,
+				"connection_id",
+				connID,
+			)
+
+			return nil, nil, fmt.Errorf(
+				"interface %q: %w: %q",
+				entry.Name,
+				errInvalidConnectionID,
+				connID,
+			)
 		}
 
 		if previous, exists := seen[connID]; exists {
+			slog.Warn(
+				"networkjson: duplicate connection-id",
+				"connection_id",
+				connID,
+				"first",
+				previous,
+				"second",
+				entry.Name,
+			)
+
 			return nil, nil, fmt.Errorf(
 				"connection-id %q %w %q and %q",
 				connID,
@@ -64,6 +88,16 @@ func checkMappedExternals(loaded *Config, names []string) error {
 
 		for _, mapping := range policy.StaticMappings {
 			if taken, seen := mappedBy[mapping.External]; seen {
+				slog.Warn(
+					"networkjson: duplicate static-mapping external address",
+					"provider",
+					name,
+					"external",
+					mapping.External,
+					"owner",
+					taken,
+				)
+
 				return fmt.Errorf(
 					"wan %s ipv4: %w: %s (mapped by wan %s)",
 					name,

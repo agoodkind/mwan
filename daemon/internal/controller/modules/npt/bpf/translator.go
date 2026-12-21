@@ -107,6 +107,8 @@ func policyValue(policy InterfacePolicy, link netlink.Link) (nptPolicy, error) {
 	var value nptPolicy
 	pairCount := len(policy.Pairs)
 	if pairCount > MaxPairs {
+		slog.Warn("npt: policy exceeds max pairs", "interface", policy.IfIndex, "count", pairCount)
+
 		return value, fmt.Errorf(
 			"interface %d (limit %d): %w",
 			policy.IfIndex,
@@ -158,13 +160,19 @@ func policyValue(policy InterfacePolicy, link netlink.Link) (nptPolicy, error) {
 	sort.SliceStable(
 		value.IngressOrder[:len(policy.Pairs)],
 		func(i, j int) bool {
-			return value.Pairs[value.IngressOrder[i]].ExternalBits > value.Pairs[value.IngressOrder[j]].ExternalBits
+			left := value.Pairs[value.IngressOrder[i]].ExternalBits
+			right := value.Pairs[value.IngressOrder[j]].ExternalBits
+
+			return left > right
 		},
 	)
 	sort.SliceStable(
 		value.EgressOrder[:len(policy.Pairs)],
 		func(i, j int) bool {
-			return value.Pairs[value.EgressOrder[i]].InternalBits > value.Pairs[value.EgressOrder[j]].InternalBits
+			left := value.Pairs[value.EgressOrder[i]].InternalBits
+			right := value.Pairs[value.EgressOrder[j]].InternalBits
+
+			return left > right
 		},
 	)
 
@@ -375,9 +383,7 @@ func ensureClsact(link netlink.Link) error {
 		Handle:    netlink.MakeHandle(clsactMajorHandle, 0),
 		Parent:    netlink.HANDLE_CLSACT,
 	}
-	if err := netlink.QdiscAdd(&netlink.Clsact{
-		QdiscAttrs: qdiscAttrs,
-	}); err != nil {
+	if err := netlink.QdiscAdd(&netlink.Clsact{QdiscAttrs: qdiscAttrs}); err != nil {
 		slog.Error(
 			"NPTv6 queue discipline could not be added",
 			"interface",
@@ -441,6 +447,8 @@ type preparedPolicy struct {
 
 func interfaceKey(index int) (uint32, error) {
 	if index < 1 || index > math.MaxInt32 {
+		slog.Warn("npt: invalid interface index", "index", index)
+
 		return 0, fmt.Errorf("interface index %d: %w", index, errInvalidIfIndex)
 	}
 
@@ -488,8 +496,16 @@ func preparePolicies(policies []InterfacePolicy) (map[int]preparedPolicy, error)
 	return desired, nil
 }
 
-// Reconcile installs active policies and removes stale attachments only if all
-// active policies succeed.
+// Reconcile installs active NPTv6 policies and removes stale attachments only
+// when every active policy succeeds.
+//
+// It prepares desired policy entries under the translator lock, updates the
+// BPF map and filters, and returns the resulting attachment states.
+//
+// Example:
+//
+//	Input:  active policy slice for enwebpass0 with one /56 prefix pair
+//	Output: BPF map updated, filters attached, and stale entries removed
 func (translator *Translator) Reconcile(policies []InterfacePolicy) ([]AttachmentState, error) {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()
@@ -541,8 +557,16 @@ func (translator *Translator) Reconcile(policies []InterfacePolicy) ([]Attachmen
 }
 
 // Close releases descriptors for the current and previous pinned objects.
-// Installed traffic-control filters remain active because the kernel retains
-// their programs and maps.
+//
+// Controller shutdown calls Close to free open file descriptors for loaded
+// BPF programs and maps. Installed traffic-control filters remain active
+// because the kernel retains their programs and maps.
+//
+// Example:
+//
+//	Stopping mwan-daemon calls Close on the NPTv6 translator, releasing
+//	map descriptors while active filters continue translating packets on
+//	enatt0.
 func (translator *Translator) Close() error {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()
@@ -693,21 +717,29 @@ func (translator *Translator) deleteStaleMapEntries(desired map[int]preparedPoli
 	}
 
 	if err := iterator.Err(); err != nil {
+		slog.Warn("npt: iterate policy keys for removal failed", "err", err)
+
 		return fmt.Errorf("inspect NPTv6 policy keys for removal: %w", err)
 	}
 
 	for _, key := range obsolete {
 		if err := translator.objects.Policies.Delete(key); err != nil &&
 			!errors.Is(err, ebpf.ErrKeyNotExist) {
+			slog.Warn("npt: delete obsolete policy failed", "policy", key, "err", err)
+
 			return fmt.Errorf("delete obsolete NPTv6 policy %d: %w", key, err)
 		}
 
 		err := translator.objects.Policies.Lookup(key, &value)
 		if err == nil {
+			slog.Warn("npt: obsolete policy remains after delete", "policy", key)
+
 			return fmt.Errorf("policy %d: %w", key, errObsoletePolicyRemains)
 		}
 
 		if !errors.Is(err, ebpf.ErrKeyNotExist) {
+			slog.Warn("npt: verify obsolete policy removal failed", "policy", key, "err", err)
+
 			return fmt.Errorf("verify obsolete NPTv6 policy %d removal: %w", key, err)
 		}
 	}

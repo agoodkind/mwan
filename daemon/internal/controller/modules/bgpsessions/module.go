@@ -65,8 +65,15 @@ type ConfiguredRoute struct {
 	Metric    int
 }
 
-// ModuleConfigName returns the registry key that the daemon uses to select
-// this config.
+// ModuleConfigName returns the registry key selecting this config.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores bgpsessions.Config in the set
+//	Output: returns "bgp_sessions" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // A nonzero connectBy marks a session that retains the kernel routes of the
@@ -100,8 +107,54 @@ type Module struct {
 	done             chan struct{}
 }
 
-// Init creates the stopped sessions and continues with an empty journal after
-// a journal read error.
+// New returns a module without sessions for a nil config and rejects any
+// config of another type.
+//
+// It initializes an empty Module with the real clock and bgp.NewSession
+// factory before Controller.Run invokes Init.
+//
+// Example:
+//
+//	Input:  Config with one ISP-A BGP session and a journal state file
+//	Output: Module ready for Init without starting peers early
+func New(cfg controller.ModuleConfig) (*Module, error) {
+	var typed Config
+	if cfg != nil {
+		value, ok := cfg.(Config)
+		if !ok {
+			slog.Warn("bgpsessions: unexpected config type", "type", fmt.Sprintf("%T", cfg))
+
+			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
+		}
+
+		typed = value
+	}
+
+	return &Module{
+		BaseModule:       controller.NewBaseModule(moduleName),
+		cfg:              typed,
+		sessions:         nil,
+		publishMu:        sync.Mutex{},
+		published:        nil,
+		owners:           nil,
+		retaining:        nil,
+		shutdownRetained: nil,
+		clock:            clock.Real{},
+		makeSession:      bgp.NewSession,
+		stopped:          false,
+		done:             nil,
+	}, nil
+}
+
+// Init creates stopped BGP sessions and binds the module logger.
+//
+// If the journal file cannot be read, Init logs the failure and starts with an
+// empty journal. Missing StateFile fails only when sessions are configured.
+//
+// Example:
+//
+//	Input:  startup with one ISP-A session and a missing journal file
+//	Output: session created in stopped state with an empty route journal
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if m.cfg.StateFile == "" {
@@ -185,10 +238,10 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 // route retention for a provider. It acquires Module's mutex briefly and
 // returns (configured, retained) without modifying kernel or journal state.
 //
-// For example, during `systemctl restart mwan-daemon` with graceful restart:
+// Example:
 //
-//   - Peer negotiated graceful restart: returns (true, true); routes stay.
-//   - Peer lacked graceful restart: returns (true, false); routes drop.
+//	Graceful restart peer: returns configured=true and retained=true
+//	Standard BGP peer:     returns configured=true and retained=false
 func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bool) {
 	m.Lock()
 	defer m.Unlock()
@@ -198,9 +251,16 @@ func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bo
 	return configured, retained
 }
 
-// Reconfigure replaces the configured BGP sessions during a runtime reload.
-// Unchanged sessions stay running, changed and removed sessions stop, and the
-// next Reconcile pass starts added or replaced sessions.
+// Reconfigure replaces configured BGP sessions during a runtime reload.
+//
+// Unchanged sessions stay running, changed and removed sessions stop, and
+// next Reconcile pass starts added or replaced sessions. Changing StateFile
+// or OVSDataplane requires a restart and returns ErrReloadSettings.
+//
+// Example:
+//
+//	Input:  reloaded Config adding a second session on ISP-B
+//	Output: existing ISP-A peer stays up while ISP-B awaits Reconcile
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	next, ok := settings.(Config)
 	if !ok {
@@ -288,8 +348,15 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Wait returns after the shutdown goroutine stops every session, or at once
-// for a module without Init.
+// Wait returns after the shutdown goroutine stops every session.
+//
+// When Init did not start the shutdown goroutine, done is nil and Wait
+// returns immediately without blocking.
+//
+// Example:
+//
+//	Input:  Controller finishes canceling context during daemon shutdown
+//	Output: Wait blocks until stopOnShutdown finishes closing all sessions
 func (m *Module) Wait() {
 	m.Lock()
 	done := m.done
@@ -299,8 +366,15 @@ func (m *Module) Wait() {
 	}
 }
 
-// ForwardingFailureImpact reports no impact because a session that fails to
-// start already makes its provider's IPv6 family not ready.
+// ForwardingFailureImpact reports false for both IPv4 and IPv6 families.
+//
+// A session that fails to start already marks its provider IPv6 family not
+// ready, so reporting an extra module-wide failure would block other links.
+//
+// Example:
+//
+//	Input:  one ISP-A BGP session fails to start during Reconcile
+//	Output: returns false for IPv4 and IPv6 so ISP-B keeps forwarding
 func (m *Module) ForwardingFailureImpact() forwarding.State {
 	return forwarding.State{IPv4: false, IPv6: false}
 }
@@ -415,33 +489,11 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	m.shutdownRetained = retainedByProvider
 }
 
-// New returns a module without sessions for a nil config and rejects a config
-// of another type.
-func New(cfg controller.ModuleConfig) (controller.Module, error) {
-	var typed Config
-	if cfg != nil {
-		value, ok := cfg.(Config)
-		if !ok {
-			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
-		}
-
-		typed = value
-	}
-
-	return &Module{
-		BaseModule:       controller.NewBaseModule(moduleName),
-		cfg:              typed,
-		sessions:         nil,
-		publishMu:        sync.Mutex{},
-		published:        nil,
-		owners:           nil,
-		retaining:        nil,
-		shutdownRetained: nil,
-		clock:            clock.Real{},
-		makeSession:      bgp.NewSession,
-		stopped:          false,
-		done:             nil,
-	}, nil
+func init() {
+	controller.Register(
+		moduleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return New(cfg)
+		},
+	)
 }
-
-func init() { controller.Register(moduleName, New) }

@@ -50,10 +50,12 @@ func (module *Module) reconcileLegacyMappingsInner(
 	connection interfaceintent.Connection,
 	translation *config.IPv4Translation,
 ) error {
-	link, err := netif.ObserveLegacyLink(connection)
+	observedLink, err := netif.ObserveLegacyLink(connection)
 	if err != nil {
 		return fmt.Errorf("observe mapped connection %s: %w", connection.ID, err)
 	}
+
+	link := observedLink.Link
 
 	current, err := netif.ListAddrs(ctx, log, connection.Name)
 	if err != nil {
@@ -125,6 +127,15 @@ func (module *Module) reconcileLegacyMappingsInner(
 		nil,
 		ready,
 	); err != nil {
+		log.WarnContext(
+			ctx,
+			"addresses: reconcile mapped routes failed",
+			"connection",
+			connection.ID,
+			"err",
+			err,
+		)
+
 		return fmt.Errorf("reconcile mapped connection %s: %w", connection.ID, err)
 	}
 

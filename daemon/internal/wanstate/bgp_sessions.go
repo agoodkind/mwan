@@ -24,8 +24,10 @@ func cloneBGPSessions(sessions []bgp.SessionState) []bgp.SessionState {
 // operational datastore providers serve consistent snapshots without holding
 // the session lock.
 //
-// For example, after BGP establishes peer 2001:db8::1 on connection "att",
-// SetBGPSessions publishes the accepted and advertised prefix lists.
+// Example:
+//
+//	After BGP establishes peer 2001:db8::1 on connection "att",
+//	SetBGPSessions publishes the accepted and advertised prefix lists.
 func (s *Store) SetBGPSessions(connectionID string, sessions []bgp.SessionState) {
 	copied := cloneBGPSessions(sessions)
 	s.mu.Lock()
@@ -33,8 +35,15 @@ func (s *Store) SetBGPSessions(connectionID string, sessions []bgp.SessionState)
 	s.mu.Unlock()
 }
 
-// BGPSessions returns a cloned copy of the external BGP session states for
-// connectionID.
+// BGPSessions returns cloned external BGP session states for connectionID.
+//
+// Cloning isolates callers from subsequent SetBGPSessions updates written
+// under the store lock.
+//
+// Example:
+//
+//	Reading operational BGP status calls BGPSessions with a provider ID
+//	to serialize peer state without holding the store mutex.
 func (s *Store) BGPSessions(connectionID string) []bgp.SessionState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

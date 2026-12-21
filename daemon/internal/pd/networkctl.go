@@ -62,16 +62,22 @@ func (s *DefaultSource) prefixFromNetworkctl(
 // read DelegatedPrefix and DelegatedPrefixes fields. When neither field is
 // present, it scans all JSON string values for IPv6 CIDRs of length <= /60.
 //
-// For example, a networkctl JSON payload reporting DelegatedPrefixes
-// ["2001:db8:b::/56", "2001:db8:a::/60"] returns those prefixes sorted.
+// Example:
+//
+//	A networkctl JSON payload reporting DelegatedPrefixes
+//	["2001:db8:b::/56", "2001:db8:a::/60"] returns those prefixes sorted.
 func UnmarshalNetworkctlPrefixes(data []byte) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0)
 	var raw json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
+		slog.Warn("pd: decode networkctl JSON failed", "err", err)
+
 		return nil, fmt.Errorf("%w: %w", errDecodeNetworkctlJSON, err)
 	}
 
 	if err := unmarshalNetworkctlPrefixFields(raw, &prefixes); err != nil {
+		slog.Warn("pd: decode networkctl prefixes failed", "err", err)
+
 		return nil, fmt.Errorf("%w: %w", errDecodeNetworkctlPrefixes, err)
 	}
 
@@ -81,6 +87,8 @@ func UnmarshalNetworkctlPrefixes(data []byte) ([]netip.Prefix, error) {
 	// this a valid delegation can be missed and the slower probes take over.
 	if len(prefixes) == 0 {
 		if err := unmarshalCIDRStrings(raw, maxNetworkctlPrefixBits, &prefixes); err != nil {
+			slog.Warn("pd: scan networkctl CIDRs failed", "err", err)
+
 			return nil, fmt.Errorf("%w: %w", errScanNetworkctlCIDRs, err)
 		}
 	}
@@ -98,6 +106,8 @@ func unmarshalNetworkctlPrefixFields(raw json.RawMessage, prefixes *[]netip.Pref
 	case '{':
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {
+			slog.Warn("pd: decode networkctl object failed", "err", err)
+
 			return fmt.Errorf("%w: %w", errDecodeNetworkctlObject, err)
 		}
 
@@ -121,6 +131,8 @@ func unmarshalNetworkctlPrefixFields(raw json.RawMessage, prefixes *[]netip.Pref
 	case '[':
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
+			slog.Warn("pd: decode networkctl array failed", "err", err)
+
 			return fmt.Errorf("%w: %w", errDecodeNetworkctlArray, err)
 		}
 
@@ -152,6 +164,8 @@ func unmarshalCIDRStrings(
 	case '"':
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
+			slog.Warn("pd: decode CIDR string failed", "err", err)
+
 			return fmt.Errorf("%w: %w", errDecodeCIDRString, err)
 		}
 
@@ -162,6 +176,8 @@ func unmarshalCIDRStrings(
 	case '[':
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
+			slog.Warn("pd: decode CIDR array failed", "err", err)
+
 			return fmt.Errorf("%w: %w", errDecodeCIDRArray, err)
 		}
 

@@ -136,11 +136,7 @@ func verifyIPv4Postrouting(wan WAN, internal netip.Prefix, post []ipv4NATRule) s
 	}
 
 	if !masquerade {
-		return fmt.Sprintf(
-			"IPv4 masquerade for %s from %s is absent",
-			wan.Iface,
-			internal.Masked(),
-		)
+		return fmt.Sprintf("IPv4 masquerade for %s from %s is absent", wan.Iface, internal.Masked())
 	}
 
 	for _, mapping := range wan.TranslationV4.StaticMappings {

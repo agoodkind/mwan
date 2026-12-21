@@ -17,7 +17,6 @@ import (
 
 	"github.com/gopacket/gopacket/layers"
 
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/ovstest"
 )
 

@@ -51,7 +51,7 @@ func startModule(t *testing.T, cfg bgpsessions.Config) func() {
 	stop := func() {
 		once.Do(func() {
 			cancel()
-			module.(*bgpsessions.Module).Wait()
+			module.Wait()
 		})
 	}
 	t.Cleanup(stop)

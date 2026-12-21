@@ -90,12 +90,12 @@ func resolveConnectionLink(
 
 	if connection.Owner == interfaceintent.OwnerNetworkd &&
 		(connection.Link.Kind == interfaceintent.KindPhysical || connection.Link.Kind == "") {
-		link, err := ObserveLegacyLink(connection)
+		observed, err := ObserveLegacyLink(connection)
 		if IsLinkNotFound(err) {
 			return resolvedLink{link: nil}, nil
 		}
 
-		return resolvedLink{link: link}, err
+		return resolvedLink{link: observed.Link}, err
 	}
 
 	links, err := netlink.LinkList()

@@ -109,7 +109,7 @@ func startWanconfigSurface(
 				)
 			}
 		}()
-		surface.initialize(surfaceCtx, cfg, gateway, rejections, notifier)
+		surface.initialize(surfaceCtx, gateway, rejections, notifier)
 	}()
 
 	return surface
@@ -117,7 +117,6 @@ func startWanconfigSurface(
 
 func (s *wanconfigSurface) initialize(
 	ctx context.Context,
-	cfg *config.Config,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
 	notifier *surfaceNotifier,

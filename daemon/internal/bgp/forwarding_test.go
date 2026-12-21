@@ -176,7 +176,7 @@ func TestRequireReadyDelaysPeeringWhileUndetermined(t *testing.T) {
 		t.Fatalf("Status while undetermined = %+v", status)
 	}
 
-	if err := speaker.Stop(); err != nil {
+	if err := speaker.Stop(ctx); err != nil {
 		t.Fatalf("Stop before peering: %v", err)
 	}
 

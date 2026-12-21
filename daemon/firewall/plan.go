@@ -83,16 +83,19 @@ func newRule(purpose RulePurpose, scope string, action RuleAction, expression st
 
 func (r Rule) in(iface string) Rule {
 	r.Interface = iface
+
 	return r
 }
 
 func (r Rule) out(iface string) Rule {
 	r.OutputInterface = iface
+
 	return r
 }
 
 func (r Rule) from(source netip.Prefix) Rule {
 	r.Source = source
+
 	return r
 }
 
@@ -104,6 +107,7 @@ func (r Rule) to(destination netip.Prefix) Rule {
 
 func (r Rule) marked(mark uint32) Rule {
 	r.Mark = &mark
+
 	return r
 }
 

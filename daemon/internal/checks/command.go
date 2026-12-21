@@ -40,6 +40,14 @@ const (
 type ExitCodeError int
 
 // Error formats the nonzero exit status for Cobra error reporting.
+//
+// It implements the standard error interface so callers can distinguish
+// explicit exit codes from unexpected failures using [errors.AsType].
+//
+// Example:
+//
+//	An ExitCodeError with value 2 formats as "command exited with status 2"
+//	when logged or inspected during CLI execution.
 func (code ExitCodeError) Error() string {
 	return fmt.Sprintf("command exited with status %d", int(code))
 }
@@ -49,8 +57,10 @@ func (code ExitCodeError) Error() string {
 // Subcommand RunE handlers wrap integer helper return values with Result so
 // Cobra exits with the helper's status without printing usage text.
 //
-// For example, when check-network finds an invalid prefix in network.json,
-// Result wraps exit status 1 so mwan-daemon exits 1 cleanly.
+// Example:
+//
+//	When check-network finds an invalid prefix in network.json, Result wraps
+//	exit status 1 so mwan-daemon exits 1 cleanly.
 func Result(code int) error {
 	if code == 0 {
 		return nil
@@ -68,7 +78,8 @@ var (
 	)
 )
 
-// SelftestOptions supplies optional private repository paths for wanconfig-selftest.
+// SelftestOptions supplies optional private repository paths for
+// wanconfig-selftest.
 type SelftestOptions struct {
 	Repository string
 	ModelsDir  string
@@ -96,7 +107,15 @@ type SelftestSurface struct {
 	) func()
 }
 
-// Commands constructs all top-level validation and self-test subcommands.
+// Commands constructs top-level validation and self-test subcommands.
+//
+// Each returned cobra.Command wires flag parsing and RunE handlers to
+// surface so mwan-daemon can register all check commands under its root.
+//
+// Example:
+//
+//	Building the CLI root calls Commands with the live datastore publisher
+//	factory to attach check-network, check-firewall, and wanconfig-selftest.
 func Commands(surface SelftestSurface) []*cobra.Command {
 	return []*cobra.Command{
 		newCheckNetworkCommand(),

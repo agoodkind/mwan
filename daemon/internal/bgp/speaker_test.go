@@ -597,7 +597,7 @@ func TestStopPassesAllowGracefulRestartWhenEnabled(t *testing.T) {
 		t.Fatalf("Start returned error: %v", err)
 	}
 
-	if err := s.Stop(); err != nil {
+	if err := s.Stop(t.Context()); err != nil {
 		t.Fatalf("Stop returned error: %v", err)
 	}
 
@@ -620,7 +620,7 @@ func TestStopOmitsAllowGracefulRestartWhenDisabled(t *testing.T) {
 		t.Fatalf("Start returned error: %v", err)
 	}
 
-	if err := s.Stop(); err != nil {
+	if err := s.Stop(t.Context()); err != nil {
 		t.Fatalf("Stop returned error: %v", err)
 	}
 

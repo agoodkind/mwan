@@ -29,8 +29,10 @@ var (
 // flags. It reports missing, non-regular, divergent, and stale mwan-marked
 // unit files as a joined error.
 //
-// For example, running mwan-daemon check-networkd flags an edited
-// 20-enatt0.network or an orphaned mwan-marked unit file under unitDir.
+// Example:
+//
+//	Running mwan-daemon check-networkd flags an edited 20-enatt0.network or
+//	an orphaned mwan-marked unit file under unitDir.
 func VerifyDir(
 	dir string,
 	connections []interfaceintent.Connection,

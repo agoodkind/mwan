@@ -39,7 +39,7 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 			},
 		},
 	}
-	instance, err := bgpsessions.New(bgpsessions.Config{
+	module, err := bgpsessions.New(bgpsessions.Config{
 		OVSDataplane: true,
 		Sessions:     []bgpsessions.Session{session},
 		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
@@ -48,7 +48,6 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module := instance.(*bgpsessions.Module)
 	store := wanstate.New()
 	log := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(t.Context())

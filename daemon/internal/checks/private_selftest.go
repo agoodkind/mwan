@@ -364,8 +364,10 @@ func selftestFirewallConfig() firewall.Config {
 // SelftestStore so the private repository exercises static NAT mappings,
 // NPTv6 prefixes, health probes, and routing metadata without host config.
 //
-// For example, wanconfig-selftest publishes provider enexample0 with static
-// mapping 203.0.113.3 -> 192.0.2.3 and NPTv6 prefix 2001:db8:a::/60.
+// Example:
+//
+//	wanconfig-selftest publishes provider enexample0 with static mapping
+//	203.0.113.3 -> 192.0.2.3 and NPTv6 prefix 2001:db8:a::/60.
 func SelftestGateway() wanconfig.Gateway {
 	return wanconfig.Gateway{
 		ConnectionIDs:      nil,
@@ -438,7 +440,16 @@ func SelftestGateway() wanconfig.Gateway {
 	}
 }
 
-// SelftestStore builds a live state store populated for the selftest gateway.
+// SelftestStore builds a live state store for the selftest gateway.
+//
+// The returned store supplies synthetic health, routing, and connection
+// records so wanconfig-selftest publishes operational state without running
+// live probes.
+//
+// Example:
+//
+//	Private selftest calls SelftestStore before registering operational
+//	providers so NETCONF reads return deterministic sample values.
 func SelftestStore() *wanstate.Store {
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{
@@ -617,8 +628,16 @@ func runPrivateSelftestWithReader(
 	return nil
 }
 
-// WithPrivateRepository initializes an isolated sysrepo repository, installs
-// the required YANG models, invokes run, and removes shared memory on exit.
+// WithPrivateRepository runs a callback against an isolated sysrepo store.
+//
+// It requires an empty or missing directory, sets temporary sysrepo
+// environment variables, installs YANG models, invokes run, and deletes
+// shared memory segments before returning.
+//
+// Example:
+//
+//	Integration tests call WithPrivateRepository with a temp folder to
+//	test module publication without touching the host sysrepo repository.
 func WithPrivateRepository(
 	ctx context.Context,
 	log *slog.Logger,

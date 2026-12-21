@@ -139,8 +139,10 @@ type Config struct {
 // The controller matches the returned string against the configuration
 // registry entry that holds the gateway's firewall parameters.
 //
-// For example, the controller stores the gateway's SSH port and forwarding
-// paths under key "firewall" when loading daemon settings.
+// Example:
+//
+//	The controller stores the gateway's SSH port and forwarding paths
+//	under key "firewall" when loading daemon settings.
 func (Config) ModuleConfigName() string { return "firewall" }
 
 // BaselineConfig contains the local values needed before provider validation.
@@ -153,7 +155,16 @@ type BaselineConfig struct {
 	LocalPermits        []TransportPermit
 }
 
-// Validate checks the local permits before baseline installation.
+// Validate checks baseline firewall settings before installation.
+//
+// Callers invoke Validate before applying host input rules during early
+// startup. It verifies interface names, management service ports and source
+// prefixes, and local permit declarations.
+//
+// Example:
+//
+//	A baseline config allowing TCP port 22 on enmgmt0 passes validation
+//	when enmgmt0 appears in KnownInterfaces.
 func (c BaselineConfig) Validate() error {
 	if err := validInterface(c.ManagementInterface); err != nil {
 		slog.Warn("invalid baseline management interface", "err", err)
@@ -209,7 +220,17 @@ func (c BaselineConfig) Validate() error {
 	return nil
 }
 
-// Validate checks every value before an applier can modify kernel rules.
+// Validate checks every firewall setting before an applier modifies kernel
+// rules.
+//
+// When HostBaseline is set, Validate delegates to BaselineConfig.Validate.
+// Otherwise it checks internal interfaces, management services, providers,
+// steering policies, and forwarding path references.
+//
+// Example:
+//
+//	A Linux gateway config with duplicate provider marks fails Validate
+//	before nft runs any command.
 func (c Config) Validate() error {
 	if c.HostBaseline != nil {
 		return c.HostBaseline.Validate()
@@ -310,11 +331,7 @@ func (c Config) validateProviders() (map[string]bool, error) {
 
 		for _, mapping := range provider.StaticMappings {
 			if !provider.MasqueradeIPv4 || !mapping.External.Is4() || !mapping.Internal.Is4() {
-				return nil, fmt.Errorf(
-					"%w: %q",
-					errProviderMappingOutsideNAPT,
-					provider.Interface,
-				)
+				return nil, fmt.Errorf("%w: %q", errProviderMappingOutsideNAPT, provider.Interface)
 			}
 		}
 	}
@@ -444,6 +461,8 @@ func familyOf(prefix netip.Prefix) Family {
 func validInterface(name string) error {
 	if name == "" || len(name) > 15 || strings.ContainsAny(name, " \t\n\r\"\\;{}") ||
 		slices.Contains([]string{".", ".."}, name) {
+		slog.Warn("firewall: invalid interface name", "interface", name)
+
 		return fmt.Errorf("%w: %q", errInvalidInterfaceName, name)
 	}
 
@@ -452,6 +471,8 @@ func validInterface(name string) error {
 
 func validSetName(name string) error {
 	if name == "" || len(name) > 64 {
+		slog.Warn("firewall: invalid set name", "set", name)
+
 		return fmt.Errorf("%w: %q", errInvalidSetName, name)
 	}
 
@@ -459,6 +480,8 @@ func validSetName(name string) error {
 		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' {
 			continue
 		}
+
+		slog.Warn("firewall: invalid set name character", "set", name)
 
 		return fmt.Errorf("%w: %q", errInvalidSetName, name)
 	}
@@ -478,6 +501,7 @@ func validateInternalInterfaceNames(interfaces []string) error {
 	for _, iface := range interfaces {
 		if err := validInterface(iface); err != nil {
 			slog.Warn("invalid internal interface", "interface", iface, "err", err)
+
 			return fmt.Errorf("internal interface: %w", err)
 		}
 	}

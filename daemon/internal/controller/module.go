@@ -125,15 +125,14 @@ type Env struct {
 // ConfiguredConnections supplies the current WAN connection slice to modules
 // during Init, Reconcile, and reload passes.
 //
-// When Controller.Reconfigure has stored reloaded connections in Env,
-// ConfiguredConnections returns that latest snapshot; otherwise it returns
-// the startup Env.Connections slice. Callers must treat the slice as
-// read-only.
+// When Controller.Reconfigure stores reloaded connections in Env, it returns
+// that latest snapshot; otherwise it returns startup Env.Connections.
+// Callers must treat the returned slice as read-only.
 //
-// For example, after a live reload adds provider link enwebpass0:
+// Example:
 //
-//	Before reload  returns the startup connection slice from network.json
-//	After reload   returns the reloaded slice including enwebpass0
+//	Before reload: returns the startup connection slice from network.json
+//	After reload:  returns the reloaded slice including enwebpass0
 func (env *Env) ConfiguredConnections() []interfaceintent.Connection {
 	if current := env.reloadedConnections.Load(); current != nil {
 		return *current
@@ -149,14 +148,30 @@ type OwnedLinkUpHandler struct {
 	handle func(iface string)
 }
 
-// Set is safe to call concurrently with Notify.
+// Set stores the link-up handler concurrently with Notify calls.
+//
+// Modules call Set during Init after the links module has started monitors,
+// replacing any previous handler under the write lock.
+//
+// Example:
+//
+//	Input:  addresses module registers its link-up callback during Init
+//	Output: subsequent link-up events invoke that callback for enatt0
 func (h *OwnedLinkUpHandler) Set(handle func(iface string)) {
 	h.mu.Lock()
 	h.handle = handle
 	h.mu.Unlock()
 }
 
-// Notify ignores events until Set registers a handler.
+// Notify invokes the registered link-up handler for iface.
+//
+// It reads the stored callback under a read lock and skips dispatch when Set
+// has not registered a handler yet.
+//
+// Example:
+//
+//	Input:  links monitor observes carrier up on interface enatt0
+//	Output: registered addresses handler wakes DHCPv6 on enatt0
 func (h *OwnedLinkUpHandler) Notify(iface string) {
 	h.mu.RLock()
 	handle := h.handle
@@ -211,7 +226,15 @@ type OwnedAddressResults struct {
 	applied   map[string]map[string]bool
 }
 
-// Replace clears results before an address reconciliation pass.
+// Replace clears every stored result map before an address reconcile pass.
+//
+// It allocates fresh empty maps under the write lock so consumers do not see
+// stale readiness flags from a previous pass.
+//
+// Example:
+//
+//	Input:  addresses module starts a new reconciliation pass
+//	Output: previous address and family readiness entries are cleared
 func (s *OwnedAddressResults) Replace() {
 	s.mu.Lock()
 	s.addresses = make(map[string]map[string]bool)
@@ -221,7 +244,15 @@ func (s *OwnedAddressResults) Replace() {
 	s.mu.Unlock()
 }
 
-// Set records a verified address for one connection.
+// Set records a verified address prefix for connID.
+//
+// It initializes the inner map for connID when absent and stores true for
+// prefix under the write lock.
+//
+// Example:
+//
+//	Input:  enatt0 verifies static address 203.0.113.2/24 on the link
+//	Output: Has returns true for enatt0 and 203.0.113.2/24 this pass
 func (s *OwnedAddressResults) Set(connID, prefix string) {
 	s.mu.Lock()
 	if s.addresses[connID] == nil {
@@ -232,7 +263,15 @@ func (s *OwnedAddressResults) Set(connID, prefix string) {
 	s.mu.Unlock()
 }
 
-// Has reports an address installed in the current pass.
+// Has reports whether prefix was recorded for connID this pass.
+//
+// It reads the nested address map under a read lock and returns false when
+// connID or prefix is absent.
+//
+// Example:
+//
+//	Input:  consumer checks 203.0.113.2/24 for connection enatt0
+//	Output: returns true when addresses module verified it this pass
 func (s *OwnedAddressResults) Has(connID, prefix string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -240,8 +279,15 @@ func (s *OwnedAddressResults) Has(connID, prefix string) bool {
 	return s.addresses[connID][prefix]
 }
 
-// SetFamilyReady records verified application of every owned object in a
-// family.
+// SetFamilyReady records complete application for connID and family.
+//
+// It initializes the inner family map when absent and marks family ready
+// under the write lock.
+//
+// Example:
+//
+//	Input:  enatt0 verifies all IPv6 addresses and active DHCPv6 leases
+//	Output: FamilyReady returns true for enatt0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyReady(connID, family string) {
 	s.mu.Lock()
 	if s.families[connID] == nil {
@@ -252,7 +298,15 @@ func (s *OwnedAddressResults) SetFamilyReady(connID, family string) {
 	s.mu.Unlock()
 }
 
-// FamilyReady reports complete application in the current pass.
+// FamilyReady reports whether connID and family finished cleanly this pass.
+//
+// It reads the family readiness map under a read lock and returns false when
+// either key is absent.
+//
+// Example:
+//
+//	Input:  wan.routes checks whether enatt0 IPv6 is ready to route
+//	Output: returns true only when every owned IPv6 object succeeded
 func (s *OwnedAddressResults) FamilyReady(id, family string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -260,8 +314,15 @@ func (s *OwnedAddressResults) FamilyReady(id, family string) bool {
 	return s.families[id][family]
 }
 
-// SetFamilyRoutable records that a family can support routing in the current
-// pass.
+// SetFamilyRoutable records that connID and family can support routing.
+//
+// It initializes the inner routable map when absent and marks family
+// routable under the write lock.
+//
+// Example:
+//
+//	Input:  enatt0 has a valid lease and at least one verified IPv6 address
+//	Output: FamilyRoutable returns true for enatt0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyRoutable(connID, family string) {
 	s.mu.Lock()
 	if s.routable[connID] == nil {
@@ -272,8 +333,15 @@ func (s *OwnedAddressResults) SetFamilyRoutable(connID, family string) {
 	s.mu.Unlock()
 }
 
-// FamilyRoutable reports whether a family can support routing in the current
-// pass.
+// FamilyRoutable reports whether connID and family can route this pass.
+//
+// It reads the routable map under a read lock and returns false when either
+// key is absent.
+//
+// Example:
+//
+//	Input:  consumer checks routing eligibility for enatt0 IPv6
+//	Output: returns true when lease and verified addresses permit routing
 func (s *OwnedAddressResults) FamilyRoutable(connID, family string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -281,8 +349,15 @@ func (s *OwnedAddressResults) FamilyRoutable(connID, family string) bool {
 	return s.routable[connID][family]
 }
 
-// SetFamilyApplied records a successful kernel address and route
-// reconciliation.
+// SetFamilyApplied records a successful writer pass for connID and family.
+//
+// It initializes the inner applied map when absent and stores true for
+// family under the write lock.
+//
+// Example:
+//
+//	Input:  addresses writer applies IPv6 addresses for enatt0 cleanly
+//	Output: FamilyApplied returns true for enatt0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyApplied(connID, family string) {
 	s.mu.Lock()
 	if s.applied[connID] == nil {
@@ -293,7 +368,15 @@ func (s *OwnedAddressResults) SetFamilyApplied(connID, family string) {
 	s.mu.Unlock()
 }
 
-// FamilyApplied reports whether the family writer succeeded in this pass.
+// FamilyApplied reports whether the writer succeeded for id and family.
+//
+// It reads the applied map under a read lock and returns false when either
+// key is absent.
+//
+// Example:
+//
+//	Input:  npt checks whether addresses applied IPv6 state on enatt0
+//	Output: returns true after the writer finishes without errors
 func (s *OwnedAddressResults) FamilyApplied(id, family string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -307,7 +390,15 @@ type OwnedLinkResults struct {
 	results map[string]netif.OwnedLinkResult
 }
 
-// Replace starts a new complete link result set.
+// Replace installs a new complete map of link reconciliation results.
+//
+// It indexes results by ConnectionID under the write lock so consumers read
+// an atomic snapshot of the latest pass.
+//
+// Example:
+//
+//	Input:  links module finishes reconciling enatt0 and enwebpass0
+//	Output: Get serves the updated status for both connections
 func (s *OwnedLinkResults) Replace(results []netif.OwnedLinkResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -318,7 +409,15 @@ func (s *OwnedLinkResults) Replace(results []netif.OwnedLinkResult) {
 	}
 }
 
-// Get returns the latest result for one connection.
+// Get returns the latest link reconciliation result for id.
+//
+// It reads the result map under a read lock and reports false when id is not
+// present in the latest snapshot.
+//
+// Example:
+//
+//	Input:  addresses module looks up link status for connection enatt0
+//	Output: returns the OwnedLinkResult and true when links published it
 func (s *OwnedLinkResults) Get(id string) (netif.OwnedLinkResult, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -334,10 +433,15 @@ var (
 	registry   = map[string]Constructor{}
 )
 
-// Register makes a module constructor available to the daemon. Each
-// module package's init() should call this exactly once. Panics on
-// duplicate registration so configuration errors surface at startup
-// rather than silently shadowing.
+// Register stores a module constructor in the global registry.
+//
+// Each module package calls Register once from init. Duplicate names log an
+// error and keep the first constructor instead of overwriting it.
+//
+// Example:
+//
+//	Input:  links package init registers name "links" with its constructor
+//	Output: Lookup returns that constructor during Controller.New
 func Register(name string, ctor Constructor) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
@@ -350,8 +454,15 @@ func Register(name string, ctor Constructor) {
 	registry[name] = ctor
 }
 
-// Lookup returns a constructor by name. Returns ok=false if the module
+// Lookup returns the registered constructor for name.
+//
+// It reads the registry map under a read lock and returns false when name
 // was never registered.
+//
+// Example:
+//
+//	Input:  Controller.New queries constructor for "firewall"
+//	Output: returns firewall constructor function and true
 func Lookup(name string) (Constructor, bool) {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
@@ -360,9 +471,15 @@ func Lookup(name string) (Constructor, bool) {
 	return c, ok
 }
 
-// RegisteredNames returns a sorted list of all registered module names.
-// Used by diagnostic logging at startup so operators can see what
-// modules are linked into the binary.
+// RegisteredNames returns a sorted slice of registered module names.
+//
+// Startup diagnostics log this slice so operators can confirm which modules
+// are linked into the daemon binary.
+//
+// Example:
+//
+//	Input:  Controller.New logs available modules during startup
+//	Output: sorted slice such as ["addresses", "firewall", "links"]
 func RegisteredNames() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()

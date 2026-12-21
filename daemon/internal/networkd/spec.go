@@ -3,6 +3,7 @@ package networkd
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
@@ -77,8 +78,10 @@ var placements = map[string]placement{
 // rendering unit files. It returns an error identifying the colliding
 // section, key, and typed leaf name so operators remove one duplicate.
 //
-// For example, a free-form Network/Address entry on a link that already sets
-// typed ipv4/address fails validation before any unit file is written.
+// Example:
+//
+//	A free-form Network/Address entry on a link that already sets typed
+//	ipv4/address fails validation before any unit file is written.
 func Validate(connection interfaceintent.Connection) error {
 	occupied := make(map[placement]string, len(placements))
 
@@ -91,6 +94,18 @@ func Validate(connection interfaceintent.Connection) error {
 			for _, entry := range section.Entries {
 				key := placement{File: FileKind(file.Kind), Section: section.Name, Key: entry.Key}
 				if leaf, taken := occupied[key]; taken {
+					slog.Error(
+						"networkd: free-form entry duplicates typed leaf",
+						"section",
+						section.Name,
+						"key",
+						entry.Key,
+						"leaf",
+						leafLabel(leaf),
+						"err",
+						errDuplicateTypedKey,
+					)
+
 					return fmt.Errorf(
 						"networkd section %s key %s is set by the %s leaf; %w",
 						section.Name,

@@ -69,6 +69,7 @@ func (c command) in(dir string) command {
 
 func (c command) with(env ...string) command {
 	c.env = append(c.env, env...)
+
 	return c
 }
 
@@ -91,7 +92,16 @@ func (b *builder) run(ctx context.Context, cmdSpec command) error {
 		return b.fail(ctx, "resolve program", err)
 	}
 
-	b.log.InfoContext(ctx, "wanconfigstack: run", "program", proc.Path, "args", argv, "dir", cmdSpec.dir)
+	b.log.InfoContext(
+		ctx,
+		"wanconfigstack: run",
+		"program",
+		proc.Path,
+		"args",
+		argv,
+		"dir",
+		cmdSpec.dir,
+	)
 	proc.Dir = cmdSpec.dir
 	proc.Env = append(os.Environ(), cmdSpec.env...)
 	proc.Stdout = os.Stderr

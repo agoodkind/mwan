@@ -164,13 +164,13 @@ type Config struct {
 // ModuleConfigName supplies the registry key that Controller.New and
 // moduleconfig.Build use to match health.Config to the health module.
 //
-// It takes no inputs, performs no I/O, and always returns the constant
-// "health" string so role configuration lookup stays deterministic.
+// It performs no I/O and always returns the constant "health" string so role
+// configuration lookup stays deterministic.
 //
-// For example, during startup of the "wan" role:
+// Example:
 //
-//   - moduleconfig.Build stores health.Config under key "health".
-//   - Controller.New retrieves that entry by calling ModuleConfigName.
+//	Config storage: moduleconfig.Build stores health.Config under "health"
+//	Config lookup:  Controller.New retrieves it via ModuleConfigName
 func (Config) ModuleConfigName() string { return moduleName }
 
 type wanStatus struct {
@@ -233,8 +233,16 @@ type Module struct {
 	checkInterfaceReady interfaceReadinessFunc
 }
 
-// Init implements controller.Module and binds the steady-state loop to daemon
-// cancellation so no probe worker outlives the role instance.
+// Init binds the health module probe loop to daemon cancellation so every
+// probe worker exits when the role stops.
+//
+// When no WAN config or observations are configured, Init returns
+// controller.ErrModuleDisabled after logging the reason.
+//
+// Example:
+//
+//	Input:  startup with two configured WANs and a 10s probe interval
+//	Output: state file seeded and probe loop started under ctx
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	cfg := m.configSnapshot()
@@ -278,6 +286,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		// rather than run blind on a broken /var/run.
 		if err := m.writeStateFile(ctx, log, cfg, m.snapshotStatuses()); err != nil {
 			log.WarnContext(ctx, "health: initialize runtime state failed", "err", err)
+
 			return fmt.Errorf("health: initialize state file: %w", err)
 		}
 	}
@@ -297,13 +306,28 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Wait completes observation cancellation before daemon logging closes.
+// Wait blocks until all observation and probe workers exit on shutdown.
+//
+// Controller calls Wait after canceling the module context so logging closes
+// only after background probe goroutines return.
+//
+// Example:
+//
+//	Input:  SIGTERM cancels daemon context during active probe cycle
+//	Output: Wait returns once the probe loop and observation workers exit
 func (m *Module) Wait() {
 	m.observationWorkers.Wait()
 }
 
 // Reconcile waits at most startupCycleWait for probing to finish.
-// Probing continues in the background after that wait expires.
+//
+// Probing continues in the background after that wait expires. When a cycle
+// is already running or probes are already known, Reconcile returns nil.
+//
+// Example:
+//
+//	Input:  initial startup reconcile pass with two WAN links in unknown state
+//	Output: triggers a probe cycle and waits up to startupCycleWait
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if len(m.configSnapshot().WANs) == 0 {
 		return nil
@@ -318,6 +342,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.reconcileMu.Lock()
 	if m.reconcileCycleRunning {
 		m.reconcileMu.Unlock()
+
 		return nil
 	}
 
@@ -331,6 +356,7 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.reconcileMu.Lock()
 	if m.reconcileCycleRunning {
 		m.reconcileMu.Unlock()
+
 		return nil
 	}
 
@@ -372,9 +398,15 @@ func (adapter healthObservationNotifier) Active(kind, key string) bool {
 	return adapter.alerts.Active(kind, key)
 }
 
-// EvaluateAlerts implements controller.Module; transitions emit synchronously
-// from the probe cycle so the ten-second driver does not wait for daemon
-// reconcile.
+// EvaluateAlerts satisfies controller.Module without emitting alerts here.
+//
+// Health transitions emit alerts synchronously from the probe cycle so the
+// ten-second driver does not wait for periodic daemon reconciliation.
+//
+// Example:
+//
+//	Input:  periodic tick calls EvaluateAlerts after Reconcile finishes
+//	Output: returns immediately because emitTransition already fired alerts
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
 
 var errObservationsRequireLiveStateAndAlerts = errors.New(

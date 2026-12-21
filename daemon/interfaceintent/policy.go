@@ -46,8 +46,8 @@ const (
 	PolicyConditionGateway PolicyCondition = "default-gateway-discovered"
 	// PolicyConditionHealth requires a healthy provider state.
 	PolicyConditionHealth PolicyCondition = "provider-healthy"
-	// PolicyConditionSourcePrefix requires a valid external prefix in NPTv6 translation
-	// state.
+	// PolicyConditionSourcePrefix requires a valid external prefix in
+	// NPTv6 translation state.
 	PolicyConditionSourcePrefix PolicyCondition = "translated-source-published"
 )
 
@@ -57,9 +57,17 @@ type PolicySource struct {
 	Prefix netip.Prefix
 }
 
-// IPv4PolicySource converts a valid address to a configured host prefix.
-// An empty address selects PolicySourceNone.
-// A nonempty invalid address selects PolicySourceConfigured with an invalid Prefix.
+// IPv4PolicySource converts an IPv4 address string to a configured host
+// prefix selector.
+//
+// Empty input selects PolicySourceNone. Nonempty invalid input selects
+// PolicySourceConfigured with an invalid Prefix so callers detect the
+// missing address during rule generation.
+//
+// Example:
+//
+//	Source address "192.0.2.10" becomes a PolicySource with kind
+//	"configured" and prefix 192.0.2.10/32.
 func IPv4PolicySource(address string) *PolicySource {
 	if address == "" {
 		return &PolicySource{Kind: PolicySourceNone, Prefix: netip.Prefix{}}
@@ -73,9 +81,16 @@ func IPv4PolicySource(address string) *PolicySource {
 	return &source
 }
 
-// IPv6PolicySource returns PolicySourceNone when prefixTranslation is false.
-// With prefix translation, externalConfigured selects a masked configured prefix.
-// With prefix translation, an unconfigured prefix selects PolicySourceRuntime.
+// IPv6PolicySource builds an IPv6 source selector from translation settings.
+//
+// Disabled prefix translation returns PolicySourceNone. Configured external
+// prefixes return a masked configured prefix, and unconfigured external
+// prefixes return PolicySourceRuntime for delegated lookup.
+//
+// Example:
+//
+//	Delegated NPTv6 with externalConfigured set to false returns a
+//	PolicySource with kind "runtime" and an empty prefix.
 func IPv6PolicySource(
 	prefixTranslation bool,
 	externalConfigured bool,
@@ -106,6 +121,15 @@ type PolicyProvider struct {
 }
 
 // NewPolicyProvider creates provider policy input from configuration.
+//
+// Configuration loading calls NewPolicyProvider to build the per-family
+// source selectors and routing table metadata used by policy rule
+// generation.
+//
+// Example:
+//
+//	Provider att with table 100 and mark 0x100 builds a PolicyProvider
+//	that routes marked packets through table 100.
 func NewPolicyProvider(
 	connID connectionid.ID,
 	tableID int,
@@ -160,8 +184,10 @@ type PolicyRule struct {
 // condition slice shared by IPv4 and IPv6 mark and source rules. IPv6 source
 // rules append PolicyConditionSourcePrefix to the returned slice.
 //
-// For example, a fwmark rule for provider link enatt0 waits until translation
-// is ready, a default gateway is discovered, and health probes pass.
+// Example:
+//
+//	A fwmark rule for provider link enatt0 waits until translation is
+//	ready, a default gateway is discovered, and health probes pass.
 func PolicyFamilyConditions() []PolicyCondition {
 	return []PolicyCondition{
 		PolicyConditionTranslation,
@@ -170,9 +196,18 @@ func PolicyFamilyConditions() []PolicyCondition {
 	}
 }
 
-// ConfiguredPolicyRules returns mark and source rules for each family.
-// IPv4 rules precede IPv6 rules.
-// Mark rules precede source rules within each family.
+// ConfiguredPolicyRules builds ordered fwmark and source policy rules for
+// each configured address family on provider.
+//
+// IPv4 rules precede IPv6 rules, and fwmark rules precede source rules
+// within each family. IPv6 source rules append PolicyConditionSourcePrefix
+// because they wait for an external NPTv6 prefix.
+//
+// Example:
+//
+//	A dual-stack provider with configured IPv4 and delegated IPv6
+//	emits four rules in order: IPv4 fwmark, IPv4 source, IPv6 fwmark,
+//	and IPv6 source.
 func ConfiguredPolicyRules(provider PolicyProvider) []PolicyRule {
 	families := []struct {
 		name   string

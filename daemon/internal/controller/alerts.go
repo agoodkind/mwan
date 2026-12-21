@@ -24,14 +24,13 @@ type AlertManager struct {
 // Env.Alerts during daemon startup.
 //
 // When n is nil, WrapNotifier substitutes notify.NullNotifier so module
-// EvaluateAlerts calls remain safe without nil checks. No background
-// goroutines or network connections are created.
+// EvaluateAlerts calls remain safe without nil checks. It does not start
+// background goroutines or open network connections.
 //
-// For example, when an SMTP2GO notifier is configured and link enatt0 fails
-// health probes:
+// Example:
 //
-//   - Configured notifier: sends a warning alert and tracks repeat cadence.
-//   - Nil notifier: drops the event without panicking.
+//	Configured notifier: sends warning alerts and tracks repeat cadence
+//	Nil notifier:        drops events safely without panicking
 func WrapNotifier(n notify.Notifier) *AlertManager {
 	if n == nil {
 		n = notify.NullNotifier{}
@@ -40,7 +39,15 @@ func WrapNotifier(n notify.Notifier) *AlertManager {
 	return &AlertManager{n: n}
 }
 
-// NotifyContext emits an alert with the caller's context.
+// NotifyContext emits an alert using the caller context.
+//
+// It wraps the arguments in a notify.Event with IsRecovery set to false and
+// delegates emission and repeat throttling to the wrapped notify.Notifier.
+//
+// Example:
+//
+//	Input:  health module reports WAN link enatt0 unhealthy with context
+//	Output: wrapped notifier emits a warning alert for key enatt0
 func (a *AlertManager) NotifyContext(
 	ctx context.Context,
 	now time.Time,
@@ -64,7 +71,15 @@ func (a *AlertManager) NotifyContext(
 	)
 }
 
-// Notify emits an alert at the given level via the wrapped Notifier.
+// Notify emits an alert at level through the wrapped notify.Notifier.
+//
+// It forwards the call to NotifyContext using [context.Background] so legacy
+// callers without a request context keep working.
+//
+// Example:
+//
+//	Input:  caller invokes Notify with level Warn and kind "wan-health"
+//	Output: wrapped notifier emits the warning event using a background ctx
 func (a *AlertManager) Notify(
 	now time.Time,
 	level slog.Level,
@@ -76,7 +91,15 @@ func (a *AlertManager) Notify(
 	a.NotifyContext(context.Background(), now, level, kind, key, msg, fields...)
 }
 
-// ResolveContext clears an alert with the caller's context.
+// ResolveContext clears an active alert using the caller context.
+//
+// Wrapped notify.Notifier reads its own clock internally, so ResolveContext
+// ignores now and forwards kind, key, msg, and fields directly.
+//
+// Example:
+//
+//	Input:  health module reports WAN link enatt0 recovered with context
+//	Output: wrapped notifier clears the active alert and emits recovery
 func (a *AlertManager) ResolveContext(
 	ctx context.Context,
 	now time.Time,
@@ -92,16 +115,29 @@ func (a *AlertManager) ResolveContext(
 	a.n.Resolve(ctx, kind, key, msg, fields...)
 }
 
-// Resolve clears the (kind, key) so the next Notify is treated as a
-// fresh transition. The wrapped Notifier emits the recovery line at
-// the level the original Notify used; see notify.Manager for the
-// state-change semantics.
+// Resolve clears an active alert keyed by kind and key.
+//
+// It delegates to ResolveContext with [context.Background] so the wrapped
+// notify.Notifier emits recovery and treats the next Notify as fresh.
+//
+// Example:
+//
+//	Input:  caller resolves kind "bgp-down" for provider key "isp-a"
+//	Output: wrapped notifier clears alert state and emits recovery
 func (a *AlertManager) Resolve(now time.Time, kind, key, msg string, fields ...slog.Attr) {
 	a.ResolveContext(context.Background(), now, kind, key, msg, fields...)
 }
 
-// Active reports whether the named alert is currently in the "fired
-// but not resolved" state. Forwards to the wrapped Notifier.
+// Active reports whether the named alert is currently in the "fired but not
+// resolved" state.
+//
+// It forwards the lookup directly to the wrapped Notifier so callers can
+// check transition state without duplicating suppression logic.
+//
+// Example:
+//
+//	Input:  kind "bgp-down", key "isp-a" while session stays down
+//	Output: true until Resolve clears the alert for isp-a
 func (a *AlertManager) Active(kind, key string) bool {
 	return a.n.Active(kind, key)
 }

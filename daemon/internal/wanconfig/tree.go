@@ -18,6 +18,15 @@ import (
 )
 
 // MarshalObservationItems converts a configured check into operational items.
+//
+// Operational publishers call MarshalObservationItems to encode one CheckSpec
+// and its polling interval into sysrepo path-value pairs under daemonPath. It
+// returns an error when JSON marshaling of check fails.
+//
+// Example:
+//
+//	Encoding HTTP check wan0-http with a 30-second interval produces sysrepo
+//	items for its dimension, target, timeout, and definition JSON.
 func MarshalObservationItems(check contract.CheckSpec, intervalSeconds int) ([]Item, error) {
 	definition, err := json.Marshal(check)
 	if err != nil {
@@ -178,8 +187,10 @@ var ErrInvalidGateway = errors.New("wanconfig: invalid gateway")
 // settings before emitting connection, steering, WAN, group, firewall, and
 // NAT instance items.
 //
-// For example, a gateway with provider enatt0 emits interface, steering,
-// wan, health, firewall, and ietf-nat items under their YANG module paths.
+// Example:
+//
+//	A gateway with provider enatt0 emits interface, steering, wan, health,
+//	firewall, and ietf-nat items under their YANG module paths.
 func ConfigItems(gateway Gateway) ([]Item, error) {
 	if err := validate(gateway); err != nil {
 		return nil, err
@@ -289,6 +300,7 @@ func extendedConnectionItems(connection interfaceintent.Connection) []Item {
 
 func extendedIPv4Items(base string, ipv4 *interfaceintent.IPv4) []Item {
 	items := resolverItems(base+"resolver", ipv4.DNS, ipv4.SearchDomains)
+
 	return append(items, dhcpv4Items(base+"dhcpv4", ipv4.DHCPv4)...)
 }
 
@@ -759,12 +771,12 @@ func freeFormItems(base string, files []interfaceintent.UnitFile) []Item {
 }
 
 // Zero values omit optional leaves.
-func steeringGroupItems(g Gateway) []Item {
-	group := g.Group
+func steeringGroupItems(gateway Gateway) []Item {
+	group := gateway.Group
 
 	items := make([]Item, 0, itemsForGroup+len(group.ReservedTables))
-	if g.HashMode != "" {
-		items = append(items, Item{Path: steeringGroupPath + "/hash-mode", Value: g.HashMode})
+	if gateway.HashMode != "" {
+		items = append(items, Item{Path: steeringGroupPath + "/hash-mode", Value: gateway.HashMode})
 	}
 
 	for _, table := range group.ReservedTables {
@@ -776,7 +788,7 @@ func steeringGroupItems(g Gateway) []Item {
 
 	routes := steeringGroupPath + "/routes"
 
-	for _, iface := range g.InternalInterfaces {
+	for _, iface := range gateway.InternalInterfaces {
 		items = append(items, Item{Path: routes + "/internal-interface", Value: iface})
 	}
 
@@ -811,43 +823,46 @@ func interfacePath(iface string) string {
 // invalid logs a rejected value and returns ErrInvalidGateway.
 func invalid(reason string) error {
 	slog.Warn("wanconfig: invalid gateway", "reason", reason)
+
 	return fmt.Errorf("%w: %s", ErrInvalidGateway, reason)
 }
 
 // validate rejects gateway values that the model cannot express.
-func validate(g Gateway) error {
-	if len(g.InternalInterfaces) == 0 {
+func validate(gateway Gateway) error {
+	if len(gateway.InternalInterfaces) == 0 {
 		return invalid("internal-interface is required")
 	}
 
-	for _, iface := range g.InternalInterfaces {
+	for _, iface := range gateway.InternalInterfaces {
 		if err := validateKey("internal link", iface); err != nil {
 			return err
 		}
 	}
 
-	if err := validateFirewall(g); err != nil {
+	if err := validateFirewall(gateway); err != nil {
 		return err
 	}
 
-	if g.HashMode != "" && !hashModes[g.HashMode] {
-		return invalid(fmt.Sprintf("hash mode %q is not one of the model's values", g.HashMode))
+	if gateway.HashMode != "" && !hashModes[gateway.HashMode] {
+		return invalid(
+			fmt.Sprintf("hash mode %q is not one of the model's values", gateway.HashMode),
+		)
 	}
 
-	if err := validateGroup(g.Group); err != nil {
+	if err := validateGroup(gateway.Group); err != nil {
 		return err
 	}
 
-	seen, err := validateConnections(g.Connections)
+	seen, err := validateConnections(gateway.Connections)
 	if err != nil {
 		return err
 	}
 
-	if err := validateMembers(g.Members, seen); err != nil {
+	if err := validateMembers(gateway.Members, seen); err != nil {
 		return err
 	}
 
-	return validateConnectionIDInterfaces(g.ConnectionIDs)
+	return validateConnectionIDInterfaces(gateway.ConnectionIDs)
 }
 
 func validateConnectionIDInterfaces(ids map[string]connectionid.ID) error {

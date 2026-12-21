@@ -35,9 +35,7 @@ var (
 	errInvalidFileKind    = errors.New("networkd file kind is not link, network, or netdev")
 	errKeepConfigConflict = errors.New("KeepConfiguration conflicts with NPT static preservation")
 	errRenderedTwice      = errors.New("rendered twice")
-	errVLANParentMissing  = errors.New(
-		"has no rendered .network file to name the VLAN in",
-	)
+	errVLANParentMissing  = errors.New("has no rendered .network file to name the VLAN in")
 )
 
 // Marker opens every file this package writes. Pruning removes a file only
@@ -97,9 +95,13 @@ const (
 // never emitted, is appended as its own section, because a heading the
 // typed layer repeats is one the network manager reads as a list of objects.
 //
-// A VLAN's files name nothing about its parent: the line that creates the
-// VLAN belongs to the parent's file, which WriteDir adds because it sees
-// every specification.
+// A VLAN's files omit parent settings because the parent unit file creates
+// the VLAN, which WriteDir adds after reading every specification.
+//
+// Example:
+//
+//	Rendering wan0 with table ID 100 produces a .link file matching its
+//	hardware address and a .network file with its gateway routes in table 100.
 func Render(connection interfaceintent.Connection, tableID int) (map[string]string, error) {
 	files, err := render(connection, tableID, false)
 	if err != nil {
@@ -117,6 +119,14 @@ func render(
 	preserveStatic bool,
 ) (*fileSet, error) {
 	if connection.Link == nil {
+		slog.Error(
+			"networkd: connection has no link definition",
+			"interface",
+			connection.Name,
+			"err",
+			errRenderedNoLink,
+		)
+
 		return nil, fmt.Errorf("%s: %w", connection.Name, errRenderedNoLink)
 	}
 
@@ -125,6 +135,14 @@ func render(
 		// The address lands in the .link file and a VLAN has no device match
 		// to put in one; a .link file with no [Match] applies to every
 		// device.
+		slog.Error(
+			"networkd: VLAN link cannot set hardware address",
+			"interface",
+			connection.Name,
+			"err",
+			errVLANHardwareAddr,
+		)
+
 		return nil, fmt.Errorf("%s: %w", connection.Name, errVLANHardwareAddr)
 	}
 
@@ -152,6 +170,16 @@ func render(
 	for _, file := range connection.Networkd {
 		kind := FileKind(file.Kind)
 		if kind != FileLink && kind != FileNetwork && kind != FileNetdev {
+			slog.Error(
+				"networkd: invalid unit file kind",
+				"interface",
+				connection.Name,
+				"kind",
+				file.Kind,
+				"err",
+				errInvalidFileKind,
+			)
+
 			return nil, fmt.Errorf("%s: %w: %q", connection.Name, errInvalidFileKind, file.Kind)
 		}
 
@@ -184,6 +212,16 @@ func staticPreservationEntries(
 		}
 
 		if entry.Value != "static" {
+			slog.Error(
+				"networkd: KeepConfiguration conflicts with static preservation",
+				"interface",
+				iface,
+				"value",
+				entry.Value,
+				"err",
+				errKeepConfigConflict,
+			)
+
 			return nil, fmt.Errorf(
 				"%s: Network/KeepConfiguration=%s: %w",
 				iface,
@@ -259,8 +297,10 @@ type Change struct {
 // preservation map. Rendering completes before any file is written so a
 // rejected connection leaves dir unchanged.
 //
-// For example, when /etc/mwan/network.json removes VLAN enatt0.100, WriteDir
-// deletes 20-enatt0.100.netdev and 20-enatt0.100.network after rendering.
+// Example:
+//
+//	When /etc/mwan/network.json removes VLAN enatt0.100, WriteDir deletes
+//	20-enatt0.100.netdev and 20-enatt0.100.network after rendering.
 func WriteDir(
 	dir string,
 	connections []interfaceintent.Connection,
@@ -343,6 +383,14 @@ func renderAll(
 		}
 
 		if _, seen := sets[connection.Name]; seen {
+			slog.Error(
+				"networkd: connection rendered twice",
+				"interface",
+				connection.Name,
+				"err",
+				errRenderedTwice,
+			)
+
 			return nil, fmt.Errorf("%s: %w", connection.Name, errRenderedTwice)
 		}
 
@@ -362,6 +410,16 @@ func renderAll(
 
 		parent, rendered := sets[connection.Link.VLAN.Parent]
 		if !rendered {
+			slog.Error(
+				"networkd: VLAN parent is missing",
+				"interface",
+				connection.Name,
+				"parent",
+				connection.Link.VLAN.Parent,
+				"err",
+				errVLANParentMissing,
+			)
+
 			return nil, fmt.Errorf(
 				"%s: vlan parent %s %w",
 				connection.Name,
@@ -422,6 +480,7 @@ func obsoleteFiles(dir string, rendered map[string]renderedFile) ([]Change, erro
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		slog.Error("networkd: reading the unit directory failed", "dir", dir, "err", err)
+
 		return nil, fmt.Errorf("read %s: %w", dir, err)
 	}
 
@@ -437,6 +496,7 @@ func obsoleteFiles(dir string, rendered map[string]renderedFile) ([]Change, erro
 		content, err := os.ReadFile(path)
 		if err != nil {
 			slog.Error("networkd: reading a unit file failed", "path", path, "err", err)
+
 			return nil, fmt.Errorf("read %s: %w", path, err)
 		}
 
@@ -673,14 +733,14 @@ type namedFamily struct {
 }
 
 // families lists the families the spec configures, IPv4 first.
-func families(s interfaceintent.Connection) []namedFamily {
+func families(connection interfaceintent.Connection) []namedFamily {
 	var families []namedFamily
-	if s.IPv4 != nil {
-		families = append(families, namedFamily{name: "ipv4", shared: s.IPv4.Family})
+	if connection.IPv4 != nil {
+		families = append(families, namedFamily{name: "ipv4", shared: connection.IPv4.Family})
 	}
 
-	if s.IPv6 != nil {
-		families = append(families, namedFamily{name: "ipv6", shared: s.IPv6.Family})
+	if connection.IPv6 != nil {
+		families = append(families, namedFamily{name: "ipv6", shared: connection.IPv6.Family})
 	}
 
 	return families
@@ -776,6 +836,7 @@ func (f *fileSet) add(kind FileKind, section string, key string, value string) {
 	for _, existing := range f.sections[kind] {
 		if existing.Section == section {
 			existing.Entries = append(existing.Entries, entry)
+
 			return
 		}
 	}
@@ -817,6 +878,7 @@ func (f *fileSet) merge(kind FileKind, section interfaceintent.UnitSection) {
 
 	if carriers == 1 {
 		carrier.Entries = append(carrier.Entries, entries...)
+
 		return
 	}
 

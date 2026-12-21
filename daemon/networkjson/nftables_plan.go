@@ -30,8 +30,10 @@ type FirewallChainKey struct {
 // Management readers and plan diffing use String to build stable map keys
 // that distinguish nftables chains across families and tables.
 //
-// For example, chain input in table filter of family inet formats as
-// "inet|filter|input" for comparison across compiled firewall plans.
+// Example:
+//
+//	Chain input in table filter of family inet formats as
+//	"inet|filter|input" for comparison across compiled firewall plans.
 func (k FirewallChainKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Chain)
 }
@@ -46,7 +48,16 @@ type FirewallRuleKey struct {
 	Scope   string
 }
 
-// String joins the encoded family, table, chain, purpose, and scope with "|".
+// String joins the encoded family, table, chain, purpose, and scope
+// with "|".
+//
+// Management readers and plan diffing use String to key compiled nftables
+// rules uniquely inside each chain.
+//
+// Example:
+//
+//	Rule loopback in chain input of inet filter formats as
+//	"inet|filter|input|loopback|all".
 func (k FirewallRuleKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Chain, string(k.Purpose), k.Scope)
 }
@@ -59,6 +70,14 @@ type FirewallSetKey struct {
 }
 
 // String joins the encoded family, table, and set with "|".
+//
+// Management readers and plan diffing use String to key compiled nftables
+// destination sets across families and tables.
+//
+// Example:
+//
+//	Set pinned_v4 in table mangle of family inet formats as
+//	"inet|mangle|pinned_v4".
 func (k FirewallSetKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Set)
 }
@@ -77,8 +96,16 @@ type FirewallPlan struct {
 	Sets   map[FirewallSetKey]firewall.Set
 }
 
-// FirewallPlan returns empty maps for configurations without firewall ownership.
-// FirewallPlan rejects duplicate keys.
+// FirewallPlan compiles and indexes nftables chains, rules, and sets.
+//
+// FirewallPlan returns empty maps when firewall ownership is disabled and
+// returns an error when the compiler emits duplicate chain, rule, or set
+// keys.
+//
+// Example:
+//
+//	Management inspection calls FirewallPlan to verify that the compiled
+//	inet filter input chain contains each expected SSH rule in order.
 func (c *Config) FirewallPlan() (FirewallPlan, error) {
 	plan := FirewallPlan{
 		Chains: make(map[FirewallChainKey]FirewallChain),

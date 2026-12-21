@@ -12,8 +12,10 @@ import (
 // before replacing kernel NPTv6 state. Both input slices remain unmodified
 // because exception comparisons sort cloned copies.
 //
-// For example, reordering two source exception addresses on pair 1 between
-// reloads still compares equal and skips replacing kernel NPTv6 rules.
+// Example:
+//
+//	Reordering two source exception addresses on pair 1 between reloads
+//	still compares equal and skips replacing kernel NPTv6 rules.
 func EqualPair(previous, next PrefixPair) bool {
 	return previous.ID == next.ID && previous.Internal == next.Internal &&
 		previous.External == next.External &&

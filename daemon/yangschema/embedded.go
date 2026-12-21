@@ -22,8 +22,10 @@ const (
 // directory. Callers must call Schema.Close to release the libyang context
 // and remove that temporary directory.
 //
-// For example, running mwan-daemon check-network tests against the embedded
-// models uses a temporary directory removed when validation finishes.
+// Example:
+//
+//	Command mwan-daemon check-network validates a file against embedded
+//	models in a temporary directory and deletes that directory afterward.
 func LoadEmbedded() (*Schema, error) {
 	tempDir, err := os.MkdirTemp("", tempDirPattern)
 	if err != nil {
@@ -73,5 +75,6 @@ func loadEmbeddedFrom(tempDir string) (*Schema, error) {
 
 func embeddedFailed(operation string, name string, err error) error {
 	slog.Error("yangschema: "+operation+" failed", "name", name, "err", err)
+
 	return fmt.Errorf("yangschema: %s %s: %w", operation, name, err)
 }

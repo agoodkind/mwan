@@ -61,7 +61,15 @@ type Config struct {
 	Members            []Member
 }
 
-// ModuleConfigName returns the registry key for this module's config block.
+// ModuleConfigName returns the registry key for this module config block.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores steering.Config in the module set
+//	Output: returns "steering" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // Module owns the inet steering table and its prerouting chain.
@@ -84,7 +92,15 @@ type Module struct {
 	)
 }
 
-// New is the Constructor registered with controller.
+// New constructs a steering module from its typed config block.
+//
+// Passing nil returns a module with empty settings; passing any other type
+// returns errInvalidConfigType.
+//
+// Example:
+//
+//	Input:  Config with internal interface lan0 and provider members
+//	Output: steering Module ready for Controller.Run Init
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	steerCfg := Config{
 		InternalInterfaces: nil,
@@ -97,6 +113,8 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	if cfg != nil {
 		typedConfig, ok := cfg.(Config)
 		if !ok {
+			slog.Warn("steering: unexpected config type", "type", fmt.Sprintf("%T", cfg))
+
 			return nil, fmt.Errorf("%w: %T", errInvalidConfigType, cfg)
 		}
 
@@ -106,8 +124,15 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	return newConfiguredModule(steerCfg), nil
 }
 
-// Reconfigure validates replacement steering settings. Changing an
-// internal interface from lan0 to lan1 restarts link monitors.
+// Reconfigure validates replacement steering settings before applying them.
+//
+// It rejects unexpected config types and handles changes to internal
+// interfaces by updating link monitors on the next cycle.
+//
+// Example:
+//
+//	Input:  reloaded Config replacing internal interface lan0 with lan1
+//	Output: steering updates internal interface list and restarts monitors
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -149,13 +174,12 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 //
 // When Config.Members is empty, Init returns controller.ErrModuleDisabled so
 // the wan role skips steering without failing startup. Otherwise it wires the
-// default nftables applier, health-state reader, internal IPv6 route reader,
-// interface monitors, and a background nftables watch goroutine.
+// default applier, readers, interface monitors, and nftables watch loop.
 //
-// For example, when lan0 flaps or nftables flushes the steering chain:
+// Example:
 //
-//   - The interface and nftables monitors started by Init wake reconciliation.
-//   - Reconcile reprograms the inet steering chain from current health state.
+//	Monitor event: lan0 flap or flushed chain wakes reconciliation
+//	Reconcile:     reprograms inet steering chain from current health state
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
@@ -225,10 +249,15 @@ var (
 	errInvalidConfigType    = errors.New("steering: invalid config type")
 )
 
-// Reconcile implements controller.Module. It reads the current verdicts,
-// computes the split across the active tier, and replaces the chain's contents
-// with it. The applier is called even when nothing is healthy, so a stale split
-// is cleared rather than left marking traffic at a provider that failed.
+// Reconcile replaces the steering chain from current health verdicts.
+//
+// It computes the split across the active tier and invokes applier even when
+// every provider is unhealthy so stale rules do not keep marking traffic.
+//
+// Example:
+//
+//	Input:  health module marks ISP-A unhealthy while ISP-B stays healthy
+//	Output: inet steering chain replaces marks to send new flows to ISP-B
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -354,12 +383,7 @@ func validateConfig(cfg Config) error {
 	}
 
 	if weightSum > maxSlots {
-		return fmt.Errorf(
-			"%w: sum %d exceeds %d",
-			errWeightSumExceedsMax,
-			weightSum,
-			maxSlots,
-		)
+		return fmt.Errorf("%w: sum %d exceeds %d", errWeightSumExceedsMax, weightSum, maxSlots)
 	}
 
 	return nil

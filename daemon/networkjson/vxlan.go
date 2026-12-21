@@ -61,6 +61,18 @@ func validateVXLANReceiver(
 	// Fixed IPv4 VXLAN receivers share the namespace's VNI and UDP port lookup.
 	key := vxlanReceiver{vni: settings.VNI, port: settings.DestinationPort}
 	if prior, found := receivers[key]; found {
+		slog.Warn(
+			"networkjson: duplicate VXLAN receiver",
+			"first",
+			prior,
+			"second",
+			name,
+			"vni",
+			key.vni,
+			"port",
+			key.port,
+		)
+
 		return fmt.Errorf(
 			"%w: %s and %s (VNI %d, port %d)",
 			errVXLANSharedReceiver,

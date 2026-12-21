@@ -12,6 +12,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
+	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -34,15 +35,17 @@ const (
 
 var errProcessArgumentsMissing = errors.New("process arguments do not contain the executable path")
 
-// Run executes the mwan-daemon command tree with the supplied arguments and
-// standard streams, returning the process exit status.
+// Run executes the mwan-daemon command tree with the supplied arguments
+// and standard streams, returning the process exit status.
 //
 // RunProcess and CLI integration tests call Run after configuring logging.
-// It delegates subcommand dispatch to Execute and maps Cobra usage errors to
+// Run delegates dispatch to Execute and maps Cobra usage errors to
 // command-specific exit codes.
 //
-// For example, invoking mwan-daemon check-network with missing arguments
-// writes usage text to diagnostics and returns exit status checks.ExitCheckUsage.
+// Example:
+//
+//	Invoking mwan-daemon check-network with missing arguments writes usage
+//	text to diagnostics and returns exit status checks.ExitCheckUsage.
 func Run(
 	arguments []string,
 	input io.Reader,
@@ -71,8 +74,34 @@ func Run(
 	return result.ExitCode(int(exit), nil, usageExitCode)
 }
 
-// RunProcess executes mwan-daemon with the OS argument vector and closes
-// closer before returning.
+// NewProcessLogger creates the default text logger for mwan-daemon.
+//
+// main calls NewProcessLogger before invoking RunProcess so command entry
+// remains focused on startup logging and delegation.
+//
+// Example:
+//
+//	Starting mwan-daemon with os.Stderr writes structured info logs to stderr
+//	and attaches the compiled build version to each record.
+func NewProcessLogger(writer io.Writer) (*slog.Logger, io.Closer) {
+	return logging.New(logging.Config{
+		BuildVersion: version.BuildVersionString(),
+		Handlers: []slog.Handler{
+			slog.NewTextHandler(writer, &slog.HandlerOptions{Level: slog.LevelInfo}),
+		},
+	})
+}
+
+// RunProcess executes mwan-daemon with processArguments and closes closer.
+//
+// It logs an error and returns status 1 when processArguments is empty.
+// Otherwise it delegates arguments after the executable name to Run and
+// logs any error returned by closer.Close.
+//
+// Example:
+//
+//	Calling RunProcess from main passes os.Args, executes the selected
+//	subcommand, and flushes log handlers before exiting.
 func RunProcess(
 	processArguments []string,
 	input io.Reader,
@@ -157,11 +186,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 		"  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(
-		newRunCommand(bootstrapWANFirewall),
-		boot.NewCommand(),
-		newVersionCommand(),
-	)
+	root.AddCommand(newRunCommand(bootstrapWANFirewall), boot.NewCommand(), newVersionCommand())
 	root.AddCommand(checks.Commands(selftestSurface())...)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)

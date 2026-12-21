@@ -36,11 +36,13 @@ var (
 	errFirewallContainerAbs   = errors.New("steering-group/firewall is absent")
 	errProviderInterfaceTwice = errors.New("provider interface appears twice")
 	errInterfaceTwice         = errors.New("interface appears twice")
-	errMgmtOrInternalMissing  = errors.New("firewall management or internal interface is not declared")
-	errMgmtServiceNoPort      = errors.New("firewall management-service has no port")
-	errMgmtServiceDup         = errors.New("firewall management-service is duplicated")
-	errProviderMarkInvalid    = errors.New("firewall provider has invalid mark")
-	errProviderDSCPInvalid    = errors.New("firewall provider has invalid DSCP")
+	errMgmtOrInternalMissing  = errors.New(
+		"firewall management or internal interface is not declared",
+	)
+	errMgmtServiceNoPort   = errors.New("firewall management-service has no port")
+	errMgmtServiceDup      = errors.New("firewall management-service is duplicated")
+	errProviderMarkInvalid = errors.New("firewall provider has invalid mark")
+	errProviderDSCPInvalid = errors.New("firewall provider has invalid DSCP")
 )
 
 type firewallWire struct {
@@ -93,18 +95,22 @@ func presentMember(raw json.RawMessage) bool {
 // and protocol ports are allowed before libyang and provider validation
 // finish. A nil return value means steering-group/firewall is absent.
 //
-// For example, when /etc/mwan/network.json allows SSH port 22 on enmgmt0,
-// LoadBaseline permits that port before full provider validation runs.
+// Example:
+//
+//	When /etc/mwan/network.json allows SSH port 22 on enmgmt0,
+//	LoadBaseline permits that port before full provider validation runs.
 func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		slog.Error("networkjson: read firewall baseline failed", "path", path, "err", err)
+
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
 	var doc baselineDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
 		slog.Error("networkjson: decode firewall baseline failed", "path", path, "err", err)
+
 		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
 
@@ -136,6 +142,7 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 	)
 	if err != nil {
 		slog.Error("networkjson: firewall baseline rejected", "path", path, "err", err)
+
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
@@ -351,6 +358,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 		if err := baseline.Validate(); err != nil {
 			slog.Warn("host firewall baseline rejected", "err", err)
+
 			return none, fmt.Errorf("host firewall baseline: %w", err)
 		}
 
@@ -386,6 +394,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 	if err := cfg.Validate(); err != nil {
 		slog.Warn("networkjson: firewall configuration invalid", "err", err)
+
 		return none, fmt.Errorf("steering-group/firewall: %w", err)
 	}
 
@@ -441,21 +450,27 @@ func populateFirewallProviders(
 
 		tunnel := tunnels[entry.Name]
 		if wan.FwMark < 0 || uint64(wan.FwMark) > math.MaxUint32 {
-			return fmt.Errorf(
-				"%w: %s (%d)",
-				errProviderMarkInvalid,
+			slog.Warn(
+				"networkjson: invalid provider fwmark",
+				"provider",
 				entry.WAN.Name,
+				"fwmark",
 				wan.FwMark,
 			)
+
+			return fmt.Errorf("%w: %s (%d)", errProviderMarkInvalid, entry.WAN.Name, wan.FwMark)
 		}
 
 		if wan.ForcedDSCP < 0 || wan.ForcedDSCP > maxDSCPValue {
-			return fmt.Errorf(
-				"%w: %s (%d)",
-				errProviderDSCPInvalid,
+			slog.Warn(
+				"networkjson: invalid provider forced DSCP",
+				"provider",
 				entry.WAN.Name,
+				"dscp",
 				wan.ForcedDSCP,
 			)
+
+			return fmt.Errorf("%w: %s (%d)", errProviderDSCPInvalid, entry.WAN.Name, wan.ForcedDSCP)
 		}
 
 		var provider firewall.Provider

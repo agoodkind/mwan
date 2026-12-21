@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,6 +71,16 @@ var (
 
 // NewOwnership loads an absolute journal path without changing resolver
 // settings.
+//
+// Daemon startup calls NewOwnership to recover prior per-link DNS and domain
+// records from disk before reconciling systemd-resolved. It rejects relative
+// paths, invalid JSON, and mismatched boot identities while starting an empty
+// journal when path does not exist.
+//
+// Example:
+//
+//	Startup loads /run/mwan/resolved-journal.json to restore previously
+//	recorded DNS servers for wan0 before applying new intent.
 func NewOwnership(path string) (*Ownership, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("%w: %q", errJournalPathRelative, path)
@@ -121,6 +132,14 @@ func NewOwnership(path string) (*Ownership, error) {
 	for connID, value := range saved.Links {
 		if connID == "" || value == nil || value.Index <= 0 || value.Name == "" ||
 			value.Identity == "" {
+			slog.Warn(
+				"resolver journal contains invalid link entry",
+				"connection_id",
+				connID,
+				"err",
+				errJournalInvalidLink,
+			)
+
 			return nil, fmt.Errorf("%w: %q", errJournalInvalidLink, connID)
 		}
 	}
@@ -140,8 +159,10 @@ func NewOwnership(path string) (*Ownership, error) {
 // and pending target in the journal file so crash recovery preserves
 // external changes and detects link identity replacement.
 //
-// For example, when DNS server 192.0.2.53 is removed from network.json for
-// enatt0, Reconcile restores the original resolved DNSEx list if unchanged.
+// Example:
+//
+//	When DNS server 192.0.2.53 is removed from network.json for enatt0,
+//	Reconcile restores the original resolved DNSEx list if unchanged.
 func (o *Ownership) Reconcile(ctx context.Context, intents []Intent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -259,6 +280,14 @@ func (o *Ownership) verify(value *record) error {
 
 	if link.Attrs().Name != value.Name ||
 		!netif.LinkMatchesIdentity(link, value.Index, value.Identity) {
+		slog.Warn(
+			"resolver link identity changed",
+			"interface",
+			value.Name,
+			"err",
+			errLinkIdentityChanged,
+		)
+
 		return fmt.Errorf("%w: %s", errLinkIdentityChanged, value.Name)
 	}
 
@@ -366,6 +395,14 @@ func reconcileField[T resolverValue](
 				return err
 			}
 
+			slog.Warn(
+				"resolver external change preserved",
+				"interface",
+				link.Name,
+				"err",
+				errExternalChangePreserv,
+			)
+
 			return fmt.Errorf("%w: %s", errExternalChangePreserv, link.Name)
 		}
 
@@ -418,6 +455,14 @@ func writeField[T resolverValue](
 	}
 
 	if !equalValues(observed, wanted) {
+		slog.Warn(
+			"resolver readback differs from target",
+			"interface",
+			link.Name,
+			"err",
+			errReadbackDiffers,
+		)
+
 		return fmt.Errorf("%w: %s", errReadbackDiffers, link.Name)
 	}
 

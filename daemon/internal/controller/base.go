@@ -23,15 +23,14 @@ type BaseModule struct {
 // NewBaseModule initializes shared state for a controller module during
 // construction before Controller.Run invokes Init.
 //
-// The returned BaseModule stores name for Name lookups and leaves Env and Log
-// nil until InitBase binds them during Init. No goroutines or OS resources
-// are created.
+// Returned BaseModule stores name for Name lookups and leaves Env and Log
+// nil until InitBase binds them during Init. It does not start goroutines or
+// open OS resources.
 //
-// For example, constructing the links module records its identity before
-// startup:
+// Example:
 //
-//	Before Init  Name is "links"; Env and Log are nil
-//	After Init   Env binds the daemon context and Log tags module=links
+//	Before Init: Name returns "links" while Env and Log remain nil
+//	After Init:  Env binds daemon state and Log tags module=links
 func NewBaseModule(name string) BaseModule {
 	return BaseModule{
 		Mutex: sync.Mutex{},
@@ -42,9 +41,15 @@ func NewBaseModule(name string) BaseModule {
 }
 
 // InitBase stores env and derives the module logger for an embedding module.
-// attrs is a flat sequence of string key/value pairs; a trailing unpaired
-// element is ignored. Building []slog.Attr and using the handler keeps the
-// signature off `any`, which the repo's no-empty-interface rule bans.
+//
+// Attributes are passed as flat string key/value pairs; a trailing unpaired
+// element is ignored. Building a slice of [slog.Attr] avoids empty
+// interfaces.
+//
+// Example:
+//
+//	Input:  attrs "module", "links" during daemon startup
+//	Output: logger tagging every links record with module=links
 func (b *BaseModule) InitBase(env *Env, attrs ...string) *slog.Logger {
 	b.Env = env
 	if len(attrs) < slogPairStride {
@@ -64,11 +69,27 @@ func (b *BaseModule) InitBase(env *Env, attrs ...string) *slog.Logger {
 }
 
 // Name returns the stable module identifier used in logs and config.
+//
+// Controller reads Name when indexing modules, formatting log attributes,
+// and matching entries in ModuleConfigs.
+//
+// Example:
+//
+//	Input:  BaseModule constructed for the links subsystem
+//	Output: returns "links" for registry lookups and log tags
 func (b *BaseModule) Name() string {
 	return b.name
 }
 
-// OnKernelEvent is the default no-op kernel event hook.
+// OnKernelEvent is the default kernel event hook for embedding modules.
+//
+// Modules that ignore netlink events inherit this method and return nil
+// without inspecting event fields.
+//
+// Example:
+//
+//	Input:  link-up event for enatt0 delivered to a module without a hook
+//	Output: returns nil without altering kernel or module state
 func (b *BaseModule) OnKernelEvent(
 	_ context.Context,
 	_ *slog.Logger,
@@ -77,6 +98,14 @@ func (b *BaseModule) OnKernelEvent(
 	return nil
 }
 
-// EvaluateAlerts is the default no-op alert evaluation hook.
+// EvaluateAlerts is the default alert evaluation hook for embedding modules.
+//
+// Modules that emit alerts from other paths or emit alerts only on errors
+// inherit this method and leave alert state unchanged on each tick.
+//
+// Example:
+//
+//	Input:  periodic tick delivered to a module without alert rules
+//	Output: returns immediately without calling AlertManager
 func (b *BaseModule) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {
 }

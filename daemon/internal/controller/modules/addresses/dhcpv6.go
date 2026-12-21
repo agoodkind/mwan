@@ -478,7 +478,8 @@ func dhcpv6PDConfig(
 
 func (module *Module) watchDHCPv6(
 	ctx context.Context,
-	connID, iface string,
+	connID string,
+	iface string,
 	session *dhcpv6Session,
 ) {
 	var expiry <-chan time.Time

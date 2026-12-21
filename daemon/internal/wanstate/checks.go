@@ -30,8 +30,10 @@ type CheckState struct {
 // Observation setup calls ConfigureCheck once per configured check spec so
 // Snapshot reports missing evidence until RecordCheck writes an outcome.
 //
-// For example, registering HTTP check "egress-v4" with a 30-second interval
-// records AvailabilityMissing and OutcomeUnknown until the first probe ends.
+// Example:
+//
+//	Registering HTTP check "egress-v4" with a 30-second interval records
+//	AvailabilityMissing and OutcomeUnknown until the first probe ends.
 func (s *Store) ConfigureCheck(spec contract.CheckSpec, intervalSeconds int) error {
 	copied, err := contract.CloneCheck(spec)
 	if err != nil {
@@ -62,8 +64,15 @@ func (s *Store) ConfigureCheck(spec contract.CheckSpec, intervalSeconds int) err
 	return nil
 }
 
-// RecordCheck retains completed replies while recording freshness transitions
-// separately.
+// RecordCheck retains replies while recording freshness separately.
+//
+// It clones both spec and result before updating the store under lock so
+// callers cannot mutate stored history across goroutines.
+//
+// Example:
+//
+//	After an HTTP health check completes, RecordCheck saves the new verdict
+//	and keeps earlier timestamps for freshness calculations.
 func (s *Store) RecordCheck(spec contract.CheckSpec, result contract.Result) error {
 	check, err := contract.CloneCheck(spec)
 	if err != nil {

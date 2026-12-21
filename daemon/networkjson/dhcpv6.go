@@ -32,8 +32,10 @@ var (
 // rejects missing DUIDs, missing IAIDs, invalid without-ra modes, and
 // malformed DUID hex strings.
 //
-// For example, an mwan-owned link enatt0 requesting an IA_PD prefix without
-// a prefix IAID fails validation before DHCPv6 negotiation starts.
+// Example:
+//
+//	Link enatt0 requesting an IA_PD prefix without a prefix IAID fails
+//	validation before DHCPv6 negotiation starts.
 func ValidateOwnedDHCPv6(name string, intent *interfaceintent.IPv6) error {
 	if intent == nil || intent.DHCP == nil || !*intent.DHCP {
 		return fmt.Errorf("interface %s: %w", name, errDHCPv6RequiresTrue)

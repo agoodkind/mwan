@@ -52,8 +52,16 @@ func (module *Module) EnsureTunnelEndpointRoute(
 	return err
 }
 
-// ReleaseTunnelEndpointRoutes keeps route removal inside the same guard
-// contract.
+// ReleaseTunnelEndpointRoutes removes tunnel endpoint routes not listed in
+// keep while honoring the module guard contract.
+//
+// It checks ctx cancellation before invoking the reconciler and wraps any
+// failure returned by the route removal call.
+//
+// Example:
+//
+//	Input:  keep set without retired tunnel peer 198.51.100.10/32
+//	Output: route to 198.51.100.10/32 removed from the kernel table
 func (module *Module) ReleaseTunnelEndpointRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -71,12 +79,7 @@ func (module *Module) ReleaseTunnelEndpointRoutes(
 	}
 
 	if err != nil {
-		log.WarnContext(
-			ctx,
-			"addresses: tunnel endpoint route removal failed",
-			"err",
-			err,
-		)
+		log.WarnContext(ctx, "addresses: tunnel endpoint route removal failed", "err", err)
 	}
 
 	return err

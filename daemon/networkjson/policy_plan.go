@@ -27,8 +27,10 @@ type PolicyRuleKey struct {
 // Policy planners and tests call String to key rules uniquely across
 // connections, address families, and match kinds.
 //
-// For example, the IPv6 fwmark rule for connection "att" formats as
-// "att|ipv6|fwmark" in the planned policy rule map.
+// Example:
+//
+//	IPv6 fwmark rule for connection "att" formats as "att|ipv6|fwmark" in
+//	the planned policy rule map.
 func (k PolicyRuleKey) String() string {
 	return encodeKey(k.ConnectionID.String(), string(k.Family), string(k.Kind))
 }
@@ -52,8 +54,14 @@ func routingNumber(connID string, leaf string, value int) (uint32, error) {
 }
 
 // PolicyRules builds policy routing rules indexed by PolicyRuleKey.
-// Rules with delegated IPv6 sources carry an invalid Source prefix because
-// only the running daemon learns the delegated prefix.
+//
+// Rules for delegated IPv6 sources carry an invalid Source prefix because
+// only the running daemon learns the delegated prefix from DHCPv6-PD.
+//
+// Example:
+//
+//	Provider "att" with table 100 and mark 0x100 emits fwmark and source
+//	policy rules keyed by connection ID, family, and rule kind.
 func (c *Config) PolicyRules() (map[PolicyRuleKey]interfaceintent.PolicyRule, error) {
 	rules := make(map[PolicyRuleKey]interfaceintent.PolicyRule)
 

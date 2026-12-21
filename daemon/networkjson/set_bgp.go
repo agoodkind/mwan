@@ -3,6 +3,7 @@ package networkjson
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"goodkind.io/mwan/daemon/connectionid"
 )
@@ -50,6 +51,16 @@ func checkBGPSessionSet(loaded *Config, names []string) error {
 			label := fmt.Sprintf("wan %s bgp-session %s", name, session.Session.Name)
 			metric := session.Session.RouteMetric
 			if owner, taken := metricOwners[metric]; taken {
+				slog.Warn(
+					"networkjson: duplicate BGP route metric",
+					"session",
+					label,
+					"metric",
+					metric,
+					"owner",
+					owner,
+				)
+
 				return fmt.Errorf(
 					"%s: route-metric %d %w %s",
 					label,
@@ -64,6 +75,16 @@ func checkBGPSessionSet(loaded *Config, names []string) error {
 			for prefix, backedUp := range session.BackupFor {
 				for _, connID := range backedUp {
 					if connID.String() == name {
+						slog.Warn(
+							"networkjson: BGP backup-for references own connection",
+							"session",
+							label,
+							"prefix",
+							prefix,
+							"connection_id",
+							connID,
+						)
+
 						return fmt.Errorf(
 							"%s: export %s backup-for %s %w",
 							label,
@@ -74,6 +95,16 @@ func checkBGPSessionSet(loaded *Config, names []string) error {
 					}
 
 					if !known[connID] {
+						slog.Warn(
+							"networkjson: BGP backup-for unknown connection",
+							"session",
+							label,
+							"prefix",
+							prefix,
+							"connection_id",
+							connID,
+						)
+
 						return fmt.Errorf(
 							"%s: export %s backup-for %s %w",
 							label,

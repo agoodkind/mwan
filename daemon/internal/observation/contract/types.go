@@ -1,4 +1,4 @@
-// Package contract shares observation evidence without importing runtime consumers.
+// Package contract defines observation types shared across runtime packages.
 package contract
 
 import (
@@ -17,8 +17,10 @@ import (
 // wanstate.Store and continuous observation runners call CloneResult before
 // storing or delivering a Result across goroutines.
 //
-// For example, copying a Cloudflare pool health result isolates its nested
-// origin slices before storing the snapshot in wanstate.Store.
+// Example:
+//
+//	Copying a Cloudflare pool health result isolates its nested origin
+//	slices before storing the snapshot in wanstate.Store.
 func CloneResult(result Result) (Result, error) {
 	data, err := json.Marshal(result)
 	if err != nil {
@@ -30,30 +32,50 @@ func CloneResult(result Result) (Result, error) {
 	var copied Result
 	if err := json.Unmarshal(data, &copied); err != nil {
 		slog.Warn("observation result could not be copied", "check_id", result.CheckID, "err", err)
+
 		return copied, fmt.Errorf("decode observation copy: %w", err)
 	}
 
 	return copied, nil
 }
 
-// CloneCheck copies nested check requirements before a consumer can modify them.
+// CloneCheck copies nested check requirements before consumers modify them.
+//
+// Runners and policy builders call CloneCheck before sharing a CheckSpec
+// across goroutines or storing snapshots. It round-trips JSON to isolate
+// nested slices and maps.
+//
+// Example:
+//
+//	Cloning an HTTP health check specification isolates expected status
+//	codes before a worker goroutine begins polling the target endpoint.
 func CloneCheck(check CheckSpec) (CheckSpec, error) {
 	data, err := json.Marshal(check)
 	if err != nil {
 		slog.Warn("observation check could not be encoded", "check_id", check.ID, "err", err)
+
 		return CheckSpec{}, fmt.Errorf("encode check copy: %w", err)
 	}
 
 	var copied CheckSpec
 	if err := json.Unmarshal(data, &copied); err != nil {
 		slog.Warn("observation check could not be copied", "check_id", check.ID, "err", err)
+
 		return copied, fmt.Errorf("decode check copy: %w", err)
 	}
 
 	return copied, nil
 }
 
-// FreshResult changes the served verdict without rewriting the completed observation.
+// FreshResult updates verdict availability without altering observations.
+//
+// It compares now against result.ObservedAt and check.MaxAgeSeconds,
+// marking missing or expired records as unavailable with OutcomeUnknown.
+//
+// Example:
+//
+//	Evaluating a 90-second-old result against a 60-second max age returns
+//	AvailabilityStale while preserving the original ObservedAt timestamp.
 func FreshResult(check CheckSpec, result Result, now time.Time) Result {
 	age := now.Sub(result.ObservedAt)
 	if result.ObservedAt.IsZero() {
@@ -83,7 +105,8 @@ const (
 	OperationPing Operation = "ping"
 	// OperationPublicIP records the externally reported source address.
 	OperationPublicIP Operation = "public_ip"
-	// OperationDistribution requires independent provider distribution observations.
+	// OperationDistribution requires independent provider distribution
+	// observations.
 	OperationDistribution Operation = "distribution"
 	// OperationCloudflarePool reads provider pool health.
 	OperationCloudflarePool Operation = "cloudflare_pool"
@@ -99,7 +122,8 @@ const (
 	DimensionDownstreamApplication Dimension = "downstream_application"
 	// DimensionInboundApplication checks an inbound application reply.
 	DimensionInboundApplication Dimension = "inbound_application"
-	// DimensionConnectionDistribution checks provider selection across new requests.
+	// DimensionConnectionDistribution checks provider selection across
+	// new requests.
 	DimensionConnectionDistribution Dimension = "connection_distribution"
 	// DimensionInboundPool checks an external load balancer pool.
 	DimensionInboundPool Dimension = "inbound_pool"
@@ -131,7 +155,8 @@ const (
 	RouterBackup Router = "backup"
 )
 
-// PublicIPPolicy selects external family checking or current assignment checking.
+// PublicIPPolicy selects external family checking or current assignment
+// checking.
 type PublicIPPolicy string
 
 const (
@@ -183,7 +208,8 @@ type CheckSpec struct {
 	PublicIPPolicy            PublicIPPolicy    `json:"public_ip_policy,omitempty"`
 }
 
-// Availability separates a performed observation from missing or unusable evidence.
+// Availability separates a performed observation from missing or unusable
+// evidence.
 type Availability string
 
 const (
@@ -239,7 +265,7 @@ type DistributionSample struct {
 	ResponseBody string       `json:"response_body,omitempty"`
 }
 
-// Result contains one observation with its endpoint, family, and reply evidence.
+// Result stores one observation with endpoint, family, and reply evidence.
 type Result struct {
 	CheckID               string               `json:"check_id"`
 	Dimension             Dimension            `json:"dimension"`
@@ -290,7 +316,8 @@ type DistributionPlan struct {
 	Requests          []CheckSpec              `json:"requests"`
 }
 
-// DistributionCalibration binds reviewed count bounds to one complete selection policy.
+// DistributionCalibration binds reviewed count bounds to one complete
+// selection policy.
 type DistributionCalibration struct {
 	HashMode   string               `json:"hash_mode"`
 	ActiveTier uint8                `json:"active_tier"`
@@ -298,7 +325,8 @@ type DistributionCalibration struct {
 	Providers  []CalibratedProvider `json:"providers"`
 }
 
-// CalibratedProvider requires explicit count bounds for its configured tier and weight.
+// CalibratedProvider requires explicit count bounds for its configured
+// tier and weight.
 type CalibratedProvider struct {
 	ConnectionID string `json:"connection_id"`
 	Tier         uint8  `json:"tier"`
@@ -307,7 +335,8 @@ type CalibratedProvider struct {
 	MaxSamples   int    `json:"max_samples"`
 }
 
-// TCPIngress records an actual initial TCP packet addressed to a verified provider endpoint.
+// TCPIngress records an actual initial TCP packet addressed to a verified
+// provider endpoint.
 type TCPIngress struct {
 	At              time.Time  `json:"at"`
 	Source          netip.Addr `json:"source"`
@@ -351,14 +380,15 @@ type PoolOrigin struct {
 	Health load_balancers.PoolHealthGetResponsePOPHealthOriginsIP `json:"health"`
 }
 
-// PoolRegion includes the location name omitted from the SDK's fixed region fields.
+// PoolRegion includes the location name omitted from the SDK's fixed region
+// fields.
 type PoolRegion struct {
 	Name    string       `json:"name"`
 	Healthy bool         `json:"healthy"`
 	Origins []PoolOrigin `json:"origins"`
 }
 
-// PoolHealth contains the latest pool results returned by the configured account.
+// PoolHealth stores the latest pool results from the configured account.
 type PoolHealth struct {
 	ID      string       `json:"id"`
 	Regions []PoolRegion `json:"regions"`

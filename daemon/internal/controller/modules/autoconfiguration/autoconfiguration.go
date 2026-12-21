@@ -36,6 +36,14 @@ type Config struct {
 }
 
 // ModuleConfigName identifies the autoconfiguration module.
+//
+// Controller reads this key when matching Config entries in ModuleConfigs
+// during daemon startup and reload.
+//
+// Example:
+//
+//	Input:  moduleconfig.Build stores autoconfiguration.Config in the set
+//	Output: returns "autoconfiguration" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
 // Module applies kernel router discovery policy to owned links.
@@ -47,7 +55,16 @@ type Module struct {
 	reconciler  *netif.OwnedKernelPolicyReconciler
 }
 
-// New validates the connection policies before the module starts.
+// New validates connection policies before the module starts.
+//
+// Passing nil returns an unconfigured module; passing any other type returns
+// errInvalidConfigType. Non-empty connections or stateFile trigger journal
+// validation before Init runs.
+//
+// Example:
+//
+//	Input:  Config with owned link enatt0 and a valid journal path
+//	Output: Module ready for Init with validated policy intent
 func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
 		BaseModule:  controller.NewBaseModule(moduleName),
@@ -83,6 +100,14 @@ func New(config controller.ModuleConfig) (*Module, error) {
 }
 
 // Reconfigure updates router discovery and forwarding policy for owned links.
+//
+// Changing StateFile requires a restart and returns ErrReloadSettings.
+// Invalid IPv6 RA options fail validation before replacing connections.
+//
+// Example:
+//
+//	Input:  reloaded Config updating accept_ra on owned link enatt0
+//	Output: module.connections updates for the next reconcile pass
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -148,6 +173,8 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 		if ipv6.AutoConf != nil && *ipv6.AutoConf ||
 			ipv6.AcceptRADefaultRoute != nil &&
 				*ipv6.AcceptRADefaultRoute || ipv6.UseRADNS != nil && *ipv6.UseRADNS {
+			slog.Warn("autoconfiguration: RA option requires accept_ra", "connection", name)
+
 			return fmt.Errorf("%w: %s", errRAOptionWithoutAcceptRA, name)
 		}
 	}
@@ -156,6 +183,8 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 		if ipv6.AcceptRA == nil || !*ipv6.AcceptRA ||
 			ipv6.AcceptRADefaultRoute != nil && !*ipv6.AcceptRADefaultRoute ||
 			*ipv6.RouteMetric == 0 {
+			slog.Warn("autoconfiguration: invalid RA route metric", "connection", name)
+
 			return fmt.Errorf("%w: %s", errInvalidRARouteMetric, name)
 		}
 	}
@@ -171,10 +200,10 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 // opens the kernel policy journal and returns an error if Env.Sysctl or
 // Env.OwnedLinks is missing.
 //
-// For example, on a host where MWAN owns link enatt0:
+// Example:
 //
-//   - Init registers PrepareOwnedLink so links sets accept_ra before link-up.
-//   - On a legacy networkd-only host, Init disables the module cleanly.
+//	Owned link host:   registers PrepareOwnedLink to set accept_ra early
+//	Legacy-only host:  returns ErrModuleDisabled and skips the module
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if len(module.connections) == 0 && module.stateFile == "" {
@@ -198,7 +227,15 @@ func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile applies configured policy to ready owned links.
+// Reconcile applies kernel forwarding policy to ready owned links.
+//
+// It collects every connection present in Env.OwnedLinks and delegates
+// policy application to the reconciler under the module lock.
+//
+// Example:
+//
+//	Input:  reconciliation pass after enatt0 reaches owned-link ready state
+//	Output: configured IPv6 RA and forwarding sysctls applied to enatt0
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("prepare kernel forwarding policy change: %w", err)

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 )
 
@@ -48,20 +49,27 @@ type PrefixPair struct {
 // non-canonical prefixes, prefixes longer than /64, zero IDs, non-IPv6
 // exceptions, and exception slices larger than MaxExceptions.
 //
-// For example, a pair mapping fd00:1::/64 to 2001:db8:a::/64 with ID 1
-// passes, while a /72 prefix or ID 0 is rejected.
+// Example:
+//
+//	A pair mapping fd00:1::/64 to 2001:db8:a::/64 with ID 1 passes, while a
+//	/72 prefix or ID 0 is rejected.
 func ValidatePair(pair PrefixPair) error {
 	for _, prefix := range []netip.Prefix{pair.Internal, pair.External} {
 		if !prefix.IsValid() || !prefix.Addr().Is6() || prefix.Addr().Is4In6() ||
 			prefix.Bits() > 64 ||
 			!prefix.Addr().IsGlobalUnicast() ||
 			prefix != prefix.Masked() {
-			return fmt.Errorf(
-				"%w: %s / %s",
-				errInvalidPrefixPair,
+			slog.Error(
+				"nptpolicy: invalid prefix pair",
+				"internal",
 				pair.Internal,
+				"external",
 				pair.External,
+				"err",
+				errInvalidPrefixPair,
 			)
+
+			return fmt.Errorf("%w: %s / %s", errInvalidPrefixPair, pair.Internal, pair.External)
 		}
 	}
 
@@ -71,17 +79,32 @@ func ValidatePair(pair PrefixPair) error {
 
 	if len(pair.SourceExceptions) > MaxExceptions ||
 		len(pair.DestinationExceptions) > MaxExceptions {
-		return fmt.Errorf(
-			"%w: pair %d exceeds %d",
-			errTooManyExceptions,
+		slog.Error(
+			"nptpolicy: too many exceptions",
+			"pair_id",
 			pair.ID,
+			"max",
 			MaxExceptions,
+			"err",
+			errTooManyExceptions,
 		)
+
+		return fmt.Errorf("%w: pair %d exceeds %d", errTooManyExceptions, pair.ID, MaxExceptions)
 	}
 
 	for _, addresses := range [][]netip.Addr{pair.SourceExceptions, pair.DestinationExceptions} {
 		for _, addr := range addresses {
 			if !addr.Is6() || addr.Is4In6() {
+				slog.Error(
+					"nptpolicy: exception address is not IPv6",
+					"pair_id",
+					pair.ID,
+					"address",
+					addr,
+					"err",
+					errNonIPv6Exception,
+				)
+
 				return fmt.Errorf("%w: pair %d exception %s", errNonIPv6Exception, pair.ID, addr)
 			}
 		}
@@ -99,6 +122,15 @@ func fold(value uint32) uint16 {
 }
 
 // Adjustment supplies the checksum correction stored in each BPF policy.
+//
+// Policy compilation calls Adjustment for each internal and external prefix
+// pair so the kernel eBPF program can update the IPv6 checksum in constant
+// time during NPTv6 translation.
+//
+// Example:
+//
+//	Compiling pair fd00:1::/64 and 2001:db8:a::/64 computes the ones-complement
+//	adjustment word stored inside the active BPF policy map entry.
 func Adjustment(from, to netip.Prefix) uint16 {
 	f, t := from.Addr().As16(), to.Addr().As16()
 	var source, target uint32
@@ -112,7 +144,15 @@ func Adjustment(from, to netip.Prefix) uint16 {
 }
 
 // TranslateAddress translates an IPv6 address between pair's prefixes.
-// It rejects any address with no available RFC 6296 correction word.
+//
+// TranslateAddress validates pair before computing the RFC 6296 correction
+// word and rejects addresses outside the active prefix or without an
+// available correction word.
+//
+// Example:
+//
+//	Translating fd00:1::10 outbound across pair fd00:1::/64 to
+//	2001:db8:a::/64 produces the rewritten address in 2001:db8:a::/64.
 func TranslateAddress(pair PrefixPair, address netip.Addr, outbound bool) (netip.Addr, error) {
 	if err := ValidatePair(pair); err != nil {
 		return netip.Addr{}, err
@@ -125,12 +165,17 @@ func TranslateAddress(pair PrefixPair, address netip.Addr, outbound bool) (netip
 
 	bits := max(fromPrefix.Bits(), toPrefix.Bits())
 	if !netip.PrefixFrom(fromPrefix.Addr(), bits).Contains(address) {
-		return netip.Addr{}, fmt.Errorf(
-			"%w: %s outside %s",
-			errOutsidePrefix,
+		slog.Error(
+			"nptpolicy: address outside prefix",
+			"address",
 			address,
+			"prefix",
 			fromPrefix,
+			"err",
+			errOutsidePrefix,
 		)
+
+		return netip.Addr{}, fmt.Errorf("%w: %s outside %s", errOutsidePrefix, address, fromPrefix)
 	}
 
 	result, replacement := address.As16(), toPrefix.Addr().As16()
@@ -144,11 +189,15 @@ func TranslateAddress(pair PrefixPair, address netip.Addr, outbound bool) (netip
 		}
 
 		if allZero {
-			return netip.Addr{}, fmt.Errorf(
-				"%w: %s",
-				errExcludedZeroIID,
+			slog.Error(
+				"nptpolicy: excluded zero interface identifier",
+				"address",
 				address,
+				"err",
+				errExcludedZeroIID,
 			)
+
+			return netip.Addr{}, fmt.Errorf("%w: %s", errExcludedZeroIID, address)
 		}
 
 		for word < 8 && binary.BigEndian.Uint16(result[word*2:word*2+2]) == onesComplementMask {
@@ -157,6 +206,14 @@ func TranslateAddress(pair PrefixPair, address netip.Addr, outbound bool) (netip
 	}
 
 	if word == 8 || binary.BigEndian.Uint16(result[word*2:word*2+2]) == onesComplementMask {
+		slog.Error(
+			"nptpolicy: missing RFC 6296 correction word",
+			"address",
+			address,
+			"err",
+			errNoCorrectionWord,
+		)
+
 		return netip.Addr{}, fmt.Errorf("%w: %s", errNoCorrectionWord, address)
 	}
 
@@ -166,9 +223,7 @@ func TranslateAddress(pair PrefixPair, address netip.Addr, outbound bool) (netip
 	}
 
 	value := fold(
-		uint32(
-			binary.BigEndian.Uint16(result[word*2:word*2+2]),
-		) + uint32(
+		uint32(binary.BigEndian.Uint16(result[word*2:word*2+2])) + uint32(
 			Adjustment(fromPrefix, toPrefix),
 		),
 	)

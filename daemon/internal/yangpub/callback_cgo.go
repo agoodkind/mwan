@@ -4,6 +4,18 @@ package yangpub
 #include <stdlib.h>
 #include <sysrepo.h>
 #include <libyang/libyang.h>
+
+struct yangpub_print_result {
+	char *buf;
+	LY_ERR err;
+};
+
+static struct yangpub_print_result yangpub_lyd_print_json(const struct lyd_node *node) {
+	struct yangpub_print_result res;
+	res.buf = NULL;
+	res.err = lyd_print_mem(&res.buf, node, LYD_JSON, 0);
+	return res;
+}
 */
 import "C"
 
@@ -117,24 +129,26 @@ func yangpubNotifCB(
 			"err",
 			"lyd_path returned no path",
 		)
+
 		return
 	}
 	defer C.free(unsafe.Pointer(cPath))
 
-	var printed *C.char
-	if lyErr := C.lyd_print_mem(&printed, notif, C.LYD_JSON, 0); lyFailed(lyErr) {
+	printed := C.yangpub_lyd_print_json(notif)
+	if lyFailed(printed.err) {
 		registration.log.Error(
 			"notification print failed",
 			"xpath",
 			C.GoString(cPath),
 			"err",
-			fmt.Sprintf("libyang code %d", int(lyErr)),
+			fmt.Sprintf("libyang code %d", int(printed.err)),
 		)
+
 		return
 	}
-	defer C.free(unsafe.Pointer(printed))
+	defer C.free(unsafe.Pointer(printed.buf))
 
-	callNotification(registration, C.GoString(cPath), C.GoString(printed))
+	callNotification(registration, C.GoString(cPath), C.GoString(printed.buf))
 }
 
 // callProvider runs one provider with a deadline and turns a panic into
@@ -153,14 +167,21 @@ func callProviderSafe(
 	registration *providerReg,
 	ctx context.Context,
 	xpath string,
-) (items []Item, resultErr error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			resultErr = fmt.Errorf("%w: %v", errProviderPanicked, recovered)
-		}
+) ([]Item, error) {
+	var items []Item
+	var resultErr error
+
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				resultErr = fmt.Errorf("%w: %v", errProviderPanicked, recovered)
+			}
+		}()
+
+		items, resultErr = registration.fn(ctx, xpath)
 	}()
 
-	return registration.fn(ctx, xpath)
+	return items, resultErr
 }
 
 // yangpubOperCB is the C-visible trampoline sysrepo invokes for every
@@ -194,6 +215,7 @@ func yangpubOperCB(
 	items, err := callProvider(registration, requested)
 	if err != nil {
 		registration.log.Error("provider callback failed", "xpath", requested, "err", err)
+
 		return C.SR_ERR_CALLBACK_FAILED
 	}
 
@@ -220,8 +242,10 @@ func yangpubOperCB(
 				int(lyErr),
 			)
 			registration.log.Error("provider tree build failed", "path", item.Path, "err", buildErr)
+
 			return C.SR_ERR_CALLBACK_FAILED
 		}
 	}
+
 	return C.SR_ERR_OK
 }

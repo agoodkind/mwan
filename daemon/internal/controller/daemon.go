@@ -85,9 +85,15 @@ var (
 )
 
 // New validates cfg and constructs the modules registered for cfg.Role.
+//
 // It rejects a nil logger, an empty role, duplicate interface names across
 // cfg.Connections, unknown roles, unregistered modules, or module constructor
-// errors before starting any background monitors.
+// errors before starting background monitors.
+//
+// Example:
+//
+//	Input:  valid Config for role "wan" with connections enatt0 and enlan0
+//	Output: Controller ready for Run with every wan module constructed
 func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	if log == nil {
 		return nil, errLogRequired
@@ -199,13 +205,12 @@ type ModuleReconfigure interface {
 //
 // Callers invoke SetReloadHandler before Controller.Run enters its main loop.
 // Signals received on signals trigger handler synchronously on the loop
-// goroutine; passing a nil channel or nil handler disables signal-driven
-// reloads.
+// goroutine; passing a nil channel or nil handler disables signal reloads.
 //
-// For example, when an operator runs `systemctl reload mwan-daemon`:
+// Example:
 //
-//   - SIGHUP arrives on signals and pauses periodic reconciliation.
-//   - Controller.Run runs handler to apply or roll back network.json.
+//	Signal received: SIGHUP pauses periodic reconciliation on the main loop
+//	Handler invoked: reloads network.json or rolls back on failure
 func (c *Controller) SetReloadHandler(
 	signals <-chan os.Signal,
 	handler func(context.Context) error,
@@ -215,9 +220,15 @@ func (c *Controller) SetReloadHandler(
 }
 
 // Reconfigure applies updated module settings and connections from Run's reload
-// handler, then runs apply. If module reconfiguration or apply fails, it
-// restores prior module settings, queues a reconciliation pass, and returns the
-// joined apply and rollback errors.
+// handler, then runs apply.
+//
+// If module reconfiguration or apply fails, Reconfigure restores prior module
+// settings, queues a reconciliation pass, and returns the joined errors.
+//
+// Example:
+//
+//	Input:  reloaded network.json changing ISP-A BGP timers
+//	Output: bgpsessions updates timers or rolls back on failure
 func (c *Controller) Reconfigure(
 	ctx context.Context,
 	settings Config,
@@ -259,8 +270,15 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 }
 
 // Run initializes gateway modules, starts link monitors, and runs the
-// reconciliation loop until ctx is cancelled. On shutdown it stops monitors,
-// shuts down modules in reverse order, and joins any shutdown errors.
+// reconciliation loop until ctx is canceled.
+//
+// On shutdown it stops monitors, shuts down modules in reverse order, waits
+// for module workers, and joins shutdown errors with any run loop error.
+//
+// Example:
+//
+//	Input:  daemon startup invokes Run with the signal-bound root context
+//	Output: modules reconcile on events and ticks until SIGTERM cancels ctx
 func (c *Controller) Run(ctx context.Context) error {
 	parentCtx := ctx
 	moduleCtx, cancelModules := context.WithCancel(parentCtx)
@@ -319,11 +337,23 @@ func (c *Controller) Run(ctx context.Context) error {
 
 	cancelModules()
 
-	return errors.Join(runErr, c.shutdownModules(context.WithoutCancel(parentCtx)))
+	joinedErr := errors.Join(runErr, c.shutdownModules(context.WithoutCancel(parentCtx)))
+	if joinedErr != nil {
+		c.log.ErrorContext(parentCtx, "controller: daemon exited with error", "err", joinedErr)
+	}
+
+	return joinedErr
 }
 
-// ModuleRunning reports whether the named module initialized and remains active
-// in this controller.
+// ModuleRunning reports whether name initialized and remains active.
+//
+// It checks the active module slice after initModules drops modules that
+// returned ErrModuleDisabled during startup.
+//
+// Example:
+//
+//	Input:  caller checks "bgp_sessions" after startup on a host with BGP
+//	Output: returns true when bgp_sessions passed Init and stays enabled
 func (c *Controller) ModuleRunning(name string) bool {
 	return slices.ContainsFunc(
 		c.modules,

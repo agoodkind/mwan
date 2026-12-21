@@ -22,8 +22,11 @@ type Publisher interface {
 // Errors are logged and returned so the caller can decide whether to fail or
 // continue serving traffic.
 //
-// For example, after SIGHUP reload adds provider enatt1, Publish replaces
-// /ietf-interfaces:interfaces, /ietf-nat:nat, and /goodkind-mwan-steering:daemon.
+// Example:
+//
+//	After SIGHUP reload adds provider enatt1, Publish replaces
+//	/ietf-interfaces:interfaces, /ietf-nat:nat, and
+//	/goodkind-mwan-steering:daemon.
 func Publish(ctx context.Context, log *slog.Logger, pub Publisher, gateway Gateway) error {
 	items, err := ConfigItems(gateway)
 	if err != nil {

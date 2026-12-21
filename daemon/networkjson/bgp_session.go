@@ -28,10 +28,12 @@ var (
 	errBGPHoldRequired        = errors.New("hold is required")
 	errBGPKeepaliveRequired   = errors.New("keepalive is required")
 	errBGPHoldRange           = errors.New("must be 0 or between")
-	errBGPHoldDisabled        = errors.New("hold 0 disables the hold timer, and the embedded speaker cannot disable it")
-	errBGPKeepaliveTooHigh    = errors.New("must be below hold")
-	errBGPConnectRetryMin     = errors.New("must be at least")
-	errBGPGracefulRestartRng  = errors.New("must be between 1 and")
+	errBGPHoldDisabled        = errors.New(
+		"hold 0 disables the hold timer, and the embedded speaker cannot disable it",
+	)
+	errBGPKeepaliveTooHigh   = errors.New("must be below hold")
+	errBGPConnectRetryMin    = errors.New("must be at least")
+	errBGPGracefulRestartRng = errors.New("must be between 1 and")
 )
 
 type bgpSessionWire struct {
@@ -74,7 +76,12 @@ func buildBGPSessions(label string, entry ifaceEntry) ([]config.BGPSession, erro
 		}
 
 		if names[wire.Name] {
-			return nil, fmt.Errorf("%s: bgp-session name %q %w", label, wire.Name, errBGPSessionNameDup)
+			return nil, fmt.Errorf(
+				"%s: bgp-session name %q %w",
+				label,
+				wire.Name,
+				errBGPSessionNameDup,
+			)
 		}
 
 		if wire.BFD != nil {
@@ -182,6 +189,8 @@ func buildBGPSession(label string, wire bgpSessionWire) (config.BGPSession, erro
 
 func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.Config) error {
 	if wire.PeerAddress == "" {
+		slog.Warn("networkjson: bgp-session missing peer-address", "session", label)
+
 		return fmt.Errorf("%s: %w", label, errBGPPeerAddrRequired)
 	}
 
@@ -202,6 +211,16 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 		}
 
 		if local.Is4() != peer.Is4() {
+			slog.Warn(
+				"networkjson: bgp-session address family mismatch",
+				"session",
+				label,
+				"local",
+				local,
+				"peer",
+				peer,
+			)
+
 			return fmt.Errorf(
 				"%s: local-address %s and peer-address %s %w",
 				label,
@@ -224,10 +243,26 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 	}
 	for _, number := range numbers {
 		if number.value == nil {
+			slog.Warn(
+				"networkjson: bgp-session missing AS number",
+				"session",
+				label,
+				"leaf",
+				number.leaf,
+			)
+
 			return fmt.Errorf("%s: %s %w", label, number.leaf, errBGPRequiredNumber)
 		}
 
 		if *number.value == 0 {
+			slog.Warn(
+				"networkjson: bgp-session zero AS number",
+				"session",
+				label,
+				"leaf",
+				number.leaf,
+			)
+
 			return fmt.Errorf("%s: %s %w", label, number.leaf, errBGPZeroNumber)
 		}
 
@@ -236,6 +271,8 @@ func setBGPSessionPeers(label string, wire bgpSessionWire, session *bgpsession.C
 
 	if wire.MultihopTTL != nil {
 		if *wire.MultihopTTL == 0 {
+			slog.Warn("networkjson: bgp-session zero multihop TTL", "session", label)
+
 			return fmt.Errorf("%s: %w", label, errBGPMultihopTTLRange)
 		}
 
@@ -257,6 +294,14 @@ func buildBGPFamilies(label string, raws []string) ([]bgpsession.Family, error) 
 	for _, raw := range raws {
 		family, known := bgpsession.ParseFamily(raw)
 		if !known {
+			slog.Warn(
+				"networkjson: bgp-session unsupported family",
+				"session",
+				label,
+				"family",
+				raw,
+			)
+
 			return nil, fmt.Errorf(
 				"%s: %w: %q (must be %s)",
 				label,
@@ -274,15 +319,27 @@ func buildBGPFamilies(label string, raws []string) ([]bgpsession.Family, error) 
 
 func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.Config) error {
 	if wire.Hold == nil {
+		slog.Warn("networkjson: bgp-session missing hold timer", "session", label)
+
 		return fmt.Errorf("%s: %w", label, errBGPHoldRequired)
 	}
 
 	if wire.Keepalive == nil {
+		slog.Warn("networkjson: bgp-session missing keepalive timer", "session", label)
+
 		return fmt.Errorf("%s: %w", label, errBGPKeepaliveRequired)
 	}
 
 	hold := *wire.Hold
 	if hold != 0 && hold < bgpsession.MinHoldSeconds {
+		slog.Warn(
+			"networkjson: bgp-session hold timer out of range",
+			"session",
+			label,
+			"hold",
+			hold,
+		)
+
 		return fmt.Errorf(
 			"%s: hold %d %w %d and 65535",
 			label,
@@ -293,17 +350,52 @@ func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.
 	}
 
 	if hold == 0 {
+		slog.Warn("networkjson: bgp-session hold timer disabled", "session", label)
+
 		return fmt.Errorf("%s: %w", label, errBGPHoldDisabled)
 	}
 
 	if *wire.Keepalive >= hold {
-		return fmt.Errorf("%s: keepalive %d %w %d", label, *wire.Keepalive, errBGPKeepaliveTooHigh, hold)
+		slog.Warn(
+			"networkjson: bgp-session keepalive >= hold",
+			"session",
+			label,
+			"keepalive",
+			*wire.Keepalive,
+			"hold",
+			hold,
+		)
+
+		return fmt.Errorf(
+			"%s: keepalive %d %w %d",
+			label,
+			*wire.Keepalive,
+			errBGPKeepaliveTooHigh,
+			hold,
+		)
 	}
 
 	session.HoldSeconds = uint32(hold)
 	session.KeepaliveSeconds = uint32(*wire.Keepalive)
+
+	return setBGPSessionOptionalTimers(label, wire, session)
+}
+
+func setBGPSessionOptionalTimers(
+	label string,
+	wire bgpSessionWire,
+	session *bgpsession.Config,
+) error {
 	if wire.ConnectRetry != nil {
 		if *wire.ConnectRetry < bgpsession.MinConnectRetrySeconds {
+			slog.Warn(
+				"networkjson: bgp-session connect-retry too low",
+				"session",
+				label,
+				"connect_retry",
+				*wire.ConnectRetry,
+			)
+
 			return fmt.Errorf(
 				"%s: connect-retry %d %w %d",
 				label,
@@ -319,6 +411,14 @@ func setBGPSessionTimers(label string, wire bgpSessionWire, session *bgpsession.
 	if wire.GracefulRestartTime != nil {
 		restart := *wire.GracefulRestartTime
 		if restart == 0 || restart > bgpsession.MaxGracefulRestartSeconds {
+			slog.Warn(
+				"networkjson: bgp-session graceful-restart-time out of range",
+				"session",
+				label,
+				"restart_time",
+				restart,
+			)
+
 			return fmt.Errorf(
 				"%s: graceful-restart-time %d %w %d",
 				label,

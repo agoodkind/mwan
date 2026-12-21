@@ -5,6 +5,45 @@ package yangschema
 #cgo pkg-config: libyang
 #include <stdlib.h>
 #include <libyang/libyang.h>
+
+struct mwan_ly_parse_result {
+	struct lyd_node *tree;
+	LY_ERR err;
+};
+
+static struct mwan_ly_parse_result mwan_ly_parse_json(
+	struct ly_ctx *ctx,
+	const char *data,
+	uint32_t parse_options,
+	uint32_t validate_options
+) {
+	struct mwan_ly_parse_result result;
+	result.tree = NULL;
+	result.err = lyd_parse_data_mem(
+		ctx,
+		data,
+		LYD_JSON,
+		parse_options,
+		validate_options,
+		&result.tree
+	);
+	return result;
+}
+
+struct mwan_ly_ctx_result {
+	struct ly_ctx *ctx;
+	LY_ERR err;
+};
+
+static struct mwan_ly_ctx_result mwan_ly_ctx_new(
+	const char *search_dir,
+	uint16_t options
+) {
+	struct mwan_ly_ctx_result result;
+	result.ctx = NULL;
+	result.err = ly_ctx_new(search_dir, options, &result.ctx);
+	return result;
+}
 */
 import "C"
 
@@ -50,12 +89,20 @@ type Schema struct {
 }
 
 // LoadSchema loads modules using schemaDir as the search directory.
-// The caller must call [Schema.Close] to free the context.
+//
+// Callers pass the directory that stores the installed YANG files. Call
+// [Schema.Close] after validation finishes to free the libyang context.
+//
+// Example:
+//
+//	Command mwan-daemon validate loads the schema directory
+//	/usr/local/share/wanconfig/yang before checking network.json.
 func LoadSchema(schemaDir string) (*Schema, error) {
 	ctx, err := newContext(schemaDir)
 	if err != nil {
 		return nil, err
 	}
+
 	return &Schema{ctx: ctx, tempDir: ""}, nil
 }
 
@@ -67,17 +114,31 @@ func newContext(schemaDir string) (*C.struct_ly_ctx, error) {
 	cSearchDir := C.CString(schemaDir)
 	defer C.free(unsafe.Pointer(cSearchDir))
 
-	var ctx *C.struct_ly_ctx
-	newErr := C.ly_ctx_new(cSearchDir, C.uint16_t(C.LY_CTX_NO_YANGLIBRARY), &ctx)
+	ctxResult := C.mwan_ly_ctx_new(cSearchDir, C.uint16_t(C.LY_CTX_NO_YANGLIBRARY))
+	ctx := ctxResult.ctx
+	newErr := ctxResult.err
 	if lyFailed(newErr) {
-		return nil, fmt.Errorf("%w: %s: libyang code %d", errContextCreate, schemaDir, int(newErr))
+		err := fmt.Errorf("%w: %s: libyang code %d", errContextCreate, schemaDir, int(newErr))
+		slog.Error(
+			"yangschema: context creation failed",
+			"schema_dir",
+			schemaDir,
+			"libyang_code",
+			int(newErr),
+			"err",
+			err,
+		)
+
+		return nil, err
 	}
 	for _, module := range schema.Modules() {
 		if err := loadSchemaModule(ctx, module); err != nil {
 			C.ly_ctx_destroy(ctx)
+
 			return nil, err
 		}
 	}
+
 	return ctx, nil
 }
 
@@ -86,6 +147,7 @@ func storeErrorsWithoutPrinting() func() {
 	options := (*C.uint32_t)(C.malloc(C.size_t(unsafe.Sizeof(C.uint32_t(0)))))
 	*options = C.LY_LOSTORE_LAST
 	previous := C.ly_temp_log_options(options)
+
 	return func() {
 		C.ly_temp_log_options(previous)
 		C.free(unsafe.Pointer(options))
@@ -105,6 +167,7 @@ func moduleName(file string) (string, error) {
 
 		return "", err
 	}
+
 	return name, nil
 }
 
@@ -138,8 +201,13 @@ func loadSchemaModule(ctx *C.struct_ly_ctx, module schema.Module) error {
 		cFeatures = (**C.char)(block)
 	}
 	if loaded := C.ly_ctx_load_module(ctx, cName, nil, cFeatures); loaded == nil {
-		return fmt.Errorf("%w: %s: %s", errModuleLoad, name, lastSchemaError(ctx))
+		msg := lastSchemaError(ctx)
+		err := fmt.Errorf("%w: %s: %s", errModuleLoad, name, msg)
+		slog.Error("yangschema: module load failed", "module", name, "err", err)
+
+		return err
 	}
+
 	return nil
 }
 
@@ -152,8 +220,10 @@ func loadSchemaModule(ctx *C.struct_ly_ctx, module schema.Module) error {
 // records per thread, and it rejects obsolete schema nodes even when
 // libyang only emits a warning.
 //
-// For example, a network.json containing an obsolete steering leaf fails
-// validation with an error naming the instantiated node path.
+// Example:
+//
+//	A network.json containing an obsolete steering leaf fails validation
+//	with an error naming the instantiated node path.
 func (s *Schema) ValidateConfigJSON(data []byte) error {
 	if s == nil || s.ctx == nil {
 		return ErrSchemaClosed
@@ -169,24 +239,26 @@ func (s *Schema) ValidateConfigJSON(data []byte) error {
 	cData := C.CString(string(data))
 	defer C.free(unsafe.Pointer(cData))
 
-	var tree *C.struct_lyd_node
-	parseErr := C.lyd_parse_data_mem(
+	parsed := C.mwan_ly_parse_json(
 		s.ctx,
 		cData,
-		C.LYD_JSON,
 		C.uint32_t(schemaParseOptions),
 		C.uint32_t(schemaValidateOptions),
-		&tree,
 	)
-	if tree != nil {
-		defer C.lyd_free_all(tree)
+	if parsed.tree != nil {
+		defer C.lyd_free_all(parsed.tree)
 	}
-	if lyFailed(parseErr) {
-		return fmt.Errorf("%w: %s", errValidateFailed, lastSchemaError(s.ctx))
+	if lyFailed(parsed.err) {
+		msg := lastSchemaError(s.ctx)
+		err := fmt.Errorf("%w: %s", errValidateFailed, msg)
+		slog.Error("yangschema: validation failed", "detail", msg, "err", err)
+
+		return err
 	}
-	if obsolete := firstObsoleteNode(tree); obsolete != nil {
+	if obsolete := firstObsoleteNode(parsed.tree); obsolete != nil {
 		return obsoleteNodeError(obsolete)
 	}
+
 	return nil
 }
 
@@ -202,6 +274,7 @@ func firstObsoleteNode(first *C.struct_lyd_node) *C.struct_lyd_node {
 			return found
 		}
 	}
+
 	return nil
 }
 
@@ -212,6 +285,7 @@ func instantiated(node *C.struct_lyd_node) bool {
 	if node.schema == nil || node.flags&C.LYD_DEFAULT != 0 {
 		return false
 	}
+
 	return node.schema.nodetype&C.LYD_NODE_INNER == 0 || C.lyd_child(node) != nil
 }
 
@@ -229,6 +303,7 @@ func obsoleteSchemaNode(schemaNode *C.struct_lysc_node) *C.struct_lysc_node {
 			return nil
 		}
 	}
+
 	return nil
 }
 
@@ -236,12 +311,12 @@ func obsoleteNodeError(node *C.struct_lyd_node) error {
 	cPath := C.lyd_path(node, C.LYD_PATH_STD, nil, 0)
 	defer C.free(unsafe.Pointer(cPath))
 	schemaNode := obsoleteSchemaNode(node.schema)
-	return fmt.Errorf(
-		"%w: %q (path %q)",
-		errObsoleteNode,
-		C.GoString(schemaNode.name),
-		C.GoString(cPath),
-	)
+	name := C.GoString(schemaNode.name)
+	path := C.GoString(cPath)
+	err := fmt.Errorf("%w: %q (path %q)", errObsoleteNode, name, path)
+	slog.Error("yangschema: obsolete node instantiated", "node", name, "path", path, "err", err)
+
+	return err
 }
 
 func lastSchemaError(ctx *C.struct_ly_ctx) string {
@@ -249,10 +324,21 @@ func lastSchemaError(ctx *C.struct_ly_ctx) string {
 	if item == nil || item.msg == nil {
 		return "libyang reported no message"
 	}
+
 	return C.GoString(item.msg)
 }
 
-// Close frees the context. A second call is a no-op.
+// Close frees the libyang context and removes any temporary schema
+// directory.
+//
+// Calling Close on a nil or already closed handle returns without doing
+// work. Errors while removing the temporary directory are logged as
+// warnings.
+//
+// Example:
+//
+//	After validating /etc/mwan/network.json during startup, the loader
+//	calls Close to release the libyang memory allocated for the schema.
 func (s *Schema) Close() {
 	if s == nil || s.ctx == nil {
 		return

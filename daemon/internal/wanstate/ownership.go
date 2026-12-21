@@ -56,6 +56,14 @@ type PendingRemoval struct {
 }
 
 // ReplacePendingRemovals publishes cleanup failures from one completed pass.
+//
+// It sets Apply.At to the store clock when Apply.At is zero and replaces
+// the stored map under lock so callers read a consistent snapshot.
+//
+// Example:
+//
+//	After address reconciliation finishes deleting stale routes, callers
+//	replace pending removals with any interfaces that failed cleanup.
 func (s *Store) ReplacePendingRemovals(pending []PendingRemoval) {
 	next := make(map[string]PendingRemoval, len(pending))
 	for _, value := range pending {
@@ -185,8 +193,10 @@ func newFamilyState() FamilyState {
 // failing to save a lease file. It appends a transition when the result or
 // reason changes from the stored value and logs outside the store lock.
 //
-// For example, when saving the DHCPv6-PD lease file for enatt0 fails on a
-// read-only filesystem, SetLeasePersistence logs the failure transition.
+// Example:
+//
+//	When saving the DHCPv6-PD lease file for enatt0 fails on a read-only
+//	filesystem, SetLeasePersistence logs the failure transition.
 func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 	s.mu.Lock()
 	current, ok := s.connections[connID]
@@ -232,8 +242,15 @@ func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 	logOwnershipTransition(logger, connID, transition)
 }
 
-// SetFamilyApplyResult records a family's kernel operation separately from
-// assignment validity.
+// SetFamilyApplyResult records a kernel operation for one address family.
+//
+// It keeps kernel apply status separate from protocol assignment validity
+// and timestamps empty results using the store clock.
+//
+// Example:
+//
+//	When adding an IPv6 default route on wan0 fails with permission denied,
+//	SetFamilyApplyResult stores the failure without clearing its DHCP lease.
 func (s *Store) SetFamilyApplyResult(connID, family string, result ApplyResult) {
 	if result.At.IsZero() {
 		result.At = s.clock.Now()
@@ -288,7 +305,15 @@ func (s *Store) SetFamilyApplyResult(connID, family string, result ApplyResult) 
 	logOwnershipTransition(logger, connID, transition)
 }
 
-// SetConnections replaces configured identities and keeps state by ID.
+// SetConnections replaces configured identities and preserves state by ID.
+//
+// Existing connections retain observed kernel fields and transition history
+// while updating ConfiguredName and Owner. Removed connections are dropped.
+//
+// Example:
+//
+//	Reloading network.json with a renamed WAN interface updates its
+//	ConfiguredName while preserving the live link state and lease history.
 func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -331,19 +356,27 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 	s.connections = next
 }
 
-// SetAssignment records protocol evidence separately from observed kernel
-// lifetimes.
+// SetAssignment records protocol evidence separately from kernel lifetimes.
+//
+// It updates acquisition mode, validity status, and assignment metadata for
+// connectionID and family under the store lock.
+//
+// Example:
+//
+//	After DHCPv4 renews a lease on wan0, SetAssignment records the acquired
+//	address and validity state separately from netlink observations.
 func (s *Store) SetAssignment(
-	id string,
+	connectionID string,
 	family string,
 	acquisition string,
 	validity string,
 	assignments []interfaceintent.Assignment,
 ) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connectionID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -355,6 +388,7 @@ func (s *Store) SetAssignment(
 		state = &current.IPv6
 	default:
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -397,18 +431,27 @@ func (s *Store) SetAssignment(
 		transition = &value
 	}
 
-	s.connections[id] = current
+	s.connections[connectionID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connectionID, transition)
 }
 
 // SetReadiness records a forwarding result supplied by the family owner.
-func (s *Store) SetReadiness(id, family, readiness string) {
+//
+// It looks up connectionID under the store lock, updates the matching
+// family state, and logs a transition when readiness changes.
+//
+// Example:
+//
+//	When IPv4 forwarding finishes applying routes on wan0, SetReadiness
+//	marks the IPv4 family ready and emits a transition record.
+func (s *Store) SetReadiness(connectionID, family, readiness string) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connectionID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -420,27 +463,36 @@ func (s *Store) SetReadiness(id, family, readiness string) {
 		state = &current.IPv6
 	default:
 		s.mu.Unlock()
+
 		return
 	}
 
 	transition := s.applyReadinessLocked(&current, state, family, readiness)
-	s.connections[id] = current
+	s.connections[connectionID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connectionID, transition)
 }
 
-// SetApplyResult records the last owner operation without consulting the
-// kernel.
-func (s *Store) SetApplyResult(id string, result ApplyResult) {
+// SetApplyResult records the last owner operation without querying kernel.
+//
+// It sets empty timestamps from the store clock and logs a link transition
+// when result.Result differs from the previous apply outcome.
+//
+// Example:
+//
+//	After link reconciliation finishes configuring wan0, SetApplyResult
+//	stores the operation status and reason for diagnostics.
+func (s *Store) SetApplyResult(connectionID string, result ApplyResult) {
 	if result.At.IsZero() {
 		result.At = s.clock.Now()
 	}
 
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connectionID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -465,18 +517,27 @@ func (s *Store) SetApplyResult(id string, result ApplyResult) {
 		transition = &value
 	}
 
-	s.connections[id] = current
+	s.connections[connectionID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connectionID, transition)
 }
 
-// SetFirewallProtection records the firewall module's family verdict.
-func (s *Store) SetFirewallProtection(id, family, verdict string) {
+// SetFirewallProtection records the firewall module verdict for a family.
+//
+// It updates firewall protection status under the store lock and ignores
+// unknown connection identifiers or unsupported address families.
+//
+// Example:
+//
+//	When nftables rules finish applying for wan0 IPv4, SetFirewallProtection
+//	marks that family protected so readiness evaluators can proceed.
+func (s *Store) SetFirewallProtection(connectionID, family, verdict string) {
 	s.mu.Lock()
-	current, ok := s.connections[id]
+	current, ok := s.connections[connectionID]
 	if !ok {
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -490,6 +551,7 @@ func (s *Store) SetFirewallProtection(id, family, verdict string) {
 		current.IPv6.Firewall = verdict
 	default:
 		s.mu.Unlock()
+
 		return
 	}
 
@@ -508,15 +570,21 @@ func (s *Store) SetFirewallProtection(id, family, verdict string) {
 		transition = &value
 	}
 
-	s.connections[id] = current
+	s.connections[connectionID] = current
 	logger := s.transitionLog
 	s.mu.Unlock()
-	logOwnershipTransition(logger, id, transition)
+	logOwnershipTransition(logger, connectionID, transition)
 }
 
-// RecordObservation applies the production monitor's complete snapshots and
-// ordered deltas. The initial snapshot establishes a baseline and does not
-// report a transition.
+// RecordObservation applies monitor snapshots and ordered netlink deltas.
+//
+// An initial snapshot sets the baseline without logging a transition.
+// Subsequent deltas update link state and append transition records.
+//
+// Example:
+//
+//	When netlink reports carrier loss on wan0, RecordObservation updates
+//	LinkState and records the down transition for subscribers.
 func (s *Store) RecordObservation(event netif.Event) {
 	connID := event.ConnectionID
 	if connID == "" {
@@ -625,8 +693,20 @@ func (s *Store) collectObservationTransitionsLocked(
 		)
 	}
 
-	s.appendFamilyObservationTransitionsLocked(current, "ipv4", previous.IPv4, current.IPv4, &transitions)
-	s.appendFamilyObservationTransitionsLocked(current, "ipv6", previous.IPv6, current.IPv6, &transitions)
+	s.appendFamilyObservationTransitionsLocked(
+		current,
+		"ipv4",
+		previous.IPv4,
+		current.IPv4,
+		&transitions,
+	)
+	s.appendFamilyObservationTransitionsLocked(
+		current,
+		"ipv6",
+		previous.IPv6,
+		current.IPv6,
+		&transitions,
+	)
 
 	return transitions
 }
@@ -638,7 +718,13 @@ func (s *Store) appendFamilyObservationTransitionsLocked(
 	next FamilyState,
 	transitions *[]Transition,
 ) {
-	s.appendAddressTransitionsLocked(current, family, previous.Addresses, next.Addresses, transitions)
+	s.appendAddressTransitionsLocked(
+		current,
+		family,
+		previous.Addresses,
+		next.Addresses,
+		transitions,
+	)
 	s.appendRouteTransitionsLocked(current, family, previous.Routes, next.Routes, transitions)
 }
 
@@ -892,8 +978,15 @@ func (s *Store) addTransitionLocked(
 	return value
 }
 
-// SetTransitionLogger sends complete transitions to the daemon's persistent
-// JSON logger.
+// SetTransitionLogger attaches the persistent JSON transition logger.
+//
+// It stores runID and logger under the store mutex so subsequent state
+// transitions write structured records tagged with the daemon run ID.
+//
+// Example:
+//
+//	Daemon startup calls SetTransitionLogger with the current run ID before
+//	starting link monitors so every transition links back to that run.
 func (s *Store) SetTransitionLogger(runID string, logger *slog.Logger) {
 	s.mu.Lock()
 	s.runID, s.transitionLog = runID, logger
@@ -907,6 +1000,7 @@ func appendOrReplaceAddress(
 	for i := range addresses {
 		if addresses[i].CIDR == value.CIDR {
 			addresses[i] = value
+
 			return addresses
 		}
 	}
@@ -955,6 +1049,7 @@ func appendOrReplaceRoute(
 	for i := range routes {
 		if sameRoute(routes[i], value) {
 			routes[i] = value
+
 			return routes
 		}
 	}

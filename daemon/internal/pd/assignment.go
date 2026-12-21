@@ -28,8 +28,10 @@ type AssignmentSource struct {
 // DHCPv6-PD lease store, fallback observer for networkd-managed links, and
 // clock so leases are checked against the current time.
 //
-// For example, when enatt0 is owned by mwan, Prefix reads its valid lease
-// from DHCPv6PDStore instead of querying systemd-networkd over D-Bus.
+// Example:
+//
+//	When enatt0 is owned by mwan, Prefix reads its valid lease from
+//	DHCPv6PDStore instead of querying systemd-networkd over D-Bus.
 func NewAssignmentSource(
 	connections func() []interfaceintent.Connection,
 	leases *netif.DHCPv6PDStore,
@@ -45,6 +47,16 @@ func NewAssignmentSource(
 }
 
 // Prefix returns a currently valid negotiated prefix for an owned interface.
+//
+// Delegated prefix callers invoke Prefix on AssignmentSource to pick between
+// negotiated DHCPv6-PD leases for mwan-owned links and the fallback observer
+// for networkd-managed links. It returns false when leases are nil, missing,
+// or expired against the configured clock.
+//
+// Example:
+//
+//	A prefix lookup for owned link enatt0 checks DHCPv6PDStore against the
+//	current clock and returns the active delegated /60 prefix.
 func (source *AssignmentSource) Prefix(
 	ctx context.Context,
 	iface string,

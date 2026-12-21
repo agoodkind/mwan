@@ -47,11 +47,13 @@ func openClient() (*client, error) {
 
 	if err := connection.Auth(nil); err != nil {
 		_ = connection.Close()
+
 		return nil, failure("authenticate system bus", err)
 	}
 
 	if err := connection.Hello(); err != nil {
 		_ = connection.Close()
+
 		return nil, failure("register system bus connection", err)
 	}
 
@@ -63,6 +65,15 @@ func openClient() (*client, error) {
 
 func (c *client) property(ctx context.Context, index int, name string) (dbus.Variant, error) {
 	if index <= 0 || index > math.MaxInt32 {
+		slog.WarnContext(
+			ctx,
+			"resolver link index out of range",
+			"index",
+			index,
+			"err",
+			errInvalidResolverLinkIndex,
+		)
+
 		return dbus.Variant{}, fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 
@@ -119,6 +130,15 @@ func (c *client) domains(ctx context.Context, index int) ([]Domain, error) {
 
 func (c *client) setDNS(ctx context.Context, index int, values []DNS) error {
 	if index <= 0 || index > math.MaxInt32 {
+		slog.WarnContext(
+			ctx,
+			"resolver link index out of range",
+			"index",
+			index,
+			"err",
+			errInvalidResolverLinkIndex,
+		)
+
 		return fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 
@@ -141,6 +161,15 @@ func (c *client) setDNS(ctx context.Context, index int, values []DNS) error {
 
 func (c *client) setDomains(ctx context.Context, index int, values []Domain) error {
 	if index <= 0 || index > math.MaxInt32 {
+		slog.WarnContext(
+			ctx,
+			"resolver link index out of range",
+			"index",
+			index,
+			"err",
+			errInvalidResolverLinkIndex,
+		)
+
 		return fmt.Errorf("%w: %d", errInvalidResolverLinkIndex, index)
 	}
 

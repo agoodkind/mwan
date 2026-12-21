@@ -19,7 +19,9 @@ var (
 	errDistributionIncomplete = errors.New(
 		"distribution requires providers, probes and positive sample requirements",
 	)
-	errDistributionHashMode = errors.New("unsupported configured distribution hash mode")
+	errDistributionHashMode = errors.New(
+		"unsupported configured distribution hash mode",
+	)
 	errDistributionProvider = errors.New(
 		"distribution provider requires unique identity, family, kernel mapping, " +
 			"canonical MAC and positive weight",
@@ -407,6 +409,7 @@ func (executor *Executor) distributionProviders(spec CheckSpec) ([]ProviderIngre
 
 func observationCurrent(observed, now time.Time, ageSeconds int) bool {
 	age := now.Sub(observed)
+
 	return !observed.IsZero() && age >= 0 && age <= time.Duration(ageSeconds)*time.Second
 }
 
@@ -445,6 +448,7 @@ func capturedIngress(
 	transit, matched := capturedTransit(transitCaptures, started, ended, path)
 	if !matched {
 		var absent TCPIngress
+
 		return absent, absent, false
 	}
 

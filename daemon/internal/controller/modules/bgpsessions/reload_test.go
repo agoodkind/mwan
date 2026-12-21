@@ -74,12 +74,11 @@ func TestReconfigureValidationErrors(t *testing.T) {
 		StateFile:    stateFile,
 	}
 
-	instance, err := New(baseCfg)
+	module, err := New(baseCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	module := instance.(*Module)
 	store := wanstate.New()
 	log := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -139,7 +138,7 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 	timersB := &bfd.Timers{MinTxMillis: 100, MinRxMillis: 100, Multiplier: 3}
 	sessionB := testSession("isp-b", "peer-b", iface, "2001:db8:2::2", 102, timersB)
 
-	instance, err := New(Config{
+	module, err := New(Config{
 		OVSDataplane: true,
 		Sessions:     []Session{sessionA},
 		StateFile:    stateFile,
@@ -148,7 +147,6 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module := instance.(*Module)
 	store := wanstate.New()
 	log := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -380,7 +378,7 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 	initial := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", routeMetric, initialTimers)
 	initial.Config.GracefulRestartSeconds = restartWindow
 
-	instance, err := New(Config{
+	module, err := New(Config{
 		OVSDataplane: true,
 		Sessions:     []Session{initial},
 		StateFile:    stateFile,
@@ -389,7 +387,6 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module := instance.(*Module)
 	module.clock = clk
 	module.makeSession = func(cfg bgp.SessionConfig, log *slog.Logger) (*bgp.Session, error) {
 		return bgp.NewSessionWithDependencies(

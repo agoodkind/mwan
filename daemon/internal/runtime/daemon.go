@@ -24,6 +24,7 @@ import (
 
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/api"
+	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -229,8 +230,11 @@ func runDaemonPath(
 // TOML config. When reloadSignals is nil, RunDaemon subscribes to SIGHUP
 // before initialization so reload requests are not missed during startup.
 //
-// For example, running mwan-daemon run --role wan loads /etc/mwan/network.json,
-// applies the baseline nftables ruleset, and serves the gRPC API until SIGTERM.
+// Example:
+//
+//	Running mwan-daemon run --role wan loads /etc/mwan/network.json,
+//	applies the baseline nftables ruleset, and serves the gRPC API until
+//	SIGTERM stops the process.
 func RunDaemon(
 	parent context.Context,
 	cfg *config.Config,
@@ -250,37 +254,14 @@ func RunDaemon(
 	}
 
 	flags = defaultRunOptions(flags)
-	startDHCPv4 := flags.DHCPv4Starter
-	if startDHCPv4 == nil {
-		startDHCPv4 = netif.StartDHCPClient
-	}
-
-	logger, closer := buildDaemonLogger(cfg, flags.Debug, output)
+	startDHCPv4 := resolveDHCPv4Starter(flags.DHCPv4Starter)
+	logger, closer, runID := initDaemonLogger(cfg, flags, role, output)
 	defer closer.Close()
-	runID := tracing.NewID()
-	logger = logger.With(slog.String("run_id", runID), slog.String(tracing.ComponentKey, "daemon"))
-	logger.Info(
-		"daemon: starting",
-		"build",
-		version.BuildVersionString(),
-		"role",
-		role,
-		"dry_run",
-		flags.DryRun,
-		"known_roles",
-		controller.KnownRoles(),
-	)
 
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if role == daemonWANRole {
-		if err := bootstrapWANFirewall(ctx, flags.NetworkPath); err != nil {
-			return err
-		}
-	}
-
-	store, err := parseNetworkConfig(ctx, logger, role, flags)
+	store, err := prepareDaemonStore(ctx, logger, role, flags)
 	if err != nil {
 		return err
 	}
@@ -298,11 +279,6 @@ func RunDaemon(
 
 	cfg = &applied
 	_, startupOVS := settings.ModuleConfigs["ovs"]
-	dataplane := "kernel"
-	if startupOVS {
-		dataplane = "ovs"
-	}
-
 	var apiServer *api.Server
 	settings.OnForwardingStatus = func(status forwarding.FamilyStatus) {
 		if apiServer != nil {
@@ -322,35 +298,23 @@ func RunDaemon(
 		return err
 	}
 
-	bgpCtrl, stopBGP, err := startOptionalBGP(ctx, cfg, logger, flags)
+	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, cfg, logger, flags)
 	if err != nil {
 		return err
 	}
 	defer stopBGP()
 
-	apiServer = api.NewServer(logger, api.Dependencies{
-		BGP:                bgpCtrl,
-		LiveState:          daemonConfig.LiveState,
-		ForwardingStatus:   ctrl.ForwardingStatus,
-		OVSRules:           newOVSRulesReader(store),
-		Role:               role,
-		Dataplane:          dataplane,
-		ConfigPath:         cfg.Path,
-		AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
-		AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
-		RequireAllFamilies: true,
-	})
-
-	reload := documentReload(
-		store,
-		baseConfig,
-		role,
-		flags,
-		startupOVS,
-		startDHCPv4,
+	apiServer = buildDaemonAPIServer(
 		logger,
+		cfg,
+		role,
+		startupOVS,
+		bgpSpeaker,
+		daemonConfig,
 		ctrl,
+		store,
 	)
+	reload := documentReload(store, baseConfig, role, flags, startupOVS, startDHCPv4, logger, ctrl)
 
 	return runDaemonService(
 		ctx,
@@ -366,22 +330,117 @@ func RunDaemon(
 	)
 }
 
+func resolveDHCPv4Starter(starter addresses.DHCPv4Starter) addresses.DHCPv4Starter {
+	if starter != nil {
+		return starter
+	}
+
+	return netif.StartDHCPClient
+}
+
+func initDaemonLogger(
+	cfg *config.Config,
+	flags RunOptions,
+	role string,
+	output io.Writer,
+) (*slog.Logger, io.Closer, string) {
+	logger, closer := buildDaemonLogger(cfg, flags.Debug, output)
+	runID := tracing.NewID()
+	logger = logger.With(slog.String("run_id", runID), slog.String(tracing.ComponentKey, "daemon"))
+	logger.Info(
+		"daemon: starting",
+		"build",
+		version.BuildVersionString(),
+		"role",
+		role,
+		"dry_run",
+		flags.DryRun,
+		"known_roles",
+		controller.KnownRoles(),
+	)
+
+	return logger, closer, runID
+}
+
+func prepareDaemonStore(
+	ctx context.Context,
+	logger *slog.Logger,
+	role string,
+	flags RunOptions,
+) (*networkload.Store, error) {
+	if role == daemonWANRole {
+		if err := bootstrapWANFirewall(ctx, flags.NetworkPath); err != nil {
+			return nil, err
+		}
+	}
+
+	return parseNetworkConfig(ctx, logger, role, flags)
+}
+
+func buildDaemonAPIServer(
+	logger *slog.Logger,
+	cfg *config.Config,
+	role string,
+	startupOVS bool,
+	bgpSpeaker *bgp.Speaker,
+	daemonConfig controller.Config,
+	ctrl *controller.Controller,
+	store *networkload.Store,
+) *api.Server {
+	dataplane := "kernel"
+	if startupOVS {
+		dataplane = "ovs"
+	}
+
+	var bgpCtrl api.BGPController
+	if bgpSpeaker != nil {
+		bgpCtrl = bgpSpeaker
+	}
+
+	return api.NewServer(
+		logger,
+		api.Dependencies{
+			BGP:                bgpCtrl,
+			LiveState:          daemonConfig.LiveState,
+			ForwardingStatus:   ctrl.ForwardingStatus,
+			OVSRules:           newOVSRulesReader(store),
+			Role:               role,
+			Dataplane:          dataplane,
+			ConfigPath:         cfg.Path,
+			AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
+			AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
+			RequireAllFamilies: true,
+		},
+	)
+}
+
 func startOptionalBGP(
 	ctx context.Context,
 	cfg *config.Config,
 	logger *slog.Logger,
 	flags RunOptions,
-) (api.BGPController, func(), error) {
+) (*bgp.Speaker, func(), error) {
 	if !cfg.BGP.Enabled {
 		return nil, func() {}, nil
 	}
 
 	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, logger, flags.NetworkPath, flags.SchemaDir)
 	if err != nil {
+		logger.ErrorContext(ctx, "daemon: start BGP speaker failed", "err", err)
+
 		return nil, nil, fmt.Errorf("start BGP speaker: %w", err)
 	}
 
-	stop := func() {
+	return bgpSpeaker, newBGPStopFunc(ctx, cfg, bgpSpeaker, logger), nil
+}
+
+func newBGPStopFunc(
+	ctx context.Context,
+	cfg *config.Config,
+	bgpSpeaker *bgp.Speaker,
+	logger *slog.Logger,
+) func() {
+	return func() {
 		if !cfg.BGP.GracefulRestart.Enabled {
 			if withdrawErr := bgpSpeaker.WithdrawDefault(); withdrawErr != nil {
 				logger.ErrorContext(
@@ -393,12 +452,11 @@ func startOptionalBGP(
 			}
 		}
 
-		if stopErr := bgpSpeaker.Stop(); stopErr != nil {
-			logger.ErrorContext(ctx, "stop BGP speaker failed", "err", stopErr)
+		stopCtx := context.WithoutCancel(ctx)
+		if stopErr := bgpSpeaker.Stop(stopCtx); stopErr != nil {
+			logger.ErrorContext(stopCtx, "stop BGP speaker failed", "err", stopErr)
 		}
 	}
-
-	return bgpSpeaker, stop, nil
 }
 
 func newOVSRulesReader(
@@ -417,6 +475,8 @@ func newOVSRulesReader(
 		settings := *current.OVS
 		ctlPath, err := ovs.ControlSocketPath(ctx, settings)
 		if err != nil {
+			slog.WarnContext(ctx, "daemon: resolve OVS control socket failed", "err", err)
+
 			return true, settings.Bridge, nil, fmt.Errorf("OVS control socket path: %w", err)
 		}
 
@@ -429,6 +489,15 @@ func newOVSRulesReader(
 		defer cancel()
 		rules, err := ovsreport.Read(readCtx, ctlPath, settings)
 		if err != nil {
+			slog.WarnContext(
+				ctx,
+				"daemon: read OVS rules failed",
+				"bridge",
+				settings.Bridge,
+				"err",
+				err,
+			)
+
 			return true, settings.Bridge, nil, fmt.Errorf("read OVS rules: %w", err)
 		}
 
@@ -635,22 +704,7 @@ func runDaemonService(
 		}
 	}()
 
-	apiDone := make(chan error, 1)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				err := fmt.Errorf("%w: %v", errAPIServerPanicked, recovered)
-				logger.ErrorContext(ctx, "daemon: gRPC API server panicked", "err", err)
-				cancelService(err)
-				apiDone <- err
-			}
-		}()
-		err := api.Serve(ctx, cfg.API, apiServer, logger)
-		if err != nil {
-			cancelService(err)
-		}
-		apiDone <- err
-	}()
+	apiDone := startAPIServerLoop(ctx, cfg.API, apiServer, logger, cancelService)
 
 	ctrl.SetReloadHandler(
 		signals,
@@ -680,13 +734,8 @@ func runDaemonService(
 		},
 	)
 
-	if role == daemonWANRole {
-		if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
-			cancelService(err)
-			<-apiDone
-
-			return fmt.Errorf("notify systemd readiness: %w", err)
-		}
+	if err := notifyDaemonReady(ctx, role, logger, cancelService, apiDone); err != nil {
+		return err
 	}
 
 	ctrlErr := ctrl.Run(ctx)
@@ -710,6 +759,58 @@ func runDaemonService(
 	logShutdownReason(ctx, logger)
 
 	return nil
+}
+
+func notifyDaemonReady(
+	ctx context.Context,
+	role string,
+	logger *slog.Logger,
+	cancelService context.CancelCauseFunc,
+	apiDone <-chan error,
+) error {
+	if role != daemonWANRole {
+		return nil
+	}
+
+	if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
+		cancelService(err)
+		if apiErr := <-apiDone; apiErr != nil {
+			logger.WarnContext(ctx, "daemon: API server exited after notify error", "err", apiErr)
+		}
+
+		return fmt.Errorf("notify systemd readiness: %w", err)
+	}
+
+	return nil
+}
+
+func startAPIServerLoop(
+	ctx context.Context,
+	apiCfg config.APISection,
+	apiServer *api.Server,
+	logger *slog.Logger,
+	cancelService context.CancelCauseFunc,
+) <-chan error {
+	apiDone := make(chan error, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err := fmt.Errorf("%w: %v", errAPIServerPanicked, recovered)
+				logger.ErrorContext(ctx, "daemon: gRPC API server panicked", "err", err)
+				cancelService(err)
+				apiDone <- err
+			}
+		}()
+
+		err := api.Serve(ctx, apiCfg, apiServer, logger)
+		if err != nil {
+			cancelService(err)
+		}
+
+		apiDone <- err
+	}()
+
+	return apiDone
 }
 
 func daemonRole(cfg *config.Config, flags RunOptions) (string, error) {
