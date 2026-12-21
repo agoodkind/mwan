@@ -1,5 +1,18 @@
 package networkjson
 
+// Canonicalization normalizes formatting and member order before comparison
+// and schema validation. Callers receive compact RFC 8259 JSON with sorted
+// object keys and intact array order.
+//
+// Example:
+//
+//	{
+//	  // uplink port
+//	  "b": 1,
+//	  "a": 2
+//	}
+//	Result: {"a":2,"b":1}
+
 import (
 	"bytes"
 	"encoding/json"
@@ -30,20 +43,38 @@ var (
 	errCaseVariantMember = errors.New("differ only in letter case")
 )
 
-// Canonicalize encodes JSON with object keys sorted by decoded name and
-// compact whitespace.
+// Canonicalize strips JSONC comments and encodes JSON with object keys
+// sorted by decoded name and compact whitespace.
 //
 // Validation and signing paths call Canonicalize before libyang parsing.
-// Array elements remain in input order, strings encode without HTML escaping,
-// and numbers preserve their literal text. Invalid UTF-8, trailing tokens,
-// lone UTF-16 surrogates, duplicate keys, and case-colliding keys return
-// errors.
+// Array elements remain in input order, strings encode with HTML escaping
+// disabled, and numbers preserve literal text. Invalid UTF-8, trailing
+// tokens, lone UTF-16 surrogates, duplicate keys, and case-colliding keys
+// return errors.
 //
 // Example:
 //
 //	A network.json containing both "mtu" and "MTU" on interface enatt0
-//	fails because encoding/json matches keys case-insensitively.
+//	fails so encoding/json receives unique object keys.
 func Canonicalize(data []byte) ([]byte, error) {
+	standard, err := StripComments(data)
+	if err != nil {
+		slog.Error("networkjson: canonicalize rejected document", "err", err)
+
+		return nil, fmt.Errorf("canonicalize: %w", err)
+	}
+
+	return CanonicalizeStandard(standard)
+}
+
+// CanonicalizeStandard canonicalizes pre-stripped RFC 8259 JSON bytes.
+//
+// Callers pass comment-free JSON bytes directly for one-pass canonical
+// validation and formatting.
+//
+//	Before: {"b": 1, "a": 2}
+//	Result: {"a":2,"b":1}
+func CanonicalizeStandard(data []byte) ([]byte, error) {
 	// The decoder would replace invalid UTF-8 with U+FFFD in string values.
 	if !utf8.Valid(data) {
 		slog.Error("networkjson: canonicalize found invalid UTF-8", "err", errInvalidUTF8)

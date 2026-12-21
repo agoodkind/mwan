@@ -1,7 +1,16 @@
 package networkjson
 
-// Both dataplanes enter the JSON decoder here. After parsing the common
-// document, the builder compiles Linux or OVS settings.
+// Both dataplanes enter the JSON decoder here. After stripping JSONC
+// comments and parsing the common document, the builder compiles Linux
+// or OVS settings.
+//
+// Example:
+//
+//	{
+//	  // OVS dataplane
+//	  "goodkind-mwan-steering:mwan": {"dataplane": "ovs"}
+//	}
+//	Result: compiled OVS dataplane configuration
 
 import "encoding/json"
 
@@ -37,7 +46,8 @@ func (e *SyntaxError) Unwrap() error {
 	return e.err
 }
 
-// Decode parses network configuration JSON and runs semantic checks.
+// Decode strips JSONC comments, parses network configuration JSON, and runs
+// semantic checks.
 //
 // Decode treats JSON null as an absent member and records invalid provider
 // entries in Config.Rejected. Call networkload.Load when the caller also
@@ -48,6 +58,22 @@ func (e *SyntaxError) Unwrap() error {
 //	Unit tests pass a raw network.json byte slice to Decode and inspect
 //	the compiled WAN entries and firewall rules.
 func Decode(data []byte) (*Config, error) {
+	standard, err := StripComments(data)
+	if err != nil {
+		return nil, &SyntaxError{err: err}
+	}
+
+	return DecodeStandard(standard)
+}
+
+// DecodeStandard decodes pre-stripped RFC 8259 JSON bytes.
+//
+// Multi-stage callers pass pre-stripped RFC 8259 bytes directly for one-pass
+// semantic decoding.
+//
+//	Input JSON: {"goodkind-mwan-steering:mwan": {"dataplane": "ovs"}}
+//	Result: compiled OVS dataplane configuration
+func DecodeStandard(data []byte) (*Config, error) {
 	var doc document
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, &SyntaxError{err: err}

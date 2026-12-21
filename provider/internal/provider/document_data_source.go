@@ -1,5 +1,12 @@
 package provider
 
+// The mwan_network data source validates network documents during OpenTofu
+// planning and exposes canonical JSON plus planned interface and rule maps.
+//
+// Example:
+//
+//	JSONC content -> compact canonical_content + planned interface maps
+
 import (
 	"context"
 	"errors"
@@ -124,7 +131,18 @@ func (d *networkDataSource) Read(
 	contentPath := path.Root(attrContent)
 	content := []byte(model.Content.ValueString())
 
-	canonical, err := networkjson.Canonicalize(content)
+	standard, err := networkjson.StripComments(content)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(
+			contentPath,
+			invalidDocumentSummary,
+			fmt.Sprintf("canonicalize: %v", err),
+		)
+
+		return
+	}
+
+	canonical, err := networkjson.CanonicalizeStandard(standard)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(contentPath, invalidDocumentSummary, err.Error())
 
@@ -138,7 +156,7 @@ func (d *networkDataSource) Read(
 		return
 	}
 	defer networkSchema.Close()
-	config, err := networkload.ValidateAndDecode(content, networkSchema)
+	config, err := networkload.ValidateAndDecodeStandard(standard, networkSchema)
 	if err != nil {
 		summary, detail := networkLoadFailure(err)
 		resp.Diagnostics.AddAttributeError(contentPath, summary, detail)

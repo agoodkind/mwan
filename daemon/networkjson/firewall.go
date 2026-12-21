@@ -3,6 +3,10 @@ package networkjson
 // WANCONFIG supplies the inputs for the gateway firewall. When it uses OVS,
 // the host keeps management and local protocol permits, including permits
 // for packets from configured Linux tunnel peers.
+//
+// Example:
+//
+//	management-interface "oob_net0" with tcp port 22 -> baseline SSH permit
 
 import (
 	"encoding/json"
@@ -107,8 +111,15 @@ func LoadBaseline(path string) (*firewall.BaselineConfig, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
+	standard, err := StripComments(data)
+	if err != nil {
+		slog.Error("networkjson: decode firewall baseline failed", "path", path, "err", err)
+
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+
 	var doc baselineDocument
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := json.Unmarshal(standard, &doc); err != nil {
 		slog.Error("networkjson: decode firewall baseline failed", "path", path, "err", err)
 
 		return nil, fmt.Errorf("decode %s: %w", path, err)
