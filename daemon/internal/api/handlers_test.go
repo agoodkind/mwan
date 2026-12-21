@@ -28,6 +28,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/yangpub"
+	"goodkind.io/mwan/daemon/networkload"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
@@ -625,27 +626,26 @@ func newTestSpeaker(t *testing.T, cfg *config.Config, log *slog.Logger) *ibgp.Sp
 	return speaker
 }
 
-// TestConfigureBGPFIBOwnsEveryProviderTable loads WANCONFIG provider tables into the BGP FIB.
+// TestConfigureBGPFIBOwnsEveryProviderTable wires provider routing tables from
+// the already-loaded config into the BGP FIB.
 func TestConfigureBGPFIBOwnsEveryProviderTable(t *testing.T) {
 	t.Parallel()
 
 	cfg := parseGatewayConfig(t)
+	if err := networkload.ApplyFrom(
+		cfg,
+		writeNetworkDocument(t, gatewayNetworkJSON),
+		networkSchemaDirForTest(t),
+	); err != nil {
+		t.Fatalf("networkload.ApplyFrom: %v", err)
+	}
+
 	log := discardLogger()
 	speaker := newTestSpeaker(t, cfg, log)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := configureBGPFIB(
-		ctx,
-		cfg,
-		speaker,
-		log,
-		writeNetworkDocument(t, gatewayNetworkJSON),
-		networkSchemaDirForTest(t),
-	)
-	if err != nil {
-		t.Fatalf("configureBGPFIB: %v", err)
-	}
+	configureBGPFIB(ctx, cfg, speaker, log)
 
 	// tablesFromConfig orders the provider tables by provider name, so att,
 	// monkeybrains, and webpass yield 100, 300, 200.
@@ -655,26 +655,19 @@ func TestConfigureBGPFIBOwnsEveryProviderTable(t *testing.T) {
 	}
 }
 
-// TestConfigureBGPFIBRefusesAnUnreadableNetworkFile rejects missing provider routing data.
-func TestConfigureBGPFIBRefusesAnUnreadableNetworkFile(t *testing.T) {
+// TestNetworkLoadRejectsUnreadableNetworkFile confirms invalid or missing
+// network documents fail during initial load rather than inside BGP setup.
+func TestNetworkLoadRejectsUnreadableNetworkFile(t *testing.T) {
 	t.Parallel()
 
 	cfg := parseGatewayConfig(t)
-	log := discardLogger()
-	speaker := newTestSpeaker(t, cfg, log)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	err := configureBGPFIB(
-		ctx,
+	err := networkload.ApplyFrom(
 		cfg,
-		speaker,
-		log,
 		filepath.Join(t.TempDir(), "absent.json"),
 		networkSchemaDirForTest(t),
 	)
 	if err == nil {
-		t.Fatal("configureBGPFIB accepted a missing network file")
+		t.Fatal("networkload.ApplyFrom accepted a missing network file")
 	}
 }
 

@@ -28,9 +28,9 @@ var (
 // daemon runtime startup when BGP is enabled in cfg.
 //
 // When cfg.BGP.Enabled is false, NewBGPSpeaker returns (nil, nil). Otherwise
-// it constructs the speaker, applies networkPath and schemaDir to configure
-// per-provider FIB tables, starts the speaker, and logs any failure before
-// returning a wrapped error.
+// it constructs the speaker, wires per-provider FIB tables from the already
+// validated cfg, starts the speaker, and logs any failure before returning a
+// wrapped error.
 //
 // Example:
 //
@@ -40,8 +40,6 @@ func NewBGPSpeaker(
 	ctx context.Context,
 	cfg *config.Config,
 	logger *slog.Logger,
-	networkPath string,
-	schemaDir string,
 ) (*ibgp.Speaker, error) {
 	if !cfg.BGP.Enabled {
 		return nil, nil
@@ -52,13 +50,7 @@ func NewBGPSpeaker(
 		return nil, err
 	}
 
-	if speaker == nil {
-		return nil, nil
-	}
-
-	if err := configureBGPFIB(ctx, cfg, speaker, logger, networkPath, schemaDir); err != nil {
-		return nil, err
-	}
+	configureBGPFIB(ctx, cfg, speaker, logger)
 
 	if err := speaker.Start(ctx); err != nil {
 		logger.ErrorContext(ctx, "bgp speaker start failed", "error", err)

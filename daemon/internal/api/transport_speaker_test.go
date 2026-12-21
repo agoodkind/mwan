@@ -458,7 +458,7 @@ func TestNewBGPSpeakerDisabledAndInvalidDynamicNeighbor(t *testing.T) {
 	t.Parallel()
 	logger := testLogger(t)
 
-	speaker, err := NewBGPSpeaker(t.Context(), &config.Config{}, logger, "", "")
+	speaker, err := NewBGPSpeaker(t.Context(), &config.Config{}, logger)
 	if err != nil || speaker != nil {
 		t.Fatalf("disabled BGP speaker = (%v, %v), want (nil, nil)", speaker, err)
 	}
@@ -469,7 +469,7 @@ func TestNewBGPSpeakerDisabledAndInvalidDynamicNeighbor(t *testing.T) {
 			DynamicNeighbors: []string{"invalid-prefix"},
 		},
 	}
-	_, err = NewBGPSpeaker(t.Context(), cfg, logger, "", "")
+	_, err = NewBGPSpeaker(t.Context(), cfg, logger)
 	if err == nil || !strings.Contains(err.Error(), "parse BGP dynamic neighbor") {
 		t.Fatalf("invalid dynamic neighbor error = %v", err)
 	}

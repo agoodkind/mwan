@@ -206,17 +206,16 @@ func startOptionalBGP(
 	ctx context.Context,
 	cfg *config.Config,
 	logger *slog.Logger,
-	flags RunOptions,
 ) (*ibgp.Speaker, func(), error) {
-	if !cfg.BGP.Enabled {
-		return nil, func() {}, nil
-	}
-
-	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, logger, flags.NetworkPath, flags.SchemaDir)
+	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "daemon: start BGP speaker failed", "err", err)
 
 		return nil, nil, fmt.Errorf("start BGP speaker: %w", err)
+	}
+
+	if bgpSpeaker == nil {
+		return nil, func() {}, nil
 	}
 
 	return bgpSpeaker, newBGPStopFunc(ctx, cfg, bgpSpeaker, logger), nil
