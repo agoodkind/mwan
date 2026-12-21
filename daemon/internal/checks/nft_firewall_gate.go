@@ -137,31 +137,21 @@ func runFirewallCheckChild(
 		return 1
 	}
 
-	command := &exec.Cmd{
-		Path: "/usr/bin/unshare",
-		Args: []string{
-			"unshare",
-			"--net",
-			"--",
-			binary,
-			"check-firewall",
-			path,
-			schemaDir,
-			"--isolated",
-		},
-	}
+	command := exec.CommandContext(
+		ctx,
+		"/usr/bin/unshare",
+		"--net",
+		"--",
+		binary,
+		"check-firewall",
+		path,
+		schemaDir,
+		"--isolated",
+	)
 	command.ExtraFiles = []*os.File{parentNamespace}
 	command.Stdout = output
 	command.Stderr = diagnostics
-	if err := command.Start(); err != nil {
-		fmt.Fprintf(diagnostics, "start isolated firewall check: %v\n", err)
-
-		return 1
-	}
-
-	stopKill := context.AfterFunc(ctx, func() { _ = command.Process.Kill() })
-	defer stopKill()
-	if err := command.Wait(); err != nil {
+	if err := command.Run(); err != nil {
 		fmt.Fprintf(diagnostics, "isolated firewall check failed: %v\n", err)
 
 		return 1
