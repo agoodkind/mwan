@@ -1,0 +1,460 @@
+// Example mwan network configuration for one ISP in VLAN 200 on BlueField-2 port p0.
+// The ISP assigns IPv4 by DHCP, IPv6 by SLAAC, and a /56 prefix by DHCPv6-PD.
+// Sample prefixes, addresses, and MAC addresses use RFC 5737, RFC 3849, and RFC 7042 ranges.
+// Mwan reads JSON with comments directly and replaces live placeholders at runtime.
+{
+  "ietf-interfaces:interfaces": {
+    "goodkind-mwan-steering:dataplane": "ovs",                 // OVS forwards packets instead of the Linux kernel
+    "goodkind-mwan-steering:ovs": {
+      "bridge": "br-mwan",                                     // OVS bridge that mwan creates
+      "database-socket": "/run/openvswitch/db.sock",           // OVSDB Unix socket
+      "datapath-type": "doca",                                 // NVIDIA DOCA datapath
+      "offload": "doca",                                       // DOCA hardware offload
+      "port": [
+        {
+          "name": "p0",                                        // physical port 0 facing the ISP
+          "type": "doca",
+          "mtu": 1500,                                         // frame size in bytes
+          "ofport-request": 1,                                 // fixed OpenFlow port number
+          "options": [
+            { "name": "n_rxq", "value": "6" }                  // hardware receive queues
+          ]
+        },
+        {
+          "name": "p1",                                        // physical port 1 facing the downstream router
+          "type": "doca",
+          "mtu": 1500,
+          "ofport-request": 2
+        },
+        {
+          "name": "en3f1pf1sf0",                               // OVS representor for enp3s0f1s0, the card BGP interface
+          "type": "doca",
+          "mtu": 1500,
+          "ofport-request": 4
+        },
+        {
+          "name": "en3f0pf0sf12",                              // OVS representor for enp3s0f0s12, the card ISP interface
+          "type": "doca",
+          "mtu": 1500,
+          "ofport-request": 9
+        }
+      ],
+      "openflow": {
+        "socket": "/run/openvswitch/br-mwan.mgmt",             // OpenFlow management socket
+        "flow": [
+          // Table 0: initial lookup for every packet. Higher priority wins.
+
+          // Downstream router to the card: BGP and traffic that higher-priority rules do not match.
+          {
+            "name": "host-0",
+            "table": 0,
+            "priority": 0,                                     // lowest fallback priority
+            "match": [
+              { "field": "in_port", "value": "p1" }
+            ],
+            "action": [
+              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+            ]
+          },
+          // Card to the downstream router.
+          {
+            "name": "host-1",
+            "table": 0,
+            "priority": 0,
+            "match": [
+              { "field": "in_port", "value": "en3f1pf1sf0" }
+            ],
+            "action": [
+              { "id": 1, "name": "output", "argument": "p1" }
+            ]
+          },
+          // Keep IPv6 link-local packets from the downstream router on the card.
+          {
+            "name": "lan-link-local",
+            "table": 0,
+            "priority": 300,                                   // higher priority than forwarding rules
+            "match": [
+              { "field": "in_port", "value": "p1" },
+              { "field": "ipv6" },
+              { "field": "ipv6_dst", "value": "fe80::/10" }    // IPv6 link-local range
+            ],
+            "action": [
+              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+            ]
+          },
+          // Keep IPv6 multicast packets from the downstream router on the card.
+          {
+            "name": "lan-multicast",
+            "table": 0,
+            "priority": 300,
+            "match": [
+              { "field": "in_port", "value": "p1" },
+              { "field": "ipv6" },
+              { "field": "ipv6_dst", "value": "ff00::/8" }     // IPv6 multicast range
+            ],
+            "action": [
+              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+            ]
+          },
+          // Card control packets to the ISP: DHCP, SLAAC, NDP, and health pings.
+          {
+            "name": "isp-host-out",
+            "table": 0,
+            "priority": 100,
+            "match": [
+              { "field": "in_port", "value": "en3f0pf0sf12" }
+            ],
+            "action": [
+              { "id": 1, "name": "push_vlan", "argument": "0x8100" },               // 802.1Q EtherType
+              { "id": 2, "name": "set_field", "argument": "4296->vlan_vid" },       // 4096 VLAN-present bit plus VLAN 200
+              { "id": 3, "name": "output", "argument": "p0" }
+            ]
+          },
+          // ARP from the ISP to the card.
+          {
+            "name": "isp-arp-in",
+            "table": 0,
+            "priority": 100,
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "arp" }
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+            ]
+          },
+          // ICMPv6 from the ISP to the card: router advertisements, neighbor discovery, and ping replies.
+          {
+            "name": "isp-icmp6-in",
+            "table": 0,
+            "priority": 100,                                   // lower priority than prefix-return
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "icmp6" }
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+            ]
+          },
+          // DHCPv6 replies from the ISP to the card.
+          {
+            "name": "isp-dhcpv6-in",
+            "table": 0,
+            "priority": 100,
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "udp6" },
+              { "field": "tp_dst", "value": "546" }            // DHCPv6 client UDP port
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+            ]
+          },
+          // DHCPv4 replies from the ISP to the card.
+          {
+            "name": "isp-dhcpv4-in",
+            "table": 0,
+            "priority": 300,                                   // higher priority than shared-return
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "udp" },
+              { "field": "tp_dst", "value": "68" }             // DHCPv4 client UDP port
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+            ]
+          },
+          // IPv4 from the internal network: look up conntrack state, then continue in table 21.
+          {
+            "name": "shared-start",
+            "table": 0,
+            "priority": 200,
+            "match": [
+              { "field": "in_port", "value": "p1" },
+              { "field": "ip" },
+              { "field": "nw_src", "value": "192.0.2.0/24" }   // internal IPv4 subnet
+            ],
+            "action": [
+              { "id": 1, "name": "ct", "argument": "zone=4,nat,table=21" } // CT zone 4 isolates IPv4 NAT state
+            ]
+          },
+          // IPv4 from the ISP to the DHCP address: reverse NAT, then continue in table 23.
+          {
+            "name": "shared-return",
+            "table": 0,
+            "priority": 200,
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "ip" },
+              { "field": "nw_dst", "value": "${dhcpv4:isp}" }  // live DHCPv4 address
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "ct", "argument": "zone=4,nat,table=23" }
+            ]
+          },
+          // IPv6 from the internal prefix to the ISP. Field "connection" adds NPTv6 translation.
+          {
+            "name": "prefix-out",
+            "table": 0,
+            "priority": 200,
+            "connection": "isp",
+            "match": [
+              { "field": "in_port", "value": "p1" },
+              { "field": "ipv6" },
+              { "field": "ipv6_src", "value": "2001:db8:100::/56" }
+            ],
+            "action": [
+              { "id": 1, "name": "dec_ttl" },                                         // decrement hop limit by one
+              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },     // MAC of enp3s0f0s12
+              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv6-next-hop-mac:isp}" }, // live IPv6 gateway MAC
+              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
+              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
+              { "id": 6, "name": "output", "argument": "p0" }
+            ]
+          },
+          // IPv6 from the ISP to the delegated /56. Field "connection" adds NPTv6 translation.
+          {
+            "name": "prefix-return",
+            "table": 0,
+            "priority": 200,
+            "connection": "isp",
+            "match": [
+              { "field": "in_port", "value": "p0" },
+              { "field": "dl_vlan", "value": "200" },
+              { "field": "ipv6" },
+              { "field": "ipv6_dst", "value": "${dhcpv6-pd:isp}" } // live delegated /56 prefix
+            ],
+            "action": [
+              { "id": 1, "name": "strip_vlan" },
+              { "id": 2, "name": "dec_ttl" },
+              { "id": 3, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },     // card source MAC toward downstream router
+              { "id": 4, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },     // downstream router MAC
+              { "id": 5, "name": "output", "argument": "p1" }
+            ]
+          },
+
+          // Table 21: IPv4 from the internal network after the conntrack lookup.
+
+          // First packet of a new connection: commit NAT state and forward to the ISP.
+          {
+            "name": "shared-new",
+            "table": 21,
+            "priority": 100,
+            "match": [
+              { "field": "ip" },
+              { "field": "ct_state", "value": "+trk+new" },    // tracked new connection
+              { "field": "ct_mark", "value": "0" }             // connection not committed yet
+            ],
+            "action": [
+              // Commit NAT in zone 4, allocate source ports 1024 through 65535, and set mark 1.
+              { "id": 1, "name": "ct", "argument": "commit,zone=4,nat(src=${dhcpv4:isp}:1024-65535),exec(set_field:1->ct_mark)" },
+              { "id": 2, "name": "dec_ttl" },
+              { "id": 3, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
+              { "id": 4, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" }, // live IPv4 gateway MAC
+              { "id": 5, "name": "push_vlan", "argument": "0x8100" },
+              { "id": 6, "name": "set_field", "argument": "4296->vlan_vid" },
+              { "id": 7, "name": "output", "argument": "p0" }
+            ]
+          },
+          // Subsequent packets of an established connection.
+          {
+            "name": "shared-known",
+            "table": 21,
+            "priority": 100,
+            "match": [
+              { "field": "ip" },
+              { "field": "ct_state", "value": "+trk+est" },    // tracked established connection
+              { "field": "ct_mark", "value": "1" }             // mark written by shared-new
+            ],
+            "action": [
+              { "id": 1, "name": "dec_ttl" },
+              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
+              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" },
+              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
+              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
+              { "id": 6, "name": "output", "argument": "p0" }
+            ]
+          },
+          // Retransmissions of a committed connection before the first reply.
+          {
+            "name": "shared-retransmit",
+            "table": 21,
+            "priority": 100,
+            "match": [
+              { "field": "ip" },
+              { "field": "ct_state", "value": "+trk+new" },
+              { "field": "ct_mark", "value": "1" }
+            ],
+            "action": [
+              { "id": 1, "name": "dec_ttl" },
+              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
+              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" },
+              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
+              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
+              { "id": 6, "name": "output", "argument": "p0" }
+            ]
+          },
+
+          // Table 23: IPv4 from the ISP after reverse NAT.
+
+          // Replies for an established NAT connection: forward to the downstream router.
+          {
+            "name": "shared-return-est",
+            "table": 23,
+            "priority": 100,
+            "match": [
+              { "field": "ip" },
+              { "field": "ct_state", "value": "+trk+est" }
+            ],
+            "action": [
+              { "id": 1, "name": "dec_ttl" },
+              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },
+              { "id": 3, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },
+              { "id": 4, "name": "output", "argument": "p1" }
+            ]
+          },
+          // Related ICMP error replies for a NAT connection.
+          {
+            "name": "shared-return-rel",
+            "table": 23,
+            "priority": 100,
+            "match": [
+              { "field": "ip" },
+              { "field": "ct_state", "value": "+trk+rel" }     // tracked related packet
+            ],
+            "action": [
+              { "id": 1, "name": "dec_ttl" },
+              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },
+              { "id": 3, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },
+              { "id": 4, "name": "output", "argument": "p1" }
+            ]
+          },
+          // Other ICMP addressed to the DHCP IP: deliver card health ping replies.
+          {
+            "name": "isp-icmp-in",
+            "table": 23,
+            "priority": 50,                                    // lower priority than NAT reply rules
+            "match": [
+              { "field": "icmp" }
+            ],
+            "action": [
+              { "id": 1, "name": "output", "argument": "en3f0pf0sf12" }
+            ]
+          }
+        ]
+      }
+    },
+    "goodkind-mwan-steering:steering-group": {
+      "firewall": {
+        "management-interface": "oob_net0",                    // card management port
+        "management-service": [
+          { "protocol": "tcp", "port": 22 },                   // SSH
+          { "protocol": "tcp", "port": 53 },                   // DNS
+          { "protocol": "tcp", "port": 9100 },                 // Prometheus node exporter
+          { "protocol": "tcp", "port": 9339 },                 // gNMI
+          { "protocol": "tcp", "port": 10250 },                // kubelet
+          { "protocol": "udp", "port": 53 },                   // DNS
+          { "protocol": "udp", "port": 68 },                   // DHCPv4 client
+          { "protocol": "udp", "port": 123 },                  // NTP
+          { "protocol": "udp", "port": 546 }                   // DHCPv6 client
+        ]
+      },
+      "health": {
+        "probe-timeout": 1000                                  // milliseconds per health ping
+      },
+      "routes": {
+        "internal-interface": [
+          "enp3s0f1s0"                                         // faces the downstream router
+        ]
+      }
+    },
+    "interface": [
+      {
+        "name": "oob_net0",                                    // out-of-band management interface
+        "type": "iana-if-type:other"
+      },
+      {
+        "name": "enp3s0f1s0",                                  // BGP interface toward the downstream router
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "enp3s0f1s0",
+        "goodkind-mwan-steering:owner": "mwan",
+        "goodkind-mwan-steering:link": {
+          "hardware-address": "00:00:5e:00:53:04"              // hardware address that mwan sets
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true
+        }
+      },
+      {
+        "name": "enp3s0f0s12",                                 // card ISP interface
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "isp",         // connection ID used by OpenFlow rules
+        "goodkind-mwan-steering:owner": "mwan",
+        "goodkind-mwan-steering:link": {
+          "hardware-address": "00:00:5e:00:53:02",             // hardware address that mwan sets
+          "mtu": 1500
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "isp",
+          "health": {
+            "enabled": true,
+            "check-interval": 10,                              // seconds between checks
+            "ping-count": 1,                                   // pings per check
+            "success-threshold": 1,                            // replies for a passing check
+            "failure-threshold": 2,                            // failed checks until unhealthy
+            "recovery-threshold": 2,                           // passing checks until healthy
+            "targets-v4": [
+              "198.51.100.1"
+            ],
+            "targets-v6": [],
+            "required-interfaces": [
+              "enp3s0f0s12"                                    // must be up before health checks run
+            ]
+          }
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "goodkind-mwan-steering:dhcp": true,                 // enable DHCPv4 client
+          "goodkind-mwan-steering:route-metric": 2048,         // higher metric than the management route
+          "goodkind-mwan-steering:dhcpv4": {
+            "use-dns": false,
+            "use-routes": true                                 // install default route for health pings
+          }
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "goodkind-mwan-steering:dhcp": true,                 // enable DHCPv6 client
+          "goodkind-mwan-steering:route-metric": 2048,
+          "goodkind-mwan-steering:accept-ra": true,            // accept router advertisements
+          "goodkind-mwan-steering:autoconf": true,             // configure SLAAC address
+          "goodkind-mwan-steering:accept-ra-default-route": true,
+          "goodkind-mwan-steering:dhcpv6-client": {
+            "duid": "00:03:00:01:00:00:5e:00:53:02",           // DUID-LL: type 00:03, Ethernet 00:01, interface MAC
+            "prefix-iaid": 1,                                  // IA_PD identity association ID
+            "request-address": false,                          // SLAAC assigns the WAN address
+            "request-prefix": true,                            // request delegated /56 via DHCPv6-PD
+            "without-ra": "solicit",                           // send DHCPv6 Solicit without waiting for an RA
+            "use-dns": false
+          },
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "2001:db8:100::/56",
+              "external-source": "delegated"                   // translate using the delegated /56
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,4 +1,8 @@
 // Package links reconciles MWAN-owned kernel links beside legacy interfaces.
+//
+// Example:
+//
+//	EvLinkUp on parent eth0 -> requests daemon reconciliation for VLAN child
 package links
 
 import (
@@ -337,7 +341,8 @@ func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event
 			)
 		}
 	case netif.EvUnknown, netif.EvAddrAdded, netif.EvAddrDeleted,
-		netif.EvObservationStale, netif.EvObservationFailed, netif.EvUplinkReturned:
+		netif.EvObservationStale, netif.EvObservationFailed, netif.EvUplinkReturned,
+		netif.EvNeighUpdated, netif.EvNeighDeleted:
 	}
 }
 

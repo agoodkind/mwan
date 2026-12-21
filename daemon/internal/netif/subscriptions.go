@@ -1,5 +1,13 @@
 package netif
 
+// Netlink subscription loops maintain long-lived address, route, link, and
+// neighbor listeners with exponential backoff on disconnect and snapshot
+// invalidation on error.
+//
+// Example:
+//
+//	RTNLGRP_NEIGH update on wan0 -> neighbor-updated event on subscriber channel
+
 import (
 	"context"
 	"fmt"
@@ -12,6 +20,7 @@ const (
 	addressReadinessIndex = 0
 	routeReadinessIndex   = 1
 	linkReadinessIndex    = 2
+	neighReadinessIndex   = 3
 )
 
 func (m *Monitor) subscribeAddr(ctx context.Context) {
@@ -24,6 +33,10 @@ func (m *Monitor) subscribeRoute(ctx context.Context) {
 
 func (m *Monitor) subscribeLink(ctx context.Context) {
 	m.runSubscription(ctx, "link", linkReadinessIndex, m.subscribeLinkUpdates)
+}
+
+func (m *Monitor) subscribeNeigh(ctx context.Context) {
+	m.runSubscription(ctx, "neigh", neighReadinessIndex, m.subscribeNeighUpdates)
 }
 
 func (m *Monitor) subscribeAddressUpdates(
@@ -101,6 +114,31 @@ func (m *Monitor) subscribeLinkUpdates(
 	}, nil
 }
 
+func (m *Monitor) subscribeNeighUpdates(
+	ctx context.Context,
+	logger *slog.Logger,
+	subscriptionDone chan struct{},
+	failed chan error,
+) (func() (Event, bool, error), error) {
+	updates := make(chan netlink.NeighUpdate, monitorEventBufferSize)
+	err := netlink.NeighSubscribeWithOptions(
+		updates,
+		subscriptionDone,
+		netlink.NeighSubscribeOptions{
+			ErrorCallback: subscriptionErrorCallback(m, neighReadinessIndex, "neigh", failed),
+		},
+	)
+	if err != nil {
+		logger.WarnContext(ctx, "monitor: neighbor subscription failed", "err", err)
+
+		return nil, fmt.Errorf("subscribe neighbors: %w", err)
+	}
+
+	return func() (Event, bool, error) {
+		return receiveNeighUpdate(m, updates, failed)
+	}, nil
+}
+
 func subscriptionErrorCallback(
 	monitor *Monitor,
 	readinessIndex int,
@@ -170,6 +208,25 @@ func receiveLinkUpdate(
 		}
 
 		return monitor.linkUpdateToEvent(update), true, nil
+	}
+}
+
+func receiveNeighUpdate(
+	monitor *Monitor,
+	updates <-chan netlink.NeighUpdate,
+	failed <-chan error,
+) (Event, bool, error) {
+	select {
+	case <-monitor.done:
+		return unknownEvent(), false, nil
+	case err := <-failed:
+		return unknownEvent(), false, err
+	case update, ok := <-updates:
+		if !ok {
+			return unknownEvent(), false, nil
+		}
+
+		return monitor.neighUpdateToEvent(update), true, nil
 	}
 }
 

@@ -1,5 +1,12 @@
 package netif
 
+// Snapshot publishing coordinates full kernel resynchronization with ordered
+// netlink delta delivery so deletions do not overtake replayed additions.
+//
+// Example:
+//
+//	subscription reconnect -> EvResync snapshot published before live deltas
+
 import (
 	"context"
 	"time"
@@ -21,7 +28,7 @@ func (m *Monitor) publishSnapshot(ctx context.Context, event Event, epoch uint64
 			return false
 		}
 
-		if m.bindingEpoch != epoch || !m.ready[0] || !m.ready[1] || !m.ready[2] {
+		if m.bindingEpoch != epoch || !m.subscriptionsReadyLocked() {
 			m.markStaleLocked("link binding changed during snapshot")
 			m.stateMu.Unlock()
 			m.mu.Unlock()

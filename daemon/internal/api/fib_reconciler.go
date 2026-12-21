@@ -150,7 +150,9 @@ func affectsBGPNextHops(event netif.Event, staticRoutes []netif.OwnedRoute) bool
 		netif.EvAddrDeleted,
 		netif.EvObservationStale,
 		netif.EvObservationFailed,
-		netif.EvUplinkReturned:
+		netif.EvUplinkReturned,
+		netif.EvNeighUpdated,
+		netif.EvNeighDeleted:
 		return false
 	default:
 		return false
