@@ -32,27 +32,30 @@ const wanconfigPublishTimeout = 10 * time.Second
 // the controller, replaces the published tree on SIGHUP reload, and calls Stop
 // during shutdown.
 type Service struct {
-	log     *slog.Logger
-	store   *wanstate.Store
-	surface *Surface
-	mu      sync.Mutex
+	log          *slog.Logger
+	store        *wanstate.Store
+	readBGPPeers BGPPeerReader
+	surface      *Surface
+	mu           sync.Mutex
 }
 
 // New constructs a RESTCONF publisher Service backed by store.
 //
 // Startup calls New before Start binds the initial configuration snapshot and
-// runtime context.
+// runtime context. Passing a non-nil readBGPPeers reads internal BGP peer
+// state on demand for operational datastore queries.
 //
 // Example:
 //
 //	Daemon startup creates one Service so RESTCONF publication starts only when
 //	[wanconfig] publish = true is enabled in config.toml.
-func New(log *slog.Logger, store *wanstate.Store) *Service {
+func New(log *slog.Logger, store *wanstate.Store, readBGPPeers BGPPeerReader) *Service {
 	return &Service{
-		log:     log,
-		store:   store,
-		surface: nil,
-		mu:      sync.Mutex{},
+		log:          log,
+		store:        store,
+		readBGPPeers: readBGPPeers,
+		surface:      nil,
+		mu:           sync.Mutex{},
 	}
 }
 
@@ -91,7 +94,7 @@ func (s *Service) Start(
 		s.surface = nil
 	}
 
-	s.surface = StartSurface(ctx, s.log, cfg, moduleConfigs, rejections, s.store)
+	s.surface = StartSurface(ctx, s.log, cfg, moduleConfigs, rejections, s.store, s.readBGPPeers)
 }
 
 // Stop cancels active publication and removes any registered state observer.
@@ -115,11 +118,12 @@ func (s *Service) Stop() {
 
 // Surface owns one running sysrepo publication goroutine and state observer.
 type Surface struct {
-	store     *wanstate.Store
-	log       *slog.Logger
-	done      chan struct{}
-	stop      context.CancelFunc
-	unobserve func()
+	store        *wanstate.Store
+	readBGPPeers BGPPeerReader
+	log          *slog.Logger
+	done         chan struct{}
+	stop         context.CancelFunc
+	unobserve    func()
 }
 
 // Close cancels publication before removing the state observer.
@@ -160,6 +164,7 @@ func StartSurface(
 	moduleConfigs controller.ModuleConfigSet,
 	rejections []networkjson.Rejection,
 	store *wanstate.Store,
+	readBGPPeers BGPPeerReader,
 ) *Surface {
 	if !cfg.Wanconfig.Publish {
 		return nil
@@ -184,11 +189,12 @@ func StartSurface(
 
 	surfaceCtx, stopSurface := context.WithCancel(ctx)
 	surface := &Surface{
-		store:     store,
-		log:       log,
-		stop:      stopSurface,
-		done:      make(chan struct{}),
-		unobserve: nil,
+		store:        store,
+		readBGPPeers: readBGPPeers,
+		log:          log,
+		stop:         stopSurface,
+		done:         make(chan struct{}),
+		unobserve:    nil,
 	}
 	var notifier *SurfaceNotifier
 	if gatewayAvailable {
@@ -305,6 +311,7 @@ func (s *Surface) initializePublished(
 		s.store,
 		gateway,
 		rejections,
+		s.readBGPPeers,
 	); err != nil {
 		s.log.ErrorContext(
 			ctx,

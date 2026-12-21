@@ -7,8 +7,14 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+)
+
+const (
+	defaultConfigPath  = "/etc/mwan/config.toml"
+	defaultNetworkPath = "/etc/mwan/network.json"
 )
 
 // State contains the gateway configuration hash and file manifest.
@@ -20,23 +26,23 @@ type State struct {
 // Read computes the SHA-256 configuration hash and per-file manifest for the
 // gRPC GetConfigState handler and gateway inspection commands.
 //
-// Passing an empty root inspects the live host paths under /etc/mwan,
-// /etc/iproute2, /etc/sysctl.d, /etc/wpa_supplicant, and systemd-networkd
-// directories; a non-empty root prefixes those paths for tests or chroots.
-// Read sorts all discovered files, skips unreadable paths or directories,
-// and hashes each path and its raw bytes separated by a NUL byte into
-// State.ConfigHash while recording "<sha256>  <path>" lines in
-// State.ConfigManifest.
+// Read includes configPath and networkPath (defaulting empty values to
+// /etc/mwan/config.toml and /etc/mwan/network.json) alongside the host files
+// under /etc/mwan/mwan.env, /etc/iproute2, /etc/sysctl.d, /etc/wpa_supplicant,
+// and systemd-networkd directories. Read sorts and deduplicates all discovered
+// files, skips unreadable paths or directories, and hashes each path and its
+// raw bytes separated by a NUL byte into State.ConfigHash while recording
+// "<sha256>  <path>" lines in State.ConfigManifest.
 //
 // Example:
 //
-//	Input:  empty root during mwan-cli status against /etc/mwan
+//	Input:  active config path /etc/mwan/config.toml and network path /etc/mwan/network.json
 //	Output: composite SHA-256 ConfigHash and per-file ConfigManifest.
-func Read(root string) State {
+func Read(configPath string, networkPath string) State {
 	composite := sha256.New()
 	var manifest strings.Builder
 
-	for _, filePath := range criticalPaths(root) {
+	for _, filePath := range criticalPaths(configPath, networkPath) {
 		data, err := os.ReadFile(filePath)
 		if err != nil {
 			continue
@@ -60,21 +66,29 @@ func Read(root string) State {
 }
 
 // Expanding globs on every read includes newly created configuration files.
-func criticalPaths(root string) []string {
-	var paths []string
-	add := func(p string) { paths = append(paths, p) }
-	add(filepath.Join(root, "/etc/mwan/mwan.env"))
-	add(filepath.Join(root, "/etc/mwan/config.toml"))
-	add(filepath.Join(root, "/etc/mwan/network.json"))
-	add(filepath.Join(root, "/etc/iproute2/rt_tables"))
-	add(filepath.Join(root, "/etc/sysctl.d/99-mwan.conf"))
-	add(filepath.Join(root, "/etc/wpa_supplicant/wpa_supplicant.conf"))
+func criticalPaths(configPath string, networkPath string) []string {
+	if configPath == "" {
+		configPath = defaultConfigPath
+	}
 
-	for _, g := range []string{
+	if networkPath == "" {
+		networkPath = defaultNetworkPath
+	}
+
+	paths := []string{
+		configPath,
+		networkPath,
+		"/etc/mwan/mwan.env",
+		"/etc/iproute2/rt_tables",
+		"/etc/sysctl.d/99-mwan.conf",
+		"/etc/wpa_supplicant/wpa_supplicant.conf",
+	}
+
+	for _, pattern := range []string{
 		"/etc/systemd/network/*",
 		"/etc/networkd-dispatcher/routable.d/*",
 	} {
-		matches, err := filepath.Glob(filepath.Join(root, g))
+		matches, err := filepath.Glob(pattern)
 		if err != nil {
 			continue
 		}
@@ -85,11 +99,11 @@ func criticalPaths(root string) []string {
 				continue
 			}
 
-			add(matchPath)
+			paths = append(paths, matchPath)
 		}
 	}
 
 	sort.Strings(paths)
 
-	return paths
+	return slices.Compact(paths)
 }

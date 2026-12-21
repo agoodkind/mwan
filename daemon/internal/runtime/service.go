@@ -17,6 +17,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/restconf"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/watch"
 	"goodkind.io/mwan/daemon/networkjson"
 )
@@ -35,7 +36,7 @@ func runService(
 	ctrl *controller.Controller,
 	daemonConfig controller.Config,
 	apiServer *api.Server,
-	bgpEnabled bool,
+	bgpSpeaker *ibgp.Speaker,
 	rejections []networkjson.Rejection,
 	signals <-chan os.Signal,
 	reload func(context.Context, publishReload) error,
@@ -44,10 +45,10 @@ func runService(
 	defer cancelService(nil)
 
 	watcher := watch.New(logger, daemonConfig.LiveState)
-	publisher := restconf.New(logger, daemonConfig.LiveState)
+	publisher := restconf.New(logger, daemonConfig.LiveState, bgpPeerReader(logger, bgpSpeaker))
 
 	var speaker Service
-	if bgpEnabled {
+	if bgpSpeaker != nil {
 		speaker = namedService("bgp")
 	}
 
@@ -171,9 +172,35 @@ func startAPIServer(
 	return apiDone
 }
 
+func bgpPeerReader(logger *slog.Logger, speaker *ibgp.Speaker) restconf.BGPPeerReader {
+	if speaker == nil {
+		return nil
+	}
+
+	return func(ctx context.Context) ([]wanstate.BGPPeer, error) {
+		states, err := speaker.Peers(ctx)
+		if err != nil {
+			logger.WarnContext(ctx, "daemon: read internal BGP peers failed", "err", err)
+
+			return nil, fmt.Errorf("read internal BGP peers: %w", err)
+		}
+
+		peers := make([]wanstate.BGPPeer, len(states))
+		for index, state := range states {
+			peers[index] = wanstate.BGPPeer{
+				Address:     state.Address,
+				Established: state.Established,
+			}
+		}
+
+		return peers, nil
+	}
+}
+
 func buildDaemonAPIServer(
 	logger *slog.Logger,
 	cfg *config.Config,
+	networkPath string,
 	role string,
 	backend dataplane.Dataplane,
 	bgpSpeaker *ibgp.Speaker,
@@ -195,6 +222,7 @@ func buildDaemonAPIServer(
 			Role:               role,
 			Dataplane:          backend.Name(),
 			ConfigPath:         cfg.Path,
+			NetworkPath:        networkPath,
 			AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
 			AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
 			RequireAllFamilies: true,

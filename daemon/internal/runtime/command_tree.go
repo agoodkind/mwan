@@ -228,7 +228,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 		"  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRunCommand(bootstrapWANFirewall), boot.NewCommand(), newVersionCommand())
+	root.AddCommand(newRunCommand(), boot.NewCommand(), newVersionCommand())
 	root.AddCommand(checks.Commands()...)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)

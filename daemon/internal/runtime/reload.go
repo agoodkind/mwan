@@ -81,7 +81,7 @@ func newDocumentReloader(
 				var applyErr error
 				rejected, applyErr = boot.WriteInterfaceConfig(ctx, logger, loaded)
 				if applyErr == nil && role == daemonWANRole && !ctrl.ModuleRunning("firewall") {
-					applyErr = bootstrapWANFirewall(ctx, flags.NetworkPath)
+					applyErr = applyWANFirewallBaseline(ctx, flags.NetworkPath)
 				}
 
 				if applyErr == nil {
@@ -252,6 +252,8 @@ func parseNetworkConfig(
 
 	return loaded, nil
 }
+
+var applyWANFirewallBaseline = bootstrapWANFirewall
 
 func bootstrapWANFirewall(ctx context.Context, path string) error {
 	baseline, err := networkjson.LoadBaseline(path)

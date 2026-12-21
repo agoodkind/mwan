@@ -31,6 +31,7 @@ type Dependencies struct {
 	Role               string
 	Dataplane          string
 	ConfigPath         string
+	NetworkPath        string
 	AnnounceIPv4       bool
 	AnnounceIPv6       bool
 	RequireAllFamilies bool

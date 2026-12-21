@@ -404,6 +404,63 @@ func (s *Speaker) Status(ctx context.Context) Status {
 		return status
 	}
 
+	peers, _ := s.readPeers(ctx)
+	status.Peers = peers
+
+	return status
+}
+
+// Peers reads the current GoBGP neighbor list and reports read failures
+// separately from a successful read with zero peers.
+//
+// Operational state providers call Peers on demand to distinguish an empty
+// peer table from a stopped speaker or failed ListPeer RPC. When GoBGP has
+// not started, Peers returns errSpeakerNotStarted.
+//
+// Example:
+//
+//	Input:  RESTCONF operational read queries started speaker with no neighbors
+//	Output: empty slice and nil error.
+func (s *Speaker) Peers(ctx context.Context) ([]PeerState, error) {
+	s.mu.Lock()
+	started := s.started
+	bgpStarted := s.bgpStarted
+	s.mu.Unlock()
+
+	if !started || !bgpStarted {
+		return nil, errSpeakerNotStarted
+	}
+
+	return s.readPeers(ctx)
+}
+
+// IsEstablished reports whether every configured BGP peer is in ESTABLISHED
+// state for health checks and auto-announce gating.
+//
+// Returns false when GoBGP has not started, when no peers exist, or when
+// any peer returned by Status is not established.
+//
+// Example:
+//
+//	Input:  readiness check with peer 10.0.0.2 in ESTABLISHED state
+//	Output: true because at least one configured peer is established.
+func (s *Speaker) IsEstablished(ctx context.Context) bool {
+	status := s.Status(ctx)
+	if len(status.Peers) == 0 {
+		return false
+	}
+
+	for _, peer := range status.Peers {
+		if !peer.Established {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (s *Speaker) readPeers(ctx context.Context) ([]PeerState, error) {
+	var peers []PeerState
 	err := s.server.ListPeer(
 		ctx,
 		&apipb.ListPeerRequest{},
@@ -439,39 +496,16 @@ func (s *Speaker) Status(ctx context.Context) Status {
 				peerState.AFI = "ipv4"
 			}
 
-			status.Peers = append(status.Peers, peerState)
+			peers = append(peers, peerState)
 		},
 	)
 	if err != nil {
 		s.log.ErrorContext(ctx, "list peers failed", "error", err)
+
+		return peers, fmt.Errorf("list peers: %w", err)
 	}
 
-	return status
-}
-
-// IsEstablished reports whether every configured BGP peer is in ESTABLISHED
-// state for health checks and auto-announce gating.
-//
-// Returns false when GoBGP has not started, when no peers exist, or when
-// any peer returned by Status is not established.
-//
-// Example:
-//
-//	Input:  readiness check with peer 10.0.0.2 in ESTABLISHED state
-//	Output: true because at least one configured peer is established.
-func (s *Speaker) IsEstablished(ctx context.Context) bool {
-	status := s.Status(ctx)
-	if len(status.Peers) == 0 {
-		return false
-	}
-
-	for _, peer := range status.Peers {
-		if !peer.Established {
-			return false
-		}
-	}
-
-	return true
+	return peers, nil
 }
 
 func (s *Speaker) handlePeerUpdate(
