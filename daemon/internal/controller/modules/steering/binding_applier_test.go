@@ -722,8 +722,11 @@ func TestNftEventWipesSteering(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
-				if got := nftEventWipesSteering(test.event); got != test.want {
-					t.Fatalf("nftEventWipesSteering = %t, want %t", got, test.want)
+				if got := controller.NFTEventDeletesTable(
+					test.event,
+					isSteerTable,
+				); got != test.want {
+					t.Fatalf("NFTEventDeletesTable = %t, want %t", got, test.want)
 				}
 			},
 		)

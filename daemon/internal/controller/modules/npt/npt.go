@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
@@ -268,10 +269,36 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 				log.ErrorContext(ctx, "npt: nft-watch panicked", "err", fmt.Sprint(recovered))
 			}
 		}()
-		m.watchNFTChanges(ctx, log)
+		controller.WatchNFTChanges(
+			ctx,
+			log,
+			controller.NFTWatchConfig{
+				Name:       moduleName,
+				MatchTable: isNATTable,
+				RetryDelay: 0,
+				OnMatch: func(event *nftables.MonitorEvent) {
+					log.InfoContext(
+						ctx,
+						"npt: ip6 "+NATTableName+" table changed",
+						"event_type",
+						int(event.Type),
+					)
+					if m.Env != nil && m.Env.RequestReconcile != nil {
+						m.Env.RequestReconcile("npt: ip6 " + NATTableName + " table change")
+					}
+				},
+			},
+		)
 	}()
 
 	return nil
+}
+
+// isNATTable reports whether table belongs to the IPv6 NPT module.
+func isNATTable(table *nftables.Table) bool {
+	return table != nil &&
+		table.Family == nftables.TableFamilyIPv6 &&
+		table.Name == NATTableName
 }
 
 // Reconcile resolves each WAN external prefix and applies translation state.

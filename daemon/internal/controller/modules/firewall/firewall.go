@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/google/nftables"
+
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/controller"
 )
@@ -126,10 +128,40 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 				log.ErrorContext(ctx, "firewall nft monitor panicked", "err", fmt.Sprint(recovered))
 			}
 		}()
-		m.watchNFTChanges(ctx, log)
+		controller.WatchNFTChanges(
+			ctx,
+			log,
+			controller.NFTWatchConfig{
+				Name:       moduleName,
+				MatchTable: ownedTable,
+				RetryDelay: 0,
+				OnMatch: func(event *nftables.MonitorEvent) {
+					m.handleNFTEvent(ctx, log, event)
+				},
+			},
+		)
 	}()
 
 	return nil
+}
+
+func ownedTable(table *nftables.Table) bool {
+	if table == nil {
+		return false
+	}
+
+	switch table.Family {
+	case nftables.TableFamilyINet:
+		return table.Name == "filter" || table.Name == "mangle"
+	case nftables.TableFamilyIPv4:
+		return table.Name == "nat"
+	case nftables.TableFamilyUnspecified, nftables.TableFamilyIPv6,
+		nftables.TableFamilyARP, nftables.TableFamilyNetdev,
+		nftables.TableFamilyBridge:
+		return false
+	default:
+		return false
+	}
 }
 
 // Reconcile installs the full firewall policy and confirms the kernel accepted
@@ -178,6 +210,31 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	log.DebugContext(ctx, "firewall policy reconciled")
 
 	return nil
+}
+
+func (m *Module) handleNFTEvent(
+	ctx context.Context,
+	log *slog.Logger,
+	event *nftables.MonitorEvent,
+) {
+	if event == nil {
+		return
+	}
+
+	if event.Error != nil {
+		log.WarnContext(ctx, "firewall nft monitor event failed", "err", event.Error)
+
+		return
+	}
+
+	if !controller.NFTEventDeletesTable(event, ownedTable) {
+		return
+	}
+
+	log.InfoContext(ctx, "firewall table or chain deleted", "event_type", int(event.Type))
+	if m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile("firewall table or chain deleted")
+	}
 }
 
 func (m *Module) publish(rules string, err error) {

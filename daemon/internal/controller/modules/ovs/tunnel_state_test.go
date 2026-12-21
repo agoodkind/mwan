@@ -1,34 +1,34 @@
 package ovs
 
-// Conditional table-0 refresh tests verify that failed WAN health checks read
-// OVS tunnel neighbor state and refresh one owned table-0 rule only when OVS
-// learned a tunnel far-end hardware address again.
+// Table-0 refresh tests verify that WAN health changes and netlink neighbor
+// updates for configured tunnel endpoints trigger table-0 refreshes without
+// dialing ovs-vswitchd, and that the neighbor watcher stops cleanly on
+// shutdown or tunnel removal.
 //
 // Example:
 //
-//	vxlan0 neighbor transitions from unknown to 02:00:00:00:00:99 -> refresh runs once
+//	RTM_NEWNEIGH for vxlan0 remote_ip 192.0.2.1 with MAC 02:00:00:00:00:99
+//	-> watcher requests reconcile and worker applies setup with refreshTable0=true
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
-
-var errSimulatedTunnelRead = errors.New("simulated OVS control socket failure")
 
 func (h *simulatedOVSHarness) lastRefresh() bool {
 	h.mu.Lock()
@@ -37,503 +37,343 @@ func (h *simulatedOVSHarness) lastRefresh() bool {
 	return h.lastRefreshTable0
 }
 
-func (h *simulatedOVSHarness) lastHealthVerdict(connection string) wanstate.Health {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func TestNeighborTrackerFiltersAndDeduplicates(t *testing.T) {
+	t.Parallel()
 
-	return h.lastHealth[connection].Verdict
-}
+	targetIP := netip.MustParseAddr("192.0.2.1")
+	otherIP := netip.MustParseAddr("198.51.100.9")
 
-func runFailedProbePass(t *testing.T, f *workerModuleFixture, label string) {
-	t.Helper()
+	var tracker neighborTracker
+	tracker.configure(true, map[netip.Addr]struct{}{targetIP: {}}, false)
 
-	f.store.RecordFailedProbeCycle()
-	reason := receiveChannel(t, f.requests, label+" request")
-	if reason != "health probe cycle failed" {
-		t.Fatalf("%s request reason = %q, want %q", label, reason, "health probe cycle failed")
+	// Unrelated IP does not trigger a refresh.
+	if tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      otherIP,
+		mac:     "02:00:00:00:00:aa",
+		state:   netlink.NUD_REACHABLE,
+	}) {
+		t.Fatal("unrelated neighbor event triggered refresh")
 	}
 
-	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
-		t.Fatalf("%s enqueue reconcile error = %v, want nil", label, err)
+	// Unresolved state does not trigger a refresh.
+	if tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "",
+		state:   netlink.NUD_INCOMPLETE,
+	}) {
+		t.Fatal("incomplete neighbor event triggered refresh")
 	}
 
-	if err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, label); err != nil {
-		t.Fatalf("%s confirm error = %v, want nil", label, err)
-	}
-}
-
-func tunnelSnapshotUnknown(rev uint64) tunnelNeighborSnapshot {
-	return tunnelNeighborSnapshot{
-		initialized:    false,
-		hasTunnels:     true,
-		endpoints:      map[string]tunnelEndpointState{"vxlan0": {known: false, mac: ""}},
-		otherEntries:   nil,
-		revReconfigure: rev,
-	}
-}
-
-func tunnelSnapshotKnown(mac string, rev uint64) tunnelNeighborSnapshot {
-	return tunnelNeighborSnapshot{
-		initialized:    false,
-		hasTunnels:     true,
-		endpoints:      map[string]tunnelEndpointState{"vxlan0": {known: true, mac: mac}},
-		otherEntries:   nil,
-		revReconfigure: rev,
-	}
-}
-
-func TestConditionalTable0RefreshLifecycle(t *testing.T) {
-	f := newWorkerModuleFixture(t)
-
-	// Row 1: Failed health checks while the far end stays unknown do not refresh.
-	f.setTunnelState(tunnelSnapshotUnknown(10), nil)
-	runFailedProbePass(t, f, "unknown pass 1")
-	if f.harness.lastRefresh() {
-		t.Fatal("pass 1 refreshed while far end stayed unknown")
+	// First resolved MAC triggers a refresh.
+	if !tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "02:00:00:00:00:11",
+		state:   netlink.NUD_REACHABLE,
+	}) {
+		t.Fatal("initial resolved neighbor event did not trigger refresh")
 	}
 
-	runFailedProbePass(t, f, "unknown pass 2")
-	if f.harness.lastRefresh() {
-		t.Fatal("pass 2 refreshed while far end stayed unknown")
+	// Identical MAC does not trigger another refresh.
+	if tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "02:00:00:00:00:11",
+		state:   netlink.NUD_STALE,
+	}) {
+		t.Fatal("unchanged neighbor MAC triggered refresh")
 	}
 
-	// Row 2: Failed health check after OVS learned the far end again refreshes once.
-	f.setTunnelState(tunnelSnapshotKnown("02:00:00:00:00:11", 11), nil)
-	runFailedProbePass(t, f, "learned pass 1")
-	if !f.harness.lastRefresh() {
-		t.Fatal("learned pass 1 did not refresh")
+	// Changed MAC triggers a refresh.
+	if !tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "02:00:00:00:00:22",
+		state:   netlink.NUD_REACHABLE,
+	}) {
+		t.Fatal("changed neighbor MAC did not trigger refresh")
 	}
 
-	// Row 3: More failed checks without a new change do not refresh again.
-	runFailedProbePass(t, f, "steady pass 1")
-	if f.harness.lastRefresh() {
-		t.Fatal("steady pass 1 refreshed without a tunnel state change")
+	// RTM_DELNEIGH clears the cached MAC without triggering an immediate refresh.
+	if tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_DELNEIGH,
+		ip:      targetIP,
+		mac:     "",
+		state:   0,
+	}) {
+		t.Fatal("neighbor delete triggered refresh")
 	}
 
-	runFailedProbePass(t, f, "steady pass 2")
-	if f.harness.lastRefresh() {
-		t.Fatal("steady pass 2 refreshed without a tunnel state change")
+	// Re-learning the identical MAC after deletion triggers a refresh.
+	if !tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "02:00:00:00:00:22",
+		state:   netlink.NUD_REACHABLE,
+	}) {
+		t.Fatal("re-learned neighbor MAC after delete did not trigger refresh")
 	}
 
-	// Row 4: Far end becomes unknown and known a second time -> refreshes once more.
-	f.setTunnelState(tunnelSnapshotUnknown(12), nil)
-	runFailedProbePass(t, f, "unknown again pass")
-	if f.harness.lastRefresh() {
-		t.Fatal("unknown again pass refreshed while far end was unknown")
+	// NUD_FAILED clears the cached MAC without triggering a refresh.
+	if tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "",
+		state:   netlink.NUD_FAILED,
+	}) {
+		t.Fatal("NUD_FAILED neighbor event triggered refresh")
 	}
 
-	f.setTunnelState(tunnelSnapshotKnown("02:00:00:00:00:11", 13), nil)
-	runFailedProbePass(t, f, "learned pass 2")
-	if !f.harness.lastRefresh() {
-		t.Fatal("learned pass 2 did not refresh after second learn")
-	}
-}
-
-func TestConditionalTable0RefreshRevReconfigureBetweenChecks(t *testing.T) {
-	f := newWorkerModuleFixture(t)
-
-	// Establish known state with an initial unknown -> known transition.
-	f.setTunnelState(tunnelSnapshotUnknown(20), nil)
-	runFailedProbePass(t, f, "initial unknown")
-	f.setTunnelState(tunnelSnapshotKnown("02:00:00:00:00:22", 21), nil)
-	runFailedProbePass(t, f, "initial learn")
-	if !f.harness.lastRefresh() {
-		t.Fatal("initial learn did not refresh")
-	}
-
-	// Expire and re-learn of the identical MAC between two failed checks advances
-	// rev_reconfigure without unrelated neighbor changes -> refreshes once more.
-	f.setTunnelState(tunnelSnapshotKnown("02:00:00:00:00:22", 23), nil)
-	runFailedProbePass(t, f, "between-checks relearn")
-	if !f.harness.lastRefresh() {
-		t.Fatal("between-checks rev_reconfigure advance did not refresh")
-	}
-
-	// An advance equal to unrelated neighbor changes does not refresh.
-	withOther := tunnelSnapshotKnown("02:00:00:00:00:22", 24)
-	withOther.otherEntries = map[neighborKey]string{
-		{bridge: "br-other", ip: netip.MustParseAddr("198.51.100.9")}: "02:00:00:00:00:99",
-	}
-	f.setTunnelState(withOther, nil)
-	runFailedProbePass(t, f, "unrelated neighbor change")
-	if f.harness.lastRefresh() {
-		t.Fatal("unrelated neighbor rev_reconfigure advance triggered refresh")
+	// Re-learning after NUD_FAILED triggers a refresh.
+	if !tracker.handleEvent(neighborEvent{
+		msgType: unix.RTM_NEWNEIGH,
+		ip:      targetIP,
+		mac:     "02:00:00:00:00:22",
+		state:   netlink.NUD_REACHABLE,
+	}) {
+		t.Fatal("re-learned neighbor MAC after NUD_FAILED did not trigger refresh")
 	}
 }
 
-func TestConditionalTable0RefreshStateReadFailureStillAppliesOpenFlowAndRetries(t *testing.T) {
-	f := newWorkerModuleFixture(t)
+func TestConfiguredNeighborTargets(t *testing.T) {
+	t.Parallel()
 
-	var logBuf bytes.Buffer
-	prevDefault := slog.Default()
-	handlerOpts := &slog.HandlerOptions{
-		AddSource:   false,
-		Level:       slog.LevelError,
-		ReplaceAttr: nil,
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, handlerOpts)))
-	t.Cleanup(func() { slog.SetDefault(prevDefault) })
-
-	// Row 5: State read fails -> logs ERROR, skips refresh, still applies health update.
-	var empty tunnelNeighborSnapshot
-	f.setTunnelState(empty, errSimulatedTunnelRead)
-	unhealthy := map[string]wanstate.MemberHealth{
-		"wan-a": {Verdict: wanstate.HealthUnhealthy},
-	}
-	f.store.SetHealth(unhealthy)
-	runFailedProbePass(t, f, "failed read pass")
-
-	if f.harness.lastRefresh() {
-		t.Fatal("failed read pass triggered table-0 refresh")
+	staticPorts := []ovsconfig.Port{
+		{
+			Name:    "vxlan0",
+			Type:    "vxlan",
+			Options: []ovsconfig.Option{{Name: "remote_ip", Value: "192.0.2.1"}},
+		},
+		{
+			Name: "p0",
+			Type: "internal",
+		},
 	}
 
-	if got := f.harness.lastHealthVerdict("wan-a"); got != wanstate.HealthUnhealthy {
-		t.Fatalf("applied wan-a verdict = %v, want HealthUnhealthy", got)
+	var emptySnap wanstate.Snapshot
+	hasTunnels, targets, watchAll := configuredNeighborTargets(staticPorts, emptySnap)
+	if !hasTunnels || watchAll {
+		t.Fatalf("got hasTunnels=%v watchAll=%v, want true/false", hasTunnels, watchAll)
 	}
 
-	if !strings.Contains(logBuf.String(), "OVS tunnel neighbor state read failed") {
-		t.Fatalf("error log missing state read failure: %q", logBuf.String())
+	if _, ok := targets[netip.MustParseAddr("192.0.2.1")]; !ok {
+		t.Fatalf("targets = %v, missing 192.0.2.1", targets)
 	}
 
-	readsAfterFailure := f.tunnelReadCount()
-	if readsAfterFailure != 1 {
-		t.Fatalf("tunnelReadCount = %d after first failure, want 1", readsAfterFailure)
+	flowPorts := []ovsconfig.Port{
+		{
+			Name:    "vxlan-flow",
+			Type:    "vxlan",
+			Options: []ovsconfig.Option{{Name: "remote_ip", Value: "flow"}},
+		},
+	}
+	hasTunnels, _, watchAll = configuredNeighborTargets(flowPorts, emptySnap)
+	if !hasTunnels || !watchAll {
+		t.Fatalf("flow tunnel got hasTunnels=%v watchAll=%v, want true/true", hasTunnels, watchAll)
 	}
 
-	// Next failed health check retries the state read because lastFailedProbeEpoch stayed behind.
-	f.setTunnelState(tunnelSnapshotUnknown(30), nil)
-	runFailedProbePass(t, f, "retry read pass")
-	if got := f.tunnelReadCount(); got != 2 {
-		t.Fatalf("tunnelReadCount = %d after retry, want 2", got)
-	}
-}
-
-func TestConditionalTable0RefreshNoTunnelsConfigSkipsRefresh(t *testing.T) {
-	f := newWorkerModuleFixture(t)
-
-	// Row 6: Config without a tunnel port never refreshes.
-	noTunnels := tunnelNeighborSnapshot{
-		initialized:    false,
-		hasTunnels:     false,
-		endpoints:      nil,
-		otherEntries:   nil,
-		revReconfigure: 0,
-	}
-	f.setTunnelState(noTunnels, nil)
-	runFailedProbePass(t, f, "no tunnels pass 1")
-	if f.harness.lastRefresh() {
-		t.Fatal("config without tunnels refreshed on pass 1")
-	}
-
-	runFailedProbePass(t, f, "no tunnels pass 2")
-	if f.harness.lastRefresh() {
-		t.Fatal("config without tunnels refreshed on pass 2")
+	plainPorts := []ovsconfig.Port{{Name: "p0", Type: "internal"}}
+	hasTunnels, targets, watchAll = configuredNeighborTargets(plainPorts, emptySnap)
+	if hasTunnels || watchAll || len(targets) != 0 {
+		t.Fatalf(
+			"plain ports got hasTunnels=%v watchAll=%v targets=%v",
+			hasTunnels,
+			watchAll,
+			targets,
+		)
 	}
 }
 
-func TestConditionalTable0RefreshColdStartRefreshesOnceWhenLearned(t *testing.T) {
+func TestNeighborWatcherRefreshesAndStopsCleanly(t *testing.T) {
 	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	harness := new(simulatedOVSHarness)
 	store := wanstate.New()
 	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 
-	cfg := ovsconfig.Config{
+	var mu sync.Mutex
+	current := ovsconfig.Config{
 		Socket:             "/run/openvswitch/db.sock",
 		TimeoutMillis:      5000,
 		StatusPollMillis:   50,
 		PortRetryMaxMillis: 35000,
-		Bridge:             "br-cold",
+		Bridge:             "br-tunnel",
 		DatapathType:       "netdev",
-		Offload:            "",
 		Ports: []ovsconfig.Port{
-			{Name: "vxlan0", Type: "vxlan", OFPortRequest: nil, MTU: nil, Options: nil},
+			{
+				Name:    "vxlan0",
+				Type:    "vxlan",
+				Options: []ovsconfig.Option{{Name: "remote_ip", Value: "192.0.2.1"}},
+			},
 		},
 		OpenFlow: &ovsconfig.OpenFlowConfig{
 			UpdateTimeoutMillis: 2500,
 			ReconnectMaxMillis:  1000,
-			Mappings:            nil,
-			Socket:              "/run/openvswitch/br-cold.mgmt",
-			Flows:               nil,
-			Groups:              nil,
+			Socket:              "/run/openvswitch/br-tunnel.mgmt",
 		},
 	}
 
-	loader := Loader(func() (ovsconfig.Config, error) { return cloneOVSConfig(cfg), nil })
+	loader := Loader(func() (ovsconfig.Config, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return cloneOVSConfig(current), nil
+	})
 	mod, err := newModule(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	updatesReady := make(chan chan<- netlink.NeighUpdate, 1)
+	stopObserved := make(chan struct{}, 1)
+	mod.subscribeNeigh = func(
+		ch chan<- netlink.NeighUpdate,
+		done <-chan struct{},
+		_ netlink.NeighSubscribeOptions,
+	) error {
+		updatesReady <- ch
+		go func() {
+			<-done
+			stopObserved <- struct{}{}
+		}()
+
+		return nil
+	}
 	mod.clock = clk
 	stubConnectedMonitor(mod)
 	mod.setup = harness.setup
-	mod.readTunnelState = func(
-		_ context.Context,
-		_ ovsconfig.Config,
-	) (tunnelNeighborSnapshot, error) {
-		return tunnelSnapshotKnown("02:00:00:00:00:55", 5), nil
-	}
-	mod.readRevReconfigure = nil
 
-	// Start with wan-a unhealthy so hadAllHealthy stays false during startup.
-	unhealthy := map[string]wanstate.MemberHealth{
-		"wan-a": {Verdict: wanstate.HealthUnhealthy},
-	}
-	store.SetHealth(unhealthy)
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthHealthy},
+	})
 	env := testOVSEnv(logger, store, 10*time.Second)
 	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
 	if err := mod.Init(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = mod.Shutdown(context.Background(), logger) })
-
 	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errApplyPending) {
 		t.Fatalf("initial reconcile = %v, want errApplyPending", err)
 	}
 
-	convergeOpenFlow(t, mod, harness, logger, requests, 1, 0, "cold startup convergence")
-
-	var empty tunnelNeighborSnapshot
-	fixture := &workerModuleFixture{
-		mod:         mod,
-		loader:      nil,
-		harness:     harness,
-		clk:         clk,
-		store:       store,
-		recorder:    nil,
-		requests:    requests,
-		mu:          sync.Mutex{},
-		current:     cfg,
-		retryWaits:  nil,
-		retryCh:     nil,
-		tunnelState: empty,
-		tunnelErr:   nil,
-		tunnelReads: 0,
-		logger:      logger,
+	convergeOpenFlow(t, mod, harness, logger, requests, 1, 0, "startup convergence")
+	if harness.lastRefresh() {
+		t.Fatal("initial startup apply set refreshTable0 = true, want false")
 	}
-	runFailedProbePass(t, fixture, "cold start learned pass")
+
+	updates := receiveChannel(t, updatesReady, "neighbor subscription")
+	mac, _ := net.ParseMAC("02:00:00:00:00:99")
+	updates <- netlink.NeighUpdate{
+		Type: unix.RTM_NEWNEIGH,
+		Neigh: netlink.Neigh{
+			Family:       unix.AF_INET,
+			IP:           net.ParseIP("192.0.2.1"),
+			HardwareAddr: mac,
+			State:        netlink.NUD_REACHABLE,
+		},
+	}
+
+	reason := receiveChannel(t, requests, "neighbor reconcile request")
+	if reason != neighborChangedReason {
+		t.Fatalf("reconcile reason = %q, want %q", reason, neighborChangedReason)
+	}
+
+	if err := mod.Reconcile(t.Context(), logger); err != nil {
+		t.Fatalf("neighbor reconcile error = %v, want nil", err)
+	}
+
+	if err := waitForWorkerReconcile(t, mod, logger, requests, "neighbor refresh"); err != nil {
+		t.Fatalf("neighbor refresh confirm error = %v, want nil", err)
+	}
+
 	if !harness.lastRefresh() {
-		t.Fatal("cold start pass did not refresh when far end became known")
+		t.Fatal("neighbor MAC change did not trigger table-0 refresh")
+	}
+
+	if err := mod.Shutdown(context.Background(), logger); err != nil {
+		t.Fatalf("shutdown error = %v", err)
+	}
+
+	select {
+	case <-stopObserved:
+	case <-time.After(2 * time.Second):
+		t.Fatal("neighbor netlink subscription done channel was not closed on shutdown")
 	}
 }
 
-func startFakeOVSControlServer(
-	t *testing.T,
-	handler func(method string, params []string) (string, string),
-) (string, func() []string) {
-	t.Helper()
+func TestHealthChangeWithoutNeighborEventRefreshesTable0(t *testing.T) {
+	f := newWorkerModuleFixture(t)
+
+	// Steady state with identical health does not refresh table 0.
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("steady reconcile error = %v, want nil", err)
+	}
+
+	if f.harness.lastRefresh() {
+		t.Fatal("steady reconcile refreshed table 0 without health or neighbor change")
+	}
+
+	// Failed health check without verdict change does not spam refreshes.
+	f.store.RecordFailedProbeCycle()
+	_ = receiveChannel(t, f.requests, "failed probe request")
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("failed probe reconcile error = %v, want nil", err)
+	}
+
+	if f.harness.lastRefresh() {
+		t.Fatal("unchanged health after failed probe refreshed table 0")
+	}
+
+	// Health verdict change refreshes table 0 even with no netlink event (DPDK path).
+	f.store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthUnhealthy},
+	})
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("unhealthy reconcile error = %v, want nil", err)
+	}
+
+	if err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "unhealthy pass"); err != nil {
+		t.Fatalf("unhealthy confirm error = %v, want nil", err)
+	}
+
+	if !f.harness.lastRefresh() {
+		t.Fatal("health verdict change did not trigger table-0 refresh")
+	}
+}
+
+func TestControlSocketPath(t *testing.T) {
+	t.Parallel()
 
 	dir := t.TempDir()
-	pid := 4242
 	pidPath := filepath.Join(dir, ovsPIDFileName)
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(pidPath, []byte("4242\n"), 0o600); err != nil {
 		t.Fatalf("write pid file: %v", err)
 	}
 
-	ctlPath := filepath.Join(dir, "ovs-vswitchd.4242.ctl")
-	listener, err := net.Listen("unix", ctlPath)
-	if err != nil {
-		t.Fatalf("listen unix control socket: %v", err)
-	}
-
-	t.Cleanup(func() { _ = listener.Close() })
-
-	var mu sync.Mutex
-	var methods []string
-
-	go serveFakeOVSControl(listener, handler, &mu, &methods)
-
-	recorded := func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return append([]string(nil), methods...)
-	}
-
-	return dir, recorded
-}
-
-func serveFakeOVSControl(
-	listener net.Listener,
-	handler func(method string, params []string) (string, string),
-	mu *sync.Mutex,
-	methods *[]string,
-) {
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-
-		go handleFakeOVSControlConn(conn, handler, mu, methods)
-	}
-}
-
-func handleFakeOVSControlConn(
-	conn net.Conn,
-	handler func(method string, params []string) (string, string),
-	mu *sync.Mutex,
-	methods *[]string,
-) {
-	defer func() { _ = conn.Close() }()
-
-	dec := json.NewDecoder(conn)
-	enc := json.NewEncoder(conn)
-
-	for {
-		var req ovsRPCRequest
-		if err := dec.Decode(&req); err != nil {
-			return
-		}
-
-		mu.Lock()
-		*methods = append(*methods, req.Method)
-		mu.Unlock()
-
-		res, rpcErr := handler(req.Method, req.Params)
-		reply := struct {
-			ID     int `json:"id"`
-			Result any `json:"result"`
-			Error  any `json:"error"`
-		}{
-			ID:     req.ID,
-			Result: res,
-			Error:  nil,
-		}
-		if rpcErr != "" {
-			reply.Result = nil
-			reply.Error = rpcErr
-		}
-
-		if err := enc.Encode(reply); err != nil {
-			return
-		}
-	}
-}
-
-func TestReadOVSTunnelStateUnixJSONRPC(t *testing.T) {
-	t.Parallel()
-
-	handler := func(method string, params []string) (string, string) {
-		switch method {
-		case "ofproto/list-tunnels":
-			lines := []string{
-				"port 3: vxlan-known (vxlan: 192.0.2.2->192.0.2.1, key=42, dp port=3)",
-				"port 4: vxlan-missing (vxlan: ::->2001:db8::9, key=43, dp port=4)",
-				"port 5: ignored-port (vxlan: 192.0.2.2->192.0.2.99, dp port=5)",
-			}
-
-			return strings.Join(lines, "\n"), ""
-		case "ovs/route/lookup":
-			if len(params) > 0 && strings.HasPrefix(params[0], "192.0.2.1/32") {
-				return "src 192.0.2.2\ngateway 192.0.2.254\ndev br-mwan\n", ""
-			}
-
-			return "", "Not found"
-		case "tnl/neigh/show":
-			lines := []string{
-				"IP              MAC                Bridge",
-				"==========================================",
-				"192.0.2.254     02:00:00:00:00:AA  br-mwan",
-				"2001:db8::9     02:00:00:00:00:BB  br-mwan  STALE",
-				"198.51.100.7    02:00:00:00:00:CC  br-other",
-			}
-
-			return strings.Join(lines, "\n"), ""
-		case "coverage/read-counter":
-			return "42\n", ""
-		default:
-			return "", "unknown method"
-		}
-	}
-	dir, _ := startFakeOVSControlServer(t, handler)
-
 	settings := ovsconfig.Config{
-		Socket:             filepath.Join(dir, "db.sock"),
-		TimeoutMillis:      2000,
-		StatusPollMillis:   50,
-		PortRetryMaxMillis: 0,
-		Bridge:             "br-mwan",
-		DatapathType:       "netdev",
-		Offload:            "",
-		Ports: []ovsconfig.Port{
-			{Name: "vxlan-known", Type: "vxlan", OFPortRequest: nil, MTU: nil, Options: nil},
-			{Name: "vxlan-missing", Type: "vxlan", OFPortRequest: nil, MTU: nil, Options: nil},
-		},
+		Socket: filepath.Join(dir, "db.sock"),
 		OpenFlow: &ovsconfig.OpenFlowConfig{
-			UpdateTimeoutMillis: 2000,
-			ReconnectMaxMillis:  1000,
-			Mappings:            nil,
-			Socket:              filepath.Join(dir, "br-mwan.mgmt"),
-			Flows:               nil,
-			Groups:              nil,
+			Socket: filepath.Join(dir, "br-mwan.mgmt"),
 		},
 	}
 
-	snap, err := readOVSTunnelState(t.Context(), settings)
+	got, err := ControlSocketPath(t.Context(), settings)
 	if err != nil {
-		t.Fatalf("readOVSTunnelState error = %v", err)
+		t.Fatalf("ControlSocketPath error = %v", err)
 	}
 
-	if !snap.hasTunnels || snap.revReconfigure != 42 {
-		t.Fatalf("snap = %+v, want hasTunnels=true revReconfigure=42", snap)
+	want := filepath.Join(dir, "ovs-vswitchd.4242.ctl")
+	if got != want {
+		t.Fatalf("ControlSocketPath = %q, want %q", got, want)
 	}
 
-	known := snap.endpoints["vxlan-known"]
-	if !known.known || known.mac != "02:00:00:00:00:aa" {
-		t.Fatalf("vxlan-known = %+v, want known mac 02:00:00:00:00:aa", known)
+	if err := os.WriteFile(pidPath, []byte("not-a-pid\n"), 0o600); err != nil {
+		t.Fatalf("overwrite pid file: %v", err)
 	}
 
-	missing := snap.endpoints["vxlan-missing"]
-	if missing.known {
-		t.Fatalf("vxlan-missing = %+v, want known=false", missing)
-	}
-
-	otherKey := neighborKey{bridge: "br-other", ip: netip.MustParseAddr("198.51.100.7")}
-	if got := snap.otherEntries[otherKey]; got != "02:00:00:00:00:cc" {
-		t.Fatalf("otherEntries[%+v] = %q, want 02:00:00:00:00:cc", otherKey, got)
-	}
-}
-
-func TestReadOVSTunnelStateSkipsExtraRPCsWithoutConfiguredTunnels(t *testing.T) {
-	t.Parallel()
-
-	handler := func(method string, _ []string) (string, string) {
-		if method == "ofproto/list-tunnels" {
-			return "port 9: unrelated (vxlan: 192.0.2.2->192.0.2.1, dp port=9)\n", ""
-		}
-
-		return "", "unexpected RPC"
-	}
-	dir, methods := startFakeOVSControlServer(t, handler)
-
-	settings := ovsconfig.Config{
-		Socket:             filepath.Join(dir, "db.sock"),
-		TimeoutMillis:      2000,
-		StatusPollMillis:   50,
-		PortRetryMaxMillis: 0,
-		Bridge:             "br-mwan",
-		DatapathType:       "netdev",
-		Offload:            "",
-		Ports: []ovsconfig.Port{
-			{Name: "p0", Type: "internal", OFPortRequest: nil, MTU: nil, Options: nil},
-		},
-		OpenFlow: nil,
-	}
-
-	snap, err := readOVSTunnelState(t.Context(), settings)
-	if err != nil {
-		t.Fatalf("readOVSTunnelState error = %v", err)
-	}
-
-	if snap.hasTunnels {
-		t.Fatalf("hasTunnels = true, want false")
-	}
-
-	gotMethods := methods()
-	if len(gotMethods) != 1 || gotMethods[0] != "ofproto/list-tunnels" {
-		t.Fatalf("RPC methods = %v, want [ofproto/list-tunnels]", gotMethods)
+	if _, err := ControlSocketPath(t.Context(), settings); !errors.Is(err, errTunnelControlPID) {
+		t.Fatalf("invalid PID error = %v, want errTunnelControlPID", err)
 	}
 }

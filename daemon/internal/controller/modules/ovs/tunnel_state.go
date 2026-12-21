@@ -1,325 +1,442 @@
 package ovs
 
-// After a failed WAN health check, the OVS module reads tunnel neighbor state
-// from the running ovs-vswitchd process over its Unix JSON-RPC control socket.
-// Comparing the current snapshot with the previous snapshot tells the worker
-// whether OVS learned a tunnel far-end hardware address again since the last
-// check, avoiding unnecessary table-0 refreshes while an ISP stays down.
+// Tunnel neighbor tracking replaces ovs-vswitchd appctl text scraping with
+// two table-0 refresh triggers: Linux netlink neighbor events for configured
+// tunnel remote endpoints and WAN default gateways, and WAN health status
+// changes during reconciliation. Both Linux kernel OVS with TC offload and
+// userspace DPDK refresh table 0 without dialing ovs-vswitchd.
 //
 // Example:
 //
-//	ovs-vswitchd reports vxlan0 targeting 192.0.2.1 with MAC 02:00:00:00:00:99
-//	after an earlier check saw 192.0.2.1 absent -> shouldRefreshTable0 returns true
+//	kernel reports RTM_NEWNEIGH for 192.0.2.1 with MAC 02:00:00:00:00:99
+//	-> neighborTracker marks a change and requests an immediate table-0 refresh
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
-	ovsPIDFileName        = "ovs-vswitchd.pid"
-	ovsTunnelFlowToken    = "flow"
-	ovsNeighborStaleToken = "STALE"
-	ovsRouteNotFoundToken = "Not found"
-	ovsMinNeighborFields  = 3
-	ovsRouteFieldCount    = 2
-	ovsIPv4HostPrefix     = "/32"
-	ovsIPv6HostPrefix     = "/128"
+	ovsPIDFileName          = "ovs-vswitchd.pid"
+	ovsTunnelFlowToken      = "flow"
+	neighborEventBufferSize = 64
+	neighborChangedReason   = "tunnel neighbor changed"
 )
 
-var (
-	errTunnelControlPID   = errors.New("invalid ovs-vswitchd PID")
-	errTunnelControlReply = errors.New("invalid ovs-vswitchd JSON-RPC reply")
-	errTunnelControlRPC   = errors.New("ovs-vswitchd JSON-RPC error")
-)
+var errTunnelControlPID = errors.New("invalid ovs-vswitchd PID")
 
-type tunnelEndpointState struct {
-	known bool
-	mac   string
+type subscribeNeighFunc func(
+	ch chan<- netlink.NeighUpdate,
+	done <-chan struct{},
+	options netlink.NeighSubscribeOptions,
+) error
+
+type neighborEvent struct {
+	msgType uint16
+	ip      netip.Addr
+	mac     string
+	state   int
 }
 
-type neighborKey struct {
-	bridge string
-	ip     netip.Addr
+type neighborTracker struct {
+	hasTunnels bool
+	watchAll   bool
+	targets    map[netip.Addr]struct{}
+	lastMAC    map[netip.Addr]string
 }
 
-type tunnelNeighborSnapshot struct {
-	initialized    bool
-	hasTunnels     bool
-	endpoints      map[string]tunnelEndpointState
-	otherEntries   map[neighborKey]string
-	revReconfigure uint64
-}
-
-func (s tunnelNeighborSnapshot) anyKnown() bool {
-	for _, endpoint := range s.endpoints {
-		if endpoint.known {
-			return true
-		}
+func (t *neighborTracker) configure(
+	hasTunnels bool,
+	targets map[netip.Addr]struct{},
+	watchAll bool,
+) {
+	t.hasTunnels = hasTunnels
+	t.watchAll = watchAll
+	t.targets = targets
+	if t.lastMAC == nil {
+		t.lastMAC = make(map[netip.Addr]string)
 	}
 
-	return false
+	if !hasTunnels {
+		clear(t.lastMAC)
+
+		return
+	}
+
+	if !watchAll {
+		for ip := range t.lastMAC {
+			if _, ok := targets[ip]; !ok {
+				delete(t.lastMAC, ip)
+			}
+		}
+	}
 }
 
-func shouldRefreshTable0(
-	prev tunnelNeighborSnapshot,
-	curr tunnelNeighborSnapshot,
-	hadAllHealthy bool,
-) bool {
-	if !curr.hasTunnels {
+func (t *neighborTracker) matches(addr netip.Addr) bool {
+	if !t.hasTunnels || !addr.IsValid() {
 		return false
 	}
 
-	if !prev.initialized {
-		return !hadAllHealthy && curr.anyKnown()
+	if t.watchAll {
+		return true
 	}
 
-	if !curr.anyKnown() {
+	_, ok := t.targets[addr]
+
+	return ok
+}
+
+// handleEvent updates cached neighbor hardware addresses and reports whether
+// the caller should trigger an OpenFlow table-0 refresh.
+func (t *neighborTracker) handleEvent(event neighborEvent) bool {
+	addr := event.ip.Unmap().WithZone("")
+	if !t.matches(addr) {
 		return false
 	}
 
-	for name, endpoint := range curr.endpoints {
-		if !endpoint.known {
+	if t.lastMAC == nil {
+		t.lastMAC = make(map[netip.Addr]string)
+	}
+
+	switch event.msgType {
+	case unix.RTM_DELNEIGH:
+		delete(t.lastMAC, addr)
+
+		return false
+	case unix.RTM_NEWNEIGH:
+		if event.state&(netlink.NUD_FAILED|netlink.NUD_INCOMPLETE) != 0 {
+			delete(t.lastMAC, addr)
+
+			return false
+		}
+
+		if event.mac == "" || !netif.IsResolvedNeighborState(event.state) {
+			return false
+		}
+
+		previous, known := t.lastMAC[addr]
+		if known && previous == event.mac {
+			return false
+		}
+
+		t.lastMAC[addr] = event.mac
+
+		return true
+	default:
+		return false
+	}
+}
+
+func neighUpdateToEvent(update netlink.NeighUpdate) (neighborEvent, bool) {
+	var zero neighborEvent
+
+	if update.Family != unix.AF_INET && update.Family != unix.AF_INET6 {
+		return zero, false
+	}
+
+	if update.Type != unix.RTM_NEWNEIGH && update.Type != unix.RTM_DELNEIGH {
+		return zero, false
+	}
+
+	addr, ok := netip.AddrFromSlice(update.IP)
+	if !ok {
+		return zero, false
+	}
+
+	mac := ""
+	if len(update.HardwareAddr) > 0 {
+		mac = strings.ToLower(update.HardwareAddr.String())
+	}
+
+	return neighborEvent{
+		msgType: update.Type,
+		ip:      addr.Unmap().WithZone(""),
+		mac:     mac,
+		state:   update.State,
+	}, true
+}
+
+type ovsTunnelPortType string
+
+const (
+	tunnelPortVXLAN    ovsTunnelPortType = "vxlan"
+	tunnelPortGeneve   ovsTunnelPortType = "geneve"
+	tunnelPortGRE      ovsTunnelPortType = "gre"
+	tunnelPortERSPAN   ovsTunnelPortType = "erspan"
+	tunnelPortIP6GRE   ovsTunnelPortType = "ip6gre"
+	tunnelPortIP6ERSP  ovsTunnelPortType = "ip6erspan"
+	tunnelPortSTT      ovsTunnelPortType = "stt"
+	tunnelPortBareUDP  ovsTunnelPortType = "bareudp"
+	tunnelPortGTPU     ovsTunnelPortType = "gtpu"
+	tunnelPortVXLANGPE ovsTunnelPortType = "vxlan-gpe"
+	tunnelPortSRv6     ovsTunnelPortType = "srv6"
+)
+
+func isTunnelPortType(portType string) bool {
+	switch ovsTunnelPortType(portType) {
+	case tunnelPortVXLAN, tunnelPortGeneve, tunnelPortGRE, tunnelPortERSPAN,
+		tunnelPortIP6GRE, tunnelPortIP6ERSP, tunnelPortSTT, tunnelPortBareUDP,
+		tunnelPortGTPU, tunnelPortVXLANGPE, tunnelPortSRv6:
+		return true
+	default:
+		return false
+	}
+}
+
+func configuredNeighborTargets(
+	ports []ovsconfig.Port,
+	snapshot wanstate.Snapshot,
+) (bool, map[netip.Addr]struct{}, bool) {
+	targets := make(map[netip.Addr]struct{})
+	hasTunnels := false
+	watchAll := false
+
+	for _, port := range ports {
+		options := optionMap(port.Options)
+		remoteIP, hasRemoteIP := options["remote_ip"]
+		if !hasRemoteIP && !isTunnelPortType(port.Type) {
 			continue
 		}
 
-		previous := prev.endpoints[name]
-		if !previous.known || previous.mac != endpoint.mac {
-			return true
-		}
-	}
+		hasTunnels = true
+		if !hasRemoteIP || remoteIP == "" || remoteIP == ovsTunnelFlowToken {
+			watchAll = true
 
-	if curr.revReconfigure > prev.revReconfigure {
-		delta := curr.revReconfigure - prev.revReconfigure
-		if delta > unrelatedNeighborChanges(prev, curr) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func unrelatedNeighborChanges(prev, curr tunnelNeighborSnapshot) uint64 {
-	var changes uint64
-
-	for key, prevMAC := range prev.otherEntries {
-		currMAC, ok := curr.otherEntries[key]
-		if !ok || currMAC != prevMAC {
-			changes++
-		}
-	}
-
-	for key := range curr.otherEntries {
-		if _, ok := prev.otherEntries[key]; !ok {
-			changes++
-		}
-	}
-
-	return changes
-}
-
-type listedTunnel struct {
-	name string
-	src  string
-	dst  string
-}
-
-type tunnelTarget struct {
-	found  bool
-	ip     netip.Addr
-	device string
-}
-
-type ovsRPCRequest struct {
-	ID     int      `json:"id"`
-	Method string   `json:"method"`
-	Params []string `json:"params"`
-}
-
-type ovsRPCReply struct {
-	ID     int             `json:"id"`
-	Result json.RawMessage `json:"result"`
-	Error  json.RawMessage `json:"error"`
-}
-
-type ovsControlClient struct {
-	conn   net.Conn
-	enc    *json.Encoder
-	dec    *json.Decoder
-	nextID int
-}
-
-func readOVSTunnelState(
-	ctx context.Context,
-	settings ovsconfig.Config,
-) (tunnelNeighborSnapshot, error) {
-	var empty tunnelNeighborSnapshot
-
-	socketPath, err := ovsControlSocketPath(ctx, settings)
-	if err != nil {
-		return empty, err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, tunnelStateTimeout(settings))
-	defer cancel()
-
-	client, err := dialOVSControl(timeoutCtx, socketPath)
-	if err != nil {
-		return empty, err
-	}
-
-	defer closeOVSControlConn(ctx, client.conn, "OVS control socket close failed")
-
-	onCancel := func() {
-		closeOVSControlConn(ctx, client.conn, "OVS control cancellation close failed")
-	}
-	stop := context.AfterFunc(timeoutCtx, onCancel)
-	defer stop()
-
-	return queryOVSTunnelState(timeoutCtx, client, settings)
-}
-
-func readOVSRevReconfigure(ctx context.Context, settings ovsconfig.Config) (uint64, error) {
-	socketPath, err := ovsControlSocketPath(ctx, settings)
-	if err != nil {
-		return 0, err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, tunnelStateTimeout(settings))
-	defer cancel()
-
-	client, err := dialOVSControl(timeoutCtx, socketPath)
-	if err != nil {
-		return 0, err
-	}
-
-	defer closeOVSControlConn(ctx, client.conn, "OVS control socket close failed")
-
-	onCancel := func() {
-		closeOVSControlConn(ctx, client.conn, "OVS control cancellation close failed")
-	}
-	stop := context.AfterFunc(timeoutCtx, onCancel)
-	defer stop()
-
-	return readRevReconfigureCounter(timeoutCtx, client)
-}
-
-func closeOVSControlConn(ctx context.Context, conn net.Conn, message string) {
-	closeErr := conn.Close()
-	if closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
-		slog.DebugContext(ctx, message, "err", closeErr)
-	}
-}
-
-func queryOVSTunnelState(
-	ctx context.Context,
-	client *ovsControlClient,
-	settings ovsconfig.Config,
-) (tunnelNeighborSnapshot, error) {
-	var empty tunnelNeighborSnapshot
-
-	tunnelsOutput, rpcErr, err := client.call(ctx, "ofproto/list-tunnels", []string{})
-	if err != nil {
-		return empty, err
-	}
-
-	if rpcErr != "" {
-		slog.ErrorContext(ctx, "ofproto/list-tunnels returned an error", "error", rpcErr)
-
-		return empty, fmt.Errorf("%w: ofproto/list-tunnels: %s", errTunnelControlRPC, rpcErr)
-	}
-
-	configured := configuredPortSet(settings.Ports)
-	tunnels := parseListTunnels(tunnelsOutput, configured)
-	if len(tunnels) == 0 {
-		return empty, nil
-	}
-
-	targets, err := resolveTunnelTargets(ctx, client, tunnels)
-	if err != nil {
-		return empty, err
-	}
-
-	neighborsOutput, rpcErr, err := client.call(ctx, "tnl/neigh/show", []string{})
-	if err != nil {
-		return empty, err
-	}
-
-	if rpcErr != "" {
-		slog.ErrorContext(ctx, "tnl/neigh/show returned an error", "error", rpcErr)
-
-		return empty, fmt.Errorf("%w: tnl/neigh/show: %s", errTunnelControlRPC, rpcErr)
-	}
-
-	revCount, err := readRevReconfigureCounter(ctx, client)
-	if err != nil {
-		return empty, err
-	}
-
-	neighbors := parseTunnelNeighbors(neighborsOutput)
-
-	return buildTunnelSnapshot(tunnels, targets, neighbors, settings.Bridge, revCount), nil
-}
-
-func resolveTunnelTargets(
-	ctx context.Context,
-	client *ovsControlClient,
-	tunnels []listedTunnel,
-) (map[string]tunnelTarget, error) {
-	targets := make(map[string]tunnelTarget, len(tunnels))
-
-	for _, tunnel := range tunnels {
-		if tunnel.dst == ovsTunnelFlowToken {
 			continue
 		}
 
-		target, err := lookupTunnelTarget(ctx, client, tunnel)
+		addr, err := netip.ParseAddr(remoteIP)
 		if err != nil {
-			return nil, err
+			watchAll = true
+
+			continue
 		}
 
-		targets[tunnel.name] = target
+		cleaned := addr.Unmap().WithZone("")
+		if cleaned.IsUnspecified() {
+			watchAll = true
+
+			continue
+		}
+
+		targets[cleaned] = struct{}{}
 	}
 
-	return targets, nil
+	if !hasTunnels {
+		return false, nil, false
+	}
+
+	for _, conn := range snapshot.Connections {
+		addFamilyGatewayTargets(targets, conn.IPv4, true)
+		addFamilyGatewayTargets(targets, conn.IPv6, false)
+	}
+
+	return true, targets, watchAll
 }
 
-func readRevReconfigureCounter(ctx context.Context, client *ovsControlClient) (uint64, error) {
-	revOutput, rpcErr, err := client.call(ctx, "coverage/read-counter", []string{"rev_reconfigure"})
+func addFamilyGatewayTargets(
+	targets map[netip.Addr]struct{},
+	family wanstate.FamilyState,
+	wantIPv4 bool,
+) {
+	if gw, ok := validNextHopAddr(family.ConfiguredGateway, wantIPv4); ok {
+		targets[gw] = struct{}{}
+	}
+
+	for _, route := range family.Routes {
+		if !isDefaultObservedRoute(route) {
+			continue
+		}
+
+		for _, gw := range observedRouteGateways(route, wantIPv4) {
+			targets[gw] = struct{}{}
+		}
+	}
+}
+
+func (m *module) configureNeighborWatcher(
+	parent context.Context,
+	settings ovsconfig.Config,
+	snapshot wanstate.Snapshot,
+) {
+	hasTunnels, targets, watchAll := configuredNeighborTargets(settings.Ports, snapshot)
+
+	m.Lock()
+	m.neighborTracker.configure(hasTunnels, targets, watchAll)
+	if !hasTunnels {
+		cancel, stop, done := m.detachNeighborWatcherLocked()
+		m.Unlock()
+		waitNeighborWatcherStop(cancel, stop, done)
+
+		return
+	}
+
+	if m.neighborDone != nil {
+		select {
+		case <-m.neighborDone:
+			m.neighborCancel = nil
+			m.neighborStop = nil
+			m.neighborDone = nil
+		default:
+			m.Unlock()
+
+			return
+		}
+	}
+
+	subscribe := m.subscribeNeigh
+	m.Unlock()
+
+	if subscribe == nil {
+		subscribe = netlink.NeighSubscribeWithOptions
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	updates := make(chan netlink.NeighUpdate, neighborEventBufferSize)
+
+	err := subscribe(
+		updates,
+		stop,
+		netlink.NeighSubscribeOptions{
+			ErrorCallback: func(subErr error) {
+				if ctx.Err() != nil {
+					return
+				}
+
+				slog.WarnContext(ctx, "OVS neighbor netlink subscription error", "err", subErr)
+			},
+		},
+	)
 	if err != nil {
-		return 0, err
+		close(stop)
+		cancel()
+		slog.WarnContext(ctx, "OVS neighbor netlink subscription failed", "err", err)
+
+		return
 	}
 
-	if rpcErr != "" {
-		slog.ErrorContext(ctx, "coverage/read-counter returned an error", "error", rpcErr)
+	m.Lock()
+	m.neighborCancel = cancel
+	m.neighborStop = stop
+	m.neighborDone = done
+	m.Unlock()
 
-		return 0, fmt.Errorf("%w: coverage/read-counter: %s", errTunnelControlRPC, rpcErr)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil && m.Log != nil {
+				m.Log.ErrorContext(
+					ctx,
+					"OVS neighbor watcher panicked",
+					"err",
+					fmt.Sprint(recovered),
+				)
+			}
+		}()
+
+		m.runNeighborWatcher(ctx, done, updates)
+	}()
+}
+
+func (m *module) runNeighborWatcher(
+	ctx context.Context,
+	done chan struct{},
+	updates <-chan netlink.NeighUpdate,
+) {
+	defer close(done)
+	defer func() {
+		if recovered := recover(); recovered != nil && m.Log != nil {
+			m.Log.ErrorContext(ctx, "OVS neighbor watcher panicked", "err", fmt.Sprint(recovered))
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case update, ok := <-updates:
+			if !ok {
+				return
+			}
+
+			event, valid := neighUpdateToEvent(update)
+			if !valid {
+				continue
+			}
+
+			m.handleNeighborEvent(event)
+		}
+	}
+}
+
+func (m *module) handleNeighborEvent(event neighborEvent) {
+	m.Lock()
+	changed := m.neighborTracker.handleEvent(event)
+	if changed {
+		m.neighborRefreshSeq++
 	}
 
-	revCount, err := strconv.ParseUint(strings.TrimSpace(revOutput), 10, 64)
-	if err != nil {
-		slog.ErrorContext(ctx, "parse rev_reconfigure failed", "output", revOutput, "err", err)
+	m.Unlock()
 
-		return 0, fmt.Errorf("parse rev_reconfigure counter: %w", err)
+	if changed && m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile(neighborChangedReason)
+	}
+}
+
+func (m *module) detachNeighborWatcherLocked() (context.CancelFunc, chan struct{}, chan struct{}) {
+	cancel := m.neighborCancel
+	stop := m.neighborStop
+	done := m.neighborDone
+	m.neighborCancel = nil
+	m.neighborStop = nil
+	m.neighborDone = nil
+
+	return cancel, stop, done
+}
+
+func (m *module) stopNeighborWatcher() {
+	m.Lock()
+	cancel, stop, done := m.detachNeighborWatcherLocked()
+	m.Unlock()
+
+	waitNeighborWatcherStop(cancel, stop, done)
+}
+
+func waitNeighborWatcherStop(
+	cancel context.CancelFunc,
+	stop chan struct{},
+	done chan struct{},
+) {
+	if stop != nil {
+		close(stop)
 	}
 
-	return revCount, nil
+	if cancel != nil {
+		cancel()
+	}
+
+	if done != nil {
+		<-done
+	}
 }
 
 // ControlSocketPath resolves the ovs-vswitchd appctl Unix socket path during
-// OVS tunnel-state inspection and runtime tests.
+// runtime diagnostics and tests.
 //
 // It reads ovs-vswitchd.pid beside the configured OpenFlow socket (or OVSDB
 // socket when OpenFlow.Socket is empty), verifies the PID is a positive
@@ -328,13 +445,9 @@ func readRevReconfigureCounter(ctx context.Context, client *ovsControlClient) (u
 //
 // For example, when ovs-vswitchd runs with PID 412 under /run/openvswitch:
 //
-//   - Reads /run/openvswitch/ovs-vswitchd.pid containing "412".
-//   - Returns /run/openvswitch/ovs-vswitchd.412.ctl for appctl commands.
+//	reads /run/openvswitch/ovs-vswitchd.pid containing "412"
+//	returns /run/openvswitch/ovs-vswitchd.412.ctl for appctl commands
 func ControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, error) {
-	return ovsControlSocketPath(ctx, settings)
-}
-
-func ovsControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, error) {
 	socketSpec := settings.Socket
 	if settings.OpenFlow != nil && settings.OpenFlow.Socket != "" {
 		socketSpec = settings.OpenFlow.Socket
@@ -358,393 +471,4 @@ func ovsControlSocketPath(ctx context.Context, settings ovsconfig.Config) (strin
 	}
 
 	return filepath.Join(dir, fmt.Sprintf("ovs-vswitchd.%d.ctl", pid)), nil
-}
-
-func tunnelStateTimeout(settings ovsconfig.Config) time.Duration {
-	millis := settings.TimeoutMillis
-	if settings.OpenFlow != nil && settings.OpenFlow.UpdateTimeoutMillis > 0 {
-		millis = settings.OpenFlow.UpdateTimeoutMillis
-	}
-
-	if millis == 0 {
-		millis = ovsconfig.DefaultUpdateTimeoutMillis
-	}
-
-	return time.Duration(millis) * time.Millisecond
-}
-
-func dialOVSControl(ctx context.Context, socketPath string) (*ovsControlClient, error) {
-	var dialer net.Dialer
-
-	conn, err := dialer.DialContext(ctx, "unix", socketPath)
-	if err != nil {
-		slog.ErrorContext(ctx, "OVS control socket dial failed", "socket", socketPath, "err", err)
-
-		return nil, fmt.Errorf("dial OVS control socket %s: %w", socketPath, err)
-	}
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			closeOVSControlConn(ctx, conn, "OVS control socket close after deadline failure")
-			slog.ErrorContext(ctx, "OVS control socket deadline failed", "err", err)
-
-			return nil, fmt.Errorf("set OVS control socket deadline: %w", err)
-		}
-	}
-
-	return &ovsControlClient{
-		conn:   conn,
-		enc:    json.NewEncoder(conn),
-		dec:    json.NewDecoder(conn),
-		nextID: 1,
-	}, nil
-}
-
-func (c *ovsControlClient) call(
-	ctx context.Context,
-	method string,
-	params []string,
-) (string, string, error) {
-	req := ovsRPCRequest{
-		ID:     c.nextID,
-		Method: method,
-		Params: params,
-	}
-	c.nextID++
-
-	if err := c.enc.Encode(req); err != nil {
-		slog.ErrorContext(ctx, "OVS control JSON-RPC encode failed", "method", method, "err", err)
-
-		return "", "", fmt.Errorf("encode OVS control request %s: %w", method, err)
-	}
-
-	var reply ovsRPCReply
-	if err := c.dec.Decode(&reply); err != nil {
-		slog.ErrorContext(ctx, "OVS control JSON-RPC decode failed", "method", method, "err", err)
-
-		return "", "", fmt.Errorf("decode OVS control reply %s: %w", method, err)
-	}
-
-	if len(reply.Error) > 0 && string(reply.Error) != "null" {
-		return "", decodeJSONStringOrRaw(reply.Error), nil
-	}
-
-	if len(reply.Result) == 0 || string(reply.Result) == "null" {
-		return "", "", nil
-	}
-
-	var result string
-	if err := json.Unmarshal(reply.Result, &result); err != nil {
-		slog.ErrorContext(ctx, "OVS control reply invalid", "method", method, "err", err)
-
-		return "", "", fmt.Errorf("%w for %s: %w", errTunnelControlReply, method, err)
-	}
-
-	return result, "", nil
-}
-
-func decodeJSONStringOrRaw(raw json.RawMessage) string {
-	var text string
-	if err := json.Unmarshal(raw, &text); err == nil {
-		return text
-	}
-
-	return string(raw)
-}
-
-func configuredPortSet(ports []ovsconfig.Port) map[string]struct{} {
-	set := make(map[string]struct{}, len(ports))
-	for _, port := range ports {
-		set[port.Name] = struct{}{}
-	}
-
-	return set
-}
-
-func parseListTunnels(output string, configured map[string]struct{}) []listedTunnel {
-	var tunnels []listedTunnel
-
-	for line := range strings.SplitSeq(output, "\n") {
-		tunnel, ok := parseListTunnelLine(line, configured)
-		if !ok {
-			continue
-		}
-
-		tunnels = append(tunnels, tunnel)
-	}
-
-	return tunnels
-}
-
-func parseListTunnelLine(line string, configured map[string]struct{}) (listedTunnel, bool) {
-	var empty listedTunnel
-
-	trimmed := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmed, "port ") {
-		return empty, false
-	}
-
-	_, afterColon, found := strings.Cut(trimmed, ": ")
-	if !found {
-		return empty, false
-	}
-
-	name, rest, found := strings.Cut(afterColon, " (")
-	if !found {
-		return empty, false
-	}
-
-	if _, exists := configured[name]; !exists {
-		return empty, false
-	}
-
-	inside := strings.TrimSuffix(rest, ")")
-	_, afterType, found := strings.Cut(inside, ": ")
-	if !found {
-		return empty, false
-	}
-
-	matchExpr, _, _ := strings.Cut(afterType, ",")
-	src, dst, found := strings.Cut(strings.TrimSpace(matchExpr), "->")
-	if !found {
-		return empty, false
-	}
-
-	return listedTunnel{
-		name: name,
-		src:  strings.TrimSpace(src),
-		dst:  strings.TrimSpace(dst),
-	}, true
-}
-
-func parseTunnelDestAddr(raw string) (netip.Addr, bool) {
-	addr, err := netip.ParseAddr(raw)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-
-	return addr.Unmap(), true
-}
-
-func lookupTunnelTarget(
-	ctx context.Context,
-	client *ovsControlClient,
-	tunnel listedTunnel,
-) (tunnelTarget, error) {
-	var empty tunnelTarget
-
-	dstAddr, valid := parseTunnelDestAddr(tunnel.dst)
-	if !valid {
-		return empty, nil
-	}
-
-	prefix := ovsIPv6HostPrefix
-	if dstAddr.Is4() {
-		prefix = ovsIPv4HostPrefix
-	}
-
-	params := []string{dstAddr.String() + prefix}
-	if tunnel.src != ovsTunnelFlowToken {
-		if srcAddr, srcErr := netip.ParseAddr(tunnel.src); srcErr == nil {
-			srcAddr = srcAddr.Unmap()
-			if !srcAddr.IsUnspecified() {
-				params = append(params, "src="+srcAddr.String())
-			}
-		}
-	}
-
-	output, rpcErr, err := client.call(ctx, "ovs/route/lookup", params)
-	if err != nil {
-		return empty, err
-	}
-
-	if rpcErr != "" {
-		if strings.Contains(rpcErr, ovsRouteNotFoundToken) {
-			return empty, nil
-		}
-
-		slog.ErrorContext(ctx, "ovs/route/lookup failed", "port", tunnel.name, "error", rpcErr)
-		lookupErr := fmt.Errorf("%w: route lookup %s: %s", errTunnelControlRPC, tunnel.name, rpcErr)
-
-		return empty, lookupErr
-	}
-
-	return parseRouteLookup(output, dstAddr), nil
-}
-
-type routeLookupField string
-
-const (
-	routeLookupGateway routeLookupField = "gateway"
-	routeLookupDev     routeLookupField = "dev"
-)
-
-func parseRouteLookup(output string, fallback netip.Addr) tunnelTarget {
-	target := tunnelTarget{
-		found:  true,
-		ip:     fallback.Unmap(),
-		device: "",
-	}
-
-	for line := range strings.SplitSeq(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < ovsRouteFieldCount {
-			continue
-		}
-
-		switch routeLookupField(fields[0]) {
-		case routeLookupGateway:
-			if gw, err := netip.ParseAddr(fields[1]); err == nil && !gw.IsUnspecified() {
-				target.ip = gw.Unmap()
-			}
-		case routeLookupDev:
-			target.device = fields[1]
-		}
-	}
-
-	return target
-}
-
-func parseTunnelNeighbors(output string) map[neighborKey]string {
-	entries := make(map[neighborKey]string)
-
-	for line := range strings.SplitSeq(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < ovsMinNeighborFields {
-			continue
-		}
-
-		addr, err := netip.ParseAddr(fields[0])
-		if err != nil {
-			continue
-		}
-
-		if hasStaleNeighborFlag(fields[ovsMinNeighborFields:]) {
-			continue
-		}
-
-		key := neighborKey{
-			bridge: fields[2],
-			ip:     addr.Unmap(),
-		}
-		entries[key] = strings.ToLower(fields[1])
-	}
-
-	return entries
-}
-
-func hasStaleNeighborFlag(flags []string) bool {
-	for _, flag := range flags {
-		if strings.EqualFold(flag, ovsNeighborStaleToken) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func buildTunnelSnapshot(
-	tunnels []listedTunnel,
-	targets map[string]tunnelTarget,
-	neighbors map[neighborKey]string,
-	bridge string,
-	revReconfigure uint64,
-) tunnelNeighborSnapshot {
-	endpoints := make(map[string]tunnelEndpointState, len(tunnels))
-	matchedKeys := make(map[neighborKey]struct{})
-
-	for _, tunnel := range tunnels {
-		if tunnel.dst == ovsTunnelFlowToken {
-			matchFlowTunnelNeighbors(tunnel.name, bridge, neighbors, endpoints, matchedKeys)
-
-			continue
-		}
-
-		target := targets[tunnel.name]
-		if !target.found {
-			endpoints[tunnel.name] = tunnelEndpointState{known: false, mac: ""}
-
-			continue
-		}
-
-		key, mac, ok := findNeighborForTarget(target, bridge, neighbors)
-		if !ok {
-			endpoints[tunnel.name] = tunnelEndpointState{known: false, mac: ""}
-
-			continue
-		}
-
-		matchedKeys[key] = struct{}{}
-		endpoints[tunnel.name] = tunnelEndpointState{known: true, mac: mac}
-	}
-
-	otherEntries := make(map[neighborKey]string)
-
-	for key, mac := range neighbors {
-		if _, matched := matchedKeys[key]; !matched {
-			otherEntries[key] = mac
-		}
-	}
-
-	return tunnelNeighborSnapshot{
-		initialized:    false,
-		hasTunnels:     true,
-		endpoints:      endpoints,
-		otherEntries:   otherEntries,
-		revReconfigure: revReconfigure,
-	}
-}
-
-func matchFlowTunnelNeighbors(
-	portName string,
-	bridge string,
-	neighbors map[neighborKey]string,
-	endpoints map[string]tunnelEndpointState,
-	matchedKeys map[neighborKey]struct{},
-) {
-	found := false
-
-	for key, mac := range neighbors {
-		if key.bridge != bridge {
-			continue
-		}
-
-		found = true
-		matchedKeys[key] = struct{}{}
-		endpoints[portName+"/"+key.ip.String()] = tunnelEndpointState{known: true, mac: mac}
-	}
-
-	if !found {
-		endpoints[portName] = tunnelEndpointState{known: false, mac: ""}
-	}
-}
-
-func findNeighborForTarget(
-	target tunnelTarget,
-	bridge string,
-	neighbors map[neighborKey]string,
-) (neighborKey, string, bool) {
-	if target.device != "" {
-		key := neighborKey{bridge: target.device, ip: target.ip}
-		if mac, ok := neighbors[key]; ok {
-			return key, mac, true
-		}
-	}
-
-	if bridge != "" && bridge != target.device {
-		key := neighborKey{bridge: bridge, ip: target.ip}
-		if mac, ok := neighbors[key]; ok {
-			return key, mac, true
-		}
-	}
-
-	for key, mac := range neighbors {
-		if key.ip == target.ip {
-			return key, mac, true
-		}
-	}
-
-	var empty neighborKey
-
-	return empty, "", false
 }

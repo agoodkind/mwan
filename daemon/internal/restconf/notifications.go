@@ -39,8 +39,8 @@ type SurfaceNotifier struct {
 
 // NewSurfaceNotifier builds a notifier mapping WAN keys to interface names.
 //
-// Surface startup and the wanconfig selftest create one SurfaceNotifier before
-// registering it as a wanstate observer.
+// Surface startup creates one SurfaceNotifier before registering it as a
+// wanstate observer.
 //
 // Example:
 //

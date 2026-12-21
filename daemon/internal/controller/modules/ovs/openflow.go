@@ -313,11 +313,11 @@ func withSwitch(
 // ofproto-dpif-xlate-cache.c at line 478 with reason REV_RECONFIGURE. Because
 // the cached actions:drop entry lacks XC_TNL_NEIGH, OVS keeps that entry
 // valid. One-second ARP retries reset the entry's 10-second idle timer. When
-// OVS tunnel neighbor state shows that OVS learned a tunnel peer address
-// again, the worker requests this refresh. Deleting and adding one owned
-// table-0 rule inside an atomic bundle increments the OVS flow-table version
-// (REV_FLOW_TABLE). OVS then re-translates table-0 datapath entries and
-// clears the stuck drop entry.
+// WAN health status changes or the netlink neighbor watcher reports a changed
+// tunnel endpoint or gateway hardware address, the worker requests this
+// refresh. Deleting and adding one owned table-0 rule inside an atomic bundle
+// increments the OVS flow-table version (REV_FLOW_TABLE). OVS then
+// re-translates table-0 datapath entries and clears the stuck drop entry.
 func table0RefreshFlows(flows []*openflow15.FlowMod) []*openflow15.FlowMod {
 	for _, flow := range flows {
 		if flow.TableId != 0 || flow.Cookie&mwanFlowMask != mwanFlowCookie {

@@ -123,7 +123,7 @@ func TestReconcileRepairsExternallyDeletedChains(t *testing.T) {
 	if err := selected.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
 		t.Fatal(err)
 	}
-	events, closeMonitor, err := subscribeNFTEvents(ctx, log)
+	events, closeMonitor, err := controller.SubscribeNFTEvents(ctx, log, moduleName)
 	if err != nil {
 		t.Fatal(err)
 	}

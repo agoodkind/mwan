@@ -82,8 +82,8 @@ type ModuleChange struct {
 }
 
 // Notifier is the notification half of the datastore handle: sending
-// the daemon's own notifications and, for the selftest, receiving them
-// the way the stack's servers do.
+// the daemon's own notifications and receiving them the way the stack's
+// servers do.
 type Notifier interface {
 	// SendNotification sends one notification instance: path names the
 	// notification ("/goodkind-mwan-steering:tier-change") and each item's
@@ -92,8 +92,7 @@ type Notifier interface {
 	// subscriber, so a slow or absent subscriber costs the caller nothing.
 	SendNotification(ctx context.Context, path string, items []Item) error
 	// SubscribeNotifications delivers every notification sent under module
-	// to fn until Close. The selftest uses it to prove a sent notification
-	// reaches a second connection the way the stack's servers receive one.
+	// to fn until Close.
 	SubscribeNotifications(ctx context.Context, module string, fn NotificationFunc) error
 }
 

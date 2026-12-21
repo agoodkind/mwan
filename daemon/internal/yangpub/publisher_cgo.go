@@ -235,7 +235,7 @@ var (
 //
 // Example:
 //
-//	When SYSREPO_REPOSITORY_PATH points to a temporary selftest directory,
+//	When SYSREPO_REPOSITORY_PATH points to a temporary test directory,
 //	RepositoryPath returns that path for the process lifetime.
 func RepositoryPath() string {
 	return C.GoString(C.sr_get_repo_path())
@@ -692,7 +692,7 @@ func (p *Client) SendNotification(ctx context.Context, path string, items []Item
 //
 // Example:
 //
-//	Subscribing during wanconfig-selftest verifies that a notification sent
+//	Subscribing during a datastore test verifies that a notification sent
 //	under goodkind-mwan-steering arrives in JSON form.
 func (p *Client) SubscribeNotifications(
 	ctx context.Context,
@@ -1010,8 +1010,8 @@ func (p *Client) ExportJSON(
 //
 // Example:
 //
-//	Reading hash-mode during wanconfig-selftest saves the previous leaf
-//	value before writing and restoring a temporary test value.
+//	Reading hash-mode before a write saves the previous leaf
+//	value so callers can restore it afterward.
 func (p *Client) GetItem(
 	ctx context.Context,
 	datastore Datastore,
@@ -1065,8 +1065,8 @@ func (p *Client) GetItem(
 //
 // Example:
 //
-//	Deleting a temporary selftest leaf restores the running datastore after
-//	the selftest finishes when that leaf did not exist beforehand.
+//	Deleting a temporary leaf restores the running datastore after
+//	a test finishes when that leaf did not exist beforehand.
 func (p *Client) DeleteItem(ctx context.Context, datastore Datastore, path string) error {
 	if err := ctx.Err(); err != nil {
 		p.log.ErrorContext(ctx, "delete aborted before start", "err", err)
