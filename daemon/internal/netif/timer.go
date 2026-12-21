@@ -1,25 +1,19 @@
 package netif
 
-// DHCPv4 lease timers and request deadlines use a clock seam on DHCPClient so
-// production runs follow wall time while protocol tests drive T1, T2, and
-// expiry transitions with a fake clock.
+// DHCPv4 client configuration normalization and timer helpers back
+// StartDHCPClient using standard library timers and context deadlines.
 //
-//	fake := clock.NewFake(time.Now().UTC())
-//	client := netif.StartDHCPClientWithClock(ctx, log, cfg, fake)
-//	fake.Advance(30 * time.Minute)
-//	lease := <-client.Events
-//	_ = lease.State
+// Example:
+//
+//	StartDHCPClient fills zero retry, discovery, request, renewal, and
+//	restart window durations with package defaults before starting the
+//	state machine goroutine.
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
 	"net"
 	"slices"
-	"sync"
 	"time"
-
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const (
@@ -29,57 +23,6 @@ const (
 	defaultDHCPRequestTimeout  = 10 * time.Second
 	defaultDHCPRenewTimeout    = 10 * time.Second
 )
-
-// StartDHCPClientWithClock starts a DHCPClient using clk for lease timestamps,
-// renewal timers, and request deadlines.
-//
-// Production callers use StartDHCPClient with wall time, while protocol tests
-// pass a Fake clock to drive T1, T2, and lease expiry without sleeping.
-//
-//	fake := clock.NewFake(time.Now().UTC())
-//	client := netif.StartDHCPClientWithClock(ctx, log, cfg, fake)
-//	fake.Advance(30 * time.Minute)
-//	lease := <-client.Events
-//	_ = lease.State
-func StartDHCPClientWithClock(
-	ctx context.Context,
-	log *slog.Logger,
-	cfg DHCPConfig,
-	clk internalclock.Clock,
-) *DHCPClient {
-	cfg = normalizeDHCPConfig(cfg)
-
-	client := &DHCPClient{
-		cfg:           cfg,
-		log:           log.With("component", "dhcp", "iface", cfg.Iface),
-		clock:         clk,
-		mu:            sync.Mutex{},
-		last:          leaseState(LeaseInit, time.Time{}, nil),
-		origin:        leaseState(LeaseInit, time.Time{}, nil),
-		epoch:         0,
-		expiryPending: false,
-		linkDownSeen:  false,
-		linkChanged:   make(chan struct{}, 1),
-		lookupLink:    net.InterfaceByName,
-		openClient:    dhcpPacketClient(cfg.Iface),
-		Events:        make(chan LeaseInfo, 1),
-	}
-
-	go func() {
-		defer func() {
-			recovered := recover()
-			if recovered == nil {
-				return
-			}
-
-			client.log.ErrorContext(ctx, "dhcp: run panicked", "err", fmt.Sprint(recovered))
-		}()
-
-		client.run(ctx)
-	}()
-
-	return client
-}
 
 func normalizeDHCPConfig(cfg DHCPConfig) DHCPConfig {
 	if cfg.InitialBackoff == 0 {
@@ -136,12 +79,8 @@ func normalizeDHCPConfig(cfg DHCPConfig) DHCPConfig {
 	return cfg
 }
 
-func (c *DHCPClient) newTimer(delay time.Duration) *internalclock.Timer {
-	if timerClock, ok := c.clock.(internalclock.TimerClock); ok {
-		return timerClock.NewTimer(delay)
-	}
-
-	return internalclock.NewWallTimer(delay)
+func (*DHCPClient) newTimer(delay time.Duration) *time.Timer {
+	return time.NewTimer(delay)
 }
 
 func (c *DHCPClient) sleepOrCancel(ctx context.Context, delay time.Duration) {
@@ -150,13 +89,13 @@ func (c *DHCPClient) sleepOrCancel(ctx context.Context, delay time.Duration) {
 
 	select {
 	case <-ctx.Done():
-	case <-timer.C():
+	case <-timer.C:
 	}
 }
 
-func (c *DHCPClient) withDeadline(
+func (*DHCPClient) withDeadline(
 	parent context.Context,
 	deadline time.Time,
 ) (context.Context, context.CancelFunc) {
-	return internalclock.WithDeadline(parent, c.clock, deadline)
+	return context.WithDeadline(parent, deadline)
 }

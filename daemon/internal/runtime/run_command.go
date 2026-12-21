@@ -14,7 +14,6 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -23,15 +22,13 @@ const configFlagDescription = "Read TOML from this path. The default is " +
 
 var errUnknownDaemonRole = errors.New("unknown daemon role")
 
-// RunOptions holds the command-line flags and optional test hooks for
-// RunDaemon.
+// RunOptions holds the command-line flags for RunDaemon.
 type RunOptions struct {
-	Role          string
-	NetworkPath   string
-	SchemaDir     string
-	Debug         bool
-	DryRun        bool
-	DHCPv4Starter addresses.DHCPv4Starter
+	Role        string
+	NetworkPath string
+	SchemaDir   string
+	Debug       bool
+	DryRun      bool
 }
 
 type firstPath struct {

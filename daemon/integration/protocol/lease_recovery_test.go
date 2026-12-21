@@ -220,7 +220,6 @@ func startDHCPOwnedRuntime(t *testing.T, gateway netns.NsHandle) *dhcpOwnedRunti
 		t.Fatal(err)
 	}
 	reconnect := &dhcpReconnectRuntime{}
-	reconnect.captureLeaseRequests(t, dhcpOwnedUpstream)
 	server, err := server4.NewServer(
 		dhcpOwnedUpstream,
 		&net.UDPAddr{IP: net.IPv4zero, Port: 67},

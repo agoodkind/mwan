@@ -38,7 +38,6 @@ func newDocumentReloader(
 	role string,
 	flags RunOptions,
 	activeDataplane dataplane.Dataplane,
-	startDHCPv4 addresses.DHCPv4Starter,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
 ) func(context.Context, publishReload) error {
@@ -58,7 +57,7 @@ func newDocumentReloader(
 		}
 
 		loaded := store.Current()
-		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, startDHCPv4)
+		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role)
 		if err != nil {
 			store.Restore(previous)
 
@@ -116,7 +115,6 @@ func buildModuleSettings(
 	loaded *networkjson.Config,
 	store *networkload.Store,
 	role string,
-	startDHCPv4 addresses.DHCPv4Starter,
 ) (config.Config, controller.Config, error) {
 	if loaded != nil {
 		loaded.Apply(&cfg)
@@ -136,11 +134,6 @@ func buildModuleSettings(
 
 			return *current.OVS, nil
 		})
-	}
-
-	if settings, found := dcfg.ModuleConfigs["addresses"].(addresses.Config); found {
-		settings.StartDHCPv4 = startDHCPv4
-		dcfg.ModuleConfigs["addresses"] = settings
 	}
 
 	return cfg, dcfg, nil

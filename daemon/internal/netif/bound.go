@@ -241,7 +241,7 @@ func (c *DHCPClient) waitForRenewal(ctx context.Context, wait time.Duration) ren
 			if linkWasDown && c.linkReady() {
 				return renewalWakeReconnected
 			}
-		case <-timer.C():
+		case <-timer.C:
 			if linkWasDown {
 				c.LinkDown()
 			}
