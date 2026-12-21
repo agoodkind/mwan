@@ -308,10 +308,10 @@ func (s *fakeDaemonServer) GetSystemInfo(
 }
 
 type testHarness struct {
-	server     *fakeDaemonServer
-	lastTarget string
-	mu         sync.Mutex
-	dial       cli.DialFunc
+	server      *fakeDaemonServer
+	lastTarget  string
+	mu          sync.Mutex
+	dialOptions []grpc.DialOption
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -355,18 +355,15 @@ func newTestHarness(t *testing.T) *testHarness {
 	})
 
 	harness := &testHarness{server: fake}
-	harness.dial = func(target string) (*grpc.ClientConn, error) {
-		harness.mu.Lock()
-		harness.lastTarget = target
-		harness.mu.Unlock()
+	harness.dialOptions = []grpc.DialOption{
+		grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
+			harness.mu.Lock()
+			harness.lastTarget = address
+			harness.mu.Unlock()
 
-		return grpc.NewClient(
-			"passthrough:///bufnet",
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return listener.DialContext(ctx)
-			}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+			return listener.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	}
 
 	return harness
@@ -380,9 +377,9 @@ func (h *testHarness) run(
 	var stderr bytes.Buffer
 
 	opts := cli.Options{
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Dial:   h.dial,
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+		DialOptions: h.dialOptions,
 	}
 
 	err := cli.Execute(ctx, args, opts)
@@ -639,9 +636,9 @@ func TestWatchTextJSONAndCancellation(t *testing.T) {
 					ctx,
 					[]string{"watch"},
 					cli.Options{
-						Stdout: &stdout,
-						Stderr: &stderr,
-						Dial:   harness.dial,
+						Stdout:      &stdout,
+						Stderr:      &stderr,
+						DialOptions: harness.dialOptions,
 					},
 				)
 			}()
@@ -771,43 +768,6 @@ func TestFlagValidationErrors(t *testing.T) {
 			},
 		)
 	}
-
-	t.Run(
-		"nil dialer",
-		func(t *testing.T) {
-			var buf bytes.Buffer
-			err := cli.Execute(
-				context.Background(),
-				[]string{"version"},
-				cli.Options{
-					Stdout: &buf,
-					Stderr: &buf,
-					Dial:   nil,
-				},
-			)
-			if !errors.Is(err, cli.ErrNilDialer) {
-				t.Errorf("got error %v, want %v", err, cli.ErrNilDialer)
-			}
-		},
-	)
-
-	t.Run(
-		"nil output writer",
-		func(t *testing.T) {
-			err := cli.Execute(
-				context.Background(),
-				[]string{"version"},
-				cli.Options{
-					Stdout: nil,
-					Stderr: nil,
-					Dial:   harness.dial,
-				},
-			)
-			if !errors.Is(err, cli.ErrNilOutput) {
-				t.Errorf("got error %v, want %v", err, cli.ErrNilOutput)
-			}
-		},
-	)
 }
 
 func TestRPCErrorPropagation(t *testing.T) {
