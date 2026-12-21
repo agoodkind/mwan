@@ -20,6 +20,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -267,16 +268,9 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	}
 
 	if m.lastAlertKey != "" && m.lastAlertKey != key {
-		m.Env.Alerts.ResolveContext(
+		m.Env.Alerts.Resolve(ctx, "ovs_reconcile", m.lastAlertKey, "OVS configuration recovered")
+		m.Env.Alerts.Resolve(
 			ctx,
-			now,
-			"ovs_reconcile",
-			m.lastAlertKey,
-			"OVS configuration recovered",
-		)
-		m.Env.Alerts.ResolveContext(
-			ctx,
-			now,
 			ovsSlowAlertKind,
 			m.lastAlertKey,
 			"OVS configuration apply completed",
@@ -285,40 +279,38 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 
 	m.lastAlertKey = key
 	if m.slowWait {
-		m.Env.Alerts.NotifyContext(
+		m.Env.Alerts.Notify(
 			ctx,
-			now,
-			slog.LevelWarn,
-			ovsSlowAlertKind,
-			key,
-			"OVS configuration apply exceeded startup timeout",
-			slog.Duration("timeout", m.slowWaitTimeout),
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    ovsSlowAlertKind,
+				Key:     key,
+				Message: "OVS configuration apply exceeded startup timeout",
+				Fields:  []slog.Attr{slog.Duration("timeout", m.slowWaitTimeout)},
+			},
 		)
 	} else {
-		m.Env.Alerts.ResolveContext(
-			ctx,
-			now,
-			ovsSlowAlertKind,
-			key,
-			"OVS configuration apply completed",
-		)
+		m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
 	}
 
 	if m.lastError != nil {
-		m.Env.Alerts.NotifyContext(
+		m.Env.Alerts.Notify(
 			ctx,
-			now,
-			slog.LevelError,
-			"ovs_reconcile",
-			key,
-			"OVS configuration failed",
-			slog.Any("err", m.lastError),
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelError,
+				Kind:    "ovs_reconcile",
+				Key:     key,
+				Message: "OVS configuration failed",
+				Fields:  []slog.Attr{slog.Any("err", m.lastError)},
+			},
 		)
 
 		return
 	}
 
-	m.Env.Alerts.ResolveContext(ctx, now, "ovs_reconcile", key, "OVS configuration recovered")
+	m.Env.Alerts.Resolve(ctx, "ovs_reconcile", key, "OVS configuration recovered")
 }
 
 func isNonBlockingAppliedError(err error) bool {

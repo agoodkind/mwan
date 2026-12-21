@@ -1231,7 +1231,7 @@ func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
 		&controller.Env{
 			Sysctl: nil,
 			Log:    log,
-			Alerts: controller.WrapNotifier(notifier),
+			Alerts: notifier,
 		},
 		"module",
 		moduleName,
@@ -1269,7 +1269,7 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 		clock:      fixedClock{now: time.Date(2026, time.July, 24, 0, 0, 0, 0, time.UTC)},
 	}
 	module.InitBase(
-		&controller.Env{Log: log, Alerts: controller.WrapNotifier(notifier)},
+		&controller.Env{Log: log, Alerts: notifier},
 		"module",
 		moduleName,
 	)
@@ -1323,7 +1323,7 @@ func TestEmitTransitionRequestsReconcile(t *testing.T) {
 	module.InitBase(
 		&controller.Env{
 			Log:    log,
-			Alerts: controller.WrapNotifier(&recordingNotifier{}),
+			Alerts: &recordingNotifier{},
 			RequestReconcile: func(reason string) {
 				reconcileReasons = append(reconcileReasons, reason)
 			},

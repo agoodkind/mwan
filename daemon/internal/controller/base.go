@@ -107,6 +107,6 @@ func (b *BaseModule) OnKernelEvent(
 // Example:
 //
 //	Input:  periodic tick delivered to a module without alert rules
-//	Output: returns immediately without calling AlertManager
+//	Output: returns immediately without calling notify.Notifier
 func (b *BaseModule) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {
 }

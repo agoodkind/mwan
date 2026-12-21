@@ -19,6 +19,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 	"goodkind.io/mwan/daemon/internal/pd"
 )
@@ -395,9 +396,8 @@ func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 			// guard keeps a provider that never alarmed from emitting a
 			// spurious recovery.
 			if m.Env.Alerts.Active(alertKindPDMissing, wan.Iface) {
-				m.Env.Alerts.ResolveContext(
+				m.Env.Alerts.Resolve(
 					ctx,
-					now,
 					alertKindPDMissing,
 					wan.Iface,
 					"npt: delegation no longer expected",
@@ -409,22 +409,23 @@ func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 		}
 
 		if missing[wan.Iface] {
-			m.Env.Alerts.NotifyContext(
+			m.Env.Alerts.Notify(
 				ctx,
-				now,
-				slog.LevelWarn,
-				alertKindPDMissing,
-				wan.Iface,
-				"npt: no delegated prefix for WAN",
-				fields...,
+				notify.Event{
+					Now:     now,
+					Level:   slog.LevelWarn,
+					Kind:    alertKindPDMissing,
+					Key:     wan.Iface,
+					Message: "npt: no delegated prefix for WAN",
+					Fields:  fields,
+				},
 			)
 
 			continue
 		}
 
-		m.Env.Alerts.ResolveContext(
+		m.Env.Alerts.Resolve(
 			ctx,
-			now,
 			alertKindPDMissing,
 			wan.Iface,
 			"npt: delegated prefix restored",

@@ -240,8 +240,6 @@ func (m *Module) resolveRemovedWANAlerts(
 		return
 	}
 
-	now := m.clock.Now()
-
 	for _, prevWAN := range previous {
 		key := prevWAN.Key()
 		if active[key] {
@@ -249,9 +247,8 @@ func (m *Module) resolveRemovedWANAlerts(
 		}
 
 		if m.Env.Alerts.Active(alertKindWANUnhealthy, key) {
-			m.Env.Alerts.ResolveContext(
+			m.Env.Alerts.Resolve(
 				ctx,
-				now,
 				alertKindWANUnhealthy,
 				key,
 				"health: WAN removed from configuration",

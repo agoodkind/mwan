@@ -75,11 +75,10 @@ func newManager(log *slog.Logger, cfg Config, sink Sink) (*Manager, error) {
 const fixedAlertAttrCount = 3
 
 // Notify records or repeats an alert for (event.Kind, event.Key) when a
-// controller, health probe, or BGP session observes a fault or recovery.
+// controller, health probe, or BGP session observes a fault.
 //
-// When event.IsRecovery is true, Notify delegates to recovery handling.
-// Otherwise it emits on first transition into the active state or once the
-// per-kind repeat interval elapses, using event.Now or the injected clock.
+// It emits on first transition into the active state or once the per-kind
+// repeat interval elapses, using event.Now or the injected clock.
 //
 // Example:
 //
@@ -87,17 +86,6 @@ const fixedAlertAttrCount = 3
 //	Output: alert marked active, logged via slog, and dispatched to email.
 func (m *Manager) Notify(ctx context.Context, event Event) {
 	if m == nil || m.log == nil {
-		return
-	}
-
-	if event.IsRecovery {
-		now := event.Now
-		if now.IsZero() {
-			now = m.clock.Now()
-		}
-
-		m.resolveAt(ctx, now, event.Kind, event.Key, event.Message, event.Fields...)
-
 		return
 	}
 

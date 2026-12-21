@@ -23,6 +23,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -270,14 +271,16 @@ func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time
 	)
 
 	if m.Env != nil && m.Env.Alerts != nil {
-		m.Env.Alerts.NotifyContext(
+		m.Env.Alerts.Notify(
 			ctx,
-			m.clock.Now(),
-			slog.LevelWarn,
-			ovsSlowAlertKind,
-			key,
-			"OVS configuration apply exceeded startup timeout",
-			slog.Duration("timeout", timeout),
+			notify.Event{
+				Now:     m.clock.Now(),
+				Level:   slog.LevelWarn,
+				Kind:    ovsSlowAlertKind,
+				Key:     key,
+				Message: "OVS configuration apply exceeded startup timeout",
+				Fields:  []slog.Attr{slog.Duration("timeout", timeout)},
+			},
 		)
 	}
 }

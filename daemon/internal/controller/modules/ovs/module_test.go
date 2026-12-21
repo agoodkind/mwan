@@ -886,7 +886,7 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 		"wan-a": {Verdict: wanstate.HealthHealthy},
 	})
 	env := testOVSEnv(fixture.logger, fixture.store, 10*time.Second)
-	env.Alerts = controller.WrapNotifier(fixture.recorder)
+	env.Alerts = fixture.recorder
 	env.RequestReconcile = func(reason string) { sendRequestReason(fixture.requests, reason) }
 	if err := mod.Init(t.Context(), env); err != nil {
 		t.Fatal(err)

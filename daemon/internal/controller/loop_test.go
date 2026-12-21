@@ -184,7 +184,12 @@ func testReloadMonitorEvents(
 		},
 	}
 	env := &Env{
-		Alerts:          NewAlertManager(logger, AlertConfig{}),
+		Alerts: notify.FromConfig(
+			notify.EmailConfig{},
+			notify.Config{},
+			logger,
+			"mwan-daemon",
+		),
 		monitorDispatch: make(chan func(), 2),
 	}
 	daemon := &Controller{
@@ -418,7 +423,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	moduleName := current.ModuleConfigName()
 	module := &fakeModule{name: moduleName}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	alerts := NewAlertManager(logger, AlertConfig{})
+	alerts := notify.FromConfig(notify.EmailConfig{}, notify.Config{}, logger, "mwan-daemon")
 	daemon := &Controller{
 		cfg:              Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		log:              logger,
@@ -844,27 +849,6 @@ func TestUnknownModuleErrors(t *testing.T) {
 	}
 }
 
-func TestAlertManagerNotifyTransitionAndRepeat(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	am := NewAlertManager(log, AlertConfig{RepeatEvery: 100 * time.Millisecond})
-
-	now := time.Now()
-	if am.Active("kind", "key") {
-		t.Fatal("should not be active before first Notify")
-	}
-
-	am.Notify(now, slog.LevelWarn, "kind", "key", "first")
-	if !am.Active("kind", "key") {
-		t.Fatal("should be active after Notify")
-	}
-
-	// Resolve clears.
-	am.Resolve(now, "kind", "key", "fixed")
-	if am.Active("kind", "key") {
-		t.Fatal("should not be active after Resolve")
-	}
-}
-
 func TestBaseModuleStoresSharedModuleState(t *testing.T) {
 	t.Parallel()
 
@@ -910,25 +894,4 @@ func TestBaseModuleDefaultLifecycleHooksAreNoOps(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		time.Now(),
 	)
-}
-
-// AlertConfig is the test-only entry point for constructing an AlertManager
-// with a repeat cadence.
-type AlertConfig struct {
-	RepeatEvery time.Duration
-}
-
-// NewAlertManager builds an AlertManager wired to notify.FromConfig for
-// package-local tests.
-func NewAlertManager(log *slog.Logger, cfg AlertConfig) *AlertManager {
-	if log == nil {
-		log = slog.Default()
-	}
-
-	notifyCfg := notify.Config{RepeatEvery: 0, PerKind: nil}
-	if cfg.RepeatEvery > 0 {
-		notifyCfg.RepeatEvery = cfg.RepeatEvery
-	}
-
-	return WrapNotifier(notify.FromConfig(notify.EmailConfig{}, notifyCfg, log, "mwan-daemon"))
 }

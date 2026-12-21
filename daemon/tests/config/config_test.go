@@ -213,13 +213,12 @@ func TestNotifyConfigRepeatCadence(t *testing.T) {
 					manager.Notify(
 						context.Background(),
 						notify.Event{
-							Now:        start.Add(offset),
-							Level:      slog.LevelWarn,
-							Kind:       kind,
-							Key:        "peer1",
-							Message:    kind,
-							Fields:     nil,
-							IsRecovery: false,
+							Now:     start.Add(offset),
+							Level:   slog.LevelWarn,
+							Kind:    kind,
+							Key:     "peer1",
+							Message: kind,
+							Fields:  nil,
 						},
 					)
 				}

@@ -215,7 +215,7 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := wanstate.New()
-	alerts := controller.WrapNotifier(&trackingNotifier{})
+	alerts := &trackingNotifier{}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
 		cancel()
@@ -691,7 +691,7 @@ func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := wanstate.New()
 	notifier := &trackingNotifier{}
-	alerts := controller.WrapNotifier(notifier)
+	alerts := notifier
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
 		cancel()

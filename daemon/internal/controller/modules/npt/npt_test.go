@@ -115,7 +115,7 @@ func newTestModule(t *testing.T, cfg Config) (*Module, *recordingNotifier) {
 	m.Env = &controller.Env{
 		Sysctl: nil,
 		Log:    slog.Default(),
-		Alerts: controller.WrapNotifier(notifier),
+		Alerts: notifier,
 	}
 	m.Log = slog.Default()
 
@@ -230,7 +230,7 @@ func TestModuleDisablesWithoutWANs(t *testing.T) {
 	env := &controller.Env{
 		Sysctl: nil,
 		Log:    slog.Default(),
-		Alerts: controller.WrapNotifier(notify.NullNotifier{}),
+		Alerts: notify.NullNotifier{},
 	}
 
 	err = mod.Init(context.Background(), env)
