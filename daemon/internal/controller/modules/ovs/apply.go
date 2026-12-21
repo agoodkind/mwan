@@ -77,6 +77,7 @@ type module struct {
 	) error
 	readTunnelState         func(context.Context, ovsconfig.Config) (tunnelNeighborSnapshot, error)
 	readRevReconfigure      func(context.Context, ovsconfig.Config) (uint64, error)
+	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
 	clock                   clock.Clock
 	lastError               error
@@ -103,6 +104,11 @@ type module struct {
 	rolledBackUntil         time.Time
 	portRetryStop           func()
 	portRetrySeq            uint64
+	startupDeadline         time.Time
+	startupRetryStop        func()
+	startupRetryDeadline    time.Time
+	startupRetrySeq         uint64
+	startupSetupRan         bool
 	lastFailedProbeEpoch    uint64
 	tunnelState             tunnelNeighborSnapshot
 	neighborProbes          map[neighborProbeKey]time.Time
@@ -374,6 +380,8 @@ type refreshPlan struct {
 type applyOutcome struct {
 	err                error
 	slowFired          bool
+	deferred           bool
+	deferUntil         time.Time
 	checkedTunnelState bool
 	nextTunnelState    tunnelNeighborSnapshot
 	advanceFailedEpoch bool
@@ -383,6 +391,8 @@ func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
 	return applyOutcome{
 		err:                err,
 		slowFired:          slowFired,
+		deferred:           false,
+		deferUntil:         time.Time{},
 		checkedTunnelState: p.checkedTunnelState,
 		nextTunnelState:    p.nextTunnelState,
 		advanceFailedEpoch: p.advanceFailedEpoch,
@@ -481,6 +491,22 @@ func failedApplyOutcome(err error, slowFired bool) applyOutcome {
 	return applyOutcome{
 		err:                err,
 		slowFired:          slowFired,
+		deferred:           false,
+		deferUntil:         time.Time{},
+		checkedTunnelState: false,
+		nextTunnelState:    empty,
+		advanceFailedEpoch: false,
+	}
+}
+
+func deferredApplyOutcome(until time.Time) applyOutcome {
+	var empty tunnelNeighborSnapshot
+
+	return applyOutcome{
+		err:                errApplyPending,
+		slowFired:          false,
+		deferred:           true,
+		deferUntil:         until,
 		checkedTunnelState: false,
 		nextTunnelState:    empty,
 		advanceFailedEpoch: false,
@@ -524,6 +550,10 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 	m.Lock()
 	previouslyApplied := m.hasApplied
 	m.Unlock()
+
+	if m.shouldDeferStartupApply(ctx, req, previouslyApplied) {
+		return deferredApplyOutcome(req.startupDeadline)
+	}
 
 	plan := m.evaluateTable0Refresh(ctx, req)
 

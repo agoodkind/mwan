@@ -73,6 +73,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		setup:                   setupMode,
 		readTunnelState:         readOVSTunnelState,
 		readRevReconfigure:      readOVSRevReconfigure,
+		readPreservedSwitch:     readOVSPreservedSwitch,
 		probeNeighbor:           netif.ProbeNeighbor,
 		clock:                   clock.Real{},
 		lastError:               nil,
@@ -99,6 +100,11 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		rolledBackUntil:         time.Time{},
 		portRetryStop:           nil,
 		portRetrySeq:            0,
+		startupDeadline:         time.Time{},
+		startupRetryStop:        nil,
+		startupRetryDeadline:    time.Time{},
+		startupRetrySeq:         0,
+		startupSetupRan:         false,
 		lastFailedProbeEpoch:    0,
 		tunnelState:             emptyTunnelState,
 		neighborProbes:          make(map[neighborProbeKey]time.Time),
@@ -164,6 +170,10 @@ func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	m.load = load
 	m.clearPortBackoffLocked()
 	clear(m.neighborProbes)
+	if !m.hasApplied {
+		m.clearStartupRebindLocked()
+	}
+
 	if m.lastResult != nil && m.lastResult.err != nil {
 		m.lastResult = nil
 	}
@@ -218,6 +228,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 
 	m.Lock()
 	m.clearPortBackoffLocked()
+	m.clearStartupRebindLocked()
 	clear(m.neighborProbes)
 	m.pendingSnapshot = nil
 	m.lastAppliedConfig = nil
@@ -354,6 +365,8 @@ func (m *module) buildReconcileRequest(
 		snapshot:         snapshot,
 		leaseEvaluatedAt: leaseEvaluatedAt,
 		leases:           leases,
+		startupPending:   false,
+		startupDeadline:  time.Time{},
 		failedProbeEpoch: snapshot.FailedProbeEpoch,
 		monitor:          monitor,
 		monitorGen:       0,
@@ -513,6 +526,25 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 
 	if m.rolledBackConfig != nil && !reflect.DeepEqual(*m.rolledBackConfig, settings) {
 		m.clearPortBackoffLocked()
+	}
+
+	if !m.hasApplied && !m.startupSetupRan && settings.OpenFlow != nil {
+		deadline := m.anchorStartupDeadlineLocked(settings, now)
+		evaluatedAt := req.leaseEvaluatedAt
+		if evaluatedAt.IsZero() {
+			evaluatedAt = now
+		}
+
+		pending := hasPendingStartupPlaceholders(
+			settings.OpenFlow,
+			req.snapshot,
+			req.leases,
+			evaluatedAt,
+		)
+		if pending && !deadline.IsZero() && now.Before(deadline) {
+			req.startupPending = true
+			req.startupDeadline = deadline
+		}
 	}
 
 	currentlyApplied := m.hasApplied && monitorReady
