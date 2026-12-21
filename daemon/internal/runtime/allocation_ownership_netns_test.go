@@ -22,7 +22,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
@@ -134,21 +133,17 @@ func runOwnershipOperationalChild(t *testing.T) {
 	}
 	defer logFile.Close()
 	log := slog.New(slog.NewJSONHandler(logFile, nil))
-	gateway := checks.SelftestGateway()
+	gateway := testGatewayFixture()
 	gateway.Connections[2].ID = "stable-example"
 	gateway.Connections[2].Link = &interfaceintent.Link{
 		Kind:  interfaceintent.KindPhysical,
 		Match: interfaceintent.Match{HardwareAddress: hardwareAddress},
 	}
-	modelsDir := selftestModelsDir(t)
 	withPrivateRepositoryForTest(
 		t,
 		ctx,
 		log,
-		checks.SelftestOptions{
-			Repository: filepath.Join(t.TempDir(), "repository"),
-			ModelsDir:  modelsDir,
-		},
+		filepath.Join(t.TempDir(), "repository"),
 		func(reader yangpub.Publisher) {
 			provider, err := yangpub.New(log)
 			if err != nil {

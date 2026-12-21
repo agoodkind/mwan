@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
@@ -106,18 +105,16 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 	documents = append(documents, intentRoundtrip)
 	documents = append(documents, sharedLabel)
 	schemaDir := networkSchemaDirForTest(t)
-	flags := checks.SelftestOptions{
-		Repository: filepath.Join(t.TempDir(), "repository"),
-		ModelsDir:  selftestModelsDir(t),
-	}
+	repository := filepath.Join(t.TempDir(), "repository")
 	log := slog.Default()
-	ctx, cancel := context.WithTimeout(context.Background(), checks.SelftestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), privateRepositoryTimeout)
 	defer cancel()
 
-	if err := checks.WithPrivateRepository(
+	withPrivateRepositoryForTest(
+		t,
 		ctx,
 		log,
-		flags,
+		repository,
 		func(reader yangpub.Publisher) {
 			daemon, err := yangpub.New(log)
 			if err != nil {
@@ -190,7 +187,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 				t.Fatalf("shared-label NAT identities are missing: %s", exportedNAT)
 			}
 
-			gateway := checks.SelftestGateway()
+			gateway := testGatewayFixture()
 			readIDs := func() map[string]uint32 {
 				t.Helper()
 				if err := wanconfig.Publish(
@@ -284,7 +281,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 						}
 					}
 
-					store := checks.SelftestStore()
+					store := testStoreFixture()
 					store.SetTranslation(map[string]wanstate.MemberTranslation{
 						"example": {
 							V4: wanstate.FamilyTranslation{
@@ -383,9 +380,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 				},
 			)
 		},
-	); err != nil {
-		t.Fatalf("open private repository: %v", err)
-	}
+	)
 }
 
 func addressMappingLeaves(pairs []leafPair) []leafPair {
@@ -398,41 +393,6 @@ func addressMappingLeaves(pairs []leafPair) []leafPair {
 	}
 
 	return mappings
-}
-
-func TestWanconfigSelftest_PrivateRepository(t *testing.T) {
-	modelsDir := selftestModelsDir(t)
-
-	root := t.TempDir()
-	repository := filepath.Join(root, "etc", "sysrepo")
-	command := exec.CommandContext(
-		t.Context(),
-		BuildTestBinary(t),
-		"wanconfig-selftest",
-		"--repository",
-		repository,
-		"--models-dir",
-		modelsDir,
-	)
-	command.Env = append(
-		os.Environ(),
-		"SYSREPO_REPOSITORY_PATH=/prior/repository",
-		"SYSREPO_SHM_PREFIX=priorprefix",
-	)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("private selftest failed: %v: %s", err, output)
-	}
-
-	leftovers, err := filepath.Glob(
-		filepath.Join(checks.SysrepoSHMDir, fmt.Sprintf("mwanselftest%d*", command.Process.Pid)),
-	)
-	if err != nil {
-		t.Fatalf("list shared memory: %v", err)
-	}
-
-	if len(leftovers) != 0 {
-		t.Fatalf("private selftest left shared memory segments: %v", leftovers)
-	}
 }
 
 const minNetworkDocument = "../../yang/instances/network-min.json"

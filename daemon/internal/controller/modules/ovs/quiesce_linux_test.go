@@ -644,7 +644,6 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 
 	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	mod.clock = clk
-	mod.retryAfter = func(time.Duration) (<-chan time.Time, func()) { return nil, nil }
 	recorder := new(ovsAlertRecorder)
 	requests := make(chan string, 16)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

@@ -1,9 +1,7 @@
-// Package checks implements host-local validation and self-test subcommands
-// for mwan-daemon.
+// Package checks implements host-local validation subcommands for mwan-daemon.
 package checks
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,9 +11,6 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
-	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -28,12 +23,6 @@ const (
 
 	configFlagDescription = "Read TOML from this path. The default is " +
 		"MWAN_CONFIG or /etc/mwan/config.toml. The first --config value takes precedence."
-
-	selftestLong = "Check the WANCONFIG datastore and notifications. " +
-		"The command uses the active sysrepo repository by default. " +
-		"Provide both --repository and --models-dir to use a private repository. " +
-		"The repository directory must be empty or must not exist. " +
-		"The models directory must contain the required WANCONFIG YANG models."
 )
 
 // ExitCodeError carries a requested nonzero process exit status through Cobra.
@@ -70,53 +59,22 @@ func Result(code int) error {
 }
 
 var (
-	errEmptyArgument               = errors.New("must not be empty")
-	errEmptyConnectionID           = errors.New("connection ID is empty")
-	errInvalidPreviousOwner        = errors.New("previous owner must be networkd or mwan")
-	errRepositoryAndModelsTogether = errors.New(
-		"--repository and --models-dir must be supplied together",
-	)
+	errEmptyArgument        = errors.New("must not be empty")
+	errEmptyConnectionID    = errors.New("connection ID is empty")
+	errInvalidPreviousOwner = errors.New("previous owner must be networkd or mwan")
 )
 
-// SelftestOptions supplies optional private repository paths for
-// wanconfig-selftest.
-type SelftestOptions struct {
-	Repository string
-	ModelsDir  string
-}
-
-// SelftestSurface injects runtime datastore publication and live provider
-// wiring into wanconfig-selftest without introducing a package cycle.
-type SelftestSurface struct {
-	PublishedModules           []string
-	NewReplacer                func(pub yangpub.Publisher) wanconfig.Publisher
-	RegisterLiveStateProviders func(
-		ctx context.Context,
-		log *slog.Logger,
-		pub yangpub.Publisher,
-		store *wanstate.Store,
-		gateway wanconfig.Gateway,
-		rejections []networkjson.Rejection,
-	) error
-	StartNotifications func(
-		ctx context.Context,
-		log *slog.Logger,
-		pub yangpub.Publisher,
-		store *wanstate.Store,
-		gateway wanconfig.Gateway,
-	) func()
-}
-
-// Commands constructs top-level validation and self-test subcommands.
+// Commands constructs top-level host validation subcommands.
 //
-// Each returned cobra.Command wires flag parsing and RunE handlers to
-// surface so mwan-daemon can register all check commands under its root.
+// Each returned cobra.Command wires flag parsing and RunE handlers so
+// mwan-daemon can register all check commands under its root.
 //
 // Example:
 //
-//	Building the CLI root calls Commands with the live datastore publisher
-//	factory to attach check-network, check-firewall, and wanconfig-selftest.
-func Commands(surface SelftestSurface) []*cobra.Command {
+//	Building the CLI root calls Commands to attach check-network,
+//	check-firewall, inspect-firewall, check-owned-addresses, check-networkd,
+//	and check-release.
+func Commands() []*cobra.Command {
 	return []*cobra.Command{
 		newCheckNetworkCommand(),
 		newCheckFirewallCommand(),
@@ -124,7 +82,6 @@ func Commands(surface SelftestSurface) []*cobra.Command {
 		newCheckOwnedCommand(),
 		newCheckNetworkdCommand(),
 		newCheckReleaseCommand(),
-		newSelftestCommand(surface),
 	}
 }
 
@@ -311,41 +268,6 @@ func newInspectFirewallCommand() *cobra.Command {
 				current.ErrOrStderr(),
 			),
 		)
-	}
-
-	return command
-}
-
-func newSelftestCommand(surface SelftestSurface) *cobra.Command {
-	command := newLeaf(
-		"wanconfig-selftest",
-		"Exercise the WANCONFIG datastore and notifications.",
-		"  mwan-daemon wanconfig-selftest --repository /tmp/mwan-selftest --models-dir /usr/local/share/wanconfig/yang",
-		cobra.NoArgs,
-	)
-	command.Long = selftestLong
-	var options SelftestOptions
-	command.Flags().StringVar(
-		&options.Repository,
-		"repository",
-		"",
-		"Create a private sysrepo repository in this empty or missing directory.",
-	)
-	command.Flags().StringVar(
-		&options.ModelsDir,
-		"models-dir",
-		"",
-		"Install YANG models from this directory in the private repository.",
-	)
-	command.PreRunE = func(_ *cobra.Command, _ []string) error {
-		if (options.Repository == "") != (options.ModelsDir == "") {
-			return errRepositoryAndModelsTogether
-		}
-
-		return nil
-	}
-	command.RunE = func(current *cobra.Command, _ []string) error {
-		return Result(runWanconfigSelftestOptions(surface, options, current.ErrOrStderr()))
 	}
 
 	return command

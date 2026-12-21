@@ -2,7 +2,7 @@ package ovs
 
 // Startup lease-rebind deferral tests verify cold start immediate apply,
 // preserved-switch deferral across DHCPv4, DHCPv6-PD, and next-hop MAC
-// rebinding, fake-clock deadline expiry, and immediate apply on terminal
+// rebinding, synctest deadline expiry, and immediate apply on terminal
 // acquisition, switch rule loss, port edits, and unhealthy-gated rules.
 //
 // Example:
@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -43,7 +44,6 @@ const (
 	startupTestRetryMax      = 300000
 	startupTestUpdateMillis  = 2500
 	startupTestReconnect     = 1000
-	startupTestEpoch         = 4000
 	startupTestMetricV4      = 2048
 	startupTestMetricV6      = 1024
 	startupTestDynamicPrio   = 200
@@ -67,7 +67,6 @@ const (
 
 type startupRebindHarness struct {
 	mod             *module
-	clk             *clock.Fake
 	store           *wanstate.Store
 	logger          *slog.Logger
 	requests        chan string
@@ -78,7 +77,6 @@ type startupRebindHarness struct {
 	settings    ovsconfig.Config
 	preserved   bool
 	livePortMTU int
-	retryDelays []time.Duration
 	setupCount  int
 }
 
@@ -89,7 +87,6 @@ func newStartupRebindHarness(
 ) *startupRebindHarness {
 	t.Helper()
 
-	clk := clock.NewFake(time.Unix(startupTestEpoch, 0))
 	store := wanstate.New()
 	store.SetConnections([]interfaceintent.Connection{
 		{ID: startupTestConnID, Name: startupTestIface, Owner: interfaceintent.OwnerMWAN},
@@ -97,7 +94,6 @@ func newStartupRebindHarness(
 
 	harness := &startupRebindHarness{
 		mod:             nil,
-		clk:             clk,
 		store:           store,
 		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		requests:        make(chan string, startupTestReqBuf),
@@ -106,7 +102,6 @@ func newStartupRebindHarness(
 		settings:        cloneOVSConfig(settings),
 		preserved:       preserved,
 		livePortMTU:     startupTestMTU,
-		retryDelays:     nil,
 		setupCount:      0,
 	}
 
@@ -130,17 +125,8 @@ func newStartupRebindHarness(
 func (h *startupRebindHarness) wireModule(t *testing.T, mod *module) {
 	t.Helper()
 
-	mod.clock = h.clk
+	mod.clock = clock.Real{}
 	mod.probeNeighbor = func(context.Context, string, int, netip.Addr) error { return nil }
-	mod.retryAfter = func(delay time.Duration) (<-chan time.Time, func()) {
-		h.mu.Lock()
-		h.retryDelays = append(h.retryDelays, delay)
-		h.mu.Unlock()
-
-		timer := h.clk.NewTimer(delay)
-
-		return timer.C(), func() { timer.Stop() }
-	}
 	mod.readPreservedSwitch = func(_ context.Context, cfg ovsconfig.Config) (bool, error) {
 		h.mu.Lock()
 		keep := h.preserved && startupPortsMatchMTU(cfg.Ports, h.livePortMTU)
@@ -176,14 +162,16 @@ func (h *startupRebindHarness) wireModule(t *testing.T, mod *module) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() {
-		shutdownCtx := context.WithoutCancel(t.Context())
-		if shutdownErr := mod.Shutdown(shutdownCtx, h.logger); shutdownErr != nil {
-			t.Errorf("shutdown OVS module: %v", shutdownErr)
-		}
-	})
-
 	h.mod = mod
+}
+
+func (h *startupRebindHarness) close(t *testing.T) {
+	t.Helper()
+
+	shutdownCtx := context.WithoutCancel(t.Context())
+	if shutdownErr := h.mod.Shutdown(shutdownCtx, h.logger); shutdownErr != nil {
+		t.Errorf("shutdown OVS module: %v", shutdownErr)
+	}
 }
 
 func startupPortsMatchMTU(ports []ovsconfig.Port, wantMTU int) bool {
@@ -272,11 +260,11 @@ func (h *startupRebindHarness) setConfig(cfg ovsconfig.Config) {
 	h.mu.Unlock()
 }
 
-func (h *startupRebindHarness) retryDelayCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *startupRebindHarness) retryTimerArmed() bool {
+	h.mod.Lock()
+	defer h.mod.Unlock()
 
-	return len(h.retryDelays)
+	return h.mod.startupRetryStop != nil
 }
 
 func (h *startupRebindHarness) setupCalls() int {
@@ -301,7 +289,7 @@ func (h *startupRebindHarness) recordObservedSnapshot(
 		ConnectionID: startupTestConnID,
 		ActualIface:  startupTestIface,
 		IfIndex:      startupTestIfIndex,
-		ObservedAt:   h.clk.Now(),
+		ObservedAt:   time.Now(),
 		Snapshot: &netif.Snapshot{
 			ConnectionID: startupTestConnID,
 			Iface:        startupTestIface,
@@ -310,7 +298,7 @@ func (h *startupRebindHarness) recordObservedSnapshot(
 			LinkUp:       true,
 			Routes:       routes,
 			Neighbors:    neighbors,
-			ObservedAt:   h.clk.Now(),
+			ObservedAt:   time.Now(),
 		},
 	})
 }
@@ -362,12 +350,16 @@ func (h *startupRebindHarness) triggerDeferral(t *testing.T) time.Time {
 
 	waitForRequestReason(t, h.requests, "OpenFlow monitor connected", "monitor connect")
 
-	deadline, waitErr := h.clk.WaitForTimer(t.Context())
-	if waitErr != nil {
-		t.Fatalf("WaitForTimer failed: %v", waitErr)
-	}
-
 	receiveChannel(t, h.preservedChecks, "initial preservation check")
+	synctest.Wait()
+
+	h.mod.Lock()
+	deadline := h.mod.startupRetryDeadline
+	armed := h.mod.startupRetryStop != nil
+	h.mod.Unlock()
+	if !armed || deadline.IsZero() {
+		t.Fatalf("startup retry timer armed=%v deadline=%v, want armed=true", armed, deadline)
+	}
 
 	if h.setupCalls() != 0 {
 		t.Fatalf("setup ran %d times while preserved switch rules deferred", h.setupCalls())
@@ -422,90 +414,124 @@ func (h *startupRebindHarness) convergeApply(t *testing.T, label string) ovsconf
 }
 
 func TestStartupRebindColdStartAppliesImmediately(t *testing.T) {
-	harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), false)
-	harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), false)
+			defer harness.close(t)
 
-	applied := harness.convergeApply(t, "cold-start")
-	if harness.retryDelayCount() != 0 {
-		t.Fatalf("cold start scheduled %d retry timers, want 0", harness.retryDelayCount())
-	}
+			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
 
-	if len(applied.OpenFlow.Flows) != 1 || applied.OpenFlow.Flows[0].Name != "permanent" {
-		t.Fatalf("cold-start installed flows = %+v, want only permanent", applied.OpenFlow.Flows)
-	}
+			applied := harness.convergeApply(t, "cold-start")
+			if harness.retryTimerArmed() {
+				t.Fatal("cold start unexpectedly armed a startup retry timer")
+			}
+
+			if len(applied.OpenFlow.Flows) != 1 || applied.OpenFlow.Flows[0].Name != "permanent" {
+				t.Fatalf(
+					"cold-start installed flows = %+v, want only permanent",
+					applied.OpenFlow.Flows,
+				)
+			}
+		},
+	)
 }
 
 func TestStartupRebindDefersUntilLeasesAndNextHopMACResolve(t *testing.T) {
-	harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
-	harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
+			defer harness.close(t)
 
-	wantDeadline := harness.clk.Now().Add(startupTestTimeoutMillis * time.Millisecond)
-	gotDeadline := harness.triggerDeferral(t)
-	if !gotDeadline.Equal(wantDeadline) {
-		t.Fatalf("startup deadline = %v, want %v", gotDeadline, wantDeadline)
-	}
+			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
 
-	if len(harness.requests) != 0 {
-		t.Fatalf("deferral spun extra reconcile request: %q", <-harness.requests)
-	}
+			wantDeadline := time.Now().Add(startupTestTimeoutMillis * time.Millisecond)
+			gotDeadline := harness.triggerDeferral(t)
+			if !gotDeadline.Equal(wantDeadline) {
+				t.Fatalf("startup deadline = %v, want %v", gotDeadline, wantDeadline)
+			}
 
-	harness.bindStartupDHCPv4()
-	harness.recordObservedSnapshot(nil, nil)
-	waitForRequestReason(t, harness.requests, "connection observation changed", "observation")
+			if len(harness.requests) != 0 {
+				t.Fatalf("deferral spun extra reconcile request: %q", <-harness.requests)
+			}
 
-	if err := harness.mod.Reconcile(t.Context(), harness.logger); !errors.Is(err, errApplyPending) {
-		t.Fatalf("partial DHCPv4 reconcile error = %v, want errApplyPending", err)
-	}
+			harness.bindStartupDHCPv4()
+			harness.recordObservedSnapshot(nil, nil)
+			waitForRequestReason(
+				t,
+				harness.requests,
+				"connection observation changed",
+				"observation",
+			)
 
-	receiveChannel(t, harness.preservedChecks, "partial DHCPv4 preservation check")
+			if err := harness.mod.Reconcile(t.Context(), harness.logger); !errors.Is(
+				err,
+				errApplyPending,
+			) {
+				t.Fatalf("partial DHCPv4 reconcile error = %v, want errApplyPending", err)
+			}
 
-	if harness.setupCalls() != 0 {
-		t.Fatalf("setup ran %d times while DHCPv6-PD remained pending", harness.setupCalls())
-	}
+			receiveChannel(t, harness.preservedChecks, "partial DHCPv4 preservation check")
 
-	v6Routes := []netif.CurrentRoute{
-		{
-			Family: startupTestFamilyV6,
-			Dest:   "default",
-			Via:    startupTestIPv6GW,
-			Metric: startupTestMetricV6,
-		},
-	}
-	harness.bindStartupDHCPv6PD()
-	harness.recordObservedSnapshot(v6Routes, nil)
-	waitForRequestReason(t, harness.requests, "connection observation changed", "v6 route")
+			if harness.setupCalls() != 0 {
+				t.Fatalf(
+					"setup ran %d times while DHCPv6-PD remained pending",
+					harness.setupCalls(),
+				)
+			}
 
-	if err := harness.mod.Reconcile(t.Context(), harness.logger); !errors.Is(err, errApplyPending) {
-		t.Fatalf("unresolved MAC reconcile error = %v, want errApplyPending", err)
-	}
+			v6Routes := []netif.CurrentRoute{
+				{
+					Family: startupTestFamilyV6,
+					Dest:   "default",
+					Via:    startupTestIPv6GW,
+					Metric: startupTestMetricV6,
+				},
+			}
+			harness.bindStartupDHCPv6PD()
+			harness.recordObservedSnapshot(v6Routes, nil)
+			waitForRequestReason(t, harness.requests, "connection observation changed", "v6 route")
 
-	receiveChannel(t, harness.preservedChecks, "unresolved MAC preservation check")
+			if err := harness.mod.Reconcile(t.Context(), harness.logger); !errors.Is(
+				err,
+				errApplyPending,
+			) {
+				t.Fatalf("unresolved MAC reconcile error = %v, want errApplyPending", err)
+			}
 
-	if harness.setupCalls() != 0 {
-		t.Fatalf("setup ran %d times while gateway MACs remained unresolved", harness.setupCalls())
-	}
+			receiveChannel(t, harness.preservedChecks, "unresolved MAC preservation check")
 
-	harness.recordObservedSnapshot(
-		v6Routes,
-		[]netif.CurrentNeighbor{
-			{
-				Family:       startupTestFamilyV4,
-				IP:           startupTestIPv4GW,
-				HardwareAddr: startupTestV4MAC,
-				State:        netlink.NUD_REACHABLE,
-			},
-			{
-				Family:       startupTestFamilyV6,
-				IP:           startupTestIPv6GW,
-				HardwareAddr: startupTestV6MAC,
-				State:        netlink.NUD_REACHABLE,
-			},
+			if harness.setupCalls() != 0 {
+				t.Fatalf(
+					"setup ran %d times while gateway MACs remained unresolved",
+					harness.setupCalls(),
+				)
+			}
+
+			harness.recordObservedSnapshot(
+				v6Routes,
+				[]netif.CurrentNeighbor{
+					{
+						Family:       startupTestFamilyV4,
+						IP:           startupTestIPv4GW,
+						HardwareAddr: startupTestV4MAC,
+						State:        netlink.NUD_REACHABLE,
+					},
+					{
+						Family:       startupTestFamilyV6,
+						IP:           startupTestIPv6GW,
+						HardwareAddr: startupTestV6MAC,
+						State:        netlink.NUD_REACHABLE,
+					},
+				},
+			)
+			waitForRequestReason(t, harness.requests, "connection observation changed", "neighbors")
+
+			applied := harness.convergeApply(t, "full resolution")
+			assertBoundStartupBundle(t, applied)
 		},
 	)
-	waitForRequestReason(t, harness.requests, "connection observation changed", "neighbors")
-
-	applied := harness.convergeApply(t, "full resolution")
-	assertBoundStartupBundle(t, applied)
 }
 
 func assertBoundStartupBundle(t *testing.T, applied ovsconfig.Config) {
@@ -558,29 +584,38 @@ func assertBoundStartupBundle(t *testing.T, applied ovsconfig.Config) {
 	}
 }
 
-func TestStartupRebindExpiresOnFakeClockDeadline(t *testing.T) {
-	harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
-	harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+func TestStartupRebindExpiresOnSynctestDeadline(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
+			defer harness.close(t)
 
-	deadline := harness.triggerDeferral(t)
+			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
 
-	harness.clk.Advance(startupTestMidStep)
+			deadline := harness.triggerDeferral(t)
 
-	if len(harness.requests) != 0 || harness.setupCalls() != 0 {
-		t.Fatalf(
-			"startup timer fired early: requests=%d setupCalls=%d",
-			len(harness.requests),
-			harness.setupCalls(),
-		)
-	}
+			time.Sleep(startupTestMidStep)
+			synctest.Wait()
 
-	harness.clk.Set(deadline)
-	waitForRequestReason(t, harness.requests, startupRebindExpiredReason, "deadline expiry")
+			if len(harness.requests) != 0 || harness.setupCalls() != 0 {
+				t.Fatalf(
+					"startup timer fired early: requests=%d setupCalls=%d",
+					len(harness.requests),
+					harness.setupCalls(),
+				)
+			}
 
-	applied := harness.convergeApply(t, "deadline expiry")
-	if len(applied.OpenFlow.Flows) != 1 || applied.OpenFlow.Flows[0].Name != "permanent" {
-		t.Fatalf("post-deadline flows = %+v, want only permanent", applied.OpenFlow.Flows)
-	}
+			time.Sleep(time.Until(deadline))
+			synctest.Wait()
+			waitForRequestReason(t, harness.requests, startupRebindExpiredReason, "deadline expiry")
+
+			applied := harness.convergeApply(t, "deadline expiry")
+			if len(applied.OpenFlow.Flows) != 1 || applied.OpenFlow.Flows[0].Name != "permanent" {
+				t.Fatalf("post-deadline flows = %+v, want only permanent", applied.OpenFlow.Flows)
+			}
+		},
+	)
 }
 
 func TestStartupRebindImmediateApplyOnTerminalAcquisition(t *testing.T) {
@@ -588,20 +623,31 @@ func TestStartupRebindImmediateApplyOnTerminalAcquisition(t *testing.T) {
 		t.Run(
 			terminalState,
 			func(t *testing.T) {
-				harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
-				harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
-				harness.triggerDeferral(t)
-
-				harness.recordObservedSnapshot(nil, nil)
-				waitForRequestReason(
+				synctest.Test(
 					t,
-					harness.requests,
-					"connection observation changed",
-					"observed",
-				)
-				harness.seedAcquiringState(terminalState, terminalState)
+					func(t *testing.T) {
+						harness := newStartupRebindHarness(
+							t,
+							startupRebindConfig(startupTestMTU),
+							true,
+						)
+						defer harness.close(t)
 
-				harness.convergeApply(t, terminalState)
+						harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+						harness.triggerDeferral(t)
+
+						harness.recordObservedSnapshot(nil, nil)
+						waitForRequestReason(
+							t,
+							harness.requests,
+							"connection observation changed",
+							"observed",
+						)
+						harness.seedAcquiringState(terminalState, terminalState)
+
+						harness.convergeApply(t, terminalState)
+					},
+				)
 			},
 		)
 	}
@@ -611,73 +657,97 @@ func TestStartupRebindImmediateApplyOnSwitchLossPortEditAndUnhealthy(t *testing.
 	t.Run(
 		"switch rule loss applies immediately",
 		func(t *testing.T) {
-			harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
-			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
-			harness.triggerDeferral(t)
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
+					defer harness.close(t)
 
-			harness.setPreserved(false)
-			harness.convergeApply(t, "switch rule loss")
+					harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+					harness.triggerDeferral(t)
+
+					harness.setPreserved(false)
+					harness.convergeApply(t, "switch rule loss")
+				},
+			)
 		},
 	)
 
 	t.Run(
 		"port config edit applies immediately",
 		func(t *testing.T) {
-			harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
-			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
-			harness.triggerDeferral(t)
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					harness := newStartupRebindHarness(t, startupRebindConfig(startupTestMTU), true)
+					defer harness.close(t)
 
-			edited := startupRebindConfig(startupTestEditedMTU)
-			harness.setConfig(edited)
+					harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+					harness.triggerDeferral(t)
 
-			reconfigured := Loader(func() (ovsconfig.Config, error) {
-				return cloneOVSConfig(edited), nil
-			})
-			if err := harness.mod.Reconfigure(t.Context(), reconfigured); err != nil {
-				t.Fatalf("Reconfigure failed: %v", err)
-			}
+					edited := startupRebindConfig(startupTestEditedMTU)
+					harness.setConfig(edited)
 
-			applied := harness.convergeApply(t, "port config edit")
-			if applied.Ports[0].MTU == nil || *applied.Ports[0].MTU != startupTestEditedMTU {
-				t.Fatalf(
-					"applied port MTU = %v, want %d",
-					applied.Ports[0].MTU,
-					startupTestEditedMTU,
-				)
-			}
+					reconfigured := Loader(func() (ovsconfig.Config, error) {
+						return cloneOVSConfig(edited), nil
+					})
+					if err := harness.mod.Reconfigure(t.Context(), reconfigured); err != nil {
+						t.Fatalf("Reconfigure failed: %v", err)
+					}
+
+					applied := harness.convergeApply(t, "port config edit")
+					if applied.Ports[0].MTU == nil ||
+						*applied.Ports[0].MTU != startupTestEditedMTU {
+						t.Fatalf(
+							"applied port MTU = %v, want %d",
+							applied.Ports[0].MTU,
+							startupTestEditedMTU,
+						)
+					}
+				},
+			)
 		},
 	)
 
 	t.Run(
 		"unhealthy-gated placeholder skips deferral",
 		func(t *testing.T) {
-			cfg := startupRebindConfig(startupTestMTU)
-			cfg.OpenFlow.Flows = []ovsconfig.Flow{
-				{
-					Name:      "gated-v4",
-					Priority:  startupTestDynamicPrio,
-					Condition: &ovsconfig.Condition{HealthyConnection: startupTestConnID},
-					Actions: []ovsconfig.Action{
-						{ID: 1, Name: "mod_dl_dst", Argument: "${ipv4-next-hop-mac:isp}"},
-					},
-				},
-				{
-					Name:     "permanent",
-					Priority: startupTestPermanentPrio,
-					Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
-				},
-			}
+			synctest.Test(
+				t,
+				func(t *testing.T) {
+					cfg := startupRebindConfig(startupTestMTU)
+					cfg.OpenFlow.Flows = []ovsconfig.Flow{
+						{
+							Name:      "gated-v4",
+							Priority:  startupTestDynamicPrio,
+							Condition: &ovsconfig.Condition{HealthyConnection: startupTestConnID},
+							Actions: []ovsconfig.Action{
+								{ID: 1, Name: "mod_dl_dst", Argument: "${ipv4-next-hop-mac:isp}"},
+							},
+						},
+						{
+							Name:     "permanent",
+							Priority: startupTestPermanentPrio,
+							Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+						},
+					}
 
-			harness := newStartupRebindHarness(t, cfg, true)
-			harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
-			harness.store.SetHealth(map[string]wanstate.MemberHealth{
-				startupTestConnID: {Verdict: wanstate.HealthUnhealthy},
-			})
+					harness := newStartupRebindHarness(t, cfg, true)
+					defer harness.close(t)
 
-			harness.convergeApply(t, "unhealthy-gated")
-			if len(harness.preservedChecks) != 0 {
-				t.Fatal("unhealthy-gated placeholder unexpectedly queried live switch preservation")
-			}
+					harness.seedAcquiringState(startupStateAcquiring, startupStateAcquiring)
+					harness.store.SetHealth(map[string]wanstate.MemberHealth{
+						startupTestConnID: {Verdict: wanstate.HealthUnhealthy},
+					})
+
+					harness.convergeApply(t, "unhealthy-gated")
+					if len(harness.preservedChecks) != 0 {
+						t.Fatal(
+							"unhealthy-gated placeholder unexpectedly queried live switch preservation",
+						)
+					}
+				},
+			)
 		},
 	)
 }

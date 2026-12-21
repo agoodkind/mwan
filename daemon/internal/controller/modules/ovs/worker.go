@@ -24,23 +24,23 @@ import (
 var errWorkerPanic = errors.New("OVS worker panicked")
 
 type reconcileRequest struct {
-	settings         ovsconfig.Config
-	snapshot         wanstate.Snapshot
-	leaseEvaluatedAt time.Time
-	leases           map[string]resolvedConnectionLeases
-	startupPending   bool
-	startupDeadline  time.Time
-	failedProbeEpoch uint64
-	monitor          *switchMonitor
-	monitorGen       uint64
-	watchRev         uint64
-	hasMonitor       bool
-	monitorConnected bool
-	monitorLost      bool
-	skipPorts        bool
-	restoredPorts    []ovsconfig.Port
-	fallbackOpenFlow *ovsconfig.OpenFlowConfig
-	fallbackReason   error
+	settings           ovsconfig.Config
+	snapshot           wanstate.Snapshot
+	leaseEvaluatedAt   time.Time
+	leases             map[string]resolvedConnectionLeases
+	startupPending     bool
+	startupDeadline    time.Time
+	neighborRefreshSeq uint64
+	monitor            *switchMonitor
+	monitorGen         uint64
+	watchRev           uint64
+	hasMonitor         bool
+	monitorConnected   bool
+	monitorLost        bool
+	skipPorts          bool
+	restoredPorts      []ovsconfig.Port
+	fallbackOpenFlow   *ovsconfig.OpenFlowConfig
+	fallbackReason     error
 }
 
 type workerResult struct {
@@ -56,7 +56,7 @@ func (req reconcileRequest) matches(other reconcileRequest) bool {
 		req.monitorLost != other.monitorLost ||
 		req.monitorGen != other.monitorGen ||
 		req.watchRev != other.watchRev ||
-		req.failedProbeEpoch != other.failedProbeEpoch ||
+		req.neighborRefreshSeq != other.neighborRefreshSeq ||
 		req.startupPending != other.startupPending ||
 		(req.startupPending && !req.startupDeadline.Equal(other.startupDeadline)) ||
 		req.skipPorts != other.skipPorts {
@@ -93,7 +93,7 @@ func (req reconcileRequest) matchesOpenFlowInputs(applied *reconcileRequest) boo
 		req.monitorLost != applied.monitorLost ||
 		req.monitorGen != applied.monitorGen ||
 		req.watchRev != applied.watchRev ||
-		req.failedProbeEpoch != applied.failedProbeEpoch {
+		req.neighborRefreshSeq != applied.neighborRefreshSeq {
 		return false
 	}
 
@@ -224,49 +224,51 @@ func (m *module) recordPortRollbackLocked(
 	m.schedulePortRetryLocked(ctx, wait)
 }
 
+func (m *module) scheduleRetryTimerLocked(
+	ctx context.Context,
+	wait time.Duration,
+	panicMessage string,
+	onFire func(),
+) func() {
+	if wait <= 0 || ctx.Err() != nil {
+		return nil
+	}
+
+	timer := time.AfterFunc(
+		wait,
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.ErrorContext(ctx, panicMessage, "err", recovered)
+				}
+			}()
+
+			onFire()
+		},
+	)
+
+	stopCancel := context.AfterFunc(
+		ctx,
+		func() {
+			timer.Stop()
+		},
+	)
+
+	return func() {
+		stopCancel()
+		timer.Stop()
+	}
+}
+
 func (m *module) schedulePortRetryLocked(ctx context.Context, wait time.Duration) {
 	m.stopPortRetryTimerLocked()
-	if wait <= 0 || ctx.Err() != nil {
-		return
-	}
-
-	retryTimer := m.retryAfter
-	if retryTimer == nil {
-		retryTimer = defaultRetryTimer
-	}
-
 	seq := m.portRetrySeq
-	retryCh, stopTimer := retryTimer(wait)
-	stopCh := make(chan struct{})
-	stopped := false
-	m.portRetryStop = func() {
-		if !stopped {
-			stopped = true
-			close(stopCh)
-		}
-
-		if stopTimer != nil {
-			stopTimer()
-		}
-	}
-
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(ctx, "OVS port retry timer panicked", "err", recovered)
-			}
-		}()
-
-		select {
-		case <-ctx.Done():
-			if stopTimer != nil {
-				stopTimer()
-			}
-		case <-stopCh:
-		case <-retryCh:
-			m.onPortRetryTimer(seq)
-		}
-	}()
+	m.portRetryStop = m.scheduleRetryTimerLocked(
+		ctx,
+		wait,
+		"OVS port retry timer panicked",
+		func() { m.onPortRetryTimer(seq) },
+	)
 }
 
 func (m *module) onPortRetryTimer(seq uint64) {
@@ -428,16 +430,11 @@ func (m *module) executeWorkerRequestGuarded(ctx context.Context, req reconcileR
 }
 
 func (m *module) recordAppliedTunnelStateLocked(req reconcileRequest, outcome applyOutcome) {
-	if allHealthHealthy(req.snapshot.Health) {
-		m.hadAllHealthy = true
-	}
+	m.hasAppliedHealth = true
+	m.lastAppliedHealth = maps.Clone(req.snapshot.Health)
 
-	if outcome.checkedTunnelState {
-		m.tunnelState = outcome.nextTunnelState
-	}
-
-	if outcome.advanceFailedEpoch && req.failedProbeEpoch > m.lastFailedProbeEpoch {
-		m.lastFailedProbeEpoch = req.failedProbeEpoch
+	if outcome.neighborRefreshSeq > m.lastNeighborRefreshSeq {
+		m.lastNeighborRefreshSeq = outcome.neighborRefreshSeq
 	}
 }
 

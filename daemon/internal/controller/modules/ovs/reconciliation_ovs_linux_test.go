@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math/bits"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -965,15 +966,20 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 
 			revBefore, revBeforeLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
 
-			runRealOVSFailedProbeCycle(t, ctx, mod, store, logger, requests, "unknown tunnel peer")
-			revAfterUnknown, revUnknownLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
-			if revAfterUnknown != revBefore {
+			drainRequestReasons(requests)
+			if err := mod.Reconcile(ctx, logger); err != nil {
+				t.Fatalf("unchanged reconcile error = %v", err)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+			revAfterUnchanged, revUnchangedLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
+			if revAfterUnchanged != revBefore {
 				t.Fatalf(
-					"rev_flow_table changed while tunnel peer was unknown: before=%d (%s) after=%d (%s)",
+					"rev_flow_table changed during unchanged reconcile: before=%d (%s) after=%d (%s)",
 					revBefore,
 					revBeforeLine,
-					revAfterUnknown,
-					revUnknownLine,
+					revAfterUnchanged,
+					revUnchangedLine,
 				)
 			}
 
@@ -1000,42 +1006,47 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				t.Fatalf("set br-t0-refresh up: %v", err)
 			}
 
-			runCommandWithTimeout(
-				t,
-				ctx,
-				"ovs-appctl",
-				"-t",
-				"ovs-vswitchd",
-				"ovs/route/add",
-				"192.0.2.1/32",
-				"br-t0-refresh",
-			)
-			runCommandWithTimeout(
-				t,
-				ctx,
-				"ovs-appctl",
-				"-t",
-				"ovs-vswitchd",
-				"tnl/neigh/set",
-				"br-t0-refresh",
-				"192.0.2.1",
-				"02:00:00:00:00:99",
-			)
-			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+			drainRequestReasons(requests)
+			peerNeigh := &netlink.Neigh{
+				LinkIndex:    bridgeLink.Attrs().Index,
+				State:        netlink.NUD_PERMANENT,
+				IP:           net.ParseIP("192.0.2.1"),
+				HardwareAddr: net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x99},
+			}
+			if err := netlink.NeighSet(peerNeigh); err != nil {
+				t.Fatalf("set netlink neighbor for 192.0.2.1: %v", err)
+			}
 
-			runRealOVSFailedProbeCycle(t, ctx, mod, store, logger, requests, "learned tunnel peer")
+			waitForRequestReason(
+				t,
+				requests,
+				neighborChangedReason,
+				"learned tunnel peer notification",
+			)
+			if err := waitForModuleResult(
+				t,
+				ctx,
+				mod,
+				logger,
+				requests,
+				"learned tunnel peer reconcile",
+			); err != nil {
+				t.Fatalf("learned tunnel peer reconcile error = %v", err)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
 			revAfter, revAfterLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
 			t.Logf(
-				"real OVS rev_flow_table: before=%d after=%d (dpFlows=%q)",
-				revAfterUnknown,
+				"real OVS rev_flow_table after netlink neighbor: before=%d after=%d (dpFlows=%q)",
+				revAfterUnchanged,
 				revAfter,
 				strings.TrimSpace(dpFlows),
 			)
-			if revAfter != revAfterUnknown+1 {
+			if revAfter != revAfterUnchanged+1 {
 				t.Fatalf(
 					"rev_flow_table did not increment by 1 on table-0 refresh: before=%d (%s) after=%d (%s)",
-					revAfterUnknown,
-					revUnknownLine,
+					revAfterUnchanged,
+					revUnchangedLine,
 					revAfter,
 					revAfterLine,
 				)
@@ -1043,7 +1054,16 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 
 			revReconfAfterLearn, _ := readOVSCoverageCounter(t, ctx, "rev_reconfigure")
 
-			runRealOVSFailedProbeCycle(t, ctx, mod, store, logger, requests, "steady tunnel peer")
+			drainRequestReasons(requests)
+			if err := netlink.NeighSet(peerNeigh); err != nil {
+				t.Fatalf("repeat netlink neighbor for 192.0.2.1: %v", err)
+			}
+
+			if err := mod.Reconcile(ctx, logger); err != nil {
+				t.Fatalf("steady reconcile error = %v", err)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
 			revSteady, revSteadyLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
 			revReconfSteady, _ := readOVSCoverageCounter(t, ctx, "rev_reconfigure")
 			if revSteady != revAfter {
@@ -1055,6 +1075,35 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 					revSteadyLine,
 					revReconfAfterLearn,
 					revReconfSteady,
+				)
+			}
+
+			// A WAN health verdict change must also refresh table 0 without a netlink
+			// neighbor event so DPDK/netdev gateways refresh their tunnel rules.
+			drainRequestReasons(requests)
+			store.SetHealth(map[string]wanstate.MemberHealth{
+				"wan-a": {Verdict: wanstate.HealthUnhealthy},
+			})
+			if err := waitForModuleResult(
+				t,
+				ctx,
+				mod,
+				logger,
+				requests,
+				"health change reconcile",
+			); err != nil {
+				t.Fatalf("health change reconcile error = %v", err)
+			}
+
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+			revAfterHealth, revHealthLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
+			if revAfterHealth != revSteady+1 {
+				t.Fatalf(
+					"rev_flow_table did not increment by 1 on WAN health change: before=%d (%s) after=%d (%s)",
+					revSteady,
+					revSteadyLine,
+					revAfterHealth,
+					revHealthLine,
 				)
 			}
 
@@ -1097,28 +1146,6 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 			}
 		},
 	)
-}
-
-func runRealOVSFailedProbeCycle(
-	t *testing.T,
-	ctx context.Context,
-	mod *module,
-	store *wanstate.Store,
-	logger *slog.Logger,
-	requests chan string,
-	label string,
-) {
-	t.Helper()
-
-	drainRequestReasons(requests)
-	store.RecordFailedProbeCycle()
-	waitForRequestReason(t, requests, "health probe cycle failed", label+" notification")
-
-	if err := waitForModuleResult(t, ctx, mod, logger, requests, label+" reconcile"); err != nil {
-		t.Fatalf("%s reconcile error = %v", label, err)
-	}
-
-	runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
 }
 
 func assertTable0FlowInstalled(

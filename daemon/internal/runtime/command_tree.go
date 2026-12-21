@@ -3,7 +3,6 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,10 +13,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
-	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
-	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/version"
 )
 
@@ -25,7 +20,6 @@ type commandName string
 
 const (
 	commandVersion       commandName = "version"
-	commandSelftest      commandName = "wanconfig-selftest"
 	commandCheckOwned    commandName = "check-owned-addresses"
 	commandCheckNetwork  commandName = "check-network"
 	commandCheckNetworkd commandName = "check-networkd"
@@ -235,7 +229,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(newRunCommand(bootstrapWANFirewall), boot.NewCommand(), newVersionCommand())
-	root.AddCommand(checks.Commands(selftestSurface())...)
+	root.AddCommand(checks.Commands()...)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)
 	root.SilenceUsage = true
@@ -268,38 +262,10 @@ func usageExitCode(command *cobra.Command) int {
 			commandCheckFirewall,
 			commandInspectFW:
 			return checks.ExitCheckUsage
-		case commandVersion, commandSelftest:
+		case commandVersion:
 			return commandUsageExitCode
 		}
 	}
 
 	return 1
-}
-
-func selftestSurface() checks.SelftestSurface {
-	return checks.SelftestSurface{
-		PublishedModules: restconf.PublishedModules,
-		NewReplacer: func(pub yangpub.Publisher) wanconfig.Publisher {
-			return restconf.RunningReplacer{Pub: pub}
-		},
-		RegisterLiveStateProviders: restconf.RegisterLiveStateProviders,
-		StartNotifications: func(
-			ctx context.Context,
-			log *slog.Logger,
-			pub yangpub.Publisher,
-			store *wanstate.Store,
-			gateway wanconfig.Gateway,
-		) func() {
-			notifier := restconf.NewSurfaceNotifier(log, gateway)
-			unobserve := store.Observe(notifier)
-			notifierCtx, stopNotifier := context.WithCancel(ctx)
-			senderDone := restconf.StartNotifierSender(notifierCtx, log, notifier, pub)
-
-			return func() {
-				stopNotifier()
-				<-senderDone
-				unobserve()
-			}
-		},
-	}
 }

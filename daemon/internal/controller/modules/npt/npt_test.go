@@ -526,8 +526,11 @@ func TestNftEventWipesNAT(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
-				if got := nftEventWipesNAT(test.event); got != test.want {
-					t.Fatalf("nftEventWipesNAT = %t, want %t", got, test.want)
+				if got := controller.NFTEventDeletesTable(
+					test.event,
+					isNATTable,
+				); got != test.want {
+					t.Fatalf("NFTEventDeletesTable = %t, want %t", got, test.want)
 				}
 			},
 		)

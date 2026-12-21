@@ -52,10 +52,7 @@ var (
 	errRenumber          = errors.New("set ofport-request only when creating a port")
 )
 
-type startupTimeoutKey struct{}
-
 type slowAlert struct {
-	after  func(time.Duration) <-chan time.Time
 	onSlow func()
 }
 
@@ -74,34 +71,12 @@ func (alert slowAlert) once() func() {
 func startStartupTimeout(
 	parent context.Context,
 	timeout time.Duration,
-	after func(time.Duration) <-chan time.Time,
 ) (context.Context, context.CancelFunc) {
-	if timeout <= 0 || parent.Value(startupTimeoutKey{}) != nil {
+	if timeout <= 0 {
 		return parent, func() {}
 	}
 
-	tagged := context.WithValue(parent, startupTimeoutKey{}, struct{}{})
-	if after == nil {
-		return context.WithTimeout(tagged, timeout)
-	}
-
-	ctx, cancel := context.WithCancelCause(tagged)
-	timer := after(timeout)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(ctx, "OVS startup timeout watcher panicked", "err", recovered)
-			}
-		}()
-
-		select {
-		case <-timer:
-			cancel(context.DeadlineExceeded)
-		case <-ctx.Done():
-		}
-	}()
-
-	return ctx, func() { cancel(nil) }
+	return context.WithTimeout(parent, timeout)
 }
 
 func finishStartupError(
@@ -151,7 +126,7 @@ func reconcileBridge(
 	alert slowAlert,
 ) error {
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
-	setupCtx, cancel := startStartupTimeout(ctx, timeout, alert.after)
+	setupCtx, cancel := startStartupTimeout(ctx, timeout)
 	defer cancel()
 
 	stopClose := closeOnContextDone(setupCtx, database.Client)
@@ -239,7 +214,6 @@ func reconcileBridgeWithContext(
 		events:     events,
 		poll:       poll,
 		disconnect: disconnectNotify(database.Client),
-		deadline:   nil,
 		onSlow:     notifySlow,
 	}
 
@@ -594,7 +568,6 @@ type portWait struct {
 	events     <-chan struct{}
 	poll       <-chan time.Time
 	disconnect <-chan struct{}
-	deadline   <-chan time.Time
 	onSlow     func()
 }
 
@@ -654,20 +627,8 @@ func (wait portWait) next(ctx context.Context) error {
 	}
 
 	select {
-	case <-wait.deadline:
-		wait.fireSlow()
-
-		return context.DeadlineExceeded
-	default:
-	}
-
-	select {
 	case <-ctx.Done():
 		return wait.contextError(ctx)
-	case <-wait.deadline:
-		wait.fireSlow()
-
-		return context.DeadlineExceeded
 	case <-wait.disconnect:
 		if ctx.Err() != nil {
 			return wait.contextError(ctx)

@@ -96,15 +96,14 @@ type Module struct {
 	sessions []*managedSession
 	// Reconcile and Reconfigure lock the module mutex before Session.Stop calls
 	// the listeners. Listeners and publish read published under publishMu only.
-	publishMu        sync.Mutex
-	published        []*managedSession
-	owners           []routeOwner
-	retaining        []retention
-	shutdownRetained map[string]bool
-	clock            clock.Clock
-	makeSession      func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
-	stopped          bool
-	done             chan struct{}
+	publishMu   sync.Mutex
+	published   []*managedSession
+	owners      []routeOwner
+	retaining   []retention
+	clock       clock.Clock
+	makeSession func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
+	stopped     bool
+	done        chan struct{}
 }
 
 // New returns a module without sessions for a nil config and rejects any
@@ -131,18 +130,17 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}
 
 	return &Module{
-		BaseModule:       controller.NewBaseModule(moduleName),
-		cfg:              typed,
-		sessions:         nil,
-		publishMu:        sync.Mutex{},
-		published:        nil,
-		owners:           nil,
-		retaining:        nil,
-		shutdownRetained: nil,
-		clock:            clock.Real{},
-		makeSession:      bgp.NewSession,
-		stopped:          false,
-		done:             nil,
+		BaseModule:  controller.NewBaseModule(moduleName),
+		cfg:         typed,
+		sessions:    nil,
+		publishMu:   sync.Mutex{},
+		published:   nil,
+		owners:      nil,
+		retaining:   nil,
+		clock:       clock.Real{},
+		makeSession: bgp.NewSession,
+		stopped:     false,
+		done:        nil,
 	}, nil
 }
 
@@ -228,27 +226,6 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	}()
 
 	return nil
-}
-
-// ProviderRoutesRetainedOnShutdown reports whether connectionID had
-// configured WAN BGP sessions and whether all kept their kernel routes during
-// daemon shutdown.
-//
-// Callers inspect this after Module.Wait returns to verify graceful-restart
-// route retention for a provider. It acquires Module's mutex briefly and
-// returns (configured, retained) without modifying kernel or journal state.
-//
-// Example:
-//
-//	Graceful restart peer: returns configured=true and retained=true
-//	Standard BGP peer:     returns configured=true and retained=false
-func (m *Module) ProviderRoutesRetainedOnShutdown(connectionID string) (bool, bool) {
-	m.Lock()
-	defer m.Unlock()
-
-	retained, configured := m.shutdownRetained[connectionID]
-
-	return configured, retained
 }
 
 // Reconfigure replaces configured BGP sessions during a runtime reload.
@@ -459,21 +436,11 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	m.stopped = true
 
 	retainedOwners := m.persistShutdownRetention(stopContext, log, m.clock.Now())
-	retainedByProvider := make(map[string]bool, len(m.sessions))
 
 	for _, entry := range m.sessions {
-		if _, exists := retainedByProvider[entry.cfg.Key()]; !exists {
-			retainedByProvider[entry.cfg.Key()] = true
-		}
-	}
-
-	for _, entry := range m.sessions {
-		key := entry.cfg.Key()
 		owner := sessionOwner(entry.cfg)
 		if entry.running && slices.Contains(retainedOwners, owner) {
-			if !m.stopRetainingLocked(stopContext, log, entry) {
-				retainedByProvider[key] = false
-			}
+			m.stopRetainingLocked(stopContext, log, entry)
 
 			continue
 		}
@@ -483,10 +450,7 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 		}
 
 		m.stopLocked(stopContext, log, entry)
-		retainedByProvider[key] = false
 	}
-
-	m.shutdownRetained = retainedByProvider
 }
 
 func init() {

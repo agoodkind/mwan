@@ -66,28 +66,25 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		return nil, errLoader
 	}
 
-	var emptyTunnelState tunnelNeighborSnapshot
-
 	return &module{
 		BaseModule:              controller.NewBaseModule(moduleName),
 		load:                    load,
 		setup:                   setupMode,
-		readTunnelState:         readOVSTunnelState,
-		readRevReconfigure:      readOVSRevReconfigure,
+		subscribeNeigh:          nil,
 		readPreservedSwitch:     readOVSPreservedSwitch,
 		probeNeighbor:           netif.ProbeNeighbor,
 		clock:                   clock.Real{},
 		lastError:               nil,
 		openFlowBlocked:         false,
 		hasApplied:              false,
-		hadAllHealthy:           false,
+		hasAppliedHealth:        false,
+		lastAppliedHealth:       nil,
 		slowWait:                false,
 		slowWaitTimeout:         0,
 		bridge:                  "",
 		lastAlertKey:            "",
 		monitor:                 nil,
 		after:                   time.After,
-		retryAfter:              defaultRetryTimer,
 		listen:                  monitorTarget.listen,
 		pendingSnapshot:         nil,
 		lastAppliedConfig:       nil,
@@ -106,16 +103,25 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		startupRetryDeadline:    time.Time{},
 		startupRetrySeq:         0,
 		startupSetupRan:         false,
-		lastFailedProbeEpoch:    0,
-		tunnelState:             emptyTunnelState,
-		neighborProbes:          make(map[neighborProbeKey]time.Time),
-		workerCancel:            nil,
-		workerWake:              nil,
-		workerDone:              nil,
-		workerRunning:           false,
-		workerPending:           nil,
-		workerActive:            nil,
-		lastResult:              nil,
+		neighborTracker: neighborTracker{
+			hasTunnels: false,
+			watchAll:   false,
+			targets:    nil,
+			lastMAC:    nil,
+		},
+		neighborRefreshSeq:     0,
+		lastNeighborRefreshSeq: 0,
+		neighborCancel:         nil,
+		neighborStop:           nil,
+		neighborDone:           nil,
+		neighborProbes:         make(map[neighborProbeKey]time.Time),
+		workerCancel:           nil,
+		workerWake:             nil,
+		workerDone:             nil,
+		workerRunning:          false,
+		workerPending:          nil,
+		workerActive:           nil,
+		lastResult:             nil,
 	}, nil
 }
 
@@ -226,6 +232,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	}
 
 	m.stopWorker()
+	m.stopNeighborWatcher()
 
 	m.Lock()
 	m.clearPortBackoffLocked()
@@ -239,7 +246,14 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.slowWait = false
 	m.slowWaitTimeout = 0
 	m.lastResult = nil
-	m.lastFailedProbeEpoch = 0
+	m.neighborTracker = neighborTracker{
+		hasTunnels: false,
+		watchAll:   false,
+		targets:    nil,
+		lastMAC:    nil,
+	}
+	m.neighborRefreshSeq = 0
+	m.lastNeighborRefreshSeq = 0
 	m.resetTunnelRefreshStateLocked()
 	m.Unlock()
 
@@ -352,24 +366,29 @@ func (m *module) buildReconcileRequest(
 		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
 
+	m.configureNeighborWatcher(ctx, settings, snapshot)
+	m.Lock()
+	neighborRefreshSeq := m.neighborRefreshSeq
+	m.Unlock()
+
 	return reconcileRequest{
-		settings:         cloneOVSConfig(settings),
-		snapshot:         snapshot,
-		leaseEvaluatedAt: leaseEvaluatedAt,
-		leases:           leases,
-		startupPending:   false,
-		startupDeadline:  time.Time{},
-		failedProbeEpoch: snapshot.FailedProbeEpoch,
-		monitor:          monitor,
-		monitorGen:       0,
-		watchRev:         0,
-		hasMonitor:       monitor != nil,
-		monitorConnected: false,
-		monitorLost:      false,
-		skipPorts:        false,
-		restoredPorts:    nil,
-		fallbackOpenFlow: nil,
-		fallbackReason:   nil,
+		settings:           cloneOVSConfig(settings),
+		snapshot:           snapshot,
+		leaseEvaluatedAt:   leaseEvaluatedAt,
+		leases:             leases,
+		startupPending:     false,
+		startupDeadline:    time.Time{},
+		neighborRefreshSeq: neighborRefreshSeq,
+		monitor:            monitor,
+		monitorGen:         0,
+		watchRev:           0,
+		hasMonitor:         monitor != nil,
+		monitorConnected:   false,
+		monitorLost:        false,
+		skipPorts:          false,
+		restoredPorts:      nil,
+		fallbackOpenFlow:   nil,
+		fallbackReason:     nil,
 	}
 }
 

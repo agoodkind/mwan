@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
+	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -747,35 +748,16 @@ func stubConnectedMonitor(mod *module) {
 }
 
 type workerModuleFixture struct {
-	mod         *module
-	loader      Loader
-	harness     *simulatedOVSHarness
-	clk         *fakeClock
-	store       *wanstate.Store
-	recorder    *ovsAlertRecorder
-	requests    chan string
-	mu          sync.Mutex
-	current     ovsconfig.Config
-	retryWaits  []time.Duration
-	retryCh     chan time.Time
-	tunnelState tunnelNeighborSnapshot
-	tunnelErr   error
-	tunnelReads int
-	logger      *slog.Logger
-}
-
-func (f *workerModuleFixture) setTunnelState(snap tunnelNeighborSnapshot, err error) {
-	f.mu.Lock()
-	f.tunnelState = snap
-	f.tunnelErr = err
-	f.mu.Unlock()
-}
-
-func (f *workerModuleFixture) tunnelReadCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tunnelReads
+	mod      *module
+	loader   Loader
+	harness  *simulatedOVSHarness
+	clk      *fakeClock
+	store    *wanstate.Store
+	recorder *ovsAlertRecorder
+	requests chan string
+	mu       sync.Mutex
+	current  ovsconfig.Config
+	logger   *slog.Logger
 }
 
 func (f *workerModuleFixture) setPortMTU(mtu int) {
@@ -795,26 +777,6 @@ func (f *workerModuleFixture) bridgeName() string {
 	defer f.mu.Unlock()
 
 	return f.current.Bridge
-}
-
-func (f *workerModuleFixture) recordedRetryWaits() []time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]time.Duration(nil), f.retryWaits...)
-}
-
-func (f *workerModuleFixture) fireRetryTimer(t *testing.T) {
-	t.Helper()
-
-	f.mu.Lock()
-	ch := f.retryCh
-	f.mu.Unlock()
-	if ch == nil {
-		t.Fatal("retry timer channel was not armed")
-	}
-
-	sendChannel(t, ch, f.clk.Now(), "port retry backoff timer")
 }
 
 func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
@@ -856,30 +818,17 @@ func newWorkerModuleFixture(t *testing.T) *workerModuleFixture {
 	}
 
 	mod.clock = fixture.clk
-	mod.retryAfter = func(delay time.Duration) (<-chan time.Time, func()) {
-		ch := make(chan time.Time, 1)
-		fixture.mu.Lock()
-		fixture.retryWaits = append(fixture.retryWaits, delay)
-		fixture.retryCh = ch
-		fixture.mu.Unlock()
-
-		return ch, func() {}
-	}
 	stubConnectedMonitor(mod)
 	mod.setup = fixture.harness.setup
-	mod.readTunnelState = func(
-		_ context.Context,
-		_ ovsconfig.Config,
-	) (tunnelNeighborSnapshot, error) {
-		fixture.mu.Lock()
-		fixture.tunnelReads++
-		snap := fixture.tunnelState
-		readErr := fixture.tunnelErr
-		fixture.mu.Unlock()
+	mod.subscribeNeigh = func(
+		_ chan<- netlink.NeighUpdate,
+		done <-chan struct{},
+		_ netlink.NeighSubscribeOptions,
+	) error {
+		go func() { <-done }()
 
-		return snap, readErr
+		return nil
 	}
-	mod.readRevReconfigure = nil
 	fixture.mod = mod
 
 	fixture.store.SetHealth(map[string]wanstate.MemberHealth{
@@ -1116,7 +1065,6 @@ func TestNewBridgeTimeoutKeepsNotReadyAndRejectionRemovesBridge(t *testing.T) {
 	}
 
 	mod.clock = &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	mod.retryAfter = func(time.Duration) (<-chan time.Time, func()) { return nil, nil }
 	stubConnectedMonitor(mod)
 	harness := new(simulatedOVSHarness)
 	mod.setup = harness.setup
@@ -1205,15 +1153,6 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 	var seenMTUsMu sync.Mutex
 	var seenMTUs []int
 
-	f.mod.after = func(time.Duration) <-chan time.Time {
-		select {
-		case slowArmed <- struct{}{}:
-		default:
-		}
-
-		return slowTick
-	}
-
 	f.harness.mu.Lock()
 	f.harness.onReconcile = func(
 		_ context.Context,
@@ -1232,8 +1171,12 @@ func TestReconcileRunsInBackgroundCoalescesReloadAndKeepsReadiness(t *testing.T)
 				return err
 			}
 
-			slow := alert.start(time.Duration(settings.TimeoutMillis) * time.Millisecond)
-			if _, err := receiveChannelErr(slow, "slow timer tick"); err != nil {
+			select {
+			case slowArmed <- struct{}{}:
+			default:
+			}
+
+			if _, err := receiveChannelErr(slowTick, "slow timer tick"); err != nil {
 				return err
 			}
 
@@ -1515,19 +1458,37 @@ func TestMonitorDisconnectBlocksForwardingUntilReapplied(t *testing.T) {
 	)
 }
 
-func TestFailedProbeEpochTriggersTable0Refresh(t *testing.T) {
+func TestHealthChangeTriggersTable0Refresh(t *testing.T) {
 	f := newWorkerModuleFixture(t)
 
-	f.setTunnelState(tunnelSnapshotUnknown(1), nil)
-	runFailedProbePass(t, f, "unknown far end pass")
-	if f.harness.lastRefresh() {
-		t.Fatal("lastRefreshTable0 = true while far end is unknown, want false")
+	f.store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthUnhealthy},
+	})
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("unhealthy reconcile error = %v, want nil", err)
 	}
 
-	f.setTunnelState(tunnelSnapshotKnown("02:00:00:00:00:99", 2), nil)
-	runFailedProbePass(t, f, "learned far end pass")
+	if err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "unhealthy pass"); err != nil {
+		t.Fatalf("unhealthy confirm error = %v, want nil", err)
+	}
+
 	if !f.harness.lastRefresh() {
-		t.Fatal("lastRefreshTable0 = false after far end became known, want true")
+		t.Fatal("lastRefreshTable0 = false after health change, want true")
+	}
+
+	f.store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthHealthy},
+	})
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("recovery reconcile error = %v, want nil", err)
+	}
+
+	if err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "recovery pass"); err != nil {
+		t.Fatalf("recovery confirm error = %v, want nil", err)
+	}
+
+	if !f.harness.lastRefresh() {
+		t.Fatal("lastRefreshTable0 = false after health recovery, want true")
 	}
 }
 

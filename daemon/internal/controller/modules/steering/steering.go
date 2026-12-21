@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"slices"
 
+	"github.com/google/nftables"
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/config"
@@ -230,10 +231,36 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 				log.ErrorContext(ctx, "steering: nft-watch panicked", "err", fmt.Sprint(recovered))
 			}
 		}()
-		m.watchNFTChanges(ctx, log)
+		controller.WatchNFTChanges(
+			ctx,
+			log,
+			controller.NFTWatchConfig{
+				Name:       moduleName,
+				MatchTable: isSteerTable,
+				RetryDelay: 0,
+				OnMatch: func(event *nftables.MonitorEvent) {
+					log.InfoContext(
+						ctx,
+						"steering: table change detected; requesting reconcile",
+						"event_type",
+						int(event.Type),
+					)
+					if m.Env != nil && m.Env.RequestReconcile != nil {
+						m.Env.RequestReconcile("steering: table change")
+					}
+				},
+			},
+		)
 	}()
 
 	return nil
+}
+
+// isSteerTable reports whether table is the inet table this module owns.
+func isSteerTable(table *nftables.Table) bool {
+	return table != nil &&
+		table.Family == nftables.TableFamilyINet &&
+		table.Name == steerTableName
 }
 
 var (

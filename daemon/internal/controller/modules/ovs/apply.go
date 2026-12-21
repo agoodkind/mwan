@@ -76,22 +76,21 @@ type module struct {
 		bool,
 		slowAlert,
 	) error
-	readTunnelState         func(context.Context, ovsconfig.Config) (tunnelNeighborSnapshot, error)
-	readRevReconfigure      func(context.Context, ovsconfig.Config) (uint64, error)
+	subscribeNeigh          subscribeNeighFunc
 	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
 	clock                   clock.Clock
 	lastError               error
 	openFlowBlocked         bool
 	hasApplied              bool
-	hadAllHealthy           bool
+	hasAppliedHealth        bool
+	lastAppliedHealth       map[string]wanstate.MemberHealth
 	slowWait                bool
 	slowWaitTimeout         time.Duration
 	bridge                  string
 	lastAlertKey            string
 	monitor                 *switchMonitor
 	after                   func(time.Duration) <-chan time.Time
-	retryAfter              func(time.Duration) (<-chan time.Time, func())
 	listen                  listenFunc
 	pendingSnapshot         *portSnapshot
 	lastAppliedConfig       *ovsconfig.Config
@@ -110,8 +109,12 @@ type module struct {
 	startupRetryDeadline    time.Time
 	startupRetrySeq         uint64
 	startupSetupRan         bool
-	lastFailedProbeEpoch    uint64
-	tunnelState             tunnelNeighborSnapshot
+	neighborTracker         neighborTracker
+	neighborRefreshSeq      uint64
+	lastNeighborRefreshSeq  uint64
+	neighborCancel          context.CancelFunc
+	neighborStop            chan struct{}
+	neighborDone            chan struct{}
 	neighborProbes          map[neighborProbeKey]time.Time
 	workerCancel            context.CancelFunc
 	workerWake              chan struct{}
@@ -120,12 +123,6 @@ type module struct {
 	workerPending           *reconcileRequest
 	workerActive            *reconcileRequest
 	lastResult              *workerResult
-}
-
-func defaultRetryTimer(delay time.Duration) (<-chan time.Time, func()) {
-	timer := time.NewTimer(delay)
-
-	return timer.C, func() { timer.Stop() }
 }
 
 func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfig {
@@ -293,7 +290,6 @@ func (m *module) slowAlertFor(
 	timeout := time.Duration(settings.TimeoutMillis) * time.Millisecond
 
 	return slowAlert{
-		after: m.after,
 		onSlow: func() {
 			fired.Store(true)
 			m.recordSlowWait(ctx, settings.Bridge, timeout)
@@ -375,9 +371,7 @@ func (m *module) prepareRequestSettings(
 
 type refreshPlan struct {
 	refreshTable0      bool
-	checkedTunnelState bool
-	nextTunnelState    tunnelNeighborSnapshot
-	advanceFailedEpoch bool
+	neighborRefreshSeq uint64
 }
 
 type applyOutcome struct {
@@ -385,9 +379,7 @@ type applyOutcome struct {
 	slowFired          bool
 	deferred           bool
 	deferUntil         time.Time
-	checkedTunnelState bool
-	nextTunnelState    tunnelNeighborSnapshot
-	advanceFailedEpoch bool
+	neighborRefreshSeq uint64
 }
 
 func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
@@ -396,152 +388,57 @@ func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
 		slowFired:          slowFired,
 		deferred:           false,
 		deferUntil:         time.Time{},
-		checkedTunnelState: p.checkedTunnelState,
-		nextTunnelState:    p.nextTunnelState,
-		advanceFailedEpoch: p.advanceFailedEpoch,
+		neighborRefreshSeq: p.neighborRefreshSeq,
 	}
-}
-
-func allHealthHealthy(health map[string]wanstate.MemberHealth) bool {
-	if len(health) == 0 {
-		return false
-	}
-
-	for _, member := range health {
-		if member.Verdict != wanstate.HealthHealthy {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (m *module) resetTunnelRefreshStateLocked() {
-	var empty tunnelNeighborSnapshot
-
-	m.tunnelState = empty
-	m.hadAllHealthy = false
+	m.hasAppliedHealth = false
+	m.lastAppliedHealth = nil
 }
 
-func (m *module) evaluateTable0Refresh(
-	ctx context.Context,
-	req reconcileRequest,
-) refreshPlan {
+func (m *module) evaluateTable0Refresh(req reconcileRequest) refreshPlan {
 	m.Lock()
 	previouslyApplied := m.hasApplied
-	shouldCheck := previouslyApplied && req.failedProbeEpoch > m.lastFailedProbeEpoch
-	prevState := m.tunnelState
-	hadAllHealthy := m.hadAllHealthy
-	reader := m.readTunnelState
+	hasAppliedHealth := m.hasAppliedHealth
+	prevHealth := m.lastAppliedHealth
+	lastNeighborSeq := m.lastNeighborRefreshSeq
 	m.Unlock()
 
-	var empty tunnelNeighborSnapshot
-	if !shouldCheck {
+	if !previouslyApplied {
 		return refreshPlan{
 			refreshTable0:      false,
-			checkedTunnelState: false,
-			nextTunnelState:    empty,
-			advanceFailedEpoch: true,
+			neighborRefreshSeq: req.neighborRefreshSeq,
 		}
 	}
 
-	if reader == nil {
-		reader = readOVSTunnelState
-	}
-
-	snap, err := reader(ctx, req.settings)
-	if err != nil {
-		slog.ErrorContext(
-			ctx,
-			"OVS tunnel neighbor state read failed",
-			"bridge",
-			req.settings.Bridge,
-			"err",
-			err,
-		)
-
-		return refreshPlan{
-			refreshTable0:      false,
-			checkedTunnelState: false,
-			nextTunnelState:    empty,
-			advanceFailedEpoch: false,
-		}
-	}
-
-	if !snap.hasTunnels {
-		return refreshPlan{
-			refreshTable0:      false,
-			checkedTunnelState: true,
-			nextTunnelState:    snap,
-			advanceFailedEpoch: true,
-		}
-	}
-
-	refresh := shouldRefreshTable0(prevState, snap, hadAllHealthy)
-	snap.initialized = true
+	healthChanged := hasAppliedHealth && !equalHealthMaps(prevHealth, req.snapshot.Health)
+	neighborChanged := req.neighborRefreshSeq > lastNeighborSeq
 
 	return refreshPlan{
-		refreshTable0:      refresh,
-		checkedTunnelState: true,
-		nextTunnelState:    snap,
-		advanceFailedEpoch: true,
+		refreshTable0:      healthChanged || neighborChanged,
+		neighborRefreshSeq: req.neighborRefreshSeq,
 	}
 }
 
 func failedApplyOutcome(err error, slowFired bool) applyOutcome {
-	var empty tunnelNeighborSnapshot
-
 	return applyOutcome{
 		err:                err,
 		slowFired:          slowFired,
 		deferred:           false,
 		deferUntil:         time.Time{},
-		checkedTunnelState: false,
-		nextTunnelState:    empty,
-		advanceFailedEpoch: false,
+		neighborRefreshSeq: 0,
 	}
 }
 
 func deferredApplyOutcome(until time.Time) applyOutcome {
-	var empty tunnelNeighborSnapshot
-
 	return applyOutcome{
 		err:                errApplyPending,
 		slowFired:          false,
 		deferred:           true,
 		deferUntil:         until,
-		checkedTunnelState: false,
-		nextTunnelState:    empty,
-		advanceFailedEpoch: false,
+		neighborRefreshSeq: 0,
 	}
-}
-
-func (m *module) finalizeTunnelRefreshPlan(
-	ctx context.Context,
-	settings ovsconfig.Config,
-	plan refreshPlan,
-	err error,
-) refreshPlan {
-	if err != nil || !plan.checkedTunnelState || !plan.nextTunnelState.hasTunnels {
-		return plan
-	}
-
-	m.Lock()
-	readRev := m.readRevReconfigure
-	m.Unlock()
-
-	if readRev == nil {
-		return plan
-	}
-
-	postRev, revErr := readRev(ctx, settings)
-	if revErr == nil && postRev > plan.nextTunnelState.revReconfigure {
-		plan.nextTunnelState.revReconfigure = postRev
-	} else if plan.refreshTable0 {
-		plan.nextTunnelState.revReconfigure++
-	}
-
-	return plan
 }
 
 func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOutcome {
@@ -558,7 +455,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		return deferredApplyOutcome(req.startupDeadline)
 	}
 
-	plan := m.evaluateTable0Refresh(ctx, req)
+	plan := m.evaluateTable0Refresh(req)
 
 	setupCtx := withSetupState(
 		ctx,
@@ -581,8 +478,6 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		if isTimeoutOrSocketClose(err) && notifySlow != nil {
 			notifySlow()
 		}
-
-		plan = m.finalizeTunnelRefreshPlan(ctx, req.settings, plan, err)
 
 		return plan.outcome(err, slowFired.Load())
 	}
@@ -658,7 +553,6 @@ func (m *module) applyWithMonitor(
 	}
 
 	monitor.finish(generation, appliedHealth, err == nil)
-	plan = m.finalizeTunnelRefreshPlan(setupCtx, req.settings, plan, err)
 
 	return plan.outcome(err, slowFired.Load())
 }

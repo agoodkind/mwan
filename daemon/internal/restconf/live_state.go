@@ -56,8 +56,8 @@ func ownPublishedModules(ctx context.Context, log *slog.Logger, pub yangpub.Publ
 // RegisterLiveStateProviders registers operational state providers that read
 // the latest snapshot from store outside reconciliation.
 //
-// RESTCONF publication and the wanconfig selftest call this helper after
-// opening the sysrepo datastore connection.
+// RESTCONF publication calls this helper after opening the sysrepo datastore
+// connection.
 //
 // Example:
 //

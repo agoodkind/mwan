@@ -4,21 +4,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
-	"goodkind.io/mwan/daemon/internal/checks"
+	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -321,27 +327,239 @@ func multisetDifference(from []string, subtract []string) []string {
 	return difference
 }
 
+const (
+	privateRepositoryTimeout = 30 * time.Second
+	privateRepositoryMode    = 0o750
+	sysrepoSHMDir            = "/dev/shm"
+
+	fixtureInternalIface      = "eninternal0"
+	fixtureManagementIface    = "enmgmt0"
+	fixtureProviderIface      = "enexample0"
+	fixtureProviderName       = "example"
+	fixtureInterfaceType      = "iana-if-type:other"
+	fixtureSSHPort            = 22
+	fixtureForcedDSCP         = 8
+	fixtureProbeTimeoutMillis = 2000
+	fixtureTableID            = 100
+	fixtureFromPriority       = 55
+	fixturePingCount          = 3
+	fixtureThreshold          = 2
+	fixtureIntervalSeconds    = 10
+	fixtureOwnedAddress       = "203.0.113.3"
+)
+
 func withPrivateRepositoryForTest(
 	t *testing.T,
 	ctx context.Context,
 	log *slog.Logger,
-	flags checks.SelftestOptions,
+	repository string,
 	run func(yangpub.Publisher),
 ) {
 	t.Helper()
-	if err := checks.WithPrivateRepository(ctx, log, flags, run); err != nil {
-		t.Fatal(err)
+	if err := os.MkdirAll(repository, privateRepositoryMode); err != nil {
+		t.Fatalf("create repository: %v", err)
 	}
-}
 
-func selftestModelsDir(t *testing.T) string {
-	t.Helper()
+	prefix := fmt.Sprintf("mwanruntimetest%d_", os.Getpid())
+	t.Setenv("SYSREPO_REPOSITORY_PATH", repository)
+	t.Setenv("SYSREPO_SHM_PREFIX", prefix)
+	t.Setenv("SR_ENV_RUN_TESTS", "1")
+	defer removePrivateRepositorySHM(t, prefix)
+
 	modelsDir := t.TempDir()
-	if _, err := yangpub.WriteSchema(modelsDir); err != nil {
+	models, err := yangpub.WriteSchema(modelsDir)
+	if err != nil {
 		t.Fatalf("write the embedded schema: %v", err)
 	}
 
-	return modelsDir
+	reader, err := yangpub.New(log)
+	if err != nil {
+		t.Fatalf("reader connection: %v", err)
+	}
+
+	defer func() {
+		if err := reader.Close(); err != nil {
+			t.Errorf("close reader: %v", err)
+		}
+	}()
+
+	if _, err := reader.InstallModules(ctx, models, modelsDir); err != nil {
+		t.Fatalf("install models: %v", err)
+	}
+
+	run(reader)
+}
+
+func removePrivateRepositorySHM(t *testing.T, prefix string) {
+	t.Helper()
+	segments, err := filepath.Glob(filepath.Join(sysrepoSHMDir, prefix+"*"))
+	if err != nil {
+		t.Errorf("list shared memory: %v", err)
+
+		return
+	}
+
+	for _, segment := range segments {
+		if err := os.Remove(segment); err != nil {
+			t.Errorf("remove shared memory %s: %v", segment, err)
+		}
+	}
+}
+
+func testGatewayFixture() wanconfig.Gateway {
+	var firewallConfig firewall.Config
+	firewallConfig.Enabled = true
+	firewallConfig.InternalInterfaces = []string{fixtureInternalIface}
+	firewallConfig.InternalNetworksIPv4 = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/29")}
+	firewallConfig.ManagementInterface = fixtureManagementIface
+	firewallConfig.ManagementServices = []firewall.Service{
+		{Protocol: "tcp", Port: fixtureSSHPort, Sources: nil},
+	}
+	firewallConfig.KnownInterfaces = []string{
+		fixtureInternalIface,
+		fixtureManagementIface,
+		fixtureProviderIface,
+	}
+	firewallConfig.Providers = []firewall.Provider{
+		{
+			Interface:      fixtureProviderIface,
+			Mark:           1,
+			ForcedDSCP:     fixtureForcedDSCP,
+			MasqueradeIPv4: true,
+		},
+	}
+	firewallConfig.Paths = []firewall.ForwardingPath{
+		{
+			InternalInterface: fixtureInternalIface,
+			ExternalInterface: fixtureProviderIface,
+			IPv4:              true,
+			IPv6:              true,
+		},
+	}
+
+	return wanconfig.Gateway{
+		Connections: []interfaceintent.Connection{
+			{
+				ID:    connectionid.ID(fixtureInternalIface),
+				Name:  fixtureInternalIface,
+				Type:  fixtureInterfaceType,
+				Roles: interfaceintent.RoleInternal,
+				Owner: interfaceintent.OwnerExternal,
+			},
+			{
+				ID:    connectionid.ID(fixtureManagementIface),
+				Name:  fixtureManagementIface,
+				Type:  fixtureInterfaceType,
+				Roles: interfaceintent.RoleManagement,
+				Owner: interfaceintent.OwnerExternal,
+			},
+			{
+				ID:    connectionid.ID(fixtureProviderName),
+				Name:  fixtureProviderIface,
+				Type:  fixtureInterfaceType,
+				Roles: interfaceintent.RoleProvider,
+				Owner: interfaceintent.OwnerExternal,
+			},
+		},
+		InternalInterfaces: []string{fixtureInternalIface},
+		Firewall:           firewallConfig,
+		HashMode:           "random",
+		Group: wanconfig.GroupSettings{
+			ReservedTables:     []uint32{400},
+			InternalNetworksV4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/29")},
+			ProbeTimeoutMillis: fixtureProbeTimeoutMillis,
+		},
+		Members: []wanconfig.Member{
+			{
+				Name:         fixtureProviderName,
+				ProviderName: fixtureProviderName,
+				Iface:        fixtureProviderIface,
+				Tier:         0,
+				Weight:       1,
+				ProbePolicy:  fixtureProviderName,
+				TranslationV6: &config.IPv6Translation{
+					Mode: config.TranslationNPTv6,
+					NPT: &config.NPTv6Translation{
+						InternalPrefix: netip.MustParsePrefix("3d06:bad:b01:210::/60"),
+						ExternalSource: config.PrefixDelegated,
+						ExpectedPrefix: netip.MustParsePrefix("2001:db8:a::/60"),
+					},
+				},
+				TranslationIDV4: wanconfig.TranslationInstanceID(fixtureProviderName, "ipv4"),
+				TranslationIDV6: wanconfig.TranslationInstanceID(fixtureProviderName, "ipv6"),
+				TableID:         fixtureTableID,
+				FwMark:          1,
+				FwMarkPrio:      fixtureTableID,
+				FromPrio:        fixtureFromPriority,
+				ForcedDSCP:      fixtureForcedDSCP,
+				TranslationV4: &config.IPv4Translation{
+					Mode: config.TranslationNAPT44,
+					StaticMappings: []config.StaticMapping{
+						{
+							External: netip.MustParseAddr(fixtureOwnedAddress),
+							Internal: netip.MustParseAddr("192.0.2.3"),
+						},
+					},
+				},
+				Health: &wanconfig.ProbeSettings{
+					Enabled:              true,
+					PingCount:            new(uint8(fixturePingCount)),
+					SuccessThreshold:     new(uint8(fixtureThreshold)),
+					FailureThreshold:     new(uint8(fixtureThreshold)),
+					RecoveryThreshold:    new(uint8(fixtureThreshold)),
+					CheckIntervalSeconds: new(uint32(fixtureIntervalSeconds)),
+					TargetsV4:            []netip.Addr{netip.MustParseAddr("192.0.2.10")},
+					TargetsV6:            []netip.Addr{netip.MustParseAddr("2001:db8:53::1")},
+					HTTPURLs:             []string{"https://example.test/ip"},
+				},
+			},
+		},
+	}
+}
+
+func testStoreFixture() *wanstate.Store {
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		fixtureProviderName: {
+			Verdict:   wanstate.HealthHealthy,
+			V4:        wanstate.ProbePass,
+			V4Verdict: wanstate.HealthHealthy,
+			V6:        wanstate.ProbePass,
+			V6Verdict: wanstate.HealthHealthy,
+		},
+	})
+	store.SetRouting(
+		0,
+		map[string]wanstate.MemberRouting{
+			fixtureProviderName: {
+				Carrying:         true,
+				SelectionEnabled: true,
+				OwnedAddresses:   []netip.Addr{netip.MustParseAddr(fixtureOwnedAddress)},
+			},
+		},
+	)
+	store.SetTranslation(map[string]wanstate.MemberTranslation{
+		fixtureProviderName: {
+			V4: wanstate.FamilyTranslation{
+				Mode:  string(config.TranslationNAPT44),
+				Ready: true,
+			},
+			V6: wanstate.FamilyTranslation{
+				Mode:           string(config.TranslationNPTv6),
+				Ready:          true,
+				InternalPrefix: netip.MustParsePrefix("3d06:bad:b01:210::/60"),
+				ExternalPrefix: netip.MustParsePrefix("2001:db8:b::/60"),
+			},
+		},
+	})
+	store.SetIntendedRuleset(
+		"chain prerouting:\n" +
+			"  iif \"enexample0\" ip6 daddr 2001:db8:a::/60 " +
+			"dnat prefix to 3d06:bad:b01:210::/60\n" +
+			"chain postrouting:\n",
+	)
+
+	return store
 }
 
 func TestIfMgrStdoutHonorsDebugSetting(t *testing.T) {
