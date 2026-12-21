@@ -52,7 +52,7 @@ func addConfigFlag(flags *pflag.FlagSet, path *string) {
 	flags.Var(&firstPath{path: path, set: false}, "config", configFlagDescription)
 }
 
-func newRunCommand(bootstrapFirewall func(context.Context, string) error) *cobra.Command {
+func newRunCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "run",
 		Short:   "Run the unified Multi-WAN gateway daemon.",
@@ -126,7 +126,6 @@ func newRunCommand(bootstrapFirewall func(context.Context, string) error) *cobra
 			path,
 			options,
 			current.OutOrStdout(),
-			bootstrapFirewall,
 		)
 	}
 
@@ -139,24 +138,17 @@ func runFromCLI(
 	path string,
 	options RunOptions,
 	output io.Writer,
-	bootstrapFirewall func(context.Context, string) error,
 ) error {
 	reloadSignals, stopReloadSignals := subscribeDaemonReload()
 	defer stopReloadSignals()
 
-	firewallBootstrapped := false
+	options = defaultRunOptions(options)
 	if options.Role == daemonWANRole {
-		if options.NetworkPath == "" {
-			options.NetworkPath = networkjson.DefaultPath
-		}
-
-		if err := bootstrapFirewall(ctx, options.NetworkPath); err != nil {
+		if err := applyWANFirewallBaseline(ctx, options.NetworkPath); err != nil {
 			slog.Error("daemon firewall bootstrap failed", "err", err)
 
 			return fmt.Errorf("daemon: %w", err)
 		}
-
-		firewallBootstrapped = true
 	}
 
 	cfg, err := config.LoadPath(path)
@@ -166,14 +158,22 @@ func runFromCLI(
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	if err := runDaemonWithBootstrap(
-		ctx,
-		cfg,
-		options,
-		output,
-		reloadSignals,
-		firewallBootstrapped,
-	); err != nil {
+	role, err := daemonRole(cfg, options)
+	if err != nil {
+		slog.Error("resolve daemon role failed", "err", err)
+
+		return err
+	}
+
+	if options.Role != daemonWANRole && role == daemonWANRole {
+		if err := applyWANFirewallBaseline(ctx, options.NetworkPath); err != nil {
+			slog.Error("daemon firewall bootstrap failed", "err", err)
+
+			return fmt.Errorf("daemon: %w", err)
+		}
+	}
+
+	if err := runDaemon(ctx, cfg, role, options, output, reloadSignals); err != nil {
 		slog.Error("command failed", "command", commandPath, "err", err)
 
 		return err

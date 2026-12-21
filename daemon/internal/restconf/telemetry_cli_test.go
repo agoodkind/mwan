@@ -186,6 +186,108 @@ func TestInterfacesLiveItems_MarksAStaleAgentAnswer(t *testing.T) {
 	t.Fatalf("stale leaf not served: %v", items)
 }
 
+func TestRefreshBGPStateLifecycle(t *testing.T) {
+	t.Parallel()
+
+	const peerBase = "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/bgp-peer"
+	now := time.Date(2026, 8, 20, 3, 4, 5, 0, time.UTC)
+	store := wanstate.New()
+	log := quietLogger()
+
+	// Disabled BGP leaves snapshot untouched.
+	refreshBGPState(t.Context(), log, store, nil, now)
+	if got := store.Snapshot().BGP; len(got.Peers) != 0 || got.PollSucceeded {
+		t.Fatalf("disabled BGP mutated snapshot: %+v", got)
+	}
+
+	// Successful read populates established and disconnected peers.
+	initial := []wanstate.BGPPeer{
+		{Address: "10.0.0.2", Established: true},
+		{Address: "10.0.0.3", Established: false},
+	}
+	refreshBGPState(
+		t.Context(),
+		log,
+		store,
+		func(context.Context) ([]wanstate.BGPPeer, error) { return initial, nil },
+		now,
+	)
+	items := InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
+	values := itemMap(items)
+	if values[peerBase+"[address='10.0.0.2']/established"] != "true" ||
+		values[peerBase+"[address='10.0.0.2']/stale"] != "false" {
+		t.Fatalf("unexpected established peer items: %v", values)
+	}
+
+	if values[peerBase+"[address='10.0.0.3']/established"] != "false" ||
+		values[peerBase+"[address='10.0.0.3']/stale"] != "false" {
+		t.Fatalf("unexpected disconnected peer items: %v", values)
+	}
+
+	// Failed read retains prior peers and marks snapshot stale.
+	refreshBGPState(
+		t.Context(),
+		log,
+		store,
+		func(context.Context) ([]wanstate.BGPPeer, error) {
+			return nil, context.DeadlineExceeded
+		},
+		now.Add(5*time.Second),
+	)
+	staleSnap := store.Snapshot().BGP
+	if len(staleSnap.Peers) != 2 || staleSnap.PollSucceeded || !staleSnap.ReadAt.Equal(now) {
+		t.Fatalf("failed read did not preserve stale snapshot: %+v", staleSnap)
+	}
+
+	staleValues := itemMap(InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now))
+	if staleValues[peerBase+"[address='10.0.0.2']/stale"] != "true" {
+		t.Fatalf("expected stale=true after failed read, got %v", staleValues)
+	}
+
+	// Recovery clears stale state.
+	recoveredAt := now.Add(10 * time.Second)
+	refreshBGPState(
+		t.Context(),
+		log,
+		store,
+		func(context.Context) ([]wanstate.BGPPeer, error) { return initial[:1], nil },
+		recoveredAt,
+	)
+	recoveredValues := itemMap(
+		InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, recoveredAt),
+	)
+	if recoveredValues[peerBase+"[address='10.0.0.2']/stale"] != "false" {
+		t.Fatalf("expected stale=false after recovery, got %v", recoveredValues)
+	}
+
+	if _, exists := recoveredValues[peerBase+"[address='10.0.0.3']/established"]; exists {
+		t.Fatalf("expected removed peer to disappear after recovery: %v", recoveredValues)
+	}
+
+	// Successful zero-peer read clears peers rather than retaining stale ones.
+	clearedAt := now.Add(15 * time.Second)
+	refreshBGPState(
+		t.Context(),
+		log,
+		store,
+		func(context.Context) ([]wanstate.BGPPeer, error) { return nil, nil },
+		clearedAt,
+	)
+	clearedSnap := store.Snapshot().BGP
+	if len(clearedSnap.Peers) != 0 || !clearedSnap.PollSucceeded {
+		t.Fatalf("zero-peer read did not clear peers: %+v", clearedSnap)
+	}
+}
+
+func itemMap(items []yangpub.Item) map[string]string {
+	values := make(map[string]string, len(items))
+	for _, item := range items {
+		values[item.Path] = item.Value
+	}
+
+	return values
+}
+
 func TestNatLiveItems_NumbersInstancesLikeTheConfigPublish(t *testing.T) {
 	t.Parallel()
 	store := wanstate.New()

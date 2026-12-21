@@ -53,11 +53,17 @@ func ownPublishedModules(ctx context.Context, log *slog.Logger, pub yangpub.Publ
 	}
 }
 
+// BGPPeerReader reads internal BGP peer states from the embedded speaker on
+// demand when operational state is requested.
+type BGPPeerReader = func(ctx context.Context) ([]wanstate.BGPPeer, error)
+
 // RegisterLiveStateProviders registers operational state providers that read
 // the latest snapshot from store outside reconciliation.
 //
 // RESTCONF publication calls this helper after opening the sysrepo datastore
-// connection.
+// connection. When readBGPPeers is non-nil, the interfaces provider reads
+// internal BGP peers on demand before projecting the snapshot and retains the
+// previous peer list marked stale on read errors.
 //
 // Example:
 //
@@ -70,9 +76,13 @@ func RegisterLiveStateProviders(
 	store *wanstate.Store,
 	gateway wanconfig.Gateway,
 	rejections []networkjson.Rejection,
+	readBGPPeers BGPPeerReader,
 ) error {
-	interfacesProvider := func(_ context.Context, _ string) ([]yangpub.Item, error) {
-		return InterfacesLiveItems(store.Snapshot(), gateway, rejections, clock.Real{}.Now()), nil
+	interfacesProvider := func(reqCtx context.Context, _ string) ([]yangpub.Item, error) {
+		now := clock.Real{}.Now()
+		refreshBGPState(reqCtx, log, store, readBGPPeers, now)
+
+		return InterfacesLiveItems(store.Snapshot(), gateway, rejections, now), nil
 	}
 	if err := pub.RegisterProvider(
 		ctx,
@@ -97,6 +107,34 @@ func RegisterLiveStateProviders(
 	log.DebugContext(ctx, "wanconfig: providers registered")
 
 	return registerObservationProvider(ctx, pub, store)
+}
+
+func refreshBGPState(
+	ctx context.Context,
+	log *slog.Logger,
+	store *wanstate.Store,
+	readBGPPeers BGPPeerReader,
+	now time.Time,
+) {
+	if readBGPPeers == nil {
+		return
+	}
+
+	peers, err := readBGPPeers(ctx)
+	if err != nil {
+		log.WarnContext(ctx, "wanconfig: read internal BGP peers failed", "err", err)
+		previous := store.Snapshot().BGP
+		previous.PollSucceeded = false
+		store.SetBGP(previous)
+
+		return
+	}
+
+	store.SetBGP(wanstate.BGP{
+		Peers:         peers,
+		ReadAt:        now,
+		PollSucceeded: true,
+	})
 }
 
 func registerObservationProvider(

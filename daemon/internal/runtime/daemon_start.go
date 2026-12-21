@@ -75,27 +75,36 @@ func RunDaemon(
 	output io.Writer,
 	reloadSignals <-chan os.Signal,
 ) error {
-	return runDaemonWithBootstrap(parent, cfg, flags, output, reloadSignals, false)
-}
-
-func runDaemonWithBootstrap(
-	parent context.Context,
-	cfg *config.Config,
-	flags RunOptions,
-	output io.Writer,
-	reloadSignals <-chan os.Signal,
-	firewallBootstrapped bool,
-) error {
 	if reloadSignals == nil {
 		signals, stop := subscribeDaemonReload()
 		defer stop()
 		reloadSignals = signals
 	}
 
-	role, flags, err := resolveRoleAndOptions(cfg, flags)
+	role, err := daemonRole(cfg, flags)
 	if err != nil {
 		return err
 	}
+
+	flags = defaultRunOptions(flags)
+	if role == daemonWANRole {
+		if err := applyWANFirewallBaseline(parent, flags.NetworkPath); err != nil {
+			return err
+		}
+	}
+
+	return runDaemon(parent, cfg, role, flags, output, reloadSignals)
+}
+
+func runDaemon(
+	parent context.Context,
+	cfg *config.Config,
+	role string,
+	flags RunOptions,
+	output io.Writer,
+	reloadSignals <-chan os.Signal,
+) error {
+	flags = defaultRunOptions(flags)
 
 	logger, closer, runID := initDaemonLogger(cfg, flags, role, output)
 	defer closer.Close()
@@ -104,7 +113,7 @@ func runDaemonWithBootstrap(
 	defer cancel()
 
 	baseConfig := *cfg
-	state, err := loadStartupState(ctx, logger, role, flags, baseConfig, firewallBootstrapped)
+	state, err := loadStartupState(ctx, logger, role, flags, baseConfig)
 	if err != nil {
 		return err
 	}
@@ -138,6 +147,7 @@ func runDaemonWithBootstrap(
 	apiServer = buildDaemonAPIServer(
 		logger,
 		cfg,
+		flags.NetworkPath,
 		role,
 		state.dataplane,
 		bgpSpeaker,
@@ -162,25 +172,11 @@ func runDaemonWithBootstrap(
 		ctrl,
 		daemonConfig,
 		apiServer,
-		bgpSpeaker != nil,
+		bgpSpeaker,
 		rejections,
 		reloadSignals,
 		reload,
 	)
-}
-
-func resolveRoleAndOptions(
-	cfg *config.Config,
-	flags RunOptions,
-) (string, RunOptions, error) {
-	role, err := daemonRole(cfg, flags)
-	if err != nil {
-		return "", RunOptions{}, err
-	}
-
-	flags = defaultRunOptions(flags)
-
-	return role, flags, nil
 }
 
 func daemonRole(cfg *config.Config, flags RunOptions) (string, error) {
@@ -273,14 +269,7 @@ func loadStartupState(
 	role string,
 	flags RunOptions,
 	baseConfig config.Config,
-	firewallBootstrapped bool,
 ) (startupState, error) {
-	if role == daemonWANRole && !firewallBootstrapped {
-		if err := bootstrapWANFirewall(ctx, flags.NetworkPath); err != nil {
-			return startupState{}, err
-		}
-	}
-
 	store, err := parseNetworkConfig(ctx, logger, role, flags)
 	if err != nil {
 		return startupState{}, err

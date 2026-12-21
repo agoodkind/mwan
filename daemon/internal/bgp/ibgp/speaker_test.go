@@ -2,6 +2,7 @@ package ibgp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -36,8 +37,10 @@ type fakeBGPServer struct {
 	// listPathErr fails the listing instead.
 	listPaths   []*apiutil.Path
 	listPathErr error
-	// listPeers is what ListPeer serves as the current sessions.
-	listPeers []*apipb.Peer
+	// listPeers is what ListPeer serves as the current sessions;
+	// listPeerErr fails the listing instead.
+	listPeers   []*apipb.Peer
+	listPeerErr error
 }
 
 func newFakeBGPServer() *fakeBGPServer {
@@ -120,13 +123,24 @@ func (f *fakeBGPServer) ListPeer(
 ) error {
 	f.mu.Lock()
 	peers := f.listPeers
+	err := f.listPeerErr
 	f.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
 
 	for _, peer := range peers {
 		fn(peer)
 	}
 
 	return nil
+}
+
+func (f *fakeBGPServer) setListPeerErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listPeerErr = err
 }
 
 func (f *fakeBGPServer) setListPeers(peers []*apipb.Peer) {
@@ -371,6 +385,49 @@ func TestStatus_ReportsTheSessionAddressForDynamicPeers(t *testing.T) {
 
 	if st.Peers[1].Address != "10.0.0.2" || st.Peers[1].Established {
 		t.Fatalf("configured peer = %+v, want its configured address, not established", st.Peers[1])
+	}
+}
+
+func TestPeers_DistinguishesEmptyFromFailureAndStopped(t *testing.T) {
+	fake := newFakeBGPServer()
+	s := newSpeakerWithFake(baseGRConfig(false), fake)
+
+	if _, err := s.Peers(t.Context()); !errors.Is(err, errSpeakerNotStarted) {
+		t.Fatalf("stopped Peers error = %v, want errSpeakerNotStarted", err)
+	}
+
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	peers, err := s.Peers(t.Context())
+	if err != nil || len(peers) != 0 {
+		t.Fatalf("empty Peers = (%+v, %v), want empty slice and nil error", peers, err)
+	}
+
+	fake.setListPeers([]*apipb.Peer{
+		{
+			Conf:  &apipb.PeerConf{NeighborAddress: "10.0.0.2"},
+			State: &apipb.PeerState{SessionState: apipb.PeerState_SESSION_STATE_ESTABLISHED},
+		},
+		{
+			Conf:  &apipb.PeerConf{NeighborAddress: "10.0.0.3"},
+			State: &apipb.PeerState{SessionState: apipb.PeerState_SESSION_STATE_ACTIVE},
+		},
+	})
+	peers, err = s.Peers(t.Context())
+	if err != nil || len(peers) != 2 {
+		t.Fatalf("populated Peers = (%+v, %v), want 2 peers and nil error", peers, err)
+	}
+
+	if !peers[0].Established || peers[1].Established {
+		t.Fatalf("unexpected Established flags: %+v", peers)
+	}
+
+	wantErr := errors.New("gobgp unavailable")
+	fake.setListPeerErr(wantErr)
+	if _, err := s.Peers(t.Context()); !errors.Is(err, wantErr) {
+		t.Fatalf("failed Peers error = %v, want %v", err, wantErr)
 	}
 }
 

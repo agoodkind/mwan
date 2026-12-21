@@ -188,6 +188,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 				store,
 				gateway,
 				nil,
+				nil,
 			); err != nil {
 				t.Fatal(err)
 			}

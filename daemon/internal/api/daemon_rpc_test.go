@@ -540,19 +540,27 @@ func TestPing_ProbeErrorReturnsInternal(t *testing.T) {
 	}
 }
 
-func TestGetConfigStateReadsConfiguredRoot(t *testing.T) {
+func TestGetConfigStateReadsActivePaths(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	path := filepath.Join(root, "etc/mwan/network.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	networkPath := filepath.Join(dir, "network.json")
+	if err := os.WriteFile(configPath, []byte("[daemon]\nrole = \"wan\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(networkPath, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(testLogger(t), Dependencies{ConfigPath: root})
+	srv := NewServer(
+		testLogger(t),
+		Dependencies{
+			ConfigPath:  configPath,
+			NetworkPath: networkPath,
+		},
+	)
 	cli := startTestServer(t, srv)
 	before := time.Now().Unix()
 	res, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
@@ -560,7 +568,7 @@ func TestGetConfigStateReadsConfiguredRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expected := configstate.Read(root)
+	expected := configstate.Read(configPath, networkPath)
 	if res.GetConfigHash() != expected.ConfigHash ||
 		res.GetConfigManifest() != expected.ConfigManifest {
 		t.Fatalf("configuration state differs: response=%v expected=%+v", res, expected)
@@ -574,6 +582,20 @@ func TestGetConfigStateReadsConfiguredRoot(t *testing.T) {
 			before,
 			after,
 		)
+	}
+
+	if err := os.WriteFile(networkPath, []byte("{\"updated\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if updated.GetConfigHash() == res.GetConfigHash() ||
+		updated.GetConfigManifest() == res.GetConfigManifest() {
+		t.Fatalf("editing network file did not update response: before=%v after=%v", res, updated)
 	}
 }
 
