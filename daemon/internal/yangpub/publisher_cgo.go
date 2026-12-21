@@ -225,22 +225,6 @@ var (
 	errSysrepoValToStr = errors.New("yangpub: sr_val_to_str returned no value")
 )
 
-// RepositoryPath returns the sysrepo repository directory used by this
-// process.
-//
-// Diagnostics and startup checks call RepositoryPath to inspect the path
-// resolved from SYSREPO_REPOSITORY_PATH or sysrepo's compiled default.
-// Sysrepo caches that path on first lookup, so later environment changes do
-// not affect it.
-//
-// Example:
-//
-//	When SYSREPO_REPOSITORY_PATH points to a temporary test directory,
-//	RepositoryPath returns that path for the process lifetime.
-func RepositoryPath() string {
-	return C.GoString(C.sr_get_repo_path())
-}
-
 // srErrorString renders a sysrepo return code as its message.
 func srErrorString(returnCode C.int) string {
 	return C.GoString(C.sr_strerror(returnCode))

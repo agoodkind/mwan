@@ -35,8 +35,6 @@ type Server struct {
 	listener net.Listener
 	mu       sync.Mutex
 	reject   bool
-	paused   chan struct{}
-	resume   chan struct{}
 	Messages chan []byte
 	Path     string
 }
@@ -64,8 +62,6 @@ func Start(t *testing.T) *Server {
 		listener: listener,
 		mu:       sync.Mutex{},
 		reject:   false,
-		paused:   nil,
-		resume:   nil,
 		Messages: make(chan []byte, messageBufferCapacity),
 		Path:     filepath.Join(t.TempDir(), "msmtprc"),
 	}
@@ -142,34 +138,6 @@ func (server *Server) Reject(reject bool) {
 	server.reject = reject
 }
 
-// PauseDelivery holds the SMTP DATA reply until the returned release
-// function runs during concurrent email-delivery tests.
-//
-// When a message body arrives, received is signaled before blocking on
-// release. Calling release is idempotent and unblocks the pending DATA
-// command so the server replies 250 or 451.
-//
-// Example:
-//
-//	Input:  test pauses delivery before sending an alert email
-//	Output: received signals on DATA arrival and release resumes 250 reply.
-func (server *Server) PauseDelivery() (received <-chan struct{}, release func()) {
-	paused, resume := make(chan struct{}, 1), make(chan struct{})
-	server.mu.Lock()
-	server.paused, server.resume = paused, resume
-	server.mu.Unlock()
-	var once sync.Once
-
-	return paused, func() {
-		once.Do(func() {
-			server.mu.Lock()
-			server.paused, server.resume = nil, nil
-			close(resume)
-			server.mu.Unlock()
-		})
-	}
-}
-
 // Next waits for the next accepted SMTP message from Server.Messages during
 // delivery integration tests.
 //
@@ -228,16 +196,7 @@ func (server *Server) receive(connection net.Conn) error {
 
 			server.mu.Lock()
 			reject := server.reject
-			paused, resume := server.paused, server.resume
 			server.mu.Unlock()
-			if resume != nil {
-				select {
-				case paused <- struct{}{}:
-				default:
-				}
-
-				<-resume
-			}
 
 			if reject {
 				err = protocol.PrintfLine("451 temporary delivery failure")
