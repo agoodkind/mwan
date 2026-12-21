@@ -3,14 +3,12 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -428,220 +426,84 @@ func TestGetOVSRules(t *testing.T) {
 	)
 }
 
-func writeFakePingScript(t *testing.T, exitCode int, stdout string) string {
-	t.Helper()
-	tmp := t.TempDir()
+func TestPing_PassesTargetAndDefaults(t *testing.T) {
+	t.Parallel()
 
-	for _, name := range []string{"ping", "ping6"} {
-		p := filepath.Join(tmp, name)
-		script := fmt.Sprintf("#!/bin/sh\necho '%s'\nexit %d\n", stdout, exitCode)
-		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	var got pingParams
+	srv := NewServer(testLogger(t), Dependencies{})
+	srv.ping = func(_ context.Context, params pingParams) (pingResult, error) {
+		got = params
+
+		return pingResult{packetsReceived: 2}, nil
+	}
+	cli := startTestServer(t, srv)
+
+	res, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: " 8.8.8.8 "})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	return tmp
+	if !res.GetSuccess() || res.GetPacketsReceived() != 2 {
+		t.Fatalf("resp=%+v want success=true packets=2", res)
+	}
+
+	if got.target != "8.8.8.8" || got.count != defaultPingCount ||
+		got.timeout != defaultPingTimeoutSeconds*time.Second || got.bindInterface != "" {
+		t.Fatalf("params=%+v want target=8.8.8.8 count=2 timeout=3s bind=\"\"", got)
+	}
 }
 
-func TestPing_IPv4UsesPingBinary(t *testing.T) {
-	tmp := t.TempDir()
-	out := filepath.Join(tmp, "ping.out")
-	pingPath := filepath.Join(tmp, "ping")
-	script := fmt.Sprintf(
-		"#!/bin/sh\necho \"$@\" >> %q\necho '2 packets transmitted, 2 received'\nexit 0\n",
-		out,
-	)
-	if err := os.WriteFile(pingPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+func TestPing_BindInterfaceCountAndTimeout(t *testing.T) {
+	t.Parallel()
 
-	p6 := filepath.Join(tmp, "ping6")
-	if err := os.WriteFile(p6, []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
-
+	var got pingParams
 	srv := NewServer(testLogger(t), Dependencies{})
+	srv.ping = func(_ context.Context, params pingParams) (pingResult, error) {
+		got = params
+
+		return pingResult{packetsReceived: 4}, nil
+	}
 	cli := startTestServer(t, srv)
-	_, err := cli.Ping(
+
+	res, err := cli.Ping(
 		context.Background(),
 		&mwanv1.PingRequest{
-			Target: "8.8.8.8",
+			Target:         "2606:4700:4700::1111",
+			BindInterface:  " eth0 ",
+			Count:          4,
+			TimeoutSeconds: 5,
 		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
+	if !res.GetSuccess() || res.GetPacketsReceived() != 4 {
+		t.Fatalf("resp=%+v want success=true packets=4", res)
 	}
 
-	args := string(b)
-	if !strings.Contains(args, "8.8.8.8") {
-		t.Fatalf("want target in args: %q", args)
-	}
-
-	if strings.Contains(args, "2606:") {
-		t.Fatalf("unexpected ipv6 in ping args: %q", args)
+	if got.target != "2606:4700:4700::1111" || got.count != 4 ||
+		got.timeout != 5*time.Second || got.bindInterface != "eth0" {
+		t.Fatalf("params=%+v unexpected", got)
 	}
 }
 
-func TestPing_IPv6UsesPing6Binary(t *testing.T) {
-	tmp := t.TempDir()
-	out := filepath.Join(tmp, "ping6.out")
-	p6 := filepath.Join(tmp, "ping6")
-	script := fmt.Sprintf(
-		"#!/bin/sh\necho \"$@\" >> %q\necho '2 packets transmitted, 2 received'\nexit 0\n",
-		out,
-	)
-	if err := os.WriteFile(p6, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	pingPath := filepath.Join(tmp, "ping")
-	if err := os.WriteFile(pingPath, []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+func TestPing_ZeroPacketsReturnsFailureWithoutError(t *testing.T) {
+	t.Parallel()
 
 	srv := NewServer(testLogger(t), Dependencies{})
+	srv.ping = func(context.Context, pingParams) (pingResult, error) {
+		return pingResult{packetsReceived: 0}, nil
+	}
 	cli := startTestServer(t, srv)
-	_, err := cli.Ping(
-		context.Background(),
-		&mwanv1.PingRequest{
-			Target: "2606:4700:4700::1111",
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.Contains(string(b), "2606:4700:4700::1111") {
-		t.Fatalf("args=%q", string(b))
-	}
-}
-
-func TestPing_BindInterfaceAddsIFlag(t *testing.T) {
-	tmp := t.TempDir()
-	out := filepath.Join(tmp, "args.log")
-	pingPath := filepath.Join(tmp, "ping")
-	script := fmt.Sprintf(
-		"#!/bin/sh\necho \"$@\" >> %q\necho '2 packets transmitted, 2 received'\nexit 0\n",
-		out,
-	)
-	if err := os.WriteFile(pingPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	p6 := filepath.Join(tmp, "ping6")
-	if err := os.WriteFile(p6, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), Dependencies{})
-	cli := startTestServer(t, srv)
-	_, err := cli.Ping(
-		context.Background(),
-		&mwanv1.PingRequest{
-			Target:         "1.1.1.1",
-			BindInterface:  "eth0",
-			Count:          2,
-			TimeoutSeconds: 3,
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	b, _ := os.ReadFile(out)
-	s := string(b)
-	if !strings.Contains(s, "-I") || !strings.Contains(s, "eth0") {
-		t.Fatalf("want -I eth0 in args, got %q", s)
-	}
-}
-
-func TestPing_CountAndTimeoutDefaults(t *testing.T) {
-	tmp := t.TempDir()
-	out := filepath.Join(tmp, "args.log")
-	pingPath := filepath.Join(tmp, "ping")
-	script := fmt.Sprintf(
-		"#!/bin/sh\necho \"$@\" >> %q\necho '2 packets transmitted, 2 received'\nexit 0\n",
-		out,
-	)
-	if err := os.WriteFile(pingPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	p6 := filepath.Join(tmp, "ping6")
-	if err := os.WriteFile(p6, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), Dependencies{})
-	cli := startTestServer(t, srv)
-	_, err := cli.Ping(
-		context.Background(),
-		&mwanv1.PingRequest{
-			Target: "9.9.9.9",
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	b, _ := os.ReadFile(out)
-	s := string(b)
-	if !strings.Contains(s, "-c 2") || !strings.Contains(s, "-W 3") {
-		t.Fatalf("want -c 2 and -W 3, got %q", s)
-	}
-}
-
-func TestPing_FailsExitOne(t *testing.T) {
-	dir := writeFakePingScript(t, 1, "2 packets transmitted, 0 received")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), Dependencies{})
-	cli := startTestServer(t, srv)
 	res, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if res.GetSuccess() {
-		t.Fatal("want success false")
-	}
-
-	if res.GetPacketsReceived() != 0 {
-		t.Fatalf("packets_received=%d want 0", res.GetPacketsReceived())
-	}
-}
-
-func TestPing_PacketsReceivedParsed(t *testing.T) {
-	dir := writeFakePingScript(t, 0, "2 packets transmitted, 7 received")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	srv := NewServer(testLogger(t), Dependencies{})
-	cli := startTestServer(t, srv)
-	res, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !res.GetSuccess() || res.GetPacketsReceived() != 7 {
-		t.Fatalf("success=%v packets=%d", res.GetSuccess(), res.GetPacketsReceived())
+	if res.GetSuccess() || res.GetPacketsReceived() != 0 {
+		t.Fatalf("resp=%+v want success=false packets=0", res)
 	}
 }
 
@@ -659,11 +521,15 @@ func TestPing_EmptyTarget(t *testing.T) {
 	}
 }
 
-func TestPing_MissingBinary(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+func TestPing_ProbeErrorReturnsInternal(t *testing.T) {
+	t.Parallel()
 
 	srv := NewServer(testLogger(t), Dependencies{})
+	srv.ping = func(context.Context, pingParams) (pingResult, error) {
+		return pingResult{}, errors.New("socket permission denied")
+	}
 	cli := startTestServer(t, srv)
+
 	_, err := cli.Ping(context.Background(), &mwanv1.PingRequest{Target: "8.8.8.8"})
 	if err == nil {
 		t.Fatal("expected error")
@@ -754,31 +620,6 @@ func TestWatchEvents_ContextCancelled(t *testing.T) {
 	_, err = stream.Recv()
 	if err == nil {
 		t.Fatal("expected error after cancel")
-	}
-}
-
-func TestParsePingReceivedCount(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		in   string
-		want int32
-	}{
-		{"", 0},
-		{"no match here", 0},
-		{"3 packets transmitted, 5 received", 5},
-		{"bad transmitted, notreceived", 0},
-	}
-	for _, tc := range tests {
-		t.Run(
-			tc.in,
-			func(t *testing.T) {
-				t.Parallel()
-				if got := parsePingReceivedCount(tc.in); got != tc.want {
-					t.Fatalf("parsePingReceivedCount(%q)=%d want %d", tc.in, got, tc.want)
-				}
-			},
-		)
 	}
 }
 

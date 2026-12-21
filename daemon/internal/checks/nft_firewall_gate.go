@@ -13,15 +13,20 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
+	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
-const firewallCheckTimeout = 30 * time.Second
+const (
+	firewallCheckTimeout = 30 * time.Second
+	threadNetNSPath      = "/proc/thread-self/ns/net"
+)
 
 var errFirewallNamespaceNotIsolated = errors.New(
 	"firewall check did not enter a separate network namespace",
@@ -52,16 +57,25 @@ func checkFirewall(path, schemaDir string, isolated bool, output, diagnostics io
 
 	ctx, cancel := context.WithTimeout(context.Background(), firewallCheckTimeout)
 	defer cancel()
-	if !isolated {
-		return runFirewallCheckChild(ctx, path, schemaDir, output, diagnostics)
+	if isolated {
+		if err := verifyDifferentNamespace(); err != nil {
+			fmt.Fprintln(diagnostics, err)
+
+			return 1
+		}
+
+		return applyAndInspectFirewall(ctx, desired, output, diagnostics)
 	}
 
-	if err := verifyDifferentNamespace(); err != nil {
-		fmt.Fprintln(diagnostics, err)
+	return runFirewallCheckIsolated(ctx, desired, output, diagnostics)
+}
 
-		return 1
-	}
-
+func applyAndInspectFirewall(
+	ctx context.Context,
+	desired firewall.Ruleset,
+	output io.Writer,
+	diagnostics io.Writer,
+) int {
 	if err := firewall.Apply(ctx, desired); err != nil {
 		fmt.Fprintln(diagnostics, err)
 
@@ -115,49 +129,77 @@ func inspectFirewall(path, schemaDir string, output, diagnostics io.Writer) int 
 	return 0
 }
 
-func runFirewallCheckChild(
+// runFirewallCheckIsolated unshares the network namespace on a locked OS
+// thread, runs firewall.Apply and firewall.Inspect in that namespace, and
+// restores the caller's namespace via setns before unlocking. If setns fails,
+// the thread stays locked so the Go runtime terminates the tainted OS thread.
+func runFirewallCheckIsolated(
 	ctx context.Context,
-	path string,
-	schemaDir string,
+	desired firewall.Ruleset,
 	output io.Writer,
 	diagnostics io.Writer,
 ) int {
 	slog.InfoContext(ctx, "start isolated firewall check")
-	parentNamespace, err := os.Open("/proc/self/ns/net")
+	runtime.LockOSThread()
+	restored := false
+	defer func() {
+		if restored {
+			runtime.UnlockOSThread()
+		}
+	}()
+
+	parentNamespace, err := os.Open(threadNetNSPath)
 	if err != nil {
+		restored = true
 		fmt.Fprintln(diagnostics, err)
 
 		return 1
 	}
 	defer parentNamespace.Close()
-	binary, err := os.Executable()
+
+	parentID, err := os.Readlink(threadNetNSPath)
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
+		restored = true
+		slog.ErrorContext(ctx, "read caller network namespace failed", "err", err)
+		fmt.Fprintf(diagnostics, "cannot verify caller network namespace: %v\n", err)
 
 		return 1
 	}
 
-	command := exec.CommandContext(
-		ctx,
-		"/usr/bin/unshare",
-		"--net",
-		"--",
-		binary,
-		"check-firewall",
-		path,
-		schemaDir,
-		"--isolated",
-	)
-	command.ExtraFiles = []*os.File{parentNamespace}
-	command.Stdout = output
-	command.Stderr = diagnostics
-	if err := command.Run(); err != nil {
-		fmt.Fprintf(diagnostics, "isolated firewall check failed: %v\n", err)
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		restored = true
+		slog.ErrorContext(ctx, "unshare network namespace failed", "err", err)
+		fmt.Fprintf(diagnostics, "unshare network namespace: %v\n", err)
 
 		return 1
 	}
 
-	return 0
+	defer func() {
+		if setnsErr := unix.Setns(int(parentNamespace.Fd()), unix.CLONE_NEWNET); setnsErr != nil {
+			slog.ErrorContext(ctx, "restore caller network namespace failed", "err", setnsErr)
+
+			return
+		}
+
+		restored = true
+	}()
+
+	currentID, err := os.Readlink(threadNetNSPath)
+	if err != nil {
+		slog.ErrorContext(ctx, "read isolated network namespace failed", "err", err)
+		fmt.Fprintf(diagnostics, "cannot verify isolated network namespace: %v\n", err)
+
+		return 1
+	}
+
+	if !strings.HasPrefix(parentID, "net:[") || !strings.HasPrefix(currentID, "net:[") ||
+		parentID == currentID {
+		fmt.Fprintln(diagnostics, errFirewallNamespaceNotIsolated)
+
+		return 1
+	}
+
+	return applyAndInspectFirewall(ctx, desired, output, diagnostics)
 }
 
 func verifyDifferentNamespace() error {
@@ -168,7 +210,7 @@ func verifyDifferentNamespace() error {
 		return fmt.Errorf("cannot verify caller network namespace: %w", err)
 	}
 
-	current, err := os.Readlink("/proc/self/ns/net")
+	current, err := os.Readlink(threadNetNSPath)
 	if err != nil {
 		slog.Error("read isolated network namespace failed", "err", err)
 

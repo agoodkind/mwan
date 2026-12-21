@@ -16,19 +16,11 @@ type Source interface {
 	Prefix(ctx context.Context, iface string) (prefix netip.Prefix, ok bool, err error)
 }
 
-type commandRunner func(
-	ctx context.Context,
-	log *slog.Logger,
-	name string,
-	args []string,
-) ([]byte, error)
-
 type prefixProbe func(ctx context.Context, iface string) (netip.Prefix, bool, error)
 
 // DefaultSource reads the current systemd-networkd and kernel state.
 type DefaultSource struct {
-	log        *slog.Logger
-	runCommand commandRunner
+	log *slog.Logger
 }
 
 var (
@@ -37,8 +29,8 @@ var (
 	errIfaceContainsNUL   = errors.New("iface contains NUL")
 )
 
-// New returns the default delegated-prefix observer backed by D-Bus,
-// networkctl, and kernel DHCPv6 routes.
+// New returns the default delegated-prefix observer backed by D-Bus and
+// kernel DHCPv6 routes.
 //
 // Runtime initialization calls New when constructing the AssignmentSource
 // fallback for networkd-managed links. Passing a nil log defaults to
@@ -47,28 +39,27 @@ var (
 // Example:
 //
 //	When querying link enatt0 fails over D-Bus, DefaultSource falls back to
-//	networkctl and then to kernel DHCPv6 routes.
+//	kernel DHCPv6 routes.
 func New(log *slog.Logger) *DefaultSource {
 	if log == nil {
 		log = slog.Default()
 	}
 
 	return &DefaultSource{
-		log:        log,
-		runCommand: runCommandOutput,
+		log: log,
 	}
 }
 
 // Prefix returns the first delegated prefix found for iface.
 //
-// Fallback callers invoke Prefix on DefaultSource to query D-Bus, networkctl,
-// and kernel DHCPv6 routes in order. It validates iface before probing and
-// returns the first discovered prefix or joins probe errors when none succeed.
+// Fallback callers invoke Prefix on DefaultSource to query D-Bus and kernel
+// DHCPv6 routes in order. It validates iface before probing and returns the
+// first discovered prefix or joins probe errors when none succeed.
 //
 // Example:
 //
 //	A lookup for networkd-managed link enatt0 queries D-Bus first, then
-//	tries networkctl and kernel DHCPv6 routes if D-Bus returns an error.
+//	tries kernel DHCPv6 routes if D-Bus returns an error.
 func (s *DefaultSource) Prefix(
 	ctx context.Context,
 	iface string,
@@ -89,7 +80,6 @@ func (s *DefaultSource) Prefix(
 		run  prefixProbe
 	}{
 		{name: "networkd_dbus", run: s.prefixFromNetworkdDBus},
-		{name: "networkctl", run: s.prefixFromNetworkctl},
 		{name: "kernel_route", run: s.prefixFromKernelRoutes},
 	}
 
