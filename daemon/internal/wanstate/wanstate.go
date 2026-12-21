@@ -1,9 +1,10 @@
-// Package wanstate holds the live steering state the management surface
+// Package wanstate stores the live steering state the management surface
 // serves. Modules write a snapshot of what they just reconciled; the
-// operational-datastore provider reads it at request time. The store is
-// the seam between the two: writers never wait on a reader, readers
-// never touch a reconcile lock, and a reader always sees a complete
-// snapshot from some recent pass rather than a half-written one.
+// operational-datastore provider reads it at request time.
+//
+// Example:
+//
+//	RTM_NEWNEIGH on wan0 for fe80::1 -> live snapshot records MAC 00:00:5e:00:53:01
 package wanstate
 
 import (
@@ -148,6 +149,7 @@ type Store struct {
 	observerGeneration  uint64
 	failedProbeEpoch    uint64
 	failedProbeListener func()
+	observationListener func()
 }
 
 // New returns an empty snapshot store backed by the real wall clock.
@@ -197,6 +199,7 @@ func NewWithClock(wallClock clock.Clock) *Store {
 		observerGeneration:  0,
 		failedProbeEpoch:    0,
 		failedProbeListener: nil,
+		observationListener: nil,
 	}
 }
 
@@ -275,6 +278,20 @@ func (s *Store) SetHealth(members map[string]MemberHealth) {
 func (s *Store) SetFailedProbeListener(listener func()) {
 	s.mu.Lock()
 	s.failedProbeListener = listener
+	s.mu.Unlock()
+}
+
+// SetObservationListener registers a callback invoked when observed link,
+// route, or resolved neighbor hardware addresses change on any connection.
+//
+// Modules subscribe through this hook to wake reconciliation immediately on
+// netlink changes. Passing nil clears the callback.
+//
+//	Neighbor fe80::1 on wan0 transitions to 00:00:5e:00:53:01
+//	Effect: registered observation listener wakes module reconciliation
+func (s *Store) SetObservationListener(listener func()) {
+	s.mu.Lock()
+	s.observationListener = listener
 	s.mu.Unlock()
 }
 

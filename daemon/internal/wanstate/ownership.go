@@ -1,8 +1,16 @@
 package wanstate
 
+// Connection ownership state combines configured intent, protocol assignments,
+// and observed kernel link, address, route, and neighbor entries per connection.
+//
+// Example:
+//
+//	connection "isp" stores static gateway, DHCPv4 lease, and live neighbor MACs
+
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -36,6 +44,8 @@ type FamilyState struct {
 	LastApply              ApplyResult
 	Addresses              []netif.CurrentAddr
 	Routes                 []netif.CurrentRoute
+	Neighbors              []netif.CurrentNeighbor
+	ConfiguredGateway      netip.Addr
 }
 
 // ApplyResult records the last operation reported by the component owner.
@@ -140,6 +150,7 @@ func cloneAssignment(value interfaceintent.Assignment) interfaceintent.Assignmen
 func cloneFamily(value FamilyState) FamilyState {
 	value.Addresses = slices.Clone(value.Addresses)
 	value.Routes = slices.Clone(value.Routes)
+	value.Neighbors = slices.Clone(value.Neighbors)
 
 	value.Path.History = slices.Clone(value.Path.History)
 	for i := range value.Routes {
@@ -181,8 +192,10 @@ func newFamilyState() FamilyState {
 			Reason:     "",
 			At:         time.Time{},
 		},
-		Addresses: nil,
-		Routes:    nil,
+		Addresses:         nil,
+		Routes:            nil,
+		Neighbors:         nil,
+		ConfiguredGateway: netip.Addr{},
 	}
 }
 
@@ -321,13 +334,29 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 	next := make(map[string]ConnectionState, len(connections))
 	for _, connection := range connections {
 		connID := connection.ID.String()
+		var configuredV4, configuredV6 netip.Addr
+		if connection.IPv4 != nil {
+			configuredV4 = connection.IPv4.Gateway
+		}
+
+		if connection.IPv6 != nil {
+			configuredV6 = connection.IPv6.Gateway
+		}
+
 		if current, exists := s.connections[connID]; exists {
 			current.ConfiguredName = connection.Name
 			current.Owner = connection.Owner
+			current.IPv4.ConfiguredGateway = configuredV4
+			current.IPv6.ConfiguredGateway = configuredV6
 			next[connID] = current
 
 			continue
 		}
+
+		ipv4State := newFamilyState()
+		ipv4State.ConfiguredGateway = configuredV4
+		ipv6State := newFamilyState()
+		ipv6State.ConfiguredGateway = configuredV6
 
 		next[connID] = ConnectionState{
 			ID:                connID,
@@ -348,8 +377,8 @@ func (s *Store) SetConnections(connections []interfaceintent.Connection) {
 				At:         time.Time{},
 			},
 			Recent: nil,
-			IPv4:   newFamilyState(),
-			IPv6:   newFamilyState(),
+			IPv4:   ipv4State,
+			IPv6:   ipv6State,
 		}
 	}
 
@@ -413,8 +442,10 @@ func (s *Store) SetAssignment(
 			Reason:     "",
 			At:         time.Time{},
 		},
-		Addresses: nil,
-		Routes:    nil,
+		Addresses:         nil,
+		Routes:            nil,
+		Neighbors:         nil,
+		ConfiguredGateway: netip.Addr{},
 	}).Assignments
 	var transition *Transition
 	if next := acquisition + "/" + validity; next != previous {
@@ -629,12 +660,18 @@ func (s *Store) RecordObservation(event netif.Event) {
 	}
 
 	transitions := s.collectObservationTransitionsLocked(&current, previous)
+	observationChanged := connectionObservationChanged(previous, current)
 	s.connections[connID] = current
 	log := s.transitionLog
+	obsListener := s.observationListener
 	s.mu.Unlock()
 
 	for i := range transitions {
 		logOwnershipTransition(log, connID, &transitions[i])
+	}
+
+	if observationChanged && obsListener != nil {
+		obsListener()
 	}
 }
 
@@ -889,6 +926,7 @@ func applyObservedSnapshot(current *ConnectionState, snapshot *netif.Snapshot) {
 
 	current.IPv4.Addresses, current.IPv6.Addresses = nil, nil
 	current.IPv4.Routes, current.IPv6.Routes = nil, nil
+	current.IPv4.Neighbors, current.IPv6.Neighbors = nil, nil
 
 	for _, address := range snapshot.Addresses {
 		if address.Family == netlinkFamilyIPv6 {
@@ -904,6 +942,14 @@ func applyObservedSnapshot(current *ConnectionState, snapshot *netif.Snapshot) {
 			current.IPv6.Routes = append(current.IPv6.Routes, route)
 		} else {
 			current.IPv4.Routes = append(current.IPv4.Routes, route)
+		}
+	}
+
+	for _, neighbor := range snapshot.Neighbors {
+		if neighbor.Family == netlinkFamilyIPv6 {
+			current.IPv6.Neighbors = append(current.IPv6.Neighbors, neighbor)
+		} else {
+			current.IPv4.Neighbors = append(current.IPv4.Neighbors, neighbor)
 		}
 	}
 }
@@ -941,6 +987,18 @@ func applyObservedDelta(current *ConnectionState, event netif.Event) {
 		state.Routes = appendOrReplaceRoute(state.Routes, routeFromEvent(event))
 	case netif.EvRouteDeleted:
 		state.Routes = removeRoute(state.Routes, routeFromEvent(event))
+	case netif.EvNeighUpdated:
+		state.Neighbors = appendOrReplaceNeighbor(
+			state.Neighbors,
+			netif.CurrentNeighbor{
+				Family:       event.Family,
+				IP:           event.NeighborIP,
+				HardwareAddr: event.NeighborHardwareAddr,
+				State:        event.NeighborState,
+			},
+		)
+	case netif.EvNeighDeleted:
+		state.Neighbors = removeNeighbor(state.Neighbors, event.NeighborIP)
 	case netif.EvUnknown,
 		netif.EvResync,
 		netif.EvObservationStale,

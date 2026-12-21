@@ -1,5 +1,13 @@
 package netif
 
+// Interface monitoring subscribes to Linux netlink address, route, link, and
+// neighbor groups for one configured interface. Snapshot replay and ordered
+// deltas keep daemon state synchronized with kernel notifications.
+//
+// Example:
+//
+//	RTM_NEWLINK on wan0 -> link-up event delivered to subscriber channel
+
 import (
 	"context"
 	"errors"
@@ -50,6 +58,10 @@ const (
 	// EvUplinkReturned fires when a watched bridge port returns to operational
 	// state after going down.
 	EvUplinkReturned
+	// EvNeighUpdated fires when a neighbor entry on the interface changes.
+	EvNeighUpdated
+	// EvNeighDeleted fires when a neighbor entry on the interface ends.
+	EvNeighDeleted
 )
 
 // String returns the stable log name for an event kind.
@@ -81,6 +93,10 @@ func (k EventKind) String() string {
 		return "observation-failed"
 	case EvUplinkReturned:
 		return "uplink-returned"
+	case EvNeighUpdated:
+		return "neigh-updated"
+	case EvNeighDeleted:
+		return "neigh-deleted"
 	}
 
 	return HealthStateUnknown
@@ -119,11 +135,16 @@ type Event struct {
 	PreferredLifetime int
 	ValidLifetime     int
 	Origin            string
+	// Neighbor-specific fields (populated when Kind is EvNeighUpdated/Deleted).
+	NeighborIP           string
+	NeighborHardwareAddr string
+	NeighborState        int
 	// Snapshot is populated only for EvResync.
 	Snapshot *Snapshot
 }
 
-// Snapshot is the observed link, address, and route state after a gap.
+// Snapshot is the observed link, address, route, and neighbor state after a
+// gap.
 type Snapshot struct {
 	ConnectionID string
 	Iface        string
@@ -132,6 +153,7 @@ type Snapshot struct {
 	LinkUp       bool
 	Addresses    []CurrentAddr
 	Routes       []CurrentRoute
+	Neighbors    []CurrentNeighbor
 	ObservedAt   time.Time
 }
 
@@ -183,7 +205,7 @@ type Monitor struct {
 	stale        bool
 	failed       bool
 	dirty        bool
-	ready        [3]bool
+	ready        [4]bool
 	resync       chan struct{}
 	uplinkDown   map[int]bool
 }
@@ -251,6 +273,7 @@ func NewMonitor(
 	monitor.startWorker(ctx, "subscribe-addr", monitor.subscribeAddr)
 	monitor.startWorker(ctx, "subscribe-route", monitor.subscribeRoute)
 	monitor.startWorker(ctx, "subscribe-link", monitor.subscribeLink)
+	monitor.startWorker(ctx, "subscribe-neigh", monitor.subscribeNeigh)
 	monitor.startWorker(ctx, "shutdown-on-ctx", monitor.shutdownOnCtx)
 
 	mlog.DebugContext(ctx, "monitor: subscriptions started")
@@ -352,6 +375,10 @@ func (m *Monitor) emit(ctx context.Context, event Event) {
 	}
 }
 
+func (m *Monitor) subscriptionsReadyLocked() bool {
+	return m.ready[0] && m.ready[1] && m.ready[2] && m.ready[3]
+}
+
 func (m *Monitor) setSubscriptionReady(index int, ready bool, reason string) {
 	if !ready {
 		m.mu.Lock()
@@ -372,7 +399,7 @@ func (m *Monitor) setSubscriptionReady(index int, ready bool, reason string) {
 	defer m.stateMu.Unlock()
 
 	m.ready[index] = ready
-	if m.ready[0] && m.ready[1] && m.ready[2] && m.stale {
+	if m.subscriptionsReadyLocked() && m.stale {
 		select {
 		case m.resync <- struct{}{}:
 		default:
@@ -391,7 +418,7 @@ func (m *Monitor) resyncLoop(ctx context.Context) {
 		}
 
 		m.stateMu.Lock()
-		ready := m.ready[0] && m.ready[1] && m.ready[2]
+		ready := m.subscriptionsReadyLocked()
 		m.stateMu.Unlock()
 
 		if !ready {
@@ -483,6 +510,11 @@ func (m *Monitor) readSnapshot() (*Snapshot, uint64, error) {
 	}
 
 	snapshot.Routes, err = m.snapshotRoutes(attrs.Index)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	snapshot.Neighbors, err = m.snapshotNeighbors(attrs.Index)
 	if err != nil {
 		return nil, 0, err
 	}

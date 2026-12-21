@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -76,6 +77,7 @@ type module struct {
 	) error
 	readTunnelState         func(context.Context, ovsconfig.Config) (tunnelNeighborSnapshot, error)
 	readRevReconfigure      func(context.Context, ovsconfig.Config) (uint64, error)
+	probeNeighbor           func(context.Context, string, int, netip.Addr) error
 	clock                   clock.Clock
 	lastError               error
 	openFlowBlocked         bool
@@ -103,6 +105,7 @@ type module struct {
 	portRetrySeq            uint64
 	lastFailedProbeEpoch    uint64
 	tunnelState             tunnelNeighborSnapshot
+	neighborProbes          map[neighborProbeKey]time.Time
 	workerCancel            context.CancelFunc
 	workerWake              chan struct{}
 	workerDone              chan struct{}

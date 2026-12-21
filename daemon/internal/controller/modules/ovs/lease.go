@@ -22,10 +22,12 @@ import (
 )
 
 var (
-	errLeaseOperand        = errors.New("expected a complete DHCP address or prefix operand")
-	errLeaseMissing        = errors.New("connection has no valid matching DHCP assignment")
+	errLeaseOperand        = errors.New("expected a complete runtime placeholder operand")
+	errLeaseMissing        = errors.New("connection lacks a valid matching DHCP assignment")
 	errLeaseAmbiguous      = errors.New("connection has multiple distinct valid DHCP assignments")
-	errIndirectLeaseBucket = errors.New("an indirect group bucket cannot reference DHCP leases")
+	errIndirectLeaseBucket = errors.New(
+		"an indirect group bucket cannot reference runtime placeholders",
+	)
 )
 
 type leaseValues struct {
@@ -54,8 +56,10 @@ type resolvedLease struct {
 }
 
 type resolvedConnectionLeases struct {
-	ipv4   resolvedLease
-	ipv6PD resolvedLease
+	ipv4      resolvedLease
+	ipv6PD    resolvedLease
+	ipv4NHMAC resolvedMAC
+	ipv6NHMAC resolvedMAC
 }
 
 func (v leaseValues) resolveState(kind leaseKind, id string) resolvedLease {
@@ -81,11 +85,15 @@ func resolveLeaseSnapshot(
 
 	for connectionID := range connections {
 		entry := resolvedConnectionLeases{
-			ipv4:   values.resolveState(ipv4Lease, connectionID),
-			ipv6PD: values.resolveState(ipv6Delegation, connectionID),
+			ipv4:      values.resolveState(ipv4Lease, connectionID),
+			ipv6PD:    values.resolveState(ipv6Delegation, connectionID),
+			ipv4NHMAC: values.resolveMACState(ipv4NextHopMAC, connectionID),
+			ipv6NHMAC: values.resolveMACState(ipv6NextHopMAC, connectionID),
 		}
 		if entry.ipv4.status == leaseResolutionMissing &&
-			entry.ipv6PD.status == leaseResolutionMissing {
+			entry.ipv6PD.status == leaseResolutionMissing &&
+			entry.ipv4NHMAC.status == leaseResolutionMissing &&
+			entry.ipv6NHMAC.status == leaseResolutionMissing {
 			continue
 		}
 
@@ -103,21 +111,31 @@ type unavailableLeaseError struct {
 func (e unavailableLeaseError) Error() string { return e.reference + ": " + e.reason.Error() }
 
 func (v leaseValues) value(reference string) (string, error) {
-	kind, id, ok := strings.Cut(reference, ":")
-	if !ok || id == "" {
+	kind, connectionID, ok := strings.Cut(reference, ":")
+	if !ok || connectionID == "" {
 		return "", errLeaseOperand
 	}
 
-	prefix, err := v.assignment(leaseKind(kind), id)
-	if err != nil {
-		return "", err
-	}
+	switch leaseKind(kind) {
+	case ipv4NextHopMAC, ipv6NextHopMAC:
+		return v.nextHopMAC(leaseKind(kind), connectionID)
+	case ipv4Lease:
+		prefix, err := v.assignment(ipv4Lease, connectionID)
+		if err != nil {
+			return "", err
+		}
 
-	if leaseKind(kind) == ipv4Lease {
 		return prefix.Addr().String(), nil
-	}
+	case ipv6Delegation:
+		prefix, err := v.assignment(ipv6Delegation, connectionID)
+		if err != nil {
+			return "", err
+		}
 
-	return prefix.String(), nil
+		return prefix.String(), nil
+	default:
+		return "", errLeaseOperand
+	}
 }
 
 func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error) {
@@ -132,6 +150,8 @@ func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error)
 	case ipv6Delegation:
 		required = interfaceintent.AssignmentDHCPv6IAPD
 		assignments = connection.IPv6.Assignments
+	case ipv4NextHopMAC, ipv6NextHopMAC:
+		return netip.Prefix{}, errLeaseOperand
 	default:
 		return netip.Prefix{}, errLeaseOperand
 	}

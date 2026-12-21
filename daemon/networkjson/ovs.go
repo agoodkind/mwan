@@ -3,6 +3,10 @@ package networkjson
 // This builder combines OVS bridge and OpenFlow settings with the WAN
 // connections that supply BGP sessions, probe verdicts, and prefix mappings.
 // A conditional rule can depend on a probe for a different WAN connection.
+//
+// Example:
+//
+//	action "mod_dl_dst" with "${ipv4-next-hop-mac:isp}" -> validated against WAN "isp" IPv4
 
 import (
 	"errors"
@@ -17,8 +21,10 @@ import (
 )
 
 const (
-	ovsLeaseKindDHCPv4   = "dhcpv4"
-	ovsLeaseKindDHCPv6PD = "dhcpv6-pd"
+	ovsLeaseKindDHCPv4         = "dhcpv4"
+	ovsLeaseKindDHCPv6PD       = "dhcpv6-pd"
+	ovsLeaseKindIPv4NextHopMAC = "ipv4-next-hop-mac"
+	ovsLeaseKindIPv6NextHopMAC = "ipv6-next-hop-mac"
 )
 
 var (
@@ -32,19 +38,23 @@ var (
 		"OpenFlow connection requires an NPTv6 translation mapping",
 	)
 	errInvalidOVSLeaseOperand = errors.New(
-		"expected ${dhcpv4:connection-id} or ${dhcpv6-pd:connection-id}",
+		"expected ${dhcpv4:connection-id}, ${dhcpv6-pd:connection-id}, " +
+			"${ipv4-next-hop-mac:connection-id}, or ${ipv6-next-hop-mac:connection-id}",
 	)
-	errUnknownOVSLeaseKind = errors.New("unknown DHCP placeholder kind")
-	errOVSLeaseNotEnabled  = errors.New("WAN connection does not use requested DHCP kind")
-	errConditionProbe      = errors.New("health condition requires an enabled WAN health probe")
-	errConditionChoice     = errors.New(
+	errUnknownOVSLeaseKind = errors.New("unknown runtime placeholder kind")
+	errOVSLeaseNotEnabled  = errors.New(
+		"WAN connection does not support requested placeholder kind",
+	)
+	errConditionProbe  = errors.New("health condition requires an enabled WAN health probe")
+	errConditionChoice = errors.New(
 		"select exactly one healthy-connection or unhealthy-connection",
 	)
 	errIndirectCondition = errors.New(
 		"an indirect group requires an unconditional bucket. Apply health conditions to referring flows",
 	)
 	errIndirectLeaseAction = errors.New(
-		"an indirect group bucket cannot reference DHCP leases. Put lease-dependent actions on referring flows",
+		"an indirect group bucket cannot reference runtime placeholders. " +
+			"Put runtime-dependent actions on referring flows",
 	)
 	errOVSBackupExport = errors.New(
 		"BGP backup-for requires kernel ISP forwarding readiness",
@@ -520,9 +530,14 @@ func validateOVSLeasePlaceholder(
 		return errInvalidOVSLeaseOperand
 	}
 
-	if kind != ovsLeaseKindDHCPv4 && kind != ovsLeaseKindDHCPv6PD {
+	switch kind {
+	case ovsLeaseKindDHCPv4,
+		ovsLeaseKindDHCPv6PD,
+		ovsLeaseKindIPv4NextHopMAC,
+		ovsLeaseKindIPv6NextHopMAC:
+	default:
 		slog.Error(
-			"Unknown OpenFlow lease placeholder kind",
+			"Unknown OpenFlow runtime placeholder kind",
 			"kind",
 			kind,
 			"err",
@@ -589,9 +604,22 @@ func connectionUsesLeaseKind(connection interfaceintent.Connection, kind string)
 		}
 
 		return requestPrefix
+	case ovsLeaseKindIPv4NextHopMAC:
+		return connection.IPv4 != nil &&
+			(connection.IPv4.Enabled == nil || *connection.IPv4.Enabled)
+	case ovsLeaseKindIPv6NextHopMAC:
+		return connection.IPv6 != nil &&
+			(connection.IPv6.Enabled == nil || *connection.IPv6.Enabled)
 	default:
 		return false
 	}
+}
+
+func hasOVSRuntimePlaceholder(argument string) bool {
+	return strings.Contains(argument, "${dhcpv4:") ||
+		strings.Contains(argument, "${dhcpv6-pd:") ||
+		strings.Contains(argument, "${ipv4-next-hop-mac:") ||
+		strings.Contains(argument, "${ipv6-next-hop-mac:")
 }
 
 func validateOVSGroupBucket(
@@ -644,8 +672,7 @@ func validateOVSGroupBucket(
 	if group.Type == ovsconfig.GroupIndirect && slices.ContainsFunc(
 		bucket.Actions,
 		func(action ovsconfig.Action) bool {
-			return strings.Contains(action.Argument, "${dhcpv4:") ||
-				strings.Contains(action.Argument, "${dhcpv6-pd:")
+			return hasOVSRuntimePlaceholder(action.Argument)
 		},
 	) {
 		slog.Error(

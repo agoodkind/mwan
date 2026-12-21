@@ -517,8 +517,9 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 		dhcpv6Action = `{"id": 1, "name": "set_field", "argument": "${dhcpv6-pd:uplink-a}->ipv6_src"}`
 		cloneAction  = `{"id": 1, "name": "clone", ` +
 			`"argument": "set_field:${dhcpv4:uplink-a}->ip_src,output:wan0"}`
-		context  = "OpenFlow group 1 bucket 7: an indirect group bucket cannot reference DHCP leases"
-		guidance = "Put lease-dependent actions on referring flows"
+		context = "OpenFlow group 1 bucket 7: an indirect group bucket cannot " +
+			"reference runtime placeholders"
+		guidance = "Put runtime-dependent actions on referring flows"
 	)
 	base := replaceOnce(
 		t,
@@ -649,7 +650,7 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				`"priority": 100,`,
 				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6:uplink-a}"}],`,
 			),
-			want: `unknown DHCP placeholder kind "dhcpv6"`,
+			want: `unknown runtime placeholder kind "dhcpv6"`,
 		},
 		{
 			name: "unknown kind in flow action",
@@ -659,7 +660,7 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				referringFlow,
 				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
 			),
-			want: `unknown DHCP placeholder kind "bogus"`,
+			want: `unknown runtime placeholder kind "bogus"`,
 		},
 		{
 			name: "unknown kind in bucket action",
@@ -669,7 +670,7 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				fixedBucket,
 				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
 			),
-			want: `unknown DHCP placeholder kind "bogus"`,
+			want: `unknown runtime placeholder kind "bogus"`,
 		},
 		{
 			name: "unknown WAN ID in flow match",
@@ -729,7 +730,8 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				referringFlow,
 				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a->ip_src"}`,
 			),
-			want: `expected ${dhcpv4:connection-id} or ${dhcpv6-pd:connection-id}`,
+			want: `expected ${dhcpv4:connection-id}, ${dhcpv6-pd:connection-id}, ` +
+				`${ipv4-next-hop-mac:connection-id}, or ${ipv6-next-hop-mac:connection-id}`,
 		},
 	} {
 		t.Run(

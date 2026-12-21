@@ -19,6 +19,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -72,6 +73,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		setup:                   setupMode,
 		readTunnelState:         readOVSTunnelState,
 		readRevReconfigure:      readOVSRevReconfigure,
+		probeNeighbor:           netif.ProbeNeighbor,
 		clock:                   clock.Real{},
 		lastError:               nil,
 		openFlowBlocked:         false,
@@ -99,6 +101,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		portRetrySeq:            0,
 		lastFailedProbeEpoch:    0,
 		tunnelState:             emptyTunnelState,
+		neighborProbes:          make(map[neighborProbeKey]time.Time),
 		workerCancel:            nil,
 		workerWake:              nil,
 		workerDone:              nil,
@@ -130,6 +133,11 @@ func (m *module) Init(ctx context.Context, env *controller.Env) error {
 				env.RequestReconcile("health probe cycle failed")
 			}
 		})
+		env.LiveState.SetObservationListener(func() {
+			if env.RequestReconcile != nil {
+				env.RequestReconcile("connection observation changed")
+			}
+		})
 	}
 
 	m.startWorker(ctx)
@@ -155,6 +163,7 @@ func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	m.Lock()
 	m.load = load
 	m.clearPortBackoffLocked()
+	clear(m.neighborProbes)
 	if m.lastResult != nil && m.lastResult.err != nil {
 		m.lastResult = nil
 	}
@@ -202,12 +211,14 @@ func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	if m.Env != nil && m.Env.LiveState != nil {
 		m.Env.LiveState.SetFailedProbeListener(nil)
+		m.Env.LiveState.SetObservationListener(nil)
 	}
 
 	m.stopWorker()
 
 	m.Lock()
 	m.clearPortBackoffLocked()
+	clear(m.neighborProbes)
 	m.pendingSnapshot = nil
 	m.lastAppliedConfig = nil
 	m.lastAppliedOpenFlow = nil
@@ -335,6 +346,7 @@ func (m *module) buildReconcileRequest(
 	if hasLeaseValues(settings.OpenFlow) {
 		leaseEvaluatedAt = m.clock.Now()
 		leases = resolveLeaseSnapshot(snapshot.Connections, leaseEvaluatedAt)
+		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
 
 	return reconcileRequest{
