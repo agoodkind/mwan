@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"os/exec"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,15 +29,13 @@ import (
 )
 
 const (
-	rpcAttrCapacity    = 4
-	pingTimeout        = 30 * time.Second
-	minPingMatchGroups = 2
-	bytesPerKiB        = 1024
-	loadAvgFieldCount  = 3
+	rpcAttrCapacity   = 4
+	pingTimeout       = 30 * time.Second
+	bytesPerKiB       = 1024
+	loadAvgFieldCount = 3
 )
 
 var (
-	pingReceivedRE             = regexp.MustCompile(`(\d+)\s+received`)
 	errUnexpectedUptimeFormat  = errors.New("unexpected /proc/uptime format")
 	errUnexpectedLoadAvgFormat = errors.New("unexpected /proc/loadavg format")
 	errParseMemTotal           = errors.New("parse MemTotal")
@@ -64,6 +60,7 @@ type Server struct {
 	dataplane          string
 	configPath         string
 	clock              clock
+	ping               pingFunc
 	forwardingMu       sync.Mutex
 	announceIPv4       bool
 	announceIPv6       bool
@@ -102,6 +99,7 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 		dataplane:                     deps.Dataplane,
 		configPath:                    deps.ConfigPath,
 		clock:                         realClock{},
+		ping:                          runICMPPing,
 		forwardingMu:                  sync.Mutex{},
 		announceIPv4:                  deps.AnnounceIPv4,
 		announceIPv6:                  deps.AnnounceIPv6,
@@ -144,17 +142,18 @@ func (s *Server) GetHealth(
 	return s.buildHealthResponse(ctx, snapshot), nil
 }
 
-// Ping executes a bounded ICMP echo probe using ping or ping6 for the
-// MwanDaemon.Ping RPC.
+// Ping executes a bounded ICMP or ICMPv6 echo probe for the MwanDaemon.Ping
+// RPC using raw sockets through golang.org/x/net/icmp.
 //
-// A blank target returns codes.InvalidArgument. Non-zero ping exit codes
-// return a PingResponse with Success set to false rather than an RPC error;
-// exec startup failures are logged and returned as codes.Internal.
+// A blank target returns codes.InvalidArgument. Echo timeouts return a
+// PingResponse with Success set to false and PacketsReceived equal to zero
+// rather than an RPC error. Target resolution, socket creation, and device
+// bind failures are logged and returned as codes.Internal.
 //
 // Example:
 //
 //	Input:  mwan-cli ping 1.1.1.1 --iface enatt0
-//	Output: PingResponse with reachable=true and measured round-trip time.
+//	Output: PingResponse with success true and received packet count.
 func (s *Server) Ping(
 	ctx context.Context,
 	req *mwanv1.PingRequest,
@@ -167,58 +166,41 @@ func (s *Server) Ping(
 
 	count := req.GetCount()
 	if count <= 0 {
-		count = 2
+		count = defaultPingCount
 	}
 
 	timeoutSec := req.GetTimeoutSeconds()
 	if timeoutSec <= 0 {
-		timeoutSec = 3
+		timeoutSec = defaultPingTimeoutSeconds
 	}
-
-	bin := "ping"
-	if strings.Contains(target, ":") {
-		bin = "ping6"
-	}
-
-	args := []string{
-		"-c",
-		strconv.FormatInt(int64(count), 10),
-		"-W",
-		strconv.FormatInt(int64(timeoutSec), 10),
-	}
-	if bind := strings.TrimSpace(req.GetBindInterface()); bind != "" {
-		args = append(args, "-I", bind)
-	}
-
-	args = append(args, target)
 
 	runCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	out, err := cmd.Output()
-	stdout := string(out)
-	packets := parsePingReceivedCount(stdout)
-
-	resp := &mwanv1.PingResponse{
-		Success:         false,
-		PacketsReceived: packets,
+	pinger := s.ping
+	if pinger == nil {
+		pinger = runICMPPing
 	}
+
+	result, err := pinger(
+		runCtx,
+		pingParams{
+			target:        target,
+			count:         count,
+			timeout:       time.Duration(timeoutSec) * time.Second,
+			bindInterface: strings.TrimSpace(req.GetBindInterface()),
+		},
+	)
 	if err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			resp.Success = exitErr.ExitCode() == 0
-
-			return resp, nil
-		}
-
-		s.log.ErrorContext(ctx, "ping exec", "binary", bin, "error", err)
+		s.log.ErrorContext(ctx, "ping failed", "target", target, "error", err)
 
 		return nil, status.Errorf(codes.Internal, "ping: %v", err)
 	}
 
-	resp.Success = true
-
-	return resp, nil
+	return &mwanv1.PingResponse{
+		Success:         result.packetsReceived > 0,
+		PacketsReceived: result.packetsReceived,
+	}, nil
 }
 
 // GetConfigState returns the current gateway configuration hash, file
@@ -812,18 +794,6 @@ func memberFamilyHealthy(health wanstate.MemberHealth, hasHealth bool, ipv4 bool
 	}
 
 	return health.Verdict == wanstate.HealthHealthy
-}
-
-func parsePingReceivedCount(stdout string) int32 {
-	matches := pingReceivedRE.FindStringSubmatch(stdout)
-	if len(matches) < minPingMatchGroups {
-		return 0
-	}
-
-	// The regex capture is strictly digits, so ParseInt cannot fail on syntax.
-	parsed, _ := strconv.ParseInt(matches[1], 10, 32)
-
-	return int32(parsed)
 }
 
 func readUptimeSecondsFrom(path string) (int64, error) {
