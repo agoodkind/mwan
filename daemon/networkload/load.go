@@ -248,17 +248,3 @@ func ApplyFrom(cfg *config.Config, path string, schemaDir string) error {
 
 	return nil
 }
-
-// ApplyDefault loads the default network document using the default schema
-// directory and applies it to cfg.
-//
-// It delegates to ApplyFrom with /etc/mwan/network.json and
-// /usr/local/share/wanconfig/yang. Failures leave cfg unchanged.
-//
-// Example:
-//
-//	A gateway running with standard deploy paths calls ApplyDefault to
-//	populate its daemon configuration from /etc/mwan/network.json.
-func ApplyDefault(cfg *config.Config) error {
-	return ApplyFrom(cfg, networkjson.DefaultPath, networkjson.DefaultSchemaDir)
-}
