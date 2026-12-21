@@ -138,7 +138,7 @@ func runDaemonWithBootstrap(
 		return err
 	}
 
-	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, cfg, logger, flags)
+	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, cfg, logger)
 	if err != nil {
 		return err
 	}

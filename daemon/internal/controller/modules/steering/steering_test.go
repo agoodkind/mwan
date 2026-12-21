@@ -95,7 +95,7 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 	store.SetTranslation(translation)
 	typed.Env = &controller.Env{
 		Log:       slog.Default(),
-		Alerts:    controller.WrapNotifier(notify.NullNotifier{}),
+		Alerts:    notify.NullNotifier{},
 		LiveState: store,
 	}
 	typed.Log = slog.Default()
@@ -353,7 +353,7 @@ func TestModuleDisablesWithoutMembers(t *testing.T) {
 
 	env := &controller.Env{
 		Log:    slog.Default(),
-		Alerts: controller.WrapNotifier(notify.NullNotifier{}),
+		Alerts: notify.NullNotifier{},
 	}
 	initErr := module.Init(context.Background(), env)
 	if initErr == nil {

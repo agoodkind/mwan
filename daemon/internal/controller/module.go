@@ -12,6 +12,7 @@ import (
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -86,9 +87,9 @@ type Env struct {
 	// Log is pre-bound with module=<Name>; modules chain .With(...) for
 	// per-operation context.
 	Log *slog.Logger
-	// Alerts is the role-shared alert manager. EvaluateAlerts callers
-	// invoke Notify*/Evaluate* methods on it.
-	Alerts *AlertManager
+	// Alerts is the role-shared notifier. EvaluateAlerts callers invoke
+	// Notify, Resolve, and Active directly on it.
+	Alerts notify.Notifier
 	// RequestReconcile asks the daemon to run a reconcile pass promptly
 	// instead of waiting for the periodic tick. A module calls it after a
 	// state change that a downstream module must act on now, for example a

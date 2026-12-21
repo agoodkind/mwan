@@ -367,37 +367,6 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return m.runStartupProbeCycle(ctx, log)
 }
 
-type healthObservationNotifier struct {
-	alerts *controller.AlertManager
-	clock  internalclock.Clock
-}
-
-func (adapter healthObservationNotifier) Notify(ctx context.Context, event notify.Event) {
-	adapter.alerts.NotifyContext(
-		ctx,
-		event.Now,
-		event.Level,
-		event.Kind,
-		event.Key,
-		event.Message,
-		event.Fields...,
-	)
-}
-
-func (adapter healthObservationNotifier) Resolve(
-	ctx context.Context,
-	kind string,
-	key string,
-	message string,
-	fields ...slog.Attr,
-) {
-	adapter.alerts.ResolveContext(ctx, adapter.clock.Now(), kind, key, message, fields...)
-}
-
-func (adapter healthObservationNotifier) Active(kind, key string) bool {
-	return adapter.alerts.Active(kind, key)
-}
-
 // EvaluateAlerts satisfies controller.Module without emitting alerts here.
 //
 // Health transitions emit alerts synchronously from the probe cycle so the
@@ -459,7 +428,7 @@ func (m *Module) initObservations(
 		summary, err := observation.RunContinuous(
 			ctx,
 			settings,
-			healthObservationNotifier{alerts: env.Alerts, clock: m.clock},
+			env.Alerts,
 			log,
 			env.LiveState.RecordCheck,
 		)
@@ -1078,14 +1047,16 @@ func (m *Module) emitTransition(
 		// Alert even from the unknown warmup state: a WAN that is broken from
 		// startup must raise its first unhealthy alert, not stay silent until it
 		// has been healthy once.
-		m.Env.Alerts.NotifyContext(
+		m.Env.Alerts.Notify(
 			ctx,
-			now,
-			slog.LevelWarn,
-			alertKindWANUnhealthy,
-			event.WAN.Key(),
-			"health: WAN became unhealthy",
-			slog.String("iface", event.WAN.Iface),
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    alertKindWANUnhealthy,
+				Key:     event.WAN.Key(),
+				Message: "health: WAN became unhealthy",
+				Fields:  []slog.Attr{slog.String("iface", event.WAN.Iface)},
+			},
 		)
 
 		return
@@ -1098,9 +1069,8 @@ func (m *Module) emitTransition(
 			return
 		}
 
-		m.Env.Alerts.ResolveContext(
+		m.Env.Alerts.Resolve(
 			ctx,
-			now,
 			alertKindWANUnhealthy,
 			event.WAN.Key(),
 			"health: WAN recovered",

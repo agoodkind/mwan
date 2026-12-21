@@ -546,13 +546,12 @@ func notifyContinuousTransition(
 	notifier.Notify(
 		ctx,
 		notify.Event{
-			Now:        internalclock.Real{}.Now().UTC(),
-			Level:      slog.LevelWarn,
-			Kind:       kind,
-			Key:        result.CheckID,
-			Message:    result.Reason,
-			Fields:     fields,
-			IsRecovery: false,
+			Now:     internalclock.Real{}.Now().UTC(),
+			Level:   slog.LevelWarn,
+			Kind:    kind,
+			Key:     result.CheckID,
+			Message: result.Reason,
+			Fields:  fields,
 		},
 	)
 }

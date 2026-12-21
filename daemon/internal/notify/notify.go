@@ -24,15 +24,14 @@ type EmailConfig struct {
 	MsmtprcPath   string `toml:"msmtprc_path"`
 }
 
-// Event records an alert or recovery for a keyed gateway resource.
+// Event records an alert for a keyed gateway resource.
 type Event struct {
-	Now        time.Time
-	Level      slog.Level
-	Kind       string
-	Key        string
-	Message    string
-	Fields     []slog.Attr
-	IsRecovery bool
+	Now     time.Time
+	Level   slog.Level
+	Kind    string
+	Key     string
+	Message string
+	Fields  []slog.Attr
 }
 
 // Notifier tracks active alert state and sends configured notifications.

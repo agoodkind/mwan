@@ -35,17 +35,18 @@ type routeActionResult struct {
 
 // newStatusCommand builds the status subcommand that calls GetStatus on
 // mwan-daemon and prints gateway role, dataplane, forwarding, provider,
-// BGP, and health state to opts.Stdout.
-func newStatusCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// BGP, and health state to the command output writer.
+func newStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show overall gateway status",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetStatus(rpcCtx, &mwanv1.GetStatusRequest{})
 					if err != nil {
@@ -54,7 +55,7 @@ func newStatusCommand(ctx context.Context, opts Options, flags *globalFlags) *co
 						return fmt.Errorf("get status: %w", err)
 					}
 
-					return writeStatus(opts.Stdout, flags.outputFormat, resp)
+					return writeStatus(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -63,17 +64,18 @@ func newStatusCommand(ctx context.Context, opts Options, flags *globalFlags) *co
 
 // newForwardingCommand builds the forwarding subcommand that calls
 // GetForwardingStatus on mwan-daemon and renders IPv4 and IPv6 forwarding
-// states to opts.Stdout.
-func newForwardingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// states to the command output writer.
+func newForwardingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "forwarding",
 		Short: "Show IPv4 and IPv6 forwarding state",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetForwardingStatus(
 						rpcCtx,
@@ -85,7 +87,7 @@ func newForwardingCommand(ctx context.Context, opts Options, flags *globalFlags)
 						return fmt.Errorf("get forwarding status: %w", err)
 					}
 
-					return writeForwarding(opts.Stdout, flags.outputFormat, resp)
+					return writeForwarding(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -93,18 +95,19 @@ func newForwardingCommand(ctx context.Context, opts Options, flags *globalFlags)
 }
 
 // newOVSRulesCommand builds the ovs-rules subcommand that calls GetOVSRules
-// on mwan-daemon and prints bridge configuration and flow counters to
-// opts.Stdout.
-func newOVSRulesCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// on mwan-daemon and prints bridge configuration and flow counters to the
+// command output writer.
+func newOVSRulesCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "ovs-rules",
 		Short: "Show OVS dataplane rules and counters",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetOVSRules(rpcCtx, &mwanv1.GetOVSRulesRequest{})
 					if err != nil {
@@ -113,7 +116,7 @@ func newOVSRulesCommand(ctx context.Context, opts Options, flags *globalFlags) *
 						return fmt.Errorf("get OVS rules: %w", err)
 					}
 
-					return writeOVSRules(opts.Stdout, flags.outputFormat, resp)
+					return writeOVSRules(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -122,16 +125,15 @@ func newOVSRulesCommand(ctx context.Context, opts Options, flags *globalFlags) *
 
 // newBGPCommand groups the bgp status, announce, and withdraw subcommands
 // under a single cobra parent command.
-func newBGPCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 	bgpCmd := &cobra.Command{
 		Use:   "bgp",
 		Short: "Inspect and control BGP route announcements",
 	}
 
 	bgpCmd.AddCommand(
-		newBGPStatusCommand(ctx, opts, flags),
+		newBGPStatusCommand(opts, flags),
 		newBGPRouteActionCommand(
-			ctx,
 			opts,
 			flags,
 			"announce",
@@ -155,7 +157,6 @@ func newBGPCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra
 			},
 		),
 		newBGPRouteActionCommand(
-			ctx,
 			opts,
 			flags,
 			"withdraw",
@@ -184,18 +185,19 @@ func newBGPCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra
 }
 
 // newBGPStatusCommand builds the bgp status subcommand that calls
-// GetBGPStatus on mwan-daemon and writes peer and announcement state to
-// opts.Stdout.
-func newBGPStatusCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// GetBGPStatus on mwan-daemon and writes peer and announcement state to the
+// command output writer.
+func newBGPStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show BGP announcement and peer session status",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetBGPStatus(rpcCtx, &mwanv1.GetBGPStatusRequest{})
 					if err != nil {
@@ -204,7 +206,7 @@ func newBGPStatusCommand(ctx context.Context, opts Options, flags *globalFlags) 
 						return fmt.Errorf("get BGP status: %w", err)
 					}
 
-					return writeBGPStatus(opts.Stdout, flags.outputFormat, resp)
+					return writeBGPStatus(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -215,7 +217,6 @@ func newBGPStatusCommand(ctx context.Context, opts Options, flags *globalFlags) 
 // or withdraw) that invokes actionFn, prints the response, and returns
 // ErrRemoteOperationFailed when the daemon reports success=false.
 func newBGPRouteActionCommand(
-	ctx context.Context,
 	opts Options,
 	flags *globalFlags,
 	action string,
@@ -226,11 +227,12 @@ func newBGPRouteActionCommand(
 		Use:   action,
 		Short: short,
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					res, err := actionFn(rpcCtx, client)
 					if err != nil {
@@ -238,7 +240,7 @@ func newBGPRouteActionCommand(
 					}
 
 					if err := writeRouteAction(
-						opts.Stdout,
+						cmd.OutOrStdout(),
 						flags.outputFormat,
 						action,
 						res.message,
@@ -265,7 +267,7 @@ func newBGPRouteActionCommand(
 // newPingCommand builds the ping subcommand that validates the target
 // argument and optional bind interface, count, and timeout flags before
 // invoking Ping on mwan-daemon.
-func newPingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+func newPingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	pFlags := &pingFlags{
 		bindInterface:  "",
 		count:          0,
@@ -276,7 +278,7 @@ func newPingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobr
 		Use:   "ping <target>",
 		Short: "Run a diagnostic ping from mwan-daemon",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			target := strings.TrimSpace(args[0])
 			if target == "" {
 				slog.Error("empty ping target argument", "err", ErrEmptyPingTarget)
@@ -311,10 +313,11 @@ func newPingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobr
 				TimeoutSeconds: pFlags.timeoutSeconds,
 			}
 
-			return withUnaryClient(
-				ctx,
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.Ping(rpcCtx, req)
 					if err != nil {
@@ -323,7 +326,7 @@ func newPingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobr
 						return fmt.Errorf("ping %s: %w", target, err)
 					}
 
-					return writePing(opts.Stdout, flags.outputFormat, target, resp)
+					return writePing(cmd.OutOrStdout(), flags.outputFormat, target, resp)
 				},
 			)
 		},
@@ -354,16 +357,17 @@ func newPingCommand(ctx context.Context, opts Options, flags *globalFlags) *cobr
 // newWatchCommand builds the watch subcommand that opens a WatchEvents
 // server stream on mwan-daemon and writes each DaemonEvent as it arrives.
 // The stream exits cleanly on [io.EOF] or context cancellation.
-func newWatchCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+func newWatchCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "watch",
 		Short: "Stream live daemon events until interrupted",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withStreamClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				0,
 				func(streamCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					stream, err := client.WatchEvents(streamCtx, &mwanv1.WatchEventsRequest{})
 					if err != nil {
@@ -393,7 +397,7 @@ func newWatchCommand(ctx context.Context, opts Options, flags *globalFlags) *cob
 						}
 
 						if err := writeDaemonEvent(
-							opts.Stdout,
+							cmd.OutOrStdout(),
 							flags.outputFormat,
 							event,
 						); err != nil {
@@ -418,17 +422,18 @@ func isContextCanceled(ctx context.Context, err error) bool {
 
 // newConfigStateCommand builds the config-state subcommand that calls
 // GetConfigState on mwan-daemon and prints the active config hash, last
-// change timestamp, and per-file manifest to opts.Stdout.
-func newConfigStateCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// change timestamp, and per-file manifest to the command output writer.
+func newConfigStateCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "config-state",
 		Short: "Show active gateway configuration hash and manifest",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetConfigState(rpcCtx, &mwanv1.GetConfigStateRequest{})
 					if err != nil {
@@ -437,7 +442,7 @@ func newConfigStateCommand(ctx context.Context, opts Options, flags *globalFlags
 						return fmt.Errorf("get config state: %w", err)
 					}
 
-					return writeConfigState(opts.Stdout, flags.outputFormat, resp)
+					return writeConfigState(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -446,17 +451,18 @@ func newConfigStateCommand(ctx context.Context, opts Options, flags *globalFlags
 
 // newSystemInfoCommand builds the system-info subcommand that calls
 // GetSystemInfo on mwan-daemon and prints host uptime, load, memory, and
-// disk statistics to opts.Stdout.
-func newSystemInfoCommand(ctx context.Context, opts Options, flags *globalFlags) *cobra.Command {
+// disk statistics to the command output writer.
+func newSystemInfoCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "system-info",
 		Short: "Show gateway host resource usage and uptime",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return withUnaryClient(
-				ctx,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(
+				cmd,
 				opts,
 				flags,
+				flags.timeout,
 				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
 					resp, err := client.GetSystemInfo(rpcCtx, &mwanv1.GetSystemInfoRequest{})
 					if err != nil {
@@ -465,7 +471,7 @@ func newSystemInfoCommand(ctx context.Context, opts Options, flags *globalFlags)
 						return fmt.Errorf("get system info: %w", err)
 					}
 
-					return writeSystemInfo(opts.Stdout, flags.outputFormat, resp)
+					return writeSystemInfo(cmd.OutOrStdout(), flags.outputFormat, resp)
 				},
 			)
 		},
@@ -474,13 +480,13 @@ func newSystemInfoCommand(ctx context.Context, opts Options, flags *globalFlags)
 
 // newVersionCommand builds the local version subcommand that prints stamped
 // mwan-cli build metadata without opening any gRPC connection.
-func newVersionCommand(opts Options, flags *globalFlags) *cobra.Command {
+func newVersionCommand(flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Show mwan-cli build version",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return writeVersion(opts.Stdout, flags.outputFormat, version.Current())
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return writeVersion(cmd.OutOrStdout(), flags.outputFormat, version.Current())
 		},
 	}
 }

@@ -16,7 +16,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/networkload"
 )
 
 const staleSweepReconcileInterval = time.Minute
@@ -63,33 +62,16 @@ type staleSweepReconciler struct {
 	log     *slog.Logger
 }
 
-// configureBGPFIB loads provider routing tables before starting route
-// installation.
+// configureBGPFIB attaches a kernel FIB built from the already-validated cfg
+// before starting learned-route installation.
 func configureBGPFIB(
 	ctx context.Context,
 	cfg *config.Config,
 	speaker *ibgp.Speaker,
 	log *slog.Logger,
-	networkPath string,
-	schemaDir string,
-) error {
-	if err := networkload.ApplyFrom(cfg, networkPath, schemaDir); err != nil {
-		log.ErrorContext(
-			ctx,
-			"network configuration unusable, BGP route installer cannot own the per-provider tables",
-			"path",
-			networkPath,
-			"schema_dir",
-			schemaDir,
-			"error",
-			err,
-		)
-
-		return fmt.Errorf("load network configuration: %w", err)
-	}
-
+) {
 	if cfg.BGP.LearnedRouteIface == "" {
-		return nil
+		return
 	}
 
 	staticRoutes := configuredInternalRoutes(cfg)
@@ -122,8 +104,6 @@ func configureBGPFIB(
 		},
 	)
 	startStaleSweepReconciler(ctx, speaker, log, realStaleSweepClock{})
-
-	return nil
 }
 
 func affectsBGPNextHops(event netif.Event, staticRoutes []netif.OwnedRoute) bool {

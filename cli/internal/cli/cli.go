@@ -1,7 +1,8 @@
 // Package cli implements the cobra command tree, gRPC transport wiring, and
 // text or JSON rendering for the mwan-cli operator binary. Every subcommand
-// except version opens an insecure gRPC channel to mwan-daemon over a Unix
-// domain socket or TCP address and writes formatted output to Options.Stdout.
+// except version opens a gRPC channel to mwan-daemon over a Unix domain
+// socket or TCP address and writes formatted output to the command output
+// writer.
 package cli
 
 import (
@@ -33,30 +34,25 @@ const (
 	unixTargetPrefix  = "unix://"
 )
 
-// Sentinel errors classify input validation failures, missing runtime
-// dependencies, and daemon-reported operation failures before callers exit.
+// Sentinel errors classify input validation failures and daemon-reported
+// operation failures before callers exit.
 var (
 	ErrInvalidOutputFormat   = errors.New("invalid output format")
 	ErrInvalidTimeout        = errors.New("timeout must be positive")
 	ErrEmptySocketPath       = errors.New("socket path must not be empty")
-	ErrNilDialer             = errors.New("gRPC dialer must not be nil")
-	ErrNilOutput             = errors.New("stdout and stderr writers must not be nil")
 	ErrEmptyPingTarget       = errors.New("ping target must not be empty")
 	ErrInvalidPingCount      = errors.New("ping count must not be negative")
 	ErrInvalidPingTimeout    = errors.New("ping timeout must not be negative")
 	ErrRemoteOperationFailed = errors.New("daemon reported operation failure")
 )
 
-// DialFunc opens a gRPC client connection to target for one CLI invocation.
-// Callers own closing the returned connection after the RPC finishes.
-type DialFunc func(target string) (*grpc.ClientConn, error)
-
-// Options supplies I/O streams and the gRPC connection factory used by the
-// root cobra command and every subcommand. All three fields are required.
+// Options supplies optional I/O writers and gRPC dial options for the root
+// cobra command. Zero-value writers fall back to cobra's standard streams, and
+// empty DialOptions connects with insecure credentials.
 type Options struct {
-	Stdout io.Writer
-	Stderr io.Writer
-	Dial   DialFunc
+	Stdout      io.Writer
+	Stderr      io.Writer
+	DialOptions []grpc.DialOption
 }
 
 // globalFlags stores persistent root flag values parsed by cobra before any
@@ -69,7 +65,7 @@ type globalFlags struct {
 }
 
 // RunProcess executes mwan-cli from the process entry point with OS signal
-// cancellation, caller-provided I/O streams, and DialDefault.
+// cancellation and caller-provided I/O streams.
 //
 // The first element of argv is treated as the binary name and stripped when
 // present. Execution failures are logged via slog and return exit code 1;
@@ -77,7 +73,7 @@ type globalFlags struct {
 //
 // Example:
 //
-//	Input: mwan-cli status --output json
+//	Input: mwan-cli status --output-format json
 //	Output: writes JSON status to stdout and returns exit code 0.
 func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -89,9 +85,9 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	}
 
 	opts := Options{
-		Stdout: stdout,
-		Stderr: stderr,
-		Dial:   DialDefault,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		DialOptions: nil,
 	}
 
 	if err := Execute(ctx, cmdArgs, opts); err != nil {
@@ -103,28 +99,6 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	return 0
 }
 
-// DialDefault opens an insecure gRPC client channel to target using
-// grpc.NewClient.
-//
-// Production runs pass this function in Options.Dial so local Unix sockets
-// and operator-specified TCP endpoints connect without TLS. Returns an error
-// when grpc.NewClient rejects target.
-//
-// Example:
-//
-//	Local Unix socket: unix:///run/mwan-daemon.sock
-//	Remote TCP target: 127.0.0.1:50051
-func DialDefault(target string) (*grpc.ClientConn, error) {
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		slog.Error("failed to create gRPC client", "target", target, "err", err)
-
-		return nil, fmt.Errorf("create gRPC client for %s: %w", target, err)
-	}
-
-	return conn, nil
-}
-
 // Execute builds the root command from opts, assigns args, and runs the
 // selected subcommand under ctx.
 //
@@ -133,14 +107,19 @@ func DialDefault(target string) (*grpc.ClientConn, error) {
 //
 // Example:
 //
-//	Input: --output invalid
+//	Input: --output-format invalid
 //	Output: returns ErrInvalidOutputFormat and leaves the calling process running.
 func Execute(ctx context.Context, args []string, opts Options) error {
-	rootCmd, err := newRootCommand(ctx, opts)
-	if err != nil {
-		return err
-	}
+	return executeWithBuilder(ctx, newRootCommand, args, opts)
+}
 
+func executeWithBuilder(
+	ctx context.Context,
+	build func(Options) *cobra.Command,
+	args []string,
+	opts Options,
+) error {
+	rootCmd := build(opts)
 	rootCmd.SetArgs(args)
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
@@ -153,21 +132,8 @@ func Execute(ctx context.Context, args []string, opts Options) error {
 }
 
 // newRootCommand constructs the mwan-cli cobra command tree with persistent
-// transport and output flags and registers every operator subcommand. It
-// returns an error when opts omits Stdout, Stderr, or Dial.
-func newRootCommand(ctx context.Context, opts Options) (*cobra.Command, error) {
-	if opts.Stdout == nil || opts.Stderr == nil {
-		slog.Error("missing CLI output writer", "err", ErrNilOutput)
-
-		return nil, ErrNilOutput
-	}
-
-	if opts.Dial == nil {
-		slog.Error("missing CLI gRPC dialer", "err", ErrNilDialer)
-
-		return nil, ErrNilDialer
-	}
-
+// transport and output flags and registers every operator subcommand.
+func newRootCommand(opts Options) *cobra.Command {
 	flags := &globalFlags{
 		socket:       DefaultSocketPath,
 		addr:         "",
@@ -185,8 +151,13 @@ func newRootCommand(ctx context.Context, opts Options) (*cobra.Command, error) {
 		},
 	}
 
-	rootCmd.SetOut(opts.Stdout)
-	rootCmd.SetErr(opts.Stderr)
+	if opts.Stdout != nil {
+		rootCmd.SetOut(opts.Stdout)
+	}
+
+	if opts.Stderr != nil {
+		rootCmd.SetErr(opts.Stderr)
+	}
 
 	persistent := rootCmd.PersistentFlags()
 	persistent.StringVar(
@@ -210,18 +181,18 @@ func newRootCommand(ctx context.Context, opts Options) (*cobra.Command, error) {
 	)
 
 	rootCmd.AddCommand(
-		newStatusCommand(ctx, opts, flags),
-		newForwardingCommand(ctx, opts, flags),
-		newOVSRulesCommand(ctx, opts, flags),
-		newBGPCommand(ctx, opts, flags),
-		newPingCommand(ctx, opts, flags),
-		newWatchCommand(ctx, opts, flags),
-		newConfigStateCommand(ctx, opts, flags),
-		newSystemInfoCommand(ctx, opts, flags),
-		newVersionCommand(opts, flags),
+		newStatusCommand(opts, flags),
+		newForwardingCommand(opts, flags),
+		newOVSRulesCommand(opts, flags),
+		newBGPCommand(opts, flags),
+		newPingCommand(opts, flags),
+		newWatchCommand(opts, flags),
+		newConfigStateCommand(opts, flags),
+		newSystemInfoCommand(opts, flags),
+		newVersionCommand(flags),
 	)
 
-	return rootCmd, nil
+	return rootCmd
 }
 
 // validateGlobalFlags checks persistent root flags after cobra parses them
@@ -274,19 +245,27 @@ func resolveTarget(flags *globalFlags) string {
 	return unixTargetPrefix + socket
 }
 
-// withUnaryClient opens a gRPC channel for one unary subcommand, derives a
-// deadline context from flags.timeout, invokes callback, and closes the
-// connection before returning. Close errors are logged as warnings so the
-// primary RPC error is preserved.
-func withUnaryClient(
-	ctx context.Context,
+// withClient opens a gRPC channel to the resolved target using cmd.Context(),
+// optionally derives a deadline context when timeout is positive, invokes
+// callback, and closes the connection before returning. Close errors are
+// logged as warnings so the primary RPC error is preserved.
+func withClient(
+	cmd *cobra.Command,
 	opts Options,
 	flags *globalFlags,
+	timeout time.Duration,
 	callback func(context.Context, mwanv1.MwanDaemonClient) error,
 ) error {
 	target := resolveTarget(flags)
 
-	conn, err := opts.Dial(target)
+	dialOpts := opts.DialOptions
+	if len(dialOpts) == 0 {
+		dialOpts = []grpc.DialOption{
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		}
+	}
+
+	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
 		slog.Error("failed to dial mwan-daemon", "target", target, "err", err)
 
@@ -299,35 +278,12 @@ func withUnaryClient(
 		}
 	}()
 
-	rpcCtx, cancel := context.WithTimeout(ctx, flags.timeout)
-	defer cancel()
+	rpcCtx := cmd.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		rpcCtx, cancel = context.WithTimeout(rpcCtx, timeout)
+		defer cancel()
+	}
 
 	return callback(rpcCtx, mwanv1.NewMwanDaemonClient(conn))
-}
-
-// withStreamClient opens a gRPC channel for a streaming subcommand without
-// applying the unary timeout, invokes callback under ctx, and closes the
-// connection when the stream ends or ctx is cancelled.
-func withStreamClient(
-	ctx context.Context,
-	opts Options,
-	flags *globalFlags,
-	callback func(context.Context, mwanv1.MwanDaemonClient) error,
-) error {
-	target := resolveTarget(flags)
-
-	conn, err := opts.Dial(target)
-	if err != nil {
-		slog.Error("failed to dial mwan-daemon", "target", target, "err", err)
-
-		return fmt.Errorf("dial mwan-daemon %s: %w", target, err)
-	}
-
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			slog.Warn("failed to close gRPC connection", "target", target, "err", closeErr)
-		}
-	}()
-
-	return callback(ctx, mwanv1.NewMwanDaemonClient(conn))
 }

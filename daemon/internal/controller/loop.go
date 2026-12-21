@@ -62,10 +62,9 @@ type Config struct {
 	// When nil, controller infers kernel or OVS mode from ModuleConfigs.
 	Dataplane dataplane.Dataplane
 
-	// Notifier is the boundary every email exits through. The controller wires
-	// it into env.Alerts via WrapNotifier so existing module call sites
-	// keep using the AlertManager surface. A nil Notifier degrades to
-	// NullNotifier (journald-only via the controller's logger; no email).
+	// Notifier is the boundary every alert exits through. The controller wires
+	// it directly into env.Alerts. A nil Notifier degrades to NullNotifier
+	// (no alerts emitted).
 	Notifier notify.Notifier
 
 	// Each module's Constructor receives ModuleConfigs[Name()].
@@ -309,13 +308,18 @@ func (c *Controller) Run(ctx context.Context) error {
 
 	c.startConnectionMonitors(moduleCtx)
 
+	notifier := c.cfg.Notifier
+	if notifier == nil {
+		notifier = notify.NullNotifier{}
+	}
+
 	c.env = &Env{
 		monitorDispatch:      make(chan func()),
 		Connections:          c.cfg.Connections,
 		reloadedConnections:  atomic.Pointer[[]interfaceintent.Connection]{},
 		Sysctl:               netif.NewProcSysctlRunner(c.log, false),
 		Log:                  c.log,
-		Alerts:               WrapNotifier(c.cfg.Notifier),
+		Alerts:               notifier,
 		RequestReconcile:     c.requestReconcile,
 		LiveState:            c.cfg.LiveState,
 		OwnedLinks:           nil,
@@ -414,9 +418,8 @@ func (c *Controller) reportReloadFields(ctx context.Context, requested ModuleCon
 	for _, attempted := range c.attemptedModules {
 		name := attempted.Name()
 		if equalModuleSettings(requested[name], c.cfg.ModuleConfigs[name]) {
-			c.env.Alerts.ResolveContext(
+			c.env.Alerts.Resolve(
 				ctx,
-				now,
 				"reload-field",
 				name,
 				"module settings match running configuration",
@@ -425,14 +428,16 @@ func (c *Controller) reportReloadFields(ctx context.Context, requested ModuleCon
 			continue
 		}
 
-		c.env.Alerts.NotifyContext(
+		c.env.Alerts.Notify(
 			ctx,
-			now,
-			slog.LevelWarn,
-			"reload-field",
-			name,
-			"module settings require restart",
-			slog.String("field", name),
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    "reload-field",
+				Key:     name,
+				Message: "module settings require restart",
+				Fields:  []slog.Attr{slog.String("field", name)},
+			},
 		)
 	}
 }
@@ -609,25 +614,22 @@ func (c *Controller) runLoop(ctx context.Context) error {
 func (c *Controller) reloadDocument(ctx context.Context) {
 	if err := c.reload(ctx); err != nil {
 		c.log.ErrorContext(ctx, "controller: network document reload failed", "err", err)
-		c.env.Alerts.NotifyContext(
+		c.env.Alerts.Notify(
 			ctx,
-			c.clock.Now(),
-			slog.LevelError,
-			"network_reload",
-			c.role,
-			err.Error(),
+			notify.Event{
+				Now:     c.clock.Now(),
+				Level:   slog.LevelError,
+				Kind:    "network_reload",
+				Key:     c.role,
+				Message: err.Error(),
+				Fields:  nil,
+			},
 		)
 
 		return
 	}
 
-	c.env.Alerts.ResolveContext(
-		ctx,
-		c.clock.Now(),
-		"network_reload",
-		c.role,
-		"network document reloaded",
-	)
+	c.env.Alerts.Resolve(ctx, "network_reload", c.role, "network document reloaded")
 	c.reconcileAll(ctx, c.log)
 }
 

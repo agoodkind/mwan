@@ -11,10 +11,6 @@ import (
 )
 
 func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*ibgp.Speaker, error) {
-	if !cfg.BGP.Enabled {
-		return nil, nil
-	}
-
 	bgpCfg := bgp.Config{
 		Enabled:                 true,
 		RequireReady:            true,
