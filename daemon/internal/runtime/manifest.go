@@ -43,15 +43,20 @@ func selectDataplane(
 	return dataplaneChoice{backend: kerneldp.New()}
 }
 
-// daemonServices declares the five top-level subsystems started by mwan-daemon.
+// daemonServices declares the top-level subsystems started by mwan-daemon.
 func daemonServices(
 	watcher Service,
 	publisher Service,
+	metrics Service,
 	speaker Service,
 	apiSvc Service,
 	ctrlSvc Service,
 ) []Service {
 	services := []Service{watcher, publisher}
+	if metrics != nil {
+		services = append(services, metrics)
+	}
+
 	if speaker != nil {
 		services = append(services, speaker)
 	}

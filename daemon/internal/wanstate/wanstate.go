@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
@@ -142,6 +143,7 @@ type Store struct {
 	tierValid           bool
 	bgp                 BGP
 	bgpSessions         map[string][]bgp.SessionState
+	cardMetrics         *cardmetrics.Snapshot
 	intendedRulesets    map[string]OwnedRuleset
 	observer            Observer
 	observerGeneration  uint64
@@ -178,6 +180,7 @@ func New() *Store {
 		tierValid:           false,
 		bgp:                 BGP{Peers: nil, ReadAt: time.Time{}, PollSucceeded: false},
 		bgpSessions:         map[string][]bgp.SessionState{},
+		cardMetrics:         nil,
 		intendedRulesets:    map[string]OwnedRuleset{},
 		observer:            nil,
 		observerGeneration:  0,
@@ -480,6 +483,7 @@ type Snapshot struct {
 	TierValid           bool
 	BGP                 BGP
 	BGPSessions         map[string][]bgp.SessionState
+	CardMetrics         *cardmetrics.Snapshot
 	IntendedRuleset     string
 	IntendedByOwner     map[string]OwnedRuleset
 	FailedProbeEpoch    uint64
@@ -512,6 +516,7 @@ func (s *Store) Snapshot() Snapshot {
 		TierValid:           s.tierValid,
 		BGP:                 s.bgp,
 		BGPSessions:         make(map[string][]bgp.SessionState, len(s.bgpSessions)),
+		CardMetrics:         cloneCardMetrics(s.cardMetrics),
 		IntendedRuleset:     renderIntendedRulesets(s.intendedRulesets),
 		IntendedByOwner:     make(map[string]OwnedRuleset, len(s.intendedRulesets)),
 		FailedProbeEpoch:    s.failedProbeEpoch,

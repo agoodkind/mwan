@@ -28,13 +28,14 @@ type Dependencies struct {
 	OVSRules         func(
 		ctx context.Context,
 	) (configured bool, bridge string, rules []ovsreport.Rule, err error)
-	Role               string
-	Dataplane          string
-	ConfigPath         string
-	NetworkPath        string
-	AnnounceIPv4       bool
-	AnnounceIPv6       bool
-	RequireAllFamilies bool
+	CardMetricsConfigured func() bool
+	Role                  string
+	Dataplane             string
+	ConfigPath            string
+	NetworkPath           string
+	AnnounceIPv4          bool
+	AnnounceIPv6          bool
+	RequireAllFamilies    bool
 }
 
 // UpdateForwardingStatus records the latest per-family forwarding state from

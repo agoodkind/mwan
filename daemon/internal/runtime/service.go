@@ -37,6 +37,7 @@ func runService(
 	daemonConfig controller.Config,
 	apiServer *api.Server,
 	bgpSpeaker *ibgp.Speaker,
+	metricsRunner *cardMetricsRunner,
 	rejections []networkjson.Rejection,
 	signals <-chan os.Signal,
 	reload func(context.Context, publishReload) error,
@@ -55,6 +56,7 @@ func runService(
 	manifest := daemonServices(
 		watcher,
 		publisher,
+		metricsRunner,
 		speaker,
 		namedService("api"),
 		namedService("controller"),
@@ -74,6 +76,11 @@ func runService(
 	publisher.Start(ctx, cfg, daemonConfig.ModuleConfigs, rejections)
 	defer publisher.Stop()
 
+	if metricsRunner != nil {
+		metricsRunner.Start(ctx)
+		defer metricsRunner.Stop()
+	}
+
 	apiDone := startAPIServer(ctx, cfg.API, apiServer, logger, cancelService)
 
 	ctrl.SetReloadHandler(
@@ -88,6 +95,9 @@ func runService(
 				) {
 					watcher.Replace(ctx, applied.Daemon.Connections)
 					publisher.Start(ctx, applied, settings, rejected)
+					if metricsRunner != nil {
+						metricsRunner.Start(ctx)
+					}
 				},
 			)
 		},
@@ -206,6 +216,7 @@ func buildDaemonAPIServer(
 	bgpSpeaker *ibgp.Speaker,
 	daemonConfig controller.Config,
 	ctrl *controller.Controller,
+	cardMetricsConfigured func() bool,
 ) *api.Server {
 	var bgpCtrl api.BGPController
 	if bgpSpeaker != nil {
@@ -215,17 +226,18 @@ func buildDaemonAPIServer(
 	return api.NewServer(
 		logger,
 		api.Dependencies{
-			BGP:                bgpCtrl,
-			LiveState:          daemonConfig.LiveState,
-			ForwardingStatus:   ctrl.ForwardingStatus,
-			OVSRules:           backend.ReadOVSRules,
-			Role:               role,
-			Dataplane:          backend.Name(),
-			ConfigPath:         cfg.Path,
-			NetworkPath:        networkPath,
-			AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
-			AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
-			RequireAllFamilies: true,
+			BGP:                   bgpCtrl,
+			LiveState:             daemonConfig.LiveState,
+			ForwardingStatus:      ctrl.ForwardingStatus,
+			OVSRules:              backend.ReadOVSRules,
+			CardMetricsConfigured: cardMetricsConfigured,
+			Role:                  role,
+			Dataplane:             backend.Name(),
+			ConfigPath:            cfg.Path,
+			NetworkPath:           networkPath,
+			AnnounceIPv4:          len(cfg.BGP.Announce.IPv4) > 0,
+			AnnounceIPv6:          len(cfg.BGP.Announce.IPv6) > 0,
+			RequireAllFamilies:    true,
 		},
 	)
 }
