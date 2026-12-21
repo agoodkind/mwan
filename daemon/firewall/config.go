@@ -425,8 +425,8 @@ func validatePermit(permit TransportPermit) error {
 	}
 
 	if permit.Protocol != protocolTCP && permit.Protocol != protocolUDP &&
-		permit.Protocol != "icmp" &&
-		permit.Protocol != "icmpv6" &&
+		permit.Protocol != protocolICMP &&
+		permit.Protocol != protocolICMPv6 &&
 		permit.Protocol != "gre" &&
 		permit.Protocol != "ipip" &&
 		permit.Protocol != ProtocolIPv6InIPv4 {
@@ -442,8 +442,8 @@ func validatePermit(permit TransportPermit) error {
 		return fmt.Errorf("%w: %s", errLocalPermitPortsUnsupported, permit.Protocol)
 	}
 
-	if permit.Protocol == "icmp" && permit.Family != IPv4 ||
-		permit.Protocol == "icmpv6" && permit.Family != IPv6 {
+	if permit.Protocol == protocolICMP && permit.Family != IPv4 ||
+		permit.Protocol == protocolICMPv6 && permit.Family != IPv6 {
 		return errLocalPermitICMPFamily
 	}
 

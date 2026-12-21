@@ -219,9 +219,9 @@ func (policy Policy) destinationSet(family Family) Set {
 }
 
 func (policy Policy) markRule(internal string, family Family, set Set, mark uint32) Rule {
-	header := "ip6"
+	header := familyIPv6Table
 	if family == IPv4 {
-		header = "ip"
+		header = familyIPv4Table
 	}
 
 	parts := []string{"iifname " + internal, "meta nfproto " + string(family)}

@@ -3,149 +3,306 @@
 package firewall
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/google/nftables"
 )
 
 const (
-	priorityValueFilter = 0
-	priorityValueDstNAT = -100
-	priorityValueSrcNAT = 100
-	priorityValueMangle = -150
+	priorityValueFilter int32 = 0
+	priorityValueDstNAT int32 = -100
+	priorityValueSrcNAT int32 = 100
+	priorityValueMangle int32 = -150
+)
 
-	dscpCS0  = 0
-	dscpLE   = 1
-	dscpCS1  = 8
-	dscpAF11 = 10
-	dscpAF12 = 12
-	dscpAF13 = 14
-	dscpCS2  = 16
-	dscpAF21 = 18
-	dscpAF22 = 20
-	dscpAF23 = 22
-	dscpCS3  = 24
-	dscpAF31 = 26
-	dscpAF32 = 28
-	dscpAF33 = 30
-	dscpCS4  = 32
-	dscpAF41 = 34
-	dscpAF42 = 36
-	dscpAF43 = 38
-	dscpCS5  = 40
-	dscpVA   = 44
-	dscpEF   = 46
-	dscpCS6  = 48
-	dscpCS7  = 56
+type nftFamilyName string
+
+const (
+	familyNameINet nftFamilyName = familyINet
+	familyNameIPv4 nftFamilyName = familyIPv4Table
+	familyNameIPv6 nftFamilyName = familyIPv6Table
+)
+
+type nftSetKeyName string
+
+const (
+	setKeyIPv4Addr nftSetKeyName = "ipv4_addr"
+	setKeyIPv6Addr nftSetKeyName = "ipv6_addr"
+)
+
+type nftChainTypeName string
+
+const (
+	chainTypeFilter nftChainTypeName = filterName
+	chainTypeNAT    nftChainTypeName = "nat"
+)
+
+type nftHookName string
+
+const (
+	chainHookInput       nftHookName = hookInput
+	chainHookForward     nftHookName = hookForward
+	chainHookOutput      nftHookName = hookOutput
+	chainHookPrerouting  nftHookName = hookPrerouting
+	chainHookPostrouting nftHookName = hookPostrouting
+)
+
+type nftPolicyName string
+
+const (
+	chainPolicyAccept nftPolicyName = policyAccept
+	chainPolicyDrop   nftPolicyName = policyDrop
 )
 
 var (
-	errMissingChain      = errors.New("missing chain")
-	errIncompatibleChain = errors.New("incompatible chain")
-	errMissingSet        = errors.New("missing set")
-	errIncompatibleSet   = errors.New("incompatible set")
-	errChainRuleCount    = errors.New("chain rule count mismatch")
-	errChainRuleDiffers  = errors.New("chain rule differs")
+	errMissingChain       = errors.New("missing chain")
+	errIncompatibleChain  = errors.New("incompatible chain")
+	errMissingSet         = errors.New("missing set")
+	errIncompatibleSet    = errors.New("incompatible set")
+	errChainRuleCount     = errors.New("chain rule count mismatch")
+	errChainRuleDiffers   = errors.New("chain rule differs")
+	errUnsupportedFamily  = errors.New("unsupported nftables table family")
+	errUnsupportedChain   = errors.New("unsupported nftables chain definition")
+	errUnsupportedSetType = errors.New("unsupported nftables set key type")
 )
 
-type kernelItem struct {
-	Table *struct {
-		Family string `json:"family"`
-		Name   string `json:"name"`
-	} `json:"table"`
-	Chain *struct {
-		Family   string `json:"family"`
-		Table    string `json:"table"`
-		Name     string `json:"name"`
-		Type     string `json:"type"`
-		Hook     string `json:"hook"`
-		Priority int    `json:"prio"`
-		Policy   string `json:"policy"`
-	} `json:"chain"`
-	Set *struct {
-		Family string   `json:"family"`
-		Table  string   `json:"table"`
-		Name   string   `json:"name"`
-		Type   string   `json:"type"`
-		Flags  []string `json:"flags"`
-	} `json:"set"`
-}
-
 type kernelRuleset struct {
-	Items []kernelItem `json:"nftables"`
+	tables []*nftables.Table
+	chains []*nftables.Chain
+	sets   []*nftables.Set
 }
 
-func runNFT(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	slog.DebugContext(ctx, "run nft", "args", args)
-	command := exec.CommandContext(ctx, "nft", args...)
-	if stdin != nil {
-		command.Stdin = bytes.NewReader(stdin)
-	}
-
-	output, err := command.CombinedOutput()
+func readKernel(conn *nftables.Conn) (kernelRuleset, error) {
+	tables, err := conn.ListTables()
 	if err != nil {
-		slog.ErrorContext(ctx, "nft failed", "args", args, "err", err)
+		slog.Error("list nftables tables failed", "err", err)
 
-		return nil, fmt.Errorf(
-			"nft %s: %w: %s",
-			strings.Join(args, " "),
-			err,
-			strings.TrimSpace(string(output)),
-		)
+		return kernelRuleset{}, fmt.Errorf("list nftables tables: %w", err)
 	}
 
-	return output, nil
-}
-
-func readKernel(ctx context.Context) (kernelRuleset, error) {
-	output, err := runNFT(ctx, nil, "-j", "list", "ruleset")
+	chains, err := conn.ListChains()
 	if err != nil {
-		return kernelRuleset{}, err
+		slog.Error("list nftables chains failed", "err", err)
+
+		return kernelRuleset{}, fmt.Errorf("list nftables chains: %w", err)
 	}
 
-	var readback kernelRuleset
-	if err := json.Unmarshal(output, &readback); err != nil {
-		slog.ErrorContext(ctx, "decode nft ruleset failed", "err", err)
+	var sets []*nftables.Set
 
-		return kernelRuleset{}, fmt.Errorf("decode nft ruleset: %w", err)
+	for _, table := range tables {
+		tableSets, err := conn.GetSets(table)
+		if err != nil {
+			slog.Error(
+				"list nftables sets failed",
+				"family",
+				tableFamilyName(table.Family),
+				"table",
+				table.Name,
+				"err",
+				err,
+			)
+
+			return kernelRuleset{}, fmt.Errorf(
+				"list nftables sets for %s %s: %w",
+				tableFamilyName(table.Family),
+				table.Name,
+				err,
+			)
+		}
+
+		sets = append(sets, tableSets...)
 	}
 
-	return readback, nil
+	return kernelRuleset{
+		tables: tables,
+		chains: chains,
+		sets:   sets,
+	}, nil
 }
 
-func kernelChain(items []kernelItem, wanted Chain) (kernelItem, bool) {
-	for _, item := range items {
-		if item.Chain != nil && item.Chain.Family == wanted.Table.Family &&
-			item.Chain.Table == wanted.Table.Name &&
-			item.Chain.Name == wanted.Name {
-			return item, true
+func kernelChain(readback kernelRuleset, wanted Chain) (*nftables.Chain, bool) {
+	for _, chain := range readback.chains {
+		if chain.Table != nil &&
+			tableFamilyName(chain.Table.Family) == wanted.Table.Family &&
+			chain.Table.Name == wanted.Table.Name &&
+			chain.Name == wanted.Name {
+			return chain, true
 		}
 	}
 
-	var missing kernelItem
-
-	return missing, false
+	return nil, false
 }
 
-func kernelSet(items []kernelItem, wanted Set) (kernelItem, bool) {
-	for _, item := range items {
-		if item.Set != nil && item.Set.Family == wanted.Table.Family &&
-			item.Set.Table == wanted.Table.Name &&
-			item.Set.Name == wanted.Name {
-			return item, true
+func kernelSet(readback kernelRuleset, wanted Set) (*nftables.Set, bool) {
+	for _, set := range readback.sets {
+		if set.Table != nil &&
+			tableFamilyName(set.Table.Family) == wanted.Table.Family &&
+			set.Table.Name == wanted.Table.Name &&
+			set.Name == wanted.Name {
+			return set, true
 		}
 	}
 
-	var missing kernelItem
+	return nil, false
+}
 
-	return missing, false
+func tableFamilyName(family nftables.TableFamily) string {
+	switch family {
+	case nftables.TableFamilyINet:
+		return familyINet
+	case nftables.TableFamilyIPv4:
+		return familyIPv4Table
+	case nftables.TableFamilyIPv6:
+		return familyIPv6Table
+	case nftables.TableFamilyUnspecified,
+		nftables.TableFamilyARP,
+		nftables.TableFamilyNetdev,
+		nftables.TableFamilyBridge:
+		return strconv.Itoa(int(family))
+	default:
+		return strconv.Itoa(int(family))
+	}
+}
+
+func nftTableFamily(name string) (nftables.TableFamily, error) {
+	switch nftFamilyName(name) {
+	case familyNameINet:
+		return nftables.TableFamilyINet, nil
+	case familyNameIPv4:
+		return nftables.TableFamilyIPv4, nil
+	case familyNameIPv6:
+		return nftables.TableFamilyIPv6, nil
+	default:
+		slog.Warn("unsupported nftables table family", "family", name)
+
+		return nftables.TableFamilyUnspecified, fmt.Errorf("%w: %q", errUnsupportedFamily, name)
+	}
+}
+
+func nftSetKeyType(name string) (nftables.SetDatatype, bool, error) {
+	switch nftSetKeyName(name) {
+	case setKeyIPv4Addr:
+		return nftables.TypeIPAddr, false, nil
+	case setKeyIPv6Addr:
+		return nftables.TypeIP6Addr, true, nil
+	default:
+		slog.Warn("unsupported nftables set key type", "key_type", name)
+
+		return nftables.SetDatatype{}, false, fmt.Errorf("%w: %q", errUnsupportedSetType, name)
+	}
+}
+
+func nftChainSpec(table *nftables.Table, chain Chain) (*nftables.Chain, error) {
+	var chainType nftables.ChainType
+	switch nftChainTypeName(chain.Type) {
+	case chainTypeFilter:
+		chainType = nftables.ChainTypeFilter
+	case chainTypeNAT:
+		chainType = nftables.ChainTypeNAT
+	default:
+		slog.Warn("unsupported nftables chain type", "type", chain.Type)
+
+		return nil, fmt.Errorf("%w: type %q", errUnsupportedChain, chain.Type)
+	}
+
+	hook, err := nftChainHook(chain.Hook)
+	if err != nil {
+		return nil, err
+	}
+
+	priorityValue, err := kernelPriority(chain.Priority)
+	if err != nil {
+		return nil, err
+	}
+
+	policy, err := nftChainPolicy(chain.Policy)
+	if err != nil {
+		return nil, err
+	}
+
+	priority := nftables.ChainPriority(priorityValue)
+
+	return &nftables.Chain{
+		Name:     chain.Name,
+		Table:    table,
+		Type:     chainType,
+		Hooknum:  hook,
+		Priority: &priority,
+		Policy:   &policy,
+	}, nil
+}
+
+func nftChainHook(name string) (*nftables.ChainHook, error) {
+	switch nftHookName(name) {
+	case chainHookInput:
+		return nftables.ChainHookInput, nil
+	case chainHookForward:
+		return nftables.ChainHookForward, nil
+	case chainHookOutput:
+		return nftables.ChainHookOutput, nil
+	case chainHookPrerouting:
+		return nftables.ChainHookPrerouting, nil
+	case chainHookPostrouting:
+		return nftables.ChainHookPostrouting, nil
+	default:
+		slog.Warn("unsupported nftables chain hook", "hook", name)
+
+		return nil, fmt.Errorf("%w: hook %q", errUnsupportedChain, name)
+	}
+}
+
+func nftChainPolicy(name string) (nftables.ChainPolicy, error) {
+	switch nftPolicyName(name) {
+	case chainPolicyAccept:
+		return nftables.ChainPolicyAccept, nil
+	case chainPolicyDrop:
+		return nftables.ChainPolicyDrop, nil
+	default:
+		slog.Warn("unsupported nftables chain policy", "policy", name)
+
+		return 0, fmt.Errorf("%w: policy %q", errUnsupportedChain, name)
+	}
+}
+
+func chainPolicyName(policy *nftables.ChainPolicy) string {
+	if policy == nil {
+		return ""
+	}
+
+	switch *policy {
+	case nftables.ChainPolicyAccept:
+		return policyAccept
+	case nftables.ChainPolicyDrop:
+		return policyDrop
+	default:
+		return strconv.Itoa(int(*policy))
+	}
+}
+
+func chainHookName(hook *nftables.ChainHook) string {
+	if hook == nil {
+		return ""
+	}
+
+	switch *hook {
+	case *nftables.ChainHookInput:
+		return hookInput
+	case *nftables.ChainHookForward:
+		return hookForward
+	case *nftables.ChainHookOutput:
+		return hookOutput
+	case *nftables.ChainHookPrerouting:
+		return hookPrerouting
+	case *nftables.ChainHookPostrouting:
+		return hookPostrouting
+	default:
+		return strconv.Itoa(int(*hook))
+	}
 }
 
 type chainPriority string
@@ -157,7 +314,7 @@ const (
 	priorityMangle chainPriority = "mangle"
 )
 
-func kernelPriority(name string) (int, error) {
+func kernelPriority(name string) (int32, error) {
 	switch chainPriority(name) {
 	case priorityFilter:
 		return priorityValueFilter, nil
@@ -168,26 +325,72 @@ func kernelPriority(name string) (int, error) {
 	case priorityMangle:
 		return priorityValueMangle, nil
 	default:
-		value, err := strconv.Atoi(name)
+		value, err := strconv.ParseInt(name, 10, 32)
 		if err != nil {
 			slog.Warn("invalid nft chain priority", "priority", name, "err", err)
 
 			return 0, fmt.Errorf("nft priority %q: %w", name, err)
 		}
 
-		return value, nil
+		return int32(value), nil
 	}
 }
 
 func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 	for _, chain := range desired.Chains {
-		if err := checkKernelChain(readback.Items, chain); err != nil {
+		existing, found := kernelChain(readback, chain)
+		if !found {
+			slog.Error(
+				"firewall: missing kernel chain",
+				"family",
+				chain.Table.Family,
+				"table",
+				chain.Table.Name,
+				"chain",
+				chain.Name,
+				"err",
+				errMissingChain,
+			)
+
+			return fmt.Errorf(
+				"%w: %s %s %s",
+				errMissingChain,
+				chain.Table.Family,
+				chain.Table.Name,
+				chain.Name,
+			)
+		}
+
+		if err := checkKernelChain(existing, chain); err != nil {
 			return err
 		}
 	}
 
 	for _, set := range desired.Sets {
-		if err := checkKernelSet(readback.Items, set); err != nil {
+		existing, found := kernelSet(readback, set)
+		if !found {
+			slog.Error(
+				"firewall: missing kernel set",
+				"family",
+				set.Table.Family,
+				"table",
+				set.Table.Name,
+				"set",
+				set.Name,
+				"err",
+				errMissingSet,
+			)
+
+			return fmt.Errorf(
+				"%w: %s %s %s",
+				errMissingSet,
+				set.Table.Family,
+				set.Table.Name,
+				set.Name,
+			)
+		}
+
+		if err := checkKernelSet(existing, set); err != nil {
 			return err
 		}
 	}
@@ -195,38 +398,23 @@ func checkDefinitions(readback kernelRuleset, desired Ruleset) error {
 	return nil
 }
 
-func checkKernelChain(items []kernelItem, chain Chain) error {
-	item, found := kernelChain(items, chain)
-	if !found {
-		slog.Error(
-			"firewall: missing kernel chain",
-			"family",
-			chain.Table.Family,
-			"table",
-			chain.Table.Name,
-			"chain",
-			chain.Name,
-			"err",
-			errMissingChain,
-		)
-
-		return fmt.Errorf(
-			"%w: %s %s %s",
-			errMissingChain,
-			chain.Table.Family,
-			chain.Table.Name,
-			chain.Name,
-		)
-	}
-
+func checkKernelChain(existing *nftables.Chain, chain Chain) error {
 	priority, err := kernelPriority(chain.Priority)
 	if err != nil {
 		return err
 	}
 
-	if item.Chain.Type != chain.Type || item.Chain.Hook != chain.Hook ||
-		item.Chain.Priority != priority ||
-		item.Chain.Policy != chain.Policy {
+	gotPriority := int32(0)
+	if existing.Priority != nil {
+		gotPriority = int32(*existing.Priority)
+	}
+
+	gotHook := chainHookName(existing.Hooknum)
+	gotPolicy := chainPolicyName(existing.Policy)
+	gotType := string(existing.Type)
+	if gotType != chain.Type || gotHook != chain.Hook ||
+		existing.Priority == nil || gotPriority != priority ||
+		gotPolicy != chain.Policy {
 		slog.Error(
 			"firewall: incompatible kernel chain",
 			"family",
@@ -245,10 +433,10 @@ func checkKernelChain(items []kernelItem, chain Chain) error {
 			chain.Table.Family,
 			chain.Table.Name,
 			chain.Name,
-			item.Chain.Type,
-			item.Chain.Hook,
-			item.Chain.Priority,
-			item.Chain.Policy,
+			gotType,
+			gotHook,
+			gotPriority,
+			gotPolicy,
 			chain.Type,
 			chain.Hook,
 			priority,
@@ -259,34 +447,8 @@ func checkKernelChain(items []kernelItem, chain Chain) error {
 	return nil
 }
 
-func checkKernelSet(items []kernelItem, set Set) error {
-	item, found := kernelSet(items, set)
-	if !found {
-		slog.Error(
-			"firewall: missing kernel set",
-			"family",
-			set.Table.Family,
-			"table",
-			set.Table.Name,
-			"set",
-			set.Name,
-			"err",
-			errMissingSet,
-		)
-
-		return fmt.Errorf("%w: %s %s %s", errMissingSet, set.Table.Family, set.Table.Name, set.Name)
-	}
-
-	interval := false
-
-	for _, flag := range item.Set.Flags {
-		if flag == "interval" {
-			interval = true
-		}
-	}
-
-	// nft applies auto-merge in user space and does not reliably report it back.
-	if item.Set.Type != set.KeyType || !interval {
+func checkKernelSet(existing *nftables.Set, set Set) error {
+	if existing.KeyType.Name != set.KeyType || !existing.Interval {
 		slog.Error(
 			"firewall: incompatible kernel set",
 			"family",
@@ -314,8 +476,9 @@ func checkKernelSet(items []kernelItem, set Set) error {
 	return nil
 }
 
-// Inspect reads the live nftables ruleset and verifies each desired chain,
-// set, and rule expression, returning a normalized text snapshot.
+// Inspect reads the live nftables ruleset via netlink and verifies each
+// desired chain, set, and rule expression, returning a normalized text
+// snapshot.
 //
 // Firewall verification commands and integration tests call Inspect after
 // Apply to confirm that kernel state matches compiled rules. Handles and
@@ -327,7 +490,18 @@ func checkKernelSet(items []kernelItem, set Set) error {
 //	Command mwan-daemon inspect-firewall compares the live inet filter
 //	input chain on the host against the compiled SSH and BGP rules.
 func Inspect(ctx context.Context, desired Ruleset) (string, error) {
-	readback, err := readKernel(ctx)
+	if err := ctx.Err(); err != nil {
+		slog.WarnContext(ctx, "inspect firewall canceled before opening netlink", "err", err)
+
+		return "", fmt.Errorf("inspect firewall context: %w", err)
+	}
+
+	conn, err := openNFTConn()
+	if err != nil {
+		return "", err
+	}
+
+	readback, err := readKernel(conn)
 	if err != nil {
 		return "", err
 	}
@@ -336,10 +510,16 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 		return "", err
 	}
 
+	anonCache := make(map[string]anonSetSpec)
+	resolveSet := func(table *nftables.Table, name string) (anonSetSpec, bool) {
+		return resolveAnonSet(ctx, conn, readback.sets, anonCache, table, name)
+	}
+
 	var normalized strings.Builder
 
 	for _, chain := range desired.Chains {
-		if err := inspectChain(ctx, chain, &normalized); err != nil {
+		liveChain, _ := kernelChain(readback, chain)
+		if err := inspectChain(ctx, conn, liveChain, chain, resolveSet, &normalized); err != nil {
 			return "", err
 		}
 	}
@@ -353,21 +533,89 @@ func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	return normalized.String(), nil
 }
 
-func inspectChain(ctx context.Context, chain Chain, normalized *strings.Builder) error {
-	output, err := runNFT(
-		ctx,
-		nil,
-		"list",
-		"chain",
-		chain.Table.Family,
-		chain.Table.Name,
-		chain.Name,
-	)
-	if err != nil {
-		return err
+func resolveAnonSet(
+	ctx context.Context,
+	conn *nftables.Conn,
+	sets []*nftables.Set,
+	cache map[string]anonSetSpec,
+	table *nftables.Table,
+	name string,
+) (anonSetSpec, bool) {
+	empty := anonSetSpec{keyType: nftables.SetDatatype{}, elements: nil}
+	cacheKey := tableFamilyName(table.Family) + "/" + table.Name + "/" + name
+	if cached, ok := cache[cacheKey]; ok {
+		return cached, true
 	}
 
-	actual := readRuleLines(string(output))
+	for _, set := range sets {
+		if set.Table == nil || set.Table.Family != table.Family ||
+			set.Table.Name != table.Name || set.Name != name {
+			continue
+		}
+
+		if !set.Anonymous {
+			return empty, false
+		}
+
+		elements, err := conn.GetSetElements(set)
+		if err != nil {
+			slog.WarnContext(ctx, "read anonymous nftables set failed", "set", name, "err", err)
+
+			return empty, false
+		}
+
+		keys := make([][]byte, 0, len(elements))
+		for _, elem := range elements {
+			keys = append(keys, elem.Key)
+		}
+
+		spec := anonSetSpec{keyType: set.KeyType, elements: keys}
+		cache[cacheKey] = spec
+
+		return spec, true
+	}
+
+	return empty, false
+}
+
+func inspectChain(
+	ctx context.Context,
+	conn *nftables.Conn,
+	liveChain *nftables.Chain,
+	chain Chain,
+	resolveSet func(table *nftables.Table, name string) (anonSetSpec, bool),
+	normalized *strings.Builder,
+) error {
+	if err := ctx.Err(); err != nil {
+		slog.WarnContext(ctx, "inspect firewall chain canceled", "chain", chain.Name, "err", err)
+
+		return fmt.Errorf("inspect firewall context: %w", err)
+	}
+
+	actual, err := conn.GetRules(liveChain.Table, liveChain)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"get nftables rules failed",
+			"family",
+			chain.Table.Family,
+			"table",
+			chain.Table.Name,
+			"chain",
+			chain.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf(
+			"get nftables rules for %s %s %s: %w",
+			chain.Table.Family,
+			chain.Table.Name,
+			chain.Name,
+			err,
+		)
+	}
+
 	if len(actual) != len(chain.Rules) {
 		slog.ErrorContext(
 			ctx,
@@ -397,8 +645,36 @@ func inspectChain(ctx context.Context, chain Chain, normalized *strings.Builder)
 		)
 	}
 
+	resolver := func(name string) (anonSetSpec, bool) {
+		return resolveSet(liveChain.Table, name)
+	}
+
+	if err := compareChainRules(ctx, chain, actual, resolver); err != nil {
+		return err
+	}
+
+	normalized.WriteString(chain.Table.Family + " " + chain.Table.Name + " " + chain.Name + "\n")
+
+	for _, rule := range chain.Rules {
+		normalized.WriteString("  " + rule.Expression + "\n")
+	}
+
+	return nil
+}
+
+func compareChainRules(
+	ctx context.Context,
+	chain Chain,
+	actual []*nftables.Rule,
+	resolver func(name string) (anonSetSpec, bool),
+) error {
 	for index, rule := range chain.Rules {
-		if normalizeRule(actual[index]) != normalizeRule(rule.Expression) {
+		expected, err := compileRule(rule.Expression)
+		if err != nil {
+			return err
+		}
+
+		if !exprsEqual(actual[index].Exprs, expected.exprs, resolver, expected.anonSets) {
 			slog.ErrorContext(
 				ctx,
 				"firewall: chain rule differs",
@@ -415,134 +691,16 @@ func inspectChain(ctx context.Context, chain Chain, normalized *strings.Builder)
 			)
 
 			return fmt.Errorf(
-				"%w: %s %s %s rule %d: got %q, expected %q",
+				"%w: %s %s %s rule %d: expected %q",
 				errChainRuleDiffers,
 				chain.Table.Family,
 				chain.Table.Name,
 				chain.Name,
 				index+1,
-				actual[index],
 				rule.Expression,
 			)
 		}
 	}
 
-	normalized.WriteString(chain.Table.Family + " " + chain.Table.Name + " " + chain.Name + "\n")
-
-	for _, rule := range actual {
-		normalized.WriteString("  " + rule + "\n")
-	}
-
 	return nil
-}
-
-func readRuleLines(output string) []string {
-	var lines []string
-
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line == "}" || strings.HasPrefix(line, "table ") ||
-			strings.HasPrefix(line, "chain ") ||
-			strings.HasPrefix(line, "type ") {
-			continue
-		}
-
-		lines = append(lines, line)
-	}
-
-	return lines
-}
-
-func normalizeRule(rule string) string {
-	rule = strings.Join(strings.Fields(rule), " ")
-	if strings.Contains(rule, " ip saddr ") || strings.Contains(rule, " ip daddr ") {
-		rule = strings.ReplaceAll(rule, "meta nfproto ipv4 ", "")
-	}
-
-	if strings.Contains(rule, " ip6 saddr ") || strings.Contains(rule, " ip6 daddr ") {
-		rule = strings.ReplaceAll(rule, "meta nfproto ipv6 ", "")
-	}
-
-	if strings.Contains(rule, " tcp sport ") || strings.Contains(rule, " tcp dport ") {
-		rule = strings.ReplaceAll(rule, "meta l4proto tcp ", "")
-	}
-
-	if strings.Contains(rule, " udp sport ") || strings.Contains(rule, " udp dport ") {
-		rule = strings.ReplaceAll(rule, "meta l4proto udp ", "")
-	}
-
-	rule = strings.ReplaceAll(rule, "ip6 nexthdr ipv6-icmp", "ip6 nexthdr icmpv6")
-	rule = strings.ReplaceAll(rule, "meta l4proto ipv6 ", "meta l4proto "+ProtocolIPv6InIPv4+" ")
-	rule = strings.ReplaceAll(rule, "limit rate 1/second burst 5 packets", "limit rate 1/second")
-	rule = strings.ReplaceAll(
-		rule,
-		"meta priority & ffff:0 == 4e50:0",
-		"meta priority & 0xffff0000 == 0x4e500000",
-	)
-	rule = strings.ReplaceAll(
-		rule,
-		"meta priority & ffff:0 != 4e50:0",
-		"meta priority & 0xffff0000 != 0x4e500000",
-	)
-	rule = strings.ReplaceAll(rule, "/128 ", " ")
-	rule = strings.ReplaceAll(rule, "/32 ", " ")
-	rule = dscpMatch.ReplaceAllStringFunc(rule, decimalDSCP)
-
-	return markSetHex.ReplaceAllStringFunc(
-		rule,
-		func(match string) string {
-			parts := strings.Split(match, " ")
-			value, err := strconv.ParseUint(parts[len(parts)-1], 0, 32)
-			if err != nil {
-				return match
-			}
-
-			return "meta mark set " + strconv.FormatUint(value, 10)
-		},
-	)
-}
-
-// nft and compiled rules can use different text for the same DSCP value.
-func decimalDSCP(match string) string {
-	value := strings.TrimPrefix(match, "dscp ")
-	if number, named := dscpLabels[value]; named {
-		return "dscp " + strconv.Itoa(number)
-	}
-
-	number, err := strconv.ParseUint(value, 0, 8)
-	if err != nil {
-		return match
-	}
-
-	return "dscp " + strconv.FormatUint(number, 10)
-}
-
-var dscpMatch = regexp.MustCompile(`\bdscp \S+`)
-
-var markSetHex = regexp.MustCompile(`meta mark set 0x[0-9a-fA-F]+`)
-
-var dscpLabels = map[string]int{
-	"cs0":  dscpCS0,
-	"cs1":  dscpCS1,
-	"cs2":  dscpCS2,
-	"cs3":  dscpCS3,
-	"cs4":  dscpCS4,
-	"cs5":  dscpCS5,
-	"cs6":  dscpCS6,
-	"cs7":  dscpCS7,
-	"af11": dscpAF11,
-	"af12": dscpAF12,
-	"af13": dscpAF13,
-	"af21": dscpAF21,
-	"af22": dscpAF22,
-	"af23": dscpAF23,
-	"af31": dscpAF31,
-	"af32": dscpAF32,
-	"af33": dscpAF33,
-	"af41": dscpAF41,
-	"af42": dscpAF42,
-	"af43": dscpAF43,
-	"ef":   dscpEF,
-	"va":   dscpVA,
-	"le":   dscpLE,
 }

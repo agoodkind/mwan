@@ -143,7 +143,6 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired desire
 			Chain:    post,
 			Position: 0,
 			Handle:   0,
-			Flags:    0,
 			Exprs:    exprs,
 			UserData: nil,
 		})
@@ -162,7 +161,6 @@ func (a *nftApplier) Apply(ctx context.Context, log *slog.Logger, desired desire
 			Chain:    pre,
 			Position: 0,
 			Handle:   0,
-			Flags:    0,
 			Exprs:    exprs,
 			UserData: nil,
 		})

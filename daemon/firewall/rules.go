@@ -44,15 +44,27 @@ type Ruleset struct {
 
 const (
 	filterName        = "filter"
+	familyINet        = "inet"
+	familyIPv4Table   = "ip"
+	familyIPv6Table   = "ip6"
+	hookInput         = "input"
+	hookForward       = "forward"
+	hookOutput        = "output"
+	hookPrerouting    = "prerouting"
+	hookPostrouting   = "postrouting"
+	policyAccept      = "accept"
+	policyDrop        = "drop"
+	protocolICMP      = "icmp"
+	protocolICMPv6    = "icmpv6"
 	loopbackInterface = "lo"
 	classMatch        = "meta priority & 0xffff0000 == 0x4e500000"
 	stateNew          = "new"
 	stateEstablished  = "established"
 )
 
-func filterTable() Table { return Table{Family: "inet", Name: filterName} }
-func natTable() Table    { return Table{Family: "ip", Name: "nat"} }
-func mangleTable() Table { return Table{Family: "inet", Name: "mangle"} }
+func filterTable() Table { return Table{Family: familyINet, Name: filterName} }
+func natTable() Table    { return Table{Family: familyIPv4Table, Name: "nat"} }
+func mangleTable() Table { return Table{Family: familyINet, Name: "mangle"} }
 
 // CompileBaseline builds the restrictive host ruleset applied before full
 // provider validation completes.
@@ -72,29 +84,29 @@ func CompileBaseline(config BaselineConfig) (Ruleset, error) {
 
 	input := Chain{
 		Table:    filterTable(),
-		Name:     "input",
+		Name:     hookInput,
 		Type:     filterName,
-		Hook:     "input",
+		Hook:     hookInput,
 		Priority: filterName,
-		Policy:   "drop",
+		Policy:   policyDrop,
 		Rules:    nil,
 	}
 	forward := Chain{
 		Table:    filterTable(),
-		Name:     "forward",
+		Name:     hookForward,
 		Type:     filterName,
-		Hook:     "forward",
+		Hook:     hookForward,
 		Priority: filterName,
-		Policy:   "drop",
+		Policy:   policyDrop,
 		Rules:    nil,
 	}
 	output := Chain{
 		Table:    filterTable(),
-		Name:     "output",
+		Name:     hookOutput,
 		Type:     filterName,
-		Hook:     "output",
+		Hook:     hookOutput,
 		Priority: filterName,
-		Policy:   "accept",
+		Policy:   policyAccept,
 		Rules:    nil,
 	}
 	input.Rules = inputRules(
@@ -629,9 +641,9 @@ func addressToken(prefix netip.Prefix, source bool) string {
 		field = "saddr"
 	}
 
-	name := "ip6"
+	name := familyIPv6Table
 	if prefix.Addr().Is4() {
-		name = "ip"
+		name = familyIPv4Table
 	}
 
 	return name + " " + field + " " + prefix.String()
