@@ -2,6 +2,10 @@
 // semantic decoding.
 //
 // Both dataplanes use this loader to validate WANCONFIG before starting.
+//
+// Example:
+//
+//	network.json with // uplink comments -> YANG validation -> semantic config
 package networkload
 
 import (
@@ -109,10 +113,10 @@ func (e *SemanticError) Unwrap() error {
 	return e.err
 }
 
-// ValidateAndDecode runs canonicalization, YANG validation, and semantic
-// decoding on raw JSON bytes.
+// ValidateAndDecode strips JSONC comments once, runs canonicalization, YANG
+// validation, and semantic decoding on raw JSON bytes.
 //
-// Each stage reads the original byte slice and returns JSONError,
+// Each stage reads the standardized byte slice and returns JSONError,
 // SchemaError, or SemanticError on failure. Callers pass an open libyang
 // schema handle.
 //
@@ -121,15 +125,40 @@ func (e *SemanticError) Unwrap() error {
 //	The reload handler calls ValidateAndDecode on the contents of
 //	/etc/mwan/network.json before swapping the active gateway config.
 func ValidateAndDecode(data []byte, schema *yangschema.Schema) (*networkjson.Config, error) {
-	if _, err := networkjson.Canonicalize(data); err != nil {
+	standard, err := networkjson.StripComments(data)
+	if err != nil {
+		slog.Error("networkjson: canonicalize rejected document", "err", err)
+
+		return nil, &JSONError{err: fmt.Errorf("canonicalize: %w", err)}
+	}
+
+	return ValidateAndDecodeStandard(standard, schema)
+}
+
+// ValidateAndDecodeStandard validates and decodes pre-stripped RFC 8259 JSON
+// bytes.
+//
+// Multi-stage callers pass pre-stripped RFC 8259 bytes for canonical checks,
+// libyang schema validation, and semantic decoding in one pass.
+//
+//	Input JSON:
+//	{
+//	  "ietf-interfaces:interfaces": {"unknown": true}
+//	}
+//	Expected error: schema validation error on line 2
+func ValidateAndDecodeStandard(
+	standard []byte,
+	schema *yangschema.Schema,
+) (*networkjson.Config, error) {
+	if _, err := networkjson.CanonicalizeStandard(standard); err != nil {
 		return nil, &JSONError{err: err}
 	}
 
-	if err := schema.ValidateConfigJSON(data); err != nil {
+	if err := schema.ValidateConfigJSON(standard); err != nil {
 		return nil, &SchemaError{err: err}
 	}
 
-	loaded, err := networkjson.Decode(data)
+	loaded, err := networkjson.DecodeStandard(standard)
 	if err != nil {
 		return nil, &SemanticError{err: err}
 	}
