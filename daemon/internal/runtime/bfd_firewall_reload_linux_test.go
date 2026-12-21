@@ -75,13 +75,7 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		SchemaDir:   schemaDir,
 	}
 
-	_, daemonConfig, err := buildModuleSettings(
-		baseConfig,
-		store.Current(),
-		store,
-		daemonWANRole,
-		nil,
-	)
+	_, daemonConfig, err := buildModuleSettings(baseConfig, store.Current(), store, daemonWANRole)
 	if err != nil {
 		t.Fatalf("build module settings: %v", err)
 	}
@@ -160,7 +154,6 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		daemonWANRole,
 		flags,
 		kerneldp.New(),
-		nil,
 		logger,
 		daemon,
 	)
