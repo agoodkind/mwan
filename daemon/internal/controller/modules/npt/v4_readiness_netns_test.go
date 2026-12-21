@@ -99,7 +99,7 @@ func TestIPv4TranslationReadinessKernel(t *testing.T) {
 			post:   strings.ReplaceAll(masquerade, "ip saddr", "meta mark 2 ip saddr"),
 			reason: "unsupported",
 		},
-		{name: "earlier-return", post: "return; " + masquerade, reason: "cannot be verified"},
+		{name: "earlier-return", post: "return; " + masquerade, reason: "unverifiable rule"},
 	}
 	for _, test := range cases {
 		t.Run(

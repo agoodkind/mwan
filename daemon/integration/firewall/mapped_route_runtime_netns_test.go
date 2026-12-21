@@ -72,7 +72,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -509,14 +509,14 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeLog(
 		t,
 		conflict,
-		"foreign address uses 2001:db8:beef:500::1 with another prefix",
+		"foreign address uses IP with another prefix: 2001:db8:beef:500::1",
 	)
 	testenv.AssertMappedRuntimeRuleAbsent(t, "ip6", testenv.RuntimeNPTTable, "2001:db8:beef:500::1")
 	testenv.WaitStaticRuntimeAddress(t, conflict, "owned397", "2001:db8:beef:500::1/64", true)
 	testenv.KillOwnedRuntimeDaemon(t, conflict)
 	testenv.WriteRuntimeLegacyNPT(t, networkDir, "2001:db8:beef:200::/60", false)
 	legacyConfig := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.addresses]\nstate_file = %q\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.addresses]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n",
 		filepath.Join(root, "owned-addresses.json"),
 	)
 	if err := os.WriteFile(configPath, []byte(legacyConfig), 0o600); err != nil {
@@ -590,7 +590,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeLog(
 		t,
 		unrecordedDaemon,
-		"address 2001:db8:beef:600::1/128 already exists without ownership record",
+		"address already exists without ownership record: 2001:db8:beef:600::1/128",
 	)
 	testenv.WaitStaticRuntimeAddress(
 		t,
@@ -667,7 +667,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeLog(
 		t,
 		removed,
-		"recorded NPT edge link enwebpass0 was renamed to renamed-wan",
+		"recorded NPT edge link was renamed: enwebpass0 renamed to renamed-wan",
 	)
 	testenv.WaitStaticRuntimeAddress(t, removed, "renamed-wan", "2001:db8:beef:700::1/128", true)
 	testenv.AssertRuntimeNPTEdges(
@@ -724,7 +724,7 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.WaitStaticRuntimeLog(
 		t,
 		rejected,
-		"address 10.20.0.4/32 already exists without ownership record",
+		"address already exists without ownership record: 10.20.0.4/32",
 	)
 	testenv.WaitStaticRuntimeAddress(t, rejected, "enwebpass0", "10.20.0.4/32", true)
 	assertLegacyMappingReceipts(t, root, 0, 1)

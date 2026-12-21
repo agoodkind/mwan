@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"goodkind.io/mwan/daemon/internal/ovstest"
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
 func TestOVSRestartRecovery(t *testing.T) {
@@ -45,14 +48,12 @@ func TestOVSRestartRecovery(t *testing.T) {
 			}
 
 			changeOVSBlockedProbe(t, "add", firstTarget)
-			readiness := filepath.Join(ovs.Dir, "ready.sock")
+			readiness := filepath.Join(ovs.Dir, "daemon.sock")
 			extra := fmt.Sprintf(
 				`[bgp]
 enabled = true
-[bgp.forwarding_readiness]
+[api]
 socket_path = %q
-poll_interval_milliseconds = 25
-read_timeout_milliseconds = 500
 `,
 				readiness,
 			)
@@ -186,20 +187,46 @@ func waitForOVSReadiness(t *testing.T, socket string, ready bool) {
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		state, err := forwardingready.Read(t.Context(), socket, 500*time.Millisecond)
-		if err == nil && state.IPv4 == ready && !state.IPv6 {
+		ipv4Ready, ipv6Ready, err := readOVSForwardingStatus(t.Context(), socket)
+		if err == nil && ipv4Ready == ready && !ipv6Ready {
 			return
 		}
 		select {
 		case <-deadline.C:
 			t.Fatalf(
 				"readiness IPv4=%t IPv6=%t error=%v, want %t/false",
-				state.IPv4,
-				state.IPv6,
+				ipv4Ready,
+				ipv6Ready,
 				err,
 				ready,
 			)
 		case <-poll.C:
 		}
 	}
+}
+
+func readOVSForwardingStatus(ctx context.Context, socket string) (bool, bool, error) {
+	conn, err := grpc.NewClient(
+		"unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	callCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	resp, err := mwanv1.NewMwanDaemonClient(conn).GetForwardingStatus(
+		callCtx,
+		&mwanv1.GetForwardingStatusRequest{},
+	)
+	if err != nil {
+		return false, false, err
+	}
+
+	return resp.GetIpv4() == mwanv1.ForwardingState_FORWARDING_STATE_UP,
+		resp.GetIpv6() == mwanv1.ForwardingState_FORWARDING_STATE_UP,
+		nil
 }

@@ -248,7 +248,8 @@ func TestOwnedTunnelRejectsUnderlayBelowMinimumMTU(t *testing.T) {
 		tunnelConnection(tunnelUnderlayName, tunnelRemoteOuter, nil, nil),
 	)
 
-	want := "underlay " + tunnelUnderlayName + " MTU 1299 is below the required minimum 1300"
+	want := "tunnel underlay MTU is below the required minimum: tunnel " + tunnelName +
+		" underlay " + tunnelUnderlayName + " MTU 1299 (minimum 1300)"
 	if result.Status != OwnedLinkFailed || result.Err == nil ||
 		!strings.Contains(result.Err.Error(), want) {
 		t.Fatalf("result for an underlay below the minimum MTU = %+v", result)

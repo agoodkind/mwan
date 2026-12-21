@@ -156,7 +156,8 @@ func runForcedDSCPMismatchChild(t *testing.T) {
 	expectedDSCP := "ip dscp " + strconv.Itoa(forcedDSCPNamed) + " "
 	for line := range strings.SplitSeq(string(output), "\n") {
 		got, want, paired := strings.Cut(line, `", expected "`)
-		if strings.HasPrefix(line, "chain inet mangle prerouting rule ") && paired &&
+		if strings.HasPrefix(line, "chain rule differs: inet mangle prerouting rule ") &&
+			paired &&
 			strings.Contains(got, appliedDSCP) && strings.Contains(want, expectedDSCP) {
 			return
 		}

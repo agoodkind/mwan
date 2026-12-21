@@ -70,7 +70,7 @@ func runKernelPolicyDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -218,7 +218,7 @@ func assertKernelPolicyCleanupOnly(t *testing.T, binary, networkDir, configPath,
 	}
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, false)
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
 		journalPath,
 	)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {

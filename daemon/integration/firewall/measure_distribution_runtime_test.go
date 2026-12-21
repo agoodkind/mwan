@@ -243,7 +243,7 @@ func runDistributionObservationRuntime(t *testing.T) {
 	if err := os.WriteFile(
 		configuration,
 		[]byte(
-			"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[wanconfig]\npublish = false\n",
+			"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
 		),
 		0o600,
 	); err != nil {

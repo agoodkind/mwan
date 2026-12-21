@@ -1051,7 +1051,8 @@ func TestMonitorReportsAmbiguousLinkFailureAndRecovers(t *testing.T) {
 		}
 	}
 	if stale.Kind != EvObservationStale ||
-		!strings.Contains(failed.Reason, "matches 2 kernel links") ||
+		!strings.Contains(failed.Reason, "matches multiple kernel links") ||
+		!strings.Contains(failed.Reason, "(2 links)") ||
 		stale.ObservedAt.IsZero() ||
 		failed.ObservedAt.IsZero() {
 		t.Fatalf("ambiguous link status = stale %+v, failed %+v", stale, failed)

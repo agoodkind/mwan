@@ -174,7 +174,7 @@ func TestLinksModuleCreatesTunnelAfterUnderlayAppears(t *testing.T) {
 	if apply.Result != string(netif.OwnedLinkWaiting) || apply.Operation != "wait-for-underlay" ||
 		apply.Dependency != underlayName || !strings.Contains(
 		apply.Reason,
-		"underlay "+underlayName,
+		"tunnel underlay is not present: "+underlayName,
 	) {
 		t.Fatalf("published apply result without the underlay = %+v", apply)
 	}

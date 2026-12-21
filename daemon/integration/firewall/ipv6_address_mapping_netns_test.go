@@ -84,9 +84,6 @@ hold_seconds = %d
 address = %q
 [[bgp.neighbors_v6]]
 address = %q
-[api]
-socket_path = ""
-tcp_addr = "127.0.0.1:0"
 `,
 		testenv.BgpRuntimeLocalASN,
 		mappingLAN,

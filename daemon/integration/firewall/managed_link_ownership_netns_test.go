@@ -74,7 +74,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.BindStartupDirectory(t, networkdDir, "/etc/systemd/network")
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "kernel-policy.json"),
 	)

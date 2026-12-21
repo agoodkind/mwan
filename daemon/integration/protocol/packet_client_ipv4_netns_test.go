@@ -579,6 +579,9 @@ state_file = %q
 state_file = %q
 [daemon.modules.autoconfiguration]
 state_file = %q
+[api]
+socket_path = ""
+tcp_addr = ""
 [wanconfig]
 publish = %t
 `,

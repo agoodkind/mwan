@@ -176,7 +176,10 @@ func TestOwnedTunnelWaitsForUnderlay(t *testing.T) {
 	tunnelResult := results[0]
 	if tunnelResult.Status != OwnedLinkWaiting || tunnelResult.Operation != "wait-for-underlay" ||
 		tunnelResult.Dependency != tunnelUnderlayName || tunnelResult.Err == nil ||
-		!strings.Contains(tunnelResult.Err.Error(), "underlay "+tunnelUnderlayName) {
+		!strings.Contains(
+			tunnelResult.Err.Error(),
+			"tunnel underlay is not present: "+tunnelUnderlayName,
+		) {
 		t.Fatalf("missing underlay result = %+v", tunnelResult)
 	}
 	if results[1].Name != independent.Name || results[1].Status != OwnedLinkReady {

@@ -286,7 +286,7 @@ func assertDHCPRecoveryAfterLinkReturns(
 	missingLinkDeadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(
 		testenv.RuntimeDaemonLog(t, daemon)[previousLogSize:],
-		"connection att link is not ready",
+		"connection link is not ready: att",
 	) {
 		if !time.Now().Before(missingLinkDeadline) {
 			t.Fatalf(

@@ -364,6 +364,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 			)
 			testenv.SetRuntimeNamespace(t, gateway)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
+			_ = os.Remove(socket)
 			enabled := true
 			writeOwnedRoleNetwork(t, networkDir, &enabled)
 			daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "roles-restart")
@@ -383,6 +384,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 			}
 			assertOwnedRolePackets(t, gateway, transit.Namespace, upstream.Namespace)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
+			_ = os.Remove(socket)
 			writeOwnedRoleNetwork(t, networkDir, &enabled)
 			testenv.SetReleaseConnectionField(
 				t,
@@ -418,6 +420,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 			)
 			testenv.SetRuntimeNamespace(t, gateway)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
+			_ = os.Remove(socket)
 			enabled = false
 			writeOwnedRoleNetwork(t, networkDir, &enabled)
 			daemon = testenv.StartRuntimeDaemon(

@@ -13,7 +13,6 @@ package runtime_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/bits"
 	"net"
@@ -337,31 +336,19 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 	ctx, cancel := context.WithTimeout(t.Context(), ovsCommandTimeout)
 	defer cancel()
 
-	command := exec.CommandContext(
-		ctx,
-		ovsMwanBinary(t),
-		"ovs-rule-status",
-		control,
-		"--network",
-		network,
-		"--schema-dir",
-		"../../yangpub/schema",
-	)
-	var diagnostics bytes.Buffer
-	command.Stderr = &diagnostics
-	output, err := command.Output()
+	settings, err := networkload.LoadOVS(network, "../../yangpub/schema")
 	if err != nil {
-		t.Fatalf("read NPT rule counters: %v: %s", err, diagnostics.String())
+		t.Fatalf("load OVS settings: %v", err)
 	}
 
-	var rules []ovsreport.Rule
-	if err := json.Unmarshal(output, &rules); err != nil {
-		t.Fatalf("unmarshal ovs-rule-status JSON: %v: %s", err, output)
+	rules, err := ovsreport.Read(ctx, control, settings)
+	if err != nil {
+		t.Fatalf("read NPT rule counters: %v", err)
 	}
 
 	wantConfigured := []string{"fixed-wan", "select-wan", "return-1", "return-2"}
 	if len(rules) <= len(wantConfigured) {
-		t.Fatalf("expected generated NPTv6 flows after configured rules: %s", output)
+		t.Fatalf("expected generated NPTv6 flows after configured rules: %+v", rules)
 	}
 
 	var gotConfigured []string
@@ -369,7 +356,7 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 		gotConfigured = append(gotConfigured, rule.Name)
 		if rule.Definition == "" || rule.Packets == nil || rule.Offloaded == nil ||
 			rule.Forwarding != "software" || *rule.Packets == 0 {
-			t.Fatalf("unexpected configured NPT rule entry %+v in %s", rule, output)
+			t.Fatalf("unexpected configured NPT rule entry %+v in %+v", rule, rules)
 		}
 	}
 
@@ -381,7 +368,7 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 	for _, rule := range rules[len(wantConfigured):] {
 		tableText, ok := strings.CutPrefix(rule.Name, "generated:table=")
 		if !ok {
-			t.Fatalf("unexpected rule name %q after configured rules: %s", rule.Name, output)
+			t.Fatalf("unexpected rule name %q after configured rules: %+v", rule.Name, rules)
 		}
 
 		tableID, parseErr := strconv.ParseUint(tableText, 10, 8)
@@ -390,7 +377,7 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 		}
 
 		if rule.Definition == "" || rule.Packets == nil || rule.Offloaded == nil {
-			t.Fatalf("incomplete generated rule entry %+v in %s", rule, output)
+			t.Fatalf("incomplete generated rule entry %+v in %+v", rule, rules)
 		}
 
 		if *rule.Packets > 0 {
@@ -405,6 +392,6 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 	}
 
 	if observedGenerated == 0 {
-		t.Fatalf("generated NPTv6 flows recorded zero packets: %s", output)
+		t.Fatalf("generated NPTv6 flows recorded zero packets: %+v", rules)
 	}
 }

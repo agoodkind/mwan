@@ -14,7 +14,6 @@ package runtime_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/bits"
 	"net"
@@ -34,7 +33,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/daemon/internal/ovsreport"
 	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/runtime"
+	"goodkind.io/mwan/daemon/networkload"
 )
 
 const (
@@ -56,7 +58,7 @@ func runOVSPacketTest(t *testing.T, body func(*testing.T, *ovstest.Switch)) {
 	t.Helper()
 
 	if os.Getenv(ovsTestBinaryEnv) == "" {
-		t.Setenv(ovsTestBinaryEnv, testMwanBinary(t))
+		t.Setenv(ovsTestBinaryEnv, runtime.BuildTestBinary(t))
 	}
 
 	ovstest.Run(t, body)
@@ -69,7 +71,7 @@ func ovsMwanBinary(t *testing.T) string {
 		return binary
 	}
 
-	return testMwanBinary(t)
+	return runtime.BuildTestBinary(t)
 }
 
 func TestOVSRuleUpdateMovesPackets(t *testing.T) {
@@ -203,7 +205,7 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 				t,
 				service.logs,
 				"network_reload",
-				"a dataplane change requires a restart of mwan ifmgr",
+				"a dataplane change requires a restart of mwan-daemon",
 			)
 			checkOVSIPPacket(
 				t,
@@ -233,10 +235,14 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 			checkOVSIPPacket(t, input, first, second, layers.EthernetTypeIPv6, "post-restart IPv6")
 
 			if service.pid != startPID {
-				t.Fatalf("ifmgr PID changed from %d to %d", startPID, service.pid)
+				t.Fatalf("mwan-daemon PID changed from %d to %d", startPID, service.pid)
 			}
 			if err := syscall.Kill(service.pid, 0); err != nil {
-				t.Fatalf("ifmgr PID %d is no longer running after reloads: %v", service.pid, err)
+				t.Fatalf(
+					"mwan-daemon PID %d is no longer running after reloads: %v",
+					service.pid,
+					err,
+				)
 			}
 		},
 	)
@@ -272,28 +278,13 @@ func checkSoftwareRuleCounters(t *testing.T, ovs *ovstest.Switch, network string
 	control := filepath.Join(ovs.Dir, "ovs-vswitchd."+strings.TrimSpace(string(pid))+".ctl")
 	ctx, cancel := context.WithTimeout(t.Context(), ovsCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(
-		ctx,
-		ovsMwanBinary(t),
-		"ovs-rule-status",
-		control,
-		"--network",
-		network,
-		"--schema-dir",
-		"../../yangpub/schema",
-	)
-	var diagnostics bytes.Buffer
-	command.Stderr = &diagnostics
-	output, err := command.Output()
+	settings, err := networkload.LoadOVS(network, "../../yangpub/schema")
 	if err != nil {
-		t.Fatalf("read per-rule forwarding counters: %v: %s", err, diagnostics.String())
+		t.Fatalf("load OVS settings: %v", err)
 	}
-	var rules []struct {
-		Name       string
-		Forwarding string
-	}
-	if err := json.Unmarshal(output, &rules); err != nil {
-		t.Fatal(err)
+	rules, err := ovsreport.Read(ctx, control, settings)
+	if err != nil {
+		t.Fatalf("read per-rule forwarding counters: %v", err)
 	}
 	expected := map[string]bool{
 		"forward-ipv4":                 true,
@@ -302,7 +293,7 @@ func checkSoftwareRuleCounters(t *testing.T, ovs *ovstest.Switch, network string
 	}
 	for _, rule := range rules {
 		if !expected[rule.Name] || rule.Forwarding != "software" {
-			t.Fatalf("unexpected rule evidence: %s", output)
+			t.Fatalf("unexpected rule evidence: %+v", rules)
 		}
 		delete(expected, rule.Name)
 	}
@@ -472,7 +463,7 @@ func waitForOVSBundleRejection(t *testing.T, path string) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatal("mwan ifmgr did not report an OpenFlow bundle rejection")
+	t.Fatal("mwan-daemon did not report an OpenFlow bundle rejection")
 }
 
 func waitForOVSLog(t *testing.T, path string, want ...string) {
@@ -503,7 +494,7 @@ func waitForOVSLog(t *testing.T, path string, want ...string) {
 
 		select {
 		case <-deadline.C:
-			t.Fatalf("mwan ifmgr log did not contain %q:\n%s", want, data)
+			t.Fatalf("mwan-daemon log did not contain %q:\n%s", want, data)
 		case <-poll.C:
 		}
 	}
@@ -545,7 +536,7 @@ func writeOVSPacketConfig(t *testing.T, interval time.Duration, extra string) st
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		`[ifmgr]
+		`[daemon]
 reconcile_interval = %q
 lease_directory = %q
 [daemon.modules.links]
@@ -564,6 +555,12 @@ state_file = %q
 		filepath.Join(root, "policy.json"),
 		filepath.Join(root, "health.state"),
 	)
+	if !strings.Contains(extra, "[api]") {
+		configuration += fmt.Sprintf(
+			"[api]\nsocket_path = %q\ntcp_addr = \"\"\n",
+			filepath.Join(root, "daemon.sock"),
+		)
+	}
 	if err := os.WriteFile(configPath, []byte(configuration+extra), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +570,7 @@ state_file = %q
 
 func launchOVSPacketService(t *testing.T, networkPath, configPath string) ovsPacketService {
 	t.Helper()
-	logs, err := os.CreateTemp(t.TempDir(), "ifmgr.log")
+	logs, err := os.CreateTemp(t.TempDir(), "mwan-daemon.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +578,7 @@ func launchOVSPacketService(t *testing.T, networkPath, configPath string) ovsPac
 	command := exec.CommandContext(
 		t.Context(),
 		ovsMwanBinary(t),
-		"ifmgr",
+		"run",
 		"--role",
 		"wan",
 		"--config",
@@ -599,7 +596,7 @@ func launchOVSPacketService(t *testing.T, networkPath, configPath string) ovsPac
 	reload := func(reloadTest *testing.T) {
 		reloadTest.Helper()
 		if err := command.Process.Signal(syscall.SIGHUP); err != nil {
-			reloadTest.Fatalf("send SIGHUP to mwan ifmgr: %v", err)
+			reloadTest.Fatalf("send SIGHUP to mwan-daemon: %v", err)
 		}
 	}
 

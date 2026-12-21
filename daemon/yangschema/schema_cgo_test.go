@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,6 +343,7 @@ func TestLoadSchemaFailureReturnsNoSchema(t *testing.T) {
 
 func TestRejectionsReturnTheMessageWithoutPrintingToStderr(t *testing.T) {
 	if os.Getenv(rejectionChildEnv) != "" {
+		slog.SetDefault(slog.New(slog.DiscardHandler))
 		_, loadErr := yangschema.LoadSchema(filepath.Join(t.TempDir(), "absent"))
 		loaded := loadEmbedded(t)
 		validateErr := loaded.ValidateConfigJSON([]byte(rejectedDocument))

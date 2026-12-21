@@ -135,7 +135,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 	binary := testenv.ProtocolTestBinary(t)
 	configPath := filepath.Join(root, "config.toml")
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[daemon.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[daemon.modules.resolver]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -507,7 +507,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 			)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
 			cleanupConfig := fmt.Sprintf(
-				"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.resolver]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+				"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.resolver]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 				filepath.Join(root, "resolver.json"),
 			)
 			if err := os.WriteFile(configPath, []byte(cleanupConfig), 0o600); err != nil {

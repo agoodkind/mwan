@@ -145,7 +145,7 @@ func CheckRuntimeInternalNPTRelocation(
 		"2001:db8:beef:a00::1",
 		10*time.Second,
 	)
-	WaitStaticRuntimeLog(t, current, "priority 45010 is already used")
+	WaitStaticRuntimeLog(t, current, "priority 45010: NPTv6 filter priority is already used")
 	WaitRuntimeAttachedEdge(t, "former-lan", "2001:db8:beef:900::1")
 	time.Sleep(500 * time.Millisecond)
 	WaitStaticRuntimeAddress(t, current, "enwebpass0", "2001:db8:beef:900::1/128", true)

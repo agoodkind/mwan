@@ -78,7 +78,7 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[wanconfig]\npublish = true\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(staticStateDir, "owned-static.json"),
 		filepath.Join(root, "kernel-policy.json"),
@@ -643,7 +643,7 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 				"late397",
 				"ipv4",
 				"failed",
-				"connection late397 link is not ready",
+				"connection link is not ready: late397",
 			)
 			testenv.WaitStaticRuntimeAddress(t, third, "owned397", "10.39.7.4/25", false)
 			testenv.WaitStaticRuntimeAddress(t, third, "owned397", "fd39:7::4/64", true)
