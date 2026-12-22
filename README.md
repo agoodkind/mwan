@@ -12,6 +12,37 @@ This repository contains five top-level Go modules:
 
 Read [AGENTS.md](AGENTS.md) for engineering, build, and testing standards. Read [docs/architecture.md](docs/architecture.md) for module boundaries, startup flow, and dataplane architecture.
 
+## Architecture overview
+
+Running `mwan-cli` sends gRPC requests to `api` inside `mwan-daemon`. That daemon starts six top-level services in order: `watch`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`. It selects either the `kernel` or `ovs` dataplane from `/etc/mwan/network.json`:
+
+```mermaid
+flowchart LR
+  cli["mwan-cli"] -->|"gRPC (proto/mwan/v1)"| api["api (gRPC server)"]
+  subgraph daemon["mwan-daemon"]
+    watch["watch (netlink)"]
+    restconf["restconf (sysrepo)"]
+    bgp["bgp (iBGP and eBGP)"]
+    card_metrics["card-metrics (OVS counters)"]
+    api
+    controller["controller (reconcile loop)"]
+  end
+  controller --> kernel["kernel dataplane"]
+  controller --> ovs["ovs dataplane"]
+```
+
+## Where to start reading the code
+
+Follow this reading path to trace startup, reconciliation, dataplane selection, and operator commands on the current revision:
+
+1. Open [daemon/main.go](daemon/main.go) to inspect logger setup and process exit handling.
+2. Open [daemon/daemon.go](daemon/daemon.go) to inspect the declarative dataplane factories and six ordered startup services.
+3. Open [daemon/internal/runtime/manifest.go](daemon/internal/runtime/manifest.go) and [daemon/internal/runtime/service.go](daemon/internal/runtime/service.go) for runtime dataplane selection and service lifecycle orchestration.
+4. Open [daemon/internal/controller/loop.go](daemon/internal/controller/loop.go) to follow the reconciliation loop, netlink event dispatch, and forwarding status callbacks.
+5. Open [daemon/internal/dataplane/dataplane.go](daemon/internal/dataplane/dataplane.go) to inspect the shared dataplane interface.
+6. Read [daemon/internal/dataplane/kernel/kernel.go](daemon/internal/dataplane/kernel/kernel.go) for Linux policy routing and [daemon/internal/dataplane/ovs/ovs.go](daemon/internal/dataplane/ovs/ovs.go) for Open vSwitch forwarding.
+7. Open [cli/cmd/mwan-cli/main.go](cli/cmd/mwan-cli/main.go) to start reading the pure-Go operator client.
+
 ## Example capabilities
 
 Each deployment chooses which gateway behaviors to enable through configuration.
@@ -77,3 +108,24 @@ Daemon Make targets run inside Docker Compose containers so macOS (Darwin) hosts
 make -C daemon build
 make -C daemon test
 ```
+
+## Glossary
+
+Common terms used across `mwan` configuration, documentation, and source code:
+
+| Term | Meaning in `mwan` |
+| --- | --- |
+| `YANG` | Data modeling language that defines valid network configuration structure. Startup validation checks `/etc/mwan/network.json` against embedded YANG schemas. |
+| `WANCONFIG` | Gateway data model combining standard IETF interface models with `mwan` steering extensions. Enabling `[wanconfig] publish = true` publishes live operational state. |
+| `NETCONF` | Network configuration protocol that reads and writes YANG-modeled datastore state over an encrypted session. |
+| `RESTCONF` | HTTP protocol that exposes YANG-modeled configuration and live operational state to REST clients. On gateway hosts, `rousette.service` and `nghttpx-wanconfig.service` expose published state. |
+| `sysrepo` | Linux datastore daemon that stores YANG-modeled configuration and operational data. `mwan-daemon` writes live state into sysrepo for RESTCONF readers. |
+| `DSCP` | Differentiated Services Code Point, a field inside an IP packet header. Internal peers mark packets with DSCP values to request routing over a specific external provider. |
+| `NAT44` | IPv4 Network Address Translation, which rewrites private IPv4 source addresses to a provider's public IPv4 address. |
+| `NPTv6` | IPv6 Network Prefix Translation, which translates an internal IPv6 prefix to an external provider's IPv6 prefix. |
+| `OVSDB` | Open vSwitch Database protocol, which configures bridges, ports, tunnels, and BFD settings inside `ovsdb-server`. |
+| `OpenFlow` | Control protocol that programs forwarding rules and group buckets inside `ovs-vswitchd`. Updates commit as atomic OpenFlow bundles. |
+| `BFD` | Bidirectional Forwarding Detection, a probe protocol that detects link or path loss in milliseconds. |
+| `iBGP` | Internal Border Gateway Protocol, which exchanges routes between peers inside one autonomous system. `mwan-daemon` advertises default routes to internal routers over iBGP. |
+| `eBGP` | External Border Gateway Protocol, which exchanges routes between different autonomous systems. |
+| `dataplane` | Pluggable packet-forwarding backend selected from `/etc/mwan/network.json`. Current backends include Linux kernel policy routing and Open vSwitch forwarding. |
