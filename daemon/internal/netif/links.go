@@ -42,7 +42,7 @@ type LinkIdentity struct {
 //	Input:  host with physical NIC enatt0 (igc) and loopback lo
 //	Output: LinkIdentity slice containing enatt0 MAC, index, and driver igc.
 func ListLinkIdentities(log *slog.Logger) ([]LinkIdentity, error) {
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		log.Warn("link: LinkList failed", "err", err)
 
@@ -98,7 +98,7 @@ func resolveConnectionLink(
 		return resolvedLink{link: observed.Link}, err
 	}
 
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		log.Warn("link: LinkList failed", "connection", connection.ID, "err", err)
 

@@ -318,7 +318,7 @@ func (r *OwnedLinkReconciler) convergeVXLAN(
 		return resolvedLink{link: nil}, false, err
 	}
 
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		slog.Warn("VXLAN receiver inspection failed", "link", connection.Name, "err", err)
 

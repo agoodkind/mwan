@@ -20,6 +20,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
 
@@ -156,7 +157,7 @@ func verifyCaptureBridgePort(
 		return captureBridgePort{}, errCaptureMACInvalid
 	}
 
-	entries, err := netlink.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
+	entries, err := netif.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
 	if err != nil {
 		return captureBridgePort{}, errCaptureFDBMissing
 	}

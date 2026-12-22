@@ -282,7 +282,7 @@ func (r *OwnedStaticReconciler) ensureNPTEdge(
 //	Input:  newly installed 2001:db8:1::1/128 on enatt0
 //	Output: nil once kernel clears IFA_F_TENTATIVE, or error if DAD fails.
 func VerifyNPTLocalAddress(link netlink.Link, prefix netip.Prefix) error {
-	addresses, err := netlink.AddrList(link, unix.AF_INET6)
+	addresses, err := AddrList(link, unix.AF_INET6)
 	if err != nil {
 		slog.Warn("verify NPT address", "prefix", prefix, "err", err)
 
@@ -450,7 +450,7 @@ func (r *OwnedStaticReconciler) releaseNPTEdge(record NPTEdgeRecord) error {
 		return err
 	}
 
-	addresses, err := netlink.AddrList(link, unix.AF_INET6)
+	addresses, err := AddrList(link, unix.AF_INET6)
 	if err != nil {
 		slog.Warn("NPT edge deletion verification failed", "iface", record.Interface, "err", err)
 

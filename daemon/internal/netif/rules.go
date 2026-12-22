@@ -310,7 +310,7 @@ func listRulesNetlink(log *slog.Logger, family string) ([]CurrentRule, error) {
 	famConst := familyToNetlink(family)
 
 	startTime := time.Now()
-	rules, err := netlink.RuleList(famConst)
+	rules, err := RuleList(famConst)
 	dur := time.Since(startTime)
 	log.Debug(
 		"rules: RuleList",

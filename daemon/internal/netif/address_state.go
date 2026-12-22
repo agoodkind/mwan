@@ -73,7 +73,7 @@ func ListAddrs(ctx context.Context, log *slog.Logger, iface string) ([]CurrentAd
 // netlink.AddrList (RTM_GETADDR) directly. Logged at DEBUG with counts.
 func listAddrsNetlink(log *slog.Logger, link netlink.Link) ([]CurrentAddr, error) {
 	startTime := time.Now()
-	addrs, err := netlink.AddrList(link, unix.AF_UNSPEC)
+	addrs, err := AddrList(link, unix.AF_UNSPEC)
 	dur := time.Since(startTime)
 	log.Debug(
 		"addrs: AddrList",

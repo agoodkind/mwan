@@ -9,6 +9,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func (s *DefaultSource) prefixFromKernelRoutes(
@@ -32,7 +34,7 @@ func (s *DefaultSource) prefixFromKernelRoutes(
 		Protocol:  unix.RTPROT_DHCP,
 	}
 	mask := netlink.RT_FILTER_OIF | netlink.RT_FILTER_PROTOCOL
-	routes, err := netlink.RouteListFiltered(unix.AF_INET6, filter, mask)
+	routes, err := netif.RouteListFiltered(unix.AF_INET6, filter, mask)
 	if err != nil {
 		log.WarnContext(ctx, "pd: netlink RouteListFiltered failed", "iface", iface, "err", err)
 

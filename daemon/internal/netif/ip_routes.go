@@ -1011,7 +1011,7 @@ func (r *OwnedStaticReconciler) findOwnedAddress(
 	value ownedStaticObject,
 	prefix netip.Prefix,
 ) (bool, bool, netlink.Addr, error) {
-	addresses, err := netlink.AddrList(link, staticFamily(value.Family))
+	addresses, err := AddrList(link, staticFamily(value.Family))
 	if err != nil {
 		slog.Warn("owned address list failed", "link", link.Attrs().Name, "err", err)
 
