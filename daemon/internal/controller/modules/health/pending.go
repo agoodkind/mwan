@@ -27,9 +27,10 @@ var errStartupProbePanicked = errors.New("health: startup probe cycle panicked")
 // this method so undetermined address families stay undetermined until that
 // cycle completes.
 //
-//	if healthModule.StartupProbePending() {
-//		return forwarding.StatusUnknown
-//	}
+// Example:
+//
+//	startup probe running    -> true
+//	startup probe completed  -> false
 func (m *Module) StartupProbePending() bool {
 	m.reconcileMu.Lock()
 	defer m.reconcileMu.Unlock()

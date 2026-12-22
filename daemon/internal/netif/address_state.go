@@ -56,11 +56,7 @@ const (
 //
 // Example:
 //
-//	addresses, err := ListAddrs(ctx, log, "wan0")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(addresses))
+//	"wan0" -> []CurrentAddr{{CIDR: "192.0.2.10/24", Family: "inet"}}
 func ListAddrs(ctx context.Context, log *slog.Logger, iface string) ([]CurrentAddr, error) {
 	log = log.With("component", "addrs", "op", "list", "iface", iface)
 	link, err := netlink.LinkByName(iface)
@@ -163,10 +159,7 @@ type RouteNextHop struct {
 //
 // Example:
 //
-//	spec := RouteSpec{Family: "inet", TableID: 100, Via: "192.0.2.1"}
-//	if err := ReconcileTableDefault(ctx, log, spec); err != nil {
-//		return err
-//	}
+//	RouteSpec{Family: "inet", TableID: 100, Via: "192.0.2.1"}
 func ReconcileTableDefault(
 	ctx context.Context,
 	log *slog.Logger,
@@ -246,10 +239,7 @@ func ReconcileTableDefault(
 //
 // Example:
 //
-//	spec := RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
-//	if err := ReconcileTableRoute(ctx, log, spec); err != nil {
-//		return err
-//	}
+//	RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
 func ReconcileTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
@@ -275,10 +265,7 @@ func ReconcileTableRoute(
 //
 // Example:
 //
-//	spec := RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
-//	if err := DeleteTableRoute(ctx, log, spec); err != nil {
-//		return err
-//	}
+//	RouteSpec{Family: "inet", TableID: 100, Dest: "192.0.2.0/24"}
 func DeleteTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
@@ -309,9 +296,7 @@ func DeleteTableRoute(
 //
 // Example:
 //
-//	if IsLinkNotFound(err) {
-//		return nil
-//	}
+//	netlink.LinkNotFoundError{} -> true
 func IsLinkNotFound(err error) bool {
 	var notFound netlink.LinkNotFoundError
 

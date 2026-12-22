@@ -83,13 +83,7 @@ func WatchNFTChanges(ctx context.Context, log *slog.Logger, cfg NFTWatchConfig) 
 //
 // Example:
 //
-//	events, closeMonitor, err := controller.SubscribeNFTEvents(ctx, log, "firewall")
-//	if err == nil {
-//	    defer closeMonitor()
-//	    for event := range events {
-//	        _ = event
-//	    }
-//	}
+//	&nftables.MonitorEvent{Type: nftables.MonitorEventTypeNewTable}
 func SubscribeNFTEvents(
 	ctx context.Context,
 	log *slog.Logger,

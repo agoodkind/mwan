@@ -26,10 +26,9 @@ import (
 // A bucket gated by healthy-connection "wan-a" stays out of its group while
 // the probe reports that the connection is down.
 //
-//	health := map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthUnhealthy}}
-//	if err := ovs.Setup(ctx, settings, health); err != nil {
-//		return fmt.Errorf("configure bridge %s: %w", settings.Bridge, err)
-//	}
+// Example:
+//
+//	map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthUnhealthy}}
 func Setup(
 	parent context.Context,
 	config ovsconfig.Config,

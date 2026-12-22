@@ -24,11 +24,7 @@ import (
 //
 // Example:
 //
-//	moduleConfigs, err := moduleconfig.Build(settings.Daemon, "wan")
-//	if err != nil {
-//	    return err
-//	}
-//	_ = moduleConfigs
+//	"wan" -> map[string]ModuleConfig{"addresses": ..., "health": ..., "wan.routes": ...}
 func Build(
 	daemonCfg config.DaemonSection,
 	role string,

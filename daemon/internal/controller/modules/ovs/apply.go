@@ -42,10 +42,9 @@ type Loader func() (ovsconfig.Config, error)
 // controller uses this key to find the OVS module constructor and reads the
 // network document when reconciling the bridge.
 //
-//	loader := ovs.Loader(func() (ovsconfig.Config, error) {
-//		return networkload.LoadOVS(networkPath, schemaDir)
-//	})
-//	fmt.Println(loader.ModuleConfigName()) // ovs
+// Example:
+//
+//	"ovs"
 func (Loader) ModuleConfigName() string { return moduleName }
 
 // EqualSettings reports whether another module config is also an OVS loader.
@@ -54,11 +53,9 @@ func (Loader) ModuleConfigName() string { return moduleName }
 // Two function values never compare equal under reflection, so Loader treats
 // any other Loader as equal while each reconcile pass loads fresh settings.
 //
-//	empty := func() (ovsconfig.Config, error) {
-//		return ovsconfig.Config{}, nil
-//	}
-//	first, second := ovs.Loader(empty), ovs.Loader(empty)
-//	fmt.Println(first.EqualSettings(second)) // true
+// Example:
+//
+//	true
 func (Loader) EqualSettings(other controller.ModuleConfig) bool {
 	_, ok := other.(Loader)
 
