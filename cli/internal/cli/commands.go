@@ -33,9 +33,23 @@ type routeActionResult struct {
 	errMsg  string
 }
 
-// newStatusCommand builds the status subcommand that calls GetStatus on
-// mwan-daemon and prints gateway role, dataplane, forwarding, provider,
-// BGP, and health state to the command output writer.
+// newStatusCommand builds the status subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetStatus
+//   - writeStatus (format.go)
+//
+// What it does:
+//  1. Defines the status command without args.
+//  2. Requests overall gateway status over gRPC.
+//  3. Writes text or JSON output.
 func newStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -62,9 +76,24 @@ func newStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newForwardingCommand builds the forwarding subcommand that calls
-// GetForwardingStatus on mwan-daemon and renders IPv4 and IPv6 forwarding
-// states to the command output writer.
+// newForwardingCommand builds the forwarding
+// subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetForwardingStatus
+//   - writeForwarding (format.go)
+//
+// What it does:
+//  1. Defines the forwarding command.
+//  2. Fetches IPv4 and IPv6 forwarding state.
+//  3. Writes text or JSON output.
 func newForwardingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "forwarding",
@@ -94,9 +123,24 @@ func newForwardingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newOVSRulesCommand builds the ovs-rules subcommand that calls GetOVSRules
-// on mwan-daemon and prints bridge configuration and flow counters to the
-// command output writer.
+// newOVSRulesCommand builds the ovs-rules
+// subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetOVSRules
+//   - writeOVSRules (format.go)
+//
+// What it does:
+//  1. Defines the ovs-rules command.
+//  2. Fetches OVS bridge rules and flow counters.
+//  3. Writes text or JSON output.
 func newOVSRulesCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "ovs-rules",
@@ -123,8 +167,24 @@ func newOVSRulesCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newBGPCommand groups the bgp status, announce, and withdraw subcommands
-// under a single cobra parent command.
+// newBGPCommand builds the bgp parent command.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - newBGPStatusCommand (commands.go)
+//   - newBGPRouteActionCommand (commands.go)
+//   - MwanDaemonClient.AnnounceRoutes
+//   - MwanDaemonClient.WithdrawRoutes
+//
+// What it does:
+//  1. Creates the bgp command group.
+//  2. Attaches status, announce, and withdraw
+//     subcommands.
 func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 	bgpCmd := &cobra.Command{
 		Use:   "bgp",
@@ -184,9 +244,24 @@ func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return bgpCmd
 }
 
-// newBGPStatusCommand builds the bgp status subcommand that calls
-// GetBGPStatus on mwan-daemon and writes peer and announcement state to the
-// command output writer.
+// newBGPStatusCommand builds the bgp status
+// subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newBGPCommand (commands.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetBGPStatus
+//   - writeBGPStatus (format.go)
+//
+// What it does:
+//  1. Defines the bgp status command.
+//  2. Fetches BGP peer and route status.
+//  3. Writes text or JSON output.
 func newBGPStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -213,9 +288,25 @@ func newBGPStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newBGPRouteActionCommand builds a BGP route mutation subcommand (announce
-// or withdraw) that invokes actionFn, prints the response, and returns
-// ErrRemoteOperationFailed when the daemon reports success=false.
+// newBGPRouteActionCommand builds a BGP announce
+// or withdraw subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newBGPCommand (commands.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - actionFn
+//   - writeRouteAction (format.go)
+//
+// What it does:
+//  1. Defines the announce or withdraw command.
+//  2. Runs the route RPC and formats the reply.
+//  3. Returns ErrRemoteOperationFailed if the
+//     daemon reports failure.
 func newBGPRouteActionCommand(
 	opts Options,
 	flags *globalFlags,
@@ -264,9 +355,25 @@ func newBGPRouteActionCommand(
 	}
 }
 
-// newPingCommand builds the ping subcommand that validates the target
-// argument and optional bind interface, count, and timeout flags before
-// invoking Ping on mwan-daemon.
+// newPingCommand builds the ping subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.Ping
+//   - writePing (format.go)
+//
+// What it does:
+//  1. Binds bind-interface, count, and
+//     timeout-seconds flags.
+//  2. Rejects empty targets or negative counts
+//     and timeouts.
+//  3. Calls Ping on mwan-daemon and writes output.
 func newPingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	pFlags := &pingFlags{
 		bindInterface:  "",
@@ -354,9 +461,25 @@ func newPingCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return cmd
 }
 
-// newWatchCommand builds the watch subcommand that opens a WatchEvents
-// server stream on mwan-daemon and writes each DaemonEvent as it arrives.
-// The stream exits cleanly on [io.EOF] or context cancellation.
+// newWatchCommand builds the watch subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.WatchEvents
+//   - writeDaemonEvent (format.go)
+//   - isContextCanceled (commands.go)
+//
+// What it does:
+//  1. Opens a WatchEvents stream without a
+//     timeout.
+//  2. Writes each DaemonEvent as it arrives.
+//  3. Exits cleanly on [io.EOF] or cancellation.
 func newWatchCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "watch",
@@ -420,9 +543,24 @@ func isContextCanceled(ctx context.Context, err error) bool {
 	return status.Code(err) == codes.Canceled
 }
 
-// newConfigStateCommand builds the config-state subcommand that calls
-// GetConfigState on mwan-daemon and prints the active config hash, last
-// change timestamp, and per-file manifest to the command output writer.
+// newConfigStateCommand builds the config-state
+// subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetConfigState
+//   - writeConfigState (format.go)
+//
+// What it does:
+//  1. Defines the config-state command.
+//  2. Fetches active hash and per-file manifest.
+//  3. Writes text or JSON output.
 func newConfigStateCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "config-state",
@@ -449,9 +587,25 @@ func newConfigStateCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newSystemInfoCommand builds the system-info subcommand that calls
-// GetSystemInfo on mwan-daemon and prints host uptime, load, memory, and
-// disk statistics to the command output writer.
+// newSystemInfoCommand builds the system-info
+// subcommand.
+//
+// Callstack: start > cli > [command] > gRPC
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - withClient (cli.go, in RunE)
+//   - MwanDaemonClient.GetSystemInfo
+//   - writeSystemInfo (format.go)
+//
+// What it does:
+//  1. Defines the system-info command.
+//  2. Fetches host uptime, load, memory, and
+//     disk stats.
+//  3. Writes text or JSON output.
 func newSystemInfoCommand(opts Options, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "system-info",
@@ -478,8 +632,23 @@ func newSystemInfoCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// newVersionCommand builds the local version subcommand that prints stamped
-// mwan-cli build metadata without opening any gRPC connection.
+// newVersionCommand builds the local version
+// subcommand.
+//
+// Callstack: start > cli > [command]
+//
+// Called by:
+//
+//	newRootCommand (cli.go)
+//
+// Calls:
+//   - version.Current (version.go)
+//   - writeVersion (format.go)
+//
+// What it does:
+//  1. Defines the local version command.
+//  2. Writes build metadata without dialing
+//     mwan-daemon.
 func newVersionCommand(flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",

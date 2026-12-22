@@ -21,6 +21,7 @@ import (
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -154,6 +155,11 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		daemonWANRole,
 		flags,
 		kerneldp.New(),
+		map[string]DataplaneFactory{
+			dataplane.NameKernel: func(*networkload.Store) dataplane.Dataplane {
+				return kerneldp.New()
+			},
+		},
 		logger,
 		daemon,
 	)

@@ -22,13 +22,15 @@ const configFlagDescription = "Read TOML from this path. The default is " +
 
 var errUnknownDaemonRole = errors.New("unknown daemon role")
 
-// RunOptions holds the command-line flags for RunDaemon.
+// RunOptions stores CLI flags and the startup
+// manifest for RunDaemon.
 type RunOptions struct {
 	Role        string
 	NetworkPath string
 	SchemaDir   string
 	Debug       bool
 	DryRun      bool
+	Manifest    Manifest
 }
 
 type firstPath struct {
@@ -52,7 +54,27 @@ func addConfigFlag(flags *pflag.FlagSet, path *string) {
 	flags.Var(&firstPath{path: path, set: false}, "config", configFlagDescription)
 }
 
-func newRunCommand() *cobra.Command {
+// newRunCommand builds the run subcommand, binds
+// CLI flags with manifest, and wires runFromCLI.
+//
+// Callstack: start > cli > [run] > daemon
+//
+// Called by:
+//
+//	runWithManifest -> newRootCommandWithManifest
+//	(command_tree.go)
+//
+// Calls:
+//   - controller.KnownRoles (roles.go)
+//   - runFromCLI (run_command.go, in RunE)
+//
+// What it does:
+//  1. Binds --config, --network, --schema-dir,
+//     --role, --debug, and --dry-run flags.
+//  2. Validates --role in PreRunE against known
+//     controller roles.
+//  3. Runs daemon startup in RunE.
+func newRunCommand(manifest Manifest) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "run",
 		Short:   "Run the unified Multi-WAN gateway daemon.",
@@ -70,6 +92,7 @@ func newRunCommand() *cobra.Command {
 	)
 	var path string
 	var options RunOptions
+	options.Manifest = manifest
 	addConfigFlag(command.Flags(), &path)
 	flags := command.Flags()
 	flags.StringVar(
@@ -132,6 +155,29 @@ func newRunCommand() *cobra.Command {
 	return command
 }
 
+// runFromCLI prepares reload signals, applies the
+// WAN firewall baseline, loads TOML config, and
+// starts the daemon.
+//
+// Callstack: start > cli > [run] > daemon
+//
+// Called by:
+//
+//	newRunCommand RunE (run_command.go)
+//
+// Calls:
+//   - subscribeDaemonReload (service.go)
+//   - applyWANFirewallBaseline (reload.go)
+//   - config.LoadPath (config)
+//   - daemonRole (daemon_start.go)
+//   - runDaemon (daemon_start.go)
+//
+// What it does:
+//  1. Subscribes to SIGHUP reload signals.
+//  2. Applies baseline firewall rules early when
+//     --role or config role is "wan".
+//  3. Loads TOML config and resolves the role.
+//  4. Starts the daemon runtime.
 func runFromCLI(
 	ctx context.Context,
 	commandPath string,

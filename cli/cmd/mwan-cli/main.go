@@ -11,8 +11,25 @@ import (
 	"goodkind.io/mwan/cli/internal/version"
 )
 
-// main logs the process boundary, passes [os.Args], [os.Stdout], and
-// [os.Stderr] to cli.RunProcess, and terminates with the returned exit code.
+// main runs mwan-cli and exits with its status
+// code.
+//
+// Callstack: [start] > cli > command > gRPC
+//
+// Called by:
+//
+//	OS exec
+//
+// Calls:
+//   - version.Current (version.go)
+//   - cli.RunProcess (cli.go)
+//   - [os.Exit]
+//
+// What it does:
+//  1. Reads build metadata for debug logging.
+//  2. Passes args and output streams to
+//     cli.RunProcess.
+//  3. Exits the process with the returned code.
 func main() {
 	meta := version.Current()
 	slog.Debug("mwan-cli process boundary", "version", meta.Version, "commit", meta.Commit)

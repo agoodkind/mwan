@@ -30,18 +30,28 @@ type Module struct {
 	cfg firewall.Config
 }
 
-// New constructs the firewall controller module during Controller.New from
-// the firewall.Config entry in Config.ModuleConfigs.
+// New builds the firewall module from its typed
+// firewall.Config entry.
 //
-// Passing a nil cfg leaves the module disabled until Init returns
-// controller.ErrModuleDisabled. Passing any non-nil value other than
-// firewall.Config returns an error wrapping errInvalidConfigType without
-// modifying nftables state.
+// Callstack: start > controller > [firewall]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - controller.NewBaseModule (in controller)
+//
+// What it does:
+//  1. Accepts a nil config for a disabled module
+//     or validates firewall.Config.
+//  2. Rejects any other config type without
+//     changing nftables state.
 //
 // Example:
 //
-//	Valid firewall.Config: prepares Module to compile and apply nftables
-//	Nil config:            creates a dormant Module disabled during Init
+//	With a valid firewall.Config, New returns a
+//	Module ready to compile and apply nftables.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	var policy firewall.Config
 	if cfg != nil {
@@ -60,15 +70,29 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// Reconfigure validates replacement firewall settings before accepting them.
+// Reconfigure validates new firewall settings
+// before replacing the active policy.
 //
-// Disabling firewall ownership requires a daemon restart and returns
-// ErrModuleDisabled. Invalid rulesets fail compilation before replacing cfg.
+// Callstack: reload > controller > [firewall]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - firewall.Config.Ruleset (in firewall)
+//
+// What it does:
+//  1. Rejects wrong config types or attempts to
+//     disable firewall ownership live.
+//  2. Compiles the new ruleset to verify it.
+//  3. Stores the replacement config under lock.
 //
 // Example:
 //
-//	Input:  reloaded firewall.Config updating WAN ingress rules on enatt0
-//	Output: m.cfg updates so next Reconcile installs the new ruleset
+//	When a reload updates WAN ingress rules on
+//	enatt0, the next Reconcile installs them.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(firewall.Config)
 	if !ok {
@@ -103,15 +127,31 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init validates the policy before the daemon starts reconciliation.
+// Init validates firewall policy and starts the
+// nftables change watcher on daemon startup.
 //
-// When Enabled is false, Init returns ErrModuleDisabled. Otherwise it
-// compiles Ruleset and starts the background nftables change monitor.
+// Callstack: start > controller > [firewall] > nft
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - firewall.Config.Ruleset (in firewall)
+//   - controller.WatchNFTChanges (nftwatch.go)
+//   - handleNFTEvent (firewall.go)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when firewall
+//     ownership is not enabled.
+//  2. Compiles the configured nftables ruleset.
+//  3. Starts a background watcher for deletions
+//     in owned nftables tables.
 //
 // Example:
 //
-//	Input:  startup with firewall ownership enabled and valid ruleset
-//	Output: nft monitor starts and prepares for initial Reconcile pass
+//	With firewall ownership enabled, Init checks
+//	the ruleset and starts the table monitor.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if !m.cfg.Enabled {
@@ -164,16 +204,33 @@ func ownedTable(table *nftables.Table) bool {
 	}
 }
 
-// Reconcile installs the full firewall policy and confirms the kernel accepted
-// the updated ruleset.
+// Reconcile applies the firewall ruleset and
+// confirms the kernel installed it.
 //
-// It checks ctx cancellation, compiles the desired nftables ruleset, and
-// publishes protection status when the reconcile pass finishes.
+// Callstack: loop > reconcile > [firewall] > nft
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - firewall.Config.Ruleset (in firewall)
+//   - firewall.Apply (in firewall)
+//   - firewall.Inspect (in firewall)
+//   - publish (firewall.go)
+//   - publishProtection (firewall.go)
+//
+// What it does:
+//  1. Compiles the desired nftables ruleset.
+//  2. Applies the ruleset to the kernel and
+//     inspects the installed tables.
+//  3. Publishes the ruleset outcome and ready
+//     or not-ready protection to LiveState.
 //
 // Example:
 //
-//	Input:  reconcile pass after firewall config updates WAN ingress rules
-//	Output: kernel nftables table updated and protection published as ready
+//	After WAN ingress rules change, Reconcile
+//	updates nftables and reports protection ready.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -212,6 +269,24 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return nil
 }
 
+// handleNFTEvent requests a reconcile when an
+// owned nftables table or chain is deleted.
+//
+// Callstack: nft > watch > [firewall event] > loop
+//
+// Called by:
+//
+//	controller.WatchNFTChanges (nftwatch.go)
+//
+// Calls:
+//   - controller.NFTEventDeletesTable (nftwatch.go)
+//   - Env.RequestReconcile (loop.go)
+//
+// What it does:
+//  1. Ignores nil events, event errors, and
+//     non-deletion events.
+//  2. Requests a reconcile pass when an owned
+//     table or chain is removed.
 func (m *Module) handleNFTEvent(
 	ctx context.Context,
 	log *slog.Logger,

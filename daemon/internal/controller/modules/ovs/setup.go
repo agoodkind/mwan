@@ -18,17 +18,31 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
-// Setup configures an OVS bridge, its ports, and its OpenFlow rules.
+// Setup configures an OVS bridge, its ports, and
+// its OpenFlow rules in one pass.
 //
-// After ovs-vswitchd assigns ports, Setup replaces mwan's rules and groups
-// in one OpenFlow bundle. Other controllers retain their rules.
+// Callstack: tests > [OVS setup] > OpenFlow
 //
-// A bucket gated by healthy-connection "wan-a" stays out of its group while
-// the probe reports that the connection is down.
+// Called by:
+//
+//	direct callers and integration tests
+//
+// Calls:
+//   - setupWithInstaller -> setupWithAlert
+//     (setup.go)
+//   - installOpenFlow (openflow.go)
+//
+// What it does:
+//  1. Runs bridge and port reconciliation
+//     through runSetupSteps and reconcileBridge.
+//  2. Installs mwan rules and groups in one
+//     bundle while keeping rules from other
+//     controllers.
 //
 // Example:
 //
-//	map[string]wanstate.MemberHealth{"wan-a": {Verdict: wanstate.HealthUnhealthy}}
+//	When wan-a is unhealthy, Setup leaves the
+//	wan-a bucket out of its OpenFlow group.
 func Setup(
 	parent context.Context,
 	config ovsconfig.Config,
@@ -37,6 +51,26 @@ func Setup(
 	return setupWithInstaller(parent, config, health, false, installOpenFlow)
 }
 
+// setupMode reconciles the OVS bridge, ports, and
+// OpenFlow bundle with slow-apply alerts.
+//
+// Callstack: OVS > worker > [bridge setup] > OpenFlow
+//
+// Called by:
+//
+//	module.applyRequest or applyWithMonitor
+//	(apply.go)
+//
+// Calls:
+//   - setupWithAlert (setup.go)
+//   - installOpenFlow (openflow.go)
+//
+// What it does:
+//  1. If skipPorts is set, updates OpenFlow
+//     rules only via installRulesOnly.
+//  2. Otherwise snapshots ports, reconciles the
+//     bridge, installs OpenFlow rules, and rolls
+//     back if OVS rejects a step.
 func setupMode(
 	parent context.Context,
 	config ovsconfig.Config,
@@ -177,6 +211,28 @@ func clearSavedSnapshotOnRollback(state *setupContextState, bridge string, err e
 	}
 }
 
+// runSetupSteps runs bridge snapshot, preflight,
+// port sync, and OpenFlow install in order,
+// rolling back ports when OVS rejects a step.
+//
+// Callstack: OVS > bridge setup > [steps] > OpenFlow
+//
+// Called by:
+//
+//	setupMode / Setup -> setupWithAlert
+//	(setup.go)
+//
+// Calls:
+//   - driver.snapshot, driver.preflight
+//   - driver.reconcile, driver.install
+//   - rollbackAfterStepError (setup.go)
+//
+// What it does:
+//  1. If skipPorts is set, runs install directly.
+//  2. Otherwise snapshots ports and checks the
+//     existing bridge when OpenFlow is set.
+//  3. Reconciles ports, installs OpenFlow rules,
+//     and restores ports if OVS rejects a step.
 func runSetupSteps(
 	parent context.Context,
 	bridge string,

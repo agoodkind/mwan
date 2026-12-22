@@ -152,15 +152,25 @@ type Store struct {
 	observationListener func()
 }
 
-// New returns an empty snapshot store backed by the real wall clock.
+// New returns an empty concurrent wanstate Store.
 //
-// Daemon startup and tests call New to construct a store. The zero value of
-// Store is unusable because its internal maps are nil.
+// Callstack: start > daemon > [wanstate]
+//
+// Called by:
+//
+//	prepareController (daemon_start.go)
+//
+// Calls:
+//   - none (allocates Store maps)
+//
+// What it does:
+//  1. Initializes all internal state maps so the
+//     store is safe for concurrent writes.
 //
 // Example:
 //
-//	Daemon startup constructs one Store shared between routing reconcilers
-//	and the operational datastore provider.
+//	Startup creates one Store shared by modules,
+//	the gRPC API, and the RESTCONF publisher.
 func New() *Store {
 	return &Store{
 		mu:                  sync.RWMutex{},
@@ -190,16 +200,28 @@ func New() *Store {
 	}
 }
 
-// Observe registers the store observer and returns an unregister function.
+// Observe registers the store change observer
+// and returns a generation-safe unregister hook.
 //
-// Register the observer before modules begin writing because earlier events
-// are not replayed. The returned function clears the observer only when no
-// newer registration replaced it.
+// Callstack: start > restconf > [wanstate]
+//
+// Called by:
+//
+//	restconf.StartSurface (service.go)
+//
+// Calls:
+//   - none (stores observer under mutex)
+//
+// What it does:
+//  1. Bumps observerGeneration and sets observer
+//     without replaying past writes.
+//  2. Returns a cleanup closure that clears the
+//     observer only if still current.
 //
 // Example:
 //
-//	Daemon startup calls Observe to wire health transition notifications
-//	and defers the returned cleanup function on shutdown.
+//	RESTCONF calls Observe at startup and calls
+//	the cleanup closure during shutdown.
 func (s *Store) Observe(observer Observer) func() {
 	s.mu.Lock()
 	s.observerGeneration++
@@ -217,16 +239,26 @@ func (s *Store) Observe(observer Observer) func() {
 	}
 }
 
-// NotifyHealthTransition sends a committed verdict change to the observer.
+// NotifyHealthTransition reports a committed
+// member health verdict change to the observer.
 //
-// The health module calls NotifyHealthTransition after hysteresis commits
-// a change because initial snapshot writes after restart do not represent
-// live transitions.
+// Callstack: health > [wanstate] > restconf
+//
+// Called by:
+//
+//	health module after hysteresis commits
+//
+// Calls:
+//   - observer.HealthTransition (in restconf)
+//
+// What it does:
+//  1. Reads observer under RLock and invokes
+//     HealthTransition outside the store lock.
 //
 // Example:
 //
-//	When provider wan0 moves from healthy to down after consecutive probe
-//	failures, the health module calls NotifyHealthTransition.
+//	When wan0 moves from healthy to unhealthy,
+//	health calls NotifyHealthTransition.
 func (s *Store) NotifyHealthTransition(member string, from Health, to Health) {
 	s.mu.RLock()
 	observer := s.observer
@@ -236,15 +268,26 @@ func (s *Store) NotifyHealthTransition(member string, from Health, to Health) {
 	}
 }
 
-// SetHealth replaces the health snapshot for every member in one write.
+// SetHealth replaces the health snapshot for
+// every member in one atomic write.
 //
-// It clones the incoming map before taking the store lock so callers can
-// continue updating local state safely.
+// Callstack: health > [wanstate]
+//
+// Called by:
+//
+//	health module after probe sweeps
+//
+// Calls:
+//   - none (clones map and writes under mutex)
+//
+// What it does:
+//  1. Clones members before taking the lock so
+//     caller map edits stay isolated.
 //
 // Example:
 //
-//	After a probe sweep completes, the health module calls SetHealth with
-//	updated verdicts for every configured WAN provider.
+//	After a probe sweep finishes, health calls
+//	SetHealth with verdicts for each WAN link.
 func (s *Store) SetHealth(members map[string]MemberHealth) {
 	copied := make(map[string]MemberHealth, len(members))
 	maps.Copy(copied, members)
@@ -253,44 +296,80 @@ func (s *Store) SetHealth(members map[string]MemberHealth) {
 	s.mu.Unlock()
 }
 
-// SetFailedProbeListener registers a callback for failed probe cycles.
+// SetFailedProbeListener registers a callback
+// invoked when a ready provider fails a probe.
 //
-// Callers use this listener to wake reconciliation after a provider fails
-// a probe cycle without polling the store. Passing nil clears the callback.
+// Callstack: start > OVS setup > [wanstate]
+//
+// Called by:
+//
+//	ovs module.Init, module.Shutdown (module.go)
+//
+// Calls:
+//   - none (stores callback under mutex)
+//
+// What it does:
+//  1. Stores listener (or nil to clear) so
+//     RecordFailedProbeCycle can wake OVS.
 //
 // Example:
 //
-//	Registering a reconciliation wakeup callback runs it whenever health
-//	probing calls RecordFailedProbeCycle after a ready provider fails.
+//	Registering a wakeup hook triggers reconcile
+//	when health calls RecordFailedProbeCycle.
 func (s *Store) SetFailedProbeListener(listener func()) {
 	s.mu.Lock()
 	s.failedProbeListener = listener
 	s.mu.Unlock()
 }
 
-// SetObservationListener registers a callback invoked when observed link,
-// route, or resolved neighbor hardware addresses change on any connection.
+// SetObservationListener registers a callback
+// invoked when link, route, or neighbor state
+// changes on any connection.
 //
-// Modules subscribe through this hook to wake reconciliation immediately on
-// netlink changes. Passing nil clears the callback.
+// Callstack: start > OVS setup > [wanstate]
 //
-//	Neighbor fe80::1 on wan0 transitions to 00:00:5e:00:53:01
-//	Effect: registered observation listener wakes module reconciliation
+// Called by:
+//
+//	ovs module.Init, module.Shutdown (module.go)
+//
+// Calls:
+//   - none (stores callback under mutex)
+//
+// What it does:
+//  1. Stores listener (or nil to clear) so
+//     netlink observations wake reconciliation.
+//
+// Example:
+//
+//	When neighbor fe80::1 on wan0 updates its
+//	MAC, the listener wakes OVS reconciliation.
 func (s *Store) SetObservationListener(listener func()) {
 	s.mu.Lock()
 	s.observationListener = listener
 	s.mu.Unlock()
 }
 
-// RecordFailedProbeCycle advances FailedProbeEpoch and runs the listener.
+// RecordFailedProbeCycle bumps FailedProbeEpoch
+// and runs the registered wakeup listener.
 //
-// Health probing calls RecordFailedProbeCycle after a ready provider fails
-// its probe cycle so subscribers can compare epochs across passes.
+// Callstack: health > [wanstate] > OVS wakeup
+//
+// Called by:
+//
+//	health module when a ready provider fails
+//
+// Calls:
+//   - failedProbeListener (registered by ovs)
+//
+// What it does:
+//  1. Increments failedProbeEpoch under mutex.
+//  2. Runs failedProbeListener outside the lock
+//     when registered.
 //
 // Example:
 //
-//	When a ready WAN link fails a probe sweep, calling
-//	RecordFailedProbeCycle increments FailedProbeEpoch by one and wakes it.
+//	When a ready WAN fails a probe sweep, this
+//	bumps FailedProbeEpoch and wakes OVS.
 func (s *Store) RecordFailedProbeCycle() {
 	s.mu.Lock()
 	s.failedProbeEpoch++
@@ -301,15 +380,32 @@ func (s *Store) RecordFailedProbeCycle() {
 	}
 }
 
-// SetRouting replaces the routing decision snapshot in one write.
+// SetRouting replaces the routing snapshot,
+// logs readiness changes, and notifies tier swaps.
 //
-// When activeTier differs from the previous valid write, SetRouting notifies
-// the observer of a tier change. The first valid write sets the baseline.
+// Callstack: wanroutes > [wanstate] > restconf
+//
+// Called by:
+//
+//	wanroutes module after routing passes
+//
+// Calls:
+//   - addTransitionLocked (ownership.go)
+//   - logOwnershipTransition (ownership.go)
+//   - observer.TierChange (in restconf)
+//
+// What it does:
+//  1. Clones member routing state and updates
+//     per-connection IPv4/IPv6 routing readiness.
+//  2. Bumps routingGeneration and logs any
+//     readiness transitions outside the lock.
+//  3. Calls observer.TierChange when activeTier
+//     changes after the first valid write.
 //
 // Example:
 //
-//	When primary tier 1 becomes unavailable and routing switches to tier 2,
-//	SetRouting updates active members and emits a tier change notification.
+//	Switching from tier 1 to tier 2 updates live
+//	routing state and emits a tier change event.
 func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 	type routingTransition struct {
 		id    string
@@ -489,15 +585,34 @@ type Snapshot struct {
 	FailedProbeEpoch    uint64
 }
 
-// Snapshot returns a complete copy callers can read without locking.
+// Snapshot returns a deep copy of live state
+// that callers can read without locking.
 //
-// It acquires a read lock, clones every map and slice field in the store,
-// and releases the lock before returning the consistent view.
+// Callstack: controller / api / OVS > [wanstate]
+//
+// Called by:
+//
+//	Controller.reconcileAll (loop.go)
+//	api.Server.GetHealth, GetStatus
+//	(daemon_rpc.go)
+//	ovs module.buildReconcileRequest (module.go)
+//
+// Calls:
+//   - cloneNPTPolicies, cloneCheckState
+//   - cloneConnection, cloneBGPSessions
+//   - renderIntendedRulesets (wanstate.go)
+//   - contract.FreshResult (in contract)
+//
+// What it does:
+//  1. Acquires RLock and deep-copies every map
+//     and slice field in Store.
+//  2. Evaluates check freshness against now and
+//     releases the lock before returning.
 //
 // Example:
 //
-//	The gRPC status handler calls Snapshot once per request to assemble a
-//	consistent view of health, routing, and BGP state.
+//	GetStatus calls Snapshot once per RPC to read
+//	consistent health, routing, and BGP state.
 func (s *Store) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

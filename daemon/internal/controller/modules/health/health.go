@@ -231,16 +231,33 @@ type Module struct {
 	checkInterfaceReady interfaceReadinessFunc
 }
 
-// Init binds the health module probe loop to daemon cancellation so every
-// probe worker exits when the role stops.
+// Init validates WAN probe settings, seeds the
+// state file, and starts the probe loop.
 //
-// When no WAN config or observations are configured, Init returns
-// controller.ErrModuleDisabled after logging the reason.
+// Callstack: start > controller > [health] > probes
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - validateConfig (config.go)
+//   - initObservations (health.go)
+//   - setDefaultProbes (readiness.go)
+//   - initStatuses / writeStateFile (state.go)
+//   - probeLoop (health.go, in goroutine)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when WANs and
+//     recurring observations are not configured.
+//  2. Validates probe config, starts recurring
+//     observations, and seeds the state file.
+//  3. Launches the background probe loop.
 //
 // Example:
 //
-//	Input:  startup with two configured WANs and a 10s probe interval
-//	Output: state file seeded and probe loop started under ctx
+//	On startup with two WANs and a 10s interval,
+//	Init seeds the state file and starts probes.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	cfg := m.configSnapshot()
@@ -300,28 +317,55 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Wait blocks until all observation and probe workers exit on shutdown.
+// Wait blocks until the probe loop and
+// observation workers exit on shutdown.
 //
-// Controller calls Wait after canceling the module context so logging closes
-// only after background probe goroutines return.
+// Callstack: stop > controller > [health wait]
+//
+// Called by:
+//
+//	Controller.Run -> shutdownModules (loop.go)
+//
+// Calls:
+//   - observationWorkers.Wait (in sync)
+//
+// What it does:
+//  1. Waits for every background probe and
+//     observation goroutine to finish.
 //
 // Example:
 //
-//	Input:  SIGTERM cancels daemon context during active probe cycle
-//	Output: Wait returns once the probe loop and observation workers exit
+//	After SIGTERM cancels ctx, Wait returns once
+//	the probe loop and observation workers exit.
 func (m *Module) Wait() {
 	m.observationWorkers.Wait()
 }
 
-// Reconcile waits at most startupCycleWait for probing to finish.
+// Reconcile triggers a startup probe cycle when
+// any WAN status is still unknown.
 //
-// Probing continues in the background after that wait expires. When a cycle
-// is already running or probes are already known, Reconcile returns nil.
+// Callstack: loop > reconcile > [health] > probes
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - needsUnknownProbe (health.go)
+//   - runStartupProbeCycle (pending.go)
+//
+// What it does:
+//  1. Returns early when WANs are empty or a
+//     reconcile probe is already running.
+//  2. Checks whether any WAN needs an unknown
+//     warmup probe.
+//  3. Starts one probe cycle and waits at most
+//     startupCycleWait before returning.
 //
 // Example:
 //
-//	Input:  initial startup reconcile pass with two WAN links in unknown state
-//	Output: triggers a probe cycle and waits up to startupCycleWait
+//	On the first reconcile pass with two unknown
+//	WANs, Reconcile probes for up to 5 seconds.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if len(m.configSnapshot().WANs) == 0 {
 		return nil
@@ -361,15 +405,27 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return m.runStartupProbeCycle(ctx, log)
 }
 
-// EvaluateAlerts satisfies controller.Module without emitting alerts here.
+// EvaluateAlerts satisfies controller.Module
+// because health alerts emit inside probes.
 //
-// Health transitions emit alerts synchronously from the probe cycle so the
-// ten-second driver does not wait for periodic daemon reconciliation.
+// Callstack: loop > alerts > [health]
+//
+// Called by:
+//
+//	Controller.runLoop -> evaluateAlertsAll
+//	(loop.go)
+//
+// Calls:
+//   - none (alerts emit in emitTransition)
+//
+// What it does:
+//  1. Returns without work because transitions
+//     emit alerts right when probe cycles finish.
 //
 // Example:
 //
-//	Input:  periodic tick calls EvaluateAlerts after Reconcile finishes
-//	Output: returns immediately because emitTransition already fired alerts
+//	A periodic tick calls EvaluateAlerts, which
+//	returns since emitTransition already alerted.
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
 
 var errObservationsRequireLiveStateAndAlerts = errors.New(
@@ -436,6 +492,26 @@ func (m *Module) initObservations(
 	return nil
 }
 
+// probeLoop runs periodic probe cycles with a
+// full interval between cycles until ctx ends.
+//
+// Callstack: health > [probe loop] > cycle
+//
+// Called by:
+//
+//	Module.Init (health.go, in goroutine)
+//
+// Calls:
+//   - configSnapshot (health.go)
+//   - runCycleGuarded (health.go)
+//
+// What it does:
+//  1. Arms a timer for cfg.Interval whenever
+//     WANs are configured.
+//  2. Re-arms the timer on config reload signals
+//     through loopReset.
+//  3. Runs one guarded probe cycle on each tick
+//     until ctx is canceled.
 func (m *Module) probeLoop(ctx context.Context, log *slog.Logger) {
 	// Use a timer reset after each cycle rather than a ticker so the full
 	// interval always elapses between the end of one cycle and the start of the
@@ -495,6 +571,30 @@ func (m *Module) runCycleGuarded(ctx context.Context, log *slog.Logger) {
 	}
 }
 
+// runCycle probes every ready WAN, advances
+// hysteresis, and commits the updated verdicts.
+//
+// Callstack: health > probe loop > [cycle] > state
+//
+// Called by:
+//
+//	Module.runCycleGuarded (health.go)
+//	Module.runStartupProbeCycle (pending.go)
+//
+// Calls:
+//   - planWANReadiness (readiness.go)
+//   - probeWANFamilies (health.go)
+//   - advanceHealth (health.go)
+//   - advanceFamilies (family.go)
+//   - commitCycleResults (health.go)
+//
+// What it does:
+//  1. Serializes cycles under cycleMu and plans
+//     ready IPv4 and IPv6 legs per WAN.
+//  2. Probes active families and advances WAN
+//     and per-family hysteresis counters.
+//  3. Writes the state file, updates LiveState,
+//     and emits transition alerts.
 func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		log.WarnContext(ctx, "health: reconcile canceled", "err", err)
@@ -594,6 +694,28 @@ func (m *Module) appendTransition(
 	return transitions
 }
 
+// commitCycleResults writes the state file,
+// updates LiveState, and emits transitions.
+//
+// Callstack: health > cycle > [commit] > loop
+//
+// Called by:
+//
+//	Module.runCycle (health.go)
+//
+// Calls:
+//   - writeStateFile (state.go)
+//   - publishLiveState (health.go)
+//   - LiveState.RecordFailedProbeCycle (in wanstate)
+//   - emitTransitions (health.go)
+//   - Env.RequestReconcile (loop.go)
+//
+// What it does:
+//  1. Writes the updated WAN state file to disk.
+//  2. Stores verdicts in memory and publishes
+//     them plus failed cycle counts to LiveState.
+//  3. Emits WAN transitions and asks the loop to
+//     reconcile if a family verdict changed.
 func (m *Module) commitCycleResults(
 	ctx context.Context,
 	log *slog.Logger,
@@ -704,6 +826,26 @@ func legResult(pingSuccesses int, httpSuccesses int, threshold int) wanstate.Pro
 	return wanstate.ProbeFail
 }
 
+// probeWANFamilies runs ping and HTTP probes for
+// every active address family on one WAN.
+//
+// Callstack: health > cycle > [probe WAN] > netif
+//
+// Called by:
+//
+//	Module.runCycle (health.go)
+//
+// Calls:
+//   - probeTargets (health.go)
+//   - probeHTTPURLs (health.go)
+//
+// What it does:
+//  1. Runs ping and HTTP checks for each ready
+//     IPv6 and IPv4 leg on the WAN.
+//  2. Marks a leg passed when ping successes hit
+//     the threshold or one HTTP check succeeds.
+//  3. Marks the WAN passed if either active leg
+//     passed.
 func (m *Module) probeWANFamilies(
 	ctx context.Context,
 	cfg Config,
@@ -984,6 +1126,27 @@ func (m *Module) emitTransitions(
 	}
 }
 
+// emitTransition streams one WAN verdict change,
+// requests reconcile, and updates alerts.
+//
+// Callstack: health > commit > [transition] > alerts
+//
+// Called by:
+//
+//	Module.commitCycleResults -> emitTransitions
+//	(health.go)
+//
+// Calls:
+//   - LiveState.NotifyHealthTransition (in wanstate)
+//   - Env.RequestReconcile (loop.go)
+//   - Alerts.Notify / Alerts.Resolve (in notify)
+//
+// What it does:
+//  1. Streams the committed transition to
+//     LiveState before requesting reconciliation.
+//  2. Requests an immediate reconcile pass.
+//  3. Sends a warning when unhealthy or resolves
+//     an active warning on recovery.
 func (m *Module) emitTransition(
 	ctx context.Context,
 	log *slog.Logger,

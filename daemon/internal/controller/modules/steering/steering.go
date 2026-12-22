@@ -93,15 +93,28 @@ type Module struct {
 	)
 }
 
-// New constructs a steering module from its typed config block.
+// New builds the steering module from its typed
+// Config entry.
 //
-// Passing nil returns a module with empty settings; passing any other type
-// returns errInvalidConfigType.
+// Callstack: start > controller > [steering]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - newConfiguredModule (steering.go)
+//
+// What it does:
+//  1. Uses empty settings when cfg is nil, or
+//     validates a typed Config value.
+//  2. Applies default HealthStateFile when
+//     members are configured.
 //
 // Example:
 //
-//	Input:  Config with internal interface lan0 and provider members
-//	Output: steering Module ready for Controller.Run Init
+//	With Config for internal interface lan0 and
+//	providers, New returns a steering Module.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	steerCfg := Config{
 		InternalInterfaces: nil,
@@ -125,15 +138,32 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	return newConfiguredModule(steerCfg), nil
 }
 
-// Reconfigure validates replacement steering settings before applying them.
+// Reconfigure validates replacement steering
+// settings and updates internal link monitors.
 //
-// It rejects unexpected config types and handles changes to internal
-// interfaces by updating link monitors on the next cycle.
+// Callstack: reload > controller > [steering]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - parse (steering.go)
+//   - startMonitors (steering.go)
+//
+// What it does:
+//  1. Rejects wrong config types and validates
+//     networks, hash mode, and member weights.
+//  2. Restores prior settings if parsing fails.
+//  3. Restarts internal interface monitors when
+//     InternalInterfaces changed.
 //
 // Example:
 //
-//	Input:  reloaded Config replacing internal interface lan0 with lan1
-//	Output: steering updates internal interface list and restarts monitors
+//	Replacing internal interface lan0 with lan1
+//	updates steering settings and restarts
+//	monitors.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -170,17 +200,33 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init binds controller.Env, validates steering settings, and starts internal
-// link and nftables monitors during Controller.Run startup.
+// Init validates steering settings and starts
+// internal link and nftables monitors on startup.
 //
-// When Config.Members is empty, Init returns controller.ErrModuleDisabled so
-// the wan role skips steering without failing startup. Otherwise it wires the
-// default applier, readers, interface monitors, and nftables watch loop.
+// Callstack: start > controller > [steering] > nft
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - parse (steering.go)
+//   - newNFTApplier (applier.go)
+//   - startMonitors (steering.go)
+//   - controller.WatchNFTChanges (nftwatch.go)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when provider
+//     members are empty.
+//  2. Validates networks, hash mode, and weights
+//     and wires default nftables and netif seams.
+//  3. Starts internal link monitors and watches
+//     the inet steering table for changes.
 //
 // Example:
 //
-//	Monitor event: lan0 flap or flushed chain wakes reconciliation
-//	Reconcile:     reprograms inet steering chain from current health state
+//	If lan0 flaps or the steering chain is wiped,
+//	the monitors wake Reconcile to rebuild marks.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
@@ -276,15 +322,35 @@ var (
 	errInvalidConfigType    = errors.New("steering: invalid config type")
 )
 
-// Reconcile replaces the steering chain from current health verdicts.
+// Reconcile reprograms the inet steering chain
+// from current health and routing readiness.
 //
-// It computes the split across the active tier and invokes applier even when
-// every provider is unhealthy so stale rules do not keep marking traffic.
+// Callstack: loop > reconcile > [steering] > nft
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//	Module.onMonitorEvent (steering.go)
+//
+// Calls:
+//   - readHealth (in netif)
+//   - readInternalRoutes (in netif)
+//   - desiredRules (steering.go)
+//   - apply.Apply (applier.go)
+//
+// What it does:
+//  1. Reads WAN health verdicts and internal
+//     IPv6 routes for every internal interface.
+//  2. Builds weighted balancer marks from ready,
+//     healthy providers in the active tier.
+//  3. Applies the new nftables rules even when
+//     zero providers are healthy so stale marks
+//     are cleared.
 //
 // Example:
 //
-//	Input:  health module marks ISP-A unhealthy while ISP-B stays healthy
-//	Output: inet steering chain replaces marks to send new flows to ISP-B
+//	When ISP-A becomes unhealthy while ISP-B is
+//	healthy, Reconcile steers new flows to ISP-B.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -479,9 +545,24 @@ func (m *Module) rulesForSnapshot(
 	})
 }
 
-// onMonitorEvent reconciles when the internal link changes state. The rules
-// match that link by name, so a link that goes down and comes back needs the
-// chain rewritten against its new index.
+// onMonitorEvent reconciles steering when an
+// internal link or main IPv6 route changes.
+//
+// Callstack: kernel > monitors > [steering] > nft
+//
+// Called by:
+//
+//	Env.StartModuleMonitors (monitors.go)
+//
+// Calls:
+//   - Module.Reconcile (steering.go)
+//   - Env.RequestReconcile (loop.go)
+//
+// What it does:
+//  1. Ignores events other than internal link
+//     state changes or main IPv6 route changes.
+//  2. Runs Module.Reconcile and queues a retry
+//     on the controller loop if reconcile fails.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	linkChanged := event.Kind == netif.EvLinkUp || event.Kind == netif.EvLinkDown ||
 		event.Kind == netif.EvResync

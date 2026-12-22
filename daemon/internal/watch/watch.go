@@ -30,16 +30,26 @@ type Service struct {
 	mu          sync.Mutex
 }
 
-// New constructs a kernel interface watcher writing observations to store.
+// New builds a link and address watcher that
+// records kernel events into store.
 //
-// Startup calls New before invoking Start with the initial connection list.
-// Calling Replace before Start stores the connections without launching
-// goroutines.
+// Callstack: start > daemon > [watch] > netif
+//
+// Called by:
+//
+//	WatchService Start (service.go)
+//
+// Calls:
+//   - none (returns Service struct)
+//
+// What it does:
+//  1. Creates a stopped watch Service bound to
+//     log and the shared wanstate store.
 //
 // Example:
 //
-//	Daemon startup creates one Service with the shared wanstate store so link
-//	and address events update live state outside controller reconciliation.
+//	Daemon startup creates one Service so link
+//	and address changes update wanstate live.
 func New(log *slog.Logger, store *wanstate.Store) *Service {
 	return &Service{
 		log:         log,
@@ -62,16 +72,28 @@ func (*Service) Name() string {
 	return "watch"
 }
 
-// Start launches kernel interface observers for connections.
+// Start launches one netlink observer goroutine
+// per configured connection.
 //
-// Each connection receives one netif monitor goroutine forwarding events to
-// the wanstate store. A panic in any observer cancels the daemon context via
-// cancelCause with errObserverPanicked.
+// Callstack: start > daemon > [watch] > netif
+//
+// Called by:
+//
+//	WatchService Start (service.go)
+//
+// Calls:
+//   - startObservers (watch.go)
+//
+// What it does:
+//  1. Stops any prior observer set if running.
+//  2. Saves connections and cancelCause.
+//  3. Launches netlink monitors that record
+//     events into wanstate.
 //
 // Example:
 //
-//	Daemon startup calls Start with WAN and LAN connections so link transitions
-//	record into wanstate immediately after process startup.
+//	Startup calls Start with WAN and LAN links
+//	so link transitions record into wanstate.
 func (s *Service) Start(
 	ctx context.Context,
 	connections []interfaceintent.Connection,
@@ -89,15 +111,29 @@ func (s *Service) Start(
 	s.stopCurrent = startObservers(ctx, s.log, s.store, connections, cancelCause)
 }
 
-// Replace restarts interface observers when next differs from the active list.
+// Replace swaps active netlink observers when
+// the connection list changes on SIGHUP.
 //
-// A SIGHUP reload calls Replace after validating the new network document.
-// Identical connection slices leave existing observer goroutines running.
+// Callstack: reload > services > [watch] > netif
+//
+// Called by:
+//
+//	WatchService Reload (service.go)
+//
+// Calls:
+//   - startObservers (watch.go)
+//
+// What it does:
+//  1. Returns right away if next matches the
+//     active connection slice.
+//  2. Stops the previous observer goroutines.
+//  3. Starts fresh observers for next when Start
+//     has already run.
 //
 // Example:
 //
-//	Reloading network.json after adding uplink enatt2 stops prior observers
-//	and starts a fresh observer set including enatt2.
+//	Reloading network.json with a new uplink
+//	enatt2 restarts observers including enatt2.
 func (s *Service) Replace(ctx context.Context, next []interfaceintent.Connection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,15 +155,27 @@ func (s *Service) Replace(ctx context.Context, next []interfaceintent.Connection
 	s.stopCurrent = startObservers(ctx, s.log, s.store, next, s.cancelCause)
 }
 
-// Stop cancels all active observer goroutines and waits for them to exit.
+// Stop cancels active netlink observers and
+// waits for every goroutine to exit.
 //
-// Daemon shutdown invokes Stop after canceling the root context so no monitor
-// goroutine writes to wanstate after teardown begins.
+// Callstack: stop > services > [watch]
+//
+// Called by:
+//
+//	WatchService Stop (service.go)
+//
+// Calls:
+//   - stopCurrent cleanup closure (watch.go)
+//
+// What it does:
+//  1. Detaches stopCurrent under the mutex.
+//  2. Cancels observer context and waits until
+//     all observer goroutines return.
 //
 // Example:
 //
-//	Receiving SIGTERM invokes Stop and blocks until every netlink observer
-//	goroutine returns.
+//	SIGTERM calls Stop and blocks until every
+//	netlink observer goroutine exits cleanly.
 func (s *Service) Stop() {
 	s.mu.Lock()
 	stop := s.stopCurrent
@@ -139,6 +187,26 @@ func (s *Service) Stop() {
 	}
 }
 
+// startObservers seeds store connections and
+// starts one netif.Monitor per connection.
+//
+// Callstack: start > watch > [observers] > netif
+//
+// Called by:
+//
+//	Service.Start, Service.Replace (watch.go)
+//
+// Calls:
+//   - store.SetConnections (in wanstate)
+//   - netif.NewMonitor (in netif)
+//   - store.RecordObservation (in wanstate)
+//
+// What it does:
+//  1. Writes the connection list into store.
+//  2. Starts a panic-guarded goroutine per link
+//     that records netlink events into store.
+//  3. Returns a stop function that cancels and
+//     waits for all observer goroutines.
 func startObservers(
 	ctx context.Context,
 	log *slog.Logger,

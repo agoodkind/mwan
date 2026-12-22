@@ -39,16 +39,27 @@ type Service struct {
 	mu           sync.Mutex
 }
 
-// New constructs a RESTCONF publisher Service backed by store.
+// New builds a RESTCONF publisher Service backed
+// by store and an optional BGP peer reader.
 //
-// Startup calls New before Start binds the initial configuration snapshot and
-// runtime context. Passing a non-nil readBGPPeers reads internal BGP peer
-// state on demand for operational datastore queries.
+// Callstack: start > daemon > [restconf]
+//
+// Called by:
+//
+//	RestconfService Start (service.go)
+//
+// Calls:
+//   - none (returns Service struct)
+//
+// What it does:
+//  1. Stores the logger, shared wanstate store,
+//     and BGP peer reader without connecting to
+//     sysrepo yet.
 //
 // Example:
 //
-//	Daemon startup creates one Service so RESTCONF publication starts only when
-//	[wanconfig] publish = true is enabled in config.toml.
+//	Startup creates one Service; sysrepo opens
+//	only when [wanconfig] publish = true.
 func New(log *slog.Logger, store *wanstate.Store, readBGPPeers BGPPeerReader) *Service {
 	return &Service{
 		log:          log,
@@ -70,16 +81,29 @@ func (*Service) Name() string {
 	return "restconf"
 }
 
-// Start publishes cfg and moduleConfigs to sysrepo when cfg.Wanconfig.Publish
-// is enabled.
+// Start publishes gateway config and live state
+// to sysrepo when publishing is enabled.
 //
-// Calling Start while a prior Surface is active closes the previous surface
-// before starting the new one.
+// Callstack: start > daemon > [restconf] > sysrepo
+//
+// Called by:
+//
+//	RestconfService Start, Reload (service.go)
+//
+// Calls:
+//   - surface.Close (in service.go)
+//   - StartSurface (service.go)
+//
+// What it does:
+//  1. Closes any active Surface before starting
+//     a replacement.
+//  2. Launches a fresh sysrepo publication
+//     surface from cfg and moduleConfigs.
 //
 // Example:
 //
-//	When [wanconfig] publish = true is configured, Start connects to sysrepo,
-//	writes running configuration, and registers operational state providers.
+//	With [wanconfig] publish = true, Start opens
+//	sysrepo and registers operational providers.
 func (s *Service) Start(
 	ctx context.Context,
 	cfg *config.Config,
@@ -97,14 +121,26 @@ func (s *Service) Start(
 	s.surface = StartSurface(ctx, s.log, cfg, moduleConfigs, rejections, s.store, s.readBGPPeers)
 }
 
-// Stop cancels active publication and removes any registered state observer.
+// Stop shuts down active sysrepo publication and
+// removes the state observer.
 //
-// Daemon shutdown calls Stop so sysrepo callbacks stop before the process
-// exits.
+// Callstack: stop > services > [restconf]
+//
+// Called by:
+//
+//	RestconfService Stop (service.go)
+//
+// Calls:
+//   - surface.Close (in service.go)
+//
+// What it does:
+//  1. Clears s.surface under the mutex.
+//  2. Closes the active Surface if present.
 //
 // Example:
 //
-//	Receiving SIGTERM calls Stop and blocks until sysrepo closes cleanly.
+//	SIGTERM calls Stop and blocks until sysrepo
+//	callbacks and observers finish closing.
 func (s *Service) Stop() {
 	s.mu.Lock()
 	surface := s.surface
@@ -126,13 +162,27 @@ type Surface struct {
 	unobserve    func()
 }
 
-// Close cancels publication before removing the state observer.
+// Close stops sysrepo publication and removes
+// the registered wanstate observer.
 //
-// Call Close after the gateway stops publishing updates.
+// Callstack: stop > restconf > [surface close]
+//
+// Called by:
+//
+//	Service.Start, Service.Stop (service.go)
+//
+// Calls:
+//   - stop cancel function, unobserve closure
+//
+// What it does:
+//  1. Cancels the surface context and waits for
+//     its goroutine to exit.
+//  2. Unregisters the wanstate observer.
 //
 // Example:
 //
-//	active publication -> canceled and state observer removed
+//	Active sysrepo publication cancels cleanly
+//	and detaches its wanstate observer.
 func (s *Surface) Close() {
 	if s.stop != nil {
 		s.stop()
@@ -144,17 +194,33 @@ func (s *Surface) Close() {
 	}
 }
 
-// StartSurface starts one sysrepo publication surface when publishing is
-// enabled in cfg.
+// StartSurface starts one sysrepo publication
+// goroutine when cfg.Wanconfig.Publish is true.
 //
-// It returns nil when cfg.Wanconfig.Publish is false, when projection fails,
-// or when the active role has neither WAN configuration nor observations to
-// publish.
+// Callstack: start > restconf > [surface] > sysrepo
+//
+// Called by:
+//
+//	Service.Start (service.go)
+//
+// Calls:
+//   - GatewayFromModuleConfigs (service.go)
+//   - NewSurfaceNotifier (notifications.go)
+//   - store.Observe (in wanstate)
+//   - Surface.initialize (service.go, goroutine)
+//
+// What it does:
+//  1. Returns nil when publishing is disabled or
+//     nothing exists to publish.
+//  2. Projects the gateway tree and registers a
+//     wanstate observer when WAN config exists.
+//  3. Launches initialize in a panic-guarded
+//     goroutine to publish to sysrepo.
 //
 // Example:
 //
-//	A SIGHUP reload closes the old Surface and calls StartSurface with the
-//	validated network document and updated rejection list.
+//	On SIGHUP, Service.Start closes the old
+//	Surface and calls StartSurface with new data.
 func StartSurface(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -376,15 +442,28 @@ type RunningReplacer struct {
 	Pub yangpub.Publisher
 }
 
-// ReplaceConfig writes items into the running datastore under ownedPaths.
+// ReplaceConfig writes items into the sysrepo
+// running datastore in one transaction.
 //
-// wanconfig.Publish invokes ReplaceConfig when applying a projected gateway
-// tree to sysrepo.
+// Callstack: restconf > surface > [replace]
+//
+// Called by:
+//
+//	wanconfig.Publish (in wanconfig)
+//
+// Calls:
+//   - Pub.ReplaceItems (in yangpub)
+//
+// What it does:
+//  1. Converts wanconfig items into yangpub
+//     items.
+//  2. Replaces all ownedPaths in the running
+//     datastore.
 //
 // Example:
 //
-//	Publishing a WAN gateway replaces /ietf-interfaces:interfaces items in a
-//	single sysrepo running datastore transaction.
+//	Publishing a WAN gateway replaces interface
+//	paths in one sysrepo running transaction.
 func (r RunningReplacer) ReplaceConfig(
 	ctx context.Context,
 	ownedPaths []string,
@@ -411,16 +490,29 @@ func (r RunningReplacer) ReplaceConfig(
 	return nil
 }
 
-// GatewayFromModuleConfigs builds the published tree from WAN modules.
+// GatewayFromModuleConfigs projects WAN module
+// settings into a sysrepo wanconfig.Gateway.
 //
-// The routing module provides interface data. Other modules provide probes,
-// firewall, translation, and ownership settings. A health module adds probe
-// data for WANs with health checks.
+// Callstack: restconf > surface > [project]
+//
+// Called by:
+//
+//	StartSurface (service.go)
+//
+// Calls:
+//   - groupSettings (service.go)
+//   - memberFromWAN (service.go)
+//
+// What it does:
+//  1. Returns false when wan.routes has no WANs.
+//  2. Builds group settings, probe flags, and
+//     firewall metadata from cfg and configs.
+//  3. Projects each WAN member for publication.
 //
 // Example:
 //
-//	Building a gateway tree from wan.routes and health module configs produces
-//	a wanconfig.Gateway ready for sysrepo publication.
+//	Projecting wan.routes and health configs
+//	produces a Gateway ready for sysrepo.
 func GatewayFromModuleConfigs(
 	cfg *config.Config,
 	configs controller.ModuleConfigSet,

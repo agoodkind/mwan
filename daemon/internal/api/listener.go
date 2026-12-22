@@ -24,18 +24,30 @@ var (
 	errNotUnixSocket  = errors.New("listener is not a Unix socket")
 )
 
-// NewBGPSpeaker initializes and starts the in-process GoBGP speaker during
-// daemon runtime startup when BGP is enabled in cfg.
+// NewBGPSpeaker creates and starts the embedded
+// GoBGP speaker when BGP is enabled in cfg.
 //
-// When cfg.BGP.Enabled is false, NewBGPSpeaker returns (nil, nil). Otherwise
-// it constructs the speaker, wires per-provider FIB tables from the already
-// validated cfg, starts the speaker, and logs any failure before returning a
-// wrapped error.
+// Callstack: start > daemon > [bgp] > GoBGP
+//
+// Called by:
+//
+//	BGPService -> startOptionalBGP (service.go)
+//
+// Calls:
+//   - newBGPSpeaker (speaker.go)
+//   - configureBGPFIB (fib_reconciler.go)
+//   - speaker.Start (in ibgp)
+//
+// What it does:
+//  1. Returns nil when cfg.BGP.Enabled is false.
+//  2. Builds the speaker and attaches kernel FIB
+//     tables for learned routes.
+//  3. Starts GoBGP and returns the speaker.
 //
 // Example:
 //
-//	Input:  config.toml with [bgp] enabled=true, asn=65001, router_id=10.0.0.1
-//	Output: started GoBGP Speaker wired to per-provider kernel FIB tables.
+//	With [bgp] enabled = true in config.toml,
+//	startup launches GoBGP wired to kernel FIBs.
 func NewBGPSpeaker(
 	ctx context.Context,
 	cfg *config.Config,
@@ -70,18 +82,32 @@ func NewBGPSpeaker(
 	return speaker, nil
 }
 
-// Serve binds the configured TCP and Unix domain listeners and serves
-// MwanDaemon gRPC requests until ctx is canceled or a listener fails.
+// Serve binds TCP and Unix listeners and serves
+// MwanDaemon gRPC requests until ctx cancels.
 //
-// When both options.TCPAddr and options.SocketPath are empty, Serve returns
-// nil immediately. When ctx is canceled, Serve calls grpcServer.GracefulStop
-// and drains every listener goroutine; listener startup or serve errors are
-// logged through logger and returned wrapped.
+// Callstack: start > daemon > [api] > gRPC
+//
+// Called by:
+//
+//	APIService -> startAPIServer (service.go)
+//
+// Calls:
+//   - listenUnix (listener.go)
+//   - mwanv1.RegisterMwanDaemonServer
+//   - serveListener (listener.go, goroutine)
+//   - waitForListeners (listener.go)
+//
+// What it does:
+//  1. Returns nil when both addresses are empty.
+//  2. Opens configured TCP and Unix listeners
+//     and registers the gRPC service.
+//  3. Serves each listener in its own goroutine
+//     and calls GracefulStop when ctx cancels.
 //
 // Example:
 //
-//	Input:  TCPAddr [::]:50052 and SocketPath /run/mwan-daemon.sock
-//	Output: MwanDaemon gRPC served on both listeners until SIGTERM.
+//	Serving on [::]:50052 and
+//	/run/mwan-daemon.sock runs until SIGTERM.
 func Serve(
 	ctx context.Context,
 	options config.APISection,

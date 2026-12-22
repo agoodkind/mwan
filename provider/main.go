@@ -16,6 +16,25 @@ import (
 
 const providerAddress = "tofu.home.arpa/agoodkind/mwan"
 
+// main starts the OpenTofu provider plugin
+// server and exits on failure.
+//
+// Callstack: [start] > provider > handlers
+//
+// Called by:
+//
+//	OS exec (OpenTofu plugin host)
+//
+// Calls:
+//   - [flag.Parse]
+//   - version.StampedCommit (version.go)
+//   - provider.New (provider.go)
+//   - providerserver.Serve
+//
+// What it does:
+//  1. Parses the debug flag for debugger attach.
+//  2. Reads the stamped release commit if set.
+//  3. Serves the provider plugin until exit.
 func main() {
 	var debug bool
 	flag.BoolVar(&debug, "debug", false, "run the provider with support for debuggers")

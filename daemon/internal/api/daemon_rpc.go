@@ -77,17 +77,29 @@ type Server struct {
 	statfsPath  string
 }
 
-// NewServer builds a MwanDaemon gRPC Server during daemon startup from log
-// and optional live subsystem dependencies in deps.
+// NewServer builds the MwanDaemon gRPC server
+// with live daemon dependencies.
 //
-// Nil fields in deps disable the corresponding subsystem (for example, BGP
-// RPCs return codes.Unavailable when deps.BGP is nil). Host metric paths
-// default to /proc/uptime, /proc/loadavg, /proc/meminfo, and /.
+// Callstack: start > daemon > [api] > gRPC
+//
+// Called by:
+//
+//	APIService -> buildDaemonAPIServer
+//	(service.go)
+//
+// Calls:
+//   - none (returns Server struct)
+//
+// What it does:
+//  1. Stores optional BGP, live state, OVS, and
+//     forwarding status hooks; nil disables a
+//     subsystem.
+//  2. Defaults host metric paths to /proc and /.
 //
 // Example:
 //
-//	Input:  daemon startup with Role "primary" and BGP speaker attached
-//	Output: Server ready to register on the MwanDaemon gRPC listener.
+//	Startup with role "wan" and BGP enabled
+//	returns a Server ready for api.Serve.
 func NewServer(log *slog.Logger, deps Dependencies) *Server {
 	return &Server{
 		UnimplementedMwanDaemonServer: mwanv1.UnimplementedMwanDaemonServer{},
@@ -119,17 +131,30 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 	}
 }
 
-// GetHealth returns per-interface reachability, per-family forwarding
-// readiness, and BGP summary flags for the MwanDaemon.GetHealth RPC.
+// GetHealth returns WAN reachability, forwarding
+// readiness, and BGP summary flags over gRPC.
 //
-// It snapshots Server.liveState when present, overlays the latest
-// forwarding status, and queries Server.bgp when BGP is enabled. The RPC
-// never returns a gRPC error.
+// Callstack: api > gRPC > [GetHealth]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli health)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - liveState.Snapshot (in wanstate)
+//   - buildHealthResponse (daemon_rpc.go)
+//
+// What it does:
+//  1. Takes a liveState snapshot when present.
+//  2. Combines per-interface health, forwarding
+//     status, and BGP summary flags.
+//  3. Returns the response without gRPC errors.
 //
 // Example:
 //
-//	Input:  mwan-cli health against primary daemon with IPv4 up, IPv6 down
-//	Output: GetHealthResponse with ipv4_ok true and ipv6_ok false.
+//	mwan-cli health with IPv4 up and IPv6 down
+//	returns ipv4_ok true and ipv6_ok false.
 func (s *Server) GetHealth(
 	ctx context.Context,
 	_ *mwanv1.GetHealthRequest,
@@ -144,18 +169,31 @@ func (s *Server) GetHealth(
 	return s.buildHealthResponse(ctx, snapshot), nil
 }
 
-// Ping executes a bounded ICMP or ICMPv6 echo probe for the MwanDaemon.Ping
-// RPC using raw sockets through golang.org/x/net/icmp.
+// Ping runs a bounded ICMP or ICMPv6 echo probe
+// for the MwanDaemon.Ping RPC.
 //
-// A blank target returns codes.InvalidArgument. Echo timeouts return a
-// PingResponse with Success set to false and PacketsReceived equal to zero
-// rather than an RPC error. Target resolution, socket creation, and device
-// bind failures are logged and returned as codes.Internal.
+// Callstack: api > gRPC > [Ping]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli ping)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - s.ping / runICMPPing (ping.go)
+//
+// What it does:
+//  1. Rejects an empty target with
+//     codes.InvalidArgument.
+//  2. Applies default count, timeout, and a
+//     30-second outer deadline.
+//  3. Runs the probe and reports received count;
+//     socket or bind errors return Internal.
 //
 // Example:
 //
-//	Input:  mwan-cli ping 1.1.1.1 --iface enatt0
-//	Output: PingResponse with success true and received packet count.
+//	mwan-cli ping 1.1.1.1 on enatt0 returns
+//	success true and the received echo count.
 func (s *Server) Ping(
 	ctx context.Context,
 	req *mwanv1.PingRequest,
@@ -205,17 +243,28 @@ func (s *Server) Ping(
 	}, nil
 }
 
-// GetConfigState returns the current gateway configuration hash, file
-// manifest, and server timestamp for the MwanDaemon.GetConfigState RPC.
+// GetConfigState returns the config hash, file
+// manifest, and server timestamp over gRPC.
 //
-// It delegates hashing to configstate.Read using Server.configPath and
-// Server.networkPath and stamps LastChangeEpoch from the wall clock without
-// mutating host files.
+// Callstack: api > gRPC > [GetConfigState]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - configstate.Read (in configstate)
+//
+// What it does:
+//  1. Hashes configPath and networkPath without
+//     changing host files.
+//  2. Stamps LastChangeEpoch with current time.
 //
 // Example:
 //
-//	Input:  mwan-cli config-state against /etc/mwan
-//	Output: GetConfigStateResponse containing composite SHA-256 hash.
+//	mwan-cli config-state returns the SHA-256
+//	hash and file list for /etc/mwan.
 func (s *Server) GetConfigState(
 	ctx context.Context,
 	_ *mwanv1.GetConfigStateRequest,
@@ -230,16 +279,31 @@ func (s *Server) GetConfigState(
 	}, nil
 }
 
-// GetSystemInfo collects hostname, uptime, load average, memory, and root
-// disk usage for the MwanDaemon.GetSystemInfo RPC.
+// GetSystemInfo reads host name, uptime, load,
+// memory, and root disk usage over gRPC.
 //
-// Each host metric is read from the paths configured on Server. Any read or
-// parse failure is logged through Server.log and returned as codes.Internal.
+// Callstack: api > gRPC > [GetSystemInfo]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli sysinfo)
+//
+// Calls:
+//   - readUptimeSecondsFrom (daemon_rpc.go)
+//   - readLoadAverageFrom (daemon_rpc.go)
+//   - readMeminfoKBFrom (daemon_rpc.go)
+//   - statfsDiskBytes (daemon_rpc.go)
+//
+// What it does:
+//  1. Reads hostname and host metrics from the
+//     configured /proc and filesystem paths.
+//  2. Converts KiB and statfs totals to bytes.
+//  3. Returns codes.Internal on read failure.
 //
 // Example:
 //
-//	Input:  mwan-cli sysinfo against Linux gateway host
-//	Output: GetSystemInfoResponse with hostname, kernel, uptime, memory.
+//	mwan-cli sysinfo returns hostname, uptime,
+//	load average, memory, and root disk bytes.
 func (s *Server) GetSystemInfo(
 	ctx context.Context,
 	_ *mwanv1.GetSystemInfoRequest,
@@ -297,15 +361,28 @@ func (s *Server) GetSystemInfo(
 	}, nil
 }
 
-// GetBGPStatus reports route-announcement flags and per-peer BGP session
-// state for the MwanDaemon.GetBGPStatus RPC.
+// GetBGPStatus returns route announcement flags
+// and per-peer BGP session state over gRPC.
 //
-// When Server.bgp is nil, GetBGPStatus returns codes.Unavailable.
+// Callstack: api > gRPC > [GetBGPStatus]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli bgp)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - buildBGPStatus (daemon_rpc.go)
+//
+// What it does:
+//  1. Returns codes.Unavailable when BGP is off.
+//  2. Reads announcement flags and peer states
+//     from the embedded BGP speaker.
 //
 // Example:
 //
-//	Input:  mwan-cli bgp status while peer 10.0.0.2 is Established
-//	Output: GetBGPStatusResponse listing active peers and route counts.
+//	mwan-cli bgp status lists established peers
+//	and whether default routes are announced.
 func (s *Server) GetBGPStatus(
 	ctx context.Context,
 	_ *mwanv1.GetBGPStatusRequest,
@@ -318,18 +395,32 @@ func (s *Server) GetBGPStatus(
 	return s.buildBGPStatus(ctx), nil
 }
 
-// AnnounceRoutes clears any manual withdrawal and originates default routes
-// on Server.bgp for the MwanDaemon.AnnounceRoutes RPC.
+// AnnounceRoutes clears manual withdrawal and
+// originates default routes over BGP.
 //
-// When Server.bgp is nil it returns codes.Unavailable. When forwarding
-// gating is active, AnnounceRoutes verifies that required families are up
-// before reconciling announcements, returning Success=false with Error set
-// when gating blocks origination.
+// Callstack: api > gRPC > [AnnounceRoutes]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli bgp)
+//
+// Calls:
+//   - s.forwardingStatus (in controller)
+//   - s.bgp.ReconcileForwarding (in ibgp)
+//   - s.bgp.AnnounceDefault (in ibgp)
+//
+// What it does:
+//  1. Returns codes.Unavailable when BGP is off.
+//  2. When forwarding gating is active, checks
+//     that required families are up before
+//     reconciling announcements.
+//  3. Otherwise announces defaults directly and
+//     clears manualWithdraw on success.
 //
 // Example:
 //
-//	Input:  mwan-cli bgp announce on primary gateway
-//	Output: manual withdraw cleared and default routes re-announced.
+//	mwan-cli bgp announce clears manual withdraw
+//	and re-announces default routes when ready.
 func (s *Server) AnnounceRoutes(
 	ctx context.Context,
 	_ *mwanv1.AnnounceRoutesRequest,
@@ -386,17 +477,29 @@ func (s *Server) AnnounceRoutes(
 	return &mwanv1.AnnounceRoutesResponse{Success: true, Error: ""}, nil
 }
 
-// WithdrawRoutes marks BGP routes as manually withdrawn and withdraws
-// default announcements for the MwanDaemon.WithdrawRoutes RPC.
+// WithdrawRoutes latches manual withdrawal and
+// withdraws BGP default routes over gRPC.
 //
-// Setting Server.manualWithdraw prevents subsequent UpdateForwardingStatus
-// calls from re-announcing routes until AnnounceRoutes succeeds. When
-// Server.bgp is nil, WithdrawRoutes returns codes.Unavailable.
+// Callstack: api > gRPC > [WithdrawRoutes]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli bgp)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - s.bgp.WithdrawDefault (in ibgp)
+//
+// What it does:
+//  1. Returns codes.Unavailable when BGP is off.
+//  2. Latches manualWithdraw so forwarding
+//     updates do not re-announce routes.
+//  3. Withdraws IPv4 and IPv6 default routes.
 //
 // Example:
 //
-//	Input:  mwan-cli bgp withdraw before gateway maintenance
-//	Output: manual withdraw latched and 0.0.0.0/0 and ::/0 withdrawn.
+//	mwan-cli bgp withdraw latches withdrawal and
+//	removes 0.0.0.0/0 and ::/0 announcements.
 func (s *Server) WithdrawRoutes(
 	ctx context.Context,
 	_ *mwanv1.WithdrawRoutesRequest,
@@ -417,16 +520,28 @@ func (s *Server) WithdrawRoutes(
 	return &mwanv1.WithdrawRoutesResponse{Success: true, Error: ""}, nil
 }
 
-// GetForwardingStatus returns the current IPv4 and IPv6 forwarding readiness
-// enums for the MwanDaemon.GetForwardingStatus RPC.
+// GetForwardingStatus returns current IPv4 and
+// IPv6 forwarding readiness over gRPC.
 //
-// It reads from Server.forwardingStatus when injected, or falls back to the
-// last value recorded by UpdateForwardingStatus.
+// Callstack: api > gRPC > [GetForwardingStatus]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli)
+//
+// Calls:
+//   - currentForwardingStatus (forwarding.go)
+//   - mapForwardingState (daemon_rpc.go)
+//
+// What it does:
+//  1. Reads live forwarding status from the
+//     controller or last cached update.
+//  2. Maps each family state to proto enums.
 //
 // Example:
 //
-//	Input:  mwan-cli forwarding status after enatt0 loses IPv6 carrier
-//	Output: GetForwardingStatusResponse with IPv4 up and IPv6 down.
+//	When IPv6 carrier drops on enatt0, the reply
+//	reports IPv4 up and IPv6 down.
 func (s *Server) GetForwardingStatus(
 	ctx context.Context,
 	_ *mwanv1.GetForwardingStatusRequest,
@@ -440,16 +555,32 @@ func (s *Server) GetForwardingStatus(
 	}, nil
 }
 
-// GetStatus aggregates role, dataplane, forwarding readiness, health,
-// provider status, and BGP state for the MwanDaemon.GetStatus RPC.
+// GetStatus returns role, dataplane, forwarding,
+// health, provider, and BGP status over gRPC.
 //
-// Providers are populated from Server.liveState when present and Bgp is
-// populated from Server.bgp when BGP is enabled.
+// Callstack: api > gRPC > [GetStatus]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli status)
+//
+// Calls:
+//   - liveState.Snapshot (in wanstate)
+//   - currentForwardingStatus (forwarding.go)
+//   - buildHealthResponse (daemon_rpc.go)
+//   - buildProviderStatuses (daemon_rpc.go)
+//   - buildBGPStatus (daemon_rpc.go)
+//
+// What it does:
+//  1. Snapshots liveState and reads forwarding
+//     readiness for IPv4 and IPv6.
+//  2. Populates health, provider statuses, and
+//     optional BGP state in one reply.
 //
 // Example:
 //
-//	Input:  mwan-cli status --output json
-//	Output: GetStatusResponse with providers, BGP state, and forwarding.
+//	mwan-cli status returns active dataplane,
+//	provider health, BGP peers, and forwarding.
 func (s *Server) GetStatus(
 	ctx context.Context,
 	_ *mwanv1.GetStatusRequest,
@@ -485,16 +616,29 @@ func (s *Server) GetStatus(
 	return resp, nil
 }
 
-// GetOVSRules returns the configured Open vSwitch bridge and flow rule
-// counters for the MwanDaemon.GetOVSRules RPC.
+// GetOVSRules returns the OVS bridge name and
+// installed OpenFlow rule counters over gRPC.
 //
-// When Server.ovsRules is nil or reports unconfigured, GetOVSRules returns
-// Configured=false. Query errors are logged and returned as codes.Internal.
+// Callstack: api > gRPC > [GetOVSRules]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli ovs-rules)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//   - s.ovsRules (via Dataplane.ReadOVSRules)
+//
+// What it does:
+//  1. Returns Configured false when OVS is off.
+//  2. Queries the active dataplane for bridge
+//     rules and packet counters.
+//  3. Returns codes.Internal on query failure.
 //
 // Example:
 //
-//	Input:  mwan-cli ovs rules on an OVS dataplane host with bridge br-wan
-//	Output: GetOVSRulesResponse with bridge name and OpenFlow rule list.
+//	mwan-cli ovs-rules on an OVS host returns
+//	bridge br-wan and per-rule packet counters.
 func (s *Server) GetOVSRules(
 	ctx context.Context,
 	_ *mwanv1.GetOVSRulesRequest,
@@ -552,16 +696,27 @@ func (s *Server) GetOVSRules(
 	}, nil
 }
 
-// WatchEvents holds a server-streaming RPC open until the client cancels
-// stream.Context() for the MwanDaemon.WatchEvents RPC.
+// WatchEvents keeps a server-streaming RPC open
+// until the client cancels stream.Context().
 //
-// When the stream context ends, WatchEvents logs the context error and
-// returns it wrapped.
+// Callstack: api > gRPC > [WatchEvents]
+//
+// Called by:
+//
+//	gRPC MwanDaemon service (mwan-cli watch)
+//
+// Calls:
+//   - enrichRPCContext (daemon_rpc.go)
+//
+// What it does:
+//  1. Enriches tracing metadata from the stream.
+//  2. Waits until stream.Context() is done and
+//     returns any wrapped context error.
 //
 // Example:
 //
-//	Input:  mwan-cli watch subscribes to daemon events until Ctrl-C
-//	Output: live events streamed until client cancels and RPC returns.
+//	mwan-cli watch keeps the stream open until
+//	Ctrl-C cancels the client context.
 func (s *Server) WatchEvents(
 	_ *mwanv1.WatchEventsRequest,
 	stream mwanv1.MwanDaemon_WatchEventsServer,

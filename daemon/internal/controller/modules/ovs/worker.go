@@ -308,6 +308,24 @@ func equalHealthMaps(
 	return true
 }
 
+// startWorker launches the goroutine that runs
+// OVSDB and OpenFlow updates off the main loop.
+//
+// Callstack: start > OVS setup > [worker]
+//
+// Called by:
+//
+//	Controller.initModules -> module.Init
+//	(module.go)
+//
+// Calls:
+//   - runWorker (worker.go, in goroutine)
+//
+// What it does:
+//  1. Creates the worker context, wake channel,
+//     and done channel.
+//  2. Spawns a goroutine with panic recovery
+//     that runs the worker loop.
 func (m *module) startWorker(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
@@ -363,6 +381,27 @@ func (m *module) wakeWorkerLocked() {
 	}
 }
 
+// runWorker pulls queued OVS requests one at a
+// time until ctx is canceled.
+//
+// Callstack: OVS > queue > [worker] > apply
+//
+// Called by:
+//
+//	module.Init -> module.startWorker (worker.go)
+//
+// Calls:
+//   - takeNextRequest (worker.go)
+//   - clearActiveRequest (worker.go)
+//   - executeWorkerRequestGuarded (worker.go)
+//
+// What it does:
+//  1. Pulls the next pending request.
+//  2. If the queue is empty, sleeps until wake
+//     or ctx.Done.
+//  3. If ctx is canceled, clears active state
+//     and exits.
+//  4. Executes the request under panic recovery.
 func (m *module) runWorker(ctx context.Context, wake <-chan struct{}) {
 	for {
 		req, ok := m.takeNextRequest()
@@ -413,6 +452,27 @@ func (m *module) clearActiveRequest() {
 	m.Unlock()
 }
 
+// executeWorkerRequestGuarded applies one OVS
+// request under panic recovery and records the
+// result.
+//
+// Callstack: OVS > worker > [apply] > setup
+//
+// Called by:
+//
+//	module.startWorker -> module.runWorker
+//	(worker.go)
+//
+// Calls:
+//   - applyRequest (apply.go)
+//   - finishWorkerRequest (worker.go)
+//
+// What it does:
+//  1. Runs the OVS apply path (defers startup
+//     placeholders, runs setupMode without a
+//     monitor, or runs applyWithMonitor).
+//  2. Saves the outcome and requests another
+//     reconcile pass.
 func (m *module) executeWorkerRequestGuarded(ctx context.Context, req reconcileRequest) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

@@ -117,6 +117,33 @@ func networkLoadFailure(err error) (string, string) {
 	return invalidConfigurationSummary, err.Error()
 }
 
+// Read validates the network document and builds
+// canonical JSON and planned maps.
+//
+// Callstack: start > provider > [network data]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - networkjson.StripComments (jsonc.go)
+//   - networkjson.CanonicalizeStandard
+//     (canonical.go)
+//   - yangschema.LoadEmbedded (embedded.go)
+//   - networkload.ValidateAndDecodeStandard
+//     (load.go)
+//   - networkLoadFailure
+//     (document_data_source.go)
+//   - newNetworkMaps (maps.go)
+//
+// What it does:
+//  1. Strips comments and builds canonical JSON
+//     from the content attribute.
+//  2. Validates and decodes the document against
+//     the embedded YANG schema.
+//  3. Rejects invalid provider entries and writes
+//     canonical JSON and planned maps to state.
 func (d *networkDataSource) Read(
 	ctx context.Context,
 	req datasource.ReadRequest,

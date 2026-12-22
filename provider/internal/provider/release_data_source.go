@@ -81,6 +81,22 @@ func (d *releaseDataSource) Schema(
 	}
 }
 
+// Configure saves shared provider settings on
+// the release data source.
+//
+// Callstack: start > provider > [release data]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - none (stores providerData)
+//
+// What it does:
+//  1. Returns early when req.ProviderData is nil.
+//  2. Type-asserts providerData and saves it on
+//     the data source.
 func (d *releaseDataSource) Configure(
 	_ context.Context,
 	req datasource.ConfigureRequest,
@@ -103,6 +119,26 @@ func (d *releaseDataSource) Configure(
 	d.data = data
 }
 
+// Read resolves release archive URLs and
+// checksums for the requested version.
+//
+// Callstack: start > provider > [release data]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - release.CommitOf (release.go)
+//   - release.Resolve (release.go)
+//
+// What it does:
+//  1. Checks that the provider has a stamped
+//     build commit.
+//  2. Verifies the requested version tag matches
+//     that build commit.
+//  3. Fetches the checksum manifest and saves
+//     per-architecture URLs and hashes to state.
 func (d *releaseDataSource) Read(
 	ctx context.Context,
 	req datasource.ReadRequest,

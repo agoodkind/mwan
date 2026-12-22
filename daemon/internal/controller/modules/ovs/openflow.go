@@ -25,6 +25,24 @@ import (
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
+// installOpenFlow installs OpenFlow groups and
+// flows on the bridge without a tableWatch.
+//
+// Callstack: OVS > bridge setup > [OpenFlow] > switch
+//
+// Called by:
+//
+//	setupMode / Setup -> setupWithAlert
+//	(setup.go)
+//
+// Calls:
+//   - tableWatch.install (openflow.go)
+//
+// What it does:
+//  1. Clones health when BFD is enabled on any
+//     port so caller maps stay untouched.
+//  2. Installs the OpenFlow bundle with a nil
+//     tableWatch.
 func installOpenFlow(
 	ctx context.Context,
 	database databaseClient,
@@ -43,6 +61,31 @@ func installOpenFlow(
 	return watch.install(ctx, database, config, health, refreshTable0)
 }
 
+// install reads OVSDB bridge and port numbers,
+// applies BFD state, and sends the OpenFlow
+// bundle over the switch socket.
+//
+// Callstack: OVS > bridge setup > [OpenFlow] > switch
+//
+// Called by:
+//
+//	setupMode / Setup -> installOpenFlow
+//	(openflow.go)
+//	module.applyWithMonitor -> setupWithAlert
+//	(apply.go)
+//
+// Calls:
+//   - selectRows, decodeRows, readOpenFlowBridge
+//   - bridgePortNumbers, applyBFD
+//   - withSwitch -> installOnSwitch (openflow.go)
+//
+// What it does:
+//  1. Queries OVSDB interface, port, and bridge
+//     rows for the configured bridge.
+//  2. Resolves live OpenFlow port numbers and
+//     overlays BFD status onto health.
+//  3. Opens the switch socket and installs the
+//     OpenFlow bundle.
 func (watch *tableWatch) install(
 	ctx context.Context,
 	database databaseClient,
@@ -349,6 +392,32 @@ func table0RefreshFlows(flows []*openflow15.FlowMod) []*openflow15.FlowMod {
 	return nil
 }
 
+// installOnSwitch compares desired OpenFlow
+// entries against the switch, checks conflicts,
+// and commits updates in an atomic bundle.
+//
+// Callstack: OVS > OpenFlow > [bundle] > switch
+//
+// Called by:
+//
+//	tableWatch.install -> withSwitch
+//	(openflow.go)
+//
+// Calls:
+//   - readTranslationFlows or readManagedFlows
+//   - readGroups, compileOpenFlow
+//   - checkForeignFlowConflicts
+//   - checkGroupDeletionReferences
+//   - replaceEntries (transport.go)
+//
+// What it does:
+//  1. Reads current flows and groups from the
+//     switch and compiles desired entries.
+//  2. Returns nil if flows, groups, and optional
+//     table-0 refresh already match.
+//  3. Rejects foreign flow conflicts and active
+//     group delete references, then commits the
+//     atomic bundle.
 func installOnSwitch(
 	ctx context.Context,
 	conn net.Conn,

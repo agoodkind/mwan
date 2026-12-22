@@ -55,16 +55,32 @@ type Module struct {
 	reconciler  *netif.OwnedKernelPolicyReconciler
 }
 
-// New validates connection policies before the module starts.
+// New validates owned link policies and checks
+// the kernel policy journal before startup.
 //
-// Passing nil returns an unconfigured module; passing any other type returns
-// errInvalidConfigType. Non-empty connections or stateFile trigger journal
-// validation before Init runs.
+// Callstack: start > controller > [autoconfig]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - ownedConnections (autoconfiguration.go)
+//   - netif.ValidateOwnedKernelPolicyJournal
+//     (in netif)
+//
+// What it does:
+//  1. Returns an unconfigured module when config
+//     is nil, or rejects unexpected types.
+//  2. Filters MWAN-owned links and validates
+//     their IPv6 router advertisement options.
+//  3. Validates the journal path when owned
+//     links or StateFile are configured.
 //
 // Example:
 //
-//	Input:  Config with owned link enatt0 and a valid journal path
-//	Output: Module ready for Init with validated policy intent
+//	With Config for owned link enatt0 and a valid
+//	journal path, New returns a ready Module.
 func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
 		BaseModule:  controller.NewBaseModule(moduleName),
@@ -99,15 +115,30 @@ func New(config controller.ModuleConfig) (*Module, error) {
 	return module, nil
 }
 
-// Reconfigure updates router discovery and forwarding policy for owned links.
+// Reconfigure replaces router discovery and
+// forwarding policies during a config reload.
 //
-// Changing StateFile requires a restart and returns ErrReloadSettings.
-// Invalid IPv6 RA options fail validation before replacing connections.
+// Callstack: reload > controller > [autoconfig]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - ownedConnections (autoconfiguration.go)
+//
+// What it does:
+//  1. Rejects wrong config types or a changed
+//     StateFile path that requires a restart.
+//  2. Validates IPv6 RA options and checks that
+//     OwnedLinks exists for owned connections.
+//  3. Replaces module.connections under lock.
 //
 // Example:
 //
-//	Input:  reloaded Config updating accept_ra on owned link enatt0
-//	Output: module.connections updates for the next reconcile pass
+//	A reloaded Config that updates accept_ra on
+//	enatt0 replaces policies for the next pass.
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -192,18 +223,31 @@ func validateIPv6(name string, ipv6 interfaceintent.IPv6) error {
 	return nil
 }
 
-// Init binds Env.OwnedLinks and Env.Sysctl during Controller.Run startup and
-// registers Env.PrepareOwnedLink for the links module.
+// Init opens the kernel policy journal and
+// registers early link preparation on env.
 //
-// When no owned connections or state journal path are configured, Init
-// returns controller.ErrModuleDisabled so Controller skips this module. It
-// opens the kernel policy journal and returns an error if Env.Sysctl or
-// Env.OwnedLinks is missing.
+// Callstack: start > controller > [autoconfig]
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - netif.NewOwnedKernelPolicyReconciler
+//     (in netif)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when owned links
+//     and StateFile are both empty.
+//  2. Verifies env.Sysctl and env.OwnedLinks are
+//     present and opens the policy reconciler.
+//  3. Registers prepareOwnedLink on
+//     env.PrepareOwnedLink for the links module.
 //
 // Example:
 //
-//	Owned link host:   registers PrepareOwnedLink to set accept_ra early
-//	Legacy-only host:  returns ErrModuleDisabled and skips the module
+//	On a host with owned links, Init sets
+//	PrepareOwnedLink to apply accept_ra early.
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if len(module.connections) == 0 && module.stateFile == "" {
@@ -227,15 +271,29 @@ func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile applies kernel forwarding policy to ready owned links.
+// Reconcile applies kernel forwarding and RA
+// sysctls to ready owned links.
 //
-// It collects every connection present in Env.OwnedLinks and delegates
-// policy application to the reconciler under the module lock.
+// Callstack: loop > reconcile > [autoconfig] > netif
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - OwnedLinks.Get (in controller)
+//   - reconciler.Reconcile (in netif)
+//
+// What it does:
+//  1. Collects current owned-link states from
+//     Env.OwnedLinks.
+//  2. Runs reconciler.Reconcile to apply kernel
+//     sysctl policy for each connection.
 //
 // Example:
 //
-//	Input:  reconciliation pass after enatt0 reaches owned-link ready state
-//	Output: configured IPv6 RA and forwarding sysctls applied to enatt0
+//	After enatt0 becomes ready, Reconcile writes
+//	its configured IPv6 RA and forwarding sysctls.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("prepare kernel forwarding policy change: %w", err)
@@ -260,6 +318,23 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return nil
 }
 
+// prepareOwnedLink writes kernel sysctl policy
+// to a down owned link before bringing it up.
+//
+// Callstack: reconcile > links > [prepare link]
+//
+// Called by:
+//
+//	links.Module.Reconcile -> reconciler.Reconcile
+//	(links.go)
+//
+// Calls:
+//   - reconciler.PrepareLink (in netif)
+//
+// What it does:
+//  1. Checks context cancellation.
+//  2. Delegates early sysctl setup on the link
+//     to reconciler.PrepareLink.
 func (module *Module) prepareOwnedLink(
 	ctx context.Context,
 	log *slog.Logger,
