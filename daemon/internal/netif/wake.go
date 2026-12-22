@@ -139,15 +139,20 @@ func receiveDHCPv6Advertisements(
 	iface string,
 	receive func(*ndp.RouterAdvertisement),
 ) {
-	// NewRAClient fails until the link has a link-local address.
-	raClient, openErr := NewRAClient(iface, log)
-	for openErr != nil {
-		log.DebugContext(ctx, "dhcpv6: RA wake watcher unavailable", "iface", iface, "err", openErr)
-		if !waitDHCPv6(ctx) {
-			return
+	raClient, openErr := OpenRAClientWhenReady(ctx, log, iface)
+	if openErr != nil {
+		if ctx.Err() == nil {
+			log.DebugContext(
+				ctx,
+				"dhcpv6: RA wake watcher unavailable",
+				"iface",
+				iface,
+				"err",
+				openErr,
+			)
 		}
 
-		raClient, openErr = NewRAClient(iface, log)
+		return
 	}
 
 	defer raClient.Close()
