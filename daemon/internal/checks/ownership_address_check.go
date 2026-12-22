@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 
+	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -35,8 +36,8 @@ func runCheckOwnedAddresses(ctx context.Context, output io.Writer) int {
 	return checkOwnedAddresses(ctx, newGatewayCheckDeps(output))
 }
 
-func runCheckNetwork(path, schemaDir string, output io.Writer) int {
-	return checkNetwork(newGatewayCheckDeps(output), path, schemaDir)
+func runCheckNetwork(ctx context.Context, path string, schemaDir string, output io.Writer) int {
+	return checkNetwork(ctx, newGatewayCheckDeps(output), path, schemaDir)
 }
 
 func newGatewayCheckDeps(output io.Writer) gatewayCheckDeps {
@@ -109,12 +110,25 @@ func checkOwnedAddresses(ctx context.Context, deps gatewayCheckDeps) int {
 	return exitCheckOK
 }
 
-func checkNetwork(deps gatewayCheckDeps, path string, schemaDir string) int {
+func checkNetwork(
+	ctx context.Context,
+	deps gatewayCheckDeps,
+	path string,
+	schemaDir string,
+) int {
 	loaded, err := deps.loadNetworkFrom(path, schemaDir)
 	if err != nil {
 		fmt.Fprintf(deps.out, "network configuration rejected: %v\n", err)
 
 		return exitCheckFailed
+	}
+
+	if loaded.OVS != nil {
+		if err := ovs.ValidateConfig(ctx, *loaded.OVS); err != nil {
+			fmt.Fprintf(deps.out, "network configuration rejected: %v\n", err)
+
+			return exitCheckFailed
+		}
 	}
 
 	for _, rejected := range loaded.Rejected {

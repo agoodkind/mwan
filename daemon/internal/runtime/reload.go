@@ -58,6 +58,15 @@ func newDocumentReloader(
 		}
 
 		loaded := store.Current()
+		if loaded != nil && loaded.OVS != nil {
+			if err := ovs.ValidateConfig(ctx, *loaded.OVS); err != nil {
+				store.Restore(previous)
+				logger.WarnContext(ctx, "OpenFlow rule validation failed on reload", "err", err)
+
+				return fmt.Errorf("validate OpenFlow rules: %w", err)
+			}
+		}
+
 		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role)
 		if err != nil {
 			store.Restore(previous)
@@ -242,7 +251,25 @@ func parseNetworkConfig(
 		return nil, fmt.Errorf("load network configuration: %w", err)
 	}
 
-	for _, rejected := range loaded.Current().Rejected {
+	current := loaded.Current()
+	if current != nil && current.OVS != nil {
+		if err := ovs.ValidateConfig(ctx, *current.OVS); err != nil {
+			log.ErrorContext(
+				ctx,
+				"daemon: OpenFlow rule validation failed",
+				"path",
+				flags.NetworkPath,
+				"role",
+				role,
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("validate OpenFlow rules: %w", err)
+		}
+	}
+
+	for _, rejected := range current.Rejected {
 		log.ErrorContext(
 			ctx,
 			"daemon: provider entry rejected; steering the remaining providers",

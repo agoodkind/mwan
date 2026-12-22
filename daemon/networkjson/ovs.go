@@ -346,16 +346,22 @@ func prepareOVSRules(loaded *Config) error {
 		connectionsByID[connection.ID.String()] = connection
 	}
 
-	if err := prepareOVSFlows(loaded, connectionsByID, settings.Flows); err != nil {
+	ports := make(map[string]bool, len(loaded.OVS.Ports))
+	for _, port := range loaded.OVS.Ports {
+		ports[port.Name] = true
+	}
+
+	if err := prepareOVSFlows(loaded, connectionsByID, ports, settings.Flows); err != nil {
 		return err
 	}
 
-	return prepareOVSGroups(loaded, connectionsByID, settings.Groups)
+	return prepareOVSGroups(loaded, connectionsByID, ports, settings.Groups)
 }
 
 func prepareOVSFlows(
 	loaded *Config,
 	connectionsByID map[string]interfaceintent.Connection,
+	ports map[string]bool,
 	flows []ovsconfig.Flow,
 ) error {
 	for _, flow := range flows {
@@ -377,26 +383,40 @@ func prepareOVSFlows(
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
+		if flow.Match != nil {
+			if err := validateOVSPortName(ports, flow.Match.InPort); err != nil {
+				return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+			}
+		}
+
 		if err := validateOVSActions(loaded, connectionsByID, flow.Actions, false); err != nil {
 			slog.Error("Invalid OpenFlow flow action", "flow", flow.Name, "err", err)
 
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
+
+		if err := validateOVSActionPorts(ports, flow.Actions); err != nil {
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
+
+		if err := validateOVSMatchPrerequisites(flow.Match); err != nil {
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
+
+		if err := validateOVSFlowActionPrerequisites(flow.Match, flow.Actions); err != nil {
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
 	}
 
-	return nil
+	return validateOVSFlowDuplicates(flows)
 }
 
 func prepareOVSGroups(
 	loaded *Config,
 	connectionsByID map[string]interfaceintent.Connection,
+	ports map[string]bool,
 	groups []ovsconfig.Group,
 ) error {
-	ports := make(map[string]bool, len(loaded.OVS.Ports))
-	for _, port := range loaded.OVS.Ports {
-		ports[port.Name] = true
-	}
-
 	groupIDs := make(map[uint32]bool, len(groups))
 	for _, group := range groups {
 		groupIDs[group.ID] = true
@@ -428,6 +448,10 @@ func prepareOVSGroups(
 				bucket.Actions,
 				false,
 			); err != nil {
+				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
+			}
+
+			if err := validateOVSActionPorts(ports, bucket.Actions); err != nil {
 				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
 			}
 		}

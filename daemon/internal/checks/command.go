@@ -178,7 +178,9 @@ func newCheckNetworkCommand() *cobra.Command {
 	command.Long = "Validate the WANCONFIG JSON file at network_json against the YANG models " +
 		"in schema_dir."
 	command.RunE = func(current *cobra.Command, arguments []string) error {
-		return Result(runCheckNetwork(arguments[0], arguments[1], current.OutOrStdout()))
+		return Result(
+			runCheckNetwork(current.Context(), arguments[0], arguments[1], current.OutOrStdout()),
+		)
 	}
 
 	return command

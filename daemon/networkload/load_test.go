@@ -546,6 +546,8 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
       },`,
 	)
 
+	base = replaceOnce(t, base, `"priority": 100,`, `"priority": 100, "match": {"protocol": "ip"},`)
+
 	for _, test := range []struct {
 		name          string
 		groupType     string
@@ -796,35 +798,46 @@ func TestOVSAcceptsStructuredLeaseOperands(t *testing.T) {
 	)
 
 	for _, test := range []struct {
-		name   string
-		target string
-		action string
+		name     string
+		protocol string
+		target   string
+		action   string
 	}{
 		{
-			name:   "NAT port range with DHCPv4 in flow action",
-			target: referringFlow,
-			action: `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
+			name:     "NAT port range with DHCPv4 in flow action",
+			protocol: "ip",
+			target:   referringFlow,
+			action:   `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
 		},
 		{
-			name:   "NAT port range with DHCPv4 in bucket action",
-			target: fixedBucket,
-			action: `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
+			name:     "NAT port range with DHCPv4 in bucket action",
+			protocol: "ip",
+			target:   fixedBucket,
+			action:   `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
 		},
 		{
-			name:   "DHCPv6-PD in flow set-field action",
-			target: referringFlow,
-			action: `{"id": 1, "set-field": {"ipv6-src": "${dhcpv6-pd:uplink-a}"}}`,
+			name:     "DHCPv6-PD in flow set-field action",
+			protocol: "ipv6",
+			target:   referringFlow,
+			action:   `{"id": 1, "set-field": {"ipv6-src": "${dhcpv6-pd:uplink-a}"}}`,
 		},
 		{
-			name:   "DHCPv4 in bucket set-field action",
-			target: fixedBucket,
-			action: `{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`,
+			name:     "DHCPv4 in bucket set-field action",
+			protocol: "ip",
+			target:   fixedBucket,
+			action:   `{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`,
 		},
 	} {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				document := replaceOnce(t, withDHCP, test.target, test.action)
+				document := replaceOnce(
+					t,
+					withDHCP,
+					`"priority": 100,`,
+					`"priority": 100, "match": {"protocol": "`+test.protocol+`"},`,
+				)
+				document = replaceOnce(t, document, test.target, test.action)
 				if _, err := networkload.LoadOVS(writeDocument(t, document), schema); err != nil {
 					t.Errorf("LoadOVS rejected %s: %v", test.name, err)
 				}
