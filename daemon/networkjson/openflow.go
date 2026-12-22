@@ -10,14 +10,29 @@ package networkjson
 //	Output: nil error after validating bounds and placeholder references
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
+)
+
+const (
+	decimalBase            = 10
+	ethTypeIPv4Code uint16 = 0x0800
+	ethTypeARPCode  uint16 = 0x0806
+	ethTypeIPv6Code uint16 = 0x86dd
+	ipProtoICMP     uint8  = 1
+	ipProtoTCP      uint8  = 6
+	ipProtoUDP      uint8  = 17
+	ipProtoICMPv6   uint8  = 58
+	ipProtoSCTP     uint8  = 132
 )
 
 var (
@@ -26,16 +41,21 @@ var (
 	errInvalidPushVLAN    = errors.New(
 		"push-vlan requires vlan-id 1..4094 and ethertype 0x8100 or 0x88a8",
 	)
-	errInvalidResubmit = errors.New("resubmit requires in-port or table")
-	errInvalidCTAction = errors.New("invalid ct action")
-	errInvalidCTState  = errors.New("ct-state requires at least one state flag")
-	errInvalidRegister = errors.New("register index must be 0..15")
-	errInvalidBit      = errors.New("check-pkt-larger register bit must be 0..31")
-	errInvalidVLANID   = errors.New("match vlan-id must be 1..4094")
-	errInvalidClone    = errors.New("clone action requires at least one nested action")
-	errInvalidLearn    = errors.New("learn action requires a valid table and typed entries")
-	errInvalidGroupID  = errors.New("group action requires a logical group ID in 1..65535")
-	errInvalidTableID  = errors.New("table number must be in 0..254")
+	errInvalidResubmit     = errors.New("resubmit requires in-port or table")
+	errInvalidCTAction     = errors.New("invalid ct action")
+	errInvalidCTState      = errors.New("ct-state requires at least one state flag")
+	errInvalidRegister     = errors.New("register index must be 0..15")
+	errInvalidBit          = errors.New("check-pkt-larger register bit must be 0..31")
+	errInvalidVLANID       = errors.New("match vlan-id must be 1..4094")
+	errInvalidClone        = errors.New("clone action requires at least one nested action")
+	errInvalidLearn        = errors.New("learn action requires a valid table and typed entries")
+	errInvalidGroupID      = errors.New("group action requires a logical group ID in 1..65535")
+	errInvalidTableID      = errors.New("table number must be in 0..254")
+	errUnknownRulePort     = errors.New("OpenFlow rule references unknown OVS port")
+	errMissingPrerequisite = errors.New("OpenFlow field is missing its required protocol match")
+	errDuplicateOVSFlow    = errors.New(
+		"OpenFlow rules have identical tables, priorities, and matches",
+	)
 )
 
 func validateOVSMatch(
@@ -430,4 +450,294 @@ func actionUsesRuntimePlaceholder(action ovsconfig.Action) bool {
 	}
 
 	return false
+}
+
+func isReservedOpenFlowPort(name string) bool {
+	return slices.Contains(
+		[]string{"LOCAL", "IN_PORT", "NORMAL", "ALL", "FLOOD", "CONTROLLER", "TABLE"},
+		name,
+	)
+}
+
+func validateOVSPortName(ports map[string]bool, name string) error {
+	if name == "" || ports[name] || isReservedOpenFlowPort(name) {
+		return nil
+	}
+
+	err := fmt.Errorf("%w %q", errUnknownRulePort, name)
+	slog.Error("OpenFlow rule references unknown port", "port", name, "err", err)
+
+	return err
+}
+
+func validateOVSActionPorts(ports map[string]bool, actions []ovsconfig.Action) error {
+	for _, action := range actions {
+		if err := validateOVSPortName(ports, action.Output); err != nil {
+			return err
+		}
+
+		if action.Resubmit != nil {
+			if err := validateOVSPortName(ports, action.Resubmit.InPort); err != nil {
+				return err
+			}
+		}
+
+		if action.Clone != nil {
+			if err := validateOVSActionPorts(ports, action.Clone.Actions); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func validateOVSMatchPrerequisites(match *ovsconfig.Match) error {
+	if match == nil {
+		return nil
+	}
+
+	isIPv4 := matchIsIPv4(match)
+	isIPv6 := matchIsIPv6(match)
+
+	if (match.IPv4Src != "" || match.IPv4Dst != "") && !isIPv4 {
+		return missingPrereqError("ipv4 address match requires IPv4 protocol")
+	}
+
+	if (match.IPv6Src != "" || match.IPv6Dst != "") && !isIPv6 {
+		return missingPrereqError("ipv6 address match requires IPv6 protocol")
+	}
+
+	if (match.IPProto != nil || match.IPDSCP != nil) && !isIPv4 && !isIPv6 {
+		return missingPrereqError("ip-proto and ip-dscp require IPv4 or IPv6 protocol")
+	}
+
+	if (match.TPSrc != nil || match.TPDst != nil) && !matchIsTransport(match) {
+		return missingPrereqError("tp-src and tp-dst require TCP, UDP, or SCTP protocol")
+	}
+
+	if (match.ICMPType != nil || match.ICMPCode != nil) && !matchIsICMPv4(match) {
+		return missingPrereqError("icmp-type and icmp-code require icmp protocol")
+	}
+
+	if (match.ICMPv6Type != nil || match.ICMPv6Code != nil) && !matchIsICMPv6(match) {
+		return missingPrereqError("icmpv6-type and icmpv6-code require icmp6 protocol")
+	}
+
+	if (match.ARPOp != nil || match.ARPSPA != "" || match.ARPTPA != "") && !matchIsARP(match) {
+		return missingPrereqError("arp fields require arp protocol")
+	}
+
+	return nil
+}
+
+func validateOVSFlowActionPrerequisites(match *ovsconfig.Match, actions []ovsconfig.Action) error {
+	for _, action := range actions {
+		if action.SetField != nil {
+			if (action.SetField.IPv4Src != "" || action.SetField.IPv4Dst != "") &&
+				!matchIsIPv4(match) {
+				return missingPrereqError("set-field ipv4 target requires IPv4 match")
+			}
+
+			if (action.SetField.IPv6Src != "" || action.SetField.IPv6Dst != "") &&
+				!matchIsIPv6(match) {
+				return missingPrereqError("set-field ipv6 target requires IPv6 match")
+			}
+		}
+
+		if action.Clone != nil {
+			if err := validateOVSFlowActionPrerequisites(match, action.Clone.Actions); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func missingPrereqError(detail string) error {
+	err := fmt.Errorf("%w: %s", errMissingPrerequisite, detail)
+	slog.Error("OpenFlow rule missing protocol prerequisite", "detail", detail, "err", err)
+
+	return err
+}
+
+func matchIsIPv4(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	switch match.Protocol {
+	case ovsconfig.ProtocolIP, ovsconfig.ProtocolICMP, ovsconfig.ProtocolTCP, ovsconfig.ProtocolUDP:
+		return true
+	case ovsconfig.ProtocolARP,
+		ovsconfig.ProtocolIPv6,
+		ovsconfig.ProtocolICMP6,
+		ovsconfig.ProtocolTCP6,
+		ovsconfig.ProtocolUDP6:
+		return false
+	}
+
+	return match.EthType != nil && *match.EthType == ethTypeIPv4Code
+}
+
+func matchIsIPv6(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	switch match.Protocol {
+	case ovsconfig.ProtocolIPv6,
+		ovsconfig.ProtocolICMP6,
+		ovsconfig.ProtocolTCP6,
+		ovsconfig.ProtocolUDP6:
+		return true
+	case ovsconfig.ProtocolARP,
+		ovsconfig.ProtocolIP,
+		ovsconfig.ProtocolICMP,
+		ovsconfig.ProtocolTCP,
+		ovsconfig.ProtocolUDP:
+		return false
+	}
+
+	return match.EthType != nil && *match.EthType == ethTypeIPv6Code
+}
+
+func matchIsARP(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	if match.Protocol == ovsconfig.ProtocolARP {
+		return true
+	}
+
+	return match.EthType != nil && *match.EthType == ethTypeARPCode
+}
+
+func matchIsTransport(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	switch match.Protocol {
+	case ovsconfig.ProtocolTCP,
+		ovsconfig.ProtocolTCP6,
+		ovsconfig.ProtocolUDP,
+		ovsconfig.ProtocolUDP6:
+		return true
+	case ovsconfig.ProtocolARP,
+		ovsconfig.ProtocolIP,
+		ovsconfig.ProtocolIPv6,
+		ovsconfig.ProtocolICMP,
+		ovsconfig.ProtocolICMP6:
+	}
+
+	if (matchIsIPv4(match) || matchIsIPv6(match)) && match.IPProto != nil {
+		proto := *match.IPProto
+
+		return proto == ipProtoTCP || proto == ipProtoUDP || proto == ipProtoSCTP
+	}
+
+	return false
+}
+
+func matchIsICMPv4(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	if match.Protocol == ovsconfig.ProtocolICMP {
+		return true
+	}
+
+	return matchIsIPv4(match) && match.IPProto != nil && *match.IPProto == ipProtoICMP
+}
+
+func matchIsICMPv6(match *ovsconfig.Match) bool {
+	if match == nil {
+		return false
+	}
+
+	if match.Protocol == ovsconfig.ProtocolICMP6 {
+		return true
+	}
+
+	return matchIsIPv6(match) && match.IPProto != nil && *match.IPProto == ipProtoICMPv6
+}
+
+func validateOVSFlowDuplicates(flows []ovsconfig.Flow) error {
+	seen := make(map[string][]ovsconfig.Flow, len(flows))
+
+	for _, flow := range flows {
+		if flow.Match.IsEmpty() && len(flow.Actions) == 0 {
+			continue
+		}
+
+		key, err := canonicalOVSFlowKey(flow)
+		if err != nil {
+			return err
+		}
+
+		for _, existing := range seen[key] {
+			if mutuallyExclusiveOVSConditions(existing.Condition, flow.Condition) {
+				continue
+			}
+
+			dupErr := fmt.Errorf("%w: %q and %q", errDuplicateOVSFlow, existing.Name, flow.Name)
+			slog.Error(
+				"Duplicate OpenFlow rule",
+				"first",
+				existing.Name,
+				"second",
+				flow.Name,
+				"err",
+				dupErr,
+			)
+
+			return dupErr
+		}
+
+		seen[key] = append(seen[key], flow)
+	}
+
+	return nil
+}
+
+func canonicalOVSFlowKey(flow ovsconfig.Flow) (string, error) {
+	var matchJSON []byte
+
+	if !flow.Match.IsEmpty() {
+		copied := flow.Match.Copy()
+		slices.SortFunc(
+			copied.Registers,
+			func(left ovsconfig.RegisterMatch, right ovsconfig.RegisterMatch) int {
+				return cmp.Compare(left.Index, right.Index)
+			},
+		)
+
+		encoded, err := json.Marshal(copied)
+		if err != nil {
+			slog.Error("Marshal OpenFlow match for duplicate check", "flow", flow.Name, "err", err)
+
+			return "", fmt.Errorf("encode OpenFlow flow %q match: %w", flow.Name, err)
+		}
+
+		matchJSON = encoded
+	}
+
+	return strconv.FormatUint(uint64(flow.Table), decimalBase) + ":" +
+		strconv.FormatUint(uint64(flow.Priority), decimalBase) + ":" + string(matchJSON), nil
+}
+
+func mutuallyExclusiveOVSConditions(left *ovsconfig.Condition, right *ovsconfig.Condition) bool {
+	if left == nil || right == nil {
+		return false
+	}
+
+	if left.HealthyConnection != "" && left.HealthyConnection == right.UnhealthyConnection {
+		return true
+	}
+
+	return left.UnhealthyConnection != "" && left.UnhealthyConnection == right.HealthyConnection
 }

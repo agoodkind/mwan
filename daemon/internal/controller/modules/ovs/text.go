@@ -28,6 +28,14 @@ var (
 )
 
 func validateExpressions(ctx context.Context, config ovsconfig.Config) error {
+	return validateCompiledRules(ctx, config, false)
+}
+
+func validateCompiledRules(
+	ctx context.Context,
+	config ovsconfig.Config,
+	checkDuplicates bool,
+) error {
 	if config.OpenFlow == nil {
 		return nil
 	}
@@ -38,15 +46,33 @@ func validateExpressions(ctx context.Context, config ovsconfig.Config) error {
 		numbers[port.Name] = uint32(index + 1)
 	}
 
+	seen := make(map[flowIdentity][]ovsconfig.Flow, len(config.OpenFlow.Flows))
+
 	for _, flow := range config.OpenFlow.Flows {
 		if flow.Match.IsEmpty() && len(flow.Actions) == 0 {
 			continue
 		}
 
-		if _, err := marshalFlow(ctx, flow, numbers); err != nil {
+		compiled, err := marshalFlow(ctx, flow, numbers)
+		if err != nil {
 			slog.ErrorContext(ctx, "Invalid OpenFlow rule", "rule", flow.Name, "err", err)
 
 			return fmt.Errorf("compile OpenFlow rule %q: %w", flow.Name, err)
+		}
+
+		if !checkDuplicates {
+			continue
+		}
+
+		key, err := ruleKey(0, compiled.TableId, compiled.Priority, compiled.Match, nil)
+		if err != nil {
+			slog.ErrorContext(ctx, "Encode OpenFlow rule identity", "rule", flow.Name, "err", err)
+
+			return fmt.Errorf("encode match for OpenFlow rule %q: %w", flow.Name, err)
+		}
+
+		if err := checkFlowDuplicate(ctx, seen, flow, key.identity); err != nil {
+			return err
 		}
 	}
 
