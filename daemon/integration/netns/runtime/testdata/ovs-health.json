@@ -59,204 +59,121 @@
         "group": [{
           "id": 7, "type": "select",
           "bucket": [
-            {"id": 1, "weight": 200, "action": [{"id": 1, "name": "output", "argument": "hc-a"}], "condition": {"healthy-connection": "wan-a"}},
-            {"id": 2, "weight": 100, "action": [{"id": 1, "name": "output", "argument": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
+            {"id": 1, "weight": 200, "action": [{"id": 1, "output": "hc-a"}], "condition": {"healthy-connection": "wan-a"}},
+            {"id": 2, "weight": 100, "action": [{"id": 1, "output": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
           ]
         }, {
           "id": 8, "type": "select",
           "bucket": [
-            {"id": 3, "action": [{"id": 1, "name": "output", "argument": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
+            {"id": 3, "action": [{"id": 1, "output": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
           ]
         }, {
           "id": 9, "type": "select",
           "bucket": [
             {"id": 4, "condition": {"healthy-connection": "wan-a"},
-             "action": [{"id": 1, "name": "output", "argument": "hc-a"}]},
+             "action": [{"id": 1, "output": "hc-a"}]},
             {"id": 5, "condition": {"unhealthy-connection": "wan-a"},
-             "action": [{"id": 1, "name": "resubmit", "argument": ",13"}]}
+             "action": [{"id": 1, "resubmit": {"table": 13}}]}
           ]
         }],
         "flow": [
           {"name": "track-lan-ipv4-request", "priority": 200,
-           "match": [
-             {"field": "udp"},
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "tp_dst", "value": "8054"}
-           ],
-           "action": [{"id": 1, "name": "ct", "argument": "zone=148,table=12"}]},
+           "match": {"protocol": "udp", "in-port": "hc-in", "tp-dst": 8054},
+           "action": [{"id": 1, "ct": {"zone": 148, "table": 12}}]},
           {"name": "track-lan-ipv6-request", "priority": 200,
-           "match": [
-             {"field": "udp6"},
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "tp_dst", "value": "8054"}
-           ],
-           "action": [{"id": 1, "name": "ct", "argument": "zone=148,table=12"}]},
+           "match": {"protocol": "udp6", "in-port": "hc-in", "tp-dst": 8054},
+           "action": [{"id": 1, "ct": {"zone": 148, "table": 12}}]},
           {"name": "track-ipv4-reply-from-wan-b", "priority": 200,
-           "match": [
-             {"field": "udp"},
-             {"field": "in_port", "value": "hc-b"},
-             {"field": "tp_src", "value": "8054"}
-           ],
-           "action": [{"id": 1, "name": "ct", "argument": "zone=148,table=12"}]},
+           "match": {"protocol": "udp", "in-port": "hc-b", "tp-src": 8054},
+           "action": [{"id": 1, "ct": {"zone": 148, "table": 12}}]},
           {"name": "track-ipv6-reply-from-wan-b", "priority": 200,
-           "match": [
-             {"field": "udp6"},
-             {"field": "in_port", "value": "hc-b"},
-             {"field": "tp_src", "value": "8054"}
-           ],
-           "action": [{"id": 1, "name": "ct", "argument": "zone=148,table=12"}]},
+           "match": {"protocol": "udp6", "in-port": "hc-b", "tp-src": 8054},
+           "action": [{"id": 1, "ct": {"zone": 148, "table": 12}}]},
           {"name": "select-wan-for-new-lan-request", "table": 12, "priority": 10,
-           "match": [
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "ct_state", "value": "+trk+new"}
-           ],
-           "action": [{"id": 1, "name": "group", "argument": "9"}]},
+           "match": {"in-port": "hc-in", "ct-state": {"trk": true, "new": true}},
+           "action": [{"id": 1, "group": 9}]},
           {"name": "remember-wan-b-for-lan-ipv4-request", "table": 13, "priority": 100,
-           "match": [{"field": "udp"}],
+           "match": {"protocol": "udp"},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=148,exec(set_field:2->ct_mark)"},
-             {"id": 2, "name": "group", "argument": "8"}
+             {"id": 1, "ct": {"commit": true, "zone": 148, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
+             {"id": 2, "group": 8}
            ]},
           {"name": "remember-wan-b-for-lan-ipv6-request", "table": 13, "priority": 100,
-           "match": [{"field": "udp6"}],
+           "match": {"protocol": "udp6"},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=148,exec(set_field:2->ct_mark)"},
-             {"id": 2, "name": "group", "argument": "8"}
+             {"id": 1, "ct": {"commit": true, "zone": 148, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
+             {"id": 2, "group": 8}
            ]},
           {"name": "send-lan-request-through-remembered-wan-b", "table": 12, "priority": 100,
-           "match": [
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "ct_state", "value": "+trk+est-rpl"},
-             {"field": "ct_mark", "value": "2"}
-           ],
-           "action": [{"id": 1, "name": "output", "argument": "hc-b"}]},
+           "match": {"in-port": "hc-in", "ct-state": {"trk": true, "est": true, "rpl": false}, "ct-mark": 2},
+           "action": [{"id": 1, "output": "hc-b"}]},
           {"name": "deliver-reply-from-remembered-wan-b-to-lan", "table": 12, "priority": 100,
-           "match": [
-             {"field": "in_port", "value": "hc-b"},
-             {"field": "ct_state", "value": "+trk+est+rpl"},
-             {"field": "ct_mark", "value": "2"}
-           ],
-           "action": [{"id": 1, "name": "output", "argument": "hc-in"}]},
+           "match": {"in-port": "hc-b", "ct-state": {"trk": true, "est": true, "rpl": true}, "ct-mark": 2},
+           "action": [{"id": 1, "output": "hc-in"}]},
           {"name": "remember-incoming-ipv4-a", "table": 10, "priority": 300,
            "condition": {"unhealthy-connection": "wan-b"},
-           "match": [
-             {"field": "udp"},
-             {"field": "in_port", "value": "hc-a"},
-             {"field": "ct_state", "value": "+trk+new"}
-           ],
+           "match": {"protocol": "udp", "in-port": "hc-a", "ct-state": {"trk": true, "new": true}},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=147,exec(set_field:1->ct_mark)"},
-             {"id": 2, "name": "output", "argument": "hc-in"}
+             {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 1}}}]}},
+             {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv4-b", "table": 10, "priority": 300,
            "condition": {"unhealthy-connection": "wan-a"},
-           "match": [
-             {"field": "udp"},
-             {"field": "in_port", "value": "hc-b"},
-             {"field": "ct_state", "value": "+trk+new"}
-           ],
+           "match": {"protocol": "udp", "in-port": "hc-b", "ct-state": {"trk": true, "new": true}},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=147,exec(set_field:2->ct_mark)"},
-             {"id": 2, "name": "output", "argument": "hc-in"}
+             {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
+             {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv6-a", "table": 10, "priority": 300,
            "condition": {"unhealthy-connection": "wan-b"},
-           "match": [
-             {"field": "udp6"},
-             {"field": "in_port", "value": "hc-a"},
-             {"field": "ct_state", "value": "+trk+new"}
-           ],
+           "match": {"protocol": "udp6", "in-port": "hc-a", "ct-state": {"trk": true, "new": true}},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=147,exec(set_field:1->ct_mark)"},
-             {"id": 2, "name": "output", "argument": "hc-in"}
+             {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 1}}}]}},
+             {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv6-b", "table": 10, "priority": 300,
            "condition": {"unhealthy-connection": "wan-a"},
-           "match": [
-             {"field": "udp6"},
-             {"field": "in_port", "value": "hc-b"},
-             {"field": "ct_state", "value": "+trk+new"}
-           ],
+           "match": {"protocol": "udp6", "in-port": "hc-b", "ct-state": {"trk": true, "new": true}},
            "action": [
-             {"id": 1, "name": "ct", "argument": "commit,zone=147,exec(set_field:2->ct_mark)"},
-             {"id": 2, "name": "output", "argument": "hc-in"}
+             {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
+             {"id": 2, "output": "hc-in"}
            ]},
           {"name": "look-up-incoming-ipv4", "priority": 200,
-           "match": [
-             {"field": "udp"},
-             {"field": "tp_dst", "value": "8053"}
-           ],
-           "action": [
-             {"id": 1, "name": "ct", "argument": "zone=147,table=10"}
-           ]},
+           "match": {"protocol": "udp", "tp-dst": 8053},
+           "action": [{"id": 1, "ct": {"zone": 147, "table": 10}}]},
           {"name": "look-up-ipv4-reply", "priority": 200,
-           "match": [
-             {"field": "udp"},
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "tp_src", "value": "8053"}
-           ],
-           "action": [
-             {"id": 1, "name": "ct", "argument": "zone=147,table=11"}
-           ]},
+           "match": {"protocol": "udp", "in-port": "hc-in", "tp-src": 8053},
+           "action": [{"id": 1, "ct": {"zone": 147, "table": 11}}]},
           {"name": "unmarked-ipv4-reply", "table": 11, "priority": 10,
-           "match": [
-             {"field": "udp"}
-           ],
-           "action": [
-             {"id": 1, "name": "output", "argument": "hc-a"}
-           ]},
+           "match": {"protocol": "udp"},
+           "action": [{"id": 1, "output": "hc-a"}]},
           {"name": "look-up-incoming-ipv6", "priority": 200,
-           "match": [
-             {"field": "udp6"},
-             {"field": "tp_dst", "value": "8053"}
-           ],
-           "action": [
-             {"id": 1, "name": "ct", "argument": "zone=147,table=10"}
-           ]},
+           "match": {"protocol": "udp6", "tp-dst": 8053},
+           "action": [{"id": 1, "ct": {"zone": 147, "table": 10}}]},
           {"name": "look-up-ipv6-reply", "priority": 200,
-           "match": [
-             {"field": "udp6"},
-             {"field": "in_port", "value": "hc-in"},
-             {"field": "tp_src", "value": "8053"}
-           ],
-           "action": [
-             {"id": 1, "name": "ct", "argument": "zone=147,table=11"}
-           ]},
+           "match": {"protocol": "udp6", "in-port": "hc-in", "tp-src": 8053},
+           "action": [{"id": 1, "ct": {"zone": 147, "table": 11}}]},
           {"name": "unmarked-ipv6-reply", "table": 11, "priority": 10,
-           "match": [
-             {"field": "udp6"}
-           ],
-           "action": [
-             {"id": 1, "name": "output", "argument": "hc-b"}
-           ]},
+           "match": {"protocol": "udp6"},
+           "action": [{"id": 1, "output": "hc-b"}]},
           {"name": "reply-through-remembered-wan-a", "table": 11, "priority": 100,
-           "match": [
-             {"field": "ct_state", "value": "+trk+est+rpl"},
-             {"field": "ct_mark", "value": "1"}
-           ],
-           "action": [
-             {"id": 1, "name": "output", "argument": "hc-a"}
-           ]},
+           "match": {"ct-state": {"trk": true, "est": true, "rpl": true}, "ct-mark": 1},
+           "action": [{"id": 1, "output": "hc-a"}]},
           {"name": "reply-through-remembered-wan-b", "table": 11, "priority": 100,
-           "match": [
-             {"field": "ct_state", "value": "+trk+est+rpl"},
-             {"field": "ct_mark", "value": "2"}
-           ],
-           "action": [
-             {"id": 1, "name": "output", "argument": "hc-b"}
-           ]},
+           "match": {"ct-state": {"trk": true, "est": true, "rpl": true}, "ct-mark": 2},
+           "action": [{"id": 1, "output": "hc-b"}]},
           {"name": "deliver-incoming-to-lan", "table": 10, "priority": 10,
-           "action": [{"id": 1, "name": "output", "argument": "hc-in"}]},
+           "action": [{"id": 1, "output": "hc-in"}]},
           {"name": "ipv4", "priority": 100,
-           "match": [{"field": "in_port", "value": "hc-in"}, {"field": "ip"}],
-           "action": [{"id": 1, "name": "group", "argument": "7"}]},
+           "match": {"in-port": "hc-in", "protocol": "ip"},
+           "action": [{"id": 1, "group": 7}]},
           {"name": "ipv6", "priority": 100,
-           "match": [{"field": "in_port", "value": "hc-in"}, {"field": "ipv6"}],
-           "action": [{"id": 1, "name": "group", "argument": "7"}],
+           "match": {"in-port": "hc-in", "protocol": "ipv6"},
+           "action": [{"id": 1, "group": 7}],
            "condition": {"healthy-connection": "wan-a"}},
           {"name": "ipv6-outage", "priority": 90,
-           "match": [{"field": "in_port", "value": "hc-in"}, {"field": "ipv6"}],
-           "action": [{"id": 1, "name": "group", "argument": "8"}],
+           "match": {"in-port": "hc-in", "protocol": "ipv6"},
+           "action": [{"id": 1, "group": 8}],
            "condition": {"unhealthy-connection": "wan-a"}}
         ]
       }

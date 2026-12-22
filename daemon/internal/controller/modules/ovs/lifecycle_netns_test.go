@@ -149,15 +149,16 @@ func TestReconcileLeaseOperands(t *testing.T) {
 						{
 							Name:     "delegation",
 							Priority: 100,
-							Match: []ovsconfig.Match{
-								{Field: "ipv6"},
-								{Field: "ipv6_dst", Value: "${dhcpv6-pd:uplink}"},
+							Match: &ovsconfig.Match{
+								Protocol: ovsconfig.ProtocolIPv6,
+								IPv6Dst:  "${dhcpv6-pd:uplink}",
 							},
 							Actions: []ovsconfig.Action{
 								{
-									ID:       1,
-									Name:     "set_field",
-									Argument: "${dhcpv6-pd:uplink}->ipv6_src",
+									ID: 1,
+									SetField: &ovsconfig.SetField{
+										IPv6Src: "${dhcpv6-pd:uplink}",
+									},
 								},
 							},
 						},
@@ -172,14 +173,20 @@ func TestReconcileLeaseOperands(t *testing.T) {
 									ID: 1,
 									Actions: []ovsconfig.Action{
 										{
-											ID:       1,
-											Name:     "set_field",
-											Argument: "${dhcpv4:uplink}->ip_src",
+											ID: 1,
+											SetField: &ovsconfig.SetField{
+												IPv4Src: "${dhcpv4:uplink}",
+											},
 										},
-										{ID: 2, Name: "output", Argument: "LOCAL"},
+										{ID: 2, Output: "LOCAL"},
 									},
 								},
-								{ID: 2, Actions: []ovsconfig.Action{{Name: "drop"}}},
+								{
+									ID: 2,
+									Actions: []ovsconfig.Action{
+										{ID: 1, Drop: &ovsconfig.Presence{}},
+									},
+								},
 							},
 						},
 					},
@@ -343,25 +350,25 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 			Name:      "primary-wan",
 			Priority:  200,
 			Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
-			Match: []ovsconfig.Match{
-				{Field: "in_port", Value: "lan"},
-				{Field: "ip", Value: ""},
+			Match: &ovsconfig.Match{
+				InPort:   "lan",
+				Protocol: ovsconfig.ProtocolIP,
 			},
 			Actions: []ovsconfig.Action{
-				{ID: 1, Name: "set_field", Argument: "${dhcpv4:wan-a}->ip_src"},
-				{ID: 2, Name: "output", Argument: "wan-a"},
+				{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "${dhcpv4:wan-a}"}},
+				{ID: 2, Output: "wan-a"},
 			},
 		},
 		{
 			Name:      "backup-wan",
 			Priority:  100,
 			Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
-			Match: []ovsconfig.Match{
-				{Field: "in_port", Value: "lan"},
-				{Field: "ip", Value: ""},
+			Match: &ovsconfig.Match{
+				InPort:   "lan",
+				Protocol: ovsconfig.ProtocolIP,
 			},
 			Actions: []ovsconfig.Action{
-				{ID: 1, Name: "output", Argument: "wan-b"},
+				{ID: 1, Output: "wan-b"},
 			},
 		},
 	}
@@ -521,8 +528,8 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 		ovsconfig.Flow{
 			Name:     "missing-group",
 			Priority: 50,
-			Match:    []ovsconfig.Match{{Field: "in_port", Value: "lan"}},
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "group", Argument: "999"}},
+			Match:    &ovsconfig.Match{InPort: "lan"},
+			Actions:  []ovsconfig.Action{{ID: 1, Group: new(uint32(999))}},
 		},
 	)
 	currentMu.Lock()
@@ -575,8 +582,8 @@ func testRealOVSFastSwitchRestartReinstallsRules(t *testing.T, sw *ovstest.Switc
 		{
 			Name:     "fast-forward",
 			Priority: 155,
-			Match:    []ovsconfig.Match{{Field: "in_port", Value: "lan"}},
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "wan-a"}},
+			Match:    &ovsconfig.Match{InPort: "lan"},
+			Actions:  []ovsconfig.Action{{ID: 1, Output: "wan-a"}},
 		},
 	}
 
@@ -742,7 +749,7 @@ func testRequestedPortNumbers(t *testing.T, sw *ovstest.Switch) {
 		{
 			Name:     "by-name",
 			Priority: 100,
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "other"}},
+			Actions:  []ovsconfig.Action{{ID: 1, Output: "other"}},
 		},
 	}
 	if err := Setup(ctx, other, nil); err != nil {

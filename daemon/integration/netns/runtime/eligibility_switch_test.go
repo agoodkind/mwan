@@ -143,8 +143,8 @@ func TestOVSHealthConditions(t *testing.T) {
 				`"flow": [`,
 				`"flow": [
           {"name":"restart-witness","priority":321,
-           "match":[{"field":"eth_type","value":"34997"}],
-           "action":[{"id":1,"name":"output","argument":"hc-b"}]},`,
+           "match":{"eth-type":34997},
+           "action":[{"id":1,"output":"hc-b"}]},`,
 				1,
 			)
 			writeOVSPacketDocument(t, path, config)

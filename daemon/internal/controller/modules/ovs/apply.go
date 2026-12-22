@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -130,8 +129,8 @@ func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfi
 	if cfg.Flows != nil {
 		openFlow.Flows = make([]ovsconfig.Flow, len(cfg.Flows))
 		for index, flow := range cfg.Flows {
-			flow.Match = slices.Clone(flow.Match)
-			flow.Actions = slices.Clone(flow.Actions)
+			flow.Match = flow.Match.Copy()
+			flow.Actions = ovsconfig.CloneActions(flow.Actions)
 			flow.Condition = cloneCondition(flow.Condition)
 			openFlow.Flows[index] = flow
 		}
@@ -143,7 +142,7 @@ func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfi
 			if group.Buckets != nil {
 				buckets := make([]ovsconfig.Bucket, len(group.Buckets))
 				for bucketIndex, bucket := range group.Buckets {
-					bucket.Actions = slices.Clone(bucket.Actions)
+					bucket.Actions = ovsconfig.CloneActions(bucket.Actions)
 					bucket.Condition = cloneCondition(bucket.Condition)
 					bucket.WatchGroup = cloneOptionalUint32(bucket.WatchGroup)
 					bucket.Weight = cloneOptionalUint16(bucket.Weight)
@@ -211,13 +210,7 @@ func hasLeaseValues(rules *ovsconfig.OpenFlowConfig) bool {
 	}
 
 	for _, flow := range rules.Flows {
-		for _, entry := range flow.Match {
-			if strings.Contains(entry.Value, "${") {
-				return true
-			}
-		}
-
-		if actionsUseLeases(flow.Actions) {
+		if matchUsesLeases(flow.Match) || actionsUseLeases(flow.Actions) {
 			return true
 		}
 	}
@@ -233,14 +226,32 @@ func hasLeaseValues(rules *ovsconfig.OpenFlowConfig) bool {
 	return false
 }
 
-func actionsUseLeases(actions []ovsconfig.Action) bool {
-	for _, action := range actions {
-		if strings.Contains(action.Argument, "${") {
-			return true
-		}
-	}
+func matchUsesLeases(match *ovsconfig.Match) bool {
+	found := false
+	forEachMatchString(
+		match,
+		func(value string) {
+			if strings.Contains(value, "${") {
+				found = true
+			}
+		},
+	)
 
-	return false
+	return found
+}
+
+func actionsUseLeases(actions []ovsconfig.Action) bool {
+	found := false
+	forEachActionString(
+		actions,
+		func(value string) {
+			if strings.Contains(value, "${") {
+				found = true
+			}
+		},
+	)
+
+	return found
 }
 
 func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time.Duration) {

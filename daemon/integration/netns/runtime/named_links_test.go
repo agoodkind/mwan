@@ -170,90 +170,90 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
           {
             "name": "probe-a-arp-out",
             "priority": 400,
-            "match": [{"field": "in_port", "value": "probe-a"}, {"field": "arp"}],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {"in-port": "probe-a", "protocol": "arp"},
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-arp-in",
             "priority": 400,
-            "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "arp"}],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {"in-port": "wire-ovs", "protocol": "arp"},
+            "action": [{"id": 1, "output": "probe-a"}]
           },
           {
             "name": "probe-a-nd-ns-out",
             "priority": 400,
-            "match": [
-              {"field": "in_port", "value": "probe-a"},
-              {"field": "icmp6"},
-              {"field": "icmpv6_type", "value": "135"}
-            ],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {
+              "in-port": "probe-a",
+              "protocol": "icmp6",
+              "icmpv6-type": 135
+            },
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-nd-na-out",
             "priority": 400,
-            "match": [
-              {"field": "in_port", "value": "probe-a"},
-              {"field": "icmp6"},
-              {"field": "icmpv6_type", "value": "136"}
-            ],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {
+              "in-port": "probe-a",
+              "protocol": "icmp6",
+              "icmpv6-type": 136
+            },
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-nd-ns-in",
             "priority": 400,
-            "match": [
-              {"field": "in_port", "value": "wire-ovs"},
-              {"field": "icmp6"},
-              {"field": "icmpv6_type", "value": "135"}
-            ],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {
+              "in-port": "wire-ovs",
+              "protocol": "icmp6",
+              "icmpv6-type": 135
+            },
+            "action": [{"id": 1, "output": "probe-a"}]
           },
           {
             "name": "probe-a-nd-na-in",
             "priority": 400,
-            "match": [
-              {"field": "in_port", "value": "wire-ovs"},
-              {"field": "icmp6"},
-              {"field": "icmpv6_type", "value": "136"}
-            ],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {
+              "in-port": "wire-ovs",
+              "protocol": "icmp6",
+              "icmpv6-type": 136
+            },
+            "action": [{"id": 1, "output": "probe-a"}]
           },
           {
             "name": "probe-a-icmp-out",
             "priority": 300,
-            "match": [{"field": "in_port", "value": "probe-a"}, {"field": "icmp"}],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {"in-port": "probe-a", "protocol": "icmp"},
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-icmp-in",
             "priority": 300,
-            "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "icmp"}],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {"in-port": "wire-ovs", "protocol": "icmp"},
+            "action": [{"id": 1, "output": "probe-a"}]
           },
           {
             "name": "probe-a-icmp6-out",
             "priority": 300,
-            "match": [{"field": "in_port", "value": "probe-a"}, {"field": "icmp6"}],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {"in-port": "probe-a", "protocol": "icmp6"},
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-icmp6-in",
             "priority": 300,
-            "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "icmp6"}],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {"in-port": "wire-ovs", "protocol": "icmp6"},
+            "action": [{"id": 1, "output": "probe-a"}]
           },
           {
             "name": "probe-a-ipv6-out",
             "priority": 200,
-            "match": [{"field": "in_port", "value": "probe-a"}, {"field": "ipv6"}],
-            "action": [{"id": 1, "name": "output", "argument": "wire-ovs"}]
+            "match": {"in-port": "probe-a", "protocol": "ipv6"},
+            "action": [{"id": 1, "output": "wire-ovs"}]
           },
           {
             "name": "probe-a-ipv6-in",
             "priority": 200,
-            "match": [{"field": "in_port", "value": "wire-ovs"}, {"field": "ipv6"}],
-            "action": [{"id": 1, "name": "output", "argument": "probe-a"}]
+            "match": {"in-port": "wire-ovs", "protocol": "ipv6"},
+            "action": [{"id": 1, "output": "probe-a"}]
           }
         ]
       }

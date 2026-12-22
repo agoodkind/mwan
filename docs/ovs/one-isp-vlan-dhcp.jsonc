@@ -49,11 +49,11 @@
             "name": "host-0",
             "table": 0,
             "priority": 0,                                     // lowest fallback priority
-            "match": [
-              { "field": "in_port", "value": "p1" }
-            ],
+            "match": {
+              "in-port": "p1"
+            },
             "action": [
-              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+              { "id": 1, "output": "en3f1pf1sf0" }
             ]
           },
           // Card to the downstream router.
@@ -61,11 +61,11 @@
             "name": "host-1",
             "table": 0,
             "priority": 0,
-            "match": [
-              { "field": "in_port", "value": "en3f1pf1sf0" }
-            ],
+            "match": {
+              "in-port": "en3f1pf1sf0"
+            },
             "action": [
-              { "id": 1, "name": "output", "argument": "p1" }
+              { "id": 1, "output": "p1" }
             ]
           },
           // Keep IPv6 link-local packets from the downstream router on the card.
@@ -73,13 +73,13 @@
             "name": "lan-link-local",
             "table": 0,
             "priority": 300,                                   // higher priority than forwarding rules
-            "match": [
-              { "field": "in_port", "value": "p1" },
-              { "field": "ipv6" },
-              { "field": "ipv6_dst", "value": "fe80::/10" }    // IPv6 link-local range
-            ],
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "fe80::/10"                          // IPv6 link-local range
+            },
             "action": [
-              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+              { "id": 1, "output": "en3f1pf1sf0" }
             ]
           },
           // Keep IPv6 multicast packets from the downstream router on the card.
@@ -87,13 +87,13 @@
             "name": "lan-multicast",
             "table": 0,
             "priority": 300,
-            "match": [
-              { "field": "in_port", "value": "p1" },
-              { "field": "ipv6" },
-              { "field": "ipv6_dst", "value": "ff00::/8" }     // IPv6 multicast range
-            ],
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "ff00::/8"                           // IPv6 multicast range
+            },
             "action": [
-              { "id": 1, "name": "output", "argument": "en3f1pf1sf0" }
+              { "id": 1, "output": "en3f1pf1sf0" }
             ]
           },
           // Card control packets to the ISP: DHCP, SLAAC, NDP, and health pings.
@@ -101,13 +101,12 @@
             "name": "isp-host-out",
             "table": 0,
             "priority": 100,
-            "match": [
-              { "field": "in_port", "value": "en3f0pf0sf12" }
-            ],
+            "match": {
+              "in-port": "en3f0pf0sf12"
+            },
             "action": [
-              { "id": 1, "name": "push_vlan", "argument": "0x8100" },               // 802.1Q EtherType
-              { "id": 2, "name": "set_field", "argument": "4296->vlan_vid" },       // 4096 VLAN-present bit plus VLAN 200
-              { "id": 3, "name": "output", "argument": "p0" }
+              { "id": 1, "push-vlan": { "vlan-id": 200 } },    // 802.1Q tag for VLAN 200
+              { "id": 2, "output": "p0" }
             ]
           },
           // ARP from the ISP to the card.
@@ -115,14 +114,14 @@
             "name": "isp-arp-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "arp" }
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "arp"
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
             ]
           },
           // ICMPv6 from the ISP to the card: router advertisements, neighbor discovery, and ping replies.
@@ -130,14 +129,14 @@
             "name": "isp-icmp6-in",
             "table": 0,
             "priority": 100,                                   // lower priority than prefix-return
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "icmp6" }
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "icmp6"
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
             ]
           },
           // DHCPv6 replies from the ISP to the card.
@@ -145,15 +144,15 @@
             "name": "isp-dhcpv6-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "udp6" },
-              { "field": "tp_dst", "value": "546" }            // DHCPv6 client UDP port
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "udp6",
+              "tp-dst": 546                                    // DHCPv6 client UDP port
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
             ]
           },
           // DHCPv4 replies from the ISP to the card.
@@ -161,15 +160,15 @@
             "name": "isp-dhcpv4-in",
             "table": 0,
             "priority": 300,                                   // higher priority than shared-return
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "udp" },
-              { "field": "tp_dst", "value": "68" }             // DHCPv4 client UDP port
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "udp",
+              "tp-dst": 68                                     // DHCPv4 client UDP port
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "output", "argument": "en3f0pf0sf12" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
             ]
           },
           // IPv4 from the internal network: look up conntrack state, then continue in table 21.
@@ -177,13 +176,13 @@
             "name": "shared-start",
             "table": 0,
             "priority": 200,
-            "match": [
-              { "field": "in_port", "value": "p1" },
-              { "field": "ip" },
-              { "field": "nw_src", "value": "192.0.2.0/24" }   // internal IPv4 subnet
-            ],
+            "match": {
+              "in-port": "p1",
+              "protocol": "ip",
+              "ipv4-src": "192.0.2.0/24"                       // internal IPv4 subnet
+            },
             "action": [
-              { "id": 1, "name": "ct", "argument": "zone=4,nat,table=21" } // CT zone 4 isolates IPv4 NAT state
+              { "id": 1, "ct": { "zone": 4, "table": 21, "nat": {} } } // CT zone 4 isolates IPv4 NAT state
             ]
           },
           // IPv4 from the ISP to the DHCP address: reverse NAT, then continue in table 23.
@@ -191,15 +190,15 @@
             "name": "shared-return",
             "table": 0,
             "priority": 200,
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "ip" },
-              { "field": "nw_dst", "value": "${dhcpv4:isp}" }  // live DHCPv4 address
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "ip",
+              "ipv4-dst": "${dhcpv4:isp}"                      // live DHCPv4 address
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "ct", "argument": "zone=4,nat,table=23" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "ct": { "zone": 4, "table": 23, "nat": {} } }
             ]
           },
           // IPv6 from the internal prefix to the ISP. Field "connection" adds NPTv6 translation.
@@ -208,18 +207,17 @@
             "table": 0,
             "priority": 200,
             "connection": "isp",
-            "match": [
-              { "field": "in_port", "value": "p1" },
-              { "field": "ipv6" },
-              { "field": "ipv6_src", "value": "2001:db8:100::/56" }
-            ],
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-src": "2001:db8:100::/56"
+            },
             "action": [
-              { "id": 1, "name": "dec_ttl" },                                         // decrement hop limit by one
-              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },     // MAC of enp3s0f0s12
-              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv6-next-hop-mac:isp}" }, // live IPv6 gateway MAC
-              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
-              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
-              { "id": 6, "name": "output", "argument": "p0" }
+              { "id": 1, "dec-ttl": {} },                      // decrement hop limit by one
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" }, // MAC of enp3s0f0s12
+              { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp}" }, // live IPv6 gateway MAC
+              { "id": 4, "push-vlan": { "vlan-id": 200 } },
+              { "id": 5, "output": "p0" }
             ]
           },
           // IPv6 from the ISP to the delegated /56. Field "connection" adds NPTv6 translation.
@@ -228,18 +226,18 @@
             "table": 0,
             "priority": 200,
             "connection": "isp",
-            "match": [
-              { "field": "in_port", "value": "p0" },
-              { "field": "dl_vlan", "value": "200" },
-              { "field": "ipv6" },
-              { "field": "ipv6_dst", "value": "${dhcpv6-pd:isp}" } // live delegated /56 prefix
-            ],
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 200,
+              "protocol": "ipv6",
+              "ipv6-dst": "${dhcpv6-pd:isp}"                   // live delegated /56 prefix
+            },
             "action": [
-              { "id": 1, "name": "strip_vlan" },
-              { "id": 2, "name": "dec_ttl" },
-              { "id": 3, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },     // card source MAC toward downstream router
-              { "id": 4, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },     // downstream router MAC
-              { "id": 5, "name": "output", "argument": "p1" }
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:fe" }, // card source MAC toward downstream router
+              { "id": 4, "set-eth-dst": "00:00:5e:00:53:01" }, // downstream router MAC
+              { "id": 5, "output": "p1" }
             ]
           },
 
@@ -250,20 +248,34 @@
             "name": "shared-new",
             "table": 21,
             "priority": 100,
-            "match": [
-              { "field": "ip" },
-              { "field": "ct_state", "value": "+trk+new" },    // tracked new connection
-              { "field": "ct_mark", "value": "0" }             // connection not committed yet
-            ],
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "new": true },        // tracked new connection
+              "ct-mark": 0                                     // connection not committed yet
+            },
             "action": [
               // Commit NAT in zone 4, allocate source ports 1024 through 65535, and set mark 1.
-              { "id": 1, "name": "ct", "argument": "commit,zone=4,nat(src=${dhcpv4:isp}:1024-65535),exec(set_field:1->ct_mark)" },
-              { "id": 2, "name": "dec_ttl" },
-              { "id": 3, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
-              { "id": 4, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" }, // live IPv4 gateway MAC
-              { "id": 5, "name": "push_vlan", "argument": "0x8100" },
-              { "id": 6, "name": "set_field", "argument": "4296->vlan_vid" },
-              { "id": 7, "name": "output", "argument": "p0" }
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 4,
+                  "nat": {
+                    "direction": "src",
+                    "address": "${dhcpv4:isp}",
+                    "port-min": 1024,
+                    "port-max": 65535
+                  },
+                  "exec": [
+                    { "id": 1, "set-field": { "ct-mark": { "value": 1 } } }
+                  ]
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp}" }, // live IPv4 gateway MAC
+              { "id": 5, "push-vlan": { "vlan-id": 200 } },
+              { "id": 6, "output": "p0" }
             ]
           },
           // Subsequent packets of an established connection.
@@ -271,18 +283,17 @@
             "name": "shared-known",
             "table": 21,
             "priority": 100,
-            "match": [
-              { "field": "ip" },
-              { "field": "ct_state", "value": "+trk+est" },    // tracked established connection
-              { "field": "ct_mark", "value": "1" }             // mark written by shared-new
-            ],
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true },        // tracked established connection
+              "ct-mark": 1                                     // mark written by shared-new
+            },
             "action": [
-              { "id": 1, "name": "dec_ttl" },
-              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
-              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" },
-              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
-              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
-              { "id": 6, "name": "output", "argument": "p0" }
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 3, "set-eth-dst": "${ipv4-next-hop-mac:isp}" },
+              { "id": 4, "push-vlan": { "vlan-id": 200 } },
+              { "id": 5, "output": "p0" }
             ]
           },
           // Retransmissions of a committed connection before the first reply.
@@ -290,18 +301,17 @@
             "name": "shared-retransmit",
             "table": 21,
             "priority": 100,
-            "match": [
-              { "field": "ip" },
-              { "field": "ct_state", "value": "+trk+new" },
-              { "field": "ct_mark", "value": "1" }
-            ],
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "new": true },
+              "ct-mark": 1
+            },
             "action": [
-              { "id": 1, "name": "dec_ttl" },
-              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:02" },
-              { "id": 3, "name": "mod_dl_dst", "argument": "${ipv4-next-hop-mac:isp}" },
-              { "id": 4, "name": "push_vlan", "argument": "0x8100" },
-              { "id": 5, "name": "set_field", "argument": "4296->vlan_vid" },
-              { "id": 6, "name": "output", "argument": "p0" }
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 3, "set-eth-dst": "${ipv4-next-hop-mac:isp}" },
+              { "id": 4, "push-vlan": { "vlan-id": 200 } },
+              { "id": 5, "output": "p0" }
             ]
           },
 
@@ -312,15 +322,15 @@
             "name": "shared-return-est",
             "table": 23,
             "priority": 100,
-            "match": [
-              { "field": "ip" },
-              { "field": "ct_state", "value": "+trk+est" }
-            ],
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true }
+            },
             "action": [
-              { "id": 1, "name": "dec_ttl" },
-              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },
-              { "id": 3, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },
-              { "id": 4, "name": "output", "argument": "p1" }
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:01" },
+              { "id": 4, "output": "p1" }
             ]
           },
           // Related ICMP error replies for a NAT connection.
@@ -328,15 +338,15 @@
             "name": "shared-return-rel",
             "table": 23,
             "priority": 100,
-            "match": [
-              { "field": "ip" },
-              { "field": "ct_state", "value": "+trk+rel" }     // tracked related packet
-            ],
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "rel": true }         // tracked related packet
+            },
             "action": [
-              { "id": 1, "name": "dec_ttl" },
-              { "id": 2, "name": "mod_dl_src", "argument": "00:00:5e:00:53:fe" },
-              { "id": 3, "name": "mod_dl_dst", "argument": "00:00:5e:00:53:01" },
-              { "id": 4, "name": "output", "argument": "p1" }
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:01" },
+              { "id": 4, "output": "p1" }
             ]
           },
           // Other ICMP addressed to the DHCP IP: deliver card health ping replies.
@@ -344,11 +354,11 @@
             "name": "isp-icmp-in",
             "table": 23,
             "priority": 50,                                    // lower priority than NAT reply rules
-            "match": [
-              { "field": "icmp" }
-            ],
+            "match": {
+              "protocol": "icmp"
+            },
             "action": [
-              { "id": 1, "name": "output", "argument": "en3f0pf0sf12" }
+              { "id": 1, "output": "en3f0pf0sf12" }
             ]
           }
         ]

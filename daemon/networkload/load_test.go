@@ -381,7 +381,7 @@ func TestOVSPortBFD(t *testing.T) {
 	const tunnel = `"name":"vxa", "type":"vxlan", "options":[{"name":"remote_ip","value":"192.0.2.2"}]`
 	const enabled = `"bfd":{"connection":"uplink-a","min-tx-millis":100,"min-rx-millis":300,"multiplier":3}`
 	document := replaceOnce(t, base, port, tunnel+","+enabled)
-	document = replaceOnce(t, document, `"argument": "wan0"`, `"argument": "vxa"`)
+	document = replaceOnce(t, document, `"output": "wan0"`, `"output": "vxa"`)
 	loaded, err := networkload.ValidateAndDecode(document, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -509,14 +509,15 @@ func TestBGPBFDListenerOwnership(t *testing.T) {
 
 func TestOVSBucketLeaseReferences(t *testing.T) {
 	const (
-		fixedBucket   = `{"id": 1, "name": "output", "argument": "wan0"}`
-		referringFlow = `{"id": 1, "name": "group", "argument": "1"}`
-		leasedFlow    = `{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"},` +
-			`{"id": 2, "name": "group", "argument": "1"}`
-		dhcpv4Action = `{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"}`
-		dhcpv6Action = `{"id": 1, "name": "set_field", "argument": "${dhcpv6-pd:uplink-a}->ipv6_src"}`
-		cloneAction  = `{"id": 1, "name": "clone", ` +
-			`"argument": "set_field:${dhcpv4:uplink-a}->ip_src,output:wan0"}`
+		fixedBucket   = `{"id": 1, "output": "wan0"}`
+		referringFlow = `{"id": 1, "group": 1}`
+		leasedFlow    = `{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}},` +
+			`{"id": 2, "group": 1}`
+		dhcpv4Action = `{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`
+		dhcpv6Action = `{"id": 1, "set-field": {"ipv6-src": "${dhcpv6-pd:uplink-a}"}}`
+		cloneAction  = `{"id": 1, "clone": {"action": [` +
+			`{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}},` +
+			`{"id": 2, "output": "wan0"}]}}`
 		context = "OpenFlow group 1 bucket 7: an indirect group bucket cannot " +
 			"reference runtime placeholders"
 		guidance = "Put runtime-dependent actions on referring flows"
@@ -609,8 +610,8 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 	const (
 		schema        = "../yangpub/schema"
-		fixedBucket   = `{"id": 1, "name": "output", "argument": "wan0"}`
-		referringFlow = `{"id": 1, "name": "group", "argument": "1"}`
+		fixedBucket   = `{"id": 1, "output": "wan0"}`
+		referringFlow = `{"id": 1, "group": 1}`
 	)
 
 	base := replaceOnce(
@@ -640,6 +641,7 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		document []byte
+		loadWant string
 		want     string
 	}{
 		{
@@ -648,9 +650,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				`"priority": 100,`,
-				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6:uplink-a}"}],`,
+				`"priority": 100, "match": {"ipv6-dst": "${dhcpv6:uplink-a}"},`,
 			),
-			want: `unknown runtime placeholder kind "dhcpv6"`,
+			loadWant: "Invalid union value",
+			want:     `unknown runtime placeholder kind "dhcpv6"`,
 		},
 		{
 			name: "unknown kind in flow action",
@@ -658,9 +661,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				referringFlow,
-				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${bogus:uplink-a}"}}`,
 			),
-			want: `unknown runtime placeholder kind "bogus"`,
+			loadWant: "Invalid union value",
+			want:     `unknown runtime placeholder kind "bogus"`,
 		},
 		{
 			name: "unknown kind in bucket action",
@@ -668,9 +672,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				fixedBucket,
-				`{"id": 1, "name": "set_field", "argument": "${bogus:uplink-a}->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${bogus:uplink-a}"}}`,
 			),
-			want: `unknown runtime placeholder kind "bogus"`,
+			loadWant: "Invalid union value",
+			want:     `unknown runtime placeholder kind "bogus"`,
 		},
 		{
 			name: "unknown WAN ID in flow match",
@@ -678,9 +683,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				`"priority": 100,`,
-				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6-pd:missing}"}],`,
+				`"priority": 100, "match": {"ipv6-dst": "${dhcpv6-pd:missing}"},`,
 			),
-			want: `unknown WAN connection "missing"`,
+			loadWant: `unknown WAN connection "missing"`,
+			want:     `unknown WAN connection "missing"`,
 		},
 		{
 			name: "unknown WAN ID in bucket action",
@@ -688,9 +694,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				fixedBucket,
-				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:missing}->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:missing}"}}`,
 			),
-			want: `unknown WAN connection "missing"`,
+			loadWant: `unknown WAN connection "missing"`,
+			want:     `unknown WAN connection "missing"`,
 		},
 		{
 			name: "WAN without DHCPv4 in flow action",
@@ -698,9 +705,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				base,
 				referringFlow,
-				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`,
 			),
-			want: `does not use dhcpv4`,
+			loadWant: `does not use dhcpv4`,
+			want:     `does not use dhcpv4`,
 		},
 		{
 			name: "WAN without DHCPv6-PD in flow match",
@@ -708,9 +716,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				base,
 				`"priority": 100,`,
-				`"priority": 100, "match": [{"field": "ipv6_dst", "value": "${dhcpv6-pd:uplink-a}"}],`,
+				`"priority": 100, "match": {"ipv6-dst": "${dhcpv6-pd:uplink-a}"},`,
 			),
-			want: `does not use dhcpv6-pd`,
+			loadWant: `does not use dhcpv6-pd`,
+			want:     `does not use dhcpv6-pd`,
 		},
 		{
 			name: "WAN without DHCPv4 in bucket action",
@@ -718,9 +727,10 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				base,
 				fixedBucket,
-				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`,
 			),
-			want: `does not use dhcpv4`,
+			loadWant: `does not use dhcpv4`,
+			want:     `does not use dhcpv4`,
 		},
 		{
 			name: "malformed placeholder in flow action",
@@ -728,8 +738,9 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				t,
 				withDHCP,
 				referringFlow,
-				`{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a->ip_src"}`,
+				`{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a"}}`,
 			),
+			loadWant: "Invalid union value",
 			want: `expected ${dhcpv4:connection-id}, ${dhcpv6-pd:connection-id}, ` +
 				`${ipv4-next-hop-mac:connection-id}, or ${ipv6-next-hop-mac:connection-id}`,
 		},
@@ -740,8 +751,8 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 				if _, err := networkload.LoadOVS(
 					writeDocument(t, test.document),
 					schema,
-				); err == nil || !strings.Contains(err.Error(), test.want) {
-					t.Errorf("LoadOVS error = %v, want %q", err, test.want)
+				); err == nil || !strings.Contains(err.Error(), test.loadWant) {
+					t.Errorf("LoadOVS error = %v, want %q", err, test.loadWant)
 				}
 
 				if _, err := networkjson.Decode(test.document); err == nil ||
@@ -753,11 +764,11 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 	}
 }
 
-func TestOVSAcceptsColonAndSlashLeaseOperands(t *testing.T) {
+func TestOVSAcceptsStructuredLeaseOperands(t *testing.T) {
 	const (
 		schema        = "../yangpub/schema"
-		fixedBucket   = `{"id": 1, "name": "output", "argument": "wan0"}`
-		referringFlow = `{"id": 1, "name": "group", "argument": "1"}`
+		fixedBucket   = `{"id": 1, "output": "wan0"}`
+		referringFlow = `{"id": 1, "group": 1}`
 	)
 
 	base := replaceOnce(
@@ -790,24 +801,24 @@ func TestOVSAcceptsColonAndSlashLeaseOperands(t *testing.T) {
 		action string
 	}{
 		{
-			name:   "colon port range after DHCPv4 in flow action",
+			name:   "NAT port range with DHCPv4 in flow action",
 			target: referringFlow,
-			action: `{"id": 1, "name": "ct", "argument": "commit,nat(src=${dhcpv4:uplink-a}:1024-65535)"}`,
+			action: `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
 		},
 		{
-			name:   "colon port range after DHCPv4 in bucket action",
+			name:   "NAT port range with DHCPv4 in bucket action",
 			target: fixedBucket,
-			action: `{"id": 1, "name": "ct", "argument": "commit,nat(src=${dhcpv4:uplink-a}:1024-65535)"}`,
+			action: `{"id": 1, "ct": {"commit": true, "nat": {"direction": "src", "address": "${dhcpv4:uplink-a}", "port-min": 1024, "port-max": 65535}}}`,
 		},
 		{
-			name:   "slash prefix length after DHCPv6-PD in flow action",
+			name:   "DHCPv6-PD in flow set-field action",
 			target: referringFlow,
-			action: `{"id": 1, "name": "set_field", "argument": "${dhcpv6-pd:uplink-a}/64->ipv6_src"}`,
+			action: `{"id": 1, "set-field": {"ipv6-src": "${dhcpv6-pd:uplink-a}"}}`,
 		},
 		{
-			name:   "slash prefix length after DHCPv4 in bucket action",
+			name:   "DHCPv4 in bucket set-field action",
 			target: fixedBucket,
-			action: `{"id": 1, "name": "set_field", "argument": "${dhcpv4:uplink-a}/32->ip_src"}`,
+			action: `{"id": 1, "set-field": {"ipv4-src": "${dhcpv4:uplink-a}"}}`,
 		},
 	} {
 		t.Run(

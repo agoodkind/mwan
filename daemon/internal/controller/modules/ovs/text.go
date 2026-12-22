@@ -2,7 +2,7 @@ package ovs
 
 // Bridge setup can check OpenFlow expressions using temporary port numbers.
 // Rule compilation uses the same parser with the numbers OVS assigns. For
-// example, output(wan-a) can encode an output action for port 5.
+// example, Output "wan-a" encodes an output action for port 5.
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
@@ -40,7 +39,7 @@ func validateExpressions(ctx context.Context, config ovsconfig.Config) error {
 	}
 
 	for _, flow := range config.OpenFlow.Flows {
-		if len(flow.Match) == 0 && len(flow.Actions) == 0 {
+		if flow.Match.IsEmpty() && len(flow.Actions) == 0 {
 			continue
 		}
 
@@ -78,74 +77,26 @@ func validateExpressions(ctx context.Context, config ovsconfig.Config) error {
 	return nil
 }
 
-func marshalEntry(name, value string) (string, error) {
-	if name == "" || strings.ContainsAny(name, "():=, \t\r\n\x00") {
-		slog.Error("Invalid OpenFlow entry name", "name", name, "err", errExpression)
-
-		return "", fmt.Errorf("%w: invalid name %q", errExpression, name)
+func marshalMatchFields(match *ovsconfig.Match, numbers map[string]uint32) ([][]byte, error) {
+	expression, err := renderMatch(match)
+	if err != nil {
+		return nil, err
 	}
 
-	if value == "" {
-		return name, nil
-	}
-
-	depth := 0
-
-	for _, char := range value {
-		switch char {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case 0:
-			return "", errTextNUL
-		}
-
-		if depth < 0 {
-			return "", fmt.Errorf("%w: unmatched ')' in %s", errExpression, name)
-		}
-	}
-
-	if depth != 0 {
-		return "", fmt.Errorf("%w: unmatched '(' in %s", errExpression, name)
-	}
-
-	return name + "(" + value + ")", nil
-}
-
-func marshalMatchFields(matches []ovsconfig.Match, numbers map[string]uint32) ([][]byte, error) {
-	entries := make([]string, 0, len(matches))
-	for _, field := range matches {
-		text, err := marshalEntry(field.Field, field.Value)
-		if err != nil {
-			return nil, err
-		}
-
-		entries = append(entries, text)
-	}
-
-	return marshalTextFields(matchExpression, strings.Join(entries, ","), numbers)
+	return marshalTextFields(matchExpression, expression, numbers)
 }
 
 func marshalActionFields(
 	kind expressionType,
 	actions []ovsconfig.Action,
 	numbers map[string]uint32,
-) (
-	[][]byte,
-	error,
-) {
-	entries := make([]string, 0, len(actions))
-	for _, action := range actions {
-		text, err := marshalEntry(action.Name, action.Argument)
-		if err != nil {
-			return nil, err
-		}
-
-		entries = append(entries, text)
+) ([][]byte, error) {
+	expression, err := renderActions(actions)
+	if err != nil {
+		return nil, err
 	}
 
-	return marshalTextFields(kind, strings.Join(entries, ","), numbers)
+	return marshalTextFields(kind, expression, numbers)
 }
 
 func marshalTextFields(

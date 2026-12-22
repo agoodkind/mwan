@@ -51,164 +51,145 @@
             "name": "vlan-out",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-vlan-l"}
-            ],
+            "match": {
+              "in-port": "rp-vlan-l"
+            },
             "action": [
-              {"id": 1, "name": "push_vlan", "argument": "0x8100"},
-              {"id": 2, "name": "set_field", "argument": "0x1025->vlan_vid"},
-              {"id": 3, "name": "output", "argument": "rp-vlan-w"}
+              {"id": 1, "push-vlan": {"vlan-id": 37}},
+              {"id": 2, "output": "rp-vlan-w"}
             ]
           },
           {
             "name": "vlan-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-vlan-w"},
-              {"field": "dl_vlan", "value": "37"}
-            ],
+            "match": {
+              "in-port": "rp-vlan-w",
+              "vlan-id": 37
+            },
             "action": [
-              {"id": 1, "name": "pop_vlan"},
-              {"id": 2, "name": "output", "argument": "rp-vlan-l"}
+              {"id": 1, "strip-vlan": {}},
+              {"id": 2, "output": "rp-vlan-l"}
             ]
           },
           {
             "name": "prefix-out",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-v6-l"},
-              {
-                "field": "ipv6"
-              },
-              {"field": "ipv6_src", "value": "fd01:2345:6789:abcd::/64"}
-            ],
+            "match": {
+              "in-port": "rp-v6-l",
+              "protocol": "ipv6",
+              "ipv6-src": "fd01:2345:6789:abcd::/64"
+            },
             "action": [
-              {"id": 1, "name": "load", "argument": "0x20010db801230456->NXM_NX_IPV6_SRC[64..127]"},
-              {"id": 2, "name": "output", "argument": "rp-v6-w"}
+              {"id": 1, "set-field": {"ipv6-src": "2001:db8:123:456::/64"}},
+              {"id": 2, "output": "rp-v6-w"}
             ]
           },
           {
             "name": "prefix-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-v6-w"},
-              {
-                "field": "ipv6"
-              },
-              {"field": "ipv6_dst", "value": "2001:db8:123:456::/64"}
-            ],
+            "match": {
+              "in-port": "rp-v6-w",
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:123:456::/64"
+            },
             "action": [
-              {"id": 1, "name": "load", "argument": "0xfd0123456789abcd->NXM_NX_IPV6_DST[64..127]"},
-              {"id": 2, "name": "output", "argument": "rp-v6-l"}
+              {"id": 1, "set-field": {"ipv6-dst": "fd01:2345:6789:abcd::/64"}},
+              {"id": 2, "output": "rp-v6-l"}
             ]
           },
           {
             "name": "mapping-out",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-map-l"},
-              {
-                "field": "ip"
-              },
-              {"field": "nw_src", "value": "192.0.2.41"}
-            ],
+            "match": {
+              "in-port": "rp-map-l",
+              "protocol": "ip",
+              "ipv4-src": "192.0.2.41"
+            },
             "action": [
-              {"id": 1, "name": "set_field", "argument": "203.0.113.41->ip_src"},
-              {"id": 2, "name": "output", "argument": "rp-map-w"}
+              {"id": 1, "set-field": {"ipv4-src": "203.0.113.41"}},
+              {"id": 2, "output": "rp-map-w"}
             ]
           },
           {
             "name": "mapping-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-map-w"},
-              {
-                "field": "ip"
-              },
-              {"field": "nw_dst", "value": "203.0.113.41"}
-            ],
+            "match": {
+              "in-port": "rp-map-w",
+              "protocol": "ip",
+              "ipv4-dst": "203.0.113.41"
+            },
             "action": [
-              {"id": 1, "name": "set_field", "argument": "192.0.2.41->ip_dst"},
-              {"id": 2, "name": "output", "argument": "rp-map-l"}
+              {"id": 1, "set-field": {"ipv4-dst": "192.0.2.41"}},
+              {"id": 2, "output": "rp-map-l"}
             ]
           },
           {
             "name": "nat-out",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-nat-l"},
-              {
-                "field": "ip"
-              }
-            ],
+            "match": {
+              "in-port": "rp-nat-l",
+              "protocol": "ip"
+            },
             "action": [
-              {"id": 1, "name": "ct", "argument": "zone=23,table=1,nat"}
+              {"id": 1, "ct": {"zone": 23, "table": 1, "nat": {}}}
             ]
           },
           {
             "name": "nat-in",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-nat-w"},
-              {
-                "field": "ip"
-              }
-            ],
+            "match": {
+              "in-port": "rp-nat-w",
+              "protocol": "ip"
+            },
             "action": [
-              {"id": 1, "name": "ct", "argument": "zone=23,table=1,nat"}
+              {"id": 1, "ct": {"zone": 23, "table": 1, "nat": {}}}
             ]
           },
           {
             "name": "nat-create",
             "table": 1,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-nat-l"},
-              {
-                "field": "ip"
-              },
-              {"field": "ct_state", "value": "+trk+new"}
-            ],
+            "match": {
+              "in-port": "rp-nat-l",
+              "protocol": "ip",
+              "ct-state": {"trk": true, "new": true}
+            },
             "action": [
-              {"id": 1, "name": "ct", "argument": "commit,zone=23,nat(src=203.0.113.61)"},
-              {"id": 2, "name": "output", "argument": "rp-nat-w"}
+              {"id": 1, "ct": {"commit": true, "zone": 23, "nat": {"direction": "src", "address": "203.0.113.61"}}},
+              {"id": 2, "output": "rp-nat-w"}
             ]
           },
           {
             "name": "nat-established",
             "table": 1,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-nat-l"},
-              {
-                "field": "ip"
-              },
-              {"field": "ct_state", "value": "+trk+est"}
-            ],
+            "match": {
+              "in-port": "rp-nat-l",
+              "protocol": "ip",
+              "ct-state": {"trk": true, "est": true}
+            },
             "action": [
-              {"id": 1, "name": "output", "argument": "rp-nat-w"}
+              {"id": 1, "output": "rp-nat-w"}
             ]
           },
           {
             "name": "nat-reply",
             "table": 1,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "rp-nat-w"},
-              {
-                "field": "ip"
-              },
-              {"field": "ct_state", "value": "+trk+est+rpl"}
-            ],
+            "match": {
+              "in-port": "rp-nat-w",
+              "protocol": "ip",
+              "ct-state": {"trk": true, "est": true, "rpl": true}
+            },
             "action": [
-              {"id": 1, "name": "output", "argument": "rp-nat-l"}
+              {"id": 1, "output": "rp-nat-l"}
             ]
           }
         ]

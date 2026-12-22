@@ -214,32 +214,39 @@ func startupRebindConfig(mtu int) ovsconfig.Config {
 				{
 					Name:     "ipv4-nat",
 					Priority: startupTestDynamicPrio,
-					Match:    []ovsconfig.Match{{Field: "ip"}},
+					Match:    &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
 					Actions: []ovsconfig.Action{
 						{
-							ID:       1,
-							Name:     "ct",
-							Argument: "commit,nat(src=${dhcpv4:isp}:1024-65535)",
+							ID: 1,
+							CT: &ovsconfig.CTAction{
+								Commit: true,
+								NAT: &ovsconfig.CTNAT{
+									Direction: "src",
+									Address:   "${dhcpv4:isp}",
+									PortMin:   new(uint16(1024)),
+									PortMax:   new(uint16(65535)),
+								},
+							},
 						},
-						{ID: 2, Name: "mod_dl_dst", Argument: "${ipv4-next-hop-mac:isp}"},
+						{ID: 2, SetEthDst: "${ipv4-next-hop-mac:isp}"},
 					},
 				},
 				{
 					Name:       "ipv6-out",
 					Priority:   startupTestDynamicPrio,
 					Connection: startupTestConnID,
-					Match: []ovsconfig.Match{
-						{Field: "ipv6"},
-						{Field: "ipv6_src", Value: "${dhcpv6-pd:isp}"},
+					Match: &ovsconfig.Match{
+						Protocol: ovsconfig.ProtocolIPv6,
+						IPv6Src:  "${dhcpv6-pd:isp}",
 					},
 					Actions: []ovsconfig.Action{
-						{ID: 1, Name: "mod_dl_dst", Argument: "${ipv6-next-hop-mac:isp}"},
+						{ID: 1, SetEthDst: "${ipv6-next-hop-mac:isp}"},
 					},
 				},
 				{
 					Name:     "permanent",
 					Priority: startupTestPermanentPrio,
-					Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+					Actions:  []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 				},
 			},
 		},
@@ -552,32 +559,43 @@ func assertBoundStartupBundle(t *testing.T, applied ovsconfig.Config) {
 		)
 	}
 
-	hasAction := func(flowName string, wantArg string) bool {
+	hasAction := func(flowName string, predicate func(ovsconfig.Action) bool) bool {
 		for _, flow := range applied.OpenFlow.Flows {
 			if flow.Name != flowName {
 				continue
 			}
 
-			return slices.ContainsFunc(
-				flow.Actions,
-				func(action ovsconfig.Action) bool {
-					return action.Argument == wantArg
-				},
-			)
+			return slices.ContainsFunc(flow.Actions, predicate)
 		}
 
 		return false
 	}
 
-	if !hasAction("ipv4-nat", "commit,nat(src="+startupTestIPv4Addr+":1024-65535)") {
+	if !hasAction(
+		"ipv4-nat",
+		func(action ovsconfig.Action) bool {
+			return action.CT != nil && action.CT.Commit && action.CT.NAT != nil &&
+				action.CT.NAT.Direction == "src" && action.CT.NAT.Address == startupTestIPv4Addr
+		},
+	) {
 		t.Fatal("ipv4-nat rule did not bind DHCPv4 address")
 	}
 
-	if !hasAction("ipv4-nat", startupTestV4MAC) {
+	if !hasAction(
+		"ipv4-nat",
+		func(action ovsconfig.Action) bool {
+			return action.SetEthDst == startupTestV4MAC
+		},
+	) {
 		t.Fatal("ipv4-nat rule did not bind IPv4 next-hop MAC")
 	}
 
-	if !hasAction("ipv6-out", startupTestV6MAC) {
+	if !hasAction(
+		"ipv6-out",
+		func(action ovsconfig.Action) bool {
+			return action.SetEthDst == startupTestV6MAC
+		},
+	) {
 		t.Fatal("ipv6-out rule did not bind IPv6 next-hop MAC")
 	}
 }
@@ -720,13 +738,13 @@ func TestStartupRebindImmediateApplyOnSwitchLossPortEditAndUnhealthy(t *testing.
 							Priority:  startupTestDynamicPrio,
 							Condition: &ovsconfig.Condition{HealthyConnection: startupTestConnID},
 							Actions: []ovsconfig.Action{
-								{ID: 1, Name: "mod_dl_dst", Argument: "${ipv4-next-hop-mac:isp}"},
+								{ID: 1, SetEthDst: "${ipv4-next-hop-mac:isp}"},
 							},
 						},
 						{
 							Name:     "permanent",
 							Priority: startupTestPermanentPrio,
-							Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+							Actions:  []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 						},
 					}
 

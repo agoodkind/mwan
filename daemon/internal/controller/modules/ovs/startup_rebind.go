@@ -82,10 +82,8 @@ func flowsHavePendingPlaceholder(
 			return true
 		}
 
-		for _, entry := range flow.Match {
-			if textHasPendingPlaceholder(entry.Value, values, snapshot, leases) {
-				return true
-			}
+		if matchHasPendingPlaceholder(flow.Match, values, snapshot, leases) {
+			return true
 		}
 
 		if actionsHavePendingPlaceholder(flow.Actions, values, snapshot, leases) {
@@ -142,19 +140,42 @@ func mappingPendingDelegation(
 	return isPlaceholderPending(ipv6Delegation, connectionID, values, snapshot, leases)
 }
 
+func matchHasPendingPlaceholder(
+	match *ovsconfig.Match,
+	values leaseValues,
+	snapshot wanstate.Snapshot,
+	leases map[string]resolvedConnectionLeases,
+) bool {
+	pending := false
+	forEachMatchString(
+		match,
+		func(value string) {
+			if textHasPendingPlaceholder(value, values, snapshot, leases) {
+				pending = true
+			}
+		},
+	)
+
+	return pending
+}
+
 func actionsHavePendingPlaceholder(
 	actions []ovsconfig.Action,
 	values leaseValues,
 	snapshot wanstate.Snapshot,
 	leases map[string]resolvedConnectionLeases,
 ) bool {
-	for _, action := range actions {
-		if textHasPendingPlaceholder(action.Argument, values, snapshot, leases) {
-			return true
-		}
-	}
+	pending := false
+	forEachActionString(
+		actions,
+		func(value string) {
+			if textHasPendingPlaceholder(value, values, snapshot, leases) {
+				pending = true
+			}
+		},
+	)
 
-	return false
+	return pending
 }
 
 func textHasPendingPlaceholder(

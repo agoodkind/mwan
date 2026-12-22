@@ -367,21 +367,14 @@ func referencedNextHopPlaceholders(rules *ovsconfig.OpenFlowConfig) map[string]n
 		}
 	}
 
-	for _, flow := range rules.Flows {
-		for _, match := range flow.Match {
-			collectText(match.Value)
-		}
-
-		for _, action := range flow.Actions {
-			collectText(action.Argument)
-		}
+	for index := range rules.Flows {
+		forEachMatchString(rules.Flows[index].Match, collectText)
+		forEachActionString(rules.Flows[index].Actions, collectText)
 	}
 
-	for _, group := range rules.Groups {
-		for _, bucket := range group.Buckets {
-			for _, action := range bucket.Actions {
-				collectText(action.Argument)
-			}
+	for groupIndex := range rules.Groups {
+		for bucketIndex := range rules.Groups[groupIndex].Buckets {
+			forEachActionString(rules.Groups[groupIndex].Buckets[bucketIndex].Actions, collectText)
 		}
 	}
 

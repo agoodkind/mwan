@@ -85,7 +85,7 @@ func TestTranslationWatch(t *testing.T) {
 					Name:       "forward",
 					Connection: "isp",
 					Priority:   100,
-					Match:      []ovsconfig.Match{{Field: "ipv6"}},
+					Match:      &ovsconfig.Match{Protocol: ovsconfig.ProtocolIPv6},
 				},
 			}
 			settings.OpenFlow.Mappings = map[string]config.NPTv6Translation{
@@ -244,7 +244,7 @@ func testLearnedFlowTimeoutDuringRead(t *testing.T, sw *ovstest.Switch) {
 			Name:       "forward",
 			Connection: "isp",
 			Priority:   100,
-			Match:      []ovsconfig.Match{{Field: "ipv6"}},
+			Match:      &ovsconfig.Match{Protocol: ovsconfig.ProtocolIPv6},
 		},
 	}
 	settings.OpenFlow.Mappings = map[string]config.NPTv6Translation{
@@ -475,13 +475,13 @@ func testVXLANBFDForwarding(t *testing.T, local *ovstest.Switch) {
 			Name:      "primary",
 			Priority:  100,
 			Condition: &ovsconfig.Condition{HealthyConnection: "isp-a"},
-			Actions:   []ovsconfig.Action{{ID: 1, Name: "output", Argument: "vx-local"}},
+			Actions:   []ovsconfig.Action{{ID: 1, Output: "vx-local"}},
 		},
 		{
 			Name:      "backup",
 			Priority:  90,
 			Condition: &ovsconfig.Condition{HealthyConnection: "isp-c"},
-			Actions:   []ovsconfig.Action{{ID: 1, Name: "output", Argument: "LOCAL"}},
+			Actions:   []ovsconfig.Action{{ID: 1, Output: "LOCAL"}},
 		},
 	}
 

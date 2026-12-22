@@ -186,10 +186,10 @@ func (c *nptCompiler) direction(
 ) error {
 	width := internal.Bits()
 	source, dest := internal, external
-	field, register := "ipv6_src", "NXM_NX_IPV6_SRC"
+	field, register := ofFieldIPv6Src, "NXM_NX_IPV6_SRC"
 	if direction == 1 {
 		source, dest = dest, source
-		field, register = "ipv6_dst", "NXM_NX_IPV6_DST"
+		field, register = ofFieldIPv6Dst, "NXM_NX_IPV6_DST"
 	}
 
 	delta := int(nptpolicy.Adjustment(source, dest)) % wordModulus

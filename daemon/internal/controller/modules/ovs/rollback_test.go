@@ -62,11 +62,11 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 		{
 			Name:     "lease-flow",
 			Priority: 200,
-			Match: []ovsconfig.Match{
-				{Field: "ip", Value: ""},
-				{Field: "nw_dst", Value: "${dhcpv4:wan-a}"},
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  "${dhcpv4:wan-a}",
 			},
-			Actions: []ovsconfig.Action{{ID: 1, Name: "drop", Argument: ""}},
+			Actions: []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 			Condition: &ovsconfig.Condition{
 				HealthyConnection: "wan-a",
 			},
@@ -218,7 +218,7 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 
 	afterLease := f.harness.snapshotStats()
 	f.harness.mu.Lock()
-	boundDst := f.harness.lastInstallCfg.OpenFlow.Flows[0].Match[1].Value
+	boundDst := f.harness.lastInstallCfg.OpenFlow.Flows[0].Match.IPv4Dst
 	f.harness.mu.Unlock()
 	if afterLease.reconciles != afterRollback.reconciles ||
 		afterLease.installs != afterHealth.installs+1 ||

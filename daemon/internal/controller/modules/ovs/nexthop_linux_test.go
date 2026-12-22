@@ -163,27 +163,27 @@ func startNextHopHarness(
 		Name:     "ipv4-out",
 		Table:    0,
 		Priority: nextHopDynamicPrio,
-		Match:    []ovsconfig.Match{{Field: "ip"}},
+		Match:    &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
 		Actions: []ovsconfig.Action{
-			{ID: 1, Name: "mod_dl_dst", Argument: "${ipv4-next-hop-mac:isp}"},
-			{ID: 2, Name: "output", Argument: "LOCAL"},
+			{ID: 1, SetEthDst: "${ipv4-next-hop-mac:isp}"},
+			{ID: 2, Output: "LOCAL"},
 		},
 	}
 	ipv6Flow := ovsconfig.Flow{
 		Name:     "ipv6-out",
 		Table:    0,
 		Priority: nextHopDynamicPrio,
-		Match:    []ovsconfig.Match{{Field: "ipv6"}},
+		Match:    &ovsconfig.Match{Protocol: ovsconfig.ProtocolIPv6},
 		Actions: []ovsconfig.Action{
-			{ID: 1, Name: "mod_dl_dst", Argument: "${ipv6-next-hop-mac:isp}"},
-			{ID: 2, Name: "output", Argument: "LOCAL"},
+			{ID: 1, SetEthDst: "${ipv6-next-hop-mac:isp}"},
+			{ID: 2, Output: "LOCAL"},
 		},
 	}
 	permanentFlow := ovsconfig.Flow{
 		Name:     "permanent",
 		Table:    0,
 		Priority: nextHopPermanentPrio,
-		Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+		Actions:  []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 	}
 	settings.OpenFlow.Flows = []ovsconfig.Flow{ipv4Flow, ipv6Flow, permanentFlow}
 
