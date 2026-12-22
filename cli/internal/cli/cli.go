@@ -184,6 +184,7 @@ func newRootCommand(opts Options) *cobra.Command {
 		newStatusCommand(opts, flags),
 		newForwardingCommand(opts, flags),
 		newOVSRulesCommand(opts, flags),
+		newCardMetricsCommand(opts, flags),
 		newBGPCommand(opts, flags),
 		newPingCommand(opts, flags),
 		newWatchCommand(opts, flags),
