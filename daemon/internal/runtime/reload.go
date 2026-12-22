@@ -38,6 +38,7 @@ func newDocumentReloader(
 	role string,
 	flags RunOptions,
 	activeDataplane dataplane.Dataplane,
+	dataplanes map[string]DataplaneFactory,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
 ) func(context.Context, publishReload) error {
@@ -64,7 +65,13 @@ func newDocumentReloader(
 			return err
 		}
 
-		nextDataplane := selectDataplane(loaded, store)
+		nextDataplane, err := selectDataplane(ctx, logger, loaded, store, dataplanes)
+		if err != nil {
+			store.Restore(previous)
+
+			return err
+		}
+
 		if nextDataplane.backend.Name() != activeDataplane.Name() {
 			store.Restore(previous)
 

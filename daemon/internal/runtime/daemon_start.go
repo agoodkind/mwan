@@ -13,9 +13,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 
 	"goodkind.io/mwan/daemon/internal/api"
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -55,19 +57,33 @@ type startupState struct {
 	dataplane dataplane.Dataplane
 }
 
-// RunDaemon starts the unified gateway daemon for a loaded configuration.
+// RunDaemon starts the gateway daemon from a
+// loaded config.
 //
-// Integration tests and direct callers invoke RunDaemon after loading the TOML
-// configuration. When reloadSignals is nil, RunDaemon subscribes to SIGHUP
-// before initialization so reload signals sent during startup are buffered.
-// When the effective role is wan, RunDaemon applies the baseline firewall
-// ruleset before loading WANCONFIG.
+// Callstack: start > cli > [daemon] > controller
+//
+// Called by:
+//
+//	direct callers and integration tests
+//
+// Calls:
+//   - subscribeDaemonReload (service.go)
+//   - daemonRole (daemon_start.go)
+//   - applyWANFirewallBaseline (reload.go)
+//   - runDaemon (daemon_start.go)
+//
+// What it does:
+//  1. Subscribes to SIGHUP when reloadSignals
+//     is nil.
+//  2. Resolves the daemon role and applies the
+//     baseline firewall for "wan".
+//  3. Hands off to the main startup path.
 //
 // Example:
 //
-//	Starting the daemon with the wan role loads /etc/mwan/network.json,
-//	applies the baseline nftables ruleset once, and serves the gRPC API until
-//	SIGTERM stops the process.
+//	Starting the wan role loads network.json,
+//	applies the baseline nftables ruleset, and
+//	serves the gRPC API until SIGTERM stops it.
 func RunDaemon(
 	parent context.Context,
 	cfg *config.Config,
@@ -96,6 +112,30 @@ func RunDaemon(
 	return runDaemon(parent, cfg, role, flags, output, reloadSignals)
 }
 
+// runDaemon wires logging, dataplane state, the
+// controller, and document reload, then runs the
+// declared services until shutdown.
+//
+// Callstack: start > cli > [daemon] > controller
+//
+// Called by:
+//
+//	runFromCLI (run_command.go)
+//	RunDaemon (daemon_start.go)
+//
+// Calls:
+//   - initDaemonLogger (daemon_start.go)
+//   - loadStartupState (daemon_start.go)
+//   - prepareController (daemon_start.go)
+//   - newDocumentReloader (reload.go)
+//   - runService (service.go)
+//
+// What it does:
+//  1. Starts structured logging.
+//  2. Loads network.json and picks the dataplane.
+//  3. Builds the controller and interface files.
+//  4. Wires SIGHUP reload and runs the manifest
+//     services until shutdown.
 func runDaemon(
 	parent context.Context,
 	cfg *config.Config,
@@ -119,10 +159,34 @@ func runDaemon(
 	}
 
 	cfg = &state.applied
-	var apiServer *api.Server
+	var emptyConfig controller.Config
+	app := &App{
+		cfg:           cfg,
+		store:         state.store,
+		networkPath:   flags.NetworkPath,
+		role:          role,
+		backend:       state.dataplane,
+		logger:        logger,
+		ctrl:          nil,
+		daemonConfig:  emptyConfig,
+		rejections:    nil,
+		signals:       reloadSignals,
+		reload:        nil,
+		services:      flags.Manifest.Services,
+		cancelService: nil,
+		watcher:       nil,
+		publisher:     nil,
+		metricsRunner: nil,
+		bgpSpeaker:    atomic.Pointer[ibgp.Speaker]{},
+		stopBGP:       nil,
+		apiServer:     atomic.Pointer[api.Server]{},
+		apiDone:       nil,
+		apiErr:        nil,
+		apiDrained:    false,
+	}
 	state.settings.OnForwardingStatus = func(status forwarding.FamilyStatus) {
-		if apiServer != nil {
-			apiServer.UpdateForwardingStatus(ctx, status)
+		if server := app.apiServer.Load(); server != nil {
+			server.UpdateForwardingStatus(ctx, status)
 		}
 	}
 
@@ -138,56 +202,21 @@ func runDaemon(
 		return err
 	}
 
-	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, cfg, logger)
-	if err != nil {
-		return err
-	}
-	defer stopBGP()
-
-	readOVS := currentOVSConfig(state.store)
-	metricsRunner := newCardMetricsRunner(
-		logger,
-		daemonConfig.LiveState,
-		daemonConfig.Notifier,
-		bgpSpeaker,
-		readOVS,
-	)
-
-	apiServer = buildDaemonAPIServer(
-		logger,
-		cfg,
-		flags.NetworkPath,
-		role,
-		state.dataplane,
-		bgpSpeaker,
-		daemonConfig,
-		ctrl,
-		metricsRunner.Configured,
-	)
-	reload := newDocumentReloader(
+	app.ctrl = ctrl
+	app.daemonConfig = daemonConfig
+	app.rejections = rejections
+	app.reload = newDocumentReloader(
 		state.store,
 		baseConfig,
 		role,
 		flags,
 		state.dataplane,
+		flags.Manifest.Dataplanes,
 		logger,
 		ctrl,
 	)
 
-	return runService(
-		ctx,
-		cfg,
-		role,
-		logger,
-		ctrl,
-		daemonConfig,
-		apiServer,
-		bgpSpeaker,
-		metricsRunner,
-		rejections,
-		reloadSignals,
-		reload,
-	)
+	return runService(ctx, app)
 }
 
 func daemonRole(cfg *config.Config, flags RunOptions) (string, error) {
@@ -274,6 +303,27 @@ func buildDaemonLogger(cfg *config.Config, debug bool, output io.Writer) (*slog.
 	return logger, closer
 }
 
+// loadStartupState loads network.json, builds
+// module settings, and picks the dataplane.
+//
+// Callstack: start > daemon > [dataplane] > loop
+//
+// Called by:
+//
+//	runFromCLI / RunDaemon -> runDaemon
+//	(daemon_start.go)
+//
+// Calls:
+//   - parseNetworkConfig (reload.go)
+//   - buildModuleSettings (reload.go)
+//   - selectDataplane (manifest.go)
+//
+// What it does:
+//  1. Parses network.json for provider-steering
+//     roles.
+//  2. Builds controller module settings.
+//  3. Instantiates the active dataplane from the
+//     manifest ("ovs" or "kernel").
 func loadStartupState(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -296,7 +346,11 @@ func loadStartupState(
 		return startupState{}, err
 	}
 
-	choice := selectDataplane(loaded, store)
+	choice, err := selectDataplane(ctx, logger, loaded, store, flags.Manifest.Dataplanes)
+	if err != nil {
+		return startupState{}, err
+	}
+
 	settings.Dataplane = choice.backend
 
 	return startupState{
@@ -308,6 +362,28 @@ func loadStartupState(
 	}, nil
 }
 
+// prepareController creates alerts, live state,
+// the controller, and networkd interface files.
+//
+// Callstack: start > daemon > [controller] > loop
+//
+// Called by:
+//
+//	runFromCLI / RunDaemon -> runDaemon
+//	(daemon_start.go)
+//
+// Calls:
+//   - notify.FromConfig (notify)
+//   - wanstate.New (wanstate)
+//   - controller.New (loop.go)
+//   - boot.WriteInterfaceConfig (boot/setup.go)
+//
+// What it does:
+//  1. Builds the alert notifier and live WAN
+//     state store.
+//  2. Constructs the controller and picks its
+//     modules.
+//  3. Writes systemd-networkd interface files.
 func prepareController(
 	ctx context.Context,
 	cfg *config.Config,

@@ -132,6 +132,28 @@ func init() {
 	)
 }
 
+// Init sets up OVS when the daemon starts.
+//
+// Callstack: start > controller > [OVS setup] > OVS
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - LiveState.SetFailedProbeListener (in wanstate)
+//   - LiveState.SetObservationListener (in wanstate)
+//   - startWorker (worker.go)
+//
+// What it does:
+//  1. Watches WAN health so OVS can react
+//     right away (when LiveState is set).
+//  2. Starts the background OVS worker.
+//
+// Example:
+//
+//	When wan-a goes down, OVS updates routes
+//	right away.
 func (m *module) Init(ctx context.Context, env *controller.Env) error {
 	if env == nil || env.ReconcileInterval <= 0 {
 		return errReconcileInterval
@@ -188,6 +210,30 @@ func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
+// Reconcile loads OVS settings, queues updates on
+// the worker, and records alert status.
+//
+// Callstack: loop > reconcile > [OVS] > worker
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - load (OVS loader on networkload.Store)
+//   - reconcileLoaded (module.go)
+//
+// What it does:
+//  1. Loads the current OVS config snapshot.
+//  2. If load succeeds, returns a finished
+//     worker result or wakes the worker.
+//  3. Saves alert error and OpenFlow blocked
+//     state when reconciliation fails.
+//
+// Example:
+//
+//	When a probe marks wan-a down, Reconcile
+//	queues a new OpenFlow bundle on the worker.
 func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	load := m.load
@@ -223,6 +269,30 @@ func (m *module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return nil
 }
 
+// Shutdown stops OVS background work, clears
+// listeners, and turns off the switch monitor.
+//
+// Callstack: stop > controller > [OVS stop]
+//
+// Called by:
+//
+//	Controller.Run -> shutdownModules (loop.go)
+//
+// Calls:
+//   - stopWorker (worker.go)
+//   - stopNeighborWatcher (tunnel_state.go)
+//   - configureMonitor (apply.go)
+//
+// What it does:
+//  1. Clears probe and observation hooks on
+//     LiveState.
+//  2. Stops the worker and neighbor watcher.
+//  3. Resets cached state and stops the monitor.
+//
+// Example:
+//
+//	On SIGTERM, Shutdown waits for the active
+//	worker job before stopping the OVS monitor.
 func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	if m.Env != nil && m.Env.LiveState != nil {
 		m.Env.LiveState.SetFailedProbeListener(nil)
@@ -518,6 +588,31 @@ func (m *module) reconcileDuringBackoffLocked(
 	return &noForwardingImpactError{err: cached}
 }
 
+// reconcileLoaded builds a worker request from
+// live state, handles backoff or finished work,
+// and otherwise wakes the OVS worker.
+//
+// Callstack: loop > OVS > [queue] > worker
+//
+// Called by:
+//
+//	Controller.reconcileAll -> module.Reconcile
+//	(module.go)
+//
+// Calls:
+//   - buildReconcileRequest (module.go)
+//   - reconcileDuringBackoffLocked (module.go)
+//   - completedResultLocked (module.go)
+//   - enqueueRequestLocked (module.go)
+//
+// What it does:
+//  1. Builds a request with monitor and neighbor
+//     state.
+//  2. Handles active port-rollback backoff when
+//     present.
+//  3. Returns a matching completed worker result
+//     if one is already available.
+//  4. Otherwise queues work and wakes the worker.
 func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config) error {
 	req := m.buildReconcileRequest(ctx, settings)
 	now := time.Now()

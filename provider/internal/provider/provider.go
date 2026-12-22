@@ -35,15 +35,28 @@ type providerData struct {
 	client         *http.Client
 }
 
-// New constructs the provider factory for buildCommit.
+// New builds the provider factory for
+// buildCommit.
 //
-// Pass the stamped release commit or an empty string for an unstamped build.
-// Unstamped builds reject every mwan_release read so release assets stay tied
-// to a matching provider binary.
+// Callstack: start > [provider] > handlers
+//
+// Called by:
+//
+//	main (main.go)
+//
+// Calls:
+//   - none (returns provider factory)
+//
+// What it does:
+//  1. Returns a factory that creates mwanProvider
+//     with buildCommit.
+//  2. Empty buildCommit rejects mwan_release
+//     reads so assets stay tied to a build.
 //
 // Example:
 //
-//	A binary stamped with "b5778cd" accepts mwan_release reads for that commit.
+//	A binary stamped with "b5778cd" accepts
+//	mwan_release reads for that commit.
 func New(buildCommit string) func() provider.Provider {
 	return func() provider.Provider {
 		return &mwanProvider{buildCommit: buildCommit}
@@ -77,6 +90,25 @@ func (p *mwanProvider) Schema(
 	}
 }
 
+// Configure reads provider settings and stores
+// shared data for data sources.
+//
+// Callstack: start > [provider] > handlers
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - req.Config.Get
+//
+// What it does:
+//  1. Reads optional release_base_url from
+//     provider config.
+//  2. Rejects unknown values and defaults to
+//     release.DefaultBaseURL when unset.
+//  3. Stores commit, URL, and HTTP client in
+//     resp.DataSourceData.
 func (p *mwanProvider) Configure(
 	ctx context.Context,
 	req provider.ConfigureRequest,
@@ -109,12 +141,43 @@ func (p *mwanProvider) Configure(
 	}
 }
 
+// Resources registers the provider resource
+// factories.
+//
+// Callstack: start > [provider] > resources
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - networkConfigResource (config_resource.go)
+//
+// What it does:
+//  1. Registers the mwan_network_config resource.
 func (p *mwanProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		func() resource.Resource { return &networkConfigResource{} },
 	}
 }
 
+// DataSources registers the provider data source
+// factories.
+//
+// Callstack: start > [provider] > data sources
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - releaseDataSource (release_data_source.go)
+//   - roleDataSource (role_data_source.go)
+//   - networkDataSource (document_data_source.go)
+//
+// What it does:
+//  1. Registers mwan_release, mwan_role, and
+//     mwan_network data sources.
 func (p *mwanProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		func() datasource.DataSource { return &releaseDataSource{data: nil} },

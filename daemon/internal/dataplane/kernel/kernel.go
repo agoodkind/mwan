@@ -12,14 +12,28 @@ import (
 // kernel routing tables and nftables firewall.
 type Dataplane struct{}
 
-// New returns the Linux kernel dataplane implementation.
+// New returns the Linux kernel dataplane.
 //
-// Daemon startup selects kernel.New when network.json does not configure OVS.
+// Callstack: start > daemon > [kernel] > loop
+//
+// Called by:
+//
+//	loadStartupState -> selectDataplane
+//	(manifest.go)
+//	newDocumentReloader -> selectDataplane
+//	(manifest.go)
+//
+// Calls:
+//   - none (returns Dataplane value)
+//
+// What it does:
+//  1. Returns a kernel Dataplane value for
+//     Linux policy routing and nftables.
 //
 // Example:
 //
-//	Starting mwan-daemon on a Linux policy-routing gateway selects kernel.New
-//	and reports dataplane "kernel" in GetStatus.
+//	Starting mwan-daemon without OVS picks
+//	kernel.New and reports dataplane "kernel".
 func New() Dataplane {
 	return Dataplane{}
 }
@@ -36,14 +50,27 @@ func (Dataplane) Name() string {
 	return dataplane.NameKernel
 }
 
-// ModuleNames returns base unchanged because the role definition already lists
-// Linux kernel forwarding modules in reconciliation order.
+// ModuleNames returns a copy of base unchanged
+// for Linux kernel forwarding.
 //
-// Controller startup calls ModuleNames when selecting modules to initialize.
+// Callstack: start > controller > [kernel] > loop
+//
+// Called by:
+//
+//	controller.New -> Config.moduleNames
+//	(roles.go)
+//
+// Calls:
+//   - none (copies base slice)
+//
+// What it does:
+//  1. Clones base so the role keeps npt,
+//     wan.routes, and steering in order.
 //
 // Example:
 //
-//	For role "wan", ModuleNames keeps npt, wan.routes, and steering active.
+//	For role "wan", ModuleNames keeps npt,
+//	wan.routes, and steering active.
 func (Dataplane) ModuleNames(base []string) []string {
 	out := make([]string, len(base))
 	copy(out, base)

@@ -73,6 +73,26 @@ func optionalNetworkMap(elementType types.ObjectType, description string) schema
 	}
 }
 
+// Schema defines the version 1 attributes for
+// mwan_network_config.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - networkConfigRouteAttributes
+//     (config_resource.go)
+//   - optionalNetworkMap (config_resource.go)
+//
+// What it does:
+//  1. Sets required interface, route, and
+//     provider default maps.
+//  2. Adds optional policy rule and firewall maps
+//     with empty defaults.
+//  3. Publishes the schema at version 1.
 func (r *networkConfigResource) Schema(
 	_ context.Context,
 	_ resource.SchemaRequest,
@@ -100,6 +120,26 @@ func (r *networkConfigResource) Schema(
 	}
 }
 
+// UpgradeState registers the version 0 to
+// version 1 state migration.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - networkConfigRouteAttributes
+//     (config_resource.go)
+//   - upgradeNetworkConfigRouteState
+//     (config_resource.go, upgrader)
+//
+// What it does:
+//  1. Supplies the prior route-only schema to
+//     decode version 0 state.
+//  2. Wires upgradeNetworkConfigRouteState to
+//     populate empty rule and firewall maps.
 func (r *networkConfigResource) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
 	routeSchema := schema.Schema{Attributes: networkConfigRouteAttributes()}
 
@@ -141,6 +181,27 @@ func upgradeNetworkConfigRouteState(
 	resp.Diagnostics.Append(resp.State.Set(ctx, &upgraded)...)
 }
 
+// ValidateConfig checks keys, values, and rule
+// order across planned network maps.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - forEachNetworkEntry (config_resource.go)
+//   - validateRuleMaps (config_resource.go)
+//   - validateFirewallMaps (config_resource.go)
+//
+// What it does:
+//  1. Verifies map keys match derived identities
+//     for interfaces, routes, and defaults.
+//  2. Validates route address families and
+//     sources.
+//  3. Validates policy rules, firewall sets,
+//     chains, and rule order.
 func (r *networkConfigResource) ValidateConfig(
 	ctx context.Context,
 	req resource.ValidateConfigRequest,
@@ -583,6 +644,20 @@ func validateNetworkValue[Value ~string](
 	)
 }
 
+// Create saves planned network maps to state.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - none (copies planned state)
+//
+// What it does:
+//  1. Copies req.Plan.Raw into resp.State.Raw
+//     without calling any remote host.
 func (r *networkConfigResource) Create(
 	_ context.Context,
 	req resource.CreateRequest,
@@ -591,6 +666,21 @@ func (r *networkConfigResource) Create(
 	resp.State.Raw = req.Plan.Raw
 }
 
+// Read keeps existing state unchanged because
+// this resource does not query a remote host.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - none (retains prior state)
+//
+// What it does:
+//  1. Leaves resp.State untouched so OpenTofu
+//     keeps the prior state.
 func (r *networkConfigResource) Read(
 	_ context.Context,
 	_ resource.ReadRequest,
@@ -599,6 +689,21 @@ func (r *networkConfigResource) Read(
 	// No remote state exists; OpenTofu retains the prior state.
 }
 
+// Update replaces stored network maps with the
+// planned state.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - none (copies planned state)
+//
+// What it does:
+//  1. Copies req.Plan.Raw into resp.State.Raw
+//     without calling any remote host.
 func (r *networkConfigResource) Update(
 	_ context.Context,
 	req resource.UpdateRequest,
@@ -607,6 +712,21 @@ func (r *networkConfigResource) Update(
 	resp.State.Raw = req.Plan.Raw
 }
 
+// Delete removes the resource from OpenTofu
+// state.
+//
+// Callstack: start > provider > [config resource]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - resp.State.RemoveResource
+//
+// What it does:
+//  1. Drops the resource from OpenTofu state
+//     without modifying any host.
 func (r *networkConfigResource) Delete(
 	ctx context.Context,
 	_ resource.DeleteRequest,

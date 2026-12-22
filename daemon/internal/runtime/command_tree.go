@@ -59,16 +59,30 @@ func NewProcessLogger(writer io.Writer) (*slog.Logger, io.Closer) {
 	})
 }
 
-// RunProcess executes mwan-daemon using processArguments and closes closer.
+// RunProcess dispatches CLI arguments with
+// manifest and closes the process logger.
 //
-// When processArguments is empty, RunProcess logs an error and returns exit
-// status 1 without invoking subcommand dispatch. Otherwise it delegates the
-// arguments after the executable path to Run and logs any close failure.
+// Callstack: start > [cli] > run > daemon
+//
+// Called by:
+//
+//	main (main.go) -> runProcess (daemon.go)
+//
+// Calls:
+//   - runWithManifest (command_tree.go)
+//   - closer.Close
+//
+// What it does:
+//  1. If processArguments is empty, logs an
+//     error and returns exit code 1.
+//  2. Otherwise passes arguments after the binary
+//     name to subcommand dispatch.
+//  3. Closes closer and logs any close error.
 //
 // Example:
 //
-//	Starting mwan-daemon run with a configuration file dispatches the run
-//	subcommand and flushes the process log writer before exiting.
+//	Running mwan-daemon run dispatches the run
+//	command and flushes stderr logs on exit.
 func RunProcess(
 	processArguments []string,
 	input io.Reader,
@@ -76,13 +90,21 @@ func RunProcess(
 	diagnostics io.Writer,
 	logger *slog.Logger,
 	closer io.Closer,
+	manifest Manifest,
 ) int {
 	var exitCode int
 	if len(processArguments) == 0 {
 		logger.Error("mwan-daemon process arguments are missing", "err", errProcessArgumentsMissing)
 		exitCode = 1
 	} else {
-		exitCode = Run(processArguments[1:], input, output, diagnostics, logger)
+		exitCode = runWithManifest(
+			processArguments[1:],
+			input,
+			output,
+			diagnostics,
+			logger,
+			manifest,
+		)
 	}
 
 	if err := closer.Close(); err != nil {
@@ -110,6 +132,45 @@ func Run(
 	diagnostics io.Writer,
 	logger *slog.Logger,
 ) int {
+	return runWithManifest(
+		arguments,
+		input,
+		output,
+		diagnostics,
+		logger,
+		Manifest{Dataplanes: nil, Services: nil},
+	)
+}
+
+// runWithManifest builds the CLI tree with
+// manifest, runs the chosen command, and maps
+// errors to an exit code.
+//
+// Callstack: start > [cli] > run > daemon
+//
+// Called by:
+//
+//	RunProcess or Run (command_tree.go)
+//
+// Calls:
+//   - newRootCommandWithManifest
+//     (command_tree.go)
+//   - Execute (command_tree.go)
+//   - Execution.ExitCode (command_tree.go)
+//
+// What it does:
+//  1. Wires the root Cobra command with manifest.
+//  2. Runs the selected run, boot, version, or
+//     check subcommand.
+//  3. Maps failures to a process exit status.
+func runWithManifest(
+	arguments []string,
+	input io.Reader,
+	output io.Writer,
+	diagnostics io.Writer,
+	logger *slog.Logger,
+	manifest Manifest,
+) int {
 	boundary := func(subcommand string) {
 		logger.Info(
 			"mwan-daemon boundary",
@@ -119,8 +180,11 @@ func Run(
 			subcommand,
 		)
 	}
+	rootBuilder := func(started *bool, record func(string)) *cobra.Command {
+		return newRootCommandWithManifest(started, record, manifest)
+	}
 	result, exit := Execute[checks.ExitCodeError](
-		newRootCommand,
+		rootBuilder,
 		boundary,
 		arguments,
 		input,
@@ -214,6 +278,39 @@ func (result Execution) ExitCode(code int, cause error, usageCode func(*cobra.Co
 }
 
 func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
+	return newRootCommandWithManifest(
+		started,
+		boundary,
+		Manifest{Dataplanes: nil, Services: nil},
+	)
+}
+
+// newRootCommandWithManifest builds the Cobra
+// command tree and passes manifest to run.
+//
+// Callstack: start > [cli] > run > daemon
+//
+// Called by:
+//
+//	runWithManifest -> Execute (command_tree.go)
+//
+// Calls:
+//   - newRunCommand (run_command.go)
+//   - boot.NewCommand (boot/command.go)
+//   - newVersionCommand (command_tree.go)
+//   - checks.Commands (checks/command.go)
+//
+// What it does:
+//  1. Creates the root mwan-daemon command.
+//  2. Registers run, boot, version, and check
+//     subcommands.
+//  3. Installs custom help rendering and
+//     boundary logging hooks.
+func newRootCommandWithManifest(
+	started *bool,
+	boundary func(string),
+	manifest Manifest,
+) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "mwan-daemon",
 		Short: "Run the Multi-WAN gateway daemon and host validation checks.",
@@ -228,7 +325,7 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 		"  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRunCommand(), boot.NewCommand(), newVersionCommand())
+	root.AddCommand(newRunCommand(manifest), boot.NewCommand(), newVersionCommand())
 	root.AddCommand(checks.Commands()...)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)

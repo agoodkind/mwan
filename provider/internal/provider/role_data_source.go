@@ -202,6 +202,30 @@ func roleYangModulesAttribute() schema.ListNestedAttribute {
 	}
 }
 
+// Read loads host files, YANG modules, systemd
+// units, and sysrepo imports for a role.
+//
+// Callstack: start > provider > [role data]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// Calls:
+//   - install.For (install.go)
+//   - readRoleFiles (role_data_source.go)
+//   - readRoleYangModules (role_data_source.go)
+//   - Spec.Units (install.go)
+//   - readRoleSysrepoData (role_data_source.go)
+//   - stackYangModuleModels (role_data_source.go)
+//   - roleUnitModels (role_data_source.go)
+//
+// What it does:
+//  1. Looks up the requested install role spec.
+//  2. Loads embedded files, YANG modules, units,
+//     and sysrepo imports.
+//  3. Saves binary path, stack YANG modules, and
+//     role data into state.
 func (d *roleDataSource) Read(
 	ctx context.Context,
 	req datasource.ReadRequest,

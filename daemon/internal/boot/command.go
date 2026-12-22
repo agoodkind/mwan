@@ -11,17 +11,27 @@ import (
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
-// NewCommand builds the link-setup subcommand executed during early boot.
+// NewCommand builds the link-setup subcommand
+// that renders early-boot link and network files.
 //
-// The systemd boot sequence runs link-setup before udev triggers device
-// rules and before systemd-networkd starts. It validates WANCONFIG with
-// libyang and writes udev .link and systemd-networkd unit files into
-// networkd.DefaultUnitDir.
+// Callstack: start > cli > [link-setup] > boot
+//
+// Called by:
+//
+//	newRootCommandWithManifest (command_tree.go)
+//
+// Calls:
+//   - Run (setup.go, in RunE)
+//
+// What it does:
+//  1. Binds --network and --schema-dir flags.
+//  2. Runs early-boot YANG validation and writes
+//     udev .link and networkd unit files.
 //
 // Example:
 //
-//	During early boot systemd runs mwan-daemon link-setup before
-//	systemd-networkd starts so 20-enatt0.network exists on disk.
+//	Early boot runs mwan-daemon link-setup so
+//	20-enatt0.network exists before networkd.
 func NewCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "link-setup",

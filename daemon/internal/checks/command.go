@@ -64,16 +64,33 @@ var (
 	errInvalidPreviousOwner = errors.New("previous owner must be networkd or mwan")
 )
 
-// Commands constructs top-level host validation subcommands.
+// Commands builds all host-local validation
+// subcommands for mwan-daemon.
 //
-// Each returned cobra.Command wires flag parsing and RunE handlers so
-// mwan-daemon can register all check commands under its root.
+// Callstack: start > cli > [checks]
+//
+// Called by:
+//
+//	newRootCommandWithManifest (command_tree.go)
+//
+// Calls:
+//   - newCheckNetworkCommand (command.go)
+//   - newCheckFirewallCommand (command.go)
+//   - newInspectFirewallCommand (command.go)
+//   - newCheckOwnedCommand (command.go)
+//   - newCheckNetworkdCommand (command.go)
+//   - newCheckReleaseCommand (command.go)
+//
+// What it does:
+//  1. Builds the six check and inspect Cobra
+//     subcommands with their flag and argument
+//     validators.
 //
 // Example:
 //
-//	Building the CLI root calls Commands to attach check-network,
-//	check-firewall, inspect-firewall, check-owned-addresses, check-networkd,
-//	and check-release.
+//	CLI root setup attaches check-network,
+//	check-firewall, inspect-firewall, and other
+//	host checks.
 func Commands() []*cobra.Command {
 	return []*cobra.Command{
 		newCheckNetworkCommand(),

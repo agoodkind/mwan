@@ -64,17 +64,30 @@ type globalFlags struct {
 	outputFormat string
 }
 
-// RunProcess executes mwan-cli from the process entry point with OS signal
-// cancellation and caller-provided I/O streams.
+// RunProcess runs mwan-cli with signal handling
+// and returns a process exit code.
 //
-// The first element of argv is treated as the binary name and stripped when
-// present. Execution failures are logged via slog and return exit code 1;
-// successful commands return exit code 0.
+// Callstack: start > [cli] > command > gRPC
+//
+// Called by:
+//
+//	main (main.go)
+//
+// Calls:
+//   - [signal.NotifyContext]
+//   - Execute (cli.go)
+//
+// What it does:
+//  1. Cancels execution on interrupt or SIGTERM.
+//  2. Drops the binary name from argv when
+//     present.
+//  3. Runs Execute and returns 0 on success or
+//     1 after logging a failure.
 //
 // Example:
 //
-//	Input: mwan-cli status --output-format json
-//	Output: writes JSON status to stdout and returns exit code 0.
+//	Running mwan-cli status in JSON mode writes
+//	JSON status to stdout and returns exit code 0.
 func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -99,16 +112,30 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	return 0
 }
 
-// Execute builds the root command from opts, assigns args, and runs the
-// selected subcommand under ctx.
+// Execute builds the root command and runs the
+// chosen subcommand in process.
 //
-// Validation errors and RPC errors return directly to the caller without
-// invoking [os.Exit], making CLI invocations testable in-process.
+// Callstack: start > [cli] > command > gRPC
+//
+// Called by:
+//
+//	RunProcess (cli.go)
+//
+// Calls:
+//   - executeWithBuilder (cli.go)
+//   - newRootCommand (cli.go, builder)
+//
+// What it does:
+//  1. Builds the root cobra command with opts.
+//  2. Runs the selected subcommand under ctx.
+//  3. Returns flag or RPC errors directly without
+//     calling [os.Exit].
 //
 // Example:
 //
-//	Input: --output-format invalid
-//	Output: returns ErrInvalidOutputFormat and leaves the calling process running.
+//	Passing an unsupported output format returns
+//	ErrInvalidOutputFormat and keeps the caller
+//	running.
 func Execute(ctx context.Context, args []string, opts Options) error {
 	return executeWithBuilder(ctx, newRootCommand, args, opts)
 }
@@ -131,8 +158,30 @@ func executeWithBuilder(
 	return nil
 }
 
-// newRootCommand constructs the mwan-cli cobra command tree with persistent
-// transport and output flags and registers every operator subcommand.
+// newRootCommand builds the mwan-cli command
+// tree and binds persistent flags.
+//
+// Callstack: start > [cli] > command > gRPC
+//
+// Called by:
+//
+//	Execute -> executeWithBuilder (cli.go)
+//
+// Calls:
+//   - validateGlobalFlags (cli.go, pre-run)
+//   - newStatusCommand, newForwardingCommand,
+//     newOVSRulesCommand, newBGPCommand,
+//     newPingCommand, newWatchCommand,
+//     newConfigStateCommand,
+//     newSystemInfoCommand,
+//     newVersionCommand (commands.go)
+//
+// What it does:
+//  1. Binds socket, addr, timeout, and output
+//     format flags on the root command.
+//  2. Checks global flags before any subcommand
+//     runs.
+//  3. Registers all nine operator subcommands.
 func newRootCommand(opts Options) *cobra.Command {
 	flags := &globalFlags{
 		socket:       DefaultSocketPath,
@@ -246,10 +295,26 @@ func resolveTarget(flags *globalFlags) string {
 	return unixTargetPrefix + socket
 }
 
-// withClient opens a gRPC channel to the resolved target using cmd.Context(),
-// optionally derives a deadline context when timeout is positive, invokes
-// callback, and closes the connection before returning. Close errors are
-// logged as warnings so the primary RPC error is preserved.
+// withClient dials mwan-daemon over Unix socket
+// or TCP and runs callback.
+//
+// Callstack: start > cli > command > [gRPC]
+//
+// Called by:
+//
+//	subcommand RunE handlers (commands.go)
+//
+// Calls:
+//   - resolveTarget (cli.go)
+//   - grpc.NewClient
+//   - mwanv1.NewMwanDaemonClient
+//   - callback
+//
+// What it does:
+//  1. Resolves the target address from flags.
+//  2. Opens a gRPC client and closes it on exit.
+//  3. Adds a deadline when timeout is positive
+//     and runs callback.
 func withClient(
 	cmd *cobra.Command,
 	opts Options,

@@ -346,7 +346,7 @@ func TestIfMgrWANStartupNetworkPath(t *testing.T) {
 				},
 			)
 
-			command := newRunCommand()
+			command := newRunCommand(Manifest{})
 			command.SetOut(io.Discard)
 			command.SetErr(io.Discard)
 			command.SetArgs(test.args)
@@ -399,7 +399,7 @@ func TestWANFirewallBaselineAppliedOnce(t *testing.T) {
 				},
 			)
 
-			command := newRunCommand()
+			command := newRunCommand(Manifest{})
 			command.SetOut(io.Discard)
 			command.SetErr(io.Discard)
 			command.SetArgs([]string{
@@ -433,7 +433,7 @@ func TestWANFirewallBaselineAppliedOnce(t *testing.T) {
 				},
 			)
 
-			command := newRunCommand()
+			command := newRunCommand(Manifest{})
 			command.SetOut(io.Discard)
 			command.SetErr(io.Discard)
 			command.SetArgs([]string{
@@ -469,7 +469,7 @@ func TestWANFirewallBaselineAppliedOnce(t *testing.T) {
 				},
 			)
 
-			command := newRunCommand()
+			command := newRunCommand(Manifest{})
 			command.SetOut(io.Discard)
 			command.SetErr(io.Discard)
 			command.SetArgs([]string{

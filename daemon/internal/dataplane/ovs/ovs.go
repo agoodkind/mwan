@@ -20,16 +20,30 @@ type Dataplane struct {
 	store *networkload.Store
 }
 
-// New returns the Open vSwitch dataplane backed by store for rule inspection.
+// New returns the Open vSwitch dataplane backed
+// by store for live rule reads.
 //
-// Daemon startup calls New when network.json configures an OVS bridge. Passing
-// a nil store leaves ReadOVSRules reporting OVS inactive while keeping module
-// selection and OpenFlow readiness semantics active.
+// Callstack: start > daemon > [OVS] > loop
+//
+// Called by:
+//
+//	loadStartupState -> selectDataplane
+//	(manifest.go)
+//	newDocumentReloader -> selectDataplane
+//	(manifest.go)
+//
+// Calls:
+//   - none (returns Dataplane value)
+//
+// What it does:
+//  1. Wraps store in an OVS Dataplane. When
+//     store is nil, ReadOVSRules reports OVS
+//     inactive while module order stays OVS.
 //
 // Example:
 //
-//	Starting mwan-daemon with an ovs section in network.json selects ovs.New
-//	and reports dataplane "ovs" in GetStatus.
+//	Starting mwan-daemon with an ovs section
+//	picks ovs.New and reports dataplane "ovs".
 func New(store *networkload.Store) Dataplane {
 	return Dataplane{store: store}
 }
@@ -46,15 +60,28 @@ func (Dataplane) Name() string {
 	return dataplane.NameOVS
 }
 
-// ModuleNames omits kernel-only forwarding modules and inserts ovs directly
-// after health so OpenFlow group updates observe fresh probe verdicts.
+// ModuleNames swaps kernel forwarding modules
+// for the ovs module right after health.
 //
-// Controller startup calls ModuleNames when selecting modules to initialize.
+// Callstack: start > controller > [OVS] > loop
+//
+// Called by:
+//
+//	controller.New -> Config.moduleNames
+//	(roles.go)
+//
+// Calls:
+//   - none (filters base slice)
+//
+// What it does:
+//  1. Drops npt, steering, and wan.routes.
+//  2. Inserts ovs right after health so OpenFlow
+//     updates see fresh probe results.
 //
 // Example:
 //
-//	For role "wan", ModuleNames drops npt, wan.routes, and steering and places
-//	ovs immediately after health.
+//	For role "wan", ModuleNames removes kernel
+//	forwarding modules and runs ovs after health.
 func (Dataplane) ModuleNames(base []string) []string {
 	var active []string
 
@@ -85,16 +112,30 @@ func (Dataplane) UsesOpenFlow() bool {
 	return true
 }
 
-// ReadOVSRules queries ovs-vswitchd over its control socket for installed
-// OpenFlow rules and offload packet counters.
+// ReadOVSRules reads installed OpenFlow rules
+// and packet counters from ovs-vswitchd.
 //
-// gRPC GetOVSRules calls ReadOVSRules using the latest OVS settings stored in
-// networkload.Store.
+// Callstack: api > GetOVSRules > [OVS rules]
+//
+// Called by:
+//
+//	api.Server.GetOVSRules (daemon_rpc.go)
+//
+// Calls:
+//   - store.Current (in networkload)
+//   - ovs.ControlSocketPath (in tunnel_state.go)
+//   - ovsreport.Read (in ovsreport)
+//
+// What it does:
+//  1. Returns inactive when store or the ovs
+//     config section is missing.
+//  2. Resolves the OVS control socket path.
+//  3. Reads bridge flows and packet counters.
 //
 // Example:
 //
-//	Running mwan-cli ovs-rules against an OVS gateway returns the bridge name
-//	and per-rule packet counters from bridge/dump-flows.
+//	Running mwan-cli ovs-rules on an OVS gateway
+//	returns the bridge name and rule counters.
 func (d Dataplane) ReadOVSRules(ctx context.Context) (bool, string, []ovsreport.Rule, error) {
 	if d.store == nil {
 		return false, "", nil, nil

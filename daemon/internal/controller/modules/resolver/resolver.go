@@ -56,16 +56,29 @@ type Module struct {
 	ra          map[string]*raSession
 }
 
-// New loads the resolver journal before the module starts.
+// New validates resolver config and opens the
+// DNS ownership journal before startup.
 //
-// Passing nil returns an unconfigured module; passing any other type returns
-// errInvalidConfigType. Non-empty StateFile or static DNS settings open the
-// resolved.Ownership journal before Init runs.
+// Callstack: start > controller > [resolver]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - hasStaticSettings (resolver.go)
+//   - resolved.NewOwnership (in resolved)
+//
+// What it does:
+//  1. Returns an unconfigured module when config
+//     is nil, or rejects unexpected types.
+//  2. Opens resolved.Ownership when StateFile or
+//     owned DNS settings are configured.
 //
 // Example:
 //
-//	Input:  Config with static DNS servers on enatt0 and a journal path
-//	Output: Module ready for Init with loaded resolver ownership state
+//	With static DNS servers on enatt0 and a state
+//	file, New loads resolver ownership for Init.
 func New(config controller.ModuleConfig) (*Module, error) {
 	settings := Config{Connections: nil, StateFile: ""}
 	if config != nil {
@@ -100,15 +113,31 @@ func New(config controller.ModuleConfig) (*Module, error) {
 	return module, nil
 }
 
-// Reconfigure replaces DNS intent for future reconciliation passes.
+// Reconfigure replaces owned DNS settings during
+// a config reload.
 //
-// Changing StateFile requires a restart and returns ErrReloadSettings.
-// Reconciliation retires observers for removed WANs and starts new ones.
+// Callstack: reload > controller > [resolver]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - validateOwnedLinks (resolver.go)
+//
+// What it does:
+//  1. Rejects wrong config types or a changed
+//     StateFile path that requires a restart.
+//  2. Confirms Env.OwnedLinks is available for
+//     enabled MWAN connections.
+//  3. Stores the replacement connections under
+//     lock for the next reconcile pass.
 //
 // Example:
 //
-//	Input:  reloaded Config adding search domain example.internal on enatt0
-//	Output: next Reconcile updates systemd-resolved for enatt0
+//	Adding search domain example.internal on
+//	enatt0 updates systemd-resolved next pass.
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -160,18 +189,28 @@ func hasStaticSettings(connections []interfaceintent.Connection) bool {
 	return false
 }
 
-// Init binds controller.Env during Controller.Run startup and verifies that
-// Env.OwnedLinks is available for enabled MWAN connections.
+// Init binds controller.Env and verifies that
+// owned link results exist on startup.
 //
-// When New left the ownership journal nil because StateFile and static DNS
-// settings were omitted, Init returns controller.ErrModuleDisabled.
-// Otherwise it rejects a nil Env.OwnedLinks when any enabled MWAN connection
-// exists.
+// Callstack: start > controller > [resolver]
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - validateOwnedLinks (resolver.go)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when ownership
+//     was not opened during New.
+//  2. Rejects startup if Env.OwnedLinks is nil
+//     while enabled MWAN links exist.
 //
 // Example:
 //
-//	OwnedLinks present: Init succeeds and Reconcile updates resolved DNS
-//	OwnedLinks nil:     Init fails startup before writing resolver state
+//	When OwnedLinks is present, Init succeeds so
+//	Reconcile can update systemd-resolved DNS.
 func (module *Module) Init(_ context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.ownership == nil {
@@ -196,16 +235,33 @@ func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Conne
 	return nil
 }
 
-// Reconcile applies current resolver contributions to systemd-resolved and
-// restores removed fields.
+// Reconcile merges static, DHCP, and RA DNS for
+// owned links and updates systemd-resolved.
 //
-// It iterates every enabled MWAN-owned connection under the module lock and
-// collects active Router Advertisement DNS entries before writing state.
+// Callstack: loop > reconcile > [resolver] > DBus
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - aggregate (resolver.go)
+//   - OwnedLinks.Get (in controller)
+//   - leaseDNS / dhcpv4DNS (resolver.go)
+//   - routerDNS (ra.go)
+//   - ownership.Reconcile (in resolved)
+//
+// What it does:
+//  1. Combines static DNS and domains with valid
+//     DHCPv6, DHCPv4, and RA servers per link.
+//  2. Stops RA sessions for links that no longer
+//     use router-advertisement DNS.
+//  3. Writes the final intents via resolved.
 //
 // Example:
 //
-//	Input:  enatt0 gains DNS server 192.0.2.53 during DHCPv4 renewal
-//	Output: systemd-resolved updates DNS servers for enatt0
+//	When enatt0 gets DNS 192.0.2.53 from DHCPv4,
+//	Reconcile pushes that server to resolved.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.mu.Lock()
 	defer module.mu.Unlock()

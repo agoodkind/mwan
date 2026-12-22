@@ -72,16 +72,28 @@ func newManager(log *slog.Logger, cfg Config, sink Sink) (*Manager, error) {
 
 const fixedAlertAttrCount = 3
 
-// Notify records or repeats an alert for (event.Kind, event.Key) when a
-// controller, health probe, or BGP session observes a fault.
+// Notify opens or repeats an alert for
+// (event.Kind, event.Key).
 //
-// It emits on first transition into the active state or once the per-kind
-// repeat interval elapses, using event.Now or the injected clock.
+// Callstack: controller / modules > [notify]
+//
+// Called by:
+//
+//	controller, health, ovs, ebgp via env.Alerts
+//
+// Calls:
+//   - notifyAt (manager.go)
+//
+// What it does:
+//  1. Returns right away when Manager or logger
+//     is nil.
+//  2. Defaults event.Now to the wall clock and
+//     delegates to notifyAt.
 //
 // Example:
 //
-//	Input:  ERROR event kind="wan" key="enatt0" message="probe timeout"
-//	Output: alert marked active, logged via slog, and dispatched to email.
+//	An ERROR probe timeout for enatt0 marks the
+//	alert active, logs it, and emails the sink.
 func (m *Manager) Notify(ctx context.Context, event Event) {
 	if m == nil || m.log == nil {
 		return
@@ -95,18 +107,28 @@ func (m *Manager) Notify(ctx context.Context, event Event) {
 	m.notifyAt(ctx, now, event.Level, event.Kind, event.Key, event.Message, event.Fields...)
 }
 
-// Resolve clears an active alert for (kind, key) when a health check,
-// controller loop, or BGP monitor observes recovery.
+// Resolve clears an active alert for (kind, key)
+// and emits a recovery record.
 //
-// If the alert is not currently active, Resolve returns without logging or
-// sending email. Otherwise it marks the entry inactive, prefixes msg with
-// "RECOVERED: " when absent, and emits the recovery at the original alert
-// severity so emailSink passes the same EmailConfig.MinLevel threshold.
+// Callstack: controller / modules > [notify]
+//
+// Called by:
+//
+//	controller, health, ovs, ebgp via env.Alerts
+//
+// Calls:
+//   - resolveAt (manager.go)
+//
+// What it does:
+//  1. Returns right away when Manager or logger
+//     is nil.
+//  2. Clears active state and re-emits recovery
+//     at the original alert severity.
 //
 // Example:
 //
-//	Input:  kind="wan" key="enatt0" message="uplink recovered"
-//	Output: active alert cleared and "RECOVERED: uplink recovered" emitted.
+//	Recovery on enatt0 clears the active alert
+//	and emits "RECOVERED: uplink recovered".
 func (m *Manager) Resolve(ctx context.Context, kind, key, msg string, fields ...slog.Attr) {
 	if m == nil || m.log == nil {
 		return
@@ -115,16 +137,27 @@ func (m *Manager) Resolve(ctx context.Context, kind, key, msg string, fields ...
 	m.resolveAt(ctx, time.Now(), kind, key, msg, fields...)
 }
 
-// Active reports whether an alert for (kind, key) is currently open in the
-// manager state table during health or failover checks.
+// Active reports whether an alert for (kind, key)
+// is currently open.
 //
-// Returns false when Manager is nil, disabled, or the alert has been
-// resolved. Access is serialized by Manager.mu.
+// Callstack: controller / modules > [notify]
+//
+// Called by:
+//
+//	health and failover alert checks
+//
+// Calls:
+//   - none (reads state map under mutex)
+//
+// What it does:
+//  1. Returns false if Manager or logger is nil.
+//  2. Checks the active flag for kind|key under
+//     Manager.mu.
 //
 // Example:
 //
-//	Input:  query kind="wan" key="enatt0" after an unresolved probe failure
-//	Output: true until Resolve clears the entry.
+//	Checking kind="wan" key="enatt0" after a
+//	probe failure returns true until Resolve.
 func (m *Manager) Active(kind, key string) bool {
 	if m == nil || m.log == nil {
 		return false
@@ -137,9 +170,23 @@ func (m *Manager) Active(kind, key string) bool {
 	return ok && state.active
 }
 
-// notifyAt is the deterministic-clock entry point used by the
-// state-change tests. The public Notify consults the injected clock
-// when event.Now is zero, then funnels here.
+// notifyAt evaluates alert transition and repeat
+// timers under Manager.mu and emits when due.
+//
+// Callstack: controller / modules > [notify]
+//
+// Called by:
+//
+//	Manager.Notify (manager.go)
+//
+// Calls:
+//   - emit (manager.go)
+//
+// What it does:
+//  1. Emits on first transition to active or
+//     once the per-kind repeat interval passes.
+//  2. Records lastEmit and lastLevel for future
+//     repeat and Resolve calls.
 func (m *Manager) notifyAt(
 	ctx context.Context,
 	now time.Time,
@@ -174,8 +221,23 @@ func (m *Manager) notifyAt(
 	m.state[alertID] = state
 }
 
-// resolveAt is the deterministic-clock entry point for Resolve. The
-// public Resolve consults the injected clock then funnels here.
+// resolveAt marks an active alert inactive under
+// Manager.mu and emits a RECOVERED record.
+//
+// Callstack: controller / modules > [notify]
+//
+// Called by:
+//
+//	Manager.Resolve (manager.go)
+//
+// Calls:
+//   - emit (manager.go)
+//
+// What it does:
+//  1. Returns right away when the alert is not
+//     currently active.
+//  2. Prefixes msg with "RECOVERED: " if absent
+//     and emits at the original alert level.
 func (m *Manager) resolveAt(
 	ctx context.Context,
 	now time.Time,
@@ -211,10 +273,24 @@ func (m *Manager) resolveAt(
 	m.emit(ctx, level, kind, key, msg, false, true, fields)
 }
 
-// emit logs the record through the slog journal path and (when the
-// sink is non-nil) hands it to the email sink. The sink errors are
-// logged at WARN since failing to deliver an alert is itself an
-// alert-worthy condition, but the slog emit always succeeds.
+// emit writes an alert record to slog and sends
+// it to the optional email Sink.
+//
+// Callstack: notify > [emit] > slog / email
+//
+// Called by:
+//
+//	notifyAt, resolveAt (manager.go)
+//
+// Calls:
+//   - m.log.LogAttrs (in slog)
+//   - m.sink.Send (in email sink)
+//
+// What it does:
+//  1. Appends alert_kind, alert_key, and state
+//     attributes, then logs through slog.
+//  2. When sink is set, sends the email alert
+//     and logs a warning on delivery failure.
 func (m *Manager) emit(
 	ctx context.Context,
 	level slog.Level,

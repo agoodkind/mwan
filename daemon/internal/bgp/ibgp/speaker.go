@@ -107,17 +107,27 @@ const (
 
 var errSpeakerServerPanic = errors.New("bgp server panic")
 
-// New constructs a stopped internal BGP Speaker from cfg and log during
-// daemon API initialization.
+// New builds a stopped internal BGP Speaker from
+// cfg and log.
 //
-// No sockets are opened and no GoBGP goroutines start until Start runs.
-// Callers that install learned routes into kernel tables attach a bgp.FIB via
-// SetFIB before calling Start.
+// Callstack: start > bgp > [speaker] > GoBGP
+//
+// Called by:
+//
+//	api.NewBGPSpeaker -> newBGPSpeaker
+//	(speaker.go)
+//
+// Calls:
+//   - none (returns Speaker struct)
+//
+// What it does:
+//  1. Stores cfg and log without opening sockets
+//     or launching GoBGP goroutines yet.
 //
 // Example:
 //
-//	Input:  ASN 65001, RouterID 10.0.0.1, peer 10.0.0.2 in config.toml
-//	Output: stopped Speaker ready for optional bgp.FIB attachment and Start.
+//	ASN 65001 and peer 10.0.0.2 produce a stopped
+//	Speaker ready for SetFIB and Start.
 func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 	return &Speaker{
 		cfg:               cfg,
@@ -143,33 +153,58 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 	}
 }
 
-// SetFIB attaches a kernel route bgp.FIB to Speaker before Start so accepted
-// best paths from internal BGP peers are programmed into kernel tables.
+// SetFIB attaches a kernel route FIB so accepted
+// BGP best paths program into kernel tables.
 //
-// Passing nil leaves learned-route installation disabled. SetFIB acquires
-// Speaker.mu and performs no kernel I/O.
+// Callstack: start > bgp > [fib] > kernel
+//
+// Called by:
+//
+//	api.NewBGPSpeaker -> configureBGPFIB
+//	(fib_reconciler.go)
+//
+// Calls:
+//   - none (stores FIB pointer)
+//
+// What it does:
+//  1. Stores fib under the speaker mutex without
+//     performing kernel I/O; nil keeps FIB off.
 //
 // Example:
 //
-//	Input:  bgp.FIB targeting kernel tables 100 and 101 attached before Start
-//	Output: learned BGP paths install routes into tables 100 and 101.
+//	Attaching a FIB for tables 100 and 101 lets
+//	learned paths install into those tables.
 func (s *Speaker) SetFIB(fib *bgp.FIB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fib = fib
 }
 
-// Start launches the embedded GoBGP server goroutine and optionally begins
-// peering during daemon startup.
+// Start launches the embedded GoBGP server and
+// optionally adds configured peers.
 //
-// When cfg.RequireReady is true, Start defers StartBgp and peer creation
-// until ReconcileForwarding receives a determined forwarding status. Calling
-// Start on an already started speaker returns nil.
+// Callstack: start > bgp > [speaker] > GoBGP
+//
+// Called by:
+//
+//	api.NewBGPSpeaker (listener.go)
+//
+// Calls:
+//   - server.NewBgpServer, server.Serve (in gobgp)
+//   - startBGPLocked (forwarding.go)
+//   - addConfiguredPeers (speaker.go)
+//
+// What it does:
+//  1. Returns nil if already started.
+//  2. Spawns the GoBGP Serve goroutine.
+//  3. If RequireReady is true, waits for
+//     ReconcileForwarding; else starts BGP and
+//     adds configured peers right away.
 //
 // Example:
 //
-//	Input:  daemon startup with ASN 65001 and peer 10.0.0.2 configured
-//	Output: GoBGP server listening, peer added, and watch loop running.
+//	Startup with ASN 65001 and peer 10.0.0.2
+//	starts GoBGP and adds the configured peer.
 func (s *Speaker) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -229,18 +264,30 @@ func (s *Speaker) Start(ctx context.Context) error {
 	return nil
 }
 
-// SweepStale reconciles retained BGP routes against accepted best paths
-// during periodic stale-route reconciliation in internal/api.
+// SweepStale re-applies live best paths and
+// prunes stale learned routes from kernel FIBs.
 //
-// It first re-applies current non-stale best paths from the GoBGP global
-// table so routes removed during a peer flap recover, then delegates to
-// bgp.FIB.SweepStale to prune routes absent from desired state. Returns nil
-// when no bgp.FIB is attached.
+// Callstack: bgp > fib > [sweep] > kernel
+//
+// Called by:
+//
+//	fibReconciler (fib_reconciler.go)
+//
+// Calls:
+//   - reapplyBestPaths (speaker.go)
+//   - fib.SweepStale (in bgp)
+//
+// What it does:
+//  1. Re-applies current non-stale best paths
+//     from the GoBGP global table.
+//  2. Returns nil if no FIB is attached.
+//  3. Prunes kernel routes absent from desired
+//     state.
 //
 // Example:
 //
-//	Input:  post-restart convergence timer fires after peer End-of-RIB
-//	Output: stale BGP kernel routes removed and current best paths kept.
+//	After peer End-of-RIB, SweepStale removes
+//	stale kernel routes and keeps live paths.
 func (s *Speaker) SweepStale(ctx context.Context) error {
 	s.reapplyBestPaths(ctx)
 	s.mu.Lock()
@@ -259,17 +306,28 @@ func (s *Speaker) SweepStale(ctx context.Context) error {
 	return nil
 }
 
-// Stop shuts down the embedded GoBGP server and cancels watches and startup
-// timers during daemon shutdown.
+// Stop shuts down GoBGP, cancels watches, and
+// stops startup grace timers.
 //
-// When GracefulRestart.Enabled is true, Stop passes AllowGracefulRestart to
-// GoBGP so peers retain routes across a planned restart. Calling Stop on a
-// stopped speaker returns nil.
+// Callstack: stop > bgp > [speaker] > GoBGP
+//
+// Called by:
+//
+//	BGPService -> newBGPStopFunc (service.go)
+//
+// Calls:
+//   - server.StopBgp (in gobgp)
+//
+// What it does:
+//  1. Returns nil when already stopped.
+//  2. Cancels event watches and stops GoBGP with
+//     AllowGracefulRestart when configured.
+//  3. Stops grace timers and clears local flags.
 //
 // Example:
 //
-//	Input:  SIGTERM received by mwan-daemon during service shutdown
-//	Output: watch loop stopped and GoBGP server shut down cleanly.
+//	SIGTERM stops the event watch and shuts down
+//	the embedded GoBGP speaker cleanly.
 func (s *Speaker) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -316,45 +374,79 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	return nil
 }
 
-// AnnounceDefault originates all configured IPv4 and IPv6 default prefixes
-// when manual route announcement or auto-announce runs.
+// AnnounceDefault originates all configured IPv4
+// and IPv6 default prefixes via GoBGP.
 //
-// It delegates to SetDefaultAnnouncements(true, true) and returns
-// errSpeakerNotStarted if GoBGP has not started yet.
+// Callstack: api / bgp > [announce] > GoBGP
+//
+// Called by:
+//
+//	api.Server.AnnounceRoutes (daemon_rpc.go)
+//	handleEstablishedPeer (speaker.go)
+//
+// Calls:
+//   - SetDefaultAnnouncements (speaker.go)
+//
+// What it does:
+//  1. Requests origination of both IPv4 and IPv6
+//     default routes.
 //
 // Example:
 //
-//	Input:  operator runs mwan-cli bgp announce on primary gateway
-//	Output: speaker originates both 0.0.0.0/0 and ::/0 to internal peers.
+//	mwan-cli bgp announce originates 0.0.0.0/0
+//	and ::/0 to internal BGP peers.
 func (s *Speaker) AnnounceDefault() error {
 	return s.SetDefaultAnnouncements(true, true)
 }
 
-// WithdrawDefault withdraws all configured IPv4 and IPv6 default prefixes
-// when an operator calls WithdrawRoutes or forwarding drops.
+// WithdrawDefault withdraws all configured IPv4
+// and IPv6 default prefixes from GoBGP.
 //
-// It delegates to SetDefaultAnnouncements(false, false) and succeeds even if
-// GoBGP has not started yet.
+// Callstack: stop / api > [withdraw] > GoBGP
+//
+// Called by:
+//
+//	BGPService -> newBGPStopFunc (service.go)
+//	api.Server.WithdrawRoutes (daemon_rpc.go)
+//
+// Calls:
+//   - SetDefaultAnnouncements (speaker.go)
+//
+// What it does:
+//  1. Withdraws both IPv4 and IPv6 defaults;
+//     succeeds even before GoBGP starts.
 //
 // Example:
 //
-//	Input:  operator runs mwan-cli bgp withdraw before maintenance
-//	Output: speaker withdraws 0.0.0.0/0 and ::/0 from internal peers.
+//	mwan-cli bgp withdraw removes 0.0.0.0/0 and
+//	::/0 from internal peers before maintenance.
 func (s *Speaker) WithdrawDefault() error {
 	return s.SetDefaultAnnouncements(false, false)
 }
 
-// SetDefaultAnnouncements updates IPv4 and IPv6 default-route origination
-// independently on the embedded GoBGP server.
+// SetDefaultAnnouncements updates IPv4 and IPv6
+// default-route origination independently.
 //
-// Withdrawing both families before GoBGP starts clears announcement flags
-// and returns nil; requesting origination before GoBGP starts returns
-// errSpeakerNotStarted.
+// Callstack: api / bgp > [defaults] > GoBGP
+//
+// Called by:
+//
+//	AnnounceDefault, WithdrawDefault (speaker.go)
+//
+// Calls:
+//   - reconcileAnnouncementsLocked
+//     (forwarding.go)
+//
+// What it does:
+//  1. If GoBGP is not started, clears flags when
+//     withdrawing both or returns an error.
+//  2. Reconciles IPv4 and IPv6 default paths on
+//     the GoBGP RIB.
 //
 // Example:
 //
-//	Input:  IPv4 true and IPv6 false after IPv6 uplink fails
-//	Output: 0.0.0.0/0 remains announced while ::/0 is withdrawn.
+//	IPv4 true and IPv6 false keeps 0.0.0.0/0
+//	announced while withdrawing ::/0.
 func (s *Speaker) SetDefaultAnnouncements(ipv4, ipv6 bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,17 +466,29 @@ func (s *Speaker) SetDefaultAnnouncements(ipv4, ipv6 bool) error {
 	return s.reconcileAnnouncementsLocked(ipv4, ipv6, true, true)
 }
 
-// Status reads current announcement flags and per-peer GoBGP session state
-// for gRPC GetBGPStatus and GetHealth handlers.
+// Status reads announcement flags and per-peer
+// BGP session state from GoBGP.
 //
-// Peer listing respects ctx cancellation and logs any GoBGP ListPeer error
-// while returning the peers collected so far. When GoBGP has not started,
-// Peers is nil.
+// Callstack: api > gRPC > [BGP status] > GoBGP
+//
+// Called by:
+//
+//	api.Server.buildHealthResponse (daemon_rpc.go)
+//	api.Server.buildBGPStatus (daemon_rpc.go)
+//	IsEstablished (speaker.go)
+//
+// Calls:
+//   - readPeers (speaker.go)
+//
+// What it does:
+//  1. Snapshots announcement flags under mutex.
+//  2. Reads live peers from GoBGP when started;
+//     leaves Peers nil before startup.
 //
 // Example:
 //
-//	Input:  GetBGPStatus RPC queries speaker with one established peer
-//	Output: Status listing peer 10.0.0.2 state ESTABLISHED and routes.
+//	GetBGPStatus reads Status and reports peer
+//	10.0.0.2 in ESTABLISHED state.
 func (s *Speaker) Status(ctx context.Context) Status {
 	s.mu.Lock()
 	announcing := s.announcing
@@ -410,17 +514,28 @@ func (s *Speaker) Status(ctx context.Context) Status {
 	return status
 }
 
-// Peers reads the current GoBGP neighbor list and reports read failures
-// separately from a successful read with zero peers.
+// Peers reads the live GoBGP neighbor list and
+// returns read errors explicitly.
 //
-// Operational state providers call Peers on demand to distinguish an empty
-// peer table from a stopped speaker or failed ListPeer RPC. When GoBGP has
-// not started, Peers returns errSpeakerNotStarted.
+// Callstack: restconf > [BGP peers] > GoBGP
+//
+// Called by:
+//
+//	atomicBGPPeerReader (service.go)
+//
+// Calls:
+//   - readPeers (speaker.go)
+//
+// What it does:
+//  1. Returns errSpeakerNotStarted before GoBGP
+//     starts.
+//  2. Queries GoBGP ListPeer and returns peer
+//     states plus any read error.
 //
 // Example:
 //
-//	Input:  RESTCONF operational read queries started speaker with no neighbors
-//	Output: empty slice and nil error.
+//	RESTCONF reads a started speaker with zero
+//	neighbors and receives an empty slice.
 func (s *Speaker) Peers(ctx context.Context) ([]PeerState, error) {
 	s.mu.Lock()
 	started := s.started
@@ -434,16 +549,29 @@ func (s *Speaker) Peers(ctx context.Context) ([]PeerState, error) {
 	return s.readPeers(ctx)
 }
 
-// IsEstablished reports whether every configured BGP peer is in ESTABLISHED
-// state for health checks and auto-announce gating.
+// IsEstablished reports whether every configured
+// BGP peer is in ESTABLISHED state.
 //
-// Returns false when GoBGP has not started, when no peers exist, or when
-// any peer returned by Status is not established.
+// Callstack: api / bgp > [established] > GoBGP
+//
+// Called by:
+//
+//	api.Server.buildHealthResponse (daemon_rpc.go)
+//	api.Server.buildBGPStatus (daemon_rpc.go)
+//	handleEstablishedPeer (speaker.go)
+//
+// Calls:
+//   - Status (speaker.go)
+//
+// What it does:
+//  1. Reads current peer states via Status.
+//  2. Returns false when no peers exist or any
+//     peer is not established.
 //
 // Example:
 //
-//	Input:  readiness check with peer 10.0.0.2 in ESTABLISHED state
-//	Output: true because at least one configured peer is established.
+//	When peer 10.0.0.2 is ESTABLISHED, returns
+//	true for health and auto-announce checks.
 func (s *Speaker) IsEstablished(ctx context.Context) bool {
 	status := s.Status(ctx)
 	if len(status.Peers) == 0 {

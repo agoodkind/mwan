@@ -204,17 +204,29 @@ func defaultConfigBase() Config {
 	return cfg
 }
 
-// LoadPath loads and validates the daemon TOML configuration file during
-// startup and CLI subcommand initialization.
+// LoadPath resolves the config file path, reads
+// TOML, overlays secrets, and validates settings.
 //
-// When path is empty, it checks the MWAN_CONFIG environment variable and
-// falls back to /etc/mwan/config.toml. Missing files, unknown keys, or
-// invalid field values return a wrapped error after logging.
+// Callstack: start > run > [config] > daemon
+//
+// Called by:
+//
+//	runFromCLI (run_command.go)
+//	check commands (checks)
+//
+// Calls:
+//   - loadConfig (config.go)
+//
+// What it does:
+//  1. Falls back to MWAN_CONFIG, then
+//     /etc/mwan/config.toml when path is empty.
+//  2. Parses TOML, overlays SMTP2GO_API_KEY, and
+//     checks timeout, health, and BGP fields.
 //
 // Example:
 //
-//	Input:  empty path with MWAN_CONFIG unset on a Linux gateway
-//	Output: validated Config loaded from /etc/mwan/config.toml.
+//	Passing an empty path with MWAN_CONFIG unset
+//	loads and validates /etc/mwan/config.toml.
 func LoadPath(path string) (*Config, error) {
 	if path == "" {
 		path = os.Getenv("MWAN_CONFIG")
@@ -226,6 +238,28 @@ func LoadPath(path string) (*Config, error) {
 	return loadConfig(path)
 }
 
+// loadConfig reads one TOML file safely from the
+// root filesystem, overlays secrets, and validates
+// startup settings.
+//
+// Callstack: start > run > [config] > daemon
+//
+// Called by:
+//
+//	LoadPath (config.go)
+//
+// Calls:
+//   - defaultConfig (config.go)
+//   - toml.Unmarshal (in toml)
+//   - validateBGPDynamicConfig (config.go)
+//
+// What it does:
+//  1. Resolves symlinks and reads the TOML file
+//     through [os.OpenRoot].
+//  2. Unmarshals over built-in defaults and
+//     overlays SMTP2GO_API_KEY from the env.
+//  3. Validates networkd timeout, health max
+//     state age, and dynamic BGP prefixes.
 func loadConfig(path string) (*Config, error) {
 	// The unit file and command line can select any configuration path.
 	path = filepath.Clean(path)

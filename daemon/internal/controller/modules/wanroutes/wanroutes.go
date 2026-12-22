@@ -123,15 +123,29 @@ type Module struct {
 	probeReasons   map[string]familyProbeReasons
 }
 
-// New constructs a wanroutes module registered with controller.
+// New builds the wan.routes module from its
+// typed Config entry.
 //
-// Passing nil returns a module with default settings; passing a value other
-// than Config returns errInvalidConfigType.
+// Callstack: start > controller > [wan.routes]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - controller.NewBaseModule (in controller)
+//   - Config.withDefaults (wanroutes.go)
+//
+// What it does:
+//  1. Uses default empty settings when cfg is
+//     nil, or validates a typed Config value.
+//  2. Fills the default HealthStateFile path
+//     when WANs are configured.
 //
 // Example:
 //
-//	Input:  Config with WAN enatt0 and internal interface lan0
-//	Output: wanroutes Module ready for Controller.Run Init
+//	With Config for WAN enatt0 and internal lan0,
+//	New returns a wanroutes Module for Init.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	routeCfg := Config{
 		InternalInterfaces: nil,
@@ -171,17 +185,33 @@ type gatewayDiscovery struct {
 	missingLinks error
 }
 
-// Reconfigure validates replacement routing settings during Controller reload
-// and restarts link monitors when the watched interface set changes.
+// Reconfigure validates new routing settings and
+// restarts link monitors when interfaces change.
 //
-// Passing any controller.ModuleConfig other than Config returns an error
-// wrapping controller.ErrReloadSettings without modifying active state.
-// Invalid WAN or tunnel fields also fail before replacing m.cfg.
+// Callstack: reload > controller > [wan.routes]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - watchedIfaces (wanroutes.go)
+//   - validateConfig (wanroutes.go)
+//   - startMonitors (wanroutes.go)
+//
+// What it does:
+//  1. Rejects wrong config types or invalid WAN,
+//     slot, or tunnel settings before changing
+//     active state.
+//  2. Replaces m.cfg with defaults applied.
+//  3. Restarts interface monitors if watched
+//     interfaces changed.
 //
 // Example:
 //
-//	Valid reload:    stops old enatt0 monitor and starts one on enatt1
-//	Invalid reload:  returns error and keeps prior monitors running
+//	A valid reload replacing enatt0 with enatt1
+//	stops the old monitor and starts a new one.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -213,15 +243,32 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init validates routing config and starts policy-rule and link monitors.
+// Init validates routing config and starts
+// policy-rule and link monitors on startup.
 //
-// When WANs is empty, Init returns ErrModuleDisabled. Tunnel providers fail
-// startup when Env.TunnelEndpointRoutes is nil.
+// Callstack: start > controller > [wan.routes]
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - validateConfig (wanroutes.go)
+//   - netif.StartRuleMonitor (in netif)
+//   - startMonitors (wanroutes.go)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when WANs are
+//     not configured.
+//  2. Validates WAN settings and confirms tunnel
+//     providers have Env.TunnelEndpointRoutes.
+//  3. Starts the kernel policy-rule monitor and
+//     interface monitors.
 //
 // Example:
 //
-//	Input:  startup with provider enatt0 and a valid tunnel route journal
-//	Output: policy-rule and link monitors start for reconciliation
+//	On startup with enatt0 and a tunnel journal,
+//	Init starts rule and link monitors.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(
@@ -276,16 +323,40 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile updates policy routes, rules, fallbacks, and live routing state.
+// Reconcile updates policy routes, rules,
+// fallbacks, and live routing readiness.
 //
-// It discovers provider gateways, excludes unready families, and updates
-// endpoint and table routes. It then reconciles policy rules and removes
-// disabled rule slots.
+// Callstack: loop > reconcile > [wan.routes] > netif
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//	Module.onMonitorEvent (wanroutes.go)
+//
+// Calls:
+//   - ownMappedAddressesLocked
+//     (mapped_addresses.go)
+//   - discoverGateways (wanroutes.go)
+//   - netif.ReadHealthState (in netif)
+//   - reconcileEndpointRoutes (underlay_routes.go)
+//   - reconcilePolicyRoutes (wanroutes.go)
+//   - netif.ReconcileRules (in netif)
+//   - reconcileFallbackRules (policy.go)
+//   - removeDisabledRuleSlots (policy.go)
+//   - publishLiveState (policy.go)
+//
+// What it does:
+//  1. Discovers provider gateways and excludes
+//     unready or failed address families.
+//  2. Reconciles tunnel endpoint routes, table
+//     routes, and non-fallback policy rules.
+//  3. Installs catch-all fallback rules, prunes
+//     disabled slots, and publishes LiveState.
 //
 // Example:
 //
-//	Input:  reconcile pass after ISP-A gateway changes on enatt0
-//	Output: table default route and fallback rules updated for enatt0
+//	When ISP-A changes gateway on enatt0,
+//	Reconcile updates its table route and rules.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -362,6 +433,30 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return reconcileErr
 }
 
+// reconcilePolicyRoutes applies per-provider
+// table defaults, BGP tables, and LAN routes.
+//
+// Callstack: reconcile > wan.routes > [routes]
+//
+// Called by:
+//
+//	Module.Reconcile (wanroutes.go)
+//
+// Calls:
+//   - desiredStateForPass (wanroutes.go)
+//   - reconcileTableDefault (wanroutes.go)
+//   - netif.ReconcileTableRoute (in netif)
+//   - reconcileBGPTables (provider_bgp.go)
+//   - reconcileConnectedRoutes
+//     (internal_connected.go)
+//
+// What it does:
+//  1. Computes desired table routes and applies
+//     each default or explicit route.
+//  2. Excludes a provider family if applying a
+//     route for that family fails.
+//  3. Syncs provider BGP tables and internal
+//     connected routes into policy tables.
 func (m *Module) reconcilePolicyRoutes(
 	ctx context.Context,
 	log *slog.Logger,
@@ -427,6 +522,28 @@ func (m *Module) desiredStateForPass(
 	return desiredState(currentGateways, health, m.cfg, translations)
 }
 
+// onMonitorEvent handles route and resync events
+// on watched provider and internal links.
+//
+// Callstack: kernel > monitors > [wan.routes]
+//
+// Called by:
+//
+//	Env.StartModuleMonitors (monitors.go)
+//
+// Calls:
+//   - requestRepair (wanroutes.go)
+//   - ownsEndpointRouteDeletion
+//     (underlay_routes.go)
+//   - Module.Reconcile (wanroutes.go)
+//
+// What it does:
+//  1. Queues repair on resync, internal
+//     connected route changes, or deleted tunnel
+//     endpoint routes.
+//  2. Reconciles immediately when a default
+//     route is added or removed, and requests a
+//     full pass on main-table default changes.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if event.Kind == netif.EvResync {
 		m.requestRepair("interface monitor resubscribed")

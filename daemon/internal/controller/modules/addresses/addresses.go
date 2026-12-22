@@ -128,15 +128,31 @@ type dhcpv6Session struct {
 	addrDone         chan struct{}
 }
 
-// New validates moduleConfig and returns an initialized addresses module.
+// New validates address settings and opens the
+// ownership journal and lease store.
 //
-// Passing nil returns an unconfigured module; passing any value other than
-// Config returns errInvalidConfigType.
+// Callstack: start > controller > [addresses]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - newModule (addresses.go)
+//   - configure (addresses.go)
+//
+// What it does:
+//  1. Returns an unconfigured module if
+//     moduleConfig is nil.
+//  2. Rejects any config type other than Config.
+//  3. Runs configure to open the lease store,
+//     check DHCPv4 client IDs, and open the
+//     static ownership journal.
 //
 // Example:
 //
-//	Input:  Config with connection enatt0 and DHCPv4 client IDs
-//	Output: addresses Module ready for Controller.Run Init
+//	With Config for enatt0 and DHCPv4 client IDs,
+//	New returns a Module ready for startup Init.
 func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 	module := newModule()
 	if moduleConfig == nil {
@@ -256,16 +272,35 @@ func validateStateFileOmission(settings Config) error {
 	return nil
 }
 
-// Init permits scoped NPT journals without an MWAN-owned link store.
+// Init sets up address stores and link-up hooks
+// when the daemon starts.
 //
-// It prunes unconfigured recovery leases when a lease directory is set,
-// returns ErrModuleDisabled when the reconciler is nil, and registers
-// OwnedAddresses, Delegations, NPTAddresses, and link-up callbacks on Env.
+// Callstack: start > controller > [addresses]
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - leaseStore.PruneUnconfigured (in netif)
+//   - validateOwnedLinks (reload.go)
+//   - netif.NewDHCPv6PDStore (in netif)
+//   - OwnedLinkUp.Set and VerifyDHCPv4.Set
+//
+// What it does:
+//  1. Prunes saved recovery leases for removed
+//     MWAN connections when a lease store exists.
+//  2. Returns ErrModuleDisabled when the static
+//     ownership reconciler is nil.
+//  3. Registers OwnedAddresses, Delegations,
+//     NPTAddresses, TunnelEndpointRoutes, and
+//     link-up callbacks on env.
 //
 // Example:
 //
-//	Input:  startup with an absolute state file and MWAN connection enatt0
-//	Output: Env exposes address stores and DHCPv4/DHCPv6 wake callbacks
+//	On startup with an absolute state file and
+//	enatt0, Init publishes address stores and
+//	registers DHCPv4 and DHCPv6 wake hooks.
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.leaseStore != nil {
@@ -305,16 +340,36 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconcile applies owned addresses and routes, then removes deleted ones.
+// Reconcile applies owned addresses and routes,
+// then removes deleted ones.
 //
-// It stops clients for removed connections, resets OwnedAddresses, and
-// reconciles legacy static mappings and MWAN families. It prunes removed
-// state and updates LiveState pending removals on failure.
+// Callstack: loop > reconcile > [addresses] > netif
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//
+// Calls:
+//   - stopRemovedClients (reload.go)
+//   - OwnedAddresses.Replace (in controller)
+//   - reconcileLegacyMappings (mapped.go)
+//   - reconcileConnection (addresses.go)
+//   - reconciler.PruneRemoved (in netif)
+//   - LiveState.ReplacePendingRemovals (in wanstate)
+//
+// What it does:
+//  1. Stops DHCP clients for removed links and
+//     resets OwnedAddresses.
+//  2. Reconciles networkd static mappings and
+//     each MWAN-owned connection.
+//  3. Prunes removed static state and records
+//     any failed removals in LiveState.
 //
 // Example:
 //
-//	Input:  reconcile pass after removing static mapping on enatt0
-//	Output: removed address pruned and OwnedAddresses updated cleanly
+//	After removing a static mapping on enatt0,
+//	Reconcile prunes the address and updates
+//	OwnedAddresses.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.reconcileMu.Lock()
 	defer module.reconcileMu.Unlock()
@@ -393,6 +448,25 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return nil
 }
 
+// reconcileConnection syncs DHCP clients and
+// configured address families for one link.
+//
+// Callstack: reconcile > addresses > [connection]
+//
+// Called by:
+//
+//	Module.Reconcile (addresses.go)
+//
+// Calls:
+//   - currentDHCPClient (addresses.go)
+//   - currentDHCPv6Client (dhcpv6.go)
+//   - reconcileConfiguredFamily (addresses.go)
+//
+// What it does:
+//  1. Ensures DHCPv4 and DHCPv6 clients match
+//     the current link state.
+//  2. Reconciles IPv4 and IPv6 family intent
+//     when configured on the connection.
 func (module *Module) reconcileConnection(
 	ctx context.Context,
 	log *slog.Logger,
@@ -429,6 +503,30 @@ func (module *Module) reconcileConnection(
 	return families
 }
 
+// reconcileConfiguredFamily builds static,
+// mapped, and leased assignments for one family
+// and applies them to the link.
+//
+// Callstack: addresses > connection > [family]
+//
+// Called by:
+//
+//	Module.reconcileConnection (addresses.go)
+//
+// Calls:
+//   - mappedAddresses (addresses.go)
+//   - localDHCPv6Assignments (dhcpv6.go)
+//   - prepareLocalIPv6 (addresses.go)
+//   - familyDelegations (dhcpv6.go)
+//   - reconcileFamily (family_reconcile.go)
+//
+// What it does:
+//  1. Collects static addresses and adds mapped
+//     IPv4 or local DHCPv6 lease addresses.
+//  2. Prepares local IPv6 NPT exceptions before
+//     installing leased IPv6 addresses.
+//  3. Appends delegated prefixes and calls
+//     reconcileFamily to apply kernel state.
 func (module *Module) reconcileConfiguredFamily(
 	ctx context.Context,
 	log *slog.Logger,
@@ -524,6 +622,29 @@ func (module *Module) verifyDHCPv4(iface string) {
 	}
 }
 
+// currentDHCPClient keeps one DHCPv4 client
+// running per ready owned link.
+//
+// Callstack: addresses > connection > [DHCPv4]
+//
+// Called by:
+//
+//	Module.reconcileConnection (addresses.go)
+//
+// Calls:
+//   - ownedDHCPv4LinkIdentity (addresses.go)
+//   - deleteRecoveryLease (addresses.go)
+//   - loadDHCPv4Recovery (addresses.go)
+//   - netif.StartDHCPClient (in netif)
+//   - watchDHCP (addresses.go, in goroutine)
+//
+// What it does:
+//  1. Stops the active client if DHCPv4 is off
+//     or the link is not ready.
+//  2. Reuses the running session when link
+//     identity and client ID have not changed.
+//  3. Loads any saved lease, starts a new DHCP
+//     client, and launches watchDHCP.
 func (module *Module) currentDHCPClient(
 	ctx context.Context,
 	log *slog.Logger,
@@ -684,6 +805,28 @@ func (module *Module) loadDHCPv4Recovery(
 	return nil, true
 }
 
+// watchDHCP listens for DHCPv4 lease updates and
+// saved-lease expiry until ctx is canceled.
+//
+// Callstack: addresses > DHCPv4 > [watch] > loop
+//
+// Called by:
+//
+//	Module.currentDHCPClient (addresses.go)
+//
+// Calls:
+//   - resolveDHCPv4Recovery (addresses.go)
+//   - deleteRecoveryLease (addresses.go)
+//   - requestLeaseReconcile (addresses.go)
+//   - handleDHCPv4Event (addresses.go)
+//
+// What it does:
+//  1. Starts an expiry timer when a saved lease
+//     is active during startup recovery.
+//  2. Clears expired recovery leases and queues
+//     a reconcile pass.
+//  3. Dispatches client lease events to
+//     handleDHCPv4Event.
 func (module *Module) watchDHCP(ctx context.Context, connID string, session *dhcpSession) {
 	var expiry <-chan time.Time
 	if session.recoveryPending {
@@ -712,6 +855,26 @@ func (module *Module) watchDHCP(ctx context.Context, connID string, session *dhc
 	}
 }
 
+// handleDHCPv4Event persists lease changes and
+// requests a reconcile pass.
+//
+// Callstack: DHCPv4 > watch > [event] > loop
+//
+// Called by:
+//
+//	Module.watchDHCP (addresses.go)
+//
+// Calls:
+//   - client.LastLease (in netif)
+//   - leaseStore.SaveDHCPv4 (in netif)
+//   - deleteRecoveryLease (addresses.go)
+//   - requestLeaseReconcile (addresses.go)
+//
+// What it does:
+//  1. Ignores events from superseded sessions.
+//  2. Saves bound leases or deletes expired ones
+//     when a lease store is configured.
+//  3. Requests a controller reconcile pass.
 func (module *Module) handleDHCPv4Event(
 	ctx context.Context,
 	connID string,
@@ -828,6 +991,26 @@ func (module *Module) requestLeaseReconcile(reason string) {
 	}
 }
 
+// publishFamilyReadiness verifies installed
+// addresses and marks the family ready.
+//
+// Callstack: addresses > family > [readiness]
+//
+// Called by:
+//
+//	Module.reconcileFamily (family_reconcile.go)
+//
+// Calls:
+//   - publishInstalled (addresses.go)
+//   - OwnedAddresses.SetFamilyReady (in controller)
+//   - OwnedAddresses.SetFamilyRoutable
+//     (in controller)
+//
+// What it does:
+//  1. Checks that desired addresses are present
+//     and past duplicate-address detection.
+//  2. Marks the family ready and routable in
+//     OwnedAddresses when lease state allows.
 func (module *Module) publishFamilyReadiness(
 	ctx context.Context,
 	log *slog.Logger,

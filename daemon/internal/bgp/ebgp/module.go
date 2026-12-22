@@ -104,16 +104,28 @@ type Module struct {
 	done        chan struct{}
 }
 
-// New returns a module without sessions for a nil config and rejects any
-// config of another type.
+// New builds the bgp_sessions module from cfg
+// without starting any BGP peers yet.
 //
-// It initializes an empty Module with the real clock and bgp.NewSession
-// factory before Controller.Run invokes Init.
+// Callstack: start > controller > [ebgp]
+//
+// Called by:
+//
+//	controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - controller.NewBaseModule (in controller)
+//
+// What it does:
+//  1. Rejects any non-nil cfg that is not an
+//     ebgp.Config.
+//  2. Wires bgp.NewSession as the session
+//     factory for Init and Reconfigure.
 //
 // Example:
 //
-//	Input:  Config with one ISP-A BGP session and a journal state file
-//	Output: Module ready for Init without starting peers early
+//	A Config with one ISP-A session builds a
+//	Module ready for Init without dialing early.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	var typed Config
 	if cfg != nil {
@@ -141,15 +153,33 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// Init creates stopped BGP sessions and binds the module logger.
+// Init loads the route journal, builds stopped
+// BGP sessions, and starts the shutdown watcher.
 //
-// If the journal file cannot be read, Init logs the failure and starts with an
-// empty journal. Missing StateFile fails only when sessions are configured.
+// Callstack: start > controller > [ebgp setup]
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - loadJournal (journal.go)
+//   - newManagedSession (module.go)
+//   - retainRoutes (restart.go)
+//   - stopOnShutdown (module.go, goroutine)
+//
+// What it does:
+//  1. Disables the module when both sessions and
+//     StateFile are empty; errors if sessions
+//     exist without StateFile.
+//  2. Loads retained routes, creates stopped
+//     sessions, and publishes initial state.
+//  3. Spawns stopOnShutdown to clean up on exit.
 //
 // Example:
 //
-//	Input:  startup with one ISP-A session and a missing journal file
-//	Output: session created in stopped state with an empty route journal
+//	Startup with one ISP-A session and a missing
+//	journal builds a stopped session cleanly.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	if m.cfg.StateFile == "" {
@@ -226,16 +256,32 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	return nil
 }
 
-// Reconfigure replaces configured BGP sessions during a runtime reload.
+// Reconfigure swaps external BGP sessions on
+// SIGHUP while keeping unchanged peers running.
 //
-// Unchanged sessions stay running, changed and removed sessions stop, and
-// next Reconcile pass starts added or replaced sessions. Changing StateFile
-// or OVSDataplane requires a restart and returns ErrReloadSettings.
+// Callstack: reload > controller > [ebgp]
+//
+// Called by:
+//
+//	Controller.Reconfigure (loop.go)
+//
+// Calls:
+//   - newManagedSession (module.go)
+//   - stopLocked (reconcile.go)
+//   - retainRoutes (restart.go)
+//   - publishReconfiguredLocked (module.go)
+//
+// What it does:
+//  1. Rejects StateFile or OVSDataplane changes
+//     because those require a daemon restart.
+//  2. Keeps identical sessions, stops changed or
+//     removed ones, and builds new ones.
+//  3. Publishes the updated session list.
 //
 // Example:
 //
-//	Input:  reloaded Config adding a second session on ISP-B
-//	Output: existing ISP-A peer stays up while ISP-B awaits Reconcile
+//	Reloading with a new ISP-B session keeps
+//	ISP-A up while ISP-B waits for Reconcile.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	next, ok := settings.(Config)
 	if !ok {
@@ -323,15 +369,27 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Wait returns after the shutdown goroutine stops every session.
+// Wait blocks until the shutdown goroutine
+// finishes stopping every external BGP session.
 //
-// When Init did not start the shutdown goroutine, done is nil and Wait
-// returns immediately without blocking.
+// Callstack: stop > controller > [ebgp wait]
+//
+// Called by:
+//
+//	Controller.Run -> shutdownModules (loop.go)
+//
+// Calls:
+//   - none (waits on m.done channel)
+//
+// What it does:
+//  1. Returns right away if Init did not launch
+//     stopOnShutdown.
+//  2. Waits until m.done closes after teardown.
 //
 // Example:
 //
-//	Input:  Controller finishes canceling context during daemon shutdown
-//	Output: Wait blocks until stopOnShutdown finishes closing all sessions
+//	During shutdown, Wait blocks until every
+//	external BGP session finishes stopping.
 func (m *Module) Wait() {
 	m.Lock()
 	done := m.done

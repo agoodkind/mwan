@@ -30,6 +30,51 @@ Declare environment variable names, prefixes, URLs, and other static strings as 
 
 Write comments only when they explain intent, invariants, or constraints. Do not write comments that restate code or repeat a function name such as `// Foo does X` above `Foo`.
 
+For cross-package call-path comments, keep every line under 55 visual columns so comments fit cleanly in split-diff views. Write in simple everyday English with separate `Callstack:` and `Called by:` sections. List major outgoing calls under `Calls:`, followed by numbered steps under `What it does:`. Add a plain-English `Example:` block when required.
+
+Good example:
+
+```go
+// Init sets up OVS when the daemon starts.
+//
+// Callstack: start > controller > [OVS setup] > OVS
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - LiveState.SetFailedProbeListener (in wanstate)
+//   - LiveState.SetObservationListener (in wanstate)
+//   - startWorker (worker.go)
+//
+// What it does:
+//  1. Watches WAN health so OVS can react
+//     right away (when LiveState is set).
+//  2. Starts the background OVS worker.
+//
+// Example:
+//
+//	When wan-a goes down, OVS updates routes
+//	right away.
+```
+
+Bad example:
+
+```go
+// Init registers live-state reconciliation listeners and starts the background
+// OVS worker goroutine.
+//
+// Call path:
+//
+//   Controller.Run -> Controller.initModules
+//     (daemon/internal/controller/loop.go) -> module.Init
+//       ├── env.LiveState != nil -> register probe and observation hooks
+//       -> module.startWorker
+//         (daemon/internal/controller/modules/ovs/worker.go)
+//           -> goroutine -> module.runWorker
+```
+
 ## Keep builds, Docker, CI, and Make simple
 
 Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, and `make -C provider ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.

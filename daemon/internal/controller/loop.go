@@ -86,16 +86,33 @@ var (
 	errModuleNotRegistered = errors.New("controller: module is not registered")
 )
 
-// New validates cfg and constructs the modules registered for cfg.Role.
+// New validates cfg and builds all modules for
+// cfg.Role.
 //
-// It rejects a nil logger, an empty role, duplicate interface names across
-// cfg.Connections, unknown roles, unregistered modules, or module constructor
-// errors before starting background monitors.
+// Callstack: start > daemon > [controller] > loop
+//
+// Called by:
+//
+//	runDaemon -> prepareController
+//	(daemon_start.go)
+//
+// Calls:
+//   - Config.moduleNames (roles.go)
+//   - Lookup and module constructors
+//
+// What it does:
+//  1. Rejects a nil logger, empty role, or
+//     duplicate connection interface names.
+//  2. Picks module order for cfg.Role, using
+//     Dataplane.ModuleNames when set.
+//  3. Looks up and builds each module with its
+//     entry from cfg.ModuleConfigs.
 //
 // Example:
 //
-//	Input:  valid Config for role "wan" with connections enatt0 and enlan0
-//	Output: Controller ready for Run with every wan module constructed
+//	Input: valid Config for role "wan" with
+//	enatt0 and enlan0.
+//	Output: Controller with every wan module.
 func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	if log == nil {
 		return nil, errLogRequired
@@ -270,16 +287,34 @@ func equalModuleSettings(next, current ModuleConfig) bool {
 	return reflect.DeepEqual(next, current)
 }
 
-// Run initializes gateway modules, starts link monitors, and runs the
-// reconciliation loop until ctx is canceled.
+// Run starts link monitors, initializes modules,
+// and runs the main loop until ctx is canceled.
 //
-// On shutdown it stops monitors, shuts down modules in reverse order, waits
-// for module workers, and joins shutdown errors with any run loop error.
+// Callstack: start > services > [loop] > modules
+//
+// Called by:
+//
+//	runService -> ControllerService.Run
+//	(service.go)
+//
+// Calls:
+//   - startConnectionMonitors (loop.go)
+//   - initModules -> Module.Init (loop.go)
+//   - runLoop (loop.go)
+//   - shutdownModules -> Module.Shutdown (loop.go)
+//
+// What it does:
+//  1. Starts kernel interface monitors.
+//  2. Initializes every module in role order.
+//  3. Loops on SIGHUP reloads, kernel events,
+//     ticks, and reconcile requests.
+//  4. Stops monitors, shuts down modules in
+//     reverse order, and waits for workers.
 //
 // Example:
 //
-//	Input:  daemon startup invokes Run with the signal-bound root context
-//	Output: modules reconcile on events and ticks until SIGTERM cancels ctx
+//	Daemon startup calls Run with the root ctx;
+//	modules reconcile until SIGTERM cancels it.
 func (c *Controller) Run(ctx context.Context) error {
 	parentCtx := ctx
 	moduleCtx, cancelModules := context.WithCancel(parentCtx)
@@ -636,7 +671,31 @@ func (c *Controller) requestReconcile(reason string) {
 	}
 }
 
-// The remaining modules still run after one module reports an error.
+// reconcileAll reconciles every active module in
+// order and updates IPv4/IPv6 forwarding status.
+// Remaining modules still run after one fails.
+//
+// Callstack: loop > [reconcile] > health > OVS
+//
+// Called by:
+//
+//	Controller.Run -> runLoop (loop.go)
+//	Controller.reloadDocument (loop.go)
+//
+// Calls:
+//   - Module.Reconcile (each active module)
+//   - publishFamilyReadiness (loop.go)
+//   - OnFamilyReadiness (readiness observers)
+//   - setForwardingStatus (loop.go)
+//
+// What it does:
+//  1. Reconciles each active module in role
+//     order (kernel: health, npt, wan.routes,
+//     steering; OVS: health, ovs).
+//  2. Evaluates per-family forwarding readiness
+//     from LiveState and OpenFlow apply status.
+//  3. Notifies readiness observers and publishes
+//     the updated forwarding status.
 func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 	var routingGeneration uint64
 	if c.cfg.LiveState != nil {

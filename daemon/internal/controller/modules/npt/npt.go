@@ -107,15 +107,28 @@ type Module struct {
 	activeRules map[string][]natRule
 }
 
-// New constructs an NPT module registered with controller.
+// New builds the NPTv6 module from its typed
+// Config entry.
 //
-// Passing nil returns a module with empty settings; passing a value other than
-// Config returns errInvalidConfigType.
+// Callstack: start > controller > [npt]
+//
+// Called by:
+//
+//	Controller.New -> Lookup (loop.go)
+//
+// Calls:
+//   - controller.NewBaseModule (in controller)
+//
+// What it does:
+//  1. Uses empty settings when cfg is nil, or
+//     validates a typed Config value.
+//  2. Rejects any other config type and returns
+//     a Module ready for startup Init.
 //
 // Example:
 //
-//	Input:  Config with one delegated NPTv6 WAN interface enwebpass0
-//	Output: npt Module ready for Controller.Run Init
+//	With Config for delegated WAN enwebpass0, New
+//	returns an npt Module ready for startup Init.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	nptCfg := Config{
 		InternalInterfaces: nil,
@@ -149,15 +162,32 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// Reconfigure replaces NPT settings for future reconciliation.
+// Reconfigure validates replacement NPT settings
+// and updates link monitors when WANs change.
 //
-// Changing a WAN interface from wan0 to wan1 restarts link monitors. Invalid
-// config types return ErrReloadSettings without modifying active settings.
+// Callstack: reload > controller > [npt]
+//
+// Called by:
+//
+//	Controller.Reconfigure -> configureModules
+//	(loop.go)
+//
+// Calls:
+//   - validateWANs (npt.go)
+//   - watchedIfaces (npt.go)
+//   - startMonitors (npt.go)
+//
+// What it does:
+//  1. Rejects wrong config types or invalid WAN
+//     definitions before changing active state.
+//  2. Replaces m.cfg under lock.
+//  3. Restarts interface monitors if the watched
+//     interface list changed.
 //
 // Example:
 //
-//	Input:  reloaded Config switching delegated WAN from wan0 to wan1
-//	Output: stops wan0 monitor, updates m.cfg, and starts wan1 monitor
+//	Switching a delegated WAN from wan0 to wan1
+//	stops the wan0 monitor and starts one on wan1.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
 	if !ok {
@@ -189,17 +219,34 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	return nil
 }
 
-// Init binds controller.Env, loads the eBPF NPTv6 translator, and starts
-// interface and nftables watchers during Controller.Run startup.
+// Init loads the eBPF NPTv6 translator and
+// starts link and nftables watchers on startup.
 //
-// When WANs is empty and Env.NPTAddresses lacks recorded edge receipts, Init
-// returns controller.ErrModuleDisabled. Otherwise it wires PrepareLocalIPv6,
-// opens the BPF translator, and starts link and nftables monitors.
+// Callstack: start > controller > [npt] > bpf
+//
+// Called by:
+//
+//	Controller.Run -> initModules (loop.go)
+//
+// Calls:
+//   - parse (npt.go)
+//   - pd.NewAssignmentSource (in pd)
+//   - newNFTApplier (applier.go)
+//   - bpf.New (in bpf)
+//   - startMonitors (npt.go)
+//   - controller.WatchNFTChanges (nftwatch.go)
+//
+// What it does:
+//  1. Returns ErrModuleDisabled when WANs and
+//     recorded edge receipts are both empty.
+//  2. Wires prefix delegation, nftables applier,
+//     eBPF translator, and env.PrepareLocalIPv6.
+//  3. Starts address and nftables monitors.
 //
 // Example:
 //
-//	Receipt on disk: keeps the module enabled through Init for cleanup
-//	Reconcile pass:  verifies BPF and nftables removal, then releases edge
+//	If an edge receipt stays on disk, Init keeps
+//	npt enabled so Reconcile can clean it up.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
 	log.InfoContext(ctx, "npt: Init", "wan_count", len(m.cfg.WANs))
@@ -296,15 +343,38 @@ func isNATTable(table *nftables.Table) bool {
 		table.Name == NATTableName
 }
 
-// Reconcile resolves each WAN external prefix and applies translation state.
+// Reconcile resolves external prefixes and
+// applies nftables and eBPF NPTv6 translation.
 //
-// It applies nftables edge exceptions, reconciles the eBPF translator,
-// releases obsolete edge receipts, and updates LiveState readiness.
+// Callstack: loop > reconcile > [npt] > bpf
+//
+// Called by:
+//
+//	Controller.runLoop -> reconcileAll (loop.go)
+//	Module.onMonitorEvent (npt.go)
+//
+// Calls:
+//   - checkUnappliedWANs (npt.go)
+//   - selectTranslation (intent.go)
+//   - interfacePolicies (npt.go)
+//   - beginPolicyChange (policy_state.go)
+//   - apply.Apply (applier.go)
+//   - reconcileTranslator (translation.go)
+//   - releaseObsoleteEdges (edge_release.go)
+//   - publishLiveState (translation.go)
+//
+// What it does:
+//  1. Verifies owned IPv6 addresses are applied
+//     and selects prefixes and edge exceptions.
+//  2. Applies nftables rules, falling back via
+//     handleNATApplyFailure if apply fails.
+//  3. Syncs eBPF policies, releases obsolete
+//     edge receipts, and updates LiveState.
 //
 // Example:
 //
-//	Input:  reconcile pass after enwebpass0 receives a new delegated prefix
-//	Output: BPF translator and nftables rules updated for the new prefix
+//	When enwebpass0 receives a new delegated
+//	prefix, Reconcile updates BPF and nftables.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
 	defer m.Unlock()
@@ -385,16 +455,33 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	return reconcileErr
 }
 
-// EvaluateAlerts fires a WARN for each WAN expecting a delegated prefix that
-// lacked one on the last reconcile.
+// EvaluateAlerts warns for any WAN expecting a
+// delegated prefix that lacked one last pass.
 //
-// A WAN without an expected prefix resolves any active alert instead of
-// firing a warning that can never clear.
+// Callstack: loop > alerts > [npt] > notify
+//
+// Called by:
+//
+//	Controller.runLoop -> evaluateAlertsAll
+//	(loop.go)
+//
+// Calls:
+//   - Alerts.Active / Alerts.Resolve (in notify)
+//   - Alerts.Notify (in notify)
+//
+// What it does:
+//  1. Snapshots the missing-prefix map from the
+//     latest reconcile pass.
+//  2. Clears active alerts for WANs that no
+//     longer expect prefix delegation.
+//  3. Notifies missing delegations and resolves
+//     alerts once a prefix is restored.
 //
 // Example:
 //
-//	Missing delegation: fires npt_pd_missing WARN alert for enwebpass0
-//	Prefix restored:    resolves npt_pd_missing alert for enwebpass0
+//	When enwebpass0 loses its delegated prefix,
+//	EvaluateAlerts sends a warning and clears it
+//	after the prefix returns.
 func (m *Module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
 	if m.Env == nil || m.Env.Alerts == nil {
 		return
@@ -512,6 +599,29 @@ func (m *Module) addressesNotApplied(wan WAN) bool {
 		))
 }
 
+// prepareLocalIPv6 installs eBPF exceptions for
+// local IPv6 addresses before they are added.
+//
+// Callstack: addresses > family > [npt prep] > bpf
+//
+// Called by:
+//
+//	addresses.Module.prepareLocalIPv6
+//	(addresses.go)
+//
+// Calls:
+//   - preparationPairs (npt.go)
+//   - preparePolicies (npt.go)
+//   - beginPolicyChange (policy_state.go)
+//   - translator.Reconcile (in bpf)
+//   - publishPreparedPolicy (policy_state.go)
+//
+// What it does:
+//  1. Skips interfaces without owned NPTv6.
+//  2. Builds prefix pairs that include pending
+//     local IPv6 address exceptions.
+//  3. Reconciles the eBPF translator and records
+//     the prepared policy state.
 func (m *Module) prepareLocalIPv6(
 	ctx context.Context,
 	log *slog.Logger,
@@ -866,6 +976,24 @@ func (m *Module) handleNATApplyFailure(
 	return errors.Join(applyErr, policyErr, readErr)
 }
 
+// onMonitorEvent reconciles NPTv6 when an IPv6
+// address is added or removed on a watched link.
+//
+// Callstack: kernel > monitors > [npt] > reconcile
+//
+// Called by:
+//
+//	Env.StartModuleMonitors (monitors.go)
+//
+// Calls:
+//   - isAddrEvent (npt.go)
+//   - Module.Reconcile (npt.go)
+//
+// What it does:
+//  1. Ignores events other than address add or
+//     delete notifications.
+//  2. Runs Module.Reconcile so prefix changes
+//     update nftables and eBPF right away.
 func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event netif.Event) {
 	if !isAddrEvent(event) {
 		return
