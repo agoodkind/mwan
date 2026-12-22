@@ -1704,6 +1704,330 @@ func (x *OVSRule) GetOffloadedPackets() uint64 {
 	return 0
 }
 
+type GetCardMetricsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCardMetricsRequest) Reset() {
+	*x = GetCardMetricsRequest{}
+	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCardMetricsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCardMetricsRequest) ProtoMessage() {}
+
+func (x *GetCardMetricsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCardMetricsRequest.ProtoReflect.Descriptor instead.
+func (*GetCardMetricsRequest) Descriptor() ([]byte, []int) {
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{28}
+}
+
+type GetCardMetricsResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Configured       bool                   `protobuf:"varint,1,opt,name=configured,proto3" json:"configured,omitempty"`
+	Available        bool                   `protobuf:"varint,2,opt,name=available,proto3" json:"available,omitempty"`
+	Bridge           string                 `protobuf:"bytes,3,opt,name=bridge,proto3" json:"bridge,omitempty"`
+	IntervalMillis   uint32                 `protobuf:"varint,4,opt,name=interval_millis,json=intervalMillis,proto3" json:"interval_millis,omitempty"`
+	CollectedAtEpoch int64                  `protobuf:"varint,5,opt,name=collected_at_epoch,json=collectedAtEpoch,proto3" json:"collected_at_epoch,omitempty"`
+	SampleSequence   uint64                 `protobuf:"varint,6,opt,name=sample_sequence,json=sampleSequence,proto3" json:"sample_sequence,omitempty"`
+	Summary          *CardMetricsSummary    `protobuf:"bytes,7,opt,name=summary,proto3" json:"summary,omitempty"`
+	ActiveAlerts     []string               `protobuf:"bytes,8,rep,name=active_alerts,json=activeAlerts,proto3" json:"active_alerts,omitempty"`
+	SnapshotJson     string                 `protobuf:"bytes,9,opt,name=snapshot_json,json=snapshotJson,proto3" json:"snapshot_json,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *GetCardMetricsResponse) Reset() {
+	*x = GetCardMetricsResponse{}
+	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCardMetricsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCardMetricsResponse) ProtoMessage() {}
+
+func (x *GetCardMetricsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCardMetricsResponse.ProtoReflect.Descriptor instead.
+func (*GetCardMetricsResponse) Descriptor() ([]byte, []int) {
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *GetCardMetricsResponse) GetConfigured() bool {
+	if x != nil {
+		return x.Configured
+	}
+	return false
+}
+
+func (x *GetCardMetricsResponse) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *GetCardMetricsResponse) GetBridge() string {
+	if x != nil {
+		return x.Bridge
+	}
+	return ""
+}
+
+func (x *GetCardMetricsResponse) GetIntervalMillis() uint32 {
+	if x != nil {
+		return x.IntervalMillis
+	}
+	return 0
+}
+
+func (x *GetCardMetricsResponse) GetCollectedAtEpoch() int64 {
+	if x != nil {
+		return x.CollectedAtEpoch
+	}
+	return 0
+}
+
+func (x *GetCardMetricsResponse) GetSampleSequence() uint64 {
+	if x != nil {
+		return x.SampleSequence
+	}
+	return 0
+}
+
+func (x *GetCardMetricsResponse) GetSummary() *CardMetricsSummary {
+	if x != nil {
+		return x.Summary
+	}
+	return nil
+}
+
+func (x *GetCardMetricsResponse) GetActiveAlerts() []string {
+	if x != nil {
+		return x.ActiveAlerts
+	}
+	return nil
+}
+
+func (x *GetCardMetricsResponse) GetSnapshotJson() string {
+	if x != nil {
+		return x.SnapshotJson
+	}
+	return ""
+}
+
+type CardMetricsSummary struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	ChipInternalOobTotal      uint64                 `protobuf:"varint,1,opt,name=chip_internal_oob_total,json=chipInternalOobTotal,proto3" json:"chip_internal_oob_total,omitempty"`
+	ChipInternalOobPerSec     uint64                 `protobuf:"varint,2,opt,name=chip_internal_oob_per_sec,json=chipInternalOobPerSec,proto3" json:"chip_internal_oob_per_sec,omitempty"`
+	HairpinOobTotal           uint64                 `protobuf:"varint,3,opt,name=hairpin_oob_total,json=hairpinOobTotal,proto3" json:"hairpin_oob_total,omitempty"`
+	DpFlowsTotal              uint64                 `protobuf:"varint,4,opt,name=dp_flows_total,json=dpFlowsTotal,proto3" json:"dp_flows_total,omitempty"`
+	DpFlowsOffloaded          uint64                 `protobuf:"varint,5,opt,name=dp_flows_offloaded,json=dpFlowsOffloaded,proto3" json:"dp_flows_offloaded,omitempty"`
+	DpFlowsSoftware           uint64                 `protobuf:"varint,6,opt,name=dp_flows_software,json=dpFlowsSoftware,proto3" json:"dp_flows_software,omitempty"`
+	SwPacketsPerSec           uint64                 `protobuf:"varint,7,opt,name=sw_packets_per_sec,json=swPacketsPerSec,proto3" json:"sw_packets_per_sec,omitempty"`
+	ChipSharePercent          uint32                 `protobuf:"varint,8,opt,name=chip_share_percent,json=chipSharePercent,proto3" json:"chip_share_percent,omitempty"`
+	StuckDropFlows            uint32                 `protobuf:"varint,9,opt,name=stuck_drop_flows,json=stuckDropFlows,proto3" json:"stuck_drop_flows,omitempty"`
+	ConntrackTotal            uint64                 `protobuf:"varint,10,opt,name=conntrack_total,json=conntrackTotal,proto3" json:"conntrack_total,omitempty"`
+	ConntrackIpv6Destinations uint32                 `protobuf:"varint,11,opt,name=conntrack_ipv6_destinations,json=conntrackIpv6Destinations,proto3" json:"conntrack_ipv6_destinations,omitempty"`
+	LearnedTable6Entries      uint64                 `protobuf:"varint,12,opt,name=learned_table6_entries,json=learnedTable6Entries,proto3" json:"learned_table6_entries,omitempty"`
+	RevFlowTablePerSec        uint64                 `protobuf:"varint,13,opt,name=rev_flow_table_per_sec,json=revFlowTablePerSec,proto3" json:"rev_flow_table_per_sec,omitempty"`
+	Table0RefreshesPerMin     uint64                 `protobuf:"varint,14,opt,name=table0_refreshes_per_min,json=table0RefreshesPerMin,proto3" json:"table0_refreshes_per_min,omitempty"`
+	OvsPid                    uint32                 `protobuf:"varint,15,opt,name=ovs_pid,json=ovsPid,proto3" json:"ovs_pid,omitempty"`
+	OvsRestarts               uint64                 `protobuf:"varint,16,opt,name=ovs_restarts,json=ovsRestarts,proto3" json:"ovs_restarts,omitempty"`
+	OvsUptimeSeconds          uint64                 `protobuf:"varint,17,opt,name=ovs_uptime_seconds,json=ovsUptimeSeconds,proto3" json:"ovs_uptime_seconds,omitempty"`
+	TemperatureMillicelsius   *int32                 `protobuf:"varint,18,opt,name=temperature_millicelsius,json=temperatureMillicelsius,proto3,oneof" json:"temperature_millicelsius,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *CardMetricsSummary) Reset() {
+	*x = CardMetricsSummary{}
+	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CardMetricsSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CardMetricsSummary) ProtoMessage() {}
+
+func (x *CardMetricsSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CardMetricsSummary.ProtoReflect.Descriptor instead.
+func (*CardMetricsSummary) Descriptor() ([]byte, []int) {
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *CardMetricsSummary) GetChipInternalOobTotal() uint64 {
+	if x != nil {
+		return x.ChipInternalOobTotal
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetChipInternalOobPerSec() uint64 {
+	if x != nil {
+		return x.ChipInternalOobPerSec
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetHairpinOobTotal() uint64 {
+	if x != nil {
+		return x.HairpinOobTotal
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetDpFlowsTotal() uint64 {
+	if x != nil {
+		return x.DpFlowsTotal
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetDpFlowsOffloaded() uint64 {
+	if x != nil {
+		return x.DpFlowsOffloaded
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetDpFlowsSoftware() uint64 {
+	if x != nil {
+		return x.DpFlowsSoftware
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetSwPacketsPerSec() uint64 {
+	if x != nil {
+		return x.SwPacketsPerSec
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetChipSharePercent() uint32 {
+	if x != nil {
+		return x.ChipSharePercent
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetStuckDropFlows() uint32 {
+	if x != nil {
+		return x.StuckDropFlows
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetConntrackTotal() uint64 {
+	if x != nil {
+		return x.ConntrackTotal
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetConntrackIpv6Destinations() uint32 {
+	if x != nil {
+		return x.ConntrackIpv6Destinations
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetLearnedTable6Entries() uint64 {
+	if x != nil {
+		return x.LearnedTable6Entries
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetRevFlowTablePerSec() uint64 {
+	if x != nil {
+		return x.RevFlowTablePerSec
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetTable0RefreshesPerMin() uint64 {
+	if x != nil {
+		return x.Table0RefreshesPerMin
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetOvsPid() uint32 {
+	if x != nil {
+		return x.OvsPid
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetOvsRestarts() uint64 {
+	if x != nil {
+		return x.OvsRestarts
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetOvsUptimeSeconds() uint64 {
+	if x != nil {
+		return x.OvsUptimeSeconds
+	}
+	return 0
+}
+
+func (x *CardMetricsSummary) GetTemperatureMillicelsius() int32 {
+	if x != nil && x.TemperatureMillicelsius != nil {
+		return *x.TemperatureMillicelsius
+	}
+	return 0
+}
+
 var File_mwan_v1_mwan_proto protoreflect.FileDescriptor
 
 const file_mwan_v1_mwan_proto_rawDesc = "" +
@@ -1826,12 +2150,46 @@ const file_mwan_v1_mwan_proto_rawDesc = "" +
 	"\x11offloaded_packets\x18\x05 \x01(\x04H\x01R\x10offloadedPackets\x88\x01\x01B\n" +
 	"\n" +
 	"\b_packetsB\x14\n" +
-	"\x12_offloaded_packets*\x85\x01\n" +
+	"\x12_offloaded_packets\"\x17\n" +
+	"\x15GetCardMetricsRequest\"\xef\x02\n" +
+	"\x16GetCardMetricsResponse\x12\x1e\n" +
+	"\n" +
+	"configured\x18\x01 \x01(\bR\n" +
+	"configured\x12\x1c\n" +
+	"\tavailable\x18\x02 \x01(\bR\tavailable\x12\x16\n" +
+	"\x06bridge\x18\x03 \x01(\tR\x06bridge\x12'\n" +
+	"\x0finterval_millis\x18\x04 \x01(\rR\x0eintervalMillis\x12,\n" +
+	"\x12collected_at_epoch\x18\x05 \x01(\x03R\x10collectedAtEpoch\x12'\n" +
+	"\x0fsample_sequence\x18\x06 \x01(\x04R\x0esampleSequence\x125\n" +
+	"\asummary\x18\a \x01(\v2\x1b.mwan.v1.CardMetricsSummaryR\asummary\x12#\n" +
+	"\ractive_alerts\x18\b \x03(\tR\factiveAlerts\x12#\n" +
+	"\rsnapshot_json\x18\t \x01(\tR\fsnapshotJson\"\x89\a\n" +
+	"\x12CardMetricsSummary\x125\n" +
+	"\x17chip_internal_oob_total\x18\x01 \x01(\x04R\x14chipInternalOobTotal\x128\n" +
+	"\x19chip_internal_oob_per_sec\x18\x02 \x01(\x04R\x15chipInternalOobPerSec\x12*\n" +
+	"\x11hairpin_oob_total\x18\x03 \x01(\x04R\x0fhairpinOobTotal\x12$\n" +
+	"\x0edp_flows_total\x18\x04 \x01(\x04R\fdpFlowsTotal\x12,\n" +
+	"\x12dp_flows_offloaded\x18\x05 \x01(\x04R\x10dpFlowsOffloaded\x12*\n" +
+	"\x11dp_flows_software\x18\x06 \x01(\x04R\x0fdpFlowsSoftware\x12+\n" +
+	"\x12sw_packets_per_sec\x18\a \x01(\x04R\x0fswPacketsPerSec\x12,\n" +
+	"\x12chip_share_percent\x18\b \x01(\rR\x10chipSharePercent\x12(\n" +
+	"\x10stuck_drop_flows\x18\t \x01(\rR\x0estuckDropFlows\x12'\n" +
+	"\x0fconntrack_total\x18\n" +
+	" \x01(\x04R\x0econntrackTotal\x12>\n" +
+	"\x1bconntrack_ipv6_destinations\x18\v \x01(\rR\x19conntrackIpv6Destinations\x124\n" +
+	"\x16learned_table6_entries\x18\f \x01(\x04R\x14learnedTable6Entries\x122\n" +
+	"\x16rev_flow_table_per_sec\x18\r \x01(\x04R\x12revFlowTablePerSec\x127\n" +
+	"\x18table0_refreshes_per_min\x18\x0e \x01(\x04R\x15table0RefreshesPerMin\x12\x17\n" +
+	"\aovs_pid\x18\x0f \x01(\rR\x06ovsPid\x12!\n" +
+	"\fovs_restarts\x18\x10 \x01(\x04R\vovsRestarts\x12,\n" +
+	"\x12ovs_uptime_seconds\x18\x11 \x01(\x04R\x10ovsUptimeSeconds\x12>\n" +
+	"\x18temperature_millicelsius\x18\x12 \x01(\x05H\x00R\x17temperatureMillicelsius\x88\x01\x01B\x1b\n" +
+	"\x19_temperature_millicelsius*\x85\x01\n" +
 	"\x0fForwardingState\x12 \n" +
 	"\x1cFORWARDING_STATE_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18FORWARDING_STATE_UNKNOWN\x10\x01\x12\x17\n" +
 	"\x13FORWARDING_STATE_UP\x10\x02\x12\x19\n" +
-	"\x15FORWARDING_STATE_DOWN\x10\x032\xcf\x06\n" +
+	"\x15FORWARDING_STATE_DOWN\x10\x032\xa2\a\n" +
 	"\n" +
 	"MwanDaemon\x12B\n" +
 	"\tGetHealth\x12\x19.mwan.v1.GetHealthRequest\x1a\x1a.mwan.v1.GetHealthResponse\x123\n" +
@@ -1844,7 +2202,8 @@ const file_mwan_v1_mwan_proto_rawDesc = "" +
 	"\x0eWithdrawRoutes\x12\x1e.mwan.v1.WithdrawRoutesRequest\x1a\x1f.mwan.v1.WithdrawRoutesResponse\x12`\n" +
 	"\x13GetForwardingStatus\x12#.mwan.v1.GetForwardingStatusRequest\x1a$.mwan.v1.GetForwardingStatusResponse\x12B\n" +
 	"\tGetStatus\x12\x19.mwan.v1.GetStatusRequest\x1a\x1a.mwan.v1.GetStatusResponse\x12H\n" +
-	"\vGetOVSRules\x12\x1b.mwan.v1.GetOVSRulesRequest\x1a\x1c.mwan.v1.GetOVSRulesResponseB'Z%goodkind.io/mwan/proto/mwan/v1;mwanv1b\x06proto3"
+	"\vGetOVSRules\x12\x1b.mwan.v1.GetOVSRulesRequest\x1a\x1c.mwan.v1.GetOVSRulesResponse\x12Q\n" +
+	"\x0eGetCardMetrics\x12\x1e.mwan.v1.GetCardMetricsRequest\x1a\x1f.mwan.v1.GetCardMetricsResponseB'Z%goodkind.io/mwan/proto/mwan/v1;mwanv1b\x06proto3"
 
 var (
 	file_mwan_v1_mwan_proto_rawDescOnce sync.Once
@@ -1859,7 +2218,7 @@ func file_mwan_v1_mwan_proto_rawDescGZIP() []byte {
 }
 
 var file_mwan_v1_mwan_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_mwan_v1_mwan_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_mwan_v1_mwan_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_mwan_v1_mwan_proto_goTypes = []any{
 	(ForwardingState)(0),                // 0: mwan.v1.ForwardingState
 	(*GetHealthRequest)(nil),            // 1: mwan.v1.GetHealthRequest
@@ -1890,6 +2249,9 @@ var file_mwan_v1_mwan_proto_goTypes = []any{
 	(*GetOVSRulesRequest)(nil),          // 26: mwan.v1.GetOVSRulesRequest
 	(*GetOVSRulesResponse)(nil),         // 27: mwan.v1.GetOVSRulesResponse
 	(*OVSRule)(nil),                     // 28: mwan.v1.OVSRule
+	(*GetCardMetricsRequest)(nil),       // 29: mwan.v1.GetCardMetricsRequest
+	(*GetCardMetricsResponse)(nil),      // 30: mwan.v1.GetCardMetricsResponse
+	(*CardMetricsSummary)(nil),          // 31: mwan.v1.CardMetricsSummary
 }
 var file_mwan_v1_mwan_proto_depIdxs = []int32{
 	3,  // 0: mwan.v1.GetHealthResponse.wan_interfaces:type_name -> mwan.v1.WANStatus
@@ -1903,33 +2265,36 @@ var file_mwan_v1_mwan_proto_depIdxs = []int32{
 	15, // 8: mwan.v1.GetStatusResponse.bgp:type_name -> mwan.v1.GetBGPStatusResponse
 	2,  // 9: mwan.v1.GetStatusResponse.health:type_name -> mwan.v1.GetHealthResponse
 	28, // 10: mwan.v1.GetOVSRulesResponse.rules:type_name -> mwan.v1.OVSRule
-	1,  // 11: mwan.v1.MwanDaemon.GetHealth:input_type -> mwan.v1.GetHealthRequest
-	4,  // 12: mwan.v1.MwanDaemon.Ping:input_type -> mwan.v1.PingRequest
-	6,  // 13: mwan.v1.MwanDaemon.GetConfigState:input_type -> mwan.v1.GetConfigStateRequest
-	8,  // 14: mwan.v1.MwanDaemon.GetSystemInfo:input_type -> mwan.v1.GetSystemInfoRequest
-	10, // 15: mwan.v1.MwanDaemon.WatchEvents:input_type -> mwan.v1.WatchEventsRequest
-	14, // 16: mwan.v1.MwanDaemon.GetBGPStatus:input_type -> mwan.v1.GetBGPStatusRequest
-	17, // 17: mwan.v1.MwanDaemon.AnnounceRoutes:input_type -> mwan.v1.AnnounceRoutesRequest
-	19, // 18: mwan.v1.MwanDaemon.WithdrawRoutes:input_type -> mwan.v1.WithdrawRoutesRequest
-	21, // 19: mwan.v1.MwanDaemon.GetForwardingStatus:input_type -> mwan.v1.GetForwardingStatusRequest
-	23, // 20: mwan.v1.MwanDaemon.GetStatus:input_type -> mwan.v1.GetStatusRequest
-	26, // 21: mwan.v1.MwanDaemon.GetOVSRules:input_type -> mwan.v1.GetOVSRulesRequest
-	2,  // 22: mwan.v1.MwanDaemon.GetHealth:output_type -> mwan.v1.GetHealthResponse
-	5,  // 23: mwan.v1.MwanDaemon.Ping:output_type -> mwan.v1.PingResponse
-	7,  // 24: mwan.v1.MwanDaemon.GetConfigState:output_type -> mwan.v1.GetConfigStateResponse
-	9,  // 25: mwan.v1.MwanDaemon.GetSystemInfo:output_type -> mwan.v1.GetSystemInfoResponse
-	11, // 26: mwan.v1.MwanDaemon.WatchEvents:output_type -> mwan.v1.DaemonEvent
-	15, // 27: mwan.v1.MwanDaemon.GetBGPStatus:output_type -> mwan.v1.GetBGPStatusResponse
-	18, // 28: mwan.v1.MwanDaemon.AnnounceRoutes:output_type -> mwan.v1.AnnounceRoutesResponse
-	20, // 29: mwan.v1.MwanDaemon.WithdrawRoutes:output_type -> mwan.v1.WithdrawRoutesResponse
-	22, // 30: mwan.v1.MwanDaemon.GetForwardingStatus:output_type -> mwan.v1.GetForwardingStatusResponse
-	24, // 31: mwan.v1.MwanDaemon.GetStatus:output_type -> mwan.v1.GetStatusResponse
-	27, // 32: mwan.v1.MwanDaemon.GetOVSRules:output_type -> mwan.v1.GetOVSRulesResponse
-	22, // [22:33] is the sub-list for method output_type
-	11, // [11:22] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	31, // 11: mwan.v1.GetCardMetricsResponse.summary:type_name -> mwan.v1.CardMetricsSummary
+	1,  // 12: mwan.v1.MwanDaemon.GetHealth:input_type -> mwan.v1.GetHealthRequest
+	4,  // 13: mwan.v1.MwanDaemon.Ping:input_type -> mwan.v1.PingRequest
+	6,  // 14: mwan.v1.MwanDaemon.GetConfigState:input_type -> mwan.v1.GetConfigStateRequest
+	8,  // 15: mwan.v1.MwanDaemon.GetSystemInfo:input_type -> mwan.v1.GetSystemInfoRequest
+	10, // 16: mwan.v1.MwanDaemon.WatchEvents:input_type -> mwan.v1.WatchEventsRequest
+	14, // 17: mwan.v1.MwanDaemon.GetBGPStatus:input_type -> mwan.v1.GetBGPStatusRequest
+	17, // 18: mwan.v1.MwanDaemon.AnnounceRoutes:input_type -> mwan.v1.AnnounceRoutesRequest
+	19, // 19: mwan.v1.MwanDaemon.WithdrawRoutes:input_type -> mwan.v1.WithdrawRoutesRequest
+	21, // 20: mwan.v1.MwanDaemon.GetForwardingStatus:input_type -> mwan.v1.GetForwardingStatusRequest
+	23, // 21: mwan.v1.MwanDaemon.GetStatus:input_type -> mwan.v1.GetStatusRequest
+	26, // 22: mwan.v1.MwanDaemon.GetOVSRules:input_type -> mwan.v1.GetOVSRulesRequest
+	29, // 23: mwan.v1.MwanDaemon.GetCardMetrics:input_type -> mwan.v1.GetCardMetricsRequest
+	2,  // 24: mwan.v1.MwanDaemon.GetHealth:output_type -> mwan.v1.GetHealthResponse
+	5,  // 25: mwan.v1.MwanDaemon.Ping:output_type -> mwan.v1.PingResponse
+	7,  // 26: mwan.v1.MwanDaemon.GetConfigState:output_type -> mwan.v1.GetConfigStateResponse
+	9,  // 27: mwan.v1.MwanDaemon.GetSystemInfo:output_type -> mwan.v1.GetSystemInfoResponse
+	11, // 28: mwan.v1.MwanDaemon.WatchEvents:output_type -> mwan.v1.DaemonEvent
+	15, // 29: mwan.v1.MwanDaemon.GetBGPStatus:output_type -> mwan.v1.GetBGPStatusResponse
+	18, // 30: mwan.v1.MwanDaemon.AnnounceRoutes:output_type -> mwan.v1.AnnounceRoutesResponse
+	20, // 31: mwan.v1.MwanDaemon.WithdrawRoutes:output_type -> mwan.v1.WithdrawRoutesResponse
+	22, // 32: mwan.v1.MwanDaemon.GetForwardingStatus:output_type -> mwan.v1.GetForwardingStatusResponse
+	24, // 33: mwan.v1.MwanDaemon.GetStatus:output_type -> mwan.v1.GetStatusResponse
+	27, // 34: mwan.v1.MwanDaemon.GetOVSRules:output_type -> mwan.v1.GetOVSRulesResponse
+	30, // 35: mwan.v1.MwanDaemon.GetCardMetrics:output_type -> mwan.v1.GetCardMetricsResponse
+	24, // [24:36] is the sub-list for method output_type
+	12, // [12:24] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_mwan_v1_mwan_proto_init() }
@@ -1942,13 +2307,14 @@ func file_mwan_v1_mwan_proto_init() {
 		(*DaemonEvent_HealthTransition)(nil),
 	}
 	file_mwan_v1_mwan_proto_msgTypes[27].OneofWrappers = []any{}
+	file_mwan_v1_mwan_proto_msgTypes[30].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mwan_v1_mwan_proto_rawDesc), len(file_mwan_v1_mwan_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   28,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
