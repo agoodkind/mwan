@@ -318,6 +318,10 @@ func prepareOVSRules(loaded *Config) error {
 		}
 	}
 
+	if err := validateOVSMetrics(loaded.OVS.Metrics); err != nil {
+		return err
+	}
+
 	settings := loaded.OVS.OpenFlow
 	if settings == nil {
 		return nil
