@@ -105,7 +105,11 @@ func RegisterLiveStateProviders(
 
 	log.DebugContext(ctx, "wanconfig: providers registered")
 
-	return registerObservationProvider(ctx, pub, store)
+	if err := registerObservationProvider(ctx, pub, store); err != nil {
+		return err
+	}
+
+	return registerCardMetricsProvider(ctx, pub, store)
 }
 
 func refreshBGPState(

@@ -1,0 +1,303 @@
+package runtime
+
+// Card metrics runtime lifecycle management starts, reloads, and stops the
+// native cardmetrics polling service alongside the daemon controller,
+// storing snapshots in wanstate and evaluating alerts via notify.
+//
+// Example:
+//
+//	Input:  network.json with OVS metrics interval-millis 1000
+//	Output: cardmetrics.Service polling into wanstate until daemon shutdown
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sync"
+
+	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
+	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/daemon/networkload"
+)
+
+type cardMetricsRunner struct {
+	mu         sync.Mutex
+	logger     *slog.Logger
+	liveState  *wanstate.Store
+	notifier   notify.Notifier
+	bgpSpeaker *ibgp.Speaker
+	currentOVS func() *ovsconfig.Config
+	cancel     context.CancelFunc
+	done       chan struct{}
+}
+
+func newCardMetricsRunner(
+	logger *slog.Logger,
+	liveState *wanstate.Store,
+	notifier notify.Notifier,
+	bgpSpeaker *ibgp.Speaker,
+	currentOVS func() *ovsconfig.Config,
+) *cardMetricsRunner {
+	var runner cardMetricsRunner
+	runner.logger = logger
+	runner.liveState = liveState
+	runner.notifier = notifier
+	runner.bgpSpeaker = bgpSpeaker
+	runner.currentOVS = currentOVS
+
+	return &runner
+}
+
+func (*cardMetricsRunner) Name() string {
+	return "card-metrics"
+}
+
+func (r *cardMetricsRunner) Configured() bool {
+	if r == nil || r.currentOVS == nil {
+		return false
+	}
+
+	ovsCfg := r.currentOVS()
+
+	return ovsCfg != nil && ovsCfg.Metrics != nil && ovsCfg.Metrics.IntervalMillis > 0
+}
+
+func (r *cardMetricsRunner) Start(ctx context.Context) {
+	r.Stop()
+
+	if r.currentOVS == nil {
+		return
+	}
+
+	ovsCfg := r.currentOVS()
+	if ovsCfg == nil || ovsCfg.Metrics == nil || ovsCfg.Metrics.IntervalMillis == 0 {
+		if r.liveState != nil {
+			r.liveState.SetCardMetrics(nil)
+		}
+
+		return
+	}
+
+	clonedCfg := cloneOVSConfigForMetrics(ovsCfg)
+	var svcCfg cardmetrics.ServiceConfig
+	svcCfg.OVS = clonedCfg
+	svcCfg.ReadRuntime = func() *cardmetrics.RuntimeMetrics {
+		return readRuntimeCardMetrics(clonedCfg, r.liveState)
+	}
+	svcCfg.ReadBGP = func(sampleCtx context.Context) *cardmetrics.BGPMetrics {
+		return readBGPCardMetrics(sampleCtx, r.bgpSpeaker, r.liveState)
+	}
+
+	sink := func(snap cardmetrics.Snapshot) {
+		if r.liveState != nil {
+			copied := snap
+			r.liveState.SetCardMetrics(&copied)
+		}
+	}
+
+	service := cardmetrics.NewService(svcCfg, sink, r.notifier)
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	r.mu.Lock()
+	r.cancel = cancel
+	r.done = done
+	r.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("daemon: card-metrics service panicked", "err", recovered)
+			}
+		}()
+
+		if err := service.Run(runCtx); err != nil && r.logger != nil {
+			r.logger.WarnContext(runCtx, "daemon: card-metrics service stopped", "err", err)
+		}
+	}()
+}
+
+func (r *cardMetricsRunner) Stop() {
+	r.mu.Lock()
+	cancel := r.cancel
+	done := r.done
+	r.cancel = nil
+	r.done = nil
+	r.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	if done != nil {
+		<-done
+	}
+}
+
+func currentOVSConfig(store *networkload.Store) func() *ovsconfig.Config {
+	return func() *ovsconfig.Config {
+		if store == nil {
+			return nil
+		}
+
+		loaded := store.Current()
+		if loaded == nil {
+			return nil
+		}
+
+		return loaded.OVS
+	}
+}
+
+func cloneOVSConfigForMetrics(cfg *ovsconfig.Config) *ovsconfig.Config {
+	if cfg == nil {
+		return nil
+	}
+
+	copied := *cfg
+	copied.Metrics = cfg.Metrics.Clone()
+	copied.Ports = slices.Clone(cfg.Ports)
+
+	return &copied
+}
+
+func readRuntimeCardMetrics(
+	ovsCfg *ovsconfig.Config,
+	liveState *wanstate.Store,
+) *cardmetrics.RuntimeMetrics {
+	var out cardmetrics.RuntimeMetrics
+	if ovsCfg != nil && ovsCfg.OpenFlow != nil {
+		out.ExpectedRules = uint64(len(ovsCfg.OpenFlow.Flows))
+	}
+
+	if liveState == nil {
+		return &out
+	}
+
+	snap := liveState.Snapshot()
+	if snap.CardMetrics != nil && snap.CardMetrics.OVS != nil {
+		for _, table := range snap.CardMetrics.OVS.Tables {
+			out.InstalledRules += table.FlowCount
+		}
+	}
+
+	out.HealthReadiness = make([]cardmetrics.InterfaceReadinessMetric, 0, len(snap.Connections))
+
+	for _, conn := range snap.Connections {
+		var readiness cardmetrics.InterfaceReadinessMetric
+		readiness.Interface = conn.ActualName
+		if readiness.Interface == "" {
+			readiness.Interface = conn.ConfiguredName
+		}
+
+		readiness.IPv4PresentAtStart = len(conn.IPv4.Addresses) > 0
+		readiness.IPv6PresentAtStart = len(conn.IPv6.Addresses) > 0
+
+		for _, addr := range conn.IPv6.Addresses {
+			if addr.Flags&netif.IFAFTentative != 0 {
+				readiness.IPv6Tentative = true
+
+				break
+			}
+		}
+
+		out.HealthReadiness = append(out.HealthReadiness, readiness)
+	}
+
+	compareReadiness := func(
+		left cardmetrics.InterfaceReadinessMetric,
+		right cardmetrics.InterfaceReadinessMetric,
+	) int {
+		if left.Interface < right.Interface {
+			return -1
+		}
+
+		if left.Interface > right.Interface {
+			return 1
+		}
+
+		return 0
+	}
+	slices.SortFunc(out.HealthReadiness, compareReadiness)
+
+	return &out
+}
+
+func readBGPCardMetrics(
+	ctx context.Context,
+	bgpSpeaker *ibgp.Speaker,
+	liveState *wanstate.Store,
+) *cardmetrics.BGPMetrics {
+	var out cardmetrics.BGPMetrics
+
+	if bgpSpeaker != nil {
+		status := bgpSpeaker.Status(ctx)
+
+		for _, peer := range status.Peers {
+			var metric cardmetrics.BGPPeerMetric
+			metric.Address = peer.Address
+			metric.SessionState = peer.State
+			metric.Established = peer.Established
+			out.Peers = append(out.Peers, metric)
+		}
+	}
+
+	if liveState != nil {
+		snap := liveState.Snapshot()
+
+		for _, sessions := range snap.BGPSessions {
+			for _, session := range sessions {
+				var metric cardmetrics.BGPPeerMetric
+				metric.Address = session.Name
+				metric.SessionState = session.FSMState
+				metric.Established = session.Established
+				metric.AdvertisedRoutes = clampUint32Len(len(session.Advertised))
+				out.Peers = append(out.Peers, metric)
+			}
+		}
+	}
+
+	if len(out.Peers) == 0 {
+		return nil
+	}
+
+	comparePeer := func(left cardmetrics.BGPPeerMetric, right cardmetrics.BGPPeerMetric) int {
+		if left.Address < right.Address {
+			return -1
+		}
+
+		if left.Address > right.Address {
+			return 1
+		}
+
+		if left.SessionState < right.SessionState {
+			return -1
+		}
+
+		if left.SessionState > right.SessionState {
+			return 1
+		}
+
+		return 0
+	}
+	slices.SortFunc(out.Peers, comparePeer)
+
+	return &out
+}
+
+func clampUint32Len(count int) uint32 {
+	if count <= 0 {
+		return 0
+	}
+
+	if uint64(count) > uint64(^uint32(0)) {
+		return ^uint32(0)
+	}
+
+	return uint32(count)
+}

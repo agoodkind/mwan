@@ -56,18 +56,19 @@ type Server struct {
 	ovsRules         func(
 		ctx context.Context,
 	) (configured bool, bridge string, rules []ovsreport.Rule, err error)
-	role               string
-	dataplane          string
-	configPath         string
-	networkPath        string
-	ping               pingFunc
-	forwardingMu       sync.Mutex
-	announceIPv4       bool
-	announceIPv6       bool
-	requireAllFamilies bool
-	manualWithdraw     bool
-	hasForwarding      bool
-	lastForwarding     forwarding.FamilyStatus
+	cardMetricsConfigured func() bool
+	role                  string
+	dataplane             string
+	configPath            string
+	networkPath           string
+	ping                  pingFunc
+	forwardingMu          sync.Mutex
+	announceIPv4          bool
+	announceIPv6          bool
+	requireAllFamilies    bool
+	manualWithdraw        bool
+	hasForwarding         bool
+	lastForwarding        forwarding.FamilyStatus
 
 	// Overridable filesystem paths so unit tests can inject synthetic host metrics.
 	uptimePath  string
@@ -95,6 +96,7 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 		liveState:                     deps.LiveState,
 		forwardingStatus:              deps.ForwardingStatus,
 		ovsRules:                      deps.OVSRules,
+		cardMetricsConfigured:         deps.CardMetricsConfigured,
 		role:                          deps.Role,
 		dataplane:                     deps.Dataplane,
 		configPath:                    deps.ConfigPath,

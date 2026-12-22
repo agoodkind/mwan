@@ -144,6 +144,15 @@ func runDaemon(
 	}
 	defer stopBGP()
 
+	readOVS := currentOVSConfig(state.store)
+	metricsRunner := newCardMetricsRunner(
+		logger,
+		daemonConfig.LiveState,
+		daemonConfig.Notifier,
+		bgpSpeaker,
+		readOVS,
+	)
+
 	apiServer = buildDaemonAPIServer(
 		logger,
 		cfg,
@@ -153,6 +162,7 @@ func runDaemon(
 		bgpSpeaker,
 		daemonConfig,
 		ctrl,
+		metricsRunner.Configured,
 	)
 	reload := newDocumentReloader(
 		state.store,
@@ -173,6 +183,7 @@ func runDaemon(
 		daemonConfig,
 		apiServer,
 		bgpSpeaker,
+		metricsRunner,
 		rejections,
 		reloadSignals,
 		reload,
