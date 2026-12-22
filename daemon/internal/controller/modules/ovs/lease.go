@@ -197,75 +197,177 @@ func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error)
 	return selected, nil
 }
 
-func (v leaseValues) bind(expression string) (string, error) {
-	var result strings.Builder
+func forEachMatchString(match *ovsconfig.Match, visit func(string)) {
+	if match == nil {
+		return
+	}
 
-	for {
-		before, rest, found := strings.Cut(expression, "${")
-		result.WriteString(before)
-		if !found {
-			if strings.Contains(before, "}") {
-				return "", errLeaseOperand
+	visit(match.IPv4Src)
+	visit(match.IPv4Dst)
+	visit(match.IPv6Src)
+	visit(match.IPv6Dst)
+}
+
+func forEachActionString(actions []ovsconfig.Action, visit func(string)) {
+	for index := range actions {
+		action := &actions[index]
+		visit(action.SetEthSrc)
+		visit(action.SetEthDst)
+		if action.SetField != nil {
+			visit(action.SetField.IPv4Src)
+			visit(action.SetField.IPv4Dst)
+			visit(action.SetField.IPv6Src)
+			visit(action.SetField.IPv6Dst)
+		}
+
+		if action.CT != nil {
+			if action.CT.NAT != nil {
+				visit(action.CT.NAT.Address)
+				visit(action.CT.NAT.AddressEnd)
 			}
 
-			return result.String(), nil
+			forEachActionString(action.CT.Exec, visit)
 		}
 
-		ref, after, closed := strings.Cut(rest, "}")
-		startsOperand := before == "" || strings.HasSuffix(before, "=") ||
-			strings.HasSuffix(before, ":")
-		endsOperand := after == "" || strings.HasPrefix(after, ",") ||
-			strings.HasPrefix(after, ")") ||
-			strings.HasPrefix(after, "->") ||
-			strings.HasPrefix(after, ":") ||
-			strings.HasPrefix(after, "/")
-		if !closed || strings.ContainsAny(ref, "{}") || !startsOperand || !endsOperand {
-			return "", errLeaseOperand
+		if action.Clone != nil {
+			forEachActionString(action.Clone.Actions, visit)
 		}
-
-		value, err := v.value(ref)
-		if err != nil {
-			return "", err
-		}
-
-		result.WriteString(value)
-		expression = after
 	}
 }
 
-func (v leaseValues) actions(source []ovsconfig.Action) ([]ovsconfig.Action, error) {
-	actions := slices.Clone(source)
-	for index, action := range actions {
-		argument, err := v.bind(action.Argument)
-		if err != nil {
-			return nil, err
-		}
+func visitMatchPlaceholderStrings(match *ovsconfig.Match, visit func(*string) error) error {
+	if match == nil {
+		return nil
+	}
 
-		actions[index].Argument = argument
+	for _, ptr := range []*string{
+		&match.IPv4Src,
+		&match.IPv4Dst,
+		&match.IPv6Src,
+		&match.IPv6Dst,
+	} {
+		if err := visit(ptr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func visitStringPointers(visit func(*string) error, targets ...*string) error {
+	for _, ptr := range targets {
+		if err := visit(ptr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func visitActionPlaceholderStrings(actions []ovsconfig.Action, visit func(*string) error) error {
+	for index := range actions {
+		if err := visitSingleActionPlaceholders(&actions[index], visit); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func visitSingleActionPlaceholders(action *ovsconfig.Action, visit func(*string) error) error {
+	if err := visitStringPointers(visit, &action.SetEthSrc, &action.SetEthDst); err != nil {
+		return err
+	}
+
+	if action.SetField != nil {
+		err := visitStringPointers(
+			visit,
+			&action.SetField.IPv4Src,
+			&action.SetField.IPv4Dst,
+			&action.SetField.IPv6Src,
+			&action.SetField.IPv6Dst,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	if action.CT != nil {
+		if err := visitCTPlaceholders(action.CT, visit); err != nil {
+			return err
+		}
+	}
+
+	if action.Clone != nil {
+		return visitActionPlaceholderStrings(action.Clone.Actions, visit)
+	}
+
+	return nil
+}
+
+func visitCTPlaceholders(conntrack *ovsconfig.CTAction, visit func(*string) error) error {
+	if conntrack.NAT != nil {
+		err := visitStringPointers(visit, &conntrack.NAT.Address, &conntrack.NAT.AddressEnd)
+		if err != nil {
+			return err
+		}
+	}
+
+	return visitActionPlaceholderStrings(conntrack.Exec, visit)
+}
+
+func (v leaseValues) bindValue(value string) (string, error) {
+	if !strings.Contains(value, "${") && !strings.Contains(value, "}") {
+		return value, nil
+	}
+
+	ref, ok := strings.CutPrefix(value, "${")
+	ref, closed := strings.CutSuffix(ref, "}")
+	if !ok || !closed || strings.ContainsAny(ref, "{}") {
+		return "", errLeaseOperand
+	}
+
+	return v.value(ref)
+}
+
+func (v leaseValues) actions(source []ovsconfig.Action) ([]ovsconfig.Action, error) {
+	actions := ovsconfig.CloneActions(source)
+	err := visitActionPlaceholderStrings(
+		actions,
+		func(target *string) error {
+			bound, bindErr := v.bindValue(*target)
+			if bindErr != nil {
+				return bindErr
+			}
+
+			*target = bound
+
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	return actions, nil
 }
 
 func (v leaseValues) bindFlow(flow *ovsconfig.Flow) error {
-	flow.Match = slices.Clone(flow.Match)
-	for index, entry := range flow.Match {
-		if !strings.Contains(entry.Value, "${") {
-			continue
-		}
+	flow.Match = flow.Match.Copy()
+	if err := visitMatchPlaceholderStrings(
+		flow.Match,
+		func(target *string) error {
+			bound, bindErr := v.bindValue(*target)
+			if bindErr != nil {
+				return bindErr
+			}
 
-		ref, ok := strings.CutPrefix(entry.Value, "${")
-		ref, closed := strings.CutSuffix(ref, "}")
-		if !ok || !closed || strings.ContainsAny(ref, "{}") {
-			return errLeaseOperand
-		}
+			*target = bound
 
-		value, err := v.value(ref)
-		if err != nil {
-			return err
-		}
-
-		flow.Match[index].Value = value
+			return nil
+		},
+	); err != nil {
+		return err
 	}
 
 	actions, err := v.actions(flow.Actions)
@@ -341,11 +443,15 @@ func (v leaseValues) openFlow(
 }
 
 func hasLeasePlaceholder(actions []ovsconfig.Action) bool {
-	for _, action := range actions {
-		if strings.Contains(action.Argument, "${") || strings.Contains(action.Argument, "}") {
-			return true
-		}
-	}
+	found := false
+	forEachActionString(
+		actions,
+		func(value string) {
+			if strings.Contains(value, "${") || strings.Contains(value, "}") {
+				found = true
+			}
+		},
+	)
 
-	return false
+	return found
 }

@@ -20,13 +20,11 @@ import (
 
 const (
 	nextHopTestSchema        = "../yangpub/schema"
-	nextHopTestFixedBucket   = `{"id": 1, "name": "output", "argument": "wan0"}`
-	nextHopTestReferringFlow = `{"id": 1, "name": "group", "argument": "1"}`
-	nextHopTestV4MACAction   = `{"id": 1, "name": "mod_dl_dst", ` +
-		`"argument": "${ipv4-next-hop-mac:uplink-a}"}`
-	nextHopTestV6MACAction = `{"id": 1, "name": "mod_dl_dst", ` +
-		`"argument": "${ipv6-next-hop-mac:uplink-a}"}`
-	nextHopTestIndirectErr = "an indirect group bucket cannot reference runtime placeholders"
+	nextHopTestFixedBucket   = `{"id": 1, "output": "wan0"}`
+	nextHopTestReferringFlow = `{"id": 1, "group": 1}`
+	nextHopTestV4MACAction   = `{"id": 1, "set-eth-dst": "${ipv4-next-hop-mac:uplink-a}"}`
+	nextHopTestV6MACAction   = `{"id": 1, "set-eth-dst": "${ipv6-next-hop-mac:uplink-a}"}`
+	nextHopTestIndirectErr   = "an indirect group bucket cannot reference runtime placeholders"
 )
 
 func nextHopTestFixtures(t *testing.T) ([]byte, []byte) {
@@ -119,10 +117,8 @@ func TestOVSNextHopMACRejectedLocations(t *testing.T) {
 		`"goodkind-mwan-steering:link-files": "hand-authored",
       "ietf-ip:ipv6": {"enabled": false},`,
 	)
-	unknownV4Action := `{"id": 1, "name": "mod_dl_dst", ` +
-		`"argument": "${ipv4-next-hop-mac:missing}"}`
-	unknownV6Action := `{"id": 1, "name": "mod_dl_dst", ` +
-		`"argument": "${ipv6-next-hop-mac:missing}"}`
+	unknownV4Action := `{"id": 1, "set-eth-dst": "${ipv4-next-hop-mac:missing}"}`
+	unknownV6Action := `{"id": 1, "set-eth-dst": "${ipv6-next-hop-mac:missing}"}`
 
 	cases := []struct {
 		name     string
@@ -215,7 +211,7 @@ func TestDocsOVSOneISPVLANDHCPExampleValidates(t *testing.T) {
 			return slices.ContainsFunc(
 				flow.Actions,
 				func(action ovsconfig.Action) bool {
-					return action.Name == "mod_dl_dst" && action.Argument == placeholder
+					return action.SetEthDst == placeholder
 				},
 			)
 		}
@@ -224,12 +220,12 @@ func TestDocsOVSOneISPVLANDHCPExampleValidates(t *testing.T) {
 	}
 
 	if !hasPlaceholder("prefix-out", "${ipv6-next-hop-mac:isp}") {
-		t.Fatal("prefix-out flow does not contain mod_dl_dst ${ipv6-next-hop-mac:isp}")
+		t.Fatal("prefix-out flow does not contain set-eth-dst ${ipv6-next-hop-mac:isp}")
 	}
 
 	for _, flowName := range []string{"shared-new", "shared-known", "shared-retransmit"} {
 		if !hasPlaceholder(flowName, "${ipv4-next-hop-mac:isp}") {
-			t.Fatalf("%s flow does not contain mod_dl_dst ${ipv4-next-hop-mac:isp}", flowName)
+			t.Fatalf("%s flow does not contain set-eth-dst ${ipv4-next-hop-mac:isp}", flowName)
 		}
 	}
 }

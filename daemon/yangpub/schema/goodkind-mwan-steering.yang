@@ -55,6 +55,12 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-22 {
+    description
+      "Replace free-text OpenFlow match and action lists with strictly typed
+       match containers and action choices.";
+  }
+
   revision 2026-12-21 {
     description
       "Add OVS card metrics polling configuration, alert thresholds, and
@@ -1487,19 +1493,583 @@ module goodkind-mwan-steering {
     }
   }
 
+  typedef ovs-protocol {
+    type enumeration {
+      enum arp;
+      enum ip;
+      enum ipv6;
+      enum icmp;
+      enum icmp6;
+      enum tcp;
+      enum tcp6;
+      enum udp;
+      enum udp6;
+    }
+    description "Canonical OpenFlow packet protocol match keyword.";
+  }
+
+  typedef ovs-ipv4-value {
+    type union {
+      type inet:ipv4-address-no-zone;
+      type inet:ipv4-prefix;
+      type string {
+        pattern '[$]\{dhcpv4:[^{} \t\r\n:,()/]+\}';
+      }
+    }
+    description "IPv4 address, IPv4 CIDR prefix, or ${dhcpv4:<connection-id>} placeholder.";
+  }
+
+  typedef ovs-ipv6-value {
+    type union {
+      type inet:ipv6-address-no-zone;
+      type inet:ipv6-prefix;
+      type string {
+        pattern '[$]\{dhcpv6-pd:[^{} \t\r\n:,()/]+\}';
+      }
+    }
+    description "IPv6 address, IPv6 CIDR prefix, or ${dhcpv6-pd:<connection-id>} placeholder.";
+  }
+
+  typedef ovs-arp-ipv4-value {
+    type union {
+      type inet:ipv4-address-no-zone;
+      type inet:ipv4-prefix;
+    }
+    description "IPv4 address or IPv4 CIDR prefix for ARP address matching.";
+  }
+
+  typedef ovs-nat-address {
+    type union {
+      type inet:ip-address-no-zone;
+      type string {
+        pattern '[$]\{dhcpv4:[^{} \t\r\n:,()/]+\}';
+      }
+    }
+    description "IP address or ${dhcpv4:<connection-id>} placeholder for NAT.";
+  }
+
+  typedef ovs-mac-value {
+    type union {
+      type yang:mac-address;
+      type string {
+        pattern '[$]\{(ipv4|ipv6)-next-hop-mac:[^{} \t\r\n:,()/]+\}';
+      }
+    }
+    description
+      "Ethernet MAC address or ${ipv4-next-hop-mac:<connection-id>} /
+       ${ipv6-next-hop-mac:<connection-id>} placeholder.";
+  }
+
+  typedef ovs-frame-bytes {
+    type union {
+      type uint16 {
+        range "1..65535";
+      }
+      type string {
+        pattern '[$]\{link-mtu:[^{} \t\r\n:,()/]+\}';
+      }
+    }
+    description
+      "Ethernet frame length in bytes or ${link-mtu:<interface>} placeholder
+       resolved to link MTU plus the 14-byte Ethernet header.";
+  }
+
+  typedef ovs-vlan-ethertype {
+    type enumeration {
+      enum 0x8100;
+      enum 0x88a8;
+    }
+    description "IEEE 802.1Q or 802.1ad VLAN EtherType.";
+  }
+
+  typedef ovs-learn-field {
+    type enumeration {
+      enum in-port;
+      enum eth-type;
+      enum eth-src;
+      enum eth-dst;
+      enum vlan-id;
+      enum ipv4-src;
+      enum ipv4-dst;
+      enum ipv6-src;
+      enum ipv6-dst;
+      enum ip-proto;
+      enum tcp-src;
+      enum tcp-dst;
+      enum udp-src;
+      enum udp-dst;
+      enum tunnel-id;
+      enum metadata;
+      enum ct-mark;
+      enum ct-zone;
+      enum reg0;
+      enum reg1;
+      enum reg2;
+      enum reg3;
+      enum reg4;
+      enum reg5;
+      enum reg6;
+      enum reg7;
+      enum reg8;
+      enum reg9;
+      enum reg10;
+      enum reg11;
+      enum reg12;
+      enum reg13;
+      enum reg14;
+      enum reg15;
+    }
+    description "Packet or metadata field referenced by an OpenFlow learn action.";
+  }
+
+  typedef ovs-learn-literal {
+    type union {
+      type uint64;
+      type inet:ip-address-no-zone;
+      type yang:mac-address;
+    }
+    description "Typed constant value for an OpenFlow learn match or load entry.";
+  }
+
+  grouping ovs-match {
+    container match {
+      description "Packet and metadata fields matched by this OpenFlow rule.";
+      leaf in-port {
+        type string { length "1..max"; }
+        description "Configured OVS port name or LOCAL.";
+      }
+      leaf protocol {
+        type ovs-protocol;
+        description "Protocol keyword such as ip, ipv6, udp, or arp.";
+      }
+      leaf vlan-id {
+        type uint16 { range "1..4094"; }
+        description "802.1Q VLAN identifier.";
+      }
+      leaf eth-type {
+        type uint16;
+        description "Numeric Ethernet type when protocol does not cover it.";
+      }
+      leaf eth-src {
+        type yang:mac-address;
+        description "Source Ethernet MAC address.";
+      }
+      leaf eth-src-mask {
+        when "../eth-src";
+        type yang:mac-address;
+        description "Bitmask for source Ethernet MAC matching.";
+      }
+      leaf eth-dst {
+        type yang:mac-address;
+        description "Destination Ethernet MAC address.";
+      }
+      leaf eth-dst-mask {
+        when "../eth-dst";
+        type yang:mac-address;
+        description "Bitmask for destination Ethernet MAC matching.";
+      }
+      leaf ipv4-src {
+        type ovs-ipv4-value;
+        description "IPv4 source address, CIDR prefix, or ${dhcpv4:<connection-id>}.";
+      }
+      leaf ipv4-dst {
+        type ovs-ipv4-value;
+        description "IPv4 destination address, CIDR prefix, or ${dhcpv4:<connection-id>}.";
+      }
+      leaf ipv6-src {
+        type ovs-ipv6-value;
+        description "IPv6 source address, CIDR prefix, or ${dhcpv6-pd:<connection-id>}.";
+      }
+      leaf ipv6-dst {
+        type ovs-ipv6-value;
+        description "IPv6 destination address, CIDR prefix, or ${dhcpv6-pd:<connection-id>}.";
+      }
+      leaf ip-proto {
+        type uint8;
+        description "IPv4 protocol or IPv6 next-header number.";
+      }
+      leaf ip-dscp {
+        type inet:dscp;
+        description "6-bit IP Differentiated Services Code Point.";
+      }
+      leaf tp-src {
+        type inet:port-number;
+        description "TCP or UDP source port.";
+      }
+      leaf tp-dst {
+        type inet:port-number;
+        description "TCP or UDP destination port.";
+      }
+      leaf icmp-type {
+        type uint8;
+        description "ICMPv4 message type.";
+      }
+      leaf icmp-code {
+        type uint8;
+        description "ICMPv4 message code.";
+      }
+      leaf icmpv6-type {
+        type uint8;
+        description "ICMPv6 message type.";
+      }
+      leaf icmpv6-code {
+        type uint8;
+        description "ICMPv6 message code.";
+      }
+      leaf arp-op {
+        type uint16;
+        description "ARP opcode.";
+      }
+      leaf arp-spa {
+        type ovs-arp-ipv4-value;
+        description "ARP sender protocol IPv4 address or prefix.";
+      }
+      leaf arp-tpa {
+        type ovs-arp-ipv4-value;
+        description "ARP target protocol IPv4 address or prefix.";
+      }
+      container ct-state {
+        presence "Match connection-tracking state flags.";
+        must "count(*) > 0" {
+          error-message "ct-state requires at least one state flag.";
+        }
+        description "Match each specified flag as set (true) or clear (false).";
+        leaf trk { type boolean; }
+        leaf new { type boolean; }
+        leaf est { type boolean; }
+        leaf rel { type boolean; }
+        leaf rpl { type boolean; }
+        leaf inv { type boolean; }
+        leaf snat { type boolean; }
+        leaf dnat { type boolean; }
+      }
+      leaf ct-mark {
+        type uint32;
+        description "Connection-tracking 32-bit mark value.";
+      }
+      leaf ct-mark-mask {
+        when "../ct-mark";
+        type uint32;
+        description "Bitmask for ct-mark matching.";
+      }
+      leaf ct-zone {
+        type uint16;
+        description "Connection-tracking zone identifier.";
+      }
+      leaf tunnel-id {
+        type uint64;
+        description "64-bit tunnel key or VNI.";
+      }
+      leaf tunnel-id-mask {
+        when "../tunnel-id";
+        type uint64;
+        description "Bitmask for tunnel-id matching.";
+      }
+      leaf metadata {
+        type uint64;
+        description "64-bit OpenFlow metadata value.";
+      }
+      leaf metadata-mask {
+        when "../metadata";
+        type uint64;
+        description "Bitmask for metadata matching.";
+      }
+      list register {
+        key "index";
+        description "OVS 32-bit register matches (reg0 through reg15).";
+        leaf index {
+          type uint8 { range "0..15"; }
+        }
+        leaf value {
+          type uint32;
+          mandatory true;
+        }
+        leaf mask {
+          type uint32;
+        }
+      }
+    }
+  }
+
+  grouping ovs-push-vlan-action {
+    container push-vlan {
+      description "Push a VLAN header and set its 12-bit VLAN ID.";
+      leaf vlan-id {
+        type uint16 { range "1..4094"; }
+        mandatory true;
+      }
+      leaf ethertype {
+        type ovs-vlan-ethertype;
+        default "0x8100";
+      }
+    }
+  }
+
+  grouping ovs-set-field-action {
+    container set-field {
+      description "Overwrite one packet or metadata field.";
+      choice target {
+        mandatory true;
+        leaf ipv4-src { type ovs-ipv4-value; }
+        leaf ipv4-dst { type ovs-ipv4-value; }
+        leaf ipv6-src { type ovs-ipv6-value; }
+        leaf ipv6-dst { type ovs-ipv6-value; }
+        container ct-mark {
+          leaf value {
+            type uint32;
+            mandatory true;
+          }
+          leaf mask { type uint32; }
+        }
+        leaf tunnel-id { type uint64; }
+        container metadata {
+          leaf value {
+            type uint64;
+            mandatory true;
+          }
+          leaf mask { type uint64; }
+        }
+        container register {
+          leaf index {
+            type uint8 { range "0..15"; }
+            mandatory true;
+          }
+          leaf value {
+            type uint32;
+            mandatory true;
+          }
+          leaf mask { type uint32; }
+        }
+      }
+    }
+  }
+
+  grouping ovs-resubmit-action {
+    container resubmit {
+      must "in-port or table" {
+        error-message "resubmit requires in-port or table.";
+      }
+      description "Look up the packet again in another table or with another input port.";
+      leaf in-port {
+        type string { length "1..max"; }
+      }
+      leaf table {
+        type uint8 { range "0..254"; }
+      }
+    }
+  }
+
+  grouping ovs-ct-action {
+    container ct {
+      must "commit = 'true' or zone or table or nat or exec" {
+        error-message "ct action requires at least one of commit, zone, table, nat, or exec.";
+      }
+      must "not(force = 'true') or commit = 'true'" {
+        error-message "ct force requires commit.";
+      }
+      description "Invoke Open vSwitch connection tracking.";
+      leaf commit { type boolean; }
+      leaf force { type boolean; }
+      leaf zone { type uint16; }
+      leaf table { type uint8 { range "0..254"; } }
+      container nat {
+        presence "Perform connection-tracking NAT.";
+        must "not(address) or direction" {
+          error-message "ct nat address requires direction src or dst.";
+        }
+        must "not(direction) or address" {
+          error-message "ct nat direction requires an address.";
+        }
+        must "not(address-end) or address" {
+          error-message "ct nat address-end requires address.";
+        }
+        must "not(port-min) or direction" {
+          error-message "ct nat port range requires direction and address.";
+        }
+        must "not(port-max) or port-min" {
+          error-message "ct nat port-max requires port-min.";
+        }
+        must "not(port-max) or port-max >= port-min" {
+          error-message "ct nat port-max must be greater than or equal to port-min.";
+        }
+        leaf direction {
+          type enumeration {
+            enum src;
+            enum dst;
+          }
+        }
+        leaf address { type ovs-nat-address; }
+        leaf address-end { type ovs-nat-address; }
+        leaf port-min { type uint16 { range "1..65535"; } }
+        leaf port-max { type uint16 { range "1..65535"; } }
+        leaf persistent {
+          when "../direction";
+          type boolean;
+        }
+        leaf random {
+          when "../direction";
+          type boolean;
+        }
+        leaf hash {
+          when "../direction";
+          type boolean;
+        }
+      }
+      list exec {
+        key "id";
+        ordered-by user;
+        description "Nested actions executed inside ct(exec(...)).";
+        leaf id { type uint32; }
+        choice operation {
+          mandatory true;
+          case set-field { uses ovs-set-field-action; }
+        }
+      }
+    }
+  }
+
+  grouping ovs-check-pkt-larger-action {
+    container check-pkt-larger {
+      description "Set register[bit] to 1 when the packet frame exceeds bytes.";
+      leaf bytes {
+        type ovs-frame-bytes;
+        mandatory true;
+      }
+      leaf register {
+        type uint8 { range "0..15"; }
+        mandatory true;
+      }
+      leaf bit {
+        type uint8 { range "0..31"; }
+        mandatory true;
+      }
+    }
+  }
+
+  grouping ovs-learn-action {
+    container learn {
+      description "Dynamically install an OpenFlow rule from packet fields.";
+      leaf table {
+        type uint8 { range "0..254"; }
+        mandatory true;
+      }
+      leaf priority { type uint16; }
+      leaf idle-timeout { type uint16; }
+      leaf hard-timeout { type uint16; }
+      leaf fin-idle-timeout { type uint16; }
+      leaf fin-hard-timeout { type uint16; }
+      leaf cookie { type uint64; }
+      leaf limit { type uint32; }
+      leaf delete-learned { type boolean; }
+      leaf protocol { type ovs-protocol; }
+      list match {
+        key "id";
+        ordered-by user;
+        leaf id { type uint32; }
+        leaf field {
+          type ovs-learn-field;
+          mandatory true;
+        }
+        choice source {
+          leaf from-field { type ovs-learn-field; }
+          leaf value { type ovs-learn-literal; }
+        }
+      }
+      list load {
+        key "id";
+        ordered-by user;
+        leaf id { type uint32; }
+        leaf field {
+          type ovs-learn-field;
+          mandatory true;
+        }
+        choice source {
+          mandatory true;
+          leaf from-field { type ovs-learn-field; }
+          leaf value { type ovs-learn-literal; }
+        }
+      }
+      leaf output-field { type ovs-learn-field; }
+    }
+  }
+
+  grouping ovs-controller-action {
+    container controller {
+      presence "Send matching packets to the OpenFlow controller.";
+      leaf max-len { type uint16; }
+      leaf reason {
+        type enumeration {
+          enum action;
+          enum no-match;
+          enum invalid-ttl;
+        }
+      }
+      leaf id { type uint16; }
+      leaf userdata {
+        type string {
+          pattern '[0-9a-fA-F]{2}(\.[0-9a-fA-F]{2})*';
+        }
+      }
+      leaf pause { type boolean; }
+    }
+  }
+
+  grouping ovs-clone-action {
+    container clone {
+      description "Execute nested actions on a copy of the packet.";
+      list action {
+        key "id";
+        ordered-by user;
+        min-elements 1;
+        leaf id { type uint32; }
+        choice operation {
+          mandatory true;
+          case output { leaf output { type string { length "1..max"; } } }
+          case drop { container drop { presence "Drop matching packets."; } }
+          case dec-ttl { container dec-ttl { presence "Decrement IPv4 TTL or IPv6 hop limit."; } }
+          case strip-vlan { container strip-vlan { presence "Remove the outermost 802.1Q VLAN tag."; } }
+          case push-vlan { uses ovs-push-vlan-action; }
+          case set-eth-src { leaf set-eth-src { type ovs-mac-value; } }
+          case set-eth-dst { leaf set-eth-dst { type ovs-mac-value; } }
+          case set-field { uses ovs-set-field-action; }
+          case resubmit { uses ovs-resubmit-action; }
+          case goto-table { leaf goto-table { type uint8 { range "1..254"; } } }
+          case group { leaf group { type uint32 { range "1..65535"; } } }
+          case ct { uses ovs-ct-action; }
+          case check-pkt-larger { uses ovs-check-pkt-larger-action; }
+          case learn { uses ovs-learn-action; }
+          case set-queue { leaf set-queue { type uint32; } }
+          case controller { uses ovs-controller-action; }
+        }
+      }
+    }
+  }
+
   grouping ovs-actions {
     list action {
       key "id";
       ordered-by user;
       description "OVS actions execute in list order. Each ID identifies one occurrence.";
       leaf id { type uint32; }
-      leaf name {
-        type string { length "1..max"; }
+      choice operation {
         mandatory true;
-      }
-      leaf argument {
-        type string { length "1..max"; }
-        description "OVS operand, including nested actions where the operation accepts them.";
+        case output { leaf output { type string { length "1..max"; } } }
+        case drop { container drop { presence "Drop matching packets."; } }
+        case dec-ttl { container dec-ttl { presence "Decrement IPv4 TTL or IPv6 hop limit."; } }
+        case strip-vlan { container strip-vlan { presence "Remove the outermost 802.1Q VLAN tag."; } }
+        case push-vlan { uses ovs-push-vlan-action; }
+        case set-eth-src { leaf set-eth-src { type ovs-mac-value; } }
+        case set-eth-dst { leaf set-eth-dst { type ovs-mac-value; } }
+        case set-field { uses ovs-set-field-action; }
+        case resubmit { uses ovs-resubmit-action; }
+        case goto-table { leaf goto-table { type uint8 { range "1..254"; } } }
+        case group { leaf group { type uint32 { range "1..65535"; } } }
+        case ct { uses ovs-ct-action; }
+        case check-pkt-larger { uses ovs-check-pkt-larger-action; }
+        case learn { uses ovs-learn-action; }
+        case set-queue { leaf set-queue { type uint32; } }
+        case controller { uses ovs-controller-action; }
+        case clone { uses ovs-clone-action; }
       }
     }
   }
@@ -1779,18 +2349,7 @@ module goodkind-mwan-steering {
             mandatory true;
             description "Priority among matching rules in this table.";
           }
-          list match {
-            key "field";
-            ordered-by user;
-            description "Packet match fields and protocol keywords in ovs-ofctl syntax.";
-            leaf field {
-              type string { length "1..max"; }
-            }
-            leaf value {
-              type string { length "1..max"; }
-              description "Field value and optional mask. Omit for protocol keywords.";
-            }
-          }
+          uses ovs-match;
           uses ovs-actions;
         }
       }

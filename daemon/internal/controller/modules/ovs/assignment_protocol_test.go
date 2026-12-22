@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,16 +25,18 @@ import (
 )
 
 func TestOpenFlowOmitsEntriesWithMissingLeases(t *testing.T) {
-	fixed := []ovsconfig.Action{{ID: 1, Name: "output", Argument: "wan0"}}
-	wantFixed := slices.Clone(fixed)
-	leased := []ovsconfig.Action{{ID: 1, Name: "set_field", Argument: "${dhcpv4:uplink-a}->ip_src"}}
+	fixed := []ovsconfig.Action{{ID: 1, Output: "wan0"}}
+	wantFixed := ovsconfig.CloneActions(fixed)
+	leased := []ovsconfig.Action{
+		{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "${dhcpv4:uplink-a}"}},
+	}
 	config := ovsconfig.OpenFlowConfig{
 		Flows: []ovsconfig.Flow{
 			{Name: "fixed", Actions: fixed},
 			{Name: "leased-action", Actions: leased},
 			{
 				Name:    "delegated-match",
-				Match:   []ovsconfig.Match{{Field: "ipv6_dst", Value: "${dhcpv6-pd:uplink-a}"}},
+				Match:   &ovsconfig.Match{IPv6Dst: "${dhcpv6-pd:uplink-a}"},
 				Actions: fixed,
 			},
 		},
@@ -124,7 +127,7 @@ func TestOpenFlowRejectsIndirectBucketLeasePlaceholders(t *testing.T) {
 					{
 						ID: 7,
 						Actions: []ovsconfig.Action{
-							{ID: 1, Name: "set_field", Argument: "${dhcpv4:uplink-a}->ip_src"},
+							{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "${dhcpv4:uplink-a}"}},
 						},
 					},
 				},
@@ -177,14 +180,20 @@ func TestOpenFlowExpandsColonAndSlashLeaseOperands(t *testing.T) {
 				Name: "nat-port-range-and-mask",
 				Actions: []ovsconfig.Action{
 					{
-						ID:       1,
-						Name:     "ct",
-						Argument: "commit,nat(src=${dhcpv4:uplink-a}:1024-65535)",
+						ID: 1,
+						CT: &ovsconfig.CTAction{
+							Commit: true,
+							NAT: &ovsconfig.CTNAT{
+								Direction: "src",
+								Address:   "${dhcpv4:uplink-a}",
+								PortMin:   new(uint16(1024)),
+								PortMax:   new(uint16(65535)),
+							},
+						},
 					},
 					{
 						ID:       2,
-						Name:     "set_field",
-						Argument: "${dhcpv4:uplink-a}/32->ip_src",
+						SetField: &ovsconfig.SetField{IPv4Src: "${dhcpv4:uplink-a}"},
 					},
 				},
 			},
@@ -198,9 +207,16 @@ func TestOpenFlowExpandsColonAndSlashLeaseOperands(t *testing.T) {
 						ID: 7,
 						Actions: []ovsconfig.Action{
 							{
-								ID:       1,
-								Name:     "ct",
-								Argument: "commit,nat(src=${dhcpv4:uplink-a}:2000-2999)",
+								ID: 1,
+								CT: &ovsconfig.CTAction{
+									Commit: true,
+									NAT: &ovsconfig.CTNAT{
+										Direction: "src",
+										Address:   "${dhcpv4:uplink-a}",
+										PortMin:   new(uint16(2000)),
+										PortMax:   new(uint16(2999)),
+									},
+								},
 							},
 						},
 					},
@@ -211,22 +227,44 @@ func TestOpenFlowExpandsColonAndSlashLeaseOperands(t *testing.T) {
 
 	got, err := values.openFlow(t.Context(), config)
 	if err != nil {
-		t.Fatalf("openFlow rejected colon or slash operand: %v", err)
+		t.Fatalf("openFlow rejected structured lease operand: %v", err)
 	}
 
 	wantFlowActions := []ovsconfig.Action{
-		{ID: 1, Name: "ct", Argument: "commit,nat(src=192.0.2.23:1024-65535)"},
-		{ID: 2, Name: "set_field", Argument: "192.0.2.23/32->ip_src"},
+		{
+			ID: 1,
+			CT: &ovsconfig.CTAction{
+				Commit: true,
+				NAT: &ovsconfig.CTNAT{
+					Direction: "src",
+					Address:   "192.0.2.23",
+					PortMin:   new(uint16(1024)),
+					PortMax:   new(uint16(65535)),
+				},
+			},
+		},
+		{ID: 2, SetField: &ovsconfig.SetField{IPv4Src: "192.0.2.23"}},
 	}
-	if len(got.Flows) != 1 || !slices.Equal(got.Flows[0].Actions, wantFlowActions) {
+	if len(got.Flows) != 1 || !reflect.DeepEqual(got.Flows[0].Actions, wantFlowActions) {
 		t.Fatalf("flow actions = %+v, want %+v", got.Flows, wantFlowActions)
 	}
 
 	wantBucketActions := []ovsconfig.Action{
-		{ID: 1, Name: "ct", Argument: "commit,nat(src=192.0.2.23:2000-2999)"},
+		{
+			ID: 1,
+			CT: &ovsconfig.CTAction{
+				Commit: true,
+				NAT: &ovsconfig.CTNAT{
+					Direction: "src",
+					Address:   "192.0.2.23",
+					PortMin:   new(uint16(2000)),
+					PortMax:   new(uint16(2999)),
+				},
+			},
+		},
 	}
 	if len(got.Groups) != 1 || len(got.Groups[0].Buckets) != 1 ||
-		!slices.Equal(got.Groups[0].Buckets[0].Actions, wantBucketActions) {
+		!reflect.DeepEqual(got.Groups[0].Buckets[0].Actions, wantBucketActions) {
 		t.Fatalf("group buckets = %+v, want %+v", got.Groups, wantBucketActions)
 	}
 }
@@ -266,8 +304,8 @@ func TestOpenFlowBindsCurrentLeases(t *testing.T) {
 		Flows: []ovsconfig.Flow{
 			{
 				Name:    "delegated-match",
-				Match:   []ovsconfig.Match{{Field: "ipv6_dst", Value: "${dhcpv6-pd:uplink-a}"}},
-				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "wan0"}},
+				Match:   &ovsconfig.Match{IPv6Dst: "${dhcpv6-pd:uplink-a}"},
+				Actions: []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 			},
 		},
 		Groups: []ovsconfig.Group{
@@ -279,9 +317,18 @@ func TestOpenFlowBindsCurrentLeases(t *testing.T) {
 						ID: 7,
 						Actions: []ovsconfig.Action{
 							{
-								ID:       1,
-								Name:     "clone",
-								Argument: "set_field:${dhcpv4:uplink-a}->ip_src,output:wan0",
+								ID: 1,
+								Clone: &ovsconfig.CloneAction{
+									Actions: []ovsconfig.Action{
+										{
+											ID: 1,
+											SetField: &ovsconfig.SetField{
+												IPv4Src: "${dhcpv4:uplink-a}",
+											},
+										},
+										{ID: 2, Output: "wan0"},
+									},
+								},
 							},
 						},
 					},
@@ -294,20 +341,24 @@ func TestOpenFlowBindsCurrentLeases(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantMatch := []ovsconfig.Match{{Field: "ipv6_dst", Value: "2001:db8:1::/48"}}
-	if len(got.Flows) != 1 || !slices.Equal(got.Flows[0].Match, wantMatch) {
+	wantMatch := &ovsconfig.Match{IPv6Dst: "2001:db8:1::/48"}
+	if len(got.Flows) != 1 || !reflect.DeepEqual(got.Flows[0].Match, wantMatch) {
 		t.Errorf("flows = %+v, want a flow with match %+v", got.Flows, wantMatch)
 	}
 
 	wantActions := []ovsconfig.Action{
 		{
-			ID:       1,
-			Name:     "clone",
-			Argument: "set_field:192.0.2.23->ip_src,output:wan0",
+			ID: 1,
+			Clone: &ovsconfig.CloneAction{
+				Actions: []ovsconfig.Action{
+					{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "192.0.2.23"}},
+					{ID: 2, Output: "wan0"},
+				},
+			},
 		},
 	}
 	if len(got.Groups) != 1 || len(got.Groups[0].Buckets) != 1 ||
-		!slices.Equal(got.Groups[0].Buckets[0].Actions, wantActions) {
+		!reflect.DeepEqual(got.Groups[0].Buckets[0].Actions, wantActions) {
 		t.Errorf(
 			"groups = %+v, want a group with one bucket and actions %+v",
 			got.Groups,

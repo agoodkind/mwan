@@ -145,12 +145,12 @@ func TestLoadOVSRejectsCollidingRuleCookies(t *testing.T) {
           {
             "name": "wan-1f12547414d7f8ec",
             "priority": 10,
-            "action": [{"id": 1, "name": "drop"}]
+            "action": [{"id": 1, "drop": {}}]
           },
           {
             "name": "wan-4796b608b453eb1a",
             "priority": 20,
-            "action": [{"id": 1, "name": "drop"}]
+            "action": [{"id": 1, "drop": {}}]
           },`,
 	)
 
@@ -472,8 +472,8 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 	const groupBlock = `{
           "id": 18, "type": "select",
           "bucket": [
-            {"id": 1, "weight": 200, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]},
-            {"id": 2, "weight": 100, "action": [{"id": 1, "name": "output", "argument": "mwan-of-b"}]}
+            {"id": 1, "weight": 200, "action": [{"id": 1, "output": "mwan-of-a"}]},
+            {"id": 2, "weight": 100, "action": [{"id": 1, "output": "mwan-of-b"}]}
           ]
         }`
 
@@ -486,9 +486,9 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 		`{
           "id": 18, "type": "fast-failover",
           "bucket": [
-            {"id": 1, "watch-port": "mwan-of-a", "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]},
-            {"id": 2, "watch-group": 17, "action": [{"id": 1, "name": "group", "argument": "17"}]},
-            {"id": 3, "watch-port": "LOCAL", "action": [{"id": 1, "name": "output", "argument": "LOCAL"}]}
+            {"id": 1, "watch-port": "mwan-of-a", "action": [{"id": 1, "output": "mwan-of-a"}]},
+            {"id": 2, "watch-group": 17, "action": [{"id": 1, "group": 17}]},
+            {"id": 3, "watch-port": "LOCAL", "action": [{"id": 1, "output": "LOCAL"}]}
           ]
         }`,
 	)
@@ -513,7 +513,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "weight on all group",
 			group: `{
 				"id": 18, "type": "all",
-				"bucket": [{"id": 1, "weight": 10, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "weight": 10, "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "select",
 		},
@@ -521,7 +521,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "weight on indirect group",
 			group: `{
 				"id": 18, "type": "indirect",
-				"bucket": [{"id": 1, "weight": 10, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "weight": 10, "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "select",
 		},
@@ -529,7 +529,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "weight on fast-failover group",
 			group: `{
 				"id": 18, "type": "fast-failover",
-				"bucket": [{"id": 1, "weight": 10, "watch-port": "mwan-of-a", "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "weight": 10, "watch-port": "mwan-of-a", "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "select",
 		},
@@ -537,7 +537,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "fast-failover bucket missing watch",
 			group: `{
 				"id": 18, "type": "fast-failover",
-				"bucket": [{"id": 1, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "watch-port or watch-group",
 		},
@@ -545,7 +545,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "watch-port on select group",
 			group: `{
 				"id": 18, "type": "select",
-				"bucket": [{"id": 1, "watch-port": "mwan-of-a", "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "watch-port": "mwan-of-a", "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "fast-failover",
 		},
@@ -553,7 +553,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "unknown watch-port",
 			group: `{
 				"id": 18, "type": "fast-failover",
-				"bucket": [{"id": 1, "watch-port": "missing-port", "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "watch-port": "missing-port", "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "watch-port",
 		},
@@ -561,7 +561,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "unknown watch-group",
 			group: `{
 				"id": 18, "type": "fast-failover",
-				"bucket": [{"id": 1, "watch-group": 99, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "watch-group": 99, "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "watch-group",
 		},
@@ -569,7 +569,7 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			name: "self watch-group",
 			group: `{
 				"id": 18, "type": "fast-failover",
-				"bucket": [{"id": 1, "watch-group": 18, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]}]
+				"bucket": [{"id": 1, "watch-group": 18, "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
 			want: "watch-group",
 		},
@@ -840,25 +840,26 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 }
 
 func TestOVSLinkMTUOperand(t *testing.T) {
-	const reference = "${link-mtu:mwan-of-a}->reg0[1]"
+	const reference = `"${link-mtu:mwan-of-a}"`
 	base := readFile(t, "testdata/ovs-openflow.json")
 	base = replaceOnce(
 		t,
 		base,
-		`"name": "set_field", "argument": "203.0.113.45->ip_src"`,
-		`"name": "check_pkt_larger", "argument": "`+reference+`"`,
+		`"set-field": {"ipv4-src": "203.0.113.45"}`,
+		`"check-pkt-larger": {"bytes": `+reference+`, "register": 0, "bit": 1}`,
 	)
 
 	for _, test := range []struct {
-		name, mtu, operand, want, rejection string
+		name, mtu, operand, rejection string
+		want                          uint16
 	}{
-		{"tunnel", "1450", reference, "1464->reg0[1]", ""},
-		{"larger link", "1550", reference, "1564->reg0[1]", ""},
-		{"literal bytes", "", "1500->reg0[1]", "1500->reg0[1]", ""},
-		{"missing MTU", "", reference, "", "set link/mtu"},
-		{"missing interface", "1450", "${link-mtu:bad}->reg0[1]", "", "unknown interface"},
-		{"frame too large", "65522", reference, "", "check_pkt_larger limit"},
-		{"missing destination", "1450", "${link-mtu:mwan-of-a}", "", "field[bit]"},
+		{"tunnel", "1450", reference, "", 1464},
+		{"larger link", "1550", reference, "", 1564},
+		{"literal bytes", "", "1500", "", 1500},
+		{"missing MTU", "", reference, "set link/mtu", 0},
+		{"missing interface", "1450", `"${link-mtu:bad}"`, "unknown interface", 0},
+		{"frame too large", "65522", reference, "check-pkt-larger limit", 0},
+		{"invalid placeholder", "1450", `"${link-mtu:}"`, "Invalid union value", 0},
 	} {
 		t.Run(
 			test.name,
@@ -890,8 +891,10 @@ func TestOVSLinkMTUOperand(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if got := settings.OpenFlow.Flows[0].Actions[0].Argument; got != test.want {
-					t.Fatalf("check_pkt_larger argument = %q, want %q", got, test.want)
+				got := settings.OpenFlow.Flows[0].Actions[0].CheckPktLarger
+				if got == nil || got.Bytes.Bytes != test.want || got.Bytes.LinkMTU != "" ||
+					got.Register != 0 || got.Bit != 1 {
+					t.Fatalf("check-pkt-larger = %+v, want bytes=%d reg0[1]", got, test.want)
 				}
 			},
 		)

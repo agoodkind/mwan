@@ -250,7 +250,7 @@ func TestTriggerMissingNeighborProbesRateLimitsAndResets(t *testing.T) {
 						{
 							Name: "prefix-out",
 							Actions: []ovsconfig.Action{
-								{ID: 1, Name: "mod_dl_dst", Argument: "${ipv6-next-hop-mac:isp}"},
+								{ID: 1, SetEthDst: "${ipv6-next-hop-mac:isp}"},
 							},
 						},
 					},

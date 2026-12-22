@@ -37,7 +37,7 @@ func TestInstallGroupChangePreservesCounters(t *testing.T) {
 			flow := ovsconfig.Flow{
 				Name:     "forward",
 				Priority: 100,
-				Actions:  []ovsconfig.Action{{ID: 1, Name: "group", Argument: "1"}},
+				Actions:  []ovsconfig.Action{{ID: 1, Group: new(uint32(1))}},
 			}
 			settings.OpenFlow.Flows = []ovsconfig.Flow{flow}
 			settings.OpenFlow.Groups = []ovsconfig.Group{
@@ -47,7 +47,7 @@ func TestInstallGroupChangePreservesCounters(t *testing.T) {
 					Buckets: []ovsconfig.Bucket{
 						{
 							ID:      1,
-							Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "LOCAL"}},
+							Actions: []ovsconfig.Action{{ID: 1, Output: "LOCAL"}},
 						},
 					},
 				},
@@ -65,7 +65,7 @@ func TestInstallGroupChangePreservesCounters(t *testing.T) {
 			}
 
 			settings.OpenFlow.Groups[0].Buckets[0].Actions = []ovsconfig.Action{
-				{ID: 1, Name: "drop"},
+				{ID: 1, Drop: &ovsconfig.Presence{}},
 			}
 			if err := Setup(t.Context(), settings, nil); err != nil {
 				t.Fatal(err)
@@ -129,13 +129,13 @@ func TestInstallGroupDeletionProtectsForeignFlows(t *testing.T) {
 						flow := ovsconfig.Flow{
 							Name:     "forward",
 							Priority: 100,
-							Actions:  []ovsconfig.Action{{ID: 1, Name: "drop"}},
+							Actions:  []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 						}
 						initial := flow
 						foreignAction := "group:0x6d770001"
 						if update.changeFlow {
 							initial.Actions = []ovsconfig.Action{
-								{ID: 1, Name: "group", Argument: "1"},
+								{ID: 1, Group: new(uint32(1))},
 							}
 							flow.Priority++
 							foreignAction = "clone(group:0x6d770001,output:LOCAL)"
@@ -148,8 +148,13 @@ func TestInstallGroupDeletionProtectsForeignFlows(t *testing.T) {
 								Type: ovsconfig.GroupIndirect,
 								Buckets: []ovsconfig.Bucket{
 									{
-										ID:      1,
-										Actions: []ovsconfig.Action{{ID: 1, Name: "drop"}},
+										ID: 1,
+										Actions: []ovsconfig.Action{
+											{
+												ID:   1,
+												Drop: &ovsconfig.Presence{},
+											},
+										},
 									},
 								},
 							},
@@ -285,7 +290,7 @@ func TestInstallNPTReservesForeignTables(t *testing.T) {
 					Name:       "forward",
 					Connection: "isp",
 					Priority:   100,
-					Match:      []ovsconfig.Match{{Field: "ipv6"}},
+					Match:      &ovsconfig.Match{Protocol: ovsconfig.ProtocolIPv6},
 				},
 			}
 			settings.OpenFlow.Mappings = map[string]config.NPTv6Translation{
@@ -490,7 +495,7 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 			flow := ovsconfig.Flow{
 				Connection: "",
 				Match:      nil,
-				Actions:    []ovsconfig.Action{{ID: 1, Name: "group", Argument: "2"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Group: new(uint32(2))}},
 				Condition:  nil,
 				Name:       "failover",
 				Table:      0,
@@ -507,7 +512,7 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 						{
 							Connection: "",
 							Actions: []ovsconfig.Action{
-								{ID: 1, Name: "output", Argument: "LOCAL"},
+								{ID: 1, Output: "LOCAL"},
 							},
 							Condition:  nil,
 							WatchPort:  "",
@@ -526,7 +531,7 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 						{
 							Connection: "",
 							Actions: []ovsconfig.Action{
-								{ID: 1, Name: "output", Argument: "wan0"},
+								{ID: 1, Output: "wan0"},
 							},
 							Condition:  nil,
 							WatchPort:  "wan0",
@@ -537,7 +542,7 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 						{
 							Connection: "",
 							Actions: []ovsconfig.Action{
-								{ID: 1, Name: "output", Argument: "LOCAL"},
+								{ID: 1, Output: "LOCAL"},
 							},
 							Condition:  nil,
 							WatchPort:  "LOCAL",
@@ -547,7 +552,7 @@ func TestInstallFastFailoverGroupWatches(t *testing.T) {
 						},
 						{
 							Connection: "",
-							Actions:    []ovsconfig.Action{{ID: 1, Name: "group", Argument: "1"}},
+							Actions:    []ovsconfig.Action{{ID: 1, Group: new(uint32(1))}},
 							Condition:  nil,
 							WatchPort:  "",
 							WatchGroup: &watchedGroup,
@@ -866,21 +871,21 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				Name:     "refresh-target",
 				Table:    0,
 				Priority: 100,
-				Match: []ovsconfig.Match{
-					{Field: "in_port", Value: "t0-in"},
-					{Field: "eth_type", Value: "34998"},
+				Match: &ovsconfig.Match{
+					InPort:  "t0-in",
+					EthType: new(uint16(34998)),
 				},
-				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "t0-out"}},
+				Actions: []ovsconfig.Action{{ID: 1, Output: "t0-out"}},
 			}
 			managedFlow := ovsconfig.Flow{
 				Name:     "forward-veth",
 				Table:    0,
 				Priority: 200,
-				Match: []ovsconfig.Match{
-					{Field: "in_port", Value: "t0-in"},
-					{Field: "eth_type", Value: "34997"},
+				Match: &ovsconfig.Match{
+					InPort:  "t0-in",
+					EthType: new(uint16(34997)),
 				},
-				Actions: []ovsconfig.Action{{ID: 1, Name: "output", Argument: "t0-out"}},
+				Actions: []ovsconfig.Action{{ID: 1, Output: "t0-out"}},
 			}
 			settings.OpenFlow.Flows = []ovsconfig.Flow{refreshTarget, managedFlow}
 

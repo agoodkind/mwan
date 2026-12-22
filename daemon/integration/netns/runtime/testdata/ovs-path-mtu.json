@@ -36,27 +36,27 @@
         "flow": [
           {
             "name": "check-path-mtu", "priority": 100,
-            "match": [{"field": "in_port", "value": "lan"}],
+            "match": {"in-port": "lan"},
             "action": [
-              {"id": 1, "name": "check_pkt_larger", "argument": "${link-mtu:ptb0}->reg0[0]"},
-              {"id": 2, "name": "goto_table", "argument": "1"}
+              {"id": 1, "check-pkt-larger": {"bytes": "${link-mtu:ptb0}", "register": 0, "bit": 0}},
+              {"id": 2, "goto-table": 1}
             ]
           },
           {
             "name": "oversized", "table": 1, "priority": 100,
-            "match": [{"field": "reg0", "value": "1/1"}],
+            "match": {"register": [{"index": 0, "value": 1, "mask": 1}]},
             "action": [
-              {"id": 1, "name": "set_field", "argument": "02:00:00:00:01:03->eth_dst"},
-              {"id": 2, "name": "output", "argument": "router"}
+              {"id": 1, "set-eth-dst": "02:00:00:00:01:03"},
+              {"id": 2, "output": "router"}
             ]
           },
           {
             "name": "fits", "table": 1, "priority": 10,
-            "action": [{"id": 1, "name": "output", "argument": "wan"}]
+            "action": [{"id": 1, "output": "wan"}]
           },
           {
             "name": "reply", "priority": 10,
-            "action": [{"id": 1, "name": "output", "argument": "lan"}]
+            "action": [{"id": 1, "output": "lan"}]
           }
         ]
       }

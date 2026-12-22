@@ -371,13 +371,13 @@ func prepareOVSFlows(
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
-		if err := checkOVSMatchPlaceholders(loaded, connectionsByID, flow.Match); err != nil {
+		if err := validateOVSMatch(loaded, connectionsByID, flow.Match); err != nil {
 			slog.Error("Invalid OpenFlow flow match", "flow", flow.Name, "err", err)
 
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
-		if err := checkOVSActionPlaceholders(loaded, connectionsByID, flow.Actions); err != nil {
+		if err := validateOVSActions(loaded, connectionsByID, flow.Actions, false); err != nil {
 			slog.Error("Invalid OpenFlow flow action", "flow", flow.Name, "err", err)
 
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
@@ -422,10 +422,11 @@ func prepareOVSGroups(
 				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
 			}
 
-			if err := checkOVSActionPlaceholders(
+			if err := validateOVSActions(
 				loaded,
 				connectionsByID,
 				bucket.Actions,
+				false,
 			); err != nil {
 				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
 			}
@@ -433,95 +434,6 @@ func prepareOVSGroups(
 	}
 
 	return nil
-}
-
-func checkOVSMatchPlaceholders(
-	loaded *Config,
-	connections map[string]interfaceintent.Connection,
-	matches []ovsconfig.Match,
-) error {
-	for _, entry := range matches {
-		if !strings.Contains(entry.Value, "${") && !strings.Contains(entry.Value, "}") {
-			continue
-		}
-
-		ref, ok := strings.CutPrefix(entry.Value, "${")
-		ref, closed := strings.CutSuffix(ref, "}")
-		if !ok || !closed || strings.ContainsAny(ref, "{}") {
-			slog.Error(
-				"Invalid OpenFlow match placeholder",
-				"field",
-				entry.Field,
-				"value",
-				entry.Value,
-				"err",
-				errInvalidOVSLeaseOperand,
-			)
-
-			return fmt.Errorf("match %q: %w", entry.Field, errInvalidOVSLeaseOperand)
-		}
-
-		if err := validateOVSLeasePlaceholder(loaded, connections, ref); err != nil {
-			slog.Error("OpenFlow match placeholder rejected", "field", entry.Field, "err", err)
-
-			return fmt.Errorf("match %q: %w", entry.Field, err)
-		}
-	}
-
-	return nil
-}
-
-func checkOVSActionPlaceholders(
-	loaded *Config,
-	connections map[string]interfaceintent.Connection,
-	actions []ovsconfig.Action,
-) error {
-	for _, action := range actions {
-		if err := validateOVSExpressionPlaceholders(
-			loaded,
-			connections,
-			action.Argument,
-		); err != nil {
-			slog.Error("OpenFlow action placeholder rejected", "action", action.ID, "err", err)
-
-			return fmt.Errorf("action %d: %w", action.ID, err)
-		}
-	}
-
-	return nil
-}
-
-func validateOVSExpressionPlaceholders(
-	loaded *Config,
-	connections map[string]interfaceintent.Connection,
-	expression string,
-) error {
-	for {
-		before, rest, found := strings.Cut(expression, "${")
-		if !found {
-			if strings.Contains(before, "}") {
-				return errInvalidOVSLeaseOperand
-			}
-
-			return nil
-		}
-
-		ref, after, closed := strings.Cut(rest, "}")
-		startsOperand := before == "" || strings.HasSuffix(before, "=") ||
-			strings.HasSuffix(before, ":")
-		endsOperand := after == "" || strings.HasPrefix(after, ",") ||
-			strings.HasPrefix(after, ")") || strings.HasPrefix(after, "->") ||
-			strings.HasPrefix(after, ":") || strings.HasPrefix(after, "/")
-		if !closed || strings.ContainsAny(ref, "{}") || !startsOperand || !endsOperand {
-			return errInvalidOVSLeaseOperand
-		}
-
-		if err := validateOVSLeasePlaceholder(loaded, connections, ref); err != nil {
-			return err
-		}
-
-		expression = after
-	}
 }
 
 func validateOVSLeasePlaceholder(
@@ -619,13 +531,6 @@ func connectionUsesLeaseKind(connection interfaceintent.Connection, kind string)
 	}
 }
 
-func hasOVSRuntimePlaceholder(argument string) bool {
-	return strings.Contains(argument, "${dhcpv4:") ||
-		strings.Contains(argument, "${dhcpv6-pd:") ||
-		strings.Contains(argument, "${ipv4-next-hop-mac:") ||
-		strings.Contains(argument, "${ipv6-next-hop-mac:")
-}
-
 func validateOVSGroupBucket(
 	loaded *Config,
 	group ovsconfig.Group,
@@ -675,9 +580,7 @@ func validateOVSGroupBucket(
 
 	if group.Type == ovsconfig.GroupIndirect && slices.ContainsFunc(
 		bucket.Actions,
-		func(action ovsconfig.Action) bool {
-			return hasOVSRuntimePlaceholder(action.Argument)
-		},
+		actionUsesRuntimePlaceholder,
 	) {
 		slog.Error(
 			"Invalid OpenFlow bucket action",

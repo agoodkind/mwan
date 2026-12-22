@@ -78,17 +78,13 @@
             "name": "vxlan-egress",
             "connection": "tunnel-provider",
             "priority": 100,
-            "match": [
-              {
-                "field": "in_port",
-                "value": "tn-in"
-              }
-            ],
+            "match": {
+              "in-port": "tn-in"
+            },
             "action": [
               {
                 "id": 1,
-                "name": "output",
-                "argument": "tn-vx73"
+                "output": "tn-vx73"
               }
             ]
           },
@@ -96,17 +92,13 @@
             "name": "vxlan-return",
             "connection": "tunnel-provider",
             "priority": 100,
-            "match": [
-              {
-                "field": "in_port",
-                "value": "tn-vx73"
-              }
-            ],
+            "match": {
+              "in-port": "tn-vx73"
+            },
             "action": [
               {
                 "id": 1,
-                "name": "output",
-                "argument": "tn-in"
+                "output": "tn-in"
               }
             ]
           }

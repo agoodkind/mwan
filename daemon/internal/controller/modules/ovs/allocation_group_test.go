@@ -29,7 +29,14 @@ func TestConnectionTranslationTables(t *testing.T) {
 				Name:       "forward",
 				Connection: "isp",
 				Table:      253,
-				Actions:    []ovsconfig.Action{{Name: "resubmit", Argument: ",252"}},
+				Actions: []ovsconfig.Action{
+					{
+						ID: 1,
+						Resubmit: &ovsconfig.Resubmit{
+							Table: new(uint8(252)),
+						},
+					},
+				},
 			},
 		},
 	}
@@ -104,7 +111,7 @@ func TestConnectionBucketRequiresExplicitResubmitTable(t *testing.T) {
 					{
 						ID:         1,
 						Connection: "isp",
-						Actions:    []ovsconfig.Action{{Name: "group", Argument: "2"}},
+						Actions:    []ovsconfig.Action{{ID: 1, Group: new(uint32(2))}},
 					},
 				},
 			},
@@ -112,7 +119,17 @@ func TestConnectionBucketRequiresExplicitResubmitTable(t *testing.T) {
 				ID:   2,
 				Type: ovsconfig.GroupIndirect,
 				Buckets: []ovsconfig.Bucket{
-					{ID: 1, Actions: []ovsconfig.Action{{Name: "resubmit", Argument: "1"}}},
+					{
+						ID: 1,
+						Actions: []ovsconfig.Action{
+							{
+								ID: 1,
+								Resubmit: &ovsconfig.Resubmit{
+									InPort: "1",
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -122,7 +139,7 @@ func TestConnectionBucketRequiresExplicitResubmitTable(t *testing.T) {
 		t.Fatalf("expected explicit table error, got %v", err)
 	}
 
-	cfg.Groups[1].Buckets[0].Actions[0].Argument = "1,123"
+	cfg.Groups[1].Buckets[0].Actions[0].Resubmit.Table = new(uint8(123))
 	if _, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, installedEntries{}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +167,7 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 		Flows: []ovsconfig.Flow{
 			{
 				Name:    "dispatch",
-				Actions: []ovsconfig.Action{{Name: "group", Argument: "1"}},
+				Actions: []ovsconfig.Action{{ID: 1, Group: new(uint32(1))}},
 			},
 		},
 		Groups: []ovsconfig.Group{
@@ -162,11 +179,11 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 						ID:         1,
 						Connection: "isp-offline",
 						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-offline"},
-						Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan0"}},
+						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 					},
 					{
 						ID:      2,
-						Actions: []ovsconfig.Action{{Name: "output", Argument: "wan1"}},
+						Actions: []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 					},
 				},
 			},
@@ -205,13 +222,13 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 						ID:         1,
 						Connection: "isp-online",
 						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-offline"},
-						Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan0"}},
+						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 					},
 					{
 						ID:         2,
 						Connection: "isp-online",
 						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-online"},
-						Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan1"}},
+						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 					},
 				},
 			},
@@ -329,13 +346,13 @@ func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
 					Buckets: []ovsconfig.Bucket{
 						{
 							ID:        0,
-							Actions:   []ovsconfig.Action{{Name: "output", Argument: "wan-a"}},
+							Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-a"}},
 							Condition: condition,
 						},
-						{ID: 1, Actions: []ovsconfig.Action{{Name: "output", Argument: "wan-b"}}},
+						{ID: 1, Actions: []ovsconfig.Action{{ID: 1, Output: "wan-b"}}},
 						{
 							ID:        2,
-							Actions:   []ovsconfig.Action{{Name: "output", Argument: "wan-b"}},
+							Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
 							Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
 						},
 					},
@@ -419,7 +436,7 @@ func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
 					{
 						Name:      "invalid",
 						Condition: condition,
-						Actions:   []ovsconfig.Action{{Name: "unknown_action"}},
+						Actions:   []ovsconfig.Action{{ID: 1}},
 					},
 				},
 			},
@@ -435,7 +452,7 @@ func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
 						Buckets: []ovsconfig.Bucket{
 							{
 								ID:        1,
-								Actions:   []ovsconfig.Action{{Name: "output", Argument: "missing"}},
+								Actions:   []ovsconfig.Action{{ID: 1, Output: "missing"}},
 								Condition: condition,
 							},
 						},
@@ -450,12 +467,12 @@ func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
 				Flows: []ovsconfig.Flow{
 					{
 						Name:     "first",
-						Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan"}},
+						Match:    &ovsconfig.Match{InPort: "wan"},
 						Priority: 20,
 					},
 					{
 						Name:      "second",
-						Match:     []ovsconfig.Match{{Field: "in_port", Value: "wan"}},
+						Match:     &ovsconfig.Match{InPort: "wan"},
 						Priority:  20,
 						Condition: condition,
 					},
@@ -603,7 +620,7 @@ func TestGroupRejectsInvalidBuckets(t *testing.T) {
 		{"invalid ID", func(group *ovsconfig.Group) { group.ID = 0 }, errGroupID},
 		{
 			"missing port",
-			func(group *ovsconfig.Group) { group.Buckets[0].Actions[0].Argument = "absent" },
+			func(group *ovsconfig.Group) { group.Buckets[0].Actions[0].Output = "absent" },
 			errExpression,
 		},
 		{"missing type", func(group *ovsconfig.Group) { group.Type = "" }, errGroupType},
@@ -757,14 +774,14 @@ func testWeightedGroup() ovsconfig.Group {
 				Weight:     &first,
 				WatchPort:  "",
 				WatchGroup: nil,
-				Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan0"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 			},
 			{
 				ID:         2,
 				Weight:     &second,
 				WatchPort:  "",
 				WatchGroup: nil,
-				Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan1"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 			},
 		},
 	}
@@ -792,21 +809,21 @@ func TestGroupSerializesFastFailoverWatches(t *testing.T) {
 				Weight:     nil,
 				WatchPort:  "wan0",
 				WatchGroup: nil,
-				Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan0"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 			},
 			{
 				ID:         2,
 				Weight:     nil,
 				WatchPort:  "LOCAL",
 				WatchGroup: nil,
-				Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan1"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 			},
 			{
 				ID:         3,
 				Weight:     nil,
 				WatchPort:  "",
 				WatchGroup: &watchedGroup,
-				Actions:    []ovsconfig.Action{{Name: "output", Argument: "wan1"}},
+				Actions:    []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 			},
 		},
 	}

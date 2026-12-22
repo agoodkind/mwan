@@ -13,9 +13,17 @@ import (
 
 func TestOrderedActionsAndNestedGroups(t *testing.T) {
 	actions := []ovsconfig.Action{
-		{ID: 99, Name: "set_field", Argument: "192.0.2.1->ip_src"},
-		{ID: 1, Name: "set_field", Argument: "192.0.2.2->ip_src"},
-		{ID: 2, Name: "clone", Argument: "group:17,group:18"},
+		{ID: 99, SetField: &ovsconfig.SetField{IPv4Src: "192.0.2.1"}},
+		{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "192.0.2.2"}},
+		{
+			ID: 2,
+			Clone: &ovsconfig.CloneAction{
+				Actions: []ovsconfig.Action{
+					{ID: 1, Group: new(uint32(17))},
+					{ID: 2, Group: new(uint32(18))},
+				},
+			},
+		},
 	}
 	wire, err := marshalActionFields(instructionExpression, actions, nil)
 	if err != nil {
@@ -36,43 +44,36 @@ func TestOrderedActionsAndNestedGroups(t *testing.T) {
 }
 
 func TestFlowMatchPrerequisites(t *testing.T) {
-	destination := ovsconfig.Match{Field: "nw_dst", Value: "192.0.2.0/24"}
-	ipv4 := ovsconfig.Match{Field: "ip"}
-
 	for _, test := range []struct {
 		name  string
-		match []ovsconfig.Match
+		match *ovsconfig.Match
 		field string
 	}{
-		{"missing IPv4 protocol", []ovsconfig.Match{destination}, "nw_dst"},
 		{
-			"transport alias without transport protocol",
-			[]ovsconfig.Match{{Field: "ip"}, {Field: "tp_dst", Value: "8053"}},
-			"tp_dst",
+			name:  "missing IPv4 protocol",
+			match: &ovsconfig.Match{IPv4Dst: "192.0.2.0/24"},
+			field: "nw_dst",
 		},
 		{
-			"transport alias without IP version",
-			[]ovsconfig.Match{{Field: "nw_proto", Value: "17"}, {Field: "tp_src", Value: "8053"}},
-			"nw_proto",
+			name:  "transport port without transport protocol",
+			match: &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP, TPDst: new(uint16(8053))},
+			field: "tp_dst",
 		},
 		{
-			"incompatible transport",
-			[]ovsconfig.Match{
-				{Field: "udp"},
-				{Field: "tcp_dst", Value: "443"},
-			},
-			"tcp_dst",
+			name:  "ip-proto without IP version",
+			match: &ovsconfig.Match{IPProto: new(uint8(17)), TPSrc: new(uint16(8053))},
+			field: "ip_proto",
 		},
 		{
-			"incompatible transport subfield",
-			[]ovsconfig.Match{
-				{Field: "udp"},
-				{Field: "NXM_OF_TCP_DST[]", Value: "443"},
-			},
-			"NXM_OF_TCP_DST[]",
+			name:  "ICMPv4 field with ICMPv6 protocol",
+			match: &ovsconfig.Match{Protocol: ovsconfig.ProtocolICMP6, ICMPType: new(uint8(129))},
+			field: "icmp_type",
 		},
-		{"IPv4 protocol after destination", []ovsconfig.Match{destination, ipv4}, ""},
-		{"wildcard destination", []ovsconfig.Match{{Field: "nw_dst", Value: "0.0.0.0/0"}}, ""},
+		{
+			name:  "IPv4 protocol with destination prefix",
+			match: &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP, IPv4Dst: "192.0.2.0/24"},
+			field: "",
+		},
 	} {
 		t.Run(
 			test.name,
@@ -113,7 +114,7 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 				}
 
 				maskedDestination := []byte{192, 0, 2, 0, 255, 255, 255, 0}
-				if bytes.Contains(wire, maskedDestination) != (len(test.match) == 2) {
+				if !bytes.Contains(wire, maskedDestination) {
 					t.Fatalf("unexpected destination match in %x", wire)
 				}
 			},
@@ -121,321 +122,16 @@ func TestFlowMatchPrerequisites(t *testing.T) {
 	}
 }
 
-func TestFlowTransportPortAliases(t *testing.T) {
-	for _, test := range []struct {
-		protocol string
-		source   string
-		target   string
-	}{
-		{"udp", "udp_src", "udp_dst"},
-		{"udp6", "udp_src", "udp_dst"},
-		{"sctp", "sctp_src", "sctp_dst"},
-	} {
-		t.Run(
-			test.protocol,
-			func(t *testing.T) {
-				canonical := ovsconfig.Flow{
-					Name: "transport",
-					Match: []ovsconfig.Match{
-						{Field: test.protocol},
-						{Field: test.source, Value: "8053"},
-						{Field: test.target, Value: "8054"},
-					},
-				}
-				aliases := canonical
-				aliases.Match = []ovsconfig.Match{
-					{Field: test.protocol},
-					{Field: "tp_src", Value: "8053"},
-					{Field: "tp_dst", Value: "8054"},
-				}
-
-				expected, err := marshalFlow(t.Context(), canonical, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				actual, err := marshalFlow(t.Context(), aliases, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				expectedWire, err := expected.MarshalBinary()
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				actualWire, err := actual.MarshalBinary()
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				if !bytes.Equal(actualWire[flowHeaderSize:], expectedWire[flowHeaderSize:]) {
-					t.Fatalf(
-						"transport aliases encoded match %x, want %x",
-						actualWire[flowHeaderSize:],
-						expectedWire[flowHeaderSize:],
-					)
-				}
-			},
-		)
-	}
-}
-
-func TestFlowARPAndICMPAliases(t *testing.T) {
-	arpAliases := []ovsconfig.Match{
-		{Field: "nw_src", Value: "192.0.2.1"},
-		{Field: "nw_dst", Value: "198.51.100.0/24"},
-		{Field: "nw_proto", Value: "1"},
-	}
-	arpFields := []ovsconfig.Match{
-		{Field: "arp_spa", Value: "192.0.2.1"},
-		{Field: "arp_tpa", Value: "198.51.100.0/24"},
-		{Field: "arp_op", Value: "1"},
-	}
-
-	for _, test := range []struct {
-		protocol  string
-		aliases   []ovsconfig.Match
-		canonical []ovsconfig.Match
-	}{
-		{"arp", arpAliases, arpFields},
-		{"rarp", arpAliases, arpFields},
-		{
-			"icmp",
-			[]ovsconfig.Match{{Field: "tp_src", Value: "3/0xff"}, {Field: "tp_dst", Value: "4"}},
-			[]ovsconfig.Match{{Field: "icmp_type", Value: "3"}, {Field: "icmp_code", Value: "4"}},
-		},
-		{
-			"icmp6",
-			[]ovsconfig.Match{{Field: "tp_src", Value: "129"}, {Field: "tp_dst", Value: "0"}},
-			[]ovsconfig.Match{
-				{Field: "icmpv6_type", Value: "129"},
-				{Field: "icmpv6_code", Value: "0"},
-			},
-		},
-	} {
-		t.Run(
-			test.protocol,
-			func(t *testing.T) {
-				protocol := ovsconfig.Match{Field: test.protocol}
-				actual := compiledMatch(t, append([]ovsconfig.Match{protocol}, test.aliases...))
-				expected := compiledMatch(t, append([]ovsconfig.Match{protocol}, test.canonical...))
-
-				if !bytes.Equal(actual, expected) {
-					t.Fatalf("aliases encoded match %x, want %x", actual, expected)
-				}
-			},
-		)
-	}
-}
-
-func TestFlowRejectsUnpreservedPredicates(t *testing.T) {
-	ip := ovsconfig.Match{Field: "ip"}
-	tcp := ovsconfig.Match{Field: "tcp"}
-	udp := ovsconfig.Match{Field: "udp"}
-	icmp := ovsconfig.Match{Field: "icmp"}
-	icmp6 := ovsconfig.Match{Field: "icmp6"}
-
-	for _, test := range []struct {
-		name   string
-		match  []ovsconfig.Match
-		detail string
-	}{
-		{"conflicting shorthands", []ovsconfig.Match{tcp, udp}, "protocol shorthand tcp conflicts"},
-		{
-			"conflicting shorthand and field",
-			[]ovsconfig.Match{tcp, {Field: "ip_proto", Value: "17"}},
-			"protocol shorthand tcp conflicts",
-		},
-		{
-			"conflicting transport alias",
-			[]ovsconfig.Match{udp, {Field: "tp_dst", Value: "53"}, {Field: "udp_dst", Value: "54"}},
-			"match field tp_dst conflicts",
-		},
-		{
-			"wildcard removes an earlier constraint",
-			[]ovsconfig.Match{udp, {Field: "tp_dst", Value: "53"}, {Field: "udp_dst", Value: "0/0"}},
-			"match field tp_dst conflicts",
-		},
-		{
-			"VLAN mask drops tag presence",
-			[]ovsconfig.Match{{Field: "dl_vlan", Value: "0"}, {Field: "vlan_tci", Value: "0/0xfff"}},
-			"match field dl_vlan conflicts",
-		},
-		{
-			"untagged mask conflicts with tagged VLAN zero",
-			[]ovsconfig.Match{
-				{Field: "dl_vlan", Value: "0"},
-				{Field: "vlan_tci", Value: "0/0x1fff"},
-			},
-			"match field dl_vlan conflicts",
-		},
-		{
-			"broader mask removes bits",
-			[]ovsconfig.Match{
-				ip,
-				{Field: "nw_dst", Value: "192.0.2.0/25"},
-				{Field: "ip_dst", Value: "192.0.2.0/24"},
-			},
-			"match field nw_dst conflicts",
-		},
-		{
-			"conflicting masks",
-			[]ovsconfig.Match{
-				ip,
-				{Field: "nw_dst", Value: "192.0.2.0/24"},
-				{Field: "ip_dst", Value: "192.0.3.0/24"},
-			},
-			"match field nw_dst conflicts",
-		},
-		{
-			"conflicting subfields",
-			[]ovsconfig.Match{
-				{Field: "NXM_NX_REG0[0..3]", Value: "3"},
-				{Field: "NXM_NX_REG0[2..5]", Value: "5"},
-			},
-			"match field NXM_NX_REG0[0..3] conflicts",
-		},
-		{
-			"explicit IPv4 field requires IPv4",
-			[]ovsconfig.Match{{Field: "arp"}, {Field: "ip_src", Value: "192.0.2.1"}},
-			"match field ip_src requires",
-		},
-		{
-			"explicit TCP field requires TCP",
-			[]ovsconfig.Match{icmp, {Field: "tcp_dst", Value: "4"}},
-			"match field tcp_dst requires",
-		},
-		{
-			"explicit ICMPv4 field requires IPv4",
-			[]ovsconfig.Match{icmp6, {Field: "icmp_type", Value: "129"}},
-			"match field icmp_type requires",
-		},
-		{
-			"ICMP type exceeds field width",
-			[]ovsconfig.Match{icmp, {Field: "tp_src", Value: "256"}},
-			"value too large for 1-byte field icmp_type",
-		},
-		{
-			"ICMPv6 code mask exceeds field width",
-			[]ovsconfig.Match{icmp6, {Field: "tp_dst", Value: "0/0x100"}},
-			"mask too large for 1-byte field icmpv6_code",
-		},
-		{
-			"ICMP type cannot use a partial mask",
-			[]ovsconfig.Match{icmp, {Field: "tp_src", Value: "8/0xf0"}},
-			"invalid mask for field icmp_type",
-		},
-	} {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				config := ovsconfig.Config{
-					OpenFlow: &ovsconfig.OpenFlowConfig{
-						Flows: []ovsconfig.Flow{{Name: "configured-predicate", Match: test.match}},
-					},
-				}
-
-				err := validateExpressions(t.Context(), config)
-				if !errors.Is(err, errExpression) ||
-					!strings.Contains(err.Error(), `rule "configured-predicate"`) ||
-					!strings.Contains(err.Error(), test.detail) {
-					t.Fatalf(
-						"validateExpressions error = %v, want rule context and %q",
-						err,
-						test.detail,
-					)
-				}
-			},
-		)
-	}
-}
-
-func TestFlowPreservesCompatiblePredicates(t *testing.T) {
-	ip := ovsconfig.Match{Field: "ip"}
-	tcp := ovsconfig.Match{Field: "tcp"}
-	udp := ovsconfig.Match{Field: "udp"}
-	udpDestination := ovsconfig.Match{Field: "udp_dst", Value: "53"}
-	ipDestination := ovsconfig.Match{Field: "ip_dst", Value: "192.0.2.0/25"}
-	register := ovsconfig.Match{Field: "reg0", Value: "0x13/0x3f"}
-	tagged := ovsconfig.Match{Field: "dl_vlan", Value: "0"}
-	untagged := ovsconfig.Match{Field: "vlan_tci", Value: "0/0x1000"}
-	ipPacketType := ovsconfig.Match{Field: "packet_type", Value: "(1,0x0800)"}
-
-	for _, test := range []struct {
-		name     string
-		match    []ovsconfig.Match
-		expected []ovsconfig.Match
-	}{
-		{"shorthands", []ovsconfig.Match{tcp, ip}, []ovsconfig.Match{tcp}},
-		{
-			"both constraints require tagged VLAN zero",
-			[]ovsconfig.Match{tagged, {Field: "vlan_tci", Value: "0x1000/0x1fff"}},
-			[]ovsconfig.Match{tagged},
-		},
-		{
-			"both constraints require an untagged packet",
-			[]ovsconfig.Match{{Field: "dl_vlan", Value: "0xffff"}, untagged},
-			[]ovsconfig.Match{untagged},
-		},
-		{
-			"IP subfield with an explicit packet type",
-			[]ovsconfig.Match{ipPacketType, {Field: "NXM_OF_IP_SRC[0..7]", Value: "1"}},
-			[]ovsconfig.Match{ipPacketType, {Field: "ip_src", Value: "0.0.0.1/0.0.0.255"}},
-		},
-		{
-			"masked transport alias",
-			[]ovsconfig.Match{udp, {Field: "tp_dst", Value: "0x30/0xfff0"}, udpDestination},
-			[]ovsconfig.Match{udp, udpDestination},
-		},
-		{
-			"overlapping address masks",
-			[]ovsconfig.Match{ip, {Field: "nw_dst", Value: "192.0.2.0/24"}, ipDestination},
-			[]ovsconfig.Match{ip, ipDestination},
-		},
-		{
-			"overlapping subfields",
-			[]ovsconfig.Match{
-				{Field: "NXM_NX_REG0[0..3]", Value: "3"},
-				{Field: "NXM_NX_REG0[2..5]", Value: "4"},
-			},
-			[]ovsconfig.Match{register},
-		},
-	} {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				actual := compiledMatch(t, test.match)
-				expected := compiledMatch(t, test.expected)
-
-				if !bytes.Equal(actual, expected) {
-					t.Fatalf("overlap encoded match %x, want %x", actual, expected)
-				}
-			},
-		)
-	}
-}
-
-func compiledMatch(t *testing.T, match []ovsconfig.Match) []byte {
-	t.Helper()
-
-	flow, err := marshalFlow(t.Context(), ovsconfig.Flow{Match: match}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	wire, err := flow.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return wire[flowHeaderSize:]
-}
-
 func TestBucketActionSet(t *testing.T) {
-	ct := ovsconfig.Action{ID: 1, Name: "ct", Argument: "commit,nat(src=192.0.2.1)"}
-	output := ovsconfig.Action{ID: 2, Name: "output", Argument: "wan0"}
-	queue := ovsconfig.Action{ID: 3, Name: "set_queue", Argument: "1"}
+	ct := ovsconfig.Action{
+		ID: 1,
+		CT: &ovsconfig.CTAction{
+			Commit: true,
+			NAT:    &ovsconfig.CTNAT{Direction: "src", Address: "192.0.2.1"},
+		},
+	}
+	output := ovsconfig.Action{ID: 2, Output: "wan0"}
+	queue := ovsconfig.Action{ID: 3, SetQueue: new(uint32(1))}
 	numbers := map[string]uint32{"wan0": 5}
 
 	for _, test := range []struct {
@@ -486,10 +182,16 @@ func TestBucketActionSet(t *testing.T) {
 func TestFlowApplyActionsRetainsCTAndOutput(t *testing.T) {
 	rule := ovsconfig.Flow{
 		Name:  "tracked",
-		Match: []ovsconfig.Match{{Field: "ip"}},
+		Match: &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
 		Actions: []ovsconfig.Action{
-			{ID: 1, Name: "ct", Argument: "commit,nat(src=192.0.2.1)"},
-			{ID: 2, Name: "output", Argument: "wan0"},
+			{
+				ID: 1,
+				CT: &ovsconfig.CTAction{
+					Commit: true,
+					NAT:    &ovsconfig.CTNAT{Direction: "src", Address: "192.0.2.1"},
+				},
+			},
+			{ID: 2, Output: "wan0"},
 		},
 	}
 	flow, err := marshalFlow(t.Context(), rule, map[string]uint32{"wan0": 5})
@@ -510,9 +212,12 @@ func TestFlowApplyActionsRetainsCTAndOutput(t *testing.T) {
 }
 
 func TestInstructionWireBytes(t *testing.T) {
-	const expression = "set_field:203.0.113.45->ip_src,goto_table:1"
+	actions := []ovsconfig.Action{
+		{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "203.0.113.45"}},
+		{ID: 2, GotoTable: new(uint8(1))},
+	}
 
-	wire, err := marshalText(instructionExpression, expression, nil)
+	wire, err := marshalActionFields(instructionExpression, actions, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,8 +256,14 @@ func TestInstructionWireBytes(t *testing.T) {
 		0,
 		0,
 	}
-	if !bytes.Equal(wire, want) {
-		t.Fatalf("marshalText returned %x, want %x", wire, want)
+	var flat []byte
+
+	for _, entry := range wire {
+		flat = append(flat, entry...)
+	}
+
+	if !bytes.Equal(flat, want) {
+		t.Fatalf("marshalActionFields returned %x, want %x", flat, want)
 	}
 }
 
@@ -651,8 +362,8 @@ func TestInspectActionsIgnoresAllTablesSentinel(t *testing.T) {
 func TestValidateFlowWireChecksBufferLength(t *testing.T) {
 	rule := ovsconfig.Flow{
 		Name:    "valid",
-		Match:   []ovsconfig.Match{{Field: "ip"}},
-		Actions: []ovsconfig.Action{{ID: 1, Name: "drop"}},
+		Match:   &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
+		Actions: []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 	}
 	flow, err := marshalFlow(t.Context(), rule, nil)
 	if err != nil {
@@ -688,7 +399,7 @@ func TestRejectInvalidExpressions(t *testing.T) {
 	var invalid ovsconfig.Flow
 	invalid.Name = "rewrite-without-ip"
 	invalid.Actions = []ovsconfig.Action{
-		{ID: 1, Name: "set_field", Argument: "203.0.113.45->ip_src"},
+		{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "203.0.113.45"}},
 	}
 	if _, err := compileFlows(t.Context(), []ovsconfig.Flow{invalid}, nil); err == nil ||
 		!strings.Contains(
@@ -698,22 +409,22 @@ func TestRejectInvalidExpressions(t *testing.T) {
 		t.Fatalf("expected named inconsistent match error, got %v", err)
 	}
 
-	for _, field := range []ovsconfig.Match{
-		{Field: "ip", Value: "cookie=0"},
-		{Field: "table", Value: "2"},
-		{Field: "not_a_field", Value: "2"},
-		{Field: "in_port", Value: "not-a-port"},
+	for _, match := range []*ovsconfig.Match{
+		{Protocol: "bogus"},
+		{VLANID: new(uint16(4095))},
+		{InPort: "not-a-port"},
+		{InPort: "p0,cookie=0"},
 	} {
-		if _, err := marshalMatchFields([]ovsconfig.Match{field}, nil); err == nil {
-			t.Errorf("accepted match %+v", field)
+		if _, err := marshalMatchFields(match, nil); err == nil {
+			t.Errorf("accepted match %+v", match)
 		}
 	}
 
 	for _, action := range []ovsconfig.Action{
-		{Name: "output", Argument: "1),output(2"},
-		{Name: "drop,output", Argument: "1"},
-		{Name: "group", Argument: "65536"},
-		{Name: "unknown_action"},
+		{ID: 1, Output: "1),output(2"},
+		{ID: 1, Group: new(uint32(65536))},
+		{ID: 1},
+		{ID: 1, Output: "wan0", Drop: &ovsconfig.Presence{}},
 	} {
 		if _, err := marshalActionFields(
 			instructionExpression,
@@ -729,17 +440,17 @@ func TestCompileFlowsRejectsDuplicateSwitchMatches(t *testing.T) {
 	var first, second ovsconfig.Flow
 	first.Name = "discard"
 	first.Priority = 100
-	first.Match = []ovsconfig.Match{
-		{Field: "eth_type", Value: "0x0800"},
-		{Field: "in_port", Value: "1"},
+	first.Match = &ovsconfig.Match{
+		EthType: new(uint16(0x0800)),
+		InPort:  "lan",
 	}
 	second.Name = "forward"
 	second.Priority = first.Priority
-	second.Match = []ovsconfig.Match{
-		{Field: "in_port", Value: "lan"},
-		{Field: "ip"},
+	second.Match = &ovsconfig.Match{
+		InPort:   "lan",
+		Protocol: ovsconfig.ProtocolIP,
 	}
-	second.Actions = []ovsconfig.Action{{Name: "output", Argument: "wan"}}
+	second.Actions = []ovsconfig.Action{{ID: 1, Output: "wan"}}
 
 	ports := map[string]uint32{"lan": 1, "wan": 2}
 	_, err := compileFlows(t.Context(), []ovsconfig.Flow{first, second}, ports)

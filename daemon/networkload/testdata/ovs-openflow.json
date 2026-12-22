@@ -31,36 +31,36 @@
         "socket": "/run/openvswitch/br-mwan-of.mgmt",
         "group": [{
           "id": 17, "type": "select", "selection-method": "dp_hash",
-          "bucket": [{"id": 0, "action": [{"id": 1, "name": "output", "argument": "mwan-of-b"}]}]
+          "bucket": [{"id": 0, "action": [{"id": 1, "output": "mwan-of-b"}]}]
         }, {
           "id": 18, "type": "select",
           "bucket": [
-            {"id": 1, "weight": 200, "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]},
-            {"id": 2, "weight": 100, "action": [{"id": 1, "name": "output", "argument": "mwan-of-b"}]}
+            {"id": 1, "weight": 200, "action": [{"id": 1, "output": "mwan-of-a"}]},
+            {"id": 2, "weight": 100, "action": [{"id": 1, "output": "mwan-of-b"}]}
           ]
         }],
         "flow": [
           {
             "name": "set-ipv4-source-and-continue",
             "priority": 100,
-            "match": [{"field": "in_port", "value": "mwan-of-in"}, {"field": "ip"}],
+            "match": {"in-port": "mwan-of-in", "protocol": "ip"},
             "action": [
-              {"id": 1, "name": "set_field", "argument": "203.0.113.45->ip_src"},
-              {"id": 2, "name": "goto_table", "argument": "1"}
+              {"id": 1, "set-field": {"ipv4-src": "203.0.113.45"}},
+              {"id": 2, "goto-table": 1}
             ]
           },
           {
             "name": "forward-ipv4",
             "table": 1,
             "priority": 100,
-            "match": [{"field": "in_port", "value": "mwan-of-in"}, {"field": "ip"}],
-            "action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]
+            "match": {"in-port": "mwan-of-in", "protocol": "ip"},
+            "action": [{"id": 1, "output": "mwan-of-a"}]
           },
           {
             "name": "forward-ipv6",
             "priority": 100,
-            "match": [{"field": "in_port", "value": "mwan-of-in"}, {"field": "ipv6"}],
-            "action": [{"id": 1, "name": "group", "argument": "17"}]
+            "match": {"in-port": "mwan-of-in", "protocol": "ipv6"},
+            "action": [{"id": 1, "group": 17}]
           }
         ]
       }

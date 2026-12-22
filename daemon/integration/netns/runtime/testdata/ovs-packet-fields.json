@@ -34,69 +34,69 @@
             "name": "selected-ipv4",
             "table": 0,
             "priority": 200,
-            "match": [
-              {"field": "in_port", "value": "pf-lan"},
-              {"field": "ip"},
-              {"field": "ip_dscp", "value": "46"}
-            ],
+            "match": {
+              "in-port": "pf-lan",
+              "protocol": "ip",
+              "ip-dscp": 46
+            },
             "action": [
-              {"id": 1, "name": "dec_ttl"},
-              {"id": 2, "name": "set_field", "argument": "02:00:00:00:01:01->eth_src"},
-              {"id": 3, "name": "set_field", "argument": "02:00:00:00:01:02->eth_dst"},
-              {"id": 4, "name": "output", "argument": "pf-selected"}
+              {"id": 1, "dec-ttl": {}},
+              {"id": 2, "set-eth-src": "02:00:00:00:01:01"},
+              {"id": 3, "set-eth-dst": "02:00:00:00:01:02"},
+              {"id": 4, "output": "pf-selected"}
             ]
           },
           {
             "name": "selected-ipv6",
             "table": 0,
             "priority": 200,
-            "match": [
-              {"field": "in_port", "value": "pf-lan"},
-              {"field": "ipv6"},
-              {"field": "ip_dscp", "value": "46"}
-            ],
+            "match": {
+              "in-port": "pf-lan",
+              "protocol": "ipv6",
+              "ip-dscp": 46
+            },
             "action": [
-              {"id": 1, "name": "dec_ttl"},
-              {"id": 2, "name": "set_field", "argument": "02:00:00:00:01:01->eth_src"},
-              {"id": 3, "name": "set_field", "argument": "02:00:00:00:01:02->eth_dst"},
-              {"id": 4, "name": "output", "argument": "pf-selected"}
+              {"id": 1, "dec-ttl": {}},
+              {"id": 2, "set-eth-src": "02:00:00:00:01:01"},
+              {"id": 3, "set-eth-dst": "02:00:00:00:01:02"},
+              {"id": 4, "output": "pf-selected"}
             ]
           },
           {
             "name": "alternate-egress",
             "table": 0,
             "priority": 100,
-            "match": [{"field": "in_port", "value": "pf-lan"}],
-            "action": [{"id": 1, "name": "output", "argument": "pf-alternate"}]
+            "match": {"in-port": "pf-lan"},
+            "action": [{"id": 1, "output": "pf-alternate"}]
           },
           {
             "name": "reply-ipv4",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "pf-selected"},
-              {"field": "ip"}
-            ],
+            "match": {
+              "in-port": "pf-selected",
+              "protocol": "ip"
+            },
             "action": [
-              {"id": 1, "name": "dec_ttl"},
-              {"id": 2, "name": "set_field", "argument": "02:00:00:00:02:01->eth_src"},
-              {"id": 3, "name": "set_field", "argument": "02:00:00:00:02:02->eth_dst"},
-              {"id": 4, "name": "output", "argument": "pf-lan"}
+              {"id": 1, "dec-ttl": {}},
+              {"id": 2, "set-eth-src": "02:00:00:00:02:01"},
+              {"id": 3, "set-eth-dst": "02:00:00:00:02:02"},
+              {"id": 4, "output": "pf-lan"}
             ]
           },
           {
             "name": "reply-ipv6",
             "table": 0,
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "pf-selected"},
-              {"field": "ipv6"}
-            ],
+            "match": {
+              "in-port": "pf-selected",
+              "protocol": "ipv6"
+            },
             "action": [
-              {"id": 1, "name": "dec_ttl"},
-              {"id": 2, "name": "set_field", "argument": "02:00:00:00:02:01->eth_src"},
-              {"id": 3, "name": "set_field", "argument": "02:00:00:00:02:02->eth_dst"},
-              {"id": 4, "name": "output", "argument": "pf-lan"}
+              {"id": 1, "dec-ttl": {}},
+              {"id": 2, "set-eth-src": "02:00:00:00:02:01"},
+              {"id": 3, "set-eth-dst": "02:00:00:00:02:02"},
+              {"id": 4, "output": "pf-lan"}
             ]
           }
         ]

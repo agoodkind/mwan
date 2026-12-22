@@ -82,9 +82,8 @@
                 "weight": 100,
                 "connection": "wan-1",
                 "action": [
-                  {"id": 1, "name": "push_vlan", "argument": "0x8100"},
-                  {"id": 2, "name": "set_field", "argument": "0x1065->vlan_vid"},
-                  {"id": 3, "name": "output", "argument": "npt-trunk"}
+                  {"id": 1, "push-vlan": {"vlan-id": 101}},
+                  {"id": 2, "output": "npt-trunk"}
                 ]
               },
               {
@@ -92,9 +91,8 @@
                 "weight": 100,
                 "connection": "wan-2",
                 "action": [
-                  {"id": 1, "name": "push_vlan", "argument": "0x8100"},
-                  {"id": 2, "name": "set_field", "argument": "0x1066->vlan_vid"},
-                  {"id": 3, "name": "output", "argument": "npt-trunk"}
+                  {"id": 1, "push-vlan": {"vlan-id": 102}},
+                  {"id": 2, "output": "npt-trunk"}
                 ]
               }
             ]
@@ -105,60 +103,51 @@
             "name": "fixed-wan",
             "priority": 200,
             "connection": "wan-2",
-            "match": [
-              {"field": "in_port", "value": "npt-lan"},
-              {
-                "field": "tcp6"
-              },
-              {"field": "tp_dst", "value": "8443"}
-            ],
+            "match": {
+              "in-port": "npt-lan",
+              "protocol": "tcp6",
+              "tp-dst": 8443
+            },
             "action": [
-              {"id": 1, "name": "push_vlan", "argument": "0x8100"},
-              {"id": 2, "name": "set_field", "argument": "0x1066->vlan_vid"},
-              {"id": 3, "name": "output", "argument": "npt-trunk"}
+              {"id": 1, "push-vlan": {"vlan-id": 102}},
+              {"id": 2, "output": "npt-trunk"}
             ]
           },
           {
             "name": "select-wan",
             "priority": 100,
-            "match": [
-              {"field": "in_port", "value": "npt-lan"},
-              {
-                "field": "ipv6"
-              }
-            ],
-            "action": [{"id": 1, "name": "group", "argument": "7"}]
+            "match": {
+              "in-port": "npt-lan",
+              "protocol": "ipv6"
+            },
+            "action": [{"id": 1, "group": 7}]
           },
           {
             "name": "return-1",
             "priority": 100,
             "connection": "wan-1",
-            "match": [
-              {"field": "in_port", "value": "npt-trunk"},
-              {
-                "field": "ipv6"
-              },
-              {"field": "dl_vlan", "value": "101"}
-            ],
+            "match": {
+              "in-port": "npt-trunk",
+              "protocol": "ipv6",
+              "vlan-id": 101
+            },
             "action": [
-              {"id": 1, "name": "pop_vlan"},
-              {"id": 2, "name": "output", "argument": "npt-lan"}
+              {"id": 1, "strip-vlan": {}},
+              {"id": 2, "output": "npt-lan"}
             ]
           },
           {
             "name": "return-2",
             "priority": 100,
             "connection": "wan-2",
-            "match": [
-              {"field": "in_port", "value": "npt-trunk"},
-              {
-                "field": "ipv6"
-              },
-              {"field": "dl_vlan", "value": "102"}
-            ],
+            "match": {
+              "in-port": "npt-trunk",
+              "protocol": "ipv6",
+              "vlan-id": 102
+            },
             "action": [
-              {"id": 1, "name": "pop_vlan"},
-              {"id": 2, "name": "output", "argument": "npt-lan"}
+              {"id": 1, "strip-vlan": {}},
+              {"id": 2, "output": "npt-lan"}
             ]
           }
         ]

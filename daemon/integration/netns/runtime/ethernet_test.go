@@ -149,7 +149,7 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 				`"flow": [`,
 				`"flow": [{
 			"name": "missing-group", "priority": 1,
-			"action": [{"id": 1, "name": "group", "argument": "65535"}]
+			"action": [{"id": 1, "group": 65535}]
 		},`,
 				1,
 			)
@@ -170,7 +170,7 @@ func TestOVSRuleUpdateMovesPackets(t *testing.T) {
 				`"flow": [`,
 				`"flow": [{
 			"name": "unknown-wan-rule", "priority": 1, "connection": "unknown-wan",
-			"action": [{"id": 1, "name": "output", "argument": "mwan-of-a"}]
+			"action": [{"id": 1, "output": "mwan-of-a"}]
 		},`,
 				1,
 			)
@@ -252,7 +252,7 @@ func updateOVSOutputAction(t *testing.T, document, selector, port string) string
 	t.Helper()
 	const prefix = "ietf-interfaces:interfaces.goodkind-mwan-steering:ovs.openflow."
 	action := gjson.Get(document, prefix+selector)
-	if !action.Exists() || action.Get("name").String() != "output" {
+	if !action.Exists() || !action.Get("output").Exists() {
 		t.Fatalf("OVS fixture does not contain output action %s", selector)
 	}
 
@@ -261,7 +261,7 @@ func updateOVSOutputAction(t *testing.T, document, selector, port string) string
 		t.Fatalf("cannot locate OVS output action %s in fixture", selector)
 	}
 
-	updated, err := sjson.Set(document, path+".argument", port)
+	updated, err := sjson.Set(document, path+".output", port)
 	if err != nil {
 		t.Fatal(err)
 	}

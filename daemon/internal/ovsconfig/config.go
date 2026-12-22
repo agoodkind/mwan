@@ -121,7 +121,7 @@ type OpenFlowConfig struct {
 // Flow matches packets in one OpenFlow table and defines their actions.
 type Flow struct {
 	Connection string     `json:"connection,omitempty"`
-	Match      []Match    `json:"match,omitempty"`
+	Match      *Match     `json:"match,omitempty"`
 	Actions    []Action   `json:"action,omitempty"`
 	Condition  *Condition `json:"condition,omitempty"`
 	Name       string     `json:"name"`
@@ -158,20 +158,6 @@ type Bucket struct {
 	WatchGroup *uint32    `json:"watch-group,omitempty"`
 	ID         uint32     `json:"id"`
 	Weight     *uint16    `json:"weight"`
-}
-
-// Match pairs an ovs-ofctl field or protocol keyword with an optional value
-// and mask.
-type Match struct {
-	Field string `json:"field"`
-	Value string `json:"value,omitempty"`
-}
-
-// Action specifies one operation in the configured execution order.
-type Action struct {
-	ID       uint32 `json:"id"`
-	Name     string `json:"name"`
-	Argument string `json:"argument,omitempty"`
 }
 
 // Condition includes a flow or bucket according to connection health.

@@ -125,8 +125,8 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 		return ovsconfig.Flow{
 			Name:     from,
 			Priority: 100,
-			Match:    []ovsconfig.Match{{Field: "in_port", Value: from}},
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: to}},
+			Match:    &ovsconfig.Match{InPort: from},
+			Actions:  []ovsconfig.Action{{ID: 1, Output: to}},
 		}
 	}
 	config.OpenFlow.Flows = []ovsconfig.Flow{
@@ -170,8 +170,8 @@ func testMTUTransition(t *testing.T, sw *ovstest.Switch) {
 			{
 				Name:     "wan-a",
 				Priority: 101,
-				Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-				Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "lan"}},
+				Match:    &ovsconfig.Match{InPort: "wan-a"},
+				Actions:  []ovsconfig.Action{{ID: 1, Output: "lan"}},
 			},
 			forward("lan", "wan-a"),
 		},
@@ -375,8 +375,8 @@ func testWrongOpenFlowSocketSkipsPortChange(t *testing.T, sw *ovstest.Switch) {
 		{
 			Name:     "forward",
 			Priority: 100,
-			Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "lan"}},
+			Match:    &ovsconfig.Match{InPort: "wan-a"},
+			Actions:  []ovsconfig.Action{{ID: 1, Output: "lan"}},
 		},
 	}
 
@@ -486,15 +486,15 @@ func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *
 			Name:      "primary",
 			Priority:  100,
 			Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
-			Match:     []ovsconfig.Match{{Field: "in_port", Value: "lan"}},
-			Actions:   []ovsconfig.Action{{ID: 1, Name: "output", Argument: "wan-a"}},
+			Match:     &ovsconfig.Match{InPort: "lan"},
+			Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-a"}},
 		},
 		{
 			Name:      "backup",
 			Priority:  90,
 			Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
-			Match:     []ovsconfig.Match{{Field: "in_port", Value: "lan"}},
-			Actions:   []ovsconfig.Action{{ID: 1, Name: "output", Argument: "wan-b"}},
+			Match:     &ovsconfig.Match{InPort: "lan"},
+			Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
 		},
 	}
 
@@ -624,8 +624,8 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 		{
 			Name:     "forward",
 			Priority: 100,
-			Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-			Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "lan"}},
+			Match:    &ovsconfig.Match{InPort: "wan-a"},
+			Actions:  []ovsconfig.Action{{ID: 1, Output: "lan"}},
 		},
 	}
 
@@ -674,8 +674,8 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			{
 				Name:     "forward",
 				Priority: 101,
-				Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-				Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "lan"}},
+				Match:    &ovsconfig.Match{InPort: "wan-a"},
+				Actions:  []ovsconfig.Action{{ID: 1, Output: "lan"}},
 			},
 		},
 	}
@@ -733,8 +733,8 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			{
 				Name:     "bad-group",
 				Priority: 100,
-				Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-				Actions:  []ovsconfig.Action{{ID: 1, Name: "group", Argument: "999"}},
+				Match:    &ovsconfig.Match{InPort: "wan-a"},
+				Actions:  []ovsconfig.Action{{ID: 1, Group: new(uint32(999))}},
 			},
 		},
 	}
@@ -796,8 +796,8 @@ func testModuleReconcileSuppressesRepeatedRollback(t *testing.T, sw *ovstest.Swi
 			{
 				Name:     "forward",
 				Priority: 102,
-				Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-				Actions:  []ovsconfig.Action{{ID: 1, Name: "output", Argument: "lan"}},
+				Match:    &ovsconfig.Match{InPort: "wan-a"},
+				Actions:  []ovsconfig.Action{{ID: 1, Output: "lan"}},
 			},
 		},
 	}
@@ -977,8 +977,8 @@ func TestNewBridgeFailureRemovesCreatedBridgeAndBacksOff(t *testing.T) {
 				{
 					Name:     "bad-group",
 					Priority: 100,
-					Match:    []ovsconfig.Match{{Field: "in_port", Value: "wan-a"}},
-					Actions:  []ovsconfig.Action{{ID: 1, Name: "group", Argument: "999"}},
+					Match:    &ovsconfig.Match{InPort: "wan-a"},
+					Actions:  []ovsconfig.Action{{ID: 1, Group: new(uint32(999))}},
 				},
 			}
 
