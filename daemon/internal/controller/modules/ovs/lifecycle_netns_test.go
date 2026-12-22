@@ -209,8 +209,6 @@ func TestReconcileLeaseOperands(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			clk := &fakeClock{now: time.Unix(1000, 0)}
-			m.clock = clk
 			store := wanstate.New()
 			store.SetConnections([]interfaceintent.Connection{
 				{ID: id, Name: "wan0", Owner: interfaceintent.OwnerMWAN},
@@ -285,7 +283,7 @@ func TestReconcileLeaseOperands(t *testing.T) {
 				}
 			}
 
-			expires := clk.Now().Add(time.Hour)
+			expires := time.Now().Add(time.Hour)
 			ipv4 := interfaceintent.Assignment{
 				Kind:       interfaceintent.AssignmentDHCPv4,
 				Value:      netip.MustParsePrefix("192.0.2.13/24"),
@@ -315,7 +313,9 @@ func TestReconcileLeaseOperands(t *testing.T) {
 			check("2001:db8:20::/56", "192.0.2.44", "updated leases")
 			publish("ipv4")
 			check("2001:db8:20::/56", "", "removed IPv4 lease")
-			clk.Advance(time.Hour)
+			expired := time.Now().Add(-time.Second)
+			next.ValidUntil = &expired
+			publish("ipv6", next)
 			check("", "", "expired IPv6 delegation")
 		},
 	)
@@ -376,9 +376,6 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	mod.clock = clk
 
 	store := wanstate.New()
 	setTestDHCPv4Lease(store, "wan-a", "198.51.100.10")
@@ -466,7 +463,6 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 	nextCfgAfterRollback := readOVSNextCfg(t, ctx, sw.DatabaseSocket)
 
 	// Update DHCPv4 lease and WAN health during backoff; OpenFlow rules update without port edits.
-	clk.Advance(2 * time.Second)
 	setTestDHCPv4Lease(store, "wan-a", "198.51.100.88")
 	leaseErr := waitForModuleResult(t, ctx, mod, logger, requests, "backoff lease rule update")
 	if !errors.Is(leaseErr, errInterfaceRejected) {

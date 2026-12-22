@@ -15,7 +15,6 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/server"
 
 	"goodkind.io/mwan/daemon/internal/bgpsession"
-	"goodkind.io/mwan/daemon/internal/clock"
 )
 
 // sessionListenPort disables the GoBGP listener because a session initiates
@@ -28,27 +27,18 @@ var (
 	errUnsupportedSessionFamily = errors.New("bgp session family has no GoBGP mapping")
 )
 
-type retainTimerFunc func() bool
-
-func (stop retainTimerFunc) Stop() bool { return stop() }
-
-// SessionDependencies overrides clock, timer, and kernel route operations in
-// tests.
+// SessionDependencies overrides kernel route operations in tests.
 type SessionDependencies struct {
-	Clock       clock.Clock
-	AfterFunc   func(time.Duration, func()) func() bool
 	RouteWriter RouteWriter
 }
 
 // Session prevents route exchange with the internal speaker and other sessions
 // by running one external BGP session in a separate embedded GoBGP server.
 type Session struct {
-	cfg       SessionConfig
-	log       *slog.Logger
-	fib       *FIB
-	peerKey   string
-	clock     clock.Clock
-	afterFunc func(time.Duration, func()) sweepTimer
+	cfg     SessionConfig
+	log     *slog.Logger
+	fib     *FIB
+	peerKey string
 
 	mu          sync.Mutex
 	server      *server.BgpServer
@@ -93,20 +83,19 @@ func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 	return NewSessionWithDependencies(
 		cfg,
 		log,
-		SessionDependencies{Clock: nil, AfterFunc: nil, RouteWriter: nil},
+		SessionDependencies{RouteWriter: nil},
 	)
 }
 
 // NewSessionWithDependencies validates cfg and constructs a stopped external
-// BGP Session with injectable clock, timer, and RouteWriter seams for tests.
+// BGP Session with an injectable RouteWriter seam for tests.
 //
-// Nil fields in deps fall back to clock.Real, [time.AfterFunc], and
-// netifRouteWriter. Invalid session configuration or router IDs are logged
-// through log and returned wrapped.
+// A nil RouteWriter in deps falls back to netifRouteWriter. Invalid session
+// configuration or router IDs are logged through log and returned wrapped.
 //
 // Example:
 //
-//	Input:  SessionConfig with fake clock and mock route writer in tests
+//	Input:  SessionConfig with mock route writer in tests
 //	Output: isolated Session without opening live sockets or kernel FIB.
 func NewSessionWithDependencies(
 	cfg SessionConfig,
@@ -143,28 +132,11 @@ func NewSessionWithDependencies(
 		writer = netifRouteWriter{}
 	}
 
-	sessionClock := deps.Clock
-	if sessionClock == nil {
-		sessionClock = clock.Real{}
-	}
-
-	afterFunc := func(delay time.Duration, callback func()) sweepTimer {
-		return time.AfterFunc(delay, callback)
-	}
-	if deps.AfterFunc != nil {
-		customAfter := deps.AfterFunc
-		afterFunc = func(delay time.Duration, callback func()) sweepTimer {
-			return retainTimerFunc(customAfter(delay, callback))
-		}
-	}
-
 	return &Session{
 		cfg:              validated,
 		log:              log,
 		fib:              newFIB(fibConfig, log, writer),
 		peerKey:          validated.PeerAddress.String(),
-		clock:            sessionClock,
-		afterFunc:        afterFunc,
 		mu:               sync.Mutex{},
 		server:           nil,
 		cancelWatch:      nil,

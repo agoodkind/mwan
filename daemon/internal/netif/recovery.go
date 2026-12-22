@@ -134,7 +134,7 @@ func NewLeaseRecoveryStore(directory string) (*LeaseRecoveryStore, error) {
 func leaseClockNow(loading bool) (LeaseClockSnapshot, error) {
 	var wallTime time.Time
 	if loading {
-		wallTime = (realClock{}).Now()
+		wallTime = time.Now()
 	}
 
 	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
@@ -154,7 +154,7 @@ func leaseClockNow(loading bool) (LeaseClockSnapshot, error) {
 	}
 
 	if !loading {
-		wallTime = (realClock{}).Now()
+		wallTime = time.Now()
 	}
 
 	return LeaseClockSnapshot{
@@ -485,7 +485,6 @@ func (store *LeaseRecoveryStore) SaveDHCPv6(connectionID string, lease DHCPv6PDL
 		RequestAddress: lease.RequestAddress,
 		RequestPrefix:  lease.RequestPrefix,
 		Hint:           lease.Hint,
-		Clock:          realClock{},
 		WaitForRA:      lease.WaitForRA,
 		CachedLease:    nil,
 		UseDNS:         lease.UseDNS,
@@ -578,9 +577,6 @@ func (store *LeaseRecoveryStore) LoadDHCPv6(
 
 	rebaseDHCPv6Lease(&lease, record.Clock, current, elapsed)
 	lease.LinkIndex = link.Index
-	if cfg.Clock == nil {
-		cfg.Clock = realClock{}
-	}
 
 	if !latestDHCPv6Validity(lease).After(current.WallTime) ||
 		!compatibleDHCPv6Lease(cfg, link, lease) {

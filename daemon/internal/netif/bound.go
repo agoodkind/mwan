@@ -38,8 +38,8 @@ func (c *DHCPClient) bound(
 	logger *slog.Logger,
 	lease *dhcpLease,
 ) {
-	current := leaseToInfo(LeaseBound, lease.lease, c.clock.Now(), lease.requestedAt)
-	if !c.clock.Now().Before(current.ExpiresAt) {
+	current := leaseToInfo(LeaseBound, lease.lease, time.Now(), lease.requestedAt)
+	if !time.Now().Before(current.ExpiresAt) {
 		c.emit(leaseState(LeaseExpired, current.AcquiredAt, errDHCPLeaseExpired))
 
 		return
@@ -56,7 +56,7 @@ func (c *DHCPClient) bound(
 	}
 
 	for {
-		now := c.clock.Now()
+		now := time.Now()
 		if !now.Before(held.current.ExpiresAt) {
 			c.emit(leaseState(LeaseExpired, held.current.AcquiredAt, errDHCPLeaseExpired))
 
@@ -77,13 +77,13 @@ func (c *DHCPClient) bound(
 			continue
 		}
 
-		wait := max(deadline.Sub(c.clock.Now()), 0)
+		wait := max(time.Until(deadline), 0)
 		wake := c.waitForRenewal(ctx, wait)
 		if wake == renewalWakeCancelled {
 			return
 		}
 
-		now = c.clock.Now()
+		now = time.Now()
 		if !now.Before(held.current.ExpiresAt) {
 			continue
 		}
@@ -125,7 +125,7 @@ func (c *DHCPClient) continueVerification(
 
 	if verified != nil {
 		held.lease = verified
-		c.emit(leaseToInfo(LeaseBound, verified.lease, c.clock.Now(), verified.requestedAt))
+		c.emit(leaseToInfo(LeaseBound, verified.lease, time.Now(), verified.requestedAt))
 		held.current = c.LastLease()
 		held.state, held.noResponse = LeaseBound, false
 		held.verifyDiscoverAt = time.Time{}
@@ -138,7 +138,7 @@ func (c *DHCPClient) continueVerification(
 		active.State = held.state
 		active.Err = nil
 		c.emit(active)
-		if c.clock.Now().Before(deadline) {
+		if time.Now().Before(deadline) {
 			held.verifyDiscoverAt = time.Time{}
 		}
 	}
@@ -197,8 +197,8 @@ func (c *DHCPClient) renewBoundLease(
 		return false
 	}
 
-	next := leaseToInfo(LeaseBound, newLease.lease, c.clock.Now(), newLease.requestedAt)
-	if !c.clock.Now().Before(next.ExpiresAt) {
+	next := leaseToInfo(LeaseBound, newLease.lease, time.Now(), newLease.requestedAt)
+	if !time.Now().Before(next.ExpiresAt) {
 		logger.WarnContext(ctx, "dhcp: renewed lease expired", "err", errDHCPRenewedLeaseExpired)
 		c.emit(leaseState(LeaseExpired, held.current.AcquiredAt, errDHCPRenewedLeaseExpired))
 
@@ -265,7 +265,8 @@ func (c *DHCPClient) verifyAfterReconnect(
 	requestUntil := earlier(discoverAt, limit)
 
 	backoff := c.cfg.InitialBackoff
-	for c.clock.Now().Before(requestUntil) && ctx.Err() == nil {
+
+	for time.Now().Before(requestUntil) && ctx.Err() == nil {
 		attemptCtx, cancelAttempt := c.withDeadline(ctx, requestUntil)
 		lease, err := c.restartAttempt(attemptCtx, current)
 		cancelAttempt()
@@ -286,11 +287,11 @@ func (c *DHCPClient) verifyAfterReconnect(
 			return nil, true, false
 		}
 
-		c.sleepOrCancel(ctx, min(backoff, max(requestUntil.Sub(c.clock.Now()), 0)))
+		c.sleepOrCancel(ctx, min(backoff, max(time.Until(requestUntil), 0)))
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 	}
 
-	if ctx.Err() != nil || !c.clock.Now().Before(limit) {
+	if ctx.Err() != nil || !time.Now().Before(limit) {
 		return nil, false, false
 	}
 

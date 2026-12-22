@@ -396,7 +396,7 @@ func (m *module) shouldDeferStartupApply(
 		return false
 	}
 
-	if !m.clock.Now().Before(req.startupDeadline) {
+	if !time.Now().Before(req.startupDeadline) {
 		return false
 	}
 

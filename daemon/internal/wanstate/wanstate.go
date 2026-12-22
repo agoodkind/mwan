@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 	"goodkind.io/mwan/daemon/internal/observation/contract"
 )
@@ -127,7 +126,6 @@ type Observer interface {
 // construct with New.
 type Store struct {
 	mu                  sync.RWMutex
-	clock               clock.Clock
 	connections         map[string]ConnectionState
 	pendingRemovals     map[string]PendingRemoval
 	runID               string
@@ -154,30 +152,16 @@ type Store struct {
 
 // New returns an empty snapshot store backed by the real wall clock.
 //
-// Daemon startup and tests call New when no injected clock is needed. The
-// zero value of Store is unusable because its internal maps are nil.
+// Daemon startup and tests call New to construct a store. The zero value of
+// Store is unusable because its internal maps are nil.
 //
 // Example:
 //
 //	Daemon startup constructs one Store shared between routing reconcilers
 //	and the operational datastore provider.
 func New() *Store {
-	return NewWithClock(clock.Real{})
-}
-
-// NewWithClock constructs a store with an injected wall clock.
-//
-// Tests supply a fake clock to verify transition timestamps and freshness
-// calculations without waiting on host time.
-//
-// Example:
-//
-//	Unit tests pass a fake clock to NewWithClock so recorded apply times
-//	stay deterministic across runs.
-func NewWithClock(wallClock clock.Clock) *Store {
 	return &Store{
 		mu:                  sync.RWMutex{},
-		clock:               wallClock,
 		connections:         map[string]ConnectionState{},
 		pendingRemovals:     map[string]PendingRemoval{},
 		runID:               "",
@@ -387,7 +371,7 @@ func (s *Store) SetRouting(activeTier uint8, members map[string]MemberRouting) {
 				"evaluate-routing",
 				"wan-routes",
 				reason,
-				s.clock.Now(),
+				time.Now(),
 			)
 			transitions = append(transitions, routingTransition{id: connID, value: value})
 		}
@@ -542,7 +526,7 @@ func (s *Store) Snapshot() Snapshot {
 			continue
 		}
 
-		copied.Result = contract.FreshResult(copied.Check, copied.Result, s.clock.Now())
+		copied.Result = contract.FreshResult(copied.Check, copied.Result, time.Now())
 		snap.Checks[checkID] = copied
 	}
 

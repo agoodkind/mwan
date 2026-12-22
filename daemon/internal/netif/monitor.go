@@ -465,7 +465,7 @@ func (m *Monitor) readSnapshot() (*Snapshot, uint64, error) {
 	snapshot := new(Snapshot)
 	snapshot.Iface = m.cfg.Iface
 	snapshot.ConnectionID = m.cfg.ConnectionID
-	snapshot.ObservedAt = realClock{}.Now()
+	snapshot.ObservedAt = time.Now()
 
 	m.mu.RLock()
 	epoch := m.bindingEpoch
@@ -688,7 +688,7 @@ func (m *Monitor) decorate(event Event) Event {
 
 	event.IfIndex = m.ifIndex
 	event.ActualIface = m.actualIface
-	event.ObservedAt = realClock{}.Now()
+	event.ObservedAt = time.Now()
 
 	event.ConnectionID = m.cfg.ConnectionID
 	if m.cfg.Connection != nil {
@@ -749,7 +749,7 @@ func (m *Monitor) linkUpdateToEvent(update netlink.LinkUpdate) Event {
 		event.Iface = m.cfg.Iface
 		event.ActualIface = actualIface
 		event.IfIndex = index
-		event.ObservedAt = realClock{}.Now()
+		event.ObservedAt = time.Now()
 
 		event.ConnectionID = m.cfg.ConnectionID
 		if m.cfg.Connection != nil {

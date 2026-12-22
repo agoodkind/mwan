@@ -17,7 +17,6 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/dhcpv6/nclient6"
 	"github.com/insomniacslk/dhcp/iana"
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 )
 
 // DHCPv6PDConfig identifies the DHCPv6 associations on one link.
@@ -29,7 +28,6 @@ type DHCPv6PDConfig struct {
 	RequestAddress bool
 	RequestPrefix  bool
 	Hint           netip.Prefix
-	Clock          internalclock.Clock
 	WaitForRA      bool
 	UseDNS         bool
 	CachedLease    *DHCPv6PDLease
@@ -300,10 +298,6 @@ func StartDHCPv6PDClient(
 		return nil, fmt.Errorf("DHCPv6 DUID: %w", err)
 	}
 
-	if config.Clock == nil {
-		config.Clock = realClock{}
-	}
-
 	if !config.RequestAddress && !config.RequestPrefix {
 		config.RequestPrefix = true
 	}
@@ -350,7 +344,7 @@ func (client *DHCPv6PDClient) negotiate(
 	var notifiedThrough time.Time
 	reacquireAddress := false
 	if len(lease.Prefixes) != 0 || len(lease.Addresses) != 0 {
-		notifiedThrough = config.Clock.Now()
+		notifiedThrough = time.Now()
 		client.completeRecoveredDHCPv6(ctx, log, transport, config, link, &lease, &solicitMaxRT)
 	}
 
@@ -418,7 +412,7 @@ func (client *DHCPv6PDClient) stepNegotiation(
 		)
 	}
 
-	now := config.Clock.Now()
+	now := time.Now()
 	validUntil := latestDHCPv6Validity(*lease)
 	if client.handleExpiredDHCPv6Lease(now, validUntil, lease, backoff, notifiedThrough) {
 		return true
@@ -567,7 +561,7 @@ func (client *DHCPv6PDClient) renewInNegotiation(
 		retryDeadline = latestDHCPv6Validity(*lease)
 	}
 
-	now := config.Clock.Now()
+	now := time.Now()
 	deadline := nextDHCPv6Deadline(*lease, *notifiedThrough)
 	address, ok, _ := client.waitDHCPv6OrDecline(
 		ctx,
@@ -634,7 +628,7 @@ func (client *DHCPv6PDClient) acquireInNegotiation(
 	var end time.Time
 	solicitCount := 0
 	if len(lease.Prefixes) != 0 {
-		now := config.Clock.Now()
+		now := time.Now()
 		end = latestDHCPv6Validity(*lease)
 		if lease.RenewAt.After(now) {
 			end = earliestDHCPv6Time(end, lease.RenewAt)
@@ -703,7 +697,7 @@ func (client *DHCPv6PDClient) waitAcquireBackoff(
 ) bool {
 	wait := min(jitterDHCPv6(*backoff), *solicitMaxRT)
 	if len(lease.Prefixes) != 0 {
-		now := config.Clock.Now()
+		now := time.Now()
 		wait = min(wait, latestDHCPv6Validity(*lease).Sub(now))
 		if lease.RenewAt.After(now) {
 			wait = min(wait, lease.RenewAt.Sub(now))
@@ -765,7 +759,7 @@ func configureDHCPv6Message(
 		var prefixes []*dhcpv6.OptIAPrefix
 		if previous != nil {
 			for _, prefix := range previous.Prefixes {
-				if config.Clock.Now().Before(prefix.ValidUntil) {
+				if time.Now().Before(prefix.ValidUntil) {
 					prefixes = append(
 						prefixes,
 						&dhcpv6.OptIAPrefix{Prefix: prefixToIPNet(prefix.Prefix)},
@@ -786,7 +780,7 @@ func configureDHCPv6Message(
 		if previous != nil {
 			for _, address := range previous.Addresses {
 				if messageType == dhcpv6.MessageTypeDecline ||
-					config.Clock.Now().Before(address.ValidUntil) {
+					time.Now().Before(address.ValidUntil) {
 					association.Options.Add(&dhcpv6.OptIAAddress{
 						IPv6Addr: net.IP(address.Address.AsSlice()),
 					})
@@ -849,7 +843,7 @@ func parseDHCPv6(
 		return DHCPv6PDLease{}, fmt.Errorf("%w %s", errDHCPv6StatusFailure, status.StatusCode)
 	}
 
-	now := config.Clock.Now()
+	now := time.Now()
 	lease := DHCPv6PDLease{
 		LinkName:         link.Name,
 		LinkIndex:        link.Index,

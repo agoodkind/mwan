@@ -26,7 +26,6 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	clockpkg "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const (
@@ -245,7 +244,7 @@ func enterVXLANNamespace(t *testing.T) bool {
 	if !bounded {
 		t.Fatal("owned VXLAN tests require a test deadline")
 	}
-	remaining := deadline.Sub(clockpkg.Real{}.Now())
+	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		t.Fatal("VXLAN namespace started after the test deadline")
 	}

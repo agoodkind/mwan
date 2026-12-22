@@ -111,7 +111,6 @@ func dhcpv6RestartTestConfig(link *net.Interface, requestPrefix bool) DHCPv6PDCo
 		IANAIAID:       cached.IANAIAID,
 		RequestAddress: true,
 		RequestPrefix:  requestPrefix,
-		Clock:          realClock{},
 		CachedLease:    cached,
 	}
 }

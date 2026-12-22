@@ -19,7 +19,6 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
@@ -132,7 +131,7 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 		)
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if f.recorder.Active(ovsSlowAlertKind, f.bridgeName()) {
 		t.Fatal("ovs_slow alert remained active after rollback cleared slowWait")
 	}
@@ -154,7 +153,6 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 	}
 
 	// Health changes during backoff run OpenFlow-only updates on restored ports.
-	f.clk.Advance(2 * time.Second)
 	f.store.SetHealth(map[string]wanstate.MemberHealth{
 		"wan-a": {
 			Verdict:   wanstate.HealthUnhealthy,
@@ -275,7 +273,7 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 		)
 	}
 
-	f.mod.EvaluateAlerts(t.Context(), f.logger, f.clk.Now())
+	f.mod.EvaluateAlerts(t.Context(), f.logger, time.Now())
 	if f.recorder.Active("ovs_reconcile", f.bridgeName()) {
 		t.Fatal("ovs_reconcile alert remained active after SIGHUP retry succeeded")
 	}
@@ -286,7 +284,6 @@ func TestPortRollbackExponentialBackoffHonorsPortRetryMaxMillis(t *testing.T) {
 		t,
 		func(t *testing.T) {
 			f := newWorkerModuleFixture(t)
-			f.mod.clock = clock.Real{}
 			defer func() { _ = f.mod.Shutdown(context.Background(), f.logger) }()
 
 			initialReconciles := f.harness.snapshotStats().reconciles

@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -76,7 +75,6 @@ type module struct {
 	subscribeNeigh          subscribeNeighFunc
 	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
-	clock                   clock.Clock
 	lastError               error
 	openFlowBlocked         bool
 	hasApplied              bool
@@ -268,7 +266,7 @@ func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time
 		m.Env.Alerts.Notify(
 			ctx,
 			notify.Event{
-				Now:     m.clock.Now(),
+				Now:     time.Now(),
 				Level:   slog.LevelWarn,
 				Kind:    ovsSlowAlertKind,
 				Key:     key,
@@ -305,7 +303,7 @@ func (m *module) bindOpenFlowLeases(
 
 	evaluatedAt := req.leaseEvaluatedAt
 	if evaluatedAt.IsZero() {
-		evaluatedAt = m.clock.Now()
+		evaluatedAt = time.Now()
 	}
 
 	values := leaseValues{connections: req.snapshot.Connections, now: evaluatedAt}

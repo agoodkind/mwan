@@ -41,7 +41,6 @@ var (
 type V6Probe struct {
 	iface string
 	log   *slog.Logger
-	clock clock
 }
 
 // NewV6Probe builds an ICMPv6 echo prober bound to iface for WAN IPv6
@@ -62,7 +61,6 @@ func NewV6Probe(iface string, log *slog.Logger) *V6Probe {
 	return &V6Probe{
 		iface: iface,
 		log:   log.With("component", "v6probe", "iface", iface),
-		clock: realClock{},
 	}
 }
 
@@ -118,7 +116,7 @@ func (p *V6Probe) pingICMP6Source(
 	}
 	defer conn.Close()
 
-	startTime := p.clock.Now()
+	startTime := time.Now()
 	msg, echoID, seq := newEchoRequest(startTime)
 	writeBuf, err := msg.Marshal(nil)
 	if err != nil {
@@ -229,7 +227,7 @@ func (p *V6Probe) readICMP6Reply(
 			bytesRead, peer, err = conn.ReadFrom(readBuf)
 		}
 
-		dur := p.clock.Now().Sub(startTime)
+		dur := time.Since(startTime)
 		if err != nil {
 			return PingProbeResult{}, classifyPingReadError(ctx, p.log, err)
 		}

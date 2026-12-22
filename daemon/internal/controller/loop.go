@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -35,7 +34,6 @@ type Controller struct {
 	role             string
 	modules          []Module
 	attemptedModules []Module
-	clock            internalclock.Clock
 	env              *Env
 
 	// reconcileReq lets a module request a prompt reconcile pass. The channel
@@ -177,7 +175,6 @@ func New(log *slog.Logger, cfg Config) (*Controller, error) {
 		role:             cfg.Role,
 		modules:          modules,
 		attemptedModules: nil,
-		clock:            nil,
 		env:              nil,
 		reloadSignals:    nil,
 		reload:           nil,
@@ -288,12 +285,8 @@ func (c *Controller) Run(ctx context.Context) error {
 	moduleCtx, cancelModules := context.WithCancel(parentCtx)
 	c.attemptedModules = nil
 
-	if c.clock == nil {
-		c.clock = internalclock.Real{}
-	}
-
 	c.mu.Lock()
-	c.startedAt = c.clock.Now()
+	c.startedAt = time.Now()
 	c.mu.Unlock()
 
 	c.log.InfoContext(moduleCtx, "controller: Run entry")
@@ -414,7 +407,8 @@ func (c *Controller) configureModules(
 }
 
 func (c *Controller) reportReloadFields(ctx context.Context, requested ModuleConfigSet) {
-	now := c.clock.Now()
+	now := time.Now()
+
 	for _, attempted := range c.attemptedModules {
 		name := attempted.Name()
 		if equalModuleSettings(requested[name], c.cfg.ModuleConfigs[name]) {
@@ -590,7 +584,7 @@ func (c *Controller) runLoop(ctx context.Context) error {
 			tlog := tracing.Logger(tickCtx, c.log).With("phase", "periodic-reconcile")
 			tlog.DebugContext(tickCtx, "controller: tick")
 			c.reconcileAll(tickCtx, tlog)
-			c.evaluateAlertsAll(tickCtx, tlog, c.clock.Now())
+			c.evaluateAlertsAll(tickCtx, tlog, time.Now())
 
 		case <-c.reloadSignals:
 			// Use controller context for replacement link monitors so those
@@ -606,7 +600,7 @@ func (c *Controller) runLoop(ctx context.Context) error {
 			rlog := tracing.Logger(reqCtx, c.log).With("phase", "requested-reconcile")
 			rlog.DebugContext(reqCtx, "controller: reconcile on request")
 			c.reconcileAll(reqCtx, rlog)
-			c.evaluateAlertsAll(reqCtx, rlog, c.clock.Now())
+			c.evaluateAlertsAll(reqCtx, rlog, time.Now())
 		}
 	}
 }
@@ -617,7 +611,7 @@ func (c *Controller) reloadDocument(ctx context.Context) {
 		c.env.Alerts.Notify(
 			ctx,
 			notify.Event{
-				Now:     c.clock.Now(),
+				Now:     time.Now(),
 				Level:   slog.LevelError,
 				Kind:    "network_reload",
 				Key:     c.role,

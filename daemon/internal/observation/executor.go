@@ -18,7 +18,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -80,7 +79,6 @@ type RuntimeConfig struct {
 	CloudflareTokenFile string          `json:"cloudflare_token_file,omitempty"`
 	Paths               []PathIdentity  `json:"paths,omitempty"`
 	State               *wanstate.Store `json:"-"`
-	Clock               clock.Clock     `json:"-"`
 }
 
 // Executor performs configured checks on their specified observers.
@@ -91,20 +89,15 @@ type Executor struct {
 
 // NewExecutor constructs an Executor using operational state settings.
 //
-// When log is nil, NewExecutor uses [slog.Default]. When cfg.Clock is nil,
-// NewExecutor installs clock.Real so timestamps use the host clock.
+// When log is nil, NewExecutor uses [slog.Default]. Returned executors record
+// observation timestamps from the host wall clock.
 //
 // Example:
 //
-//	Creating an executor with a fake clock allows unit tests to verify
-//	stale observation timestamps deterministically.
+//	{"machine_id_path": "/etc/machine-id", "probe_binary": "/usr/bin/probe"}
 func NewExecutor(cfg RuntimeConfig, log *slog.Logger) *Executor {
 	if log == nil {
 		log = slog.Default()
-	}
-
-	if cfg.Clock == nil {
-		cfg.Clock = clock.Real{}
 	}
 
 	return &Executor{config: cfg, log: log}
@@ -249,7 +242,7 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	var result Result
 	result.CheckID, result.Dimension, result.Operation = spec.ID, spec.Dimension, spec.Operation
 	result.Target, result.PublicIPPolicy, result.Family = spec.Target, spec.PublicIPPolicy, spec.Family
-	result.Observer, result.ObservedAt = spec.Observer, executor.config.Clock.Now().UTC()
+	result.Observer, result.ObservedAt = spec.Observer, time.Now().UTC()
 	result.Availability, result.Outcome = AvailabilityError, OutcomeUnknown
 	if err := Validate(spec); err != nil {
 		result.Reason = err.Error()
@@ -310,7 +303,7 @@ func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	}
 
 	result = verifyRequiredPath(spec, result)
-	result.ObservedAt = executor.config.Clock.Now().UTC()
+	result.ObservedAt = time.Now().UTC()
 
 	return result
 }
@@ -653,7 +646,7 @@ func (executor *Executor) route(ctx context.Context, spec CheckSpec, result *Res
 	}
 
 	for _, identity := range executor.paths() {
-		age := executor.config.Clock.Now().Sub(identity.ObservedAt)
+		age := time.Since(identity.ObservedAt)
 		if identity.ObservedAt.IsZero() || age < 0 ||
 			age > time.Duration(spec.MaxAgeSeconds)*time.Second {
 			continue
@@ -711,7 +704,7 @@ func (executor *Executor) paths() []PathIdentity {
 }
 
 func (executor *Executor) publicAddressValid(spec CheckSpec, address netip.Addr) (bool, bool) {
-	now := executor.config.Clock.Now()
+	now := time.Now()
 	available := false
 
 	for _, identity := range executor.paths() {

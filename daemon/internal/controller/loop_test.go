@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -198,7 +197,6 @@ func testReloadMonitorEvents(
 			ReconcileInterval: time.Hour,
 		},
 		log:              logger,
-		clock:            internalclock.Real{},
 		env:              env,
 		modules:          []Module{module},
 		attemptedModules: []Module{module},
@@ -427,7 +425,6 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	daemon := &Controller{
 		cfg:              Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		log:              logger,
-		clock:            internalclock.Real{},
 		env:              &Env{Alerts: alerts},
 		modules:          []Module{module},
 		attemptedModules: []Module{module},
@@ -489,7 +486,6 @@ func TestSuccessfulReloadStopsMonitoringRemovedConnection(t *testing.T) {
 	daemon := &Controller{
 		cfg:           Config{Connections: connections},
 		log:           slog.Default(),
-		clock:         internalclock.Real{},
 		env:           &Env{Connections: connections},
 		monitorEvents: oldEvents,
 		stopMonitors:  func() { stopped = true },

@@ -73,8 +73,8 @@ func (s *Session) KeepRoutes(ctx context.Context, deadline time.Time) error {
 	// generation field only after it locks the mutex.
 	s.retainGeneration++
 	generation := s.retainGeneration
-	s.retainTimer = s.afterFunc(
-		deadline.Sub(s.clock.Now()),
+	s.retainTimer = time.AfterFunc(
+		time.Until(deadline),
 		func() {
 			s.endRetention(timerContext, generation)
 		},

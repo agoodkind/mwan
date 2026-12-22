@@ -293,11 +293,7 @@ func (executor *Executor) openDistributionCaptures(
 	var readiness []CaptureReady
 
 	for _, mapping := range mappings {
-		if !observationCurrent(
-			mapping.ObservedAt,
-			executor.config.Clock.Now(),
-			spec.MaxAgeSeconds,
-		) {
+		if !observationCurrent(mapping.ObservedAt, time.Now(), spec.MaxAgeSeconds) {
 			return captures, readiness, errDistributionMappingStale
 		}
 
@@ -328,7 +324,7 @@ func (executor *Executor) distributionRequests(
 ) error {
 	for index := range spec.DistributionSamples {
 		request := spec.DistributionPlan.Requests[index%len(spec.DistributionPlan.Requests)]
-		started := executor.config.Clock.Now().UTC()
+		started := time.Now().UTC()
 		reply := executor.Run(ctx, request)
 		var sample DistributionSample
 		sample.StartedAt, sample.ResponseBody = started, reply.ResponseBody
@@ -336,7 +332,7 @@ func (executor *Executor) distributionRequests(
 		sample.Availability, sample.Outcome, sample.HTTPStatus = reply.Availability, reply.Outcome, reply.HTTPStatus
 		sample.Reason = reply.Reason
 		result.Distribution = append(result.Distribution, sample)
-		if !RequiredPassed(request, reply, executor.config.Clock.Now()) {
+		if !RequiredPassed(request, reply, time.Now()) {
 			return errDistributionReplyInvalid
 		}
 
@@ -363,7 +359,7 @@ func (executor *Executor) distributionRequests(
 func (executor *Executor) distributionProviders(spec CheckSpec) ([]ProviderIngress, bool) {
 	plan := spec.DistributionPlan
 	providers := slices.Clone(plan.Providers)
-	now := executor.config.Clock.Now()
+	now := time.Now()
 	if !observationCurrent(plan.ObservedAt, now, spec.MaxAgeSeconds) {
 		return providers, false
 	}

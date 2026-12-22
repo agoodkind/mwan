@@ -187,7 +187,6 @@ func TestConfiguredNeighborTargets(t *testing.T) {
 }
 
 func TestNeighborWatcherRefreshesAndStopsCleanly(t *testing.T) {
-	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	harness := new(simulatedOVSHarness)
 	store := wanstate.New()
 	requests := make(chan string, 16)
@@ -241,7 +240,6 @@ func TestNeighborWatcherRefreshesAndStopsCleanly(t *testing.T) {
 
 		return nil
 	}
-	mod.clock = clk
 	stubConnectedMonitor(mod)
 	mod.setup = harness.setup
 

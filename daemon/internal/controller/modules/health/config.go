@@ -286,7 +286,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 		cfg:                   healthConfig,
 		configured:            cfg != nil,
 		loopReset:             make(chan struct{}, 1),
-		clock:                 nil,
 		cycleMu:               sync.Mutex{},
 		reconcileMu:           sync.Mutex{},
 		reconcilePending:      true,

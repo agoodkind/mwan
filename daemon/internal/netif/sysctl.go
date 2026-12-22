@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 )
 
 // SysctlRunner reads and writes /proc/sys keys via direct file I/O. Used
@@ -28,7 +29,6 @@ type SysctlRunner interface {
 type ProcSysctlRunner struct {
 	log    *slog.Logger
 	dryRun bool
-	clock  clock
 }
 
 // NewProcSysctlRunner constructs a ProcSysctlRunner that reads and writes
@@ -49,7 +49,6 @@ func NewProcSysctlRunner(log *slog.Logger, dryRun bool) *ProcSysctlRunner {
 	runner := &ProcSysctlRunner{
 		log:    log.With("component", "sysctl"),
 		dryRun: dryRun,
-		clock:  realClock{},
 	}
 	runner.log.Debug("sysctl: constructed", "dry_run", dryRun)
 
@@ -68,9 +67,9 @@ func NewProcSysctlRunner(log *slog.Logger, dryRun bool) *ProcSysctlRunner {
 //	Output: trimmed value "2" read from /proc/sys/net/ipv6/conf/enatt0.
 func (r *ProcSysctlRunner) Get(ctx context.Context, key string) (string, error) {
 	path := keyToPath(key)
-	startTime := r.clock.Now()
+	startTime := time.Now()
 	data, err := os.ReadFile(path)
-	dur := r.clock.Now().Sub(startTime)
+	dur := time.Since(startTime)
 	val := strings.TrimRight(string(data), "\n\t ")
 	r.log.DebugContext(
 		ctx,
@@ -123,9 +122,9 @@ func (r *ProcSysctlRunner) Set(ctx context.Context, key, value string) error {
 		return nil
 	}
 
-	startTime := r.clock.Now()
+	startTime := time.Now()
 	err := os.WriteFile(path, []byte(value), 0o600)
-	dur := r.clock.Now().Sub(startTime)
+	dur := time.Since(startTime)
 	r.log.DebugContext(
 		ctx,
 		"sysctl: write",

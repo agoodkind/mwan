@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -501,11 +502,9 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	}
 
 	store := wanstate.New()
-	now := time.Date(2026, time.September, 16, 0, 0, 0, 0, time.UTC)
 	module := &Module{
 		BaseModule:          controller.NewBaseModule(moduleName),
 		cfg:                 cfg,
-		clock:               fixedClock{now: now},
 		statuses:            map[string]wanStatus{"astound": {State: StateUnknown}},
 		probeV6:             recordPing("ping6", false),
 		probeV4:             recordPing("ping4", true),
@@ -1216,46 +1215,50 @@ func TestReconcileProbesUntilEveryProviderHasAVerdict(t *testing.T) {
 	}
 }
 
-func TestEmitTransitionsUsesInjectedClock(t *testing.T) {
+func TestEmitTransitionsUsesWallClock(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, time.July, 23, 12, 0, 0, 0, time.UTC)
-	notifier := &recordingNotifier{}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	module := &Module{
-		BaseModule: controller.NewBaseModule(moduleName),
-		cfg:        Config{},
-		clock:      fixedClock{now: now},
-	}
-	module.InitBase(
-		&controller.Env{
-			Sysctl: nil,
-			Log:    log,
-			Alerts: notifier,
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			now := time.Now()
+			notifier := &recordingNotifier{}
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			module := &Module{
+				BaseModule: controller.NewBaseModule(moduleName),
+				cfg:        Config{},
+			}
+			module.InitBase(
+				&controller.Env{
+					Sysctl: nil,
+					Log:    log,
+					Alerts: notifier,
+				},
+				"module",
+				moduleName,
+			)
+
+			module.emitTransitions(
+				context.Background(),
+				log,
+				[]transition{
+					{
+						WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+						From: StateHealthy,
+						To:   StateUnhealthy,
+					},
+				},
+			)
+
+			if len(notifier.events) != 1 {
+				t.Fatalf("Notify event count = %d, want 1", len(notifier.events))
+			}
+
+			if notifier.events[0].Now != now {
+				t.Fatalf("Notify event time = %s, want %s", notifier.events[0].Now, now)
+			}
 		},
-		"module",
-		moduleName,
 	)
-
-	module.emitTransitions(
-		context.Background(),
-		log,
-		[]transition{
-			{
-				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
-				From: StateHealthy,
-				To:   StateUnhealthy,
-			},
-		},
-	)
-
-	if len(notifier.events) != 1 {
-		t.Fatalf("Notify event count = %d, want 1", len(notifier.events))
-	}
-
-	if notifier.events[0].Now != now {
-		t.Fatalf("Notify event time = %s, want %s", notifier.events[0].Now, now)
-	}
 }
 
 func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
@@ -1266,7 +1269,6 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        Config{},
-		clock:      fixedClock{now: time.Date(2026, time.July, 24, 0, 0, 0, 0, time.UTC)},
 	}
 	module.InitBase(
 		&controller.Env{Log: log, Alerts: notifier},
@@ -1318,7 +1320,6 @@ func TestEmitTransitionRequestsReconcile(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        Config{},
-		clock:      fixedClock{now: time.Date(2026, time.July, 24, 0, 0, 0, 0, time.UTC)},
 	}
 	module.InitBase(
 		&controller.Env{
@@ -1377,14 +1378,6 @@ func testProbeModule(probeV6 pingFunc, probeV4 pingFunc) *Module {
 
 func alwaysReadyInterface(string, addressRequirement) (bool, string) {
 	return true, ""
-}
-
-type fixedClock struct {
-	now time.Time
-}
-
-func (c fixedClock) Now() time.Time {
-	return c.now
 }
 
 type recordingNotifier struct {

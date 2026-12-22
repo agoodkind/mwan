@@ -254,7 +254,7 @@ func (module *Module) RetainDuringRecovery(record controller.NPTEdgeRecord) bool
 		return retainsDelegatedMapping(
 			provider.IPv6.NPT,
 			session.cachedLease.Prefixes,
-			module.clock.Now(),
+			time.Now(),
 			record.Prefix.Addr(),
 		)
 	}

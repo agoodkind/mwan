@@ -184,7 +184,7 @@ func (client *DHCPv6PDClient) wakeAfterQuiet(
 	managed bool,
 	lastConfigured time.Time,
 ) time.Time {
-	now := config.Clock.Now()
+	now := time.Now()
 	if lastConfigured.IsZero() || now.Sub(lastConfigured) > dhcpv6RAWakeQuiet {
 		log.InfoContext(
 			ctx,

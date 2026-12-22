@@ -93,7 +93,7 @@ func (s *Store) applyPathLocked(state *FamilyState, verdict PathVerdict) *PathTr
 	}
 
 	s.transitionSequence++
-	now := s.clock.Now().UTC()
+	now := time.Now().UTC()
 	transition := PathTransition{
 		ID:       fmt.Sprintf("%s:%d", s.runID, s.transitionSequence),
 		At:       now,
@@ -205,7 +205,7 @@ func (s *Store) applyReadinessLocked(
 		"evaluate-forwarding",
 		"routing",
 		"forwarding readiness changed",
-		s.clock.Now(),
+		time.Now(),
 	)
 
 	return &value

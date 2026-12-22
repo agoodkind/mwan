@@ -252,7 +252,7 @@ func (state *familyReconcileState) setAcquisition(
 	state.validity = validAssignmentState
 	if family == ipv4FamilyName && connection.IPv4 != nil && connection.IPv4.DHCP != nil &&
 		*connection.IPv4.DHCP {
-		lease, acquisition, validity, ready := currentLease(session, module.clock.Now())
+		lease, acquisition, validity, ready := currentLease(session, time.Now())
 		state.acquisition, state.validity, state.leaseReady = acquisition, validity, ready
 		if ready {
 			state.settings, state.routes, state.assignments, state.leaseError = appendDHCPv4(
@@ -335,7 +335,7 @@ func (module *Module) recoveryRetention(
 	ready netif.OwnedLinkResult,
 ) netif.RecordedRetention {
 	connectionID := connection.ID.String()
-	now := module.clock.Now()
+	now := time.Now()
 	module.sessionMu.Lock()
 	defer module.sessionMu.Unlock()
 	if family == ipv4FamilyName {

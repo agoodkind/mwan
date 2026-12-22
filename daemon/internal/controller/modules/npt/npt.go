@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
@@ -218,12 +217,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	}
 
 	if m.src == nil {
-		m.src = pd.NewAssignmentSource(
-			env.ConfiguredConnections,
-			env.Delegations,
-			pd.New(env.Log),
-			clock.Real{},
-		)
+		m.src = pd.NewAssignmentSource(env.ConfiguredConnections, env.Delegations, pd.New(env.Log))
 	}
 
 	if m.apply == nil {

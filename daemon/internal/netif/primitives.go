@@ -65,7 +65,7 @@ func Ping4(
 	target netip.Addr,
 	timeout time.Duration,
 ) (time.Duration, error) {
-	return ping4(ctx, iface, target, timeout, realClock{})
+	return ping4(ctx, iface, target, timeout)
 }
 
 func ping4(
@@ -73,7 +73,6 @@ func ping4(
 	iface string,
 	target netip.Addr,
 	timeout time.Duration,
-	probeClock clock,
 ) (time.Duration, error) {
 	result, err := ping4Source(
 		ctx,
@@ -82,7 +81,6 @@ func ping4(
 		netip.Addr{},
 		target,
 		timeout,
-		probeClock,
 		false,
 	)
 
@@ -115,7 +113,7 @@ func PingProbe(
 	timeout time.Duration,
 ) (PingProbeResult, error) {
 	if target.Is4() {
-		return ping4Source(ctx, slog.Default(), iface, source, target, timeout, realClock{}, true)
+		return ping4Source(ctx, slog.Default(), iface, source, target, timeout, true)
 	}
 
 	return NewV6Probe(iface, slog.Default()).pingICMP6Source(ctx, source, target, timeout, true)
@@ -128,7 +126,6 @@ func ping4Source(
 	source netip.Addr,
 	target netip.Addr,
 	timeout time.Duration,
-	probeClock clock,
 	observe bool,
 ) (PingProbeResult, error) {
 	log := logger.With(
@@ -179,7 +176,7 @@ func ping4Source(
 		}
 	}
 
-	startTime := probeClock.Now()
+	startTime := time.Now()
 	message, echoID, sequence := newEchoRequest4(startTime)
 	packet, err := message.Marshal(nil)
 	if err != nil {
@@ -214,7 +211,6 @@ func ping4Source(
 		log,
 		connection,
 		packetConnection,
-		probeClock,
 		startTime,
 		target,
 		echoID,
@@ -229,7 +225,6 @@ func readPing4Reply(
 	log *slog.Logger,
 	connection net.PacketConn,
 	packetConnection *ipv4.PacketConn,
-	probeClock clock,
 	startTime time.Time,
 	target netip.Addr,
 	echoID int,
@@ -257,7 +252,7 @@ func readPing4Reply(
 			bytesRead, peer, readError = connection.ReadFrom(readBuffer)
 		}
 
-		roundTripTime := probeClock.Now().Sub(startTime)
+		roundTripTime := time.Since(startTime)
 		if readError != nil {
 			return PingProbeResult{}, classifyPingReadError(ctx, logger, readError)
 		}

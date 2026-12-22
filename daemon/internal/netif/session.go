@@ -146,7 +146,7 @@ func (client *DHCPv6PDClient) acquireMissingDHCPv6(
 	lease *DHCPv6PDLease,
 	solicitMaxRT *time.Duration,
 ) bool {
-	expired := expireDHCPv6Assignments(*lease, config.Clock.Now())
+	expired := expireDHCPv6Assignments(*lease, time.Now())
 	if len(expired.Prefixes) != len(lease.Prefixes) ||
 		len(expired.Addresses) != len(lease.Addresses) {
 		*lease = expired
@@ -168,7 +168,7 @@ func (client *DHCPv6PDClient) acquireMissingDHCPv6(
 	defer cancel()
 	// The exchange ends at the next lifetime deadline. This function expires assignments
 	// after the exchange and publishes them when they change.
-	end := nextDHCPv6Deadline(*lease, config.Clock.Now())
+	end := nextDHCPv6Deadline(*lease, time.Now())
 	replacement, err := acquireDHCPv6(
 		acquireCtx,
 		log,
@@ -181,7 +181,7 @@ func (client *DHCPv6PDClient) acquireMissingDHCPv6(
 		0,
 		nil,
 	)
-	expired = expireDHCPv6Assignments(*lease, config.Clock.Now())
+	expired = expireDHCPv6Assignments(*lease, time.Now())
 	changed := len(expired.Prefixes) != len(lease.Prefixes) ||
 		len(expired.Addresses) != len(lease.Addresses)
 	*lease = expired
@@ -233,7 +233,7 @@ func compatibleDHCPv6Lease(config DHCPv6PDConfig, link *net.Interface, cached DH
 	}
 
 	if len(cached.ServerID) == 0 || cached.AcquiredAt.IsZero() ||
-		cached.AcquiredAt.After(config.Clock.Now()) {
+		cached.AcquiredAt.After(time.Now()) {
 		return false
 	}
 
@@ -247,7 +247,7 @@ func compatibleDHCPv6Lease(config DHCPv6PDConfig, link *net.Interface, cached DH
 	}
 
 	return validDHCPv6CachedDeadlines(cached) &&
-		config.Clock.Now().Before(latestDHCPv6Validity(cached))
+		time.Now().Before(latestDHCPv6Validity(cached))
 }
 
 func validDHCPv6CachedDeadlines(cached DHCPv6PDLease) bool {
@@ -297,7 +297,7 @@ func validateDHCPv6Restart(
 	cached DHCPv6PDLease,
 	solicitMaxRT *time.Duration,
 ) (DHCPv6PDLease, error) {
-	cached = expireDHCPv6Assignments(cached, config.Clock.Now())
+	cached = expireDHCPv6Assignments(cached, time.Now())
 	if len(cached.Prefixes) == 0 && len(cached.Addresses) == 0 {
 		return DHCPv6PDLease{}, errDHCPv6RestartRejected
 	}
@@ -323,7 +323,7 @@ func validateDHCPv6Restart(
 			return DHCPv6PDLease{}, errDHCPv6RestartRejected
 		}
 
-		cached = expireDHCPv6Assignments(cached, config.Clock.Now())
+		cached = expireDHCPv6Assignments(cached, time.Now())
 		if len(cached.Addresses) == 0 {
 			return DHCPv6PDLease{}, errDHCPv6RestartRejected
 		}
@@ -366,7 +366,7 @@ func (client *DHCPv6PDClient) servicePrefixWhileAcquiringAddress(
 	solicitMaxRT *time.Duration,
 	notifiedThrough *time.Time,
 ) bool {
-	now := config.Clock.Now()
+	now := time.Now()
 	*lease = expireDHCPv6Assignments(*lease, now)
 	if len(lease.Prefixes) == 0 {
 		client.publish(*lease)

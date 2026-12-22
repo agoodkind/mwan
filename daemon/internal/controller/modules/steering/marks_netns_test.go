@@ -26,7 +26,6 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -433,7 +432,7 @@ func markProofReceive(
 	t.Helper()
 	deadline, _ := ctx.Deadline()
 	for ctx.Err() == nil {
-		remaining := deadline.Sub(clock.Real{}.Now())
+		remaining := time.Until(deadline)
 		timeout := min((remaining+time.Millisecond-1)/time.Millisecond, math.MaxInt32)
 		if timeout <= 0 {
 			break

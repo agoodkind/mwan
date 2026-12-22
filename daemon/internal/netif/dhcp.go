@@ -197,7 +197,6 @@ func (l LeaseInfo) matchesLink(
 type DHCPClient struct {
 	cfg           DHCPConfig
 	log           *slog.Logger
-	clock         clock
 	mu            sync.Mutex
 	last          LeaseInfo
 	origin        LeaseInfo
@@ -238,7 +237,6 @@ func StartDHCPClient(
 	client := &DHCPClient{
 		cfg:           cfg,
 		log:           log.With("component", "dhcp", "iface", cfg.Iface),
-		clock:         realClock{},
 		mu:            sync.Mutex{},
 		last:          leaseState(LeaseInit, time.Time{}, nil),
 		origin:        leaseState(LeaseInit, time.Time{}, nil),
@@ -488,7 +486,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 		return nil
 	}
 
-	if cached.IP.To4() == nil || !c.clock.Now().Before(cached.ExpiresAt) {
+	if cached.IP.To4() == nil || !time.Now().Before(cached.ExpiresAt) {
 		c.emit(leaseState(LeaseExpired, cached.AcquiredAt, errSavedLeaseExpiredBeforeValidation))
 
 		return nil
@@ -506,14 +504,14 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 	}
 
 	backoff := c.cfg.InitialBackoff
-	discoverAt := c.clock.Now().Add(c.cfg.RestartWindow)
+	discoverAt := time.Now().Add(c.cfg.RestartWindow)
 	attemptDeadline := earlier(discoverAt, cached.ExpiresAt)
 	discoverStarted := false
 
-	for c.clock.Now().Before(cached.ExpiresAt) && ctx.Err() == nil {
+	for time.Now().Before(cached.ExpiresAt) && ctx.Err() == nil {
 		// RFC 2131 section 3.2 permits use of the saved address until its lease
 		// expires. Retain the address during DISCOVER.
-		if !c.clock.Now().Before(discoverAt) {
+		if !time.Now().Before(discoverAt) {
 			discoverStarted = true
 			attemptDeadline = cached.ExpiresAt
 
@@ -548,9 +546,9 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 		c.log.WarnContext(ctx, "dhcp: restart request failed", "err", err)
 		c.emit(leaseState(LeaseRequesting, cached.AcquiredAt, err))
 
-		wait := min(backoff, max(cached.ExpiresAt.Sub(c.clock.Now()), 0))
+		wait := min(backoff, max(time.Until(cached.ExpiresAt), 0))
 		if !discoverStarted {
-			wait = min(wait, max(discoverAt.Sub(c.clock.Now()), 0))
+			wait = min(wait, max(time.Until(discoverAt), 0))
 		}
 
 		c.sleepOrCancel(ctx, wait)
@@ -637,12 +635,12 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 		return nil, fmt.Errorf("build DHCP restart request: %w", err)
 	}
 
-	deadline := earlier(c.clock.Now().Add(c.cfg.RequestTimeout), cached.ExpiresAt)
+	deadline := earlier(time.Now().Add(c.cfg.RequestTimeout), cached.ExpiresAt)
 
 	rctx, cancel := c.withDeadline(ctx, deadline)
 	defer cancel()
 
-	requestedAt := c.clock.Now()
+	requestedAt := time.Now()
 	response, err := client.SendAndRead(
 		rctx,
 		nclient4.DefaultServers,
@@ -664,7 +662,7 @@ func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhc
 		return nil, &nclient4.ErrNak{Nak: response}
 	}
 
-	lease := &nclient4.Lease{ACK: response, Offer: response, CreationTime: c.clock.Now()}
+	lease := &nclient4.Lease{ACK: response, Offer: response, CreationTime: time.Now()}
 	if err := validateLease(lease); err != nil {
 		c.log.WarnContext(ctx, "dhcp: invalid restart ACK", "err", err)
 
@@ -766,7 +764,7 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 	c.emit(leaseState(LeaseRequesting, time.Time{}, nil))
 
 	rctx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
-	requestedAt := c.clock.Now()
+	requestedAt := time.Now()
 	lease, err := client.RequestFromOffer(rctx, offer, c.requestModifiers()...)
 
 	cancel()
@@ -837,7 +835,7 @@ func (c *DHCPClient) renewAttempt(
 
 	var renewed *nclient4.Lease
 
-	requestedAt := c.clock.Now()
+	requestedAt := time.Now()
 	if state == LeaseRebinding {
 		renewed, err = c.rebind(rctx, client, lease.lease)
 	} else {
@@ -920,7 +918,7 @@ func (c *DHCPClient) rebind(
 		return nil, &nclient4.ErrNak{Offer: lease.Offer, Nak: response}
 	}
 
-	return &nclient4.Lease{Offer: response, ACK: response, CreationTime: c.clock.Now()}, nil
+	return &nclient4.Lease{Offer: response, ACK: response, CreationTime: time.Now()}, nil
 }
 
 func (c *DHCPClient) requestModifiers() []dhcpv4.Modifier {

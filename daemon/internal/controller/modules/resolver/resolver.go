@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/resolved"
@@ -54,7 +54,6 @@ type Module struct {
 	stateFile   string
 	ownership   *resolved.Ownership
 	ra          map[string]*raSession
-	clock       clock.Clock
 }
 
 // New loads the resolver journal before the module starts.
@@ -84,7 +83,6 @@ func New(config controller.ModuleConfig) (*Module, error) {
 		stateFile:   settings.StateFile,
 		ownership:   nil,
 		ra:          map[string]*raSession{},
-		clock:       clock.Real{},
 	}
 	if settings.StateFile == "" && !hasStaticSettings(settings.Connections) {
 		return module, nil
@@ -274,7 +272,7 @@ func (module *Module) leaseDNS(connection interfaceintent.Connection, name strin
 		return nil
 	}
 
-	now := module.clock.Now()
+	now := time.Now()
 
 	for _, prefix := range lease.Prefixes {
 		if now.Before(prefix.ValidUntil) {
@@ -326,7 +324,7 @@ func (module *Module) dhcpv4DNS(
 		return nil
 	}
 
-	now := module.clock.Now()
+	now := time.Now()
 	var servers []netip.Addr
 
 	for _, assignment := range state.IPv4.Assignments {

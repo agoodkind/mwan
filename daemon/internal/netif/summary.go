@@ -1,11 +1,13 @@
 package netif
 
+import "time"
+
 func (m *Monitor) observationEvent(kind EventKind, reason string) Event {
 	var event Event
 	event.Kind = kind
 	event.Iface = m.cfg.Iface
 	event.ConnectionID = m.connectionID()
-	event.ObservedAt = realClock{}.Now()
+	event.ObservedAt = time.Now()
 	event.Reason = reason
 
 	return event

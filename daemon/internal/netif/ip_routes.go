@@ -16,7 +16,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	internalclock "goodkind.io/mwan/daemon/internal/clock"
 )
 
 const familyIPv4 = "ipv4"
@@ -151,7 +150,6 @@ type OwnedStaticReconciler struct {
 	mu      sync.Mutex
 	path    string
 	journal ownedStaticJournal
-	clock   internalclock.Clock
 }
 
 // NewOwnedStaticReconciler opens or initializes the durable static address
@@ -186,7 +184,6 @@ func NewOwnedStaticReconciler(path string) (*OwnedStaticReconciler, error) {
 			Promotion:      nil,
 			EndpointRoutes: nil,
 		},
-		clock: internalclock.Real{},
 	}
 	if _, err := readOwnedJournal(path, &reconciler.journal); err != nil {
 		slog.Warn("static ownership journal read failed", "path", path, "err", err)
@@ -959,7 +956,7 @@ func (r *OwnedStaticReconciler) ensureAddress(
 		return err
 	}
 
-	now := r.clock.Now()
+	now := time.Now()
 	if !lifetime.ValidUntil.IsZero() && !now.Before(lifetime.ValidUntil) {
 		slog.Warn(
 			"owned address lease expired",
@@ -1075,7 +1072,7 @@ func (r *OwnedStaticReconciler) writeOwnedAddress(
 	}
 
 	if !lifetime.ValidUntil.IsZero() {
-		now := r.clock.Now()
+		now := time.Now()
 		if !now.Before(lifetime.ValidUntil) {
 			slog.Warn(
 				"owned address lease expired",

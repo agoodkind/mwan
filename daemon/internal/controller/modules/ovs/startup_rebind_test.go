@@ -24,7 +24,6 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/ovsconfig"
@@ -125,7 +124,6 @@ func newStartupRebindHarness(
 func (h *startupRebindHarness) wireModule(t *testing.T, mod *module) {
 	t.Helper()
 
-	mod.clock = clock.Real{}
 	mod.probeNeighbor = func(context.Context, string, int, netip.Addr) error { return nil }
 	mod.readPreservedSwitch = func(_ context.Context, cfg ovsconfig.Config) (bool, error) {
 		h.mu.Lock()

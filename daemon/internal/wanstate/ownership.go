@@ -78,7 +78,7 @@ func (s *Store) ReplacePendingRemovals(pending []PendingRemoval) {
 	next := make(map[string]PendingRemoval, len(pending))
 	for _, value := range pending {
 		if value.Apply.At.IsZero() {
-			value.Apply.At = s.clock.Now()
+			value.Apply.At = time.Now()
 		}
 
 		next[value.ConnectionID+"/"+value.Family] = value
@@ -243,7 +243,7 @@ func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 			"persist-lease",
 			"storage",
 			reason,
-			s.clock.Now(),
+			time.Now(),
 		)
 		transition = &value
 	}
@@ -266,7 +266,7 @@ func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 //	SetFamilyApplyResult stores the failure without clearing its DHCP lease.
 func (s *Store) SetFamilyApplyResult(connID, family string, result ApplyResult) {
 	if result.At.IsZero() {
-		result.At = s.clock.Now()
+		result.At = time.Now()
 	}
 
 	s.mu.Lock()
@@ -457,7 +457,7 @@ func (s *Store) SetAssignment(
 			"acquire",
 			"protocol",
 			"assignment state changed",
-			s.clock.Now(),
+			time.Now(),
 		)
 		transition = &value
 	}
@@ -516,7 +516,7 @@ func (s *Store) SetReadiness(connectionID, family, readiness string) {
 //	stores the operation status and reason for diagnostics.
 func (s *Store) SetApplyResult(connectionID string, result ApplyResult) {
 	if result.At.IsZero() {
-		result.At = s.clock.Now()
+		result.At = time.Now()
 	}
 
 	s.mu.Lock()
@@ -596,7 +596,7 @@ func (s *Store) SetFirewallProtection(connectionID, family, verdict string) {
 			"evaluate-firewall",
 			"firewall",
 			"firewall protection changed",
-			s.clock.Now(),
+			time.Now(),
 		)
 		transition = &value
 	}

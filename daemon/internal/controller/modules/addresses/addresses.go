@@ -19,7 +19,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/clock"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -94,7 +93,6 @@ type Module struct {
 	leaseStore      *netif.LeaseRecoveryStore
 	stateFile       string
 	leaseDirectory  string
-	clock           clock.Clock
 	networkdTimeout time.Duration
 	reconcileMu     sync.Mutex
 	sessionMu       sync.Mutex
@@ -169,7 +167,6 @@ func newModule() *Module {
 		leaseStore:      nil,
 		stateFile:       "",
 		leaseDirectory:  "",
-		clock:           clock.Real{},
 		networkdTimeout: 0,
 		reconcileMu:     sync.Mutex{},
 		sessionMu:       sync.Mutex{},
@@ -690,7 +687,7 @@ func (module *Module) loadDHCPv4Recovery(
 func (module *Module) watchDHCP(ctx context.Context, connID string, session *dhcpSession) {
 	var expiry <-chan time.Time
 	if session.recoveryPending {
-		expiry = time.After(max(session.recoveryUntil.Sub(module.clock.Now()), 0))
+		expiry = time.After(max(time.Until(session.recoveryUntil), 0))
 	}
 
 	for {
