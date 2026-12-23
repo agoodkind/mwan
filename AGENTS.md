@@ -26,7 +26,7 @@ Confirm with an operator whether `mwan` runs in any live deployment before prese
 
 Share one Go type whenever two callers need identical data instead of defining bridge or adapter structs that copy fields one by one. Keep configuration loading, business logic, input and output, and flag parsing in separate files so one function does not parse flags and execute business logic together.
 
-Declare environment variable names, prefixes, URLs, and other static strings as named constants at the top of each Go file. Keep generic layers generic, and place provider-specific or platform-specific behavior behind a provider boundary. Preserve exact user-visible values unless an external boundary requires escaping or translation.
+Declare environment variable names, prefixes, URLs, and other static strings as named constants at the top of each Go file. Preserve exact user-visible values unless an external boundary requires escaping or translation.
 
 Write comments only when they explain intent, invariants, or constraints. Do not write comments that restate code or repeat a function name such as `// Foo does X` above `Foo`.
 
@@ -73,6 +73,138 @@ Bad example:
 //       -> module.startWorker
 //         (daemon/internal/controller/modules/ovs/worker.go)
 //           -> goroutine -> module.runWorker
+```
+
+## Enforce generic boundaries
+
+Keep orchestration, runtime, and shared state layers independent of concrete implementations. Define a small interface for the contract that every implementation shares. Place capabilities supported by only some implementations on optional extension interfaces.
+
+- Depend on an interface at the orchestration layer instead of switching on string modes, booleans, or concrete types.
+- Expose optional capabilities through extension interfaces checked with a type assertion at the boundary.
+- Let each implementation register its own modules, hooks, and dependencies rather than listing them in a shared registry or struct. Select the concrete implementations in one startup location, such as `daemon/daemon.go`.
+- Use generic event types and callback hooks on shared state instead of adding fields for one protocol or one subsystem.
+- Place a package that one implementation owns inside the directory of that implementation. Keep a package that several implementations use outside all of their directories.
+- Treat packet behavior that operators rely on as part of the shared contract. Run the same behavior tests against every implementation. Use an optional interface only for a capability that an implementation can lack without forwarding packets incorrectly.
+- Pass an explicit dependency struct to constructors instead of passing a concrete orchestrator or querying another subsystem for state.
+
+### Minimal interface and optional extension
+
+Bad example:
+
+```go
+// Shared API handler branches on a concrete dataplane mode.
+func (s *Server) ReadRules() ([]Rule, error) {
+	if s.dataplaneMode == "ovs" {
+		return s.ovsReader.DumpRules()
+	}
+	return nil, ErrUnsupported
+}
+```
+
+Good example:
+
+```go
+// Dataplane defines the contract that every dataplane implements.
+type Dataplane interface {
+	Name() string
+	ModuleList() []string
+}
+
+// RuleInspector is an optional capability for dataplanes that expose live rules.
+type RuleInspector interface {
+	ReadRules() ([]Rule, error)
+}
+
+func (s *Server) ReadRules() ([]Rule, error) {
+	inspector, ok := s.dataplane.(RuleInspector)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return inspector.ReadRules()
+}
+```
+
+### Uniform runtime lifecycle
+
+Bad example:
+
+```go
+// Runtime tracks every background service as a concrete field.
+type App struct {
+	controller *controller.Controller
+	health     *health.Service
+	api        *api.Server
+}
+```
+
+Good example:
+
+```go
+// Service defines the lifecycle that every runtime loop shares.
+type Service interface {
+	Name() string
+	Start(ctx context.Context) error
+	Reload(ctx context.Context) error
+	Stop(ctx context.Context) error
+}
+
+// App manages a uniform list of services.
+type App struct {
+	services []Service
+}
+```
+
+### Generic hooks instead of protocol fields
+
+Bad example:
+
+```go
+// Shared environment adds one field per protocol check.
+type Env struct {
+	OwnedLinkUp  *OwnedLinkUpHandler
+	VerifyDHCPv4 *OwnedLinkUpHandler
+}
+```
+
+Good example:
+
+```go
+// Shared environment exposes one generic link-readiness hook.
+// One module owns the callback and handles every protocol.
+type Env struct {
+	OnLinkReady *LinkReadyHandler
+}
+```
+
+### Directory layout by boundary owner
+
+Bad example:
+
+```text
+daemon/internal/
+  api/
+  controller/
+    modules/
+      health/      # Separate runtime loop nested under controller.
+  ovsconfig/       # OVS dataplane package at top level.
+  ovsreport/       # OVS dataplane package at top level.
+  ovstest/         # OVS test helper at top level.
+```
+
+Good example:
+
+```text
+daemon/internal/
+  api/
+  controller/
+  dataplane/
+    kernel/
+    ovs/
+      ovsconfig/   # Grouped under the OVS dataplane.
+      ovsreport/   # Grouped under the OVS dataplane.
+      ovstest/     # Grouped under the OVS dataplane.
+  health/          # Top-level runtime loop beside controller and api.
+  nptpolicy/       # Shared RFC 6296 math used by both dataplanes and wanstate.
 ```
 
 ## Keep builds, Docker, CI, and Make simple
