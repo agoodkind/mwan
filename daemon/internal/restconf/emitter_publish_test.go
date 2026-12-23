@@ -10,9 +10,9 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/health"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	"goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
+	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 )
 

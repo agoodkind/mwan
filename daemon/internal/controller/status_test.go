@@ -356,7 +356,6 @@ func TestModulesForRoleWAN(t *testing.T) {
 		"autoconfiguration",
 		"addresses",
 		"resolver",
-		"health",
 		"firewall",
 		"bgp_sessions",
 	}
@@ -389,7 +388,6 @@ func TestModulesForRoleExported(t *testing.T) {
 		"autoconfiguration",
 		"addresses",
 		"resolver",
-		"health",
 		"firewall",
 		"bgp_sessions",
 	}
@@ -416,7 +414,6 @@ func TestKernelDataplaneModuleOrder(t *testing.T) {
 		"autoconfiguration",
 		"addresses",
 		"resolver",
-		"health",
 		"firewall",
 		"npt",
 		"wan.routes",

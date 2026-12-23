@@ -3,15 +3,15 @@
 //
 // Startup registers the kernel and Open vSwitch
 // dataplane factories behind dataplane.Dataplane
-// and lists six top-level services in order:
-// watch, restconf, bgp, card-metrics, api, and
-// controller. The main loop runs in
+// and lists seven top-level services in order:
+// watch, health, restconf, bgp, card-metrics,
+// api, and controller. The main loop runs in
 // Controller.Run (loop.go).
 //
 // Example:
 //
 //	A network.json without an ovs section picks
-//	the kernel dataplane and starts watch,
+//	the kernel dataplane and starts watch, health,
 //	restconf, optional bgp, card-metrics, api,
 //	and controller.
 package main
@@ -75,15 +75,15 @@ func runProcess(
 // Calls:
 //   - kernel.New (kernel.go, factory)
 //   - ovs.New (ovs.go, factory)
-//   - WatchService, RestconfService, BGPService,
-//     CardMetricsService, APIService,
+//   - WatchService, HealthService, RestconfService,
+//     BGPService, CardMetricsService, APIService,
 //     ControllerService (service.go)
 //
 // What it does:
 //  1. Registers "kernel" and "ovs" dataplane
 //     factories for selectDataplane to pick after
 //     loading network.json.
-//  2. Declares the six top-level services in
+//  2. Declares the seven top-level services in
 //     startup order.
 func daemonManifest() runtime.Manifest {
 	return runtime.Manifest{
@@ -97,6 +97,7 @@ func daemonManifest() runtime.Manifest {
 		},
 		Services: []runtime.Service{
 			runtime.WatchService(),
+			runtime.HealthService(),
 			runtime.RestconfService(),
 			runtime.BGPService(),
 			runtime.CardMetricsService(),

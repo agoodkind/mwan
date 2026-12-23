@@ -43,16 +43,15 @@ func testOVSEnv(
 		Alerts:               nil,
 		RequestReconcile:     nil,
 		LiveState:            store,
+		ReconcileInterval:    interval,
 		OwnedLinks:           nil,
 		OwnedAddresses:       nil,
+		Delegations:          nil,
+		PrepareOwnedLink:     nil,
+		PrepareLocalIPv6:     nil,
+		OnLinkReady:          nil,
 		NPTAddresses:         nil,
 		TunnelEndpointRoutes: nil,
-		Delegations:          nil,
-		PrepareLocalIPv6:     nil,
-		PrepareOwnedLink:     nil,
-		OwnedLinkUp:          nil,
-		VerifyDHCPv4:         nil,
-		ReconcileInterval:    interval,
 	}
 }
 

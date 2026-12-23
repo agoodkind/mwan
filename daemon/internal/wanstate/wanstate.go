@@ -111,6 +111,15 @@ type OwnedRuleset struct {
 	Error string
 }
 
+// HealthTransition records one committed health verdict change for a WAN
+// interface and address family ("ipv4" or "ipv6").
+type HealthTransition struct {
+	Iface    string
+	Family   string
+	Previous Health
+	Current  Health
+}
+
 // Observer is told, after a write commits, that the write changed a
 // member's verdict or the active tier. The store calls it outside its
 // lock, on the writer's goroutine, so an observer must hand the event
@@ -126,30 +135,31 @@ type Observer interface {
 // Store is the concurrent snapshot store. The zero value is unusable;
 // construct with New.
 type Store struct {
-	mu                  sync.RWMutex
-	connections         map[string]ConnectionState
-	pendingRemovals     map[string]PendingRemoval
-	runID               string
-	transitionSequence  uint64
-	transitionLog       *slog.Logger
-	health              map[string]MemberHealth
-	checks              map[string]CheckState
-	routing             map[string]MemberRouting
-	translation         map[string]MemberTranslation
-	nptPolicies         map[string]nptpolicy.PrefixPair
-	nptPolicyGeneration uint64
-	routingGeneration   uint64
-	activeTier          uint8
-	tierValid           bool
-	bgp                 BGP
-	bgpSessions         map[string][]bgp.SessionState
-	cardMetrics         *cardmetrics.Snapshot
-	intendedRulesets    map[string]OwnedRuleset
-	observer            Observer
-	observerGeneration  uint64
-	failedProbeEpoch    uint64
-	failedProbeListener func()
-	observationListener func()
+	mu                        sync.RWMutex
+	connections               map[string]ConnectionState
+	pendingRemovals           map[string]PendingRemoval
+	runID                     string
+	transitionSequence        uint64
+	transitionLog             *slog.Logger
+	health                    map[string]MemberHealth
+	checks                    map[string]CheckState
+	routing                   map[string]MemberRouting
+	translation               map[string]MemberTranslation
+	nptPolicies               map[string]nptpolicy.PrefixPair
+	nptPolicyGeneration       uint64
+	routingGeneration         uint64
+	activeTier                uint8
+	tierValid                 bool
+	bgp                       BGP
+	bgpSessions               map[string][]bgp.SessionState
+	cardMetrics               *cardmetrics.Snapshot
+	intendedRulesets          map[string]OwnedRuleset
+	observer                  Observer
+	observerGeneration        uint64
+	failedProbeEpoch          uint64
+	failedProbeListener       func()
+	observationListener       func()
+	healthTransitionListeners []func(HealthTransition)
 }
 
 // New returns an empty concurrent wanstate Store.
@@ -173,30 +183,31 @@ type Store struct {
 //	the gRPC API, and the RESTCONF publisher.
 func New() *Store {
 	return &Store{
-		mu:                  sync.RWMutex{},
-		connections:         map[string]ConnectionState{},
-		pendingRemovals:     map[string]PendingRemoval{},
-		runID:               "",
-		transitionSequence:  0,
-		transitionLog:       nil,
-		health:              map[string]MemberHealth{},
-		checks:              map[string]CheckState{},
-		routing:             map[string]MemberRouting{},
-		translation:         map[string]MemberTranslation{},
-		nptPolicies:         map[string]nptpolicy.PrefixPair{},
-		nptPolicyGeneration: 0,
-		routingGeneration:   0,
-		activeTier:          0,
-		tierValid:           false,
-		bgp:                 BGP{Peers: nil, ReadAt: time.Time{}, PollSucceeded: false},
-		bgpSessions:         map[string][]bgp.SessionState{},
-		cardMetrics:         nil,
-		intendedRulesets:    map[string]OwnedRuleset{},
-		observer:            nil,
-		observerGeneration:  0,
-		failedProbeEpoch:    0,
-		failedProbeListener: nil,
-		observationListener: nil,
+		mu:                        sync.RWMutex{},
+		connections:               map[string]ConnectionState{},
+		pendingRemovals:           map[string]PendingRemoval{},
+		runID:                     "",
+		transitionSequence:        0,
+		transitionLog:             nil,
+		health:                    map[string]MemberHealth{},
+		checks:                    map[string]CheckState{},
+		routing:                   map[string]MemberRouting{},
+		translation:               map[string]MemberTranslation{},
+		nptPolicies:               map[string]nptpolicy.PrefixPair{},
+		nptPolicyGeneration:       0,
+		routingGeneration:         0,
+		activeTier:                0,
+		tierValid:                 false,
+		bgp:                       BGP{Peers: nil, ReadAt: time.Time{}, PollSucceeded: false},
+		bgpSessions:               map[string][]bgp.SessionState{},
+		cardMetrics:               nil,
+		intendedRulesets:          map[string]OwnedRuleset{},
+		observer:                  nil,
+		observerGeneration:        0,
+		failedProbeEpoch:          0,
+		failedProbeListener:       nil,
+		observationListener:       nil,
+		healthTransitionListeners: nil,
 	}
 }
 
@@ -347,6 +358,67 @@ func (s *Store) SetObservationListener(listener func()) {
 	s.mu.Lock()
 	s.observationListener = listener
 	s.mu.Unlock()
+}
+
+// AddHealthTransitionListener appends a callback invoked whenever a WAN
+// member's per-family health verdict changes.
+//
+// Callstack: start > addresses > [wanstate]
+//
+// Called by:
+//
+//	addresses module.Init (addresses.go)
+//
+// Calls:
+//   - none (appends callback under mutex)
+//
+// What it does:
+//  1. Ignores a nil listener.
+//  2. Appends listener so PublishHealthTransition can fan out generic health
+//     transitions without coupling health or wanstate to protocol logic.
+//
+// Example:
+//
+//	Input:  addresses subscribes during Init and filters for ipv4 unhealthy
+//	Output: ipv4 unhealthy transition on enatt0 triggers DHCPv4 verification
+func (s *Store) AddHealthTransitionListener(listener func(HealthTransition)) {
+	if listener == nil {
+		return
+	}
+
+	s.mu.Lock()
+	s.healthTransitionListeners = append(s.healthTransitionListeners, listener)
+	s.mu.Unlock()
+}
+
+// PublishHealthTransition reports a committed per-family health verdict change
+// to every registered listener outside the store lock.
+//
+// Callstack: health > [wanstate] > listeners
+//
+// Called by:
+//
+//	health module.advanceFamilies (family.go)
+//
+// Calls:
+//   - healthTransitionListeners (registered by subscribers)
+//
+// What it does:
+//  1. Clones healthTransitionListeners under RLock.
+//  2. Invokes each listener outside the store lock.
+//
+// Example:
+//
+//	Input:  IPv4 probes fail past threshold on enatt0
+//	Output: registered listeners receive HealthTransition for enatt0 ipv4
+func (s *Store) PublishHealthTransition(transition HealthTransition) {
+	s.mu.RLock()
+	listeners := slices.Clone(s.healthTransitionListeners)
+	s.mu.RUnlock()
+
+	for _, listener := range listeners {
+		listener(transition)
+	}
 }
 
 // RecordFailedProbeCycle bumps FailedProbeEpoch

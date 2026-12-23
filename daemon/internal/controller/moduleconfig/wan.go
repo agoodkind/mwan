@@ -59,14 +59,12 @@ func addWANRoleConfigs(
 		moduleConfigs["addresses"] = addressesConfig
 	}
 
-	if want["health"] {
-		healthConfig, err := HealthConfig(shared, daemonCfg.Modules.Health)
-		if err != nil {
-			return err
-		}
-
-		moduleConfigs["health"] = healthConfig
+	healthConfig, err := HealthConfig(shared, daemonCfg.Modules.Health)
+	if err != nil {
+		return err
 	}
+
+	moduleConfigs["health"] = healthConfig
 
 	if want["wan.routes"] {
 		wanRoutesConfig, err := buildWANRoutesConfig(shared, routesSection)

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/observation"
@@ -199,14 +200,28 @@ type transition struct {
 	To   State
 }
 
+// Dependencies supplies the explicit runtime inputs that HealthService passes
+// to the standalone health prober. Using this struct avoids constructing a
+// sparse controller.Env and keeps health decoupled from controller-internal
+// hooks and DHCP clients.
+type Dependencies struct {
+	Connections  []interfaceintent.Connection
+	Log          *slog.Logger
+	Alerts       notify.Notifier
+	LiveState    *wanstate.Store
+	OnTransition func(reason string)
+}
+
 // Module serializes probe cycles so the interval loop and reconcile-triggered
 // cycle cannot advance hysteresis from overlapping observations.
 type Module struct {
 	controller.BaseModule
 
+	deps               Dependencies
 	cfg                Config
 	configured         bool
 	loopReset          chan struct{}
+	probeNow           chan struct{}
 	observationWorkers sync.WaitGroup
 
 	cycleMu               sync.Mutex
@@ -231,14 +246,43 @@ type Module struct {
 	checkInterfaceReady interfaceReadinessFunc
 }
 
-// Init validates WAN probe settings, seeds the
-// state file, and starts the probe loop.
+// Init adapts controller.Env to Dependencies and delegates to
+// InitWithDependencies.
 //
-// Callstack: start > controller > [health] > probes
+// Existing unit tests that construct controller.Env continue to work through
+// this adapter while production HealthService calls InitWithDependencies
+// directly.
+//
+// Example:
+//
+//	Input:  unit test passes controller.Env with Log and LiveState
+//	Output: InitWithDependencies validates config and starts the probe loop
+func (m *Module) Init(ctx context.Context, env *controller.Env) error {
+	m.InitBase(env, "module", moduleName)
+
+	var deps Dependencies
+	if env != nil {
+		deps = Dependencies{
+			Connections:  env.Connections,
+			Log:          env.Log,
+			Alerts:       env.Alerts,
+			LiveState:    env.LiveState,
+			OnTransition: env.RequestReconcile,
+		}
+	}
+
+	return m.InitWithDependencies(ctx, deps)
+}
+
+// InitWithDependencies validates WAN probe settings, seeds the state file, and
+// starts the background probe loop using explicit standalone dependencies.
+//
+// Callstack: start > runtime > [health] > probes
 //
 // Called by:
 //
-//	Controller.Run -> initModules (loop.go)
+//	HealthService.start -> startHealthModule (health_service.go)
+//	Module.Init (health.go)
 //
 // Calls:
 //   - validateConfig (config.go)
@@ -248,18 +292,25 @@ type Module struct {
 //   - probeLoop (health.go, in goroutine)
 //
 // What it does:
-//  1. Returns ErrModuleDisabled when WANs and
-//     recurring observations are not configured.
-//  2. Validates probe config, starts recurring
-//     observations, and seeds the state file.
-//  3. Launches the background probe loop.
+//  1. Stores deps and prepares the module logger.
+//  2. Returns ErrModuleDisabled when WANs and recurring observations are not
+//     configured.
+//  3. Validates probe config, starts recurring observations, seeds the state
+//     file, and launches the background probe loop.
 //
 // Example:
 //
-//	On startup with two WANs and a 10s interval,
-//	Init seeds the state file and starts probes.
-func (m *Module) Init(ctx context.Context, env *controller.Env) error {
-	log := m.InitBase(env, "module", moduleName)
+//	Input:  HealthService passes Dependencies with LiveState and OnTransition
+//	Output: state file is seeded and probeLoop starts without controller.Env
+func (m *Module) InitWithDependencies(ctx context.Context, deps Dependencies) error {
+	m.deps = deps
+	baseLog := deps.Log
+	if baseLog == nil {
+		baseLog = slog.Default()
+	}
+
+	log := baseLog.With("module", moduleName)
+	m.Log = log
 	cfg := m.configSnapshot()
 	log.InfoContext(
 		ctx,
@@ -285,7 +336,11 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		m.loopReset = make(chan struct{}, 1)
 	}
 
-	if err := m.initObservations(ctx, env, log, cfg); err != nil {
+	if m.probeNow == nil {
+		m.probeNow = make(chan struct{}, 1)
+	}
+
+	if err := m.initObservations(ctx, deps, log, cfg); err != nil {
 		return err
 	}
 
@@ -428,6 +483,59 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 //	returns since emitTransition already alerted.
 func (m *Module) EvaluateAlerts(_ context.Context, _ *slog.Logger, _ time.Time) {}
 
+// TriggerStartupProbe schedules an immediate initial probe cycle on the
+// background probe loop without blocking the caller.
+//
+// StartupProbePending reports true until that initial probe cycle completes,
+// and completion requests a controller reconciliation pass so routing and
+// forwarding status evaluate the newly committed verdicts.
+//
+// Example:
+//
+//	Input:  HealthService starts with two configured WANs
+//	Output: probeLoop runs the initial probe cycle immediately in the background
+func (m *Module) TriggerStartupProbe() {
+	if len(m.configSnapshot().WANs) == 0 {
+		return
+	}
+
+	m.reconcileMu.Lock()
+	m.reconcileCycleRunning = true
+	m.reconcileMu.Unlock()
+
+	if m.probeNow == nil {
+		return
+	}
+
+	select {
+	case m.probeNow <- struct{}{}:
+	default:
+	}
+}
+
+// TriggerProbeIfPending schedules an immediate background probe cycle when a
+// reload reset or added WANs that need probing.
+//
+// Example:
+//
+//	Input:  SIGHUP reload adds isp-c and sets reconcilePending
+//	Output: probeLoop runs a cycle immediately without blocking reload
+func (m *Module) TriggerProbeIfPending() {
+	m.reconcileMu.Lock()
+	pending := m.reconcilePending
+	m.reconcilePending = false
+	m.reconcileMu.Unlock()
+
+	if !pending || m.probeNow == nil {
+		return
+	}
+
+	select {
+	case m.probeNow <- struct{}{}:
+	default:
+	}
+}
+
 var errObservationsRequireLiveStateAndAlerts = errors.New(
 	"recurring observations require live state and alerts",
 )
@@ -439,9 +547,33 @@ func (m *Module) configSnapshot() Config {
 	return m.cfg
 }
 
+func (m *Module) liveState() *wanstate.Store {
+	if m.deps.LiveState != nil {
+		return m.deps.LiveState
+	}
+
+	if m.Env != nil {
+		return m.Env.LiveState
+	}
+
+	return nil
+}
+
+func (m *Module) notifyTransition(reason string) {
+	if m.deps.OnTransition != nil {
+		m.deps.OnTransition(reason)
+
+		return
+	}
+
+	if m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile(reason)
+	}
+}
+
 func (m *Module) initObservations(
 	ctx context.Context,
-	env *controller.Env,
+	deps Dependencies,
 	log *slog.Logger,
 	cfg Config,
 ) error {
@@ -449,15 +581,15 @@ func (m *Module) initObservations(
 		return nil
 	}
 
-	if env.LiveState == nil || env.Alerts == nil {
+	if deps.LiveState == nil || deps.Alerts == nil {
 		return errObservationsRequireLiveStateAndAlerts
 	}
 
 	settings := *cfg.Observations
-	settings.Runtime.State = env.LiveState
+	settings.Runtime.State = deps.LiveState
 
 	for _, scheduled := range settings.Checks {
-		if err := env.LiveState.ConfigureCheck(
+		if err := deps.LiveState.ConfigureCheck(
 			scheduled.Check,
 			scheduled.IntervalSeconds,
 		); err != nil {
@@ -478,9 +610,9 @@ func (m *Module) initObservations(
 		summary, err := observation.RunContinuous(
 			ctx,
 			settings,
-			env.Alerts,
+			deps.Alerts,
 			log,
-			env.LiveState.RecordCheck,
+			deps.LiveState.RecordCheck,
 		)
 		if err != nil {
 			log.ErrorContext(ctx, "recurring health observations failed", "err", err)
@@ -490,6 +622,17 @@ func (m *Module) initObservations(
 	})
 
 	return nil
+}
+
+func (m *Module) completeStartupProbe() {
+	m.reconcileMu.Lock()
+	wasRunning := m.reconcileCycleRunning
+	m.reconcileCycleRunning = false
+	m.reconcileMu.Unlock()
+
+	if wasRunning {
+		m.notifyTransition("health startup probe cycle completed")
+	}
 }
 
 // probeLoop runs periodic probe cycles with a
@@ -546,6 +689,10 @@ func (m *Module) probeLoop(ctx context.Context, log *slog.Logger) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.probeNow:
+			m.runCycleGuarded(ctx, log)
+			m.completeStartupProbe()
+			arm()
 		case <-m.loopReset:
 			arm()
 		case <-timerC:
@@ -743,15 +890,15 @@ func (m *Module) commitCycleResults(
 	m.familyStates = maps.Clone(m.families)
 	m.Unlock()
 	m.publishLiveState(cfg, nextStatuses, m.lastResults)
-	if m.Env != nil && m.Env.LiveState != nil {
+	if store := m.liveState(); store != nil {
 		for range failedProbeCycles {
-			m.Env.LiveState.RecordFailedProbeCycle()
+			store.RecordFailedProbeCycle()
 		}
 	}
 
 	m.emitTransitions(ctx, log, transitions)
-	if familyChanged && m.Env != nil && m.Env.RequestReconcile != nil {
-		m.Env.RequestReconcile("health address family verdict changed")
+	if familyChanged {
+		m.notifyTransition("health address family verdict changed")
 	}
 
 	return nil
@@ -765,7 +912,8 @@ func (m *Module) publishLiveState(
 	statuses map[string]wanStatus,
 	results map[string]probeResult,
 ) {
-	if m.Env == nil || m.Env.LiveState == nil {
+	store := m.liveState()
+	if store == nil {
 		return
 	}
 
@@ -799,7 +947,7 @@ func (m *Module) publishLiveState(
 		members[wan.Key()] = member
 	}
 
-	m.Env.LiveState.SetHealth(members)
+	store.SetHealth(members)
 }
 
 // verdictOf maps the module's hysteresis state onto the management
@@ -1170,24 +1318,21 @@ func (m *Module) emitTransition(
 	// It enqueues before the reconcile request so the tier change the
 	// reconcile may cause cannot reach the stream ahead of the health
 	// transition that caused it.
-	if m.Env != nil && m.Env.LiveState != nil {
-		m.Env.LiveState.NotifyHealthTransition(
-			event.WAN.Key(),
-			verdictOf(event.From),
-			verdictOf(event.To),
-		)
+	if store := m.liveState(); store != nil {
+		store.NotifyHealthTransition(event.WAN.Key(), verdictOf(event.From), verdictOf(event.To))
 	}
 
 	// A health transition changes routing eligibility, so ask the daemon to
-	// reconcile now rather than wait for the periodic tick; this makes
-	// This lets wan.routes update routing promptly after health changes.
-	if m.Env != nil && m.Env.RequestReconcile != nil {
-		m.Env.RequestReconcile(
-			"health " + event.WAN.Name + " " + string(event.From) + "->" + string(event.To),
-		)
+	// reconcile now rather than wait for the periodic tick.
+	reason := "health " + event.WAN.Name + " " + string(event.From) + "->" + string(event.To)
+	m.notifyTransition(reason)
+
+	alerts := m.deps.Alerts
+	if alerts == nil && m.Env != nil {
+		alerts = m.Env.Alerts
 	}
 
-	if m.Env == nil || m.Env.Alerts == nil {
+	if alerts == nil {
 		return
 	}
 
@@ -1196,7 +1341,7 @@ func (m *Module) emitTransition(
 		// Alert even from the unknown warmup state: a WAN that is broken from
 		// startup must raise its first unhealthy alert, not stay silent until it
 		// has been healthy once.
-		m.Env.Alerts.Notify(
+		alerts.Notify(
 			ctx,
 			notify.Event{
 				Now:     now,
@@ -1214,11 +1359,11 @@ func (m *Module) emitTransition(
 	if event.To == StateHealthy {
 		// Skip resolving on initial warmup when an unhealthy alert is not active.
 		if event.From == StateUnknown &&
-			!m.Env.Alerts.Active(alertKindWANUnhealthy, event.WAN.Key()) {
+			!alerts.Active(alertKindWANUnhealthy, event.WAN.Key()) {
 			return
 		}
 
-		m.Env.Alerts.Resolve(
+		alerts.Resolve(
 			ctx,
 			alertKindWANUnhealthy,
 			event.WAN.Key(),

@@ -789,7 +789,7 @@ func TestWriteStateFileUsesShellFormat(t *testing.T) {
 
 func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../../../yang/instances/network-min.json")
+	raw, err := os.ReadFile("../../yang/instances/network-min.json")
 	if err != nil {
 		t.Fatalf("read network document: %v", err)
 	}

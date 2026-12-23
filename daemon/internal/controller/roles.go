@@ -22,8 +22,6 @@ var roleModules = map[string][]string{
 		"autoconfiguration",
 		"addresses",
 		"resolver",
-		// The WAN route module uses the results of the health and NPT checks.
-		"health",
 		"firewall",
 		"bgp_sessions",
 	},

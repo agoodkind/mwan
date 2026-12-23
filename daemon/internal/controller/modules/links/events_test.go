@@ -14,7 +14,7 @@ func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
 
 	const bridge = "wanbr0"
 	var verified []string
-	handler := &controller.OwnedLinkUpHandler{}
+	handler := &controller.LinkReadyHandler{}
 	handler.Set(func(name string) { verified = append(verified, name) })
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
@@ -27,7 +27,7 @@ func TestBridgeUplinkReturnVerifiesOwnedDHCPv4Lease(t *testing.T) {
 		},
 	}
 	module.InitBase(
-		&controller.Env{Log: slog.Default(), VerifyDHCPv4: handler},
+		&controller.Env{Log: slog.Default(), OnLinkReady: handler},
 		"module",
 		moduleName,
 	)

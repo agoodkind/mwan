@@ -281,11 +281,19 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	applyDefaults(&healthConfig)
 
 	return &Module{
-		observationWorkers:    sync.WaitGroup{},
-		BaseModule:            controller.NewBaseModule(moduleName),
+		observationWorkers: sync.WaitGroup{},
+		BaseModule:         controller.NewBaseModule(moduleName),
+		deps: Dependencies{
+			Connections:  nil,
+			Log:          nil,
+			Alerts:       nil,
+			LiveState:    nil,
+			OnTransition: nil,
+		},
 		cfg:                   healthConfig,
 		configured:            cfg != nil,
 		loopReset:             make(chan struct{}, 1),
+		probeNow:              make(chan struct{}, 1),
 		cycleMu:               sync.Mutex{},
 		reconcileMu:           sync.Mutex{},
 		reconcilePending:      true,
@@ -374,13 +382,4 @@ func applyDefaults(cfg *Config) {
 	if cfg.RecoveryThreshold == 0 {
 		cfg.RecoveryThreshold = defaultRecoveryThreshold
 	}
-}
-
-func init() {
-	controller.Register(
-		moduleName,
-		func(cfg controller.ModuleConfig) (controller.Module, error) {
-			return New(cfg)
-		},
-	)
 }
