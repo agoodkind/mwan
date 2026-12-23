@@ -1,12 +1,13 @@
 # Engineering standards for mwan
 
-This repository contains five Go modules:
+This repository contains six Go modules:
 
 - `proto/` (`goodkind.io/mwan/proto`): Protobuf schema and generated gRPC bindings for the `MwanDaemon` service.
 - `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
 - `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary.
 - `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary and gateway runtime packages.
 - `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for `mwan`.
+- `hwtest/` (`goodkind.io/mwan/hwtest`): The standalone pure-Go `mwan-hwtest` hardware offload test harness (must not import `daemon/internal`).
 
 Read [README.md](README.md) for binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
 
