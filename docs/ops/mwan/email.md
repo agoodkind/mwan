@@ -25,14 +25,6 @@ repeat_every = "1h"
 "service-unavailable" = "30m"
 ```
 
-## Rotate the SMTP2GO key
-
-The vault stores `vault_smtp2go_api_key`. Deploys render an environment file
-at `/etc/mwan/secrets.env` (mode 0640, root only) on every MWAN host, and the
-systemd units load it, so the binary reads `SMTP2GO_API_KEY` from the
-environment; an environment value overrides the config field. Rotate the key
-with `configsctl set-secrets`, then redeploy the MWAN hosts.
-
 ## Failure modes
 
 A sender error (a 5xx from the provider, a network blip, a missing bind

@@ -75,8 +75,7 @@ Failure modes worth knowing:
   programming did not complete or the rules were deleted. Check the
   `mwan-daemon.service` logs for the NPT reconcile result. The module creates
   missing structures on its next reconcile.
-- PCI and virtio devices can appear after the daemon starts. AT&T 802.1X
-  authentication can also finish later. The daemon re-evaluates those
+- PCI and virtio devices can appear after the daemon starts. The daemon re-evaluates those
   interfaces on interface events and periodic ticks.
 
 For terminology, prefer **healthy / unhealthy / unknown** for WAN state. Avoid
@@ -107,10 +106,6 @@ ownership cutover. Its stopped state does not indicate a firewall failure.
 Inspect the current kernel policy on MWAN:
 
 ```bash
-ssh root@mwan.home.goodkind.io
-wpa_cli status
-systemctl status wpa_supplicant-mwan systemd-networkd networkd-dispatcher \
-  mwan-daemon.service cloudflared
 mwan-daemon inspect-firewall /etc/mwan/network.json /usr/local/share/wanconfig/yang
 mwan-cli status
 mwan-cli ovs-rules

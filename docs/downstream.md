@@ -157,39 +157,5 @@ Reuse the existing routing, translation, and firewall owners.
 
 The first slice is IPv6 and preserves existing IPv4 behavior. External BGP,
 tunnel construction, Internet route redistribution, and automatic address
-allocation are separate concerns. MWAN-507 can supply compatible external
-path state later. Ordinary upstream support does not depend on its completion.
+allocation are separate concerns.
 Keep providers, ASNs, prefixes, and subnet lengths configurable.
-
-## Acceptance requirements
-
-Use real peers and downstream clients through public configuration and packet
-interfaces. Require these outcomes:
-
-1. Public subnets and `/128` routes support unchanged addresses in both
-   directions. Permitted inbound TCP works without a preceding outbound session.
-2. Synthetic-address clients continue translation and load balancing.
-   Observe packets at provider ingress before simulator NAT.
-3. Redundant peers can advertise the same prefix. Withdrawal and recovery
-   select the expected route and restore delivery without a daemon restart.
-4. A public-address announcement automatically creates the native exceptions.
-   Overlap does not cause rejection. Native delivery precedes reverse NPT.
-   Final withdrawal removes the exceptions; redundant announcements retain them.
-5. Upstream loss stops incompatible external forwarding for the affected range.
-   Other ranges remain usable, and recovery restores the affected range.
-6. Prefix expiry or replacement disables incompatible external forwarding
-   without translating an active native range. Replacement addressing and
-   announcements restore service after downstream configuration agrees.
-7. Restart and policy removal preserve unrelated routes and translation.
-8. A non-BGP upstream passes independently. Repeat with an upstream BGP path
-   when compatible features exist and record those results separately.
-
-## Tickets
-
-[MWAN-528](https://tack.home.goodkind.io/browse/MWAN-528) implements the policy
-and runtime behavior with public-boundary regression coverage.
-
-[MWAN-529](https://tack.home.goodkind.io/browse/MWAN-529) depends on MWAN-528
-and provides internal router testbed acceptance, configuration examples, packet
-evidence, and recovery results. Both tickets are separate from MWAN-507.
-No deployment or packet acceptance has occurred for this feature.
