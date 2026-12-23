@@ -19,13 +19,15 @@ import "goodkind.io/mwan/fieldtest/internal/harness"
 //	main (cmd/mwan-fieldtest/main.go)
 //
 // What it does:
-//  1. Returns the registered tests slice, which is
-//     empty until individual test cases are added.
+//  1. Returns the registered tests slice in display
+//     order.
 //
 // Example:
 //
-//	When no tests are registered yet, mwan-fieldtest
-//	list reports zero tests and exits 0.
+//	mwan-fieldtest list prints "changes clean-restart"
+//	and exits 0.
 func All() []harness.Test {
-	return nil
+	return []harness.Test{
+		cleanRestart,
+	}
 }
