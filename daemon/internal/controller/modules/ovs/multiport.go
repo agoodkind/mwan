@@ -10,7 +10,7 @@ import (
 	"context"
 	"errors"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 var errMultiportPlatform = errors.New("OVS-DOCA multiport readiness requires Linux devlink")

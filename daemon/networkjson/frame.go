@@ -16,7 +16,7 @@ import (
 	"math"
 	"strings"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 const ethernetHeaderBytes = 14

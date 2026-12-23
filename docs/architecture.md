@@ -114,7 +114,7 @@ flowchart LR
   health --> ovsmod["controller/modules/ovs"]
   ovsmod -->|"OVSDB transactions"| ovsdb["ovsdb-server"]
   ovsmod -->|"OpenFlow 1.5 atomic bundles"| vswitchd["ovs-vswitchd"]
-  vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/ovsreport"]
+  vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/dataplane/ovs/ovsreport"]
   report --> rpc["api.Server.GetOVSRules"]
 ```
 
@@ -122,4 +122,4 @@ flowchart LR
 2. A dedicated background worker serializes bridge and flow reconciliation requests so slow switch operations do not block the main controller loop.
 3. The OVS module reconciles bridges, ports, tunnel parameters, and BFD settings against `ovsdb-server` and waits for `ovs-vswitchd` to assign OpenFlow port numbers (`ofport`).
 4. Once port numbers are confirmed, `daemon/internal/controller/modules/ovs/openflow.go` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
-5. For live status inspection, `daemon/internal/ovsreport` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `api.Server.GetOVSRules` and `mwan-cli ovs-rules`.
+5. For live status inspection, `daemon/internal/dataplane/ovs/ovsreport` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `api.Server.GetOVSRules` and `mwan-cli ovs-rules`.

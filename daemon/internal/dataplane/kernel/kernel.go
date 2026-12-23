@@ -5,7 +5,7 @@ import (
 	"context"
 
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/ovsreport"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 )
 
 // Dataplane runs NPT, wan.routes, and steering modules against the Linux

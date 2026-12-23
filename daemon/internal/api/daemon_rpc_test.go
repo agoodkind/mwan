@@ -14,8 +14,8 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/ovsreport"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"

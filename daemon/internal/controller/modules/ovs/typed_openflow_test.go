@@ -18,7 +18,7 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func testOVSConfig(t *testing.T, flows []ovsconfig.Flow) ovsconfig.Config {

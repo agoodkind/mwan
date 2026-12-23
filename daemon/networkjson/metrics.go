@@ -15,7 +15,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 var (

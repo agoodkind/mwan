@@ -11,7 +11,7 @@ package ovsconfig_test
 import (
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestMetricsConfigClone(t *testing.T) {

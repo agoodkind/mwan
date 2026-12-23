@@ -25,7 +25,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 )
 
 // An OVS internal port created after the WAN daemon starts uses owner: mwan

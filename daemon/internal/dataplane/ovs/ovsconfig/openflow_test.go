@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestFrameSizeJSONRoundTrip(t *testing.T) {
