@@ -16,14 +16,25 @@ import (
 
 var errRAObserverPanic = errors.New("resolver RA observer panicked")
 
+type raClient interface {
+	ReceiveRA(
+		ctx context.Context,
+		timeout time.Duration,
+		solicit bool,
+	) (*ndp.RouterAdvertisement, netip.Addr, error)
+	Close() error
+}
+
 type raSession struct {
-	mu      sync.Mutex
-	name    string
-	index   int
-	cancel  context.CancelFunc
-	done    chan struct{}
-	servers map[netip.Addr]map[netip.Addr]time.Time
-	failure error
+	mu         sync.Mutex
+	name       string
+	index      int
+	cancel     context.CancelFunc
+	done       chan struct{}
+	servers    map[netip.Addr]map[netip.Addr]time.Time
+	failure    error
+	openClient func(string, *slog.Logger) (raClient, error)
+	waitReady  func(context.Context, *slog.Logger, string) error
 }
 
 func (module *Module) routerDNS(
@@ -56,13 +67,15 @@ func (module *Module) routerDNS(
 
 	if session == nil {
 		session = &raSession{
-			mu:      sync.Mutex{},
-			name:    link.ActualName,
-			index:   link.IfIndex,
-			cancel:  nil,
-			done:    nil,
-			servers: map[netip.Addr]map[netip.Addr]time.Time{},
-			failure: nil,
+			mu:         sync.Mutex{},
+			name:       link.ActualName,
+			index:      link.IfIndex,
+			cancel:     nil,
+			done:       nil,
+			servers:    map[netip.Addr]map[netip.Addr]time.Time{},
+			failure:    nil,
+			openClient: nil,
+			waitReady:  nil,
 		}
 		module.ra[connID] = session
 	}
@@ -124,7 +137,20 @@ func (session *raSession) observe(
 	log *slog.Logger,
 	request func(string),
 ) error {
-	client, err := netif.NewRAClient(session.name, log)
+	openClient := session.openClient
+	if openClient == nil {
+		openClient = func(iface string, logger *slog.Logger) (raClient, error) {
+			return netif.NewRAClient(iface, logger)
+		}
+	}
+
+	client, err := netif.OpenWithLinkLocalRetry(
+		ctx,
+		log,
+		session.name,
+		openClient,
+		session.waitReady,
+	)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil

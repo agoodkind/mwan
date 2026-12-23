@@ -83,9 +83,11 @@ func waitDHCPv6RA(
 	linkIndex int,
 	requestAddress bool,
 ) bool {
-	raClient, err := NewRAClient(iface, log)
+	raClient, err := OpenRAClientWhenReady(ctx, log, iface)
 	if err != nil {
-		log.WarnContext(ctx, "dhcpv6: RA listener unavailable", "iface", iface, "err", err)
+		if ctx.Err() == nil {
+			log.WarnContext(ctx, "dhcpv6: RA listener unavailable", "iface", iface, "err", err)
+		}
 
 		return false
 	}
