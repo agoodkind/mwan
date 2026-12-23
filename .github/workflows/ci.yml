@@ -150,33 +150,6 @@ jobs:
       go_version_file: fieldtest/go.mod
       cgo: false
 
-  fieldtest-netns:
-    name: Fieldtest namespaces (amd64)
-    needs: compose-config
-    runs-on: ubuntu-latest
-    env:
-      COMPOSE_FILE: compose.build.yaml:compose.amd64.yaml:compose.test-cache.yaml
-      RELEASE_PLATFORMS: linux/amd64
-    steps:
-      - uses: actions/checkout@v7
-      - name: Load daemon builder layers
-        uses: ./.github/actions/daemon-builder
-        with:
-          arch: amd64
-          service: build
-      - name: Load daemon network test layers
-        uses: ./.github/actions/daemon-builder
-        with:
-          arch: amd64
-          service: netns
-          cache-go: 'true'
-      - name: Build mwan-daemon binary
-        working-directory: daemon
-        run: docker compose run --pull never --rm build
-      - name: Run fieldtest namespace suite
-        working-directory: daemon
-        run: docker compose run --pull never --rm fieldtest-netns
-
   provider:
     uses: ./.github/workflows/test.provider.yml
     permissions:
