@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/watch"
@@ -33,10 +35,20 @@ const (
 	serviceNameController  = "controller"
 )
 
-var errAPIServerPanicked = errors.New("gRPC API server panicked")
+var (
+	errAPIServerPanicked = errors.New("gRPC API server panicked")
+	errBGPRestart        = errors.New(
+		"a BGP configuration change requires a restart of mwan-daemon",
+	)
+)
 
-// WatchService defines lifecycle hooks for the
-// kernel link and address watcher.
+// WatchRunner manages the kernel link and address watcher service.
+type WatchRunner struct {
+	watcher *watch.Service
+}
+
+// WatchService returns the kernel link and
+// address watcher service.
 //
 // Callstack: start > daemon > [watch] > loop
 //
@@ -53,42 +65,81 @@ var errAPIServerPanicked = errors.New("gRPC API server panicked")
 //     to LiveState.
 //  2. On SIGHUP Reload, swaps watched links.
 //  3. On Stop, shuts down the watcher.
+func WatchService() *WatchRunner {
+	return &WatchRunner{watcher: nil}
+}
+
+// Name returns the watch service identifier.
+//
+// Startup logs and reload errors use this string to identify the kernel
+// link and address watcher service.
 //
 // Example:
 //
-//	WatchService tracks link and address changes
-//	for connections in network.json.
-func WatchService() ServiceSpec {
-	return ServiceSpec{
-		name: serviceNameWatch,
-		start: func(ctx context.Context, app *App) error {
-			app.watcher = watch.New(app.logger, app.daemonConfig.LiveState)
-			app.watcher.Start(ctx, app.daemonConfig.Connections, app.cancelService)
+//	Calling Name on WatchRunner returns "watch" for startup logs.
+func (*WatchRunner) Name() string { return serviceNameWatch }
 
-			return nil
-		},
-		reload: func(
-			ctx context.Context,
-			app *App,
-			applied *config.Config,
-			_ controller.ModuleConfigSet,
-			_ []networkjson.Rejection,
-		) {
-			if app.watcher != nil {
-				app.watcher.Replace(ctx, applied.Daemon.Connections)
-			}
-		},
-		run: nil,
-		stop: func(_ context.Context, app *App) {
-			if app.watcher != nil {
-				app.watcher.Stop()
-			}
-		},
+// Start launches the kernel link and address watcher.
+//
+// Start creates the watcher using the active logger and live state store,
+// then monitors the configured connections.
+//
+// Example:
+//
+//	On daemon startup, Start begins observing link and address events.
+func (s *WatchRunner) Start(ctx context.Context, app *App) error {
+	s.watcher = watch.New(app.logger, app.daemonConfig.LiveState)
+	s.watcher.Start(ctx, app.daemonConfig.Connections, app.cancelService)
+
+	return nil
+}
+
+// ValidateReload accepts configuration reloads for the watcher.
+//
+// The watcher replaces monitored connections in place without requiring
+// a daemon restart.
+//
+// Example:
+//
+//	Calling ValidateReload returns nil so reload proceeds to ApplyReload.
+func (*WatchRunner) ValidateReload(context.Context, *App, ReloadUpdate) error {
+	return nil
+}
+
+// ApplyReload updates the watched connections.
+//
+// If Start initialized the watcher, ApplyReload swaps in the reloaded
+// daemon connection list.
+//
+// Example:
+//
+//	After SIGHUP reloads network.json, ApplyReload updates watched links.
+func (s *WatchRunner) ApplyReload(ctx context.Context, _ *App, update ReloadUpdate) {
+	if s.watcher != nil {
+		s.watcher.Replace(ctx, update.Applied.Daemon.Connections)
 	}
 }
 
-// RestconfService defines lifecycle hooks for the
-// RESTCONF operational state publisher.
+// Stop shuts down the kernel watcher.
+//
+// If Start initialized the watcher, Stop terminates its event loop.
+//
+// Example:
+//
+//	On daemon shutdown, Stop closes the netlink watcher loop.
+func (s *WatchRunner) Stop(_ context.Context, _ *App) {
+	if s.watcher != nil {
+		s.watcher.Stop()
+	}
+}
+
+// RestconfRunner manages the RESTCONF operational state publisher service.
+type RestconfRunner struct {
+	publisher *restconf.Service
+}
+
+// RestconfService returns the RESTCONF
+// operational state publisher service.
 //
 // Callstack: start > daemon > [restconf] > loop
 //
@@ -99,55 +150,93 @@ func WatchService() ServiceSpec {
 // Calls:
 //   - restconf.New, publisher.Start (in restconf)
 //   - publisher.Stop (in restconf)
-//   - atomicBGPPeerReader (service.go)
+//   - appBGPPeerReader (service.go)
 //
 // What it does:
 //  1. On Start, publishes live WAN and BGP state.
 //  2. On SIGHUP Reload, republishes with updated
 //     settings.
 //  3. On Stop, shuts down publication.
+func RestconfService() *RestconfRunner {
+	return &RestconfRunner{publisher: nil}
+}
+
+// Name returns the restconf service identifier.
+//
+// Startup logging and reload error messages use this value to identify
+// the RESTCONF operational state publisher in the daemon service slice.
 //
 // Example:
 //
-//	RestconfService publishes operational state
-//	and updates it after SIGHUP reloads.
-func RestconfService() ServiceSpec {
-	return ServiceSpec{
-		name: serviceNameRestconf,
-		start: func(ctx context.Context, app *App) error {
-			app.publisher = restconf.New(
-				app.logger,
-				app.daemonConfig.LiveState,
-				atomicBGPPeerReader(app.logger, &app.bgpSpeaker),
-			)
-			// Forwarding reads LiveState
-			// if RESTCONF is unavailable.
-			app.publisher.Start(ctx, app.cfg, app.daemonConfig.ModuleConfigs, app.rejections)
+//	Calling Name on RestconfRunner returns "restconf" for startup logs.
+func (*RestconfRunner) Name() string { return serviceNameRestconf }
 
-			return nil
-		},
-		reload: func(
-			ctx context.Context,
-			app *App,
-			applied *config.Config,
-			settings controller.ModuleConfigSet,
-			rejected []networkjson.Rejection,
-		) {
-			if app.publisher != nil {
-				app.publisher.Start(ctx, applied, settings, rejected)
-			}
-		},
-		run: nil,
-		stop: func(_ context.Context, app *App) {
-			if app.publisher != nil {
-				app.publisher.Stop()
-			}
-		},
+// Start publishes live WAN and BGP state via RESTCONF.
+//
+// Start initializes the RESTCONF publisher using the active logger, live
+// state store, and BGP peer reader, then begins publishing module configs.
+//
+// Example:
+//
+//	When mwan-daemon starts, Start launches RESTCONF publication using
+//	app.daemonConfig.LiveState and records any startup rejections.
+func (s *RestconfRunner) Start(ctx context.Context, app *App) error {
+	s.publisher = restconf.New(app.logger, app.daemonConfig.LiveState, appBGPPeerReader(app))
+	// Forwarding reads LiveState if RESTCONF is unavailable.
+	s.publisher.Start(ctx, app.cfg, app.daemonConfig.ModuleConfigs, app.rejections)
+
+	return nil
+}
+
+// ValidateReload accepts configuration reloads for RESTCONF.
+//
+// RESTCONF republishes operational state from the reloaded document and
+// does not have restart-only settings.
+//
+// Example:
+//
+//	Calling ValidateReload returns nil so reload proceeds to ApplyReload.
+func (*RestconfRunner) ValidateReload(context.Context, *App, ReloadUpdate) error {
+	return nil
+}
+
+// ApplyReload republishes state using the reloaded configuration.
+//
+// If Start initialized the publisher, ApplyReload restarts publication
+// with the newly applied config, module settings, and rejections.
+//
+// Example:
+//
+//	After SIGHUP reloads network.json, ApplyReload updates RESTCONF.
+func (s *RestconfRunner) ApplyReload(ctx context.Context, _ *App, update ReloadUpdate) {
+	if s.publisher != nil {
+		s.publisher.Start(ctx, update.Applied, update.Settings, update.Rejected)
 	}
 }
 
-// BGPService defines lifecycle hooks for the
-// optional embedded GoBGP speaker.
+// Stop shuts down RESTCONF publication.
+//
+// If Start initialized the publisher, Stop cancels its background loop.
+//
+// Example:
+//
+//	On daemon exit, Stop terminates active RESTCONF publishing.
+func (s *RestconfRunner) Stop(_ context.Context, _ *App) {
+	if s.publisher != nil {
+		s.publisher.Stop()
+	}
+}
+
+// BGPRunner manages the optional embedded GoBGP speaker service.
+type BGPRunner struct {
+	speaker   atomic.Pointer[ibgp.Speaker]
+	stop      func()
+	active    config.BGPSection
+	hasActive bool
+}
+
+// BGPService returns the optional embedded GoBGP
+// speaker service.
 //
 // Callstack: start > daemon > [bgp] > loop
 //
@@ -162,43 +251,149 @@ func RestconfService() ServiceSpec {
 // What it does:
 //  1. On Start, launches GoBGP if enabled in
 //     config.
-//  2. On Stop, withdraws default routes unless
+//  2. On ValidateReload, rejects any change to
+//     the BGP configuration because BGP requires
+//     a daemon restart.
+//  3. On Stop, withdraws default routes unless
 //     graceful restart is enabled, then stops
 //     the speaker.
-//
-// Example:
-//
-//	When BGP is enabled in config.toml, Start
-//	launches GoBGP and Stop shuts it down.
-func BGPService() ServiceSpec {
-	return ServiceSpec{
-		name: serviceNameBGP,
-		start: func(ctx context.Context, app *App) error {
-			bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, app.cfg, app.logger)
-			if err != nil {
-				return err
-			}
-
-			app.bgpSpeaker.Store(bgpSpeaker)
-			app.stopBGP = stopBGP
-
-			return nil
+func BGPService() *BGPRunner {
+	return &BGPRunner{
+		speaker: atomic.Pointer[ibgp.Speaker]{},
+		stop:    nil,
+		active: config.BGPSection{
+			Enabled:           false,
+			ASN:               0,
+			RouterID:          "",
+			NextHopV6:         "",
+			KeepaliveSeconds:  0,
+			HoldSeconds:       0,
+			ListenPort:        0,
+			Neighbors:         nil,
+			NeighborsV6:       nil,
+			DynamicNeighbors:  nil,
+			LearnedRouteIface: "",
+			Announce: config.BGPAnnounce{
+				IPv4: nil,
+				IPv6: nil,
+			},
+			GracefulRestart: config.BGPGracefulRestart{
+				Enabled:             false,
+				RestartTime:         0,
+				NotificationEnabled: false,
+			},
 		},
-		reload: nil,
-		run:    nil,
-		stop: func(_ context.Context, app *App) {
-			if app.stopBGP != nil {
-				app.stopBGP()
-				app.stopBGP = nil
-			}
-
-			app.bgpSpeaker.Store(nil)
-		},
+		hasActive: false,
 	}
 }
 
-// CardMetricsService defines lifecycle hooks for
-// the native OVS card metrics polling runner.
+// Name returns the bgp service identifier.
+//
+// Startup logs and reload errors use this string to identify the
+// embedded GoBGP speaker service.
+//
+// Example:
+//
+//	Calling Name on BGPRunner returns "bgp" for startup logs.
+func (*BGPRunner) Name() string { return serviceNameBGP }
+
+// Speaker returns the active embedded GoBGP speaker.
+//
+// Other services read this pointer atomically to query BGP peer state.
+//
+// Example:
+//
+//	When BGP is disabled, Speaker returns nil and RESTCONF skips peers.
+func (s *BGPRunner) Speaker() *ibgp.Speaker { return s.speaker.Load() }
+
+// Start launches the embedded GoBGP speaker when enabled.
+//
+// Start records the initial BGP configuration so ValidateReload can
+// detect restart-only changes during SIGHUP reloads.
+//
+// Example:
+//
+//	When config.BGP.Enabled is true, Start boots GoBGP and stores stop.
+func (s *BGPRunner) Start(ctx context.Context, app *App) error {
+	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, app.cfg, app.logger)
+	if err != nil {
+		return err
+	}
+
+	if app != nil && app.cfg != nil {
+		s.active = app.cfg.BGP
+		s.hasActive = true
+	}
+
+	s.speaker.Store(bgpSpeaker)
+	s.stop = stopBGP
+
+	return nil
+}
+
+// ValidateReload checks reloaded BGP settings for restart-only changes.
+//
+// It compares update.Applied.BGP against the active config captured at
+// startup and returns errBGPRestart when any field differs.
+//
+// Example:
+//
+//	Changing BGP.ASN on SIGHUP returns errBGPRestart and aborts reload.
+func (s *BGPRunner) ValidateReload(_ context.Context, app *App, update ReloadUpdate) error {
+	if update.Applied == nil {
+		return nil
+	}
+
+	current := s.active
+	if !s.hasActive {
+		if app == nil || app.cfg == nil {
+			return nil
+		}
+
+		current = app.cfg.BGP
+	}
+
+	if !reflect.DeepEqual(current, update.Applied.BGP) {
+		return errBGPRestart
+	}
+
+	return nil
+}
+
+// ApplyReload performs no runtime action for BGP.
+//
+// ValidateReload already rejected any change to BGP settings before
+// ApplyReload runs.
+//
+// Example:
+//
+//	After an unchanged BGP reload, ApplyReload returns immediately.
+func (*BGPRunner) ApplyReload(context.Context, *App, ReloadUpdate) {}
+
+// Stop shuts down the embedded GoBGP speaker.
+//
+// Stop runs the shutdown hook created by Start and clears the atomic
+// speaker pointer.
+//
+// Example:
+//
+//	On daemon shutdown, Stop withdraws defaults unless GR is enabled.
+func (s *BGPRunner) Stop(_ context.Context, _ *App) {
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+
+	s.speaker.Store(nil)
+}
+
+// CardMetricsRunner manages the native OVS card metrics polling service.
+type CardMetricsRunner struct {
+	runner *cardMetricsRunner
+}
+
+// CardMetricsService returns the native OVS card
+// metrics polling service.
 //
 // Callstack: start > daemon > [card-metrics]
 //
@@ -209,8 +404,7 @@ func BGPService() ServiceSpec {
 // Calls:
 //   - newCardMetricsRunner (in cardmetrics.go)
 //   - currentOVSConfig (in cardmetrics.go)
-//   - metricsRunner.Start (in cardmetrics.go)
-//   - metricsRunner.Stop (in cardmetrics.go)
+//   - runner.Start, runner.Stop (in cardmetrics.go)
 //
 // What it does:
 //  1. On Start, builds the runner using live
@@ -219,48 +413,99 @@ func BGPService() ServiceSpec {
 //  2. On SIGHUP Reload, restarts polling with the
 //     latest OVS config.
 //  3. On Stop, stops the polling goroutine.
+func CardMetricsService() *CardMetricsRunner {
+	return &CardMetricsRunner{runner: nil}
+}
+
+// Name returns the card-metrics service identifier.
+//
+// Startup logs and reload errors use this string to identify the OVS
+// card metrics polling service.
 //
 // Example:
 //
-//	When network.json sets OVS metrics polling,
-//	Start polls card counters into wanstate.
-func CardMetricsService() ServiceSpec {
-	return ServiceSpec{
-		name: serviceNameCardMetrics,
-		start: func(ctx context.Context, app *App) error {
-			app.metricsRunner = newCardMetricsRunner(
-				app.logger,
-				app.daemonConfig.LiveState,
-				app.daemonConfig.Notifier,
-				app.bgpSpeaker.Load(),
-				currentOVSConfig(app.store),
-			)
-			app.metricsRunner.Start(ctx)
+//	Calling Name on CardMetricsRunner returns "card-metrics" for logs.
+func (*CardMetricsRunner) Name() string { return serviceNameCardMetrics }
 
-			return nil
-		},
-		reload: func(
-			ctx context.Context,
-			app *App,
-			_ *config.Config,
-			_ controller.ModuleConfigSet,
-			_ []networkjson.Rejection,
-		) {
-			if app.metricsRunner != nil {
-				app.metricsRunner.Start(ctx)
-			}
-		},
-		run: nil,
-		stop: func(_ context.Context, app *App) {
-			if app.metricsRunner != nil {
-				app.metricsRunner.Stop()
-			}
-		},
+// CardMetricsConfigured reports whether OVS metrics polling is active.
+//
+// The gRPC API server queries this callback to expose metrics status.
+//
+// Example:
+//
+//	Before Start runs, CardMetricsConfigured returns false.
+func (s *CardMetricsRunner) CardMetricsConfigured() bool {
+	return s.runner != nil && s.runner.Configured()
+}
+
+// Start builds and starts the OVS card metrics polling runner.
+//
+// Start reads the current OVS configuration from app.store and launches
+// polling when metrics are configured.
+//
+// Example:
+//
+//	On startup with OVS metrics enabled, Start begins polling.
+func (s *CardMetricsRunner) Start(ctx context.Context, app *App) error {
+	s.runner = newCardMetricsRunner(
+		app.logger,
+		app.daemonConfig.LiveState,
+		app.daemonConfig.Notifier,
+		app.bgpSpeaker(),
+		currentOVSConfig(app.store),
+	)
+	s.runner.Start(ctx)
+
+	return nil
+}
+
+// ValidateReload accepts configuration reloads for card metrics.
+//
+// Card metrics polling can restart in place without restarting the
+// daemon.
+//
+// Example:
+//
+//	Calling ValidateReload returns nil so reload proceeds to ApplyReload.
+func (*CardMetricsRunner) ValidateReload(context.Context, *App, ReloadUpdate) error {
+	return nil
+}
+
+// ApplyReload restarts card metrics polling with the reloaded config.
+//
+// If Start initialized the runner, ApplyReload invokes runner.Start.
+//
+// Example:
+//
+//	After SIGHUP reloads OVS config, ApplyReload refreshes polling.
+func (s *CardMetricsRunner) ApplyReload(ctx context.Context, _ *App, _ ReloadUpdate) {
+	if s.runner != nil {
+		s.runner.Start(ctx)
 	}
 }
 
-// APIService defines lifecycle hooks for the
-// gRPC API server.
+// Stop halts the card metrics polling runner.
+//
+// If Start initialized the runner, Stop cancels its polling loop.
+//
+// Example:
+//
+//	On daemon shutdown, Stop terminates card metrics polling.
+func (s *CardMetricsRunner) Stop(_ context.Context, _ *App) {
+	if s.runner != nil {
+		s.runner.Stop()
+	}
+}
+
+// APIRunner manages the gRPC API server service.
+type APIRunner struct {
+	server  atomic.Pointer[api.Server]
+	done    <-chan error
+	err     error
+	drained bool
+}
+
+// APIService returns the gRPC API server service.
 //
 // Callstack: start > daemon > [api] > loop
 //
@@ -276,51 +521,114 @@ func CardMetricsService() ServiceSpec {
 //  1. On Start, builds the gRPC server wired to
 //     the active dataplane, BGP, and card metrics.
 //  2. Launches the listener goroutine.
-//  3. On Stop, waits for apiDone to drain and
-//     saves any server exit error.
-//
-// Example:
-//
-//	APIService starts after BGPService so status
-//	and BGP RPCs use the running speaker.
-func APIService() ServiceSpec {
-	return ServiceSpec{
-		name: serviceNameAPI,
-		start: func(ctx context.Context, app *App) error {
-			var cardMetricsConfigured func() bool
-			if app.metricsRunner != nil {
-				cardMetricsConfigured = app.metricsRunner.Configured
-			}
-
-			server := buildDaemonAPIServer(
-				app.logger,
-				app.cfg,
-				app.networkPath,
-				app.role,
-				app.backend,
-				app.bgpSpeaker.Load(),
-				app.daemonConfig,
-				app.ctrl,
-				cardMetricsConfigured,
-			)
-			app.apiServer.Store(server)
-			app.apiDone = startAPIServer(ctx, app.cfg.API, server, app.logger, app.cancelService)
-
-			return nil
-		},
-		reload: nil,
-		run:    nil,
-		stop: func(_ context.Context, app *App) {
-			if app.apiDone != nil && !app.apiDrained {
-				app.apiErr = <-app.apiDone
-				app.apiDrained = true
-			}
-		},
+//  3. On Stop, waits for the server goroutine to
+//     drain and records any exit error.
+func APIService() *APIRunner {
+	return &APIRunner{
+		server:  atomic.Pointer[api.Server]{},
+		done:    nil,
+		err:     nil,
+		drained: false,
 	}
 }
 
-// ControllerService defines the blocking
-// controller reconciliation loop.
+// Name returns the api service identifier.
+//
+// Startup logs and error reporting use this string to identify the gRPC
+// API server service.
+//
+// Example:
+//
+//	Calling Name on APIRunner returns "api" for startup logs.
+func (*APIRunner) Name() string { return serviceNameAPI }
+
+// UpdateForwardingStatus forwards readiness updates to the API server.
+//
+// Controller callbacks call this method when family readiness changes.
+//
+// Example:
+//
+//	When IPv4 becomes ready, UpdateForwardingStatus publishes the state.
+func (s *APIRunner) UpdateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus) {
+	if server := s.server.Load(); server != nil {
+		server.UpdateForwardingStatus(ctx, status)
+	}
+}
+
+// Err returns the exit error recorded by the gRPC API server.
+//
+// runService checks Err after Stop drains the server goroutine.
+//
+// Example:
+//
+//	When api.Serve exits cleanly, Err returns nil.
+func (s *APIRunner) Err() error { return s.err }
+
+// Start builds and starts the gRPC API server goroutine.
+//
+// Start constructs api.Server with active dependencies and launches
+// api.Serve in a supervised goroutine.
+//
+// Example:
+//
+//	On daemon startup, Start binds the API listener and stores s.done.
+func (s *APIRunner) Start(ctx context.Context, app *App) error {
+	server := buildDaemonAPIServer(
+		app.logger,
+		app.cfg,
+		app.networkPath,
+		app.role,
+		app.backend,
+		app.bgpSpeaker(),
+		app.daemonConfig,
+		app.ctrl,
+		app.cardMetricsConfiguredFunc(),
+	)
+	s.server.Store(server)
+	s.done = startAPIServer(ctx, app.cfg.API, server, app.logger, app.cancelService)
+
+	return nil
+}
+
+// ValidateReload accepts configuration reloads for the API server.
+//
+// The API server reads live state dynamically on each request.
+//
+// Example:
+//
+//	Calling ValidateReload returns nil during SIGHUP reload.
+func (*APIRunner) ValidateReload(context.Context, *App, ReloadUpdate) error {
+	return nil
+}
+
+// ApplyReload performs no runtime action for the API server.
+//
+// The API server observes updated state through shared references.
+//
+// Example:
+//
+//	During SIGHUP reload, ApplyReload returns immediately.
+func (*APIRunner) ApplyReload(context.Context, *App, ReloadUpdate) {}
+
+// Stop waits for the gRPC API server goroutine to exit.
+//
+// Stop drains s.done once and records the exit error for Err.
+//
+// Example:
+//
+//	On daemon exit, Stop blocks until api.Serve returns.
+func (s *APIRunner) Stop(_ context.Context, _ *App) {
+	if s.done != nil && !s.drained {
+		s.err = <-s.done
+		s.drained = true
+	}
+}
+
+// ControllerRunner runs the blocking controller reconciliation loop service.
+type ControllerRunner struct{}
+
+// ControllerService returns the blocking
+// controller reconciliation loop service.
 //
 // Callstack: start > daemon > [controller] > loop
 //
@@ -339,51 +647,107 @@ func APIService() ServiceSpec {
 //  2. Sends READY=1 to systemd for the wan role.
 //  3. Blocks in the controller loop until
 //     shutdown cancels ctx.
+func ControllerService() *ControllerRunner {
+	return &ControllerRunner{}
+}
+
+// Name returns the controller service identifier.
+//
+// Startup logs use this string to identify the main controller loop.
 //
 // Example:
 //
-//	ControllerService wires SIGHUP reload fan-out,
-//	notifies systemd on wan, and runs the loop.
-func ControllerService() ServiceSpec {
-	return ServiceSpec{
-		name:   serviceNameController,
-		start:  nil,
-		reload: nil,
-		run: func(ctx context.Context, app *App) error {
-			app.ctrl.SetReloadHandler(
-				app.signals,
-				func(reloadCtx context.Context) error {
-					return app.reload(
-						reloadCtx,
-						func(
-							applied *config.Config,
-							settings controller.ModuleConfigSet,
-							rejected []networkjson.Rejection,
-						) {
-							for _, svc := range app.services {
-								svc.Reload(ctx, app, applied, settings, rejected)
-							}
-						},
-					)
+//	Calling Name on ControllerRunner returns "controller" for logs.
+func (*ControllerRunner) Name() string { return serviceNameController }
+
+// Start performs no setup for the controller service.
+//
+// Because ControllerRunner implements BlockingService, runService calls
+// Run instead of Start.
+//
+// Example:
+//
+//	Direct calls to Start return nil without starting loops.
+func (*ControllerRunner) Start(context.Context, *App) error { return nil }
+
+// ValidateReload accepts configuration reloads for the controller.
+//
+// Controller module validation occurs inside reloadDocument before
+// services apply updates.
+//
+// Example:
+//
+//	Calling ValidateReload returns nil during SIGHUP reload.
+func (*ControllerRunner) ValidateReload(context.Context, *App, ReloadUpdate) error {
+	return nil
+}
+
+// ApplyReload performs no runtime action for the controller service.
+//
+// Controller.Reconfigure already applied module settings before service
+// ApplyReload hooks run.
+//
+// Example:
+//
+//	During SIGHUP reload, ApplyReload returns immediately.
+func (*ControllerRunner) ApplyReload(context.Context, *App, ReloadUpdate) {}
+
+// Stop performs no teardown for the controller service.
+//
+// Run exits only after the controller loop finishes shutting down.
+//
+// Example:
+//
+//	Direct calls to Stop return immediately without side effects.
+func (*ControllerRunner) Stop(context.Context, *App) {}
+
+// Run registers reload handling, notifies systemd, and runs the loop.
+//
+// Run wires SIGHUP to validateServiceReloads and ApplyReload across all
+// services, sends READY=1 for the wan role, and blocks in ctrl.Run.
+//
+// Example:
+//
+//	When ctx is canceled, Run exits and returns nil after cleanup.
+func (*ControllerRunner) Run(ctx context.Context, app *App) error {
+	app.ctrl.SetReloadHandler(
+		app.signals,
+		func(reloadCtx context.Context) error {
+			return app.reload(
+				reloadCtx,
+				func(checkCtx context.Context, update ReloadUpdate) error {
+					return validateServiceReloads(checkCtx, app, update)
+				},
+				func(
+					applied *config.Config,
+					settings controller.ModuleConfigSet,
+					rejected []networkjson.Rejection,
+				) {
+					update := ReloadUpdate{
+						Applied:  applied,
+						Settings: settings,
+						Rejected: rejected,
+					}
+
+					for _, svc := range app.services {
+						svc.ApplyReload(ctx, app, update)
+					}
 				},
 			)
-
-			if err := notifyDaemonReady(
-				ctx,
-				app.role,
-				app.logger,
-				app.cancelService,
-				app.apiDone,
-			); err != nil {
-				app.apiDrained = true
-
-				return err
-			}
-
-			return app.ctrl.Run(ctx)
 		},
-		stop: nil,
+	)
+
+	if err := notifyDaemonReady(ctx, app.role, app.logger); err != nil {
+		return err
 	}
+
+	if err := app.ctrl.Run(ctx); err != nil {
+		app.logger.ErrorContext(ctx, "daemon: controller run failed", "err", err)
+
+		return fmt.Errorf("run controller: %w", err)
+	}
+
+	return nil
 }
 
 // runService starts background services in order,
@@ -399,7 +763,7 @@ func ControllerService() ServiceSpec {
 //
 // Calls:
 //   - Service.Start (manifest.go)
-//   - Service.Run (manifest.go)
+//   - BlockingService.Run (manifest.go)
 //   - stopServices (service.go)
 //
 // What it does:
@@ -409,11 +773,8 @@ func ControllerService() ServiceSpec {
 //     failure, stops started ones in reverse.
 //  3. Runs the single blocking service.
 //  4. Stops background services in reverse order
-//     and logs the shutdown reason.
-func runService(
-	ctx context.Context,
-	app *App,
-) error {
+//     and surfaces any reported exit error.
+func runService(ctx context.Context, app *App) error {
 	if len(app.services) == 0 {
 		app.logger.ErrorContext(
 			ctx,
@@ -430,17 +791,20 @@ func runService(
 	app.cancelService = cancelService
 
 	names := make([]string, 0, len(app.services))
-	var blocking Service
+	var (
+		blocking     BlockingService
+		blockingName string
+	)
 
 	for _, svc := range app.services {
 		names = append(names, svc.Name())
-		if svc.Blocks() {
+		if runner, ok := svc.(BlockingService); ok {
 			if blocking != nil {
 				app.logger.ErrorContext(
 					ctx,
 					"daemon: manifest declares multiple blocking services",
 					"first",
-					blocking.Name(),
+					blockingName,
 					"second",
 					svc.Name(),
 					"err",
@@ -450,12 +814,13 @@ func runService(
 				return fmt.Errorf(
 					"%w: %s and %s",
 					errMultipleBlockingServices,
-					blocking.Name(),
+					blockingName,
 					svc.Name(),
 				)
 			}
 
-			blocking = svc
+			blocking = runner
+			blockingName = svc.Name()
 		}
 	}
 
@@ -463,7 +828,7 @@ func runService(
 
 	started := make([]Service, 0, len(app.services))
 	for _, svc := range app.services {
-		if svc.Blocks() {
+		if _, isBlocking := svc.(BlockingService); isBlocking {
 			continue
 		}
 
@@ -491,8 +856,12 @@ func runService(
 		return fmt.Errorf("daemon controller: %w", runErr)
 	}
 
-	if app.apiErr != nil {
-		return fmt.Errorf("daemon api: %w", app.apiErr)
+	for _, svc := range started {
+		if reporter, ok := svc.(ServiceErrorReporter); ok {
+			if err := reporter.Err(); err != nil {
+				return fmt.Errorf("daemon %s: %w", svc.Name(), err)
+			}
+		}
 	}
 
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
@@ -500,6 +869,27 @@ func runService(
 	}
 
 	logShutdownReason(ctx, app.logger)
+
+	return nil
+}
+
+// validateServiceReloads runs ValidateReload for
+// every service before any reload change applies.
+func validateServiceReloads(ctx context.Context, app *App, update ReloadUpdate) error {
+	for _, svc := range app.services {
+		if err := svc.ValidateReload(ctx, app, update); err != nil {
+			app.logger.ErrorContext(
+				ctx,
+				"daemon: service reload rejected",
+				"service",
+				svc.Name(),
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("validate service %s reload: %w", svc.Name(), err)
+		}
+	}
 
 	return nil
 }
@@ -513,30 +903,14 @@ func stopServices(ctx context.Context, app *App, started []Service) {
 }
 
 // notifyDaemonReady sends READY=1 to systemd for
-// the wan role and cancels service ctx on error.
-func notifyDaemonReady(
-	ctx context.Context,
-	role string,
-	logger *slog.Logger,
-	cancelService context.CancelCauseFunc,
-	apiDone <-chan error,
-) error {
+// the wan role.
+func notifyDaemonReady(ctx context.Context, role string, logger *slog.Logger) error {
 	if role != daemonWANRole {
 		return nil
 	}
 
 	if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
-		cancelService(err)
-		if apiDone != nil {
-			if apiErr := <-apiDone; apiErr != nil {
-				logger.WarnContext(
-					ctx,
-					"daemon: API server exited after notify error",
-					"err",
-					apiErr,
-				)
-			}
-		}
+		logger.ErrorContext(ctx, "daemon: notify systemd readiness failed", "err", err)
 
 		return fmt.Errorf("notify systemd readiness: %w", err)
 	}
@@ -575,21 +949,18 @@ func startAPIServer(
 	return apiDone
 }
 
-// atomicBGPPeerReader reads BGP peer states for
-// RESTCONF once the speaker starts.
-func atomicBGPPeerReader(
-	logger *slog.Logger,
-	speakerPtr *atomic.Pointer[ibgp.Speaker],
-) restconf.BGPPeerReader {
+// appBGPPeerReader reads BGP peer states for
+// RESTCONF once the BGP service starts.
+func appBGPPeerReader(app *App) restconf.BGPPeerReader {
 	return func(ctx context.Context) ([]wanstate.BGPPeer, error) {
-		speaker := speakerPtr.Load()
+		speaker := app.bgpSpeaker()
 		if speaker == nil {
 			return nil, nil
 		}
 
 		states, err := speaker.Peers(ctx)
 		if err != nil {
-			logger.WarnContext(ctx, "daemon: read internal BGP peers failed", "err", err)
+			app.logger.WarnContext(ctx, "daemon: read internal BGP peers failed", "err", err)
 
 			return nil, fmt.Errorf("read internal BGP peers: %w", err)
 		}

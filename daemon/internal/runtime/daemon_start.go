@@ -13,11 +13,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync/atomic"
 	"syscall"
 
-	"goodkind.io/mwan/daemon/internal/api"
-	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -174,20 +171,9 @@ func runDaemon(
 		reload:        nil,
 		services:      flags.Manifest.Services,
 		cancelService: nil,
-		watcher:       nil,
-		publisher:     nil,
-		metricsRunner: nil,
-		bgpSpeaker:    atomic.Pointer[ibgp.Speaker]{},
-		stopBGP:       nil,
-		apiServer:     atomic.Pointer[api.Server]{},
-		apiDone:       nil,
-		apiErr:        nil,
-		apiDrained:    false,
 	}
 	state.settings.OnForwardingStatus = func(status forwarding.FamilyStatus) {
-		if server := app.apiServer.Load(); server != nil {
-			server.UpdateForwardingStatus(ctx, status)
-		}
+		app.updateForwardingStatus(ctx, status)
 	}
 
 	ctrl, daemonConfig, rejections, err := prepareController(

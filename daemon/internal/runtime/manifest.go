@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"sync/atomic"
 
-	"goodkind.io/mwan/daemon/internal/api"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/watch"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -32,146 +29,60 @@ var (
 // picking "kernel" or "ovs" from network.json.
 type DataplaneFactory func(store *networkload.Store) dataplane.Dataplane
 
-// Service defines lifecycle hooks for one
-// top-level daemon subsystem.
+// ReloadUpdate carries the newly applied daemon configuration, module
+// settings, and document rejections distributed to services on SIGHUP.
+type ReloadUpdate struct {
+	Applied  *config.Config
+	Settings controller.ModuleConfigSet
+	Rejected []networkjson.Rejection
+}
+
+// Service defines the uniform Start, ValidateReload, ApplyReload, and Stop
+// lifecycle implemented by every top-level daemon subsystem.
 //
-// Orchestrated by runService (service.go) on
-// shared App state.
+// Orchestrated by runService (service.go) on shared App state. During SIGHUP
+// reload, ValidateReload runs for every service before any ApplyReload or
+// controller reconfiguration so a rejected change keeps the previous network
+// document active. Each concrete service owns its own runtime handles and
+// state instead of storing them on App.
 type Service interface {
 	Name() string
 	Start(ctx context.Context, app *App) error
-	Reload(
-		ctx context.Context,
-		app *App,
-		applied *config.Config,
-		settings controller.ModuleConfigSet,
-		rejected []networkjson.Rejection,
-	)
-	Blocks() bool
-	Run(ctx context.Context, app *App) error
+	ValidateReload(ctx context.Context, app *App, update ReloadUpdate) error
+	ApplyReload(ctx context.Context, app *App, update ReloadUpdate)
 	Stop(ctx context.Context, app *App)
 }
 
-// ServiceSpec implements Service with callbacks
-// for one top-level daemon subsystem.
-//
-// Returned by WatchService, RestconfService,
-// BGPService, CardMetricsService, APIService,
-// and ControllerService in service.go.
-type ServiceSpec struct {
-	name   string
-	start  func(ctx context.Context, app *App) error
-	reload func(
-		ctx context.Context,
-		app *App,
-		applied *config.Config,
-		settings controller.ModuleConfigSet,
-		rejected []networkjson.Rejection,
-	)
-	run  func(ctx context.Context, app *App) error
-	stop func(ctx context.Context, app *App)
+// BlockingService is an optional Service extension implemented by the single
+// top-level service that runs the main blocking daemon loop after background
+// services start.
+type BlockingService interface {
+	Run(ctx context.Context, app *App) error
 }
 
-// Name returns the subsystem name used in logs.
-//
-// Called by runService (service.go).
-//
-// Example:
-//
-//	WatchService returns "watch" for startup logs.
-func (spec ServiceSpec) Name() string { return spec.name }
-
-// Start launches the subsystem against app when
-// a start callback is set.
-//
-// Called by runService (service.go).
-//
-// Example:
-//
-//	APIService creates the gRPC server and starts
-//	its listener goroutine.
-func (spec ServiceSpec) Start(ctx context.Context, app *App) error {
-	if spec.start == nil {
-		return nil
-	}
-
-	return spec.start(ctx, app)
+// ServiceErrorReporter is an optional Service extension implemented by a
+// background service that surfaces an asynchronous exit error after Stop.
+type ServiceErrorReporter interface {
+	Err() error
 }
 
-// Reload applies reloaded config to the subsystem
-// when a reload callback is set.
-//
-// Called by ControllerService on SIGHUP
-// (service.go).
-//
-// Example:
-//
-//	On SIGHUP, WatchService swaps the watched
-//	connections without restarting mwan-daemon.
-func (spec ServiceSpec) Reload(
-	ctx context.Context,
-	app *App,
-	applied *config.Config,
-	settings controller.ModuleConfigSet,
-	rejected []networkjson.Rejection,
-) {
-	if spec.reload == nil {
-		return
-	}
-
-	spec.reload(ctx, app, applied, settings, rejected)
+type bgpSpeakerProvider interface {
+	Speaker() *ibgp.Speaker
 }
 
-// Blocks reports whether this service runs the
-// main blocking daemon loop.
-//
-// Called by runService (service.go).
-//
-// Example:
-//
-//	ControllerService returns true so background
-//	services start before the controller loop.
-func (spec ServiceSpec) Blocks() bool { return spec.run != nil }
-
-// Run executes the blocking subsystem loop when
-// a run callback is set.
-//
-// Called by runService (service.go).
-//
-// Example:
-//
-//	ControllerService signals systemd readiness
-//	and runs Controller.Run until SIGTERM.
-func (spec ServiceSpec) Run(ctx context.Context, app *App) error {
-	if spec.run == nil {
-		return nil
-	}
-
-	return spec.run(ctx, app)
+type cardMetricsProvider interface {
+	CardMetricsConfigured() bool
 }
 
-// Stop shuts down the subsystem against app when
-// a stop callback is set.
-//
-// Called by stopServices (service.go).
-//
-// Example:
-//
-//	BGPService withdraws default routes when
-//	graceful restart is off, then stops GoBGP.
-func (spec ServiceSpec) Stop(ctx context.Context, app *App) {
-	if spec.stop == nil {
-		return
-	}
-
-	spec.stop(ctx, app)
+type forwardingStatusSink interface {
+	UpdateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus)
 }
 
-// App stores shared runtime state for top-level
-// services during startup, reload, and shutdown.
+// App stores shared daemon configuration and coordination hooks passed to
+// top-level services during startup, reload, and shutdown.
 //
-// Created by runDaemon (daemon_start.go) and
-// passed to runService (service.go).
+// Created by runDaemon (daemon_start.go) and passed to runService
+// (service.go). Individual services own their own runtime instances.
 type App struct {
 	cfg           *config.Config
 	store         *networkload.Store
@@ -183,19 +94,39 @@ type App struct {
 	daemonConfig  controller.Config
 	rejections    []networkjson.Rejection
 	signals       <-chan os.Signal
-	reload        func(context.Context, publishReload) error
+	reload        func(context.Context, checkReload, publishReload) error
 	services      []Service
 	cancelService context.CancelCauseFunc
+}
 
-	watcher       *watch.Service
-	publisher     *restconf.Service
-	metricsRunner *cardMetricsRunner
-	bgpSpeaker    atomic.Pointer[ibgp.Speaker]
-	stopBGP       func()
-	apiServer     atomic.Pointer[api.Server]
-	apiDone       <-chan error
-	apiErr        error
-	apiDrained    bool
+func (app *App) bgpSpeaker() *ibgp.Speaker {
+	for _, svc := range app.services {
+		if provider, ok := svc.(bgpSpeakerProvider); ok {
+			if speaker := provider.Speaker(); speaker != nil {
+				return speaker
+			}
+		}
+	}
+
+	return nil
+}
+
+func (app *App) cardMetricsConfiguredFunc() func() bool {
+	for _, svc := range app.services {
+		if provider, ok := svc.(cardMetricsProvider); ok {
+			return provider.CardMetricsConfigured
+		}
+	}
+
+	return nil
+}
+
+func (app *App) updateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus) {
+	for _, svc := range app.services {
+		if sink, ok := svc.(forwardingStatusSink); ok {
+			sink.UpdateForwardingStatus(ctx, status)
+		}
+	}
 }
 
 // Manifest declares the dataplane factories and
@@ -204,8 +135,9 @@ type App struct {
 // Example:
 //
 //	A manifest maps "kernel" and "ovs" factories
-//	and lists watch, restconf, bgp, card-metrics,
-//	api, and controller in startup order.
+//	and lists watch, restconf, bgp,
+//	card-metrics, api, and controller in startup
+//	order.
 type Manifest struct {
 	Dataplanes map[string]DataplaneFactory
 	Services   []Service
