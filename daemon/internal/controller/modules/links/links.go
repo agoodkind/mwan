@@ -398,15 +398,16 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 //	Env.StartModuleMonitors (monitors.go)
 //
 // Calls:
-//   - OwnedLinkUp.Notify (in controller)
-//   - verifyAfterLinkReturn (links.go)
+//   - notifyOnLinkReturn (links.go)
+//   - OnLinkReady.Notify (in controller)
 //   - Env.RequestReconcile (loop.go)
 //
 // What it does:
 //  1. Ignores events on unwatched interfaces or
 //     after ctx cancellation.
-//  2. On link up, down, or resync, wakes DHCPv6,
-//     checks DHCPv4 return, and asks to reconcile.
+//  2. On link up, down, or resync, notifies
+//     OnLinkReady when a down link returns and
+//     asks to reconcile.
 //  3. Requests reconcile on main or local table
 //     route changes.
 func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event netif.Event) {
@@ -419,11 +420,7 @@ func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event
 
 	switch event.Kind {
 	case netif.EvLinkUp, netif.EvLinkDown, netif.EvResync:
-		if event.Kind == netif.EvLinkUp && module.Env.OwnedLinkUp != nil {
-			module.Env.OwnedLinkUp.Notify(event.Iface)
-		}
-
-		module.verifyAfterLinkReturn(event)
+		module.notifyOnLinkReturn(event)
 		module.Env.RequestReconcile("link event on " + event.Iface)
 	case netif.EvRouteAdded, netif.EvRouteDeleted:
 		// Other modules rewrite policy-table routes on every pass.
@@ -439,8 +436,9 @@ func (module *Module) onObservedEvent(ctx context.Context, _ *slog.Logger, event
 	}
 }
 
-// verifyAfterLinkReturn requests DHCPv4 on down/up; other updates report up.
-func (module *Module) verifyAfterLinkReturn(event netif.Event) {
+// notifyOnLinkReturn tracks down/up state and notifies OnLinkReady once when a
+// down interface returns to operational up.
+func (module *Module) notifyOnLinkReturn(event netif.Event) {
 	module.Lock()
 	wasDown := module.linkDown[event.Iface]
 	down := event.Kind == netif.EvLinkDown ||
@@ -455,8 +453,8 @@ func (module *Module) verifyAfterLinkReturn(event netif.Event) {
 	}
 
 	module.Unlock()
-	if returned && module.Env.VerifyDHCPv4 != nil {
-		module.Env.VerifyDHCPv4.Notify(event.Iface)
+	if returned && module.Env.OnLinkReady != nil {
+		module.Env.OnLinkReady.Notify(event.Iface)
 	}
 }
 
@@ -473,8 +471,8 @@ func (module *Module) verifyBridgeLease(event netif.Event) {
 	)
 	module.Unlock()
 
-	if ownedBridge && module.Env.VerifyDHCPv4 != nil {
-		module.Env.VerifyDHCPv4.Notify(event.Iface)
+	if ownedBridge && module.Env.OnLinkReady != nil {
+		module.Env.OnLinkReady.Notify(event.Iface)
 	}
 }
 

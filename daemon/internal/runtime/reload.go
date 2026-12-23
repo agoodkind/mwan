@@ -231,14 +231,15 @@ func buildControllerConfig(
 	}
 
 	return controller.Config{
-		Role:               role,
-		Connections:        cfg.Daemon.Connections,
-		ReconcileInterval:  interval,
-		Dataplane:          nil,
-		Notifier:           nil,
-		ModuleConfigs:      moduleConfigs,
-		LiveState:          nil,
-		OnForwardingStatus: nil,
+		Role:                 role,
+		Connections:          cfg.Daemon.Connections,
+		ReconcileInterval:    interval,
+		Dataplane:            nil,
+		Notifier:             nil,
+		ModuleConfigs:        moduleConfigs,
+		LiveState:            nil,
+		OnForwardingStatus:   nil,
+		HealthStartupPending: nil,
 	}, nil
 }
 

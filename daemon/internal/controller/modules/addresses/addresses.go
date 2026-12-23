@@ -285,7 +285,7 @@ func validateStateFileOmission(settings Config) error {
 //   - leaseStore.PruneUnconfigured (in netif)
 //   - validateOwnedLinks (reload.go)
 //   - netif.NewDHCPv6PDStore (in netif)
-//   - OwnedLinkUp.Set and VerifyDHCPv4.Set
+//   - OnLinkReady.Set and LiveState.AddHealthTransitionListener
 //
 // What it does:
 //  1. Prunes saved recovery leases for removed
@@ -293,8 +293,9 @@ func validateStateFileOmission(settings Config) error {
 //  2. Returns ErrModuleDisabled when the static
 //     ownership reconciler is nil.
 //  3. Registers OwnedAddresses, Delegations,
-//     NPTAddresses, TunnelEndpointRoutes, and
-//     link-up callbacks on env.
+//     NPTAddresses, TunnelEndpointRoutes, the
+//     symmetric link-ready handler, and the
+//     health-transition listener.
 //
 // Example:
 //
@@ -329,12 +330,18 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	env.Delegations = netif.NewDHCPv6PDStore()
 	env.NPTAddresses = module
 	env.TunnelEndpointRoutes = module
-	if env.OwnedLinkUp != nil {
-		env.OwnedLinkUp.Set(module.wakeDHCPv6)
+	if env.OnLinkReady != nil {
+		env.OnLinkReady.Set(module.onLinkReady)
 	}
 
-	if env.VerifyDHCPv4 != nil {
-		env.VerifyDHCPv4.Set(module.verifyDHCPv4)
+	if env.LiveState != nil {
+		// Re-verify the DHCPv4 lease when IPv4 health probes mark a WAN
+		// unhealthy. An upstream network change behind a bridge can leave the
+		// local interface up while making the current IPv4 lease unusable, so
+		// DHCPv4 needs an active lease check. IPv6 does not need this hook
+		// because upstream routers advertise prefix changes through Router
+		// Advertisements and link-up events wake DHCPv6.
+		env.LiveState.AddHealthTransitionListener(module.onHealthTransition)
 	}
 
 	return nil
@@ -607,6 +614,17 @@ func (module *Module) prepareLocalIPv6(
 	}
 
 	return nil
+}
+
+func (module *Module) onLinkReady(iface string) {
+	module.verifyDHCPv4(iface)
+	module.wakeDHCPv6(iface)
+}
+
+func (module *Module) onHealthTransition(event wanstate.HealthTransition) {
+	if event.Family == "ipv4" && event.Current == wanstate.HealthUnhealthy {
+		module.verifyDHCPv4(event.Iface)
+	}
 }
 
 func (module *Module) verifyDHCPv4(iface string) {

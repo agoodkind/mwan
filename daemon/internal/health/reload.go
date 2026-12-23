@@ -21,6 +21,36 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 )
 
+// ValidateReload checks whether settings can replace the active health probe
+// policy during a SIGHUP reload without mutating active state.
+//
+// It checks the settings type, state_file immutability, observations
+// immutability, and probe policy validation against the current configuration.
+//
+// Example:
+//
+//	Input:  Config with a changed StateFile path
+//	Output: error wrapping controller.ErrReloadSettings
+func (m *Module) ValidateReload(ctx context.Context, settings controller.ModuleConfig) error {
+	log := m.Log
+	if log == nil {
+		log = slog.Default()
+	}
+
+	next, ok := settings.(Config)
+	if !ok {
+		log.WarnContext(ctx, "health: invalid reload settings", "err", controller.ErrReloadSettings)
+
+		return fmt.Errorf("%w: health received %T", controller.ErrReloadSettings, settings)
+	}
+
+	applyDefaults(&next)
+
+	current := m.configSnapshot()
+
+	return validateReloadSettings(ctx, log, current, next)
+}
+
 // Reconfigure replaces the health probe policy during a runtime SIGHUP reload.
 //
 // Unchanged WANs preserve their current verdict and hysteresis counters. Added
@@ -237,7 +267,12 @@ func (m *Module) resolveRemovedWANAlerts(
 	previous []WAN,
 	active map[string]bool,
 ) {
-	if m.Env == nil || m.Env.Alerts == nil {
+	alerts := m.deps.Alerts
+	if alerts == nil && m.Env != nil {
+		alerts = m.Env.Alerts
+	}
+
+	if alerts == nil {
 		return
 	}
 
@@ -247,8 +282,8 @@ func (m *Module) resolveRemovedWANAlerts(
 			continue
 		}
 
-		if m.Env.Alerts.Active(alertKindWANUnhealthy, key) {
-			m.Env.Alerts.Resolve(
+		if alerts.Active(alertKindWANUnhealthy, key) {
+			alerts.Resolve(
 				ctx,
 				alertKindWANUnhealthy,
 				key,

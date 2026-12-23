@@ -1,8 +1,8 @@
 package controller
 
 // Controller startup loads the role's modules for link and lease events and
-// forwarding status evaluation. During reconciliation on an OVS gateway, the
-// controller runs the health module before the OVS module.
+// forwarding status evaluation. Health probing runs in its own runtime service
+// and publishes verdicts to LiveState.
 
 import (
 	"context"
@@ -75,6 +75,10 @@ type Config struct {
 	// OnForwardingStatus is called synchronously outside the controller lock
 	// whenever reconciliation stores a new per-family forwarding status.
 	OnForwardingStatus func(forwarding.FamilyStatus)
+
+	// HealthStartupPending reports whether the standalone health service is
+	// still completing its initial startup probe cycle.
+	HealthStartupPending func() bool
 }
 
 const defaultReconcileInterval = 60 * time.Second
@@ -341,6 +345,12 @@ func (c *Controller) Run(ctx context.Context) error {
 		notifier = notify.NullNotifier{}
 	}
 
+	// Populate daemon-supplied runtime inputs before any module runs Init.
+	// Shared state (OwnedLinks, OwnedAddresses, Delegations) and module-owned
+	// hooks (PrepareOwnedLink, PrepareLocalIPv6, NPTAddresses,
+	// TunnelEndpointRoutes) start nil and are set by their owning modules
+	// during Init. OnLinkReady is allocated up front so links can start
+	// monitors before addresses registers its symmetric IPv4 and IPv6 handler.
 	c.env = &Env{
 		monitorDispatch:      make(chan func()),
 		Connections:          c.cfg.Connections,
@@ -350,16 +360,15 @@ func (c *Controller) Run(ctx context.Context) error {
 		Alerts:               notifier,
 		RequestReconcile:     c.requestReconcile,
 		LiveState:            c.cfg.LiveState,
+		ReconcileInterval:    c.cfg.ReconcileInterval,
 		OwnedLinks:           nil,
 		OwnedAddresses:       nil,
-		NPTAddresses:         nil,
 		Delegations:          nil,
-		TunnelEndpointRoutes: nil,
-		PrepareLocalIPv6:     nil,
 		PrepareOwnedLink:     nil,
-		OwnedLinkUp:          &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
-		VerifyDHCPv4:         &OwnedLinkUpHandler{mu: sync.RWMutex{}, handle: nil},
-		ReconcileInterval:    c.cfg.ReconcileInterval,
+		PrepareLocalIPv6:     nil,
+		OnLinkReady:          &LinkReadyHandler{mu: sync.RWMutex{}, handle: nil},
+		NPTAddresses:         nil,
+		TunnelEndpointRoutes: nil,
 	}
 	c.publishStartingPaths()
 
@@ -398,6 +407,21 @@ func (c *Controller) ModuleRunning(name string) bool {
 			return module.Name() == name
 		},
 	)
+}
+
+// RequestReconcile asks the controller loop to run a reconciliation pass
+// promptly rather than waiting for the periodic interval.
+//
+// Callers outside the controller loop (such as the standalone health service)
+// invoke RequestReconcile after committing new verdicts to LiveState. The call
+// is non-blocking and coalesces concurrent requests.
+//
+// Example:
+//
+//	Input:  health service transitions wan-a from healthy to unhealthy
+//	Output: controller loop wakes and reconciles routing without delay
+func (c *Controller) RequestReconcile(reason string) {
+	c.requestReconcile(reason)
 }
 
 func (c *Controller) configureModules(

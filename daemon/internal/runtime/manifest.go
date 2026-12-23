@@ -78,6 +78,10 @@ type forwardingStatusSink interface {
 	UpdateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus)
 }
 
+type startupPendingReporter interface {
+	StartupProbePending() bool
+}
+
 // App stores shared daemon configuration and coordination hooks passed to
 // top-level services during startup, reload, and shutdown.
 //
@@ -129,13 +133,23 @@ func (app *App) updateForwardingStatus(ctx context.Context, status forwarding.Fa
 	}
 }
 
+func (app *App) healthStartupPending() bool {
+	for _, svc := range app.services {
+		if reporter, ok := svc.(startupPendingReporter); ok && reporter.StartupProbePending() {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Manifest declares the dataplane factories and
 // ordered top-level services from package main.
 //
 // Example:
 //
 //	A manifest maps "kernel" and "ovs" factories
-//	and lists watch, restconf, bgp,
+//	and lists watch, health, restconf, bgp,
 //	card-metrics, api, and controller in startup
 //	order.
 type Manifest struct {

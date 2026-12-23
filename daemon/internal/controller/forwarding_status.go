@@ -30,6 +30,10 @@ func (c *Controller) ovsInitialApplyPending() bool {
 }
 
 func (c *Controller) healthStartupProbePending() bool {
+	if c.cfg.HealthStartupPending != nil && c.cfg.HealthStartupPending() {
+		return true
+	}
+
 	return slices.ContainsFunc(
 		c.modules,
 		func(mod Module) bool {

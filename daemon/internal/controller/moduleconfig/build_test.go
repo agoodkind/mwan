@@ -11,11 +11,11 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
-	health "goodkind.io/mwan/daemon/internal/controller/modules/health"
 	npt "goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	steering "goodkind.io/mwan/daemon/internal/controller/modules/steering"
 	wanroutes "goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
+	health "goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 

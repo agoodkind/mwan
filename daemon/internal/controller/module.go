@@ -69,58 +69,90 @@ type ModuleConfigSet map[string]ModuleConfig
 // constructors run.
 type Constructor func(cfg ModuleConfig) (Module, error)
 
-// Env is everything the daemon hands a module at Init time. Modules MUST
-// hold a reference to the bits they need; the daemon will not pass Env
-// again on subsequent dispatch calls.
+// Env supplies runtime inputs, shared reconciliation state, and cross-module
+// hooks to each controller module at Init time. Modules store references to
+// the fields they need because the daemon does not pass Env again on later
+// dispatch calls.
 //
-// Modules must check optional role capabilities before using them.
+// Fields fall into three groups:
+//  1. Daemon-supplied runtime inputs initialized before any module runs Init.
+//  2. Shared reconciliation state populated by owning modules during Init.
+//  3. Cross-module hooks connecting modules in role dependency order.
+//
+// Modules must check optional role capabilities for nil before using them.
 type Env struct {
 	monitorDispatch chan func()
 
-	// Connections are the configured interface identities available to modules.
+	// Daemon-supplied runtime inputs, initialized by Controller.Run before Init.
+
+	// Connections lists the configured interface identities at startup.
+	// Modules call ConfiguredConnections so SIGHUP reloads take effect.
 	Connections         []interfaceintent.Connection
 	reloadedConnections atomic.Pointer[[]interfaceintent.Connection]
-	// Sysctl exposes /proc/sys read+write. Writes require systemd
-	// ReadWritePaths or relaxed ProtectKernelTunables; the daemon
-	// surfaces EACCES with a helpful message.
+	// Sysctl reads and writes /proc/sys entries. Writes require systemd
+	// ReadWritePaths or relaxed ProtectKernelTunables; the daemon surfaces
+	// EACCES with a clear message.
 	Sysctl netif.SysctlRunner
 	// Log is pre-bound with module=<Name>; modules chain .With(...) for
 	// per-operation context.
 	Log *slog.Logger
-	// Alerts is the role-shared notifier. EvaluateAlerts callers invoke
-	// Notify, Resolve, and Active directly on it.
+	// Alerts is the role-shared notifier. Modules call Notify, Resolve, and
+	// Active directly on it.
 	Alerts notify.Notifier
-	// RequestReconcile asks the daemon to run a reconcile pass promptly
-	// instead of waiting for the periodic tick. A module calls it after a
-	// state change that a downstream module must act on now, for example a
-	// health transition that should drive an immediate wan.routes failover.
-	// The call is non-blocking and coalescing. It is nil in unit tests that
-	// construct an Env without a daemon; callers must nil-check.
+	// RequestReconcile asks Controller.Run to run a reconcile pass promptly
+	// instead of waiting for the periodic tick. The call is non-blocking and
+	// coalesces concurrent requests. It is nil in unit tests that construct an
+	// Env without a running controller; callers must nil-check.
 	RequestReconcile func(reason string)
-	// LiveState is the snapshot store the management surface serves from.
-	// Modules write what they just reconciled; the operational-datastore
-	// provider reads it at request time. It is nil when the host does not
-	// publish a management surface; writers must nil-check, and a nil
-	// store costs the reconcile path nothing.
+	// LiveState is the concurrent snapshot store that the management surface
+	// and cross-service listeners read. The standalone health service writes
+	// verdicts and publishes generic per-family health transitions here;
+	// addresses subscribes and filters for IPv4 unhealthy transitions to
+	// re-verify DHCPv4 leases. Writers must nil-check when no management
+	// surface is active.
 	LiveState *wanstate.Store
-	// OwnedLinks contains the latest complete link reconcile result for this pass.
-	OwnedLinks *OwnedLinkResults
-	// OwnedAddresses contains address installation results from the current pass.
-	OwnedAddresses       *OwnedAddressResults
-	NPTAddresses         NPTAddressAuthority
-	TunnelEndpointRoutes TunnelEndpointRoutes
-	// Delegations publishes MWAN-owned DHCPv6 addresses and prefixes.
-	Delegations *netif.DHCPv6PDStore
-	// PrepareLocalIPv6 protects new local DHCPv6 addresses from forwarding translation before installation.
-	PrepareLocalIPv6 func(context.Context, *slog.Logger, string, []netip.Addr) error
-	// PrepareOwnedLink applies per-link kernel policy to a down owned link before the links module sets it up.
-	PrepareOwnedLink netif.OwnedLinkPreparer
-	// OwnedLinkUp lets the addresses module handle EvLinkUp events from link monitors.
-	OwnedLinkUp *OwnedLinkUpHandler
-	// VerifyDHCPv4 asks the named interface's DHCPv4 client to verify its lease.
-	VerifyDHCPv4 *OwnedLinkUpHandler
-	// ReconcileInterval is the daemon's periodic reconciliation interval.
+	// ReconcileInterval is the periodic reconciliation interval of the daemon.
 	ReconcileInterval time.Duration
+
+	// Shared reconciliation state, populated by owning modules during Init.
+
+	// OwnedLinks stores the latest complete link reconcile result for this
+	// pass. Set by links during Init and read by downstream modules.
+	OwnedLinks *OwnedLinkResults
+	// OwnedAddresses stores address installation results from the current
+	// pass. Set by addresses during Init and read by routing and translation
+	// modules.
+	OwnedAddresses *OwnedAddressResults
+	// Delegations publishes MWAN-owned DHCPv6 addresses and delegated prefixes.
+	// Set by addresses during Init and read by downstream IPv6 consumers.
+	Delegations *netif.DHCPv6PDStore
+
+	// Cross-module hooks connecting modules in role dependency order.
+
+	// PrepareOwnedLink applies per-link kernel policy (such as accept_ra
+	// sysctls) to a down owned link before links sets it up. Set by
+	// autoconfiguration during Init and called by links during Reconcile.
+	PrepareOwnedLink netif.OwnedLinkPreparer
+	// PrepareLocalIPv6 exempts local DHCPv6 addresses from kernel NPTv6 eBPF
+	// translation before addresses installs them on the interface. Set by npt
+	// during Init and called by addresses before installing IPv6 addresses.
+	// IPv4 has no matching hook because kernel NPTv6 eBPF translation applies
+	// only to IPv6 prefixes.
+	PrepareLocalIPv6 func(context.Context, *slog.Logger, string, []netip.Addr) error
+	// OnLinkReady notifies addresses when an owned link returns to up or a
+	// bridge uplink returns. Allocated by Controller.Run, set by addresses
+	// during Init, and called by links from its monitor callbacks. One handler
+	// wakes both IPv4 DHCPv4 lease verification and IPv6 DHCPv6 renewal
+	// symmetrically.
+	OnLinkReady *LinkReadyHandler
+	// NPTAddresses coordinates separately scoped NPTv6 provider edge
+	// addresses. Set by addresses during Init and called by npt during
+	// Reconcile to ensure and release translation addresses.
+	NPTAddresses NPTAddressAuthority
+	// TunnelEndpointRoutes manages journaled tunnel endpoint routes so only
+	// MWAN-owned routes are deleted on cleanup. Set by addresses during Init
+	// and called by tunnel modules during Reconcile.
+	TunnelEndpointRoutes TunnelEndpointRoutes
 }
 
 // ConfiguredConnections supplies the current WAN connection slice to modules
@@ -142,38 +174,40 @@ func (env *Env) ConfiguredConnections() []interfaceintent.Connection {
 	return env.Connections
 }
 
-// OwnedLinkUpHandler stores one link-up handler. The links module starts its
-// monitors in Init before a later module sets the handler in its own Init.
-type OwnedLinkUpHandler struct {
+// LinkReadyHandler stores one link-readiness callback shared between the links
+// and addresses modules. Controller.Run allocates it before Init so links can
+// start monitors in Init before addresses registers its handler in its own
+// Init.
+type LinkReadyHandler struct {
 	mu     sync.RWMutex
 	handle func(iface string)
 }
 
-// Set stores the link-up handler concurrently with Notify calls.
+// Set stores the link-readiness callback concurrently with Notify calls.
 //
-// Modules call Set during Init after the links module has started monitors,
-// replacing any previous handler under the write lock.
+// The addresses module calls Set during Init after the links module has
+// started monitors, replacing any previous callback under the write lock.
 //
 // Example:
 //
-//	Input:  addresses module registers its link-up callback during Init
-//	Output: subsequent link-up events invoke that callback for enatt0
-func (h *OwnedLinkUpHandler) Set(handle func(iface string)) {
+//	Input:  addresses registers its link-ready callback during Init
+//	Output: subsequent link-return events verify DHCPv4 and wake DHCPv6 on enatt0
+func (h *LinkReadyHandler) Set(handle func(iface string)) {
 	h.mu.Lock()
 	h.handle = handle
 	h.mu.Unlock()
 }
 
-// Notify invokes the registered link-up handler for iface.
+// Notify invokes the registered link-readiness callback for iface.
 //
 // It reads the stored callback under a read lock and skips dispatch when Set
 // has not registered a handler yet.
 //
 // Example:
 //
-//	Input:  links monitor observes carrier up on interface enatt0
-//	Output: registered addresses handler wakes DHCPv6 on enatt0
-func (h *OwnedLinkUpHandler) Notify(iface string) {
+//	Input:  links monitor observes carrier return on interface enatt0
+//	Output: registered addresses handler wakes IPv4 and IPv6 clients on enatt0
+func (h *LinkReadyHandler) Notify(iface string) {
 	h.mu.RLock()
 	handle := h.handle
 	h.mu.RUnlock()

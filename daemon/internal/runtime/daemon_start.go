@@ -32,7 +32,6 @@ import (
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/autoconfiguration"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/firewall"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/health"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/links"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/resolver"
@@ -175,6 +174,7 @@ func runDaemon(
 	state.settings.OnForwardingStatus = func(status forwarding.FamilyStatus) {
 		app.updateForwardingStatus(ctx, status)
 	}
+	state.settings.HealthStartupPending = app.healthStartupPending
 
 	ctrl, daemonConfig, rejections, err := prepareController(
 		ctx,

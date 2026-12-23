@@ -28,6 +28,7 @@ import (
 
 const (
 	serviceNameWatch       = "watch"
+	serviceNameHealth      = "health"
 	serviceNameRestconf    = "restconf"
 	serviceNameBGP         = "bgp"
 	serviceNameCardMetrics = "card-metrics"

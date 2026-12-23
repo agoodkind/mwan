@@ -63,8 +63,8 @@ func (m *Module) runStartupProbeCycle(ctx context.Context, log *slog.Logger) err
 			notify := timedOut
 			m.reconcileMu.Unlock()
 			cycleDone <- cycleErr
-			if notify && m.Env != nil && m.Env.RequestReconcile != nil {
-				m.Env.RequestReconcile("health startup probe cycle completed")
+			if notify {
+				m.notifyTransition("health startup probe cycle completed")
 			}
 		}()
 
@@ -101,8 +101,8 @@ func (m *Module) runStartupProbeCycle(ctx context.Context, log *slog.Logger) err
 		}
 
 		m.reconcileMu.Unlock()
-		if !stillRunning && m.Env != nil && m.Env.RequestReconcile != nil {
-			m.Env.RequestReconcile("health startup probe cycle completed")
+		if !stillRunning {
+			m.notifyTransition("health startup probe cycle completed")
 		}
 
 		log.InfoContext(
