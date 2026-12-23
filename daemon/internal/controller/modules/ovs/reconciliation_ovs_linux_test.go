@@ -23,8 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkload"
 )

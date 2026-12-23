@@ -23,7 +23,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/ovstest"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 )
 
 func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {

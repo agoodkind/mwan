@@ -9,7 +9,7 @@ import (
 	"strconv"
 
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 const (

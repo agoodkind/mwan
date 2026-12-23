@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 type expressionType int

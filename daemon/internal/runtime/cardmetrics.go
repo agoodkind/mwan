@@ -17,9 +17,9 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkload"
 )

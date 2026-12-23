@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestReportedForwarding(t *testing.T) {

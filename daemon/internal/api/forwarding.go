@@ -4,8 +4,8 @@ import (
 	"context"
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/ovsreport"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 

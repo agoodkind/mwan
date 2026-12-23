@@ -15,8 +15,8 @@ import (
 	"slices"
 	"time"
 
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 const (

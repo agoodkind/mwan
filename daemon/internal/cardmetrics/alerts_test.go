@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/ovsconfig"
 )
 
 func TestEvaluateAlertsFiresAndResolvesViaNotifyManager(t *testing.T) {
