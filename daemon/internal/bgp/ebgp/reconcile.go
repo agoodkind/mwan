@@ -19,7 +19,7 @@ import (
 var (
 	interfaceByName = net.InterfaceByName
 	hostAddrList    = func(family int) ([]netlink.Addr, error) {
-		return netlink.AddrList(nil, family)
+		return netif.AddrList(nil, family)
 	}
 )
 

@@ -26,7 +26,7 @@ var errInvalidGatewayAddress = errors.New("not a valid IP")
 
 // Linux can retain expired routes in dumps after rejecting them for forwarding.
 func listUsableRoutes(family int, filter *netlink.Route, mask uint64) ([]netlink.Route, error) {
-	routes, err := netlink.RouteListFiltered(family, filter, mask)
+	routes, err := RouteListFiltered(family, filter, mask)
 	if err != nil {
 		slog.Warn("netif: usable route dump failed", "family", family, "err", err)
 

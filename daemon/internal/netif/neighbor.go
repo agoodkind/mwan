@@ -91,7 +91,7 @@ func (m *Monitor) snapshotNeighbors(index int) ([]CurrentNeighbor, error) {
 	var observed []CurrentNeighbor
 
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
-		neighbors, err := netlink.NeighList(index, family)
+		neighbors, err := NeighList(index, family)
 		if err != nil {
 			m.log.Warn("monitor: neighbor snapshot failed", "family", family, "err", err)
 

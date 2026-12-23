@@ -162,7 +162,7 @@ func checkLinuxInterfaceReady(iface string, require addressRequirement) (bool, s
 		return false, "link not up"
 	}
 
-	addrs, err := netlink.AddrList(link, netlink.FAMILY_ALL)
+	addrs, err := netif.AddrList(link, netlink.FAMILY_ALL)
 	if err != nil {
 		return false, "address lookup failed"
 	}

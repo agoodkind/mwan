@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
@@ -659,7 +660,7 @@ func (translator *Translator) reconcileInterface(policy preparedPolicy) ([]Attac
 }
 
 func (translator *Translator) removeStalePolicies(desired map[int]preparedPolicy) error {
-	allLinks, err := netlink.LinkList()
+	allLinks, err := netif.LinkList()
 	if err != nil {
 		slog.Error("NPTv6 stale policy cleanup could not list interfaces", "err", err)
 

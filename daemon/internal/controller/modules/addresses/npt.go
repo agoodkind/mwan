@@ -373,7 +373,7 @@ func (module *Module) reuseNetworkdDHCPv6Address(
 	link netlink.Link,
 	prefix netip.Prefix,
 ) (bool, error) {
-	current, err := netlink.AddrList(link, netlink.FAMILY_V6)
+	current, err := netif.AddrList(link, netlink.FAMILY_V6)
 	if err != nil {
 		log.WarnContext(ctx, "read WAN addresses before checking DHCPv6 ownership", "err", err)
 

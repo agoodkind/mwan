@@ -144,7 +144,7 @@ func (r *OwnedLinkReconciler) virtualLink(
 
 	connectionID := connection.ID.String()
 	record := r.state.Virtuals[connectionID]
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		slog.Warn("virtual link listing failed", "connection_id", connectionID, "err", err)
 

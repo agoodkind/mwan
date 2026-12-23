@@ -11,6 +11,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 var (
@@ -62,7 +63,7 @@ func (translator *Translator) checkSurvivingEdgeReferences(
 		return fmt.Errorf("inspect surviving NPTv6 policy keys: %w", err)
 	}
 
-	links, err := netlink.LinkList()
+	links, err := netif.LinkList()
 	if err != nil {
 		slog.Warn("npt: list surviving interfaces failed", "err", err)
 

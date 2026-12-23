@@ -690,7 +690,7 @@ func physicalLink(connection interfaceintent.Connection) (resolvedLink, error) {
 		}, fmt.Errorf("%w: %s", errPhysicalLacksPermanentMAC, connection.ID)
 	}
 
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		slog.Warn(
 			"physical link listing failed",
@@ -964,7 +964,7 @@ func (r *OwnedLinkReconciler) detach(connID string) error {
 		return nil
 	}
 
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		slog.Warn("bridge member listing failed", "connection_id", connID, "err", err)
 
@@ -1048,7 +1048,7 @@ func (r *OwnedLinkReconciler) prune(
 			return results, fmt.Errorf("prune owned links: %w", err)
 		}
 
-		links, err := netlink.LinkList()
+		links, err := LinkList()
 		if err != nil {
 			slog.Warn("owned link prune listing failed", "err", err)
 

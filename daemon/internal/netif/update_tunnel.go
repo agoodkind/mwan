@@ -168,7 +168,7 @@ func (r *OwnedLinkReconciler) resolveTunnelUpdateError(
 func (r *OwnedLinkReconciler) tunnelEndpointHolder(
 	requested *netlink.Sittun,
 ) (string, bool, error) {
-	links, err := netlink.LinkList()
+	links, err := LinkList()
 	if err != nil {
 		slog.Warn("tunnel endpoint holder listing failed", "link", requested.Name, "err", err)
 

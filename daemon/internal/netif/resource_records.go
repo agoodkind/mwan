@@ -66,7 +66,7 @@ func (r *OwnedStaticReconciler) recordedRoute(route netlink.Route, value ownedSt
 }
 
 func (r *OwnedStaticReconciler) ensureRoute(value ownedStaticObject) error {
-	routes, err := netlink.RouteListFiltered(
+	routes, err := RouteListFiltered(
 		staticFamily(value.Family),
 		&netlink.Route{Table: unix.RT_TABLE_MAIN},
 		netlink.RT_FILTER_TABLE,
@@ -243,7 +243,7 @@ func removeStaticAddress(link netlink.Link, value ownedStaticObject) error {
 		return fmt.Errorf("parse recorded prefix: %w", err)
 	}
 
-	addresses, err := netlink.AddrList(link, staticFamily(value.Family))
+	addresses, err := AddrList(link, staticFamily(value.Family))
 	if err != nil {
 		slog.Warn(
 			"recorded address listing failed",
@@ -272,7 +272,7 @@ func removeStaticAddress(link netlink.Link, value ownedStaticObject) error {
 }
 
 func removeStaticRoute(value ownedStaticObject) error {
-	routes, err := netlink.RouteListFiltered(
+	routes, err := RouteListFiltered(
 		staticFamily(value.Family),
 		&netlink.Route{Table: unix.RT_TABLE_MAIN},
 		netlink.RT_FILTER_TABLE,
