@@ -30,6 +30,7 @@ services:
     <<: *platform
     image: mwan-release-builder:amd64
   netns: *network-tests
+  fieldtest-netns: *network-tests
   protocol-namespace: *network-tests
   systemd:
     <<: *platform
