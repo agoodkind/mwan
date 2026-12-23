@@ -4,8 +4,8 @@
 //
 // Example:
 //
-//	Running mwan-fieldtest prints the stamped
-//	release version and commit hash.
+//	Running "mwan-fieldtest list" prints registered
+//	tests and exits with status 0.
 package main
 
 import (
@@ -14,12 +14,13 @@ import (
 
 	"goodkind.io/mwan/fieldtest/internal/cli"
 	"goodkind.io/mwan/fieldtest/internal/version"
+	"goodkind.io/mwan/fieldtest/tests"
 )
 
 // main runs mwan-fieldtest and exits with its
 // status code.
 //
-// Callstack: [start] > cli > version
+// Callstack: [start] > cli > tests
 //
 // Called by:
 //
@@ -27,21 +28,24 @@ import (
 //
 // Calls:
 //   - version.Current (version.go)
+//   - tests.All (registry.go)
 //   - cli.RunProcess (cli.go)
 //   - [os.Exit]
 //
 // What it does:
 //  1. Reads build metadata for debug logging.
-//  2. Passes args and streams to cli.RunProcess.
+//  2. Loads registered tests and passes args and
+//     streams to cli.RunProcess.
 //  3. Exits the process with the returned code.
 //
 // Example:
 //
-//	An unstamped build prints "mwan-fieldtest dev
-//	(unknown)" and exits with status 0.
+//	Running "mwan-fieldtest list" with an empty
+//	registry prints "No tests registered." and
+//	exits with status 0.
 func main() {
 	meta := version.Current()
 	slog.Debug("mwan-fieldtest process boundary", "version", meta.Version, "commit", meta.Commit)
-	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr)
+	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr, tests.All(), nil)
 	os.Exit(exitCode)
 }
