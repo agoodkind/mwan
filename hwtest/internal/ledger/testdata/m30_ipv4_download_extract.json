@@ -1,0 +1,9 @@
+{
+  "step": "ceiling_mtu1500_ipv4_download",
+  "dn_sent": 32612832,
+  "dn_recv": 28337970,
+  "card_drop_oob": 214,
+  "peer_nic_rx_drop": 97,
+  "peer_qdisc_drop": 79758,
+  "legacy_limiter": "card_hairpin_oob(214)"
+}
