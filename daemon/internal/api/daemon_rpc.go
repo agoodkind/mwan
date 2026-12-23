@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/configstate"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -49,16 +49,13 @@ var (
 type Server struct {
 	mwanv1.UnimplementedMwanDaemonServer
 
-	log              *slog.Logger
-	bgp              BGPController
-	liveState        *wanstate.Store
-	forwardingStatus func() forwarding.FamilyStatus
-	ovsRules         func(
-		ctx context.Context,
-	) (configured bool, bridge string, rules []ovsreport.Rule, err error)
+	log                   *slog.Logger
+	bgp                   BGPController
+	liveState             *wanstate.Store
+	forwardingStatus      func() forwarding.FamilyStatus
+	dataplane             dataplane.Dataplane
 	cardMetricsConfigured func() bool
 	role                  string
-	dataplane             string
 	configPath            string
 	networkPath           string
 	ping                  pingFunc
@@ -107,10 +104,9 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 		bgp:                           deps.BGP,
 		liveState:                     deps.LiveState,
 		forwardingStatus:              deps.ForwardingStatus,
-		ovsRules:                      deps.OVSRules,
+		dataplane:                     deps.Dataplane,
 		cardMetricsConfigured:         deps.CardMetricsConfigured,
 		role:                          deps.Role,
-		dataplane:                     deps.Dataplane,
 		configPath:                    deps.ConfigPath,
 		networkPath:                   deps.NetworkPath,
 		ping:                          runICMPPing,
@@ -592,10 +588,15 @@ func (s *Server) GetStatus(
 		snapshot = &snap
 	}
 
+	dataplaneName := ""
+	if s.dataplane != nil {
+		dataplaneName = s.dataplane.Name()
+	}
+
 	fwdStatus := s.currentForwardingStatus()
 	resp := &mwanv1.GetStatusResponse{
 		Role:      s.role,
-		Dataplane: s.dataplane,
+		Dataplane: dataplaneName,
 		Forwarding: &mwanv1.GetForwardingStatusResponse{
 			Ipv4: mapForwardingState(fwdStatus.IPv4),
 			Ipv6: mapForwardingState(fwdStatus.IPv6),
@@ -627,12 +628,14 @@ func (s *Server) GetStatus(
 //
 // Calls:
 //   - enrichRPCContext (daemon_rpc.go)
-//   - s.ovsRules (via Dataplane.ReadOVSRules)
+//   - dataplane.RuleInspector.ReadRules
 //
 // What it does:
-//  1. Returns Configured false when OVS is off.
-//  2. Queries the active dataplane for bridge
-//     rules and packet counters.
+//  1. Type-asserts the active dataplane to
+//     dataplane.RuleInspector and returns
+//     Configured false when unsupported.
+//  2. Queries the inspector for bridge rules
+//     and packet counters.
 //  3. Returns codes.Internal on query failure.
 //
 // Example:
@@ -644,7 +647,8 @@ func (s *Server) GetOVSRules(
 	_ *mwanv1.GetOVSRulesRequest,
 ) (*mwanv1.GetOVSRulesResponse, error) {
 	ctx = s.enrichRPCContext(ctx)
-	if s.ovsRules == nil {
+	inspector, ok := s.dataplane.(dataplane.RuleInspector)
+	if !ok {
 		return &mwanv1.GetOVSRulesResponse{
 			Configured: false,
 			Bridge:     "",
@@ -652,7 +656,7 @@ func (s *Server) GetOVSRules(
 		}, nil
 	}
 
-	configured, bridge, rules, err := s.ovsRules(ctx)
+	configured, bridge, rules, err := inspector.ReadRules(ctx)
 	if err != nil {
 		s.log.ErrorContext(ctx, "read OVS rules", "error", err)
 

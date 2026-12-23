@@ -5,9 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // An error can report a narrower impact than its module's default.
@@ -70,25 +68,4 @@ func forwardingFailureImpact(module Module, err error) forwarding.State {
 	}
 
 	return forwarding.State{IPv4: true, IPv6: true}
-}
-
-// The OVS module records the probe snapshot for the last confirmed rule update.
-type openFlowApplyReporter interface {
-	OpenFlowApplied() (map[string]wanstate.MemberHealth, bool)
-}
-
-func (c *Controller) openFlowApply() *dataplane.OpenFlowApply {
-	if c.cfg.Dataplane != nil && !c.cfg.Dataplane.UsesOpenFlow() {
-		return nil
-	}
-
-	for _, module := range c.modules {
-		if reporter, ok := module.(openFlowApplyReporter); ok {
-			health, applied := reporter.OpenFlowApplied()
-
-			return &dataplane.OpenFlowApply{Health: health, Success: applied}
-		}
-	}
-
-	return nil
 }

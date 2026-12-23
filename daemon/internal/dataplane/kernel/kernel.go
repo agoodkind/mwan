@@ -2,10 +2,7 @@
 package kernel
 
 import (
-	"context"
-
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 )
 
 // Dataplane runs NPT, wan.routes, and steering modules against the Linux
@@ -76,29 +73,4 @@ func (Dataplane) ModuleNames(base []string) []string {
 	copy(out, base)
 
 	return out
-}
-
-// UsesOpenFlow reports false because kernel forwarding readiness evaluates
-// Linux routing table generations and member health verdicts.
-//
-// Controller reconciliation calls UsesOpenFlow when choosing readiness rules.
-//
-// Example:
-//
-//	Reconciling a Linux gateway checks routing generation rather than OpenFlow
-//	bundle confirmations.
-func (Dataplane) UsesOpenFlow() bool {
-	return false
-}
-
-// ReadOVSRules reports that OVS is inactive on a kernel dataplane gateway.
-//
-// gRPC GetOVSRules calls ReadOVSRules and returns an inactive response without
-// querying ovs-vswitchd.
-//
-// Example:
-//
-//	Running mwan-cli ovs-rules against a kernel gateway reports OVS disabled.
-func (Dataplane) ReadOVSRules(_ context.Context) (bool, string, []ovsreport.Rule, error) {
-	return false, "", nil, nil
 }

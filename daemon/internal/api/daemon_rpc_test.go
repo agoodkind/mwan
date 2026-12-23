@@ -14,6 +14,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/configstate"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -283,7 +284,7 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 			BGP:       controller,
 			LiveState: store,
 			Role:      "primary",
-			Dataplane: "ovs",
+			Dataplane: fakeDataplane{name: "ovs"},
 			ForwardingStatus: func() forwarding.FamilyStatus {
 				return forwarding.FamilyStatus{IPv4: forwarding.StatusUp, IPv6: forwarding.StatusUp}
 			},
@@ -329,15 +330,46 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 	}
 }
 
+type fakeDataplane struct {
+	name string
+}
+
+func (f fakeDataplane) Name() string {
+	return f.name
+}
+
+func (fakeDataplane) ModuleNames(base []string) []string {
+	return base
+}
+
+func (fakeDataplane) EvaluateReadiness(dataplane.ReadinessInput) dataplane.ReadinessResult {
+	return dataplane.ReadinessResult{}
+}
+
+type fakeInspectableDataplane struct {
+	fakeDataplane
+	readRules func(context.Context) (bool, string, []ovsreport.Rule, error)
+}
+
+func (f fakeInspectableDataplane) ReadRules(
+	ctx context.Context,
+) (bool, string, []ovsreport.Rule, error) {
+	return f.readRules(ctx)
+}
+
 func TestGetOVSRules(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	t.Run(
-		"nil callback returns unconfigured",
+		"dataplane without RuleInspector returns unconfigured",
 		func(t *testing.T) {
 			t.Parallel()
-			cli := startTestServer(t, NewServer(testLogger(t), Dependencies{}))
+			srv := NewServer(
+				testLogger(t),
+				Dependencies{Dataplane: fakeDataplane{name: "kernel"}},
+			)
+			cli := startTestServer(t, srv)
 			res, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
 			if err != nil {
 				t.Fatal(err)
@@ -355,12 +387,12 @@ func TestGetOVSRules(t *testing.T) {
 			t.Parallel()
 			packets := uint64(42)
 			offloaded := uint64(40)
-			cli := startTestServer(
-				t,
-				NewServer(
-					testLogger(t),
-					Dependencies{
-						OVSRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
+			srv := NewServer(
+				testLogger(t),
+				Dependencies{
+					Dataplane: fakeInspectableDataplane{
+						fakeDataplane: fakeDataplane{name: "ovs"},
+						readRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
 							return true, "br0", []ovsreport.Rule{
 								{
 									Name:       "wan-att",
@@ -379,8 +411,9 @@ func TestGetOVSRules(t *testing.T) {
 							}, nil
 						},
 					},
-				),
+				},
 			)
+			cli := startTestServer(t, srv)
 			res, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
 			if err != nil {
 				t.Fatal(err)
@@ -404,20 +437,21 @@ func TestGetOVSRules(t *testing.T) {
 	)
 
 	t.Run(
-		"callback error returns Internal",
+		"inspector error returns Internal",
 		func(t *testing.T) {
 			t.Parallel()
-			cli := startTestServer(
-				t,
-				NewServer(
-					testLogger(t),
-					Dependencies{
-						OVSRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
+			srv := NewServer(
+				testLogger(t),
+				Dependencies{
+					Dataplane: fakeInspectableDataplane{
+						fakeDataplane: fakeDataplane{name: "ovs"},
+						readRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
 							return false, "", nil, errors.New("socket unavailable")
 						},
 					},
-				),
+				},
 			)
+			cli := startTestServer(t, srv)
 			_, err := cli.GetOVSRules(ctx, &mwanv1.GetOVSRulesRequest{})
 			if status.Code(err) != codes.Internal {
 				t.Fatalf("err=%v want Internal", err)

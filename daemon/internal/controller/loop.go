@@ -684,16 +684,15 @@ func (c *Controller) requestReconcile(reason string) {
 //
 // Calls:
 //   - Module.Reconcile (each active module)
-//   - publishFamilyReadiness (loop.go)
+//   - evaluateAndPublishReadiness (family_status.go)
 //   - OnFamilyReadiness (readiness observers)
 //   - setForwardingStatus (loop.go)
 //
 // What it does:
 //  1. Reconciles each active module in role
-//     order (kernel: health, npt, wan.routes,
-//     steering; OVS: health, ovs).
-//  2. Evaluates per-family forwarding readiness
-//     from LiveState and OpenFlow apply status.
+//     order.
+//  2. Delegates per-family forwarding readiness
+//     evaluation to the active Dataplane.
 //  3. Notifies readiness observers and publishes
 //     the updated forwarding status.
 func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
@@ -737,20 +736,12 @@ func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 	var state forwarding.State
 	if c.cfg.LiveState != nil {
 		snapshot := c.cfg.LiveState.Snapshot()
-		evaluation := newRoutingEvaluation(
+		state = c.evaluateAndPublishReadiness(
+			snapshot,
 			snapshot.RoutingGeneration != routingGeneration,
 			routingFailure,
+			failed,
 		)
-		apply := c.openFlowApply()
-		state = c.publishFamilyReadiness(snapshot, evaluation, failed, apply)
-		if apply == nil {
-			state = forwarding.State{IPv4: false, IPv6: false}
-			if snapshot.RoutingGeneration != routingGeneration {
-				state = c.internalForwardingReadiness(forwardingReadiness(snapshot))
-				state.IPv4 = state.IPv4 && !failed.IPv4
-				state.IPv6 = state.IPv6 && !failed.IPv6
-			}
-		}
 
 		for _, m := range c.modules {
 			if observer, ok := m.(FamilyReadinessObserver); ok {
@@ -796,24 +787,6 @@ func (c *Controller) internalForwardingReadiness(state forwarding.State) forward
 		if connection.IPv6 != nil {
 			state.IPv6 = state.IPv6 && familyReady("ipv6", &connection.IPv6.Family)
 		}
-	}
-
-	return state
-}
-
-func forwardingReadiness(snapshot wanstate.Snapshot) forwarding.State {
-	var state forwarding.State
-
-	for name, routing := range snapshot.Routing {
-		// Steering cannot activate a tier for ordinary traffic without an eligible member.
-		if !routing.SelectionEnabled {
-			continue
-		}
-
-		health, known := snapshot.Health[name]
-		member := memberForwardingReadiness(routing, health, known)
-		state.IPv4 = state.IPv4 || member.IPv4
-		state.IPv6 = state.IPv6 || member.IPv6
 	}
 
 	return state

@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/dataplane"
+	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -186,6 +187,28 @@ func discardTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+type fakePendingDataplane struct {
+	mod *fakePendingOVSModule
+}
+
+func (fakePendingDataplane) Name() string {
+	return dataplane.NameOVS
+}
+
+func (fakePendingDataplane) ModuleNames(base []string) []string {
+	return base
+}
+
+func (d fakePendingDataplane) EvaluateReadiness(
+	input dataplane.ReadinessInput,
+) dataplane.ReadinessResult {
+	ready := d.mod.applied && !input.ModuleFailed.IPv4 && !input.ModuleFailed.IPv6
+
+	return dataplane.ReadinessResult{
+		Aggregate: forwarding.State{IPv4: ready, IPv6: ready},
+	}
+}
+
 func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 	connections := []interfaceintent.Connection{
 		{
@@ -198,8 +221,8 @@ func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 	}
 	store := wanstate.New()
 	store.SetConnections(connections)
-	store.SetFirewallProtection("isp-a", "ipv4", firewallReady)
-	store.SetFirewallProtection("isp-a", "ipv6", firewallReady)
+	store.SetFirewallProtection("isp-a", "ipv4", dataplane.FirewallReady)
+	store.SetFirewallProtection("isp-a", "ipv6", dataplane.FirewallReady)
 
 	ovsMod := &fakePendingOVSModule{
 		BaseModule:   NewBaseModule("ovs"),
@@ -214,6 +237,7 @@ func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 			Role:        roleWAN,
 			Connections: connections,
 			LiveState:   store,
+			Dataplane:   fakePendingDataplane{mod: ovsMod},
 			OnForwardingStatus: func(status forwarding.FamilyStatus) {
 				// Calling ForwardingStatus inside the callback proves the lock
 				// is released before OnForwardingStatus runs.
@@ -268,151 +292,6 @@ func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 	}
 }
 
-type readinessSwitch struct {
-	fakeModule
-	store    *wanstate.Store
-	changed  map[string]wanstate.MemberHealth
-	applied  map[string]wanstate.MemberHealth
-	success  bool
-	observed string
-}
-
-func (s *readinessSwitch) Reconcile(context.Context, *slog.Logger) error {
-	s.applied = s.store.Snapshot().Health
-	if s.changed != nil {
-		s.store.SetHealth(s.changed)
-	}
-
-	return nil
-}
-
-func (s *readinessSwitch) OpenFlowApplied() (map[string]wanstate.MemberHealth, bool) {
-	return s.applied, s.success
-}
-
-func (s *readinessSwitch) OnFamilyReadiness(context.Context, *slog.Logger) {
-	s.observed = s.store.Snapshot().Connections["dual"].IPv6.Readiness
-}
-
-func TestOpenFlowProviderReadiness(t *testing.T) {
-	store := wanstate.New()
-	connections := []interfaceintent.Connection{
-		{
-			ID:    "dual",
-			Name:  "dual",
-			Roles: interfaceintent.RoleProvider,
-			IPv4:  new(interfaceintent.IPv4),
-			IPv6:  new(interfaceintent.IPv6),
-		},
-		{
-			ID:    "v4",
-			Name:  "v4",
-			Roles: interfaceintent.RoleProvider,
-			IPv4:  new(interfaceintent.IPv4),
-		},
-	}
-
-	store.SetConnections(connections)
-
-	for _, id := range []string{"dual", "v4"} {
-		store.SetFirewallProtection(id, "ipv4", "ready")
-	}
-
-	store.SetFirewallProtection("dual", "ipv6", "ready")
-	module := &readinessSwitch{fakeModule: fakeModule{name: "ovs"}, store: store, success: true}
-	ctrl := &Controller{
-		role:    "wan",
-		cfg:     Config{LiveState: store, Connections: connections},
-		modules: []Module{module},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-	check := func(v4, v6 bool) {
-		t.Helper()
-		ctrl.reconcileAll(t.Context(), logger)
-		state := store.Snapshot().Connections["dual"]
-		if state.IPv4.Readiness != readinessVerdict(v4) ||
-			state.IPv6.Readiness != readinessVerdict(v6) ||
-			module.observed != readinessVerdict(v6) {
-			t.Fatalf(
-				"provider IPv4=%s IPv6=%s observer=%s, want %t/%t",
-				state.IPv4.Readiness,
-				state.IPv6.Readiness,
-				module.observed,
-				v4,
-				v6,
-			)
-		}
-	}
-
-	check(true, true)
-	health := wanstate.MemberHealth{
-		Verdict:   wanstate.HealthHealthy,
-		V4:        wanstate.ProbePass,
-		V4Verdict: wanstate.HealthHealthy,
-		V6:        wanstate.ProbeFail,
-		V6Verdict: wanstate.HealthUnhealthy,
-	}
-
-	store.SetHealth(map[string]wanstate.MemberHealth{"dual": {Verdict: wanstate.HealthUnknown}})
-	check(false, false)
-	module.changed = map[string]wanstate.MemberHealth{"dual": health}
-	check(false, false)
-	module.changed = nil
-	check(true, false)
-	health.V6, health.V6Verdict = wanstate.ProbePass, wanstate.HealthHealthy
-	store.SetHealth(map[string]wanstate.MemberHealth{"dual": health})
-	check(true, true)
-	module.changed = map[string]wanstate.MemberHealth{"dual": {Verdict: wanstate.HealthUnhealthy}}
-	check(false, false)
-	check(false, false)
-	if got := ctrl.ForwardingStatus().State(); got != (forwarding.State{IPv4: true, IPv6: false}) {
-		t.Fatalf("IPv4-only provider gave aggregate state %+v", got)
-	}
-
-	module.success = false
-	check(false, false)
-	if got := ctrl.ForwardingStatus().State(); got.IPv4 || got.IPv6 {
-		t.Fatalf("unconfirmed OpenFlow update reported %+v", got)
-	}
-
-	module.success = true
-	module.changed = nil
-	store.SetHealth(nil)
-	store.SetFirewallProtection("dual", "ipv6", "not-ready")
-	check(true, false)
-	store.SetFirewallProtection("dual", "ipv6", "ready")
-	ctrl.modules = append(
-		ctrl.modules,
-		&failedRoutingCheck{fakeModule: fakeModule{name: "addresses"}},
-	)
-	check(false, false)
-	ctrl.modules = ctrl.modules[:1]
-	ctrl.cfg.Connections = append(
-		ctrl.cfg.Connections,
-		interfaceintent.Connection{
-			ID:    "lan",
-			Owner: interfaceintent.OwnerMWAN,
-			Roles: interfaceintent.RoleInternal,
-			IPv6:  new(interfaceintent.IPv6),
-		},
-	)
-	ctrl.env = &Env{OwnedLinks: new(OwnedLinkResults), OwnedAddresses: new(OwnedAddressResults)}
-	ctrl.env.OwnedAddresses.Replace()
-	check(true, false)
-	ctrl.env.OwnedLinks.Replace([]netif.OwnedLinkResult{
-		{ConnectionID: "lan", Status: netif.OwnedLinkReady},
-	})
-	check(true, false)
-	ctrl.env.OwnedAddresses.SetFamilyReady("lan", "ipv6")
-	check(true, true)
-	enabled := false
-	ctrl.cfg.Connections[0].IPv6.Enabled = &enabled
-	check(true, false)
-	ctrl.cfg.Connections[0].Enabled = &enabled
-	check(false, false)
-}
-
 type readinessRoutes struct {
 	fakeModule
 	store   *wanstate.Store
@@ -445,6 +324,7 @@ func TestLinuxReadinessRequiresCurrentRoutingGeneration(t *testing.T) {
 		cfg: Config{
 			LiveState:   store,
 			Connections: connections,
+			Dataplane:   kerneldp.New(),
 		},
 	}
 
