@@ -55,6 +55,7 @@ type Server struct {
 	forwardingStatus      func() forwarding.FamilyStatus
 	dataplane             dataplane.Dataplane
 	cardMetricsConfigured func() bool
+	loadedNetworkHash     func() string
 	role                  string
 	configPath            string
 	networkPath           string
@@ -106,6 +107,7 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 		forwardingStatus:              deps.ForwardingStatus,
 		dataplane:                     deps.Dataplane,
 		cardMetricsConfigured:         deps.CardMetricsConfigured,
+		loadedNetworkHash:             deps.LoadedNetworkHash,
 		role:                          deps.Role,
 		configPath:                    deps.ConfigPath,
 		networkPath:                   deps.NetworkPath,
@@ -267,11 +269,16 @@ func (s *Server) GetConfigState(
 ) (*mwanv1.GetConfigStateResponse, error) {
 	_ = s.enrichRPCContext(ctx)
 	state := configstate.Read(s.configPath, s.networkPath)
+	loadedHash := ""
+	if s.loadedNetworkHash != nil {
+		loadedHash = s.loadedNetworkHash()
+	}
 
 	return &mwanv1.GetConfigStateResponse{
-		ConfigHash:      state.ConfigHash,
-		ConfigManifest:  state.ConfigManifest,
-		LastChangeEpoch: time.Now().Unix(),
+		ConfigHash:        state.ConfigHash,
+		ConfigManifest:    state.ConfigManifest,
+		LastChangeEpoch:   time.Now().Unix(),
+		LoadedNetworkHash: loadedHash,
 	}, nil
 }
 

@@ -275,8 +275,9 @@ type groupHealth struct {
 // Config is the network tree from one file, in the shape the daemon's
 // configuration struct stores.
 type Config struct {
-	OVS      *ovsconfig.Config
-	Firewall firewall.Config
+	OVS              *ovsconfig.Config
+	Firewall         firewall.Config
+	FirewallBaseline *firewall.BaselineConfig
 
 	InternalInterfaces    []string
 	InternalNetworksV4    []string
@@ -511,8 +512,9 @@ func newWANNetworkConfig(doc *document) *Config {
 	var zeroFirewall firewall.Config
 
 	return &Config{
-		OVS:      nil,
-		Firewall: zeroFirewall,
+		OVS:              nil,
+		Firewall:         zeroFirewall,
+		FirewallBaseline: nil,
 
 		InternalInterfaces: group.Routes.InternalInterfaces,
 		InternalNetworksV4: group.Routes.InternalNetworksV4,

@@ -27,6 +27,7 @@ type Dependencies struct {
 	ForwardingStatus      func() forwarding.FamilyStatus
 	Dataplane             dataplane.Dataplane
 	CardMetricsConfigured func() bool
+	LoadedNetworkHash     func() string
 	Role                  string
 	ConfigPath            string
 	NetworkPath           string

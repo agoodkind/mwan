@@ -363,6 +363,8 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 	baseline.LocalPermits = append(baseline.LocalPermits, permits...)
 	addBFDPermits(&baseline, loaded)
+	baselineCopy := baseline
+	loaded.FirewallBaseline = &baselineCopy
 	if loaded.OVS != nil {
 		none.Enabled = true
 		none.HostBaseline = &baseline

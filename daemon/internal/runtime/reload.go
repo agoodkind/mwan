@@ -33,11 +33,108 @@ type checkReload func(context.Context, ReloadUpdate) error
 
 type publishReload func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection)
 
+func readNetworkDocument(
+	ctx context.Context,
+	store *networkload.Store,
+	logger *slog.Logger,
+) (networkload.Snapshot, error) {
+	next, err := store.Read()
+	if err != nil {
+		logger.WarnContext(ctx, "document reload failed", "err", err)
+
+		return networkload.Snapshot{Config: nil, Hash: ""}, fmt.Errorf(
+			"reload network document: %w",
+			err,
+		)
+	}
+
+	return next, nil
+}
+
+func applyNetworkDocument(
+	ctx context.Context,
+	store *networkload.Store,
+	next networkload.Snapshot,
+	baseConfig config.Config,
+	role string,
+	activeDataplane dataplane.Dataplane,
+	dataplanes map[string]DataplaneFactory,
+	logger *slog.Logger,
+	ctrl *controller.Controller,
+	check checkReload,
+	publish publishReload,
+) error {
+	previous := store.Snapshot()
+	applied, settings, err := validateReloadedDocument(
+		ctx,
+		baseConfig,
+		next.Config,
+		store,
+		role,
+		activeDataplane,
+		dataplanes,
+		logger,
+	)
+	if err != nil {
+		return err
+	}
+
+	if check != nil {
+		update := ReloadUpdate{
+			Applied:  &applied,
+			Settings: settings.ModuleConfigs,
+			Rejected: nil,
+		}
+		if err := check(ctx, update); err != nil {
+			logger.WarnContext(ctx, "service reload validation failed", "err", err)
+
+			return err
+		}
+	}
+
+	store.Commit(next.Config, next.Hash)
+
+	var rejected []networkjson.Rejection
+	err = ctrl.Reconfigure(
+		ctx,
+		settings,
+		func() error {
+			var applyErr error
+			rejected, applyErr = writeInterfaceConfig(ctx, logger, next.Config)
+			if applyErr == nil && role == daemonWANRole && !ctrl.ModuleRunning("firewall") {
+				applyErr = applyWANFirewallBaselineConfig(ctx, next.Config)
+			}
+
+			if applyErr == nil {
+				return nil
+			}
+
+			_, restoreErr := writeInterfaceConfig(
+				context.WithoutCancel(ctx),
+				logger,
+				previous.Config,
+			)
+
+			return errors.Join(applyErr, restoreErr)
+		},
+	)
+	if err != nil {
+		store.Restore(previous)
+		logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
+
+		return fmt.Errorf("apply new module settings: %w", err)
+	}
+
+	publish(&applied, settings.ModuleConfigs, rejected)
+
+	return nil
+}
+
 func newDocumentReloader(
 	store *networkload.Store,
 	baseConfig config.Config,
 	role string,
-	flags RunOptions,
+	_ RunOptions,
 	activeDataplane dataplane.Dataplane,
 	dataplanes map[string]DataplaneFactory,
 	logger *slog.Logger,
@@ -52,78 +149,24 @@ func newDocumentReloader(
 			return nil
 		}
 
-		previous := store.Current()
-		if _, err := store.Reload(); err != nil {
-			logger.WarnContext(ctx, "document reload failed", "err", err)
-
-			return fmt.Errorf("reload network document: %w", err)
+		next, err := readNetworkDocument(ctx, store, logger)
+		if err != nil {
+			return err
 		}
 
-		loaded := store.Current()
-		applied, settings, err := validateReloadedDocument(
+		return applyNetworkDocument(
 			ctx,
-			baseConfig,
-			loaded,
 			store,
+			next,
+			baseConfig,
 			role,
 			activeDataplane,
 			dataplanes,
 			logger,
+			ctrl,
+			check,
+			publish,
 		)
-		if err != nil {
-			store.Restore(previous)
-
-			return err
-		}
-
-		if check != nil {
-			update := ReloadUpdate{
-				Applied:  &applied,
-				Settings: settings.ModuleConfigs,
-				Rejected: nil,
-			}
-			if err := check(ctx, update); err != nil {
-				store.Restore(previous)
-				logger.WarnContext(ctx, "service reload validation failed", "err", err)
-
-				return err
-			}
-		}
-
-		var rejected []networkjson.Rejection
-		err = ctrl.Reconfigure(
-			ctx,
-			settings,
-			func() error {
-				var applyErr error
-				rejected, applyErr = boot.WriteInterfaceConfig(ctx, logger, loaded)
-				if applyErr == nil && role == daemonWANRole && !ctrl.ModuleRunning("firewall") {
-					applyErr = applyWANFirewallBaseline(ctx, flags.NetworkPath)
-				}
-
-				if applyErr == nil {
-					return nil
-				}
-
-				_, restoreErr := boot.WriteInterfaceConfig(
-					context.WithoutCancel(ctx),
-					logger,
-					previous,
-				)
-
-				return errors.Join(applyErr, restoreErr)
-			},
-		)
-		if err != nil {
-			store.Restore(previous)
-			logger.WarnContext(ctx, "module reconfiguration failed", "err", err)
-
-			return fmt.Errorf("apply new module settings: %w", err)
-		}
-
-		publish(&applied, settings.ModuleConfigs, rejected)
-
-		return nil
 	}
 }
 
@@ -330,7 +373,11 @@ func parseNetworkConfig(
 	return loaded, nil
 }
 
-var applyWANFirewallBaseline = bootstrapWANFirewall
+var (
+	applyWANFirewallBaseline       = bootstrapWANFirewall
+	applyWANFirewallBaselineConfig = bootstrapWANFirewallConfig
+	writeInterfaceConfig           = boot.WriteInterfaceConfig
+)
 
 func bootstrapWANFirewall(ctx context.Context, path string) error {
 	baseline, err := networkjson.LoadBaseline(path)
@@ -351,13 +398,37 @@ func bootstrapWANFirewall(ctx context.Context, path string) error {
 		return fmt.Errorf("%w in %s", errWANFirewallPolicyAbsent, path)
 	}
 
-	desired, err := firewall.CompileBaseline(*baseline)
+	return applyBaselineFirewall(ctx, *baseline, path)
+}
+
+func bootstrapWANFirewallConfig(ctx context.Context, loaded *networkjson.Config) error {
+	var baseline *firewall.BaselineConfig
+	if loaded != nil {
+		baseline = loaded.FirewallBaseline
+		if baseline == nil {
+			baseline = loaded.Firewall.HostBaseline
+		}
+	}
+
+	if baseline == nil {
+		return errWANFirewallPolicyAbsent
+	}
+
+	return applyBaselineFirewall(ctx, *baseline, "loaded network configuration")
+}
+
+func applyBaselineFirewall(
+	ctx context.Context,
+	baseline firewall.BaselineConfig,
+	source string,
+) error {
+	desired, err := firewall.CompileBaseline(baseline)
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
 			"daemon: compile protective firewall baseline failed",
-			"path",
-			path,
+			"source",
+			source,
 			"err",
 			err,
 		)
@@ -369,8 +440,8 @@ func bootstrapWANFirewall(ctx context.Context, path string) error {
 		slog.ErrorContext(
 			ctx,
 			"daemon: apply protective firewall baseline failed",
-			"path",
-			path,
+			"source",
+			source,
 			"err",
 			err,
 		)
@@ -382,8 +453,8 @@ func bootstrapWANFirewall(ctx context.Context, path string) error {
 		slog.ErrorContext(
 			ctx,
 			"daemon: inspect protective firewall baseline failed",
-			"path",
-			path,
+			"source",
+			source,
 			"err",
 			err,
 		)
