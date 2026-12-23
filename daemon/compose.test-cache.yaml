@@ -7,6 +7,7 @@ services:
   check: *go-cache
   test: *go-cache
   netns: *go-cache
+  fieldtest-netns: *go-cache
   firewall: *go-cache
   protocol-namespace: *go-cache
   systemd: *go-cache

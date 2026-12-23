@@ -13,6 +13,8 @@ Run make in a module directory.
   Run make -C daemon build to compile the mwan-daemon program.
   provider/ contains the goodkind.io/mwan/provider module.
   Run make -C provider build to compile the OpenTofu provider.
+  fieldtest/ contains the goodkind.io/mwan/fieldtest module.
+  Run make -C fieldtest build to compile the mwan-fieldtest program.
 
 Run make -C <dir> help to list targets for a module.
 endef
