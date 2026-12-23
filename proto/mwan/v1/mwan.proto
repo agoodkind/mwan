@@ -59,6 +59,8 @@ message GetConfigStateResponse {
   int64 last_change_epoch = 3;
   // Per-file hashes in sha256sum(1) format: "<hash>  <path>\n" per file.
   string config_manifest = 4;
+  // SHA-256 hex digest of the raw network.json bytes currently loaded in memory.
+  string loaded_network_hash = 5;
 }
 
 message GetSystemInfoRequest {}

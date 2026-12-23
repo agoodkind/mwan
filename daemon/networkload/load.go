@@ -9,6 +9,8 @@
 package networkload
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -166,6 +168,43 @@ func ValidateAndDecodeStandard(
 	return loaded, nil
 }
 
+// LoadWithHash reads path, computes the SHA-256 hex digest of its raw bytes,
+// validates it against schemaDir, and decodes the network configuration tree.
+//
+// Computing the digest from the exact bytes read avoids races with later edits
+// on disk and lets callers report the hash of the document loaded in memory.
+//
+// Example:
+//
+//	A SIGHUP reload reads /etc/mwan/network.json once and receives both the
+//	decoded config and its 64-character SHA-256 hex digest.
+func LoadWithHash(path string, schemaDir string) (*networkjson.Config, string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		slog.Error("networkjson: read failed", "err", err, "path", path)
+
+		return nil, "", fmt.Errorf("read %s: %w", path, err)
+	}
+
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+
+	schema, err := yangschema.LoadSchema(schemaDir)
+	if err != nil {
+		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
+
+		return nil, "", fmt.Errorf("load schema from %s: %w", schemaDir, err)
+	}
+	defer schema.Close()
+
+	loaded, err := ValidateAndDecode(data, schema)
+	if err != nil {
+		return nil, "", loadFailed(path, err)
+	}
+
+	return loaded, hash, nil
+}
+
 // Load reads path, validates it against schemaDir, and decodes the network
 // configuration tree.
 //
@@ -179,26 +218,9 @@ func ValidateAndDecodeStandard(
 //	Daemon startup calls Load with /etc/mwan/network.json and
 //	/usr/local/share/wanconfig/yang to compile WAN and firewall intent.
 func Load(path string, schemaDir string) (*networkjson.Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		slog.Error("networkjson: read failed", "err", err, "path", path)
+	loaded, _, err := LoadWithHash(path, schemaDir)
 
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-
-	schema, err := yangschema.LoadSchema(schemaDir)
-	if err != nil {
-		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
-
-		return nil, fmt.Errorf("load schema from %s: %w", schemaDir, err)
-	}
-	defer schema.Close()
-	loaded, err := ValidateAndDecode(data, schema)
-	if err != nil {
-		return nil, loadFailed(path, err)
-	}
-
-	return loaded, nil
+	return loaded, err
 }
 
 func loadFailed(path string, err error) error {

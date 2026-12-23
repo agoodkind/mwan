@@ -125,6 +125,14 @@ func (app *App) cardMetricsConfiguredFunc() func() bool {
 	return nil
 }
 
+func (app *App) loadedNetworkHashFunc() func() string {
+	if app.store == nil {
+		return nil
+	}
+
+	return app.store.CurrentHash
+}
+
 func (app *App) updateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus) {
 	for _, svc := range app.services {
 		if sink, ok := svc.(forwardingStatusSink); ok {

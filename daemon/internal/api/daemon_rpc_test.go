@@ -633,6 +633,84 @@ func TestGetConfigStateReadsActivePaths(t *testing.T) {
 	}
 }
 
+func TestGetConfigStateReportsLoadedNetworkHash(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	networkPath := filepath.Join(dir, "network.json")
+	if err := os.WriteFile(configPath, []byte("[daemon]\nrole = \"wan\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(networkPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		initialHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		updatedHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	currentHash := initialHash
+	srv := NewServer(
+		testLogger(t),
+		Dependencies{
+			ConfigPath:  configPath,
+			NetworkPath: networkPath,
+			LoadedNetworkHash: func() string {
+				return currentHash
+			},
+		},
+	)
+	cli := startTestServer(t, srv)
+
+	first, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first.GetLoadedNetworkHash() != initialHash {
+		t.Fatalf(
+			"initial loaded_network_hash = %q, want %q",
+			first.GetLoadedNetworkHash(),
+			initialHash,
+		)
+	}
+
+	// Changing network.json on disk without committing a reload keeps loaded_network_hash unchanged.
+	if err := os.WriteFile(networkPath, []byte("{\"unloaded\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unloaded, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if unloaded.GetLoadedNetworkHash() != initialHash {
+		t.Fatalf(
+			"unloaded loaded_network_hash = %q, want %q",
+			unloaded.GetLoadedNetworkHash(),
+			initialHash,
+		)
+	}
+
+	currentHash = updatedHash
+	reloaded, err := cli.GetConfigState(context.Background(), &mwanv1.GetConfigStateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if reloaded.GetLoadedNetworkHash() != updatedHash {
+		t.Fatalf(
+			"reloaded loaded_network_hash = %q, want %q",
+			reloaded.GetLoadedNetworkHash(),
+			updatedHash,
+		)
+	}
+}
+
 type fakeWatchStream struct {
 	ctx context.Context
 }

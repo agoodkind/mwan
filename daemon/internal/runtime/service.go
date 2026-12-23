@@ -584,6 +584,7 @@ func (s *APIRunner) Start(ctx context.Context, app *App) error {
 		app.daemonConfig,
 		app.ctrl,
 		app.cardMetricsConfiguredFunc(),
+		app.loadedNetworkHashFunc(),
 	)
 	s.server.Store(server)
 	s.done = startAPIServer(ctx, app.cfg.API, server, app.logger, app.cancelService)
@@ -991,6 +992,7 @@ func buildDaemonAPIServer(
 	daemonConfig controller.Config,
 	ctrl *controller.Controller,
 	cardMetricsConfigured func() bool,
+	loadedNetworkHash func() string,
 ) *api.Server {
 	var bgpCtrl api.BGPController
 	if bgpSpeaker != nil {
@@ -1005,6 +1007,7 @@ func buildDaemonAPIServer(
 			ForwardingStatus:      ctrl.ForwardingStatus,
 			Dataplane:             backend,
 			CardMetricsConfigured: cardMetricsConfigured,
+			LoadedNetworkHash:     loadedNetworkHash,
 			Role:                  role,
 			ConfigPath:            cfg.Path,
 			NetworkPath:           networkPath,
