@@ -29,6 +29,8 @@ var (
 	errReconcileInterval       = errors.New("daemon.reconcile_interval must be positive")
 )
 
+type checkReload func(context.Context, ReloadUpdate) error
+
 type publishReload func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection)
 
 func newDocumentReloader(
@@ -40,9 +42,10 @@ func newDocumentReloader(
 	dataplanes map[string]DataplaneFactory,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
-) func(context.Context, publishReload) error {
+) func(context.Context, checkReload, publishReload) error {
 	return func(
 		ctx context.Context,
+		check checkReload,
 		publish publishReload,
 	) error {
 		if store == nil {
@@ -57,34 +60,15 @@ func newDocumentReloader(
 		}
 
 		loaded := store.Current()
-		if loaded != nil && loaded.OVS != nil {
-			if err := ovs.ValidateConfig(ctx, *loaded.OVS); err != nil {
-				store.Restore(previous)
-				logger.WarnContext(ctx, "OpenFlow rule validation failed on reload", "err", err)
-
-				return fmt.Errorf("validate OpenFlow rules: %w", err)
-			}
-		}
-
-		nextDataplane, err := selectDataplane(ctx, logger, loaded, store, dataplanes)
-		if err != nil {
-			store.Restore(previous)
-
-			return err
-		}
-
-		if nextDataplane.backend.Name() != activeDataplane.Name() {
-			store.Restore(previous)
-
-			return errDataplaneRestart
-		}
-
-		applied, settings, err := buildModuleSettings(
+		applied, settings, err := validateReloadedDocument(
+			ctx,
 			baseConfig,
 			loaded,
 			store,
 			role,
 			activeDataplane,
+			dataplanes,
+			logger,
 		)
 		if err != nil {
 			store.Restore(previous)
@@ -92,7 +76,19 @@ func newDocumentReloader(
 			return err
 		}
 
-		settings.Dataplane = activeDataplane
+		if check != nil {
+			update := ReloadUpdate{
+				Applied:  &applied,
+				Settings: settings.ModuleConfigs,
+				Rejected: nil,
+			}
+			if err := check(ctx, update); err != nil {
+				store.Restore(previous)
+				logger.WarnContext(ctx, "service reload validation failed", "err", err)
+
+				return err
+			}
+		}
 
 		var rejected []networkjson.Rejection
 		err = ctrl.Reconfigure(
@@ -129,6 +125,45 @@ func newDocumentReloader(
 
 		return nil
 	}
+}
+
+func validateReloadedDocument(
+	ctx context.Context,
+	baseConfig config.Config,
+	loaded *networkjson.Config,
+	store *networkload.Store,
+	role string,
+	activeDataplane dataplane.Dataplane,
+	dataplanes map[string]DataplaneFactory,
+	logger *slog.Logger,
+) (config.Config, controller.Config, error) {
+	if loaded != nil && loaded.OVS != nil {
+		if err := ovs.ValidateConfig(ctx, *loaded.OVS); err != nil {
+			logger.WarnContext(ctx, "OpenFlow rule validation failed on reload", "err", err)
+
+			wrappedErr := fmt.Errorf("validate OpenFlow rules: %w", err)
+
+			return config.Config{}, controller.Config{}, wrappedErr
+		}
+	}
+
+	nextDataplane, err := selectDataplane(ctx, logger, loaded, store, dataplanes)
+	if err != nil {
+		return config.Config{}, controller.Config{}, err
+	}
+
+	if nextDataplane.backend.Name() != activeDataplane.Name() {
+		return config.Config{}, controller.Config{}, errDataplaneRestart
+	}
+
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, activeDataplane)
+	if err != nil {
+		return config.Config{}, controller.Config{}, err
+	}
+
+	settings.Dataplane = activeDataplane
+
+	return applied, settings, nil
 }
 
 func buildModuleSettings(

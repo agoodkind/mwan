@@ -171,6 +171,7 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 	)
 	if err := reload(
 		ctx,
+		nil,
 		func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection) {},
 	); err != nil {
 		t.Fatalf("documentReload failed: %v", err)
