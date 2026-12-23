@@ -15,6 +15,7 @@ import (
 	npt "goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	steering "goodkind.io/mwan/daemon/internal/controller/modules/steering"
 	wanroutes "goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
+	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -205,7 +206,7 @@ func TestBuildWANRoutesConfigNilSection(t *testing.T) {
 func TestBuildDaemonModuleConfigsUnknownRole(t *testing.T) {
 	t.Parallel()
 
-	if _, err := Build(config.DaemonSection{}, "bogus"); err == nil {
+	if _, err := Build(config.DaemonSection{}, "bogus", nil); err == nil {
 		t.Fatal("Build with an unknown role must error")
 	}
 }
@@ -644,7 +645,7 @@ func TestBuildDaemonModuleConfigsWANRoleBuildsAll(t *testing.T) {
 		},
 	}
 
-	set, err := Build(daemonForTest(modules), "wan")
+	set, err := Build(daemonForTest(modules), "wan", kerneldp.New())
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
 	}
@@ -729,7 +730,7 @@ func TestBuildDaemonModuleConfigsWANRoleBuildsSteering(t *testing.T) {
 	})
 	daemonCfg.HashMode = "random"
 
-	set, err := Build(daemonCfg, "wan")
+	set, err := Build(daemonCfg, "wan", kerneldp.New())
 	if err != nil {
 		t.Fatalf("Build(wan) returned error: %v", err)
 	}
@@ -861,7 +862,7 @@ ping_count = 99
 	}
 	network.Apply(&cfg)
 
-	set, err := Build(cfg.Daemon, "wan")
+	set, err := Build(cfg.Daemon, "wan", kerneldp.New())
 	if err != nil {
 		t.Fatalf("Build(wan): %v", err)
 	}
@@ -966,7 +967,7 @@ state_file = "/run/mwan-health.state"
 	}
 	network.Apply(&cfg)
 
-	set, err := Build(cfg.Daemon, "wan")
+	set, err := Build(cfg.Daemon, "wan", kerneldp.New())
 	if err != nil {
 		t.Fatalf("Build(wan): %v", err)
 	}

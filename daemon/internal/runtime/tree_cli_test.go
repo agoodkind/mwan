@@ -22,6 +22,7 @@ import (
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
+	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -134,7 +135,7 @@ func servedConfigItems(t *testing.T, document string, schemaDir string) []wancon
 
 	var cfg config.Config
 	loaded.Apply(&cfg)
-	moduleConfigs, err := buildDaemonModuleConfigs(cfg.Daemon, "wan")
+	moduleConfigs, err := buildDaemonModuleConfigs(cfg.Daemon, "wan", kerneldp.New())
 	if err != nil {
 		t.Fatalf("build wan module configs: %v", err)
 	}

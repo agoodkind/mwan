@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"goodkind.io/mwan/daemon/firewall"
@@ -67,13 +66,6 @@ func newDocumentReloader(
 			}
 		}
 
-		applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role)
-		if err != nil {
-			store.Restore(previous)
-
-			return err
-		}
-
 		nextDataplane, err := selectDataplane(ctx, logger, loaded, store, dataplanes)
 		if err != nil {
 			store.Restore(previous)
@@ -85,6 +77,19 @@ func newDocumentReloader(
 			store.Restore(previous)
 
 			return errDataplaneRestart
+		}
+
+		applied, settings, err := buildModuleSettings(
+			baseConfig,
+			loaded,
+			store,
+			role,
+			activeDataplane,
+		)
+		if err != nil {
+			store.Restore(previous)
+
+			return err
 		}
 
 		settings.Dataplane = activeDataplane
@@ -131,12 +136,13 @@ func buildModuleSettings(
 	loaded *networkjson.Config,
 	store *networkload.Store,
 	role string,
+	backend dataplane.Dataplane,
 ) (config.Config, controller.Config, error) {
 	if loaded != nil {
 		loaded.Apply(&cfg)
 	}
 
-	dcfg, err := buildControllerConfig(&cfg, role, cfg.Daemon.NetworkdTimeout())
+	dcfg, err := buildControllerConfig(&cfg, role, cfg.Daemon.NetworkdTimeout(), backend)
 	if err != nil {
 		return cfg, dcfg, err
 	}
@@ -159,6 +165,7 @@ func buildControllerConfig(
 	cfg *config.Config,
 	role string,
 	timeout time.Duration,
+	backend dataplane.Dataplane,
 ) (controller.Config, error) {
 	logger := slog.Default().With("component", "daemon")
 
@@ -167,7 +174,7 @@ func buildControllerConfig(
 		return controller.Config{}, err
 	}
 
-	moduleConfigs, err := buildDaemonModuleConfigs(cfg.Daemon, role)
+	moduleConfigs, err := buildDaemonModuleConfigs(cfg.Daemon, role, backend)
 	if err != nil {
 		logger.Warn("daemon: build module configs failed", "role", role, "err", err)
 
@@ -351,15 +358,14 @@ func bootstrapWANFirewall(ctx context.Context, path string) error {
 	return nil
 }
 
-// The WAN role loads WANCONFIG when its module list includes wan.routes.
+// The WAN role loads network.json to steer provider connections.
 func roleSteersProviders(role string) (bool, error) {
 	logger := slog.Default().With("component", "daemon")
-	names, err := controller.ModulesForRole(role)
-	if err != nil {
+	if _, err := controller.ModulesForRole(role); err != nil {
 		logger.Warn("daemon: modules for role failed", "role", role, "err", err)
 
 		return false, fmt.Errorf("ModulesForRole(%q): %w", role, err)
 	}
 
-	return slices.Contains(names, "wan.routes"), nil
+	return role == daemonWANRole, nil
 }
