@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
@@ -15,13 +14,6 @@ const (
 	// NameOVS identifies the Open vSwitch OpenFlow dataplane.
 	NameOVS = "ovs"
 )
-
-// OpenFlowApply records the health probe snapshot associated with the most
-// recent confirmed OpenFlow bundle update.
-type OpenFlowApply struct {
-	Health  map[string]wanstate.MemberHealth
-	Success bool
-}
 
 // Dataplane selects forwarding modules and evaluates forwarding readiness for
 // one gateway dataplane mode.
@@ -35,10 +27,20 @@ type Dataplane interface {
 	// ModuleNames transforms the shared role module list into the ordered
 	// reconciliation list for this dataplane.
 	ModuleNames(base []string) []string
-	// UsesOpenFlow reports whether forwarding readiness depends on a confirmed
-	// OpenFlow bundle apply rather than kernel routing table generation.
-	UsesOpenFlow() bool
-	// ReadOVSRules returns installed OpenFlow rules when the active dataplane
-	// runs Open vSwitch.
-	ReadOVSRules(ctx context.Context) (bool, string, []ovsreport.Rule, error)
+	// EvaluateReadiness computes provider, internal, and aggregate forwarding
+	// readiness for one controller reconciliation pass.
+	EvaluateReadiness(input ReadinessInput) ReadinessResult
+}
+
+// RuleInspector is an optional Dataplane extension implemented by backends
+// that expose installed forwarding rules and packet counters for inspection.
+//
+// Callers such as the gRPC API server type-assert a Dataplane value to
+// RuleInspector instead of adding backend-specific methods to Dataplane.
+type RuleInspector interface {
+	// ReadRules returns whether rule inspection is active, the bridge or
+	// dataplane target name, and the installed rule counters.
+	ReadRules(
+		ctx context.Context,
+	) (configured bool, bridge string, rules []ovsreport.Rule, err error)
 }

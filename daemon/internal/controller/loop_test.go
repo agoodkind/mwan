@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/dataplane"
+	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -682,7 +684,11 @@ func TestReconcileRoutingFailureDuringShutdown(t *testing.T) {
 				daemon := &Controller{
 					role:    "wan",
 					modules: []Module{routes},
-					cfg:     Config{Connections: connections, LiveState: store},
+					cfg: Config{
+						Connections: connections,
+						LiveState:   store,
+						Dataplane:   kerneldp.New(),
+					},
 				}
 				daemon.reconcileAll(ctx, slog.Default())
 				family := store.Snapshot().Connections["transit"].IPv6
@@ -723,8 +729,8 @@ func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
 	}
 	store := wanstate.New()
 	store.SetConnections(connections)
-	store.SetFirewallProtection(provider, "ipv4", firewallReady)
-	store.SetFirewallProtection(provider, "ipv6", firewallReady)
+	store.SetFirewallProtection(provider, "ipv4", dataplane.FirewallReady)
+	store.SetFirewallProtection(provider, "ipv6", dataplane.FirewallReady)
 	routes := reconcileFuncModule{
 		Module: &fakeModule{name: "wan.routes"},
 		reconcile: func() error {
@@ -746,7 +752,11 @@ func TestReconcilePublishesSteeringFailureByFamily(t *testing.T) {
 	daemon := &Controller{
 		role:    "wan",
 		modules: []Module{routes, steering},
-		cfg:     Config{Connections: connections, LiveState: store},
+		cfg: Config{
+			Connections: connections,
+			LiveState:   store,
+			Dataplane:   kerneldp.New(),
+		},
 	}
 
 	for _, pass := range []struct {

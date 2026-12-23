@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -22,15 +22,12 @@ type BGPController interface {
 // Dependencies supplies optional live subsystems to Server; nil fields
 // disable those features.
 type Dependencies struct {
-	BGP              BGPController
-	LiveState        *wanstate.Store
-	ForwardingStatus func() forwarding.FamilyStatus
-	OVSRules         func(
-		ctx context.Context,
-	) (configured bool, bridge string, rules []ovsreport.Rule, err error)
+	BGP                   BGPController
+	LiveState             *wanstate.Store
+	ForwardingStatus      func() forwarding.FamilyStatus
+	Dataplane             dataplane.Dataplane
 	CardMetricsConfigured func() bool
 	Role                  string
-	Dataplane             string
 	ConfigPath            string
 	NetworkPath           string
 	AnnounceIPv4          bool

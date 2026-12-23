@@ -14,8 +14,10 @@ import (
 	"goodkind.io/mwan/daemon/networkload"
 )
 
+var _ dataplane.RuleInspector = Dataplane{store: nil}
+
 // Dataplane replaces Linux kernel forwarding modules with the ovs module
-// immediately after health and reads OpenFlow counters from ovs-vswitchd.
+// immediately after resolver and reads OpenFlow counters from ovs-vswitchd.
 type Dataplane struct {
 	store *networkload.Store
 }
@@ -37,7 +39,7 @@ type Dataplane struct {
 //
 // What it does:
 //  1. Wraps store in an OVS Dataplane. When
-//     store is nil, ReadOVSRules reports OVS
+//     store is nil, ReadRules reports OVS
 //     inactive while module order stays OVS.
 //
 // Example:
@@ -61,7 +63,7 @@ func (Dataplane) Name() string {
 }
 
 // ModuleNames swaps kernel forwarding modules
-// for the ovs module right after health.
+// for the ovs module right after resolver.
 //
 // Callstack: start > controller > [OVS] > loop
 //
@@ -75,13 +77,13 @@ func (Dataplane) Name() string {
 //
 // What it does:
 //  1. Drops npt, steering, and wan.routes.
-//  2. Inserts ovs right after health so OpenFlow
-//     updates see fresh probe results.
+//  2. Inserts ovs right after resolver so OpenFlow
+//     updates run before firewall and BGP sessions.
 //
 // Example:
 //
 //	For role "wan", ModuleNames removes kernel
-//	forwarding modules and runs ovs after health.
+//	forwarding modules and runs ovs after resolver.
 func (Dataplane) ModuleNames(base []string) []string {
 	var active []string
 
@@ -99,21 +101,8 @@ func (Dataplane) ModuleNames(base []string) []string {
 	return active
 }
 
-// UsesOpenFlow reports true because OVS forwarding readiness depends on the
-// last confirmed OpenFlow bundle update.
-//
-// Controller reconciliation calls UsesOpenFlow when choosing readiness rules.
-//
-// Example:
-//
-//	Reconciling an OVS gateway evaluates OpenFlow apply status alongside probe
-//	verdicts captured when the bundle committed.
-func (Dataplane) UsesOpenFlow() bool {
-	return true
-}
-
-// ReadOVSRules reads installed OpenFlow rules
-// and packet counters from ovs-vswitchd.
+// ReadRules reads installed OpenFlow rules and
+// packet counters from ovs-vswitchd.
 //
 // Callstack: api > GetOVSRules > [OVS rules]
 //
@@ -136,7 +125,7 @@ func (Dataplane) UsesOpenFlow() bool {
 //
 //	Running mwan-cli ovs-rules on an OVS gateway
 //	returns the bridge name and rule counters.
-func (d Dataplane) ReadOVSRules(ctx context.Context) (bool, string, []ovsreport.Rule, error) {
+func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []ovsreport.Rule, error) {
 	if d.store == nil {
 		return false, "", nil, nil
 	}
