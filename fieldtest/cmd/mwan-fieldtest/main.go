@@ -13,6 +13,7 @@ import (
 	"os"
 
 	"goodkind.io/mwan/fieldtest/internal/cli"
+	"goodkind.io/mwan/fieldtest/internal/harness"
 	"goodkind.io/mwan/fieldtest/internal/version"
 	"goodkind.io/mwan/fieldtest/tests"
 )
@@ -29,13 +30,14 @@ import (
 // Calls:
 //   - version.Current (version.go)
 //   - tests.All (registry.go)
+//   - harness.NewExecutor (executor.go)
 //   - cli.RunProcess (cli.go)
 //   - [os.Exit]
 //
 // What it does:
 //  1. Reads build metadata for debug logging.
-//  2. Loads registered tests and passes args and
-//     streams to cli.RunProcess.
+//  2. Loads registered tests and wires the real
+//     harness executor into cli.RunProcess.
 //  3. Exits the process with the returned code.
 //
 // Example:
@@ -46,6 +48,6 @@ import (
 func main() {
 	meta := version.Current()
 	slog.Debug("mwan-fieldtest process boundary", "version", meta.Version, "commit", meta.Commit)
-	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr, tests.All(), nil)
+	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr, tests.All(), harness.NewExecutor())
 	os.Exit(exitCode)
 }
