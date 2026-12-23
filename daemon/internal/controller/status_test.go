@@ -358,10 +358,7 @@ func TestModulesForRoleWAN(t *testing.T) {
 		"resolver",
 		"health",
 		"firewall",
-		"npt",
-		"wan.routes",
 		"bgp_sessions",
-		"steering",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("wan role module count = %d, want %d (got=%v)", len(got), len(want), got)
@@ -394,10 +391,7 @@ func TestModulesForRoleExported(t *testing.T) {
 		"resolver",
 		"health",
 		"firewall",
-		"npt",
-		"wan.routes",
 		"bgp_sessions",
-		"steering",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ModulesForRole(\"wan\") = %v, want %v", got, want)
@@ -408,17 +402,28 @@ func TestModulesForRoleExported(t *testing.T) {
 	}
 }
 
-func TestOVSReconcilesAfterHealth(t *testing.T) {
+func TestKernelDataplaneModuleOrder(t *testing.T) {
 	t.Parallel()
 
-	modules, err := ModulesForOVS("wan")
+	base, err := ModulesForRole("wan")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	health := slices.Index(modules, "health")
-	ovs := slices.Index(modules, "ovs")
-	if health < 0 || ovs <= health {
-		t.Fatalf("OVS must reconcile after health, got %v", modules)
+	got := kerneldp.New().ModuleNames(base)
+	want := []string{
+		"links",
+		"autoconfiguration",
+		"addresses",
+		"resolver",
+		"health",
+		"firewall",
+		"npt",
+		"wan.routes",
+		"bgp_sessions",
+		"steering",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("kernel ModuleNames(\"wan\") = %v, want %v", got, want)
 	}
 }

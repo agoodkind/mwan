@@ -341,12 +341,12 @@ func loadStartupState(
 		loaded = store.Current()
 	}
 
-	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role)
+	choice, err := selectDataplane(ctx, logger, loaded, store, flags.Manifest.Dataplanes)
 	if err != nil {
 		return startupState{}, err
 	}
 
-	choice, err := selectDataplane(ctx, logger, loaded, store, flags.Manifest.Dataplanes)
+	applied, settings, err := buildModuleSettings(baseConfig, loaded, store, role, choice.backend)
 	if err != nil {
 		return startupState{}, err
 	}

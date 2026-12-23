@@ -47,8 +47,9 @@ func (Dataplane) Name() string {
 	return dataplane.NameKernel
 }
 
-// ModuleNames returns a copy of base unchanged
-// for Linux kernel forwarding.
+// ModuleNames extends base with the Linux
+// kernel forwarding modules in reconciliation
+// order.
 //
 // Callstack: start > controller > [kernel] > loop
 //
@@ -56,21 +57,33 @@ func (Dataplane) Name() string {
 //
 //	controller.New -> Config.moduleNames
 //	(roles.go)
+//	moduleconfig.Build (roles.go)
 //
 // Calls:
-//   - none (copies base slice)
+//   - none (builds ordered slice)
 //
 // What it does:
-//  1. Clones base so the role keeps npt,
-//     wan.routes, and steering in order.
+//  1. Inserts npt and wan.routes right after
+//     firewall so policy routing tables exist
+//     before BGP sessions and steering run.
+//  2. Appends steering after bgp_sessions.
 //
 // Example:
 //
-//	For role "wan", ModuleNames keeps npt,
-//	wan.routes, and steering active.
+//	For role "wan", ModuleNames produces links,
+//	autoconfiguration, addresses, resolver,
+//	firewall, npt, wan.routes, bgp_sessions,
+//	and steering.
 func (Dataplane) ModuleNames(base []string) []string {
-	out := make([]string, len(base))
-	copy(out, base)
+	const kernelModuleCount = 3
 
-	return out
+	out := make([]string, 0, len(base)+kernelModuleCount)
+	for _, name := range base {
+		out = append(out, name)
+		if name == "firewall" {
+			out = append(out, "npt", "wan.routes")
+		}
+	}
+
+	return append(out, "steering")
 }

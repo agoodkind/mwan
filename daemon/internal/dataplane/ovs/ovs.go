@@ -62,8 +62,8 @@ func (Dataplane) Name() string {
 	return dataplane.NameOVS
 }
 
-// ModuleNames swaps kernel forwarding modules
-// for the ovs module right after resolver.
+// ModuleNames extends base with the ovs module
+// immediately after resolver.
 //
 // Callstack: start > controller > [OVS] > loop
 //
@@ -71,29 +71,28 @@ func (Dataplane) Name() string {
 //
 //	controller.New -> Config.moduleNames
 //	(roles.go)
+//	moduleconfig.Build (roles.go)
 //
 // Calls:
-//   - none (filters base slice)
+//   - none (builds ordered slice)
 //
 // What it does:
-//  1. Drops npt, steering, and wan.routes.
-//  2. Inserts ovs right after resolver so OpenFlow
-//     updates run before firewall and BGP sessions.
+//  1. Copies shared host modules in order.
+//  2. Inserts ovs right after resolver so
+//     OpenFlow updates run before firewall and
+//     BGP sessions.
 //
 // Example:
 //
-//	For role "wan", ModuleNames removes kernel
-//	forwarding modules and runs ovs after resolver.
+//	For role "wan", ModuleNames produces links,
+//	autoconfiguration, addresses, resolver, ovs,
+//	firewall, and bgp_sessions.
 func (Dataplane) ModuleNames(base []string) []string {
-	var active []string
+	active := make([]string, 0, len(base)+1)
 
 	for _, name := range base {
-		if name == "npt" || name == "steering" || name == "wan.routes" {
-			continue
-		}
-
 		active = append(active, name)
-		if name == "health" {
+		if name == "resolver" {
 			active = append(active, "ovs")
 		}
 	}

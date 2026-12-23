@@ -1,11 +1,9 @@
-// Package moduleconfig builds configuration for the modules in a controller
-// role.
+// Package moduleconfig builds configuration for the modules active in a
+// controller role and dataplane.
 //
-// Build calls controller.ModulesForRole for Linux dataplanes and
-// controller.ModulesForOVS for OVS dataplanes. On OVS gateways,
-// ModulesForOVS omits the npt, steering, and wan.routes modules, retains host
-// modules including firewall and health, and adds the ovs module to install
-// OpenFlow rules.
+// Build starts from the shared host modules returned by
+// controller.ModulesForRole and lets the active Dataplane add its own
+// forwarding modules through Dataplane.ModuleNames.
 package moduleconfig
 
 import (
@@ -14,32 +12,34 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/dataplane"
 )
 
-// Build returns settings for each module selected by a supported role.
+// Build returns settings for each module selected by role and backend.
 //
-// Build validates the role before it creates any module settings. The returned
-// set contains only the modules that the interface manager starts for that
-// role.
+// Build validates the role before creating any module settings. When backend
+// is non-nil, backend.ModuleNames extends the shared host module list with the
+// dataplane's forwarding modules.
 //
 // Example:
 //
-//	"wan" -> map[string]ModuleConfig{"addresses": ..., "health": ..., "wan.routes": ...}
+//	"wan" + kernel.New() -> map[string]ModuleConfig{"addresses": ..., "wan.routes": ...}
 func Build(
 	daemonCfg config.DaemonSection,
 	role string,
+	backend dataplane.Dataplane,
 ) (controller.ModuleConfigSet, error) {
 	logger := slog.Default().With("component", "controller")
-	selectModules := controller.ModulesForRole
-	if daemonCfg.OVSDataplane {
-		selectModules = controller.ModulesForOVS
-	}
-
-	names, err := selectModules(role)
+	base, err := controller.ModulesForRole(role)
 	if err != nil {
 		logger.Warn("controller: ModulesForRole failed", "role", role, "err", err)
 
 		return nil, fmt.Errorf("ModulesForRole(%q): %w", role, err)
+	}
+
+	names := base
+	if backend != nil {
+		names = backend.ModuleNames(base)
 	}
 
 	want := make(map[string]bool, len(names))

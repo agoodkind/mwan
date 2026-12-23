@@ -16,6 +16,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller/moduleconfig"
 	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	ovsdp "goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -694,7 +695,7 @@ func TestOVSLoadsHostServicesWithoutKernelTranslation(t *testing.T) {
 
 	var settings config.Config
 	loaded.Apply(&settings)
-	modules, err := moduleconfig.Build(settings.Daemon, "wan")
+	modules, err := moduleconfig.Build(settings.Daemon, "wan", ovsdp.New(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
