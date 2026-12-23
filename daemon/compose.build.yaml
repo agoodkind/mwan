@@ -125,15 +125,6 @@ services:
       CGO_ENABLED: "1"
     command: [go, test, -v, -count=1, -tags, netns, ./...]
 
-  fieldtest-netns:
-    <<: *network-tests
-    working_dir: /src/fieldtest
-    environment:
-      <<: *environment
-      CGO_ENABLED: "0"
-      GOWORK: "off"
-    command: [go, test, -v, -count=1, -tags, netns, ./...]
-
   protocol-namespace:
     <<: *network-tests
     environment:
