@@ -130,8 +130,3 @@ not select the address family of the enclosed packet.
 Protocol permissions exist before a session or tunnel becomes ready.
 Readiness controls traffic selection through the shared routing and steering
 state. Loss of a later IPv6 path must leave working ordinary IPv4 available.
-
-MWAN-341 does not select a tunnel protocol or implement external BGP.
-MWAN-507 supplies those implementations and their integrated acceptance tests.
-The firewall design must support them without requiring production peer
-addresses, prefixes, or circuit details during development.

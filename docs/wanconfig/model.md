@@ -148,7 +148,7 @@ needs usable translation state before steering can select it for IPv6.
 
 `libyang` validates the YANG models and network documents. `sysrepo` provides
 the datastore. `rousette` serves read-only RESTCONF JSON requests on the
-management interface only, and NETCONF is available from the same stack.
+management interface only.
 
 Setting `[wanconfig] publish = true` enables two startup actions in
 `mwan-daemon`:
