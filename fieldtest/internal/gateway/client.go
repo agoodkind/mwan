@@ -240,22 +240,23 @@ func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
 //  1. Reads existing network.json and config.toml
 //     files and records whether mwan-daemon is
 //     active.
-//  2. Stops with an error when another OVS bridge
-//     contains a port that the test needs.
+//  2. Rejects setup when another OVS bridge
+//     already contains a port required by the
+//     test.
 //  3. Writes the test config files and restarts
 //     mwan-daemon. A reload cannot switch the
 //     dataplane or update BGP settings.
 //  4. Returns an Undo function that restores the
 //     saved files and service state, even when
-//     writing or restarting fails. It deletes the
-//     test bridge only when that bridge did not
-//     exist before the test.
+//     writing or restarting fails. Undo deletes
+//     the test bridge only when that bridge did
+//     not exist before the test.
 //
 // Example:
 //
-//	On a gateway without prior config files, the
-//	returned Undo deletes both files, stops
-//	mwan-daemon, and deletes bridge br-mwan.
+//	On a gateway without prior config files or
+//	bridge br-mwan, the returned Undo deletes both
+//	files, stops mwan-daemon, and deletes br-mwan.
 func (c *Client) InstallConfig(
 	ctx context.Context,
 	config runner.GatewayConfig,
