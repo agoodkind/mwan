@@ -1,0 +1,702 @@
+package runner
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+)
+
+const (
+	defaultSettleDuration = 5 * time.Second
+	restoreTimeout        = 2 * time.Minute
+	hashWaitTimeout       = 30 * time.Second
+	metricsWaitTimeout    = 15 * time.Second
+	pollInterval          = 250 * time.Millisecond
+)
+
+var (
+	errLoadedHashMismatch = errors.New("loaded network hash mismatch")
+	errZeroLinkSpeed      = errors.New("link speed is zero")
+	errStreamPanic        = errors.New("stream worker panicked")
+	errMetricsStalled     = errors.New("card metrics sample sequence did not advance")
+)
+
+// Run executes tc across its configured MTUs
+// using four steps: set network.json, start
+// monitoring, send traffic, and report.
+//
+// Callstack: cli > [runner] > host + gateway
+//
+// Called by:
+//
+//	newRunCommand (internal/cli/command_tree.go)
+//
+// Calls:
+//   - prepare (engine.go)
+//   - runSingleMTU (engine.go)
+//
+// What it does:
+//  1. Sets up the load-host network and BIRD, and
+//     installs the gateway config. Each step has
+//     a deferred undo.
+//  2. Runs each MTU in order, stopping before the
+//     next MTU if ctx is canceled.
+//  3. Returns one Result per attempted MTU.
+//
+// Example:
+//
+//	Running bf2-clean-restart returns two Result
+//	entries, one for MTU 1500 and one for 1600.
+func Run(
+	ctx context.Context,
+	testCase Test,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) []Result {
+	mtus := selectMTUs(testCase.MTUs, opts.MTUOverride)
+	if len(mtus) == 0 {
+		return []Result{NotMeasured(testCase.ID, 0, "no MTUs configured")}
+	}
+
+	cleanup, err := prepare(ctx, testCase, opts, host, gatewayClient, logger)
+	if err != nil {
+		return []Result{NotMeasured(testCase.ID, mtus[0], err.Error())}
+	}
+	defer cleanup()
+
+	results := make([]Result, 0, len(mtus))
+	for _, mtu := range mtus {
+		if ctx.Err() != nil {
+			results = append(results, NotMeasured(testCase.ID, mtu, "canceled before start"))
+
+			break
+		}
+
+		res := runSingleMTU(ctx, testCase, mtu, opts, host, gatewayClient, logger)
+		results = append(results, res)
+	}
+
+	return results
+}
+
+func selectMTUs(configured []int, override int) []int {
+	if override > 0 {
+		return []int{override}
+	}
+
+	return configured
+}
+
+// prepare configures the load host and gateway.
+// The returned cleanup function undoes each step
+// in reverse order after completion, failure, or
+// cancellation.
+func prepare(
+	ctx context.Context,
+	testCase Test,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) (func(), error) {
+	var undos []Undo
+
+	addUndo := func(undo Undo) {
+		if undo != nil {
+			undos = append(undos, undo)
+		}
+	}
+	cleanup := func() {
+		for _, undo := range slices.Backward(undos) {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+			if err := undo(undoCtx); err != nil {
+				logger.Error("undo setup step failed", "test", testCase.ID, "err", err)
+			}
+
+			cancel()
+		}
+	}
+
+	if err := prepareSteps(ctx, testCase, opts, host, gatewayClient, logger, addUndo); err != nil {
+		cleanup()
+
+		return nil, err
+	}
+
+	return cleanup, nil
+}
+
+func prepareSteps(
+	ctx context.Context,
+	testCase Test,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+	addUndo func(Undo),
+) error {
+	forbidden := make([]string, 0, len(testCase.Ports))
+	for _, port := range testCase.Ports {
+		forbidden = append(forbidden, port.Link)
+	}
+
+	// Verify the management route before SetupNetwork
+	// moves test ports. Moving the management port
+	// disconnects SSH and gRPC.
+	if err := host.VerifyMgmtRoute(opts.GatewayHost, forbidden); err != nil {
+		logger.Error("verify management route failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("verify management route: %w", err)
+	}
+
+	undo, err := host.SetupNetwork(ctx, testCase.Ports)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("set up load-host network failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("set up load-host network: %w", err)
+	}
+
+	undo, err = host.StartBIRD(ctx, testCase.WatchNS, testCase.BIRDConfig)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("start BIRD failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("start BIRD: %w", err)
+	}
+
+	undo, err = gatewayClient.InstallConfig(ctx, testCase.Gateway)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("install gateway config failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("install gateway config: %w", err)
+	}
+
+	if err := verifyLoadedHash(
+		ctx,
+		testCase.Gateway.NetworkJSON,
+		gatewayClient,
+		logger,
+	); err != nil {
+		return err
+	}
+
+	if err := gatewayClient.WaitHealthy(ctx); err != nil {
+		logger.Error("wait gateway healthy failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("wait gateway healthy: %w", err)
+	}
+
+	return nil
+}
+
+func verifyLoadedHash(
+	ctx context.Context,
+	networkJSON []byte,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) error {
+	sum := sha256.Sum256(networkJSON)
+	want := hex.EncodeToString(sum[:])
+
+	waitCtx, cancel := context.WithTimeout(ctx, hashWaitTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	var lastHash string
+
+	for {
+		got, err := gatewayClient.LoadedNetworkHash(waitCtx)
+		if err == nil {
+			lastHash = got
+			if got == want {
+				return nil
+			}
+		}
+
+		select {
+		case <-waitCtx.Done():
+			logger.Error(
+				"loaded network hash did not converge",
+				"got",
+				lastHash,
+				"want",
+				want,
+				"err",
+				errLoadedHashMismatch,
+			)
+
+			return fmt.Errorf("%w: got %q want %q", errLoadedHashMismatch, lastHash, want)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitMetricsAdvance(
+	ctx context.Context,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) (uint64, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, metricsWaitTimeout)
+	defer cancel()
+
+	firstSeq, err := gatewayClient.CardMetricsSeq(waitCtx)
+	if err != nil {
+		logger.Error("read card metrics sequence failed", "err", err)
+
+		return 0, fmt.Errorf("read card metrics: %w", err)
+	}
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			logger.Error("card metrics stalled", "seq", firstSeq, "err", errMetricsStalled)
+
+			return 0, errMetricsStalled
+		case <-ticker.C:
+			nextSeq, pollErr := gatewayClient.CardMetricsSeq(waitCtx)
+			if pollErr != nil {
+				continue
+			}
+
+			if nextSeq > firstSeq {
+				return nextSeq - firstSeq, nil
+			}
+		}
+	}
+}
+
+func runSingleMTU(
+	ctx context.Context,
+	testCase Test,
+	mtu int,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) Result {
+	restoreMTUs, err := applyLinkMTUs(testCase.Ports, mtu, host, logger)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+	defer restoreMTUs()
+
+	if err := verifyLinkSpeeds(testCase.Ports, host, logger); err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	startCounters, err := readLinkCounters(testCase.Ports, host, logger)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	preSamples, err := waitMetricsAdvance(ctx, gatewayClient, logger)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	for _, route := range testCase.RequiredRoutes {
+		if err := host.WaitRoute(ctx, testCase.WatchNS, route); err != nil {
+			return NotMeasured(testCase.ID, mtu, err.Error())
+		}
+	}
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	routeEvents, err := host.WatchRoute(watchCtx, testCase.WatchNS, testCase.WatchedRoute)
+	if err != nil {
+		logger.Error("watch route failed", "route", testCase.WatchedRoute, "err", err)
+
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	reports, err := runTrafficAndAction(
+		ctx,
+		testCase,
+		mtu,
+		opts.Settle,
+		host,
+		gatewayClient,
+		logger,
+	)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	endCounters, err := readLinkCounters(testCase.Ports, host, logger)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	postSamples, err := waitMetricsAdvance(ctx, gatewayClient, logger)
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	cancelWatch()
+	routeRemoved, routeErr := drainRouteEvents(routeEvents)
+	if routeErr != nil {
+		logger.Error("route watcher stopped unexpectedly", "err", routeErr)
+
+		return NotMeasured(testCase.ID, mtu, routeErr.Error())
+	}
+
+	deltas := diffLinkCounters(testCase.Ports, startCounters, endCounters)
+
+	return Evaluate(testCase, mtu, reports, routeRemoved, preSamples+postSamples, deltas)
+}
+
+func applyLinkMTUs(
+	links []HostPort,
+	mtu int,
+	host Host,
+	logger *slog.Logger,
+) (func(), error) {
+	type savedMTU struct {
+		target HostPort
+		prev   int
+	}
+
+	saved := make([]savedMTU, 0, len(links))
+	restore := func() {
+		for _, item := range slices.Backward(saved) {
+			if _, err := host.SetMTU(
+				item.target.Namespace,
+				item.target.Link,
+				item.prev,
+			); err != nil {
+				logger.Error(
+					"restore link MTU failed",
+					"ns",
+					item.target.Namespace,
+					"link",
+					item.target.Link,
+					"err",
+					err,
+				)
+			}
+		}
+	}
+
+	for _, link := range links {
+		prev, err := host.SetMTU(link.Namespace, link.Link, mtu)
+		if err != nil {
+			logger.Error("set link MTU failed", "ns", link.Namespace, "link", link.Link, "err", err)
+			restore()
+
+			return nil, fmt.Errorf("set MTU on %s/%s: %w", link.Namespace, link.Link, err)
+		}
+
+		saved = append(saved, savedMTU{target: link, prev: prev})
+	}
+
+	return restore, nil
+}
+
+func verifyLinkSpeeds(links []HostPort, host Host, logger *slog.Logger) error {
+	for _, link := range links {
+		speed, err := host.LinkSpeedMbps(link.Namespace, link.Link)
+		if err != nil {
+			logger.Error(
+				"read link speed failed",
+				"ns",
+				link.Namespace,
+				"link",
+				link.Link,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("read link speed on %s/%s: %w", link.Namespace, link.Link, err)
+		}
+
+		if speed == 0 {
+			logger.Error(
+				"link speed is zero",
+				"ns",
+				link.Namespace,
+				"link",
+				link.Link,
+				"err",
+				errZeroLinkSpeed,
+			)
+
+			return fmt.Errorf("%w on %s/%s", errZeroLinkSpeed, link.Namespace, link.Link)
+		}
+	}
+
+	return nil
+}
+
+func readLinkCounters(
+	links []HostPort,
+	host Host,
+	logger *slog.Logger,
+) ([]LinkStats, error) {
+	stats := make([]LinkStats, 0, len(links))
+	for _, link := range links {
+		linkStats, err := host.LinkCounters(link.Namespace, link.Link)
+		if err != nil {
+			logger.Error(
+				"read link counters failed",
+				"ns",
+				link.Namespace,
+				"link",
+				link.Link,
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("read counters on %s/%s: %w", link.Namespace, link.Link, err)
+		}
+
+		stats = append(stats, linkStats)
+	}
+
+	return stats, nil
+}
+
+func diffLinkCounters(
+	links []HostPort,
+	start []LinkStats,
+	end []LinkStats,
+) []LinkDelta {
+	deltas := make([]LinkDelta, 0, len(links))
+	for idx, link := range links {
+		deltas = append(
+			deltas,
+			LinkDelta{
+				Namespace: link.Namespace,
+				Link:      link.Link,
+				Delta: LinkStats{
+					TxPackets: subU64(end[idx].TxPackets, start[idx].TxPackets),
+					RxPackets: subU64(end[idx].RxPackets, start[idx].RxPackets),
+					TxDrops:   subU64(end[idx].TxDrops, start[idx].TxDrops),
+					RxDrops:   subU64(end[idx].RxDrops, start[idx].RxDrops),
+				},
+			},
+		)
+	}
+
+	return deltas
+}
+
+func subU64(after uint64, before uint64) uint64 {
+	if after < before {
+		return 0
+	}
+
+	return after - before
+}
+
+func runTrafficAndAction(
+	ctx context.Context,
+	testCase Test,
+	mtu int,
+	settle time.Duration,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) ([]StreamReport, error) {
+	if settle <= 0 {
+		settle = defaultSettleDuration
+	}
+
+	ready := make(chan struct{})
+	stop := make(chan struct{})
+
+	type streamOutcome struct {
+		reports []StreamReport
+		err     error
+	}
+
+	done := make(chan streamOutcome, 1)
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				logger.Error("stream worker panicked", "panic", rec, "err", errStreamPanic)
+				done <- streamOutcome{reports: nil, err: fmt.Errorf("%w: %v", errStreamPanic, rec)}
+			}
+		}()
+
+		reports, err := host.RunStreams(ctx, testCase.Streams, mtu, ready, stop)
+		done <- streamOutcome{reports: reports, err: err}
+	}()
+
+	select {
+	case <-ready:
+	case outcome := <-done:
+		return nil, outcome.err
+	case <-ctx.Done():
+		close(stop)
+		<-done
+		logger.Error("context canceled waiting for streams", "err", ctx.Err())
+
+		return nil, fmt.Errorf("wait for streams ready: %w", ctx.Err())
+	}
+
+	if err := waitDuration(ctx, settle); err != nil {
+		close(stop)
+		<-done
+
+		return nil, err
+	}
+
+	if testCase.Action != nil {
+		if err := testCase.Action(ctx, gatewayClient); err != nil {
+			logger.Error("test action failed", "test", testCase.ID, "err", err)
+			close(stop)
+			<-done
+
+			return nil, fmt.Errorf("test action: %w", err)
+		}
+	}
+
+	if err := waitDuration(ctx, settle); err != nil {
+		close(stop)
+		<-done
+
+		return nil, err
+	}
+
+	close(stop)
+	outcome := <-done
+	if outcome.err != nil {
+		logger.Error("traffic streams failed", "test", testCase.ID, "err", outcome.err)
+
+		return nil, fmt.Errorf("run streams: %w", outcome.err)
+	}
+
+	return outcome.reports, nil
+}
+
+func waitDuration(ctx context.Context, dur time.Duration) error {
+	timer := time.NewTimer(dur)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		slog.Error("settle wait canceled", "err", ctx.Err())
+
+		return fmt.Errorf("settle wait canceled: %w", ctx.Err())
+	}
+}
+
+func drainRouteEvents(events <-chan RouteEvent) (bool, error) {
+	removed := false
+
+	for evt := range events {
+		if evt.Err != nil {
+			return removed, evt.Err
+		}
+
+		if evt.Removed {
+			removed = true
+		}
+	}
+
+	return removed, nil
+}
+
+// Evaluate computes the final Result for one
+// MTU run from measured stream counts, route
+// events, and card metric samples.
+//
+// Callstack: cli > [runner] > result
+//
+// Called by:
+//
+//	runSingleMTU (engine.go)
+//
+// Calls:
+//   - Pass, Fail, NotMeasured (types.go)
+//
+// What it does:
+//  1. Returns NotMeasured if streams are empty,
+//     any stream sent zero packets, or card
+//     metrics did not advance.
+//  2. Returns Fail if the watched route disappeared
+//     or any stream lost or mismatched packets.
+//  3. Returns Pass when every check succeeds.
+//
+// Example:
+//
+//	Zero lost packets, matching headers, intact
+//	route, and advancing card metrics yield pass.
+func Evaluate(
+	testCase Test,
+	mtu int,
+	reports []StreamReport,
+	routeRemoved bool,
+	metricsSamples uint64,
+	counters []LinkDelta,
+) Result {
+	if len(reports) == 0 {
+		return NotMeasured(testCase.ID, mtu, "no stream reports collected")
+	}
+
+	if metricsSamples == 0 {
+		return NotMeasured(testCase.ID, mtu, "card metrics sample sequence did not advance")
+	}
+
+	for _, rep := range reports {
+		if rep.Sent == 0 {
+			return NotMeasured(
+				testCase.ID,
+				mtu,
+				fmt.Sprintf("stream %s sent zero packets", rep.Name),
+			)
+		}
+	}
+
+	if routeRemoved {
+		return Fail(
+			testCase.ID,
+			mtu,
+			"watched route disappeared during test",
+			reports,
+			true,
+			metricsSamples,
+			counters,
+		)
+	}
+
+	for _, rep := range reports {
+		if rep.SendErrors > 0 || rep.Lost > 0 || rep.WrongSrc > 0 ||
+			rep.WrongDst > 0 || rep.WrongTTL > 0 || rep.PortChanged > 0 {
+			reason := fmt.Sprintf(
+				"stream %s: send_err=%d lost=%d wrong_src=%d wrong_dst=%d wrong_ttl=%d port_chg=%d",
+				rep.Name,
+				rep.SendErrors,
+				rep.Lost,
+				rep.WrongSrc,
+				rep.WrongDst,
+				rep.WrongTTL,
+				rep.PortChanged,
+			)
+
+			return Fail(testCase.ID, mtu, reason, reports, false, metricsSamples, counters)
+		}
+	}
+
+	return Pass(testCase.ID, mtu, reports, metricsSamples, counters)
+}
