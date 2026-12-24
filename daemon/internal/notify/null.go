@@ -5,13 +5,13 @@ import (
 	"log/slog"
 )
 
-// NullNotifier is the zero-value Notifier returned when [email] is
-// unconfigured and the caller still needs an interface value. It drops
-// every Notify and Resolve, and never reports anything as Active.
+// NullNotifier is the zero-value Notifier used when alerting is disabled
+// and the caller still needs a Notifier value. It drops every Notify and
+// Resolve call and always reports Active as false.
 type NullNotifier struct{}
 
 // Notify discards an alert event when a daemon component runs with
-// NullNotifier because email and journal alerting are disabled.
+// NullNotifier because alerting is disabled.
 //
 // It ignores ctx and the Event payload, performs no I/O, and leaves no
 // active alert state.
@@ -19,7 +19,7 @@ type NullNotifier struct{}
 // Example:
 //
 //	Input:  fault event for kind="wan" key="enatt0" with alerting disabled
-//	Output: event dropped with no log, email, or state change.
+//	Output: event dropped with no log, sink delivery, or state change.
 func (NullNotifier) Notify(_ context.Context, _ Event) {}
 
 // Resolve discards a recovery event when a daemon component runs with
@@ -31,7 +31,7 @@ func (NullNotifier) Notify(_ context.Context, _ Event) {}
 // Example:
 //
 //	Input:  recovery event for kind="wan" key="enatt0" with alerting off
-//	Output: recovery ignored with no log or email emitted.
+//	Output: recovery ignored with no log or sink delivery emitted.
 func (NullNotifier) Resolve(_ context.Context, _, _, _ string, _ ...slog.Attr) {}
 
 // Active reports alert state for NullNotifier when a caller checks whether

@@ -55,31 +55,6 @@ func TestLoadPathUsesDefaultAPISocket(t *testing.T) {
 	}
 }
 
-func TestLoadPathUsesEmailDefaults(t *testing.T) {
-	t.Setenv("SMTP2GO_API_KEY", "")
-	cfg, err := config.LoadPath(writeConfig(t, ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want := config.EmailConfig{MinLevel: "ERROR", Cooldown: "5m"}
-	if cfg.Email != want {
-		t.Fatalf("email settings = %+v, want %+v", cfg.Email, want)
-	}
-}
-
-func TestLoadPathOverridesEmailAPIKeyFromEnvironment(t *testing.T) {
-	t.Setenv("SMTP2GO_API_KEY", " key-from-environment ")
-	cfg, err := config.LoadPath(writeConfig(t, "[email]\nsmtp2go_api_key = \"file-key\"\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if cfg.Email.SMTP2GOAPIKey != "key-from-environment" {
-		t.Fatalf("email API key = %q", cfg.Email.SMTP2GOAPIKey)
-	}
-}
-
 func TestLoadPathNetworkdTimeout(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -198,12 +173,7 @@ func TestNotifyConfigRepeatCadence(t *testing.T) {
 				}
 
 				counter := &emitCounter{mu: sync.Mutex{}, counts: map[string]int{}}
-				manager, err := notify.New(
-					notify.EmailConfig{},
-					cfg.NotifyConfig(),
-					slog.New(counter),
-					"mwan-test",
-				)
+				manager, err := notify.New(cfg.NotifyConfig(), slog.New(counter), nil)
 				if err != nil {
 					t.Fatalf("create notifier: %v", err)
 				}

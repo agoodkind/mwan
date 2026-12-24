@@ -1,8 +1,7 @@
 // Package config defines the mwan TOML configuration schema and loads it.
-// Load applies the built-in defaults, reads the file, overlays the secrets
-// from the environment, and checks the dynamic BGP settings. Every other
-// section is validated by the subsystem that reads it, at the point it is
-// used.
+// Load applies the built-in defaults, reads the file, and checks the dynamic
+// BGP settings. Every other section is validated by the subsystem that reads
+// it, at the point it is used.
 //
 // WANCONFIG supplies the OVS dataplane selection to the daemon controller.
 // TOML supplies application settings and does not set that selection.
@@ -15,7 +14,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -23,7 +21,6 @@ import (
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 const (
@@ -46,9 +43,6 @@ var (
 		"[bgp] dynamic_neighbors entry must not be a default route",
 	)
 )
-
-// EmailConfig is the email notification settings type.
-type EmailConfig = notify.EmailConfig
 
 // NotifySection configures repeat cadence for each alert kind.
 type NotifySection struct {
@@ -119,9 +113,8 @@ type APISection struct {
 // Config is the single TOML configuration for the mwan daemon.
 // Default path: /etc/mwan/config.toml; override via --config or MWAN_CONFIG.
 type Config struct {
-	Path     string      `toml:"-"`
-	Hostname string      `toml:"hostname"`
-	Email    EmailConfig `toml:"email"`
+	Path     string `toml:"-"`
+	Hostname string `toml:"hostname"`
 
 	API       APISection       `toml:"api"`
 	BGP       BGPSection       `toml:"bgp"`
@@ -186,8 +179,6 @@ func defaultConfig() Config {
 
 func defaultConfigBase() Config {
 	var cfg Config
-	cfg.Email.MinLevel = "ERROR"
-	cfg.Email.Cooldown = "5m"
 	cfg.Daemon.NetworkdTimeoutSeconds = 60
 	cfg.API = APISection{
 		SocketPath: "/run/mwan-daemon.sock",
@@ -205,7 +196,7 @@ func defaultConfigBase() Config {
 }
 
 // LoadPath resolves the config file path, reads
-// TOML, overlays secrets, and validates settings.
+// TOML, and validates startup settings.
 //
 // Callstack: start > run > [config] > daemon
 //
@@ -220,8 +211,8 @@ func defaultConfigBase() Config {
 // What it does:
 //  1. Falls back to MWAN_CONFIG, then
 //     /etc/mwan/config.toml when path is empty.
-//  2. Parses TOML, overlays SMTP2GO_API_KEY, and
-//     checks timeout, health, and BGP fields.
+//  2. Parses TOML and checks timeout, health,
+//     and BGP fields.
 //
 // Example:
 //
@@ -239,8 +230,7 @@ func LoadPath(path string) (*Config, error) {
 }
 
 // loadConfig reads one TOML file safely from the
-// root filesystem, overlays secrets, and validates
-// startup settings.
+// root filesystem and validates startup settings.
 //
 // Callstack: start > run > [config] > daemon
 //
@@ -256,8 +246,7 @@ func LoadPath(path string) (*Config, error) {
 // What it does:
 //  1. Resolves symlinks and reads the TOML file
 //     through [os.OpenRoot].
-//  2. Unmarshals over built-in defaults and
-//     overlays SMTP2GO_API_KEY from the env.
+//  2. Unmarshals over built-in defaults.
 //  3. Validates networkd timeout, health max
 //     state age, and dynamic BGP prefixes.
 func loadConfig(path string) (*Config, error) {
@@ -306,10 +295,6 @@ func loadConfig(path string) (*Config, error) {
 		slog.Error("parse config failed", "path", path, "error", err)
 
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
-	}
-
-	if value := strings.TrimSpace(os.Getenv("SMTP2GO_API_KEY")); value != "" {
-		cfg.Email.SMTP2GOAPIKey = value
 	}
 
 	if cfg.Daemon.NetworkdTimeoutSeconds <= 0 {

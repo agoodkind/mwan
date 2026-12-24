@@ -640,7 +640,7 @@ func testEnv() *controller.Env {
 				},
 			),
 		),
-		Alerts: notify.FromConfig(notify.EmailConfig{}, notify.Config{}, log, "mwan-daemon"),
+		Alerts: notify.FromConfig(notify.Config{}, log, nil),
 	}
 }
 

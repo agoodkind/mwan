@@ -19,7 +19,7 @@ Compose existing shared packages inside [daemon/internal](daemon/internal) inste
 
 Drive gateway behavior from a YANG-validated network document rather than hardcoding routing rules, interface roles, or single-router topology assumptions in Go code. Use plain `internal` peers and `external` providers in code, comments, and documentation. Support runtime reload of that network document, and keep every supported dataplane working.
 
-Load application settings through one central configuration loader instead of reading files or environment variables inside individual commands or subsystems. Keep environment overrides explicit and minimal at that loader boundary. Reject missing required fields at load time rather than substituting default values that fail on real hosts. Read addresses, paths, timeouts, mail addresses, and hostnames from configuration instead of hardcoding them.
+Load application settings through one central configuration loader instead of reading files or environment variables inside individual commands or subsystems. Keep environment overrides explicit and minimal at that loader boundary. Reject missing required fields at load time rather than substituting default values that fail on real hosts. Read addresses, paths, timeouts, and hostnames from configuration instead of hardcoding them.
 
 ## Write clean, current Go code
 

@@ -378,7 +378,7 @@ func prepareController(
 	loaded *networkjson.Config,
 	dcfg controller.Config,
 ) (*controller.Controller, controller.Config, []networkjson.Rejection, error) {
-	dcfg.Notifier = notify.FromConfig(cfg.Email, cfg.NotifyConfig(), logger, "mwan-daemon")
+	dcfg.Notifier = notify.FromConfig(cfg.NotifyConfig(), logger, nil)
 	dcfg.LiveState = wanstate.New()
 	dcfg.LiveState.SetTransitionLogger(runID, logger)
 

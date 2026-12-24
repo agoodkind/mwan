@@ -26,9 +26,8 @@ func TestEvaluateAlertsFiresAndResolvesViaNotifyManager(t *testing.T) {
 	t.Parallel()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	var emailCfg notify.EmailConfig
 	var notifyCfg notify.Config
-	manager := notify.FromConfig(emailCfg, notifyCfg, logger, "cardmetrics-test")
+	manager := notify.FromConfig(notifyCfg, logger, nil)
 
 	swPPS := uint32(100)
 	swPct := uint8(5)

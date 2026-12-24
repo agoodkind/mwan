@@ -52,7 +52,7 @@ Stopping `mwan-daemon.service` preserves its installed rules in the kernel. A
 restart reapplies the policy. A deleted table or chain does not enforce its
 policy until the next successful reconcile.
 
-## Health state and the email guard
+## Health state and alert warmup
 
 The top-level `health` service writes one state file, `/var/run/mwan-health.state`.
 The `wan.routes` and `steering` modules read it on every reconcile, and every
@@ -62,7 +62,7 @@ Every daemon start puts each configured provider at `unknown` and probes it from
 scratch, so a verdict rests on the probes of the run that reports it. The
 daemon does not save verdicts across a restart.
 
-The warmup state decides the first email after a restart. A provider that comes
+The warmup state decides the first alert after a restart. A provider that comes
 back healthy transitions `unknown -> healthy`, which does not have an earlier
 alert to resolve and does not send an alert. A provider that is broken at
 startup transitions `unknown -> unhealthy` and raises its alert immediately,

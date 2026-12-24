@@ -10,10 +10,10 @@ import (
 )
 
 // Manager is the concrete Notifier. It owns the per-(kind, key) state
-// map plus the repeat cadence resolver, and routes the rendered email
+// map plus the repeat cadence resolver, and forwards emitted alerts
 // through an optional Sink. The journald path is the same slog logger
-// the rest of mwan uses, so alerts still surface in logs even when the
-// email Sink is nil.
+// the rest of mwan uses, so alerts still surface in logs even when
+// Sink is nil.
 //
 // Concurrency: safe for concurrent Notify and Resolve calls.
 type Manager struct {
@@ -25,9 +25,9 @@ type Manager struct {
 	state map[string]alertState
 }
 
-// Sink is the email-delivery boundary. The Manager calls Send for each
-// emit decision (transition or repeat). A nil Sink degrades the
-// Manager to journald-only behaviour.
+// Sink is the optional alert-delivery boundary. The Manager calls Send
+// for each emit decision (transition, repeat, or recovery). A nil Sink
+// degrades the Manager to journald-only behaviour.
 type Sink interface {
 	Send(ctx context.Context, level slog.Level, msg string, fields []slog.Attr) error
 }
@@ -37,8 +37,8 @@ type Sink interface {
 //
 // lastLevel is recorded at Notify-emit time so Resolve can re-emit the
 // recovery line at the same severity. Without this, Resolve would log
-// at INFO and be filtered out by EmailConfig.MinLevel (default ERROR),
-// leaving open alerts in the inbox with no visible close.
+// at INFO and could be filtered out by severity-filtering sinks,
+// leaving open alerts without a visible close.
 type alertState struct {
 	active    bool
 	lastEmit  time.Time
@@ -93,7 +93,7 @@ const fixedAlertAttrCount = 3
 // Example:
 //
 //	An ERROR probe timeout for enatt0 marks the
-//	alert active, logs it, and emails the sink.
+//	alert active, logs it, and calls the sink.
 func (m *Manager) Notify(ctx context.Context, event Event) {
 	if m == nil || m.log == nil {
 		return
@@ -274,9 +274,9 @@ func (m *Manager) resolveAt(
 }
 
 // emit writes an alert record to slog and sends
-// it to the optional email Sink.
+// it to the optional Sink.
 //
-// Callstack: notify > [emit] > slog / email
+// Callstack: notify > [emit] > slog / sink
 //
 // Called by:
 //
@@ -284,12 +284,12 @@ func (m *Manager) resolveAt(
 //
 // Calls:
 //   - m.log.LogAttrs (in slog)
-//   - m.sink.Send (in email sink)
+//   - m.sink.Send (in sink)
 //
 // What it does:
 //  1. Appends alert_kind, alert_key, and state
 //     attributes, then logs through slog.
-//  2. When sink is set, sends the email alert
+//  2. When sink is set, sends the alert record
 //     and logs a warning on delivery failure.
 func (m *Manager) emit(
 	ctx context.Context,

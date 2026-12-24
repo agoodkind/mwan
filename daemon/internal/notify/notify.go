@@ -1,4 +1,5 @@
-// Package notify tracks active alerts and sends log messages and email.
+// Package notify tracks active alerts, writes log records, and forwards
+// alert transitions to an optional Sink.
 package notify
 
 import (
@@ -7,22 +8,7 @@ import (
 	"log/slog"
 	"sync"
 	"time"
-
-	"goodkind.io/gklog"
-	"goodkind.io/mwan/daemon/internal/email"
-	"goodkind.io/send-email/mailer"
 )
-
-// EmailConfig contains the recipient and mail transport settings for alerts.
-type EmailConfig struct {
-	SMTP2GOAPIKey string `toml:"smtp2go_api_key"`
-	AlertEmail    string `toml:"alert_email"`
-	From          string `toml:"from"`
-	SubjectPrefix string `toml:"subject_prefix"`
-	MinLevel      string `toml:"min_level"`
-	Cooldown      string `toml:"cooldown"`
-	MsmtprcPath   string `toml:"msmtprc_path"`
-}
 
 // Event records an alert for a keyed gateway resource.
 type Event struct {
@@ -48,58 +34,21 @@ type Config struct {
 	PerKind     map[string]time.Duration
 }
 
-const defaultEmailAttemptTimeout = 15 * time.Second
-
-// New constructs an alert Manager during daemon startup from emailCfg,
-// reminder cadence cfg, structured logger log, and serviceName.
+// New builds an alert Manager during daemon startup from reminder cadence cfg,
+// structured logger log, and optional delivery sink.
 //
-// When emailCfg supplies a recipient and either SMTP2GOAPIKey or
-// MsmtprcPath, New creates an email.Sender with defaultEmailAttemptTimeout
-// and attaches an emailSink using serviceName as the caller footer. Without
-// email settings, Manager logs alerts to log only; a nil log or invalid
-// mail configuration returns a wrapped error.
+// When sink is nil, Manager records alert transitions and recoveries through
+// log only. A nil log returns a wrapped error.
 //
 // Example:
 //
-//	Input:  SMTP2GO key, AlertEmail ops@example.com, repeat cadence 30m
-//	Output: Manager wired to slog and emailSink for mwan-daemon alerts.
-func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string) (*Manager, error) {
-	var sink Sink
-	var sender *email.Sender
-	if (emailCfg.SMTP2GOAPIKey != "" || emailCfg.MsmtprcPath != "") && emailCfg.AlertEmail != "" {
-		var err error
-		sender, err = email.NewSenderFromConfig(email.SenderConfig{
-			Mail: mailer.Config{
-				SMTP2GOAPIKey:     emailCfg.SMTP2GOAPIKey,
-				SMTP2GOEndpoint:   "",
-				MsmtprcPath:       emailCfg.MsmtprcPath,
-				DefaultFromDomain: "",
-				BindInterface:     "",
-				Transport:         mailer.MethodAuto,
-				Now:               nil,
-			},
-			From:           emailCfg.From,
-			Caller:         serviceName,
-			AttemptTimeout: defaultEmailAttemptTimeout,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("notify email: %w", err)
-		}
-
-		if mailSink := newEmailSink(
-			sender,
-			emailCfg.AlertEmail,
-			emailCfg.SubjectPrefix,
-			parseMinLevel(emailCfg.MinLevel),
-		); mailSink != nil {
-			sink = mailSink
-		}
-	}
-
+//	Input:  repeat cadence 30m, active slog logger, and nil sink
+//	Output: Manager that tracks active alerts and writes records to slog.
+func New(cfg Config, log *slog.Logger, sink Sink) (*Manager, error) {
 	manager, err := newManager(log, cfg, sink)
 	if err != nil {
 		if log != nil {
-			log.Error("notify: construct manager failed", "err", err, "service", serviceName)
+			log.Error("notify: construct manager failed", "err", err)
 		}
 
 		return nil, fmt.Errorf("notify new: %w", err)
@@ -109,21 +58,16 @@ func New(emailCfg EmailConfig, cfg Config, log *slog.Logger, serviceName string)
 }
 
 // FromConfig builds a Manager during daemon runtime startup and degrades
-// cleanly to a disabled Manager if log is nil or mail setup fails.
+// cleanly to a disabled Manager when log is nil.
 //
 // When New returns an error with a non-nil log, FromConfig logs an error
 // record and returns a no-op Manager so daemon startup still completes.
 //
 // Example:
 //
-//	Input:  empty EmailConfig with active slog logger for mwan-daemon
-//	Output: Manager that logs alerts locally without sending email.
-func FromConfig(
-	emailCfg EmailConfig,
-	cfg Config,
-	log *slog.Logger,
-	serviceName string,
-) *Manager {
+//	Input:  Config with active slog logger and nil sink
+//	Output: Manager that logs alerts locally without an external sink.
+func FromConfig(cfg Config, log *slog.Logger, sink Sink) *Manager {
 	if log == nil {
 		return &Manager{
 			cfg:   Config{RepeatEvery: 0, PerKind: nil},
@@ -134,7 +78,7 @@ func FromConfig(
 		}
 	}
 
-	manager, err := New(emailCfg, cfg, log, serviceName)
+	manager, err := New(cfg, log, sink)
 	if err != nil {
 		log.Error("notify: construction failed, falling back to null notifier", "err", err)
 
@@ -149,5 +93,3 @@ func FromConfig(
 
 	return manager
 }
-
-func parseMinLevel(s string) slog.Level { return gklog.ParseLevel(s) }
