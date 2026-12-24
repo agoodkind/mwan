@@ -59,13 +59,16 @@ func Find(id string) (runner.Test, bool) {
 	}
 
 	return runner.Test{
-		ID:           "",
-		Summary:      "",
-		NetworkJSON:  nil,
-		WatchNS:      "",
-		WatchedRoute: netip.Prefix{},
-		MTUs:         nil,
-		Streams:      nil,
-		Action:       nil,
+		ID:             "",
+		Summary:        "",
+		Gateway:        runner.GatewayConfig{NetworkJSON: nil, ConfigTOML: nil},
+		Ports:          nil,
+		BIRDConfig:     nil,
+		RequiredRoutes: nil,
+		WatchNS:        "",
+		WatchedRoute:   netip.Prefix{},
+		MTUs:           nil,
+		Streams:        nil,
+		Action:         nil,
 	}, false
 }

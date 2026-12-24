@@ -81,7 +81,7 @@ func New(logger *slog.Logger) *LinuxHost {
 //
 // Called by:
 //
-//	prepareGateway (internal/runner/engine.go)
+//	prepareSteps (internal/runner/engine.go)
 //
 // What it does:
 //  1. Resolves host to an IP address.
@@ -427,14 +427,12 @@ func (h *LinuxHost) subscribeRouteInNS(
 	return h.inNS(
 		nsName,
 		func() error {
-			routes, listErr := netlink.RouteList(nil, familyForPrefix(prefix))
+			found, listErr := h.hasRoute(prefix)
 			if listErr != nil {
-				h.logger.Error("list routes failed", "ns", nsName, "err", listErr)
-
-				return fmt.Errorf("list routes in %s: %w", nsName, listErr)
+				return listErr
 			}
 
-			if !containsRoutePrefix(routes, prefix) {
+			if !found {
 				h.logger.Error(
 					"watched route missing",
 					"ns",
@@ -537,7 +535,30 @@ func (h *LinuxHost) inNS(nsName string, action func() error) error {
 		return action()
 	}
 
+	return h.keepNS(func() error {
+		targetNS, err := netns.GetFromName(nsName)
+		if err != nil {
+			h.logger.Error("open target netns failed", "ns", nsName, "err", err)
+
+			return fmt.Errorf("open netns %s: %w", nsName, err)
+		}
+		defer targetNS.Close()
+
+		if err := netns.Set(targetNS); err != nil {
+			h.logger.Error("switch to target netns failed", "ns", nsName, "err", err)
+
+			return fmt.Errorf("enter netns %s: %w", nsName, err)
+		}
+
+		return action()
+	})
+}
+
+// keepNS runs action, which can switch the network
+// namespace of this thread, and then switches back.
+func (h *LinuxHost) keepNS(action func() error) error {
 	runtime.LockOSThread()
+
 	origNS, err := netns.Get()
 	if err != nil {
 		runtime.UnlockOSThread()
@@ -547,33 +568,30 @@ func (h *LinuxHost) inNS(nsName string, action func() error) error {
 	}
 	defer origNS.Close()
 
-	targetNS, err := netns.GetFromName(nsName)
-	if err != nil {
-		runtime.UnlockOSThread()
-		h.logger.Error("open target netns failed", "ns", nsName, "err", err)
-
-		return fmt.Errorf("open netns %s: %w", nsName, err)
-	}
-	defer targetNS.Close()
-
-	if err := netns.Set(targetNS); err != nil {
-		runtime.UnlockOSThread()
-		h.logger.Error("switch to target netns failed", "ns", nsName, "err", err)
-
-		return fmt.Errorf("enter netns %s: %w", nsName, err)
-	}
-
 	runErr := action()
 
 	if restoreErr := netns.Set(origNS); restoreErr != nil {
 		// Leave the OS thread locked so Go discards it rather than
 		// running future goroutines inside the wrong namespace.
-		h.logger.Error("restore original netns failed", "ns", nsName, "err", restoreErr)
+		h.logger.Error("restore original netns failed", "err", restoreErr)
 
-		return fmt.Errorf("restore netns after %s: %w", nsName, restoreErr)
+		return errors.Join(runErr, fmt.Errorf("restore original netns: %w", restoreErr))
 	}
 
 	runtime.UnlockOSThread()
 
 	return runErr
+}
+
+// hasRoute reads the routes in the namespace of the
+// current thread. Use this method inside inNS.
+func (h *LinuxHost) hasRoute(prefix netip.Prefix) (bool, error) {
+	routes, err := netlink.RouteList(nil, familyForPrefix(prefix))
+	if err != nil {
+		h.logger.Error("list routes failed", "prefix", prefix, "err", err)
+
+		return false, fmt.Errorf("list routes for %s: %w", prefix, err)
+	}
+
+	return containsRoutePrefix(routes, prefix), nil
 }

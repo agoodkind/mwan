@@ -303,17 +303,19 @@ func executeRun(
 		_ = client.Close()
 	}()
 
-	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// SIGHUP arrives when the operator's SSH session to the load host drops.
+	ctx, stopSig := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+		syscall.SIGHUP,
+	)
 	defer stopSig()
 
 	opts := runner.RunOptions{
 		GatewayHost: flags.gatewayHost,
 		MTUOverride: flags.mtuOverride,
-		Links: []runner.LinkTarget{
-			{Namespace: "probe", Link: "nic0"},
-			{Namespace: "isp", Link: "nic1"},
-		},
-		Settle: 0,
+		Settle:      0,
 	}
 
 	results := runner.Run(ctx, testCase, opts, host.New(logger), client, logger)

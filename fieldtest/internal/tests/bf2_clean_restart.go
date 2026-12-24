@@ -13,6 +13,12 @@ import (
 //go:embed configs/bf2_clean_restart_network.json
 var bf2CleanRestartNetworkJSON []byte
 
+//go:embed configs/bf2_clean_restart_config.toml
+var bf2CleanRestartConfigTOML []byte
+
+//go:embed configs/bf2_clean_restart_bird.conf
+var bf2CleanRestartBIRDConf []byte
+
 const (
 	bf2CleanRestartID = "bf2-clean-restart"
 	defaultRatePPS    = 1000
@@ -64,9 +70,18 @@ func BF2CleanRestart() runner.Test {
 	ispV4 := netip.MustParseAddr("198.51.100.2")
 
 	return runner.Test{
-		ID:           bf2CleanRestartID,
-		Summary:      "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
-		NetworkJSON:  bf2CleanRestartNetworkJSON,
+		ID:      bf2CleanRestartID,
+		Summary: "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: bf2CleanRestartNetworkJSON,
+			ConfigTOML:  bf2CleanRestartConfigTOML,
+		},
+		Ports:      bf2CleanRestartPorts(),
+		BIRDConfig: bf2CleanRestartBIRDConf,
+		RequiredRoutes: []netip.Prefix{
+			netip.MustParsePrefix("0.0.0.0/0"),
+			netip.MustParsePrefix("::/0"),
+		},
 		WatchNS:      probeNamespace,
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
@@ -146,6 +161,51 @@ func BF2CleanRestart() runner.Test {
 			},
 		},
 		Action: restartDaemonAction,
+	}
+}
+
+// bf2CleanRestartPorts returns the xr11 ports.
+// nic0 connects to BlueField-2 port p1, and nic1
+// connects to p0.
+func bf2CleanRestartPorts() []runner.HostPort {
+	return []runner.HostPort{
+		{
+			Namespace: probeNamespace,
+			Link:      "nic0",
+			// The OpenFlow return rules in network.json send
+			// packets to this address.
+			MAC: "00:00:5e:00:53:01",
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("10.0.0.2/24"),
+				netip.MustParsePrefix("fd00:10::2/64"),
+			},
+			LoopbackAddrs: nil,
+			// BIRD installs the default routes. A static default
+			// route would hide a BGP withdrawal.
+			Routes: nil,
+		},
+		{
+			Namespace: ispNamespace,
+			Link:      "nic1",
+			MAC:       "",
+			// The ISP link prefix is outside 2001:db8:10::/48.
+			// Rule prefix-return sends all packets for that
+			// translated prefix to p1.
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("203.0.113.1/24"),
+				netip.MustParsePrefix("2001:db8:30::ffff/64"),
+			},
+			LoopbackAddrs: []netip.Prefix{
+				netip.MustParsePrefix("198.51.100.2/32"),
+				netip.MustParsePrefix("2001:db8:20::2/128"),
+			},
+			Routes: []runner.HostRoute{
+				{
+					Dst: netip.MustParsePrefix("2001:db8:10::/48"),
+					Via: netip.MustParseAddr("2001:db8:30::1"),
+				},
+			},
+		},
 	}
 }
 

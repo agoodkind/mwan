@@ -1,6 +1,6 @@
 // Package gateway communicates with mwan-daemon
 // over gRPC and runs bounded SSH commands for
-// network.json install and daemon restart.
+// config install and daemon restart.
 //
 // Example:
 //
@@ -19,14 +19,19 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"goodkind.io/mwan/fieldtest/internal/runner"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
 const (
-	networkJSONPath  = "/etc/mwan/network.json"
-	sshTimeout       = 30 * time.Second
-	healthTimeout    = 2 * time.Minute
-	healthPollPeriod = 500 * time.Millisecond
+	configDir         = "/etc/mwan"
+	networkJSONPath   = configDir + "/network.json"
+	configTOMLPath    = configDir + "/config.toml"
+	daemonUnit        = "mwan-daemon"
+	sshDialTimeout    = 30 * time.Second
+	sshSessionTimeout = 2 * time.Minute
+	healthTimeout     = 2 * time.Minute
+	healthPollPeriod  = 500 * time.Millisecond
 )
 
 var errMetricsUnavailable = errors.New("gateway card metrics unavailable")
@@ -137,7 +142,7 @@ func (c *Client) LoadedNetworkHash(ctx context.Context) (string, error) {
 //
 // Called by:
 //
-//	prepareGateway (internal/runner/engine.go)
+//	prepareSteps (internal/runner/engine.go)
 //	restartDaemonAction (bf2_clean_restart.go)
 //
 // What it does:
@@ -217,80 +222,62 @@ func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
 	return resp.GetSampleSequence(), nil
 }
 
-// InstallNetwork backs up /etc/mwan/network.json
-// on the gateway, writes data, and reloads
-// mwan-daemon.
+// InstallConfig writes both mwan-daemon config
+// files on the gateway and restarts mwan-daemon.
 //
 // Callstack: cli > runner > [gateway]
 //
 // Called by:
 //
-//	prepareGateway (internal/runner/engine.go)
+//	prepareSteps (internal/runner/engine.go)
+//
+// Calls:
+//   - readState (state.go)
+//   - applyState (state.go)
 //
 // What it does:
-//  1. Reads existing /etc/mwan/network.json via
-//     non-interactive SSH.
-//  2. Writes data to /etc/mwan/network.json and
-//     reloads mwan-daemon.
+//  1. Saves the current files and whether
+//     mwan-daemon runs.
+//  2. Writes the new files and restarts
+//     mwan-daemon. A reload cannot change the
+//     dataplane or the BGP settings.
+//  3. Returns an Undo that puts the saved state
+//     back, also when step 2 fails.
 //
 // Example:
 //
-//	Returns the previous network.json bytes for
-//	deferred RestoreNetwork.
-func (c *Client) InstallNetwork(
+//	On a new gateway, the Undo deletes both files
+//	and stops mwan-daemon.
+func (c *Client) InstallConfig(
 	ctx context.Context,
-	data []byte,
-) ([]byte, error) {
-	previous, err := c.runSSH(ctx, nil, "sudo", "cat", networkJSONPath)
+	config runner.GatewayConfig,
+) (runner.Undo, error) {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer closeShell()
+
+	previous, err := shell.readState()
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := c.runSSH(ctx, data, "sudo", "tee", networkJSONPath); err != nil {
-		return nil, err
-	}
-
-	if _, err := c.runSSH(ctx, nil, "sudo", "systemctl", "reload", "mwan-daemon"); err != nil {
-		c.logger.Error("reload after install failed; restoring previous network.json", "err", err)
-		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshTimeout)
-		defer cancel()
-
-		if restoreErr := c.RestoreNetwork(restoreCtx, previous); restoreErr != nil {
-			c.logger.Error("rollback restore network.json failed", "err", restoreErr)
+	// The connection above can be gone when the undo runs.
+	undo := func(undoCtx context.Context) error {
+		undoShell, closeUndoShell, err := c.openShell(undoCtx)
+		if err != nil {
+			return err
 		}
+		defer closeUndoShell()
 
-		return nil, err
+		return undoShell.applyState(previous)
 	}
 
-	return previous, nil
-}
-
-// RestoreNetwork writes previous bytes back to
-// /etc/mwan/network.json and reloads
-// mwan-daemon.
-//
-// Callstack: cli > runner > [gateway]
-//
-// Called by:
-//
-//	prepareGateway defer (internal/runner/engine.go)
-//
-// What it does:
-//  1. Writes previous bytes to network.json.
-//  2. Reloads mwan-daemon via systemctl.
-//
-// Example:
-//
-//	Restores the gateway's prior network.json
-//	when a test exits or is canceled.
-func (c *Client) RestoreNetwork(ctx context.Context, previous []byte) error {
-	if _, err := c.runSSH(ctx, previous, "sudo", "tee", networkJSONPath); err != nil {
-		return err
-	}
-
-	_, err := c.runSSH(ctx, nil, "sudo", "systemctl", "reload", "mwan-daemon")
-
-	return err
+	return undo, shell.applyState(gatewayState{
+		config:  config,
+		running: true,
+	})
 }
 
 // RestartDaemon runs systemctl restart
@@ -314,7 +301,11 @@ func (c *Client) RestoreNetwork(ctx context.Context, previous []byte) error {
 //	Returns nil when systemd finishes restarting
 //	mwan-daemon.
 func (c *Client) RestartDaemon(ctx context.Context) error {
-	_, err := c.runSSH(ctx, nil, "sudo", "systemctl", "restart", "mwan-daemon")
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
 
-	return err
+	return shell.restartDaemon()
 }

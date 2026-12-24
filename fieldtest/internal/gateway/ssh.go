@@ -3,8 +3,10 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -27,6 +29,7 @@ var (
 	errSSHUserMissing = errors.New("ssh user is required")
 	errSSHPortInvalid = errors.New("ssh port must be positive")
 	errSSHAuthMissing = errors.New("provide --ssh-key or set SSH_AUTH_SOCK")
+	errSSHHostUnknown = errors.New("gateway is not in known_hosts; connect once with ssh first")
 )
 
 // SSHConfig holds explicit SSH connection
@@ -39,27 +42,41 @@ type SSHConfig struct {
 	KnownHostsPath string
 }
 
-func (c *Client) runSSH(
-	ctx context.Context,
-	stdin []byte,
-	remoteArgs ...string,
-) ([]byte, error) {
+// remoteShell runs commands on the gateway over
+// one SSH connection.
+type remoteShell struct {
+	client *ssh.Client
+	addr   string
+	logger *slog.Logger
+}
+
+// openShell connects to the gateway. The caller
+// runs all commands of one step on one connection.
+// Do not open many connections to the BlueField-2
+// in a short time.
+func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
 	if err := c.validateSSHConfig(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	authMethods, closeAgent, err := c.sshAuthMethods(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer closeAgent()
 
 	hostKeyCallback, err := c.knownHostsCallback()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	addr := net.JoinHostPort(c.ssh.Host, strconv.Itoa(c.ssh.Port))
+
+	algorithms, err := c.hostKeyAlgorithms(hostKeyCallback, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	cfg := &ssh.ClientConfig{
 		Config:            ssh.Config{},
 		User:              c.ssh.User,
@@ -67,36 +84,48 @@ func (c *Client) runSSH(
 		HostKeyCallback:   hostKeyCallback,
 		BannerCallback:    nil,
 		ClientVersion:     "",
-		HostKeyAlgorithms: nil,
-		Timeout:           sshTimeout,
+		HostKeyAlgorithms: algorithms,
+		Timeout:           sshDialTimeout,
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, sshTimeout)
+	dialCtx, cancel := context.WithTimeout(ctx, sshDialTimeout)
 	defer cancel()
 
 	var dialer net.Dialer
-	dialer.Timeout = sshTimeout
+	dialer.Timeout = sshDialTimeout
 	rawConn, err := dialer.DialContext(dialCtx, "tcp", addr)
 	if err != nil {
 		c.logger.Error("ssh tcp dial failed", "addr", addr, "err", err)
 
-		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("ssh dial %s: %w", addr, err)
+	}
+
+	// The ssh package does not take a context. Closing the
+	// connection ends a handshake or command that hangs.
+	sessionCtx, cancelSession := context.WithTimeout(ctx, sshSessionTimeout)
+	stopWatch := context.AfterFunc(sessionCtx, func() { _ = rawConn.Close() })
+	closeShell := func() {
+		stopWatch()
+		cancelSession()
+
+		_ = rawConn.Close()
 	}
 
 	sshConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
 	if err != nil {
-		_ = rawConn.Close()
+		closeShell()
 		c.logger.Error("ssh handshake failed", "addr", addr, "err", err)
 
-		return nil, fmt.Errorf("ssh handshake %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("ssh handshake %s: %w", addr, err)
 	}
 
-	client := ssh.NewClient(sshConn, chans, reqs)
-	defer func() {
-		_ = client.Close()
-	}()
+	shell := &remoteShell{
+		client: ssh.NewClient(sshConn, chans, reqs),
+		addr:   addr,
+		logger: c.logger,
+	}
 
-	return c.runSession(client, addr, stdin, remoteArgs)
+	return shell, closeShell, nil
 }
 
 func (c *Client) validateSSHConfig() error {
@@ -119,42 +148,6 @@ func (c *Client) validateSSHConfig() error {
 	}
 
 	return nil
-}
-
-func (c *Client) runSession(
-	client *ssh.Client,
-	addr string,
-	stdin []byte,
-	remoteArgs []string,
-) ([]byte, error) {
-	session, err := client.NewSession()
-	if err != nil {
-		c.logger.Error("open ssh session failed", "err", err)
-
-		return nil, fmt.Errorf("open ssh session: %w", err)
-	}
-
-	defer func() {
-		_ = session.Close()
-	}()
-
-	if stdin != nil {
-		session.Stdin = bytes.NewReader(stdin)
-	}
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	session.Stdout = &stdout
-	session.Stderr = &stderr
-
-	command := strings.Join(remoteArgs, " ")
-	if err := session.Run(command); err != nil {
-		c.logger.Error("ssh command failed", "addr", addr, "stderr", stderr.String(), "err", err)
-
-		return nil, fmt.Errorf("ssh %s (%s): %w", addr, stderr.String(), err)
-	}
-
-	return stdout.Bytes(), nil
 }
 
 func (c *Client) sshAuthMethods(ctx context.Context) ([]ssh.AuthMethod, func(), error) {
@@ -221,4 +214,72 @@ func (c *Client) knownHostsCallback() (ssh.HostKeyCallback, error) {
 	}
 
 	return callback, nil
+}
+
+// hostKeyAlgorithms returns the key types that
+// known_hosts stores for addr. Without this list,
+// the server can offer a type that known_hosts
+// does not store, and the callback rejects it.
+func (c *Client) hostKeyAlgorithms(callback ssh.HostKeyCallback, addr string) ([]string, error) {
+	// The callback lists the stored keys when it rejects a key.
+	placeholder, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		c.logger.Error("create placeholder key failed", "err", err)
+
+		return nil, fmt.Errorf("create placeholder key: %w", err)
+	}
+
+	var remote net.TCPAddr
+
+	keyErr, ok := errors.AsType[*knownhosts.KeyError](callback(addr, &remote, placeholder))
+	if !ok || len(keyErr.Want) == 0 {
+		c.logger.Error("gateway host key unknown", "addr", addr, "err", errSSHHostUnknown)
+
+		return nil, fmt.Errorf("%w: %s", errSSHHostUnknown, addr)
+	}
+
+	algorithms := make([]string, 0, len(keyErr.Want))
+	for _, known := range keyErr.Want {
+		keyType := known.Key.Type()
+		if keyType == ssh.KeyAlgoRSA {
+			algorithms = append(algorithms, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256)
+
+			continue
+		}
+
+		algorithms = append(algorithms, keyType)
+	}
+
+	return algorithms, nil
+}
+
+func (s *remoteShell) run(stdin []byte, args ...string) ([]byte, error) {
+	session, err := s.client.NewSession()
+	if err != nil {
+		s.logger.Error("open ssh session failed", "err", err)
+
+		return nil, fmt.Errorf("open ssh session: %w", err)
+	}
+
+	defer func() {
+		_ = session.Close()
+	}()
+
+	if stdin != nil {
+		session.Stdin = bytes.NewReader(stdin)
+	}
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+
+	command := strings.Join(args, " ")
+	if err := session.Run(command); err != nil {
+		s.logger.Error("ssh command failed", "addr", s.addr, "stderr", stderr.String(), "err", err)
+
+		return nil, fmt.Errorf("ssh %s (%s): %w", s.addr, stderr.String(), err)
+	}
+
+	return stdout.Bytes(), nil
 }

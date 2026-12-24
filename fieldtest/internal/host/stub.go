@@ -52,7 +52,7 @@ func New(logger *slog.Logger) *LinuxHost {
 //
 // Called by:
 //
-//	prepareGateway (internal/runner/engine.go)
+//	prepareSteps (internal/runner/engine.go)
 //
 // What it does:
 //  1. Logs and returns errLinuxOnly.
@@ -62,6 +62,66 @@ func New(logger *slog.Logger) *LinuxHost {
 //	Returns "fieldtest host operations require
 //	Linux".
 func (h *LinuxHost) VerifyMgmtRoute(_ string, _ []string) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// SetupNetwork returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	prepareSteps (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil and errLinuxOnly.
+func (h *LinuxHost) SetupNetwork(_ context.Context, _ []runner.HostPort) (runner.Undo, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
+
+// StartBIRD returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	prepareSteps (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil and errLinuxOnly.
+func (h *LinuxHost) StartBIRD(_ context.Context, _ string, _ []byte) (runner.Undo, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
+
+// WaitRoute returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runSingleMTU (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly.
+func (h *LinuxHost) WaitRoute(_ context.Context, _ string, _ netip.Prefix) error {
 	h.logger.Error("unsupported platform", "err", errLinuxOnly)
 
 	return errLinuxOnly

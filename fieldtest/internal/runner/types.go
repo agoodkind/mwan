@@ -89,13 +89,6 @@ type LinkDelta struct {
 	Delta     LinkStats `json:"delta"`
 }
 
-// LinkTarget identifies one load-host namespace
-// and interface pair.
-type LinkTarget struct {
-	Namespace string
-	Link      string
-}
-
 // Result is the structured outcome of running
 // one Test at one MTU.
 type Result struct {
@@ -109,11 +102,41 @@ type Result struct {
 	HostCounters   []LinkDelta    `json:"host_counters,omitempty"`
 }
 
+// HostRoute is one static route on the load host.
+type HostRoute struct {
+	Dst netip.Prefix
+	Via netip.Addr
+}
+
+// HostPort declares one test port on the load
+// host. SetupNetwork creates Namespace and moves
+// Link into it. An empty MAC keeps the hardware
+// address.
+type HostPort struct {
+	Namespace     string
+	Link          string
+	MAC           string
+	Addrs         []netip.Prefix
+	LoopbackAddrs []netip.Prefix
+	Routes        []HostRoute
+}
+
+// GatewayConfig stores the mwan-daemon config
+// files that a test needs.
+type GatewayConfig struct {
+	NetworkJSON []byte
+	ConfigTOML  []byte
+}
+
+// Undo reverses one setup step. A setup step can
+// return an Undo together with an error, and the
+// caller must run it in both cases.
+type Undo func(ctx context.Context) error
+
 // RunOptions configures one invocation of Run.
 type RunOptions struct {
 	GatewayHost string
 	MTUOverride int
-	Links       []LinkTarget
 	Settle      time.Duration
 }
 
@@ -121,6 +144,9 @@ type RunOptions struct {
 // the engine stays testable without root.
 type Host interface {
 	VerifyMgmtRoute(target string, forbiddenLinks []string) error
+	SetupNetwork(ctx context.Context, ports []HostPort) (Undo, error)
+	StartBIRD(ctx context.Context, nsName string, config []byte) (Undo, error)
+	WaitRoute(ctx context.Context, nsName string, prefix netip.Prefix) error
 	LinkSpeedMbps(nsName string, linkName string) (uint32, error)
 	SetMTU(nsName string, linkName string, mtu int) (int, error)
 	LinkCounters(nsName string, linkName string) (LinkStats, error)
@@ -141,8 +167,7 @@ type Host interface {
 // Gateway abstracts gateway gRPC and SSH
 // operations for a fieldtest run.
 type Gateway interface {
-	InstallNetwork(ctx context.Context, data []byte) ([]byte, error)
-	RestoreNetwork(ctx context.Context, previous []byte) error
+	InstallConfig(ctx context.Context, config GatewayConfig) (Undo, error)
 	LoadedNetworkHash(ctx context.Context) (string, error)
 	WaitHealthy(ctx context.Context) error
 	CardMetricsSeq(ctx context.Context) (uint64, error)
@@ -152,14 +177,17 @@ type Gateway interface {
 // Test declares one self-contained gateway
 // fieldtest scenario.
 type Test struct {
-	ID           string
-	Summary      string
-	NetworkJSON  []byte
-	WatchNS      string
-	WatchedRoute netip.Prefix
-	MTUs         []int
-	Streams      []Stream
-	Action       func(ctx context.Context, gw Gateway) error
+	ID             string
+	Summary        string
+	Gateway        GatewayConfig
+	Ports          []HostPort
+	BIRDConfig     []byte
+	RequiredRoutes []netip.Prefix
+	WatchNS        string
+	WatchedRoute   netip.Prefix
+	MTUs           []int
+	Streams        []Stream
+	Action         func(ctx context.Context, gw Gateway) error
 }
 
 // Pass builds a passing Result when evidence is

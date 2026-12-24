@@ -13,7 +13,7 @@ import (
 
 const (
 	defaultSettleDuration = 5 * time.Second
-	restoreTimeout        = 30 * time.Second
+	restoreTimeout        = 2 * time.Minute
 	hashWaitTimeout       = 30 * time.Second
 	metricsWaitTimeout    = 15 * time.Second
 	pollInterval          = 250 * time.Millisecond
@@ -37,13 +37,13 @@ var (
 //	newRunCommand (internal/cli/command_tree.go)
 //
 // Calls:
-//   - prepareGateway (engine.go)
+//   - prepare (engine.go)
 //   - runSingleMTU (engine.go)
 //
 // What it does:
-//  1. Verifies the management route avoids test
-//     interfaces and installs tc.NetworkJSON with
-//     a deferred restore.
+//  1. Sets up the load-host network and BIRD, and
+//     installs the gateway config. Each step has
+//     a deferred undo.
 //  2. Runs each MTU in order, stopping before the
 //     next MTU if ctx is canceled.
 //  3. Returns one Result per attempted MTU.
@@ -65,7 +65,7 @@ func Run(
 		return []Result{NotMeasured(testCase.ID, 0, "no MTUs configured")}
 	}
 
-	cleanup, err := prepareGateway(ctx, testCase, opts, host, gatewayClient, logger)
+	cleanup, err := prepare(ctx, testCase, opts, host, gatewayClient, logger)
 	if err != nil {
 		return []Result{NotMeasured(testCase.ID, mtus[0], err.Error())}
 	}
@@ -94,7 +94,10 @@ func selectMTUs(configured []int, override int) []int {
 	return configured
 }
 
-func prepareGateway(
+// prepare sets up the load host and the gateway.
+// The returned function undoes each step, last
+// step first, also after a failure or Ctrl-C.
+func prepare(
 	ctx context.Context,
 	testCase Test,
 	opts RunOptions,
@@ -102,47 +105,98 @@ func prepareGateway(
 	gatewayClient Gateway,
 	logger *slog.Logger,
 ) (func(), error) {
-	forbidden := make([]string, 0, len(opts.Links))
-	for _, link := range opts.Links {
-		forbidden = append(forbidden, link.Link)
+	var undos []Undo
+
+	addUndo := func(undo Undo) {
+		if undo != nil {
+			undos = append(undos, undo)
+		}
 	}
+	cleanup := func() {
+		for _, undo := range slices.Backward(undos) {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+			if err := undo(undoCtx); err != nil {
+				logger.Error("undo setup step failed", "test", testCase.ID, "err", err)
+			}
 
-	if err := host.VerifyMgmtRoute(opts.GatewayHost, forbidden); err != nil {
-		logger.Error("management route check failed", "host", opts.GatewayHost, "err", err)
-
-		return nil, fmt.Errorf("verify management route: %w", err)
-	}
-
-	previous, err := gatewayClient.InstallNetwork(ctx, testCase.NetworkJSON)
-	if err != nil {
-		logger.Error("install network.json failed", "err", err)
-
-		return nil, fmt.Errorf("install network.json: %w", err)
-	}
-
-	restore := func() {
-		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
-		defer cancel()
-
-		if restoreErr := gatewayClient.RestoreNetwork(restoreCtx, previous); restoreErr != nil {
-			logger.Error("restore network.json failed", "err", restoreErr)
+			cancel()
 		}
 	}
 
-	if err := verifyLoadedHash(ctx, testCase.NetworkJSON, gatewayClient, logger); err != nil {
-		restore()
+	if err := prepareSteps(ctx, testCase, opts, host, gatewayClient, logger, addUndo); err != nil {
+		cleanup()
 
 		return nil, err
 	}
 
-	if err := gatewayClient.WaitHealthy(ctx); err != nil {
-		logger.Error("gateway health check failed", "err", err)
-		restore()
+	return cleanup, nil
+}
 
-		return nil, fmt.Errorf("wait gateway healthy: %w", err)
+func prepareSteps(
+	ctx context.Context,
+	testCase Test,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+	addUndo func(Undo),
+) error {
+	forbidden := make([]string, 0, len(testCase.Ports))
+	for _, port := range testCase.Ports {
+		forbidden = append(forbidden, port.Link)
 	}
 
-	return restore, nil
+	// Check the route before SetupNetwork moves the test ports.
+	// Moving the management port would cut off SSH and gRPC.
+	if err := host.VerifyMgmtRoute(opts.GatewayHost, forbidden); err != nil {
+		logger.Error("verify management route failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("verify management route: %w", err)
+	}
+
+	undo, err := host.SetupNetwork(ctx, testCase.Ports)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("set up load-host network failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("set up load-host network: %w", err)
+	}
+
+	undo, err = host.StartBIRD(ctx, testCase.WatchNS, testCase.BIRDConfig)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("start BIRD failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("start BIRD: %w", err)
+	}
+
+	undo, err = gatewayClient.InstallConfig(ctx, testCase.Gateway)
+	addUndo(undo)
+
+	if err != nil {
+		logger.Error("install gateway config failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("install gateway config: %w", err)
+	}
+
+	if err := verifyLoadedHash(
+		ctx,
+		testCase.Gateway.NetworkJSON,
+		gatewayClient,
+		logger,
+	); err != nil {
+		return err
+	}
+
+	if err := gatewayClient.WaitHealthy(ctx); err != nil {
+		logger.Error("wait gateway healthy failed", "test", testCase.ID, "err", err)
+
+		return fmt.Errorf("wait gateway healthy: %w", err)
+	}
+
+	return nil
 }
 
 func verifyLoadedHash(
@@ -235,17 +289,17 @@ func runSingleMTU(
 	gatewayClient Gateway,
 	logger *slog.Logger,
 ) Result {
-	restoreMTUs, err := applyLinkMTUs(opts.Links, mtu, host, logger)
+	restoreMTUs, err := applyLinkMTUs(testCase.Ports, mtu, host, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 	defer restoreMTUs()
 
-	if err := verifyLinkSpeeds(opts.Links, host, logger); err != nil {
+	if err := verifyLinkSpeeds(testCase.Ports, host, logger); err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
-	startCounters, err := readLinkCounters(opts.Links, host, logger)
+	startCounters, err := readLinkCounters(testCase.Ports, host, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
@@ -253,6 +307,12 @@ func runSingleMTU(
 	preSamples, err := waitMetricsAdvance(ctx, gatewayClient, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	for _, route := range testCase.RequiredRoutes {
+		if err := host.WaitRoute(ctx, testCase.WatchNS, route); err != nil {
+			return NotMeasured(testCase.ID, mtu, err.Error())
+		}
 	}
 
 	watchCtx, cancelWatch := context.WithCancel(ctx)
@@ -278,7 +338,7 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
-	endCounters, err := readLinkCounters(opts.Links, host, logger)
+	endCounters, err := readLinkCounters(testCase.Ports, host, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
@@ -296,19 +356,19 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, routeErr.Error())
 	}
 
-	deltas := diffLinkCounters(opts.Links, startCounters, endCounters)
+	deltas := diffLinkCounters(testCase.Ports, startCounters, endCounters)
 
 	return Evaluate(testCase, mtu, reports, routeRemoved, preSamples+postSamples, deltas)
 }
 
 func applyLinkMTUs(
-	links []LinkTarget,
+	links []HostPort,
 	mtu int,
 	host Host,
 	logger *slog.Logger,
 ) (func(), error) {
 	type savedMTU struct {
-		target LinkTarget
+		target HostPort
 		prev   int
 	}
 
@@ -348,7 +408,7 @@ func applyLinkMTUs(
 	return restore, nil
 }
 
-func verifyLinkSpeeds(links []LinkTarget, host Host, logger *slog.Logger) error {
+func verifyLinkSpeeds(links []HostPort, host Host, logger *slog.Logger) error {
 	for _, link := range links {
 		speed, err := host.LinkSpeedMbps(link.Namespace, link.Link)
 		if err != nil {
@@ -384,7 +444,7 @@ func verifyLinkSpeeds(links []LinkTarget, host Host, logger *slog.Logger) error 
 }
 
 func readLinkCounters(
-	links []LinkTarget,
+	links []HostPort,
 	host Host,
 	logger *slog.Logger,
 ) ([]LinkStats, error) {
@@ -412,7 +472,7 @@ func readLinkCounters(
 }
 
 func diffLinkCounters(
-	links []LinkTarget,
+	links []HostPort,
 	start []LinkStats,
 	end []LinkStats,
 ) []LinkDelta {
