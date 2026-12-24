@@ -1,16 +1,15 @@
 // Package logging is the mwan-specific glue around goodkind.io/gklog.
 // gklog provides the slog primitives (TeeHandler, TextHandler,
-// rotating file writer, locked writer, email handler) and the
-// handler-list factory. This package adds:
+// rotating file writer, locked writer) and the handler-list factory.
+// This package adds:
 //
 //   - re-exports of the bits mwan call sites use most so existing
 //     imports of "goodkind.io/mwan/daemon/internal/logging" keep working.
 //   - ContextHandler, the project-specific [slog.Handler] that pulls
 //     trace attrs out of context (depends on internal/tracing).
 //
-// Email delivery is owned by goodkind.io/mwan/daemon/internal/notify; the
-// slog email handler that used to live here is intentionally absent so
-// alerts flow through one path with state-change semantics.
+// Alert state tracking is owned by goodkind.io/mwan/daemon/internal/notify
+// so alerts follow one path with state-change semantics.
 //
 // New project code can also import goodkind.io/gklog directly; this
 // package is intentionally a thin adapter, not a wrapper hierarchy.

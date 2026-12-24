@@ -81,7 +81,7 @@ Configuration file ownership:
 | File | Owned settings |
 | --- | --- |
 | `/etc/mwan/network.json` | YANG-validated network tree: providers, routing numbers, translation prefixes, IPv4 source pins, health probes, link identity, delegation client identity, group-wide translation values, internal-link values, and probe timeouts. |
-| `/etc/mwan/config.toml` | Non-network runtime settings: alert mail, notify cadence, API server, internal peer settings, embedded BGP speaker, publish gate, controller settings, standalone policy rules, and credentials. |
+| `/etc/mwan/config.toml` | Non-network runtime settings: notify cadence, API server, internal peer settings, embedded BGP speaker, publish gate, controller settings, and standalone policy rules. |
 
 Do not store secrets in `/etc/mwan/network.json`. Delegation client identity is a public identifier.
 

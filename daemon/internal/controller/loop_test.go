@@ -185,12 +185,7 @@ func testReloadMonitorEvents(
 		},
 	}
 	env := &Env{
-		Alerts: notify.FromConfig(
-			notify.EmailConfig{},
-			notify.Config{},
-			logger,
-			"mwan-daemon",
-		),
+		Alerts:          notify.FromConfig(notify.Config{}, logger, nil),
 		monitorDispatch: make(chan func(), 2),
 	}
 	daemon := &Controller{
@@ -423,7 +418,7 @@ func TestFailedReloadKeepsRestartRequiredAlert(t *testing.T) {
 	moduleName := current.ModuleConfigName()
 	module := &fakeModule{name: moduleName}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	alerts := notify.FromConfig(notify.EmailConfig{}, notify.Config{}, logger, "mwan-daemon")
+	alerts := notify.FromConfig(notify.Config{}, logger, nil)
 	daemon := &Controller{
 		cfg:              Config{ModuleConfigs: ModuleConfigSet{moduleName: current}},
 		log:              logger,

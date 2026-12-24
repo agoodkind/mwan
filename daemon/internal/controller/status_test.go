@@ -54,10 +54,9 @@ func TestNotifierSuppressionRepeatAndRecovery(t *testing.T) {
 	h := &captureHandler{}
 	log := slog.New(h)
 	notifier := notify.FromConfig(
-		notify.EmailConfig{},
 		notify.Config{RepeatEvery: time.Minute},
 		log,
-		"mwan-daemon",
+		nil,
 	)
 	now := time.Date(2026, 5, 7, 12, 0, 0, 0, time.UTC)
 
