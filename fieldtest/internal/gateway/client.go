@@ -223,7 +223,7 @@ func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
 }
 
 // InstallConfig writes both mwan-daemon config
-// files on the gateway and restarts mwan-daemon.
+// files on the gateway and restarts the service.
 //
 // Callstack: cli > runner > [gateway]
 //
@@ -236,18 +236,21 @@ func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
 //   - applyState (state.go)
 //
 // What it does:
-//  1. Saves the current files and whether
-//     mwan-daemon runs.
-//  2. Writes the new files and restarts
-//     mwan-daemon. A reload cannot change the
-//     dataplane or the BGP settings.
-//  3. Returns an Undo that puts the saved state
-//     back, also when step 2 fails.
+//  1. Reads existing network.json and config.toml
+//     files and records whether mwan-daemon is
+//     active.
+//  2. Writes the test config files and restarts
+//     mwan-daemon. A reload cannot switch the
+//     dataplane or update BGP settings.
+//  3. Returns an Undo function that restores the
+//     saved files and service state, even when
+//     writing or restarting fails.
 //
 // Example:
 //
-//	On a new gateway, the Undo deletes both files
-//	and stops mwan-daemon.
+//	On a gateway without prior config files, the
+//	returned Undo deletes both files and stops
+//	mwan-daemon.
 func (c *Client) InstallConfig(
 	ctx context.Context,
 	config runner.GatewayConfig,
@@ -263,7 +266,9 @@ func (c *Client) InstallConfig(
 		return nil, err
 	}
 
-	// The connection above can be gone when the undo runs.
+	// The setup SSH connection closes when
+	// InstallConfig returns. Open a fresh connection
+	// when undo runs.
 	undo := func(undoCtx context.Context) error {
 		undoShell, closeUndoShell, err := c.openShell(undoCtx)
 		if err != nil {

@@ -14,7 +14,8 @@ func TestEvaluate(t *testing.T) {
 		bad := good
 		change(&bad)
 
-		// The good stream comes first to prove that every stream counts.
+		// Place the passing stream first to verify that
+		// Evaluate checks every stream in the slice.
 		return []runner.StreamReport{good, bad}
 	}
 

@@ -94,9 +94,10 @@ func selectMTUs(configured []int, override int) []int {
 	return configured
 }
 
-// prepare sets up the load host and the gateway.
-// The returned function undoes each step, last
-// step first, also after a failure or Ctrl-C.
+// prepare configures the load host and gateway.
+// The returned cleanup function undoes each step
+// in reverse order after completion, failure, or
+// cancellation.
 func prepare(
 	ctx context.Context,
 	testCase Test,
@@ -146,8 +147,9 @@ func prepareSteps(
 		forbidden = append(forbidden, port.Link)
 	}
 
-	// Check the route before SetupNetwork moves the test ports.
-	// Moving the management port would cut off SSH and gRPC.
+	// Verify the management route before SetupNetwork
+	// moves test ports. Moving the management port
+	// disconnects SSH and gRPC.
 	if err := host.VerifyMgmtRoute(opts.GatewayHost, forbidden); err != nil {
 		logger.Error("verify management route failed", "test", testCase.ID, "err", err)
 

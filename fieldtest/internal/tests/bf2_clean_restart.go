@@ -180,8 +180,8 @@ func bf2CleanRestartPorts() []runner.HostPort {
 				netip.MustParsePrefix("fd00:10::2/64"),
 			},
 			LoopbackAddrs: nil,
-			// BIRD installs the default routes. A static default
-			// route would hide a BGP withdrawal.
+			// BIRD installs the default routes. A static
+			// default route hides a BGP withdrawal.
 			Routes: nil,
 		},
 		{

@@ -8,11 +8,13 @@ import (
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
-var errDaemonMissing = errors.New("install mwan-daemon on the gateway first")
+var errDaemonMissing = errors.New(
+	"mwan-daemon systemd unit is missing on the gateway; install mwan-daemon first",
+)
 
-// gatewayState is the state that an install
-// changes. A nil config field means that the file
-// does not exist.
+// gatewayState records the gateway config files
+// and service state before an install. A nil byte
+// slice marks a file that did not exist.
 type gatewayState struct {
 	config  runner.GatewayConfig
 	running bool
@@ -27,7 +29,7 @@ func (s *remoteShell) readState() (gatewayState, error) {
 	}
 
 	if !installed {
-		s.logger.Error("gateway does not have mwan-daemon", "err", errDaemonMissing)
+		s.logger.Error("mwan-daemon unit missing on gateway", "err", errDaemonMissing)
 
 		return state, errDaemonMissing
 	}
@@ -73,8 +75,8 @@ func (s *remoteShell) restartDaemon() error {
 	return err
 }
 
-// readFile returns nil when path does not exist,
-// and a non-nil slice when it does.
+// readFile returns nil when path is absent and a
+// non-nil byte slice when path exists.
 func (s *remoteShell) readFile(path string) ([]byte, error) {
 	exists, err := s.test("sudo", "test", "-e", path)
 	if err != nil || !exists {
@@ -102,8 +104,10 @@ func (s *remoteShell) writeFile(path string, data []byte) error {
 	return err
 }
 
-// test reports whether a remote command exits 0.
-// Only an SSH failure is an error.
+// test reports whether a remote command exits
+// with status 0. A non-zero exit returns false
+// without an error, while SSH failures return an
+// error.
 func (s *remoteShell) test(args ...string) (bool, error) {
 	_, err := s.run(nil, args...)
 	if err == nil {

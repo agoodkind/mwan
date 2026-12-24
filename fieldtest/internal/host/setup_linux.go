@@ -33,13 +33,13 @@ const (
 )
 
 var (
-	errNamespaceExists = errors.New("namespace already exists")
+	errNamespaceExists = errors.New("network namespace already exists")
 	errLinkInUse       = errors.New("test port is in use")
-	errBIRDMissing     = errors.New("install the bird2 package on this host")
+	errBIRDMissing     = errors.New("bird binary not found on this host; install the bird2 package")
 )
 
-// SetupNetwork creates the test namespaces and
-// configures the test ports inside them.
+// SetupNetwork creates the test network
+// namespaces and configures each test port.
 //
 // Callstack: cli > runner > [host]
 //
@@ -53,18 +53,20 @@ var (
 //   - addRoutes (setup_linux.go)
 //
 // What it does:
-//  1. Refuses a port that is in a bridge or has a
-//     global address, because this host may use it.
-//  2. Creates each namespace, moves its port, and
-//     adds the addresses.
-//  3. Waits for each link, then adds the routes.
-//  4. Returns an Undo that moves the ports back and
-//     deletes the namespaces.
+//  1. Rejects any port attached to a bridge or
+//     bond or assigned a global IP address to
+//     avoid disrupting active host traffic.
+//  2. Creates each namespace, moves its port,
+//     and assigns configured MAC and IP values.
+//  3. Waits for each link to report operational
+//     state up, then installs static routes.
+//  4. Returns an Undo function that returns each
+//     port and deletes the created namespaces.
 //
 // Example:
 //
-//	On xr11, nic0 moves into namespace probe and
-//	gets 10.0.0.2/24.
+//	On xr11, SetupNetwork moves nic0 into
+//	namespace probe and assigns 10.0.0.2/24.
 func (h *LinuxHost) SetupNetwork(
 	ctx context.Context,
 	ports []runner.HostPort,
@@ -87,9 +89,9 @@ func (h *LinuxHost) SetupNetwork(
 		}
 	}
 
-	// Bring up all ports first. Each port needs a few seconds to
-	// negotiate its speed, and the kernel can reject a route
-	// through a port that does not have a link yet.
+	// Bring up all ports first. Each link needs a few
+	// seconds to negotiate carrier, and the kernel can
+	// reject routes on a link without carrier.
 	for _, port := range ports {
 		if err := h.waitLinkUp(ctx, port); err != nil {
 			return undo, err
@@ -167,15 +169,17 @@ func (h *LinuxHost) checkLinkFree(name string) (*netlink.LinkAttrs, error) {
 }
 
 func (h *LinuxHost) createNamespace(name string) error {
-	// NewNamed also switches this thread to the new namespace.
+	// NewNamed switches the calling thread into the
+	// new namespace. keepNS restores the original.
 	return h.keepNS(func() error {
 		created, err := netns.NewNamed(name)
 		if errors.Is(err, fs.ErrExist) {
 			h.logger.Error("namespace exists", "ns", name, "err", errNamespaceExists)
 
 			return fmt.Errorf(
-				"%w: run `ip netns delete %s` if no test uses it",
+				"%w: confirm another test is not using %s, then run `ip netns delete %s`",
 				errNamespaceExists,
+				name,
 				name,
 			)
 		}
@@ -370,7 +374,7 @@ func (h *LinuxHost) releaseLink(
 }
 
 // StartBIRD runs the BIRD routing daemon inside
-// nsName until the returned function stops it.
+// nsName until the returned Undo stops it.
 //
 // Callstack: cli > runner > [host]
 //
@@ -379,15 +383,16 @@ func (h *LinuxHost) releaseLink(
 //	prepareSteps (internal/runner/engine.go)
 //
 // What it does:
-//  1. Writes config to a temporary folder.
-//  2. Starts bird in the foreground. The process
-//     gets the namespace of the thread that
-//     starts it.
+//  1. Writes config to a temporary directory.
+//  2. Starts bird in the foreground inside nsName.
+//     The child process inherits that namespace.
+//  3. Returns an Undo function that stops bird
+//     and removes the temporary directory.
 //
 // Example:
 //
 //	In namespace probe, BIRD learns 0.0.0.0/0 from
-//	mwan-daemon over BGP and adds the route.
+//	mwan-daemon over BGP and installs that route.
 func (h *LinuxHost) StartBIRD(
 	ctx context.Context,
 	nsName string,
@@ -402,9 +407,9 @@ func (h *LinuxHost) StartBIRD(
 
 	dir, err := os.MkdirTemp("", "fieldtest-bird-")
 	if err != nil {
-		h.logger.Error("create bird folder failed", "err", err)
+		h.logger.Error("create bird temp directory failed", "err", err)
 
-		return nil, fmt.Errorf("create bird folder: %w", err)
+		return nil, fmt.Errorf("create bird temp directory: %w", err)
 	}
 
 	configPath := filepath.Join(dir, "bird.conf")
@@ -414,8 +419,9 @@ func (h *LinuxHost) StartBIRD(
 		return nil, errors.Join(fmt.Errorf("write bird config: %w", err), os.RemoveAll(dir))
 	}
 
-	// Only the Undo stops BIRD. Ctrl-C must not stop it before the
-	// runner restores the gateway.
+	// Only the returned Undo stops BIRD. Detaching
+	// from ctx prevents Ctrl-C from killing BIRD
+	// before cleanup restores the gateway.
 	birdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	var stderr bytes.Buffer
@@ -451,7 +457,7 @@ func (h *LinuxHost) StartBIRD(
 
 		waitErr := cmd.Wait()
 		if birdCtx.Err() == nil {
-			h.logger.Error("bird stopped early", "stderr", stderr.String(), "err", waitErr)
+			h.logger.Error("bird exited unexpectedly", "stderr", stderr.String(), "err", waitErr)
 		}
 	}()
 
@@ -460,17 +466,17 @@ func (h *LinuxHost) StartBIRD(
 		<-done
 
 		if err := os.RemoveAll(dir); err != nil {
-			h.logger.Error("delete bird folder failed", "dir", dir, "err", err)
+			h.logger.Error("delete bird temp directory failed", "dir", dir, "err", err)
 
-			return fmt.Errorf("delete bird folder: %w", err)
+			return fmt.Errorf("delete bird temp directory: %w", err)
 		}
 
 		return nil
 	}, nil
 }
 
-// WaitRoute waits until prefix is in the routing
-// table of nsName.
+// WaitRoute polls the routing table of nsName
+// until prefix appears or the wait expires.
 //
 // Callstack: cli > runner > [host]
 //
@@ -478,13 +484,19 @@ func (h *LinuxHost) StartBIRD(
 //
 //	runSingleMTU (internal/runner/engine.go)
 //
+// Calls:
+//   - pollInNS (setup_linux.go)
+//   - hasRoute (linux.go)
+//
 // What it does:
-//  1. Reads the routes until prefix appears, for
-//     up to 1 minute.
+//  1. Polls the routing table in nsName every
+//     250ms for up to 1 minute until prefix is
+//     present.
 //
 // Example:
 //
-//	Returns nil after BIRD adds 0.0.0.0/0 in probe.
+//	Returns nil after BIRD installs 0.0.0.0/0 in
+//	namespace probe.
 func (h *LinuxHost) WaitRoute(ctx context.Context, nsName string, prefix netip.Prefix) error {
 	return h.pollInNS(
 		ctx,

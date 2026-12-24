@@ -303,7 +303,8 @@ func executeRun(
 		_ = client.Close()
 	}()
 
-	// SIGHUP arrives when the operator's SSH session to the load host drops.
+	// SIGHUP arrives when an operator SSH session
+	// disconnects. Catching SIGHUP triggers cleanup.
 	ctx, stopSig := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,

@@ -110,8 +110,8 @@ type HostRoute struct {
 
 // HostPort declares one test port on the load
 // host. SetupNetwork creates Namespace and moves
-// Link into it. An empty MAC keeps the hardware
-// address.
+// Link into it. An empty MAC keeps the existing
+// hardware address.
 type HostPort struct {
 	Namespace     string
 	Link          string
@@ -121,16 +121,17 @@ type HostPort struct {
 	Routes        []HostRoute
 }
 
-// GatewayConfig stores the mwan-daemon config
-// files that a test needs.
+// GatewayConfig stores the network.json and
+// config.toml bytes that a test installs on the
+// gateway.
 type GatewayConfig struct {
 	NetworkJSON []byte
 	ConfigTOML  []byte
 }
 
 // Undo reverses one setup step. A setup step can
-// return an Undo together with an error, and the
-// caller must run it in both cases.
+// return an Undo alongside an error, and the
+// caller runs that Undo in both cases.
 type Undo func(ctx context.Context) error
 
 // RunOptions configures one invocation of Run.

@@ -554,8 +554,9 @@ func (h *LinuxHost) inNS(nsName string, action func() error) error {
 	})
 }
 
-// keepNS runs action, which can switch the network
-// namespace of this thread, and then switches back.
+// keepNS locks the OS thread, saves the current
+// network namespace, runs action, and restores
+// the saved namespace before unlocking.
 func (h *LinuxHost) keepNS(action func() error) error {
 	runtime.LockOSThread()
 
@@ -583,8 +584,9 @@ func (h *LinuxHost) keepNS(action func() error) error {
 	return runErr
 }
 
-// hasRoute reads the routes in the namespace of the
-// current thread. Use this method inside inNS.
+// hasRoute checks whether prefix exists in the
+// routing table of the current thread namespace.
+// Call hasRoute inside inNS.
 func (h *LinuxHost) hasRoute(prefix netip.Prefix) (bool, error) {
 	routes, err := netlink.RouteList(nil, familyForPrefix(prefix))
 	if err != nil {

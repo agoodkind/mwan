@@ -29,7 +29,9 @@ var (
 	errSSHUserMissing = errors.New("ssh user is required")
 	errSSHPortInvalid = errors.New("ssh port must be positive")
 	errSSHAuthMissing = errors.New("provide --ssh-key or set SSH_AUTH_SOCK")
-	errSSHHostUnknown = errors.New("gateway is not in known_hosts; connect once with ssh first")
+	errSSHHostUnknown = errors.New(
+		"gateway host key is missing from known_hosts; connect once with ssh to add it",
+	)
 )
 
 // SSHConfig holds explicit SSH connection
@@ -50,10 +52,10 @@ type remoteShell struct {
 	logger *slog.Logger
 }
 
-// openShell connects to the gateway. The caller
-// runs all commands of one step on one connection.
-// Do not open many connections to the BlueField-2
-// in a short time.
+// openShell opens one SSH connection to the
+// gateway. Each setup step runs all commands on
+// that connection to avoid opening many rapid
+// SSH connections.
 func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
 	if err := c.validateSSHConfig(); err != nil {
 		return nil, nil, err
@@ -100,8 +102,9 @@ func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
 		return nil, nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
 
-	// The ssh package does not take a context. Closing the
-	// connection ends a handshake or command that hangs.
+	// The ssh package does not accept a context.
+	// Closing rawConn aborts a stalled handshake or
+	// remote command.
 	sessionCtx, cancelSession := context.WithTimeout(ctx, sshSessionTimeout)
 	stopWatch := context.AfterFunc(sessionCtx, func() { _ = rawConn.Close() })
 	closeShell := func() {
@@ -221,7 +224,8 @@ func (c *Client) knownHostsCallback() (ssh.HostKeyCallback, error) {
 // the server can offer a type that known_hosts
 // does not store, and the callback rejects it.
 func (c *Client) hostKeyAlgorithms(callback ssh.HostKeyCallback, addr string) ([]string, error) {
-	// The callback lists the stored keys when it rejects a key.
+	// Probe the callback with an all-zero key. The
+	// rejection error lists every stored key type.
 	placeholder, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
 	if err != nil {
 		c.logger.Error("create placeholder key failed", "err", err)
@@ -233,7 +237,13 @@ func (c *Client) hostKeyAlgorithms(callback ssh.HostKeyCallback, addr string) ([
 
 	keyErr, ok := errors.AsType[*knownhosts.KeyError](callback(addr, &remote, placeholder))
 	if !ok || len(keyErr.Want) == 0 {
-		c.logger.Error("gateway host key unknown", "addr", addr, "err", errSSHHostUnknown)
+		c.logger.Error(
+			"gateway host key missing from known_hosts",
+			"addr",
+			addr,
+			"err",
+			errSSHHostUnknown,
+		)
 
 		return nil, fmt.Errorf("%w: %s", errSSHHostUnknown, addr)
 	}
