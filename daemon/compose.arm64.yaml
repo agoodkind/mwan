@@ -3,8 +3,6 @@ x-platform: &platform
   environment:
     WANCONFIG_DOCKER_ARCH: arm64
     GO_MK_PLATFORMS: linux/arm64
-  volumes:
-    - ./.make/linux-arm64:/src/daemon/.make
 
 x-builder: &builder
   <<: *platform
@@ -43,6 +41,8 @@ services:
 
 volumes:
   gomod:
-    name: mwan-gomod-arm64
+    name: mwan-gomod-user-arm64
   cache:
-    name: mwan-build-arm64
+    name: mwan-build-user-arm64
+  makecache:
+    name: mwan-make-user-arm64

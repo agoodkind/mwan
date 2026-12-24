@@ -1,6 +1,6 @@
 x-go-cache: &go-cache
   volumes:
-    - ${RUNNER_TEMP:?Supply the runner temporary directory}/daemon-go/build:/root/.cache/go-build
+    - ${RUNNER_TEMP:?Supply the runner temporary directory}/daemon-go/build:/cache/go-build
     - ${RUNNER_TEMP:?Supply the runner temporary directory}/daemon-go/download:/go/pkg/mod/cache/download
 
 services:

@@ -8,8 +8,18 @@
 # Docker settings
 ################################################################################
 
+include go-mk.env
+export BINARY CMD GKLOG_VPKG GO_BUILD_EXTRA_FLAGS GO_MK_WORKSPACE_USE \
+	GO_MK_MODULES GO_MK_NOTICE_MAKEFILE GO_MK_CGO_OPTIONAL \
+	GOVULNCHECK_INSTALL RELEASE_BINS
+
+RELEASE_PLATFORMS     ?= linux/amd64 linux/arm64
+export RELEASE_PLATFORMS
+
 HOST_ARCH             := $(shell uname -m)
 WANCONFIG_DOCKER_ARCH ?= $(if $(filter arm64 aarch64,$(HOST_ARCH)),arm64,amd64)
+WANCONFIG_DOCKER_USER ?= $(shell id -u):$(shell id -g)
+export WANCONFIG_DOCKER_USER
 
 COMPOSE  := docker compose --env-file ../build/wanconfig.env -f compose.build.yaml
 PLATFORM := $(COMPOSE) -f compose.$(WANCONFIG_DOCKER_ARCH).yaml
@@ -115,7 +125,7 @@ RELEASE_TARGETS := \
 .PHONY: $(RELEASE_TARGETS)
 
 $(RELEASE_TARGETS):
-	$(BUILD) run --build --quiet-build --rm build make -f bootstrap.mk $@
+	@$(MAKE) --no-print-directory -f bootstrap.mk $@
 
 ################################################################################
 # Compose validation

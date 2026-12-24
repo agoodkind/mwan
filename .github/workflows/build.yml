@@ -52,7 +52,9 @@ jobs:
       - name: Set CI release tag
         run: echo "RELEASE_TAG=ci-${GITHUB_RUN_ID}-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Build WANCONFIG stack archive
-        run: docker compose run --pull never --rm stack-build
+        run: |
+          mkdir -p dist "$RUNNER_TEMP/daemon-go-build"
+          docker compose run --pull never --rm stack-build
       - name: Cache compiled daemon packages
         uses: actions/cache@v6
         with:
@@ -61,7 +63,7 @@ jobs:
       - name: Compile daemon
         env:
           RELEASE_STAGE: compile
-        run: docker compose run --pull never --rm --volume "$RUNNER_TEMP/daemon-go-build:/root/.cache/go-build" release
+        run: docker compose run --pull never --rm --volume "$RUNNER_TEMP/daemon-go-build:/cache/go-build" release
       - uses: actions/upload-artifact@v7
         with:
           name: build-daemon-linux-${{ inputs.arch }}

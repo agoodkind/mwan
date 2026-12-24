@@ -8,11 +8,17 @@ x-build: &build
 
 x-builder: &builder
   build: *build
+  user: "${WANCONFIG_DOCKER_USER:-1001:1001}"
   cpus: ${WANCONFIG_DOCKER_CPUS:-3}
   mem_limit: ${WANCONFIG_DOCKER_MEMORY:-6g}
   working_dir: /src/daemon
   init: true
+  env_file:
+    - go-mk.env
   environment: &environment
+    HOME: /tmp/mwan-home
+    GOCACHE: /cache/go-build
+    GOMODCACHE: /go/pkg/mod
     GIT_CONFIG_COUNT: "1"
     GIT_CONFIG_KEY_0: safe.directory
     GIT_CONFIG_VALUE_0: /src
@@ -22,16 +28,6 @@ x-builder: &builder
     RELEASE_PLATFORMS: ${RELEASE_PLATFORMS:-linux/amd64 linux/arm64}
     GO_MK_TARGET_GOOS: ${GO_MK_TARGET_GOOS:-}
     GO_MK_TARGET_GOARCH: ${GO_MK_TARGET_GOARCH:-}
-    BINARY: mwan-daemon
-    CMD: .
-    GKLOG_VPKG: goodkind.io/gklog/version
-    GO_BUILD_EXTRA_FLAGS: -trimpath -buildvcs=false
-    GO_MK_WORKSPACE_USE: . ../proto ../install
-    GO_MK_MODULES: go-build.mk go-release.mk
-    GO_MK_NOTICE_MAKEFILE: bootstrap.mk
-    GO_MK_CGO_OPTIONAL: github.com/osrg/gobgp/v4/internal/pkg/table
-    GOVULNCHECK_INSTALL: golang.org/x/vuln/cmd/govulncheck@v1.11.0
-    RELEASE_BINS: mwan-daemon:.:cgo=1,platforms=linux/amd64,platforms=linux/arm64
     GO_MK_API_REPO: ${GO_MK_API_REPO:-agoodkind/go-makefile}
     GO_MK_API_REF: ${GO_MK_API_REF:-main}
     YANG_SCHEMA_DIR: ${YANG_SCHEMA_DIR:-yangpub/schema}
@@ -44,10 +40,12 @@ x-builder: &builder
       bind:
         create_host_path: false
     - gomod:/go/pkg/mod
-    - cache:/root/.cache
+    - cache:/cache
+    - makecache:/src/daemon/.make
 
 x-network-tests: &network-tests
   <<: *builder
+  user: "0:0"
   build:
     <<: *build
     target: network-tests
@@ -99,6 +97,8 @@ services:
 
   test:
     <<: *builder
+    # libsysrepo sr_connect resolves the calling UID in /etc/passwd.
+    user: "0:0"
     command: [go, test, -count=1, -vet=off, ./...]
 
   check-yang:
@@ -115,6 +115,7 @@ services:
 
   firewall:
     <<: *builder
+    user: "0:0"
     privileged: true
     command: [go, test, -v, -count=1, -parallel=6, -tags, firewall, ./integration/firewall]
 
@@ -136,6 +137,7 @@ services:
 
   systemd:
     <<: *builder
+    user: "0:0"
     build:
       <<: *build
       target: systemd-tests
@@ -175,6 +177,7 @@ services:
 volumes:
   gomod:
   cache:
+  makecache:
 
 networks:
   default:

@@ -93,6 +93,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go install github.com/bufbuild/buf/cmd/buf@v1.76.0 \
     && go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12 \
     && go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+RUN mkdir -p /cache/go-build /go/pkg/mod /go/pkg/sumdb /go/bin /src/daemon/.make \
+    && chmod -R 0777 /opt/mwan /cache /go/pkg/mod /go/pkg/sumdb /go/bin /src/daemon/.make
 
 FROM builder AS release
 RUN --mount=type=cache,target=/go/pkg/mod \
