@@ -4,7 +4,7 @@ This guide links the gateway specifications and operator guides.
 
 ## Architecture and configuration
 
-Read the [architecture guide](architecture.md) for the six-module repository
+Read the [architecture guide](architecture.md) for the five-module repository
 layout, `mwan-daemon` startup path, gRPC boundary, and OVS execution pipeline.
 Read the [gateway overview](mwan.md) for routing and provider behavior.
 For OVS forwarding, read [Open vSwitch](ovs/README.md) and the

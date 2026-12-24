@@ -4,7 +4,7 @@ This document explains the module layout, daemon startup sequence, forwarding st
 
 ## Repository layout
 
-This layout splits `mwan` into six independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
+This layout splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
 
 Repository modules:
 
@@ -15,7 +15,6 @@ Repository modules:
 | `cli/` | `goodkind.io/mwan/cli` | Builds the pure-Go `mwan-cli` binary for Linux and macOS operators, calling `mwan-daemon` over gRPC. |
 | `daemon/` | `goodkind.io/mwan/daemon` | Builds the Linux `mwan-daemon` binary with cgo bindings for `libyang` and `libsysrepo`, owning interface reconciliation, dataplanes, BGP, `wanconfig`, and the gRPC server. |
 | `provider/` | `goodkind.io/mwan/provider` | Builds `terraform-provider-mwan`, the OpenTofu provider that imports `install/` and validates gateway configuration. |
-| `fieldtest/` | `goodkind.io/mwan/fieldtest` | Builds the `mwan-fieldtest` real-world gateway load test harness using `proto/` gRPC bindings. |
 
 ## Daemon startup path
 
