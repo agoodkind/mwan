@@ -1,14 +1,15 @@
 package gateway
 
-// OVS bridge checks for the gateway. A port can be
-// in only one OVS bridge, and OVS keeps a bridge
-// after mwan-daemon stops.
+// Bridge validation checks Open vSwitch (OVS)
+// bridges on the gateway before setup. Each port
+// can belong to only one OVS bridge, and OVS
+// keeps a bridge after mwan-daemon stops.
 //
 // Example:
 //
-//	An earlier manual test left p0 in ovsbr1. The
-//	run stops before it changes the gateway and
-//	reports that p0 is in ovsbr1.
+//	When port p0 belongs to bridge ovsbr1,
+//	fieldtest stops before modifying gateway files
+//	and reports that p0 is in ovsbr1.
 
 import (
 	"encoding/json"
@@ -23,18 +24,18 @@ const ovsTimeoutFlag = "--timeout=30"
 
 var (
 	errBridgeMissing  = errors.New("network.json does not define an OVS bridge with ports")
-	errPortInUseByOVS = errors.New("gateway port is already in another OVS bridge")
+	errPortInUseByOVS = errors.New("gateway port is already attached to another OVS bridge")
 )
 
-// testBridge is the OVS bridge that the network.json
-// of a test tells mwan-daemon to create.
+// testBridge stores the OVS bridge name and port
+// list declared in a test network.json file.
 type testBridge struct {
 	name  string
 	ports []string
 }
 
-// networkDocument reads only the bridge name and
-// port names from network.json.
+// networkDocument decodes only the OVS bridge
+// name and port names from network.json.
 type networkDocument struct {
 	Interfaces struct {
 		OVS struct {
@@ -56,7 +57,7 @@ func parseTestBridge(networkJSON []byte, logger *slog.Logger) (testBridge, error
 
 	ovs := document.Interfaces.OVS
 	if ovs.Bridge == "" || len(ovs.Ports) == 0 {
-		logger.Error("read test bridge failed", "err", errBridgeMissing)
+		logger.Error("test OVS bridge missing from network.json", "err", errBridgeMissing)
 
 		return testBridge{}, errBridgeMissing
 	}
@@ -69,9 +70,9 @@ func parseTestBridge(networkJSON []byte, logger *slog.Logger) (testBridge, error
 	return testBridge{name: ovs.Bridge, ports: ports}, nil
 }
 
-// checkPorts returns an error when another bridge
-// contains a port that the test needs. The error
-// lists every such port.
+// checkPorts returns an error when another OVS
+// bridge contains a port required by the test.
+// The error lists every conflicting port.
 func (b testBridge) checkPorts(bridges map[string][]string, logger *slog.Logger) error {
 	var conflicts []string
 
@@ -93,14 +94,20 @@ func (b testBridge) checkPorts(bridges map[string][]string, logger *slog.Logger)
 
 	slices.Sort(conflicts)
 	detail := strings.Join(conflicts, ", ")
-	logger.Error("gateway port is in use", "ports", detail, "err", errPortInUseByOVS)
+	logger.Error(
+		"gateway port attached to another OVS bridge",
+		"ports",
+		detail,
+		"err",
+		errPortInUseByOVS,
+	)
 
 	return fmt.Errorf("%w: %s", errPortInUseByOVS, detail)
 }
 
-// checkBridges returns the bridge name that undo
-// must delete, or an empty name when that bridge
-// existed before the test.
+// checkBridges returns the OVS bridge name for
+// undo to delete, or an empty string when that
+// bridge already existed before the test.
 func (s *remoteShell) checkBridges(networkJSON []byte) (string, error) {
 	bridge, err := parseTestBridge(networkJSON, s.logger)
 	if err != nil {
@@ -123,8 +130,8 @@ func (s *remoteShell) checkBridges(networkJSON []byte) (string, error) {
 	return bridge.name, nil
 }
 
-// readBridges returns the ports of every OVS bridge
-// on the gateway, by bridge name.
+// readBridges returns a map from each OVS bridge
+// name on the gateway to its attached ports.
 func (s *remoteShell) readBridges() (map[string][]string, error) {
 	output, err := s.run(nil, "sudo", "ovs-vsctl", ovsTimeoutFlag, "list-br")
 	if err != nil {
@@ -145,8 +152,9 @@ func (s *remoteShell) readBridges() (map[string][]string, error) {
 	return bridges, nil
 }
 
-// deleteBridge stops mwan-daemon first because a
-// running daemon creates its bridge again.
+// deleteBridge stops mwan-daemon before deleting
+// name. A running mwan-daemon recreates its OVS
+// bridge immediately after deletion.
 func (s *remoteShell) deleteBridge(name string) error {
 	if err := s.stopDaemon(); err != nil {
 		return err

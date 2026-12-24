@@ -14,9 +14,9 @@ var errDaemonMissing = errors.New(
 
 // gatewayState records the gateway config files
 // and service state before an install. A nil byte
-// slice marks a file that did not exist. A non-empty
-// extraBridge is the OVS bridge that the test adds
-// and applyState deletes.
+// slice marks an absent file. A non-empty
+// extraBridge identifies an OVS bridge created
+// during the test that applyState deletes.
 type gatewayState struct {
 	config      runner.GatewayConfig
 	running     bool
