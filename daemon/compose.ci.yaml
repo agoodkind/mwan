@@ -27,6 +27,7 @@ x-ci: &ci
       target: /github/output
       bind:
         create_host_path: false
+    - makecache:${GITHUB_WORKSPACE:?Supply the CI workspace}/daemon/.make
 
 services:
   build: *ci

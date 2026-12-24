@@ -75,3 +75,7 @@ runs:
       with:
         path: ${{ runner.temp }}/daemon-go
         key: daemon-go-quality-${{ inputs.arch }}-${{ fromJSON(steps.image.outputs.metadata)['native-cache']['containerimage.digest'] }}-${{ hashFiles('daemon/go.mod', 'daemon/go.sum', 'proto/go.mod', 'proto/go.sum', 'install/go.mod', 'provider/go.mod', 'provider/go.sum') }}
+
+    - name: Create Go cache directories
+      shell: bash
+      run: mkdir -p "$RUNNER_TEMP/daemon-go/build" "$RUNNER_TEMP/daemon-go/download"
