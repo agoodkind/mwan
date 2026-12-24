@@ -1,0 +1,71 @@
+package tests
+
+import (
+	"net/netip"
+
+	"goodkind.io/mwan/fieldtest/internal/runner"
+)
+
+// All returns the registered fieldtest scenarios
+// in display order.
+//
+// Callstack: cli > [tests]
+//
+// Called by:
+//
+//	newListCommand and newRunCommand (command_tree.go)
+//
+// Calls:
+//   - CleanRestart (clean_restart.go)
+//
+// What it does:
+//  1. Builds and returns all registered tests.
+//
+// Example:
+//
+//	The returned slice contains bf2-clean-restart.
+func All() []runner.Test {
+	return []runner.Test{
+		CleanRestart(),
+	}
+}
+
+// Find looks up one registered Test by its exact
+// identifier.
+//
+// Callstack: cli > [tests]
+//
+// Called by:
+//
+//	newRunCommand (command_tree.go)
+//
+// Calls:
+//   - All (registry.go)
+//
+// What it does:
+//  1. Scans All() for a Test matching id.
+//  2. Returns the matching Test and true, or the
+//     zero value and false when not found.
+//
+// Example:
+//
+//	Find("bf2-clean-restart") returns the clean
+//	restart Test and true.
+func Find(id string) (runner.Test, bool) {
+	for _, tc := range All() {
+		if tc.ID == id {
+			return tc, true
+		}
+	}
+
+	return runner.Test{
+		ID:           "",
+		Summary:      "",
+		NetworkJSON:  nil,
+		WatchNS:      "",
+		WatchedRoute: netip.Prefix{},
+		MTUs:         nil,
+		Streams:      nil,
+		Action:       nil,
+	}, false
+}

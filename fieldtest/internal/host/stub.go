@@ -1,0 +1,178 @@
+//go:build !linux
+
+// Package host provides a non-Linux stub so
+// mwan-fieldtest compiles on macOS while
+// failing clearly at runtime on non-Linux hosts.
+//
+// Example:
+//
+//	Running a hardware test on macOS returns
+//	"fieldtest host operations require Linux".
+package host
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/netip"
+
+	"goodkind.io/mwan/fieldtest/internal/runner"
+)
+
+var errLinuxOnly = errors.New("fieldtest host operations require Linux")
+
+// LinuxHost stubs runner.Host on non-Linux
+// platforms.
+type LinuxHost struct {
+	logger *slog.Logger
+}
+
+// New constructs a non-Linux stub Host.
+//
+// Callstack: cli > [host]
+//
+// Called by:
+//
+//	newRunCommand (internal/cli/command_tree.go)
+//
+// What it does:
+//  1. Stores logger on a stub LinuxHost value.
+//
+// Example:
+//
+//	Every method returns an error stating Linux
+//	is required.
+func New(logger *slog.Logger) *LinuxHost {
+	return &LinuxHost{logger: logger}
+}
+
+// VerifyMgmtRoute returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	prepareGateway (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns "fieldtest host operations require
+//	Linux".
+func (h *LinuxHost) VerifyMgmtRoute(_ string, _ []string) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// LinkSpeedMbps returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	verifyLinkSpeeds (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns 0 and errLinuxOnly.
+func (h *LinuxHost) LinkSpeedMbps(_ string, _ string) (uint32, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return 0, errLinuxOnly
+}
+
+// SetMTU returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	applyLinkMTUs (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns 0 and errLinuxOnly.
+func (h *LinuxHost) SetMTU(_ string, _ string, _ int) (int, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return 0, errLinuxOnly
+}
+
+// LinkCounters returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	readLinkCounters (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns empty LinkStats and errLinuxOnly.
+func (h *LinuxHost) LinkCounters(_ string, _ string) (runner.LinkStats, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.LinkStats{TxPackets: 0, RxPackets: 0, TxDrops: 0, RxDrops: 0}, errLinuxOnly
+}
+
+// WatchRoute returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runSingleMTU (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil channel and errLinuxOnly.
+func (h *LinuxHost) WatchRoute(
+	_ context.Context,
+	_ string,
+	_ netip.Prefix,
+) (<-chan runner.RouteEvent, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
+
+// RunStreams returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runTrafficAndAction (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil reports and errLinuxOnly.
+func (h *LinuxHost) RunStreams(
+	_ context.Context,
+	_ []runner.Stream,
+	_ int,
+	_ chan<- struct{},
+	_ <-chan struct{},
+) ([]runner.StreamReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
