@@ -2,14 +2,13 @@
 
 `mwan` is a rules-based Linux multi-WAN load balancer and gateway. Operators define external providers, health checks, routing policy, and packet steering rules in a YANG-validated network document rather than relying on hardcoded topology or fixed router behavior. Presenting one gateway path lets internal routers keep ordinary single-WAN firewall rules instead of managing multi-WAN gateway groups.
 
-This repository contains six top-level Go modules:
+This repository contains five top-level Go modules:
 
 - `proto/` (`goodkind.io/mwan/proto`): Protobuf definitions and generated gRPC code for the `MwanDaemon` service.
 - `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
 - `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary that communicates with `mwan-daemon` over gRPC.
 - `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary that reconciles interfaces, dataplanes, BGP sessions, `wanconfig` state publishing, and the gRPC API.
 - `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for declarative host provisioning and gateway configuration.
-- `fieldtest/` (`goodkind.io/mwan/fieldtest`): The `mwan-fieldtest` real-world gateway load test harness.
 
 Read [AGENTS.md](AGENTS.md) for engineering, build, and testing standards. Read [docs/architecture.md](docs/architecture.md) for module boundaries, startup flow, and dataplane architecture.
 
@@ -69,7 +68,7 @@ Current development covers YANG-validated runtime configuration, both Open vSwit
 
 ## Documentation
 
-Read [docs/architecture.md](docs/architecture.md) for the six-module layout, `mwan-daemon` startup path, forwarding readiness, gRPC boundary, and OVS execution pipeline. Read [docs/mwan.md](docs/mwan.md) for provider selection, routing, and gateway operations. Read [install/README.md](install/README.md) for manual and OpenTofu host provisioning. Browse [docs/README.md](docs/README.md) for specifications, plans, and operator guides.
+Read [docs/architecture.md](docs/architecture.md) for the five-module layout, `mwan-daemon` startup path, forwarding readiness, gRPC boundary, and OVS execution pipeline. Read [docs/mwan.md](docs/mwan.md) for provider selection, routing, and gateway operations. Read [install/README.md](install/README.md) for manual and OpenTofu host provisioning. Browse [docs/README.md](docs/README.md) for specifications, plans, and operator guides.
 
 ## Binaries and configuration
 
@@ -102,8 +101,6 @@ make -C cli build
 make -C cli test
 make -C provider build
 make -C provider test
-make -C fieldtest build
-make -C fieldtest test
 ```
 
 Daemon Make targets run inside Docker Compose containers so macOS (Darwin) hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings without a local Linux toolchain. Run `make -C daemon help` to list every daemon target.

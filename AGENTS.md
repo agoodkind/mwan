@@ -1,13 +1,12 @@
 # Engineering standards for mwan
 
-This repository contains six Go modules:
+This repository contains five Go modules:
 
 - `proto/` (`goodkind.io/mwan/proto`): Protobuf schema and generated gRPC bindings for the `MwanDaemon` service.
 - `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
 - `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary.
 - `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary and gateway runtime packages.
 - `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for `mwan`.
-- `fieldtest/` (`goodkind.io/mwan/fieldtest`): The `mwan-fieldtest` real-world gateway load test harness.
 
 Read [README.md](README.md) for binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
 
@@ -356,32 +355,26 @@ func (Store) TaskOrder(base []string) []string
 
 ## Keep builds, Docker, CI, and Make simple
 
-Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, `make -C provider ...`, and `make -C fieldtest ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
+Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, and `make -C provider ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
 
 Keep Dockerfiles, Compose files, and CI workflows declarative rather than scripting build or test logic inside them. Keep Makefiles clean and limited to short entry points, and avoid shell-script wrappers or long inline `sh -c` commands.
 
 ## Separate fast daemon tests from real-world load tests
 
-Keep `daemon/` tests fast and isolated, and treat `fieldtest/` as a real-world gateway load harness rather than a unit test suite. A namespace run on one Linux host proves that `fieldtest` works. Only a run across physical ports and a real gateway produces a load result.
+Keep `daemon/` tests fast and isolated, and run real-world load tests against a real gateway over physical ports.
 
-- In `daemon/`, use narrow fakes, event channels, and targeted integration suites without spinning up heavy external services or sleeping.
-- In `fieldtest/`, test real packet paths and real forwarding processes rather than loopback sockets, hardcoded packet counts, or skipped reads.
-- Separate `measured`, `not_measured`, and `not_applicable` states. Never turn missing data, empty files, sample gaps, or failed commands into zero.
-- Declare needed capabilities on each test, fail preflight when an expected capability is missing, and report an unsupported test as `not_applicable` rather than `pass`.
-- Attribute packet loss only when hop-by-hop counts balance against recorded drop counters. Report unexplained loss as unknown rather than guessing a limiter.
-- Prove that the load host is not the bottleneck before blaming a gateway, including separating sender and receiver CPU cores and checking host ceilings first.
-- Compare every speed result against the best stored baseline for matching gateway hardware and link speed, and fail on an unexplained drop.
-- Send traffic that matches the tested change in address family and destination.
-- Record state changes as continuous events rather than periodic polling, and validate preconditions such as link speed, peer sessions, and absent backup routes before starting.
-- Prove every `fieldtest/` check with a real injected failure before marking it enforced, and bind cached results to binary, config, lab, and harness hashes.
-- Show the exact command and output of a real run as proof. Pull request counts, signatures, and passing unit tests do not prove that a harness works.
+- In `daemon/` unit tests, use narrow fakes and event channels without sleeping or starting external services.
+- In load tests, send traffic across real packet paths rather than loopback sockets or hardcoded counts.
+- Report missing measurements, empty reads, or failed commands as failed measurements rather than zero loss.
+- Send traffic that matches the tested address family and destination.
+- Verify that the load host is not the bottleneck before blaming a gateway, and compare speed results against earlier baselines for matching hardware and link speed.
+- Show the command and output of a real run as proof of a load test result.
 
 | Scope | What runs | Timing | Proof boundary |
 | --- | --- | --- | --- |
 | `daemon/` unit test | Package under test with narrow fakes | Fake clock or event channels | Contract logic only |
 | `daemon/` integration suite | Real daemon in isolated `netns`, firewall, protocol, or systemd suite | Event waits with context deadlines | Host control plane and kernel behavior |
-| `fieldtest/` namespace run | Harness against real daemon across local Linux namespaces | Event waits and real packets | Proves harness catches injected drops |
-| `fieldtest/` hardware run | Harness across physical ports and real gateway | Real load windows and continuous event streams | Valid load and offload measurement |
+| Gateway load test | Load host sending traffic through physical ports and a real gateway | Real load windows and live counters | Real forwarding, translation, and throughput |
 
 ### Examples
 
@@ -415,23 +408,21 @@ func TestConfigReloadRejectsPortChange(t *testing.T) {
 }
 ```
 
-Bad example (load harness faking a packet path and turning missing data into zero):
+Bad example (load test faking a packet path and turning missing data into zero):
 
 ```mermaid
 flowchart LR
     S["Sender (127.0.0.1)"] -->|"skip reading last 5"| R["Receiver (127.0.0.1)"]
-    E["Empty port_stats.json"] -->|"treated as 0"| P["PASS (false green)"]
+    E["Missing counter read"] -->|"treated as 0"| P["PASS (false green)"]
 ```
 
-Good example (load harness measuring a real packet path with explicit states and real failure injection):
+Good example (load test measuring a real packet path and failing on missing data):
 
 ```mermaid
 flowchart LR
-    C["Client namespace or port"] -->|"matching family traffic"| G["Gateway under test"]
-    G -->|"firewall drops 5 packets"| S["Server namespace or port"]
-    S --> L["Balanced hop-by-hop ledger"]
-    E["Empty port_stats.json"] -->|"state: not_measured"| F["FAIL (not_measured)"]
-    L -->|"5 drops explained"| V["FAIL (5 lost packets)"]
+    C["Load host send port"] -->|"matching family traffic"| G["Gateway under test"]
+    G -->|"forwarded traffic"| S["Load host receive port"]
+    E["Missing counter read"] -->|"unmeasured failure"| F["FAIL"]
 ```
 
 ## Test, lint, and verify changes
