@@ -2,15 +2,9 @@
 
 This guide links the gateway specifications and operator guides.
 
-## Repository context
-
-The [Configs repository](https://github.com/agoodkind/configs) contains MWAN
-deployment code, inventory, and OpenTofu configuration. Run deployment
-commands from that checkout.
-
 ## Architecture and configuration
 
-Read the [architecture guide](architecture.md) for the five-module repository
+Read the [architecture guide](architecture.md) for the six-module repository
 layout, `mwan-daemon` startup path, gRPC boundary, and OVS execution pipeline.
 Read the [gateway overview](mwan.md) for routing and provider behavior.
 For OVS forwarding, read [Open vSwitch](ovs/README.md) and the
@@ -20,18 +14,16 @@ interface ownership, and read-only RESTCONF surface. The
 [translation specification](wanconfig/translation.md) defines typed IPv4 and
 IPv6 translation behavior. The
 [firewall specification](firewall.md) defines daemon ownership of firewall
-policy. The [interface ownership specification](interfaces.md) defines the
-MWAN-305 migration from networkd and its shared contracts with MWAN-507.
+policy. The [interface ownership specification](interfaces.md) defines daemon
+ownership of links, addresses, DHCP leases, and routes.
 The [internal router design](multirouter/spec.md)
 defines the BGP relationship with internal peers.
-The [public address specification](downstream.md) defines untranslated
-IPv6 use by internal BGP peers alongside synthetic-address clients.
 The [network planning contract](networkplan/spec.md) requires native
 plan-time validation and stable configured interface, route, policy-rule, and
 firewall projections from `network.json`.
 
-## Operation and testbed
+## Operations
 
-Use the [operations guide](ops/README.md) for release installation and
-verification. The [packet diagnosis guide](ops/mwan/dataplane.md) covers
-traffic checks.
+Read the [operations guide](ops/README.md) for gateway inspection and failover
+procedures. Read the [packet diagnosis guide](ops/mwan/dataplane.md) for
+dataplane inspection and traffic checks.

@@ -49,7 +49,7 @@ Each provider sets:
 - Its preference tier and weight control provider selection.
 
 The interface manager validates the JSON against its YANG schema, then
-reconciles interfaces, routes, and packet policy. The network document selects
+reconciles interfaces, routes, and packet policy. The network document defines
 providers and sets their health, translation, and routing policy.
 
 The model uses [RFC 8343 for interfaces](https://www.rfc-editor.org/rfc/rfc8343),
@@ -97,12 +97,11 @@ advertises configured prefixes to internal BGP peers, gated directly in memory
 by per-family forwarding status (`StatusUnknown`, `StatusUp`, `StatusDown`).
 
 Because `mwan-daemon` runs both the controller and the internal BGP speaker in
-one process, operators are expected to configure **BFD** and **BGP Graceful
-Restart (RFC 4724)** on internal BGP peers. With BGP Graceful Restart enabled
-(the default), `mwan-daemon` stops cleanly without withdrawing its default
-route immediately so internal peers keep forwarding during upgrades. Without a
-separate surviving BGP daemon, BFD and BGP timers handle fast failover after a
-sudden process crash or host outage.
+one process, configure BGP Graceful Restart (RFC 4724) on internal BGP peers.
+With `[bgp.graceful_restart]` enabled by default, `mwan-daemon` stops cleanly
+without withdrawing its default route immediately so internal peers keep
+forwarding during upgrades. BGP session timers handle failover after a sudden
+process crash or host outage.
 
 ## Management and diagnostics
 
@@ -117,6 +116,7 @@ control BGP routes using `mwan-cli` over the `mwan.v1.MwanDaemon` service:
 | `GetStatus` | Reports gateway role, dataplane mode, forwarding status, external providers, BGP status, and health. |
 | `GetForwardingStatus` | Reports current IPv4 and IPv6 forwarding status (`UNKNOWN`, `UP`, `DOWN`). |
 | `GetOVSRules` | Reports OVS bridge rule definitions and packet/offload counters. |
+| `GetCardMetrics` | Reports card and switch metrics, active alerts, and the structured metrics JSON snapshot. |
 | `GetHealth` | Reports live gateway health from `wanstate.Store` and BGP state. |
 | `Ping` | Runs a probe from the gateway host. |
 | `GetConfigState` | Reports configuration hashes and the file manifest. |

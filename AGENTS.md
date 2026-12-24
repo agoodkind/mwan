@@ -1,12 +1,13 @@
 # Engineering standards for mwan
 
-This repository contains five Go modules:
+This repository contains six Go modules:
 
 - `proto/` (`goodkind.io/mwan/proto`): Protobuf schema and generated gRPC bindings for the `MwanDaemon` service.
 - `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
 - `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary.
 - `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary and gateway runtime packages.
 - `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for `mwan`.
+- `fieldtest/` (`goodkind.io/mwan/fieldtest`): The `mwan-fieldtest` real-world gateway load test harness.
 
 Read [README.md](README.md) for binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
 
@@ -36,7 +37,7 @@ Keep orchestration, runtime, and shared state layers independent of concrete imp
 
 - Depend on an interface at the orchestration layer instead of switching on string modes, booleans, or concrete types.
 - Expose optional capabilities through extension interfaces checked with a type assertion at the boundary.
-- Let each implementation register its own modules, hooks, and dependencies rather than listing them in a shared registry or struct. Select the concrete implementations in one startup location, such as `daemon/daemon.go`.
+- Let each implementation register its own modules, hooks, and dependencies rather than listing them in a shared registry or struct. Pick the concrete implementations in one startup location, such as `daemon/daemon.go`.
 - Use generic event types and callback hooks on shared state instead of adding fields for one protocol or one subsystem.
 - Place a package that one implementation owns inside the directory of that implementation. Keep a package that several implementations use outside all of their directories.
 - Treat packet behavior that operators rely on as part of the shared contract. Run the same behavior tests against every implementation. Use an optional interface only for a capability that an implementation can lack without forwarding packets incorrectly.
@@ -166,7 +167,7 @@ service/internal/
 Before building custom state, timers, retries, or coordination, check whether a protocol, Linux, systemd, Open vSwitch, or a library that `mwan` already imports provides that behavior. Apply this check during planning and review as well as during implementation.
 
 - Read the actual specification, manual, or library source code before rejecting an existing mechanism. Do not rely on memory.
-- Write custom code only for a concrete reason, such as a measured hardware limit, a missing feature, or a project requirement. Record what was checked and why it was insufficient in a comment beside the code.
+- Write custom code only for a concrete reason, such as a measured hardware limit, a missing feature, or a project requirement. Record the specification or library you checked and why it did not meet the requirement in a comment beside the code.
 - Do not justify custom code with vague preferences such as "we need more control" or "it was easier."
 - When an existing standard covers most of the requirement, adopt the standard and write code only for the missing part.
 - Delete custom code once the reason for maintaining it no longer applies.
@@ -185,7 +186,7 @@ Run control logic and the protocol speaker in one server process and use protoco
 
 Good example (justified custom code for a missing engine feature):
 
-When a packet engine does not provide a native checksum-neutral header rewrite action, compute the adjustment in a small shared helper package and compile standard rewrite rules. Document what engine specification was checked beside the helper, and delete that custom compiler once native support meets hardware requirements.
+When a packet engine does not provide a native checksum-neutral header rewrite action, compute the adjustment in a small shared helper package and compile standard rewrite rules. Document the checked engine specification beside the helper, and delete that custom compiler once native support meets hardware requirements.
 
 ## Write comments for a reader dropped into any file
 
@@ -355,7 +356,7 @@ func (Store) TaskOrder(base []string) []string
 
 ## Keep builds, Docker, CI, and Make simple
 
-Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, and `make -C provider ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
+Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, `make -C provider ...`, and `make -C fieldtest ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
 
 Keep Dockerfiles, Compose files, and CI workflows declarative rather than scripting build or test logic inside them. Keep Makefiles clean and limited to short entry points, and avoid shell-script wrappers or long inline `sh -c` commands.
 

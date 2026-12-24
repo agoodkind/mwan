@@ -99,7 +99,7 @@ restarted.
 
 ## Startup, readiness, and history
 
-Establish MWAN-341's protective firewall before enabling forwarding or starting
+Install the protective firewall baseline before enabling forwarding or starting
 network operations that require that protection. Start independent connections
 independently. An absent provider or unavailable address family must not stop
 the others from starting.

@@ -4,7 +4,7 @@ This document explains the module layout, daemon startup sequence, forwarding st
 
 ## Repository layout
 
-This layout splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
+This layout splits `mwan` into six independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
 
 Repository modules:
 
@@ -15,36 +15,41 @@ Repository modules:
 | `cli/` | `goodkind.io/mwan/cli` | Builds the pure-Go `mwan-cli` binary for Linux and macOS operators, calling `mwan-daemon` over gRPC. |
 | `daemon/` | `goodkind.io/mwan/daemon` | Builds the Linux `mwan-daemon` binary with cgo bindings for `libyang` and `libsysrepo`, owning interface reconciliation, dataplanes, BGP, `wanconfig`, and the gRPC server. |
 | `provider/` | `goodkind.io/mwan/provider` | Builds `terraform-provider-mwan`, the OpenTofu provider that imports `install/` and validates gateway configuration. |
+| `fieldtest/` | `goodkind.io/mwan/fieldtest` | Builds the `mwan-fieldtest` real-world gateway load test harness using `proto/` gRPC bindings. |
 
 ## Daemon startup path
 
-`mwan-daemon` unifies the interface controller, `wanconfig` publisher, embedded internal GoBGP speaker, and gRPC API server in one Linux process.
+`mwan-daemon` unifies the interface controller, WAN health prober, `wanconfig` publisher, embedded internal GoBGP speaker, card metrics collector, and gRPC API server in one Linux process.
 
 ```mermaid
 flowchart TD
   entry["daemon/ (main.go, daemon.go)"] --> rt["daemon/internal/runtime"]
   rt --> store["wanstate.Store"]
   rt --> watch["internal/watch (netlink)"]
+  rt --> health["internal/health (WAN probes)"]
   rt --> restconf["internal/restconf (sysrepo)"]
   rt --> bgp["internal/bgp (ibgp + ebgp)"]
+  rt --> card_metrics["internal/cardmetrics (OVS counters)"]
   rt --> api["internal/api (gRPC Unix + TCP)"]
   rt --> ctrl["internal/controller (loop.go)"]
   ctrl --> dp["internal/dataplane (kernel / ovs)"]
   ctrl --> store
+  health --> store
   ctrl -->|"OnForwardingStatus"| api
   api -->|"ReconcileForwarding"| bgp
   store --> restconf
   store --> api
+  card_metrics --> api
 ```
 
-1. `daemon/main.go` and `daemon/daemon.go` parse subcommand flags (`run`, `link-setup`, `version`) and delegate long-running execution to `daemon/internal/runtime`.
+1. `daemon/main.go` and `daemon/daemon.go` parse subcommand flags (`run`, `link-setup`, `version`) and delegate long-running execution to `daemon/internal/runtime` with seven ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
 2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
-3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module.
-4. `daemon/internal/runtime` constructs the `controller.Controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory.
-5. `daemon/internal/runtime` starts the optional `wanconfig` sysrepo publisher when `[wanconfig] publish = true` is set, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
-6. `daemon/internal/runtime` starts the embedded internal GoBGP speaker when `[bgp] enabled = true` is set. GoBGP peers with internal routers and waits for forwarding status before advertising default routes.
-7. `daemon/internal/runtime` starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener, serving live snapshots from `wanstate.Store` and forwarding status from the controller.
-8. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
+3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module and the `health` service.
+4. `daemon/internal/runtime` starts `watch` for netlink events and `health` for standalone WAN probing and recurring observations.
+5. `daemon/internal/runtime` starts the optional `restconf` sysrepo publisher when `[wanconfig] publish = true` applies, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
+6. `daemon/internal/runtime` starts the `bgp` service with the embedded internal GoBGP speaker when `[bgp] enabled = true` applies. GoBGP peers with internal routers and waits for forwarding status before advertising default routes.
+7. `daemon/internal/runtime` starts `card-metrics` for OVS and switch counters, then starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener. `api.Server` serves live snapshots from `wanstate.Store`, card metrics from `card-metrics`, and forwarding status from the controller.
+8. `daemon/internal/runtime` starts `controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
 
 ## Forwarding status and internal BGP gating
 
@@ -62,10 +67,10 @@ When the GoBGP speaker starts with forwarding gating enabled, it skips `StartBgp
 
 ### Operator requirements for internal BGP peers
 
-Because `mwan-daemon` runs the controller and the internal GoBGP speaker in one process, operators must configure BGP Graceful Restart (RFC 4724) and BFD on internal BGP peers:
+`mwan-daemon` runs the controller and the internal GoBGP speaker in one process. Configure BGP Graceful Restart (RFC 4724) on internal BGP peers:
 
-- During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is enabled (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
-- Because a separate BGP daemon does not run to send an explicit withdrawal after a sudden process crash or host freeze, internal peers rely on BFD for millisecond path-loss detection or on BGP Graceful Restart and hold timers to fail over promptly.
+- During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is active (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
+- `mwan-daemon` does not run a separate BGP daemon to send an explicit withdrawal after a sudden process crash or host freeze. The internal GoBGP speaker in `daemon/internal/bgp/ibgp/speaker.go` configures BGP Graceful Restart and does not configure BFD on internal peers, so internal peers rely on BGP Graceful Restart and hold timers to fail over promptly.
 
 ## Configuration ownership
 
@@ -86,7 +91,7 @@ The daemon validates `/etc/mwan/network.json` against the embedded YANG schema m
 
 `mwan-cli` does not link Linux kernel, netlink, or cgo code. Every operational command except `version` opens an insecure gRPC channel to `mwan-daemon` over the Unix socket (`/run/mwan-daemon.sock`) or a configured TCP address (`--addr`).
 
-Service `mwan.v1.MwanDaemon` in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines eleven RPCs.
+Service `mwan.v1.MwanDaemon` in [proto/mwan/v1/mwan.proto](../proto/mwan/v1/mwan.proto) defines twelve RPCs.
 
 Service RPCs:
 
@@ -99,6 +104,7 @@ Service RPCs:
 | `AnnounceRoutes` | Clears manual withdrawal and resumes BGP default route announcements when forwarding status allows. |
 | `WithdrawRoutes` | Withdraws BGP default routes and records manual withdrawal state. |
 | `GetOVSRules` | Returns OVS bridge configuration and per-rule packet and hardware offload counters. |
+| `GetCardMetrics` | Returns card and switch metrics, active alerts, and the structured metrics JSON snapshot. |
 | `Ping` | Runs a ping probe from the gateway host, optionally bound to one interface. |
 | `GetConfigState` | Returns the configuration hash, last change timestamp, and per-file SHA-256 manifest. |
 | `GetSystemInfo` | Returns hostname, uptime, load average, memory usage, and disk usage. |
@@ -106,12 +112,12 @@ Service RPCs:
 
 ## OVS module execution pipeline
 
-When `/etc/mwan/network.json` configures an OVS dataplane, `controller/roles.go` selects the OVS module sequence through `ModulesForOVS`. That sequence keeps host service modules (`links`, `autoconfiguration`, `addresses`, `resolver`, `health`, `firewall`, `bgp_sessions`), omits Linux-kernel-only steering modules (`npt`, `wan.routes`, `steering`), and inserts the `ovs` module immediately after `health`.
+When `/etc/mwan/network.json` configures an OVS dataplane, `Dataplane.ModuleNames` in `daemon/internal/dataplane/ovs/ovs.go` extends the shared host module list (`links`, `autoconfiguration`, `addresses`, `resolver`, `firewall`, `bgp_sessions`). It omits Linux-kernel-only steering modules (`npt`, `wan.routes`, `steering`) and inserts the `ovs` module immediately after `resolver`.
 
 ```mermaid
 flowchart LR
-  roles["controller/roles.go (ModulesForOVS)"] --> health["health module"]
-  health --> ovsmod["controller/modules/ovs"]
+  roles["dataplane/ovs/ovs.go (Dataplane.ModuleNames)"] --> resolver["resolver module"]
+  resolver --> ovsmod["controller/modules/ovs"]
   ovsmod -->|"OVSDB transactions"| ovsdb["ovsdb-server"]
   ovsmod -->|"OpenFlow 1.5 atomic bundles"| vswitchd["ovs-vswitchd"]
   vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/dataplane/ovs/ovsreport"]
@@ -121,5 +127,5 @@ flowchart LR
 1. `daemon/internal/controller/modules/ovs` loads OVS configuration from the network document, clones the config, and binds dynamic DHCP lease values and current external provider health verdicts from `wanstate.Store`.
 2. A dedicated background worker serializes bridge and flow reconciliation requests so slow switch operations do not block the main controller loop.
 3. The OVS module reconciles bridges, ports, tunnel parameters, and BFD settings against `ovsdb-server` and waits for `ovs-vswitchd` to assign OpenFlow port numbers (`ofport`).
-4. Once port numbers are confirmed, `daemon/internal/controller/modules/ovs/openflow.go` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
+4. After `ovs-vswitchd` assigns port numbers, `daemon/internal/controller/modules/ovs/openflow.go` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
 5. For live status inspection, `daemon/internal/dataplane/ovs/ovsreport` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `api.Server.GetOVSRules` and `mwan-cli ovs-rules`.
