@@ -14,10 +14,13 @@ var errDaemonMissing = errors.New(
 
 // gatewayState records the gateway config files
 // and service state before an install. A nil byte
-// slice marks a file that did not exist.
+// slice marks a file that did not exist. A non-empty
+// extraBridge is the OVS bridge that the test adds
+// and applyState deletes.
 type gatewayState struct {
-	config  runner.GatewayConfig
-	running bool
+	config      runner.GatewayConfig
+	running     bool
+	extraBridge string
 }
 
 func (s *remoteShell) readState() (gatewayState, error) {
@@ -60,10 +63,20 @@ func (s *remoteShell) applyState(state gatewayState) error {
 		return err
 	}
 
+	if state.extraBridge != "" {
+		if err := s.deleteBridge(state.extraBridge); err != nil {
+			return err
+		}
+	}
+
 	if state.running {
 		return s.restartDaemon()
 	}
 
+	return s.stopDaemon()
+}
+
+func (s *remoteShell) stopDaemon() error {
 	_, err := s.run(nil, "sudo", "systemctl", "stop", daemonUnit)
 
 	return err

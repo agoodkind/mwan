@@ -234,23 +234,28 @@ func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
 // Calls:
 //   - readState (state.go)
 //   - applyState (state.go)
+//   - checkBridges (bridge.go)
 //
 // What it does:
 //  1. Reads existing network.json and config.toml
 //     files and records whether mwan-daemon is
 //     active.
-//  2. Writes the test config files and restarts
+//  2. Stops with an error when another OVS bridge
+//     contains a port that the test needs.
+//  3. Writes the test config files and restarts
 //     mwan-daemon. A reload cannot switch the
 //     dataplane or update BGP settings.
-//  3. Returns an Undo function that restores the
+//  4. Returns an Undo function that restores the
 //     saved files and service state, even when
-//     writing or restarting fails.
+//     writing or restarting fails. It deletes the
+//     test bridge only when that bridge did not
+//     exist before the test.
 //
 // Example:
 //
 //	On a gateway without prior config files, the
-//	returned Undo deletes both files and stops
-//	mwan-daemon.
+//	returned Undo deletes both files, stops
+//	mwan-daemon, and deletes bridge br-mwan.
 func (c *Client) InstallConfig(
 	ctx context.Context,
 	config runner.GatewayConfig,
@@ -262,6 +267,11 @@ func (c *Client) InstallConfig(
 	defer closeShell()
 
 	previous, err := shell.readState()
+	if err != nil {
+		return nil, err
+	}
+
+	previous.extraBridge, err = shell.checkBridges(config.NetworkJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +290,9 @@ func (c *Client) InstallConfig(
 	}
 
 	return undo, shell.applyState(gatewayState{
-		config:  config,
-		running: true,
+		config:      config,
+		running:     true,
+		extraBridge: "",
 	})
 }
 
