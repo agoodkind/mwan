@@ -19,7 +19,7 @@ import (
 //
 // Called by:
 //
-//	CleanRestart (clean_restart.go)
+//	BF2CleanRestart (bf2_clean_restart.go)
 //
 // What it does:
 //  1. Sums the 48-bit inner and outer prefixes

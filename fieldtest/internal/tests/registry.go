@@ -16,7 +16,7 @@ import (
 //	newListCommand and newRunCommand (command_tree.go)
 //
 // Calls:
-//   - CleanRestart (clean_restart.go)
+//   - BF2CleanRestart (bf2_clean_restart.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -26,7 +26,7 @@ import (
 //	The returned slice contains bf2-clean-restart.
 func All() []runner.Test {
 	return []runner.Test{
-		CleanRestart(),
+		BF2CleanRestart(),
 	}
 }
 

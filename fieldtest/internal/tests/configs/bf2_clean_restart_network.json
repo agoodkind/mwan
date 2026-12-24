@@ -399,9 +399,9 @@
         "ietf-ip:ipv6": {
           "enabled": true,
           "address": [
-            { "ip": "2001:db8:10::1", "prefix-length": 64 }
+            { "ip": "2001:db8:30::1", "prefix-length": 64 }
           ],
-          "goodkind-mwan-steering:gateway": "2001:db8:10::ffff",
+          "goodkind-mwan-steering:gateway": "2001:db8:30::ffff",
           "goodkind-mwan-steering:route-metric": 2048,
           "goodkind-mwan-steering:translation": {
             "mode": "ietf-nat:nptv6",

@@ -10,28 +10,28 @@ import (
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
-//go:embed configs/clean_restart_network.json
-var cleanRestartNetworkJSON []byte
+//go:embed configs/bf2_clean_restart_network.json
+var bf2CleanRestartNetworkJSON []byte
 
 const (
-	cleanRestartID  = "bf2-clean-restart"
-	defaultRatePPS  = 1000
-	defaultSendTTL  = 64
-	routedExpectTTL = 63
-	probeNamespace  = "probe"
-	ispNamespace    = "isp"
-	portProbeV4     = 41001
-	portISPV4       = 42001
-	portProbeV6     = 41002
-	portISPV6       = 42002
-	portProbeV6In   = 41003
-	portISPV6In     = 42003
+	bf2CleanRestartID = "bf2-clean-restart"
+	defaultRatePPS    = 1000
+	defaultSendTTL    = 64
+	routedExpectTTL   = 63
+	probeNamespace    = "probe"
+	ispNamespace      = "isp"
+	portProbeV4       = 41001
+	portISPV4         = 42001
+	portProbeV6       = 41002
+	portISPV6         = 42002
+	portProbeV6In     = 41003
+	portISPV6In       = 42003
 )
 
-// CleanRestart returns the bf2-clean-restart
+// BF2CleanRestart returns the bf2-clean-restart
 // scenario definition.
 //
-// Callstack: cli > tests > [clean-restart]
+// Callstack: cli > tests > [bf2-clean-restart]
 //
 // Called by:
 //
@@ -51,7 +51,7 @@ const (
 //
 //	The returned Test has ID "bf2-clean-restart"
 //	and verifies zero packet loss across restart.
-func CleanRestart() runner.Test {
+func BF2CleanRestart() runner.Test {
 	innerV6 := netip.MustParseAddr("fd00:10::2")
 	translatedV6 := TranslateNPTv648(
 		innerV6,
@@ -64,9 +64,9 @@ func CleanRestart() runner.Test {
 	ispV4 := netip.MustParseAddr("198.51.100.2")
 
 	return runner.Test{
-		ID:           cleanRestartID,
+		ID:           bf2CleanRestartID,
 		Summary:      "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
-		NetworkJSON:  cleanRestartNetworkJSON,
+		NetworkJSON:  bf2CleanRestartNetworkJSON,
 		WatchNS:      probeNamespace,
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
