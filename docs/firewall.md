@@ -82,8 +82,8 @@ destination-set refreshes must not trigger a continuous reconciliation loop.
 
 The destination refresher starts after the daemon creates its sets and retries
 failed refreshes. After a complete ruleset deletion, the daemon recreates the
-set definitions and the refresher repopulates their contents. Acceptance
-checks set recovery separately from rule recovery.
+set definitions and rules, and the refresher repopulates the set contents
+independently.
 
 Drift detection watches the authoritative daemon configuration. Reconciliation
 replaces temporary manual rule changes. A configured firewall change persists
@@ -105,28 +105,25 @@ through their external IPv6 addresses.
 Steering continues to consume the shared result for each connection and
 address family. The firewall does not create a second health decision.
 
-## Extension for MWAN-507
+## BGP and tunnel firewall permits
 
-The [shared routing model](wanconfig/model.md) defines direct BGP and tunnel arrangements.
-BGP exchanges route announcements between routers. A tunnel encapsulates
-ordinary packets between endpoints.
+The [shared routing model](wanconfig/model.md) defines direct BGP sessions and
+tunnel links. BGP exchanges route announcements between routers. A tunnel
+encapsulates packets between endpoints.
 
-The firewall accepts typed connection data for permitted local protocol
-traffic and forwarded traffic. A connection's identity remains independent
-of its ISP name or autonomous system number. Rules match configured
-interfaces, addresses, protocols, and ports.
+The firewall accepts typed `TransportPermit` entries for permitted local
+protocol traffic and `ForwardingPath` entries for forwarded traffic between
+internal and external links. A connection's identity does not depend on its
+ISP name or autonomous system number. Rules match configured interfaces,
+address families, source and destination prefixes, protocols, and ports.
 
-MWAN-507 adds peer and tunnel configuration to those inputs. It must preserve
-the table ownership, startup sequence, translation modes, and shared
-eligibility decision established by MWAN-341. Its changes must not require
-another firewall cutover or a replacement translation implementation.
+Local protocol permits restrict BGP traffic to the configured interface and
+peer. Tunnel permits restrict outer packets to the configured physical
+interface, endpoints, and protocol, such as UDP for VXLAN or protocol 41 for
+6in4. Forwarded IPv6 traffic through a tunnel uses its own `ForwardingPath`
+entry. The address family of the outer packet does not control the address
+family of the enclosed packet.
 
-Peer permissions restrict BGP traffic to the configured interface and peer.
-Tunnel permissions restrict the outer packets to the configured physical
-connection, endpoints, and protocol. Ordinary IPv6 forwarding through a
-tunnel has its own permission. The address family of the outer packet does
-not select the address family of the enclosed packet.
-
-Protocol permissions exist before a session or tunnel becomes ready.
-Readiness controls traffic selection through the shared routing and steering
-state. Loss of a later IPv6 path must leave working ordinary IPv4 available.
+The daemon installs protocol permits before a session or tunnel becomes ready.
+Shared routing and steering state control traffic eligibility. Losing an IPv6
+path leaves working IPv4 forwarding available.

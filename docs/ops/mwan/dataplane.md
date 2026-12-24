@@ -1,12 +1,11 @@
-> Read the [repository context](../../README.md) before using copied commands or historical plans.
-
 # MWAN data plane
 
-The `mwan-daemon.service` unit runs the gateway controller and embedded BGP
-speaker in one process. Its firewall module installs input, forwarding, IPv4
-translation, and marking rules. The `npt` module owns `table ip6 mwan_npt` and
-the IPv6 prefix translator. The `wan.routes` module owns `ip rule` and the
-per-WAN routing tables. The `health` module produces WAN health verdicts. The
+The `mwan-daemon.service` unit runs the gateway controller, the standalone
+`health` runtime service, and the embedded BGP speaker in one process. Its
+firewall module installs input, forwarding, IPv4 translation, and marking
+rules. The `npt` module owns `table ip6 mwan_npt` and the IPv6 prefix
+translator. The `wan.routes` module owns `ip rule` and the per-WAN routing
+tables. The top-level `health` service produces WAN health verdicts. The
 `steering` module assigns new connections to eligible providers. A health
 transition requests an immediate reconcile that updates routing before the
 next periodic tick.
@@ -32,8 +31,8 @@ thrash.
 
 The `npt` module creates and maintains `table ip6 mwan_npt`. It runs after the
 firewall module. The `npt` module reads the installed IPv4 firewall rules to
-determine IPv4 translation readiness. It self-disables when the network
-configuration lists no WANs.
+determine IPv4 translation readiness. It disables itself when the network
+configuration does not list any WANs.
 
 For delegated NPT, the module derives each configured external prefix from
 the live DHCPv6-PD delegation on that WAN's interface. It does not substitute
@@ -55,19 +54,19 @@ policy until the next successful reconcile.
 
 ## Health state and the email guard
 
-The `health` module writes one state file, `/var/run/mwan-health.state`. The
-`wan.routes` and `steering` modules read it on every reconcile, and every verdict
-change rewrites it atomically.
+The top-level `health` service writes one state file, `/var/run/mwan-health.state`.
+The `wan.routes` and `steering` modules read it on every reconcile, and every
+verdict change rewrites it atomically.
 
 Every daemon start puts each configured provider at `unknown` and probes it from
-scratch, so a verdict rests on the probes of the run that reports it. No file
-records a verdict across a restart.
+scratch, so a verdict rests on the probes of the run that reports it. The
+daemon does not save verdicts across a restart.
 
 The warmup state decides the first email after a restart. A provider that comes
-back healthy transitions `unknown -> healthy`, which has no earlier alert to
-resolve and sends nothing. A provider that is broken at startup transitions
-`unknown -> unhealthy` and raises its alert immediately, rather than staying
-silent until it has been healthy once.
+back healthy transitions `unknown -> healthy`, which does not have an earlier
+alert to resolve and does not send an alert. A provider that is broken at
+startup transitions `unknown -> unhealthy` and raises its alert immediately,
+rather than staying silent until it has been healthy once.
 
 Failure modes worth knowing:
 
@@ -75,8 +74,8 @@ Failure modes worth knowing:
   programming did not complete or the rules were deleted. Check the
   `mwan-daemon.service` logs for the NPT reconcile result. The module creates
   missing structures on its next reconcile.
-- PCI and virtio devices can appear after the daemon starts. The daemon re-evaluates those
-  interfaces on interface events and periodic ticks.
+- PCI and virtio devices can appear after the daemon starts. The daemon
+  re-evaluates those interfaces on interface events and periodic ticks.
 
 For terminology, prefer **healthy / unhealthy / unknown** for WAN state. Avoid
 **up / down** for health, because that conflicts with `ip link` administrative
@@ -100,22 +99,28 @@ mwan-cli watch
 
 The gateway service reports readiness after it installs and inspects
 protective rules and writes required network files. It does not wait for
-working ISP links. The gateway `nftables.service` is masked after the
-ownership cutover. Its stopped state does not indicate a firewall failure.
+working ISP links. Gateway provisioning masks `nftables.service` because
+`mwan-daemon` manages the nftables ruleset directly. A stopped
+`nftables.service` unit does not indicate a firewall failure.
 
 Inspect the current kernel policy on MWAN:
 
 ```bash
 mwan-daemon inspect-firewall /etc/mwan/network.json /usr/local/share/wanconfig/yang
 mwan-cli status
-mwan-cli ovs-rules
 ```
 
 The `inspect-firewall` subcommand compares the configured firewall policy with
-the current network namespace. It makes no kernel changes and exits
+the current network namespace. It does not change the kernel and exits
 unsuccessfully when rules or chain properties differ.
 
-IPv6 sanity checks:
+Inspect Open vSwitch rules when the gateway uses the `ovs` dataplane:
+
+```bash
+mwan-cli ovs-rules
+```
+
+IPv6 sanity checks for the `kernel` dataplane:
 
 ```bash
 ip -6 route show table 100

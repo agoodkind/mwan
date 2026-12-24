@@ -90,8 +90,8 @@ Sessions can share a number. The import policy matches IPv6 prefixes and
 length ranges. The export policy sets the prefixes and attributes for a
 session, including communities and path preference values. An export in
 `backup` mode lists the connections it backs up. MWAN advertises that
-prefix when the local IPv6 path is ready and none of those connections has
-a ready IPv6 path.
+prefix when the local IPv6 path is ready and the listed connections do not
+have a ready IPv6 path.
 
 The operational model reports the session state and any kernel route
 prefixes that MWAN retains during a negotiated graceful restart. The
@@ -130,19 +130,21 @@ other controllers and rejects requests to take them over.
 
 ## Translation
 
-Each address family can select native routing, which preserves packet
+Each address family can use native routing, which preserves packet
 addresses. IPv4 supports NAPT44 masquerade. IPv4 static mappings take
 precedence over NAPT44 masquerade and specify whether the external
 address is local to the gateway or routed to it. IPv6 supports masquerade
 and NPTv6.
 
 NPTv6 uses an internal prefix and a configured or delegated external
-prefix. The BPF translator replaces the address prefix and adjusts an
-address word to preserve the transport checksum. When prefix lengths
-differ, the translator uses the longer length and only translates the
-corresponding portion of the shorter prefix. An external delegation must
-have enough space for the required prefix. A path that requires NPTv6
-needs usable translation state before steering can select it for IPv6.
+prefix. On the `kernel` dataplane, the BPF translator replaces the address
+prefix and adjusts an address word to preserve the transport checksum. On
+the `ovs` dataplane, OpenFlow rules perform the same prefix translation and
+checksum adjustment. When prefix lengths differ, the translator uses the
+longer length and only translates the corresponding portion of the shorter
+prefix. An external delegation must have enough space for the required
+prefix. A path that requires NPTv6 needs usable translation state before
+steering can use it for IPv6.
 
 ## Read-only RESTCONF and sysrepo surface
 
@@ -171,8 +173,8 @@ Operational state nodes exposed by the steering module:
 
 | Subtree or leaf | Source in `mwan-daemon` |
 | --- | --- |
-| Delegated prefix | Prefix tracking state under each member interface's `ipv6` container; omitted when a member does not hold a delegation. |
-| Health and probe results | Health module snapshot with verdict, per-family last result, consecutive failures, and last transition time. |
+| Delegated prefix | Prefix tracking state under each member interface's `ipv6` container; omitted when a member does not have a delegation. |
+| Health and probe results | Health service snapshot with verdict, per-family last result, consecutive failures, and last transition time. |
 | Active tier and carrier | Routing module's last reconciled decision. |
 | Translation realization | Local steering augmentation on each NAT instance indicating whether the last reconcile found its rules in the kernel. |
 | BGP session state | Short-lived cache refreshed outside the callback; reports an explicit stale marker when session state cannot refresh. |

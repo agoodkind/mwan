@@ -1,7 +1,6 @@
-> Read the [repository context](../README.md) before using copied commands or historical plans.
-
 # Operations
 
-These pages are for running and recovering the homelab.
+These guides cover gateway dataplane inspection and internal BGP failover.
 
-- [Infrastructure](https://github.com/agoodkind/configs/blob/main/docs/ops/infra/access.md)
+- [MWAN data plane](mwan/dataplane.md)
+- [BGP route control and graceful restart](mwan/failover.md)

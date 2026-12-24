@@ -2,25 +2,27 @@
 
 `mwan` is a rules-based Linux multi-WAN load balancer and gateway. Operators define external providers, health checks, routing policy, and packet steering rules in a YANG-validated network document rather than relying on hardcoded topology or fixed router behavior. Presenting one gateway path lets internal routers keep ordinary single-WAN firewall rules instead of managing multi-WAN gateway groups.
 
-This repository contains five top-level Go modules:
+This repository contains six top-level Go modules:
 
 - `proto/` (`goodkind.io/mwan/proto`): Protobuf definitions and generated gRPC code for the `MwanDaemon` service.
 - `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
 - `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary that communicates with `mwan-daemon` over gRPC.
 - `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary that reconciles interfaces, dataplanes, BGP sessions, `wanconfig` state publishing, and the gRPC API.
 - `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for declarative host provisioning and gateway configuration.
+- `fieldtest/` (`goodkind.io/mwan/fieldtest`): The `mwan-fieldtest` real-world gateway load test harness.
 
 Read [AGENTS.md](AGENTS.md) for engineering, build, and testing standards. Read [docs/architecture.md](docs/architecture.md) for module boundaries, startup flow, and dataplane architecture.
 
 ## Architecture overview
 
-Running `mwan-cli` sends gRPC requests to `api` inside `mwan-daemon`. That daemon starts six top-level services in order: `watch`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`. It selects either the `kernel` or `ovs` dataplane from `/etc/mwan/network.json`:
+Running `mwan-cli` sends gRPC requests to `api` inside `mwan-daemon`. That daemon starts seven top-level services in order: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`. It uses either the `kernel` or `ovs` dataplane from `/etc/mwan/network.json`:
 
 ```mermaid
 flowchart LR
   cli["mwan-cli"] -->|"gRPC (proto/mwan/v1)"| api["api (gRPC server)"]
   subgraph daemon["mwan-daemon"]
     watch["watch (netlink)"]
+    health["health (WAN probes)"]
     restconf["restconf (sysrepo)"]
     bgp["bgp (iBGP and eBGP)"]
     card_metrics["card-metrics (OVS counters)"]
@@ -36,7 +38,7 @@ flowchart LR
 Follow this reading path to trace startup, reconciliation, dataplane selection, and operator commands on the current revision:
 
 1. Open [daemon/main.go](daemon/main.go) to inspect logger setup and process exit handling.
-2. Open [daemon/daemon.go](daemon/daemon.go) to inspect the declarative dataplane factories and six ordered startup services.
+2. Open [daemon/daemon.go](daemon/daemon.go) to inspect the declarative dataplane factories and seven ordered startup services.
 3. Open [daemon/internal/runtime/manifest.go](daemon/internal/runtime/manifest.go) and [daemon/internal/runtime/service.go](daemon/internal/runtime/service.go) for runtime dataplane selection and service lifecycle orchestration.
 4. Open [daemon/internal/controller/loop.go](daemon/internal/controller/loop.go) to follow the reconciliation loop, netlink event dispatch, and forwarding status callbacks.
 5. Open [daemon/internal/dataplane/dataplane.go](daemon/internal/dataplane/dataplane.go) to inspect the shared dataplane interface.
@@ -67,7 +69,7 @@ Current development covers YANG-validated runtime configuration, both Open vSwit
 
 ## Documentation
 
-Read [docs/architecture.md](docs/architecture.md) for the five-module layout, `mwan-daemon` startup path, forwarding readiness, gRPC boundary, and OVS execution pipeline. Read [docs/mwan.md](docs/mwan.md) for provider selection, routing, and gateway operations. Read [install/README.md](install/README.md) for manual and OpenTofu host provisioning. Browse [docs/README.md](docs/README.md) for specifications, plans, and operator guides.
+Read [docs/architecture.md](docs/architecture.md) for the six-module layout, `mwan-daemon` startup path, forwarding readiness, gRPC boundary, and OVS execution pipeline. Read [docs/mwan.md](docs/mwan.md) for provider selection, routing, and gateway operations. Read [install/README.md](install/README.md) for manual and OpenTofu host provisioning. Browse [docs/README.md](docs/README.md) for specifications, plans, and operator guides.
 
 ## Binaries and configuration
 
@@ -100,6 +102,8 @@ make -C cli build
 make -C cli test
 make -C provider build
 make -C provider test
+make -C fieldtest build
+make -C fieldtest test
 ```
 
 Daemon Make targets run inside Docker Compose containers so macOS (Darwin) hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings without a local Linux toolchain. Run `make -C daemon help` to list every daemon target.
@@ -128,4 +132,4 @@ Common terms used across `mwan` configuration, documentation, and source code:
 | `BFD` | Bidirectional Forwarding Detection, a probe protocol that detects link or path loss in milliseconds. |
 | `iBGP` | Internal Border Gateway Protocol, which exchanges routes between peers inside one autonomous system. `mwan-daemon` advertises default routes to internal routers over iBGP. |
 | `eBGP` | External Border Gateway Protocol, which exchanges routes between different autonomous systems. |
-| `dataplane` | Pluggable packet-forwarding backend selected from `/etc/mwan/network.json`. Current backends include Linux kernel policy routing and Open vSwitch forwarding. |
+| `dataplane` | Pluggable packet-forwarding backend configured in `/etc/mwan/network.json`. Current backends include Linux kernel policy routing and Open vSwitch forwarding. |

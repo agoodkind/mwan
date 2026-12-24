@@ -12,7 +12,7 @@ TEST-NET space. Public IPv6 blocks use `2001:db8::/32`. The internal
 | ISP-3 | `203.0.113.0/29` | `2001:db8:3::/56` | Later tier and backup uplink |
 
 A client with source `fd06::10` sends an IPv6 packet through an internal router. MWAN
-selects ISP-1 and translates the source from `fd06::/56` into
+uses ISP-1 and translates the source from `fd06::/56` into
 `2001:db8:1::/56`. Network Prefix Translation (NPTv6) adjusts an address
 word to preserve transport checksums, so replacing the prefix text alone
 does not calculate the exact external host address. MWAN reverses the
@@ -23,6 +23,6 @@ For IPv4, the internal router can translate client `10.0.0.10` to its transit ad
 `198.51.100.1`. Without that mapping, ISP-2 masquerades the transit source.
 
 A LAN normalization rule can make the internal router stamp DSCP CS1 before it forwards
-a packet. If ISP-1 is configured to match CS1, MWAN selects ISP-1 before
+a packet. If ISP-1 is configured to match CS1, MWAN uses ISP-1 before
 balancing unmarked connections. The DSCP setting survives the router's IPv4
 source translation.
