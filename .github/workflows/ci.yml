@@ -16,7 +16,7 @@ env:
 
 jobs:
   compose-config:
-    name: Validate daemon Compose (${{ matrix.arch }})
+    name: daemon / Compose (${{ matrix.arch }})
     strategy: &daemon-platforms
       fail-fast: false
       matrix:
@@ -44,7 +44,7 @@ jobs:
           export-cache: 'true'
 
   prepare:
-    name: go / Prepare
+    name: daemon / Prepare
     needs: compose-config
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -55,12 +55,12 @@ jobs:
         run: test "$RESULT" = success
 
   test:
-    name: go
+    name: daemon
     needs: compose-config
     uses: ./.github/workflows/test.daemon.yml
 
   package:
-    name: Daemon packages (${{ matrix.arch }})
+    name: daemon / Package (${{ matrix.arch }})
     needs: compose-config
     strategy: *daemon-platforms
     uses: ./.github/workflows/build.yml
@@ -73,7 +73,7 @@ jobs:
       runner: ${{ matrix.runner }}
 
   build:
-    name: go / Build
+    name: daemon / Build
     needs: [prepare, package]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -87,7 +87,7 @@ jobs:
           test "$PACKAGES" = success
 
   proto-generate:
-    name: Protobuf generation
+    name: proto / Generate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -112,6 +112,7 @@ jobs:
     with:
       working_directory: proto
       go_version_file: proto/go.mod
+      job_layout: single
       cgo: false
 
   install:
@@ -124,6 +125,7 @@ jobs:
     with:
       working_directory: install
       go_version_file: install/go.mod
+      job_layout: single
       cgo: false
 
   cli:
@@ -136,6 +138,7 @@ jobs:
     with:
       working_directory: cli
       go_version_file: cli/go.mod
+      job_layout: single
       cgo: false
 
   fieldtest:
@@ -148,12 +151,18 @@ jobs:
     with:
       working_directory: fieldtest
       go_version_file: fieldtest/go.mod
+      job_layout: single
       cgo: false
 
   provider:
-    uses: ./.github/workflows/test.provider.yml
+    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
     permissions:
       contents: read
       id-token: write
       attestations: write
     secrets: inherit
+    with:
+      working_directory: provider
+      go_version_file: provider/go.mod
+      job_layout: single
+      cgo: true
