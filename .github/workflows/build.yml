@@ -15,8 +15,12 @@ permissions:
 
 jobs:
   compile:
-    name: Compile and package daemon
+    name: Compile
     runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
       COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
@@ -67,18 +71,28 @@ jobs:
         env:
           RELEASE_STAGE: package
         run: docker compose run --pull never --rm release
+      - id: attest-daemon
+        name: Attest mwan-daemon archive
+        uses: actions/attest@v4
+        with:
+          subject-path: daemon/dist/mwan-daemon_linux_${{ inputs.arch }}.tar.gz
+      - id: attest-stack
+        name: Attest wanconfig-stack archive
+        uses: actions/attest@v4
+        with:
+          subject-path: daemon/dist/wanconfig-stack_linux_${{ inputs.arch }}.tar.gz
+      - name: Stage archives and attestation bundles
+        env:
+          DAEMON_BUNDLE: ${{ steps.attest-daemon.outputs.bundle-path }}
+          STACK_BUNDLE: ${{ steps.attest-stack.outputs.bundle-path }}
+        run: |
+          stage="$RUNNER_TEMP/release-daemon-linux-${{ inputs.arch }}"
+          mkdir -p "$stage"
+          cp dist/*.tar.gz "$stage/"
+          cp "$DAEMON_BUNDLE" "$stage/mwan-daemon_linux_${{ inputs.arch }}.tar.gz.sigstore.json"
+          cp "$STACK_BUNDLE" "$stage/wanconfig-stack_linux_${{ inputs.arch }}.tar.gz.sigstore.json"
       - uses: actions/upload-artifact@v7
         with:
-          name: ci-daemon-linux-${{ inputs.arch }}-archives
-          path: daemon/dist/*.tar.gz
+          name: release-daemon-linux-${{ inputs.arch }}
+          path: ${{ runner.temp }}/release-daemon-linux-${{ inputs.arch }}
           if-no-files-found: error
-
-  attest:
-    needs: compile
-    uses: ./.github/workflows/attest.yml
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    with:
-      arch: ${{ inputs.arch }}
