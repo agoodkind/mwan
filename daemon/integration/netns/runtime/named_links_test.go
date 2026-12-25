@@ -267,10 +267,7 @@ func TestOVSNamedInternalPortOwnerMWAN(t *testing.T) {
 
 			path := filepath.Join(t.TempDir(), "network.json")
 			writeOVSPacketDocument(t, path, document)
-			extra := fmt.Sprintf(
-				"[daemon.modules.bgp_sessions]\nstate_file = %q\n[bgp]\nrouter_id = \"100.64.1.2\"\n",
-				filepath.Join(t.TempDir(), "bgp.json"),
-			)
+			extra := "[bgp]\nrouter_id = \"100.64.1.2\"\n"
 			service := launchOVSPacketService(
 				t,
 				path,

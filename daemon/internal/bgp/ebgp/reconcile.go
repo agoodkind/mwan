@@ -21,6 +21,8 @@ var (
 	hostAddrList    = func(family int) ([]netlink.Addr, error) {
 		return netif.AddrList(nil, family)
 	}
+	listProtocolRoutes = netif.ListProtocolRoutes
+	deleteTableRoute   = netif.DeleteTableRoute
 )
 
 const (
@@ -33,14 +35,14 @@ const (
 // Reconcile starts or stops each configured BGP session according to its
 // interface and tunnel endpoint route during Controller reconciliation passes.
 //
-// After updating sessions, it prunes expired graceful-restart retention
-// records, sweeps stale kernel routes owned by previous runs, and publishes
-// session snapshots to Env.LiveState. It returns the joined errors from
-// session starts, peer connects, journal writes, and route sweeps.
+// When a stale route sweep is pending (after startup, after a session's
+// End-of-RIB or deferral timer completes, or after Reconfigure removes a
+// session), it dumps Linux EBGPRouteProtocol routes once and removes stale
+// ones, then publishes session snapshots to Env.LiveState.
 //
 // For example, when 6in4 tunnel he0 gains its endpoint route over enwan0:
 //
-//   - Reconcile starts the he0 GoBGP session and records its route owner.
+//   - Reconcile starts the he0 GoBGP session.
 //   - When the endpoint route disappears, Reconcile stops the session.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()
@@ -59,12 +61,11 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		}
 	}
 
-	if err := m.pruneRetention(ctx, log, now); err != nil {
-		reconcileErr = errors.Join(reconcileErr, err)
-	}
-
-	if err := m.sweepStaleRoutes(ctx, log, now); err != nil {
-		reconcileErr = errors.Join(reconcileErr, err)
+	if m.sweepPending.Swap(false) {
+		if err := m.sweepStaleRoutes(ctx, log, now); err != nil {
+			m.sweepPending.Store(true)
+			reconcileErr = errors.Join(reconcileErr, err)
+		}
 	}
 
 	for _, entry := range m.sessions {
@@ -111,10 +112,6 @@ func (m *Module) reconcileSession(
 		return nil
 	}
 
-	if err := m.recordOwner(ctx, log, sessionOwner(entry.cfg)); err != nil {
-		return err
-	}
-
 	if err := entry.session.Start(ctx); err != nil {
 		log.WarnContext(ctx, "bgp_sessions: session start failed", "session", name, "err", err)
 
@@ -129,6 +126,9 @@ func (m *Module) reconcileSession(
 func (m *Module) stopLocked(ctx context.Context, log *slog.Logger, entry *managedSession) {
 	if !entry.running {
 		entry.session.CancelRetention()
+		entry.pendingConnect = false
+		entry.connectBy = time.Time{}
+		entry.deferralDeadline = time.Time{}
 
 		return
 	}
@@ -144,7 +144,11 @@ func (m *Module) stopLocked(ctx context.Context, log *slog.Logger, entry *manage
 		)
 	}
 
-	entry.running, entry.transport, entry.connectBy = false, "", time.Time{}
+	entry.running = false
+	entry.transport = ""
+	entry.pendingConnect = false
+	entry.connectBy = time.Time{}
+	entry.deferralDeadline = time.Time{}
 }
 
 func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (string, error) {
@@ -179,7 +183,7 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 		return fmt.Sprintf("index=%d", link.Index), nil
 	}
 
-	routes, err := netif.ListProtocolRoutes(
+	routes, err := listProtocolRoutes(
 		ctx,
 		log,
 		familyV4,
@@ -268,17 +272,14 @@ func localAddressReady(
 	return false, nil
 }
 
-// External BGP sessions install routes with EBGPRouteProtocol. The sweep reads
-// only the interfaces and metrics in the journal and does not delete routes for
-// an owner with a future restart deadline.
+// External BGP sessions install routes with EBGPRouteProtocol (152). The sweep
+// filters kernel routes by that protocol and removes any route that is not
+// accepted by a running session, not configured statically, and not protected
+// by an active in-memory startup deferral window.
 func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now time.Time) error {
-	if len(m.owners) == 0 {
-		return nil
-	}
-
 	// A session can install a route after the listing. The accepted prefixes
 	// that the module reads after the listing include every listed live route.
-	routes, err := netif.ListProtocolRoutes(
+	routes, err := listProtocolRoutes(
 		ctx,
 		log,
 		familyV6,
@@ -295,8 +296,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 	var staleDestinations []string
 
 	for _, route := range routes {
-		owner := routeOwner{Interface: route.Dev, Metric: route.Metric}
-		if !slices.Contains(m.owners, owner) || m.retainedOwner(owner, now) {
+		if m.retainsRoute(route, now) {
 			continue
 		}
 
@@ -318,7 +318,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 			Protocol: netif.EBGPRouteProtocol,
 		}
 		staleDestinations = append(staleDestinations, route.Dest+" dev "+route.Dev)
-		if err := netif.DeleteTableRoute(ctx, log, stale); err != nil {
+		if err := deleteTableRoute(ctx, log, stale); err != nil {
 			log.WarnContext(
 				ctx,
 				"bgp_sessions: stale BGP route removal failed",
@@ -338,11 +338,19 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 		log.InfoContext(ctx, "bgp_sessions: stale BGP routes found", "routes", staleDestinations)
 	}
 
-	if sweepErr != nil {
-		return sweepErr
+	return sweepErr
+}
+
+func (m *Module) retainsRoute(route netif.CurrentRoute, now time.Time) bool {
+	for _, entry := range m.sessions {
+		if entry.cfg.Iface == route.Dev &&
+			int(entry.cfg.Config.RouteMetric) == route.Metric &&
+			entry.retainingActive(now) {
+			return true
+		}
 	}
 
-	return m.releaseRemovedOwners(ctx, log)
+	return false
 }
 
 func (m *Module) configured(route netif.CurrentRoute) bool {

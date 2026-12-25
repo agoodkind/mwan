@@ -4,14 +4,12 @@ package bgpsessions_test
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
@@ -70,37 +68,6 @@ func startModule(t *testing.T, cfg ebgp.Config) func() {
 	return stop
 }
 
-type sweepJournal struct {
-	Owners    json.RawMessage `json:"owners"`
-	Retaining []struct {
-		Interface string    `json:"interface"`
-		Metric    int       `json:"metric"`
-		Deadline  time.Time `json:"deadline"`
-	} `json:"retaining"`
-}
-
-func readSweepJournal(t *testing.T, stateFile string) sweepJournal {
-	t.Helper()
-	data, err := os.ReadFile(stateFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document sweepJournal
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatalf("decode the journal %s: %v", data, err)
-	}
-	if len(document.Retaining) != 1 || document.Retaining[0].Interface != sweepDevice ||
-		document.Retaining[0].Metric != sweepMetric {
-		t.Fatalf(
-			"journal = %s, want one restart deadline for %s metric %d",
-			data,
-			sweepDevice,
-			sweepMetric,
-		)
-	}
-	return document
-}
-
 func sweepRestartSession() ebgp.Session {
 	return ebgp.Session{
 		WANRef: controller.WANRef{ID: "transit", Name: "transit", Iface: sweepDevice},
@@ -125,26 +92,22 @@ func TestSweepRelearnsARouteLeftByACrashedSession(t *testing.T) {
 		return
 	}
 	link, peer := startSweepPeer(t)
-	stateFile := filepath.Join(t.TempDir(), "bgp-sessions.json")
 	session := sweepRestartSession()
 	prefix := netip.MustParsePrefix(sweepStale)
 	length := uint8(prefix.Bits())
 	session.Config.Import = []bgp.ImportRule{{Prefix: prefix, MinLength: length, MaxLength: length}}
-	if err := os.WriteFile(
-		stateFile,
-		[]byte(`{"owners":[{"interface":"`+sweepDevice+`","metric":300}]}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
 	if err := netlink.RouteAdd(sweepRoute(t, link, sweepStale)); err != nil {
 		t.Fatalf("add %s: %v", sweepStale, err)
 	}
 	startModule(
 		t,
-		ebgp.Config{Sessions: []ebgp.Session{session}, StateFile: stateFile},
+		ebgp.Config{Sessions: []ebgp.Session{session}},
 	)
 	waitSweepPeerEstablished(t, peer)
+	eorDeadline := time.Now().Add(sweepWait)
+	for time.Now().Before(eorDeadline) && sweepRoutePresent(t, link, sweepStale) {
+		time.Sleep(50 * time.Millisecond)
+	}
 	if sweepRoutePresent(t, link, sweepStale) {
 		t.Fatalf("the restarted session kept %s without a new announcement", prefix)
 	}
@@ -189,45 +152,38 @@ func TestSweepRetainsRoutesUntilTheRestartDeadline(t *testing.T) {
 		return
 	}
 	link, peer := startSweepPeer(t)
-	stateFile := filepath.Join(t.TempDir(), "bgp-sessions.json")
+	session := sweepRestartSession()
+	session.Config.GracefulRestartSeconds = 2
 	cfg := ebgp.Config{
-		Sessions:  []ebgp.Session{sweepRestartSession()},
-		StateFile: stateFile,
+		Sessions: []ebgp.Session{session},
 	}
 
 	stopFirst := startModule(t, cfg)
 	waitSweepPeerEstablished(t, peer)
-	stopFirst()
-	if deadline := readSweepJournal(t, stateFile).Retaining[0].Deadline; !deadline.After(
-		time.Now(),
-	) {
-		t.Fatalf("shutdown journal recorded an expired deadline: %s", deadline)
-	}
-
 	if err := netlink.RouteAdd(sweepRoute(t, link, sweepStale)); err != nil {
 		t.Fatalf("add %s: %v", sweepStale, err)
 	}
-	stopSecond := startModule(t, cfg)
+	stopFirst()
 	if !sweepRoutePresent(t, link, sweepStale) {
-		t.Fatalf("the sweep deleted the retained route %s before the restart deadline", sweepStale)
-	}
-	stopSecond()
-	if !sweepRoutePresent(t, link, sweepStale) {
-		t.Fatalf("the second module shutdown deleted the retained route %s", sweepStale)
+		t.Fatalf("clean shutdown deleted retained route %s", sweepStale)
 	}
 
-	journal := readSweepJournal(t, stateFile)
-	journal.Retaining[0].Deadline = time.Now().Add(-time.Second)
-	data, err := json.Marshal(journal)
-	if err != nil {
-		t.Fatal(err)
+	// Stop the peer so the restarted session must rely on its in-memory
+	// RFC 4724 deferral timer instead of End-of-RIB.
+	peer.Stop()
+
+	stopSecond := startModule(t, cfg)
+	if !sweepRoutePresent(t, link, sweepStale) {
+		t.Fatalf("the sweep deleted the retained route %s before the deferral deadline", sweepStale)
 	}
-	if err := os.WriteFile(stateFile, data, 0o600); err != nil {
-		t.Fatal(err)
+
+	expiryDeadline := time.Now().Add(sweepWait)
+	for time.Now().Before(expiryDeadline) && sweepRoutePresent(t, link, sweepStale) {
+		time.Sleep(50 * time.Millisecond)
 	}
-	startModule(t, cfg)
+	stopSecond()
 	if sweepRoutePresent(t, link, sweepStale) {
-		t.Fatalf("the sweep did not delete the route %s after the restart deadline", sweepStale)
+		t.Fatalf("the sweep did not delete the route %s after the deferral deadline", sweepStale)
 	}
 }
 
@@ -415,12 +371,11 @@ func sweepRoutePresent(t *testing.T, link netlink.Link, destination string) bool
 	return len(routes) == 1
 }
 
-func reconcileSweepModule(t *testing.T, stateFile string) {
+func reconcileSweepModule(t *testing.T) {
 	t.Helper()
 	startModule(
 		t,
 		ebgp.Config{
-			StateFile: stateFile,
 			ConfiguredRoutes: []ebgp.ConfiguredRoute{
 				{
 					Interface: sweepDevice,
@@ -454,33 +409,18 @@ func TestSweepKeepsConfiguredRoutesOfARemovedSession(t *testing.T) {
 		return
 	}
 	link := addSweepLink(t)
-	stateFile := filepath.Join(t.TempDir(), "bgp-sessions.json")
-	journal := `{"owners":[{"interface":"` + sweepDevice + `","metric":300}]}`
-	if err := os.WriteFile(stateFile, []byte(journal), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, destination := range []string{sweepConfigured, sweepStale} {
 		if err := netlink.RouteAdd(sweepRoute(t, link, destination)); err != nil {
 			t.Fatalf("add %s: %v", destination, err)
 		}
 	}
 
-	reconcileSweepModule(t, stateFile)
+	reconcileSweepModule(t)
 	if !sweepRoutePresent(t, link, sweepConfigured) {
 		t.Fatalf("the sweep deleted the configured route %s", sweepConfigured)
 	}
 	if sweepRoutePresent(t, link, sweepStale) {
 		t.Fatalf("the sweep did not delete the route %s of the removed session", sweepStale)
-	}
-
-	if err := netlink.RouteAdd(sweepRoute(t, link, sweepLater)); err != nil {
-		t.Fatalf("add %s: %v", sweepLater, err)
-	}
-	reconcileSweepModule(t, stateFile)
-	if !sweepRoutePresent(t, link, sweepLater) || !sweepRoutePresent(t, link, sweepConfigured) {
-		t.Fatal(
-			"the second process deleted a route after the first process dropped the journal record",
-		)
 	}
 }
 

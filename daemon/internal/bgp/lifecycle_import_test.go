@@ -3,7 +3,6 @@ package bgp_test
 import (
 	"context"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -383,7 +382,6 @@ func TestOVSProviderChangesPeerAdvertisement(t *testing.T) {
 
 	module, err := ebgp.New(ebgp.Config{
 		OVSDataplane: true,
-		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
 		Sessions: []ebgp.Session{
 			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "lo"}, Config: session},
 		},

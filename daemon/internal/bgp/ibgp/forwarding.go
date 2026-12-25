@@ -69,16 +69,20 @@ func (s *Speaker) startBGPLocked(ctx context.Context) error {
 			OnBestPath: func(paths []*apiutil.Path, _ time.Time) {
 				s.handleBestPaths(watchCtx, paths)
 			},
+			OnPathEor: func(path *apiutil.Path, _ time.Time) {
+				s.handleEndOfRIB(watchCtx, path)
+			},
 		},
 		server.WatchPeer(),
 		server.WatchBestPath(true),
+		server.WatchEor(false),
 	); err != nil {
 		s.log.ErrorContext(ctx, "bgp watch event registration failed", "error", err)
 	}
 
 	s.watchCancel = watchCancel
 	s.bgpStarted = true
-	s.armSweepAfterStartupLocked()
+	s.armSweepAfterStartupLocked(watchCtx)
 	s.log.InfoContext(
 		ctx,
 		"bgp speaker started",

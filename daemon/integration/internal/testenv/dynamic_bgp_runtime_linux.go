@@ -18,8 +18,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
-const BgpRuntimeStateFile = "bgp-sessions.json"
-
 type BgpRuntimeRun struct {
 	Gateway    netns.NsHandle
 	Read       func() string

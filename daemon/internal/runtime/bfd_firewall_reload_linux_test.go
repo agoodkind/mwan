@@ -64,9 +64,6 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 	baseConfig.Daemon.Role = daemonWANRole
 	baseConfig.Daemon.ReconcileInterval = "1h"
 	baseConfig.Daemon.Modules.Health = &config.DaemonHealthSection{}
-	baseConfig.Daemon.Modules.BGPSessions = &config.DaemonBGPSessionsSection{
-		StateFile: filepath.Join(tmpDir, "bgp-sessions.json"),
-	}
 
 	flags := RunOptions{
 		Role:        daemonWANRole,

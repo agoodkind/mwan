@@ -3,13 +3,10 @@ package ebgp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -470,12 +467,10 @@ func testSession(connID, name, iface, peer string, metric uint32, timers *bfd.Ti
 
 func TestReconfigureValidationErrors(t *testing.T) {
 	iface := loopbackInterfaceName(t)
-	stateFile := filepath.Join(t.TempDir(), "sessions.json")
 	initial := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", 101, nil)
 	baseCfg := Config{
 		OVSDataplane: true,
 		Sessions:     []Session{initial},
-		StateFile:    stateFile,
 	}
 
 	module, err := New(baseCfg)
@@ -509,12 +504,6 @@ func TestReconfigureValidationErrors(t *testing.T) {
 		t.Fatalf("wrong config type returned %v, want %v", err, controller.ErrReloadSettings)
 	}
 
-	badStateFile := baseCfg
-	badStateFile.StateFile = filepath.Join(t.TempDir(), "other.json")
-	if err := module.Reconfigure(ctx, badStateFile); !errors.Is(err, controller.ErrReloadSettings) {
-		t.Fatalf("changed state_file returned %v, want %v", err, controller.ErrReloadSettings)
-	}
-
 	badDataplane := baseCfg
 	badDataplane.OVSDataplane = false
 	if err := module.Reconfigure(ctx, badDataplane); !errors.Is(err, controller.ErrReloadSettings) {
@@ -537,7 +526,6 @@ func TestReconfigureValidationErrors(t *testing.T) {
 
 func TestReconfigureAddUpdateRemove(t *testing.T) {
 	iface := loopbackInterfaceName(t)
-	stateFile := filepath.Join(t.TempDir(), "sessions.json")
 	sessionA := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", 101, nil)
 	timersB := &bfd.Timers{MinTxMillis: 100, MinRxMillis: 100, Multiplier: 3}
 	sessionB := testSession("isp-b", "peer-b", iface, "2001:db8:2::2", 102, timersB)
@@ -545,7 +533,6 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 	module, err := New(Config{
 		OVSDataplane: true,
 		Sessions:     []Session{sessionA},
-		StateFile:    stateFile,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +563,6 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 	addCfg := Config{
 		OVSDataplane: true,
 		Sessions:     []Session{sessionA, sessionB},
-		StateFile:    stateFile,
 	}
 	if err := module.Reconfigure(ctx, addCfg); err != nil {
 		t.Fatalf("add reconfigure failed: %v", err)
@@ -613,7 +599,6 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 	updateCfg := Config{
 		OVSDataplane: true,
 		Sessions:     []Session{sessionA, sessionBUpdated},
-		StateFile:    stateFile,
 	}
 	if err := module.Reconfigure(ctx, updateCfg); err != nil {
 		t.Fatalf("update reconfigure failed: %v", err)
@@ -639,7 +624,6 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 	removeCfg := Config{
 		OVSDataplane: true,
 		Sessions:     []Session{sessionA},
-		StateFile:    stateFile,
 	}
 	if err := module.Reconfigure(ctx, removeCfg); err != nil {
 		t.Fatalf("remove reconfigure failed: %v", err)
@@ -718,26 +702,6 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 				restartWindow = 30
 			)
 
-			now := time.Now()
-			deadline := now.Add(restartWindow * time.Second)
-			stateFile := filepath.Join(t.TempDir(), "sessions.json")
-			journalBytes, err := json.Marshal(journalDocument{
-				Owners: []routeOwner{{Interface: iface, Metric: routeMetric}},
-				Retaining: []retention{
-					{
-						routeOwner: routeOwner{Interface: iface, Metric: routeMetric},
-						Deadline:   deadline,
-					},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if err := os.WriteFile(stateFile, journalBytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
-
 			retainedRoute := []netif.CurrentRoute{
 				{
 					Family:   "inet6",
@@ -765,7 +729,6 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 			module, err := New(Config{
 				OVSDataplane: true,
 				Sessions:     []Session{initial},
-				StateFile:    stateFile,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -814,7 +777,6 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 				Config{
 					OVSDataplane: true,
 					Sessions:     []Session{updated},
-					StateFile:    stateFile,
 				},
 			); err != nil {
 				t.Fatalf("Reconfigure failed: %v", err)
@@ -858,6 +820,207 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 					len(newDeleted),
 				)
 			}
+		},
+	)
+}
+
+func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			origList := listProtocolRoutes
+			origDelete := deleteTableRoute
+			origIface := interfaceByName
+			defer func() {
+				listProtocolRoutes = origList
+				deleteTableRoute = origDelete
+				interfaceByName = origIface
+			}()
+
+			const (
+				iface         = "enwan0"
+				retainedDest  = "2001:db8:5a::/48"
+				orphanDest    = "2001:db8:99::/48"
+				routeMetric   = 300
+				restartWindow = 15
+			)
+
+			// Interface stays down so the session never establishes; cleanup must
+			// rely on the in-memory deferral timer rather than a disk journal.
+			interfaceByName = func(string) (*net.Interface, error) {
+				return nil, errors.New("interface absent")
+			}
+
+			var routesMu sync.Mutex
+			kernelRoutes := []netif.CurrentRoute{
+				{
+					Family:   "inet6",
+					Dest:     retainedDest,
+					Dev:      iface,
+					TableID:  unix.RT_TABLE_MAIN,
+					Protocol: netif.EBGPRouteProtocol,
+					Metric:   routeMetric,
+				},
+				{
+					Family:   "inet6",
+					Dest:     orphanDest,
+					Dev:      "enremoved0",
+					TableID:  unix.RT_TABLE_MAIN,
+					Protocol: netif.EBGPRouteProtocol,
+					Metric:   400,
+				},
+			}
+			var listCalls int
+			var deleted []netif.RouteSpec
+
+			listProtocolRoutes = func(
+				_ context.Context,
+				_ *slog.Logger,
+				_ string,
+				_ int,
+				protocol int,
+			) ([]netif.CurrentRoute, error) {
+				if protocol != netif.EBGPRouteProtocol {
+					return nil, nil
+				}
+
+				routesMu.Lock()
+				defer routesMu.Unlock()
+				listCalls++
+
+				return append([]netif.CurrentRoute(nil), kernelRoutes...), nil
+			}
+			deleteTableRoute = func(
+				_ context.Context,
+				_ *slog.Logger,
+				route netif.RouteSpec,
+			) error {
+				routesMu.Lock()
+				defer routesMu.Unlock()
+				deleted = append(deleted, route)
+
+				filtered := kernelRoutes[:0]
+				for _, r := range kernelRoutes {
+					if r.Dest == route.Dest && r.Dev == route.Dev && r.Metric == route.Metric {
+						continue
+					}
+
+					filtered = append(filtered, r)
+				}
+
+				kernelRoutes = filtered
+
+				return nil
+			}
+
+			writer := &fakeRouteWriter{
+				routes: []netif.CurrentRoute{kernelRoutes[0]},
+			}
+			sessionCfg := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", routeMetric, nil)
+			sessionCfg.Config.GracefulRestartSeconds = restartWindow
+
+			module, err := New(Config{Sessions: []Session{sessionCfg}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			module.makeSession = func(cfg bgp.SessionConfig, log *slog.Logger) (*bgp.Session, error) {
+				return bgp.NewSessionWithDependencies(
+					cfg,
+					log,
+					bgp.SessionDependencies{RouteWriter: writer},
+				)
+			}
+
+			log := slog.New(slog.DiscardHandler)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer func() {
+				cancel()
+				module.Wait()
+			}()
+
+			if err := module.Init(
+				ctx,
+				&controller.Env{Log: log, LiveState: wanstate.New()},
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			// First Reconcile sweeps the orphan route immediately while protecting
+			// the retaining session's route during its deferral window.
+			if err := module.Reconcile(ctx, log); err != nil {
+				t.Fatal(err)
+			}
+
+			routesMu.Lock()
+			if listCalls != 1 {
+				routesMu.Unlock()
+				t.Fatalf("listProtocolRoutes calls after first Reconcile = %d, want 1", listCalls)
+			}
+
+			if len(deleted) != 1 || deleted[0].Dest != orphanDest {
+				routesMu.Unlock()
+				t.Fatalf("deleted after first Reconcile = %+v, want only %s", deleted, orphanDest)
+			}
+
+			routesMu.Unlock()
+
+			// A second Reconcile before deferral expiry must not sweep again.
+			if err := module.Reconcile(ctx, log); err != nil {
+				t.Fatal(err)
+			}
+
+			routesMu.Lock()
+			if listCalls != 1 {
+				routesMu.Unlock()
+				t.Fatalf("listProtocolRoutes calls after second Reconcile = %d, want 1", listCalls)
+			}
+
+			routesMu.Unlock()
+
+			// Advance past the in-memory deferral window: Session deletes its
+			// retained route and marks a single post-deferral sweep pending.
+			time.Sleep(restartWindow * time.Second)
+			synctest.Wait()
+
+			writer.mu.Lock()
+			writerDeleted := append([]netif.RouteSpec(nil), writer.deleted...)
+			writer.mu.Unlock()
+			if len(writerDeleted) != 1 || writerDeleted[0].Dest != retainedDest {
+				t.Fatalf(
+					"session deleted on deferral expiry = %+v, want %s",
+					writerDeleted,
+					retainedDest,
+				)
+			}
+
+			if err := module.Reconcile(ctx, log); err != nil {
+				t.Fatal(err)
+			}
+
+			routesMu.Lock()
+			if listCalls != 2 {
+				routesMu.Unlock()
+				t.Fatalf(
+					"listProtocolRoutes calls after deferral Reconcile = %d, want 2",
+					listCalls,
+				)
+			}
+
+			routesMu.Unlock()
+
+			// Subsequent Reconcile passes do not sweep again.
+			if err := module.Reconcile(ctx, log); err != nil {
+				t.Fatal(err)
+			}
+
+			routesMu.Lock()
+			if listCalls != 2 {
+				routesMu.Unlock()
+				t.Fatalf("listProtocolRoutes calls after idle Reconcile = %d, want 2", listCalls)
+			}
+
+			routesMu.Unlock()
 		},
 	)
 }

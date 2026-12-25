@@ -371,8 +371,6 @@ state_file = %q
 state_file = %q
 [daemon.modules.autoconfiguration]
 state_file = %q
-[daemon.modules.bgp_sessions]
-state_file = %q
 [api]
 socket_path = %q
 tcp_addr = ""
@@ -382,7 +380,6 @@ publish = true
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "autoconfiguration.json"),
-		filepath.Join(root, "bgp-sessions.json"),
 		socket,
 	)
 	if err := os.WriteFile(configPath, []byte(configuration), 0o600); err != nil {

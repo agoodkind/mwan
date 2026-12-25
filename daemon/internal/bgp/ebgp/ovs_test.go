@@ -8,7 +8,6 @@ import (
 	"context"
 	"log/slog"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -42,7 +41,6 @@ func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {
 	module, err := ebgp.New(ebgp.Config{
 		OVSDataplane: true,
 		Sessions:     []ebgp.Session{session},
-		StateFile:    filepath.Join(t.TempDir(), "sessions.json"),
 	})
 	if err != nil {
 		t.Fatal(err)

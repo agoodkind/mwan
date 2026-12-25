@@ -454,8 +454,6 @@ state_file = %q
 state_file = %q
 [daemon.modules.autoconfiguration]
 state_file = %q
-[daemon.modules.bgp_sessions]
-state_file = %q
 [wanconfig]
 publish = true
 `,
@@ -469,7 +467,6 @@ publish = true
 		filepath.Join(root, "wan-links.json"),
 		filepath.Join(root, "wan-addresses.json"),
 		filepath.Join(root, "wan-kernel-policy.json"),
-		filepath.Join(root, "wan-bgp-sessions.json"),
 	)
 	path := filepath.Join(root, name+".toml")
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
