@@ -1,4 +1,4 @@
-inet filter input: filter/input/filter policy drop
+inet mwan_filter input: filter/input/filter policy drop
   ct state established,related accept
   iifname "lo" accept
   ip protocol icmp accept
@@ -14,7 +14,7 @@ inet filter input: filter/input/filter policy drop
   iifname "enmwanbr0" meta nfproto ipv6 meta l4proto udp udp dport 3784 accept
   iifname "enmwanbr0" meta nfproto ipv6 meta l4proto udp udp dport 3785 accept
   limit rate 1/second log prefix "nftables input drop: " drop
-inet filter forward: filter/forward/filter policy drop
+inet mwan_filter forward: filter/forward/filter policy drop
   ct state established,related accept
   iifname "enmwanbr0" oifname "enmwanbr0" meta priority & 0xffff0000 == 0x4e500000 accept
   iifname "enmwanbr0" oifname "enuplink0v100" meta nfproto ipv4 accept
@@ -22,14 +22,14 @@ inet filter forward: filter/forward/filter policy drop
   iifname "enmwanbr0" oifname "enuplink0v100" meta nfproto ipv6 accept
   iifname "enuplink0v100" oifname "enmwanbr0" meta nfproto ipv6 accept
   limit rate 1/second log prefix "nftables forward drop: " drop
-inet filter output: filter/output/filter policy accept
-ip nat prerouting: nat/prerouting/dstnat policy accept
-ip nat postrouting: nat/postrouting/srcnat policy accept
+inet mwan_filter output: filter/output/filter policy accept
+ip mwan_nat prerouting: nat/prerouting/dstnat policy accept
+ip mwan_nat postrouting: nat/postrouting/srcnat policy accept
   oifname "enuplink0v100" ip saddr 192.0.2.0/29 masquerade
-inet mangle prerouting: filter/prerouting/mangle policy accept
+inet mwan_mangle prerouting: filter/prerouting/mangle policy accept
   iifname "enmwanbr0" meta priority & 0xffff0000 == 0x4e500000 meta mark set 0 return
   iifname "enuplink0v100" ct state new meta mark set 2
   ct state new ct mark != 0x00000000 meta mark set ct mark
   ct state established,related meta mark set ct mark
-inet mangle postrouting: filter/postrouting/mangle policy accept
+inet mwan_mangle postrouting: filter/postrouting/mangle policy accept
   ct mark set meta mark

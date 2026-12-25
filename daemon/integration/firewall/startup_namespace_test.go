@@ -89,7 +89,7 @@ func runWANStartupChild(t *testing.T) {
 	if err == nil || !strings.Contains(string(output), "dynamic_neighbors") {
 		t.Fatalf("invalid TOML did not fail after baseline installation: %v: %s", err, output)
 	}
-	input, err := exec.Command("nft", "list", "chain", "inet", "filter", "input").CombinedOutput()
+	input, err := exec.Command("nft", "list", "chain", "inet", "mwan_filter", "input").CombinedOutput()
 	if err != nil {
 		t.Fatalf("read protective input chain: %v: %s", err, input)
 	}
@@ -112,20 +112,20 @@ func runWANStartupChild(t *testing.T) {
 	beforeInspect := startupRuleset(t)
 	inspect := exec.Command(binary, "inspect-firewall", networkPath, schema)
 	output, err = inspect.CombinedOutput()
-	if err != nil || !bytes.Contains(output, []byte("inet filter input")) {
+	if err != nil || !bytes.Contains(output, []byte("inet mwan_filter input")) {
 		t.Fatalf("live firewall inspection failed: %v: %s", err, output)
 	}
 	afterInspect := startupRuleset(t)
 	if !bytes.Equal(beforeInspect, afterInspect) {
 		t.Fatal("live firewall inspection modified the kernel rules")
 	}
-	deleteRule := exec.Command("nft", "flush", "chain", "inet", "filter", "input")
+	deleteRule := exec.Command("nft", "flush", "chain", "inet", "mwan_filter", "input")
 	if output, err := deleteRule.CombinedOutput(); err != nil {
-		t.Fatalf("flush inet filter input chain for negative control: %v: %s", err, output)
+		t.Fatalf("flush inet mwan_filter input chain for negative control: %v: %s", err, output)
 	}
 	inspect = exec.Command(binary, "inspect-firewall", networkPath, schema)
 	if output, err := inspect.CombinedOutput(); err == nil {
-		t.Fatalf("inspect-firewall exited zero after flushing inet filter input chain: %s", output)
+		t.Fatalf("inspect-firewall exited zero after flushing inet mwan_filter input chain: %s", output)
 	}
 	if output, err := exec.Command(binary, "run", "--role", "wan").CombinedOutput(); err == nil ||
 		!strings.Contains(string(output), "dynamic_neighbors") {
@@ -426,9 +426,9 @@ func TestCheckFirewallIsolatedKernel(t *testing.T) {
 		t.Fatalf("public firewall check: %v: %s", err, output)
 	}
 	for _, expected := range []string{
-		"inet filter input",
-		"ip nat postrouting",
-		"inet mangle prerouting",
+		"inet mwan_filter input",
+		"ip mwan_nat postrouting",
+		"inet mwan_mangle prerouting",
 		"mwan_policy_isp1_v4",
 	} {
 		if !strings.Contains(string(output), expected) {
@@ -532,7 +532,7 @@ func runForcedDSCPMismatchChild(t *testing.T) {
 	}
 	expectedDSCP := "ip dscp " + strconv.Itoa(forcedDSCPNamed) + " "
 	for line := range strings.SplitSeq(string(output), "\n") {
-		if strings.HasPrefix(line, "chain rule differs: inet mangle prerouting rule ") &&
+		if strings.HasPrefix(line, "chain rule differs: inet mwan_mangle prerouting rule ") &&
 			strings.Contains(line, expectedDSCP) {
 			return
 		}
@@ -578,7 +578,7 @@ func TestCheckFirewallUsesConfiguredServices(t *testing.T) {
 		t.Fatalf("public firewall check: %v: %s", err, output)
 	}
 	readback := string(output) + " "
-	if !strings.Contains(readback, "inet filter input") {
+	if !strings.Contains(readback, "inet mwan_filter input") {
 		t.Errorf("readback omits the input chain: %s", output)
 	}
 	if !strings.Contains(readback, "dport 22 ") {

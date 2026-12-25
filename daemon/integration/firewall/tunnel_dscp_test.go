@@ -306,7 +306,7 @@ func runTunnelForcedDSCPDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) 
 		t.Fatal(err)
 	}
 	c.daemon = run.Start(t, "forced-dscp")
-	testenv.WaitRuntimeTable(t, c.daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, c.daemon, "inet", "mwan_filter", 10*time.Second)
 	for _, family := range []string{"ipv4", "ipv6"} {
 		testenv.WaitTunnelRuntimeFamily(
 			t,
@@ -329,7 +329,7 @@ func runTunnelForcedDSCPDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) 
 		"ready",
 		testenv.TunnelRuntimeRecoverWindow,
 	)
-	mangle := forcedDSCPChain(t, "mangle", "prerouting")
+	mangle := forcedDSCPChain(t, "mwan_mangle", "prerouting")
 	if !strings.Contains(mangle, "ip6 dscp "+forcedDSCPLabel) ||
 		strings.Contains(mangle, "ip dscp") {
 		t.Fatalf(

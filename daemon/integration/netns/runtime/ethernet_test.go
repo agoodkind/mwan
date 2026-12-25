@@ -325,7 +325,7 @@ func checkWeightedISPGroup(t *testing.T, bridge string) {
 
 func checkOVSHostFirewall(t *testing.T) {
 	t.Helper()
-	output, err := runOVSTestCommand(t, "nft", "-n", "list", "chain", "inet", "filter", "input")
+	output, err := runOVSTestCommand(t, "nft", "-n", "list", "chain", "inet", "mwan_filter", "input")
 	if err != nil {
 		t.Fatalf("read host firewall: %v: %s", err, output)
 	}

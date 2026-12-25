@@ -226,7 +226,7 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 				t.Logf("failed packet main routes=%v error=%v", routes, routeErr)
 				t.Logf("failed packet public state=%s", read())
 			}()
-			testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+			testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 			testenv.WaitStaticRuntimeAddress(t, first, "owned397", "10.39.7.1/24", true)
 			promotionPath := "/proc/sys/net/ipv4/conf/owned397/promote_secondaries"
 			promotion, err := os.ReadFile(promotionPath)
@@ -446,7 +446,7 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 			)
 			second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "static-second")
 			defer testenv.KillOwnedRuntimeDaemon(t, second)
-			testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
+			testenv.WaitRuntimeTable(t, second, "inet", "mwan_filter", 10*time.Second)
 			testenv.WaitStaticRuntimeAddress(t, second, "owned397", "10.39.7.4/24", true)
 			testenv.WaitStaticRuntimeAddress(t, second, "owned397", "fd39:7::4/64", true)
 			testenv.WaitStaticRuntimeAddress(t, second, "owned397", "10.39.7.1/24", false)
@@ -635,7 +635,7 @@ func runOwnedStaticDaemonRuntime(t *testing.T) {
 			)
 			third := testenv.StartRuntimeDaemon(t, binary, configPath, root, "static-third")
 			defer testenv.KillOwnedRuntimeDaemon(t, third)
-			testenv.WaitRuntimeTable(t, third, "inet", "filter", 10*time.Second)
+			testenv.WaitRuntimeTable(t, third, "inet", "mwan_filter", 10*time.Second)
 			waitStaticRuntimeFamilyApply(
 				t,
 				third,

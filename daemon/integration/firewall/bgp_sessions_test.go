@@ -69,7 +69,7 @@ func runBGPBackupSetsDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 	run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway, providers...)
 	testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir, providers...)
 	daemon := run.Start(t, "bgp-backup-sets")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	for _, provider := range providers {
 		run.StartRouter(t, provider).Announce(t, defaultRoute, provider.Peer())
 	}
@@ -167,7 +167,7 @@ func runBGPDirectDaemonRuntime(
 	run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway, provider)
 	testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir, provider)
 	daemon := run.Start(t, "bgp-first")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	testenv.BgpRuntimeBecomesReady(t, run, daemon, provider)
 	testenv.RequireBGPRuntimeExchange(t, run, daemon, provider)
 	testenv.BgpRuntimePeerLoss(t, run, daemon, provider)
@@ -357,7 +357,7 @@ func runBGPRepeatedASNDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 		direct,
 	)
 	daemon := run.Start(t, "bgp-repeated")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 
 	directRouter := run.StartRouter(t, direct)
 	directRouter.Announce(t, direct.Learned, direct.Peer())
@@ -500,7 +500,7 @@ func runBGPBackupDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 		t.Fatal(err)
 	}
 	daemon := run.Start(t, "bgp-backup")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	primaryRouter := run.StartRouter(t, primary)
 	backupRouter := run.StartRouter(t, backup)
 	primaryRouter.Announce(t, defaultRoute, primary.Peer())
@@ -654,7 +654,7 @@ func runBGPSpecificPrefixDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun)
 	run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway, specific, other)
 	testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir, specific, other)
 	daemon := run.Start(t, "bgp-specific")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	providers := []testenv.BgpRuntimeProvider{specific, other}
 	for _, provider := range providers {
 		run.StartRouter(t, provider).Announce(t, provider.Learned, provider.Peer())

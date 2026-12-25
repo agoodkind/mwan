@@ -69,12 +69,22 @@ func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T)
 	}
 
 	const set = "mwan_policy_example_v4"
-	runNFTTest(t, "add", "element", "inet", "mangle", set, "{", "203.0.113.0/24", "}")
+	runNFTTest(
+		t,
+		"add",
+		"element",
+		"inet",
+		firewall.MangleTableName,
+		set,
+		"{",
+		"203.0.113.0/24",
+		"}",
+	)
 	if err := selected.Reconcile(ctx, log); err != nil {
 		t.Fatal(err)
 	}
 
-	setOutput := runNFTTest(t, "list", "set", "inet", "mangle", set)
+	setOutput := runNFTTest(t, "list", "set", "inet", firewall.MangleTableName, set)
 	if !strings.Contains(setOutput, "198.51.100.0/24") ||
 		strings.Contains(setOutput, "203.0.113.0/24") {
 		t.Fatalf("reconcile did not restore the configured destination: %s", setOutput)
@@ -135,10 +145,135 @@ func TestReconcileRepairsExternallyDeletedChains(t *testing.T) {
 	if state.Rules == "" || state.Error != "" {
 		t.Fatalf("firewall state after reconcile: %+v", state)
 	}
-	runNFTTest(t, "list", "chain", "inet", "filter", "forward")
-	runNFTTest(t, "add", "chain", "inet", "filter", "external")
-	runNFTTest(t, "delete", "chain", "inet", "filter", "external")
+	runNFTTest(t, "list", "chain", "inet", firewall.FilterTableName, "forward")
+	runNFTTest(t, "add", "chain", "inet", firewall.FilterTableName, "external")
+	runNFTTest(t, "delete", "chain", "inet", firewall.FilterTableName, "external")
 	assertFirewallRepairAfterExternalDeletion(t, log, events)
+}
+
+func TestReconcilePreservesForeignSharedTables(t *testing.T) {
+	enterFirewallTestNamespace(t)
+
+	runNFTTest(t, "add", "table", "inet", "filter")
+	runNFTTest(
+		t,
+		"add",
+		"chain",
+		"inet",
+		"filter",
+		"input",
+		"{ type filter hook input priority 0; policy accept; }",
+	)
+	runNFTTest(
+		t,
+		"add",
+		"rule",
+		"inet",
+		"filter",
+		"input",
+		"tcp",
+		"dport",
+		"9999",
+		"counter",
+		"accept",
+	)
+	runNFTTest(t, "add", "table", "ip", "nat")
+	runNFTTest(
+		t,
+		"add",
+		"chain",
+		"ip",
+		"nat",
+		"postrouting",
+		"{ type nat hook postrouting priority srcnat; policy accept; }",
+	)
+	runNFTTest(
+		t,
+		"add",
+		"rule",
+		"ip",
+		"nat",
+		"postrouting",
+		"ip",
+		"saddr",
+		"198.18.0.0/24",
+		"counter",
+		"accept",
+	)
+	runNFTTest(t, "add", "table", "inet", "mangle")
+	runNFTTest(
+		t,
+		"add",
+		"chain",
+		"inet",
+		"mangle",
+		"prerouting",
+		"{ type filter hook prerouting priority mangle; policy accept; }",
+	)
+	runNFTTest(
+		t,
+		"add",
+		"rule",
+		"inet",
+		"mangle",
+		"prerouting",
+		"ip",
+		"daddr",
+		"198.18.0.1",
+		"counter",
+		"accept",
+	)
+
+	beforeFilter := runNFTTest(t, "list", "table", "inet", "filter")
+	beforeNAT := runNFTTest(t, "list", "table", "ip", "nat")
+	beforeMangle := runNFTTest(t, "list", "table", "inet", "mangle")
+
+	policy := firewall.Config{
+		Enabled:              true,
+		InternalInterfaces:   []string{"lan0"},
+		InternalNetworksIPv4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		ManagementInterface:  "mgmt0",
+		ManagementServices:   []firewall.Service{{Protocol: "tcp", Port: 22}},
+		KnownInterfaces:      []string{"lan0", "mgmt0", "wan0"},
+		Paths: []firewall.ForwardingPath{
+			{InternalInterface: "lan0", ExternalInterface: "wan0", IPv4: true, IPv6: true},
+		},
+		Providers: []firewall.Provider{
+			{Interface: "wan0", Mark: 100, MasqueradeIPv4: true},
+		},
+	}
+	selected, err := New(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := wanstate.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := selected.Init(ctx, &controller.Env{Log: log, LiveState: store}); err != nil {
+		t.Fatal(err)
+	}
+	if err := selected.Reconcile(ctx, log); err != nil {
+		t.Fatalf("reconcile failed: %v", err)
+	}
+
+	desired, err := firewall.Compile(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firewall.Inspect(ctx, desired); err != nil {
+		t.Fatalf("inspect firewall policy: %v", err)
+	}
+
+	if got := runNFTTest(t, "list", "table", "inet", "filter"); got != beforeFilter {
+		t.Fatalf("foreign inet filter table changed:\ngot:\n%s\nwant:\n%s", got, beforeFilter)
+	}
+	if got := runNFTTest(t, "list", "table", "ip", "nat"); got != beforeNAT {
+		t.Fatalf("foreign ip nat table changed:\ngot:\n%s\nwant:\n%s", got, beforeNAT)
+	}
+	if got := runNFTTest(t, "list", "table", "inet", "mangle"); got != beforeMangle {
+		t.Fatalf("foreign inet mangle table changed:\ngot:\n%s\nwant:\n%s", got, beforeMangle)
+	}
 }
 
 func assertFirewallRepairAfterExternalDeletion(

@@ -43,6 +43,13 @@ type Ruleset struct {
 }
 
 const (
+	// FilterTableName is the private nftables table for host filtering.
+	FilterTableName = "mwan_filter"
+	// NATTableName is the private nftables table for IPv4 translation.
+	NATTableName = "mwan_nat"
+	// MangleTableName is the private nftables table for packet marking.
+	MangleTableName = "mwan_mangle"
+
 	filterName        = "filter"
 	familyINet        = "inet"
 	familyIPv4Table   = "ip"
@@ -62,9 +69,9 @@ const (
 	stateEstablished  = "established"
 )
 
-func filterTable() Table { return Table{Family: familyINet, Name: filterName} }
-func natTable() Table    { return Table{Family: familyIPv4Table, Name: "nat"} }
-func mangleTable() Table { return Table{Family: familyINet, Name: "mangle"} }
+func filterTable() Table { return Table{Family: familyINet, Name: FilterTableName} }
+func natTable() Table    { return Table{Family: familyIPv4Table, Name: NATTableName} }
+func mangleTable() Table { return Table{Family: familyINet, Name: MangleTableName} }
 
 // CompileBaseline builds the restrictive host ruleset applied before full
 // provider validation completes.
@@ -656,7 +663,7 @@ func addressToken(prefix netip.Prefix, source bool) string {
 //
 // Example:
 //
-//	Output lists "inet filter input: filter/input/filter policy drop"
+//	Output lists "inet mwan_filter input: filter/input/filter policy drop"
 //	followed by each rule expression indented by two spaces.
 func (r Ruleset) String() string {
 	var lines []string

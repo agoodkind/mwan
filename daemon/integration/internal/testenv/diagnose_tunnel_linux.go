@@ -84,7 +84,7 @@ func TunnelRuntimeLog(t *testing.T, daemon *RuntimeDaemon) string {
 
 func TunnelRuntimeInputRules(t *testing.T) string {
 	t.Helper()
-	output, err := exec.Command("nft", "list", "chain", "inet", "filter", "input").CombinedOutput()
+	output, err := exec.Command("nft", "list", "chain", "inet", "mwan_filter", "input").CombinedOutput()
 	if err != nil {
 		t.Fatalf("read the input chain: %v: %s", err, output)
 	}

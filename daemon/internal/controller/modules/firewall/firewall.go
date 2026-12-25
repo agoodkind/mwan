@@ -192,9 +192,9 @@ func ownedTable(table *nftables.Table) bool {
 
 	switch table.Family {
 	case nftables.TableFamilyINet:
-		return table.Name == "filter" || table.Name == "mangle"
+		return table.Name == firewall.FilterTableName || table.Name == firewall.MangleTableName
 	case nftables.TableFamilyIPv4:
-		return table.Name == "nat"
+		return table.Name == firewall.NATTableName
 	case nftables.TableFamilyUnspecified, nftables.TableFamilyIPv6,
 		nftables.TableFamilyARP, nftables.TableFamilyNetdev,
 		nftables.TableFamilyBridge:

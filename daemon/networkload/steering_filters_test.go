@@ -4,7 +4,7 @@ package networkload_test
 // filter policies (community, large-community, dscp, and in-interface).
 //
 // Example: a policy with community "65000:1", dscp 10, and in-interface
-// "lan0.100" validates and skips inet mangle compilation, while mixing
+// "lan0.100" validates and skips inet mwan_mangle compilation, while mixing
 // community with protocol is rejected.
 
 import (
@@ -90,7 +90,7 @@ func TestSteeringFilterPolicyValidation(t *testing.T) {
 		)
 	}
 
-	// firewall.Compile must skip steering filter policies so inet mangle does
+	// firewall.Compile must skip steering filter policies so inet mwan_mangle does
 	// not emit policy-mark rules for them.
 	compiled, err := firewall.Compile(loaded.Firewall)
 	if err != nil {

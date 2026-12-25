@@ -187,12 +187,12 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 			t.Logf("complete mapped-first daemon log: %s", testenv.RuntimeDaemonLog(t, first))
 		}
 	}()
-	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 	testenv.WaitStaticRuntimeAddress(t, first, "owned397", "10.39.7.3/32", true)
 	testenv.WaitStaticRuntimeAddress(t, first, "owned397", "10.39.7.4/32", false)
 	testenv.WaitStaticRuntimeAddress(t, first, "owned397", "2001:db8:beef:300::1/128", true)
 	testenv.WaitStaticRuntimeAddress(t, first, "enwebpass0", "2001:db8:beef:200::1/128", true)
-	testenv.WaitMappedRuntimeRule(t, first, "ip", "nat", "10.39.7.3", 40*time.Second)
+	testenv.WaitMappedRuntimeRule(t, first, "ip", "mwan_nat", "10.39.7.3", 40*time.Second)
 	testenv.WaitMappedRuntimeRule(
 		t,
 		first,
@@ -632,14 +632,14 @@ func waitMappedRuntimeForwarding(
 		lines     [][]string
 	}{
 		{
-			[]string{"nft", "list", "chain", "inet", "mangle", "prerouting"},
+			[]string{"nft", "list", "chain", "inet", "mwan_mangle", "prerouting"},
 			[][]string{
 				{`iifname "owned397" ct state new meta mark set 0x00000004`},
 				{"ct state established,related meta mark set ct mark"},
 			},
 		},
 		{
-			[]string{"nft", "list", "chain", "inet", "mangle", "postrouting"},
+			[]string{"nft", "list", "chain", "inet", "mwan_mangle", "postrouting"},
 			[][]string{{"ct mark set meta mark"}},
 		},
 		{

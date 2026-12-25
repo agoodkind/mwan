@@ -228,7 +228,7 @@ func TestSteeringPolicyReloadSelectsProvider(t *testing.T) {
 				ordinary = policyOriginal
 				writeDestinationPolicy(t, run, pinned)
 				reloadRuntimeNetwork(t, daemon)
-				testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mangle", pinned, 10*time.Second)
+				testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_mangle", pinned, 10*time.Second)
 				assertRuntimeDaemonPID(t, daemon, pid)
 			}
 			testenv.SetRuntimeNamespace(t, topology.clients[0])

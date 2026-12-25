@@ -417,7 +417,7 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 		"daemon",
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_steer", 10*time.Second)
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
 	testenv.AssertProtocolServicesRunning(t, services)

@@ -11,6 +11,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -40,10 +41,10 @@ type ipv4NATRule struct {
 }
 
 // IPv4TranslationReadiness verifies one WAN's IPv4 translation rules against
-// the live kernel ip nat table during npt.Module reconciliation.
+// the live kernel ip mwan_nat table during npt.Module reconciliation.
 //
 // Native mode reports Ready immediately without opening netlink. NAPT44 mode
-// inspects the ip nat postrouting chain for masquerade and source mappings
+// inspects the ip mwan_nat postrouting chain for masquerade and source mappings
 // and the prerouting chain for destination mappings, returning Ready=false
 // with a diagnostic Reason when any required rule is missing or overridden.
 //
@@ -93,7 +94,7 @@ func IPv4TranslationReadiness(
 		return state
 	}
 
-	table := &nftables.Table{Name: "nat", Family: nftables.TableFamilyIPv4}
+	table := &nftables.Table{Name: firewall.NATTableName, Family: nftables.TableFamilyIPv4}
 	post, err := readIPv4NATChain(conn, table, chainPostrouting, wan.Iface)
 	if err != nil {
 		state.Reason = err.Error()

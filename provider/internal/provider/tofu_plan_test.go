@@ -331,16 +331,16 @@ func tofuPriorEntries() map[string]map[string]string {
 			),
 		},
 		"rulereordered.json": {
-			"firewall_chains[ip|nat|prerouting]": tofuChain(
+			"firewall_chains[ip|mwan_nat|prerouting]": tofuChain(
 				"ip",
-				"nat",
+				"mwan_nat",
 				"prerouting",
-				"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
-				"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
+				"ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
+				"ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
 			),
 		},
 		"setchanged.json": {
-			"firewall_sets[inet|mangle|mwan_policy_isp1_v4]": tofuPolicySet(`"198.51.100.0/24"`),
+			"firewall_sets[inet|mwan_mangle|mwan_policy_isp1_v4]": tofuPolicySet(`"198.51.100.0/24"`),
 		},
 	}
 }
@@ -411,7 +411,7 @@ func (r tofuRule) json() string {
 func tofuServiceRule(protocol string, port string, family string) tofuRule {
 	return tofuRule{
 		family:  "inet",
-		table:   "filter",
+		table:   "mwan_filter",
 		chain:   "input",
 		purpose: "management-service",
 		scope:   protocol + "," + port + "," + family,
@@ -429,7 +429,7 @@ func tofuServiceRule(protocol string, port string, family string) tofuRule {
 func tofuProviderMarkRule(iface string, mark string) tofuRule {
 	return tofuRule{
 		family:      "inet",
-		table:       "mangle",
+		table:       "mwan_mangle",
 		chain:       "prerouting",
 		purpose:     "provider-mark",
 		scope:       iface,
@@ -446,7 +446,7 @@ func tofuProviderMarkRule(iface string, mark string) tofuRule {
 func tofuMasqueradeRule(iface string, source string) tofuRule {
 	return tofuRule{
 		family:      "ip",
-		table:       "nat",
+		table:       "mwan_nat",
 		chain:       "postrouting",
 		purpose:     "masquerade",
 		scope:       iface + "," + source,
@@ -466,23 +466,23 @@ func tofuChain(family string, table string, chain string, ruleOrder ...string) s
 }
 
 func tofuPolicySet(elements string) string {
-	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"mwan_policy_isp1_v4","table":"mangle"}`
+	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"mwan_policy_isp1_v4","table":"mwan_mangle"}`
 }
 
 func tofuInputChain(services ...string) string {
 	order := []string{
-		"inet|filter|input|established|all",
-		"inet|filter|input|loopback|all",
-		"inet|filter|input|icmp|ipv4",
-		"inet|filter|input|icmp|ipv6",
+		"inet|mwan_filter|input|established|all",
+		"inet|mwan_filter|input|loopback|all",
+		"inet|mwan_filter|input|icmp|ipv4",
+		"inet|mwan_filter|input|icmp|ipv6",
 	}
 	order = append(order, services...)
 	order = append(order, tofuInputPermits()...)
-	return tofuChain("inet", "filter", "input", order...)
+	return tofuChain("inet", "mwan_filter", "input", order...)
 }
 
 func tofuInputPermits() []string {
-	const prefix = "inet|filter|input|local-permit|"
+	const prefix = "inet|mwan_filter|input|local-permit|"
 	var order []string
 	for _, provider := range []string{"enwebpass0", "enwan0", "enmbrains0"} {
 		order = append(
@@ -495,7 +495,7 @@ func tofuInputPermits() []string {
 		internal := prefix + "enmwanbr0," + family
 		order = append(order, internal+",tcp,0,179", internal+",udp,0,3784", internal+",udp,0,3785")
 	}
-	return append(order, "inet|filter|input|drop-log|all")
+	return append(order, "inet|mwan_filter|input|drop-log|all")
 }
 
 func tofuRuleVariants() []tofuVariant {
@@ -505,13 +505,13 @@ func tofuRuleVariants() []tofuVariant {
 		"161",
 		"ipv6",
 	)
-	agentRule := "inet|filter|input|management-service|tcp,50052,192.0.2.0/24"
+	agentRule := "inet|mwan_filter|input|management-service|tcp,50052,192.0.2.0/24"
 	markRule := tofuProviderMarkRule("enmbrains0", "5")
 	isp1Masquerade := tofuMasqueradeRule("enwan0", "192.0.2.0/29")
-	firstDNAT := "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
-	secondDNAT := "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
-	firstSNAT := "ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2"
-	secondSNAT := "ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.3"
+	firstDNAT := "ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
+	secondDNAT := "ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
+	firstSNAT := "ip|mwan_nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2"
+	secondSNAT := "ip|mwan_nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.3"
 	return []tofuVariant{
 		{
 			document:     "policyadded.json",
@@ -605,7 +605,7 @@ func tofuRuleVariants() []tofuVariant {
 			changed: map[string]string{
 				"firewall_rules[" + snmpIPv4.key() + "]": snmpIPv4.json(),
 				"firewall_rules[" + snmpIPv6.key() + "]": snmpIPv6.json(),
-				"firewall_chains[inet|filter|input]": tofuInputChain(
+				"firewall_chains[inet|mwan_filter|input]": tofuInputChain(
 					sshIPv4.key(),
 					sshIPv6.key(),
 					snmpIPv4.key(),
@@ -615,8 +615,8 @@ func tofuRuleVariants() []tofuVariant {
 			},
 			lines: []string{
 				`~ firewall_rules = {`,
-				`+ "inet|filter|input|management-service|udp,161,ipv4" = {`,
-				`+ "inet|filter|input|management-service|udp,161,ipv6" = {`,
+				`+ "inet|mwan_filter|input|management-service|udp,161,ipv4" = {`,
+				`+ "inet|mwan_filter|input|management-service|udp,161,ipv6" = {`,
 				`~ rule_order = [`,
 			},
 		},
@@ -627,11 +627,11 @@ func tofuRuleVariants() []tofuVariant {
 			changed: map[string]string{
 				"firewall_rules[" + sshIPv4.key() + "]": "",
 				"firewall_rules[" + sshIPv6.key() + "]": "",
-				"firewall_chains[inet|filter|input]":    tofuInputChain(agentRule),
+				"firewall_chains[inet|mwan_filter|input]":    tofuInputChain(agentRule),
 			},
 			lines: []string{
-				`- "inet|filter|input|management-service|tcp,22,ipv4" = {`,
-				`- "inet|filter|input|management-service|tcp,22,ipv6" = {`,
+				`- "inet|mwan_filter|input|management-service|tcp,22,ipv4" = {`,
+				`- "inet|mwan_filter|input|management-service|tcp,22,ipv6" = {`,
 				`~ rule_order = [`,
 			},
 		},
@@ -641,9 +641,9 @@ func tofuRuleVariants() []tofuVariant {
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
 				"firewall_rules[" + isp1Masquerade.key() + "]": isp1Masquerade.json(),
-				"firewall_chains[ip|nat|postrouting]": tofuChain(
+				"firewall_chains[ip|mwan_nat|postrouting]": tofuChain(
 					"ip",
-					"nat",
+					"mwan_nat",
 					"postrouting",
 					firstSNAT,
 					secondSNAT,
@@ -653,7 +653,7 @@ func tofuRuleVariants() []tofuVariant {
 				),
 			},
 			lines: []string{
-				`+ "ip|nat|postrouting|masquerade|enwan0,192.0.2.0/29" = {`,
+				`+ "ip|mwan_nat|postrouting|masquerade|enwan0,192.0.2.0/29" = {`,
 				`+ action = "masquerade"`,
 				`+ output_interface = "enwan0"`,
 				`+ source = "192.0.2.0/29"`,
@@ -674,7 +674,7 @@ func tofuRuleVariants() []tofuVariant {
 				),
 			},
 			lines: []string{
-				`~ "inet|mangle|prerouting|provider-mark|enmbrains0" = {`,
+				`~ "inet|mwan_mangle|prerouting|provider-mark|enmbrains0" = {`,
 				`~ expression = "iifname \"enmbrains0\" ct state new meta mark set 3" -> "iifname \"enmbrains0\" ct state new meta mark set 5"`,
 				`~ mark = 3 -> 5`,
 			},
@@ -684,16 +684,16 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_chains[ip|nat|prerouting]": tofuChain(
+				"firewall_chains[ip|mwan_nat|prerouting]": tofuChain(
 					"ip",
-					"nat",
+					"mwan_nat",
 					"prerouting",
 					secondDNAT,
 					firstDNAT,
 				),
-				"firewall_chains[ip|nat|postrouting]": tofuChain(
+				"firewall_chains[ip|mwan_nat|postrouting]": tofuChain(
 					"ip",
-					"nat",
+					"mwan_nat",
 					"postrouting",
 					secondSNAT,
 					firstSNAT,
@@ -703,8 +703,8 @@ func tofuRuleVariants() []tofuVariant {
 			},
 			lines: []string{
 				`~ firewall_chains = {`,
-				`~ "ip|nat|prerouting" = {`,
-				`~ "ip|nat|postrouting" = {`,
+				`~ "ip|mwan_nat|prerouting" = {`,
+				`~ "ip|mwan_nat|postrouting" = {`,
 				`~ rule_order = [`,
 				`- "` + firstDNAT + `",`,
 				`+ "` + firstDNAT + `",`,
@@ -716,13 +716,13 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_sets[inet|mangle|mwan_policy_isp1_v4]": tofuPolicySet(
+				"firewall_sets[inet|mwan_mangle|mwan_policy_isp1_v4]": tofuPolicySet(
 					`"198.51.100.0/24","203.0.113.128/25"`,
 				),
 			},
 			lines: []string{
 				`~ firewall_sets = {`,
-				`~ "inet|mangle|mwan_policy_isp1_v4" = {`,
+				`~ "inet|mwan_mangle|mwan_policy_isp1_v4" = {`,
 				`+ "203.0.113.128/25",`,
 			},
 		},
@@ -865,22 +865,22 @@ func tofuVariants() []tofuVariant {
 					"enmbrains0",
 					"300",
 				),
-				"firewall_rules[ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29]": "",
-				"firewall_rules[ip|nat|postrouting|masquerade|enmbrains0,192.0.2.0/29]": "",
-				"firewall_rules[ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/28]": tofuMasqueradeRule(
+				"firewall_rules[ip|mwan_nat|postrouting|masquerade|enwebpass0,192.0.2.0/29]": "",
+				"firewall_rules[ip|mwan_nat|postrouting|masquerade|enmbrains0,192.0.2.0/29]": "",
+				"firewall_rules[ip|mwan_nat|postrouting|masquerade|enwebpass0,192.0.2.0/28]": tofuMasqueradeRule(
 					"enwebpass0",
 					"192.0.2.0/28",
 				).json(),
-				"firewall_rules[ip|nat|postrouting|masquerade|enmbrains0,192.0.2.0/28]": tofuMasqueradeRule(
+				"firewall_rules[ip|mwan_nat|postrouting|masquerade|enmbrains0,192.0.2.0/28]": tofuMasqueradeRule(
 					"enmbrains0",
 					"192.0.2.0/28",
 				).json(),
-				"firewall_chains[ip|nat|postrouting]": tofuChain(
+				"firewall_chains[ip|mwan_nat|postrouting]": tofuChain(
 					"ip",
-					"nat",
+					"mwan_nat",
 					"postrouting",
-					"ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2",
-					"ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.3",
+					"ip|mwan_nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2",
+					"ip|mwan_nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.3",
 					tofuMasqueradeRule("enwebpass0", "192.0.2.0/28").key(),
 					tofuMasqueradeRule("enmbrains0", "192.0.2.0/28").key(),
 				),
