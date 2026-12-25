@@ -115,7 +115,7 @@ var (
 // Example:
 //
 //	Input: valid Config for role "wan" with
-//	enatt0 and enlan0.
+//	enwan0 and enlan0.
 //	Output: Controller with every wan module.
 func New(log *slog.Logger, cfg Config) (*Controller, error) {
 	if log == nil {

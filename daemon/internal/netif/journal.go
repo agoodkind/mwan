@@ -132,8 +132,8 @@ func recordedEndpointRoutes(journal ownedStaticJournal, connID connectionid.ID) 
 //
 // Example:
 //
-//	Input:  connID wan-att with three absolute /var/lib/mwan journal paths
-//	Output: OwnedReleaseReceipts summarizing remaining records for wan-att.
+//	Input:  connID wan-isp1 with three absolute /var/lib/mwan journal paths
+//	Output: OwnedReleaseReceipts summarizing remaining records for wan-isp1.
 func InspectOwnedRelease(
 	connID connectionid.ID,
 	linksPath string,

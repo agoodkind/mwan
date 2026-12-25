@@ -30,8 +30,8 @@
 			"hash-mode": "source",
 			"policy": [
 				{
-					"name": "att",
-					"connection-id": "att",
+					"name": "isp1",
+					"connection-id": "isp1",
 					"protocol": "udp",
 					"source-address": ["192.0.2.1"],
 					"source-port": 51820,
@@ -39,8 +39,8 @@
 					"destination-prefix": ["198.51.100.0/24"]
 				},
 				{
-					"name": "att_v6",
-					"connection-id": "att",
+					"name": "isp1_v6",
+					"connection-id": "isp1",
 					"protocol": "udp",
 					"source-address": ["2001:db8:b01:fe::2"],
 					"source-port": 51820,
@@ -165,7 +165,7 @@
 					"fw-mark-prio": 100,
 					"fw-mark": 1,
 					"table-id": 100,
-					"name": "att"
+					"name": "isp1"
 				},
 				"ietf-ip:ipv6": {
 					"goodkind-mwan-steering:translation": {
@@ -178,7 +178,7 @@
 					}
 				},
 				"type": "iana-if-type:other",
-				"name": "enatt0"
+				"name": "enwan0"
 			},
 			{
 				"goodkind-mwan-steering:steering": {

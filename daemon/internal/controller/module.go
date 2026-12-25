@@ -191,7 +191,7 @@ type LinkReadyHandler struct {
 // Example:
 //
 //	Input:  addresses registers its link-ready callback during Init
-//	Output: subsequent link-return events verify DHCPv4 and wake DHCPv6 on enatt0
+//	Output: subsequent link-return events verify DHCPv4 and wake DHCPv6 on enwan0
 func (h *LinkReadyHandler) Set(handle func(iface string)) {
 	h.mu.Lock()
 	h.handle = handle
@@ -205,8 +205,8 @@ func (h *LinkReadyHandler) Set(handle func(iface string)) {
 //
 // Example:
 //
-//	Input:  links monitor observes carrier return on interface enatt0
-//	Output: registered addresses handler wakes IPv4 and IPv6 clients on enatt0
+//	Input:  links monitor observes carrier return on interface enwan0
+//	Output: registered addresses handler wakes IPv4 and IPv6 clients on enwan0
 func (h *LinkReadyHandler) Notify(iface string) {
 	h.mu.RLock()
 	handle := h.handle
@@ -286,8 +286,8 @@ func (s *OwnedAddressResults) Replace() {
 //
 // Example:
 //
-//	Input:  enatt0 verifies static address 203.0.113.2/24 on the link
-//	Output: Has returns true for enatt0 and 203.0.113.2/24 this pass
+//	Input:  enwan0 verifies static address 203.0.113.2/24 on the link
+//	Output: Has returns true for enwan0 and 203.0.113.2/24 this pass
 func (s *OwnedAddressResults) Set(connID, prefix string) {
 	s.mu.Lock()
 	if s.addresses[connID] == nil {
@@ -305,7 +305,7 @@ func (s *OwnedAddressResults) Set(connID, prefix string) {
 //
 // Example:
 //
-//	Input:  consumer checks 203.0.113.2/24 for connection enatt0
+//	Input:  consumer checks 203.0.113.2/24 for connection enwan0
 //	Output: returns true when addresses module verified it this pass
 func (s *OwnedAddressResults) Has(connID, prefix string) bool {
 	s.mu.RLock()
@@ -321,8 +321,8 @@ func (s *OwnedAddressResults) Has(connID, prefix string) bool {
 //
 // Example:
 //
-//	Input:  enatt0 verifies all IPv6 addresses and active DHCPv6 leases
-//	Output: FamilyReady returns true for enatt0 and "ipv6" this pass
+//	Input:  enwan0 verifies all IPv6 addresses and active DHCPv6 leases
+//	Output: FamilyReady returns true for enwan0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyReady(connID, family string) {
 	s.mu.Lock()
 	if s.families[connID] == nil {
@@ -340,7 +340,7 @@ func (s *OwnedAddressResults) SetFamilyReady(connID, family string) {
 //
 // Example:
 //
-//	Input:  wan.routes checks whether enatt0 IPv6 is ready to route
+//	Input:  wan.routes checks whether enwan0 IPv6 is ready to route
 //	Output: returns true only when every owned IPv6 object succeeded
 func (s *OwnedAddressResults) FamilyReady(id, family string) bool {
 	s.mu.RLock()
@@ -356,8 +356,8 @@ func (s *OwnedAddressResults) FamilyReady(id, family string) bool {
 //
 // Example:
 //
-//	Input:  enatt0 has a valid lease and at least one verified IPv6 address
-//	Output: FamilyRoutable returns true for enatt0 and "ipv6" this pass
+//	Input:  enwan0 has a valid lease and at least one verified IPv6 address
+//	Output: FamilyRoutable returns true for enwan0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyRoutable(connID, family string) {
 	s.mu.Lock()
 	if s.routable[connID] == nil {
@@ -375,7 +375,7 @@ func (s *OwnedAddressResults) SetFamilyRoutable(connID, family string) {
 //
 // Example:
 //
-//	Input:  consumer checks routing eligibility for enatt0 IPv6
+//	Input:  consumer checks routing eligibility for enwan0 IPv6
 //	Output: returns true when lease and verified addresses permit routing
 func (s *OwnedAddressResults) FamilyRoutable(connID, family string) bool {
 	s.mu.RLock()
@@ -391,8 +391,8 @@ func (s *OwnedAddressResults) FamilyRoutable(connID, family string) bool {
 //
 // Example:
 //
-//	Input:  addresses writer applies IPv6 addresses for enatt0 cleanly
-//	Output: FamilyApplied returns true for enatt0 and "ipv6" this pass
+//	Input:  addresses writer applies IPv6 addresses for enwan0 cleanly
+//	Output: FamilyApplied returns true for enwan0 and "ipv6" this pass
 func (s *OwnedAddressResults) SetFamilyApplied(connID, family string) {
 	s.mu.Lock()
 	if s.applied[connID] == nil {
@@ -410,7 +410,7 @@ func (s *OwnedAddressResults) SetFamilyApplied(connID, family string) {
 //
 // Example:
 //
-//	Input:  npt checks whether addresses applied IPv6 state on enatt0
+//	Input:  npt checks whether addresses applied IPv6 state on enwan0
 //	Output: returns true after the writer finishes without errors
 func (s *OwnedAddressResults) FamilyApplied(id, family string) bool {
 	s.mu.RLock()
@@ -432,7 +432,7 @@ type OwnedLinkResults struct {
 //
 // Example:
 //
-//	Input:  links module finishes reconciling enatt0 and enwebpass0
+//	Input:  links module finishes reconciling enwan0 and enwebpass0
 //	Output: Get serves the updated status for both connections
 func (s *OwnedLinkResults) Replace(results []netif.OwnedLinkResult) {
 	s.mu.Lock()
@@ -451,7 +451,7 @@ func (s *OwnedLinkResults) Replace(results []netif.OwnedLinkResult) {
 //
 // Example:
 //
-//	Input:  addresses module looks up link status for connection enatt0
+//	Input:  addresses module looks up link status for connection enwan0
 //	Output: returns the OwnedLinkResult and true when links published it
 func (s *OwnedLinkResults) Get(id string) (netif.OwnedLinkResult, bool) {
 	s.mu.RLock()

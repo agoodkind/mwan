@@ -270,13 +270,13 @@ func baseProviderDefaults() map[string]networkjson.ProviderDefault {
 			"192.0.2.0/29",
 		),
 		"webpass|ipv6|200": providerDefault("enwebpass0", networkjson.FamilyIPv6, 200, ""),
-		"att|ipv4|100": providerDefault(
-			"enatt0",
+		"isp1|ipv4|100": providerDefault(
+			"enwan0",
 			networkjson.FamilyIPv4,
 			100,
 			"192.0.2.0/29",
 		),
-		"att|ipv6|100": providerDefault("enatt0", networkjson.FamilyIPv6, 100, ""),
+		"isp1|ipv6|100": providerDefault("enwan0", networkjson.FamilyIPv6, 100, ""),
 		"monkeybrains|ipv4|300": providerDefault(
 			"enmbrains0",
 			networkjson.FamilyIPv4,
@@ -399,8 +399,8 @@ func basePolicyRules() map[string]interfaceintent.PolicyRule {
 			"configured",
 			planFamilyConditions("translated-source-published"),
 		),
-		"att|ipv4|fwmark":          fwmarkPolicyRule("att", "ipv4", 100, 100, 1),
-		"att|ipv6|fwmark":          fwmarkPolicyRule("att", "ipv6", 100, 100, 1),
+		"isp1|ipv4|fwmark":         fwmarkPolicyRule("isp1", "ipv4", 100, 100, 1),
+		"isp1|ipv6|fwmark":         fwmarkPolicyRule("isp1", "ipv6", 100, 100, 1),
 		"monkeybrains|ipv4|fwmark": fwmarkPolicyRule("monkeybrains", "ipv4", 300, 300, 3),
 	}
 }
@@ -779,8 +779,8 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 		"inet|filter|input|management-service|tcp,50052,192.0.2.0/24",
 		"inet|filter|input|local-permit|enwebpass0,ipv4,udp,67,68",
 		"inet|filter|input|local-permit|enwebpass0,ipv6,udp,547,546",
-		"inet|filter|input|local-permit|enatt0,ipv4,udp,67,68",
-		"inet|filter|input|local-permit|enatt0,ipv6,udp,547,546",
+		"inet|filter|input|local-permit|enwan0,ipv4,udp,67,68",
+		"inet|filter|input|local-permit|enwan0,ipv6,udp,547,546",
 		"inet|filter|input|local-permit|enmbrains0,ipv4,udp,67,68",
 		"inet|filter|input|local-permit|enmbrains0,ipv6,udp,547,546",
 		"inet|filter|input|local-permit|enmwanbr0,ipv4,tcp,0,179",
@@ -798,12 +798,12 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	wantMangle := []string{
 		"inet|mangle|prerouting|internal-class-unmark|enmwanbr0",
 		"inet|mangle|prerouting|provider-mark|enwebpass0",
-		"inet|mangle|prerouting|provider-mark|enatt0",
+		"inet|mangle|prerouting|provider-mark|enwan0",
 		"inet|mangle|prerouting|provider-mark|enmbrains0",
-		"inet|mangle|prerouting|policy-mark|att,ipv4",
-		"inet|mangle|prerouting|policy-mark|att_v6,ipv6",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6",
+		"inet|mangle|prerouting|policy-mark|isp1,ipv4",
+		"inet|mangle|prerouting|policy-mark|isp1_v6,ipv6",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
+		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6",
 		"inet|mangle|prerouting|restore-mark|new",
 		"inet|mangle|prerouting|restore-mark|established",
 	}
@@ -812,19 +812,19 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	rules := firewallRules(plan)
-	attMark := uint32(1)
+	isp1Mark := uint32(1)
 
 	wantRules := map[string]firewall.Rule{
-		"inet|mangle|prerouting|provider-mark|enatt0": {
+		"inet|mangle|prerouting|provider-mark|enwan0": {
 			Purpose:         "provider-mark",
-			Scope:           "enatt0",
+			Scope:           "enwan0",
 			Action:          "mark",
-			Expression:      `iifname "enatt0" ct state new meta mark set 1`,
-			Interface:       "enatt0",
+			Expression:      `iifname "enwan0" ct state new meta mark set 1`,
+			Interface:       "enwan0",
 			OutputInterface: "",
 			Source:          netip.Prefix{},
 			Destination:     netip.Prefix{},
-			Mark:            &attMark,
+			Mark:            &isp1Mark,
 		},
 		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2": {
 			Purpose:         "static-mapping-dnat",
@@ -867,8 +867,8 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantSets := map[string][]netip.Prefix{
-		"inet|mangle|mwan_policy_att_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
-		"inet|mangle|mwan_policy_att_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
+		"inet|mangle|mwan_policy_isp1_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
+		"inet|mangle|mwan_policy_isp1_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
 	}
 
 	gotSets := make(map[string][]netip.Prefix, len(plan.Sets))
@@ -899,12 +899,12 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule keys changed:\ngot  %q\nwant %q", sortedKeys(changed), sortedKeys(base))
 	}
 
-	key := "inet|mangle|prerouting|provider-mark|enatt0"
+	key := "inet|mangle|prerouting|provider-mark|enwan0"
 	if mark := changed[key].Mark; mark == nil || *mark != 9 || *base[key].Mark != 1 {
 		t.Fatalf("rule %s mark = %v, want 9 after 1", key, mark)
 	}
 
-	if got, want := changed[key].Expression, `iifname "enatt0" ct state new meta mark set 9`; got != want {
+	if got, want := changed[key].Expression, `iifname "enwan0" ct state new meta mark set 9`; got != want {
 		t.Fatalf("rule %s expression = %q, want %q", key, got, want)
 	}
 
@@ -913,7 +913,11 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule %s changed: %+v", untouched, changed[untouched])
 	}
 
-	setKey := networkjson.FirewallSetKey{Family: "inet", Table: "mangle", Set: "mwan_policy_att_v4"}
+	setKey := networkjson.FirewallSetKey{
+		Family: "inet",
+		Table:  "mangle",
+		Set:    "mwan_policy_isp1_v4",
+	}
 	wantElements := []netip.Prefix{
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.128/25"),
@@ -935,8 +939,8 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 				replacement: `"from-prio": 55`,
 			},
 			planEdit{
-				old:         `"name": "att",` + "\n" + `        "connection-id": "att"`,
-				replacement: `"name": "att_routes",` + "\n" + `        "connection-id": "att"`,
+				old:         `"name": "isp1",` + "\n" + `        "connection-id": "isp1"`,
+				replacement: `"name": "isp1_routes",` + "\n" + `        "connection-id": "isp1"`,
 			},
 		),
 	)
@@ -944,14 +948,14 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 	want := make([]string, 0, len(base))
 	for _, key := range base {
 		switch key {
-		case "inet|mangle|prerouting|policy-mark|att,ipv4":
-			want = append(want, "inet|mangle|prerouting|policy-mark|att_routes,ipv4")
+		case "inet|mangle|prerouting|policy-mark|isp1,ipv4":
+			want = append(want, "inet|mangle|prerouting|policy-mark|isp1_routes,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv4":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv4")
 		case "inet|filter|input|management-service|tcp,22,ipv6":
 			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv6")
-		case "inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv4",
-			"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enatt0,ipv6":
+		case "inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
+			"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6":
 		default:
 			want = append(want, key)
 		}
@@ -966,12 +970,12 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 	renamed := networkjson.FirewallSetKey{
 		Family: "inet",
 		Table:  "mangle",
-		Set:    "mwan_policy_att_routes_v4",
+		Set:    "mwan_policy_isp1_routes_v4",
 	}
 	removed := networkjson.FirewallSetKey{
 		Family: "inet",
 		Table:  "mangle",
-		Set:    "mwan_policy_att_v4",
+		Set:    "mwan_policy_isp1_v4",
 	}
 	if _, found := plan.Sets[renamed]; !found {
 		t.Fatalf("sets omit %s: %+v", renamed, plan.Sets)

@@ -342,7 +342,7 @@ func (c Config) Internal() bool {
 //
 // Example:
 //
-//	Input:  eBGP session on enatt0 to 2001:db8::1 with hold timer 90s
+//	Input:  eBGP session on enwan0 to 2001:db8::1 with hold timer 90s
 //	Output: normalized Config copy with masked prefixes and nil error.
 func Validated(cfg Config) (Config, error) {
 	var none Config

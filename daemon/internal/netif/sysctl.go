@@ -63,8 +63,8 @@ func NewProcSysctlRunner(log *slog.Logger, dryRun bool) *ProcSysctlRunner {
 //
 // Example:
 //
-//	Input:  key "net.ipv6.conf.enatt0.accept_ra"
-//	Output: trimmed value "2" read from /proc/sys/net/ipv6/conf/enatt0.
+//	Input:  key "net.ipv6.conf.enwan0.accept_ra"
+//	Output: trimmed value "2" read from /proc/sys/net/ipv6/conf/enwan0.
 func (r *ProcSysctlRunner) Get(ctx context.Context, key string) (string, error) {
 	path := keyToPath(key)
 	startTime := time.Now()
@@ -103,8 +103,8 @@ func (r *ProcSysctlRunner) Get(ctx context.Context, key string) (string, error) 
 //
 // Example:
 //
-//	Input:  key "net.ipv6.conf.enatt0.accept_ra" with value "2"
-//	Output: "2" written to /proc/sys/net/ipv6/conf/enatt0/accept_ra.
+//	Input:  key "net.ipv6.conf.enwan0.accept_ra" with value "2"
+//	Output: "2" written to /proc/sys/net/ipv6/conf/enwan0/accept_ra.
 func (r *ProcSysctlRunner) Set(ctx context.Context, key, value string) error {
 	path := keyToPath(key)
 	if r.dryRun {
@@ -177,13 +177,13 @@ func (r *ProcSysctlRunner) Set(ctx context.Context, key, value string) error {
 //
 // Example:
 //
-//	Input:  dry-run reconciliation checking net.ipv6.conf.enatt0.accept_ra=2
+//	Input:  dry-run reconciliation checking net.ipv6.conf.enwan0.accept_ra=2
 //	Output: true returned so writes are logged without altering /proc/sys.
 func (r *ProcSysctlRunner) DryRun() bool { return r.dryRun }
 
 // keyToPath translates a sysctl dotted key into the corresponding /proc/sys
 // path. "." becomes "/" except for components that contain a literal dot
-// in the interface name (e.g. "enatt0.3242"). The kernel's
+// in the interface name (e.g. "enwan0.3242"). The kernel's
 // /proc/sys hierarchy escapes those by reversing dot-vs-slash convention
 // only at the interface name token. We follow the same convention as the
 // `sysctl(8)` userspace tool: the FIRST occurrence of a dot in an
@@ -199,7 +199,7 @@ func keyToPath(key string) string {
 	const procSys = "/proc/sys/"
 
 	// Special-case interface tunables: net.ipv{4,6}.conf.<NAME>.<leaf>.
-	// The NAME may itself contain dots (e.g. "enatt0.3242").
+	// The NAME may itself contain dots (e.g. "enwan0.3242").
 	for _, prefix := range []string{"net.ipv4.conf.", "net.ipv6.conf."} {
 		rest, ok := strings.CutPrefix(key, prefix)
 		if ok {

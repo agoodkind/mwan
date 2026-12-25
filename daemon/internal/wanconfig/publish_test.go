@@ -37,8 +37,8 @@ func (r *recordingPublisher) ReplaceConfig(
 // one replace of exactly the owned subtrees carrying the projected items.
 func TestPublish_ReplacesOwnedSubtreesWithTheProjection(t *testing.T) {
 	t.Parallel()
-	member := testMember("att", "enatt0")
-	member.ProbePolicy = "att"
+	member := testMember("isp1", "enwan0")
+	member.ProbePolicy = "isp1"
 	member.TranslationV6 = &config.IPv6Translation{
 		Mode: config.TranslationNPTv6,
 		NPT: &config.NPTv6Translation{
@@ -111,7 +111,7 @@ func TestPublish_SurfacesTheDatastoreFailure(t *testing.T) {
 		context.Background(),
 		slog.Default(),
 		rec,
-		testGateway(testMember("att", "enatt0")),
+		testGateway(testMember("isp1", "enwan0")),
 	)
 	if rec.calls != 1 {
 		t.Fatalf(

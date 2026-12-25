@@ -62,11 +62,11 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyWAN := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other"`,
 	)
 	typedWAN := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": {
@@ -74,7 +74,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
         }`,
 	)
 	if !bytes.Contains(fixture, legacyWAN) {
-		t.Fatal("test fixture has no enatt0 entry")
+		t.Fatal("test fixture has no enwan0 entry")
 	}
 	fixture = bytes.Replace(fixture, legacyWAN, typedWAN, 1)
 	healthTarget := []byte(`"forced-dscp": 8`)
@@ -165,15 +165,15 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	wan := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"wan-host",
 		[]string{"198.51.100.1/24", "2001:db8:2::1/64"},
 		[]string{"198.51.100.2/24", "2001:db8:2::2/64"},
 		testenv.RuntimeWANMAC,
 	)
 	defer wan.Namespace.Close()
-	testenv.AddRuntimeDefault(t, "enatt0", "198.51.100.2")
-	testenv.AddRuntimeDefault(t, "enatt0", "2001:db8:2::2")
+	testenv.AddRuntimeDefault(t, "enwan0", "198.51.100.2")
+	testenv.AddRuntimeDefault(t, "enwan0", "2001:db8:2::2")
 	testenv.AddRuntimeRoute(t, gateway, lan.Namespace, "198.51.100.0/24", "192.0.2.1")
 	testenv.AddRuntimeRoute(t, gateway, lan.Namespace, "2001:db8:2::/64", "2001:db8:b01::1")
 	testenv.AddRuntimeRoute(t, gateway, wan.Namespace, "192.0.2.0/29", "198.51.100.1")
@@ -204,7 +204,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	assertRuntimeOwnedPolicyRuleRepair(t, first, gateway, wan.Namespace, lan.Namespace)
 
 	testenv.SetRuntimeNamespace(t, gateway)
-	wanLink, err := netlink.LinkByName("enatt0")
+	wanLink, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,22 +243,22 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	wan = testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"wan-new",
 		[]string{"198.51.100.1/24", "2001:db8:2::1/64"},
 		[]string{"198.51.100.2/24", "2001:db8:2::2/64"},
 		testenv.RuntimeWANMAC,
 	)
 	defer wan.Namespace.Close()
-	replacementLink, err := netlink.LinkByName("enatt0")
+	replacementLink, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if replacementLink.Attrs().Index == oldWANIndex {
-		t.Fatalf("recreated enatt0 reused index %d", oldWANIndex)
+		t.Fatalf("recreated enwan0 reused index %d", oldWANIndex)
 	}
-	testenv.AddRuntimeDefault(t, "enatt0", "198.51.100.2")
-	testenv.AddRuntimeDefault(t, "enatt0", "2001:db8:2::2")
+	testenv.AddRuntimeDefault(t, "enwan0", "198.51.100.2")
+	testenv.AddRuntimeDefault(t, "enwan0", "2001:db8:2::2")
 	testenv.AddRuntimeRoute(t, gateway, wan.Namespace, "192.0.2.0/29", "198.51.100.1")
 	testenv.AddRuntimeRoute(t, gateway, wan.Namespace, "2001:db8:b01:fe::/64", "2001:db8:2::1")
 	recoveryDeadline := time.Now().Add(15 * time.Second)
@@ -555,7 +555,7 @@ func assertRuntimeDialFails(
 	}
 	testenv.SetRuntimeNamespace(t, gateway)
 	if err == nil {
-		t.Fatalf("outbound %s TCP connection succeeded after enatt0 deletion", network)
+		t.Fatalf("outbound %s TCP connection succeeded after enwan0 deletion", network)
 	}
 }
 
@@ -677,7 +677,7 @@ func waitRuntimeOwnedDefaultsAbsent(
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf(
-		"table 100 defaults still reference deleted enatt0 index %d: %s",
+		"table 100 defaults still reference deleted enwan0 index %d: %s",
 		linkIndex,
 		testenv.RuntimeLogTail(t, daemon, 30),
 	)

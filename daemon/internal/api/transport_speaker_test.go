@@ -44,7 +44,7 @@ func TestTablesFromConfig(t *testing.T) {
 				Daemon: config.DaemonSection{
 					WAN: map[string]config.DaemonWANEntry{
 						"webpass": {TableID: 200},
-						"att":     {TableID: 100},
+						"isp1":    {TableID: 100},
 					},
 				},
 			},

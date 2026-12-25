@@ -126,7 +126,7 @@ func TestOwnedDHCPv4LinkFlapDuringAcquireWakesRetry(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestOwnedDHCPv4LinkFlapDuringAcquireWakesRetry(t *testing.T) {
 	}
 	waitDHCPv4RuntimeState(t, daemon, "dhcp: acquire failed; will retry", 20*time.Second)
 	failedAt := time.Now()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.101/24", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.101/24", true)
 	if elapsed := time.Since(failedAt); elapsed > dhcpLinkWakeTimeout {
 		t.Fatalf("198.51.100.101/24 elapsed = %s, want at most %s", elapsed, dhcpLinkWakeTimeout)
 	}
@@ -211,7 +211,7 @@ func TestOwnedDHCPv4UnrelatedLinkFlapKeepsAcquisitionBackoff(t *testing.T) {
 	defer testenv.StopRuntimeDaemon(t, setup)
 	waitDHCPRecoveryMainLoop(t, setup)
 	testenv.StopRuntimeDaemon(t, setup)
-	wan, err := netlink.LinkByName("enatt0")
+	wan, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestOwnedDHCPv4UnrelatedLinkFlapKeepsAcquisitionBackoff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestOwnedDHCPv4LinkUpWakesAcquisitionBackoff(t *testing.T) {
 	}
 	testenv.SetRuntimeNamespace(t, gateway)
 	linkUpAt := time.Now()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", true)
 	if elapsed := time.Since(linkUpAt); elapsed > dhcpLinkWakeTimeout {
 		t.Fatalf("198.51.100.100/24 elapsed = %s, want at most %s", elapsed, dhcpLinkWakeTimeout)
 	}
@@ -479,7 +479,7 @@ func TestOwnedDHCPv4DisabledRuntime(t *testing.T) {
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	waitDHCPRecoveryMainLoop(t, daemon)
-	if _, err := netlink.LinkByName("enatt0"); err != nil {
+	if _, err := netlink.LinkByName("enwan0"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -489,7 +489,7 @@ func TestOwnedDHCPv4DisabledRuntime(t *testing.T) {
 		t.Fatalf("DHCP sent %d packets for the disabled connection", count)
 	}
 
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpReconnectOriginalAddress+"/24", false)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpReconnectOriginalAddress+"/24", false)
 	testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, false)
 }
 

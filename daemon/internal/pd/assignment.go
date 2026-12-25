@@ -29,7 +29,7 @@ type AssignmentSource struct {
 //
 // Example:
 //
-//	When enatt0 is owned by mwan, Prefix reads its valid lease from
+//	When enwan0 is owned by mwan, Prefix reads its valid lease from
 //	DHCPv6PDStore instead of querying kernel DHCPv6 routes.
 func NewAssignmentSource(
 	connections func() []interfaceintent.Connection,
@@ -52,7 +52,7 @@ func NewAssignmentSource(
 //
 // Example:
 //
-//	A prefix lookup for owned link enatt0 checks DHCPv6PDStore against the
+//	A prefix lookup for owned link enwan0 checks DHCPv6PDStore against the
 //	current clock and returns the active delegated /60 prefix.
 func (source *AssignmentSource) Prefix(
 	ctx context.Context,

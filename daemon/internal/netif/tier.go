@@ -16,8 +16,8 @@ type TierMember struct {
 //
 // Example:
 //
-//	Input:  tier 1 enatt0 unhealthy and tier 2 enatt1 healthy
-//	Output: tier 2 and ok=true so new flows fail over to enatt1.
+//	Input:  tier 1 enwan0 unhealthy and tier 2 enwan1 healthy
+//	Output: tier 2 and ok=true so new flows fail over to enwan1.
 func ActiveTier(members []TierMember, health HealthStates) (uint8, bool) {
 	active := uint8(0)
 	found := false

@@ -89,7 +89,7 @@ func (b *BaseModule) Name() string {
 //
 // Example:
 //
-//	Input:  link-up event for enatt0 delivered to a module without a hook
+//	Input:  link-up event for enwan0 delivered to a module without a hook
 //	Output: returns nil without altering kernel or module state
 func (b *BaseModule) OnKernelEvent(
 	_ context.Context,

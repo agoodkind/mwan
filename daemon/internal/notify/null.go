@@ -18,7 +18,7 @@ type NullNotifier struct{}
 //
 // Example:
 //
-//	Input:  fault event for kind="wan" key="enatt0" with alerting disabled
+//	Input:  fault event for kind="wan" key="enwan0" with alerting disabled
 //	Output: event dropped with no log, sink delivery, or state change.
 func (NullNotifier) Notify(_ context.Context, _ Event) {}
 
@@ -30,7 +30,7 @@ func (NullNotifier) Notify(_ context.Context, _ Event) {}
 //
 // Example:
 //
-//	Input:  recovery event for kind="wan" key="enatt0" with alerting off
+//	Input:  recovery event for kind="wan" key="enwan0" with alerting off
 //	Output: recovery ignored with no log or sink delivery emitted.
 func (NullNotifier) Resolve(_ context.Context, _, _, _ string, _ ...slog.Attr) {}
 
@@ -42,6 +42,6 @@ func (NullNotifier) Resolve(_ context.Context, _, _, _ string, _ ...slog.Attr) {
 //
 // Example:
 //
-//	Input:  active check for kind="wan" key="enatt0" on NullNotifier
+//	Input:  active check for kind="wan" key="enwan0" on NullNotifier
 //	Output: false always returned.
 func (NullNotifier) Active(_, _ string) bool { return false }

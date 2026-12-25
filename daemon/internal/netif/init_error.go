@@ -21,7 +21,7 @@ type ProbeSetupError struct {
 //
 // Example:
 //
-//	Input:  SO_BINDTODEVICE fails with ENODEV on missing link enatt0
+//	Input:  SO_BINDTODEVICE fails with ENODEV on missing link enwan0
 //	Output: underlying ENODEV error text returned directly.
 func (failure *ProbeSetupError) Error() string {
 	return failure.cause.Error()

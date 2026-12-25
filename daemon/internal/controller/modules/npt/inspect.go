@@ -40,8 +40,8 @@ type RenderedTable struct {
 //
 // Example:
 //
-//	Input:  RenderedTable with rules matching iif "enatt0"
-//	Output: true for "enatt0", false for "enatt"
+//	Input:  RenderedTable with rules matching iif "enwan0"
+//	Output: true for "enwan0", false for "enwan"
 func (table RenderedTable) HasInterface(iface string) bool {
 	inputToken := fmt.Sprintf(`iif %q`, iface)
 	outputToken := fmt.Sprintf(`oif %q`, iface)

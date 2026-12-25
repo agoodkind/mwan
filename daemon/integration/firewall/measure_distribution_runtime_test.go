@@ -103,7 +103,7 @@ func runDistributionObservationRuntime(t *testing.T) {
 	testenv.AddRuntimeDefault(t, "transit", "2001:db8:b01:1::3")
 	var providers []observation.ProviderIngress
 	var upstreams []netns.NsHandle
-	for index, name := range []string{"enwebpass0", "enatt0"} {
+	for index, name := range []string{"enwebpass0", "enwan0"} {
 		bridge := fmt.Sprintf("provider%d", index)
 		distributionGatewayBridge(
 			t,
@@ -352,7 +352,7 @@ func runDistributionObservationRuntime(t *testing.T) {
 			Samples:    40,
 			Providers: []observation.CalibratedProvider{
 				{ConnectionID: "enwebpass0", Tier: 1, Weight: 1, MinSamples: 13, MaxSamples: 27},
-				{ConnectionID: "enatt0", Tier: 1, Weight: 1, MinSamples: 13, MaxSamples: 27},
+				{ConnectionID: "enwan0", Tier: 1, Weight: 1, MinSamples: 13, MaxSamples: 27},
 			},
 		}
 		plan := &observation.DistributionPlan{
@@ -695,7 +695,7 @@ func writeDistributionRuntimeNetwork(t *testing.T, directory string) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if string(entry["name"]) == `"enwebpass0"` || string(entry["name"]) == `"enatt0"` {
+		if string(entry["name"]) == `"enwebpass0"` || string(entry["name"]) == `"enwan0"` {
 			entry["goodkind-mwan-steering:steering"] = json.RawMessage(`{"tier":1,"weight":1}`)
 		}
 	}

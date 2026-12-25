@@ -128,7 +128,7 @@ type PolicyProvider struct {
 //
 // Example:
 //
-//	Provider att with table 100 and mark 0x100 builds a PolicyProvider
+//	Provider isp1 with table 100 and mark 0x100 builds a PolicyProvider
 //	that routes marked packets through table 100.
 func NewPolicyProvider(
 	connID connectionid.ID,
@@ -186,7 +186,7 @@ type PolicyRule struct {
 //
 // Example:
 //
-//	A fwmark rule for provider link enatt0 waits until translation is
+//	A fwmark rule for provider link enwan0 waits until translation is
 //	ready, a default gateway is discovered, and health probes pass.
 func PolicyFamilyConditions() []PolicyCondition {
 	return []PolicyCondition{

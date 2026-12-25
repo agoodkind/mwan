@@ -29,7 +29,7 @@ type PolicyRuleKey struct {
 //
 // Example:
 //
-//	IPv6 fwmark rule for connection "att" formats as "att|ipv6|fwmark" in
+//	IPv6 fwmark rule for connection "isp1" formats as "isp1|ipv6|fwmark" in
 //	the planned policy rule map.
 func (k PolicyRuleKey) String() string {
 	return encodeKey(k.ConnectionID.String(), string(k.Family), string(k.Kind))
@@ -60,7 +60,7 @@ func routingNumber(connID string, leaf string, value int) (uint32, error) {
 //
 // Example:
 //
-//	Provider "att" with table 100 and mark 0x100 emits fwmark and source
+//	Provider "isp1" with table 100 and mark 0x100 emits fwmark and source
 //	policy rules keyed by connection ID, family, and rule kind.
 func (c *Config) PolicyRules() (map[PolicyRuleKey]interfaceintent.PolicyRule, error) {
 	rules := make(map[PolicyRuleKey]interfaceintent.PolicyRule)

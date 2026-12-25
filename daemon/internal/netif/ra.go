@@ -40,7 +40,7 @@ type RAClient struct {
 //
 // Example:
 //
-//	Input:  WAN interface enatt0 with an active fe80::/64 link-local address
+//	Input:  WAN interface enwan0 with an active fe80::/64 link-local address
 //	Output: RAClient joined to ff02::2 and ff02::1 ready for NDP traffic.
 func NewRAClient(iface string, log *slog.Logger) (*RAClient, error) {
 	log = log.With("component", "ra", "iface", iface)
@@ -117,7 +117,7 @@ func openRAClient(iface string, log *slog.Logger) (*RAClient, error) {
 //
 // Example:
 //
-//	Input:  link enatt0 regains carrier with a 4s solicitation timeout
+//	Input:  link enwan0 regains carrier with a 4s solicitation timeout
 //	Output: upstream RouterAdvertisement containing router lifetime and M/O.
 func (c *RAClient) SolicitRA(
 	ctx context.Context,
@@ -137,7 +137,7 @@ func (c *RAClient) SolicitRA(
 //
 // Example:
 //
-//	Input:  passive watch (solicit=false) on enatt0 with 30s timeout
+//	Input:  passive watch (solicit=false) on enwan0 with 30s timeout
 //	Output: RouterAdvertisement and fe80::1 router address from upstream.
 func (c *RAClient) ReceiveRA(
 	ctx context.Context,
@@ -233,7 +233,7 @@ func (c *RAClient) ReceiveRA(
 //
 // Example:
 //
-//	Input:  DHCPv6 acquires a lease on enatt0 and stops the RA wake watcher
+//	Input:  DHCPv6 acquires a lease on enwan0 and stops the RA wake watcher
 //	Output: raw ICMPv6 NDP socket closed and nil returned.
 func (c *RAClient) Close() error {
 	c.mu.Lock()

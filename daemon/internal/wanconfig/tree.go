@@ -182,7 +182,7 @@ var ErrInvalidGateway = errors.New("wanconfig: invalid gateway")
 //
 // Example:
 //
-//	A gateway with provider enatt0 emits interface, steering, wan, health,
+//	A gateway with provider enwan0 emits interface, steering, wan, health,
 //	firewall, and ietf-nat items under their YANG module paths.
 func ConfigItems(gateway Gateway) ([]Item, error) {
 	if err := validate(gateway); err != nil {

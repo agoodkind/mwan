@@ -133,7 +133,7 @@ func (s *Service) Start(
 // Example:
 //
 //	Reloading network.json with a new uplink
-//	enatt2 restarts observers including enatt2.
+//	enwan2 restarts observers including enwan2.
 func (s *Service) Replace(ctx context.Context, next []interfaceintent.Connection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

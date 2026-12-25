@@ -138,7 +138,7 @@ func logPathTransition(logger *slog.Logger, id, family string, transition *PathT
 //
 // Example:
 //
-//	When provider enatt0 IPv6 loses its delegated prefix, SetPathReadiness
+//	When provider enwan0 IPv6 loses its delegated prefix, SetPathReadiness
 //	records PathUnavailable and logs a transition event.
 func (s *Store) SetPathReadiness(connID, family string, verdict PathVerdict) {
 	s.mu.Lock()

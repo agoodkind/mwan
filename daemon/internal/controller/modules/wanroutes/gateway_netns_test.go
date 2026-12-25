@@ -450,11 +450,11 @@ type providerLink struct {
 	metric    int
 }
 
-// presentProviders are AT&T's and Webpass's links from testConfig. Monkeybrains'
+// presentProviders are ISP 1's and Webpass's links from testConfig. Monkeybrains'
 // link, mbrains0, is never created.
 var presentProviders = []providerLink{
 	{
-		iface:     "att0",
+		iface:     "isp0",
 		addresses: []string{"192.0.2.10/24", "2001:db8:1::10/64"},
 		gatewayV4: "192.0.2.1",
 		gatewayV6: "2001:db8:1::1",
@@ -594,7 +594,7 @@ func tableGateways(ctx context.Context, t *testing.T, module *Module, tableID in
 }
 
 // reconcileWithMonkeybrainsMissing runs one pass and checks everything a pass
-// with the Monkeybrains link absent must leave in the kernel: AT&T's and
+// with the Monkeybrains link absent must leave in the kernel: ISP 1's and
 // Webpass's rules and table defaults, no Monkeybrains rule or default, and an
 // error that names only Monkeybrains.
 func reconcileWithMonkeybrainsMissing(
@@ -622,7 +622,7 @@ func reconcileWithMonkeybrainsMissing(
 		t.Fatalf("kernel provider rules\ngot:  %v\nwant: %v", got, wantRules)
 	}
 	wantGateways := map[int][]string{
-		100: {"192.0.2.1 dev att0", "2001:db8:1::1 dev att0"},
+		100: {"192.0.2.1 dev isp0", "2001:db8:1::1 dev isp0"},
 		200: {"203.0.113.1 dev webpass0", "2001:db8:2::1 dev webpass0"},
 		300: nil,
 	}
@@ -633,7 +633,7 @@ func reconcileWithMonkeybrainsMissing(
 	}
 
 	routing := store.Snapshot().Routing
-	wantCarrying := map[string]bool{"att": true, "webpass": true, "monkeybrains": false}
+	wantCarrying := map[string]bool{"isp1": true, "webpass": true, "monkeybrains": false}
 	for name, carrying := range wantCarrying {
 		if routing[name].Carrying != carrying {
 			t.Fatalf("%s carrying = %v, want %v", name, routing[name].Carrying, carrying)
@@ -642,7 +642,7 @@ func reconcileWithMonkeybrainsMissing(
 }
 
 // TestReconcileSteersPastAMissingLink runs a pass in a private network
-// namespace where AT&T's and Webpass's links exist with default routes and
+// namespace where ISP 1's and Webpass's links exist with default routes and
 // Monkeybrains' link does not.
 func TestReconcileSteersPastAMissingLink(t *testing.T) {
 	t.Parallel()
@@ -716,9 +716,9 @@ func TestReconcileRemovesOnlyTheUnreadyFamilyDefault(t *testing.T) {
 	assertFamilyDefault(familyV4, "192.0.2.1")
 	assertFamilyDefault(familyV6, "2001:db8:1::1")
 	translations := readyTranslations(module.cfg)
-	att := translations["att"]
-	att.V6.Ready = false
-	translations["att"] = att
+	isp1 := translations["isp1"]
+	isp1.V6.Ready = false
+	translations["isp1"] = isp1
 	store.SetTranslation(translations)
 	if err := module.Reconcile(ctx, module.Log); err != nil {
 		t.Fatal(err)
@@ -732,8 +732,8 @@ func TestReconcileRemovesOnlyTheUnreadyFamilyDefault(t *testing.T) {
 	if rules[installedRule{family: familyV6, priority: 100, tableID: 100}] {
 		t.Fatal("IPv6 routing rule survived readiness loss")
 	}
-	att.V6.Ready = true
-	translations["att"] = att
+	isp1.V6.Ready = true
+	translations["isp1"] = isp1
 	store.SetTranslation(translations)
 	if err := module.Reconcile(ctx, module.Log); err != nil {
 		t.Fatal(err)
@@ -812,7 +812,7 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 		t.Fatalf("Reconcile = %v, want conflicting default verification error", err)
 	}
 	routing := store.Snapshot().Routing
-	if routing["att"].V6Ready || !routing["att"].V4Ready || !routing["webpass"].V6Ready ||
+	if routing["isp1"].V6Ready || !routing["isp1"].V4Ready || !routing["webpass"].V6Ready ||
 		!routing["webpass"].Carrying {
 		t.Fatalf("failed IPv6 route did not select the healthy fallback: %+v", routing)
 	}
@@ -838,7 +838,7 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 	if err := module.Reconcile(ctx, module.Log); err != nil {
 		t.Fatal(err)
 	}
-	if !store.Snapshot().Routing["att"].V6Ready {
+	if !store.Snapshot().Routing["isp1"].V6Ready {
 		t.Fatal("IPv6 readiness did not recover after the conflict was removed")
 	}
 	assertFallbackInterfaces()

@@ -44,7 +44,7 @@ type DNSProbeResult struct {
 //
 // Example:
 //
-//	Input:  IPv4 query for example.com to 1.1.1.1:53 bound to enatt0
+//	Input:  IPv4 query for example.com to 1.1.1.1:53 bound to enwan0
 //	Output: DNSProbeResult containing resolved IPv4 addresses and source IP.
 func DNSProbe(ctx context.Context, spec DNSProbeSpec) (DNSProbeResult, error) {
 	observed, err := dnsProbe(ctx, spec)

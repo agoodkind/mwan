@@ -429,7 +429,7 @@ func TestCheckFirewallIsolatedKernel(t *testing.T) {
 		"inet filter input",
 		"ip nat postrouting",
 		"inet mangle prerouting",
-		"mwan_policy_att_v4",
+		"mwan_policy_isp1_v4",
 	} {
 		if !strings.Contains(string(output), expected) {
 			t.Errorf("readback omits %q: %s", expected, output)

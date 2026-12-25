@@ -250,7 +250,7 @@ func TestDecodeVXLANIdentity(t *testing.T) {
 				second := fmt.Sprintf(
 					`{"name":"vxlan-other","type":"iana-if-type:tunnel","goodkind-mwan-steering:connection-id":"vxlan-other",
 "goodkind-mwan-steering:owner":"mwan","goodkind-mwan-steering:link":{"tunnel":{
-"protocol":%q,%s"underlay":"enatt0","remote-address":"198.51.100.1","local-address":"192.0.2.130"}}}`,
+"protocol":%q,%s"underlay":"enwan0","remote-address":"198.51.100.1","local-address":"192.0.2.130"}}}`,
 					entry.protocol,
 					entry.settings,
 				)
@@ -288,7 +288,7 @@ func TestDecodeVXLANTransport(t *testing.T) {
 		internal,
 		internal+","+underlay+","+management,
 	)
-	document = replaceVXLANInput(t, document, `"underlay":"enatt0"`, `"underlay":"enunderlay0"`)
+	document = replaceVXLANInput(t, document, `"underlay":"enwan0"`, `"underlay":"enunderlay0"`)
 	document = replaceVXLANInput(t, document, vxlanPort, testPort)
 	document = replaceVXLANInput(
 		t,
@@ -297,7 +297,7 @@ func TestDecodeVXLANTransport(t *testing.T) {
 		`"goodkind-mwan-steering:dataplane":"ovs","goodkind-mwan-steering:ovs":{
 		"database-socket":"/run/openvswitch/db.sock","startup-timeout-millis":1000,
 		"status-poll-millis":50,"port-retry-max-millis":300000,
-		"bridge":"br-mwan","datapath-type":"system","port":[{"name":"enatt0","type":"system"}]},
+		"bridge":"br-mwan","datapath-type":"system","port":[{"name":"enwan0","type":"system"}]},
 		"interface": [`,
 	)
 	document = replaceVXLANInput(

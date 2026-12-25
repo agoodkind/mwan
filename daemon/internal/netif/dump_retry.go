@@ -83,7 +83,7 @@ func LinkList() ([]netlink.Link, error) {
 //
 // Example:
 //
-//	Input:  WAN link enatt0 and IPv6 family during address reconfiguration
+//	Input:  WAN link enwan0 and IPv6 family during address reconfiguration
 //	Output: complete slice of netlink.Addr entries or wrapped error
 func AddrList(link netlink.Link, family int) ([]netlink.Addr, error) {
 	var addrs []netlink.Addr

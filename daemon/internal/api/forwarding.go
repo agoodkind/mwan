@@ -46,7 +46,7 @@ type Dependencies struct {
 //
 // Example:
 //
-//	Input:  IPv4 StatusUp and IPv6 StatusDown reported on enatt0
+//	Input:  IPv4 StatusUp and IPv6 StatusDown reported on enwan0
 //	Output: BGP announces 0.0.0.0/0 and withdraws ::/0.
 func (s *Server) UpdateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus) {
 	s.forwardingMu.Lock()

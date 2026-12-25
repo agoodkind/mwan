@@ -16,8 +16,8 @@ import (
 //
 // Example:
 //
-//	Member "att" for family "ipv6" maps to the same ietf-nat instance ID
-//	regardless of where "att" appears in network.json.
+//	Member "isp1" for family "ipv6" maps to the same ietf-nat instance ID
+//	regardless of where "isp1" appears in network.json.
 func TranslationInstanceID(member string, family string) uint32 {
 	hasher := fnv.New32a()
 	_, _ = hasher.Write([]byte(member + "\x00" + family))

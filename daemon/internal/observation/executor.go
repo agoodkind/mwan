@@ -236,7 +236,7 @@ func validateHTTP(spec CheckSpec) error {
 //
 // Example:
 //
-//	An ICMP ping check on enatt0 targeting 192.0.2.10 returns
+//	An ICMP ping check on enwan0 targeting 192.0.2.10 returns
 //	AvailabilityComplete with OutcomeFail when the probe times out.
 func (executor *Executor) Run(ctx context.Context, spec CheckSpec) Result {
 	var result Result

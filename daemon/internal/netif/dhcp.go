@@ -3,7 +3,7 @@ package netif
 // DHCPClient implements the RFC 2131 DHCPv4 client state machine on one WAN
 // interface, including acquisition, INIT-REBOOT recovery, and lease renewal.
 //
-// For example, after acquiring 198.51.100.100/24 on enatt0 with a 1-hour
+// For example, after acquiring 198.51.100.100/24 on enwan0 with a 1-hour
 // lease, DHCPClient publishes a LeaseBound event and schedules renewal at T1.
 
 import (
@@ -65,7 +65,7 @@ const (
 //
 // Example:
 //
-//	Input:  LeaseBound after DHCPv4 ACK on enatt0
+//	Input:  LeaseBound after DHCPv4 ACK on enwan0
 //	Output: "BOUND".
 func (s LeaseState) String() string {
 	switch s {
@@ -145,8 +145,8 @@ var (
 //
 // Example:
 //
-//	Input:  saved lease for enatt0 index 4 MAC 02:00:00:00:00:01
-//	Output: true when kernel interface enatt0 matches index 4 and that MAC.
+//	Input:  saved lease for enwan0 index 4 MAC 02:00:00:00:00:01
+//	Output: true when kernel interface enwan0 matches index 4 and that MAC.
 func (l LeaseInfo) MatchesLink(iface string) (bool, error) {
 	return l.matchesLink(iface, net.InterfaceByName)
 }
@@ -159,7 +159,7 @@ func (l LeaseInfo) MatchesLink(iface string) (bool, error) {
 //
 // Example:
 //
-//	Input:  bound lease 198.51.100.10/24 via 198.51.100.1 on enatt0
+//	Input:  bound lease 198.51.100.10/24 via 198.51.100.1 on enwan0
 //	Output: "state=BOUND ip=198.51.100.10/24 gw=198.51.100.1 ...".
 func (l LeaseInfo) String() string {
 	if l.IP == nil {
@@ -225,7 +225,7 @@ var errDHCPInterfaceChanged = errors.New("DHCP interface changed during exchange
 //
 // Example:
 //
-//	Input:  DHCPConfig for enatt0 started during WAN controller boot
+//	Input:  DHCPConfig for enwan0 started during WAN controller boot
 //	Output: running DHCPClient publishing bound leases on Events.
 func StartDHCPClient(
 	ctx context.Context,
@@ -273,7 +273,7 @@ func StartDHCPClient(
 //
 // Example:
 //
-//	Input:  status check on enatt0 after DHCPv4 ACK
+//	Input:  status check on enwan0 after DHCPv4 ACK
 //	Output: cloned LeaseInfo with IP 198.51.100.10/24 and DNS servers.
 func (c *DHCPClient) LastLease() LeaseInfo {
 	c.mu.Lock()
@@ -294,7 +294,7 @@ func (c *DHCPClient) LastLease() LeaseInfo {
 //
 // Example:
 //
-//	Input:  enatt0 regains carrier after an ISP modem reboot
+//	Input:  enwan0 regains carrier after an ISP modem reboot
 //	Output: DHCPClient wakes immediately to verify or reacquire its lease.
 func (c *DHCPClient) LinkChanged() {
 	select {
@@ -310,7 +310,7 @@ func (c *DHCPClient) LinkChanged() {
 //
 // Example:
 //
-//	Input:  netlink monitor observes carrier loss on enatt0
+//	Input:  netlink monitor observes carrier loss on enwan0
 //	Output: linkDownSeen latched so next LinkChanged triggers verification.
 func (c *DHCPClient) LinkDown() {
 	c.mu.Lock()
@@ -326,7 +326,7 @@ func (c *DHCPClient) LinkDown() {
 //
 // Example:
 //
-//	Input:  operator reloads network configuration for enatt0
+//	Input:  operator reloads network configuration for enwan0
 //	Output: DHCPClient immediately initiates DHCPREQUEST verification.
 func (c *DHCPClient) VerifyLease() {
 	c.LinkDown()

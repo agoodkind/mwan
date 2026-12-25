@@ -62,7 +62,7 @@ func TestRASessionObserveRecoversAfterEADDRNOTAVAILBindFailure(t *testing.T) {
 
 	session := &raSession{
 		mu:      sync.Mutex{},
-		name:    "enatt0",
+		name:    "enwan0",
 		index:   7,
 		cancel:  nil,
 		done:    nil,

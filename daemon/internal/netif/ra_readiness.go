@@ -8,7 +8,7 @@ package netif
 //
 // Example:
 //
-//	Input:  enatt0 reports EADDRNOTAVAIL while fe80::1 is tentative
+//	Input:  enwan0 reports EADDRNOTAVAIL while fe80::1 is tentative
 //	Output: OpenRAClientWhenReady waits for EvAddrAdded without IFAFTentative
 //	        and opens RAClient cleanly once DAD finishes
 
@@ -166,7 +166,7 @@ func waitLinkLocalReady(
 //
 // Example:
 //
-//	Input:  interface enatt0 brought up while fe80::1 is still tentative
+//	Input:  interface enwan0 brought up while fe80::1 is still tentative
 //	Output: nil once Linux clears IFA_F_TENTATIVE and emits RTM_NEWADDR
 func WaitLinkLocalReady(ctx context.Context, log *slog.Logger, iface string) error {
 	return waitLinkLocalReady(ctx, log, iface, false)
@@ -237,7 +237,7 @@ func OpenWithLinkLocalRetry[T io.Closer](
 //
 // Example:
 //
-//	Input:  enatt0 starting up before fe80::/64 finishes DAD
+//	Input:  enwan0 starting up before fe80::/64 finishes DAD
 //	Output: connected RAClient once the link-local address becomes usable
 func OpenRAClientWhenReady(
 	ctx context.Context,

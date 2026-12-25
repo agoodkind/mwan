@@ -162,10 +162,10 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	waitDHCPv6IAReply(t, replies, "Request")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryShortAddress, true)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryDelegatedAddress, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpv6ExpiryShortAddress, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpv6ExpiryDelegatedAddress, true)
 	waitDHCPv6ExpiryRouting(t, daemon)
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func runOwnedDHCPv6IAShortAddressExpiry(t *testing.T) {
 	stopServer()
 	until := replied.Add(dhcpv6ExpiryValidAfter + dhcpv6ExpirySettleAfter)
 	assertDHCPv6ExpiryRoutingHeld(t, daemon, until, link.Attrs().Index, updates)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6ExpiryDelegatedAddress, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpv6ExpiryDelegatedAddress, true)
 }
 
 func waitDHCPv6ExpiryRouting(t *testing.T, daemon *testenv.RuntimeDaemon) {
@@ -246,7 +246,7 @@ func assertDHCPv6ExpiryRoutingHeld(
 				testenv.RuntimeLogTail(t, daemon, 60),
 			)
 		}
-		_, shortAddressPresent := runtimeIPv6AddressFlags(t, "enatt0", dhcpv6ExpiryShortAddress)
+		_, shortAddressPresent := runtimeIPv6AddressFlags(t, "enwan0", dhcpv6ExpiryShortAddress)
 		shortAddressGone = !shortAddressPresent
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		select {
@@ -278,7 +278,7 @@ func observeDHCPv6ExpiryAddress(
 	address := update.LinkAddress.String()
 	if address == dhcpv6ExpiryDelegatedAddress && !update.NewAddr {
 		t.Fatalf(
-			"delegated address %s was deleted from enatt0 during IA_NA expiry: %s",
+			"delegated address %s was deleted from enwan0 during IA_NA expiry: %s",
 			address, testenv.RuntimeLogTail(t, daemon, 60),
 		)
 	}
@@ -446,14 +446,14 @@ func runOwnedDHCPv6IATentativeAddress(t *testing.T) {
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	addDHCPv6TentativeLinkLocal(t, daemon)
 	waitNPTEdgeBeforeLeasedAddressReady(t, daemon)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6TentativeEdge, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpv6TentativeEdge, true)
 }
 
 func addDHCPv6TentativeLinkLocal(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
 	deadline := time.Now().Add(dhcpv6TentativeWait)
 	for time.Now().Before(deadline) {
-		link, err := netlink.LinkByName("enatt0")
+		link, err := netlink.LinkByName("enwan0")
 		if err == nil {
 			address, err := netlink.ParseAddr(dhcpv6TentativeLinkLocal)
 			if err != nil {
@@ -461,22 +461,22 @@ func addDHCPv6TentativeLinkLocal(t *testing.T, daemon *testenv.RuntimeDaemon) {
 			}
 			address.Flags = unix.IFA_F_NODAD
 			if err := netlink.AddrAdd(link, address); err != nil {
-				t.Fatalf("add link-local address to enatt0: %v", err)
+				t.Fatalf("add link-local address to enwan0: %v", err)
 			}
 			return
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("daemon did not create enatt0: %s", testenv.RuntimeLogTail(t, daemon, 60))
+	t.Fatalf("daemon did not create enwan0: %s", testenv.RuntimeLogTail(t, daemon, 60))
 }
 
 func waitNPTEdgeBeforeLeasedAddressReady(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
 	deadline := time.Now().Add(dhcpv6TentativeWait)
 	for time.Now().Before(deadline) {
-		leasedFlags, leased := runtimeIPv6AddressFlags(t, "enatt0", dhcpv6TentativeLeasedAddress)
-		_, edged := runtimeIPv6AddressFlags(t, "enatt0", dhcpv6TentativeEdge)
+		leasedFlags, leased := runtimeIPv6AddressFlags(t, "enwan0", dhcpv6TentativeLeasedAddress)
+		_, edged := runtimeIPv6AddressFlags(t, "enwan0", dhcpv6TentativeEdge)
 		leasedReady := leased && leasedFlags&unix.IFA_F_TENTATIVE == 0
 		if leasedReady {
 			t.Fatalf(

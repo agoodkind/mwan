@@ -190,7 +190,7 @@ func (s *Server) GetHealth(
 //
 // Example:
 //
-//	mwan-cli ping 1.1.1.1 on enatt0 returns
+//	mwan-cli ping 1.1.1.1 on enwan0 returns
 //	success true and the received echo count.
 func (s *Server) Ping(
 	ctx context.Context,
@@ -543,7 +543,7 @@ func (s *Server) WithdrawRoutes(
 //
 // Example:
 //
-//	When IPv6 carrier drops on enatt0, the reply
+//	When IPv6 carrier drops on enwan0, the reply
 //	reports IPv4 up and IPv6 down.
 func (s *Server) GetForwardingStatus(
 	ctx context.Context,

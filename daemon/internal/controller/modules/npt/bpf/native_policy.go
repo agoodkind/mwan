@@ -26,7 +26,7 @@ var (
 // classifier type and map ID match, or logs a warning and returns an error
 // otherwise.
 //
-// For example, before attaching npt_egress to enatt0:
+// For example, before attaching npt_egress to enwan0:
 //
 //   - Matching SchedCLS program and policies map ID: returns the program ID.
 //   - Mismatched map reference: logs a warning and refuses tc attachment.

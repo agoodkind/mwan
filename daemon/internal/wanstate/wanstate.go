@@ -384,7 +384,7 @@ func (s *Store) SetObservationListener(listener func()) {
 // Example:
 //
 //	Input:  addresses subscribes during Init and filters for ipv4 unhealthy
-//	Output: ipv4 unhealthy transition on enatt0 triggers DHCPv4 verification
+//	Output: ipv4 unhealthy transition on enwan0 triggers DHCPv4 verification
 func (s *Store) AddHealthTransitionListener(listener func(HealthTransition)) {
 	if listener == nil {
 		return
@@ -413,8 +413,8 @@ func (s *Store) AddHealthTransitionListener(listener func(HealthTransition)) {
 //
 // Example:
 //
-//	Input:  IPv4 probes fail past threshold on enatt0
-//	Output: registered listeners receive HealthTransition for enatt0 ipv4
+//	Input:  IPv4 probes fail past threshold on enwan0
+//	Output: registered listeners receive HealthTransition for enwan0 ipv4
 func (s *Store) PublishHealthTransition(transition HealthTransition) {
 	s.mu.RLock()
 	listeners := slices.Clone(s.healthTransitionListeners)

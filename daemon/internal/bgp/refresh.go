@@ -58,7 +58,7 @@ func (s *Session) failInstallLocked(
 //
 // Example:
 //
-//	Input:  link enatt0 regains neighbor reachability after a link flap
+//	Input:  link enwan0 regains neighbor reachability after a link flap
 //	Output: unresolved prefixes retried and kernel FIB gateways refreshed.
 func (s *Session) RefreshRoutes(ctx context.Context) {
 	s.mu.Lock()

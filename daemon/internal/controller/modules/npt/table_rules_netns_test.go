@@ -482,12 +482,12 @@ func TestNPTReconfigureToMasqueradeReleasesMappedAddress(t *testing.T) {
 }
 
 const (
-	renderedGuardLine     = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
-	renderedSNATLine      = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
-	renderedOutboundLine  = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
-	renderedDNATLine      = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
-	renderedExtraLine     = `iif "enatt0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:200::1`
-	renderedOutboundGuard = `oif "enatt0.3242" ip6 saddr 3d06:bad:b01:200::1 ct status dnat return`
+	renderedGuardLine     = `oif "enwan0.3242" ip6 saddr 3d06:bad:b01:201::1 ct status dnat return`
+	renderedSNATLine      = `oif "enwan0.3242" ip6 saddr 3d06:bad:b01:201::1 snat to 2600:1700:2f71:c80::1`
+	renderedOutboundLine  = `oif "enwan0.3242" ip6 saddr 3d06:bad:b01:200::1 snat to 2600:1700:2f71:c80::1`
+	renderedDNATLine      = `iif "enwan0.3242" ip6 daddr 2600:1700:2f71:c80::1 dnat to 3d06:bad:b01:201::1`
+	renderedExtraLine     = `iif "enwan0.3242" ip6 daddr 2600:1700:2f71:c85::abcd dnat to 3d06:bad:b01:200::1`
+	renderedOutboundGuard = `oif "enwan0.3242" ip6 saddr 3d06:bad:b01:200::1 ct status dnat return`
 )
 
 func desiredForTest() desiredRules {
@@ -602,7 +602,7 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 				Prerouting: []natRule{
 					{
 						Chain: chainPrerouting,
-						Iface: "enatt0",
+						Iface: "enwan0",
 						Match: netip.MustParsePrefix("2001:db8:a::/60"),
 						Op:    opDNATPrefix,
 						ToPfx: netip.MustParsePrefix("3d06:bad:b01::/60"),
@@ -611,7 +611,7 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 				Postrouting: []natRule{
 					{
 						Chain: chainPostrouting,
-						Iface: "enatt0",
+						Iface: "enwan0",
 						Match: netip.MustParsePrefix("3d06:bad:b01::/60"),
 						Op:    opSNATPrefix,
 						ToPfx: netip.MustParsePrefix("2001:db8:a::/60"),
@@ -624,8 +624,8 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 			assertRendered(
 				t,
 				renderFromKernel(t),
-				[]string{`iif "enatt0" ip6 daddr 2001:db8:a::/60 dnat prefix to 3d06:bad:b01::/60`},
-				[]string{`oif "enatt0" ip6 saddr 3d06:bad:b01::/60 snat prefix to 2001:db8:a::/60`},
+				[]string{`iif "enwan0" ip6 daddr 2001:db8:a::/60 dnat prefix to 3d06:bad:b01::/60`},
+				[]string{`oif "enwan0" ip6 saddr 3d06:bad:b01::/60 snat prefix to 2001:db8:a::/60`},
 			)
 		},
 	)
@@ -670,18 +670,18 @@ func TestNPTRulesRenderFromKernel(t *testing.T) {
 		"rules written by nft with interface indexes",
 		func(t *testing.T) {
 			inIPv4Namespace(t)
-			addDummyLink(t, "enatt0")
+			addDummyLink(t, "enwan0")
 			loadIPv4Rules(
 				t,
 				`table ip6 mwan_npt {
 chain prerouting { type nat hook prerouting priority dstnat; policy accept;
-iif "enatt0" ip6 daddr 3d06:bad:b01:2300::1 dnat to 3d06:bad:b01:201::2
-iif "enatt0" ip6 daddr 3d06:bad:b01:2300::/60 dnat prefix to 3d06:bad:b01:210::/60
+iif "enwan0" ip6 daddr 3d06:bad:b01:2300::1 dnat to 3d06:bad:b01:201::2
+iif "enwan0" ip6 daddr 3d06:bad:b01:2300::/60 dnat prefix to 3d06:bad:b01:210::/60
 }
 chain postrouting { type nat hook postrouting priority srcnat; policy accept;
-oif "enatt0" ip6 saddr 3d06:bad:b01:201::2 ct status dnat return
-oif "enatt0" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1
-oif "enatt0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/60
+oif "enwan0" ip6 saddr 3d06:bad:b01:201::2 ct status dnat return
+oif "enwan0" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1
+oif "enwan0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/60
 }
 }`,
 			)
@@ -689,13 +689,13 @@ oif "enatt0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/
 				t,
 				renderFromKernel(t),
 				[]string{
-					`iif "enatt0" ip6 daddr 3d06:bad:b01:2300::1 dnat to 3d06:bad:b01:201::2`,
-					`iif "enatt0" ip6 daddr 3d06:bad:b01:2300::/60 dnat prefix to 3d06:bad:b01:210::/60`,
+					`iif "enwan0" ip6 daddr 3d06:bad:b01:2300::1 dnat to 3d06:bad:b01:201::2`,
+					`iif "enwan0" ip6 daddr 3d06:bad:b01:2300::/60 dnat prefix to 3d06:bad:b01:210::/60`,
 				},
 				[]string{
-					`oif "enatt0" ip6 saddr 3d06:bad:b01:201::2 ct status dnat return`,
-					`oif "enatt0" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1`,
-					`oif "enatt0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/60`,
+					`oif "enwan0" ip6 saddr 3d06:bad:b01:201::2 ct status dnat return`,
+					`oif "enwan0" ip6 saddr 3d06:bad:b01:201::2 snat to 3d06:bad:b01:2300::1`,
+					`oif "enwan0" ip6 saddr 3d06:bad:b01:210::/60 snat prefix to 3d06:bad:b01:2300::/60`,
 				},
 			)
 		},
@@ -760,7 +760,7 @@ chain postrouting { type nat hook postrouting priority srcnat; policy accept; }
 				`table ip6 mwan_npt {
 chain prerouting { type nat hook prerouting priority dstnat; policy accept; }
 chain postrouting { type nat hook postrouting priority srcnat; policy accept;
-oifname "enatt0" ip6 saddr 3d06:bad:b01:fe::2 snat to 2600:1700:2f71:c80::1 random
+oifname "enwan0" ip6 saddr 3d06:bad:b01:fe::2 snat to 2600:1700:2f71:c80::1 random
 }
 }`,
 			)

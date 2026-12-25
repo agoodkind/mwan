@@ -283,7 +283,7 @@ func (payload dhcpv6RecoveryPayload) lease() DHCPv6PDLease {
 //
 // Example:
 //
-//	Input:  bound DHCPv4 lease 198.51.100.10/24 for wan-att on enatt0
+//	Input:  bound DHCPv4 lease 198.51.100.10/24 for wan-isp1 on enwan0
 //	Output: checksummed recovery JSON written atomically under leases dir.
 func (store *LeaseRecoveryStore) SaveDHCPv4(
 	connectionID string,
@@ -367,7 +367,7 @@ func (store *LeaseRecoveryStore) SaveDHCPv4(
 //
 // Example:
 //
-//	Input:  wan-att on enatt0 after a 20s daemon restart with 1h remaining
+//	Input:  wan-isp1 on enwan0 after a 20s daemon restart with 1h remaining
 //	Output: rebased LeaseInfo with deadlines shifted forward by 20s.
 func (store *LeaseRecoveryStore) LoadDHCPv4(
 	connectionID string,
@@ -457,7 +457,7 @@ func (store *LeaseRecoveryStore) LoadDHCPv4(
 //
 // Example:
 //
-//	Input:  delegated /56 prefix 2001:db8:100::/56 for wan-att on enatt0
+//	Input:  delegated /56 prefix 2001:db8:100::/56 for wan-isp1 on enwan0
 //	Output: checksummed DHCPv6 recovery JSON persisted to disk.
 func (store *LeaseRecoveryStore) SaveDHCPv6(connectionID string, lease DHCPv6PDLease) error {
 	path, err := store.leaseStore(connectionID, LeaseProtocolDHCPv6)
@@ -522,7 +522,7 @@ func (store *LeaseRecoveryStore) SaveDHCPv6(connectionID string, lease DHCPv6PDL
 //
 // Example:
 //
-//	Input:  wan-att on enatt0 after 15s restart with 30m valid lifetime left
+//	Input:  wan-isp1 on enwan0 after 15s restart with 30m valid lifetime left
 //	Output: rebased DHCPv6PDLease with remaining lifetimes shifted by 15s.
 func (store *LeaseRecoveryStore) LoadDHCPv6(
 	connectionID string,
@@ -594,7 +594,7 @@ func (store *LeaseRecoveryStore) LoadDHCPv6(
 //
 // Example:
 //
-//	Input:  connection wan-att protocol dhcpv4 after lease expiry
+//	Input:  connection wan-isp1 protocol dhcpv4 after lease expiry
 //	Output: persisted recovery file removed from disk.
 func (store *LeaseRecoveryStore) Delete(connectionID string, protocol LeaseProtocol) error {
 	path, err := store.leaseStore(connectionID, protocol)
@@ -613,7 +613,7 @@ func (store *LeaseRecoveryStore) Delete(connectionID string, protocol LeaseProto
 //
 // Example:
 //
-//	Input:  connection wan-att protocol dhcpv6 during startup check
+//	Input:  connection wan-isp1 protocol dhcpv6 during startup check
 //	Output: true when a valid checksummed recovery record exists on disk.
 func (store *LeaseRecoveryStore) Has(connectionID string, protocol LeaseProtocol) (bool, error) {
 	path, err := store.leaseStore(connectionID, protocol)
@@ -641,8 +641,8 @@ func (store *LeaseRecoveryStore) Has(connectionID string, protocol LeaseProtocol
 //
 // Example:
 //
-//	Input:  active connection set {wan-att} after wan-backup is removed
-//	Output: wan-backup recovery files deleted while wan-att records remain.
+//	Input:  active connection set {wan-isp1} after wan-backup is removed
+//	Output: wan-backup recovery files deleted while wan-isp1 records remain.
 func (store *LeaseRecoveryStore) PruneUnconfigured(active map[string]bool) error {
 	if store == nil || store.directory == "" {
 		return errRecoveryStoreRequired

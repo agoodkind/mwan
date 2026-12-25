@@ -16,7 +16,7 @@ import (
 // logs a warning if writing fails. Callers outside WAN reconciliation inherit
 // the same cancellation fence.
 //
-// For example, when 6in4 tunnel he0 uses underlay enatt0 via 192.0.2.1:
+// For example, when 6in4 tunnel he0 uses underlay enwan0 via 192.0.2.1:
 //
 //   - Writes host route 198.51.100.2/32 via 192.0.2.1 into the underlay table.
 //   - Records the route in the journal so removal cleans up only owned routes.

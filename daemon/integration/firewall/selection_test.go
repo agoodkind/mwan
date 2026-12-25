@@ -111,7 +111,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 	backup := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"backup",
 		[]string{"10.50.2.1/24", "fd50:2::1/64"},
 		[]string{"10.50.2.2/24", "fd50:2::2/64", "10.50.9.2/32", "fd50:9::2/128"},
@@ -135,7 +135,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 	testenv.AddRuntimeDefault(t, "downstream", "2001:db8:b01:fe::3")
 	testenv.WaitAutoconfigurationLinkLocal(t, "downstream")
 	testenv.SetRuntimeNamespace(t, gateway)
-	for _, name := range []string{"enmwanbr0", "enwebpass0", "enatt0"} {
+	for _, name := range []string{"enmwanbr0", "enwebpass0", "enwan0"} {
 		testenv.WaitAutoconfigurationLinkLocal(t, name)
 	}
 	defer func() {
@@ -168,7 +168,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 		}
 	}()
 	var mainDefaults []netlink.Route
-	for index, name := range []string{"enwebpass0", "enatt0"} {
+	for index, name := range []string{"enwebpass0", "enwan0"} {
 		link, err := netlink.LinkByName(name)
 		if err != nil {
 			t.Fatal(err)
@@ -304,7 +304,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 			defer testenv.KillOwnedRuntimeDaemon(t, excluded)
 			waitSelectionRuntimeMark(t, excluded, 1)
 			waitSelectionRuntimeState(t, excluded, read, "enwebpass0", false, false)
-			waitSelectionRuntimeState(t, excluded, read, "enatt0", true, true)
+			waitSelectionRuntimeState(t, excluded, read, "enwan0", true, true)
 			assertSelectionRuntimeFallback(t, "10.50.9.2", "192.0.2.2")
 			assertSelectionRuntimeFallback(t, "fd50:9::2", "2001:db8:b01:fe::2")
 			testenv.AssertStaticRuntimePacket(
@@ -322,7 +322,7 @@ func runSelectionExclusionDaemonRuntime(t *testing.T) {
 				"[fd50:9::2]:50104",
 			)
 			testenv.SetRuntimeNamespace(t, gateway)
-			link, err := netlink.LinkByName("enatt0")
+			link, err := netlink.LinkByName("enwan0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -444,7 +444,7 @@ func writeSelectionRuntimeNetwork(t *testing.T, directory string, enabled bool) 
 				`{"name":"monkeybrains","table-id":300,"fw-mark":3,"fw-mark-prio":300,"from-prio":57,"health":{"enabled":false}}`,
 			)
 		}
-		if name == `"enwebpass0"` || name == `"enatt0"` || name == `"enmbrains0"` {
+		if name == `"enwebpass0"` || name == `"enwan0"` || name == `"enmbrains0"` {
 			entry["goodkind-mwan-steering:owner"] = json.RawMessage(`"external"`)
 			delete(entry, "goodkind-mwan-steering:link-files")
 			delete(entry, "goodkind-mwan-steering:link")
@@ -647,7 +647,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 	selectablePeer := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"selectable",
 		[]string{"10.50.2.1/24", "fd50:2::1/64"},
 		[]string{"10.50.2.2/24", "fd50:2::2/64"},
@@ -655,7 +655,7 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 	)
 	defer selectablePeer.Namespace.Close()
 	testenv.SetRuntimeNamespace(t, gateway)
-	for _, name := range []string{"enmwanbr0", "enwebpass0", "enatt0"} {
+	for _, name := range []string{"enmwanbr0", "enwebpass0", "enwan0"} {
 		testenv.WaitAutoconfigurationLinkLocal(t, name)
 	}
 	for _, path := range []string{
@@ -701,15 +701,15 @@ func runSelectionExcludedReadinessDaemonRuntime(t *testing.T) {
 				t,
 				daemon,
 				read,
-				map[string]string{"enwebpass0": "ready", "enatt0": "not-ready"},
+				map[string]string{"enwebpass0": "ready", "enwan0": "not-ready"},
 			)
 			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwarding.State{})
-			addSelectionReadinessDefaults(t, "enatt0", "10.50.2.2", "fd50:2::2", 101)
+			addSelectionReadinessDefaults(t, "enwan0", "10.50.2.2", "fd50:2::2", 101)
 			waitSelectionReadinessRouting(
 				t,
 				daemon,
 				read,
-				map[string]string{"enwebpass0": "ready", "enatt0": "ready"},
+				map[string]string{"enwebpass0": "ready", "enwan0": "ready"},
 			)
 			testenv.WaitOwnedRoleForwarding(
 				t,

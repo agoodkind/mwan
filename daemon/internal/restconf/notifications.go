@@ -67,7 +67,7 @@ func NewSurfaceNotifier(log *slog.Logger, gateway wanconfig.Gateway) *SurfaceNot
 //
 // Example:
 //
-//	When uplink enatt0 transitions from healthy to unhealthy, HealthTransition
+//	When uplink enwan0 transitions from healthy to unhealthy, HealthTransition
 //	enqueues a /goodkind-mwan-steering:health-transition notification.
 func (n *SurfaceNotifier) HealthTransition(
 	member string,

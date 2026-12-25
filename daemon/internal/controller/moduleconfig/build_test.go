@@ -23,8 +23,8 @@ import (
 func sharedWANForTest() config.DaemonSection {
 	return config.DaemonSection{
 		WAN: map[string]config.DaemonWANEntry{
-			"att": {
-				Iface:         "att0",
+			"isp1": {
+				Iface:         "isp0",
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -77,7 +77,7 @@ func TestBuildWANRefs(t *testing.T) {
 	want := WANInputs{
 		WANs: []sharedWAN{
 			{
-				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -141,7 +141,7 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 		HealthStateFile:    "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{
 			{
-				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -221,7 +221,7 @@ func TestBuildHealthConfig(t *testing.T) {
 			StateFile:          "/run/health",
 			ProbeTimeoutMillis: 3000,
 			WAN: map[string]config.DaemonHealthWANSection{
-				"att": {
+				"isp1": {
 					Enabled:              true,
 					PingCount:            new(4),
 					SuccessThreshold:     new(2),
@@ -263,7 +263,7 @@ func TestBuildHealthConfig(t *testing.T) {
 		RecoveryThreshold: 0,
 		WANs: []health.WAN{
 			{
-				WANRef: controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef: controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
 				Tier:   0,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("192.0.2.1"),
@@ -335,7 +335,7 @@ func TestBuildHealthConfigSkipsDisabledAndAbsentWANs(t *testing.T) {
 		{
 			name: "disabled WAN",
 			wan: map[string]config.DaemonHealthWANSection{
-				"att":     {Enabled: false, CheckIntervalSeconds: new(10)},
+				"isp1":    {Enabled: false, CheckIntervalSeconds: new(10)},
 				"webpass": enabledHealthWANSection(30),
 			},
 			wantName: "webpass",
@@ -343,9 +343,9 @@ func TestBuildHealthConfigSkipsDisabledAndAbsentWANs(t *testing.T) {
 		{
 			name: "absent WAN",
 			wan: map[string]config.DaemonHealthWANSection{
-				"att": enabledHealthWANSection(10),
+				"isp1": enabledHealthWANSection(10),
 			},
-			wantName: "att",
+			wantName: "isp1",
 		},
 	}
 	for _, test := range tests {
@@ -432,7 +432,7 @@ func TestBuildHealthConfigRejectsUnderspecifiedEnabledWAN(t *testing.T) {
 					WANRefs(sharedWANForTest()),
 					&config.DaemonHealthSection{
 						WAN: map[string]config.DaemonHealthWANSection{
-							"att": test.mutate(base),
+							"isp1": test.mutate(base),
 						},
 					},
 				)
@@ -541,7 +541,7 @@ func TestHealthProviderConfigRequiredInterfaces(t *testing.T) {
 				_, err := HealthProviderConfig(
 					WANRefs(sharedWANForTest()),
 					&config.DaemonHealthSection{
-						WAN: map[string]config.DaemonHealthWANSection{"att": section},
+						WAN: map[string]config.DaemonHealthWANSection{"isp1": section},
 					},
 				)
 				if err == nil {
@@ -569,7 +569,7 @@ func TestBuildHealthConfigAcceptsSingleFamilyProvider(t *testing.T) {
 	cfg, err := HealthConfig(
 		WANRefs(sharedWANForTest()),
 		&config.DaemonHealthSection{
-			WAN: map[string]config.DaemonHealthWANSection{"att": section},
+			WAN: map[string]config.DaemonHealthWANSection{"isp1": section},
 		},
 	)
 	if err != nil {
@@ -602,7 +602,7 @@ func TestBuildHealthConfigKeepsAnOmittedTargetFamilyNil(t *testing.T) {
 	cfg, err := HealthConfig(
 		WANRefs(sharedWANForTest()),
 		&config.DaemonHealthSection{
-			WAN: map[string]config.DaemonHealthWANSection{"att": section},
+			WAN: map[string]config.DaemonHealthWANSection{"isp1": section},
 		},
 	)
 	if err != nil {
@@ -699,11 +699,11 @@ func TestBuildSteeringConfig(t *testing.T) {
 		HealthStateFile:    "/var/run/mwan-health.state",
 		Members: []steering.Member{
 			{
-				WANRef:        controller.WANRef{ID: "att", Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
 				Mark:          1,
 				Tier:          0,
 				Weight:        1,
-				TranslationV6: daemonCfg.WAN["att"].TranslationV6,
+				TranslationV6: daemonCfg.WAN["isp1"].TranslationV6,
 			},
 			{
 				WANRef:        controller.WANRef{ID: "webpass", Name: "webpass", Iface: "webpass0"},
@@ -756,7 +756,7 @@ func TestNetworkConfigOwnsTheNetworkTree(t *testing.T) {
 role = "wan"
 internal_prefix = "3d06:bad:b01:999::/60"
 
-[daemon.wan.att]
+[daemon.wan.isp1]
 iface = "stale0"
 table_id = 999
 
@@ -770,7 +770,7 @@ state_file = "/run/mwan-health.state"
 persist_state_file = "/var/lib/mwan/health-state"
 timeout = "2s"
 
-[daemon.modules.health.wan.att]
+[daemon.modules.health.wan.isp1]
 enabled = true
 ping_count = 99
 `
@@ -815,8 +815,8 @@ ping_count = 99
 		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
 		WAN: map[string]config.DaemonWANEntry{
-			"att": {
-				Iface:         "enatt0",
+			"isp1": {
+				Iface:         "enwan0",
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -835,7 +835,7 @@ ping_count = 99
 			},
 		},
 		Health: map[string]config.DaemonHealthWANSection{
-			"att": {
+			"isp1": {
 				Enabled:              true,
 				PingCount:            new(3),
 				SuccessThreshold:     new(2),
@@ -888,11 +888,11 @@ ping_count = 99
 		byName[w.Name] = w
 	}
 
-	if byName["att"].Iface != "enatt0" || byName["webpass"].Iface != "enwebpass0" {
+	if byName["isp1"].Iface != "enwan0" || byName["webpass"].Iface != "enwebpass0" {
 		t.Fatalf("wan.routes ifaces did not resolve from the network file: %#v", byName)
 	}
 
-	if byName["att"].TableID != 100 || byName["webpass"].V4Source != "10.241.204.2" {
+	if byName["isp1"].TableID != 100 || byName["webpass"].V4Source != "10.241.204.2" {
 		t.Fatalf("wan.routes routing fields did not resolve from the network file: %#v", byName)
 	}
 
@@ -940,8 +940,8 @@ state_file = "/run/mwan-health.state"
 		InternalNetworksV4: []string{"192.0.2.0/29"},
 		ProbeTimeoutMillis: 2000,
 		WAN: map[string]config.DaemonWANEntry{
-			"att": {
-				Iface:         "enatt0",
+			"isp1": {
+				Iface:         "enwan0",
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -951,7 +951,7 @@ state_file = "/run/mwan-health.state"
 			},
 		},
 		Health: map[string]config.DaemonHealthWANSection{
-			"att": {
+			"isp1": {
 				Enabled:              true,
 				PingCount:            new(3),
 				SuccessThreshold:     new(2),
@@ -976,7 +976,7 @@ state_file = "/run/mwan-health.state"
 		t.Fatalf("npt config missing or wrong type: %T", set["npt"])
 	}
 
-	if len(nptConfig.WANs) != 1 || nptConfig.WANs[0].Iface != "enatt0" {
+	if len(nptConfig.WANs) != 1 || nptConfig.WANs[0].Iface != "enwan0" {
 		t.Fatalf("npt WAN list did not resolve: %#v", nptConfig.WANs)
 	}
 

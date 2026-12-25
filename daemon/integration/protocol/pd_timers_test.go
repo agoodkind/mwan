@@ -312,7 +312,7 @@ func runOwnedDHCPv6PDTimerRuntime(t *testing.T, mode dhcpv6TimerMode) {
 		"dhcpv6pd-timers",
 	)
 	defer testenv.StopRuntimeDaemon(t, daemon)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpv6TimerAddress, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpv6TimerAddress, true)
 	testenv.SetRuntimeNamespace(t, topology.provider)
 	// Enable forwarding on the provider. Linux drops RA defaults when the neighbor stops
 	// advertising the Router flag.
@@ -536,7 +536,7 @@ func dhcpv6TimerTableDefault() bool {
 }
 
 func dhcpv6TimerAddressReady() bool {
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		return false
 	}

@@ -102,7 +102,7 @@ const validDocument = `{
         }
       },
       {
-        "name": "enatt0",
+        "name": "enwan0",
         "type": "iana-if-type:other",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }
@@ -112,7 +112,7 @@ const validDocument = `{
         },
         "goodkind-mwan-steering:steering": { "tier": 1, "weight": 1 },
         "goodkind-mwan-steering:wan": {
-          "name": "att",
+          "name": "isp1",
           "table-id": 100,
           "fw-mark": 1,
           "fw-mark-prio": 100,
@@ -206,8 +206,8 @@ func requireOneRejection(
 		}
 	}
 
-	other := "att"
-	if provider == "att" {
+	other := "isp1"
+	if provider == "isp1" {
 		other = "webpass"
 	}
 
@@ -262,12 +262,12 @@ func TestLoadValidFile(t *testing.T) {
 		t.Fatalf("webpass v4 source = %q, want 203.0.113.2", got)
 	}
 
-	if got := loaded.WAN["att"].V4Source; got != "" {
-		t.Fatalf("att v4 source = %q, want empty", got)
+	if got := loaded.WAN["isp1"].V4Source; got != "" {
+		t.Fatalf("isp1 v4 source = %q, want empty", got)
 	}
 
-	if _, probed := loaded.Health["att"]; probed {
-		t.Fatal("Load added a probe for att even though the document omits its health container")
+	if _, probed := loaded.Health["isp1"]; probed {
+		t.Fatal("Load added a probe for isp1 even though the document omits its health container")
 	}
 
 	if got := loaded.Health["webpass"].CheckIntervalSeconds; got == nil || *got != 10 {
@@ -360,11 +360,11 @@ func TestLoadUsesConnectionIdentityForSharedProviderLabel(t *testing.T) {
 	)
 	body = strings.Replace(
 		body,
-		`"name": "enatt0",`,
-		`"name": "enatt0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
+		`"name": "enwan0",`,
+		`"name": "enwan0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
 		1,
 	)
-	body = strings.Replace(body, `"name": "att",`, `"name": "webpass",`, 1)
+	body = strings.Replace(body, `"name": "isp1",`, `"name": "webpass",`, 1)
 	body = strings.Replace(
 		body,
 		`"name": "enmwanbr0",`,
@@ -377,7 +377,7 @@ func TestLoadUsesConnectionIdentityForSharedProviderLabel(t *testing.T) {
 	}
 
 	if len(loaded.WAN) != 2 || loaded.WAN["sonic-a"].Iface != "enwebpass0" ||
-		loaded.WAN["sonic-b"].Iface != "enatt0" {
+		loaded.WAN["sonic-b"].Iface != "enwan0" {
 		t.Fatalf("connection-keyed providers = %+v", loaded.WAN)
 	}
 
@@ -399,8 +399,8 @@ func TestLoadRejectsDuplicateNormalizedConnectionIdentity(t *testing.T) {
 	t.Parallel()
 	body := strings.Replace(
 		validDocument,
-		`"name": "enatt0",`,
-		`"name": "enatt0", "goodkind-mwan-steering:connection-id": "webpass",`,
+		`"name": "enwan0",`,
+		`"name": "enwan0", "goodkind-mwan-steering:connection-id": "webpass",`,
 		1,
 	)
 	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
@@ -478,7 +478,7 @@ func TestLoadRejectsMissingRequiredLeaf(t *testing.T) {
 		t.Fatalf("Load failed the whole document over one provider's table id: %v", err)
 	}
 
-	requireOneRejection(t, loaded, "enatt0", "att", "wan att: table-id is required")
+	requireOneRejection(t, loaded, "enwan0", "isp1", "wan isp1: table-id is required")
 }
 
 func TestLoadFailsWhenEveryProviderIsRejected(t *testing.T) {
@@ -517,9 +517,9 @@ func TestLoadAcceptsAnIPv4OnlyProvider(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	att := loaded.WAN["att"]
-	if att.TranslationV6 != nil || att.TranslationV4 == nil {
-		t.Fatalf("IPv4-only policy = %+v", att)
+	isp1 := loaded.WAN["isp1"]
+	if isp1.TranslationV6 != nil || isp1.TranslationV4 == nil {
+		t.Fatalf("IPv4-only policy = %+v", isp1)
 	}
 
 	if got := loaded.WAN["webpass"].TranslationV6.NPT.ExpectedPrefix; got != netip.MustParsePrefix(
@@ -544,13 +544,13 @@ func TestLoadAcceptsADisabledProbeWithNoSettings(t *testing.T) {
 		t.Fatalf("Load rejected a disabled probe without settings: %v", err)
 	}
 
-	probe, present := loaded.Health["att"]
+	probe, present := loaded.Health["isp1"]
 	if !present {
-		t.Fatal("Load omitted the disabled probe for att")
+		t.Fatal("Load omitted the disabled probe for isp1")
 	}
 
 	if probe.Enabled {
-		t.Fatal("Load enabled the disabled probe for att")
+		t.Fatal("Load enabled the disabled probe for isp1")
 	}
 
 	if probe.PingCount != nil || len(probe.TargetsV6) != 0 {
@@ -575,7 +575,7 @@ func TestLoadKeepsEverySettingOfADisabledProbe(t *testing.T) {
             "check-interval": 0,
             "targets-v4": ["192.0.2.20"],
             "targets-v6": ["2001:db8:53::20"],
-            "http-urls": ["https://example.test/att"]
+            "http-urls": ["https://example.test/isp1"]
           }`,
 		1,
 	)
@@ -584,9 +584,9 @@ func TestLoadKeepsEverySettingOfADisabledProbe(t *testing.T) {
 		t.Fatalf("Load rejected the settings for a disabled probe: %v", err)
 	}
 
-	probe, present := loaded.Health["att"]
+	probe, present := loaded.Health["isp1"]
 	if !present || probe.Enabled {
-		t.Fatalf("att probe = %+v, present = %v, want a disabled probe", probe, present)
+		t.Fatalf("isp1 probe = %+v, present = %v, want a disabled probe", probe, present)
 	}
 
 	counts := map[string]*int{
@@ -614,7 +614,7 @@ func TestLoadKeepsEverySettingOfADisabledProbe(t *testing.T) {
 
 	if !reflect.DeepEqual(probe.TargetsV4, []string{"192.0.2.20"}) ||
 		!reflect.DeepEqual(probe.TargetsV6, []string{"2001:db8:53::20"}) ||
-		!reflect.DeepEqual(probe.HTTPURLs, []string{"https://example.test/att"}) {
+		!reflect.DeepEqual(probe.HTTPURLs, []string{"https://example.test/isp1"}) {
 		t.Fatalf("disabled probe lists = %+v, want the file's lists", probe)
 	}
 }
@@ -716,8 +716,8 @@ func TestLoadCarriesStaticMappings(t *testing.T) {
 		t.Fatalf("webpass static mappings = %v, want %v", got, want)
 	}
 
-	if got := loaded.WAN["att"].TranslationV4.StaticMappings; len(got) != 0 {
-		t.Fatalf("att static mappings = %v, want none", got)
+	if got := loaded.WAN["isp1"].TranslationV4.StaticMappings; len(got) != 0 {
+		t.Fatalf("isp1 static mappings = %v, want none", got)
 	}
 }
 
@@ -760,12 +760,12 @@ func TestLoadCarriesSteeringAndTheGroupSettings(t *testing.T) {
 		t.Fatalf("webpass weight = %d, want 2", got)
 	}
 
-	if got := loaded.WAN["att"].Tier; got != 1 {
-		t.Fatalf("att tier = %d, want 1", got)
+	if got := loaded.WAN["isp1"].Tier; got != 1 {
+		t.Fatalf("isp1 tier = %d, want 1", got)
 	}
 
-	if got := loaded.WAN["att"].Weight; got != 1 {
-		t.Fatalf("att weight = %d, want 1", got)
+	if got := loaded.WAN["isp1"].Weight; got != 1 {
+		t.Fatalf("isp1 weight = %d, want 1", got)
 	}
 
 	if got := loaded.HashMode; got != "source" {
@@ -793,7 +793,7 @@ func TestLoadRejectsAProviderWithNoSteeringContainer(t *testing.T) {
 		t.Fatalf("Load failed the whole document over one provider's steering container: %v", err)
 	}
 
-	requireOneRejection(t, loaded, "enatt0", "att", "wan att: steering is required")
+	requireOneRejection(t, loaded, "enwan0", "isp1", "wan isp1: steering is required")
 }
 
 func TestLoadRejectsAMissingWeight(t *testing.T) {
@@ -916,8 +916,8 @@ func TestLoadAcceptsAForcedDSCP(t *testing.T) {
 	}
 
 	// The management interface reads the value from the loaded provider entry.
-	if got := loaded.WAN["att"].ForcedDSCP; got != 8 {
-		t.Fatalf("att forced DSCP = %d, want 8", got)
+	if got := loaded.WAN["isp1"].ForcedDSCP; got != 8 {
+		t.Fatalf("isp1 forced DSCP = %d, want 8", got)
 	}
 
 	if got := loaded.WAN["webpass"].ForcedDSCP; got != 0 {
@@ -1111,10 +1111,10 @@ func TestLoadCarriesTheLinkIdentity(t *testing.T) {
 		t.Fatalf("webpass IPv6 = %+v, want delegation %+v", webpass.IPv6, wantDelegation)
 	}
 
-	att := requireConnection(t, loaded.Connections, "enatt0")
-	if att.Owner != interfaceintent.OwnerExternal || att.Link != nil ||
-		att.Roles&interfaceintent.RoleProvider == 0 {
-		t.Fatalf("external provider = %+v", att)
+	isp1 := requireConnection(t, loaded.Connections, "enwan0")
+	if isp1.Owner != interfaceintent.OwnerExternal || isp1.Link != nil ||
+		isp1.Roles&interfaceintent.RoleProvider == 0 {
+		t.Fatalf("external provider = %+v", isp1)
 	}
 
 	internal := requireConnection(t, loaded.Connections, "enmwanbr0")
@@ -1192,13 +1192,13 @@ func TestLoadInfersExternalOwner(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	if len(loaded.Rejected) != 0 || loaded.WAN["att"].Iface != "enatt0" {
+	if len(loaded.Rejected) != 0 || loaded.WAN["isp1"].Iface != "enwan0" {
 		t.Fatalf("external provider was rejected: %+v", loaded.Rejected)
 	}
 
-	att := requireConnection(t, loaded.Connections, "enatt0")
-	if att.Owner != interfaceintent.OwnerExternal || att.Link != nil {
-		t.Fatalf("inferred external provider = %+v", att)
+	isp1 := requireConnection(t, loaded.Connections, "enwan0")
+	if isp1.Owner != interfaceintent.OwnerExternal || isp1.Link != nil {
+		t.Fatalf("inferred external provider = %+v", isp1)
 	}
 }
 
@@ -1587,13 +1587,13 @@ func TestLoadAcceptsHandAuthoredDelegationMetadata(t *testing.T) {
 		t.Fatalf("rejected: %+v", loaded.Rejected)
 	}
 
-	policy := loaded.WAN["att"].TranslationV6
+	policy := loaded.WAN["isp1"].TranslationV6
 	if policy == nil || policy.NPT == nil || policy.NPT.ExternalSource != config.PrefixDelegated {
 		t.Fatalf("hand-authored delegation policy = %+v", policy)
 	}
 
-	if att := requireConnection(t, loaded.Connections, "enatt0"); att.Link != nil {
-		t.Fatalf("hand-authored connection has rendered link: %+v", att)
+	if isp1 := requireConnection(t, loaded.Connections, "enwan0"); isp1.Link != nil {
+		t.Fatalf("hand-authored connection has rendered link: %+v", isp1)
 	}
 }
 

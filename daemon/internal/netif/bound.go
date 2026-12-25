@@ -3,7 +3,7 @@ package netif
 // Bound lease handling tracks T1 renewal, T2 rebinding, expiry, and post-flap
 // INIT-REBOOT verification on an active DHCPv4 assignment.
 //
-// For example, when enatt0 flaps before T1 and the DHCP server stays silent,
+// For example, when enwan0 flaps before T1 and the DHCP server stays silent,
 // DHCPClient keeps the assignment and sends the unicast renewal at T1.
 
 import (

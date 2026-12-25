@@ -98,7 +98,7 @@ func defaultNFTConn() (*nftables.Conn, error) {
 // empty chain. It returns an error if opening netlink, validating existing
 // chain definitions, building rule expressions, or flushing fails.
 //
-// For example, when delegated prefix 2001:db8:100::/60 rotates on enatt0:
+// For example, when delegated prefix 2001:db8:100::/60 rotates on enwan0:
 //
 //   - Apply flushes ip6 nat prerouting and postrouting and writes new rules.
 //   - Existing connections transition in one netlink batch with no empty gap.

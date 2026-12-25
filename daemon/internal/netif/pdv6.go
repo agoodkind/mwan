@@ -133,8 +133,8 @@ func NewDHCPv6PDStore() *DHCPv6PDStore {
 //
 // Example:
 //
-//	Input:  renewed /56 delegation 2001:db8:100::/56 on enatt0
-//	Output: cloned lease stored under enatt0 for status and address modules.
+//	Input:  renewed /56 delegation 2001:db8:100::/56 on enwan0
+//	Output: cloned lease stored under enwan0 for status and address modules.
 func (store *DHCPv6PDStore) Set(iface string, lease DHCPv6PDLease) {
 	store.mu.Lock()
 	store.leases[iface] = cloneDHCPv6Lease(lease)
@@ -148,8 +148,8 @@ func (store *DHCPv6PDStore) Set(iface string, lease DHCPv6PDLease) {
 //
 // Example:
 //
-//	Input:  WAN interface enatt0 removed during reload
-//	Output: stored DHCPv6 lease entry for enatt0 removed from map.
+//	Input:  WAN interface enwan0 removed during reload
+//	Output: stored DHCPv6 lease entry for enwan0 removed from map.
 func (store *DHCPv6PDStore) Delete(iface string) {
 	store.mu.Lock()
 	delete(store.leases, iface)
@@ -163,8 +163,8 @@ func (store *DHCPv6PDStore) Delete(iface string) {
 //
 // Example:
 //
-//	Input:  status handler reads delegated prefixes for enatt0
-//	Output: cloned DHCPv6PDLease and ok=true when enatt0 holds a lease.
+//	Input:  status handler reads delegated prefixes for enwan0
+//	Output: cloned DHCPv6PDLease and ok=true when enwan0 holds a lease.
 func (store *DHCPv6PDStore) Get(iface string) (DHCPv6PDLease, bool) {
 	store.mu.RLock()
 	lease, ok := store.leases[iface]
@@ -181,7 +181,7 @@ func (store *DHCPv6PDStore) Get(iface string) (DHCPv6PDLease, bool) {
 //
 // Example:
 //
-//	Input:  Events channel signals lease update on enatt0
+//	Input:  Events channel signals lease update on enwan0
 //	Output: cloned snapshot of current IA_PD prefixes, IA_NA, and RDNSS.
 func (client *DHCPv6PDClient) LastLease() DHCPv6PDLease {
 	client.mu.RLock()
@@ -199,7 +199,7 @@ func (client *DHCPv6PDClient) LastLease() DHCPv6PDLease {
 //
 // Example:
 //
-//	Input:  IA_NA address 2001:db8::10 fails IPv6 DAD on enatt0
+//	Input:  IA_NA address 2001:db8::10 fails IPv6 DAD on enwan0
 //	Output: true returned and DHCPv6 Decline queued for transmission.
 func (client *DHCPv6PDClient) DeclineAddress(address netip.Addr) bool {
 	client.mu.Lock()
@@ -281,7 +281,7 @@ func (client *DHCPv6PDClient) publish(lease DHCPv6PDLease) {
 //
 // Example:
 //
-//	Input:  DHCPv6PDConfig for enatt0 requesting a /56 prefix delegation
+//	Input:  DHCPv6PDConfig for enwan0 requesting a /56 prefix delegation
 //	Output: running DHCPv6PDClient publishing delegated prefixes on Events.
 func StartDHCPv6PDClient(
 	ctx context.Context,

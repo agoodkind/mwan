@@ -11,7 +11,7 @@ type ID string
 //
 // Example:
 //
-//	Connection ID "att" formats as "att" when written into the health
+//	Connection ID "isp1" formats as "isp1" when written into the health
 //	state file on disk.
 func (id ID) String() string { return string(id) }
 
@@ -24,8 +24,8 @@ func (id ID) String() string { return string(id) }
 //
 // Example:
 //
-//	Interface enatt0 with provider label "att" and no explicit
-//	connection-id resolves to "att". Interface enlan0 with neither
+//	Interface enwan0 with provider label "isp1" and no explicit
+//	connection-id resolves to "isp1". Interface enlan0 with neither
 //	resolves to "enlan0".
 func Resolve(explicit string, provider string, iface string) ID {
 	if explicit != "" {

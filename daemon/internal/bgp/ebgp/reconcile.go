@@ -38,7 +38,7 @@ const (
 // session snapshots to Env.LiveState. It returns the joined errors from
 // session starts, peer connects, journal writes, and route sweeps.
 //
-// For example, when 6in4 tunnel he0 gains its endpoint route over enatt0:
+// For example, when 6in4 tunnel he0 gains its endpoint route over enwan0:
 //
 //   - Reconcile starts the he0 GoBGP session and records its route owner.
 //   - When the endpoint route disappears, Reconcile stops the session.

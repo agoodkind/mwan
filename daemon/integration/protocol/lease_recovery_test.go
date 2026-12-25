@@ -250,11 +250,11 @@ func startDHCPOwnedRuntime(t *testing.T, gateway netns.NsHandle) *dhcpOwnedRunti
 	testenv.WaitStaticRuntimeAddress(
 		t,
 		reconnect.daemon,
-		"enatt0",
+		"enwan0",
 		dhcpReconnectOriginalAddress+"/24",
 		true,
 	)
-	reconnect.link, err = netlink.LinkByName("enatt0")
+	reconnect.link, err = netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestOwnedDHCPv4UpstreamChangeBehindBridgeReplacesLease(t *testing.T) {
 	var guestUpdates atomic.Int64
 	go func() {
 		for update := range updates {
-			if update.Attrs().Name == "enatt0" {
+			if update.Attrs().Name == "enwan0" {
 				guestUpdates.Add(1)
 			}
 		}
@@ -424,7 +424,7 @@ func runOwnedDHCPv4DaemonRestartRecovery(t *testing.T, lateInterface, rejected b
 	binary := os.Getenv(dhcpRestartBinaryEnv)
 	daemon := testenv.StartRuntimeDaemon(t, binary, configPath, root, "dhcpv4")
 	defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", true)
 	testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, true)
 	waitDHCPRecoveryRecord(t, daemon, leaseDirectory, leaseSeconds)
 	testenv.StopRuntimeDaemon(t, daemon)
@@ -437,10 +437,10 @@ func runOwnedDHCPv4DaemonRestartRecovery(t *testing.T, lateInterface, rejected b
 	if rejected {
 		testenv.SetRuntimeNamespace(t, gateway)
 		expireDHCPRecoveryRecord(t, leaseDirectory, time.Duration(leaseSeconds)*time.Second)
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", true)
 		testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, true)
 		daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "dhcpv4")
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", false)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", false)
 		testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, false)
 		logContent := testenv.RuntimeDaemonLog(t, daemon)
 		if !strings.Contains(logContent, "addresses: DHCPv4 saved lease rejected") ||
@@ -493,7 +493,7 @@ func runOwnedDHCPv4DaemonRestartRecovery(t *testing.T, lateInterface, rejected b
 		return
 	}
 
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", true)
 	testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, true)
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
 	const replacementLeaseSeconds = 8
@@ -516,7 +516,7 @@ func runOwnedDHCPv4DaemonRestartRecovery(t *testing.T, lateInterface, rejected b
 	serviceRunning = false
 	testenv.SetRuntimeNamespace(t, gateway)
 	daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "dhcpv4")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.100/24", false)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.100/24", false)
 	testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, false)
 }
 
@@ -530,7 +530,7 @@ func expireDHCPRecoveryRecord(t *testing.T, directory string, lifetime time.Dura
 		t.Fatalf("saved lease directory contains %d records", len(entries))
 	}
 	store := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name()))
-	record, err := store.Load("att", netif.LeaseProtocolDHCPv4)
+	record, err := store.Load("isp1", netif.LeaseProtocolDHCPv4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func waitDHCPRecoveryRecord(
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := net.InterfaceByName("enatt0")
+	link, err := net.InterfaceByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +631,7 @@ func waitDHCPRecoveryRecord(
 		if err := watcher.Add(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		lease, err := store.LoadDHCPv4("att", link, []byte{0x01, 0xaa, 0xbb})
+		lease, err := store.LoadDHCPv4("isp1", link, []byte{0x01, 0xaa, 0xbb})
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}

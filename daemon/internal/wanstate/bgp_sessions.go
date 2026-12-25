@@ -26,7 +26,7 @@ func cloneBGPSessions(sessions []bgp.SessionState) []bgp.SessionState {
 //
 // Example:
 //
-//	After BGP establishes peer 2001:db8::1 on connection "att",
+//	After BGP establishes peer 2001:db8::1 on connection "isp1",
 //	SetBGPSessions publishes the accepted and advertised prefix lists.
 func (s *Store) SetBGPSessions(connectionID string, sessions []bgp.SessionState) {
 	copied := cloneBGPSessions(sessions)

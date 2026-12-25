@@ -68,7 +68,7 @@
         }
       },
       {
-        "name": "enatt0",
+        "name": "enwan0",
         "type": "iana-if-type:other",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "native" }
@@ -77,7 +77,7 @@
           "goodkind-mwan-steering:translation": { "mode": "native" }
         },
         "goodkind-mwan-steering:wan": {
-          "name": "att",
+          "name": "isp1",
           "table-id": 100,
           "fw-mark": 1,
           "fw-mark-prio": 100,
@@ -140,16 +140,16 @@
         ]
       },
       "policy": [{
-        "name": "att",
-        "connection-id": "att",
+        "name": "isp1",
+        "connection-id": "isp1",
         "protocol": "udp",
         "source-address": ["192.0.2.1"],
         "source-port": 51820,
         "destination-port": 51821,
         "destination-prefix": ["198.51.100.0/24"]
       }, {
-        "name": "att_v6",
-        "connection-id": "att",
+        "name": "isp1_v6",
+        "connection-id": "isp1",
         "protocol": "udp",
         "source-address": ["2001:db8:b01:fe::2"],
         "source-port": 51820,

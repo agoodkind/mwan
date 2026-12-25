@@ -338,8 +338,8 @@ func (cfg Config) StateFilePath() string {
 //
 // Example:
 //
-//	Input:  Config with att at tier 1 and webpass at tier 2
-//	Output: ordered slice pairing "att"->1 and "webpass"->2
+//	Input:  Config with isp1 at tier 1 and webpass at tier 2
+//	Output: ordered slice pairing "isp1"->1 and "webpass"->2
 func (cfg Config) TierMembers() []netif.TierMember {
 	members := make([]netif.TierMember, 0, len(cfg.WANs))
 	for _, wan := range cfg.WANs {

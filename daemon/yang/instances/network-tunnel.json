@@ -2,7 +2,7 @@
   "ietf-interfaces:interfaces": {
     "interface": [
       {
-        "name": "enatt0",
+        "name": "enwan0",
         "type": "iana-if-type:other",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "native" }
@@ -11,7 +11,7 @@
           "goodkind-mwan-steering:translation": { "mode": "native" }
         },
         "goodkind-mwan-steering:wan": {
-          "name": "att",
+          "name": "isp1",
           "table-id": 100,
           "fw-mark": 1,
           "fw-mark-prio": 100,
@@ -31,7 +31,7 @@
           "mtu": 1480,
           "tunnel": {
             "protocol": "6in4",
-            "underlay": "enatt0",
+            "underlay": "enwan0",
             "remote-address": "198.51.100.1",
             "local-address": "192.0.2.130",
             "ttl": 64

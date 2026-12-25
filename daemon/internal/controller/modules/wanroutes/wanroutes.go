@@ -144,7 +144,7 @@ type Module struct {
 //
 // Example:
 //
-//	With Config for WAN enatt0 and internal lan0,
+//	With Config for WAN enwan0 and internal lan0,
 //	New returns a wanroutes Module for Init.
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	routeCfg := Config{
@@ -210,7 +210,7 @@ type gatewayDiscovery struct {
 //
 // Example:
 //
-//	A valid reload replacing enatt0 with enatt1
+//	A valid reload replacing enwan0 with enwan1
 //	stops the old monitor and starts a new one.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(Config)
@@ -267,7 +267,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 //
 // Example:
 //
-//	On startup with enatt0 and a tunnel journal,
+//	On startup with enwan0 and a tunnel journal,
 //	Init starts rule and link monitors.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
@@ -355,7 +355,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 //
 // Example:
 //
-//	When ISP-A changes gateway on enatt0,
+//	When ISP-A changes gateway on enwan0,
 //	Reconcile updates its table route and rules.
 func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	m.Lock()

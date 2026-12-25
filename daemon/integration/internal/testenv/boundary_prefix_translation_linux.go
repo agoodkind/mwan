@@ -125,7 +125,7 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 	}
 }
 
-// A DHCPv4 fixture can replace all WANs with enatt0 and discard inherited IPv6 policies.
+// A DHCPv4 fixture can replace all WANs with enwan0 and discard inherited IPv6 policies.
 func RemoveRuntimeSteeringPolicies(t *testing.T, interfaces map[string]json.RawMessage) {
 	t.Helper()
 

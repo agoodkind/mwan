@@ -11,7 +11,7 @@ import "github.com/vishvananda/netlink"
 //
 // Example:
 //
-//	Input:  VLAN link enatt0.100 with MAC 02:00:00:00:00:01 and alias mwan
+//	Input:  VLAN link enwan0.100 with MAC 02:00:00:00:00:01 and alias mwan
 //	Output: canonical identity string combining link type, MAC, and alias.
 func LinkOwnershipIdentity(link netlink.Link) string {
 	if link.Attrs().Alias != "" {

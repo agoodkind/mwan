@@ -36,8 +36,8 @@ func (m *Module) initStatuses(cfg Config) {
 //
 // For example, when reading /var/run/mwan-health.state after a reboot:
 //
-//	"att:healthy"    Valid returns true and preserves the healthy verdict
-//	"att:corrupted"  Valid returns false and resets att to unknown
+//	"isp1:healthy"    Valid returns true and preserves the healthy verdict
+//	"isp1:corrupted"  Valid returns false and resets isp1 to unknown
 func (s State) Valid() bool {
 	return s == StateUnknown || s == StateHealthy || s == StateUnhealthy
 }

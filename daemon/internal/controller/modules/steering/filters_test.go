@@ -3,7 +3,7 @@ package steering
 // These tests verify kernel inet mwan_steer filter policies for BGP
 // communities, DSCP values, and ingress interfaces.
 //
-// Example: a policy targeting "att" with community "65000:1" expands into
+// Example: a policy targeting "isp1" with community "65000:1" expands into
 // source-prefix mark rules before the default weighted balancer and removes
 // those rules when the route is withdrawn.
 
@@ -33,7 +33,7 @@ func TestFilterPolicyCommunityAndLargeCommunity(t *testing.T) {
 	cfg.FilterPolicies = []FilterPolicy{
 		{
 			Name:         "pin_std",
-			ConnectionID: "att",
+			ConnectionID: "isp1",
 			Community:    "65000:1",
 		},
 		{
@@ -44,7 +44,7 @@ func TestFilterPolicyCommunityAndLargeCommunity(t *testing.T) {
 	}
 
 	health := netif.HealthStates{
-		"att":          netif.HealthStateHealthy,
+		"isp1":         netif.HealthStateHealthy,
 		"webpass":      netif.HealthStateHealthy,
 		"monkeybrains": netif.HealthStateHealthy,
 	}
@@ -152,7 +152,7 @@ func TestFilterPolicyDSCPExpressions(t *testing.T) {
 		FilterPolicies: []FilterPolicy{
 			{
 				Name:         "dscp_pin",
-				ConnectionID: "att",
+				ConnectionID: "isp1",
 				DSCP:         &dscpVal,
 			},
 		},
@@ -205,7 +205,7 @@ func TestFilterPolicyInInterfaceAndCombinations(t *testing.T) {
 			},
 			{
 				Name:         "vlan_only",
-				ConnectionID: "att",
+				ConnectionID: "isp1",
 				InInterface:  "lan0.200",
 			},
 		},
@@ -244,19 +244,19 @@ func TestFilterPolicyUnhealthyMemberFallsThrough(t *testing.T) {
 	cfg := testConfig()
 	cfg.FilterPolicies = []FilterPolicy{
 		{
-			Name:         "pin_att",
-			ConnectionID: "att",
+			Name:         "pin_isp1",
+			ConnectionID: "isp1",
 			Community:    "65000:1",
 		},
 		{
-			Name:         "dscp_att",
-			ConnectionID: "att",
+			Name:         "dscp_isp1",
+			ConnectionID: "isp1",
 			DSCP:         dscpPtr(10),
 		},
 	}
 
 	health := netif.HealthStates{
-		"att":          netif.HealthStateUnhealthy,
+		"isp1":         netif.HealthStateUnhealthy,
 		"webpass":      netif.HealthStateHealthy,
 		"monkeybrains": netif.HealthStateHealthy,
 	}
@@ -291,7 +291,7 @@ func TestFilterPolicyReconfigureSIGHUP(t *testing.T) {
 
 	cfg := testConfig()
 	health := netif.HealthStates{
-		"att":          netif.HealthStateHealthy,
+		"isp1":         netif.HealthStateHealthy,
 		"webpass":      netif.HealthStateHealthy,
 		"monkeybrains": netif.HealthStateHealthy,
 	}

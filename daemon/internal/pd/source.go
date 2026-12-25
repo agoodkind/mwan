@@ -39,7 +39,7 @@ var (
 // Example:
 //
 //	DefaultSource queries kernel DHCPv6 routes to discover the delegated
-//	prefix for enatt0.
+//	prefix for enwan0.
 func New(log *slog.Logger) *DefaultSource {
 	if log == nil {
 		log = slog.Default()
@@ -58,7 +58,7 @@ func New(log *slog.Logger) *DefaultSource {
 //
 // Example:
 //
-//	A lookup for externally managed link enatt0 queries kernel DHCPv6 routes
+//	A lookup for externally managed link enwan0 queries kernel DHCPv6 routes
 //	for an active delegated prefix.
 func (s *DefaultSource) Prefix(
 	ctx context.Context,

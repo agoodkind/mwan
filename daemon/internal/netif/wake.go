@@ -29,7 +29,7 @@ const (
 //
 // Example:
 //
-//	Input:  upstream Router Advertisement with M flag arrives on enatt0
+//	Input:  upstream Router Advertisement with M flag arrives on enwan0
 //	Output: pending Solicit backoff restarts immediately at SOL_TIMEOUT.
 func (client *DHCPv6PDClient) Wake() {
 	select {
