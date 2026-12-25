@@ -204,11 +204,11 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other"`,
 	)
 	typed := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": {
@@ -292,13 +292,13 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 				}
 				return compact.String()
 			}
-			testenv.WaitRuntimeOwnershipRead(t, first, read, `"connection-id":"att"`)
+			testenv.WaitRuntimeOwnershipRead(t, first, read, `"connection-id":"isp1"`)
 			testenv.WaitRuntimeOwnershipRead(t, first, read, `"actual-name":"enmgmt0"`)
 			testenv.WaitRuntimeOwnershipRead(t, first, read, `"actual-name":"enmwanbr0"`)
 			wan := testenv.NewRuntimePeer(
 				t,
 				gatewayNamespace,
-				"enatt0",
+				"enwan0",
 				"wan-host",
 				[]string{"198.51.100.1/24"},
 				[]string{"198.51.100.2/24"},
@@ -306,7 +306,7 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 			)
 			defer wan.Namespace.Close()
 			testenv.SetRuntimeNamespace(t, gatewayNamespace)
-			link, err := netlink.LinkByName("enatt0")
+			link, err := netlink.LinkByName("enwan0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -329,7 +329,7 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 			wan = testenv.NewRuntimePeer(
 				t,
 				gatewayNamespace,
-				"enatt0",
+				"enwan0",
 				"wan-new",
 				[]string{"198.51.100.1/24"},
 				[]string{"198.51.100.2/24"},
@@ -337,7 +337,7 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 			)
 			defer wan.Namespace.Close()
 			testenv.SetRuntimeNamespace(t, gatewayNamespace)
-			replacement, err := netlink.LinkByName("enatt0")
+			replacement, err := netlink.LinkByName("enwan0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -363,8 +363,8 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if transitions := attLinkTransitions(t, firstHistory); len(transitions) == 0 {
-				t.Fatal("persistent log did not record a link transition for att")
+			if transitions := isp1LinkTransitions(t, firstHistory); len(transitions) == 0 {
+				t.Fatal("persistent log did not record a link transition for isp1")
 			}
 			second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "ownership-second")
 			defer testenv.StopRuntimeDaemon(t, second)
@@ -384,14 +384,14 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 			if !ok {
 				t.Fatal("restart did not preserve the first daemon's log")
 			}
-			if transitions := attLinkTransitions(t, restartHistory); len(transitions) != 0 {
-				t.Fatalf("restart recorded link transitions for the unchanged att interface: %q", transitions)
+			if transitions := isp1LinkTransitions(t, restartHistory); len(transitions) != 0 {
+				t.Fatalf("restart recorded link transitions for the unchanged isp1 interface: %q", transitions)
 			}
 		},
 	)
 }
 
-func attLinkTransitions(t *testing.T, history []byte) []string {
+func isp1LinkTransitions(t *testing.T, history []byte) []string {
 	t.Helper()
 	var transitions []string
 	for line := range bytes.Lines(history) {
@@ -403,14 +403,14 @@ func attLinkTransitions(t *testing.T, history []byte) []string {
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatalf("decode daemon log record: %v: %q", err, line)
 		}
-		if record.Message != "controller: interface transition" || record.ConnectionID != "att" {
+		if record.Message != "controller: interface transition" || record.ConnectionID != "isp1" {
 			continue
 		}
 		var transition struct {
 			Operation string
 		}
 		if err := json.Unmarshal(record.Transition, &transition); err != nil {
-			t.Fatalf("decode att interface transition: %v: %q", err, line)
+			t.Fatalf("decode isp1 interface transition: %v: %q", err, line)
 		}
 		if transition.Operation == "observe-link" {
 			transitions = append(transitions, string(bytes.TrimSpace(line)))

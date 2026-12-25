@@ -63,7 +63,7 @@ func renameDHCPRecoveryLink(t *testing.T, oldLink netlink.Link) {
 		t.Fatal(err)
 	}
 
-	if err := netlink.LinkSetName(oldLink, "enatt0-old"); err != nil {
+	if err := netlink.LinkSetName(oldLink, "enwan0-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := netlink.LinkSetAlias(oldLink, ""); err != nil {
@@ -160,7 +160,7 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 	binary := os.Getenv(dhcpRenamedLinkBinaryEnv)
 	daemon := testenv.StartRuntimeDaemon(t, binary, configPath, root, "dhcpv4")
 	defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpRenamedLinkAddress, true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, true)
 	testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", dhcpReconnectServerAddress, 20, true)
 	waitDHCPRecoveryRecord(t, daemon, leaseDirectory, 600)
 	if change == dhcpRecoveryFlapAfterBoundLongLease {
@@ -172,7 +172,7 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		return
 	}
 	if change == dhcpRecoveryRenameAfterBoundLongLease {
-		boundLink, err := netlink.LinkByName("enatt0")
+		boundLink, err := netlink.LinkByName("enwan0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +181,7 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		replacement := newDHCPv4WANProvider(t, gateway, "198.51.100.2/24")
 		defer replacement.Namespace.Close()
 		defer startDHCPRenamedLinkServer(t, replacement.Namespace, gateway)()
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.77/24", true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.77/24", true)
 		if elapsed := time.Since(renamedAt); elapsed > 30*time.Second {
 			t.Fatalf("New DHCP address appeared after %s, want at most 30s", elapsed)
 		}
@@ -195,8 +195,8 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 	testenv.SetRuntimeNamespace(t, gateway)
 
 	daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "dhcpv4")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpRenamedLinkAddress, true)
-	oldLink, err := netlink.LinkByName("enatt0")
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, true)
+	oldLink, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		replacement := testenv.NewRuntimePeer(
 			t,
 			gateway,
-			"enatt0",
+			"enwan0",
 			"wan-new",
 			[]string{dhcpRenamedLinkAddress},
 			nil,
@@ -218,15 +218,15 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		renameDHCPWANParent(t, "wan-under-old", "wan-under")
 		time.Sleep(2 * time.Second)
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpRenamedLinkAddress, true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, true)
 		return
 	}
 	renameDHCPRecoveryLink(t, oldLink)
 	replacement := newDHCPv4WANProvider(t, gateway, "198.51.100.2/24")
 	defer replacement.Namespace.Close()
 	defer startDHCPRenamedLinkServer(t, replacement.Namespace, gateway)()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "198.51.100.77/24", true)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpRenamedLinkAddress, false)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.77/24", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, false)
 	testenv.AssertRuntimeDaemonRunning(t, daemon)
 	assertDHCPRenamedLinkForeignAddress(t, oldLink)
 }
@@ -239,7 +239,7 @@ func assertDHCPBoundLinkFlapKeepsLease(
 	leaseDirectory string,
 ) {
 	t.Helper()
-	flappedLink, err := netlink.LinkByName("enatt0")
+	flappedLink, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,11 +271,11 @@ func assertDHCPBoundLinkFlapKeepsLease(
 	if err != nil {
 		t.Fatal(err)
 	}
-	flappedInterface, err := net.InterfaceByName("enatt0")
+	flappedInterface, err := net.InterfaceByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedBefore, err := store.LoadDHCPv4("att", flappedInterface, []byte{1, 0xaa, 0xbb})
+	savedBefore, err := store.LoadDHCPv4("isp1", flappedInterface, []byte{1, 0xaa, 0xbb})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,8 +301,8 @@ func assertDHCPBoundLinkFlapKeepsLease(
 			testenv.RuntimeLogTail(t, daemon, 30),
 		)
 	}
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", dhcpRenamedLinkAddress, true)
-	savedAfter, err := store.LoadDHCPv4("att", flappedInterface, []byte{1, 0xaa, 0xbb})
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, true)
+	savedAfter, err := store.LoadDHCPv4("isp1", flappedInterface, []byte{1, 0xaa, 0xbb})
 	if err != nil {
 		t.Fatal(err)
 	}

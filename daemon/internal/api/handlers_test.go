@@ -433,14 +433,14 @@ const gatewayNetworkJSON = `{
   "ietf-interfaces:interfaces": {
     "interface": [
       {
-        "name": "enatt0",
+        "name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:steering": {
           "tier": 0,
           "weight": 1
         },
         "goodkind-mwan-steering:wan": {
-          "name": "att",
+          "name": "isp1",
           "table-id": 100,
           "fw-mark": 1,
           "fw-mark-prio": 100,
@@ -644,7 +644,7 @@ func TestConfigureBGPFIBOwnsEveryProviderTable(t *testing.T) {
 	defer cancel()
 	configureBGPFIB(ctx, cfg, speaker, log)
 
-	// tablesFromConfig orders the provider tables by provider name, so att,
+	// tablesFromConfig orders the provider tables by provider name, so isp1,
 	// monkeybrains, and webpass yield 100, 300, 200.
 	want := []int{unix.RT_TABLE_MAIN, 100, 300, 200}
 	if got := tablesFromConfig(cfg); !reflect.DeepEqual(got, want) {

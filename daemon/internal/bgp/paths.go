@@ -20,7 +20,7 @@ import (
 //
 // Example:
 //
-//	Input:  external BGP session on enatt0 finishes End-of-RIB after restart
+//	Input:  external BGP session on enwan0 finishes End-of-RIB after restart
 //	Output: orphaned kernel routes from prior daemon run are deleted.
 func (s *Session) SweepStale(ctx context.Context) error {
 	if err := s.fib.SweepStale(ctx); err != nil {

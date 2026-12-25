@@ -24,12 +24,12 @@ func TestDesiredState(t *testing.T) {
 	baseConfig := testConfig()
 	baseGateways := testGateways()
 	allHealthy := netif.HealthStates{
-		"att":          netif.HealthStateHealthy,
+		"isp1":         netif.HealthStateHealthy,
 		"webpass":      netif.HealthStateHealthy,
 		"monkeybrains": netif.HealthStateHealthy,
 	}
 	noneHealthy := netif.HealthStates{
-		"att":          netif.HealthStateUnhealthy,
+		"isp1":         netif.HealthStateUnhealthy,
 		"webpass":      netif.HealthStateUnhealthy,
 		"monkeybrains": netif.HealthStateUnhealthy,
 	}
@@ -64,12 +64,12 @@ func TestDesiredState(t *testing.T) {
 			name: "unhealthy provider and missing gateway drop enabled rules",
 			cfg:  baseConfig,
 			gateways: gateways{
-				"att":          baseGateways["att"],
+				"isp1":         baseGateways["isp1"],
 				"webpass":      baseGateways["webpass"],
 				"monkeybrains": {V4: "198.51.100.1", V6: ""},
 			},
 			health: netif.HealthStates{
-				"att":          netif.HealthStateHealthy,
+				"isp1":         netif.HealthStateHealthy,
 				"webpass":      netif.HealthStateUnhealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -82,7 +82,7 @@ func TestDesiredState(t *testing.T) {
 			wantRoutes: routesForGateways(
 				baseConfig,
 				gateways{
-					"att":          baseGateways["att"],
+					"isp1":         baseGateways["isp1"],
 					"webpass":      baseGateways["webpass"],
 					"monkeybrains": {V4: "198.51.100.1", V6: ""},
 				},
@@ -97,7 +97,7 @@ func TestDesiredState(t *testing.T) {
 			cfg:      baseConfig,
 			gateways: baseGateways,
 			health: netif.HealthStates{
-				"att":          netif.HealthStateUnhealthy,
+				"isp1":         netif.HealthStateUnhealthy,
 				"webpass":      netif.HealthStateUnhealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -118,7 +118,7 @@ func TestDesiredState(t *testing.T) {
 			cfg:      configWithWebpassInTierOne(baseConfig),
 			gateways: baseGateways,
 			health: netif.HealthStates{
-				"att":          netif.HealthStateUnhealthy,
+				"isp1":         netif.HealthStateUnhealthy,
 				"webpass":      netif.HealthStateHealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -217,18 +217,18 @@ func TestDesiredStateTracksLiveDelegation(t *testing.T) {
 	}
 
 	newPrefix := netip.MustParsePrefix("2001:db8:abc0::/60")
-	att := translations["att"]
-	att.V6.ExternalPrefix = newPrefix
-	translations["att"] = att
+	isp1 := translations["isp1"]
+	isp1.V6.ExternalPrefix = newPrefix
+	translations["isp1"] = isp1
 	rules, _ = desiredState(gateways, health, cfg, translations)
 	newRule := fromRule(cfg.WANs[0].FromPrio, newPrefix.String(), cfg.WANs[0].TableID)
 	if !slices.Contains(rules, newRule) || slices.Contains(rules, oldRule) {
 		t.Fatalf("IPv6 source rule was not updated to the new delegated prefix: %+v", rules)
 	}
 
-	att.V6.Ready = false
-	att.V6.ExternalPrefix = netip.Prefix{}
-	translations["att"] = att
+	isp1.V6.Ready = false
+	isp1.V6.ExternalPrefix = netip.Prefix{}
+	translations["isp1"] = isp1
 
 	rules, _ = desiredState(gateways, health, cfg, translations)
 	for _, rule := range rules {
@@ -255,7 +255,7 @@ func TestPublishLiveStateReportsTheActiveTier(t *testing.T) {
 	module.publishLiveState(
 		testGateways(),
 		netif.HealthStates{
-			"att":          netif.HealthStateUnhealthy,
+			"isp1":         netif.HealthStateUnhealthy,
 			"webpass":      netif.HealthStateUnhealthy,
 			"monkeybrains": netif.HealthStateHealthy,
 		},
@@ -267,7 +267,7 @@ func TestPublishLiveStateReportsTheActiveTier(t *testing.T) {
 		t.Fatalf("active tier = %d (valid=%v), want 1", snapshot.ActiveTier, snapshot.TierValid)
 	}
 
-	want := map[string]bool{"att": false, "webpass": false, "monkeybrains": true}
+	want := map[string]bool{"isp1": false, "webpass": false, "monkeybrains": true}
 	for name, wantCarrying := range want {
 		routing, ok := snapshot.Routing[name]
 		if !ok {
@@ -293,7 +293,7 @@ func TestPublishLiveStateWithNoHealthyProvider(t *testing.T) {
 	module.publishLiveState(
 		testGateways(),
 		netif.HealthStates{
-			"att":          netif.HealthStateUnhealthy,
+			"isp1":         netif.HealthStateUnhealthy,
 			"webpass":      netif.HealthStateUnhealthy,
 			"monkeybrains": netif.HealthStateUnhealthy,
 		},
@@ -382,7 +382,7 @@ func TestDesiredStateOmitsStaticInternalRoute(t *testing.T) {
 
 	gateways := testGateways()
 	health := netif.HealthStates{
-		"att":          netif.HealthStateHealthy,
+		"isp1":         netif.HealthStateHealthy,
 		"webpass":      netif.HealthStateHealthy,
 		"monkeybrains": netif.HealthStateHealthy,
 	}
@@ -417,7 +417,7 @@ func testConfig() Config {
 		HealthStateFile:    "/run/mwan-health.state",
 		WANs: []WAN{
 			{
-				WANRef:        controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:        controller.WANRef{Name: "isp1", Iface: "isp0"},
 				TableID:       100,
 				FwMark:        1,
 				FwMarkPrio:    100,
@@ -481,7 +481,7 @@ func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
 
 func testGateways() gateways {
 	return gateways{
-		"att":          {V4: "192.0.2.1", V6: "fe80::a"},
+		"isp1":         {V4: "192.0.2.1", V6: "fe80::a"},
 		"webpass":      {V4: "203.0.113.1", V6: "fe80::b"},
 		"monkeybrains": {V4: "198.51.100.1", V6: "fe80::c"},
 	}
@@ -674,9 +674,9 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 
 	cfg := testConfig()
 	translations := readyTranslations(cfg)
-	state := translations["att"]
+	state := translations["isp1"]
 	state.V6.Ready = false
-	translations["att"] = state
+	translations["isp1"] = state
 	cfg.WANs[1].TranslationV6 = nil
 	health := netif.HealthStates{}
 
@@ -685,7 +685,7 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 		t.Fatal("unready IPv6 removed the provider's IPv4 rule")
 	}
 
-	if !containsRoute(routes, route(familyV4, "default", "192.0.2.1", "att0", 100, 0)) {
+	if !containsRoute(routes, route(familyV4, "default", "192.0.2.1", "isp0", 100, 0)) {
 		t.Fatal("unready IPv6 removed the ordinary IPv4 default")
 	}
 
@@ -709,13 +709,13 @@ func TestFamilyReadinessPreservesIPv4AndSelectsIPv6Fallback(t *testing.T) {
 	module.publishLiveState(testGateways(), health, translations)
 
 	snapshot := store.Snapshot()
-	if !snapshot.Routing["att"].V4Ready || snapshot.Routing["att"].V6Ready ||
+	if !snapshot.Routing["isp1"].V4Ready || snapshot.Routing["isp1"].V6Ready ||
 		snapshot.Routing["webpass"].V6Ready ||
 		!snapshot.Routing["monkeybrains"].V6Ready {
 		t.Fatalf("incorrect family readiness: %+v", snapshot.Routing)
 	}
 
-	if !snapshot.Routing["att"].Carrying || !snapshot.Routing["monkeybrains"].Carrying {
+	if !snapshot.Routing["isp1"].Carrying || !snapshot.Routing["monkeybrains"].Carrying {
 		t.Fatalf("independent active families not reported: %+v", snapshot.Routing)
 	}
 }

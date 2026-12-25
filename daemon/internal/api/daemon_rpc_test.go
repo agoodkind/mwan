@@ -95,7 +95,7 @@ func TestGetHealthFromLiveStateAndBGP(t *testing.T) {
 
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{
-		"att": {
+		"isp1": {
 			Verdict:   wanstate.HealthHealthy,
 			V4Verdict: wanstate.HealthHealthy,
 			V6Verdict: wanstate.HealthUnhealthy,
@@ -109,7 +109,7 @@ func TestGetHealthFromLiveStateAndBGP(t *testing.T) {
 	store.SetRouting(
 		0,
 		map[string]wanstate.MemberRouting{
-			"att":     {V4Ready: true, V6Ready: false},
+			"isp1":    {V4Ready: true, V6Ready: false},
 			"webpass": {V4Ready: false, V6Ready: true},
 		},
 	)
@@ -156,10 +156,10 @@ func TestGetHealthFromLiveStateAndBGP(t *testing.T) {
 		t.Fatalf("wan_interfaces=%v want 2 entries", res.GetWanInterfaces())
 	}
 
-	att := res.GetWanInterfaces()[0]
-	if att.GetName() != "att" || !att.GetLinkUp() || !att.GetIpv4Reachable() ||
-		att.GetIpv6Reachable() {
-		t.Fatalf("att status=%+v", att)
+	isp1 := res.GetWanInterfaces()[0]
+	if isp1.GetName() != "isp1" || !isp1.GetLinkUp() || !isp1.GetIpv4Reachable() ||
+		isp1.GetIpv6Reachable() {
+		t.Fatalf("isp1 status=%+v", isp1)
 	}
 
 	webpass := res.GetWanInterfaces()[1]
@@ -174,7 +174,7 @@ func TestGetHealthFallsBackToLiveStateWhenForwardingUnknown(t *testing.T) {
 
 	store := wanstate.New()
 	store.SetHealth(map[string]wanstate.MemberHealth{
-		"att": {
+		"isp1": {
 			Verdict:   wanstate.HealthHealthy,
 			V4Verdict: wanstate.HealthHealthy,
 			V6Verdict: wanstate.HealthUnhealthy,
@@ -240,7 +240,7 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 			V4Verdict: wanstate.HealthHealthy,
 			V6Verdict: wanstate.HealthHealthy,
 		},
-		"att": {
+		"isp1": {
 			Verdict:   wanstate.HealthUnhealthy,
 			V4Verdict: wanstate.HealthUnhealthy,
 			V6Verdict: wanstate.HealthUnhealthy,
@@ -250,7 +250,7 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 		0,
 		map[string]wanstate.MemberRouting{
 			"webpass": {V4Ready: true, V6Ready: true},
-			"att":     {V4Ready: false, V6Ready: false},
+			"isp1":    {V4Ready: false, V6Ready: false},
 		},
 	)
 	store.SetTranslation(map[string]wanstate.MemberTranslation{
@@ -310,7 +310,7 @@ func TestGetStatusCombinesSubsystems(t *testing.T) {
 		t.Fatalf("providers=%+v want 2", res.GetProviders())
 	}
 
-	if res.GetProviders()[0].GetName() != "att" || res.GetProviders()[1].GetName() != "webpass" {
+	if res.GetProviders()[0].GetName() != "isp1" || res.GetProviders()[1].GetName() != "webpass" {
 		t.Fatalf("providers not sorted: %+v", res.GetProviders())
 	}
 
@@ -399,7 +399,7 @@ func TestGetOVSRules(t *testing.T) {
 						readRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
 							return true, "br0", []ovsreport.Rule{
 								{
-									Name:       "wan-att",
+									Name:       "wan-isp1",
 									Definition: "cookie=0x1, actions=output:1",
 									Forwarding: "mixed",
 									Packets:    &packets,

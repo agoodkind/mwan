@@ -47,7 +47,7 @@ type ipv4NATRule struct {
 // and the prerouting chain for destination mappings, returning Ready=false
 // with a diagnostic Reason when any required rule is missing or overridden.
 //
-// For example, on provider enatt0 using NAPT44 for internal net 10.0.0.0/24:
+// For example, on provider enwan0 using NAPT44 for internal net 10.0.0.0/24:
 //
 //   - Present masquerade and static SNAT/DNAT rules: returns Ready=true.
 //   - Missing masquerade rule: returns Ready=false with a diagnostic reason.

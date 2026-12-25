@@ -144,7 +144,7 @@ type dhcpv6Session struct {
 //
 // Example:
 //
-//	With Config for enatt0 and DHCPv4 client IDs,
+//	With Config for enwan0 and DHCPv4 client IDs,
 //	New returns a Module ready for startup Init.
 func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 	module := newModule()
@@ -287,7 +287,7 @@ func validateStateFileOmission(settings Config) error {
 // Example:
 //
 //	On startup with an absolute state file and
-//	enatt0, Init publishes address stores and
+//	enwan0, Init publishes address stores and
 //	registers DHCPv4 and DHCPv6 wake hooks.
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
@@ -359,7 +359,7 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 //
 // Example:
 //
-//	After removing a static mapping on enatt0,
+//	After removing a static mapping on enwan0,
 //	Reconcile prunes the address and updates
 //	OwnedAddresses.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
@@ -1246,7 +1246,7 @@ func init() {
 // Example:
 //
 //	Unchanged connections and paths: returns true and keeps DHCP clients
-//	New static mapping on enatt0:    returns false and triggers reload
+//	New static mapping on enwan0:    returns false and triggers reload
 func (cfg Config) EqualSettings(other controller.ModuleConfig) bool {
 	current, ok := other.(Config)
 	if !ok {

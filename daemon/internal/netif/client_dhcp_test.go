@@ -816,7 +816,7 @@ func TestLeaseRecoveryDoesNotExtendSavedDeadline(t *testing.T) {
 
 func TestReadHealthState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mwan-health.state")
-	content := []byte("att:healthy\nwebpass:unhealthy\nmonkeybrains:healthy\n")
+	content := []byte("isp1:healthy\nwebpass:unhealthy\nmonkeybrains:healthy\n")
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatalf("write state file: %v", err)
 	}
@@ -831,7 +831,7 @@ func TestReadHealthState(t *testing.T) {
 		wan  string
 		want string
 	}{
-		{name: "healthy", wan: "att", want: HealthStateHealthy},
+		{name: "healthy", wan: "isp1", want: HealthStateHealthy},
 		{name: "unhealthy", wan: "webpass", want: HealthStateUnhealthy},
 		{name: "missing key", wan: "missing", want: HealthStateUnknown},
 	}

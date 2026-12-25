@@ -19,16 +19,16 @@ const (
         ]
       },
       "policy": [{
-        "name": "att",
-        "connection-id": "att",
+        "name": "isp1",
+        "connection-id": "isp1",
         "protocol": "udp",
         "source-address": ["192.0.2.1"],
         "source-port": 51820,
         "destination-port": 51821,
         "destination-prefix": ["198.51.100.0/24"]
       }, {
-        "name": "att_v6",
-        "connection-id": "att",
+        "name": "isp1_v6",
+        "connection-id": "isp1",
         "protocol": "udp",
         "source-address": ["2001:db8:b01:fe::2"],
         "source-port": 51820,
@@ -42,13 +42,13 @@ const (
 
 	natPreroutingChain     = "ip|nat|prerouting"
 	manglePostroutingKey   = "inet|mangle|postrouting"
-	policyMarkRuleKey      = "inet|mangle|prerouting|policy-mark|att,ipv4"
-	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|att_v6,ipv6"
+	policyMarkRuleKey      = "inet|mangle|prerouting|policy-mark|isp1,ipv4"
+	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|isp1_v6,ipv6"
 	firstDNATRuleKey       = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
 	secondDNATRuleKey      = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
 	saveMarkRuleKey        = "inet|mangle|postrouting|save-mark|all"
 	masqueradeRuleKey      = "ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29"
-	forwardOutboundRuleKey = "inet|filter|forward|forward-outbound|enmwanbr0,enatt0,ipv6"
+	forwardOutboundRuleKey = "inet|filter|forward|forward-outbound|enmwanbr0,enwan0,ipv6"
 	classUnmarkRuleKey     = "inet|mangle|prerouting|internal-class-unmark|enmwanbr0"
 	webpassSourceRuleKey   = "webpass|ipv6|source"
 	webpassExternalPrefix  = "2001:db8:beef:200::/60"
@@ -245,8 +245,8 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			pointerTo(webpassExternalPrefix),
 			"configured",
 		),
-		"att|ipv4|fwmark":          fwmarkPolicyRule("att", "ipv4", 100, 100, 1),
-		"att|ipv6|fwmark":          fwmarkPolicyRule("att", "ipv6", 100, 100, 1),
+		"isp1|ipv4|fwmark":         fwmarkPolicyRule("isp1", "ipv4", 100, 100, 1),
+		"isp1|ipv6|fwmark":         fwmarkPolicyRule("isp1", "ipv6", 100, 100, 1),
 		"monkeybrains|ipv4|fwmark": fwmarkPolicyRule("monkeybrains", "ipv4", 300, 300, 3),
 	}
 	wantChains := []string{
@@ -265,9 +265,9 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:   "mangle",
 			Chain:   "prerouting",
 			Purpose: "policy-mark",
-			Scope:   "att,ipv4",
+			Scope:   "isp1,ipv4",
 			Action:  "mark",
-			Expression: `iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_att_v4 meta l4proto udp udp sport 51820 udp dport 51821 ` +
+			Expression: `iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_isp1_v4 meta l4proto udp udp sport 51820 udp dport 51821 ` +
 				`ct state new meta mark set 1`,
 			Source:          nil,
 			Destination:     nil,
@@ -281,9 +281,9 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:   "mangle",
 			Chain:   "prerouting",
 			Purpose: "policy-mark",
-			Scope:   "att_v6,ipv6",
+			Scope:   "isp1_v6,ipv6",
 			Action:  "mark",
-			Expression: `iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_att_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ` +
+			Expression: `iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_isp1_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ` +
 				`ct state new meta mark set 1`,
 			Source:          nil,
 			Destination:     nil,
@@ -312,13 +312,13 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 			Table:           "filter",
 			Chain:           "forward",
 			Purpose:         "forward-outbound",
-			Scope:           "enmwanbr0,enatt0,ipv6",
+			Scope:           "enmwanbr0,enwan0,ipv6",
 			Action:          "accept",
-			Expression:      `iifname "enmwanbr0" oifname "enatt0" meta nfproto ipv6 accept`,
+			Expression:      `iifname "enmwanbr0" oifname "enwan0" meta nfproto ipv6 accept`,
 			Source:          nil,
 			Destination:     nil,
 			Interface:       pointerTo("enmwanbr0"),
-			OutputInterface: pointerTo("enatt0"),
+			OutputInterface: pointerTo("enwan0"),
 			Mark:            nil,
 		},
 		firstDNATRuleKey: {
@@ -368,17 +368,17 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		},
 	}
 	wantSets := map[string]networkFirewallSet{
-		"inet|mangle|mwan_policy_att_v4": {
+		"inet|mangle|mwan_policy_isp1_v4": {
 			Family:   "inet",
 			Table:    "mangle",
-			Set:      "mwan_policy_att_v4",
+			Set:      "mwan_policy_isp1_v4",
 			KeyType:  "ipv4_addr",
 			Elements: []string{"198.51.100.0/24"},
 		},
-		"inet|mangle|mwan_policy_att_v6_v6": {
+		"inet|mangle|mwan_policy_isp1_v6_v6": {
 			Family:   "inet",
 			Table:    "mangle",
-			Set:      "mwan_policy_att_v6_v6",
+			Set:      "mwan_policy_isp1_v6_v6",
 			KeyType:  "ipv6_addr",
 			Elements: []string{"2001:db8:100::/48"},
 		},
@@ -604,8 +604,8 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 		return tftypes.NewValue(tftypes.Number, value)
 	}
 	const (
-		policyKey = "att|ipv4|fwmark"
-		setKey    = "inet|mangle|mwan_policy_att_v4"
+		policyKey = "isp1|ipv4|fwmark"
+		setKey    = "inet|mangle|mwan_policy_isp1_v4"
 	)
 
 	cases := []struct {
@@ -624,10 +624,10 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"policy_rules",
 				func(rules map[string]tftypes.Value) {
-					moveEntry(rules, policyKey, "att|ipv4|source")
+					moveEntry(rules, policyKey, "isp1|ipv4|source")
 				},
 			),
-			want: `The key "att|ipv4|source" must equal "` + policyKey + `"`,
+			want: `The key "isp1|ipv4|source" must equal "` + policyKey + `"`,
 		},
 		{
 			name: "invalid policy source kind",

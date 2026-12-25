@@ -161,7 +161,7 @@ func NewOwnership(path string) (*Ownership, error) {
 //
 // Example:
 //
-//	When DNS server 192.0.2.53 is removed from network.json for enatt0,
+//	When DNS server 192.0.2.53 is removed from network.json for enwan0,
 //	Reconcile restores the original resolved DNSEx list if unchanged.
 func (o *Ownership) Reconcile(ctx context.Context, intents []Intent) error {
 	o.mu.Lock()

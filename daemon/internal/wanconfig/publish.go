@@ -24,7 +24,7 @@ type Publisher interface {
 //
 // Example:
 //
-//	After SIGHUP reload adds provider enatt1, Publish replaces
+//	After SIGHUP reload adds provider enwan1, Publish replaces
 //	/ietf-interfaces:interfaces, /ietf-nat:nat, and
 //	/goodkind-mwan-steering:daemon.
 func Publish(ctx context.Context, log *slog.Logger, pub Publisher, gateway Gateway) error {

@@ -737,7 +737,12 @@ func TestNftEventWipesSteering(t *testing.T) {
 // the gateway runs today.
 func membersForTest() []Member {
 	return []Member{
-		{WANRef: controller.WANRef{Name: "att", Iface: "enatt0.3242"}, Mark: 1, Tier: 0, Weight: 1},
+		{
+			WANRef: controller.WANRef{Name: "isp1", Iface: "enwan0.3242"},
+			Mark:   1,
+			Tier:   0,
+			Weight: 1,
+		},
 		{
 			WANRef: controller.WANRef{Name: "webpass", Iface: "enwebpass0"},
 			Mark:   2,
@@ -769,7 +774,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name:    "two equal providers in the first tier",
 			members: membersForTest(),
 			health: netif.HealthStates{
-				"att":          netif.HealthStateHealthy,
+				"isp1":         netif.HealthStateHealthy,
 				"webpass":      netif.HealthStateHealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -782,7 +787,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name: "unequal weights take proportional slots",
 			members: []Member{
 				{
-					WANRef: controller.WANRef{Name: "att", Iface: "enatt0.3242"},
+					WANRef: controller.WANRef{Name: "isp1", Iface: "enwan0.3242"},
 					Mark:   1,
 					Tier:   0,
 					Weight: 2,
@@ -795,7 +800,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 				},
 			},
 			health: netif.HealthStates{
-				"att":     netif.HealthStateHealthy,
+				"isp1":    netif.HealthStateHealthy,
 				"webpass": netif.HealthStateHealthy,
 			},
 			want:   balancer{Mark: 0, Modulus: 3, Slots: []uint32{1, 1, 2}},
@@ -807,7 +812,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name:    "a lone healthy provider in the first tier",
 			members: membersForTest(),
 			health: netif.HealthStates{
-				"att":          netif.HealthStateHealthy,
+				"isp1":         netif.HealthStateHealthy,
 				"webpass":      netif.HealthStateUnhealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -821,7 +826,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name:    "the fallback tier's lone provider",
 			members: membersForTest(),
 			health: netif.HealthStates{
-				"att":          netif.HealthStateUnhealthy,
+				"isp1":         netif.HealthStateUnhealthy,
 				"webpass":      netif.HealthStateUnhealthy,
 				"monkeybrains": netif.HealthStateHealthy,
 			},
@@ -834,7 +839,7 @@ func TestBalancerForSpreadsTheActiveTier(t *testing.T) {
 			name:    "no healthy provider anywhere",
 			members: membersForTest(),
 			health: netif.HealthStates{
-				"att":          netif.HealthStateUnhealthy,
+				"isp1":         netif.HealthStateUnhealthy,
 				"webpass":      netif.HealthStateUnhealthy,
 				"monkeybrains": netif.HealthStateUnhealthy,
 			},

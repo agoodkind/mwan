@@ -39,8 +39,8 @@ type LinkIdentity struct {
 //
 // Example:
 //
-//	Input:  host with physical NIC enatt0 (igc) and loopback lo
-//	Output: LinkIdentity slice containing enatt0 MAC, index, and driver igc.
+//	Input:  host with physical NIC enwan0 (igc) and loopback lo
+//	Output: LinkIdentity slice containing enwan0 MAC, index, and driver igc.
 func ListLinkIdentities(log *slog.Logger) ([]LinkIdentity, error) {
 	links, err := LinkList()
 	if err != nil {

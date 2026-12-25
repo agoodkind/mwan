@@ -567,7 +567,7 @@ func (translator *Translator) Reconcile(policies []InterfacePolicy) ([]Attachmen
 //
 //	Stopping mwan-daemon calls Close on the NPTv6 translator, releasing
 //	map descriptors while active filters continue translating packets on
-//	enatt0.
+//	enwan0.
 func (translator *Translator) Close() error {
 	translator.mu.Lock()
 	defer translator.mu.Unlock()

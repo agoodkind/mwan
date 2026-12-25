@@ -68,10 +68,10 @@ func ipv6Ready(snapshot wanstate.Snapshot, connectionID string) bool {
 // graceful-restart sessions once path evaluation settles. It does nothing
 // when Env.LiveState is nil.
 //
-// For example, when primary provider att loses IPv6 readiness:
+// For example, when primary provider isp1 loses IPv6 readiness:
 //
-//   - The att session withdraws its conditional IPv6 export prefix.
-//   - A backup session guarding att begins advertising the backup prefix.
+//   - The isp1 session withdraws its conditional IPv6 export prefix.
+//   - A backup session guarding isp1 begins advertising the backup prefix.
 func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 	m.Lock()
 	defer m.Unlock()

@@ -92,7 +92,7 @@ const fixedAlertAttrCount = 3
 //
 // Example:
 //
-//	An ERROR probe timeout for enatt0 marks the
+//	An ERROR probe timeout for enwan0 marks the
 //	alert active, logs it, and calls the sink.
 func (m *Manager) Notify(ctx context.Context, event Event) {
 	if m == nil || m.log == nil {
@@ -127,7 +127,7 @@ func (m *Manager) Notify(ctx context.Context, event Event) {
 //
 // Example:
 //
-//	Recovery on enatt0 clears the active alert
+//	Recovery on enwan0 clears the active alert
 //	and emits "RECOVERED: uplink recovered".
 func (m *Manager) Resolve(ctx context.Context, kind, key, msg string, fields ...slog.Attr) {
 	if m == nil || m.log == nil {
@@ -156,7 +156,7 @@ func (m *Manager) Resolve(ctx context.Context, kind, key, msg string, fields ...
 //
 // Example:
 //
-//	Checking kind="wan" key="enatt0" after a
+//	Checking kind="wan" key="enwan0" after a
 //	probe failure returns true until Resolve.
 func (m *Manager) Active(kind, key string) bool {
 	if m == nil || m.log == nil {

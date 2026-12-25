@@ -149,7 +149,7 @@ func listRoutesFiltered(
 // Example:
 //
 //	Input:  IPv4 route lookup for 1.1.1.1 with source 198.51.100.10
-//	Output: RouteLookupResult with output interface enatt0 and gateway.
+//	Output: RouteLookupResult with output interface enwan0 and gateway.
 func RouteLookup(
 	ctx context.Context,
 	log *slog.Logger,

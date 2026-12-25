@@ -32,8 +32,8 @@ type HealthStates map[string]string
 //
 // Example:
 //
-//	Input:  /run/mwan/health.state containing "wan-att: healthy"
-//	Output: HealthStates map with wan-att mapped to "healthy".
+//	Input:  /run/mwan/health.state containing "wan-isp1: healthy"
+//	Output: HealthStates map with wan-isp1 mapped to "healthy".
 func ReadHealthState(path string) (HealthStates, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -104,8 +104,8 @@ func (s HealthStates) State(wanName string) string {
 //
 // Example:
 //
-//	Input:  health verdict "unhealthy" for enatt0
-//	Output: false so wanroutes drains flows away from enatt0.
+//	Input:  health verdict "unhealthy" for enwan0
+//	Output: false so wanroutes drains flows away from enwan0.
 func HealthIsHealthy(state string) bool {
 	return state != HealthStateUnhealthy
 }

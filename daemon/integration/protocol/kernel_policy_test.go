@@ -130,71 +130,71 @@ func runKernelPolicyDaemonRuntime(t *testing.T) {
 	assertKernelPolicyStartupValidation(t, binary, networkDir, networkdDir, root, config)
 	baseline := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-baseline")
 	defer testenv.KillOwnedRuntimeDaemon(t, baseline)
-	testenv.WaitStaticRuntimeAddress(t, baseline, "enatt0", "10.52.1.1/24", true)
+	testenv.WaitStaticRuntimeAddress(t, baseline, "enwan0", "10.52.1.1/24", true)
 	testenv.KillOwnedRuntimeDaemon(t, baseline)
 	baselineState := describeKernelPolicyState(root)
-	setKernelPolicyValue(t, "ipv4", "enatt0", "forwarding", "0")
+	setKernelPolicyValue(t, "ipv4", "enwan0", "forwarding", "0")
 	setKernelPolicyValue(t, "ipv4", "enmgmt0", "forwarding", "1")
-	metric := readKernelPolicyValue(t, "ipv6", "enatt0", "ra_defrtr_metric")
+	metric := readKernelPolicyValue(t, "ipv6", "enwan0", "ra_defrtr_metric")
 	originalIPv6 := make(map[string]string)
 	for _, leaf := range []string{"forwarding", "autoconf", "accept_ra_defrtr", "accept_ra"} {
-		originalIPv6[leaf] = readKernelPolicyValue(t, "ipv6", "enatt0", leaf)
+		originalIPv6[leaf] = readKernelPolicyValue(t, "ipv6", "enwan0", leaf)
 	}
 	writeKernelPolicyNetwork(t, networkDir, new(false), true)
 	first := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-disabled")
 	defer testenv.KillOwnedRuntimeDaemon(t, first)
 	waitKernelPolicyStartup(t, baseline, first, baselineState, root, networkDir, schemaDir)
-	testenv.WaitStaticRuntimeAddress(t, first, "enatt0", "10.52.1.1/24", true)
+	testenv.WaitStaticRuntimeAddress(t, first, "enwan0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, first)
 	assertKernelPolicyPacket(t, first, gateway, source.Namespace, lan.Namespace, false)
 	testenv.KillOwnedRuntimeDaemon(t, first)
 	writeKernelPolicyNetwork(t, networkDir, new(true), true)
 	second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-enabled")
 	defer testenv.KillOwnedRuntimeDaemon(t, second)
-	waitKernelPolicyValue(t, second, "ipv4", "enatt0", "forwarding", "1")
-	testenv.WaitStaticRuntimeAddress(t, second, "enatt0", "10.52.1.1/24", true)
+	waitKernelPolicyValue(t, second, "ipv4", "enwan0", "forwarding", "1")
+	testenv.WaitStaticRuntimeAddress(t, second, "enwan0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, second)
 	assertKernelPolicyPacket(t, second, gateway, source.Namespace, lan.Namespace, true)
 	testenv.KillOwnedRuntimeDaemon(t, second)
-	if got := readKernelPolicyValue(t, "ipv4", "enatt0", "forwarding"); got != "1" {
+	if got := readKernelPolicyValue(t, "ipv4", "enwan0", "forwarding"); got != "1" {
 		t.Fatalf("daemon shutdown changed forwarding to %s", got)
 	}
 	third := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-restart")
 	defer testenv.KillOwnedRuntimeDaemon(t, third)
-	waitKernelPolicyValue(t, third, "ipv4", "enatt0", "forwarding", "1")
-	testenv.WaitStaticRuntimeAddress(t, third, "enatt0", "10.52.1.1/24", true)
+	waitKernelPolicyValue(t, third, "ipv4", "enwan0", "forwarding", "1")
+	testenv.WaitStaticRuntimeAddress(t, third, "enwan0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, third)
 	assertKernelPolicyPacket(t, third, gateway, source.Namespace, lan.Namespace, true)
 	testenv.KillOwnedRuntimeDaemon(t, third)
 	writeKernelPolicyNetwork(t, networkDir, new(false), true)
 	disabled := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-explicit-false")
 	defer testenv.KillOwnedRuntimeDaemon(t, disabled)
-	waitKernelPolicyValue(t, disabled, "ipv4", "enatt0", "forwarding", "0")
-	testenv.WaitStaticRuntimeAddress(t, disabled, "enatt0", "10.52.1.1/24", true)
+	waitKernelPolicyValue(t, disabled, "ipv4", "enwan0", "forwarding", "0")
+	testenv.WaitStaticRuntimeAddress(t, disabled, "enwan0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, disabled)
 	assertKernelPolicyPacket(t, disabled, gateway, source.Namespace, lan.Namespace, false)
 	testenv.KillOwnedRuntimeDaemon(t, disabled)
 	writeKernelPolicyNetwork(t, networkDir, new(true), true)
 	reenabled := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-reenabled")
 	defer testenv.KillOwnedRuntimeDaemon(t, reenabled)
-	waitKernelPolicyValue(t, reenabled, "ipv4", "enatt0", "forwarding", "1")
-	testenv.WaitStaticRuntimeAddress(t, reenabled, "enatt0", "10.52.1.1/24", true)
+	waitKernelPolicyValue(t, reenabled, "ipv4", "enwan0", "forwarding", "1")
+	testenv.WaitStaticRuntimeAddress(t, reenabled, "enwan0", "10.52.1.1/24", true)
 	waitKernelPolicyFirewall(t, reenabled)
 	assertKernelPolicyPacket(t, reenabled, gateway, source.Namespace, lan.Namespace, true)
 	testenv.KillOwnedRuntimeDaemon(t, reenabled)
-	setKernelPolicyValue(t, "ipv6", "enatt0", "ra_defrtr_metric", "888")
+	setKernelPolicyValue(t, "ipv6", "enwan0", "ra_defrtr_metric", "888")
 	writeKernelPolicyNetwork(t, networkDir, nil, false)
 	fourth := testenv.StartRuntimeDaemon(t, binary, configPath, root, "kernel-removed")
 	defer testenv.KillOwnedRuntimeDaemon(t, fourth)
-	waitKernelPolicyValue(t, fourth, "ipv4", "enatt0", "forwarding", "0")
-	testenv.WaitStaticRuntimeAddress(t, fourth, "enatt0", "10.52.1.1/24", true)
+	waitKernelPolicyValue(t, fourth, "ipv4", "enwan0", "forwarding", "0")
+	testenv.WaitStaticRuntimeAddress(t, fourth, "enwan0", "10.52.1.1/24", true)
 	testenv.WaitStaticRuntimeLog(t, fourth, "changed outside MWAN")
 	waitKernelPolicyFirewall(t, fourth)
 	assertKernelPolicyPacket(t, fourth, gateway, source.Namespace, lan.Namespace, false)
 	for leaf, value := range originalIPv6 {
-		waitKernelPolicyValue(t, fourth, "ipv6", "enatt0", leaf, value)
+		waitKernelPolicyValue(t, fourth, "ipv6", "enwan0", leaf, value)
 	}
-	if got := readKernelPolicyValue(t, "ipv6", "enatt0", "ra_defrtr_metric"); got != "888" {
+	if got := readKernelPolicyValue(t, "ipv6", "enwan0", "ra_defrtr_metric"); got != "888" {
 		t.Fatalf("removal overwrote external metric: got %s, original %s", got, metric)
 	}
 	if got := readKernelPolicyValue(t, "ipv4", "enmgmt0", "forwarding"); got != "1" {
@@ -210,7 +210,7 @@ func assertKernelPolicyCleanupOnly(t *testing.T, binary, networkDir, configPath,
 	if kernelPolicyFieldCount(t, journalPath) == 0 {
 		t.Fatal("cleanup control requires the journal retained after an external metric change")
 	}
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,10 +359,10 @@ func writeKernelPolicyNetwork(t *testing.T, directory string, forwarding *bool, 
 	}
 	var retained []map[string]json.RawMessage
 	for _, entry := range entries {
-		if string(entry["name"]) == `"enatt0"` {
+		if string(entry["name"]) == `"enwan0"` {
 			entry["enabled"] = json.RawMessage("true")
 			entry["goodkind-mwan-steering:owner"] = json.RawMessage(`"mwan"`)
-			entry["goodkind-mwan-steering:connection-id"] = json.RawMessage(`"att"`)
+			entry["goodkind-mwan-steering:connection-id"] = json.RawMessage(`"isp1"`)
 			entry["goodkind-mwan-steering:link"] = json.RawMessage(
 				`{"vlan":{"parent":"ownphys0","id":521}}`,
 			)
@@ -485,7 +485,7 @@ func waitKernelPolicyFirewall(t *testing.T, daemon *testenv.RuntimeDaemon) {
 		if err == nil &&
 			strings.Contains(
 				string(output),
-				`iifname "enatt0" oifname "enmwanbr0" meta nfproto ipv4 accept`,
+				`iifname "enwan0" oifname "enmwanbr0" meta nfproto ipv4 accept`,
 			) {
 			return
 		}
@@ -537,14 +537,14 @@ func assertKernelPolicyPacket(
 		t.Fatalf(
 			"forwarded packet missing: %v; forwarding=%s; rules=%s (%v); routes=%+v (%v); policy=%+v (%v); rp_filter=%s",
 			readErr,
-			readKernelPolicyValue(t, "ipv4", "enatt0", "forwarding"),
+			readKernelPolicyValue(t, "ipv4", "enwan0", "forwarding"),
 			rules,
 			rulesErr,
 			routes,
 			routeErr,
 			policy,
 			policyErr,
-			readKernelPolicyValue(t, "ipv4", "enatt0", "rp_filter"),
+			readKernelPolicyValue(t, "ipv4", "enwan0", "rp_filter"),
 		)
 	}
 	if !expected && readErr == nil {
@@ -605,7 +605,7 @@ func logKernelPolicyPacketFailure(
 	testenv.SetRuntimeNamespace(t, gateway)
 	routes, err := netlink.RouteGetWithOptions(
 		net.ParseIP("192.0.2.2"),
-		&netlink.RouteGetOptions{SrcAddr: net.ParseIP("10.52.1.2"), Iif: "enatt0", Mark: 1},
+		&netlink.RouteGetOptions{SrcAddr: net.ParseIP("10.52.1.2"), Iif: "enwan0", Mark: 1},
 	)
 	state, marshalErr := json.Marshal(routes)
 	t.Logf(
@@ -614,7 +614,7 @@ func logKernelPolicyPacketFailure(
 		err,
 		marshalErr,
 	)
-	for _, iface := range []string{"all", "enatt0", "enmwanbr0"} {
+	for _, iface := range []string{"all", "enwan0", "enmwanbr0"} {
 		for _, leaf := range []string{"rp_filter", "forwarding"} {
 			t.Logf("ipv4 %s %s=%s", iface, leaf, readKernelPolicyValue(t, "ipv4", iface, leaf))
 		}
@@ -639,31 +639,31 @@ func waitKernelPolicyStartup(
 		t.Logf("baseline daemon log:\n%s", testenv.RuntimeDaemonLog(t, baseline))
 		t.Logf("configured daemon log:\n%s", testenv.RuntimeDaemonLog(t, configured))
 	}()
-	waitKernelPolicyValue(t, configured, "ipv6", "enatt0", "ra_defrtr_metric", "777")
+	waitKernelPolicyValue(t, configured, "ipv6", "enwan0", "ra_defrtr_metric", "777")
 }
 
 func describeKernelPolicyState(root string) string {
 	var state strings.Builder
 	fmt.Fprintf(&state, "observed_at=%s\n", time.Now().UTC().Format(time.RFC3339Nano))
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
-		fmt.Fprintf(&state, "enatt0 lookup: %v\n", err)
+		fmt.Fprintf(&state, "enwan0 lookup: %v\n", err)
 	} else {
 		attributes := link.Attrs()
 		fmt.Fprintf(
 			&state,
-			"enatt0 index=%d parent=%d alias=%q flags=%s operstate=%s\n",
+			"enwan0 index=%d parent=%d alias=%q flags=%s operstate=%s\n",
 			attributes.Index, attributes.ParentIndex, attributes.Alias, attributes.Flags, attributes.OperState,
 		)
 	}
 	for _, leaf := range []string{
-		"ipv4/conf/enatt0/arp_ignore",
-		"ipv4/conf/enatt0/forwarding",
-		"ipv6/conf/enatt0/forwarding",
-		"ipv6/conf/enatt0/autoconf",
-		"ipv6/conf/enatt0/accept_ra",
-		"ipv6/conf/enatt0/accept_ra_defrtr",
-		"ipv6/conf/enatt0/ra_defrtr_metric",
+		"ipv4/conf/enwan0/arp_ignore",
+		"ipv4/conf/enwan0/forwarding",
+		"ipv6/conf/enwan0/forwarding",
+		"ipv6/conf/enwan0/autoconf",
+		"ipv6/conf/enwan0/accept_ra",
+		"ipv6/conf/enwan0/accept_ra_defrtr",
+		"ipv6/conf/enwan0/ra_defrtr_metric",
 	} {
 		data, err := os.ReadFile(filepath.Join("/proc/sys/net", leaf))
 		fmt.Fprintf(&state, "%s=%q err=%v\n", leaf, strings.TrimSpace(string(data)), err)
@@ -681,7 +681,7 @@ func describeKernelPolicyIntent(networkDir, schemaDir string) string {
 		return err.Error()
 	}
 	for _, connection := range config.Connections {
-		if connection.ID.String() != "att" || connection.IPv6 == nil {
+		if connection.ID.String() != "isp1" || connection.IPv6 == nil {
 			continue
 		}
 		ipv6 := connection.IPv6
@@ -689,7 +689,7 @@ func describeKernelPolicyIntent(networkDir, schemaDir string) string {
 		if ipv6.RouteMetric != nil {
 			metric = fmt.Sprint(*ipv6.RouteMetric)
 		}
-		return fmt.Sprintf("att owner=%s IPv6 route metric=%s gateway=%s", connection.Owner, metric, ipv6.Gateway)
+		return fmt.Sprintf("isp1 owner=%s IPv6 route metric=%s gateway=%s", connection.Owner, metric, ipv6.Gateway)
 	}
-	return "parsed WANCONFIG lacks IPv6 intent for att"
+	return "parsed WANCONFIG lacks IPv6 intent for isp1"
 }

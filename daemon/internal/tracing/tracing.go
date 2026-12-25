@@ -73,8 +73,8 @@ func NewID() string {
 //
 // Example:
 //
-//	Input:  context plus attribute iface="enatt0"
-//	Output: derived context emitting iface="enatt0" on subsequent logs.
+//	Input:  context plus attribute iface="enwan0"
+//	Output: derived context emitting iface="enwan0" on subsequent logs.
 func WithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
 	if len(attrs) == 0 {
 		return ctx

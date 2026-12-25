@@ -86,7 +86,7 @@ type LeaseStore struct {
 //
 // Example:
 //
-//	Input:  path "/var/lib/mwan/leases/wan-att-dhcpv4.json"
+//	Input:  path "/var/lib/mwan/leases/wan-isp1-dhcpv4.json"
 //	Output: LeaseStore bound to that path without touching the filesystem.
 func NewLeaseStore(path string) *LeaseStore {
 	return &LeaseStore{mu: sync.Mutex{}, path: path}
@@ -101,7 +101,7 @@ func NewLeaseStore(path string) *LeaseStore {
 //
 // Example:
 //
-//	Input:  DHCPv4 LeaseRecord for wan-att after acquiring 198.51.100.10/24
+//	Input:  DHCPv4 LeaseRecord for wan-isp1 after acquiring 198.51.100.10/24
 //	Output: SHA-256 envelope written atomically and parent directory synced.
 func (store *LeaseStore) Save(record LeaseRecord) error {
 	if store == nil {
@@ -201,7 +201,7 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 //
 // Example:
 //
-//	Input:  connection wan-att protocol dhcpv4 on daemon startup
+//	Input:  connection wan-isp1 protocol dhcpv4 on daemon startup
 //	Output: verified LeaseRecord from /var/lib/mwan/leases or [os.ErrNotExist].
 func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (LeaseRecord, error) {
 	if store == nil {
@@ -309,7 +309,7 @@ func (store *LeaseStore) Load(connectionID string, protocol LeaseProtocol) (Leas
 //
 // Example:
 //
-//	Input:  DHCPv4 lease on enatt0 expires and is discarded
+//	Input:  DHCPv4 lease on enwan0 expires and is discarded
 //	Output: lease file removed and parent directory fsynced.
 func (store *LeaseStore) Delete() error {
 	if store == nil {

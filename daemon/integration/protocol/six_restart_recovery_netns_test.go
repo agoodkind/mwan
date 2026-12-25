@@ -194,7 +194,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		"dhcpv6-first",
 	)
 	defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 	waitDHCPv6RestartRecord(t, daemon, journalDirectory)
 	waitDHCPv6RuntimeDefault(t, daemon)
 	testenv.WaitMappedRuntimeRule(
@@ -231,13 +231,13 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 			filepath.Join(root, "owned-addresses.json"),
 			"2001:db8:30::1/128",
 		)
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 		waitDHCPv6RuntimeNPTRule(t, daemon, false)
 		switch os.Getenv(dhcpv6RestartCaseEnv) {
 		case "rejection":
 			rejectDHCPv6Restart(t, observer, request, peer)
 			waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 recovery completed")
-			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", false)
+			testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", false)
 			testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "owned-addresses.json"))
 			waitDHCPv6RestartRecordGone(t, daemon, journalDirectory)
 			return
@@ -264,7 +264,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		replied := time.Now()
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 recovery completed")
 		waitDHCPv6RuntimeLog(t, daemon.LogPath, "dhcpv6 assignment changed")
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 		testenv.WaitMappedRuntimeRule(
 			t,
 			daemon,
@@ -328,7 +328,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 			err,
 		)
 	}
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 	waitDHCPv6RuntimeNPTRule(t, daemon, false)
 	second, _ := readDHCPv6RestartPacket(t, observer)
 	for second.MessageType == dhcpv6.MessageTypeRebind && second.TransactionID == first.TransactionID {
@@ -345,7 +345,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 			err,
 		)
 	}
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 	for {
 		message, _ := readDHCPv6RestartPacket(t, observer)
 		if message.MessageType == dhcpv6.MessageTypeSolicit {
@@ -370,7 +370,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		}
 	}
 	waitDHCPv6RestartRecordGone(t, daemon, journalDirectory)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", false)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", false)
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "owned-addresses.json"))
 }
 
@@ -386,7 +386,7 @@ func waitDHCPv6RestartEdgeReleased(
 	var data []byte
 	var addresses []netlink.Addr
 	for time.Now().Before(deadline) {
-		link, err := netlink.LinkByName("enatt0")
+		link, err := netlink.LinkByName("enwan0")
 		if netif.IsLinkNotFound(err) {
 			testenv.AssertRuntimeDaemonRunning(t, daemon)
 			time.Sleep(50 * time.Millisecond)
@@ -487,7 +487,7 @@ func savedDHCPv6RestartDeadline(t *testing.T, directory string) time.Time {
 		t.Fatalf("read saved DHCPv6 assignment: entries=%v err=%v", entries, err)
 	}
 	record, err := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
-		"att",
+		"isp1",
 		netif.LeaseProtocolDHCPv6,
 	)
 	if err != nil {
@@ -519,7 +519,7 @@ func assertDHCPv6OtherPrefixValid(t *testing.T, directory string) {
 		t.Fatalf("multi-prefix recovery record is absent: entries=%v err=%v", entries, err)
 	}
 	record, err := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
-		"att",
+		"isp1",
 		netif.LeaseProtocolDHCPv6,
 	)
 	if err != nil {
@@ -736,7 +736,7 @@ func replyDHCPv6Restart(
 
 func watchDHCPv6RestartAddress(t *testing.T) func() {
 	t.Helper()
-	link, err := netlink.LinkByName("enatt0")
+	link, err := netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}

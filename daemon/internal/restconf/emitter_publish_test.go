@@ -34,7 +34,7 @@ func wanconfigTestConnections() []interfaceintent.Connection {
 
 	return []interfaceintent.Connection{
 		connection("eninternal0", connectionid.ID("eninternal0"), interfaceintent.RoleInternal),
-		connection("enatt0.3242", connectionid.ID("att"), interfaceintent.RoleProvider),
+		connection("enwan0.3242", connectionid.ID("isp1"), interfaceintent.RoleProvider),
 		connection("enmbrains0", connectionid.ID("monkeybrains"), interfaceintent.RoleProvider),
 		connection("enwebpass0", connectionid.ID("webpass"), interfaceintent.RoleProvider),
 	}
@@ -43,7 +43,7 @@ func wanconfigTestConnections() []interfaceintent.Connection {
 func wanconfigTestModuleConfigs() controller.ModuleConfigSet {
 	wans := []wanroutes.WAN{
 		{
-			WANRef:        controller.WANRef{Name: "att", Iface: "enatt0.3242"},
+			WANRef:        controller.WANRef{Name: "isp1", Iface: "enwan0.3242"},
 			TableID:       100,
 			FwMark:        1,
 			FwMarkPrio:    10,
@@ -138,12 +138,12 @@ func TestGatewayFromModuleConfigs_ProjectsTheWANRole(t *testing.T) {
 
 	want := []wanconfig.Member{
 		{
-			Name:         "att",
-			ProviderName: "att",
-			Iface:        "enatt0.3242",
+			Name:         "isp1",
+			ProviderName: "isp1",
+			Iface:        "enwan0.3242",
 			Tier:         0,
 			Weight:       1,
-			ProbePolicy:  "att",
+			ProbePolicy:  "isp1",
 			TableID:      100,
 			FwMark:       1,
 			FwMarkPrio:   10,
@@ -205,7 +205,7 @@ func TestGatewayFromModuleConfigs_CarriesWhatOnlyTheLoadedConfigHolds(t *testing
 	cfg := &config.Config{}
 	cfg.Daemon.Connections = wanconfigTestConnections()
 	cfg.Daemon.WAN = map[string]config.DaemonWANEntry{
-		"att": {
+		"isp1": {
 			ForcedDSCP: 8,
 			TranslationV4: &config.IPv4Translation{
 				Mode:           config.TranslationNAPT44,
@@ -215,7 +215,7 @@ func TestGatewayFromModuleConfigs_CarriesWhatOnlyTheLoadedConfigHolds(t *testing
 	}
 	cfg.Daemon.Modules.Health = &config.DaemonHealthSection{
 		WAN: map[string]config.DaemonHealthWANSection{
-			"att": {
+			"isp1": {
 				Enabled:              true,
 				PingCount:            new(3),
 				SuccessThreshold:     new(2),
@@ -241,9 +241,9 @@ func TestGatewayFromModuleConfigs_CarriesWhatOnlyTheLoadedConfigHolds(t *testing
 		byName[member.Name] = member
 	}
 
-	att := byName["att"]
-	if att.ForcedDSCP != 8 {
-		t.Fatalf("att forced DSCP = %d, want 8", att.ForcedDSCP)
+	isp1 := byName["isp1"]
+	if isp1.ForcedDSCP != 8 {
+		t.Fatalf("isp1 forced DSCP = %d, want 8", isp1.ForcedDSCP)
 	}
 
 	wantMappings := []config.StaticMapping{
@@ -256,15 +256,15 @@ func TestGatewayFromModuleConfigs_CarriesWhatOnlyTheLoadedConfigHolds(t *testing
 			Internal: netip.MustParseAddr("10.250.250.3"),
 		},
 	}
-	if !reflect.DeepEqual(att.TranslationV4.StaticMappings, wantMappings) {
+	if !reflect.DeepEqual(isp1.TranslationV4.StaticMappings, wantMappings) {
 		t.Fatalf(
-			"att static mappings = %+v, want %+v in configuration order",
-			att.TranslationV4.StaticMappings,
+			"isp1 static mappings = %+v, want %+v in configuration order",
+			isp1.TranslationV4.StaticMappings,
 			wantMappings,
 		)
 	}
 
-	wantAttProbe := &wanconfig.ProbeSettings{
+	wantISP1Probe := &wanconfig.ProbeSettings{
 		Enabled:              true,
 		PingCount:            new(uint8(3)),
 		SuccessThreshold:     new(uint8(2)),
@@ -275,8 +275,8 @@ func TestGatewayFromModuleConfigs_CarriesWhatOnlyTheLoadedConfigHolds(t *testing
 		TargetsV6:            []netip.Addr{netip.MustParseAddr("2001:db8:53::1")},
 		HTTPURLs:             []string{"https://example.test/ip"},
 	}
-	if !reflect.DeepEqual(att.Health, wantAttProbe) {
-		t.Fatalf("att probe = %+v, want %+v", att.Health, wantAttProbe)
+	if !reflect.DeepEqual(isp1.Health, wantISP1Probe) {
+		t.Fatalf("isp1 probe = %+v, want %+v", isp1.Health, wantISP1Probe)
 	}
 
 	// Expect empty target lists. The projection allocates each list.
@@ -349,7 +349,7 @@ func TestGatewayFromModuleConfigs_RejectsAnUnparsableNetworkValue(t *testing.T) 
 		"disabled probe target": func(cfg *config.Config, _ controller.ModuleConfigSet) {
 			cfg.Daemon.Modules.Health = &config.DaemonHealthSection{
 				WAN: map[string]config.DaemonHealthWANSection{
-					"att": {Enabled: false, TargetsV4: []string{"not-an-address"}},
+					"isp1": {Enabled: false, TargetsV4: []string{"not-an-address"}},
 				},
 			}
 		},

@@ -355,7 +355,7 @@ func TestNetworkReturnsConfiguredMaps(t *testing.T) {
 
 	wantInterfaces := map[string]networkInterface{
 		"enwebpass0": providerInterface("enwebpass0", "webpass"),
-		"enatt0":     providerInterface("enatt0", "att"),
+		"enwan0":     providerInterface("enwan0", "isp1"),
 		"enmbrains0": providerInterface("enmbrains0", "monkeybrains"),
 		"enmwanbr0": {
 			Name:         "enmwanbr0",
@@ -453,8 +453,8 @@ func TestNetworkReturnsConfiguredMaps(t *testing.T) {
 	wantDefaults := map[string]networkProviderDefault{
 		"webpass|ipv4|200":      internalProviderDefault("webpass", "enwebpass0", "ipv4", 200),
 		"webpass|ipv6|200":      internalProviderDefault("webpass", "enwebpass0", "ipv6", 200),
-		"att|ipv4|100":          internalProviderDefault("att", "enatt0", "ipv4", 100),
-		"att|ipv6|100":          internalProviderDefault("att", "enatt0", "ipv6", 100),
+		"isp1|ipv4|100":         internalProviderDefault("isp1", "enwan0", "ipv4", 100),
+		"isp1|ipv6|100":         internalProviderDefault("isp1", "enwan0", "ipv6", 100),
 		"monkeybrains|ipv4|300": internalProviderDefault("monkeybrains", "enmbrains0", "ipv4", 300),
 	}
 	if got := decodeNetworkProviderDefaults(t, state); !reflect.DeepEqual(got, wantDefaults) {

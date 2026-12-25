@@ -20,7 +20,7 @@ import (
 // Example:
 //
 //	When delegated prefix 2001:db8:a::/60 rotates to 2001:db8:b::/60 on
-//	connection "att", BeginNPTChange returns ["att"].
+//	connection "isp1", BeginNPTChange returns ["isp1"].
 func (s *Store) BeginNPTChange(
 	ctx context.Context,
 	next map[string]nptpolicy.PrefixPair,

@@ -446,7 +446,7 @@ const (
 	tunnelInstance = "network-tunnel.json"
 	tunnelMTU      = `"mtu": 1480,`
 	tunnelOwner    = `"goodkind-mwan-steering:owner": "mwan",`
-	tunnelUnderlay = `"underlay": "enatt0",`
+	tunnelUnderlay = `"underlay": "enwan0",`
 	tunnelRemote   = `"remote-address": "198.51.100.1",`
 	tunnelLocal    = `"local-address": "192.0.2.130",`
 )
@@ -492,7 +492,7 @@ func TestLoadTunnelInstance(t *testing.T) {
 
 	want := &interfaceintent.Tunnel{
 		Protocol: interfaceintent.TunnelProtocol6in4,
-		Underlay: "enatt0",
+		Underlay: "enwan0",
 		Remote:   netip.MustParseAddr("198.51.100.1"),
 		Local:    netip.MustParseAddr("192.0.2.130"),
 		TTL:      new(uint8(64)),
@@ -541,7 +541,7 @@ func TestDecodeRejectsInvalidTunnels(t *testing.T) {
 			name: "tunnel with vlan",
 			edit: documentEdit{
 				old:         tunnelMTU,
-				replacement: tunnelMTU + ` "vlan": { "parent": "enatt0", "id": 7 },`,
+				replacement: tunnelMTU + ` "vlan": { "parent": "enwan0", "id": 7 },`,
 			},
 			want: "link cannot include both a tunnel and a vlan",
 		},
@@ -588,7 +588,7 @@ func TestDecodeRejectsInvalidTunnels(t *testing.T) {
 		},
 		{
 			name: "two tunnels with one underlay, local, and remote",
-			edit: secondTunnel("enatt0", "198.51.100.1"),
+			edit: secondTunnel("enwan0", "198.51.100.1"),
 			want: "interfaces tun6in4 and tun6in4b configure the same tunnel",
 		},
 		{

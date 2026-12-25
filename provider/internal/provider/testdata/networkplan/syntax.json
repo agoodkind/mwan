@@ -62,7 +62,7 @@
         }
       },
       {
-        "name": "enatt0",
+        "name": "enwan0",
         "type": "iana-if-type:other",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "native" }
@@ -71,7 +71,7 @@
           "goodkind-mwan-steering:translation": { "mode": "native" }
         },
         "goodkind-mwan-steering:wan": {
-          "name": "att",
+          "name": "isp1",
           "table-id": 100,
           "fw-mark": 1,
           "fw-mark-prio": 100,

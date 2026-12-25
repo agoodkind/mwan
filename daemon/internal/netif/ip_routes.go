@@ -112,7 +112,7 @@ type OwnedStaticPruneError struct {
 //
 // Example:
 //
-//	Input:  prune failure on enatt0 with underlying netlink ENODEV error
+//	Input:  prune failure on enwan0 with underlying netlink ENODEV error
 //	Output: "no such device" returned for operator error reporting.
 func (e *OwnedStaticPruneError) Error() string { return e.Err.Error() }
 
@@ -140,7 +140,7 @@ var (
 //
 // Example:
 //
-//	Input:  prune error from removing stale route on deleted link enatt0
+//	Input:  prune error from removing stale route on deleted link enwan0
 //	Output: underlying ESRCH or ENODEV netlink error exposed to [errors.Is].
 func (e *OwnedStaticPruneError) Unwrap() error { return e.Err }
 
@@ -162,7 +162,7 @@ type OwnedStaticReconciler struct {
 // Example:
 //
 //	Input:  /var/lib/mwan/addresses.json on daemon restart
-//	Output: reconciler loaded with current-boot receipts for enatt0.
+//	Output: reconciler loaded with current-boot receipts for enwan0.
 func NewOwnedStaticReconciler(path string) (*OwnedStaticReconciler, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errStaticOwnershipPathNotAbs
@@ -215,7 +215,7 @@ func NewOwnedStaticReconciler(path string) (*OwnedStaticReconciler, error) {
 //
 // Example:
 //
-//	Input:  IPv4 family on enatt0 with 192.0.2.10/24 and gateway 192.0.2.1
+//	Input:  IPv4 family on enwan0 with 192.0.2.10/24 and gateway 192.0.2.1
 //	Output: new address and route installed before stale ones are removed.
 func (r *OwnedStaticReconciler) ReconcileFamily(
 	ctx context.Context,
@@ -252,7 +252,7 @@ func (r *OwnedStaticReconciler) ReconcileFamily(
 //
 // Example:
 //
-//	Input:  static WAN enatt0 with 192.0.2.10/24 and route 198.51.100.0/24
+//	Input:  static WAN enwan0 with 192.0.2.10/24 and route 198.51.100.0/24
 //	Output: address and explicit main-table route journaled and installed.
 func (r *OwnedStaticReconciler) ReconcileFamilyRoutes(
 	ctx context.Context,
@@ -281,7 +281,7 @@ func (r *OwnedStaticReconciler) ReconcileFamilyRoutes(
 //
 // Example:
 //
-//	Input:  DHCPv4 lease 198.51.100.10/24 on enatt0 expiring in 3600s
+//	Input:  DHCPv4 lease 198.51.100.10/24 on enwan0 expiring in 3600s
 //	Output: address installed with kernel ValidLft matching lease expiry.
 func (r *OwnedStaticReconciler) ReconcileFamilyRoutesWithLifetimes(
 	ctx context.Context,
@@ -313,7 +313,7 @@ func (r *OwnedStaticReconciler) ReconcileFamilyRoutesWithLifetimes(
 //
 // Example:
 //
-//	Input:  DHCPv6 prefix renumber on enatt0 with previous prefix retained
+//	Input:  DHCPv6 prefix renumber on enwan0 with previous prefix retained
 //	Output: new delegated prefix installed while old prefix remains valid.
 func (r *OwnedStaticReconciler) ReconcileFamilyRoutesWithLifetimesRetaining(
 	ctx context.Context,

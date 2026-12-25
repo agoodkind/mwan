@@ -8,8 +8,8 @@ inet filter input: filter/input/filter policy drop
   iifname "enmgmt0" meta nfproto ipv4 meta l4proto tcp ip saddr 192.0.2.0/24 tcp dport 50052 accept
   iifname "enwebpass0" meta nfproto ipv4 meta l4proto udp udp sport 67 udp dport 68 accept
   iifname "enwebpass0" meta nfproto ipv6 meta l4proto udp udp sport 547 udp dport 546 accept
-  iifname "enatt0" meta nfproto ipv4 meta l4proto udp udp sport 67 udp dport 68 accept
-  iifname "enatt0" meta nfproto ipv6 meta l4proto udp udp sport 547 udp dport 546 accept
+  iifname "enwan0" meta nfproto ipv4 meta l4proto udp udp sport 67 udp dport 68 accept
+  iifname "enwan0" meta nfproto ipv6 meta l4proto udp udp sport 547 udp dport 546 accept
   iifname "enmbrains0" meta nfproto ipv4 meta l4proto udp udp sport 67 udp dport 68 accept
   iifname "enmbrains0" meta nfproto ipv6 meta l4proto udp udp sport 547 udp dport 546 accept
   iifname "enmwanbr0" meta nfproto ipv4 meta l4proto tcp tcp dport 179 accept
@@ -26,10 +26,10 @@ inet filter forward: filter/forward/filter policy drop
   iifname "enwebpass0" oifname "enmwanbr0" meta nfproto ipv4 accept
   iifname "enmwanbr0" oifname "enwebpass0" meta nfproto ipv6 accept
   iifname "enwebpass0" oifname "enmwanbr0" meta nfproto ipv6 accept
-  iifname "enmwanbr0" oifname "enatt0" meta nfproto ipv4 accept
-  iifname "enatt0" oifname "enmwanbr0" meta nfproto ipv4 accept
-  iifname "enmwanbr0" oifname "enatt0" meta nfproto ipv6 accept
-  iifname "enatt0" oifname "enmwanbr0" meta nfproto ipv6 accept
+  iifname "enmwanbr0" oifname "enwan0" meta nfproto ipv4 accept
+  iifname "enwan0" oifname "enmwanbr0" meta nfproto ipv4 accept
+  iifname "enmwanbr0" oifname "enwan0" meta nfproto ipv6 accept
+  iifname "enwan0" oifname "enmwanbr0" meta nfproto ipv6 accept
   iifname "enmwanbr0" oifname "enmbrains0" meta nfproto ipv4 accept
   iifname "enmbrains0" oifname "enmwanbr0" meta nfproto ipv4 accept
   iifname "enmwanbr0" oifname "enmbrains0" meta nfproto ipv6 accept
@@ -47,15 +47,15 @@ ip nat postrouting: nat/postrouting/srcnat policy accept
 inet mangle prerouting: filter/prerouting/mangle policy accept
   iifname "enmwanbr0" meta priority & 0xffff0000 == 0x4e500000 meta mark set 0 return
   iifname "enwebpass0" ct state new meta mark set 2
-  iifname "enatt0" ct state new meta mark set 1
+  iifname "enwan0" ct state new meta mark set 1
   iifname "enmbrains0" ct state new meta mark set 3
-  iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_att_v4 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
-  iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_att_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
+  iifname "enmwanbr0" meta nfproto ipv4 ip saddr 192.0.2.1 ip daddr @mwan_policy_isp1_v4 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
+  iifname "enmwanbr0" meta nfproto ipv6 ip6 saddr 2001:db8:b01:fe::2 ip6 daddr @mwan_policy_isp1_v6_v6 meta l4proto udp udp sport 51820 udp dport 51821 ct state new meta mark set 1
   iifname "enmwanbr0" ip dscp 8 ct state new meta mark set 1
   iifname "enmwanbr0" ip6 dscp 8 ct state new meta mark set 1
   ct state new ct mark != 0x00000000 meta mark set ct mark
   ct state established,related meta mark set ct mark
 inet mangle postrouting: filter/postrouting/mangle policy accept
   ct mark set meta mark
-inet mangle set mwan_policy_att_v4: ipv4_addr interval auto-merge
-inet mangle set mwan_policy_att_v6_v6: ipv6_addr interval auto-merge
+inet mangle set mwan_policy_isp1_v4: ipv4_addr interval auto-merge
+inet mangle set mwan_policy_isp1_v6_v6: ipv6_addr interval auto-merge

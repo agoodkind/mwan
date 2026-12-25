@@ -25,7 +25,7 @@ var errMonitorCallbackPanic = errors.New("monitor callback panicked")
 // rollback completes. Goroutines exit when ctx is cancelled or the monitor
 // channel closes; panics in handle are recovered and logged under moduleName.
 //
-// For example, when an IPv6 address is added on enatt0 during a config reload:
+// For example, when an IPv6 address is added on enwan0 during a config reload:
 //
 //   - The monitor goroutine queues the netlink event onto Controller.Run.
 //   - The module handler runs after reload finishes applying or rolling back.
@@ -101,7 +101,7 @@ func (env *Env) dispatchMonitorEvent(
 //
 // Example:
 //
-//	Input:  ifaces enatt0 and enwebpass0 with moduleName "addresses"
+//	Input:  ifaces enwan0 and enwebpass0 with moduleName "addresses"
 //	Output: two monitors running with journal entries tagged addresses
 func StartIfaceMonitors(
 	ctx context.Context,

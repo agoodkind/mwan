@@ -88,7 +88,7 @@ type Module struct {
 //
 // Example:
 //
-//	With Config for owned VLAN enatt0.3242 and an
+//	With Config for owned VLAN enwan0.3242 and an
 //	absolute journal path, New returns a Module.
 func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
@@ -252,8 +252,8 @@ func observedLinks(connections []interfaceintent.Connection) map[string]bool {
 //
 // Example:
 //
-//	For owned VLAN enatt0.3242, Init watches both
-//	enatt0 and enatt0.3242 for carrier changes.
+//	For owned VLAN enwan0.3242, Init watches both
+//	enwan0 and enwan0.3242 for carrier changes.
 func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.reconciler == nil {
@@ -324,7 +324,7 @@ func (module *Module) OnKernelEvent(
 //
 // Example:
 //
-//	Creating owned VLAN enatt0.3242 on enatt0
+//	Creating owned VLAN enwan0.3242 on enwan0
 //	records ready status in OwnedLinks and state.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {

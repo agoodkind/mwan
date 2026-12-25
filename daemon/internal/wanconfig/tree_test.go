@@ -112,14 +112,14 @@ func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 	webpass := testMember("webpass", "enwebpass0")
 	webpass.TableID = 200
 	webpass.FwMark = 2
-	att := testMember("att", "enatt0")
+	isp1 := testMember("isp1", "enwan0")
 	monkeybrains := testMember("monkeybrains", "enmbrains0")
 	monkeybrains.TableID = 300
 	monkeybrains.FwMark = 3
 	monkeybrains.FwMarkPrio = 300
 	monkeybrains.FromPrio = 57
 
-	gateway := testGateway(webpass, att, monkeybrains)
+	gateway := testGateway(webpass, isp1, monkeybrains)
 	gateway.Connections[1] = renderedLinkConnection("enwebpass0")
 	items, err := ConfigItems(gateway)
 	if err != nil {
@@ -216,20 +216,20 @@ func TestConfigItems_PublishesAVLANLink(t *testing.T) {
 // the file left out publishes nothing.
 func TestConfigItems_PublishesExactlyTheSettingsADisabledProbeHolds(t *testing.T) {
 	t.Parallel()
-	member := testMember("att", "enatt0")
+	member := testMember("isp1", "enwan0")
 	member.Health = &ProbeSettings{
 		Enabled:              false,
 		PingCount:            new(uint8(4)),
 		CheckIntervalSeconds: new(uint32(0)),
 		TargetsV4:            []netip.Addr{netip.MustParseAddr("192.0.2.20")},
-		HTTPURLs:             []string{"https://example.test/att"},
+		HTTPURLs:             []string{"https://example.test/isp1"},
 	}
 	items, err := ConfigItems(testGateway(member))
 	if err != nil {
 		t.Fatalf("ConfigItems: %v", err)
 	}
 
-	const health = "/ietf-interfaces:interfaces/interface[name='enatt0']/goodkind-mwan-steering:wan/health"
+	const health = "/ietf-interfaces:interfaces/interface[name='enwan0']/goodkind-mwan-steering:wan/health"
 	var got []Item
 
 	for _, item := range items {
@@ -243,7 +243,7 @@ func TestConfigItems_PublishesExactlyTheSettingsADisabledProbeHolds(t *testing.T
 		{Path: health + "/ping-count", Value: "4"},
 		{Path: health + "/check-interval", Value: "0"},
 		{Path: health + "/targets-v4", Value: "192.0.2.20"},
-		{Path: health + "/http-urls", Value: "https://example.test/att"},
+		{Path: health + "/http-urls", Value: "https://example.test/isp1"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("health items differ\n got: %v\nwant: %v", got, want)
@@ -258,12 +258,12 @@ func TestConfigItems_PublishesExactlyTheSettingsADisabledProbeHolds(t *testing.T
 func TestConfigItems_PublishesOnlyWhatAnUnconfiguredGatewayHolds(t *testing.T) {
 	t.Parallel()
 
-	items, err := ConfigItems(testGateway(testMember("att", "enatt0")))
+	items, err := ConfigItems(testGateway(testMember("isp1", "enwan0")))
 	if err != nil {
 		t.Fatalf("ConfigItems: %v", err)
 	}
 
-	const attLink = "/ietf-interfaces:interfaces/interface[name='enatt0']"
+	const isp1Link = "/ietf-interfaces:interfaces/interface[name='enwan0']"
 
 	want := []Item{
 		{
@@ -283,16 +283,16 @@ func TestConfigItems_PublishesOnlyWhatAnUnconfiguredGatewayHolds(t *testing.T) {
 			Path:  "/ietf-interfaces:interfaces/interface[name='eninternal0']/ietf-ip:ipv6/enabled",
 			Value: "true",
 		},
-		{Path: attLink + "/type", Value: "iana-if-type:ethernetCsmacd"},
-		{Path: attLink + "/enabled", Value: "true"},
-		{Path: attLink + "/goodkind-mwan-steering:owner", Value: "external"},
-		{Path: attLink + "/goodkind-mwan-steering:steering/tier", Value: "0"},
-		{Path: attLink + "/goodkind-mwan-steering:steering/weight", Value: "1"},
-		{Path: attLink + "/goodkind-mwan-steering:wan/name", Value: "att"},
-		{Path: attLink + "/goodkind-mwan-steering:wan/table-id", Value: "100"},
-		{Path: attLink + "/goodkind-mwan-steering:wan/fw-mark", Value: "1"},
-		{Path: attLink + "/goodkind-mwan-steering:wan/fw-mark-prio", Value: "100"},
-		{Path: attLink + "/goodkind-mwan-steering:wan/from-prio", Value: "55"},
+		{Path: isp1Link + "/type", Value: "iana-if-type:ethernetCsmacd"},
+		{Path: isp1Link + "/enabled", Value: "true"},
+		{Path: isp1Link + "/goodkind-mwan-steering:owner", Value: "external"},
+		{Path: isp1Link + "/goodkind-mwan-steering:steering/tier", Value: "0"},
+		{Path: isp1Link + "/goodkind-mwan-steering:steering/weight", Value: "1"},
+		{Path: isp1Link + "/goodkind-mwan-steering:wan/name", Value: "isp1"},
+		{Path: isp1Link + "/goodkind-mwan-steering:wan/table-id", Value: "100"},
+		{Path: isp1Link + "/goodkind-mwan-steering:wan/fw-mark", Value: "1"},
+		{Path: isp1Link + "/goodkind-mwan-steering:wan/fw-mark-prio", Value: "100"},
+		{Path: isp1Link + "/goodkind-mwan-steering:wan/from-prio", Value: "55"},
 		{
 			Path:  "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/routes/internal-interface",
 			Value: "eninternal0",
@@ -577,13 +577,13 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 	t.Parallel()
 
 	withMember := func(mutate func(member *Member)) Gateway {
-		member := testMember("att", "enatt0")
+		member := testMember("isp1", "enwan0")
 		mutate(&member)
 
 		return testGateway(member)
 	}
 	withConnection := func(mutate func(connection *interfaceintent.Connection)) Gateway {
-		gateway := testGateway(testMember("att", "enatt0"))
+		gateway := testGateway(testMember("isp1", "enwan0"))
 		mutate(&gateway.Connections[1])
 
 		return gateway
@@ -598,7 +598,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 		"empty internal link": {InternalInterfaces: nil, Members: nil},
 		"empty member name":   withMember(func(member *Member) { member.Name = "" }),
 		"quote in link": withConnection(
-			func(connection *interfaceintent.Connection) { connection.Name = "en'att0" },
+			func(connection *interfaceintent.Connection) { connection.Name = "en'isp0" },
 		),
 		"quote in connection interface key": {
 			InternalInterfaces: []string{"eninternal0"},
@@ -611,8 +611,8 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			ConnectionIDs:      map[string]connectionid.ID{"en/other0": "other"},
 		},
 		"duplicate link": testGateway(
-			testMember("att", "enatt0"),
-			testMember("webpass", "enatt0"),
+			testMember("isp1", "enwan0"),
+			testMember("webpass", "enwan0"),
 		),
 		"one translation prefix": withMember(func(member *Member) {
 			member.TranslationV6 = &config.IPv6Translation{
@@ -635,7 +635,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 		}),
 		"zero weight": withMember(func(member *Member) { member.Weight = 0 }),
 		"unknown hash mode": func() Gateway {
-			gateway := testGateway(testMember("att", "enatt0"))
+			gateway := testGateway(testMember("isp1", "enwan0"))
 			gateway.HashMode = "round-robin"
 
 			return gateway
@@ -716,7 +716,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			func(
 				connection *interfaceintent.Connection,
 			) {
-				*connection = renderedLinkConnection("enatt0")
+				*connection = renderedLinkConnection("enwan0")
 				connection.Link.VLAN = &interfaceintent.VLAN{Parent: "enphys0", ID: 4095}
 			},
 		),
@@ -724,19 +724,19 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			func(
 				connection *interfaceintent.Connection,
 			) {
-				*connection = renderedLinkConnection("enatt0")
+				*connection = renderedLinkConnection("enwan0")
 				connection.Link.VLAN = &interfaceintent.VLAN{Parent: "en'phys0", ID: 1}
 			},
 		),
 		"ipv6 address in the ipv4 family": withConnection(
 			func(connection *interfaceintent.Connection) {
-				*connection = renderedLinkConnection("enatt0")
+				*connection = renderedLinkConnection("enwan0")
 				connection.IPv4.Addresses[0].Prefix = netip.MustParsePrefix("2001:db8::2/64")
 			},
 		),
 		"ipv4 gateway in the ipv6 family": withConnection(
 			func(connection *interfaceintent.Connection) {
-				*connection = renderedLinkConnection("enatt0")
+				*connection = renderedLinkConnection("enwan0")
 				connection.IPv6.Gateway = netip.MustParseAddr("203.0.113.1")
 			},
 		),
@@ -744,7 +744,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			func(
 				connection *interfaceintent.Connection,
 			) {
-				*connection = renderedLinkConnection("enatt0")
+				*connection = renderedLinkConnection("enwan0")
 				connection.IPv6.Delegation.Hint = netip.MustParsePrefix("10.0.0.0/8")
 			},
 		),
@@ -752,7 +752,7 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 	// A rendered link with every value in range is accepted, so each case
 	// above fails on the one value it breaks.
 	whole := withConnection(func(connection *interfaceintent.Connection) {
-		*connection = renderedLinkConnection("enatt0")
+		*connection = renderedLinkConnection("enwan0")
 	})
 	if _, err := ConfigItems(whole); err != nil {
 		t.Fatalf("the rendered link the link cases start from is rejected: %v", err)
@@ -819,7 +819,7 @@ const (
 func TestConfigItems_HostBaselineFirewall(t *testing.T) {
 	t.Parallel()
 
-	gateway := testGateway(testMember("att", "enatt0"))
+	gateway := testGateway(testMember("isp1", "enwan0"))
 	gateway.Connections = append(gateway.Connections, testConnection(baselineManagementInterface))
 	gateway.Firewall = firewall.Config{
 		Enabled: true,

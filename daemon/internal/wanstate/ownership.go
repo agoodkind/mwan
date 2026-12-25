@@ -208,7 +208,7 @@ func newFamilyState() FamilyState {
 //
 // Example:
 //
-//	When saving the DHCPv6-PD lease file for enatt0 fails on a read-only
+//	When saving the DHCPv6-PD lease file for enwan0 fails on a read-only
 //	filesystem, SetLeasePersistence logs the failure transition.
 func (s *Store) SetLeasePersistence(connID, family, result, reason string) {
 	s.mu.Lock()

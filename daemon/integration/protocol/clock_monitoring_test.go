@@ -326,11 +326,11 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other"`,
 	)
 	typed := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": {
@@ -394,7 +394,7 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 	provider := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"wan-host",
 		[]string{"198.51.100.1/24", "2001:db8:2::1/64"},
 		[]string{"198.51.100.2/24", "2001:db8:2::2/64"},
@@ -405,8 +405,8 @@ func runProtocolRunnerBootstrap(t *testing.T) {
 	services := testenv.StartProtocolServices(t, root)
 	defer testenv.StopProtocolServices(t, services)
 	testenv.SetRuntimeNamespace(t, gateway)
-	testenv.AddRuntimeDefault(t, "enatt0", "198.51.100.2")
-	testenv.AddRuntimeDefault(t, "enatt0", "2001:db8:2::2")
+	testenv.AddRuntimeDefault(t, "enwan0", "198.51.100.2")
+	testenv.AddRuntimeDefault(t, "enwan0", "2001:db8:2::2")
 	testenv.AddRuntimeRoute(t, gateway, downstream.Namespace, "198.51.100.0/24", "192.0.2.1")
 	testenv.AddRuntimeRoute(t, gateway, provider.Namespace, "192.0.2.0/29", "198.51.100.1")
 	daemon := testenv.StartRuntimeDaemon(

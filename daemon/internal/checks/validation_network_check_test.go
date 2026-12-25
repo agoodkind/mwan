@@ -177,16 +177,16 @@ func TestCheckNetwork(t *testing.T) {
 						new: `"name": "enwebpass0", "goodkind-mwan-steering:connection-id": "sonic-a",`,
 					},
 					networkReplacement{
-						old: `"name": "enatt0",`,
-						new: `"name": "enatt0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
+						old: `"name": "enwan0",`,
+						new: `"name": "enwan0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
 					},
-					networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
+					networkReplacement{old: `"name": "isp1",`, new: `"name": "webpass",`},
 					networkReplacement{
-						old: `"connection-id": "att"`,
+						old: `"connection-id": "isp1"`,
 						new: `"connection-id": "sonic-b"`,
 					},
 					networkReplacement{
-						old: `"connection-id": "att"`,
+						old: `"connection-id": "isp1"`,
 						new: `"connection-id": "sonic-b"`,
 					},
 				)
@@ -205,12 +205,12 @@ func TestCheckNetwork(t *testing.T) {
 						new: `"name": "enwebpass0", "goodkind-mwan-steering:connection-id": "sonic-a",`,
 					},
 					networkReplacement{
-						old: `"name": "enatt0",`,
-						new: `"name": "enatt0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
+						old: `"name": "enwan0",`,
+						new: `"name": "enwan0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
 					},
-					networkReplacement{old: `"name": "att",`, new: `"name": "webpass",`},
+					networkReplacement{old: `"name": "isp1",`, new: `"name": "webpass",`},
 					networkReplacement{
-						old: `"connection-id": "att"`,
+						old: `"connection-id": "isp1"`,
 						new: `"connection-id": "webpass"`,
 					},
 				)

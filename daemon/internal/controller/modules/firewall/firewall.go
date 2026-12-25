@@ -92,7 +92,7 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 // Example:
 //
 //	When a reload updates WAN ingress rules on
-//	enatt0, the next Reconcile installs them.
+//	enwan0, the next Reconcile installs them.
 func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConfig) error {
 	cfg, ok := settings.(firewall.Config)
 	if !ok {

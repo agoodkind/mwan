@@ -24,7 +24,7 @@ func TestSteeringFilterPolicyValidation(t *testing.T) {
 	validPolicies := `[
 		{
 			"name": "comm_pin",
-			"connection-id": "att",
+			"connection-id": "isp1",
 			"community": "65000:1"
 		},
 		{
@@ -34,7 +34,7 @@ func TestSteeringFilterPolicyValidation(t *testing.T) {
 		},
 		{
 			"name": "dscp_zero",
-			"connection-id": "att",
+			"connection-id": "isp1",
 			"dscp": 0
 		},
 		{
@@ -111,35 +111,35 @@ func TestSteeringFilterPolicyValidation(t *testing.T) {
 	}{
 		{
 			name:   "both community and large-community",
-			policy: `[{"name": "bad_both", "connection-id": "att", "community": "65000:1", "large-community": "65000:1:100"}]`,
+			policy: `[{"name": "bad_both", "connection-id": "isp1", "community": "65000:1", "large-community": "65000:1:100"}]`,
 		},
 		{
 			name:   "malformed community",
-			policy: `[{"name": "bad_comm", "connection-id": "att", "community": "70000:1"}]`,
+			policy: `[{"name": "bad_comm", "connection-id": "isp1", "community": "70000:1"}]`,
 		},
 		{
 			name:   "malformed large-community",
-			policy: `[{"name": "bad_lcomm", "connection-id": "att", "large-community": "65000:1"}]`,
+			policy: `[{"name": "bad_lcomm", "connection-id": "isp1", "large-community": "65000:1"}]`,
 		},
 		{
 			name:   "dscp above 63",
-			policy: `[{"name": "bad_dscp", "connection-id": "att", "dscp": 64}]`,
+			policy: `[{"name": "bad_dscp", "connection-id": "isp1", "dscp": 64}]`,
 		},
 		{
 			name:   "in-interface too long",
-			policy: `[{"name": "bad_iface", "connection-id": "att", "in-interface": "en0123456789abcdef"}]`,
+			policy: `[{"name": "bad_iface", "connection-id": "isp1", "in-interface": "en0123456789abcdef"}]`,
 		},
 		{
 			name:   "mix protocol and community",
-			policy: `[{"name": "bad_mix_comm", "connection-id": "att", "protocol": "udp", "community": "65000:1"}]`,
+			policy: `[{"name": "bad_mix_comm", "connection-id": "isp1", "protocol": "udp", "community": "65000:1"}]`,
 		},
 		{
 			name:   "mix source-address and dscp",
-			policy: `[{"name": "bad_mix_dscp", "connection-id": "att", "source-address": ["192.0.2.1"], "dscp": 10}]`,
+			policy: `[{"name": "bad_mix_dscp", "connection-id": "isp1", "source-address": ["192.0.2.1"], "dscp": 10}]`,
 		},
 		{
 			name:   "mix destination-prefix and in-interface",
-			policy: `[{"name": "bad_mix_iface", "connection-id": "att", "destination-prefix": ["198.51.100.0/24"], "in-interface": "lan0.100"}]`,
+			policy: `[{"name": "bad_mix_iface", "connection-id": "isp1", "destination-prefix": ["198.51.100.0/24"], "in-interface": "lan0.100"}]`,
 		},
 	}
 

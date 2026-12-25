@@ -77,7 +77,7 @@ func testConfig() Config {
 	return Config{
 		WANs: []WAN{
 			{
-				WANRef:      controller.WANRef{Name: "att", Iface: "enatt0.3242"},
+				WANRef:      controller.WANRef{Name: "isp1", Iface: "enwan0.3242"},
 				Translation: testDelegatedTranslation("2001:db8:a::/60"),
 			},
 			{
@@ -130,9 +130,9 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 	m, _ := newTestModule(t, cfg)
 	m.src = &fakeSource{
 		prefixes: map[string]netip.Prefix{
-			"enatt0.3242": netip.MustParsePrefix("2600:1700:2f71:c80::/56"),
+			"enwan0.3242": netip.MustParsePrefix("2600:1700:2f71:c80::/56"),
 		},
-		ok: map[string]bool{"enatt0.3242": true},
+		ok: map[string]bool{"enwan0.3242": true},
 	}
 	m.listAddrs = func(_ context.Context, _ *slog.Logger, _ string) ([]netif.CurrentAddr, error) { return nil, nil }
 	previous := nptpolicy.PrefixPair{
@@ -151,12 +151,12 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 			t.Fatalf("unresolved WAN policy changed: %v", pairs["webpass"])
 		}
 
-		if _, ok := pairs["att"]; !ok {
+		if _, ok := pairs["isp1"]; !ok {
 			t.Fatal("target WAN pair missing")
 		}
 
 		return []bpf.InterfacePolicy{
-			{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["att"], pairs["webpass"]}},
+			{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["isp1"], pairs["webpass"]}},
 		}, nil
 	}
 	var steps []string
@@ -164,7 +164,7 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 	if err := m.prepareLocalIPv6(
 		context.Background(),
 		slog.Default(),
-		"enatt0.3242",
+		"enwan0.3242",
 		[]netip.Addr{netip.MustParseAddr("2600:1700:2f71:c85::20")},
 	); err != nil {
 		t.Fatalf("prepareLocalIPv6: %v", err)
@@ -184,9 +184,9 @@ func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 	m, _ := newTestModule(t, cfg)
 	m.src = &fakeSource{
 		prefixes: map[string]netip.Prefix{
-			"enatt0.3242": netip.MustParsePrefix("2600:1700:2f71:c80::/56"),
+			"enwan0.3242": netip.MustParsePrefix("2600:1700:2f71:c80::/56"),
 		},
-		ok: map[string]bool{"enatt0.3242": true},
+		ok: map[string]bool{"enwan0.3242": true},
 	}
 	m.listAddrs = func(_ context.Context, _ *slog.Logger, _ string) ([]netif.CurrentAddr, error) { return nil, nil }
 	m.preparePolicies = func(
@@ -194,7 +194,9 @@ func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 		_ *slog.Logger,
 		pairs map[string]nptpolicy.PrefixPair,
 	) ([]bpf.InterfacePolicy, error) {
-		return []bpf.InterfacePolicy{{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["att"]}}}, nil
+		return []bpf.InterfacePolicy{
+			{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["isp1"]}},
+		}, nil
 	}
 	var steps []string
 	m.translator = &recordingTranslator{steps: &steps, err: errors.New("BPF failed")}
@@ -202,7 +204,7 @@ func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 	err := m.prepareLocalIPv6(
 		context.Background(),
 		slog.Default(),
-		"enatt0.3242",
+		"enwan0.3242",
 		[]netip.Addr{netip.MustParseAddr("2600:1700:2f71:c85::20")},
 	)
 	if err == nil || !strings.Contains(err.Error(), "BPF failed") {
@@ -349,27 +351,27 @@ func TestRenderedTableHasInterface(t *testing.T) {
 			name: "prerouting exact match",
 			table: RenderedTable{
 				Prerouting: []string{
-					`iif "enatt0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+					`iif "enwan0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
 				},
 			},
-			iface: "enatt0",
+			iface: "enwan0",
 			want:  true,
 		},
 		{
 			name: "postrouting exact match",
 			table: RenderedTable{
 				Postrouting: []string{
-					`oif "enatt0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
+					`oif "enwan0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
 				},
 			},
-			iface: "enatt0",
+			iface: "enwan0",
 			want:  true,
 		},
 		{
 			name: "absent interface",
 			table: RenderedTable{
 				Prerouting: []string{
-					`iif "enatt0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+					`iif "enwan0" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
 				},
 			},
 			iface: "enwebpass0",
@@ -379,20 +381,20 @@ func TestRenderedTableHasInterface(t *testing.T) {
 			name: "shorter substring collision",
 			table: RenderedTable{
 				Prerouting: []string{
-					`iif "enatt0.3242" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
+					`iif "enwan0.3242" ip6 daddr 2001:db8::/64 dnat prefix to fd00::/64`,
 				},
 			},
-			iface: "enatt0",
+			iface: "enwan0",
 			want:  false,
 		},
 		{
 			name: "longer substring collision",
 			table: RenderedTable{
 				Postrouting: []string{
-					`oif "enatt0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
+					`oif "enwan0" ip6 saddr fd00::/64 snat prefix to 2001:db8::/64`,
 				},
 			},
-			iface: "enatt0.3242",
+			iface: "enwan0.3242",
 			want:  false,
 		},
 	}
@@ -421,7 +423,7 @@ func TestRenderIntended(t *testing.T) {
 		Prerouting: []natRule{
 			{
 				Chain: chainPrerouting,
-				Iface: "enatt0",
+				Iface: "enwan0",
 				Match: netip.MustParsePrefix("2001:db8:a::/60"),
 				Op:    opDNATPrefix,
 				ToPfx: netip.MustParsePrefix("3d06:bad:b01::/60"),
@@ -430,7 +432,7 @@ func TestRenderIntended(t *testing.T) {
 		Postrouting: []natRule{
 			{
 				Chain: chainPostrouting,
-				Iface: "enatt0",
+				Iface: "enwan0",
 				Match: netip.MustParsePrefix("3d06:bad:b01::/60"),
 				Op:    opSNATPrefix,
 				ToPfx: netip.MustParsePrefix("2001:db8:a::/60"),
@@ -438,9 +440,9 @@ func TestRenderIntended(t *testing.T) {
 		},
 	}
 	want := "chain prerouting:\n" +
-		"  iif \"enatt0\" ip6 daddr 2001:db8:a::/60 dnat prefix to 3d06:bad:b01::/60\n" +
+		"  iif \"enwan0\" ip6 daddr 2001:db8:a::/60 dnat prefix to 3d06:bad:b01::/60\n" +
 		"chain postrouting:\n" +
-		"  oif \"enatt0\" ip6 saddr 3d06:bad:b01::/60 snat prefix to 2001:db8:a::/60\n"
+		"  oif \"enwan0\" ip6 saddr 3d06:bad:b01::/60 snat prefix to 2001:db8:a::/60\n"
 	if got := renderIntended(desired); got != want {
 		t.Fatalf("renderIntended =\n%s\nwant:\n%s", got, want)
 	}
@@ -539,7 +541,7 @@ func TestNftEventWipesNAT(t *testing.T) {
 
 func wanInputForTest() wanRuleInput {
 	return wanRuleInput{
-		Iface: "enatt0.3242",
+		Iface: "enwan0.3242",
 		Mappings: []resolvedAddressMapping{
 			{
 				Internal:  netip.MustParseAddr("3d06:bad:b01:201::1"),

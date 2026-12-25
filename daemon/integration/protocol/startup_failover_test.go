@@ -99,17 +99,17 @@ func runStartupPolicyChild(t *testing.T) {
             "mode": "ietf-nat:napt44",
             "static-mapping"`,
 	)
-	legacyWAN := `"name": "enatt0",
+	legacyWAN := `"name": "enwan0",
         "type": "iana-if-type:other"`
-	typedWAN := `"name": "enatt0",
+	typedWAN := `"name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": {
           "match": { "hardware-address": "` + testenv.RuntimeWANMAC + `" }
         }`
 	fixture = replaceStartupFixture(t, fixture, legacyWAN, typedWAN)
-	attHealth := `"forced-dscp": 8, "health": {"enabled": true, "ping-count": 1, "success-threshold": 1, "failure-threshold": 1, "recovery-threshold": 1, "check-interval": 30, "targets-v4": ["198.51.100.2"], "targets-v6": ["2001:db8:2::2"]}`
-	fixture = replaceStartupFixture(t, fixture, `"forced-dscp": 8`, attHealth)
+	isp1Health := `"forced-dscp": 8, "health": {"enabled": true, "ping-count": 1, "success-threshold": 1, "failure-threshold": 1, "recovery-threshold": 1, "check-interval": 30, "targets-v4": ["198.51.100.2"], "targets-v6": ["2001:db8:2::2"]}`
+	fixture = replaceStartupFixture(t, fixture, `"forced-dscp": 8`, isp1Health)
 	fixture = replaceStartupFixture(
 		t,
 		fixture,
@@ -179,7 +179,7 @@ func runStartupPolicyChild(t *testing.T) {
 		[]string{"192.0.2.2/29", "2001:db8:b01::2/64", "2001:db8:b01:fe::2/64"},
 		"",
 	)
-	// Only the att peer answers. The webpass probe attempts must wait for their timeouts.
+	// Only the isp1 peer answers. The webpass probe attempts must wait for their timeouts.
 	webpass := testenv.NewRuntimePeer(
 		t,
 		gateway,
@@ -192,13 +192,13 @@ func runStartupPolicyChild(t *testing.T) {
 	wan := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"wan-host",
 		[]string{"198.51.100.1/24", "2001:db8:2::1/64"},
 		[]string{"198.51.100.2/24", "2001:db8:2::2/64"},
 		testenv.RuntimeWANMAC,
 	)
-	testenv.AddRuntimeDefault(t, "enatt0", "198.51.100.2")
+	testenv.AddRuntimeDefault(t, "enwan0", "198.51.100.2")
 	defer management.Namespace.Close()
 	defer lan.Namespace.Close()
 	defer webpass.Namespace.Close()
@@ -251,8 +251,8 @@ func missingStartupPolicy(t *testing.T) []string {
 		missing = append(missing, "dnat to 192.0.2.2")
 	}
 	filter, _ := exec.Command("nft", "list", "table", "inet", "filter").CombinedOutput()
-	if !strings.Contains(string(filter), `oifname "enatt0"`) {
-		missing = append(missing, `forward accept oifname "enatt0"`)
+	if !strings.Contains(string(filter), `oifname "enwan0"`) {
+		missing = append(missing, `forward accept oifname "enwan0"`)
 	}
 	rules, err := netlink.RuleList(unix.AF_INET)
 	if err != nil {
@@ -338,7 +338,7 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 	upstream := testenv.NewRuntimePeer(
 		t,
 		gateway,
-		"enatt0",
+		"enwan0",
 		"upstream",
 		[]string{"198.51.100.1/24", "2001:db8:116::1/64"},
 		[]string{"198.51.100.2/24", failoverPeerIPv6},
@@ -348,7 +348,7 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 	writeForwardingWANNetwork(
 		t,
 		networkDir,
-		"enatt0",
+		"enwan0",
 		"enmwanbr0",
 		failoverReadinessLANV4,
 		failoverReadinessLANV4,
@@ -357,7 +357,7 @@ func runFailoverForwardingReadinessDaemonRuntime(t *testing.T, ipv4Only bool) {
 		!ipv4Only,
 		3,
 	)
-	addForwardingWANDefaults(t, "enatt0", "198.51.100.2", failoverPeerIPv6Address)
+	addForwardingWANDefaults(t, "enwan0", "198.51.100.2", failoverPeerIPv6Address)
 	addForwardingWANSupportLinks(t)
 	testenv.AddCombinedAddress(t, "enmwanbr0", failoverReadinessLANAddrV4)
 	socket := filepath.Join(root, "forwarding.sock")
@@ -513,7 +513,7 @@ func writeForwardingWANNetwork(
 	var selected []map[string]json.RawMessage
 	for _, entry := range entries {
 		name := string(entry["name"])
-		if name == `"enatt0"` {
+		if name == `"enwan0"` {
 			encodedName, err := json.Marshal(iface)
 			if err != nil {
 				t.Fatal(err)

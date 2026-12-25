@@ -34,7 +34,7 @@ var (
 //
 // Example:
 //
-//	Link enatt0 requesting an IA_PD prefix without a prefix IAID fails
+//	Link enwan0 requesting an IA_PD prefix without a prefix IAID fails
 //	validation before DHCPv6 negotiation starts.
 func ValidateOwnedDHCPv6(name string, intent *interfaceintent.IPv6) error {
 	if intent == nil || intent.DHCP == nil || !*intent.DHCP {

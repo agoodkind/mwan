@@ -119,11 +119,11 @@ func WriteOwnedRuntimeNetwork(t *testing.T, directory string, includeSecond, inc
 		t.Fatal(err)
 	}
 	legacyWAN := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other"`,
 	)
 	typedWAN := []byte(
-		`"name": "enatt0",
+		`"name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": {
@@ -131,7 +131,7 @@ func WriteOwnedRuntimeNetwork(t *testing.T, directory string, includeSecond, inc
         }`,
 	)
 	if !bytes.Contains(fixture, legacyWAN) {
-		t.Fatal("test fixture has no enatt0 entry")
+		t.Fatal("test fixture has no enwan0 entry")
 	}
 	fixture = bytes.Replace(fixture, legacyWAN, typedWAN, 1)
 	var document map[string]json.RawMessage

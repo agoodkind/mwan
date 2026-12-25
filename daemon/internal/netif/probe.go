@@ -51,8 +51,8 @@ type V6Probe struct {
 //
 // Example:
 //
-//	Input:  WAN interface enatt0 for IPv6 health monitoring
-//	Output: V6Probe pinning egress via SO_BINDTODEVICE to enatt0.
+//	Input:  WAN interface enwan0 for IPv6 health monitoring
+//	Output: V6Probe pinning egress via SO_BINDTODEVICE to enwan0.
 func NewV6Probe(iface string, log *slog.Logger) *V6Probe {
 	if log == nil {
 		log = slog.Default()
@@ -73,7 +73,7 @@ func NewV6Probe(iface string, log *slog.Logger) *V6Probe {
 //
 // Example:
 //
-//	Input:  ICMPv6 echo to 2606:4700:4700::1111 over enatt0 with 2s timeout
+//	Input:  ICMPv6 echo to 2606:4700:4700::1111 over enwan0 with 2s timeout
 //	Output: measured round-trip duration returned when echo reply arrives.
 func (p *V6Probe) PingICMP6(
 	ctx context.Context,

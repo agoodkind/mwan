@@ -147,7 +147,7 @@ type OwnedLinkReconciler struct {
 // Example:
 //
 //	Input:  /var/lib/mwan/links.json after daemon restart
-//	Output: reconciler loaded with existing receipts for enatt0.100 and br-lan.
+//	Output: reconciler loaded with existing receipts for enwan0.100 and br-lan.
 func NewOwnedLinkReconciler(statePath string) (*OwnedLinkReconciler, error) {
 	if statePath == "" {
 		return nil, errOwnedLinkStatePathEmpty
@@ -195,7 +195,7 @@ func NewOwnedLinkReconciler(statePath string) (*OwnedLinkReconciler, error) {
 //
 // Example:
 //
-//	Input:  desired VLAN enatt0.100 on parent enatt0
+//	Input:  desired VLAN enwan0.100 on parent enwan0
 //	Output: 802.1Q link created, accept_ra prepared, and link brought up.
 func (r *OwnedLinkReconciler) Reconcile(
 	ctx context.Context,

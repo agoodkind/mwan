@@ -44,7 +44,7 @@ func (err *dhcpv6RestartExchangeError) Unwrap() error {
 //
 // Example:
 //
-//	Input:  cached DHCPv6 lease verified on enatt0 after daemon restart
+//	Input:  cached DHCPv6 lease verified on enwan0 after daemon restart
 //	Output: RecoveryDone channel closes so startup unblocks immediately.
 func (client *DHCPv6PDClient) RecoveryDone() <-chan struct{} {
 	return client.recoveryDone

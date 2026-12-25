@@ -271,7 +271,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "success threshold exceeds IPv6 targets",
 			wan: WAN{
-				WANRef:           controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:           controller.WANRef{Name: "isp1", Iface: "isp0"},
 				TargetsV6:        []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 				SuccessThreshold: 2,
 			},
@@ -302,7 +302,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative ping count",
 			wan: WAN{
-				WANRef:    controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:    controller.WANRef{Name: "isp1", Iface: "isp0"},
 				PingCount: -1,
 			},
 			wantError: "ping_count must be > 0",
@@ -310,7 +310,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative failure threshold",
 			wan: WAN{
-				WANRef:           controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:           controller.WANRef{Name: "isp1", Iface: "isp0"},
 				FailureThreshold: -1,
 			},
 			wantError: "failure_threshold must be > 0",
@@ -318,7 +318,7 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 		{
 			name: "negative recovery threshold",
 			wan: WAN{
-				WANRef:            controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:            controller.WANRef{Name: "isp1", Iface: "isp0"},
 				RecoveryThreshold: -1,
 			},
 			wantError: "recovery_threshold must be > 0",
@@ -588,7 +588,7 @@ func TestProbeWANUsesPerWANSuccessThreshold(t *testing.T) {
 			SuccessThreshold: 1,
 		},
 		{
-			WANRef: controller.WANRef{Name: "att", Iface: "att0"},
+			WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"},
 		},
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -748,12 +748,12 @@ func TestWriteStateFileUsesShellFormat(t *testing.T) {
 		cfg: Config{
 			StateFile: stateFile,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+				{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
 				{WANRef: controller.WANRef{Name: "webpass", Iface: "webpass0"}},
 			},
 		},
 		statuses: map[string]wanStatus{
-			"att":     {State: StateHealthy},
+			"isp1":    {State: StateHealthy},
 			"webpass": {State: StateUnhealthy},
 		},
 	}
@@ -767,7 +767,7 @@ func TestWriteStateFileUsesShellFormat(t *testing.T) {
 		t.Fatalf("writeStateFile: %v", err)
 	}
 
-	wantContents := "att:healthy\nwebpass:unhealthy\n"
+	wantContents := "isp1:healthy\nwebpass:unhealthy\n"
 	contents, err := os.ReadFile(stateFile)
 	if err != nil {
 		t.Fatalf("ReadFile(%q): %v", stateFile, err)
@@ -802,12 +802,12 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 			`"name": "enwebpass0", "goodkind-mwan-steering:connection-id": "sonic-a",`,
 		},
 		{
-			`"name": "enatt0",`,
-			`"name": "enatt0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
+			`"name": "enwan0",`,
+			`"name": "enwan0", "goodkind-mwan-steering:connection-id": "sonic-b",`,
 		},
-		{`"name": "att",`, `"name": "webpass",`},
-		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
-		{`"connection-id": "att"`, `"connection-id": "sonic-b"`},
+		{`"name": "isp1",`, `"name": "webpass",`},
+		{`"connection-id": "isp1"`, `"connection-id": "sonic-b"`},
+		{`"connection-id": "isp1"`, `"connection-id": "sonic-b"`},
 	} {
 		updated := strings.Replace(document, replacement.old, replacement.new, 1)
 		if updated == document {
@@ -886,7 +886,7 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 
 // TestInitReachesEveryVerdictFromThisRunAlone is the contract this module now
 // keeps across a restart: a file on disk recording a previous run's verdict
-// decides nothing. The fixture writes att as unhealthy under the directory and
+// decides nothing. The fixture writes isp1 as unhealthy under the directory and
 // the name the deleted mirror used. Init must still publish the warmup state to
 // the runtime file that wan.routes and steering read, and must leave the
 // fixture's file exactly as it found it.
@@ -900,7 +900,7 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	}
 
 	mirrorPath := filepath.Join(mirrorDir, "health-state")
-	mirrorContents := []byte("att:unhealthy\n")
+	mirrorContents := []byte("isp1:unhealthy\n")
 	if err := os.WriteFile(mirrorPath, mirrorContents, 0o600); err != nil {
 		t.Fatalf("WriteFile(%q): %v", mirrorPath, err)
 	}
@@ -931,7 +931,7 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
-			WANs:              []WAN{{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}},
+			WANs:              []WAN{{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}}},
 		},
 		probeV4: unreachable,
 		probeV6: unreachable,
@@ -951,8 +951,8 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 		t.Fatalf("ReadFile(%q): %v", stateFile, err)
 	}
 
-	if string(contents) != "att:unknown\n" {
-		t.Fatalf("runtime state = %q, want %q", contents, "att:unknown\n")
+	if string(contents) != "isp1:unknown\n" {
+		t.Fatalf("runtime state = %q, want %q", contents, "isp1:unknown\n")
 	}
 
 	afterInit, err := os.ReadFile(mirrorPath)
@@ -991,7 +991,7 @@ func TestInitFailsWhenRuntimeStateUnwritable(t *testing.T) {
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
-			WANs:              []WAN{{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}},
+			WANs:              []WAN{{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}}},
 		},
 	}
 	env := &controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -1014,8 +1014,8 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 		_ netip.Addr,
 		_ time.Duration,
 	) (time.Duration, error) {
-		if iface == "enatt0" {
-			return 0, errors.New("att is down")
+		if iface == "enwan0" {
+			return 0, errors.New("isp1 is down")
 		}
 
 		return time.Millisecond, nil
@@ -1041,12 +1041,12 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 			FailureThreshold:  1,
 			RecoveryThreshold: 1,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}, Tier: 0},
+				{WANRef: controller.WANRef{Name: "isp1", Iface: "enwan0"}, Tier: 0},
 				{WANRef: controller.WANRef{Name: "monkeybrains", Iface: "enmbrains0"}, Tier: 1},
 			},
 		},
 		statuses: map[string]wanStatus{
-			"att":          {State: StateHealthy},
+			"isp1":         {State: StateHealthy},
 			"monkeybrains": {State: StateHealthy},
 		},
 		probeV4:             failing,
@@ -1061,8 +1061,8 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 		t.Fatalf("runCycle: %v", err)
 	}
 
-	if module.statuses["att"].State != StateUnhealthy {
-		t.Fatalf("att state = %q, want unhealthy", module.statuses["att"].State)
+	if module.statuses["isp1"].State != StateUnhealthy {
+		t.Fatalf("isp1 state = %q, want unhealthy", module.statuses["isp1"].State)
 	}
 
 	if module.statuses["monkeybrains"].State != StateHealthy {
@@ -1101,7 +1101,7 @@ func TestRunCycleDoesNotCommitStateWhenPublicationFails(t *testing.T) {
 	module.cfg.FailureThreshold = 1
 	module.cfg.RecoveryThreshold = 1
 	module.statuses = map[string]wanStatus{
-		"att": {State: StateHealthy},
+		"isp1": {State: StateHealthy},
 	}
 
 	err := module.runCycle(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -1109,7 +1109,7 @@ func TestRunCycleDoesNotCommitStateWhenPublicationFails(t *testing.T) {
 		t.Fatal("runCycle must fail when the runtime state cannot be written")
 	}
 
-	if got := module.statuses["att"].State; got != StateHealthy {
+	if got := module.statuses["isp1"].State; got != StateHealthy {
 		t.Fatalf("state after failed publication = %s, want %s", got, StateHealthy)
 	}
 }
@@ -1134,7 +1134,7 @@ func TestReconcileRunsOnlyTheStartupProbe(t *testing.T) {
 	module.cfg.FailureThreshold = 1
 	module.cfg.RecoveryThreshold = 1
 	module.statuses = map[string]wanStatus{
-		"att": {State: StateUnknown},
+		"isp1": {State: StateUnknown},
 	}
 	module.reconcilePending = true
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1175,7 +1175,7 @@ func TestReconcileProbesUntilEveryProviderHasAVerdict(t *testing.T) {
 	module.cfg.FailureThreshold = 3
 	module.cfg.RecoveryThreshold = 2
 	module.statuses = map[string]wanStatus{
-		"att": {State: StateUnknown},
+		"isp1": {State: StateUnknown},
 	}
 	module.reconcilePending = true
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1185,7 +1185,7 @@ func TestReconcileProbesUntilEveryProviderHasAVerdict(t *testing.T) {
 	}
 
 	afterStartup := callCount
-	if got := module.statuses["att"].State; got != StateUnknown {
+	if got := module.statuses["isp1"].State; got != StateUnknown {
 		t.Fatalf("state after the failed startup probe = %s, want %s", got, StateUnknown)
 	}
 
@@ -1199,7 +1199,7 @@ func TestReconcileProbesUntilEveryProviderHasAVerdict(t *testing.T) {
 		t.Fatal("Reconcile did not probe a provider that does not have a health verdict")
 	}
 
-	if got := module.statuses["att"].State; got != StateHealthy {
+	if got := module.statuses["isp1"].State; got != StateHealthy {
 		t.Fatalf("state after the first passing probe = %s, want %s", got, StateHealthy)
 	}
 
@@ -1243,7 +1243,7 @@ func TestEmitTransitionsUsesWallClock(t *testing.T) {
 				log,
 				[]transition{
 					{
-						WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+						WAN:  WAN{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
 						From: StateHealthy,
 						To:   StateUnhealthy,
 					},
@@ -1282,7 +1282,7 @@ func TestEmitTransitionAlertsFromUnknownUnhealthy(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
 				From: StateUnknown,
 				To:   StateUnhealthy,
 			},
@@ -1340,7 +1340,7 @@ func TestEmitTransitionRequestsReconcile(t *testing.T) {
 		log,
 		[]transition{
 			{
-				WAN:  WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+				WAN:  WAN{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
 				From: StateHealthy,
 				To:   StateUnhealthy,
 			},
@@ -1367,7 +1367,7 @@ func testProbeModule(probeV6 pingFunc, probeV4 pingFunc) *Module {
 			PingCount:        1,
 			SuccessThreshold: 2,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "att", Iface: "att0"}},
+				{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
 			},
 		},
 		probeV6:             probeV6,

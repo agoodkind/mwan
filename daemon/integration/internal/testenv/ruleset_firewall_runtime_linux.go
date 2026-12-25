@@ -281,8 +281,8 @@ func WaitRuntimeForwarding(t *testing.T, daemon *RuntimeDaemon, timeout time.Dur
 			"forward",
 		).CombinedOutput()
 		if err == nil &&
-			!strings.Contains(string(output), `oifname "enatt0" meta nfproto ipv4 drop`) &&
-			!strings.Contains(string(output), `oifname "enatt0" meta nfproto ipv6 drop`) {
+			!strings.Contains(string(output), `oifname "enwan0" meta nfproto ipv4 drop`) &&
+			!strings.Contains(string(output), `oifname "enwan0" meta nfproto ipv6 drop`) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

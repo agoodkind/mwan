@@ -254,12 +254,12 @@ func tofuEdits() map[string][]string {
 		},
 		"policychanged.json": {`"fw-mark-prio": 100,`, `"fw-mark-prio": 110,`},
 		"policyrenamed.json": {
-			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "att",`,
-			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "attfiber",`,
-			`"name": "att",` + "\n" + `        "connection-id": "att",`,
-			`"name": "att",` + "\n" + `        "connection-id": "attfiber",`,
-			`"name": "att_v6",` + "\n" + `        "connection-id": "att",`,
-			`"name": "att_v6",` + "\n" + `        "connection-id": "attfiber",`,
+			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "isp1",`,
+			`"goodkind-mwan-steering:wan": {` + "\n" + `          "name": "isp1fiber",`,
+			`"name": "isp1",` + "\n" + `        "connection-id": "isp1",`,
+			`"name": "isp1",` + "\n" + `        "connection-id": "isp1fiber",`,
+			`"name": "isp1_v6",` + "\n" + `        "connection-id": "isp1",`,
+			`"name": "isp1_v6",` + "\n" + `        "connection-id": "isp1fiber",`,
 		},
 		"ruleadded.json": {
 			`{ "protocol": "tcp", "port": 22 },`,
@@ -295,12 +295,12 @@ func tofuPriorEntries() map[string]map[string]string {
 			),
 		},
 		"policychanged.json": {
-			"policy_rules[att|ipv4|fwmark]": tofuFwmarkRule("att", "ipv4", "1", "100", "100"),
-			"policy_rules[att|ipv6|fwmark]": tofuFwmarkRule("att", "ipv6", "1", "100", "100"),
+			"policy_rules[isp1|ipv4|fwmark]": tofuFwmarkRule("isp1", "ipv4", "1", "100", "100"),
+			"policy_rules[isp1|ipv6|fwmark]": tofuFwmarkRule("isp1", "ipv6", "1", "100", "100"),
 		},
 		"policyrenamed.json": {
-			"policy_rules[att|ipv4|fwmark]": tofuFwmarkRule("att", "ipv4", "1", "100", "100"),
-			"policy_rules[att|ipv6|fwmark]": tofuFwmarkRule("att", "ipv6", "1", "100", "100"),
+			"policy_rules[isp1|ipv4|fwmark]": tofuFwmarkRule("isp1", "ipv4", "1", "100", "100"),
+			"policy_rules[isp1|ipv6|fwmark]": tofuFwmarkRule("isp1", "ipv6", "1", "100", "100"),
 		},
 		"ruleremoved.json": {
 			"firewall_rules[" + tofuServiceRule("tcp", "22", "ipv4").key() + "]": tofuServiceRule(
@@ -340,7 +340,7 @@ func tofuPriorEntries() map[string]map[string]string {
 			),
 		},
 		"setchanged.json": {
-			"firewall_sets[inet|mangle|mwan_policy_att_v4]": tofuPolicySet(`"198.51.100.0/24"`),
+			"firewall_sets[inet|mangle|mwan_policy_isp1_v4]": tofuPolicySet(`"198.51.100.0/24"`),
 		},
 	}
 }
@@ -466,7 +466,7 @@ func tofuChain(family string, table string, chain string, ruleOrder ...string) s
 }
 
 func tofuPolicySet(elements string) string {
-	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"mwan_policy_att_v4","table":"mangle"}`
+	return `{"elements":[` + elements + `],"family":"inet","key_type":"ipv4_addr","set":"mwan_policy_isp1_v4","table":"mangle"}`
 }
 
 func tofuInputChain(services ...string) string {
@@ -484,7 +484,7 @@ func tofuInputChain(services ...string) string {
 func tofuInputPermits() []string {
 	const prefix = "inet|filter|input|local-permit|"
 	var order []string
-	for _, provider := range []string{"enwebpass0", "enatt0", "enmbrains0"} {
+	for _, provider := range []string{"enwebpass0", "enwan0", "enmbrains0"} {
 		order = append(
 			order,
 			prefix+provider+",ipv4,udp,67,68",
@@ -507,7 +507,7 @@ func tofuRuleVariants() []tofuVariant {
 	)
 	agentRule := "inet|filter|input|management-service|tcp,50052,192.0.2.0/24"
 	markRule := tofuProviderMarkRule("enmbrains0", "5")
-	attMasquerade := tofuMasqueradeRule("enatt0", "192.0.2.0/29")
+	isp1Masquerade := tofuMasqueradeRule("enwan0", "192.0.2.0/29")
 	firstDNAT := "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
 	secondDNAT := "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
 	firstSNAT := "ip|nat|postrouting|static-mapping-snat|enwebpass0,203.0.113.2"
@@ -518,8 +518,8 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"policy_rules[att|ipv6|source]": tofuSourceRule(
-					"att",
+				"policy_rules[isp1|ipv6|source]": tofuSourceRule(
+					"isp1",
 					"55",
 					"2001:db8:beef:100::/60",
 					"100",
@@ -527,7 +527,7 @@ func tofuRuleVariants() []tofuVariant {
 			},
 			lines: []string{
 				`~ policy_rules = {`,
-				`+ "att|ipv6|source" = {`,
+				`+ "isp1|ipv6|source" = {`,
 				`+ source = "2001:db8:beef:100::/60"`,
 			},
 		},
@@ -547,12 +547,12 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"policy_rules[att|ipv4|fwmark]": tofuFwmarkRule("att", "ipv4", "1", "110", "100"),
-				"policy_rules[att|ipv6|fwmark]": tofuFwmarkRule("att", "ipv6", "1", "110", "100"),
+				"policy_rules[isp1|ipv4|fwmark]": tofuFwmarkRule("isp1", "ipv4", "1", "110", "100"),
+				"policy_rules[isp1|ipv6|fwmark]": tofuFwmarkRule("isp1", "ipv6", "1", "110", "100"),
 			},
 			lines: []string{
-				`~ "att|ipv4|fwmark" = {`,
-				`~ "att|ipv6|fwmark" = {`,
+				`~ "isp1|ipv4|fwmark" = {`,
+				`~ "isp1|ipv6|fwmark" = {`,
 				`~ priority = 100 -> 110`,
 			},
 		},
@@ -561,27 +561,31 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"interfaces[enatt0]": `{"connection_id":"attfiber","enabled":null,"name":"enatt0","owner":"external",` +
-					`"provider_name":"attfiber","roles":["provider"],"type":"iana-if-type:other"}`,
-				"provider_defaults[att|ipv4|100]": "",
-				"provider_defaults[att|ipv6|100]": "",
-				"provider_defaults[attfiber|ipv4|100]": tofuProviderDefault(
-					"attfiber",
+				"interfaces[enwan0]": `{"connection_id":"isp1fiber","enabled":null,"name":"enwan0","owner":"external",` +
+					`"provider_name":"isp1fiber","roles":["provider"],"type":"iana-if-type:other"}`,
+				"provider_defaults[isp1|ipv4|100]": "",
+				"provider_defaults[isp1|ipv6|100]": "",
+				"provider_defaults[isp1fiber|ipv4|100]": tofuProviderDefault(
+					"isp1fiber",
 					"ipv4",
 					"192.0.2.0/29",
 				),
-				"provider_defaults[attfiber|ipv6|100]": tofuProviderDefault("attfiber", "ipv6", ""),
-				"policy_rules[att|ipv4|fwmark]":        "",
-				"policy_rules[att|ipv6|fwmark]":        "",
-				"policy_rules[attfiber|ipv4|fwmark]": tofuFwmarkRule(
-					"attfiber",
+				"provider_defaults[isp1fiber|ipv6|100]": tofuProviderDefault(
+					"isp1fiber",
+					"ipv6",
+					"",
+				),
+				"policy_rules[isp1|ipv4|fwmark]": "",
+				"policy_rules[isp1|ipv6|fwmark]": "",
+				"policy_rules[isp1fiber|ipv4|fwmark]": tofuFwmarkRule(
+					"isp1fiber",
 					"ipv4",
 					"1",
 					"100",
 					"100",
 				),
-				"policy_rules[attfiber|ipv6|fwmark]": tofuFwmarkRule(
-					"attfiber",
+				"policy_rules[isp1fiber|ipv6|fwmark]": tofuFwmarkRule(
+					"isp1fiber",
 					"ipv6",
 					"1",
 					"100",
@@ -589,9 +593,9 @@ func tofuRuleVariants() []tofuVariant {
 				),
 			},
 			lines: []string{
-				`- "att|ipv4|fwmark" = {`,
-				`+ "attfiber|ipv4|fwmark" = {`,
-				`+ connection_id = "attfiber"`,
+				`- "isp1|ipv4|fwmark" = {`,
+				`+ "isp1fiber|ipv4|fwmark" = {`,
+				`+ connection_id = "isp1fiber"`,
 			},
 		},
 		{
@@ -636,7 +640,7 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_rules[" + attMasquerade.key() + "]": attMasquerade.json(),
+				"firewall_rules[" + isp1Masquerade.key() + "]": isp1Masquerade.json(),
 				"firewall_chains[ip|nat|postrouting]": tofuChain(
 					"ip",
 					"nat",
@@ -644,14 +648,14 @@ func tofuRuleVariants() []tofuVariant {
 					firstSNAT,
 					secondSNAT,
 					tofuMasqueradeRule("enwebpass0", "192.0.2.0/29").key(),
-					attMasquerade.key(),
+					isp1Masquerade.key(),
 					tofuMasqueradeRule("enmbrains0", "192.0.2.0/29").key(),
 				),
 			},
 			lines: []string{
-				`+ "ip|nat|postrouting|masquerade|enatt0,192.0.2.0/29" = {`,
+				`+ "ip|nat|postrouting|masquerade|enwan0,192.0.2.0/29" = {`,
 				`+ action = "masquerade"`,
-				`+ output_interface = "enatt0"`,
+				`+ output_interface = "enwan0"`,
 				`+ source = "192.0.2.0/29"`,
 			},
 		},
@@ -712,13 +716,13 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_sets[inet|mangle|mwan_policy_att_v4]": tofuPolicySet(
+				"firewall_sets[inet|mangle|mwan_policy_isp1_v4]": tofuPolicySet(
 					`"198.51.100.0/24","203.0.113.128/25"`,
 				),
 			},
 			lines: []string{
 				`~ firewall_sets = {`,
-				`~ "inet|mangle|mwan_policy_att_v4" = {`,
+				`~ "inet|mangle|mwan_policy_isp1_v4" = {`,
 				`+ "203.0.113.128/25",`,
 			},
 		},
@@ -730,7 +734,7 @@ func tofuProviderDefault(connectionID string, family string, destination string)
 	if destination == "" {
 		internal = "[]"
 	}
-	return `{"connection_id":"` + connectionID + `","family":"` + family + `","interface":"enatt0",` +
+	return `{"connection_id":"` + connectionID + `","family":"` + family + `","interface":"enwan0",` +
 		`"internal_destinations":` + internal + `,"internal_interfaces":["enmwanbr0"],"table_id":100}`
 }
 
@@ -846,9 +850,9 @@ func tofuVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"provider_defaults[att|ipv4|100]": tofuInternalDefault(
-					"att",
-					"enatt0",
+				"provider_defaults[isp1|ipv4|100]": tofuInternalDefault(
+					"isp1",
+					"enwan0",
 					"100",
 				),
 				"provider_defaults[webpass|ipv4|200]": tofuInternalDefault(
@@ -883,7 +887,7 @@ func tofuVariants() []tofuVariant {
 			},
 			lines: []string{
 				`~ provider_defaults = {`,
-				`~ "att|ipv4|100" = {`,
+				`~ "isp1|ipv4|100" = {`,
 				`~ "webpass|ipv4|200" = {`,
 				`~ "monkeybrains|ipv4|300" = {`,
 				`~ internal_destinations = [`,

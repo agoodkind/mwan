@@ -77,7 +77,7 @@ type Module struct {
 //
 // Example:
 //
-//	With static DNS servers on enatt0 and a state
+//	With static DNS servers on enwan0 and a state
 //	file, New loads resolver ownership for Init.
 func New(config controller.ModuleConfig) (*Module, error) {
 	settings := Config{Connections: nil, StateFile: ""}
@@ -137,7 +137,7 @@ func New(config controller.ModuleConfig) (*Module, error) {
 // Example:
 //
 //	Adding search domain example.internal on
-//	enatt0 updates systemd-resolved next pass.
+//	enwan0 updates systemd-resolved next pass.
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -260,7 +260,7 @@ func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Conne
 //
 // Example:
 //
-//	When enatt0 gets DNS 192.0.2.53 from DHCPv4,
+//	When enwan0 gets DNS 192.0.2.53 from DHCPv4,
 //	Reconcile pushes that server to resolved.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.mu.Lock()

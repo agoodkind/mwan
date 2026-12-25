@@ -54,7 +54,7 @@ var (
 //
 // Example:
 //
-//	A network.json containing both "mtu" and "MTU" on interface enatt0
+//	A network.json containing both "mtu" and "MTU" on interface enwan0
 //	fails so encoding/json receives unique object keys.
 func Canonicalize(data []byte) ([]byte, error) {
 	standard, err := StripComments(data)

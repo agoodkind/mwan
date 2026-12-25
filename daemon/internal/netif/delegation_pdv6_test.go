@@ -846,13 +846,13 @@ func TestKeyToPath(t *testing.T) {
 		},
 		{
 			// VLAN-style NIC name.
-			key:  "net.ipv6.conf.enatt0.3242.accept_ra",
-			want: "/proc/sys/net/ipv6/conf/enatt0.3242/accept_ra",
+			key:  "net.ipv6.conf.enwan0.3242.accept_ra",
+			want: "/proc/sys/net/ipv6/conf/enwan0.3242/accept_ra",
 		},
 		{
 			// VLAN-style NIC name.
-			key:  "net.ipv6.conf.enatt0.3242.disable_ipv6",
-			want: "/proc/sys/net/ipv6/conf/enatt0.3242/disable_ipv6",
+			key:  "net.ipv6.conf.enwan0.3242.disable_ipv6",
+			want: "/proc/sys/net/ipv6/conf/enwan0.3242/disable_ipv6",
 		},
 		{
 			// Non-conf path: every dot becomes a slash.

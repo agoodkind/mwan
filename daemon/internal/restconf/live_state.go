@@ -291,7 +291,7 @@ func marshalObservationResult(base string, result contract.Result) ([]yangpub.It
 //
 // Example:
 //
-//	Projecting a snapshot after link enatt0 becomes healthy emits its health
+//	Projecting a snapshot after link enwan0 becomes healthy emits its health
 //	verdict and carrying status under /ietf-interfaces:interfaces.
 func InterfacesLiveItems(
 	snap wanstate.Snapshot,

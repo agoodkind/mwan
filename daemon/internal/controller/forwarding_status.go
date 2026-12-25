@@ -51,7 +51,7 @@ func (c *Controller) healthStartupProbePending() bool {
 // IPv4 and IPv6 until a reconciliation pass computes an up or down status.
 // Reads acquire Controller.mu briefly and perform no I/O.
 //
-// For example, when link enatt0 loses carrier and no other IPv4 uplink is
+// For example, when link enwan0 loses carrier and no other IPv4 uplink is
 // healthy:
 //
 //   - IPv4 status switches to down and internal BGP withdraws 0.0.0.0/0.

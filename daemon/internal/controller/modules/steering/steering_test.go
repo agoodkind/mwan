@@ -125,7 +125,7 @@ func TestReconcileProgramsTheActiveTierSplit(t *testing.T) {
 		t,
 		testConfig(),
 		netif.HealthStates{
-			"att":          netif.HealthStateHealthy,
+			"isp1":         netif.HealthStateHealthy,
 			"webpass":      netif.HealthStateHealthy,
 			"monkeybrains": netif.HealthStateHealthy,
 		},
@@ -229,7 +229,7 @@ func TestReconcileUpdatesIPv4WhenIPv6RouteReadFails(t *testing.T) {
 		t,
 		cfg,
 		netif.HealthStates{
-			"att":     netif.HealthStateHealthy,
+			"isp1":    netif.HealthStateHealthy,
 			"webpass": netif.HealthStateUnhealthy,
 		},
 	)
@@ -293,7 +293,7 @@ func TestReconcileWithNoHealthyProviderProgramsNothing(t *testing.T) {
 		t,
 		testConfig(),
 		netif.HealthStates{
-			"att":          netif.HealthStateUnhealthy,
+			"isp1":         netif.HealthStateUnhealthy,
 			"webpass":      netif.HealthStateUnhealthy,
 			"monkeybrains": netif.HealthStateUnhealthy,
 		},
@@ -323,7 +323,7 @@ func TestReconcileWrapsApplyError(t *testing.T) {
 		t,
 		testConfig(),
 		netif.HealthStates{
-			"att":          netif.HealthStateHealthy,
+			"isp1":         netif.HealthStateHealthy,
 			"webpass":      netif.HealthStateHealthy,
 			"monkeybrains": netif.HealthStateHealthy,
 		},
@@ -434,14 +434,14 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	store.SetRouting(
 		0,
 		map[string]wanstate.MemberRouting{
-			"att":          {V4Ready: true, V6Ready: true},
+			"isp1":         {V4Ready: true, V6Ready: true},
 			"webpass":      {V4Ready: true, V6Ready: false},
 			"monkeybrains": {V4Ready: true, V6Ready: true},
 		},
 	)
 
 	translations := map[string]wanstate.MemberTranslation{
-		"att": {
+		"isp1": {
 			V4: wanstate.FamilyTranslation{Ready: true},
 			V6: wanstate.FamilyTranslation{Ready: false},
 		},

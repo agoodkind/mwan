@@ -822,7 +822,7 @@ func TestActiveTier(t *testing.T) {
 	t.Parallel()
 
 	members := []TierMember{
-		{Name: "att", Tier: 0},
+		{Name: "isp1", Tier: 0},
 		{Name: "webpass", Tier: 0},
 		{Name: "monkeybrains", Tier: 1},
 		{Name: "astount", Tier: 2},
@@ -843,7 +843,7 @@ func TestActiveTier(t *testing.T) {
 		{
 			name: "one healthy member in the first tier keeps it active",
 			health: HealthStates{
-				"att":          HealthStateUnhealthy,
+				"isp1":         HealthStateUnhealthy,
 				"webpass":      HealthStateHealthy,
 				"monkeybrains": HealthStateHealthy,
 				"astount":      HealthStateHealthy,
@@ -854,7 +854,7 @@ func TestActiveTier(t *testing.T) {
 		{
 			name: "the first tier going unhealthy activates the next one that is not",
 			health: HealthStates{
-				"att":          HealthStateUnhealthy,
+				"isp1":         HealthStateUnhealthy,
 				"webpass":      HealthStateUnhealthy,
 				"monkeybrains": HealthStateHealthy,
 				"astount":      HealthStateHealthy,
@@ -865,7 +865,7 @@ func TestActiveTier(t *testing.T) {
 		{
 			name: "an empty tier is skipped rather than activated",
 			health: HealthStates{
-				"att":          HealthStateUnhealthy,
+				"isp1":         HealthStateUnhealthy,
 				"webpass":      HealthStateUnhealthy,
 				"monkeybrains": HealthStateUnhealthy,
 				"astount":      HealthStateHealthy,
@@ -876,7 +876,7 @@ func TestActiveTier(t *testing.T) {
 		{
 			name: "no healthy member anywhere activates no tier",
 			health: HealthStates{
-				"att":          HealthStateUnhealthy,
+				"isp1":         HealthStateUnhealthy,
 				"webpass":      HealthStateUnhealthy,
 				"monkeybrains": HealthStateUnhealthy,
 				"astount":      HealthStateUnhealthy,
@@ -914,7 +914,7 @@ func TestActiveTierWithNoMembers(t *testing.T) {
 
 // TestActiveTierPicksTheLowestTierRegardlessOfMemberOrder pins that the
 // function selects by tier value, not by encounter order. Production feeds
-// members in name order (att, monkeybrains, webpass), which does not match
+// members in name order (isp1, monkeybrains, webpass), which does not match
 // ascending tier order the way TestActiveTier's shared fixture happens to; a
 // healthy tier-1 member encountered before a healthy tier-0 member must not
 // win just because it was seen first.
@@ -922,12 +922,12 @@ func TestActiveTierPicksTheLowestTierRegardlessOfMemberOrder(t *testing.T) {
 	t.Parallel()
 
 	members := []TierMember{
-		{Name: "att", Tier: 0},
+		{Name: "isp1", Tier: 0},
 		{Name: "monkeybrains", Tier: 1},
 		{Name: "webpass", Tier: 0},
 	}
 	health := HealthStates{
-		"att":          HealthStateUnhealthy,
+		"isp1":         HealthStateUnhealthy,
 		"monkeybrains": HealthStateHealthy,
 		"webpass":      HealthStateHealthy,
 	}

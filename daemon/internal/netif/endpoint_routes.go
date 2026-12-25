@@ -101,8 +101,8 @@ func kernelEndpointRoutes(
 //
 // Example:
 //
-//	Input:  tunnel endpoint 198.51.100.1/32 via 192.0.2.1 on enatt0
-//	Output: pinned /32 host route installed and journaled for enatt0.
+//	Input:  tunnel endpoint 198.51.100.1/32 via 192.0.2.1 on enwan0
+//	Output: pinned /32 host route installed and journaled for enwan0.
 func (r *OwnedStaticReconciler) EnsureTunnelEndpointRoute(
 	ctx context.Context,
 	log *slog.Logger,

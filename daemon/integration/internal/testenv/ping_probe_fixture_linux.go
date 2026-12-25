@@ -119,10 +119,10 @@ func InstallDebugProbeNetwork(t *testing.T) string {
 	retained := make([]json.RawMessage, 0, len(entries))
 	for _, entry := range entries {
 		if bytes.Contains(entry, []byte(`"goodkind-mwan-steering:wan"`)) &&
-			!bytes.Contains(entry, []byte(`"name": "att"`)) {
+			!bytes.Contains(entry, []byte(`"name": "isp1"`)) {
 			continue
 		}
-		retained = append(retained, bytes.ReplaceAll(entry, []byte("enatt0"), []byte("lo")))
+		retained = append(retained, bytes.ReplaceAll(entry, []byte("enwan0"), []byte("lo")))
 	}
 	interfaces["interface"], err = json.Marshal(retained)
 	if err != nil {

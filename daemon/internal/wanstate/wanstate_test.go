@@ -17,7 +17,7 @@ func TestStore_SnapshotCarriesEveryWrite(t *testing.T) {
 	store := New()
 	transition := time.Date(2026, 8, 20, 1, 2, 3, 0, time.UTC)
 	store.SetHealth(map[string]MemberHealth{
-		"att": {
+		"isp1": {
 			Verdict:             HealthHealthy,
 			ConsecutiveFailures: 0,
 			LastTransition:      transition,
@@ -28,7 +28,7 @@ func TestStore_SnapshotCarriesEveryWrite(t *testing.T) {
 	store.SetRouting(
 		1,
 		map[string]MemberRouting{
-			"att":          {Carrying: false},
+			"isp1":         {Carrying: false},
 			"monkeybrains": {Carrying: true},
 		},
 	)
@@ -52,7 +52,7 @@ func TestStore_SnapshotCarriesEveryWrite(t *testing.T) {
 			ExternalPrefix: netip.MustParsePrefix("2001:db8:a::/60"),
 		},
 	}
-	store.SetTranslation(map[string]MemberTranslation{"att": translation})
+	store.SetTranslation(map[string]MemberTranslation{"isp1": translation})
 	store.SetBGP(BGP{
 		Peers:         []BGPPeer{{Address: "2001:db8::1", Established: true}},
 		ReadAt:        transition,
@@ -60,8 +60,8 @@ func TestStore_SnapshotCarriesEveryWrite(t *testing.T) {
 	})
 
 	snap := store.Snapshot()
-	if snap.Health["att"].Verdict != HealthHealthy || snap.Health["att"].V6 != ProbePass {
-		t.Fatalf("health snapshot = %+v", snap.Health["att"])
+	if snap.Health["isp1"].Verdict != HealthHealthy || snap.Health["isp1"].V6 != ProbePass {
+		t.Fatalf("health snapshot = %+v", snap.Health["isp1"])
 	}
 
 	if !snap.TierValid || snap.ActiveTier != 1 {
@@ -72,12 +72,12 @@ func TestStore_SnapshotCarriesEveryWrite(t *testing.T) {
 		t.Fatalf("routing generation = %d, want 1", snap.RoutingGeneration)
 	}
 
-	if !snap.Routing["monkeybrains"].Carrying || snap.Routing["att"].Carrying {
+	if !snap.Routing["monkeybrains"].Carrying || snap.Routing["isp1"].Carrying {
 		t.Fatalf("routing snapshot = %+v", snap.Routing)
 	}
 
-	if snap.Translation["att"] != translation {
-		t.Fatalf("translation snapshot = %+v", snap.Translation["att"])
+	if snap.Translation["isp1"] != translation {
+		t.Fatalf("translation snapshot = %+v", snap.Translation["isp1"])
 	}
 
 	if !snap.BGP.PollSucceeded || len(snap.BGP.Peers) != 1 || !snap.BGP.Peers[0].Established {
@@ -109,17 +109,17 @@ func TestStore_TierChangeReachesTheObserver(t *testing.T) {
 	observer := &recordingObserver{health: nil, tiers: nil}
 	store.Observe(observer)
 
-	store.SetRouting(0, map[string]MemberRouting{"att": {Carrying: true}})
+	store.SetRouting(0, map[string]MemberRouting{"isp1": {Carrying: true}})
 	if len(observer.tiers) != 0 {
 		t.Fatalf("baseline write produced events: %v", observer.tiers)
 	}
 
-	store.SetRouting(0, map[string]MemberRouting{"att": {Carrying: true}})
+	store.SetRouting(0, map[string]MemberRouting{"isp1": {Carrying: true}})
 	if len(observer.tiers) != 0 {
 		t.Fatalf("same-tier write produced events: %v", observer.tiers)
 	}
 
-	store.SetRouting(1, map[string]MemberRouting{"att": {Carrying: false}})
+	store.SetRouting(1, map[string]MemberRouting{"isp1": {Carrying: false}})
 	if len(observer.tiers) != 1 || observer.tiers[0] != "0>1" {
 		t.Fatalf("tier events = %v, want [0>1]", observer.tiers)
 	}
@@ -131,13 +131,13 @@ func TestStore_TierChangeReachesTheObserver(t *testing.T) {
 func TestStore_HealthTransitionForwarded(t *testing.T) {
 	t.Parallel()
 	store := New()
-	store.NotifyHealthTransition("att", HealthUnknown, HealthHealthy)
+	store.NotifyHealthTransition("isp1", HealthUnknown, HealthHealthy)
 
 	observer := &recordingObserver{health: nil, tiers: nil}
 	store.Observe(observer)
-	store.NotifyHealthTransition("att", HealthHealthy, HealthUnhealthy)
-	if len(observer.health) != 1 || observer.health[0] != "att:healthy>unhealthy" {
-		t.Fatalf("health events = %v, want [att:healthy>unhealthy]", observer.health)
+	store.NotifyHealthTransition("isp1", HealthHealthy, HealthUnhealthy)
+	if len(observer.health) != 1 || observer.health[0] != "isp1:healthy>unhealthy" {
+		t.Fatalf("health events = %v, want [isp1:healthy>unhealthy]", observer.health)
 	}
 }
 
@@ -147,17 +147,17 @@ func TestStore_HealthTransitionForwarded(t *testing.T) {
 func TestStore_SnapshotIsIsolated(t *testing.T) {
 	t.Parallel()
 	store := New()
-	written := map[string]MemberHealth{"att": {Verdict: HealthHealthy}}
+	written := map[string]MemberHealth{"isp1": {Verdict: HealthHealthy}}
 	store.SetHealth(written)
-	written["att"] = MemberHealth{Verdict: HealthUnhealthy}
+	written["isp1"] = MemberHealth{Verdict: HealthUnhealthy}
 
 	first := store.Snapshot()
-	first.Health["att"] = MemberHealth{Verdict: HealthUnknown}
+	first.Health["isp1"] = MemberHealth{Verdict: HealthUnknown}
 	first.BGP.Peers = append(first.BGP.Peers, BGPPeer{Address: "intruder"})
 
 	second := store.Snapshot()
-	if second.Health["att"].Verdict != HealthHealthy {
-		t.Fatalf("store mutated through a snapshot or setter map: %+v", second.Health["att"])
+	if second.Health["isp1"].Verdict != HealthHealthy {
+		t.Fatalf("store mutated through a snapshot or setter map: %+v", second.Health["isp1"])
 	}
 
 	if len(second.BGP.Peers) != 0 {

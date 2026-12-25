@@ -36,7 +36,7 @@ func TestValidateConfigRejectsEmptyRequiredInterface(t *testing.T) {
 		PingCount: 1,
 		WANs: []WAN{
 			{
-				WANRef:             controller.WANRef{Name: "att", Iface: "att0"},
+				WANRef:             controller.WANRef{Name: "isp1", Iface: "isp0"},
 				RequiredInterfaces: []string{"eth0", "   "},
 			},
 		},
@@ -312,7 +312,7 @@ func TestWANAddressRequirementMatchesProbeScope(t *testing.T) {
 	linkLocalV4 := Config{
 		TargetsV4: []netip.Addr{netip.MustParseAddr("169.254.1.1")},
 	}
-	wan := WAN{WANRef: controller.WANRef{Name: "att", Iface: "att0"}}
+	wan := WAN{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}}
 
 	if got := wan.ipv4AddressRequirement(linkLocalV4); got != requireIPv4LinkLocalAddress {
 		t.Fatalf(
@@ -343,13 +343,13 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 	t.Parallel()
 
 	readyByIface := map[string]bool{
-		"enatt0":   false,
+		"enwan0":   false,
 		"underlay": false,
 		"encom0":   true,
 	}
 	probeCallsByIface := make(map[string]int)
 	probeSucceedsByIface := map[string]bool{
-		"enatt0": false,
+		"enwan0": false,
 		"encom0": true,
 	}
 	probePing := func(
@@ -385,7 +385,7 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 		RecoveryThreshold: 1,
 		WANs: []WAN{
 			{
-				WANRef:             controller.WANRef{Name: "att", Iface: "enatt0"},
+				WANRef:             controller.WANRef{Name: "isp1", Iface: "enwan0"},
 				RequiredInterfaces: []string{"underlay"},
 			},
 			{
@@ -399,7 +399,7 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        cfg,
 		statuses: map[string]wanStatus{
-			"att":     {State: StateUnknown},
+			"isp1":    {State: StateUnknown},
 			"comcast": {State: StateUnknown},
 		},
 		probeV4:    probePing,
@@ -416,18 +416,18 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 	}
 	module.InitBase(&controller.Env{Log: log, LiveState: store}, "module", moduleName)
 
-	// att is unready while comcast is ready: comcast probes and turns healthy, att stays unknown.
+	// isp1 is unready while comcast is ready: comcast probes and turns healthy, isp1 stays unknown.
 	if err := module.runCycle(context.Background(), log); err != nil {
-		t.Fatalf("runCycle while att provider interface unready: %v", err)
+		t.Fatalf("runCycle while isp1 provider interface unready: %v", err)
 	}
 
-	if probeCallsByIface["enatt0"] != 0 || module.statuses["att"].State != StateUnknown ||
+	if probeCallsByIface["enwan0"] != 0 || module.statuses["isp1"].State != StateUnknown ||
 		probeCallsByIface["encom0"] == 0 || module.statuses["comcast"].State != StateHealthy ||
 		store.Snapshot().FailedProbeEpoch != 0 || listenerCalls != 0 {
 		t.Fatalf(
-			"unready provider cycle: attProbes=%d attState=%s comcastProbes=%d comcastState=%s epoch=%d listener=%d",
-			probeCallsByIface["enatt0"],
-			module.statuses["att"].State,
+			"unready provider cycle: isp1Probes=%d isp1State=%s comcastProbes=%d comcastState=%s epoch=%d listener=%d",
+			probeCallsByIface["enwan0"],
+			module.statuses["isp1"].State,
 			probeCallsByIface["encom0"],
 			module.statuses["comcast"].State,
 			store.Snapshot().FailedProbeEpoch,
@@ -435,50 +435,50 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 		)
 	}
 
-	// att provider interface is ready, but required underlay interface is not ready.
-	readyByIface["enatt0"] = true
+	// isp1 provider interface is ready, but required underlay interface is not ready.
+	readyByIface["enwan0"] = true
 	if err := module.runCycle(context.Background(), log); err != nil {
-		t.Fatalf("runCycle while att required interface unready: %v", err)
+		t.Fatalf("runCycle while isp1 required interface unready: %v", err)
 	}
 
-	if probeCallsByIface["enatt0"] != 0 || module.statuses["att"].State != StateUnknown ||
+	if probeCallsByIface["enwan0"] != 0 || module.statuses["isp1"].State != StateUnknown ||
 		store.Snapshot().FailedProbeEpoch != 0 || listenerCalls != 0 {
 		t.Fatalf(
-			"unready required interface cycle: attProbes=%d state=%s epoch=%d listener=%d, want 0/unknown/0/0",
-			probeCallsByIface["enatt0"],
-			module.statuses["att"].State,
+			"unready required interface cycle: isp1Probes=%d state=%s epoch=%d listener=%d, want 0/unknown/0/0",
+			probeCallsByIface["enwan0"],
+			module.statuses["isp1"].State,
 			store.Snapshot().FailedProbeEpoch,
 			listenerCalls,
 		)
 	}
 
-	// Both att interfaces are ready and the probe fails: epoch increments and listener fires.
+	// Both isp1 interfaces are ready and the probe fails: epoch increments and listener fires.
 	readyByIface["underlay"] = true
 	if err := module.runCycle(context.Background(), log); err != nil {
-		t.Fatalf("runCycle after all att interfaces ready (fail): %v", err)
+		t.Fatalf("runCycle after all isp1 interfaces ready (fail): %v", err)
 	}
 
-	if probeCallsByIface["enatt0"] == 0 ||
+	if probeCallsByIface["enwan0"] == 0 ||
 		store.Snapshot().FailedProbeEpoch != 1 || listenerCalls != 1 {
 		t.Fatalf(
-			"failed ready cycle: attProbes=%d epoch=%d listener=%d, want >0/1/1",
-			probeCallsByIface["enatt0"],
+			"failed ready cycle: isp1Probes=%d epoch=%d listener=%d, want >0/1/1",
+			probeCallsByIface["enwan0"],
 			store.Snapshot().FailedProbeEpoch,
 			listenerCalls,
 		)
 	}
 
-	// Next passing cycle advances att verdict to healthy without incrementing FailedProbeEpoch.
-	probeSucceedsByIface["enatt0"] = true
+	// Next passing cycle advances isp1 verdict to healthy without incrementing FailedProbeEpoch.
+	probeSucceedsByIface["enwan0"] = true
 	if err := module.runCycle(context.Background(), log); err != nil {
-		t.Fatalf("runCycle after all att interfaces ready (pass): %v", err)
+		t.Fatalf("runCycle after all isp1 interfaces ready (pass): %v", err)
 	}
 
-	if module.statuses["att"].State != StateHealthy ||
+	if module.statuses["isp1"].State != StateHealthy ||
 		store.Snapshot().FailedProbeEpoch != 1 || listenerCalls != 1 {
 		t.Fatalf(
 			"passing ready cycle: state=%s epoch=%d listener=%d, want healthy/1/1",
-			module.statuses["att"].State,
+			module.statuses["isp1"].State,
 			store.Snapshot().FailedProbeEpoch,
 			listenerCalls,
 		)
@@ -492,7 +492,7 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 		name      string
 		dropIface string
 	}{
-		{name: "provider interface loses readiness", dropIface: "enatt0"},
+		{name: "provider interface loses readiness", dropIface: "enwan0"},
 		{name: "required interface loses readiness", dropIface: "underlay"},
 	} {
 		t.Run(
@@ -501,7 +501,7 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 				t.Parallel()
 
 				readyByIface := map[string]bool{
-					"enatt0":   true,
+					"enwan0":   true,
 					"underlay": true,
 				}
 				readyByIface[testCase.dropIface] = false
@@ -555,14 +555,14 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 								WANs: []WAN{
 									{
 										WANRef: controller.WANRef{
-											Name:  "att",
-											Iface: "enatt0",
+											Name:  "isp1",
+											Iface: "enwan0",
 										},
 										RequiredInterfaces: []string{"underlay"},
 									},
 								},
 							},
-							statuses:   map[string]wanStatus{"att": {State: StateUnknown}},
+							statuses:   map[string]wanStatus{"isp1": {State: StateUnknown}},
 							probeV4:    probeV4,
 							probeV6:    probeV6,
 							probeHTTP4: noHTTP,
@@ -590,16 +590,16 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						}
 
 						if v4Calls != 0 || v6Calls != 0 ||
-							module.statuses["att"].State != StateUnknown ||
-							!module.lastProbeAt["att"].IsZero() ||
+							module.statuses["isp1"].State != StateUnknown ||
+							!module.lastProbeAt["isp1"].IsZero() ||
 							store.Snapshot().FailedProbeEpoch != 0 ||
 							listenerCalls != 0 {
 							t.Fatalf(
 								"unknown unready cycle: v4=%d v6=%d state=%s lastProbe=%v epoch=%d listener=%d",
 								v4Calls,
 								v6Calls,
-								module.statuses["att"].State,
-								module.lastProbeAt["att"],
+								module.statuses["isp1"].State,
+								module.lastProbeAt["isp1"],
 								store.Snapshot().FailedProbeEpoch,
 								listenerCalls,
 							)
@@ -614,15 +614,15 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						}
 
 						if v4Calls == 0 || v6Calls == 0 ||
-							module.statuses["att"].State != StateHealthy ||
-							!module.lastTransition["att"].Equal(healthyAt) ||
+							module.statuses["isp1"].State != StateHealthy ||
+							!module.lastTransition["isp1"].Equal(healthyAt) ||
 							store.Snapshot().FailedProbeEpoch != 0 {
 							t.Fatalf(
 								"healthy cycle: v4=%d v6=%d state=%s transition=%v epoch=%d",
 								v4Calls,
 								v6Calls,
-								module.statuses["att"].State,
-								module.lastTransition["att"],
+								module.statuses["isp1"].State,
+								module.lastTransition["isp1"],
 								store.Snapshot().FailedProbeEpoch,
 							)
 						}
@@ -638,18 +638,18 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						}
 
 						if v4Calls != 0 || v6Calls != 0 ||
-							module.statuses["att"].State != StateHealthy ||
-							module.statuses["att"].FailCount != 1 ||
-							!module.lastProbeAt["att"].Equal(firstFailAt) ||
+							module.statuses["isp1"].State != StateHealthy ||
+							module.statuses["isp1"].FailCount != 1 ||
+							!module.lastProbeAt["isp1"].Equal(firstFailAt) ||
 							store.Snapshot().FailedProbeEpoch != 1 ||
 							listenerCalls != 1 {
 							t.Fatalf(
 								"first unready failure: v4=%d v6=%d state=%s fail=%d lastProbe=%v epoch=%d listener=%d",
 								v4Calls,
 								v6Calls,
-								module.statuses["att"].State,
-								module.statuses["att"].FailCount,
-								module.lastProbeAt["att"],
+								module.statuses["isp1"].State,
+								module.statuses["isp1"].FailCount,
+								module.lastProbeAt["isp1"],
 								store.Snapshot().FailedProbeEpoch,
 								listenerCalls,
 							)
@@ -663,12 +663,12 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						}
 
 						snapshot := store.Snapshot()
-						member := snapshot.Health["att"]
+						member := snapshot.Health["isp1"]
 						if v4Calls != 0 || v6Calls != 0 ||
-							module.statuses["att"].State != StateUnhealthy ||
-							module.statuses["att"].FailCount != 2 ||
-							!module.lastProbeAt["att"].Equal(unhealthyAt) ||
-							!module.lastTransition["att"].Equal(unhealthyAt) ||
+							module.statuses["isp1"].State != StateUnhealthy ||
+							module.statuses["isp1"].FailCount != 2 ||
+							!module.lastProbeAt["isp1"].Equal(unhealthyAt) ||
+							!module.lastTransition["isp1"].Equal(unhealthyAt) ||
 							snapshot.FailedProbeEpoch != 2 ||
 							listenerCalls != 2 ||
 							member.Verdict != wanstate.HealthUnhealthy ||
@@ -678,10 +678,10 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 								"second unready failure: v4=%d v6=%d state=%s fail=%d lastProbe=%v transition=%v epoch=%d listener=%d member=%+v",
 								v4Calls,
 								v6Calls,
-								module.statuses["att"].State,
-								module.statuses["att"].FailCount,
-								module.lastProbeAt["att"],
-								module.lastTransition["att"],
+								module.statuses["isp1"].State,
+								module.statuses["isp1"].FailCount,
+								module.lastProbeAt["isp1"],
+								module.lastTransition["isp1"],
 								snapshot.FailedProbeEpoch,
 								listenerCalls,
 								member,
@@ -741,7 +741,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 			FailureThreshold:  2,
 			RecoveryThreshold: 1,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}},
+				{WANRef: controller.WANRef{Name: "isp1", Iface: "enwan0"}},
 			},
 		},
 		probeV4:    probeV4,
@@ -781,7 +781,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 		t.Fatalf("runCycle with IPv4 ready and IPv6 tentative: %v", err)
 	}
 
-	member := store.Snapshot().Health["att"]
+	member := store.Snapshot().Health["isp1"]
 	if v4Calls != 1 || v6Calls != 0 ||
 		member.Verdict != wanstate.HealthHealthy ||
 		member.V4Verdict != wanstate.HealthHealthy ||
@@ -803,7 +803,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 		t.Fatalf("runCycle after IPv6 became ready: %v", err)
 	}
 
-	member = store.Snapshot().Health["att"]
+	member = store.Snapshot().Health["isp1"]
 	if v4Calls != 2 || v6Calls != 1 ||
 		member.Verdict != wanstate.HealthHealthy ||
 		member.V4Verdict != wanstate.HealthHealthy ||
@@ -820,7 +820,7 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 		}
 	}
 
-	member = store.Snapshot().Health["att"]
+	member = store.Snapshot().Health["isp1"]
 	if v4Calls != 4 || v6Calls != 1 ||
 		member.Verdict != wanstate.HealthHealthy ||
 		member.V4Verdict != wanstate.HealthHealthy ||
@@ -872,7 +872,7 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 			Interval:  time.Minute,
 			PingCount: 1,
 			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "att", Iface: "enatt0"}},
+				{WANRef: controller.WANRef{Name: "isp1", Iface: "enwan0"}},
 			},
 			SuccessThreshold:  1,
 			FailureThreshold:  1,
@@ -984,7 +984,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 				t.Parallel()
 
 				addrsByIface := map[string][]netlink.Addr{
-					"enatt0":    {tentativeLinkLocal},
+					"enwan0":    {tentativeLinkLocal},
 					"underlay0": {underlayLinkLocal},
 				}
 				ping6Calls := 0
@@ -1047,7 +1047,10 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 						RecoveryThreshold: 1,
 						WANs: []WAN{
 							{
-								WANRef:             controller.WANRef{Name: "att", Iface: "enatt0"},
+								WANRef: controller.WANRef{
+									Name:  "isp1",
+									Iface: "enwan0",
+								},
 								RequiredInterfaces: testCase.requiredInterfaces,
 							},
 						},
@@ -1076,17 +1079,17 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 				}
 
 				if ping6Calls != 0 || http6Calls != 0 ||
-					module.statuses["att"].State != StateUnknown {
+					module.statuses["isp1"].State != StateUnknown {
 					t.Fatalf(
 						"tentative fe80::1 cycle: ping6=%d http6=%d state=%s, want 0/0/unknown",
 						ping6Calls,
 						http6Calls,
-						module.statuses["att"].State,
+						module.statuses["isp1"].State,
 					)
 				}
 
-				// DAD finishes on enatt0, leaving only non-tentative fe80::1 on enatt0.
-				addrsByIface["enatt0"] = []netlink.Addr{readyLinkLocal}
+				// DAD finishes on enwan0, leaving only non-tentative fe80::1 on enwan0.
+				addrsByIface["enwan0"] = []netlink.Addr{readyLinkLocal}
 
 				if len(testCase.requiredInterfaces) > 0 {
 					// Required underlay interface with only fe80::99 still blocks probes.
@@ -1099,12 +1102,12 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 					}
 
 					if ping6Calls != 0 || http6Calls != 0 ||
-						module.statuses["att"].State != StateUnknown {
+						module.statuses["isp1"].State != StateUnknown {
 						t.Fatalf(
 							"link-local underlay cycle: ping6=%d http6=%d state=%s, want 0/0/unknown",
 							ping6Calls,
 							http6Calls,
-							module.statuses["att"].State,
+							module.statuses["isp1"].State,
 						)
 					}
 
@@ -1119,11 +1122,11 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 					t.Fatalf("runCycle with ready fe80::1: %v", err)
 				}
 
-				member := store.Snapshot().Health["att"]
+				member := store.Snapshot().Health["isp1"]
 				if ping6Calls != 1 || lastTarget != globalTarget ||
 					http6Calls != testCase.wantHTTP6Calls ||
 					(testCase.wantHTTP6Calls > 0 && lastURL != testCase.httpURLs[0]) ||
-					module.statuses["att"].State != StateHealthy ||
+					module.statuses["isp1"].State != StateHealthy ||
 					member.Verdict != wanstate.HealthHealthy ||
 					member.V6Verdict != wanstate.HealthHealthy {
 					t.Fatalf(
@@ -1132,7 +1135,7 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 						lastTarget,
 						http6Calls,
 						lastURL,
-						module.statuses["att"].State,
+						module.statuses["isp1"].State,
 						member,
 					)
 				}

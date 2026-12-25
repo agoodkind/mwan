@@ -162,8 +162,8 @@ func kernelPolicyJournalForBoot(journal ownedKernelJournal, bootID string) owned
 //
 // Example:
 //
-//	Input:  IPv6 accept_ra override removed from enatt0 in network.json
-//	Output: net.ipv6.conf.enatt0.accept_ra restored to its original value.
+//	Input:  IPv6 accept_ra override removed from enwan0 in network.json
+//	Output: net.ipv6.conf.enwan0.accept_ra restored to its original value.
 func (r *OwnedKernelPolicyReconciler) Reconcile(
 	ctx context.Context,
 	connections []interfaceintent.Connection,
@@ -232,8 +232,8 @@ func (r *OwnedKernelPolicyReconciler) Reconcile(
 //
 // Example:
 //
-//	Input:  WAN link enatt0 prepared before administrative link-up
-//	Output: net.ipv6.conf.enatt0.accept_ra set to 2 and recorded in journal.
+//	Input:  WAN link enwan0 prepared before administrative link-up
+//	Output: net.ipv6.conf.enwan0.accept_ra set to 2 and recorded in journal.
 func (r *OwnedKernelPolicyReconciler) PrepareLink(
 	ctx context.Context,
 	_ *slog.Logger,

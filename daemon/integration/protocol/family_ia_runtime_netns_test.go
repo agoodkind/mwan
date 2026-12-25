@@ -191,7 +191,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 		assertDHCPv6IADuplicate(t, daemon, root, addressUpdates)
 		return
 	}
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:2::100/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:2::100/128", true)
 	waitDHCPv6IALeaseRecord(
 		t,
 		daemon,
@@ -200,7 +200,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 		"0",
 	)
 	if combined {
-		testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 		waitDHCPv6IALeaseRecord(
 			t,
 			daemon,
@@ -258,7 +258,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 		"dhcpv6ia-unequal",
 	)
 	mark("unequal_daemon_started")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::100/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::100/128", true)
 	mark("short_address_installed")
 	waitDHCPv6RuntimeDefault(t, daemon)
 	mark("default_route_installed")
@@ -291,7 +291,7 @@ func runOwnedDHCPv6IARuntime(t *testing.T, combined, unequal, duplicate bool) {
 		"[2001:db8:b01:fe::2]:52227",
 	)
 	waitDHCPv6RuntimeAddressGone(t, daemon, "2001:db8:30::100/128")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 }
 
 func assertDHCPv6IADuplicate(
@@ -328,7 +328,7 @@ func assertDHCPv6IADuplicate(
 			}
 		}
 	observeKernel:
-		link, err := netlink.LinkByName("enatt0")
+		link, err := netlink.LinkByName("enwan0")
 		if err == nil {
 			addresses, err := netlink.AddrList(link, netlink.FAMILY_V6)
 			if err != nil {
@@ -352,7 +352,7 @@ func assertDHCPv6IADuplicate(
 			if !dadFailed {
 				t.Fatal("Kea received Decline without an observed DAD failure")
 			}
-			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", "2001:db8:30::1/128", true)
+			testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:30::1/128", true)
 			return
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)

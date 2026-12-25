@@ -77,7 +77,7 @@ type Session struct {
 //
 // Example:
 //
-//	Input:  validated SessionConfig for eBGP peer 2001:db8::1 on enatt0
+//	Input:  validated SessionConfig for eBGP peer 2001:db8::1 on enwan0
 //	Output: stopped Session wired to real GoBGP and kernel netlink FIB.
 func NewSession(cfg SessionConfig, log *slog.Logger) (*Session, error) {
 	return NewSessionWithDependencies(
@@ -169,7 +169,7 @@ func NewSessionWithDependencies(
 //
 // Example:
 //
-//	Input:  controller starts external IPv6 peering session on enatt0
+//	Input:  controller starts external IPv6 peering session on enwan0
 //	Output: GoBGP speaker started, peer 2001:db8::1 added, watch active.
 func (s *Session) Start(ctx context.Context) error {
 	s.mu.Lock()

@@ -57,7 +57,7 @@ type HTTPResult struct {
 //
 // Example:
 //
-//	Input:  ICMPv4 echo to 1.1.1.1 over enatt0 with 2s timeout
+//	Input:  ICMPv4 echo to 1.1.1.1 over enwan0 with 2s timeout
 //	Output: measured round-trip duration returned when reply arrives.
 func Ping4(
 	ctx context.Context,
@@ -103,7 +103,7 @@ type PingProbeResult struct {
 //
 // Example:
 //
-//	Input:  ICMP probe to 1.1.1.1 on enatt0 with unspecified source
+//	Input:  ICMP probe to 1.1.1.1 on enwan0 with unspecified source
 //	Output: PingProbeResult reporting RTT and chosen egress IPv4 address.
 func PingProbe(
 	ctx context.Context,
@@ -289,7 +289,7 @@ func readPing4Reply(
 //
 // Example:
 //
-//	Input:  ICMPv6 echo to 2606:4700:4700::1111 over enatt0 with 2s timeout
+//	Input:  ICMPv6 echo to 2606:4700:4700::1111 over enwan0 with 2s timeout
 //	Output: measured IPv6 round-trip duration independent of IPv4 state.
 func Ping6(
 	ctx context.Context,
@@ -308,7 +308,7 @@ func Ping6(
 //
 // Example:
 //
-//	Input:  HTTPS GET to connectivitycheck.gstatic.com/generate_204 on enatt0
+//	Input:  HTTPS GET to connectivitycheck.gstatic.com/generate_204 on enwan0
 //	Output: HTTP status 204 confirming IPv6 transit and DNS resolution.
 func HTTPCheck6(
 	ctx context.Context,
@@ -341,7 +341,7 @@ func HTTPCheck6(
 //
 // Example:
 //
-//	Input:  HTTPS GET to connectivitycheck.gstatic.com/generate_204 on enatt0
+//	Input:  HTTPS GET to connectivitycheck.gstatic.com/generate_204 on enwan0
 //	Output: HTTP status 204 confirming IPv4 transit is working.
 func HTTPCheck4(
 	ctx context.Context,
@@ -395,7 +395,7 @@ type HTTPProbeResult struct {
 //
 // Example:
 //
-//	Input:  TCP dial to 198.51.100.10:443 bound to enatt0
+//	Input:  TCP dial to 198.51.100.10:443 bound to enwan0
 //	Output: DialProbeResult with local source address and remote endpoint.
 func DialProbe(
 	ctx context.Context,
@@ -437,7 +437,7 @@ func DialProbe(
 //
 // Example:
 //
-//	Input:  HTTP GET to http://198.51.100.20/ip bound to enatt0
+//	Input:  HTTP GET to http://198.51.100.20/ip bound to enwan0
 //	Output: HTTPProbeResult with status code, trimmed body, and source port.
 func HTTPProbe(ctx context.Context, spec HTTPProbeSpec) (HTTPProbeResult, error) {
 	return httpRequest(ctx, slog.Default(), spec, true, true)

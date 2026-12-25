@@ -18,7 +18,7 @@ const ipv4HostPrefixBits = 32
 //
 // Example:
 //
-//	Input:  link enatt0 has 198.51.100.2/29 and NAT maps 198.51.100.3
+//	Input:  link enwan0 has 198.51.100.2/29 and NAT maps 198.51.100.3
 //	Output: [198.51.100.3] returned for on-link proxy installation.
 func OnLinkMappedAddresses(current []CurrentAddr, mapped []netip.Addr) ([]netip.Addr, error) {
 	var subnets []netip.Prefix

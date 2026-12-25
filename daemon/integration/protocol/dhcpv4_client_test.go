@@ -191,7 +191,7 @@ func runOwnedDHCPv4DaemonRuntime(
 			if classless {
 				prefix = "198.51.100.100/32"
 			}
-			testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, true)
+			testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", prefix, true)
 			testenv.WaitStaticRuntimeRoute(t, daemon, "ipv4", "198.51.100.2", 20, true)
 			if classless {
 				waitDHCPv4RuntimeOnLinkRoute(t, daemon, "198.51.100.2", true)
@@ -231,7 +231,7 @@ func runOwnedDHCPv4DaemonRuntime(
 					`"acquisition":"recovery-rejected"`,
 				)
 				testenv.WaitRuntimeOwnershipRead(t, daemon, read, `"lease-persistence":"rejected"`)
-				testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, false)
+				testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", prefix, false)
 				testenv.SetRuntimeNamespace(t, provider.Namespace)
 				service = testenv.StartDHCPv4RuntimeKea(
 					t,
@@ -246,7 +246,7 @@ func runOwnedDHCPv4DaemonRuntime(
 				testenv.SetRuntimeNamespace(t, gateway)
 				deadline := time.Now().Add(30 * time.Second)
 				for time.Now().Before(deadline) {
-					link, err := netlink.LinkByName("enatt0")
+					link, err := netlink.LinkByName("enwan0")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -263,7 +263,7 @@ func runOwnedDHCPv4DaemonRuntime(
 					testenv.AssertRuntimeDaemonRunning(t, daemon)
 					time.Sleep(50 * time.Millisecond)
 				}
-				testenv.WaitStaticRuntimeAddress(t, daemon, "enatt0", prefix, true)
+				testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", prefix, true)
 				testenv.WaitRuntimeOwnershipRead(t, daemon, read, `"lease-persistence":"saved"`)
 				testenv.WaitRuntimeOwnershipRead(t, daemon, read, `"acquisition":"bound"`)
 				return
@@ -310,7 +310,7 @@ func writeDHCPv4WANNetwork(t *testing.T, directory string, enabled bool) {
 	}
 
 	owned := fmt.Sprintf(
-		`{"name":"enatt0","type":"iana-if-type:l2vlan","enabled":true,"goodkind-mwan-steering:connection-id":"att","goodkind-mwan-steering:owner":"mwan","goodkind-mwan-steering:link":{"vlan":{"parent":"wan-under","id":101}},"ietf-ip:ipv4":{"goodkind-mwan-steering:dhcp":%t%s,"goodkind-mwan-steering:translation":{"mode":"native"}},"goodkind-mwan-steering:wan":{"name":"att","table-id":100,"fw-mark":1,"fw-mark-prio":100,"from-prio":55},"goodkind-mwan-steering:steering":{"tier":0,"weight":1}}`,
+		`{"name":"enwan0","type":"iana-if-type:l2vlan","enabled":true,"goodkind-mwan-steering:connection-id":"isp1","goodkind-mwan-steering:owner":"mwan","goodkind-mwan-steering:link":{"vlan":{"parent":"wan-under","id":101}},"ietf-ip:ipv4":{"goodkind-mwan-steering:dhcp":%t%s,"goodkind-mwan-steering:translation":{"mode":"native"}},"goodkind-mwan-steering:wan":{"name":"isp1","table-id":100,"fw-mark":1,"fw-mark-prio":100,"from-prio":55},"goodkind-mwan-steering:steering":{"tier":0,"weight":1}}`,
 		enabled,
 		dhcpOptions,
 	)

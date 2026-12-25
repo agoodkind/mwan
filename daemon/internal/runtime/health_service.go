@@ -7,7 +7,7 @@ package runtime
 //
 // Example:
 //
-//	Input:  unresponsive upstream target on enatt0 during daemon startup
+//	Input:  unresponsive upstream target on enwan0 during daemon startup
 //	Output: Controller processes link events immediately while HealthService
 //	        probes in the background and requests reconciliation on transition
 

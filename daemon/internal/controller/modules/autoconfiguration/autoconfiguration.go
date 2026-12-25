@@ -79,7 +79,7 @@ type Module struct {
 //
 // Example:
 //
-//	With Config for owned link enatt0 and a valid
+//	With Config for owned link enwan0 and a valid
 //	journal path, New returns a ready Module.
 func New(config controller.ModuleConfig) (*Module, error) {
 	module := &Module{
@@ -138,7 +138,7 @@ func New(config controller.ModuleConfig) (*Module, error) {
 // Example:
 //
 //	A reloaded Config that updates accept_ra on
-//	enatt0 replaces policies for the next pass.
+//	enwan0 replaces policies for the next pass.
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {
@@ -292,7 +292,7 @@ func (module *Module) Init(_ context.Context, env *controller.Env) error {
 //
 // Example:
 //
-//	After enatt0 becomes ready, Reconcile writes
+//	After enwan0 becomes ready, Reconcile writes
 //	its configured IPv6 RA and forwarding sysctls.
 func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	if err := ctx.Err(); err != nil {

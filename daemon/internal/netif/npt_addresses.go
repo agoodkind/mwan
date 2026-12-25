@@ -69,7 +69,7 @@ type ObservedLink struct {
 //
 // Example:
 //
-//	Input:  connection for enatt0 with expected permanent MAC address
+//	Input:  connection for enwan0 with expected permanent MAC address
 //	Output: ObservedLink wrapping the verified link before NPT edge install.
 func ObserveLegacyLink(connection interfaceintent.Connection) (ObservedLink, error) {
 	link, err := netlink.LinkByName(connection.Name)
@@ -190,8 +190,8 @@ func nptEdgeObject(record NPTEdgeRecord) ownedStaticObject {
 //
 // Example:
 //
-//	Input:  2001:db8:1::1/128 on enatt0 for an active NPTv6 policy
-//	Output: receipt journaled on disk and /128 address installed on enatt0.
+//	Input:  2001:db8:1::1/128 on enwan0 for an active NPTv6 policy
+//	Output: receipt journaled on disk and /128 address installed on enwan0.
 func (r *OwnedStaticReconciler) EnsureNPTEdge(
 	request NPTEdgeRequest,
 	link netlink.Link,
@@ -279,7 +279,7 @@ func (r *OwnedStaticReconciler) ensureNPTEdge(
 //
 // Example:
 //
-//	Input:  newly installed 2001:db8:1::1/128 on enatt0
+//	Input:  newly installed 2001:db8:1::1/128 on enwan0
 //	Output: nil once kernel clears IFA_F_TENTATIVE, or error if DAD fails.
 func VerifyNPTLocalAddress(link netlink.Link, prefix netip.Prefix) error {
 	addresses, err := AddrList(link, unix.AF_INET6)
@@ -326,7 +326,7 @@ func (r *OwnedStaticReconciler) ordinaryNPTAddress(value ownedStaticObject) (net
 //
 // Example:
 //
-//	Input:  NPTv6 policy removed from enatt0 during network.json reload
+//	Input:  NPTv6 policy removed from enwan0 during network.json reload
 //	Output: slice containing the recorded 2001:db8:1::1/128 NPTEdgeRecord.
 func (r *OwnedStaticReconciler) RecordedNPTEdges() []NPTEdgeRecord {
 	r.mu.Lock()
@@ -368,7 +368,7 @@ func (r *OwnedStaticReconciler) RecordedNPTEdges() []NPTEdgeRecord {
 //
 // Example:
 //
-//	Input:  NPTEdgeRecord for 2001:db8:1::1/128 on enatt0
+//	Input:  NPTEdgeRecord for 2001:db8:1::1/128 on enwan0
 //	Output: /128 removed from kernel and receipt deleted from journal.
 func (r *OwnedStaticReconciler) ReleaseNPTEdge(record NPTEdgeRecord) error {
 	err := r.releaseNPTEdge(record)

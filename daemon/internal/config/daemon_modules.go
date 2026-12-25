@@ -101,8 +101,8 @@ type DaemonWANEntry struct {
 //
 // Example:
 //
-//	Input:  omitted selection flag (nil) on provider wan-att
-//	Output: true so wan-att participates in routing selection.
+//	Input:  omitted selection flag (nil) on provider wan-isp1
+//	Output: true so wan-isp1 participates in routing selection.
 func ConnectionSelectionEnabled(enabled *bool) bool {
 	return enabled == nil || *enabled
 }

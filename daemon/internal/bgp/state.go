@@ -60,7 +60,7 @@ func (s *Session) OnChange(listener func(SessionState)) {
 //
 // Example:
 //
-//	Input:  mwan-cli status queries external session on enatt0
+//	Input:  mwan-cli status queries external session on enwan0
 //	Output: sorted copy of Accepted, Advertised, and Retained prefixes.
 func (s *Session) State() SessionState {
 	s.mu.Lock()

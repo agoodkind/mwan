@@ -196,11 +196,11 @@ func startDHCPReconnectRuntime(
 	testenv.WaitStaticRuntimeAddress(
 		t,
 		reconnect.daemon,
-		"enatt0",
+		"enwan0",
 		dhcpReconnectOriginalAddress+"/24",
 		true,
 	)
-	reconnect.link, err = netlink.LinkByName("enatt0")
+	reconnect.link, err = netlink.LinkByName("enwan0")
 	if err != nil {
 		t.Fatal(err)
 	}

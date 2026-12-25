@@ -20,11 +20,11 @@ func liveTestGateway() wanconfig.Gateway {
 		InternalInterfaces: []string{"eninternal0"},
 		Members: []wanconfig.Member{
 			{
-				TranslationIDV6: wanconfig.TranslationInstanceID("att", "ipv6"),
-				Name:            "att",
-				Iface:           "enatt0",
+				TranslationIDV6: wanconfig.TranslationInstanceID("isp1", "ipv6"),
+				Name:            "isp1",
+				Iface:           "enwan0",
 				Tier:            0,
-				ProbePolicy:     "att",
+				ProbePolicy:     "isp1",
 				TranslationV6:   testNPTPolicy("2001:db8:a::/60"),
 			},
 			{Name: "monkeybrains", Iface: "enmbrains0", Tier: 1, ProbePolicy: "monkeybrains"},
@@ -45,7 +45,7 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 	store := wanstate.New()
 	transition := time.Date(2026, 8, 20, 3, 4, 5, 0, time.UTC)
 	store.SetHealth(map[string]wanstate.MemberHealth{
-		"att": {
+		"isp1": {
 			Verdict:             wanstate.HealthHealthy,
 			ConsecutiveFailures: 0,
 			LastTransition:      transition,
@@ -56,11 +56,11 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 	store.SetRouting(
 		0,
 		map[string]wanstate.MemberRouting{
-			"att": {Carrying: true},
+			"isp1": {Carrying: true},
 		},
 	)
 	store.SetTranslation(map[string]wanstate.MemberTranslation{
-		"att": {
+		"isp1": {
 			V6: wanstate.FamilyTranslation{
 				ExternalPrefix: netip.MustParsePrefix("2001:db8:a::/60"),
 				Ready:          true,
@@ -82,16 +82,16 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 
 	items := InterfacesLiveItems(store.Snapshot(), liveTestGateway(), nil, now)
 
-	attBase := "/ietf-interfaces:interfaces/interface[name='enatt0']/goodkind-mwan-steering:steering/state"
+	isp1Base := "/ietf-interfaces:interfaces/interface[name='enwan0']/goodkind-mwan-steering:steering/state"
 	peerBase := "/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/bgp-peer[address='3d06:bad:b01:201::2']"
 	want := map[string]string{
-		attBase + "/health":                           "healthy",
-		attBase + "/consecutive-failures":             "0",
-		attBase + "/probe[family='ipv4']/last-result": "pass",
-		attBase + "/probe[family='ipv6']/last-result": "pass",
-		attBase + "/last-transition":                  "2026-08-20T03:04:05Z",
-		attBase + "/carrying":                         "true",
-		"/ietf-interfaces:interfaces/interface[name='enatt0']/ietf-ip:ipv6/goodkind-mwan-steering:translation/state/resolved-external-prefix": "2001:db8:a::/60",
+		isp1Base + "/health":                           "healthy",
+		isp1Base + "/consecutive-failures":             "0",
+		isp1Base + "/probe[family='ipv4']/last-result": "pass",
+		isp1Base + "/probe[family='ipv6']/last-result": "pass",
+		isp1Base + "/last-transition":                  "2026-08-20T03:04:05Z",
+		isp1Base + "/carrying":                         "true",
+		"/ietf-interfaces:interfaces/interface[name='enwan0']/ietf-ip:ipv6/goodkind-mwan-steering:translation/state/resolved-external-prefix": "2001:db8:a::/60",
 		"/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/active-tier":                                                 "0",
 		"/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/intended-ruleset":                                            "firewall:\ninet filter input:\nerror: chain input was not installed\nnpt:\nchain prerouting:\nchain postrouting:\n",
 		peerBase + "/established": "true",
@@ -123,7 +123,7 @@ func TestInterfacesLiveItems_ServesOwnedAddresses(t *testing.T) {
 	store.SetRouting(
 		0,
 		map[string]wanstate.MemberRouting{
-			"att": {Carrying: true, OwnedAddresses: nil},
+			"isp1": {Carrying: true, OwnedAddresses: nil},
 			"webpass": {
 				Carrying: true,
 				OwnedAddresses: []netip.Addr{
@@ -152,11 +152,11 @@ func TestInterfacesLiveItems_ServesOwnedAddresses(t *testing.T) {
 		t.Fatalf("webpass wan name = %v, want [webpass]", got)
 	}
 
-	attWAN := "/ietf-interfaces:interfaces/interface[name='enatt0']/goodkind-mwan-steering:wan"
+	isp1WAN := "/ietf-interfaces:interfaces/interface[name='enwan0']/goodkind-mwan-steering:wan"
 
 	for path := range served {
-		if len(path) >= len(attWAN) && path[:len(attWAN)] == attWAN {
-			t.Fatalf("att owns no address but served %s", path)
+		if len(path) >= len(isp1WAN) && path[:len(isp1WAN)] == isp1WAN {
+			t.Fatalf("isp1 owns no address but served %s", path)
 		}
 	}
 }
@@ -292,7 +292,7 @@ func TestNatLiveItems_NumbersInstancesLikeTheConfigPublish(t *testing.T) {
 	t.Parallel()
 	store := wanstate.New()
 	store.SetTranslation(map[string]wanstate.MemberTranslation{
-		"att": {
+		"isp1": {
 			V6: wanstate.FamilyTranslation{
 				ExternalPrefix: netip.MustParsePrefix("2001:db8:a::/60"),
 				Ready:          true,
@@ -305,7 +305,7 @@ func TestNatLiveItems_NumbersInstancesLikeTheConfigPublish(t *testing.T) {
 		{
 			Path: fmt.Sprintf(
 				"/ietf-nat:nat/instances/instance[id='%d']/goodkind-mwan-steering:kernel-present",
-				wanconfig.TranslationInstanceID("att", "ipv6"),
+				wanconfig.TranslationInstanceID("isp1", "ipv6"),
 			),
 			Value: "true",
 		},
@@ -336,7 +336,7 @@ func TestSurfaceNotifier_RendersTheNotifications(t *testing.T) {
 	t.Parallel()
 	notifier := NewSurfaceNotifier(quietLogger(), liveTestGateway())
 
-	notifier.HealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	notifier.HealthTransition("isp1", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
 	notifier.TierChange(0, 1)
 
 	health := <-notifier.queue
@@ -345,7 +345,7 @@ func TestSurfaceNotifier_RendersTheNotifications(t *testing.T) {
 	}
 
 	wantHealth := map[string]string{
-		"interface":       "enatt0",
+		"interface":       "enwan0",
 		"health":          "unhealthy",
 		"previous-health": "healthy",
 	}
@@ -368,7 +368,7 @@ func TestSurfaceObserverRemovalPreservesNewRegistration(t *testing.T) {
 	removeCurrent := store.Observe(currentNotifier)
 
 	removeOld()
-	store.NotifyHealthTransition("att", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	store.NotifyHealthTransition("isp1", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
 	if len(oldNotifier.queue) != 0 || len(currentNotifier.queue) != 1 {
 		t.Fatalf(
 			"observer events: old=%d current=%d",
@@ -378,7 +378,7 @@ func TestSurfaceObserverRemovalPreservesNewRegistration(t *testing.T) {
 	}
 
 	removeCurrent()
-	store.NotifyHealthTransition("att", wanstate.HealthUnhealthy, wanstate.HealthHealthy)
+	store.NotifyHealthTransition("isp1", wanstate.HealthUnhealthy, wanstate.HealthHealthy)
 	if len(currentNotifier.queue) != 1 {
 		t.Fatalf("removed observer received %d events", len(currentNotifier.queue))
 	}

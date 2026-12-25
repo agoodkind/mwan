@@ -11,7 +11,7 @@ package health
 //
 // Example:
 //
-//	provider interface enatt0 has non-tentative fe80::1 -> IPv6 probes run
+//	provider interface enwan0 has non-tentative fe80::1 -> IPv6 probes run
 //	required underlay0 has tentative 2001:db8::2 -> probes wait for DAD
 
 import (
