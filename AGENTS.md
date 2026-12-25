@@ -1,14 +1,6 @@
 # Engineering standards for mwan
 
-This repository contains five Go modules:
-
-- `proto/` (`goodkind.io/mwan/proto`): Protobuf schema and generated gRPC bindings for the `MwanDaemon` service.
-- `install/` (`goodkind.io/mwan/install`): Embedded static systemd units, sysctl settings, and sysrepo access control policy.
-- `cli/` (`goodkind.io/mwan/cli`): The pure-Go `mwan-cli` operator binary.
-- `daemon/` (`goodkind.io/mwan/daemon`): The Linux `mwan-daemon` binary and gateway runtime packages.
-- `provider/` (`goodkind.io/mwan/provider`): The OpenTofu provider for `mwan`.
-
-Read [README.md](README.md) for binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
+Read [README.md](README.md) for the Go module list, binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
 
 All examples in this document are fictional guiding examples. Use them to guide structure and behavior rather than copying their names or code literally.
 
@@ -355,7 +347,7 @@ func (Store) TaskOrder(base []string) []string
 
 ## Keep builds, Docker, CI, and Make simple
 
-Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, and `make -C provider ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
+Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, `make -C provider ...`, and `make -C fieldtest ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
 
 Keep Dockerfiles, Compose files, and CI workflows declarative rather than scripting build or test logic inside them. Keep Makefiles clean and limited to short entry points, and avoid shell-script wrappers or long inline `sh -c` commands.
 
@@ -424,6 +416,15 @@ flowchart LR
     G -->|"forwarded traffic"| S["Load host receive port"]
     E["Missing counter read"] -->|"unmeasured failure"| F["FAIL"]
 ```
+
+## Keep documentation accurate
+
+- Update affected documentation in the same pull request whenever a change adds, renames, or removes a Go module, CLI subcommand, Make target, YANG schema field, `config.toml` section, systemd unit ordering, or runtime behavior.
+- Keep each inventory, command list, and contract in one document. Do not copy module lists, build commands, or systemd directives across multiple Markdown files.
+- Omit counts such as "five modules" that go stale when a module is added or removed.
+- Describe user-visible behavior and component boundaries rather than internal Go filenames or function names, unless the reader must open or run that exact path.
+- Document only current behavior. Track planned work in issue tickets and delete descriptions of removed components instead of noting what used to exist.
+- Before opening a pull request, search `README.md` and `docs/` with `git grep` for any renamed or removed command, flag, config field, module, or component and update every match.
 
 ## Test, lint, and verify changes
 

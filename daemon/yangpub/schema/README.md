@@ -13,5 +13,5 @@ Their headers retain the IETF Trust or IANA copyright notices.
 2. Update the upstream commit reference above.
 3. Update [the module list](schema.go) if the filename, enabled features, or
    installation order changes.
-4. Run `make -C gateway yang-validate yang-validate-instances` from the
+4. Run `make -C daemon yang-validate yang-validate-instances` from the
    repository root.
