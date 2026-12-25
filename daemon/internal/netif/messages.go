@@ -8,13 +8,86 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/dhcpv6/nclient6"
 )
 
+const dhcpv6MaxPreference = 255
+
 var errAdvertiseMissingServerID = errors.New("advertise has no server ID")
+
+type dhcpv6AdvertiseSelector struct {
+	mu        sync.Mutex
+	best      *dhcpv6.Message
+	bestPref  uint8
+	immediate bool
+	validate  func(*dhcpv6.Message) bool
+}
+
+func newDHCPv6AdvertiseSelector(validate func(*dhcpv6.Message) bool) *dhcpv6AdvertiseSelector {
+	return &dhcpv6AdvertiseSelector{
+		mu:        sync.Mutex{},
+		best:      nil,
+		bestPref:  0,
+		immediate: false,
+		validate:  validate,
+	}
+}
+
+func (selector *dhcpv6AdvertiseSelector) match(response *dhcpv6.Message) bool {
+	if !selector.validate(response) {
+		return false
+	}
+
+	preference := dhcpv6AdvertisePreference(response)
+
+	selector.mu.Lock()
+	defer selector.mu.Unlock()
+
+	if selector.immediate || preference == dhcpv6MaxPreference {
+		selector.best = response
+		selector.bestPref = preference
+
+		return true
+	}
+
+	if selector.best == nil || preference > selector.bestPref {
+		selector.best = response
+		selector.bestPref = preference
+	}
+
+	return false
+}
+
+func (selector *dhcpv6AdvertiseSelector) takeBest() *dhcpv6.Message {
+	selector.mu.Lock()
+	defer selector.mu.Unlock()
+
+	return selector.best
+}
+
+func (selector *dhcpv6AdvertiseSelector) enableImmediate() {
+	selector.mu.Lock()
+	selector.immediate = true
+	selector.mu.Unlock()
+}
+
+func dhcpv6AdvertisePreference(message *dhcpv6.Message) uint8 {
+	option := message.GetOneOption(dhcpv6.OptionPreference)
+	if option == nil {
+		return 0
+	}
+
+	data := option.ToBytes()
+	if len(data) != 1 {
+		return 0
+	}
+
+	return data[0]
+}
 
 func acquireDHCPv6(
 	ctx context.Context,
@@ -47,7 +120,18 @@ func acquireDHCPv6(
 		}
 	}
 
-	advertise, err := exchangeDHCPv6(
+	baseMatch := matchDHCPv6Response(config, dhcpv6.MessageTypeAdvertise, nil)
+	selector := newDHCPv6AdvertiseSelector(func(candidate *dhcpv6.Message) bool {
+		if !baseMatch(candidate) {
+			return false
+		}
+
+		_, err := parseDHCPv6(candidate, config, nil, link, previous)
+
+		return err == nil
+	})
+
+	advertise, err := exchangeDHCPv6WithSelector(
 		ctx,
 		log,
 		transport,
@@ -58,6 +142,7 @@ func acquireDHCPv6(
 		previous,
 		solicitMaxRT,
 		service,
+		selector,
 	)
 	if err != nil {
 		return DHCPv6PDLease{}, err
@@ -134,6 +219,32 @@ func requestDHCPv6(
 		return DHCPv6PDLease{}, errAdvertiseMissingServerID
 	}
 
+	return requestDHCPv6FromServer(
+		ctx,
+		log,
+		transport,
+		config,
+		server.ToBytes(),
+		link,
+		solicitMaxRT,
+		previous,
+		previous,
+		end,
+	)
+}
+
+func requestDHCPv6FromServer(
+	ctx context.Context,
+	log *slog.Logger,
+	transport *nclient6.Client,
+	config DHCPv6PDConfig,
+	serverID []byte,
+	link *net.Interface,
+	solicitMaxRT *time.Duration,
+	requestPrevious *DHCPv6PDLease,
+	parsePrevious *DHCPv6PDLease,
+	end time.Time,
+) (DHCPv6PDLease, error) {
 	timing := dhcpv6Retransmission{
 		maxDelay: 0,
 		initial:  dhcpv6RequestTimeout,
@@ -149,8 +260,8 @@ func requestDHCPv6(
 		config,
 		dhcpv6.MessageTypeRequest,
 		timing,
-		server.ToBytes(),
-		previous,
+		serverID,
+		requestPrevious,
 		solicitMaxRT,
 		nil,
 	)
@@ -158,7 +269,7 @@ func requestDHCPv6(
 		return DHCPv6PDLease{}, err
 	}
 
-	return parseDHCPv6(reply, config, server.ToBytes(), link, previous)
+	return parseDHCPv6(reply, config, serverID, link, parsePrevious)
 }
 
 // exchangeDHCPv6 rebuilds each transmission from previous. A retransmission
@@ -174,6 +285,34 @@ func exchangeDHCPv6(
 	previous *DHCPv6PDLease,
 	solicitMaxRT *time.Duration,
 	service *dhcpv6ExchangeService,
+) (*dhcpv6.Message, error) {
+	return exchangeDHCPv6WithSelector(
+		ctx,
+		log,
+		transport,
+		config,
+		messageType,
+		timing,
+		serverID,
+		previous,
+		solicitMaxRT,
+		service,
+		nil,
+	)
+}
+
+func exchangeDHCPv6WithSelector(
+	ctx context.Context,
+	log *slog.Logger,
+	transport *nclient6.Client,
+	config DHCPv6PDConfig,
+	messageType dhcpv6.MessageType,
+	timing dhcpv6Retransmission,
+	serverID []byte,
+	previous *DHCPv6PDLease,
+	solicitMaxRT *time.Duration,
+	service *dhcpv6ExchangeService,
+	selector *dhcpv6AdvertiseSelector,
 ) (*dhcpv6.Message, error) {
 	var server dhcpv6.DUID
 	if len(serverID) != 0 {
@@ -201,7 +340,11 @@ func exchangeDHCPv6(
 	}
 
 	match := matchDHCPv6Response(config, expected, serverID)
-	response, err := exchangeDHCPv6Retransmitting(
+	if selector != nil {
+		match = selector.match
+	}
+
+	response, err := exchangeDHCPv6RetransmittingWithSelector(
 		ctx,
 		log,
 		transport,
@@ -211,6 +354,7 @@ func exchangeDHCPv6(
 		prepare,
 		match,
 		service,
+		selector,
 	)
 	if err != nil {
 		log.WarnContext(

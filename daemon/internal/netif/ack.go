@@ -177,3 +177,115 @@ func classlessRoutes(ack *dhcpv4.DHCPv4) ([]LeaseRoute, error) {
 
 	return routes, nil
 }
+
+func cachedDHCPLease(cached LeaseInfo, hardwareAddress net.HardwareAddr) (*dhcpLease, error) {
+	now := time.Now()
+	requestedAt := cached.AcquiredAt
+	if requestedAt.IsZero() || !cached.ExpiresAt.After(requestedAt) {
+		requestedAt = now
+	}
+
+	leaseTime := cached.ExpiresAt.Sub(requestedAt)
+	if leaseTime <= 0 {
+		return nil, errSavedLeaseExpired
+	}
+
+	hwAddr := cached.LinkHardwareAddr
+	if len(hwAddr) == 0 {
+		hwAddr = hardwareAddress
+	}
+
+	modifiers := []dhcpv4.Modifier{
+		dhcpv4.WithHwAddr(hwAddr),
+		dhcpv4.WithMessageType(dhcpv4.MessageTypeAck),
+		dhcpv4.WithYourIP(cached.IP.To4()),
+		dhcpv4.WithOption(dhcpv4.OptIPAddressLeaseTime(leaseTime)),
+	}
+	if cached.PrefixLen > 0 && cached.PrefixLen <= ipv4PrefixBits {
+		modifiers = append(
+			modifiers,
+			dhcpv4.WithOption(dhcpv4.OptSubnetMask(net.CIDRMask(cached.PrefixLen, ipv4PrefixBits))),
+		)
+	}
+
+	if server := cached.Server.To4(); server != nil {
+		modifiers = append(modifiers, dhcpv4.WithOption(dhcpv4.OptServerIdentifier(server)))
+	}
+
+	modifiers = append(modifiers, cachedDHCPRouteModifiers(cached)...)
+
+	if len(cached.DNS) > 0 {
+		dnsIPs := make([]net.IP, 0, len(cached.DNS))
+		for _, server := range cached.DNS {
+			if server.Is4() {
+				dnsIPs = append(dnsIPs, net.IP(server.AsSlice()))
+			}
+		}
+
+		if len(dnsIPs) > 0 {
+			modifiers = append(modifiers, dhcpv4.WithOption(dhcpv4.OptDNS(dnsIPs...)))
+		}
+	}
+
+	if !cached.RenewAt.IsZero() && cached.RenewAt.After(requestedAt) &&
+		cached.RenewAt.Before(cached.ExpiresAt) {
+		modifiers = append(
+			modifiers,
+			dhcpv4.WithOption(dhcpv4.OptRenewTimeValue(cached.RenewAt.Sub(requestedAt))),
+		)
+	}
+
+	if !cached.RebindAt.IsZero() && cached.RebindAt.After(requestedAt) &&
+		cached.RebindAt.Before(cached.ExpiresAt) {
+		modifiers = append(
+			modifiers,
+			dhcpv4.WithOption(dhcpv4.OptRebindingTimeValue(cached.RebindAt.Sub(requestedAt))),
+		)
+	}
+
+	ack, err := dhcpv4.New(modifiers...)
+	if err != nil {
+		slog.Warn("dhcp: build cached ACK failed", "err", err)
+
+		return nil, fmt.Errorf("build cached DHCP ACK: %w", err)
+	}
+
+	return &dhcpLease{
+		lease:       &nclient4.Lease{Offer: ack, ACK: ack, CreationTime: requestedAt},
+		requestedAt: requestedAt,
+	}, nil
+}
+
+func cachedDHCPRouteModifiers(cached LeaseInfo) []dhcpv4.Modifier {
+	if len(cached.Routes) > 0 {
+		routes := make([]*dhcpv4.Route, 0, len(cached.Routes))
+		for _, route := range cached.Routes {
+			if route.Destination == nil {
+				continue
+			}
+
+			routes = append(
+				routes,
+				&dhcpv4.Route{
+					Dest: &net.IPNet{
+						IP:   append(net.IP(nil), route.Destination.IP...),
+						Mask: append(net.IPMask(nil), route.Destination.Mask...),
+					},
+					Router: append(net.IP(nil), route.Gateway...),
+				},
+			)
+		}
+
+		if len(routes) > 0 {
+			return []dhcpv4.Modifier{
+				dhcpv4.WithOption(dhcpv4.OptClasslessStaticRoute(routes...)),
+			}
+		}
+	}
+
+	if gateway := cached.Gateway.To4(); gateway != nil {
+		return []dhcpv4.Modifier{dhcpv4.WithOption(dhcpv4.OptRouter(gateway))}
+	}
+
+	return nil
+}

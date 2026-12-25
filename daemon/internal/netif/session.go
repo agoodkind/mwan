@@ -12,7 +12,20 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/dhcpv6/nclient6"
 	"github.com/insomniacslk/dhcp/iana"
+	"github.com/mdlayher/ndp"
 )
+
+// RFC 4861 section 6.3.7 and RFC 7559 section 2.1 Router Solicitation bounds.
+const (
+	ndpInitialRSInterval = 4 * time.Second
+	ndpMaxRSInitialCount = 3
+	ndpMaxRSInterval     = 3600 * time.Second
+)
+
+type raSolicitor interface {
+	SolicitRA(ctx context.Context, timeout time.Duration) (*ndp.RouterAdvertisement, error)
+	Close() error
+}
 
 // DHCPv6 clients validate cached leases and track assignment deadlines.
 // For example, they can renew a delegated prefix while acquiring a missing address.
@@ -93,16 +106,40 @@ func waitDHCPv6RA(
 	}
 	defer raClient.Close()
 
+	return waitDHCPv6RAWithSolicitor(
+		ctx,
+		log,
+		iface,
+		linkIndex,
+		requestAddress,
+		raClient,
+		net.InterfaceByName,
+	)
+}
+
+func waitDHCPv6RAWithSolicitor(
+	ctx context.Context,
+	log *slog.Logger,
+	iface string,
+	linkIndex int,
+	requestAddress bool,
+	raClient raSolicitor,
+	lookupLink func(string) (*net.Interface, error),
+) bool {
+	interval := ndpInitialRSInterval
+	attempts := 0
+
 	for ctx.Err() == nil {
-		link, err := net.InterfaceByName(iface)
+		link, err := lookupLink(iface)
 		if err != nil || link.Index != linkIndex {
 			return false
 		}
 
-		advertisement, err := raClient.SolicitRA(ctx, time.Second)
+		started := time.Now()
+		advertisement, err := raClient.SolicitRA(ctx, interval)
 		if err == nil &&
 			(advertisement.ManagedConfiguration || (!requestAddress && advertisement.OtherConfiguration)) {
-			link, err = net.InterfaceByName(iface)
+			link, err = lookupLink(iface)
 
 			return err == nil && link.Index == linkIndex && ctx.Err() == nil
 		}
@@ -113,12 +150,27 @@ func waitDHCPv6RA(
 			return false
 		}
 
-		if !waitDHCPv6(ctx) {
-			return false
+		if err == nil {
+			if remaining := interval - time.Since(started); remaining > 0 {
+				if !waitDHCPv6Duration(ctx, remaining) {
+					return false
+				}
+			}
 		}
+
+		attempts++
+		interval = nextDHCPv6RSInterval(attempts, interval)
 	}
 
 	return false
+}
+
+func nextDHCPv6RSInterval(attempts int, current time.Duration) time.Duration {
+	if attempts < ndpMaxRSInitialCount {
+		return ndpInitialRSInterval
+	}
+
+	return nextDHCPv6RT(current, ndpMaxRSInterval)
 }
 
 func (client *DHCPv6PDClient) completeRecoveredDHCPv6(

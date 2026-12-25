@@ -86,6 +86,32 @@ func exchangeDHCPv6Retransmitting(
 	match nclient6.Matcher,
 	service *dhcpv6ExchangeService,
 ) (*dhcpv6.Message, error) {
+	return exchangeDHCPv6RetransmittingWithSelector(
+		ctx,
+		log,
+		transport,
+		config,
+		messageType,
+		timing,
+		prepare,
+		match,
+		service,
+		nil,
+	)
+}
+
+func exchangeDHCPv6RetransmittingWithSelector(
+	ctx context.Context,
+	log *slog.Logger,
+	transport *nclient6.Client,
+	config DHCPv6PDConfig,
+	messageType dhcpv6.MessageType,
+	timing dhcpv6Retransmission,
+	prepare func(*dhcpv6.Message) error,
+	match nclient6.Matcher,
+	service *dhcpv6ExchangeService,
+	selector *dhcpv6AdvertiseSelector,
+) (*dhcpv6.Message, error) {
 	duid, err := dhcpv6.DUIDFromBytes(config.DUID)
 	if err != nil {
 		log.WarnContext(ctx, "dhcpv6: invalid configured DUID", "iface", config.Iface, "err", err)
@@ -133,6 +159,7 @@ func exchangeDHCPv6Retransmitting(
 		prepare,
 		match,
 		service,
+		selector,
 	)
 	if err != nil {
 		return nil, err
@@ -246,6 +273,7 @@ func runDHCPv6RetransmitLoop(
 	prepare func(*dhcpv6.Message) error,
 	match nclient6.Matcher,
 	service *dhcpv6ExchangeService,
+	selector *dhcpv6AdvertiseSelector,
 ) (*dhcpv6.Message, time.Time, int, error) {
 	retransmitWait := firstDHCPv6RT(messageType, timing.initial)
 	var response *dhcpv6.Message
@@ -260,6 +288,10 @@ func runDHCPv6RetransmitLoop(
 		}
 
 		transmission++
+		if selector != nil && transmission > 1 {
+			selector.enableImmediate()
+		}
+
 		message := &dhcpv6.Message{
 			MessageType:   messageType,
 			TransactionID: transactionID,
@@ -302,6 +334,12 @@ func runDHCPv6RetransmitLoop(
 		)
 		if err != nil && !errors.Is(err, errDHCPv6ExchangeTimeout) {
 			return nil, sent, transmission, err
+		}
+
+		if response == nil && selector != nil {
+			if best := selector.takeBest(); best != nil {
+				return best, sent, transmission, nil
+			}
 		}
 
 		retransmitWait = nextDHCPv6RT(retransmitWait, timing.maximum)

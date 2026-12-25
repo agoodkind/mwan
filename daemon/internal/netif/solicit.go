@@ -85,6 +85,14 @@ func (client *DHCPv6PDClient) recoverCachedDHCPv6(
 			break
 		}
 
+		// RFC 8415 section 18.2.3 recommends continuing to use unexpired
+		// addresses when Confirm receives no reply before CNF_MAX_RD. Apply
+		// the same rule to unexpired delegated prefixes when restart Rebind
+		// receives no reply, then let the normal renew/rebind loop take over.
+		if errors.Is(err, errDHCPv6ExchangeTimeout) {
+			return client.retainUnexpiredDHCPv6Lease(ctx, log, config, link, cached)
+		}
+
 		log.WarnContext(
 			ctx,
 			"dhcpv6: restart validation pending",
@@ -101,6 +109,36 @@ func (client *DHCPv6PDClient) recoverCachedDHCPv6(
 	var empty DHCPv6PDLease
 
 	return empty
+}
+
+func (client *DHCPv6PDClient) retainUnexpiredDHCPv6Lease(
+	ctx context.Context,
+	log *slog.Logger,
+	config DHCPv6PDConfig,
+	link *net.Interface,
+	cached DHCPv6PDLease,
+) DHCPv6PDLease {
+	unexpired := expireDHCPv6Assignments(cached, time.Now())
+	if len(unexpired.Prefixes) == 0 && len(unexpired.Addresses) == 0 {
+		var empty DHCPv6PDLease
+
+		return empty
+	}
+
+	unexpired.LinkIndex = link.Index
+	log.InfoContext(
+		ctx,
+		"dhcpv6: server silent during restart; using unexpired saved lease",
+		"iface",
+		config.Iface,
+		"prefixes",
+		len(unexpired.Prefixes),
+		"addresses",
+		len(unexpired.Addresses),
+	)
+	client.publish(unexpired)
+
+	return unexpired
 }
 
 func (client *DHCPv6PDClient) recoverOnLink(

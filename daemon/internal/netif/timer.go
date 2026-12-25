@@ -11,14 +11,20 @@ package netif
 
 import (
 	"context"
+	"crypto/rand"
+	"math/big"
 	"net"
 	"slices"
 	"time"
 )
 
 const (
-	defaultDHCPInitialBackoff  = 5 * time.Second
-	defaultDHCPMaxBackoff      = 5 * time.Minute
+	// RFC 2131 section 4.1 starts DHCPv4 retransmission backoff at 4 seconds,
+	// doubles with +-1 second randomization, and caps at 64 seconds.
+	defaultDHCPInitialBackoff  = 4 * time.Second
+	defaultDHCPMaxBackoff      = 64 * time.Second
+	dhcpBackoffJitter          = time.Second
+	dhcpJitterSpanFactor       = 2
 	defaultDHCPDiscoverTimeout = 10 * time.Second
 	defaultDHCPRequestTimeout  = 10 * time.Second
 	defaultDHCPRenewTimeout    = 10 * time.Second
@@ -98,4 +104,32 @@ func (*DHCPClient) withDeadline(
 	deadline time.Time,
 ) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(parent, deadline)
+}
+
+func (c *DHCPClient) backoffWait(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+
+	limit := min(dhcpBackoffJitter, base)
+	jitterFn := c.backoffJitter
+	if jitterFn == nil {
+		jitterFn = randomDHCPJitter
+	}
+
+	return max(base+jitterFn(limit), 0)
+}
+
+func randomDHCPJitter(limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return 0
+	}
+
+	span := int64(limit)*dhcpJitterSpanFactor + 1
+	offset, err := rand.Int(rand.Reader, big.NewInt(span))
+	if err != nil {
+		return 0
+	}
+
+	return time.Duration(offset.Int64()) - limit
 }
