@@ -2,7 +2,7 @@
 
 Use these steps to install a newer `mwan-daemon` binary, return to a saved
 binary, or reload a changed network document on a BlueField-2 card. Complete
-the one-time host setup in [setup.md](setup.md) before using this guide.
+the one-time host setup in [bluefield-setup.md](bluefield-setup.md) before using this guide.
 
 ## Prerequisites
 

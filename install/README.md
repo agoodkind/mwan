@@ -49,7 +49,7 @@ sudo systemctl restart systemd-sysctl.service
 
 ### 3. Install YANG modules and import the NACM policy
 
-Install the gateway YANG schemas into sysrepo with `sysrepoctl`, copy `nacm-anonymous.xml` into `/etc/sysrepo-nacm-anonymous.xml`, and import the policy into both the `startup` and `running` datastores:
+[daemon/yangpub/schema/schema.go](../daemon/yangpub/schema/schema.go) defines the full installation order. It installs seven standard IETF YANG modules and enables four `ietf-nat` features (`basic-nat44`, `napt44`, `dst-nat`, `nptv6`) before installing `goodkind-mwan-steering.yang`. Install those YANG modules into sysrepo with `sysrepoctl`, copy `nacm-anonymous.xml` into `/etc/sysrepo-nacm-anonymous.xml`, and import the policy into both the `startup` and `running` datastores:
 
 ```sh
 sudo sysrepoctl --install /path/to/goodkind-mwan-steering.yang --permissions 0660 --group sysrepo

@@ -10,10 +10,13 @@ marking, and destination-set definitions. The NPT module creates IPv6 NAT
 chains, installs edge-address exceptions, and translates IPv6 prefixes. The
 steering module maintains its own table.
 
-The gateway daemon starts before device discovery and the network manager. It
-installs and inspects protective rules before writing network configuration.
-The gateway service reports readiness after that inspection and the required
-network-file writes. Working ISP links are not required for readiness.
+`mwan-link-setup.service` runs before `systemd-udev-trigger.service` and
+`systemd-networkd.service`. `mwan-daemon.service` runs after
+`mwan-link-setup.service` and `local-fs.target`, and before
+`systemd-networkd.service`. The daemon installs and inspects protective rules
+before writing network configuration, and reports readiness after that
+inspection and the required network-file writes. Working ISP links are not
+required for readiness.
 
 ## Rule ownership
 
@@ -29,10 +32,10 @@ Each component creates the tables and chains it needs. It replaces only its
 own rules. The modules share typed translation configuration without combining
 their tables.
 
-The destination refresher continues to update the addresses in the configured
-destination sets. The daemon creates missing sets and preserves their
-existing elements during reconciliation. Set definitions retain support for
-address ranges and automatic merging of overlapping ranges.
+The firewall module reconciles named destination sets and their configured
+elements directly from `network.json`. The daemon creates missing sets and
+reconciles their elements during each pass. Set definitions support address
+ranges and automatic merging of overlapping ranges.
 
 ## Startup and failure behavior
 
@@ -55,8 +58,10 @@ existing kernel rules unchanged and reports the configuration error.
 
 Service readiness requires successful application and inspection of the
 protective rules and completion of the required link-file writes. It does
-not require working ISP connections. The current ordering before device
-discovery and the network manager remains in effect.
+not require working ISP connections. `mwan-link-setup.service` runs before
+`systemd-udev-trigger.service` and `systemd-networkd.service`.
+`mwan-daemon.service` runs after `mwan-link-setup.service` and
+`local-fs.target`, and before `systemd-networkd.service`.
 
 Kernel modules required by the firewall load before the daemon. The daemon
 retains its existing restriction against loading kernel modules itself.
@@ -76,14 +81,10 @@ the update fails without partially changing the rules and reports the
 incompatible chain and required action.
 
 Deleting an owned table or chain requests reconciliation. The daemon recreates
-the missing structures and their rules without restarting. Deleting an
-individual rule is repaired by periodic reconciliation. Rule replacement and
-destination-set refreshes must not trigger a continuous reconciliation loop.
-
-The destination refresher starts after the daemon creates its sets and retries
-failed refreshes. After a complete ruleset deletion, the daemon recreates the
-set definitions and rules, and the refresher repopulates the set contents
-independently.
+the missing structures, destination sets, and rules without restarting.
+Deleting an individual rule is repaired by periodic reconciliation. Rule
+replacement and destination-set updates must not trigger a continuous
+reconciliation loop.
 
 Drift detection watches the authoritative daemon configuration. Reconciliation
 replaces temporary manual rule changes. A configured firewall change persists
@@ -97,7 +98,7 @@ over masquerade. Native routing preserves addresses. IPv6 edge exceptions,
 including the published edge address, retain their existing behavior.
 
 The existing translation policy also governs physical and logical interfaces.
-The [translation specification](wanconfig/translation.md) defines that policy and its
+The [translation specification](translation.md) defines that policy and its
 packet requirements. Firewall ownership preserves the translator's kernel
 attachments and packet metadata, including internal clients communicating
 through their external IPv6 addresses.
@@ -107,7 +108,7 @@ address family. The firewall does not create a second health decision.
 
 ## BGP and tunnel firewall permits
 
-The [shared routing model](wanconfig/model.md) defines direct BGP sessions and
+The [shared routing model](model.md) defines direct BGP sessions and
 tunnel links. BGP exchanges route announcements between routers. A tunnel
 encapsulates packets between endpoints.
 

@@ -4,7 +4,7 @@ This document explains the module layout, daemon startup sequence, forwarding st
 
 ## Repository layout
 
-This layout splits `mwan` into five independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
+This layout splits `mwan` into independent Go modules so pure-Go clients and static provisioning assets do not depend on Linux cgo libraries.
 
 Repository modules:
 
@@ -15,6 +15,7 @@ Repository modules:
 | `cli/` | `goodkind.io/mwan/cli` | Builds the pure-Go `mwan-cli` binary for Linux and macOS operators, calling `mwan-daemon` over gRPC. |
 | `daemon/` | `goodkind.io/mwan/daemon` | Builds the Linux `mwan-daemon` binary with cgo bindings for `libyang` and `libsysrepo`, owning interface reconciliation, dataplanes, BGP, `wanconfig`, and the gRPC server. |
 | `provider/` | `goodkind.io/mwan/provider` | Builds `terraform-provider-mwan`, the OpenTofu provider that imports `install/` and validates gateway configuration. |
+| `fieldtest/` | `goodkind.io/mwan/fieldtest` | Builds `mwan-fieldtest` for hardware and integration field testing. |
 
 ## Daemon startup path
 
@@ -41,7 +42,7 @@ flowchart TD
   card_metrics --> api
 ```
 
-1. `daemon/main.go` and `daemon/daemon.go` parse subcommand flags (`run`, `link-setup`, `version`) and delegate long-running execution to `daemon/internal/runtime` with seven ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
+1. `daemon/main.go` and `daemon/daemon.go` build the startup manifest and forward process arguments to `daemon/internal/runtime`. That package parses the CLI subcommands (`run`, `link-setup`, `version`, and validation check commands) and runs seven ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
 2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module and the `health` service.
 4. `daemon/internal/runtime` starts `watch` for netlink events and `health` for standalone WAN probing and recurring observations.
@@ -60,7 +61,7 @@ Per-family forwarding status stays in process inside `mwan-daemon` through `daem
 - `forwarding.StatusUp`: Dataplane rules, firewall policy, internal link state, and external provider health checks succeeded for that family.
 - `forwarding.StatusDown`: A required dataplane, firewall, internal link, or external provider health check failed for that family.
 
-After each reconciliation pass, `controller.Controller` computes the new `forwarding.FamilyStatus` and invokes `OnForwardingStatus`. That callback calls `api.Server.UpdateForwardingStatus`, which caches the latest status and calls `bgp.Speaker.ReconcileForwarding` unless an operator manually withdrew routes through `WithdrawRoutes`.
+After each reconciliation pass, `controller.Controller` computes the new `forwarding.FamilyStatus` and invokes `OnForwardingStatus`. That callback calls `api.Server.UpdateForwardingStatus`, which caches the latest status and calls `ibgp.Speaker.ReconcileForwarding` unless an operator manually withdrew routes through `WithdrawRoutes`.
 
 When the GoBGP speaker starts with forwarding gating enabled, it skips `StartBgp` and `AddPeer` while both families are `StatusUnknown`. Once a family transitions to `StatusUp` or `StatusDown`, the speaker starts GoBGP, populates the routing table for up families before adding peers so announced prefixes precede the End-of-RIB marker, and withdraws prefixes when a family transitions to `StatusDown`.
 
@@ -80,7 +81,7 @@ Configuration file ownership:
 | File | Owned settings |
 | --- | --- |
 | `/etc/mwan/network.json` | YANG-validated network tree: providers, routing numbers, translation prefixes, IPv4 source pins, health probes, link identity, delegation client identity, group-wide translation values, internal-link values, and probe timeouts. |
-| `/etc/mwan/config.toml` | Non-network runtime settings: notify cadence, API server, internal peer settings, embedded BGP speaker, publish gate, controller settings, and standalone policy rules. |
+| `/etc/mwan/config.toml` | Non-network runtime settings: notify cadence, API server, internal peer settings, embedded BGP speaker, publish gate, and controller settings. |
 
 Do not store secrets in `/etc/mwan/network.json`. Delegation client identity is a public identifier.
 

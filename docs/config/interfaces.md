@@ -2,7 +2,7 @@
 
 ## Configuration and identity
 
-Extend the existing [interface and routing model](wanconfig/model.md).
+Extend the existing [interface and routing model](model.md).
 Keep one configuration representation from inventory through validation and
 the served model. Reuse shared types; separate link intent from the networkd
 renderer where required.

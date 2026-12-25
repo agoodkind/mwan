@@ -2,9 +2,9 @@
 
 Mwan uses a running Open vSwitch (OVS) installation to manage bridges, ports,
 and OpenFlow forwarding rules. For fresh card provisioning, follow the
-[BlueField-2 one-time host setup guide](setup.md). For binary updates,
+[BlueField-2 one-time host setup guide](bluefield-setup.md). For binary updates,
 rollbacks, and configuration reloads on a running card, follow the
-[BlueField-2 update guide](update.md). For a commented single-ISP VLAN
+[BlueField-2 update guide](bluefield-update.md). For a commented single-ISP VLAN
 configuration using DHCPv4, SLAAC, DHCPv6-PD, and live next-hop MAC
 placeholders, read [one-isp-vlan-dhcp.jsonc](one-isp-vlan-dhcp.jsonc).
 

@@ -17,12 +17,13 @@ This guide explains how trusted internal BGP routers interact with `mwan` for NA
 
 Every routing and steering policy lives in `network.json`. Go code does not hardcode router addresses, ISP names, BGP community numbers, DSCP values, or VLAN IDs. Both the Open vSwitch dataplane and the Linux kernel dataplane consume the same live state and reload through the same `SIGHUP` path.
 
-## 1. Shared live BGP route state (planned)
+## 1. Shared live BGP route state
 
 When the embedded internal GoBGP speaker learns or withdraws a best path from any trusted internal BGP router, `mwan-daemon` publishes that route into `wanstate.Store`. Each route record contains:
 
 - Address family (`ipv4` or `ipv6`).
 - Announced prefix (for example, `10.20.0.0/24` or `fd00:20::/48`).
+- BGP peer address (`Peer`).
 - BGP next-hop address on the internal link.
 - Standard BGP communities (RFC 1997) and large BGP communities (RFC 8092).
 
@@ -224,7 +225,7 @@ Matching `network.json` on `mwan`:
         "name": "pin-v4-isp-a",
         "table": 0,
         "priority": 250,
-        "connection": "isp-a",
+        "condition": { "healthy-connection": "isp-a" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:1" // pairs with BIRD bgp_community.add((65000, 1))
@@ -323,7 +324,7 @@ Matching `network.json` on `mwan`:
         "name": "dscp-pin-isp-a",
         "table": 0,
         "priority": 260,
-        "connection": "isp-a",
+        "condition": { "healthy-connection": "isp-a" },
         "match": {
           "in-port": "p1",
           "protocol": "ip",
@@ -363,7 +364,7 @@ Matching `network.json` on `mwan` (repeat the same pair for `65000:212` and `650
         "name": "snat-isp-b-11",
         "table": 0,
         "priority": 255,
-        "connection": "isp-b",
+        "condition": { "healthy-connection": "isp-b" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:211" // pairs with BIRD bgp_community.add((65000, 211))
@@ -384,7 +385,7 @@ Matching `network.json` on `mwan` (repeat the same pair for `65000:212` and `650
         "name": "dnat-isp-b-11",
         "table": 0,
         "priority": 255,
-        "connection": "isp-b",
+        "condition": { "healthy-connection": "isp-b" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:211" // pairs with BIRD bgp_community.add((65000, 211))
