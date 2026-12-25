@@ -15,50 +15,145 @@ import (
 
 const percentScale = 100
 
+// MetricStatus indicates whether a summary metric came from a real
+// measurement, was not measured during this sample, or is not configured.
+type MetricStatus string
+
+const (
+	// MetricStatusNotMeasured indicates that the collector did not produce a
+	// measurement for this metric during the sample.
+	MetricStatusNotMeasured MetricStatus = "not_measured"
+	// MetricStatusMeasured indicates that Value holds a real measurement.
+	MetricStatusMeasured MetricStatus = "measured"
+	// MetricStatusNotConfigured indicates that the metric's prerequisite
+	// configuration (such as conntrack-limit) is absent.
+	MetricStatusNotConfigured MetricStatus = "not_configured"
+)
+
+// MeasuredValue pairs an optional scalar measurement with its explicit
+// availability status so missing or failed reads are never reported as zero.
+type MeasuredValue[T uint64 | uint32 | uint8 | int32] struct {
+	Status MetricStatus `json:"status"`
+	Value  *T           `json:"value,omitempty"`
+}
+
+// Measured returns a MeasuredValue carrying a real measured value so callers
+// and alert evaluators can distinguish a true zero from missing data.
+//
+// Example:
+//
+//	JSON output for value 42: {"status":"measured","value":42}
+func Measured[T uint64 | uint32 | uint8 | int32](value T) MeasuredValue[T] {
+	return MeasuredValue[T]{
+		Status: MetricStatusMeasured,
+		Value:  new(value),
+	}
+}
+
+// NotMeasured returns a MeasuredValue whose collector did not produce data.
+//
+// Example:
+//
+//	JSON output when collector failed: {"status":"not_measured"}
+func NotMeasured[T uint64 | uint32 | uint8 | int32]() MeasuredValue[T] {
+	return MeasuredValue[T]{
+		Status: MetricStatusNotMeasured,
+		Value:  nil,
+	}
+}
+
+// NotConfigured returns a MeasuredValue whose configuration prerequisite is
+// absent.
+//
+// Example:
+//
+//	JSON output when conntrack-limit is unset: {"status":"not_configured"}
+func NotConfigured[T uint64 | uint32 | uint8 | int32]() MeasuredValue[T] {
+	return MeasuredValue[T]{
+		Status: MetricStatusNotConfigured,
+		Value:  nil,
+	}
+}
+
+// IsMeasured reports whether m carries a real measurement from a collector.
+//
+// Callers check IsMeasured before evaluating alert thresholds or publishing
+// operational YANG leaves so unmeasured metrics are never treated as zero.
+//
+// Example:
+//
+//	Input:  {"status":"not_measured"} vs {"status":"measured","value":0}
+//	Output: false for not_measured, true for measured zero
+func (m MeasuredValue[T]) IsMeasured() bool {
+	return m.Status == MetricStatusMeasured && m.Value != nil
+}
+
+// ValueOrZero returns the measured value, or the zero value of T when m was
+// not measured.
+//
+// Protobuf scalar encoders use ValueOrZero when projecting Summary fields into
+// wire messages that lack optional presence bits.
+//
+// Example:
+//
+//	Input:  {"status":"measured","value":7} vs {"status":"not_measured"}
+//	Output: 7 for measured, 0 for not_measured
+func (m MeasuredValue[T]) ValueOrZero() T {
+	if !m.IsMeasured() {
+		var zero T
+
+		return zero
+	}
+
+	return *m.Value
+}
+
 // Snapshot captures one point-in-time telemetry sample across all native
 // structured-API metric sources on an OVS gateway.
 type Snapshot struct {
-	CollectedAt    time.Time         `json:"collected_at"`
-	Bridge         string            `json:"bridge"`
-	IntervalMillis uint32            `json:"interval_millis"`
-	SampleSequence uint64            `json:"sample_sequence"`
-	Ports          []PortMetrics     `json:"ports,omitempty"`
-	Chips          []ChipMetrics     `json:"chips,omitempty"`
-	DPDK           *DPDKMetrics      `json:"dpdk,omitempty"`
-	OVS            *OVSSwitchMetrics `json:"ovs,omitempty"`
-	Conntrack      *ConntrackMetrics `json:"conntrack,omitempty"`
-	BGP            *BGPMetrics       `json:"bgp,omitempty"`
-	Runtime        *RuntimeMetrics   `json:"runtime,omitempty"`
-	Host           *HostMetrics      `json:"host,omitempty"`
-	Summary        Summary           `json:"summary"`
-	ActiveAlerts   []string          `json:"active_alerts,omitempty"`
-	Warnings       []string          `json:"warnings,omitempty"`
+	CollectedAt     time.Time         `json:"collected_at"`
+	Bridge          string            `json:"bridge"`
+	IntervalMillis  uint32            `json:"interval_millis"`
+	SampleSequence  uint64            `json:"sample_sequence"`
+	Ports           []PortMetrics     `json:"ports,omitempty"`
+	Chips           []ChipMetrics     `json:"chips,omitempty"`
+	DPDK            *DPDKMetrics      `json:"dpdk,omitempty"`
+	OVS             *OVSSwitchMetrics `json:"ovs,omitempty"`
+	Conntrack       *ConntrackMetrics `json:"conntrack,omitempty"`
+	BGP             *BGPMetrics       `json:"bgp,omitempty"`
+	Runtime         *RuntimeMetrics   `json:"runtime,omitempty"`
+	Host            *HostMetrics      `json:"host,omitempty"`
+	Summary         Summary           `json:"summary"`
+	ActiveAlerts    []string          `json:"active_alerts,omitempty"`
+	Warnings        []string          `json:"warnings,omitempty"`
+	CollectorErrors map[string]string `json:"collector_errors,omitempty"`
 }
 
 // Summary contains scalar rollups mirrored into the YANG card-metrics
-// container and the GetCardMetrics gRPC response.
+// container and the GetCardMetrics gRPC response. Every field carries explicit
+// measurement availability so missing data is never reported as zero.
 type Summary struct {
-	ChipInternalOOBTotal       uint64 `json:"chip_internal_oob_total"`
-	ChipInternalOOBPerSec      uint64 `json:"chip_internal_oob_per_sec"`
-	HairpinOOBTotal            uint64 `json:"hairpin_oob_total"`
-	DPFlowsTotal               uint64 `json:"dp_flows_total"`
-	DPFlowsOffloaded           uint64 `json:"dp_flows_offloaded"`
-	DPFlowsSoftware            uint64 `json:"dp_flows_software"`
-	SWPacketsPerSec            uint64 `json:"sw_packets_per_sec"`
-	ChipSharePercent           uint8  `json:"chip_share_percent"`
-	StuckDropFlows             uint32 `json:"stuck_drop_flows"`
-	ConntrackTotal             uint64 `json:"conntrack_total"`
-	ConntrackIPv6Destinations  uint32 `json:"conntrack_ipv6_destinations"`
-	LearnedTable6Entries       uint64 `json:"learned_table6_entries"`
-	RevFlowTablePerSec         uint64 `json:"rev_flow_table_per_sec"`
-	Table0RefreshesPerMin      uint64 `json:"table0_refreshes_per_min"`
-	OVSPID                     uint32 `json:"ovs_pid"`
-	OVSRestarts                uint64 `json:"ovs_restarts"`
-	OVSUptimeSeconds           uint64 `json:"ovs_uptime_seconds"`
-	TemperatureMillicelsius    *int32 `json:"temperature_millicelsius,omitempty"`
-	IntervalCardDrops          uint64 `json:"interval_card_drops"`
-	ConntrackUtilizationPct    uint8  `json:"conntrack_utilization_percent"`
-	SoftwareFallbackPercentVal uint8  `json:"software_fallback_percent"`
+	ChipInternalOOBTotal       MeasuredValue[uint64] `json:"chip_internal_oob_total"`
+	ChipInternalOOBPerSec      MeasuredValue[uint64] `json:"chip_internal_oob_per_sec"`
+	HairpinOOBTotal            MeasuredValue[uint64] `json:"hairpin_oob_total"`
+	DPFlowsTotal               MeasuredValue[uint64] `json:"dp_flows_total"`
+	DPFlowsOffloaded           MeasuredValue[uint64] `json:"dp_flows_offloaded"`
+	DPFlowsSoftware            MeasuredValue[uint64] `json:"dp_flows_software"`
+	SWPacketsPerSec            MeasuredValue[uint64] `json:"sw_packets_per_sec"`
+	ChipSharePercent           MeasuredValue[uint8]  `json:"chip_share_percent"`
+	StuckDropFlows             MeasuredValue[uint32] `json:"stuck_drop_flows"`
+	ConntrackTotal             MeasuredValue[uint64] `json:"conntrack_total"`
+	ConntrackIPv6Destinations  MeasuredValue[uint32] `json:"conntrack_ipv6_destinations"`
+	LearnedTable6Entries       MeasuredValue[uint64] `json:"learned_table6_entries"`
+	RevFlowTablePerSec         MeasuredValue[uint64] `json:"rev_flow_table_per_sec"`
+	Table0RefreshesPerMin      MeasuredValue[uint64] `json:"table0_refreshes_per_min"`
+	OVSPID                     MeasuredValue[uint32] `json:"ovs_pid"`
+	OVSRestarts                MeasuredValue[uint64] `json:"ovs_restarts"`
+	OVSUptimeSeconds           MeasuredValue[uint64] `json:"ovs_uptime_seconds"`
+	TemperatureMillicelsius    MeasuredValue[int32]  `json:"temperature_millicelsius"`
+	IntervalCardDrops          MeasuredValue[uint64] `json:"interval_card_drops"`
+	ConntrackUtilizationPct    MeasuredValue[uint8]  `json:"conntrack_utilization_percent"`
+	SoftwareFallbackPercentVal MeasuredValue[uint8]  `json:"software_fallback_percent"`
 }
 
 // PortMetrics combines kernel ethtool, OVSDB, and OpenFlow counters for one
@@ -153,17 +248,33 @@ type DPDKHeapMetric struct {
 	AllocBytes uint64 `json:"alloc_bytes"`
 }
 
-// OVSSwitchMetrics records structured OVSDB and OpenFlow 1.5 switch state.
+// OVSDatapathMetrics records OVS datapath flow counts, software vs offloaded
+// packet sums, stuck drop flows, and revalidator flow-table churn counters
+// read from the ovs-vswitchd control socket.
+type OVSDatapathMetrics struct {
+	FlowsTotal       uint64  `json:"flows_total"`
+	FlowsOffloaded   uint64  `json:"flows_offloaded"`
+	FlowsSoftware    uint64  `json:"flows_software"`
+	SoftwarePackets  uint64  `json:"software_packets"`
+	OffloadedPackets uint64  `json:"offloaded_packets"`
+	StuckDropFlows   uint32  `json:"stuck_drop_flows"`
+	RevFlowTable     *uint64 `json:"rev_flow_table,omitempty"`
+}
+
+// OVSSwitchMetrics records structured OVSDB, OpenFlow 1.5, and OVS datapath
+// switch state.
 type OVSSwitchMetrics struct {
-	Bridge               string            `json:"bridge"`
-	OtherConfig          map[string]string `json:"other_config,omitempty"`
-	Groups               []GroupMetric     `json:"groups,omitempty"`
-	Tables               []TableFlowMetric `json:"tables,omitempty"`
-	LearnedTable6Entries uint64            `json:"learned_table6_entries"`
-	TotalFlowPackets     uint64            `json:"total_flow_packets"`
-	TotalFlowBytes       uint64            `json:"total_flow_bytes"`
-	CTCleanCPUTicks      uint64            `json:"ct_clean_cpu_ticks"`
-	CTCleanCPUPercent    float64           `json:"ct_clean_cpu_percent"`
+	Bridge               string              `json:"bridge"`
+	OtherConfig          map[string]string   `json:"other_config,omitempty"`
+	Groups               []GroupMetric       `json:"groups,omitempty"`
+	Tables               []TableFlowMetric   `json:"tables,omitempty"`
+	OpenFlowCollected    bool                `json:"openflow_collected,omitempty"`
+	LearnedTable6Entries uint64              `json:"learned_table6_entries"`
+	TotalFlowPackets     uint64              `json:"total_flow_packets"`
+	TotalFlowBytes       uint64              `json:"total_flow_bytes"`
+	Datapath             *OVSDatapathMetrics `json:"datapath,omitempty"`
+	CTCleanCPUTicks      uint64              `json:"ct_clean_cpu_ticks"`
+	CTCleanCPUPercent    float64             `json:"ct_clean_cpu_percent"`
 }
 
 // GroupMetric reports per-bucket counters and empty-group detection for one
@@ -335,70 +446,193 @@ func ComputeDelta(prev, curr uint64) uint64 {
 	return curr - prev
 }
 
+func newUnmeasuredSummary() Summary {
+	return Summary{
+		ChipInternalOOBTotal:       NotMeasured[uint64](),
+		ChipInternalOOBPerSec:      NotMeasured[uint64](),
+		HairpinOOBTotal:            NotMeasured[uint64](),
+		DPFlowsTotal:               NotMeasured[uint64](),
+		DPFlowsOffloaded:           NotMeasured[uint64](),
+		DPFlowsSoftware:            NotMeasured[uint64](),
+		SWPacketsPerSec:            NotMeasured[uint64](),
+		ChipSharePercent:           NotMeasured[uint8](),
+		StuckDropFlows:             NotMeasured[uint32](),
+		ConntrackTotal:             NotMeasured[uint64](),
+		ConntrackIPv6Destinations:  NotMeasured[uint32](),
+		LearnedTable6Entries:       NotMeasured[uint64](),
+		RevFlowTablePerSec:         NotMeasured[uint64](),
+		Table0RefreshesPerMin:      NotMeasured[uint64](),
+		OVSPID:                     NotMeasured[uint32](),
+		OVSRestarts:                NotMeasured[uint64](),
+		OVSUptimeSeconds:           NotMeasured[uint64](),
+		TemperatureMillicelsius:    NotMeasured[int32](),
+		IntervalCardDrops:          NotMeasured[uint64](),
+		ConntrackUtilizationPct:    NotMeasured[uint8](),
+		SoftwareFallbackPercentVal: NotMeasured[uint8](),
+	}
+}
+
 // BuildSummary derives scalar summary counters and per-second rates for curr
 // using prev and elapsed when a previous sample is available.
+//
+// Every metric starts as NotMeasured and transitions to Measured only when its
+// collector produced real data for this sample (or NotConfigured when a
+// required configuration limit is absent).
 //
 // Example:
 //
 //	Input:  current Snapshot with 520 chip OOB, previous Snapshot with 500, elapsed 2s
-//	Output: Summary with ChipInternalOOBTotal 520 and ChipInternalOOBPerSec 10
+//	Output: Summary with ChipInternalOOBTotal Measured(520) and ChipInternalOOBPerSec Measured(10)
 func BuildSummary(curr, prev *Snapshot, elapsed time.Duration) Summary {
-	var out Summary
+	out := newUnmeasuredSummary()
 	if curr == nil {
 		return out
 	}
 
-	for _, chip := range curr.Chips {
-		out.ChipInternalOOBTotal += chip.DevInternalQueueOOB
-		out.HairpinOOBTotal += chip.HairpinOutOfBuffer
-	}
-
-	if curr.Host != nil {
-		out.OVSPID = curr.Host.OVSPID
-		out.OVSRestarts = curr.Host.OVSRestarts
-		out.OVSUptimeSeconds = curr.Host.OVSUptimeSeconds
-		if curr.Host.TemperatureMillicelsius != nil {
-			out.TemperatureMillicelsius = new(*curr.Host.TemperatureMillicelsius)
-		}
-	}
-
-	if curr.OVS != nil {
-		out.LearnedTable6Entries = curr.OVS.LearnedTable6Entries
-	}
-
-	if curr.Conntrack != nil {
-		out.ConntrackTotal = curr.Conntrack.Total
-		out.ConntrackIPv6Destinations = curr.Conntrack.IPv6Destinations
-		if curr.Conntrack.ConfiguredLimit != nil && *curr.Conntrack.ConfiguredLimit > 0 {
-			pct := min(
-				(curr.Conntrack.Total*percentScale)/uint64(*curr.Conntrack.ConfiguredLimit),
-				percentScale,
-			)
-			out.ConntrackUtilizationPct = uint8(pct)
-		}
-	}
+	applyChipSummary(&out, curr, prev, elapsed)
+	applyHostSummary(&out, curr)
+	applyOVSSummary(&out, curr, prev, elapsed)
+	applyConntrackSummary(&out, curr)
 
 	if prev != nil {
-		out.IntervalCardDrops = computeIntervalCardDrops(prev, curr)
-		if elapsed > 0 {
-			seconds := elapsed.Seconds()
-			oobDelta := ComputeDelta(prev.Summary.ChipInternalOOBTotal, out.ChipInternalOOBTotal)
-			out.ChipInternalOOBPerSec = uint64(float64(oobDelta) / seconds)
-			if curr.Runtime != nil && prev.Runtime != nil {
-				refDelta := ComputeDelta(
-					prev.Runtime.Table0RefreshCount,
-					curr.Runtime.Table0RefreshCount,
-				)
-				out.Table0RefreshesPerMin = uint64(float64(refDelta) * 60.0 / seconds)
-			}
+		if drops, measured := computeIntervalCardDrops(prev, curr); measured {
+			out.IntervalCardDrops = Measured(drops)
+		}
+
+		if elapsed > 0 && curr.Runtime != nil && prev.Runtime != nil {
+			refDelta := ComputeDelta(
+				prev.Runtime.Table0RefreshCount,
+				curr.Runtime.Table0RefreshCount,
+			)
+			out.Table0RefreshesPerMin = Measured(
+				uint64(float64(refDelta) * 60.0 / elapsed.Seconds()),
+			)
 		}
 	}
 
 	return out
 }
 
-func computeIntervalCardDrops(prev, curr *Snapshot) uint64 {
+func applyChipSummary(out *Summary, curr, prev *Snapshot, elapsed time.Duration) {
+	var oobTotal uint64
+	var hasOOB bool
+	var hairpinTotal uint64
+	var hasHairpin bool
+
+	for _, chip := range curr.Chips {
+		if chip.HasInternalQueueOOB {
+			oobTotal += chip.DevInternalQueueOOB
+			hasOOB = true
+		}
+
+		if chip.HasHairpinOutOfBuf {
+			hairpinTotal += chip.HairpinOutOfBuffer
+			hasHairpin = true
+		}
+	}
+
+	if hasOOB {
+		out.ChipInternalOOBTotal = Measured(oobTotal)
+		if prev != nil && prev.Summary.ChipInternalOOBTotal.IsMeasured() && elapsed > 0 {
+			oobDelta := ComputeDelta(prev.Summary.ChipInternalOOBTotal.ValueOrZero(), oobTotal)
+			out.ChipInternalOOBPerSec = Measured(uint64(float64(oobDelta) / elapsed.Seconds()))
+		}
+	}
+
+	if hasHairpin {
+		out.HairpinOOBTotal = Measured(hairpinTotal)
+	}
+}
+
+func applyHostSummary(out *Summary, curr *Snapshot) {
+	if curr.Host == nil {
+		return
+	}
+
+	if curr.Host.OVSPID > 0 {
+		out.OVSPID = Measured(curr.Host.OVSPID)
+		out.OVSRestarts = Measured(curr.Host.OVSRestarts)
+		out.OVSUptimeSeconds = Measured(curr.Host.OVSUptimeSeconds)
+	}
+
+	if curr.Host.TemperatureMillicelsius != nil {
+		out.TemperatureMillicelsius = Measured(*curr.Host.TemperatureMillicelsius)
+	}
+}
+
+func applyOVSSummary(out *Summary, curr, prev *Snapshot, elapsed time.Duration) {
+	if curr.OVS == nil {
+		return
+	}
+
+	if curr.OVS.OpenFlowCollected {
+		out.LearnedTable6Entries = Measured(curr.OVS.LearnedTable6Entries)
+	}
+
+	datapath := curr.OVS.Datapath
+	if datapath == nil {
+		return
+	}
+
+	out.DPFlowsTotal = Measured(datapath.FlowsTotal)
+	out.DPFlowsOffloaded = Measured(datapath.FlowsOffloaded)
+	out.DPFlowsSoftware = Measured(datapath.FlowsSoftware)
+	out.StuckDropFlows = Measured(datapath.StuckDropFlows)
+
+	if prev == nil || prev.OVS == nil || prev.OVS.Datapath == nil || elapsed <= 0 {
+		return
+	}
+
+	prevDatapath := prev.OVS.Datapath
+	seconds := elapsed.Seconds()
+
+	swDelta := ComputeDelta(prevDatapath.SoftwarePackets, datapath.SoftwarePackets)
+	out.SWPacketsPerSec = Measured(uint64(float64(swDelta) / seconds))
+
+	if portPktsDelta, portsMeasured := computeIntervalPortRXPackets(prev, curr); portsMeasured {
+		switch {
+		case portPktsDelta > 0:
+			swPct := min((swDelta*percentScale)/portPktsDelta, percentScale)
+			out.SoftwareFallbackPercentVal = Measured(uint8(swPct))
+			out.ChipSharePercent = Measured(uint8(percentScale - swPct))
+		case swDelta == 0:
+			out.SoftwareFallbackPercentVal = Measured(uint8(0))
+		default:
+			out.SoftwareFallbackPercentVal = Measured(uint8(percentScale))
+			out.ChipSharePercent = Measured(uint8(0))
+		}
+	}
+
+	if datapath.RevFlowTable != nil && prevDatapath.RevFlowTable != nil {
+		revDelta := ComputeDelta(*prevDatapath.RevFlowTable, *datapath.RevFlowTable)
+		out.RevFlowTablePerSec = Measured(uint64(float64(revDelta) / seconds))
+	}
+}
+
+func applyConntrackSummary(out *Summary, curr *Snapshot) {
+	if curr.Conntrack == nil {
+		return
+	}
+
+	out.ConntrackTotal = Measured(curr.Conntrack.Total)
+	out.ConntrackIPv6Destinations = Measured(curr.Conntrack.IPv6Destinations)
+
+	if curr.Conntrack.ConfiguredLimit == nil || *curr.Conntrack.ConfiguredLimit == 0 {
+		out.ConntrackUtilizationPct = NotConfigured[uint8]()
+
+		return
+	}
+
+	pct := min(
+		(curr.Conntrack.Total*percentScale)/uint64(*curr.Conntrack.ConfiguredLimit),
+		percentScale,
+	)
+	out.ConntrackUtilizationPct = Measured(uint8(pct))
+}
+
+func computeIntervalPortRXPackets(prev, curr *Snapshot) (uint64, bool) {
 	var total uint64
+	var measured bool
 
 	prevPorts := make(map[string]PortMetrics, len(prev.Ports))
 	for _, port := range prev.Ports {
@@ -411,6 +645,46 @@ func computeIntervalCardDrops(prev, curr *Snapshot) uint64 {
 			continue
 		}
 
+		measured = true
+		total += ComputeDelta(old.RXPacketsPhy, port.RXPacketsPhy)
+	}
+
+	if total == 0 && curr.DPDK != nil && prev.DPDK != nil {
+		prevDPDK := make(map[int]DPDKPortMetric, len(prev.DPDK.Ports))
+		for _, port := range prev.DPDK.Ports {
+			prevDPDK[port.PortID] = port
+		}
+
+		for _, port := range curr.DPDK.Ports {
+			old, found := prevDPDK[port.PortID]
+			if !found {
+				continue
+			}
+
+			measured = true
+			total += ComputeDelta(old.IPackets, port.IPackets)
+		}
+	}
+
+	return total, measured
+}
+
+func computeIntervalCardDrops(prev, curr *Snapshot) (uint64, bool) {
+	var total uint64
+	var measured bool
+
+	prevPorts := make(map[string]PortMetrics, len(prev.Ports))
+	for _, port := range prev.Ports {
+		prevPorts[port.Name] = port
+	}
+
+	for _, port := range curr.Ports {
+		old, found := prevPorts[port.Name]
+		if !found {
+			continue
+		}
+
+		measured = true
 		total += ComputeDelta(old.RXDiscardsPhy, port.RXDiscardsPhy)
 		total += ComputeDelta(old.TXDiscardsPhy, port.TXDiscardsPhy)
 		total += ComputeDelta(old.RXOutOfBuffer, port.RXOutOfBuffer)
@@ -429,8 +703,15 @@ func computeIntervalCardDrops(prev, curr *Snapshot) uint64 {
 			continue
 		}
 
-		total += ComputeDelta(old.DevInternalQueueOOB, chip.DevInternalQueueOOB)
-		total += ComputeDelta(old.HairpinOutOfBuffer, chip.HairpinOutOfBuffer)
+		if chip.HasInternalQueueOOB && old.HasInternalQueueOOB {
+			measured = true
+			total += ComputeDelta(old.DevInternalQueueOOB, chip.DevInternalQueueOOB)
+		}
+
+		if chip.HasHairpinOutOfBuf && old.HasHairpinOutOfBuf {
+			measured = true
+			total += ComputeDelta(old.HairpinOutOfBuffer, chip.HairpinOutOfBuffer)
+		}
 	}
 
 	if curr.DPDK != nil && prev.DPDK != nil {
@@ -445,10 +726,11 @@ func computeIntervalCardDrops(prev, curr *Snapshot) uint64 {
 				continue
 			}
 
+			measured = true
 			total += ComputeDelta(old.IMissed, port.IMissed)
 			total += ComputeDelta(old.OErrors, port.OErrors)
 		}
 	}
 
-	return total
+	return total, measured
 }

@@ -242,7 +242,7 @@ func TestOVSSurface_PublishesLiveStateAndCardMetricsWithoutWANRoutes(t *testing.
 	var snap cardmetrics.Snapshot
 	snap.Bridge = "br-wan"
 	snap.IntervalMillis = 1000
-	snap.Summary.OVSPID = 777
+	snap.Summary.OVSPID = cardmetrics.Measured(uint32(777))
 	store.SetCardMetrics(&snap)
 
 	// StartSurface must not abort with "no wan config to publish" for an OVS gateway.

@@ -24,13 +24,19 @@ import (
 	"antrea.io/libOpenflow/common"
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
+
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 const (
 	ofHeaderSize           = 8
 	ofMultipartHeaderSize  = 16
-	ofFlowStatsMinSize     = 16
-	ofFlowStatsTableOffset = 4
+	ofFlowDescMinSize      = 24
+	ofFlowDescTableOffset  = 4
+	ofFlowDescIdleOffset   = 8
+	ofFlowDescHardOffset   = 10
+	ofFlowDescCookieOffset = 16
+	ofFlowCookieMask       = uint64(0xffffffff00000000)
 	ofMatchHeaderSize      = 4
 	ofStatsHeaderSize      = 4
 	ofOXSHeaderSize        = 4
@@ -38,7 +44,6 @@ const (
 	ofWireAlign            = 8
 	ofPortDescMinSize      = 40
 	ofGroupStatsMinSize    = 40
-	ofLearnedTableID       = 6
 )
 
 var (
@@ -130,12 +135,12 @@ func CollectOpenFlow(ctx context.Context, socket, bridgeDPID string) (*OpenFlowS
 
 	flowReq := openflow15.NewFlowStatsRequest()
 	flowReq.TableId = openflow15.OFPTT_ALL
-	flowBody, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_FlowStats, flowReq)
+	flowBody, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_FlowDesc, flowReq)
 	if err != nil {
 		return nil, err
 	}
 
-	tables, learned, totalPkts, totalBytes, err := DecodeOpenFlowFlowStats(flowBody)
+	tables, learned, totalPkts, totalBytes, err := DecodeOpenFlowFlowDesc(flowBody)
 	if err != nil {
 		return nil, err
 	}
@@ -271,48 +276,51 @@ func DecodeOpenFlowGroupStats(body []byte) ([]GroupMetric, error) {
 	return groups, nil
 }
 
-// DecodeOpenFlowFlowStats parses concatenated OpenFlow 1.5 ofp_flow_stats
-// records into sorted per-table rule and packet totals plus learned table-6
-// entry counts.
+// DecodeOpenFlowFlowDesc parses concatenated OpenFlow 1.5 ofp_flow_desc
+// records into sorted per-table rule and packet totals plus mwan-owned
+// learned rule counts matched by ovsconfig.FlowCookiePrefix across all tables.
 //
 // Example:
 //
-//	Input:  binary ofp_flow_stats records across table 0 and table 6
-//	Output: per-table TableFlowMetric slice, learned table-6 count, total packets, total bytes
-func DecodeOpenFlowFlowStats(body []byte) ([]TableFlowMetric, uint64, uint64, uint64, error) {
+//	Input:  binary ofp_flow_desc records across arbitrary tables with mwan cookies
+//	Output: per-table TableFlowMetric slice, learned count, total packets, total bytes
+func DecodeOpenFlowFlowDesc(body []byte) ([]TableFlowMetric, uint64, uint64, uint64, error) {
 	byTable := make(map[uint8]*TableFlowMetric)
-	var learnedTable6 uint64
+	var learnedEntries uint64
 	var totalPackets uint64
 	var totalBytes uint64
 
 	for len(body) > 0 {
-		if len(body) < ofFlowStatsMinSize {
-			slog.Warn("cardmetrics: truncated OpenFlow flow stats", "err", errOFMultipart)
+		if len(body) < ofFlowDescMinSize {
+			slog.Warn("cardmetrics: truncated OpenFlow flow desc", "err", errOFMultipart)
 
-			return nil, 0, 0, 0, fmt.Errorf("%w: truncated flow stats", errOFMultipart)
+			return nil, 0, 0, 0, fmt.Errorf("%w: truncated flow desc", errOFMultipart)
 		}
 
 		size := int(binary.BigEndian.Uint16(body[0:2]))
-		if size < ofFlowStatsMinSize || size > len(body) {
+		if size < ofFlowDescMinSize || size > len(body) {
 			slog.Warn(
-				"cardmetrics: invalid OpenFlow flow stats size",
+				"cardmetrics: invalid OpenFlow flow desc size",
 				"size",
 				size,
 				"err",
 				errOFMultipart,
 			)
 
-			return nil, 0, 0, 0, fmt.Errorf(
-				"%w: invalid flow stats length %d",
-				errOFMultipart,
-				size,
-			)
+			return nil, 0, 0, 0, fmt.Errorf("%w: invalid flow desc length %d", errOFMultipart, size)
 		}
 
 		record := body[:size]
-		tableID := record[ofFlowStatsTableOffset]
+		tableID := record[ofFlowDescTableOffset]
+		idleTimeout := binary.BigEndian.Uint16(
+			record[ofFlowDescIdleOffset : ofFlowDescIdleOffset+2],
+		)
+		hardTimeout := binary.BigEndian.Uint16(
+			record[ofFlowDescHardOffset : ofFlowDescHardOffset+2],
+		)
+		cookie := binary.BigEndian.Uint64(record[ofFlowDescCookieOffset : ofFlowDescCookieOffset+8])
 
-		pkts, bytes, err := parseFlowStatsOXS(record[ofHeaderSize:])
+		pkts, bytes, err := parseFlowStatsOXS(record[ofFlowDescMinSize:])
 		if err != nil {
 			return nil, 0, 0, 0, err
 		}
@@ -331,8 +339,8 @@ func DecodeOpenFlowFlowStats(body []byte) ([]TableFlowMetric, uint64, uint64, ui
 		totalPackets += pkts
 		totalBytes += bytes
 
-		if tableID == ofLearnedTableID {
-			learnedTable6++
+		if isMWANLearnedFlow(cookie, idleTimeout, hardTimeout) {
+			learnedEntries++
 		}
 
 		body = body[size:]
@@ -349,7 +357,15 @@ func DecodeOpenFlowFlowStats(body []byte) ([]TableFlowMetric, uint64, uint64, ui
 	}
 	slices.SortFunc(tables, compareTable)
 
-	return tables, learnedTable6, totalPackets, totalBytes, nil
+	return tables, learnedEntries, totalPackets, totalBytes, nil
+}
+
+func isMWANLearnedFlow(cookie uint64, idleTimeout, hardTimeout uint16) bool {
+	if cookie&ofFlowCookieMask != ovsconfig.FlowCookiePrefix {
+		return false
+	}
+
+	return cookie == ovsconfig.FlowCookiePrefix || idleTimeout > 0 || hardTimeout > 0
 }
 
 func parseFlowStatsOXS(afterHeader []byte) (uint64, uint64, error) {

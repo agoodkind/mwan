@@ -31,24 +31,24 @@ func TestCardMetricsLiveItemsProjectsAllLeaves(t *testing.T) {
 	snap.Bridge = "br-wan"
 	snap.IntervalMillis = 2000
 	snap.SampleSequence = 9
-	snap.Summary.ChipInternalOOBTotal = 120
-	snap.Summary.ChipInternalOOBPerSec = 5
-	snap.Summary.HairpinOOBTotal = 3
-	snap.Summary.DPFlowsTotal = 400
-	snap.Summary.DPFlowsOffloaded = 380
-	snap.Summary.DPFlowsSoftware = 20
-	snap.Summary.SWPacketsPerSec = 75
-	snap.Summary.ChipSharePercent = 95
-	snap.Summary.StuckDropFlows = 1
-	snap.Summary.ConntrackTotal = 1024
-	snap.Summary.ConntrackIPv6Destinations = 42
-	snap.Summary.LearnedTable6Entries = 18
-	snap.Summary.RevFlowTablePerSec = 4
-	snap.Summary.Table0RefreshesPerMin = 2
-	snap.Summary.OVSPID = 4321
-	snap.Summary.OVSRestarts = 1
-	snap.Summary.OVSUptimeSeconds = 86400
-	snap.Summary.TemperatureMillicelsius = &temp
+	snap.Summary.ChipInternalOOBTotal = cardmetrics.Measured(uint64(120))
+	snap.Summary.ChipInternalOOBPerSec = cardmetrics.Measured(uint64(5))
+	snap.Summary.HairpinOOBTotal = cardmetrics.Measured(uint64(3))
+	snap.Summary.DPFlowsTotal = cardmetrics.Measured(uint64(400))
+	snap.Summary.DPFlowsOffloaded = cardmetrics.Measured(uint64(380))
+	snap.Summary.DPFlowsSoftware = cardmetrics.Measured(uint64(20))
+	snap.Summary.SWPacketsPerSec = cardmetrics.Measured(uint64(75))
+	snap.Summary.ChipSharePercent = cardmetrics.Measured(uint8(95))
+	snap.Summary.StuckDropFlows = cardmetrics.Measured(uint32(1))
+	snap.Summary.ConntrackTotal = cardmetrics.Measured(uint64(1024))
+	snap.Summary.ConntrackIPv6Destinations = cardmetrics.Measured(uint32(42))
+	snap.Summary.LearnedTable6Entries = cardmetrics.Measured(uint64(18))
+	snap.Summary.RevFlowTablePerSec = cardmetrics.Measured(uint64(4))
+	snap.Summary.Table0RefreshesPerMin = cardmetrics.Measured(uint64(2))
+	snap.Summary.OVSPID = cardmetrics.Measured(uint32(4321))
+	snap.Summary.OVSRestarts = cardmetrics.Measured(uint64(1))
+	snap.Summary.OVSUptimeSeconds = cardmetrics.Measured(uint64(86400))
+	snap.Summary.TemperatureMillicelsius = cardmetrics.Measured(temp)
 	snap.ActiveAlerts = []string{"card-metrics:card-drops", "card-metrics:software-fallback"}
 
 	items, err := CardMetricsLiveItems(&snap)
@@ -109,12 +109,12 @@ func TestCardMetricsLiveItemsProjectsAllLeaves(t *testing.T) {
 		t.Fatalf("decode snapshot-json: %v", err)
 	}
 
-	if decoded.Bridge != "br-wan" || decoded.Summary.OVSPID != 4321 {
+	if decoded.Bridge != "br-wan" || decoded.Summary.OVSPID.ValueOrZero() != 4321 {
 		t.Fatalf("decoded snapshot = %+v, want bridge br-wan pid 4321", decoded)
 	}
 }
 
-func TestCardMetricsLiveItemsOmitsOptionalTemperature(t *testing.T) {
+func TestCardMetricsLiveItemsOmitsUnmeasuredLeaves(t *testing.T) {
 	t.Parallel()
 
 	var snap cardmetrics.Snapshot
@@ -126,9 +126,16 @@ func TestCardMetricsLiveItemsOmitsOptionalTemperature(t *testing.T) {
 		t.Fatalf("CardMetricsLiveItems error = %v", err)
 	}
 
+	omitted := map[string]bool{
+		cardMetricsBasePath + "/temperature-millicelsius": true,
+		cardMetricsBasePath + "/dp-flows-total":           true,
+		cardMetricsBasePath + "/sw-packets-per-sec":       true,
+		cardMetricsBasePath + "/conntrack-total":          true,
+	}
+
 	for _, item := range items {
-		if item.Path == cardMetricsBasePath+"/temperature-millicelsius" {
-			t.Fatalf("unexpected temperature leaf emitted: %+v", item)
+		if omitted[item.Path] {
+			t.Fatalf("unexpected unmeasured leaf emitted: %+v", item)
 		}
 	}
 }
