@@ -346,6 +346,10 @@ func (fakeDataplane) EvaluateReadiness(dataplane.ReadinessInput) dataplane.Readi
 	return dataplane.ReadinessResult{}
 }
 
+func (fakeDataplane) PreservedForwarding(context.Context) (forwarding.State, error) {
+	return forwarding.State{}, nil
+}
+
 type fakeInspectableDataplane struct {
 	fakeDataplane
 	readRules func(context.Context) (bool, string, []ovsreport.Rule, error)

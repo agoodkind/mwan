@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 const (
@@ -30,6 +31,10 @@ type Dataplane interface {
 	// EvaluateReadiness computes provider, internal, and aggregate forwarding
 	// readiness for one controller reconciliation pass.
 	EvaluateReadiness(input ReadinessInput) ReadinessResult
+	// PreservedForwarding inspects live dataplane state at startup before the
+	// controller modifies forwarding rules and reports which address families
+	// kept forwarding across a daemon restart.
+	PreservedForwarding(ctx context.Context) (forwarding.State, error)
 }
 
 // RuleInspector is an optional Dataplane extension implemented by backends

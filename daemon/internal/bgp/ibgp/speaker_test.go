@@ -29,6 +29,7 @@ type fakeBGPServer struct {
 	stopReq                *apipb.StopBgpRequest
 	addPeerReqs            []*apipb.AddPeerRequest
 	addPeerGroupReqs       []*apipb.AddPeerGroupRequest
+	updatePeerGroupReqs    []*apipb.UpdatePeerGroupRequest
 	addDynamicNeighborReqs []*apipb.AddDynamicNeighborRequest
 	watchRegistered        bool
 	watchCallbacks         server.WatchEventMessageCallbacks
@@ -50,6 +51,7 @@ func newFakeBGPServer() *fakeBGPServer {
 		stopReq:                nil,
 		addPeerReqs:            nil,
 		addPeerGroupReqs:       nil,
+		updatePeerGroupReqs:    nil,
 		addDynamicNeighborReqs: nil,
 		watchRegistered:        false,
 		listPaths:              nil,
@@ -90,6 +92,17 @@ func (f *fakeBGPServer) AddPeerGroup(_ context.Context, r *apipb.AddPeerGroupReq
 	f.addPeerGroupReqs = append(f.addPeerGroupReqs, r)
 
 	return nil
+}
+
+func (f *fakeBGPServer) UpdatePeerGroup(
+	_ context.Context,
+	r *apipb.UpdatePeerGroupRequest,
+) (*apipb.UpdatePeerGroupResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updatePeerGroupReqs = append(f.updatePeerGroupReqs, r)
+
+	return &apipb.UpdatePeerGroupResponse{}, nil
 }
 
 func (f *fakeBGPServer) AddDynamicNeighbor(
@@ -525,6 +538,10 @@ func TestStartPropagatesGracefulRestartToGlobal(t *testing.T) {
 		t.Errorf("Global.GracefulRestart.RestartTime = %d; want 30", gr.RestartTime)
 	}
 
+	if gr.DeferralTime != 30 {
+		t.Errorf("Global.GracefulRestart.DeferralTime = %d; want 30", gr.DeferralTime)
+	}
+
 	if !gr.NotificationEnabled {
 		t.Error("Global.GracefulRestart.NotificationEnabled = false; want true")
 	}
@@ -590,6 +607,21 @@ func TestAddPeerSetsGracefulRestartAndMpGracefulRestart(t *testing.T) {
 				"AddPeer[%d].Peer.GracefulRestart.RestartTime = %d; want 30",
 				i,
 				req.Peer.GracefulRestart.RestartTime,
+			)
+		}
+
+		if req.Peer.GracefulRestart.DeferralTime != 30 {
+			t.Errorf(
+				"AddPeer[%d].Peer.GracefulRestart.DeferralTime = %d; want 30",
+				i,
+				req.Peer.GracefulRestart.DeferralTime,
+			)
+		}
+
+		if req.Peer.GracefulRestart.LocalRestarting {
+			t.Errorf(
+				"AddPeer[%d].Peer.GracefulRestart.LocalRestarting = true; want false on cold start",
+				i,
 			)
 		}
 
@@ -744,6 +776,15 @@ func (r *recordingBGPServer) AddPeerGroup(_ context.Context, _ *apipb.AddPeerGro
 	r.record("AddPeerGroup")
 
 	return nil
+}
+
+func (r *recordingBGPServer) UpdatePeerGroup(
+	_ context.Context,
+	_ *apipb.UpdatePeerGroupRequest,
+) (*apipb.UpdatePeerGroupResponse, error) {
+	r.record("UpdatePeerGroup")
+
+	return &apipb.UpdatePeerGroupResponse{}, nil
 }
 
 func (r *recordingBGPServer) AddDynamicNeighbor(

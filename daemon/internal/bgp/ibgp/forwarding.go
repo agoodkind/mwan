@@ -48,6 +48,7 @@ func (s *Speaker) startBGPLocked(ctx context.Context) error {
 		global.GracefulRestart = &apipb.GracefulRestart{
 			Enabled:             true,
 			RestartTime:         s.cfg.GracefulRestart.RestartTime,
+			DeferralTime:        s.cfg.GracefulRestart.RestartTime,
 			NotificationEnabled: s.cfg.GracefulRestart.NotificationEnabled,
 		}
 	}

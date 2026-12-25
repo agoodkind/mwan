@@ -12,6 +12,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
@@ -51,13 +52,14 @@ var (
 func NewBGPSpeaker(
 	ctx context.Context,
 	cfg *config.Config,
+	preserved forwarding.State,
 	logger *slog.Logger,
 ) (*ibgp.Speaker, error) {
 	if !cfg.BGP.Enabled {
 		return nil, nil
 	}
 
-	speaker, err := newBGPSpeaker(cfg, logger)
+	speaker, err := newBGPSpeaker(cfg, preserved, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -208,6 +208,10 @@ func (d fakePendingDataplane) EvaluateReadiness(
 	}
 }
 
+func (fakePendingDataplane) PreservedForwarding(context.Context) (forwarding.State, error) {
+	return forwarding.State{}, nil
+}
+
 func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 	connections := []interfaceintent.Connection{
 		{

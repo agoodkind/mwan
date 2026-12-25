@@ -11,15 +11,22 @@ import (
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
-var _ dataplane.RuleInspector = Dataplane{store: nil}
+var _ dataplane.RuleInspector = Dataplane{
+	store:         nil,
+	currentOVS:    nil,
+	readPreserved: nil,
+}
 
 // Dataplane replaces Linux kernel forwarding modules with the ovs module
 // immediately after resolver and reads OpenFlow counters from ovs-vswitchd.
 type Dataplane struct {
-	store *networkload.Store
+	store         *networkload.Store
+	currentOVS    func() *ovsconfig.Config
+	readPreserved func(context.Context, ovsconfig.Config) (bool, error)
 }
 
 // New returns the Open vSwitch dataplane backed
@@ -47,7 +54,11 @@ type Dataplane struct {
 //	Starting mwan-daemon with an ovs section
 //	picks ovs.New and reports dataplane "ovs".
 func New(store *networkload.Store) Dataplane {
-	return Dataplane{store: store}
+	return Dataplane{
+		store:         store,
+		currentOVS:    nil,
+		readPreserved: nil,
+	}
 }
 
 // Name returns the OVS dataplane identifier.
@@ -165,4 +176,80 @@ func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []ovsreport.Rul
 	}
 
 	return true, settings.Bridge, rules, nil
+}
+
+// PreservedForwarding reports whether managed OVS
+// flows survived a daemon restart.
+//
+// Callstack: start > bgp > [OVS check] > OVS
+//
+// Called by:
+//
+//	BGPRunner.Start (service.go)
+//
+// Calls:
+//   - store.Current (in networkload)
+//   - ovs.ReadPreservedSwitch (in ovs)
+//
+// What it does:
+//  1. Returns false for both families when OVS
+//     config is absent.
+//  2. Queries OVSDB and OpenFlow for managed
+//     mwan flows on the existing bridge.
+//  3. Reports both families preserved when
+//     managed flows exist because OVS applies
+//     all managed rules in one atomic bundle.
+//
+// Example:
+//
+//	After mwan-daemon restarts while ovs-vswitchd
+//	kept br0 flows, returns IPv4 and IPv6 true.
+func (d Dataplane) PreservedForwarding(
+	ctx context.Context,
+) (forwarding.State, error) {
+	settings := d.ovsSettings()
+	if settings == nil {
+		return forwarding.State{IPv4: false, IPv6: false}, nil
+	}
+
+	reader := d.readPreserved
+	if reader == nil {
+		reader = ovs.ReadPreservedSwitch
+	}
+
+	preserved, err := reader(ctx, *settings)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"daemon: check preserved OVS forwarding failed",
+			"bridge",
+			settings.Bridge,
+			"err",
+			err,
+		)
+
+		return forwarding.State{IPv4: false, IPv6: false}, fmt.Errorf(
+			"check preserved OVS forwarding: %w",
+			err,
+		)
+	}
+
+	return forwarding.State{IPv4: preserved, IPv6: preserved}, nil
+}
+
+func (d Dataplane) ovsSettings() *ovsconfig.Config {
+	if d.currentOVS != nil {
+		return d.currentOVS()
+	}
+
+	if d.store == nil {
+		return nil
+	}
+
+	current := d.store.Current()
+	if current == nil {
+		return nil
+	}
+
+	return current.OVS
 }

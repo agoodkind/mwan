@@ -316,7 +316,8 @@ func (s *BGPRunner) Speaker() *ibgp.Speaker { return s.speaker.Load() }
 //
 //	When config.BGP.Enabled is true, Start boots GoBGP and stores stop.
 func (s *BGPRunner) Start(ctx context.Context, app *App) error {
-	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, app.cfg, app.logger)
+	preserved := preservedForwardingForBGP(ctx, app)
+	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, app.cfg, preserved, app.logger)
 	if err != nil {
 		return err
 	}
@@ -1018,14 +1019,44 @@ func buildDaemonAPIServer(
 	)
 }
 
+func preservedForwardingForBGP(
+	ctx context.Context,
+	app *App,
+) forwarding.State {
+	if app == nil || app.cfg == nil || app.backend == nil {
+		return forwarding.State{IPv4: false, IPv6: false}
+	}
+
+	if !app.cfg.BGP.Enabled || !app.cfg.BGP.GracefulRestart.Enabled {
+		return forwarding.State{IPv4: false, IPv6: false}
+	}
+
+	preserved, err := app.backend.PreservedForwarding(ctx)
+	if err != nil {
+		app.logger.WarnContext(
+			ctx,
+			"daemon: preserved forwarding check failed; advertising cold BGP start",
+			"dataplane",
+			app.backend.Name(),
+			"err",
+			err,
+		)
+
+		return forwarding.State{IPv4: false, IPv6: false}
+	}
+
+	return preserved
+}
+
 // startOptionalBGP starts GoBGP via
 // api.NewBGPSpeaker when enabled in cfg.
 func startOptionalBGP(
 	ctx context.Context,
 	cfg *config.Config,
+	preserved forwarding.State,
 	logger *slog.Logger,
 ) (*ibgp.Speaker, func(), error) {
-	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, logger)
+	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, preserved, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "daemon: start BGP speaker failed", "err", err)
 
