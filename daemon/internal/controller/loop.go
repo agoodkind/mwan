@@ -459,6 +459,10 @@ func (c *Controller) configureModules(
 			continue
 		}
 
+		if c.cfg.ModuleConfigs == nil {
+			c.cfg.ModuleConfigs = make(ModuleConfigSet)
+		}
+
 		c.cfg.ModuleConfigs[name] = next
 	}
 

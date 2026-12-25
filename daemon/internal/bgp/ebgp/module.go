@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -23,14 +24,12 @@ import (
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const moduleName = "bgp_sessions"
 
 var (
-	errStateFileRequired = errors.New(
-		"bgp_sessions: a configured bgp-session requires [daemon.modules.bgp_sessions] state_file",
-	)
 	errShutdownPanic     = errors.New("bgp_sessions: shutdown panic")
 	errInvalidConfigType = errors.New("bgp_sessions: invalid config type")
 )
@@ -46,12 +45,11 @@ type Session struct {
 	EndpointTable int
 }
 
-// Config lists the sessions, the journal file of sessions that installed
-// kernel routes, and the configured IPv6 main-table routes.
+// Config lists the configured external BGP sessions and configured IPv6
+// main-table routes.
 type Config struct {
 	OVSDataplane     bool
 	Sessions         []Session
-	StateFile        string
 	ConfiguredRoutes []ConfiguredRoute
 }
 
@@ -75,15 +73,32 @@ type ConfiguredRoute struct {
 //	Output: returns "bgp_sessions" as the registry key
 func (Config) ModuleConfigName() string { return moduleName }
 
-// A nonzero connectBy marks a session that retains the kernel routes of the
-// previous process after KeepRoutes and starts without the peer. Reconcile adds
-// the peer when the connection deadline of the retained session passes.
+type sessionKey struct {
+	iface  string
+	metric uint32
+}
+
+// A pendingConnect marks a session that retained kernel routes at startup via
+// KeepRoutes and starts GoBGP without adding the peer yet. Reconcile or
+// OnFamilyReadiness adds the peer once export rules are ready or connectBy
+// passes. deferralDeadline records the in-memory RFC 4724 section 4.1 deferral
+// timer deadline started when mwan-daemon booted.
 type managedSession struct {
-	cfg       Session
-	session   *bgp.Session
-	running   bool
-	transport string
-	connectBy time.Time
+	cfg              Session
+	session          *bgp.Session
+	running          bool
+	transport        string
+	pendingConnect   bool
+	connectBy        time.Time
+	deferralDeadline time.Time
+}
+
+func (e *managedSession) retainingActive(now time.Time) bool {
+	if e.deferralDeadline.IsZero() || !e.deferralDeadline.After(now) {
+		return false
+	}
+
+	return !e.running || len(e.session.State().Retained) > 0
 }
 
 // Module starts, stops, and advertises through one bgp.Session for each
@@ -95,13 +110,12 @@ type Module struct {
 	sessions []*managedSession
 	// Reconcile and Reconfigure lock the module mutex before Session.Stop calls
 	// the listeners. Listeners and publish read published under publishMu only.
-	publishMu   sync.Mutex
-	published   []*managedSession
-	owners      []routeOwner
-	retaining   []retention
-	makeSession func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
-	stopped     bool
-	done        chan struct{}
+	publishMu    sync.Mutex
+	published    []*managedSession
+	sweepPending atomic.Bool
+	makeSession  func(bgp.SessionConfig, *slog.Logger) (*bgp.Session, error)
+	stopped      bool
+	done         chan struct{}
 }
 
 // New builds the bgp_sessions module from cfg
@@ -140,21 +154,22 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}
 
 	return &Module{
-		BaseModule:  controller.NewBaseModule(moduleName),
-		cfg:         typed,
-		sessions:    nil,
-		publishMu:   sync.Mutex{},
-		published:   nil,
-		owners:      nil,
-		retaining:   nil,
-		makeSession: bgp.NewSession,
-		stopped:     false,
-		done:        nil,
+		BaseModule:   controller.NewBaseModule(moduleName),
+		cfg:          typed,
+		sessions:     nil,
+		publishMu:    sync.Mutex{},
+		published:    nil,
+		sweepPending: atomic.Bool{},
+		makeSession:  bgp.NewSession,
+		stopped:      false,
+		done:         nil,
 	}, nil
 }
 
-// Init loads the route journal, builds stopped
-// BGP sessions, and starts the shutdown watcher.
+// Init builds stopped external BGP sessions,
+// starts in-memory RFC 4724 deferral timers for
+// graceful-restart sessions, and starts the
+// shutdown watcher.
 //
 // Callstack: start > controller > [ebgp setup]
 //
@@ -163,60 +178,27 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 //	Controller.Run -> initModules (loop.go)
 //
 // Calls:
-//   - loadJournal (journal.go)
 //   - newManagedSession (module.go)
-//   - retainRoutes (restart.go)
+//   - armStartupDeferral (module.go)
 //   - stopOnShutdown (module.go, goroutine)
 //
 // What it does:
-//  1. Disables the module when both sessions and
-//     StateFile are empty; errors if sessions
-//     exist without StateFile.
-//  2. Loads retained routes, creates stopped
-//     sessions, and publishes initial state.
+//  1. Builds stopped sessions for each entry in
+//     cfg.Sessions and marks an initial stale
+//     route sweep pending.
+//  2. Arms in-memory RFC 4724 deferral timers
+//     for sessions with GracefulRestartSeconds.
 //  3. Spawns stopOnShutdown to clean up on exit.
 //
 // Example:
 //
-//	Startup with one ISP-A session and a missing
-//	journal builds a stopped session cleanly.
+//	Startup with one ISP-A session arms its
+//	deferral timer in memory and leaves existing
+//	Linux EBGPRouteProtocol routes intact until
+//	End-of-RIB or deferral expiry.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
-	if m.cfg.StateFile == "" {
-		if len(m.cfg.Sessions) > 0 {
-			log.ErrorContext(
-				ctx,
-				"bgp_sessions: state_file is absent",
-				"sessions",
-				len(m.cfg.Sessions),
-				"err",
-				errStateFileRequired,
-			)
 
-			return errStateFileRequired
-		}
-
-		log.DebugContext(ctx, "bgp_sessions: module disabled without a session and a state file")
-
-		return fmt.Errorf(
-			"%w: bgp_sessions: no session and no state_file",
-			controller.ErrModuleDisabled,
-		)
-	}
-
-	document, err := loadJournal(m.cfg.StateFile)
-	if err != nil {
-		log.ErrorContext(
-			ctx,
-			"bgp_sessions: journal unusable; routes of an earlier process stay in the kernel",
-			"err",
-			err,
-		)
-	}
-
-	m.owners = document.Owners
-
-	m.retaining = document.Retaining
 	for _, cfg := range m.cfg.Sessions {
 		entry, err := m.newManagedSession(ctx, log, cfg)
 		if err != nil {
@@ -227,11 +209,12 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	}
 
 	m.setPublished(m.sessions)
+	m.sweepPending.Store(true)
 
 	now := time.Now()
 
 	for _, entry := range m.sessions {
-		m.retainRoutes(ctx, log, entry, now)
+		m.armStartupDeferral(ctx, log, entry, now)
 		m.publish(entry.cfg.Key())
 	}
 
@@ -268,15 +251,17 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 // Calls:
 //   - newManagedSession (module.go)
 //   - stopLocked (reconcile.go)
-//   - retainRoutes (restart.go)
+//   - retainRoutes (module.go)
 //   - publishReconfiguredLocked (module.go)
 //
 // What it does:
-//  1. Rejects StateFile or OVSDataplane changes
-//     because those require a daemon restart.
+//  1. Rejects OVSDataplane changes because
+//     switching dataplanes requires a restart.
 //  2. Keeps identical sessions, stops changed or
 //     removed ones, and builds new ones.
-//  3. Publishes the updated session list.
+//  3. Preserves any active startup deferral
+//     deadline across replaced unstarted
+//     sessions and publishes the updated list.
 //
 // Example:
 //
@@ -297,15 +282,6 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 
 	m.Lock()
 	defer m.Unlock()
-
-	if next.StateFile != m.cfg.StateFile {
-		m.Log.WarnContext(ctx, "bgp_sessions: state_file change requires restart")
-
-		return fmt.Errorf(
-			"%w: bgp_sessions state_file requires a restart",
-			controller.ErrReloadSettings,
-		)
-	}
 
 	if next.OVSDataplane != m.cfg.OVSDataplane {
 		m.Log.WarnContext(ctx, "bgp_sessions: dataplane mode change requires restart")
@@ -347,22 +323,46 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 		added = append(added, entry)
 	}
 
+	now := time.Now()
 	previous := m.sessions
+	inheritedDeadlines := make(map[sessionKey]time.Time)
+	removedAny := false
 
 	for i, entry := range previous {
 		if !reused[i] {
+			removedAny = true
+			if !entry.running && entry.deferralDeadline.After(now) {
+				key := sessionKey{
+					iface:  entry.cfg.Iface,
+					metric: entry.cfg.Config.RouteMetric,
+				}
+				inheritedDeadlines[key] = entry.deferralDeadline
+			}
+
 			m.stopLocked(ctx, m.Log, entry)
 		}
 	}
 
-	now := time.Now()
-
 	for _, entry := range added {
-		m.retainRoutes(ctx, m.Log, entry, now)
+		if entry.cfg.Config.GracefulRestartSeconds == 0 {
+			continue
+		}
+
+		key := sessionKey{
+			iface:  entry.cfg.Iface,
+			metric: entry.cfg.Config.RouteMetric,
+		}
+		if deadline, found := inheritedDeadlines[key]; found {
+			m.retainRoutes(ctx, m.Log, entry, deadline)
+		}
 	}
 
 	m.sessions = nextSessions
 	m.cfg = next
+	if removedAny {
+		m.sweepPending.Store(true)
+	}
+
 	m.setPublished(nextSessions)
 	m.publishReconfiguredLocked(previous, nextSessions)
 
@@ -377,9 +377,6 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 // Called by:
 //
 //	Controller.Run -> shutdownModules (loop.go)
-//
-// Calls:
-//   - none (waits on m.done channel)
 //
 // What it does:
 //  1. Returns right away if Init did not launch
@@ -410,6 +407,143 @@ func (m *Module) Wait() {
 //	Output: returns false for IPv4 and IPv6 so ISP-B keeps forwarding
 func (m *Module) ForwardingFailureImpact() forwarding.State {
 	return forwarding.State{IPv4: false, IPv6: false}
+}
+
+func (m *Module) armStartupDeferral(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+	now time.Time,
+) {
+	if entry.cfg.Config.GracefulRestartSeconds == 0 {
+		return
+	}
+
+	deferral := time.Duration(entry.cfg.Config.GracefulRestartSeconds) * time.Second
+	m.retainRoutes(ctx, log, entry, now.Add(deferral))
+}
+
+func (m *Module) retainRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+	deadline time.Time,
+) {
+	if err := entry.session.KeepRoutes(ctx, deadline); err != nil {
+		log.ErrorContext(
+			ctx,
+			"bgp_sessions: retained kernel routes unreadable; the session starts without them",
+			"session",
+			entry.cfg.Config.Name,
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	entry.deferralDeadline = deadline
+	entry.pendingConnect = true
+	if len(entry.cfg.Config.Export) > 0 {
+		hold := time.Duration(entry.cfg.Config.HoldSeconds) * time.Second
+		entry.connectBy = deadline.Add(-hold)
+	} else {
+		entry.connectBy = time.Time{}
+	}
+
+	log.InfoContext(
+		ctx,
+		"bgp_sessions: deferral timer armed in memory for retained routes",
+		"session",
+		entry.cfg.Config.Name,
+		"deadline",
+		deadline,
+	)
+}
+
+func (m *Module) connectWhenDue(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+	now time.Time,
+) error {
+	if !entry.pendingConnect {
+		return nil
+	}
+
+	if !entry.connectBy.IsZero() && now.Before(entry.connectBy) {
+		return nil
+	}
+
+	reason := "no export rules pending"
+	if !entry.connectBy.IsZero() {
+		reason = "the restart deadline is near"
+	}
+
+	return m.connectLocked(ctx, log, entry, reason)
+}
+
+func (m *Module) connectLocked(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+	reason string,
+) error {
+	name := entry.cfg.Config.Name
+	if err := entry.session.Connect(ctx); err != nil {
+		log.WarnContext(
+			ctx,
+			"bgp_sessions: session peer connection failed",
+			"session",
+			name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("connect bgp session %s to its peer: %w", name, err)
+	}
+
+	log.InfoContext(
+		ctx,
+		"bgp_sessions: session connects to the peer",
+		"session",
+		name,
+		"reason",
+		reason,
+	)
+	entry.pendingConnect = false
+	entry.connectBy = time.Time{}
+
+	return nil
+}
+
+func (m *Module) stopRetainingLocked(
+	ctx context.Context,
+	log *slog.Logger,
+	entry *managedSession,
+) {
+	if err := entry.session.StopRetaining(ctx); err != nil {
+		log.WarnContext(
+			ctx,
+			"bgp_sessions: session stop with retained routes failed",
+			"session",
+			entry.cfg.Config.Name,
+			"err",
+			err,
+		)
+	}
+
+	entry.running = false
+	entry.transport = ""
+	entry.pendingConnect = false
+	entry.connectBy = time.Time{}
+	entry.deferralDeadline = time.Time{}
+}
+
+func ipv6PathEvaluated(snapshot wanstate.Snapshot, connectionID string) bool {
+	state := snapshot.Connections[connectionID].IPv6.Path.State
+
+	return state == wanstate.PathReady || state == wanstate.PathUnavailable
 }
 
 func (m *Module) publishReconfiguredLocked(previous, nextSessions []*managedSession) {
@@ -470,11 +604,13 @@ func (m *Module) newManagedSession(
 	session.OnChange(m.listener(cfg))
 
 	return &managedSession{
-		cfg:       cfg,
-		session:   session,
-		running:   false,
-		transport: "",
-		connectBy: time.Time{},
+		cfg:              cfg,
+		session:          session,
+		running:          false,
+		transport:        "",
+		pendingConnect:   false,
+		connectBy:        time.Time{},
+		deferralDeadline: time.Time{},
 	}, nil
 }
 
@@ -491,18 +627,19 @@ func (m *Module) stopOnShutdown(ctx context.Context, log *slog.Logger) {
 	defer m.Unlock()
 	m.stopped = true
 
-	retainedOwners := m.persistShutdownRetention(stopContext, log, time.Now())
-
 	for _, entry := range m.sessions {
-		owner := sessionOwner(entry.cfg)
-		if entry.running && slices.Contains(retainedOwners, owner) {
-			m.stopRetainingLocked(stopContext, log, entry)
+		if entry.cfg.Config.GracefulRestartSeconds > 0 {
+			if entry.running && entry.session.GracefulRestartNegotiated() {
+				m.stopRetainingLocked(stopContext, log, entry)
 
-			continue
-		}
+				continue
+			}
 
-		if !entry.running && slices.Contains(retainedOwners, owner) {
-			continue
+			if !entry.running && len(entry.session.State().Retained) > 0 {
+				entry.session.CancelRetention()
+
+				continue
+			}
 		}
 
 		m.stopLocked(stopContext, log, entry)

@@ -41,28 +41,40 @@ type Status struct {
 // New wires the real *server.BgpServer; tests use newWithServer.
 type bgpServerAPI interface {
 	bgpServerPeering
+	bgpServerDynamicPeering
 	bgpServerRIB
 }
 
-// bgpServerPeering is the session surface: server lifecycle, peer
+// bgpServerPeering is the session surface: server lifecycle, static peer
 // configuration, and event watches.
 type bgpServerPeering interface {
 	Serve()
 	StartBgp(ctx context.Context, r *apipb.StartBgpRequest) error
 	StopBgp(ctx context.Context, r *apipb.StopBgpRequest) error
 	AddPeer(ctx context.Context, r *apipb.AddPeerRequest) error
-	AddPeerGroup(ctx context.Context, r *apipb.AddPeerGroupRequest) error
-	UpdatePeerGroup(
+	DeletePeer(ctx context.Context, r *apipb.DeletePeerRequest) error
+	UpdatePeer(
 		ctx context.Context,
-		r *apipb.UpdatePeerGroupRequest,
-	) (*apipb.UpdatePeerGroupResponse, error)
-	AddDynamicNeighbor(ctx context.Context, r *apipb.AddDynamicNeighborRequest) error
+		r *apipb.UpdatePeerRequest,
+	) (*apipb.UpdatePeerResponse, error)
 	WatchEvent(
 		ctx context.Context,
 		callbacks server.WatchEventMessageCallbacks,
 		opts ...server.WatchOption,
 	) error
 	ListPeer(ctx context.Context, r *apipb.ListPeerRequest, fn func(*apipb.Peer)) error
+}
+
+// bgpServerDynamicPeering is the peer-group and dynamic-neighbor surface.
+type bgpServerDynamicPeering interface {
+	AddPeerGroup(ctx context.Context, r *apipb.AddPeerGroupRequest) error
+	UpdatePeerGroup(
+		ctx context.Context,
+		r *apipb.UpdatePeerGroupRequest,
+	) (*apipb.UpdatePeerGroupResponse, error)
+	DeletePeerGroup(ctx context.Context, r *apipb.DeletePeerGroupRequest) error
+	AddDynamicNeighbor(ctx context.Context, r *apipb.AddDynamicNeighborRequest) error
+	DeleteDynamicNeighbor(ctx context.Context, r *apipb.DeleteDynamicNeighborRequest) error
 }
 
 // bgpServerRIB is the table surface: paths announced, withdrawn, and read
@@ -102,15 +114,18 @@ type Speaker struct {
 	startupGraceTimer   sweepTimer
 	dynamicRestartTimer sweepTimer
 	afterFunc           func(time.Duration, func()) sweepTimer
+	eorReceived         map[eorKey]struct{}
 	learnedRoutes       map[netip.Prefix]bgp.LearnedRoute
+}
+
+type eorKey struct {
+	peer   string
+	family bgppkt.Family
 }
 
 type sweepTimer = bgp.SweepTimer
 
-const (
-	dynamicPeerGroupName        = "dynamic-neighbors"
-	staleSweepStartupGraceDelay = 5 * time.Minute
-)
+const dynamicPeerGroupName = "dynamic-neighbors"
 
 var errSpeakerServerPanic = errors.New("bgp server panic")
 
@@ -159,6 +174,7 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 		startupGraceTimer:   nil,
 		dynamicRestartTimer: nil,
 		afterFunc:           nil,
+		eorReceived:         make(map[eorKey]struct{}),
 		learnedRoutes:       make(map[netip.Prefix]bgp.LearnedRoute),
 	}
 }
@@ -386,6 +402,8 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	s.announcing = false
 	s.announcingV4 = false
 	s.announcingV6 = false
+	s.sweepArmed = false
+	clear(s.eorReceived)
 	clear(s.learnedRoutes)
 	sink := s.routeSink
 	s.mu.Unlock()
@@ -914,6 +932,32 @@ func (s *Speaker) addLegacyPeers(ctx context.Context) error {
 }
 
 func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
+	localRestarting := s.cfg.PreservedForwarding.IPv4
+	if ipv6 {
+		localRestarting = s.cfg.PreservedForwarding.IPv6
+	}
+
+	return s.addPeerWithRestart(ctx, addr, ipv6, localRestarting)
+}
+
+func (s *Speaker) addPeerWithRestart(
+	ctx context.Context,
+	addr string,
+	ipv6 bool,
+	localRestarting bool,
+) error {
+	peer := s.buildPeer(addr, ipv6, localRestarting)
+
+	if err := s.server.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
+		s.log.ErrorContext(ctx, "add bgp peer api failed", "peer", addr, "error", err)
+
+		return fmt.Errorf("add peer: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Speaker) buildPeer(addr string, ipv6 bool, localRestarting bool) *apipb.Peer {
 	peer := &apipb.Peer{
 		Conf: &apipb.PeerConf{
 			NeighborAddress: addr,
@@ -929,11 +973,6 @@ func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
 	}
 
 	if s.cfg.GracefulRestart.Enabled {
-		localRestarting := s.cfg.PreservedForwarding.IPv4
-		if ipv6 {
-			localRestarting = s.cfg.PreservedForwarding.IPv6
-		}
-
 		peer.GracefulRestart = &apipb.GracefulRestart{
 			Enabled:             true,
 			RestartTime:         s.cfg.GracefulRestart.RestartTime,
@@ -963,13 +1002,7 @@ func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
 
 	peer.AfiSafis = append(peer.AfiSafis, afiSafi)
 
-	if err := s.server.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
-		s.log.ErrorContext(ctx, "add bgp peer api failed", "peer", addr, "error", err)
-
-		return fmt.Errorf("add peer: %w", err)
-	}
-
-	return nil
+	return peer
 }
 
 func (s *Speaker) addDynamicPeers(ctx context.Context) error {
@@ -1145,27 +1178,22 @@ func dynamicPeerGroupAfiSafi(afi apipb.Family_Afi, gracefulRestartEnabled bool) 
 	return afiSafi
 }
 
-func (s *Speaker) armSweepAfterStartupLocked() {
+func (s *Speaker) armSweepAfterStartupLocked(ctx context.Context) {
 	if s.fib == nil {
 		return
 	}
 
-	// Dynamic peers have no configured set, so one established peer cannot prove
-	// the others are absent. A slow passive peer's retained routes must survive
-	// until the full grace expires.
-	s.scheduleSweepArm(staleSweepStartupGraceDelay)
+	var delay time.Duration
+	if s.cfg.GracefulRestart.Enabled && s.cfg.GracefulRestart.RestartTime > 0 {
+		delay = time.Duration(s.cfg.GracefulRestart.RestartTime) * time.Second
+	}
+
+	s.scheduleSweepArm(ctx, delay)
 }
 
-func (s *Speaker) scheduleSweepArm(delay time.Duration) {
+func (s *Speaker) scheduleSweepArm(ctx context.Context, delay time.Duration) {
 	arm := func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !s.started || s.fib == nil || s.sweepArmed {
-			return
-		}
-
-		s.fib.ArmSweep()
-		s.sweepArmed = true
+		s.finishStartupSweep(ctx)
 	}
 	if s.afterFunc != nil {
 		s.startupGraceTimer = s.afterFunc(delay, arm)
@@ -1174,6 +1202,86 @@ func (s *Speaker) scheduleSweepArm(delay time.Duration) {
 	}
 
 	s.startupGraceTimer = time.AfterFunc(delay, arm)
+}
+
+func (s *Speaker) finishStartupSweep(ctx context.Context) {
+	s.mu.Lock()
+	if !s.started || s.fib == nil || s.sweepArmed {
+		s.mu.Unlock()
+
+		return
+	}
+
+	if s.startupGraceTimer != nil {
+		s.startupGraceTimer.Stop()
+		s.startupGraceTimer = nil
+	}
+
+	s.fib.ArmSweep()
+	s.sweepArmed = true
+	s.mu.Unlock()
+
+	if err := s.SweepStale(ctx); err != nil {
+		s.log.WarnContext(ctx, "bgp: startup stale FIB sweep failed", "err", err)
+	}
+}
+
+func (s *Speaker) handleEndOfRIB(ctx context.Context, path *apiutil.Path) {
+	if path == nil || !learnedRouteFamily(path.Family) || !path.PeerAddress.IsValid() {
+		return
+	}
+
+	s.mu.Lock()
+	if !s.started || s.fib == nil {
+		s.mu.Unlock()
+
+		return
+	}
+
+	if s.sweepArmed {
+		s.mu.Unlock()
+		s.reapplyBestPaths(ctx)
+
+		return
+	}
+
+	if s.eorReceived == nil {
+		s.eorReceived = make(map[eorKey]struct{})
+	}
+
+	s.eorReceived[eorKey{peer: path.PeerAddress.String(), family: path.Family}] = struct{}{}
+	ready := s.allStaticPeersSentEoRLocked()
+	s.mu.Unlock()
+
+	if ready {
+		s.finishStartupSweep(ctx)
+	}
+}
+
+func (s *Speaker) allStaticPeersSentEoRLocked() bool {
+	if len(s.cfg.DynamicNeighborPrefixes) > 0 {
+		return false
+	}
+
+	if len(s.cfg.Neighbors) == 0 && len(s.cfg.NeighborsV6) == 0 {
+		return false
+	}
+
+	for _, neighbor := range s.cfg.Neighbors {
+		key := eorKey{peer: neighbor.Address, family: bgppkt.RF_IPv4_UC}
+		if _, ok := s.eorReceived[key]; !ok {
+			return false
+		}
+	}
+
+	for _, neighbor := range s.cfg.NeighborsV6 {
+		key := eorKey{peer: neighbor.Address, family: bgppkt.RF_IPv6_UC}
+		if _, ok := s.eorReceived[key]; !ok {
+			return false
+		}
+	}
+
+	return true
 }
 
 func parsePrefix(s string) (netip.Prefix, error) {

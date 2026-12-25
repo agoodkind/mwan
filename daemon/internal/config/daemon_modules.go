@@ -21,13 +21,6 @@ type DaemonModulesSection struct {
 	Autoconfiguration *DaemonAutoconfigurationSection `toml:"autoconfiguration"`
 	Addresses         *DaemonAddressesSection         `toml:"addresses"`
 	Resolver          *DaemonResolverSection          `toml:"resolver"`
-	BGPSessions       *DaemonBGPSessionsSection       `toml:"bgp_sessions"`
-}
-
-// DaemonBGPSessionsSection configures the durable journal of external BGP
-// sessions that installed kernel routes.
-type DaemonBGPSessionsSection struct {
-	StateFile string `toml:"state_file"`
 }
 
 // DaemonResolverSection configures the durable per-link static DNS and domain

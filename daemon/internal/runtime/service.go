@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"reflect"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -344,14 +343,18 @@ func (s *BGPRunner) Start(ctx context.Context, app *App) error {
 	return nil
 }
 
-// ValidateReload checks reloaded BGP settings for restart-only changes.
+// ValidateReload checks reloaded BGP settings for restart-only changes
+// and invalid dynamic neighbor prefixes.
 //
-// It compares update.Applied.BGP against the active config captured at
-// startup and returns errBGPRestart when any field differs.
+// Global settings that GoBGP cannot change without restarting (Enabled,
+// ASN, RouterID, ListenPort, NextHopV6, LearnedRouteIface, and Announce)
+// return errBGPRestart. Runtime changes to static neighbors, dynamic
+// neighbors, timers, and graceful restart settings pass validation.
 //
 // Example:
 //
-//	Changing BGP.ASN on SIGHUP returns errBGPRestart and aborts reload.
+//	Changing BGP.ASN on SIGHUP returns errBGPRestart and aborts reload;
+//	adding a neighbor passes validation for ApplyReload.
 func (s *BGPRunner) ValidateReload(_ context.Context, app *App, update ReloadUpdate) error {
 	if update.Applied == nil {
 		return nil
@@ -366,22 +369,52 @@ func (s *BGPRunner) ValidateReload(_ context.Context, app *App, update ReloadUpd
 		current = app.cfg.BGP
 	}
 
-	if !reflect.DeepEqual(current, update.Applied.BGP) {
+	next := update.Applied.BGP
+	if !bgpReloadSupported(current, next) {
 		return errBGPRestart
+	}
+
+	if next.Enabled {
+		var logger *slog.Logger
+		if app != nil {
+			logger = app.logger
+		}
+
+		noPreserved := forwarding.State{IPv4: false, IPv6: false}
+		if _, err := api.BGPConfigFromConfig(update.Applied, noPreserved, logger); err != nil {
+			slog.Warn("daemon: invalid BGP reload configuration", "err", err)
+
+			return fmt.Errorf("validate BGP reload: %w", err)
+		}
 	}
 
 	return nil
 }
 
-// ApplyReload performs no runtime action for BGP.
-//
-// ValidateReload already rejected any change to BGP settings before
-// ApplyReload runs.
+// ApplyReload applies validated neighbor, timer, and graceful-restart
+// changes to the running GoBGP speaker without restarting mwan-daemon.
 //
 // Example:
 //
-//	After an unchanged BGP reload, ApplyReload returns immediately.
-func (*BGPRunner) ApplyReload(context.Context, *App, ReloadUpdate) {}
+//	After SIGHUP adds neighbor 10.0.0.3, ApplyReload calls Speaker.Reload
+//	to add the peer live and updates the active BGP config snapshot.
+func (s *BGPRunner) ApplyReload(ctx context.Context, app *App, update ReloadUpdate) {
+	if update.Applied == nil {
+		return
+	}
+
+	var logger *slog.Logger
+	if app != nil {
+		logger = app.logger
+	}
+
+	if !s.reloadSpeaker(ctx, logger, update.Applied) {
+		return
+	}
+
+	s.active = update.Applied.BGP
+	s.hasActive = true
+}
 
 // Stop shuts down the embedded GoBGP speaker.
 //
@@ -398,6 +431,57 @@ func (s *BGPRunner) Stop(_ context.Context, _ *App) {
 	}
 
 	s.speaker.Store(nil)
+}
+
+func (s *BGPRunner) reloadSpeaker(
+	ctx context.Context,
+	logger *slog.Logger,
+	applied *config.Config,
+) bool {
+	speaker := s.speaker.Load()
+	if speaker == nil || !applied.BGP.Enabled {
+		return true
+	}
+
+	noPreserved := forwarding.State{IPv4: false, IPv6: false}
+	nextCfg, err := api.BGPConfigFromConfig(applied, noPreserved, logger)
+	if err != nil {
+		if logger != nil {
+			logger.ErrorContext(ctx, "daemon: build reloaded BGP config failed", "err", err)
+		}
+
+		return false
+	}
+
+	if err := speaker.Reload(ctx, nextCfg); err != nil {
+		if logger != nil {
+			logger.ErrorContext(ctx, "daemon: reload BGP speaker failed", "err", err)
+		}
+
+		return false
+	}
+
+	s.stop = newBGPStopFunc(ctx, applied, speaker, logger)
+
+	return true
+}
+
+func bgpReloadSupported(current, next config.BGPSection) bool {
+	if current.Enabled != next.Enabled {
+		return false
+	}
+
+	if !current.Enabled {
+		return true
+	}
+
+	return current.ASN == next.ASN &&
+		current.RouterID == next.RouterID &&
+		current.ListenPort == next.ListenPort &&
+		current.NextHopV6 == next.NextHopV6 &&
+		current.LearnedRouteIface == next.LearnedRouteIface &&
+		slices.Equal(current.Announce.IPv4, next.Announce.IPv4) &&
+		slices.Equal(current.Announce.IPv6, next.Announce.IPv6)
 }
 
 // CardMetricsRunner manages the native OVS card metrics polling service.

@@ -454,8 +454,9 @@ func TestStaleSweepDoesNotArmBeforePeerEstablishes(t *testing.T) {
 		t.Fatalf("startup sweep timer count = %d, want %d", got, want)
 	}
 
-	if got, want := (*scheduled)[0].delay, staleSweepStartupGraceDelay; got != want {
-		t.Fatalf("startup grace sweep delay = %s, want %s", got, want)
+	wantDelay := time.Duration(cfg.GracefulRestart.RestartTime) * time.Second
+	if got := (*scheduled)[0].delay; got != wantDelay {
+		t.Fatalf("startup deferral sweep delay = %s, want %s", got, wantDelay)
 	}
 
 	if err := fib.SweepStale(context.Background()); err != nil {
@@ -513,12 +514,9 @@ func TestFirstEstablishedPeerDoesNotArmStaleSweepEarly(t *testing.T) {
 	}
 
 	(*scheduled)[0].callback()
-	if err := fib.SweepStale(context.Background()); err != nil {
-		t.Fatalf("sweep after startup grace: %v", err)
-	}
 
 	if got, want := len(writer.deletes), 1; got != want {
-		t.Fatalf("post-grace stale delete count = %d, want %d", got, want)
+		t.Fatalf("post-deferral stale delete count = %d, want %d", got, want)
 	}
 }
 
@@ -546,16 +544,74 @@ func TestStaleSweepArmsAfterStartupGraceWithoutPeerEstablishment(t *testing.T) {
 	}
 
 	if got, want := len(*scheduled), 1; got != want {
-		t.Fatalf("startup grace sweep timer count = %d, want %d", got, want)
+		t.Fatalf("startup deferral sweep timer count = %d, want %d", got, want)
 	}
 
 	(*scheduled)[0].callback()
-	if err := fib.SweepStale(context.Background()); err != nil {
-		t.Fatalf("sweep after startup grace: %v", err)
+
+	if got, want := len(writer.deletes), 1; got != want {
+		t.Fatalf("post-deferral stale delete count = %d, want %d", got, want)
+	}
+}
+
+func TestStaleSweepRunsOnceAfterAllStaticPeersSendEndOfRIB(t *testing.T) {
+	fake := newFakeBGPServer()
+	cfg := baseGRConfig(true)
+	stale := netif.CurrentRoute{
+		Dest:   "3d06:bad:b01:8::/64",
+		Via:    "3d06:bad:b01:fe::5",
+		Dev:    "vmbr250",
+		Metric: 0,
+	}
+	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
+	fib := bgp.NewFIBWithWriter(
+		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
+		testFIBLogger(),
+		writer,
+	)
+	speaker := newSpeakerWithFake(cfg, fake)
+	speaker.SetFIB(fib)
+	scheduled := captureSweepArms(speaker)
+
+	if err := speaker.Start(context.Background()); err != nil {
+		t.Fatalf("start speaker: %v", err)
+	}
+
+	if got, want := len(*scheduled), 1; got != want {
+		t.Fatalf("startup deferral timer count = %d, want %d", got, want)
+	}
+
+	// First peer EoR alone does not sweep while the IPv6 peer has not sent EoR.
+	fake.emitPathEor(&apiutil.Path{
+		Family:      bgppkt.RF_IPv4_UC,
+		PeerAddress: netip.MustParseAddr("10.0.0.2"),
+	})
+	if got := len(writer.deletes); got != 0 {
+		t.Fatalf("stale delete count after partial EoR = %d, want 0", got)
+	}
+
+	if (*scheduled)[0].timer.stopped {
+		t.Fatal("partial EoR stopped deferral timer early")
+	}
+
+	// Second peer EoR completes all configured static peers, stops the
+	// deferral timer, and sweeps stale routes once immediately.
+	fake.emitPathEor(&apiutil.Path{
+		Family:      bgppkt.RF_IPv6_UC,
+		PeerAddress: netip.MustParseAddr("fd00::2"),
+	})
+	if !(*scheduled)[0].timer.stopped {
+		t.Fatal("complete EoR did not stop deferral timer")
 	}
 
 	if got, want := len(writer.deletes), 1; got != want {
-		t.Fatalf("post-grace stale delete count = %d, want %d", got, want)
+		t.Fatalf("stale delete count after all-peer EoR = %d, want %d", got, want)
+	}
+
+	// Firing the already-stopped deferral callback later does not sweep again.
+	(*scheduled)[0].callback()
+	if got, want := len(writer.deletes), 1; got != want {
+		t.Fatalf("stale delete count after duplicate deferral callback = %d, want %d", got, want)
 	}
 }
 

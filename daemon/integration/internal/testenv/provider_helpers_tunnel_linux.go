@@ -104,12 +104,11 @@ func PrepareRuntimeDirectories(t *testing.T) (root, networkDir, configPath strin
 	config := fmt.Sprintf(
 		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"1h\"\n"+
 			"[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n"+
-			"[daemon.modules.autoconfiguration]\nstate_file = %q\n[daemon.modules.bgp_sessions]\nstate_file = %q\n"+
+			"[daemon.modules.autoconfiguration]\nstate_file = %q\n"+
 			"[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = true\n[bgp]\nrouter_id = \"192.0.2.1\"\n",
 		filepath.Join(root, "owned-links.json"),
 		filepath.Join(root, "owned-addresses.json"),
 		filepath.Join(root, "kernel-policy.json"),
-		filepath.Join(root, BgpRuntimeStateFile),
 	)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)

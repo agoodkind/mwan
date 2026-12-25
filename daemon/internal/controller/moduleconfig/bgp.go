@@ -78,18 +78,13 @@ func configuredIPv6Routes(connections []interfaceintent.Connection) []ebgp.Confi
 
 func buildBGPSessionsConfig(
 	shared WANInputs,
-	section *config.DaemonBGPSessionsSection,
 	connections []interfaceintent.Connection,
 	ovsDataplane bool,
 ) ebgp.Config {
 	cfg := ebgp.Config{
 		OVSDataplane:     ovsDataplane,
 		Sessions:         nil,
-		StateFile:        "",
 		ConfiguredRoutes: configuredIPv6Routes(connections),
-	}
-	if section != nil {
-		cfg.StateFile = section.StateFile
 	}
 
 	tables := make(map[string]int, len(shared.WANs))

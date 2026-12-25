@@ -109,7 +109,46 @@ func TestBGPServiceValidateReloadRejectsChanges(t *testing.T) {
 	changed.BGP.ASN = 65002
 	err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &changed})
 	if !errors.Is(err, errBGPRestart) {
-		t.Fatalf("changed BGP ValidateReload err = %v, want %v", err, errBGPRestart)
+		t.Fatalf("changed BGP ASN ValidateReload err = %v, want %v", err, errBGPRestart)
+	}
+
+	changedRouterID := *initial
+	changedRouterID.BGP.RouterID = "192.0.2.2"
+	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &changedRouterID}); !errors.Is(
+		err,
+		errBGPRestart,
+	) {
+		t.Fatalf("changed BGP RouterID ValidateReload err = %v, want %v", err, errBGPRestart)
+	}
+
+	changedPeers := *initial
+	changedPeers.BGP.Neighbors = []config.BGPNeighbor{{Address: "10.0.0.2"}}
+	changedPeers.BGP.DynamicNeighbors = []string{"10.10.0.0/24"}
+	changedPeers.BGP.GracefulRestart = config.BGPGracefulRestart{
+		Enabled:             true,
+		RestartTime:         45,
+		NotificationEnabled: true,
+	}
+	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &changedPeers}); err != nil {
+		t.Fatalf("runtime peer/GR BGP reload rejected: %v", err)
+	}
+
+	invalidDynamic := *initial
+	invalidDynamic.BGP.DynamicNeighbors = []string{"not-a-prefix"}
+	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &invalidDynamic}); err == nil {
+		t.Fatal("invalid dynamic neighbor prefix accepted by ValidateReload")
+	}
+
+	svc.ApplyReload(ctx, app, ReloadUpdate{Applied: &changedPeers})
+	if len(svc.active.Neighbors) != 1 || svc.active.Neighbors[0].Address != "10.0.0.2" {
+		t.Fatalf("ApplyReload did not update active neighbors: %+v", svc.active.Neighbors)
+	}
+
+	if svc.active.GracefulRestart.RestartTime != 45 {
+		t.Fatalf(
+			"ApplyReload did not update active graceful restart time: got %d, want 45",
+			svc.active.GracefulRestart.RestartTime,
+		)
 	}
 }
 

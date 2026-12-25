@@ -91,7 +91,6 @@ func addWANRoleConfigs(
 	if want["bgp_sessions"] {
 		moduleConfigs["bgp_sessions"] = buildBGPSessionsConfig(
 			shared,
-			daemonCfg.Modules.BGPSessions,
 			daemonCfg.Connections,
 			daemonCfg.OVSDataplane,
 		)

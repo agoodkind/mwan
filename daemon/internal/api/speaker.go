@@ -11,13 +11,32 @@ import (
 	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
-func newBGPSpeaker(
+// BGPConfigFromConfig converts the daemon's BGP section into an ibgp speaker
+// Config and validates dynamic neighbor prefixes.
+//
+// Callstack: start / reload > daemon > [bgp config]
+//
+// Called by:
+//
+//	newBGPSpeaker (speaker.go)
+//	BGPRunner.ValidateReload / ApplyReload (service.go)
+//
+// What it does:
+//  1. Maps ASN, router ID, timers, static peers,
+//     announcements, and graceful restart settings.
+//  2. Parses and masks dynamic neighbor prefixes.
+//
+// Example:
+//
+//	Dynamic neighbor "10.0.0.0/24" becomes masked
+//	netip.Prefix 10.0.0.0/24 in bgp.Config.
+func BGPConfigFromConfig(
 	cfg *config.Config,
 	preserved forwarding.State,
 	log *slog.Logger,
-) (*ibgp.Speaker, error) {
+) (bgp.Config, error) {
 	bgpCfg := bgp.Config{
-		Enabled:                 true,
+		Enabled:                 cfg.BGP.Enabled,
 		RequireReady:            true,
 		ASN:                     cfg.BGP.ASN,
 		RouterID:                cfg.BGP.RouterID,
@@ -54,18 +73,33 @@ func newBGPSpeaker(
 	for _, prefixText := range cfg.BGP.DynamicNeighbors {
 		prefix, err := netip.ParsePrefix(prefixText)
 		if err != nil {
-			log.Error(
-				"parse BGP dynamic neighbor failed",
-				"dynamic_neighbor",
-				prefixText,
-				"error",
-				err,
-			)
+			if log != nil {
+				log.Error(
+					"parse BGP dynamic neighbor failed",
+					"dynamic_neighbor",
+					prefixText,
+					"error",
+					err,
+				)
+			}
 
-			return nil, fmt.Errorf("parse BGP dynamic neighbor %q: %w", prefixText, err)
+			return bgp.Config{}, fmt.Errorf("parse BGP dynamic neighbor %q: %w", prefixText, err)
 		}
 
 		bgpCfg.DynamicNeighborPrefixes = append(bgpCfg.DynamicNeighborPrefixes, prefix.Masked())
+	}
+
+	return bgpCfg, nil
+}
+
+func newBGPSpeaker(
+	cfg *config.Config,
+	preserved forwarding.State,
+	log *slog.Logger,
+) (*ibgp.Speaker, error) {
+	bgpCfg, err := BGPConfigFromConfig(cfg, preserved, log)
+	if err != nil {
+		return nil, err
 	}
 
 	return ibgp.New(bgpCfg, log), nil

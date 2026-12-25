@@ -2,11 +2,8 @@ package api
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"sort"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -16,19 +13,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
-
-const staleSweepReconcileInterval = time.Minute
-
-var errStaleSweepPanic = errors.New("BGP stale sweep panic")
-
-type staleSweeper interface {
-	SweepStale(ctx context.Context) error
-}
-
-type staleSweepReconciler struct {
-	sweeper staleSweeper
-	log     *slog.Logger
-}
 
 // configureBGPFIB attaches a kernel FIB built from the already-validated cfg
 // before starting learned-route installation.
@@ -70,7 +54,6 @@ func configureBGPFIB(
 			}
 		},
 	)
-	startStaleSweepReconciler(ctx, speaker, log)
 }
 
 func affectsBGPNextHops(event netif.Event) bool {
@@ -94,60 +77,6 @@ func affectsBGPNextHops(event netif.Event) bool {
 		return false
 	default:
 		return false
-	}
-}
-
-func startStaleSweepReconciler(
-	ctx context.Context,
-	sweeper staleSweeper,
-	log *slog.Logger,
-) {
-	reconciler := staleSweepReconciler{sweeper: sweeper, log: log}
-	go func() {
-		// Last resort only: each tick recovers its own sweep panic in
-		// sweep(), so this catches nothing short of a loop-level failure.
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				log.ErrorContext(
-					ctx,
-					"BGP stale sweep reconciler crashed",
-					"error",
-					fmt.Errorf("%w: %v", errStaleSweepPanic, recovered),
-				)
-			}
-		}()
-		reconciler.run(ctx)
-	}()
-}
-
-func (r staleSweepReconciler) run(ctx context.Context) {
-	ticker := time.NewTicker(staleSweepReconcileInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			r.sweep(ctx)
-		}
-	}
-}
-
-func (r staleSweepReconciler) sweep(ctx context.Context) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			r.log.ErrorContext(
-				ctx,
-				"BGP stale sweep reconcile panic",
-				"error",
-				fmt.Errorf("%w: %v", errStaleSweepPanic, recovered),
-			)
-		}
-	}()
-
-	if err := r.sweeper.SweepStale(ctx); err != nil {
-		r.log.ErrorContext(ctx, "reconcile BGP stale routes", "error", err)
 	}
 }
 

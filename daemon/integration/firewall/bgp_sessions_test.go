@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"syscall"
@@ -492,13 +490,6 @@ func runBGPBackupDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 	}
 	run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway, primary, backup)
 	testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir, primary, backup)
-	if err := os.WriteFile(
-		filepath.Join(run.Root, testenv.BgpRuntimeStateFile),
-		[]byte("{corrupt"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
 	daemon := run.Start(t, "bgp-backup")
 	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	primaryRouter := run.StartRouter(t, primary)

@@ -26,6 +26,10 @@ func (m *Module) listener(cfg Session) func(bgp.SessionState) {
 
 	return func(state bgp.SessionState) {
 		m.publish(cfg.Key())
+		if len(previous.Retained) > 0 && len(state.Retained) == 0 {
+			m.sweepPending.Store(true)
+		}
+
 		changed := state.Established != previous.Established ||
 			!slices.Equal(state.Accepted, previous.Accepted) ||
 			!slices.Equal(state.Retained, previous.Retained)
@@ -109,17 +113,11 @@ func (m *Module) OnFamilyReadiness(ctx context.Context, log *slog.Logger) {
 			)
 		}
 
-		// The previous process calls StopRetaining before it exits.
-		// The kernel keeps its routes. A nonzero connectBy marks a
-		// session starting without its peer because those routes remain.
-		// For that session, connectLocked in restart.go adds the peer only after
-		// SetAdvertisement succeeds and the IPv6 path has a ready or unavailable
-		// verdict.
-		// connectLocked logs a failed connection. The next Reconcile pass calls
-		// connectLocked again and returns its error. The FamilyReadinessObserver
-		// interface does not return an error. OnFamilyReadiness only logs the
-		// failure.
-		if advertiseErr == nil && !entry.connectBy.IsZero() &&
+		// A pendingConnect marks a session starting without its peer while
+		// retaining kernel routes during startup deferral. connectLocked adds
+		// the peer once SetAdvertisement succeeds and the IPv6 path has a
+		// ready or unavailable verdict.
+		if advertiseErr == nil && entry.pendingConnect &&
 			(m.cfg.OVSDataplane || ipv6PathEvaluated(snapshot, entry.cfg.Key())) {
 			if err := m.connectLocked(ctx, log, entry, "BGP export rules are ready"); err != nil {
 				log.DebugContext(

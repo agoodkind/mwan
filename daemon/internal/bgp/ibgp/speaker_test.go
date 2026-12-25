@@ -24,15 +24,19 @@ import (
 // install one via Speaker.newServer to assert that the GR-related
 // fields propagate into the GoBGP API requests built by the speaker.
 type fakeBGPServer struct {
-	mu                     sync.Mutex
-	startReq               *apipb.StartBgpRequest
-	stopReq                *apipb.StopBgpRequest
-	addPeerReqs            []*apipb.AddPeerRequest
-	addPeerGroupReqs       []*apipb.AddPeerGroupRequest
-	updatePeerGroupReqs    []*apipb.UpdatePeerGroupRequest
-	addDynamicNeighborReqs []*apipb.AddDynamicNeighborRequest
-	watchRegistered        bool
-	watchCallbacks         server.WatchEventMessageCallbacks
+	mu                        sync.Mutex
+	startReq                  *apipb.StartBgpRequest
+	stopReq                   *apipb.StopBgpRequest
+	addPeerReqs               []*apipb.AddPeerRequest
+	deletePeerReqs            []*apipb.DeletePeerRequest
+	updatePeerReqs            []*apipb.UpdatePeerRequest
+	addPeerGroupReqs          []*apipb.AddPeerGroupRequest
+	updatePeerGroupReqs       []*apipb.UpdatePeerGroupRequest
+	deletePeerGroupReqs       []*apipb.DeletePeerGroupRequest
+	addDynamicNeighborReqs    []*apipb.AddDynamicNeighborRequest
+	deleteDynamicNeighborReqs []*apipb.DeleteDynamicNeighborRequest
+	watchRegistered           bool
+	watchCallbacks            server.WatchEventMessageCallbacks
 
 	// listPaths is what ListPath serves as the table's current best paths;
 	// listPathErr fails the listing instead.
@@ -86,6 +90,25 @@ func (f *fakeBGPServer) AddPeer(_ context.Context, r *apipb.AddPeerRequest) erro
 	return nil
 }
 
+func (f *fakeBGPServer) DeletePeer(_ context.Context, r *apipb.DeletePeerRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletePeerReqs = append(f.deletePeerReqs, r)
+
+	return nil
+}
+
+func (f *fakeBGPServer) UpdatePeer(
+	_ context.Context,
+	r *apipb.UpdatePeerRequest,
+) (*apipb.UpdatePeerResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updatePeerReqs = append(f.updatePeerReqs, r)
+
+	return &apipb.UpdatePeerResponse{}, nil
+}
+
 func (f *fakeBGPServer) AddPeerGroup(_ context.Context, r *apipb.AddPeerGroupRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -105,6 +128,17 @@ func (f *fakeBGPServer) UpdatePeerGroup(
 	return &apipb.UpdatePeerGroupResponse{}, nil
 }
 
+func (f *fakeBGPServer) DeletePeerGroup(
+	_ context.Context,
+	r *apipb.DeletePeerGroupRequest,
+) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletePeerGroupReqs = append(f.deletePeerGroupReqs, r)
+
+	return nil
+}
+
 func (f *fakeBGPServer) AddDynamicNeighbor(
 	_ context.Context,
 	r *apipb.AddDynamicNeighborRequest,
@@ -112,6 +146,17 @@ func (f *fakeBGPServer) AddDynamicNeighbor(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.addDynamicNeighborReqs = append(f.addDynamicNeighborReqs, r)
+
+	return nil
+}
+
+func (f *fakeBGPServer) DeleteDynamicNeighbor(
+	_ context.Context,
+	r *apipb.DeleteDynamicNeighborRequest,
+) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteDynamicNeighborReqs = append(f.deleteDynamicNeighborReqs, r)
 
 	return nil
 }
@@ -218,6 +263,15 @@ func (f *fakeBGPServer) emitPeerUpdate(event *apiutil.WatchEventMessage_PeerEven
 	f.mu.Unlock()
 	if callback != nil {
 		callback(event, time.Time{})
+	}
+}
+
+func (f *fakeBGPServer) emitPathEor(path *apiutil.Path) {
+	f.mu.Lock()
+	callback := f.watchCallbacks.OnPathEor
+	f.mu.Unlock()
+	if callback != nil {
+		callback(path, time.Time{})
 	}
 }
 
@@ -772,6 +826,21 @@ func (r *recordingBGPServer) AddPeer(_ context.Context, req *apipb.AddPeerReques
 	return nil
 }
 
+func (r *recordingBGPServer) DeletePeer(_ context.Context, _ *apipb.DeletePeerRequest) error {
+	r.record("DeletePeer")
+
+	return nil
+}
+
+func (r *recordingBGPServer) UpdatePeer(
+	_ context.Context,
+	_ *apipb.UpdatePeerRequest,
+) (*apipb.UpdatePeerResponse, error) {
+	r.record("UpdatePeer")
+
+	return &apipb.UpdatePeerResponse{}, nil
+}
+
 func (r *recordingBGPServer) AddPeerGroup(_ context.Context, _ *apipb.AddPeerGroupRequest) error {
 	r.record("AddPeerGroup")
 
@@ -787,11 +856,29 @@ func (r *recordingBGPServer) UpdatePeerGroup(
 	return &apipb.UpdatePeerGroupResponse{}, nil
 }
 
+func (r *recordingBGPServer) DeletePeerGroup(
+	_ context.Context,
+	_ *apipb.DeletePeerGroupRequest,
+) error {
+	r.record("DeletePeerGroup")
+
+	return nil
+}
+
 func (r *recordingBGPServer) AddDynamicNeighbor(
 	_ context.Context,
 	_ *apipb.AddDynamicNeighborRequest,
 ) error {
 	r.record("AddDynamicNeighbor")
+
+	return nil
+}
+
+func (r *recordingBGPServer) DeleteDynamicNeighbor(
+	_ context.Context,
+	_ *apipb.DeleteDynamicNeighborRequest,
+) error {
+	r.record("DeleteDynamicNeighbor")
 
 	return nil
 }
@@ -960,5 +1047,129 @@ func TestRequireReadyActivatesPeerWithEmptyRIBWhenNotReady(t *testing.T) {
 	}
 	if got := rec.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("events after not ready = %v, want %v", got, want)
+	}
+}
+
+func TestSpeakerReloadAddsUpdatesAndDeletesPeersWithoutRestart(t *testing.T) {
+	fake := newFakeBGPServer()
+	cfg := baseGRConfig(true)
+	cfg.Neighbors = []bgp.NeighborConfig{
+		{Address: "10.0.0.2"},
+		{Address: "10.0.0.3"},
+	}
+	cfg.NeighborsV6 = []bgp.NeighborConfig{
+		{Address: "fd00::2"},
+	}
+	cfg.DynamicNeighborPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("10.10.0.0/24"),
+	}
+
+	speaker := newSpeakerWithFake(cfg, fake)
+	ctx := context.Background()
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Clear startup AddPeer / AddDynamicNeighbor calls so assertions cover Reload only.
+	fake.mu.Lock()
+	fake.addPeerReqs = nil
+	fake.addDynamicNeighborReqs = nil
+	fake.mu.Unlock()
+
+	// Reload: delete 10.0.0.3, add 10.0.0.4, keep 10.0.0.2 and fd00::2 with updated
+	// timers + GR restart time, and swap dynamic neighbor prefix.
+	next := cfg
+	next.KeepaliveSeconds = 5
+	next.HoldSeconds = 15
+	next.GracefulRestart.RestartTime = 60
+	next.Neighbors = []bgp.NeighborConfig{
+		{Address: "10.0.0.2"},
+		{Address: "10.0.0.4"},
+	}
+	next.DynamicNeighborPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("10.20.0.0/24"),
+	}
+
+	if err := speaker.Reload(ctx, next); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	if fake.stopReq != nil {
+		t.Fatalf("Reload stopped GoBGP: %+v", fake.stopReq)
+	}
+
+	if len(fake.deletePeerReqs) != 1 || fake.deletePeerReqs[0].GetAddress() != "10.0.0.3" {
+		t.Fatalf("DeletePeer requests = %+v, want [10.0.0.3]", fake.deletePeerReqs)
+	}
+
+	if len(fake.addPeerReqs) != 1 ||
+		fake.addPeerReqs[0].GetPeer().GetConf().GetNeighborAddress() != "10.0.0.4" {
+		t.Fatalf("AddPeer requests = %+v, want [10.0.0.4]", fake.addPeerReqs)
+	}
+
+	if fake.addPeerReqs[0].GetPeer().GetGracefulRestart().GetLocalRestarting() {
+		t.Fatal("runtime-added peer set LocalRestarting=true")
+	}
+
+	if len(fake.updatePeerReqs) != 2 {
+		t.Fatalf(
+			"UpdatePeer requests = %d, want 2 (10.0.0.2 and fd00::2)",
+			len(fake.updatePeerReqs),
+		)
+	}
+
+	for _, req := range fake.updatePeerReqs {
+		if got := req.GetPeer().GetTimers().GetConfig().GetHoldTime(); got != 15 {
+			t.Fatalf("updated peer hold time = %d, want 15", got)
+		}
+
+		if got := req.GetPeer().GetGracefulRestart().GetRestartTime(); got != 60 {
+			t.Fatalf("updated peer GR restart time = %d, want 60", got)
+		}
+	}
+
+	if len(fake.updatePeerGroupReqs) != 1 {
+		t.Fatalf("UpdatePeerGroup requests = %d, want 1", len(fake.updatePeerGroupReqs))
+	}
+
+	if len(fake.deleteDynamicNeighborReqs) != 1 ||
+		fake.deleteDynamicNeighborReqs[0].GetPrefix() != "10.10.0.0/24" {
+		t.Fatalf(
+			"DeleteDynamicNeighbor requests = %+v, want [10.10.0.0/24]",
+			fake.deleteDynamicNeighborReqs,
+		)
+	}
+
+	if len(fake.addDynamicNeighborReqs) != 1 ||
+		fake.addDynamicNeighborReqs[0].GetDynamicNeighbor().GetPrefix() != "10.20.0.0/24" {
+		t.Fatalf(
+			"AddDynamicNeighbor requests = %+v, want [10.20.0.0/24]",
+			fake.addDynamicNeighborReqs,
+		)
+	}
+}
+
+func TestSpeakerReloadRejectsGlobalRestartOnlyChanges(t *testing.T) {
+	fake := newFakeBGPServer()
+	cfg := baseGRConfig(true)
+	speaker := newSpeakerWithFake(cfg, fake)
+	ctx := context.Background()
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	changedASN := cfg
+	changedASN.ASN = 65099
+	if err := speaker.Reload(ctx, changedASN); !errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("Reload with changed ASN = %v, want %v", err, ErrRestartRequired)
+	}
+
+	changedRouterID := cfg
+	changedRouterID.RouterID = "10.0.0.99"
+	if err := speaker.Reload(ctx, changedRouterID); !errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("Reload with changed RouterID = %v, want %v", err, ErrRestartRequired)
 	}
 }
