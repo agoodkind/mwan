@@ -2,7 +2,8 @@
 
 The `mwan-daemon.service` unit runs the gateway controller, the standalone
 `health` runtime service, and the embedded BGP speaker in one process. Its
-firewall module installs input, forwarding, IPv4 translation, and marking
+firewall module owns `table inet mwan_filter`, `table ip mwan_nat`, and
+`table inet mwan_mangle` for input, forwarding, IPv4 translation, and marking
 rules. The `npt` module owns `table ip6 mwan_npt` and the IPv6 prefix
 translator. The `wan.routes` module owns `ip rule` and the per-WAN routing
 tables. The top-level `health` service produces WAN health verdicts. The

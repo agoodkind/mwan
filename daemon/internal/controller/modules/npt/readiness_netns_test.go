@@ -537,7 +537,7 @@ func TestIPv4TranslationReadinessKernel(t *testing.T) {
 					priority = "srcnat"
 				}
 				rules := fmt.Sprintf(
-					"table ip nat { chain prerouting { type nat hook prerouting priority dstnat; policy accept; %s; }; chain postrouting { type nat hook postrouting priority %s; policy accept; %s; }; }",
+					"table ip mwan_nat { chain prerouting { type nat hook prerouting priority dstnat; policy accept; %s; }; chain postrouting { type nat hook postrouting priority %s; policy accept; %s; }; }",
 					test.pre,
 					priority,
 					test.post,
@@ -568,7 +568,7 @@ func TestIPv4TranslationReadinessKernel(t *testing.T) {
 						test.reason,
 					)
 				}
-				loadIPv4Rules(t, "delete table ip nat")
+				loadIPv4Rules(t, "delete table ip mwan_nat")
 				if actual := IPv4TranslationReadiness(
 					context.Background(),
 					wan,

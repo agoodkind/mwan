@@ -326,9 +326,9 @@ func TestProviderDefaultsRejectTableIDOutsideUint32(t *testing.T) {
 
 const (
 	planWebpassExternalPrefix = "2001:db8:beef:200::/60"
-	planInputChain            = "inet|filter|input"
-	planNATPrerouting         = "ip|nat|prerouting"
-	planManglePrerouting      = "inet|mangle|prerouting"
+	planInputChain            = "inet|mwan_filter|input"
+	planNATPrerouting         = "ip|mwan_nat|prerouting"
+	planManglePrerouting      = "inet|mwan_mangle|prerouting"
 	planInstanceDir           = "../yang/instances"
 )
 
@@ -770,42 +770,42 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	plan := projectedFirewall(t, decodePlanDocument(t))
 
 	wantInput := []string{
-		"inet|filter|input|established|all",
-		"inet|filter|input|loopback|all",
-		"inet|filter|input|icmp|ipv4",
-		"inet|filter|input|icmp|ipv6",
-		"inet|filter|input|management-service|tcp,22,ipv4",
-		"inet|filter|input|management-service|tcp,22,ipv6",
-		"inet|filter|input|management-service|tcp,50052,192.0.2.0/24",
-		"inet|filter|input|local-permit|enwebpass0,ipv4,udp,67,68",
-		"inet|filter|input|local-permit|enwebpass0,ipv6,udp,547,546",
-		"inet|filter|input|local-permit|enwan0,ipv4,udp,67,68",
-		"inet|filter|input|local-permit|enwan0,ipv6,udp,547,546",
-		"inet|filter|input|local-permit|enmbrains0,ipv4,udp,67,68",
-		"inet|filter|input|local-permit|enmbrains0,ipv6,udp,547,546",
-		"inet|filter|input|local-permit|enmwanbr0,ipv4,tcp,0,179",
-		"inet|filter|input|local-permit|enmwanbr0,ipv4,udp,0,3784",
-		"inet|filter|input|local-permit|enmwanbr0,ipv4,udp,0,3785",
-		"inet|filter|input|local-permit|enmwanbr0,ipv6,tcp,0,179",
-		"inet|filter|input|local-permit|enmwanbr0,ipv6,udp,0,3784",
-		"inet|filter|input|local-permit|enmwanbr0,ipv6,udp,0,3785",
-		"inet|filter|input|drop-log|all",
+		"inet|mwan_filter|input|established|all",
+		"inet|mwan_filter|input|loopback|all",
+		"inet|mwan_filter|input|icmp|ipv4",
+		"inet|mwan_filter|input|icmp|ipv6",
+		"inet|mwan_filter|input|management-service|tcp,22,ipv4",
+		"inet|mwan_filter|input|management-service|tcp,22,ipv6",
+		"inet|mwan_filter|input|management-service|tcp,50052,192.0.2.0/24",
+		"inet|mwan_filter|input|local-permit|enwebpass0,ipv4,udp,67,68",
+		"inet|mwan_filter|input|local-permit|enwebpass0,ipv6,udp,547,546",
+		"inet|mwan_filter|input|local-permit|enwan0,ipv4,udp,67,68",
+		"inet|mwan_filter|input|local-permit|enwan0,ipv6,udp,547,546",
+		"inet|mwan_filter|input|local-permit|enmbrains0,ipv4,udp,67,68",
+		"inet|mwan_filter|input|local-permit|enmbrains0,ipv6,udp,547,546",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv4,tcp,0,179",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv4,udp,0,3784",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv4,udp,0,3785",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv6,tcp,0,179",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv6,udp,0,3784",
+		"inet|mwan_filter|input|local-permit|enmwanbr0,ipv6,udp,0,3785",
+		"inet|mwan_filter|input|drop-log|all",
 	}
 	if got := firewallRuleOrder(t, plan, planInputChain); !slices.Equal(got, wantInput) {
 		t.Fatalf("input rule_order = %q, want %q", got, wantInput)
 	}
 
 	wantMangle := []string{
-		"inet|mangle|prerouting|internal-class-unmark|enmwanbr0",
-		"inet|mangle|prerouting|provider-mark|enwebpass0",
-		"inet|mangle|prerouting|provider-mark|enwan0",
-		"inet|mangle|prerouting|provider-mark|enmbrains0",
-		"inet|mangle|prerouting|policy-mark|isp1,ipv4",
-		"inet|mangle|prerouting|policy-mark|isp1_v6,ipv6",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
-		"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6",
-		"inet|mangle|prerouting|restore-mark|new",
-		"inet|mangle|prerouting|restore-mark|established",
+		"inet|mwan_mangle|prerouting|internal-class-unmark|enmwanbr0",
+		"inet|mwan_mangle|prerouting|provider-mark|enwebpass0",
+		"inet|mwan_mangle|prerouting|provider-mark|enwan0",
+		"inet|mwan_mangle|prerouting|provider-mark|enmbrains0",
+		"inet|mwan_mangle|prerouting|policy-mark|isp1,ipv4",
+		"inet|mwan_mangle|prerouting|policy-mark|isp1_v6,ipv6",
+		"inet|mwan_mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
+		"inet|mwan_mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6",
+		"inet|mwan_mangle|prerouting|restore-mark|new",
+		"inet|mwan_mangle|prerouting|restore-mark|established",
 	}
 	if got := firewallRuleOrder(t, plan, planManglePrerouting); !slices.Equal(got, wantMangle) {
 		t.Fatalf("mangle prerouting rule_order = %q, want %q", got, wantMangle)
@@ -815,7 +815,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	isp1Mark := uint32(1)
 
 	wantRules := map[string]firewall.Rule{
-		"inet|mangle|prerouting|provider-mark|enwan0": {
+		"inet|mwan_mangle|prerouting|provider-mark|enwan0": {
 			Purpose:         "provider-mark",
 			Scope:           "enwan0",
 			Action:          "mark",
@@ -826,7 +826,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 			Destination:     netip.Prefix{},
 			Mark:            &isp1Mark,
 		},
-		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2": {
+		"ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2": {
 			Purpose:         "static-mapping-dnat",
 			Scope:           "enwebpass0,203.0.113.2",
 			Action:          "dnat",
@@ -837,7 +837,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 			Destination:     netip.MustParsePrefix("203.0.113.2/32"),
 			Mark:            nil,
 		},
-		"ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29": {
+		"ip|mwan_nat|postrouting|masquerade|enwebpass0,192.0.2.0/29": {
 			Purpose:         "masquerade",
 			Scope:           "enwebpass0,192.0.2.0/29",
 			Action:          "masquerade",
@@ -848,7 +848,7 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 			Destination:     netip.Prefix{},
 			Mark:            nil,
 		},
-		"inet|filter|input|management-service|tcp,50052,192.0.2.0/24": {
+		"inet|mwan_filter|input|management-service|tcp,50052,192.0.2.0/24": {
 			Purpose:         "management-service",
 			Scope:           "tcp,50052,192.0.2.0/24",
 			Action:          "accept",
@@ -867,8 +867,8 @@ func TestFirewallPlanKeysAndRuleOrder(t *testing.T) {
 	}
 
 	wantSets := map[string][]netip.Prefix{
-		"inet|mangle|mwan_policy_isp1_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
-		"inet|mangle|mwan_policy_isp1_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
+		"inet|mwan_mangle|mwan_policy_isp1_v4":    {netip.MustParsePrefix("198.51.100.0/24")},
+		"inet|mwan_mangle|mwan_policy_isp1_v6_v6": {netip.MustParsePrefix("2001:db8:100::/48")},
 	}
 
 	gotSets := make(map[string][]netip.Prefix, len(plan.Sets))
@@ -899,7 +899,7 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule keys changed:\ngot  %q\nwant %q", sortedKeys(changed), sortedKeys(base))
 	}
 
-	key := "inet|mangle|prerouting|provider-mark|enwan0"
+	key := "inet|mwan_mangle|prerouting|provider-mark|enwan0"
 	if mark := changed[key].Mark; mark == nil || *mark != 9 || *base[key].Mark != 1 {
 		t.Fatalf("rule %s mark = %v, want 9 after 1", key, mark)
 	}
@@ -908,14 +908,14 @@ func TestFirewallPlanUpdatesMutableFieldsUnderTheSameKeys(t *testing.T) {
 		t.Fatalf("rule %s expression = %q, want %q", key, got, want)
 	}
 
-	untouched := "inet|mangle|prerouting|provider-mark|enwebpass0"
+	untouched := "inet|mwan_mangle|prerouting|provider-mark|enwebpass0"
 	if !reflect.DeepEqual(changed[untouched], base[untouched]) {
 		t.Fatalf("rule %s changed: %+v", untouched, changed[untouched])
 	}
 
 	setKey := networkjson.FirewallSetKey{
 		Family: "inet",
-		Table:  "mangle",
+		Table:  "mwan_mangle",
 		Set:    "mwan_policy_isp1_v4",
 	}
 	wantElements := []netip.Prefix{
@@ -948,14 +948,14 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 	want := make([]string, 0, len(base))
 	for _, key := range base {
 		switch key {
-		case "inet|mangle|prerouting|policy-mark|isp1,ipv4":
-			want = append(want, "inet|mangle|prerouting|policy-mark|isp1_routes,ipv4")
-		case "inet|filter|input|management-service|tcp,22,ipv4":
-			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv4")
-		case "inet|filter|input|management-service|tcp,22,ipv6":
-			want = append(want, "inet|filter|input|management-service|tcp,2222,ipv6")
-		case "inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
-			"inet|mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6":
+		case "inet|mwan_mangle|prerouting|policy-mark|isp1,ipv4":
+			want = append(want, "inet|mwan_mangle|prerouting|policy-mark|isp1_routes,ipv4")
+		case "inet|mwan_filter|input|management-service|tcp,22,ipv4":
+			want = append(want, "inet|mwan_filter|input|management-service|tcp,2222,ipv4")
+		case "inet|mwan_filter|input|management-service|tcp,22,ipv6":
+			want = append(want, "inet|mwan_filter|input|management-service|tcp,2222,ipv6")
+		case "inet|mwan_mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv4",
+			"inet|mwan_mangle|prerouting|forced-dscp-mark|enmwanbr0,enwan0,ipv6":
 		default:
 			want = append(want, key)
 		}
@@ -969,12 +969,12 @@ func TestFirewallPlanRekeysOnSourceIdentity(t *testing.T) {
 
 	renamed := networkjson.FirewallSetKey{
 		Family: "inet",
-		Table:  "mangle",
+		Table:  "mwan_mangle",
 		Set:    "mwan_policy_isp1_routes_v4",
 	}
 	removed := networkjson.FirewallSetKey{
 		Family: "inet",
-		Table:  "mangle",
+		Table:  "mwan_mangle",
 		Set:    "mwan_policy_isp1_v4",
 	}
 	if _, found := plan.Sets[renamed]; !found {
@@ -1023,8 +1023,8 @@ func TestFirewallPlanReorderChangesOnlyRuleOrder(t *testing.T) {
 	}
 
 	wantNAT := []string{
-		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
-		"ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
+		"ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3",
+		"ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2",
 	}
 	if got := firewallRuleOrder(t, reordered, planNATPrerouting); !slices.Equal(got, wantNAT) {
 		t.Fatalf("nat prerouting rule_order = %q, want %q", got, wantNAT)
@@ -1039,8 +1039,8 @@ func TestFirewallPlanNumbersIndistinguishableDuplicates(t *testing.T) {
 	loaded.Firewall.LocalPermits = duplicated
 	plan := projectedFirewall(t, loaded)
 	order := firewallRuleOrder(t, plan, planInputChain)
-	first := "inet|filter|input|local-permit|enwebpass0,ipv4,udp,67,68"
-	wantTail := []string{first + "#2", first + "#3", "inet|filter|input|drop-log|all"}
+	first := "inet|mwan_filter|input|local-permit|enwebpass0,ipv4,udp,67,68"
+	wantTail := []string{first + "#2", first + "#3", "inet|mwan_filter|input|drop-log|all"}
 	if got := order[len(order)-len(wantTail):]; !slices.Equal(got, wantTail) || order[7] != first {
 		t.Fatalf("input rule_order = %q, want %s first and tail %q", order, first, wantTail)
 	}
@@ -1059,7 +1059,7 @@ func TestFirewallPlanNumbersIndistinguishableDuplicates(t *testing.T) {
 	// Removing the first permit changes the last duplicate's suffix from #3 to #2.
 	loaded.Firewall.LocalPermits = duplicated[1:]
 	remaining := firewallRuleOrder(t, projectedFirewall(t, loaded), planInputChain)
-	wantRemaining := []string{first, first + "#2", "inet|filter|input|drop-log|all"}
+	wantRemaining := []string{first, first + "#2", "inet|mwan_filter|input|drop-log|all"}
 	if got := remaining[len(remaining)-len(wantRemaining):]; !slices.Equal(got, wantRemaining) {
 		t.Fatalf("input rule_order tail = %q, want %q", got, wantRemaining)
 	}

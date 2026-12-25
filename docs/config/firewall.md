@@ -24,7 +24,7 @@ Each table has one rule writer within the gateway daemon:
 
 | Component | Responsibility |
 | --- | --- |
-| The firewall module | It maintains input and forwarding policy, IPv4 address translation, packet marking, and destination-set definitions. |
+| The firewall module | It maintains `table inet mwan_filter` for input and forwarding policy, `table ip mwan_nat` for IPv4 address translation, and `table inet mwan_mangle` for packet marking and destination-set definitions. |
 | The translation module | It maintains IPv6 edge-address exceptions and the existing kernel prefix translator. |
 | The steering module | It assigns providers to connections and excludes paths that cannot serve an address family. |
 

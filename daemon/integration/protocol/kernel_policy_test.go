@@ -479,7 +479,7 @@ func waitKernelPolicyFirewall(t *testing.T, daemon *testenv.RuntimeDaemon) {
 			"list",
 			"chain",
 			"inet",
-			"filter",
+			"mwan_filter",
 			"forward",
 		).CombinedOutput()
 		if err == nil &&

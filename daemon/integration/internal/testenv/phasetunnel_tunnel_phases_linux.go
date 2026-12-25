@@ -18,7 +18,7 @@ func TunnelRuntimeStartsNotReady(t *testing.T, run TunnelRuntimeRun) *RuntimeDae
 	SetTunnelRuntimeFault(t, run.Topology, true)
 	WriteTunnelRuntimeNetwork(t, run.NetworkDir, true)
 	first := run.Start(t, "tunnel-first")
-	WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+	WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 	device := WaitOwnedRuntimeLink(t, first, TunnelRuntimeDevice, 10*time.Second)
 	if device.Type() != "sit" || device.Attrs().MTU != TunnelRuntimeMTU {
 		t.Fatalf(

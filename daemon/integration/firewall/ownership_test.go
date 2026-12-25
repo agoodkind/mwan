@@ -49,7 +49,7 @@ func runBGPTableOwnerDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 	run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway, provider)
 	testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir, provider)
 	daemon := run.Start(t, "bgp-table-owner")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 
 	internal := netip.MustParsePrefix(bgpTableOwnerInternalReturn)
 	internalGateway := netip.MustParseAddr(testenv.TunnelRuntimeClientV6)
@@ -543,7 +543,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	}
 	first := testenv.StartRuntimeDaemon(t, binary, configPath, root, "owned-first")
 	defer testenv.KillOwnedRuntimeDaemon(t, first)
-	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 	bridge := testenv.WaitOwnedRuntimeLink(t, first, "owned-br", 10*time.Second)
 	vlan := testenv.WaitOwnedRuntimeLink(t, first, "owned397", 10*time.Second)
 	removable := testenv.WaitOwnedRuntimeLink(t, first, "owned398", 10*time.Second)
@@ -578,7 +578,7 @@ func runOwnedLinksDaemonRuntime(t *testing.T) {
 	testenv.KillOwnedRuntimeDaemon(t, first)
 	second := startOwnedRuntimeWithPendingReload(t, binary, root, []byte(config))
 	defer testenv.KillOwnedRuntimeDaemon(t, second)
-	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, second, "inet", "mwan_filter", 10*time.Second)
 	if got := testenv.WaitOwnedRuntimeLink(
 		t,
 		second,
@@ -700,7 +700,7 @@ func runCombinedPathsDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 	testenv.CountCombinedConnectionAttempts(t, combined)
 	started := time.Now()
 	combined.Daemon = run.Start(t, "combined-first")
-	testenv.WaitRuntimeTable(t, combined.Daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, combined.Daemon, "inet", "mwan_filter", 10*time.Second)
 	testenv.CombinedStartsWithoutPeers(t, combined, started)
 	testenv.CombinedPeersStart(t, combined)
 	testenv.CombinedRouteWithdrawal(t, combined)

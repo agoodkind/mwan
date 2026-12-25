@@ -76,7 +76,7 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 	store.SetIntendedRuleset("chain prerouting:\nchain postrouting:\n")
 	store.SetOwnedIntendedRuleset(
 		"firewall",
-		"inet filter input:\n",
+		"inet mwan_filter input:\n",
 		errors.New("chain input was not installed"),
 	)
 
@@ -93,7 +93,7 @@ func TestInterfacesLiveItems_ServesTheSnapshot(t *testing.T) {
 		isp1Base + "/carrying":                         "true",
 		"/ietf-interfaces:interfaces/interface[name='enwan0']/ietf-ip:ipv6/goodkind-mwan-steering:translation/state/resolved-external-prefix": "2001:db8:a::/60",
 		"/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/active-tier":                                                 "0",
-		"/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/intended-ruleset":                                            "firewall:\ninet filter input:\nerror: chain input was not installed\nnpt:\nchain prerouting:\nchain postrouting:\n",
+		"/ietf-interfaces:interfaces/goodkind-mwan-steering:steering-group/state/intended-ruleset":                                            "firewall:\ninet mwan_filter input:\nerror: chain input was not installed\nnpt:\nchain prerouting:\nchain postrouting:\n",
 		peerBase + "/established": "true",
 		peerBase + "/stale":       "false",
 	}

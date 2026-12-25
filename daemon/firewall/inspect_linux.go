@@ -487,7 +487,7 @@ func checkKernelSet(existing *nftables.Set, set Set) error {
 //
 // Example:
 //
-//	Command mwan-daemon inspect-firewall compares the live inet filter
+//	Command mwan-daemon inspect-firewall compares the live inet mwan_filter
 //	input chain on the host against the compiled SSH and BGP rules.
 func Inspect(ctx context.Context, desired Ruleset) (string, error) {
 	if err := ctx.Err(); err != nil {

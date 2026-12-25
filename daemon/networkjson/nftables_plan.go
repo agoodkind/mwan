@@ -33,7 +33,7 @@ type FirewallChainKey struct {
 // Example:
 //
 //	Chain input in table filter of family inet formats as
-//	"inet|filter|input" for comparison across compiled firewall plans.
+//	"inet|mwan_filter|input" for comparison across compiled firewall plans.
 func (k FirewallChainKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Chain)
 }
@@ -56,8 +56,8 @@ type FirewallRuleKey struct {
 //
 // Example:
 //
-//	Rule loopback in chain input of inet filter formats as
-//	"inet|filter|input|loopback|all".
+//	Rule loopback in chain input of inet mwan_filter formats as
+//	"inet|mwan_filter|input|loopback|all".
 func (k FirewallRuleKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Chain, string(k.Purpose), k.Scope)
 }
@@ -77,7 +77,7 @@ type FirewallSetKey struct {
 // Example:
 //
 //	Set pinned_v4 in table mangle of family inet formats as
-//	"inet|mangle|pinned_v4".
+//	"inet|mwan_mangle|pinned_v4".
 func (k FirewallSetKey) String() string {
 	return encodeKey(k.Family, k.Table, k.Set)
 }
@@ -105,7 +105,7 @@ type FirewallPlan struct {
 // Example:
 //
 //	Management inspection calls FirewallPlan to verify that the compiled
-//	inet filter input chain contains each expected SSH rule in order.
+//	inet mwan_filter input chain contains each expected SSH rule in order.
 func (c *Config) FirewallPlan() (FirewallPlan, error) {
 	plan := FirewallPlan{
 		Chains: make(map[FirewallChainKey]FirewallChain),

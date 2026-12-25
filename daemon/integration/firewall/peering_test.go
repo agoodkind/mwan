@@ -90,7 +90,7 @@ func runBGPTunnelMultihopDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun)
 	capture := testenv.OpenBGPExpiryCapture(t, topology)
 	since := time.Now()
 	first := run.Start(t, "bgp-singlehop")
-	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 	testenv.WaitBGPRuntime(
 		t,
 		first,
@@ -293,7 +293,7 @@ func runBGPTunnelDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) {
 		t.Fatal(err)
 	}
 	daemon := run.Start(t, "bgp-tunnel")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	router := testenv.StartBGPRuntimeRouter(
 		t,
 		topology.Endpoint,
@@ -432,7 +432,7 @@ func runBGPTunnelVPSPeerDaemonRuntime(t *testing.T, run *testenv.BgpRuntimeRun) 
 		},
 	)
 	daemon := run.Start(t, "bgp-vps")
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	testenv.RequireBGPRuntimeIPv4(t, run, daemon)
 
 	vps := testenv.StartBGPTransitRouter(

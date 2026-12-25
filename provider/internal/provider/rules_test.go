@@ -40,16 +40,16 @@ const (
 		`"goodkind-mwan-steering:delegation": { "duid-type": "link-layer-time", ` +
 		`"duid": "00:01:00:01:2a:5b:3c:4d:02:00:5e:00:53:01" },`
 
-	natPreroutingChain     = "ip|nat|prerouting"
-	manglePostroutingKey   = "inet|mangle|postrouting"
-	policyMarkRuleKey      = "inet|mangle|prerouting|policy-mark|isp1,ipv4"
-	policyMarkV6RuleKey    = "inet|mangle|prerouting|policy-mark|isp1_v6,ipv6"
-	firstDNATRuleKey       = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
-	secondDNATRuleKey      = "ip|nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
-	saveMarkRuleKey        = "inet|mangle|postrouting|save-mark|all"
-	masqueradeRuleKey      = "ip|nat|postrouting|masquerade|enwebpass0,192.0.2.0/29"
-	forwardOutboundRuleKey = "inet|filter|forward|forward-outbound|enmwanbr0,enwan0,ipv6"
-	classUnmarkRuleKey     = "inet|mangle|prerouting|internal-class-unmark|enmwanbr0"
+	natPreroutingChain     = "ip|mwan_nat|prerouting"
+	manglePostroutingKey   = "inet|mwan_mangle|postrouting"
+	policyMarkRuleKey      = "inet|mwan_mangle|prerouting|policy-mark|isp1,ipv4"
+	policyMarkV6RuleKey    = "inet|mwan_mangle|prerouting|policy-mark|isp1_v6,ipv6"
+	firstDNATRuleKey       = "ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.2"
+	secondDNATRuleKey      = "ip|mwan_nat|prerouting|static-mapping-dnat|enwebpass0,203.0.113.3"
+	saveMarkRuleKey        = "inet|mwan_mangle|postrouting|save-mark|all"
+	masqueradeRuleKey      = "ip|mwan_nat|postrouting|masquerade|enwebpass0,192.0.2.0/29"
+	forwardOutboundRuleKey = "inet|mwan_filter|forward|forward-outbound|enmwanbr0,enwan0,ipv6"
+	classUnmarkRuleKey     = "inet|mwan_mangle|prerouting|internal-class-unmark|enmwanbr0"
 	webpassSourceRuleKey   = "webpass|ipv6|source"
 	webpassExternalPrefix  = "2001:db8:beef:200::/60"
 
@@ -250,19 +250,19 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		"monkeybrains|ipv4|fwmark": fwmarkPolicyRule("monkeybrains", "ipv4", 300, 300, 3),
 	}
 	wantChains := []string{
-		"inet|filter|forward",
-		"inet|filter|input",
-		"inet|filter|output",
+		"inet|mwan_filter|forward",
+		"inet|mwan_filter|input",
+		"inet|mwan_filter|output",
 		manglePostroutingKey,
-		"inet|mangle|prerouting",
-		"ip|nat|postrouting",
+		"inet|mwan_mangle|prerouting",
+		"ip|mwan_nat|postrouting",
 		natPreroutingChain,
 	}
 	wantRules := map[string]networkFirewallRule{
 		policyMarkRuleKey: {
 			Key:     policyMarkRuleKey,
 			Family:  "inet",
-			Table:   "mangle",
+			Table:   "mwan_mangle",
 			Chain:   "prerouting",
 			Purpose: "policy-mark",
 			Scope:   "isp1,ipv4",
@@ -278,7 +278,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		policyMarkV6RuleKey: {
 			Key:     policyMarkV6RuleKey,
 			Family:  "inet",
-			Table:   "mangle",
+			Table:   "mwan_mangle",
 			Chain:   "prerouting",
 			Purpose: "policy-mark",
 			Scope:   "isp1_v6,ipv6",
@@ -294,7 +294,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		masqueradeRuleKey: {
 			Key:             masqueradeRuleKey,
 			Family:          "ip",
-			Table:           "nat",
+			Table:           "mwan_nat",
 			Chain:           "postrouting",
 			Purpose:         "masquerade",
 			Scope:           "enwebpass0,192.0.2.0/29",
@@ -309,7 +309,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		forwardOutboundRuleKey: {
 			Key:             forwardOutboundRuleKey,
 			Family:          "inet",
-			Table:           "filter",
+			Table:           "mwan_filter",
 			Chain:           "forward",
 			Purpose:         "forward-outbound",
 			Scope:           "enmwanbr0,enwan0,ipv6",
@@ -324,7 +324,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		firstDNATRuleKey: {
 			Key:             firstDNATRuleKey,
 			Family:          "ip",
-			Table:           "nat",
+			Table:           "mwan_nat",
 			Chain:           "prerouting",
 			Purpose:         "static-mapping-dnat",
 			Scope:           "enwebpass0,203.0.113.2",
@@ -339,7 +339,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		saveMarkRuleKey: {
 			Key:             saveMarkRuleKey,
 			Family:          "inet",
-			Table:           "mangle",
+			Table:           "mwan_mangle",
 			Chain:           "postrouting",
 			Purpose:         "save-mark",
 			Scope:           "all",
@@ -354,7 +354,7 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		classUnmarkRuleKey: {
 			Key:             classUnmarkRuleKey,
 			Family:          "inet",
-			Table:           "mangle",
+			Table:           "mwan_mangle",
 			Chain:           "prerouting",
 			Purpose:         "internal-class-unmark",
 			Scope:           "enmwanbr0",
@@ -368,16 +368,16 @@ func TestNetworkReturnsRuleMaps(t *testing.T) {
 		},
 	}
 	wantSets := map[string]networkFirewallSet{
-		"inet|mangle|mwan_policy_isp1_v4": {
+		"inet|mwan_mangle|mwan_policy_isp1_v4": {
 			Family:   "inet",
-			Table:    "mangle",
+			Table:    "mwan_mangle",
 			Set:      "mwan_policy_isp1_v4",
 			KeyType:  "ipv4_addr",
 			Elements: []string{"198.51.100.0/24"},
 		},
-		"inet|mangle|mwan_policy_isp1_v6_v6": {
+		"inet|mwan_mangle|mwan_policy_isp1_v6_v6": {
 			Family:   "inet",
-			Table:    "mangle",
+			Table:    "mwan_mangle",
 			Set:      "mwan_policy_isp1_v6_v6",
 			KeyType:  "ipv6_addr",
 			Elements: []string{"2001:db8:100::/48"},
@@ -605,7 +605,7 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 	}
 	const (
 		policyKey = "isp1|ipv4|fwmark"
-		setKey    = "inet|mangle|mwan_policy_isp1_v4"
+		setKey    = "inet|mwan_mangle|mwan_policy_isp1_v4"
 	)
 
 	cases := []struct {
@@ -670,10 +670,10 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"firewall_chains",
 				func(chains map[string]tftypes.Value) {
-					moveEntry(chains, "inet|filter|output", "inet|filter|egress")
+					moveEntry(chains, "inet|mwan_filter|output", "inet|mwan_filter|egress")
 				},
 			),
-			want: `The key "inet|filter|egress" must equal "inet|filter|output"`,
+			want: `The key "inet|mwan_filter|egress" must equal "inet|mwan_filter|output"`,
 		},
 		{
 			name: "mismatched firewall rule key",
@@ -682,10 +682,10 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"firewall_rules",
 				func(rules map[string]tftypes.Value) {
-					moveEntry(rules, saveMarkRuleKey, "inet|mangle|postrouting|save-mark|other")
+					moveEntry(rules, saveMarkRuleKey, "inet|mwan_mangle|postrouting|save-mark|other")
 				},
 			),
-			want: `The key "inet|mangle|postrouting|save-mark|other" must equal "` + saveMarkRuleKey + `"`,
+			want: `The key "inet|mwan_mangle|postrouting|save-mark|other" must equal "` + saveMarkRuleKey + `"`,
 		},
 		{
 			name: "mismatched firewall rule key attribute",
@@ -745,10 +745,10 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"firewall_sets",
 				func(sets map[string]tftypes.Value) {
-					moveEntry(sets, setKey, "inet|mangle|renamed")
+					moveEntry(sets, setKey, "inet|mwan_mangle|renamed")
 				},
 			),
-			want: `The key "inet|mangle|renamed" must equal "` + setKey + `"`,
+			want: `The key "inet|mwan_mangle|renamed" must equal "` + setKey + `"`,
 		},
 		{
 			name: "rule missing from the chain order",
@@ -781,9 +781,9 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				t,
 				config,
 				manglePostroutingKey,
-				[]string{saveMarkRuleKey, "inet|mangle|postrouting|save-mark|absent"},
+				[]string{saveMarkRuleKey, "inet|mwan_mangle|postrouting|save-mark|absent"},
 			),
-			want: `The rule key "inet|mangle|postrouting|save-mark|absent" has no firewall_rules entry.`,
+			want: `The rule key "inet|mwan_mangle|postrouting|save-mark|absent" has no firewall_rules entry.`,
 		},
 		{
 			name: "chain order entry from another chain",

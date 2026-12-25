@@ -246,11 +246,11 @@ func replaceStartupFixture(t *testing.T, fixture []byte, old, replacement string
 func missingStartupPolicy(t *testing.T) []string {
 	t.Helper()
 	var missing []string
-	nat, _ := exec.Command("nft", "list", "table", "ip", "nat").CombinedOutput()
+	nat, _ := exec.Command("nft", "list", "table", "ip", "mwan_nat").CombinedOutput()
 	if !strings.Contains(string(nat), "dnat to 192.0.2.2") {
 		missing = append(missing, "dnat to 192.0.2.2")
 	}
-	filter, _ := exec.Command("nft", "list", "table", "inet", "filter").CombinedOutput()
+	filter, _ := exec.Command("nft", "list", "table", "inet", "mwan_filter").CombinedOutput()
 	if !strings.Contains(string(filter), `oifname "enwan0"`) {
 		missing = append(missing, `forward accept oifname "enwan0"`)
 	}

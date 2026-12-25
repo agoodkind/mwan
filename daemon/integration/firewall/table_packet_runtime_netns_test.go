@@ -140,7 +140,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	binary := os.Getenv(runtimeBinaryEnv)
 	first := testenv.StartRuntimeDaemon(t, binary, configPath, root, "first")
 	defer testenv.StopRuntimeDaemon(t, first)
-	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
 		gateway,
@@ -159,8 +159,8 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 		"203.0.113.2:0",
 		false,
 	)
-	testenv.WaitRuntimeTable(t, first, "ip", "nat", 10*time.Second)
-	testenv.WaitRuntimeTable(t, first, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "ip", "mwan_nat", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_mangle", 10*time.Second)
 
 	wan := testenv.NewRuntimePeer(
 		t,
@@ -292,9 +292,9 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	}
 
 	testenv.RunRuntimeNFT(t, "flush", "ruleset")
-	testenv.WaitRuntimeTable(t, first, "inet", "filter", 10*time.Second)
-	testenv.WaitRuntimeTable(t, first, "ip", "nat", 10*time.Second)
-	testenv.WaitRuntimeTable(t, first, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "ip", "mwan_nat", 10*time.Second)
+	testenv.WaitRuntimeTable(t, first, "inet", "mwan_mangle", 10*time.Second)
 	testenv.WaitRuntimeForwarding(t, first, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,
@@ -325,16 +325,16 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	)
 	testenv.SetRuntimeNamespace(t, gateway)
 	testenv.StopRuntimeDaemon(t, first)
-	testenv.AssertRuntimeTable(t, "inet", "filter")
-	testenv.AssertRuntimeTable(t, "ip", "nat")
-	testenv.AssertRuntimeTable(t, "inet", "mangle")
+	testenv.AssertRuntimeTable(t, "inet", "mwan_filter")
+	testenv.AssertRuntimeTable(t, "ip", "mwan_nat")
+	testenv.AssertRuntimeTable(t, "inet", "mwan_mangle")
 	testenv.RunRuntimeNFT(t, "flush", "ruleset")
 
 	second := testenv.StartRuntimeDaemon(t, binary, configPath, root, "second")
 	defer testenv.StopRuntimeDaemon(t, second)
-	testenv.WaitRuntimeTable(t, second, "inet", "filter", 10*time.Second)
-	testenv.WaitRuntimeTable(t, second, "ip", "nat", 10*time.Second)
-	testenv.WaitRuntimeTable(t, second, "inet", "mangle", 10*time.Second)
+	testenv.WaitRuntimeTable(t, second, "inet", "mwan_filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, second, "ip", "mwan_nat", 10*time.Second)
+	testenv.WaitRuntimeTable(t, second, "inet", "mwan_mangle", 10*time.Second)
 	testenv.WaitRuntimeForwarding(t, second, 10*time.Second)
 	testenv.AssertRuntimeTCP(
 		t,

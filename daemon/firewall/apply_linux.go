@@ -42,7 +42,7 @@ func openNFTConn() (*nftables.Conn, error) {
 // Example:
 //
 //	When an operator adds a management SSH rule for 192.0.2.0/24, Apply
-//	installs the updated inet filter input chain atomically without
+//	installs the updated inet mwan_filter input chain atomically without
 //	dropping established TCP sessions.
 func Apply(ctx context.Context, desired Ruleset) error {
 	if err := ctx.Err(); err != nil {

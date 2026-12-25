@@ -107,7 +107,7 @@ address = %q
 	topology.routers[1].Announce(t, ordinaryPrefix, topology.addresses[1])
 	waitMappingPacketRoute(t, run, daemon, prefixA, topology.addresses[0])
 	waitMappingPacketRoute(t, run, daemon, prefixB, topology.addresses[1])
-	testenv.WaitRuntimeTable(t, daemon, "inet", "filter", 10*time.Second)
+	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 	testenv.WaitMappedRuntimeRule(t, daemon, "ip6", testenv.RuntimeNPTTable, mappingPublicB, 10*time.Second)
 	testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, mappingWAN, "ipv6", "ready", "ready", 10*time.Second)
 	assertMappingViaRouter(t, daemon, topology, mappingPublicA, mappingInternalA, 0)
