@@ -22,7 +22,6 @@ const (
 	commandVersion       commandName = "version"
 	commandCheckOwned    commandName = "check-owned-addresses"
 	commandCheckNetwork  commandName = "check-network"
-	commandCheckNetworkd commandName = "check-networkd"
 	commandCheckRelease  commandName = "check-release"
 	commandCheckFirewall commandName = "check-firewall"
 	commandInspectFW     commandName = "inspect-firewall"
@@ -354,7 +353,6 @@ func usageExitCode(command *cobra.Command) int {
 		switch commandName(current.Name()) {
 		case commandCheckOwned,
 			commandCheckNetwork,
-			commandCheckNetworkd,
 			commandCheckRelease,
 			commandCheckFirewall,
 			commandInspectFW:

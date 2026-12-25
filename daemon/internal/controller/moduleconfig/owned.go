@@ -76,12 +76,11 @@ func buildAddressesConfig(daemonCfg config.DaemonSection) (addresses.Config, err
 	}
 
 	settings := addresses.Config{
-		Connections:     daemonCfg.Connections,
-		Providers:       providers,
-		ClientIDs:       clientIDs,
-		StateFile:       "",
-		LeaseDirectory:  daemonCfg.LeaseDirectory,
-		NetworkdTimeout: 0,
+		Connections:    daemonCfg.Connections,
+		Providers:      providers,
+		ClientIDs:      clientIDs,
+		StateFile:      "",
+		LeaseDirectory: daemonCfg.LeaseDirectory,
 	}
 	if daemonCfg.Modules.Addresses != nil {
 		settings.StateFile = daemonCfg.Modules.Addresses.StateFile

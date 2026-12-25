@@ -14,13 +14,13 @@ var errOwnedLinksRequired = errors.New(
 )
 
 // Reconfigure updates address intent for reconciliation. Removing a WAN
-// cancels its DHCP clients after network configuration applies successfully.
+// cancels its DHCP clients after link configuration applies successfully.
 //
 // A configuration that removes isp-a keeps its clients while mwan writes
-// networkd settings. Its next reconcile then cancels both DHCP clients.
+// udev link files. Its next reconcile then cancels both DHCP clients.
 //
-//	Failed networkd write  isp-a clients continue
-//	Successful reload      isp-a clients stop after reconciliation
+//	Failed link write  isp-a clients continue
+//	Successful reload  isp-a clients stop after reconciliation
 func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleConfig) error {
 	settings, ok := config.(Config)
 	if !ok {

@@ -3,12 +3,11 @@
 package systemd_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -16,14 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/integration/internal/testenv"
-
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/networkd"
+	"goodkind.io/mwan/daemon/integration/internal/testenv"
 )
 
 func TestConnectionReleaseDaemonRuntime(t *testing.T) {
@@ -81,10 +76,6 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 			}
 		})
 	}
-	t.Cleanup(func() {
-		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd.socket")
-		requireSystemdOutput(t, "systemctl", "stop", "systemd-networkd")
-	})
 	testenv.SetRuntimeLoopback(t)
 	management := testenv.NewRuntimePeer(
 		t,
@@ -121,19 +112,19 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	testenv.SetRuntimeNamespace(t, gateway)
 	provider := testenv.NewRuntimePeer(t, gateway, "service-parent", "service-peer", nil, nil, "")
 	defer provider.Namespace.Close()
+	addReleasePeerVLAN(t, "service-parent", "enservice0", 53, []string{"fd53::1/64"})
+	testenv.AddRuntimeDefault(t, "enservice0", "fd53::2")
 	testenv.SetRuntimeNamespace(t, provider.Namespace)
 	addReleasePeerVLAN(
 		t,
 		"service-peer",
 		"wan-vlan",
 		53,
-		[]string{"fd53::2/64", "10.53.0.2/24", "198.51.100.2/24"},
+		[]string{"fd53::2/64"},
 	)
 	testenv.AddMappedRuntimeRoute(t, "2001:db8:53::/60", "fd53::1", "wan-vlan")
 	testenv.SetRuntimeNamespace(t, lan.Namespace)
 	testenv.AddMappedRuntimeRoute(t, "fd53::/64", "2001:db8:b01:fe::3", "release-lan")
-	testenv.AddMappedRuntimeRoute(t, "10.53.0.0/24", "192.0.2.1", "release-lan")
-	testenv.AddMappedRuntimeRoute(t, "198.51.100.0/24", "192.0.2.1", "release-lan")
 	testenv.SetRuntimeNamespace(t, gateway)
 	testenv.AddMappedRuntimeRoute(t, "2001:db8:b01::/60", "", "enmwanbr0")
 	forwarding, err := os.ReadFile("/proc/sys/net/ipv6/conf/all/forwarding")
@@ -168,37 +159,10 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		24,
 		true,
 	)
-	writeNPTServiceProvider(t, networkDir, false)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"service-provider",
-		"goodkind-mwan-steering:steering",
-		json.RawMessage(`{"tier":0,"weight":1}`),
-	)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"service-provider",
-		"ietf-ip:ipv4",
-		json.RawMessage(
-			`{"goodkind-mwan-steering:dhcp":false,"address":[{"ip":"10.53.0.1","prefix-length":24},{"ip":"10.53.0.9","prefix-length":32}],"goodkind-mwan-steering:gateway":"10.53.0.2","goodkind-mwan-steering:translation":{"mode":"ietf-nat:napt44","static-mapping":[{"external":"10.53.0.3","internal":"192.0.2.3","delivery":"local"},{"external":"10.53.0.9","internal":"192.0.2.4","delivery":"local"}]}}`,
-		),
-	)
-	for name, unit := range map[string]string{
-		"10-service.network": "[Match]\nName=enservice0\n[Network]\nAddress=fd53::1/64\nAddress=10.53.0.1/24\nAddress=10.53.0.9/32\nIPv6AcceptRA=no\nKeepConfiguration=yes\n[Route]\nGateway=fd53::2\nMetric=500\n[Route]\nGateway=10.53.0.2\nMetric=500\n",
-		"10-service.netdev":  "[NetDev]\nName=enservice0\nKind=vlan\n[VLAN]\nId=53\n",
-		"10-parent.network":  "[Match]\nName=service-parent\n[Network]\nVLAN=enservice0\nIPv6AcceptRA=no\n",
-	} {
-		if err := os.WriteFile(filepath.Join(unitDir, name), []byte(unit), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	requireSystemdOutput(t, "systemctl", "start", "systemd-udevd")
-	requireSystemdOutput(t, "systemctl", "restart", "systemd-networkd")
+	writeExternalNPTServiceProvider(t, networkDir)
 	configPath := filepath.Join(root, "config.toml")
 	configuration := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nnetworkd_timeout_seconds = 1\nreconcile_interval = \"100ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"100ms\"\n[daemon.modules.links]\nstate_file = %q\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n",
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "kernel.json"),
@@ -216,10 +180,8 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 			for _, arguments := range [][]string{
 				{"-4", "route", "show", "table", "all"},
 				{"-4", "rule", "show"},
-				{"-4", "neigh", "show"},
 				{"-6", "route", "show", "table", "all"},
 				{"-6", "rule", "show"},
-				{"-6", "neigh", "show"},
 			} {
 				output, err := systemdFixtureOutput("ip", arguments...)
 				t.Logf("release ip %v: %s (%v)", arguments, output, err)
@@ -239,196 +201,12 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
-	waitNPTServiceForwarding(t, 500, nil, "")
-	assertNPTServiceReply(t, gateway, provider.Namespace, lan.Namespace)
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enservice0", "10.53.0.9/32", true)
-	testenv.AssertMappedRuntimeReply(
-		t,
-		daemon,
-		gateway,
-		provider.Namespace,
-		lan.Namespace,
-		"udp4",
-		"10.53.0.9:53009",
-		"192.0.2.4:53009",
-	)
-	receipt := runtimeScopedNPTReceipt(
+	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
+	receipt := releaseScopedNPTReceipt(
 		t,
 		filepath.Join(root, "addresses.json"),
 		"2001:db8:53::1/128",
 	)
-	testenv.KillOwnedRuntimeDaemon(t, daemon)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"service-provider",
-		"ietf-ip:ipv4",
-		json.RawMessage(
-			`{"goodkind-mwan-steering:dhcp":true,"address":[{"ip":"10.53.0.1","prefix-length":24},{"ip":"10.53.0.9","prefix-length":32}],"goodkind-mwan-steering:translation":{"mode":"ietf-nat:napt44","static-mapping":[{"external":"10.53.0.3","internal":"192.0.2.3","delivery":"local"},{"external":"198.51.100.101","internal":"192.0.2.4","delivery":"local"}]}}`,
-		),
-	)
-	unitPath := filepath.Join(unitDir, "10-service.network")
-	unit, err := os.ReadFile(unitPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unit = []byte(strings.Replace(string(unit), "[Network]\n", "[Network]\nDHCP=ipv4\n", 1))
-	unit = []byte(strings.Replace(string(unit), "[Route]\nGateway=10.53.0.2\nMetric=500\n", "", 1))
-	if err := os.WriteFile(unitPath, unit, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	requireSystemdOutput(t, "networkctl", "reload")
-	requireSystemdOutput(t, "networkctl", "reconfigure", "enservice0")
-	daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "release-dhcp-primary")
-	defer testenv.KillOwnedRuntimeDaemon(t, daemon)
-	testenv.WaitStaticRuntimeLog(t, daemon, "networkd DHCPv4 primary address is not configured")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enservice0", "198.51.100.101/32", false)
-	assertServiceMappingReceipts(t, root)
-	testenv.SetRuntimeNamespace(t, provider.Namespace)
-	upstream, err := netlink.LinkByName("wan-vlan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	staticUpstream, err := netlink.ParseAddr("10.53.0.2/24")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := netlink.AddrDel(upstream, staticUpstream); err != nil {
-		t.Fatal(err)
-	}
-	service := testenv.StartDHCPv4RuntimeKea(
-		t,
-		root,
-		true,
-		600,
-		"198.51.100.2",
-		"198.51.100.100",
-		true,
-	)
-	defer testenv.StopProtocolServices(t, []testenv.ProtocolService{service})
-	defer func() {
-		if t.Failed() {
-			content, err := os.ReadFile(service.LogPath)
-			t.Logf("networkd DHCPv4 Kea log: %s (%v)", content, err)
-			output, err := systemdFixtureOutput(
-				"journalctl",
-				"-u",
-				"systemd-networkd",
-				"-n",
-				"100",
-				"--no-pager",
-			)
-			t.Logf("networkd DHCPv4 journal: %s (%v)", output, err)
-		}
-	}()
-	for _, destination := range []string{"/run/kea", "/var/lib/kea"} {
-		t.Cleanup(func() {
-			if err := unix.Unmount(destination, 0); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	testenv.SetRuntimeNamespace(t, gateway)
-	requireSystemdOutput(t, "networkctl", "reconfigure", "enservice0")
-	testenv.WaitStaticRuntimeAddress(t, daemon, "enservice0", "198.51.100.101/32", true)
-	observed, err := networkd.Addresses(context.Background(), "enservice0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acquired := false
-	for _, address := range observed {
-		acquired = acquired ||
-			(address.Prefix.String() == "198.51.100.101/32" && address.ConfigSource == "DHCPv4" && address.ConfigState == "configured")
-	}
-	if !acquired {
-		t.Fatalf("DHCPv4 primary source missing: %+v", observed)
-	}
-	assertServiceMappingReceipts(t, root)
-	testenv.KillOwnedRuntimeDaemon(t, daemon)
-	requireSystemdOutput(t, "systemctl", "kill", "--signal=STOP", "systemd-networkd")
-	defer requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
-	daemon = testenv.StartRuntimeDaemon(
-		t,
-		binary,
-		configPath,
-		root,
-		"release-dhcp-observation-timeout",
-	)
-	defer testenv.KillOwnedRuntimeDaemon(t, daemon)
-	testenv.WaitStaticRuntimeLog(
-		t,
-		daemon,
-		"observe networkd acquisition: find networkd link enservice0:",
-	)
-	requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
-	testenv.AssertRuntimeTranslationSettled(t, daemon)
-	testenv.SetReleaseOwner(t, networkDir, "service-provider", "external")
-	assertReleaseCommand(t, binary, configPath, "service-provider", "networkd", false)
-	assertReleaseCommand(t, binary, configPath, "service-provider", "mwan", false)
-	serviceUnit, err := os.ReadFile(filepath.Join(unitDir, "10-service.network"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(unitDir, "10-service.network"),
-		[]byte("[Match]\nName=enservice0\n[Link]\nUnmanaged=yes\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	requireSystemdOutput(t, "networkctl", "reload")
-	requireSystemdOutput(t, "networkctl", "reconfigure", "enservice0")
-	assertReleaseCommand(t, binary, configPath, "service-provider", "networkd", false)
-	testenv.KillOwnedRuntimeDaemon(t, daemon)
-	daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "release-networkd-mappings")
-	defer testenv.KillOwnedRuntimeDaemon(t, daemon)
-	waitReleaseCommand(t, binary, configPath, "service-provider", "networkd", daemon)
-	requireSystemdOutput(t, "systemctl", "kill", "--signal=STOP", "systemd-networkd")
-	defer requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
-	deadline, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	output, deadlineError := exec.CommandContext(
-		deadline,
-		binary,
-		"check-release",
-		"service-provider",
-		"networkd",
-		"--config",
-		configPath,
-	).CombinedOutput()
-	deadlineExpired := deadline.Err()
-	cancel()
-	requireSystemdOutput(t, "systemctl", "kill", "--signal=CONT", "systemd-networkd")
-	if deadlineError == nil || deadlineExpired != nil ||
-		!strings.Contains(
-			string(output),
-			"release verification failed: find networkd link enservice0:",
-		) {
-		t.Fatalf(
-			"stopped networkd did not fail within its configured observation deadline: %s (%v, outer deadline %v)",
-			output,
-			deadlineError,
-			deadlineExpired,
-		)
-	}
-	t.Logf("configured networkd observation deadline: %s", output)
-	testenv.SetReleaseOwner(t, networkDir, "service-provider", "networkd")
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"service-provider",
-		"goodkind-mwan-steering:link-files",
-		json.RawMessage(`"rendered"`),
-	)
-	if err := os.WriteFile(
-		filepath.Join(unitDir, "10-service.network"),
-		serviceUnit,
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	requireSystemdOutput(t, "networkctl", "reload")
-	requireSystemdOutput(t, "networkctl", "reconfigure", "enservice0")
-	waitNPTServiceForwarding(t, 500, nil, "")
 	testenv.SetReleaseOwner(t, networkDir, "owned397", "external")
 	assertReleaseCommand(t, binary, configPath, "owned397", "mwan", false)
 	testenv.KillOwnedRuntimeDaemon(t, daemon)
@@ -444,9 +222,8 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
-	waitNPTServiceForwarding(t, 500, nil, "")
-	assertNPTServiceReply(t, gateway, provider.Namespace, lan.Namespace)
-	after := runtimeScopedNPTReceipt(t, filepath.Join(root, "addresses.json"), "2001:db8:53::1/128")
+	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
+	after := releaseScopedNPTReceipt(t, filepath.Join(root, "addresses.json"), "2001:db8:53::1/128")
 	if !reflect.DeepEqual(receipt, after) {
 		t.Fatalf("ordinary release changed NPT receipt: before=%s after=%s", receipt, after)
 	}
@@ -470,7 +247,6 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	if err := os.WriteFile(linksPath, links, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	testenv.SetReleaseOwner(t, networkDir, "service-provider", "external")
 	addressesPath := filepath.Join(root, "addresses.json")
 	addresses, err := os.ReadFile(addressesPath)
 	if err != nil {
@@ -502,20 +278,120 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 	if err := os.WriteFile(addressesPath, addresses, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assertReleaseCommand(t, binary, configPath, "service-provider", "mwan", false)
+	assertReleaseCommand(t, binary, configPath, "service-provider", "mwan", true)
 }
 
-func assertServiceMappingReceipts(t *testing.T, root string) {
+func writeExternalNPTServiceProvider(t *testing.T, directory string) {
 	t.Helper()
-	receipts, err := netif.InspectOwnedRelease(
-		connectionid.ID("service-provider"),
-		filepath.Join(root, "links.json"),
-		filepath.Join(root, "addresses.json"),
-		filepath.Join(root, "kernel.json"),
-	)
-	if err != nil || receipts.OrdinaryObjects != 1 || receipts.Promotions != 1 ||
-		receipts.NPTEdges != 1 {
-		t.Fatalf("service mapping receipts differ: %+v (%v)", receipts, err)
+	path := filepath.Join(directory, "network.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	var interfaces map[string]json.RawMessage
+	if err := json.Unmarshal(document["ietf-interfaces:interfaces"], &interfaces); err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(interfaces["interface"], &entries); err != nil {
+		t.Fatal(err)
+	}
+	var provider map[string]json.RawMessage
+	if err := json.Unmarshal(
+		[]byte(
+			`{"name":"enservice0","type":"iana-if-type:l2vlan","enabled":true,"goodkind-mwan-steering:connection-id":"service-provider","goodkind-mwan-steering:owner":"external","ietf-ip:ipv6":{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:53::/60",`+testenv.RuntimeIPv6LocalMapping+`}}},"goodkind-mwan-steering:wan":{"name":"service","table-id":530,"fw-mark":5,"fw-mark-prio":530,"from-prio":60,"health":{"enabled":false}},"goodkind-mwan-steering:steering":{"tier":0,"weight":1}}`,
+		),
+		&provider,
+	); err != nil {
+		t.Fatal(err)
+	}
+	entries = append(entries, provider)
+	interfaces["interface"], err = json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document["ietf-interfaces:interfaces"], err = json.Marshal(interfaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func releaseScopedNPTReceipt(t *testing.T, path, prefix string) json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal struct {
+		Objects []json.RawMessage `json:"objects"`
+	}
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	for _, object := range journal.Objects {
+		var record struct {
+			Scope  string `json:"scope"`
+			Prefix string `json:"prefix"`
+		}
+		if err := json.Unmarshal(object, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Scope == "npt-edge" && record.Prefix == prefix {
+			return object
+		}
+	}
+	t.Fatalf("scoped NPT receipt %s was absent: %s", prefix, data)
+	return nil
+}
+
+func assertReleaseNPTReply(t *testing.T, gateway, upstream, downstream netns.NsHandle) {
+	t.Helper()
+	defer testenv.SetRuntimeNamespace(t, gateway)
+	testenv.SetRuntimeNamespace(t, downstream)
+	listener, err := net.ListenPacket("udp6", "[2001:db8:b01:fe::2]:53206")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	testenv.SetRuntimeNamespace(t, upstream)
+	connection, err := net.DialTimeout("udp6", "[2001:db8:53::1]:53206", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Write([]byte("service-request")); err != nil {
+		t.Fatal(err)
+	}
+	testenv.SetRuntimeNamespace(t, downstream)
+	if err := listener.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 32)
+	count, sender, err := listener.ReadFrom(buffer)
+	if err != nil || string(buffer[:count]) != "service-request" {
+		t.Fatalf("service provider request: count=%d data=%q error=%v", count, buffer[:count], err)
+	}
+	if _, err := listener.WriteTo([]byte("service-reply"), sender); err != nil {
+		t.Fatal(err)
+	}
+	testenv.SetRuntimeNamespace(t, upstream)
+	count, err = connection.Read(buffer)
+	if err != nil || string(buffer[:count]) != "service-reply" {
+		t.Fatalf("service provider reply: count=%d data=%q error=%v", count, buffer[:count], err)
 	}
 }
 

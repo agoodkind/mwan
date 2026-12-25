@@ -1,27 +1,22 @@
 package checks
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"time"
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/networkd"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
 func runCheckRelease(
-	ctx context.Context,
 	output io.Writer,
 	path string,
 	connectionID connectionid.ID,
-	previous interfaceintent.Owner,
 ) int {
 	cfg, err := config.LoadPath(path)
 	if err != nil {
@@ -30,23 +25,13 @@ func runCheckRelease(
 		return exitCheckFailed
 	}
 
-	return checkConnectionRelease(
-		ctx,
-		output,
-		cfg,
-		cfg.Daemon.NetworkdTimeout(),
-		connectionID,
-		previous,
-	)
+	return checkConnectionRelease(output, cfg, connectionID)
 }
 
 func checkConnectionRelease(
-	ctx context.Context,
 	output io.Writer,
 	cfg *config.Config,
-	timeout time.Duration,
 	connectionID connectionid.ID,
-	previous interfaceintent.Owner,
 ) int {
 	loaded, err := networkload.Load(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
 	if err != nil {
@@ -77,10 +62,6 @@ func checkConnectionRelease(
 		return exitCheckFailed
 	}
 
-	if !verifyPreviousNetworkdOwner(ctx, output, timeout, connectionID, selected, previous) {
-		return exitCheckFailed
-	}
-
 	return inspectConnectionRelease(output, cfg, connectionID)
 }
 
@@ -96,47 +77,6 @@ func findReleaseConnection(
 	}
 
 	return nil
-}
-
-func verifyPreviousNetworkdOwner(
-	ctx context.Context,
-	output io.Writer,
-	timeout time.Duration,
-	connectionID connectionid.ID,
-	selected *interfaceintent.Connection,
-	previous interfaceintent.Owner,
-) bool {
-	if previous != interfaceintent.OwnerNetworkd {
-		return true
-	}
-
-	if timeout <= 0 {
-		fmt.Fprintln(
-			output,
-			"release verification failed: [daemon].networkd_timeout_seconds must be positive",
-		)
-
-		return false
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := networkd.AdministrativeState(ctx, selected.Name)
-	if err != nil {
-		fmt.Fprintf(output, "release verification failed: %v\n", err)
-
-		return false
-	}
-
-	fmt.Fprintf(
-		output,
-		"connection %s interface %s networkd administrative state: %s\n",
-		connectionID,
-		selected.Name,
-		state,
-	)
-
-	return state == "unmanaged"
 }
 
 func inspectConnectionRelease(
