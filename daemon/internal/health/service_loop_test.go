@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +44,6 @@ func TestTriggerStartupProbeRunsAsyncAndNotifiesOnCompletion(t *testing.T) {
 	}
 
 	module := testProbeModule(blockingProbe, blockingProbe)
-	module.cfg.StateFile = filepath.Join(t.TempDir(), "health.state")
 	module.cfg.Interval = time.Hour
 	module.cfg.FailureThreshold = 1
 	module.cfg.RecoveryThreshold = 1
@@ -121,7 +119,6 @@ func TestTriggerProbeIfPendingProbesReloadedWANImmediately(t *testing.T) {
 		return time.Millisecond, nil
 	}
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	wanA := WAN{
 		WANRef:    controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "eth0"},
 		TargetsV4: []netip.Addr{netip.MustParseAddr("192.0.2.1")},
@@ -136,7 +133,6 @@ func TestTriggerProbeIfPendingProbesReloadedWANImmediately(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
-			StateFile:         stateFile,
 			Timeout:           time.Second,
 			Interval:          time.Hour,
 			PingCount:         1,
@@ -177,7 +173,6 @@ func TestTriggerProbeIfPendingProbesReloadedWANImmediately(t *testing.T) {
 	})
 
 	nextCfg := Config{
-		StateFile:         stateFile,
 		Timeout:           time.Second,
 		Interval:          time.Hour,
 		PingCount:         1,
@@ -231,7 +226,6 @@ func TestAdvanceFamiliesPublishesGenericHealthTransitions(t *testing.T) {
 	}
 
 	module := testProbeModule(passV6, failV4)
-	module.cfg.StateFile = filepath.Join(t.TempDir(), "health.state")
 	module.cfg.Interval = time.Hour
 	module.cfg.FailureThreshold = 1
 	module.cfg.RecoveryThreshold = 1

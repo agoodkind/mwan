@@ -117,46 +117,6 @@ func runCloudflareObservation(
 
 const pathCasesHealthEnabled = `"enabled":true`
 
-func TestPathRoutingFailureDaemonRuntime(t *testing.T) {
-	testenv.RunBGPRuntimeIsolated(
-		t,
-		func(t *testing.T, run *testenv.BgpRuntimeRun) {
-			run.Topology = testenv.BuildBGPRuntimeTopology(t, run.Gateway)
-			testenv.WriteBGPRuntimeNetwork(t, run.NetworkDir)
-			config, err := os.OpenFile(run.ConfigPath, os.O_APPEND|os.O_WRONLY, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := fmt.Fprintf(
-				config,
-				"[daemon.modules.wan.routes]\nhealth_state_file = %q\n",
-				t.TempDir(),
-			); err != nil {
-				t.Fatal(err)
-			}
-			if err := config.Close(); err != nil {
-				t.Fatal(err)
-			}
-			started := time.Now()
-			daemon := run.Start(t, "routing-failure")
-			testenv.WaitCombinedTransition(
-				t,
-				daemon,
-				run.Read,
-				testenv.TunnelRuntimeUnderlay,
-				"ipv4",
-				started,
-				"unavailable with the routing failure",
-				func(transition testenv.CombinedTransition) bool {
-					return transition.Current == testenv.CombinedUnavailable &&
-						transition.Dependency == "routing" &&
-						strings.Contains(transition.Reason, "health state")
-				},
-			)
-		},
-	)
-}
-
 func TestPathHealthDisabledDaemonRuntime(t *testing.T) {
 	testenv.RunBGPRuntimeIsolated(
 		t,

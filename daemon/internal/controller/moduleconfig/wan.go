@@ -113,7 +113,6 @@ func buildSteeringConfig(
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
 		HashMode:           daemonCfg.HashMode,
-		HealthStateFile:    "",
 		Members:            nil,
 		FilterPolicies:     buildSteeringFilterPolicies(daemonCfg),
 	}
@@ -123,7 +122,6 @@ func buildSteeringConfig(
 
 	cfg.InternalInterfaces = section.InternalInterfaces
 	cfg.InternalNetworksV4 = section.InternalNetworksV4
-	cfg.HealthStateFile = section.HealthStateFile
 
 	cfg.Members = make([]steering.Member, 0, len(shared.WANs))
 	for _, wan := range shared.WANs {
@@ -311,7 +309,6 @@ func buildWANRoutesConfig(
 	cfg := wanroutes.Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
-		HealthStateFile:    "",
 		WANs:               nil,
 	}
 	if section == nil {
@@ -320,7 +317,6 @@ func buildWANRoutesConfig(
 
 	cfg.InternalInterfaces = section.InternalInterfaces
 	cfg.InternalNetworksV4 = section.InternalNetworksV4
-	cfg.HealthStateFile = section.HealthStateFile
 
 	cfg.WANs = make([]wanroutes.WAN, 0, len(shared.WANs))
 	for _, wan := range shared.WANs {

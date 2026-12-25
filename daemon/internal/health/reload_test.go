@@ -15,9 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -101,13 +98,11 @@ func reloadTestWAN(id, iface, targetV4 string) WAN {
 func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 	t.Parallel()
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	wanA := reloadTestWAN("isp-a", "en0", "192.0.2.1")
 	initial := Config{
-		StateFile: stateFile,
-		Timeout:   time.Second,
-		Interval:  10 * time.Second,
-		WANs:      []WAN{wanA},
+		Timeout:  time.Second,
+		Interval: 10 * time.Second,
+		WANs:     []WAN{wanA},
 	}
 
 	raw, err := New(initial)
@@ -145,15 +140,6 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 		t.Fatalf("wrong type error = %v, want ErrReloadSettings", err)
 	}
 
-	changedStateFile := initial
-	changedStateFile.StateFile = filepath.Join(t.TempDir(), "other.state")
-	if err := mod.Reconfigure(ctx, changedStateFile); !errors.Is(
-		err,
-		controller.ErrReloadSettings,
-	) {
-		t.Fatalf("changed state_file error = %v, want ErrReloadSettings", err)
-	}
-
 	changedObs := initial
 	changedObs.Observations = &observation.ContinuousSettings{}
 	if err := mod.Reconfigure(ctx, changedObs); !errors.Is(err, controller.ErrReloadSettings) {
@@ -180,16 +166,14 @@ func TestHealthReconfigureValidationAndImmutability(t *testing.T) {
 func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlerts(t *testing.T) {
 	t.Parallel()
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	wanA := reloadTestWAN("isp-a", "en0", "192.0.2.1")
 	wanB := reloadTestWAN("isp-b", "en1", "192.0.2.2")
 	wanC := reloadTestWAN("isp-c", "en2", "192.0.2.3")
 
 	raw, err := New(Config{
-		StateFile: stateFile,
-		Timeout:   time.Second,
-		Interval:  time.Hour,
-		WANs:      []WAN{wanA, wanB},
+		Timeout:  time.Second,
+		Interval: time.Hour,
+		WANs:     []WAN{wanA, wanB},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -246,10 +230,9 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 	if err := mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: stateFile,
-			Timeout:   time.Second,
-			Interval:  time.Hour,
-			WANs:      []WAN{wanA, wanC},
+			Timeout:  time.Second,
+			Interval: time.Hour,
+			WANs:     []WAN{wanA, wanC},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure add/remove failed: %v", err)
@@ -277,10 +260,9 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 	if err := mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: stateFile,
-			Timeout:   time.Second,
-			Interval:  time.Hour,
-			WANs:      []WAN{wanAChanged, wanC},
+			Timeout:  time.Second,
+			Interval: time.Hour,
+			WANs:     []WAN{wanAChanged, wanC},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure target edit failed: %v", err)
@@ -299,27 +281,16 @@ func TestHealthReconfigurePreservesUnchangedResetsChangedAndResolvesRemovedAlert
 		snap.Health["isp-c"].Verdict != wanstate.HealthHealthy {
 		t.Fatalf("post-reconcile verdicts = %+v, want both healthy", snap.Health)
 	}
-
-	data, err := os.ReadFile(stateFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if string(data) != "isp-a:healthy\nisp-c:healthy\n" {
-		t.Fatalf("state file = %q, want isp-a and isp-c healthy", string(data))
-	}
 }
 
 func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 	synctest.Test(
 		t,
 		func(t *testing.T) {
-			stateFile := filepath.Join(t.TempDir(), "health.state")
 			raw, err := New(Config{
-				StateFile: stateFile,
-				Timeout:   time.Second,
-				Interval:  time.Hour,
-				WANs:      nil,
+				Timeout:  time.Second,
+				Interval: time.Hour,
+				WANs:     nil,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -367,10 +338,9 @@ func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 			if err := mod.Reconfigure(
 				ctx,
 				Config{
-					StateFile: stateFile,
-					Timeout:   time.Second,
-					Interval:  5 * time.Second,
-					WANs:      []WAN{wanA},
+					Timeout:  time.Second,
+					Interval: 5 * time.Second,
+					WANs:     []WAN{wanA},
 				},
 			); err != nil {
 				t.Fatalf("Reconfigure 0->1 failed: %v", err)
@@ -400,10 +370,9 @@ func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 			if err := mod.Reconfigure(
 				ctx,
 				Config{
-					StateFile: stateFile,
-					Timeout:   time.Second,
-					Interval:  5 * time.Second,
-					WANs:      nil,
+					Timeout:  time.Second,
+					Interval: 5 * time.Second,
+					WANs:     nil,
 				},
 			); err != nil {
 				t.Fatalf("Reconfigure 1->0 failed: %v", err)
@@ -411,15 +380,6 @@ func TestHealthReconfigureZeroToManyToZeroAndIntervalReset(t *testing.T) {
 
 			if len(store.Snapshot().Health) != 0 {
 				t.Fatalf("LiveState health after 1->0 = %+v, want empty", store.Snapshot().Health)
-			}
-
-			data, err := os.ReadFile(stateFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if strings.TrimSpace(string(data)) != "" {
-				t.Fatalf("state file after 1->0 = %q, want empty", string(data))
 			}
 
 			timer = time.NewTimer(30 * time.Second)
@@ -439,7 +399,6 @@ type requiredInterfacesTestFixture struct {
 	mod         *Module
 	store       *wanstate.Store
 	log         *slog.Logger
-	stateFile   string
 	mu          sync.Mutex
 	readyIfaces map[string]bool
 	probeCount  int
@@ -453,15 +412,13 @@ func newRequiredInterfacesTestFixture(
 ) *requiredInterfacesTestFixture {
 	t.Helper()
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	wan := reloadTestWAN("isp-a", "en0", "192.0.2.1")
 	wan.RequiredInterfaces = initialRequired
 
 	raw, err := New(Config{
-		StateFile: stateFile,
-		Timeout:   time.Second,
-		Interval:  time.Hour,
-		WANs:      []WAN{wan},
+		Timeout:  time.Second,
+		Interval: time.Hour,
+		WANs:     []WAN{wan},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -471,7 +428,6 @@ func newRequiredInterfacesTestFixture(
 		mod:         raw,
 		store:       wanstate.New(),
 		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		stateFile:   stateFile,
 		mu:          sync.Mutex{},
 		readyIfaces: ready,
 		probeCount:  0,
@@ -538,10 +494,9 @@ func (f *requiredInterfacesTestFixture) reconfigureRequired(
 	if err := f.mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: f.stateFile,
-			Timeout:   time.Second,
-			Interval:  time.Hour,
-			WANs:      []WAN{wan},
+			Timeout:  time.Second,
+			Interval: time.Hour,
+			WANs:     []WAN{wan},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure(%v) failed: %v", required, err)
@@ -654,15 +609,13 @@ func TestHealthReconfigureRequiredInterfacesChangeResetsAndDelaysProbe(t *testin
 func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T) {
 	t.Parallel()
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	wanBroken := reloadTestWAN("isp-a", "en0", "192.0.2.2")
 	wanHealthy := reloadTestWAN("isp-cold", "en1", "192.0.2.1")
 
 	raw, err := New(Config{
-		StateFile: stateFile,
-		Timeout:   time.Second,
-		Interval:  time.Hour,
-		WANs:      []WAN{wanBroken, wanHealthy},
+		Timeout:  time.Second,
+		Interval: time.Hour,
+		WANs:     []WAN{wanBroken, wanHealthy},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -722,10 +675,9 @@ func TestHealthReconfigureUnknownToHealthyResolvesActiveOutageAlert(t *testing.T
 	if err := mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: stateFile,
-			Timeout:   time.Second,
-			Interval:  time.Hour,
-			WANs:      []WAN{wanFixed, wanHealthy},
+			Timeout:  time.Second,
+			Interval: time.Hour,
+			WANs:     []WAN{wanFixed, wanHealthy},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure fixed target failed: %v", err)
@@ -780,12 +732,10 @@ func TestSameEffectiveWANPolicyComparesEffectiveIntervals(t *testing.T) {
 		t.Fatal("expected inherited module interval change (15s -> 30s) to differ")
 	}
 
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	raw, err := New(Config{
-		StateFile: stateFile,
-		Timeout:   time.Second,
-		Interval:  15 * time.Second,
-		WANs:      []WAN{baseWAN},
+		Timeout:  time.Second,
+		Interval: 15 * time.Second,
+		WANs:     []WAN{baseWAN},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -827,10 +777,9 @@ func TestSameEffectiveWANPolicyComparesEffectiveIntervals(t *testing.T) {
 	if err := mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: stateFile,
-			Timeout:   time.Second,
-			Interval:  30 * time.Second,
-			WANs:      []WAN{explicitSameWAN},
+			Timeout:  time.Second,
+			Interval: 30 * time.Second,
+			WANs:     []WAN{explicitSameWAN},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure matching effective interval failed: %v", err)
@@ -845,10 +794,9 @@ func TestSameEffectiveWANPolicyComparesEffectiveIntervals(t *testing.T) {
 	if err := mod.Reconfigure(
 		ctx,
 		Config{
-			StateFile: stateFile,
-			Timeout:   time.Second,
-			Interval:  30 * time.Second,
-			WANs:      []WAN{baseWAN},
+			Timeout:  time.Second,
+			Interval: 30 * time.Second,
+			WANs:     []WAN{baseWAN},
 		},
 	); err != nil {
 		t.Fatalf("Reconfigure changed effective interval failed: %v", err)

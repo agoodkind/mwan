@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/health"
+	"goodkind.io/mwan/daemon/internal/observation"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -25,11 +25,9 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 	defer cancel()
 
 	store := wanstate.New()
-	stateFile := filepath.Join(t.TempDir(), "health.state")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	initialCfg := health.Config{
-		StateFile:         stateFile,
 		Timeout:           time.Second,
 		Interval:          time.Hour,
 		PingCount:         1,
@@ -70,7 +68,6 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 	}
 
 	reloadedCfg := health.Config{
-		StateFile:         stateFile,
 		Timeout:           time.Second,
 		Interval:          time.Hour,
 		PingCount:         1,
@@ -132,19 +129,16 @@ func TestHealthServiceSkippedWhenUnconfigured(t *testing.T) {
 	}
 }
 
-func TestHealthServiceValidateReloadRejectsStateFileChange(t *testing.T) {
+func TestHealthServiceValidateReloadRejectsObservationsChange(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	store := wanstate.New()
-	stateFile := filepath.Join(t.TempDir(), "health.state")
-	nextStateFile := filepath.Join(t.TempDir(), "other-health.state")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	initialCfg := health.Config{
-		StateFile:         stateFile,
 		Timeout:           time.Second,
 		Interval:          time.Hour,
 		PingCount:         1,
@@ -178,7 +172,7 @@ func TestHealthServiceValidateReloadRejectsStateFileChange(t *testing.T) {
 	})
 
 	changedCfg := initialCfg
-	changedCfg.StateFile = nextStateFile
+	changedCfg.Observations = &observation.ContinuousSettings{}
 	update := ReloadUpdate{
 		Applied:  &config.Config{},
 		Settings: controller.ModuleConfigSet{"health": changedCfg},

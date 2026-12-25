@@ -36,10 +36,6 @@ const (
 	maxSlots = 1024
 )
 
-// readHealthFunc is the health-state seam. Injecting it lets module tests run
-// against a verdict set without a file on disk.
-type readHealthFunc func(path string) (netif.HealthStates, error)
-
 // Member is one provider as the balancer sees it: the shared identity, the mark
 // that selects its routing table, the tier it sits in, and its share of that
 // tier.
@@ -58,7 +54,6 @@ type Config struct {
 	InternalInterfaces []string
 	InternalNetworksV4 []string
 	HashMode           string
-	HealthStateFile    string
 	Members            []Member
 	FilterPolicies     []FilterPolicy
 }
@@ -87,7 +82,6 @@ type Module struct {
 
 	// Injectable seams (real implementations wired at Init when nil).
 	apply              applier
-	readHealth         readHealthFunc
 	readInternalRoutes func(context.Context, *slog.Logger, string) (
 		map[netip.Prefix]netif.CurrentRoute,
 		error,
@@ -109,8 +103,6 @@ type Module struct {
 // What it does:
 //  1. Uses empty settings when cfg is nil, or
 //     validates a typed Config value.
-//  2. Applies default HealthStateFile when
-//     members are configured.
 //
 // Example:
 //
@@ -121,7 +113,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
 		HashMode:           "",
-		HealthStateFile:    "",
 		Members:            nil,
 		FilterPolicies:     nil,
 	}
@@ -187,7 +178,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	previous := m.cfg.InternalInterfaces
 	old := m.cfg
 
-	m.cfg = cfg.withDefaults()
+	m.cfg = cfg
 	if err := m.parse(); err != nil {
 		m.cfg = old
 
@@ -238,8 +229,6 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		len(m.cfg.Members),
 		"hash_mode",
 		m.cfg.HashMode,
-		"health_state_file",
-		m.cfg.HealthStateFile,
 	)
 
 	if len(m.cfg.Members) == 0 {
@@ -256,10 +245,6 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 
 	if m.apply == nil {
 		m.apply = newNFTApplier()
-	}
-
-	if m.readHealth == nil {
-		m.readHealth = netif.ReadHealthState
 	}
 
 	if m.readInternalRoutes == nil {
@@ -363,13 +348,6 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	log = log.With("op", "reconcile")
 
-	health, err := m.readHealth(m.cfg.HealthStateFile)
-	if err != nil {
-		log.WarnContext(ctx, "steering: ReadHealthState failed", "err", err)
-
-		return fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err)
-	}
-
 	internalRoutes := make(map[netip.Prefix]netif.CurrentRoute)
 	var ipv6RouteErrors error
 
@@ -385,8 +363,10 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		maps.Copy(internalRoutes, routes)
 	}
 
-	desired := m.desiredRules(health, internalRoutes)
+	desired := m.desiredRules(internalRoutes)
 	if applyErr := m.apply.Apply(ctx, log, desired); applyErr != nil {
+		log.WarnContext(ctx, "steering: apply failed", "err", applyErr)
+
 		return fmt.Errorf("apply: %w", applyErr)
 	}
 
@@ -487,7 +467,6 @@ func validateConfig(cfg Config) error {
 // desiredRules selects each family's active tier from the routing module's
 // ready providers.
 func (m *Module) desiredRules(
-	health netif.HealthStates,
 	internalRoutes map[netip.Prefix]netif.CurrentRoute,
 ) []steerRule {
 	if m.Env == nil || m.Env.LiveState == nil {
@@ -496,14 +475,14 @@ func (m *Module) desiredRules(
 
 	snapshot := m.Env.LiveState.Snapshot()
 
-	return m.rulesForSnapshot(health, snapshot, internalRoutes)
+	return m.rulesForSnapshot(snapshot, internalRoutes)
 }
 
 func (m *Module) rulesForSnapshot(
-	health netif.HealthStates,
 	snapshot wanstate.Snapshot,
 	internalRoutes map[netip.Prefix]netif.CurrentRoute,
 ) []steerRule {
+	health := healthStatesFromLive(snapshot.Health)
 	membersV4 := make([]Member, 0, len(m.cfg.Members))
 	membersV6 := make([]Member, 0, len(m.cfg.Members))
 	eligibleV4 := make(map[uint32]bool, len(m.cfg.Members))
@@ -592,25 +571,27 @@ func (m *Module) onMonitorEvent(ctx context.Context, log *slog.Logger, event net
 	}
 }
 
+func healthStatesFromLive(members map[string]wanstate.MemberHealth) netif.HealthStates {
+	states := make(netif.HealthStates, len(members))
+	for key, member := range members {
+		if member.Verdict != "" {
+			states[key] = string(member.Verdict)
+		}
+	}
+
+	return states
+}
+
 func newConfiguredModule(configuration Config) *Module {
 	return &Module{
 		BaseModule:         controller.NewBaseModule(moduleName),
-		cfg:                configuration.withDefaults(),
+		cfg:                configuration,
 		internalNetworksV4: nil,
 		stopMonitors:       nil,
 		mode:               "",
 		apply:              nil,
-		readHealth:         nil,
 		readInternalRoutes: nil,
 	}
-}
-
-func (c Config) withDefaults() Config {
-	if c.HealthStateFile == "" && len(c.Members) > 0 {
-		c.HealthStateFile = netif.DefaultHealthStatePath
-	}
-
-	return c
 }
 
 func init() {

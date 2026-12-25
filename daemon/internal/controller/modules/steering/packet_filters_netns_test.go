@@ -17,7 +17,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -204,20 +203,15 @@ func (e *filterTestEnv) newModule(
 ) *Module {
 	t.Helper()
 
-	healthPath := filepath.Join(t.TempDir(), "health.state")
-	if err := os.WriteFile(
-		healthPath,
-		[]byte("wan-a:healthy\nwan-b:healthy\n"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
+	e.store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {Verdict: wanstate.HealthHealthy},
+		"wan-b": {Verdict: wanstate.HealthHealthy},
+	})
 
 	cfg := Config{
 		InternalInterfaces: internalIfaces,
 		InternalNetworksV4: []string{"10.21.0.0/16"},
 		HashMode:           string(hashModeSource),
-		HealthStateFile:    healthPath,
 		Members: []Member{
 			{
 				WANRef: controller.WANRef{Name: "wan-a", Iface: e.wanA.Attrs().Name},

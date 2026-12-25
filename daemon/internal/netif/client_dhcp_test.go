@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -815,16 +814,11 @@ func TestLeaseRecoveryDoesNotExtendSavedDeadline(t *testing.T) {
 	}
 }
 
-func TestReadHealthState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "mwan-health.state")
-	content := []byte("isp1:healthy\nwebpass:unhealthy\nmonkeybrains:healthy\n")
-	if err := os.WriteFile(path, content, 0o600); err != nil {
-		t.Fatalf("write state file: %v", err)
-	}
-
-	states, err := ReadHealthState(path)
-	if err != nil {
-		t.Fatalf("ReadHealthState: %v", err)
+func TestHealthStatesLookup(t *testing.T) {
+	states := HealthStates{
+		"isp1":         HealthStateHealthy,
+		"webpass":      HealthStateUnhealthy,
+		"monkeybrains": HealthStateHealthy,
 	}
 
 	cases := []struct {
@@ -846,18 +840,6 @@ func TestReadHealthState(t *testing.T) {
 				}
 			},
 		)
-	}
-}
-
-func TestReadHealthStateMissingFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing.state")
-	states, err := ReadHealthState(path)
-	if err != nil {
-		t.Fatalf("ReadHealthState: %v", err)
-	}
-
-	if len(states) != 0 {
-		t.Fatalf("missing file states got %#v, want empty", states)
 	}
 }
 

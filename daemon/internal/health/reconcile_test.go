@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,7 +29,6 @@ func TestReconcileRequestReadsCommittedConnectionHealth(t *testing.T) {
 		return 0, probeErr
 	}
 	module := testProbeModule(probe, probe)
-	module.cfg.StateFile = filepath.Join(t.TempDir(), "health.state")
 	module.cfg.Interval = time.Hour
 	module.cfg.FailureThreshold = 2
 	module.cfg.RecoveryThreshold = 2
@@ -96,10 +94,7 @@ func TestInitPublishesPendingWANHealth(t *testing.T) {
 				{WANRef: controller.WANRef{ID: "first", Iface: "eth0"}},
 				{WANRef: controller.WANRef{ID: "second", Iface: "eth1"}},
 			}
-			module, err := New(Config{
-				StateFile: filepath.Join(t.TempDir(), "health.state"),
-				WANs:      wans,
-			})
+			module, err := New(Config{WANs: wans})
 			if err != nil {
 				t.Fatal(err)
 			}

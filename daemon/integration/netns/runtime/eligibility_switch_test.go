@@ -150,16 +150,16 @@ func TestOVSHealthConditions(t *testing.T) {
 			writeOVSPacketDocument(t, path, config)
 			launchOVSPacketService(t, path, service.config)
 			waitForOVSRestartFlow(t, bridge)
-			statePath := filepath.Join(filepath.Dir(service.config), "health.state")
-			checkOVSProbeState(t, statePath, "unknown", "unknown")
+			socket := filepath.Join(filepath.Dir(service.config), "daemon.sock")
+			checkOVSProbeState(t, socket, false, false)
 			waitForOVSHealth(t, bridge, [2]bool{true, false})
 			unknownAt := stream.received.Load()
 			startedUnknown := time.Now()
 			whileUnknown := stream.sample(t) - unknownAt
-			checkOVSProbeState(t, statePath, "unknown", "unknown")
+			checkOVSProbeState(t, socket, false, false)
 			unknownDuration := time.Since(startedUnknown)
 			changeOVSBlockedProbe(t, "delete", firstTarget)
-			checkOVSProbeState(t, statePath, "healthy", "unhealthy")
+			checkOVSProbeState(t, socket, true, false)
 			waitForOVSHealth(t, bridge, [2]bool{true, false})
 			stream.stop()
 			t.Logf(
@@ -533,10 +533,9 @@ socket_path = %q
 				readiness,
 			)
 			service := launchOVSPacketService(t, path, writeOVSPacketConfig(t, time.Hour, extra))
-			state := filepath.Join(filepath.Dir(service.config), "health.state")
 			before := [2]bool{false, true}
 			waitForOVSHealth(t, bridge, before)
-			checkOVSProbeState(t, state, "unhealthy", "healthy")
+			checkOVSProbeState(t, readiness, false, true)
 			waitForOVSReadiness(t, readiness, true)
 			checkOVSHealthPackets(
 				t,
@@ -572,7 +571,7 @@ socket_path = %q
 			waitForOVSReadiness(t, readiness, false)
 			ovs.StartSwitch(t)
 			waitForOVSReadiness(t, readiness, true)
-			checkOVSProbeState(t, state, "unhealthy", "healthy")
+			checkOVSProbeState(t, readiness, false, true)
 			waitForOVSHealth(t, bridge, before)
 			if hasForeignFlow() {
 				t.Fatal("OVS retained the independent flow after restart")
@@ -600,7 +599,7 @@ socket_path = %q
 			ovs.StopDatabase(t)
 			changeOVSBlockedProbe(t, "add", secondTarget)
 			changeOVSBlockedProbe(t, "delete", firstTarget)
-			checkOVSProbeState(t, state, "healthy", "unhealthy")
+			checkOVSProbeState(t, readiness, true, false)
 			ovs.StartDatabase(t)
 			ovs.StartSwitch(t)
 			after := [2]bool{true, false}

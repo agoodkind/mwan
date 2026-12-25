@@ -79,7 +79,6 @@ func wanconfigTestModuleConfigs() controller.ModuleConfigSet {
 	routesCfg := wanroutes.Config{
 		InternalInterfaces: []string{"eninternal0"},
 		InternalNetworksV4: []string{"192.0.2.0/29"},
-		HealthStateFile:    "/run/health",
 		WANs:               wans,
 	}
 	healthCfg := health.Config{}

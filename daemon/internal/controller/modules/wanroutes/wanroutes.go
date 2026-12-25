@@ -37,7 +37,6 @@ const (
 type Config struct {
 	InternalInterfaces []string
 	InternalNetworksV4 []string
-	HealthStateFile    string
 	WANs               []WAN
 }
 
@@ -134,13 +133,10 @@ type Module struct {
 //
 // Calls:
 //   - controller.NewBaseModule (in controller)
-//   - Config.withDefaults (wanroutes.go)
 //
 // What it does:
 //  1. Uses default empty settings when cfg is
 //     nil, or validates a typed Config value.
-//  2. Fills the default HealthStateFile path
-//     when WANs are configured.
 //
 // Example:
 //
@@ -150,7 +146,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	routeCfg := Config{
 		InternalInterfaces: nil,
 		InternalNetworksV4: nil,
-		HealthStateFile:    "",
 		WANs:               nil,
 	}
 
@@ -168,7 +163,7 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	return &Module{
 		stopMonitors:   nil,
 		BaseModule:     controller.NewBaseModule(moduleName),
-		cfg:            routeCfg.withDefaults(),
+		cfg:            routeCfg,
 		ownedAddresses: nil,
 		endpointRoutes: nil,
 		endpointWatch:  nil,
@@ -234,7 +229,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 		return err
 	}
 
-	m.cfg = cfg.withDefaults()
+	m.cfg = cfg
 	if !slices.Equal(previous, watchedIfaces(cfg)) {
 		m.stopMonitors()
 		m.startMonitors(ctx)
@@ -271,14 +266,7 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 //	Init starts rule and link monitors.
 func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 	log := m.InitBase(env, "module", moduleName)
-	log.InfoContext(
-		ctx,
-		"wan.routes: Init",
-		"wan_count",
-		len(m.cfg.WANs),
-		"health_state_file",
-		m.cfg.HealthStateFile,
-	)
+	log.InfoContext(ctx, "wan.routes: Init", "wan_count", len(m.cfg.WANs))
 
 	if len(m.cfg.WANs) == 0 {
 		log.WarnContext(ctx, "wan.routes: missing WAN config; disabling module")
@@ -337,7 +325,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 //   - ownMappedAddressesLocked
 //     (mapped_addresses.go)
 //   - discoverGateways (wanroutes.go)
-//   - netif.ReadHealthState (in netif)
+//   - familyHealth (family_health.go)
 //   - reconcileEndpointRoutes (underlay_routes.go)
 //   - reconcilePolicyRoutes (wanroutes.go)
 //   - netif.ReconcileRules (in netif)
@@ -382,17 +370,10 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 
 	currentGateways := discovery.gateways
 	m.excludeUnreadyOwnedFamilies(currentGateways)
-	m.probeReasons = probeExclusions(m.cfg.WANs, m.familyHealth())
+	liveHealth := m.familyHealth()
+	m.probeReasons = probeExclusions(m.cfg.WANs, liveHealth)
 	currentGateways = withoutExcludedFamilies(currentGateways, m.probeReasons)
-	health, err := netif.ReadHealthState(m.cfg.HealthStateFile)
-	if err != nil {
-		log.WarnContext(ctx, "wan.routes: ReadHealthState failed", "err", err)
-
-		return errors.Join(
-			discovery.missingLinks,
-			fmt.Errorf("read health state %q: %w", m.cfg.HealthStateFile, err),
-		)
-	}
+	health := healthStatesFromLive(liveHealth)
 
 	translations := m.translationState()
 	endpointErr := m.reconcileEndpointRoutes(ctx, log, currentGateways)
@@ -621,17 +602,13 @@ func (m *Module) ownsDesiredRuleDeletion(
 		return false
 	}
 
-	health, err := netif.ReadHealthState(m.cfg.HealthStateFile)
-	if err != nil {
-		log.WarnContext(ctx, "wan.routes: rule deletion health read failed", "err", err)
-
-		return false
-	}
+	liveHealth := m.familyHealth()
+	health := healthStatesFromLive(liveHealth)
 
 	translations := m.translationState()
 	discovery.gateways = withoutExcludedFamilies(
 		discovery.gateways,
-		probeExclusions(m.cfg.WANs, m.familyHealth()),
+		probeExclusions(m.cfg.WANs, liveHealth),
 	)
 	m.excludeUnreadyTunnelFamilies(discovery.gateways, health, translations)
 
@@ -1078,14 +1055,6 @@ func isDefaultRouteEvent(event netif.Event) bool {
 	}
 
 	return event.Kind == netif.EvRouteAdded || event.Kind == netif.EvRouteDeleted
-}
-
-func (c Config) withDefaults() Config {
-	if c.HealthStateFile == "" && len(c.WANs) > 0 {
-		c.HealthStateFile = netif.DefaultHealthStatePath
-	}
-
-	return c
 }
 
 func init() {

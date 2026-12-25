@@ -39,31 +39,7 @@ func testConfig() Config {
 		InternalInterfaces: []string{"enmwanbr0"},
 		InternalNetworksV4: []string{"10.250.250.0/29"},
 		HashMode:           "random",
-		HealthStateFile:    "/run/mwan-health.state",
 		Members:            membersForTest(),
-	}
-}
-
-func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
-	t.Parallel()
-
-	cfg := testConfig()
-	cfg.HealthStateFile = ""
-	module, _ := newTestModule(t, cfg, nil)
-	if err := module.Reconfigure(t.Context(), cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	module.readHealth = func(path string) (netif.HealthStates, error) {
-		if path != netif.DefaultHealthStatePath {
-			t.Fatalf("read health from %q, want %q", path, netif.DefaultHealthStatePath)
-		}
-
-		return nil, nil
-	}
-
-	if err := module.Reconcile(t.Context(), slog.Default()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -82,6 +58,7 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 	store := wanstate.New()
 	routing := make(map[string]wanstate.MemberRouting)
 	translation := make(map[string]wanstate.MemberTranslation)
+	liveHealth := make(map[string]wanstate.MemberHealth, len(health))
 
 	for _, member := range cfg.Members {
 		routing[member.Name] = wanstate.MemberRouting{V4Ready: true, V6Ready: true}
@@ -91,15 +68,19 @@ func newTestModule(t *testing.T, cfg Config, health netif.HealthStates) (*Module
 		}
 	}
 
+	for key, verdict := range health {
+		liveHealth[key] = wanstate.MemberHealth{Verdict: wanstate.Health(verdict)}
+	}
+
 	store.SetRouting(0, routing)
 	store.SetTranslation(translation)
+	store.SetHealth(liveHealth)
 	typed.Env = &controller.Env{
 		Log:       slog.Default(),
 		Alerts:    notify.NullNotifier{},
 		LiveState: store,
 	}
 	typed.Log = slog.Default()
-	typed.readHealth = func(string) (netif.HealthStates, error) { return health, nil }
 	typed.readInternalRoutes = func(
 		_ context.Context,
 		_ *slog.Logger,
@@ -453,12 +434,9 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 	store.SetTranslation(translations)
 
-	rules := m.desiredRules(
-		netif.HealthStates{},
-		map[netip.Prefix]netif.CurrentRoute{
-			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
-		},
-	)
+	rules := m.desiredRules(map[netip.Prefix]netif.CurrentRoute{
+		netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+	})
 	v6Assignments := 0
 
 	for _, rule := range rules {
@@ -488,12 +466,9 @@ func TestFamilyRulesUseIndependentReadyTiers(t *testing.T) {
 	}
 	store.SetTranslation(translations)
 
-	rules = m.desiredRules(
-		netif.HealthStates{},
-		map[netip.Prefix]netif.CurrentRoute{
-			netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
-		},
-	)
+	rules = m.desiredRules(map[netip.Prefix]netif.CurrentRoute{
+		netip.MustParsePrefix("3d06:bad:b01::/60"): {Dev: "enmwanbr0"},
+	})
 	for _, rule := range rules {
 		if rule.DropIface == "" && rule.Source.Addr().Is6() {
 			t.Fatalf("IPv6 readiness loss kept assignment: %v", rule)

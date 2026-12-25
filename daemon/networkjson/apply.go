@@ -14,7 +14,7 @@ import (
 //
 // Example:
 //
-//	{"hash_mode": "l3", "health_state_file": "/var/lib/mwan/health.json"}
+//	{"hash_mode": "l3", "internal_interfaces": ["lan0"]}
 func (c *Config) Apply(cfg *config.Config) {
 	cfg.Daemon.OVSDataplane = c.OVS != nil
 	cfg.Daemon.Firewall = c.Firewall
@@ -40,7 +40,6 @@ func (c *Config) Apply(cfg *config.Config) {
 		cfg.Daemon.Modules.WAN.Routes = &config.DaemonWANRoutesSection{
 			InternalInterfaces: nil,
 			InternalNetworksV4: nil,
-			HealthStateFile:    "",
 		}
 	}
 
@@ -53,7 +52,6 @@ func (c *Config) Apply(cfg *config.Config) {
 	} else {
 		cfg.Daemon.Modules.Health = &config.DaemonHealthSection{
 			ObservationSettingsFile: "",
-			StateFile:               "",
 			MaxStateAge:             "",
 			ProbeTimeoutMillis:      0,
 			WAN:                     nil,

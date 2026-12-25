@@ -414,7 +414,6 @@ func testConfig() Config {
 	return Config{
 		InternalInterfaces: []string{"vmbr250"},
 		InternalNetworksV4: []string{"10.250.250.0/29"},
-		HealthStateFile:    "/run/mwan-health.state",
 		WANs: []WAN{
 			{
 				WANRef:        controller.WANRef{Name: "isp1", Iface: "isp0"},
@@ -453,29 +452,6 @@ func testConfig() Config {
 				Weight:        1,
 			},
 		},
-	}
-}
-
-func TestReconfigureKeepsDefaultHealthStateFile(t *testing.T) {
-	t.Parallel()
-
-	cfg := testConfig()
-	cfg.HealthStateFile = ""
-	module, err := New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := module.Reconfigure(t.Context(), cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	if module.cfg.HealthStateFile != netif.DefaultHealthStatePath {
-		t.Fatalf(
-			"health path after reload = %q, want %q",
-			module.cfg.HealthStateFile,
-			netif.DefaultHealthStatePath,
-		)
 	}
 }
 

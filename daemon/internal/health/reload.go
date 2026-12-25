@@ -24,12 +24,12 @@ import (
 // ValidateReload checks whether settings can replace the active health probe
 // policy during a SIGHUP reload without mutating active state.
 //
-// It checks the settings type, state_file immutability, observations
-// immutability, and probe policy validation against the current configuration.
+// It checks the settings type, observations immutability, and probe policy
+// validation against the current configuration.
 //
 // Example:
 //
-//	Input:  Config with a changed StateFile path
+//	Input:  Config with changed Observations settings
 //	Output: error wrapping controller.ErrReloadSettings
 func (m *Module) ValidateReload(ctx context.Context, settings controller.ModuleConfig) error {
 	log := m.Log
@@ -86,12 +86,6 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 
 	reconfigured := m.reconfigureWANStates(current, next)
 
-	if len(next.WANs) > 0 || len(current.WANs) > 0 {
-		if err := m.writeStateFile(ctx, log, next, reconfigured.statuses); err != nil {
-			return fmt.Errorf("health: update state file on reload: %w", err)
-		}
-	}
-
 	m.Lock()
 	m.cfg = next
 	m.statuses = reconfigured.statuses
@@ -132,12 +126,6 @@ func validateReloadSettings(
 	current Config,
 	next Config,
 ) error {
-	if next.StateFile != current.StateFile {
-		log.WarnContext(ctx, "health: state_file change requires restart")
-
-		return fmt.Errorf("%w: health state_file requires a restart", controller.ErrReloadSettings)
-	}
-
 	if !reflect.DeepEqual(next.Observations, current.Observations) {
 		log.WarnContext(ctx, "health: observations change requires restart")
 

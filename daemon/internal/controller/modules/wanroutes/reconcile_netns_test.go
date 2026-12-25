@@ -68,7 +68,7 @@ func restartTunnelRouteModule(
 	journal controller.TunnelEndpointRoutes,
 ) *Module {
 	t.Helper()
-	created, err := New(tunnelRouteConfig(fixture.healthPath, withTunnel))
+	created, err := New(tunnelRouteConfig(withTunnel))
 	if err != nil {
 		t.Fatal(err)
 	}

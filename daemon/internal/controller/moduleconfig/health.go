@@ -12,13 +12,13 @@ import (
 	"goodkind.io/mwan/daemon/internal/observation"
 )
 
-// HealthConfig adds daemon observation and state settings to the probe policy.
+// HealthConfig adds daemon observation settings to the probe policy.
 //
 // It reads the observation settings file when the health section specifies one.
 //
 // Example:
 //
-//	{"state_file": "/var/lib/mwan/health.json"}
+//	{"observation_settings_file": "/etc/mwan/observations.toml"}
 func HealthConfig(
 	shared WANInputs,
 	section *config.DaemonHealthSection,
@@ -50,7 +50,6 @@ func HealthConfig(
 
 	if section != nil {
 		cfg.Observations = observations
-		cfg.StateFile = section.StateFile
 	}
 
 	return cfg, nil
@@ -69,7 +68,6 @@ func HealthProviderConfig(
 ) (health.Config, error) {
 	cfg := health.Config{
 		Observations:      nil,
-		StateFile:         "",
 		TargetsV4:         nil,
 		TargetsV6:         nil,
 		HTTPURLs:          nil,

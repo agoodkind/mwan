@@ -148,7 +148,6 @@ func (wan WAN) checkInterval(cfg Config) time.Duration {
 // Config keeps module-wide probe policy as the fallback for per-WAN overrides.
 type Config struct {
 	Observations      *observation.ContinuousSettings
-	StateFile         string
 	TargetsV4         []netip.Addr
 	TargetsV6         []netip.Addr
 	HTTPURLs          []string
@@ -288,20 +287,20 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 //   - validateConfig (config.go)
 //   - initObservations (health.go)
 //   - setDefaultProbes (readiness.go)
-//   - initStatuses / writeStateFile (state.go)
+//   - initStatuses (state.go)
 //   - probeLoop (health.go, in goroutine)
 //
 // What it does:
 //  1. Stores deps and prepares the module logger.
 //  2. Returns ErrModuleDisabled when WANs and recurring observations are not
 //     configured.
-//  3. Validates probe config, starts recurring observations, seeds the state
-//     file, and launches the background probe loop.
+//  3. Validates probe config, starts recurring observations, seeds LiveState,
+//     and launches the background probe loop.
 //
 // Example:
 //
 //	Input:  HealthService passes Dependencies with LiveState and OnTransition
-//	Output: state file is seeded and probeLoop starts without controller.Env
+//	Output: LiveState is seeded and probeLoop starts without controller.Env
 func (m *Module) InitWithDependencies(ctx context.Context, deps Dependencies) error {
 	m.deps = deps
 	baseLog := deps.Log
@@ -348,13 +347,6 @@ func (m *Module) InitWithDependencies(ctx context.Context, deps Dependencies) er
 
 	if len(cfg.WANs) > 0 {
 		m.initStatuses(cfg)
-		// Seed the state file. It is the module's required output, so fail Init
-		// rather than run blind on a broken /var/run.
-		if err := m.writeStateFile(ctx, log, cfg, m.snapshotStatuses()); err != nil {
-			log.WarnContext(ctx, "health: initialize runtime state failed", "err", err)
-
-			return fmt.Errorf("health: initialize state file: %w", err)
-		}
 	}
 
 	// The per-cycle recover in runCycleGuarded keeps a panicking cycle from
@@ -806,7 +798,7 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		logProbeResult(ctx, log, wan, result, next)
 	}
 
-	return m.commitCycleResults(
+	m.commitCycleResults(
 		ctx,
 		log,
 		cfg,
@@ -816,6 +808,8 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 		failedProbeCycles,
 		familyChanged,
 	)
+
+	return nil
 }
 
 func (m *Module) appendTransition(
@@ -841,8 +835,7 @@ func (m *Module) appendTransition(
 	return transitions
 }
 
-// commitCycleResults writes the state file,
-// updates LiveState, and emits transitions.
+// commitCycleResults updates LiveState and emits transitions.
 //
 // Callstack: health > cycle > [commit] > loop
 //
@@ -851,17 +844,15 @@ func (m *Module) appendTransition(
 //	Module.runCycle (health.go)
 //
 // Calls:
-//   - writeStateFile (state.go)
 //   - publishLiveState (health.go)
 //   - LiveState.RecordFailedProbeCycle (in wanstate)
 //   - emitTransitions (health.go)
 //   - Env.RequestReconcile (loop.go)
 //
 // What it does:
-//  1. Writes the updated WAN state file to disk.
-//  2. Stores verdicts in memory and publishes
+//  1. Stores verdicts in memory and publishes
 //     them plus failed cycle counts to LiveState.
-//  3. Emits WAN transitions and asks the loop to
+//  2. Emits WAN transitions and asks the loop to
 //     reconcile if a family verdict changed.
 func (m *Module) commitCycleResults(
 	ctx context.Context,
@@ -872,13 +863,7 @@ func (m *Module) commitCycleResults(
 	transitions []transition,
 	failedProbeCycles int,
 	familyChanged bool,
-) error {
-	if err := m.writeStateFile(ctx, log, cfg, nextStatuses); err != nil {
-		log.WarnContext(ctx, "health: write state file failed", "err", err)
-
-		return fmt.Errorf("health: write state file: %w", err)
-	}
-
+) {
 	if m.lastResults == nil {
 		m.lastResults = make(map[string]probeResult, len(results))
 	}
@@ -900,8 +885,6 @@ func (m *Module) commitCycleResults(
 	if familyChanged {
 		m.notifyTransition("health address family verdict changed")
 	}
-
-	return nil
 }
 
 // publishLiveState updates the local snapshot when this process serves the
