@@ -54,9 +54,7 @@ policy until the next successful reconcile.
 
 ## Health state and alert warmup
 
-The top-level `health` service writes one state file, `/var/run/mwan-health.state`.
-The `wan.routes` and `steering` modules read it on every reconcile, and every
-verdict change rewrites it atomically.
+The top-level `health` service publishes per-provider and per-family verdicts into the live in-memory state store (`wanstate.Store`). The `wan.routes`, `steering`, and `ovs` modules read those verdicts directly from the store on every reconcile. Inspect live verdicts through `mwan-cli status`.
 
 Every daemon start puts each configured provider at `unknown` and probes it from
 scratch, so a verdict rests on the probes of the run that reports it. The

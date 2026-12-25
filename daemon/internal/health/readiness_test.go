@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -28,7 +27,6 @@ func TestValidateConfigRejectsEmptyRequiredInterface(t *testing.T) {
 	t.Parallel()
 
 	cfg := Config{
-		StateFile: "/run/health",
 		TargetsV4: []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 		TargetsV6: []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 		Timeout:   time.Second,
@@ -374,7 +372,6 @@ func TestRunCycleDelaysProbesPerProviderUntilRequiredInterfacesAreReady(t *testi
 	store.SetFailedProbeListener(func() { listenerCalls++ })
 
 	cfg := Config{
-		StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 		Timeout:           time.Second,
@@ -543,7 +540,6 @@ func TestRunCycleFailsHealthyWANWhenInterfaceLosesReadiness(t *testing.T) {
 						module := &Module{
 							BaseModule: controller.NewBaseModule(moduleName),
 							cfg: Config{
-								StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 								TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 								TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 								Timeout:           time.Second,
@@ -731,7 +727,6 @@ func TestRunCycleEvaluatesReadinessIndependentlyPerAddressFamily(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
-			StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 			TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 			TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 			Timeout:           time.Second,
@@ -863,7 +858,6 @@ func TestReconcileTracksStartupProbeWorkerAndHonorsContextCancel(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
-			StateFile: filepath.Join(t.TempDir(), "mwan-health.state"),
 			TargetsV4: []netip.Addr{
 				netip.MustParseAddr("192.0.2.1"),
 				netip.MustParseAddr("192.0.2.2"),
@@ -1036,7 +1030,6 @@ func TestRunCycleProbesGlobalIPv6WithLinkLocalOnlyISPInterface(t *testing.T) {
 				module := &Module{
 					BaseModule: controller.NewBaseModule(moduleName),
 					cfg: Config{
-						StateFile:         filepath.Join(t.TempDir(), "mwan-health.state"),
 						TargetsV6:         []netip.Addr{globalTarget},
 						HTTPURLs:          testCase.httpURLs,
 						Timeout:           time.Second,

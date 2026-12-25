@@ -131,11 +131,6 @@ func startDHCPOwnedRuntime(t *testing.T, gateway netns.NsHandle) *dhcpOwnedRunti
 		root,
 		"kernel-policy.json",
 	) + "\"\n" +
-		"[daemon.modules.health]\nstate_file = \"" + filepath.Join(root, "health.state") + "\"\n" +
-		"[daemon.modules.wan.routes]\nhealth_state_file = \"" + filepath.Join(
-		root,
-		"health.state",
-	) + "\"\n" +
 		"[wanconfig]\npublish = false\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)

@@ -25,6 +25,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 )
 
@@ -623,7 +627,7 @@ func hasStaticRoute(link netlink.Link, destination, gateway string) bool {
 // mwan stops and starts against a running software switch. Each UDP source port
 // identifies one IPv6 packet. Packet capture checks for duplicates and counts
 // lost packets. A new switch rule identifies the restarted process, and
-// health.state shows when probe results are still unknown.
+// GetStatus shows when probe results have not yet reached healthy.
 
 func waitForOVSRestartFlow(t *testing.T, bridge string) {
 	t.Helper()
@@ -651,23 +655,64 @@ func waitForOVSRestartFlow(t *testing.T, bridge string) {
 	t.Fatalf("restarted service did not install priority 321: %s", output)
 }
 
-func checkOVSProbeState(t *testing.T, path, first, second string) {
+func checkOVSProbeState(t *testing.T, socket string, firstHealthy, secondHealthy bool) {
 	t.Helper()
 	deadline := time.Now().Add(ovsReconcileWait)
-	var contents []byte
+	var lastProviders []*mwanv1.ProviderStatus
+	var lastErr error
 	for time.Now().Before(deadline) {
-		var err error
-		contents, err = os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(contents), "wan-a:"+first+"\n") &&
-			strings.Contains(string(contents), "wan-b:"+second+"\n") {
-			return
+		providers, err := readProviderStatuses(t.Context(), socket)
+		lastErr = err
+		if err == nil {
+			lastProviders = providers
+			byName := make(map[string]*mwanv1.ProviderStatus, len(providers))
+			for _, provider := range providers {
+				byName[provider.GetName()] = provider
+			}
+			first, firstOK := byName["wan-a"]
+			second, secondOK := byName["wan-b"]
+			if firstOK && secondOK &&
+				first.GetIpv4Healthy() == firstHealthy &&
+				second.GetIpv4Healthy() == secondHealthy {
+				return
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("wanted wan-a:%s wan-b:%s, read %s", first, second, contents)
+	t.Fatalf(
+		"wanted wan-a=%t wan-b=%t, last providers=%+v err=%v",
+		firstHealthy,
+		secondHealthy,
+		lastProviders,
+		lastErr,
+	)
+}
+
+func readProviderStatuses(
+	ctx context.Context,
+	socket string,
+) ([]*mwanv1.ProviderStatus, error) {
+	conn, err := grpc.NewClient(
+		"unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	callCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	resp, err := mwanv1.NewMwanDaemonClient(conn).GetStatus(
+		callCtx,
+		&mwanv1.GetStatusRequest{},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return resp.GetProviders(), nil
 }
 
 type ovsRestartTraffic struct {

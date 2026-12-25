@@ -25,6 +25,3 @@ state_file = "/var/lib/mwan/addresses.json"
 
 [daemon.modules.autoconfiguration]
 state_file = "/var/lib/mwan/autoconfiguration.json"
-
-[daemon.modules.health]
-state_file = "/var/lib/mwan/health.state"

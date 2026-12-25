@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -229,7 +228,6 @@ func TestValidateConfigUsesResolvedPerWANPolicy(t *testing.T) {
 	t.Parallel()
 
 	base := Config{
-		StateFile: "/run/health",
 		TargetsV4: []netip.Addr{
 			netip.MustParseAddr("192.0.2.1"),
 			netip.MustParseAddr("192.0.2.2"),
@@ -453,7 +451,6 @@ func TestProbeWANVerdictIsV6OrV4AndAlwaysProbesBoth(t *testing.T) {
 func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	t.Parallel()
 
-	tempDir := t.TempDir()
 	var probed []string
 	recordPing := func(family string, reachable bool) pingFunc {
 		return func(
@@ -478,7 +475,6 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 		}
 	}
 	cfg := Config{
-		StateFile:         filepath.Join(tempDir, "mwan-health.state"),
 		TargetsV4:         defaultTargetsV4(),
 		TargetsV6:         defaultTargetsV6(),
 		HTTPURLs:          []string{"https://example.test/probe"},
@@ -522,15 +518,6 @@ func TestIPv4OnlyProviderValidatesProbesOneFamilyAndReadsHealthy(t *testing.T) {
 	wantProbes := []string{"ping4", "http4"}
 	if !reflect.DeepEqual(probed, wantProbes) {
 		t.Fatalf("probes issued = %v, want %v", probed, wantProbes)
-	}
-
-	contents, err := os.ReadFile(cfg.StateFile)
-	if err != nil {
-		t.Fatalf("ReadFile(state): %v", err)
-	}
-
-	if string(contents) != "astound:healthy\n" {
-		t.Fatalf("state file = %q, want %q", contents, "astound:healthy\n")
 	}
 
 	member := store.Snapshot().Health["astound"]
@@ -739,55 +726,7 @@ func TestProbeTargetsUsesEveryConfiguredPing(t *testing.T) {
 	}
 }
 
-func TestWriteStateFileUsesShellFormat(t *testing.T) {
-	t.Parallel()
-
-	tempDir := t.TempDir()
-	stateFile := filepath.Join(tempDir, "run", "mwan-health.state")
-	module := &Module{
-		cfg: Config{
-			StateFile: stateFile,
-			WANs: []WAN{
-				{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}},
-				{WANRef: controller.WANRef{Name: "webpass", Iface: "webpass0"}},
-			},
-		},
-		statuses: map[string]wanStatus{
-			"isp1":    {State: StateHealthy},
-			"webpass": {State: StateUnhealthy},
-		},
-	}
-
-	if err := module.writeStateFile(
-		context.Background(),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		module.cfg,
-		module.statuses,
-	); err != nil {
-		t.Fatalf("writeStateFile: %v", err)
-	}
-
-	wantContents := "isp1:healthy\nwebpass:unhealthy\n"
-	contents, err := os.ReadFile(stateFile)
-	if err != nil {
-		t.Fatalf("ReadFile(%q): %v", stateFile, err)
-	}
-
-	if string(contents) != wantContents {
-		t.Fatalf("%s contents = %q, want %q", stateFile, contents, wantContents)
-	}
-
-	entries, err := os.ReadDir(tempDir)
-	if err != nil {
-		t.Fatalf("ReadDir(%q): %v", tempDir, err)
-	}
-
-	if len(entries) != 1 || entries[0].Name() != "run" {
-		t.Fatalf("writeStateFile created %v, want only the runtime directory", entries)
-	}
-}
-
-func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
+func TestConnectionIdentityLiveStateRoundTrip(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../yang/instances/network-min.json")
 	if err != nil {
@@ -838,10 +777,10 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 		t.Fatalf("connection identities and display names = %+v", loaded.WAN)
 	}
 
-	stateFile := filepath.Join(t.TempDir(), "mwan-health.state")
+	store := wanstate.New()
 	module := &Module{
+		BaseModule: controller.NewBaseModule(moduleName),
 		cfg: Config{
-			StateFile: stateFile,
 			WANs: []WAN{
 				{
 					WANRef: controller.WANRef{
@@ -864,23 +803,17 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 			"sonic-b": {State: StateHealthy},
 		},
 	}
-	if err := module.writeStateFile(
-		context.Background(),
-		slog.Default(),
-		module.cfg,
-		module.statuses,
-	); err != nil {
-		t.Fatalf("write state file: %v", err)
-	}
+	module.InitBase(
+		&controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), LiveState: store},
+		"module",
+		moduleName,
+	)
+	module.publishLiveState(module.cfg, module.statuses, nil)
 
-	states, err := netif.ReadHealthState(stateFile)
-	if err != nil {
-		t.Fatalf("read state file: %v", err)
-	}
-
-	if states.State("sonic-a") != netif.HealthStateUnhealthy ||
-		states.State("sonic-b") != netif.HealthStateHealthy {
-		t.Fatalf("connection states = %v", states)
+	states := store.Snapshot().Health
+	if states["sonic-a"].Verdict != wanstate.HealthUnhealthy ||
+		states["sonic-b"].Verdict != wanstate.HealthHealthy {
+		t.Fatalf("connection states = %+v", states)
 	}
 }
 
@@ -888,8 +821,7 @@ func TestConnectionIdentityStateFileRoundTrip(t *testing.T) {
 // keeps across a restart: a file on disk recording a previous run's verdict
 // decides nothing. The fixture writes isp1 as unhealthy under the directory and
 // the name the deleted mirror used. Init must still publish the warmup state to
-// the runtime file that wan.routes and steering read, and must leave the
-// fixture's file exactly as it found it.
+// LiveState, and must leave the fixture's file exactly as it found it.
 func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	t.Parallel()
 
@@ -905,7 +837,6 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 		t.Fatalf("WriteFile(%q): %v", mirrorPath, err)
 	}
 
-	stateFile := filepath.Join(tempDir, "run", "mwan-health.state")
 	unreachable := func(
 		_ context.Context,
 		_ string,
@@ -916,7 +847,6 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	}
 	module := &Module{
 		cfg: Config{
-			StateFile: stateFile,
 			TargetsV6: []netip.Addr{
 				netip.MustParseAddr("2001:db8::1"),
 				netip.MustParseAddr("2001:db8::2"),
@@ -941,18 +871,17 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	// at the end of the test stops that goroutine.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	env := &controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	store := wanstate.New()
+	env := &controller.Env{
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LiveState: store,
+	}
 	if err := module.Init(ctx, env); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 
-	contents, err := os.ReadFile(stateFile)
-	if err != nil {
-		t.Fatalf("ReadFile(%q): %v", stateFile, err)
-	}
-
-	if string(contents) != "isp1:unknown\n" {
-		t.Fatalf("runtime state = %q, want %q", contents, "isp1:unknown\n")
+	if got := store.Snapshot().Health["isp1"].Verdict; got != wanstate.HealthUnknown {
+		t.Fatalf("runtime verdict = %q, want %q", got, wanstate.HealthUnknown)
 	}
 
 	afterInit, err := os.ReadFile(mirrorPath)
@@ -965,49 +894,8 @@ func TestInitReachesEveryVerdictFromThisRunAlone(t *testing.T) {
 	}
 }
 
-func TestInitFailsWhenRuntimeStateUnwritable(t *testing.T) {
-	t.Parallel()
-
-	tempDir := t.TempDir()
-	blocker := filepath.Join(tempDir, "blocked")
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
-		t.Fatalf("WriteFile blocker: %v", err)
-	}
-
-	module := &Module{
-		cfg: Config{
-			StateFile: filepath.Join(blocker, "mwan-health.state"),
-			TargetsV6: []netip.Addr{
-				netip.MustParseAddr("2001:db8::1"),
-				netip.MustParseAddr("2001:db8::2"),
-			},
-			TargetsV4: []netip.Addr{
-				netip.MustParseAddr("192.0.2.1"),
-				netip.MustParseAddr("192.0.2.2"),
-			},
-			Timeout:           time.Second,
-			Interval:          10 * time.Second,
-			PingCount:         1,
-			SuccessThreshold:  1,
-			FailureThreshold:  1,
-			RecoveryThreshold: 1,
-			WANs:              []WAN{{WANRef: controller.WANRef{Name: "isp1", Iface: "isp0"}}},
-		},
-	}
-	env := &controller.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-
-	// The runtime state file lives under an unwritable path. The runtime file is
-	// the module's only output, so Init must fail rather than start the loop
-	// with no state file.
-	if err := module.Init(context.Background(), env); err == nil {
-		t.Fatal("Init must fail when the runtime state file cannot be written")
-	}
-}
-
 func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 	t.Parallel()
-
-	tempDir := t.TempDir()
 	failing := func(
 		_ context.Context,
 		iface string,
@@ -1031,7 +919,6 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 	module := &Module{
 		BaseModule: controller.NewBaseModule("health"),
 		cfg: Config{
-			StateFile:         filepath.Join(tempDir, "mwan-health.state"),
 			TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.10")},
 			TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8:53::1")},
 			Timeout:           time.Second,
@@ -1070,50 +957,6 @@ func TestRunCycleUpdatesProviderHealth(t *testing.T) {
 	}
 }
 
-func TestRunCycleDoesNotCommitStateWhenPublicationFails(t *testing.T) {
-	t.Parallel()
-
-	tempDir := t.TempDir()
-	blockedParent := filepath.Join(tempDir, "blocked")
-	if err := os.WriteFile(blockedParent, []byte("not a directory"), 0o600); err != nil {
-		t.Fatalf("WriteFile blocker: %v", err)
-	}
-
-	module := testProbeModule(
-		func(
-			_ context.Context,
-			_ string,
-			_ netip.Addr,
-			_ time.Duration,
-		) (time.Duration, error) {
-			return 0, errors.New("IPv6 unavailable")
-		},
-		func(
-			_ context.Context,
-			_ string,
-			_ netip.Addr,
-			_ time.Duration,
-		) (time.Duration, error) {
-			return 0, errors.New("IPv4 unavailable")
-		},
-	)
-	module.cfg.StateFile = filepath.Join(blockedParent, "mwan-health.state")
-	module.cfg.FailureThreshold = 1
-	module.cfg.RecoveryThreshold = 1
-	module.statuses = map[string]wanStatus{
-		"isp1": {State: StateHealthy},
-	}
-
-	err := module.runCycle(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err == nil {
-		t.Fatal("runCycle must fail when the runtime state cannot be written")
-	}
-
-	if got := module.statuses["isp1"].State; got != StateHealthy {
-		t.Fatalf("state after failed publication = %s, want %s", got, StateHealthy)
-	}
-}
-
 func TestReconcileRunsOnlyTheStartupProbe(t *testing.T) {
 	t.Parallel()
 
@@ -1129,8 +972,6 @@ func TestReconcileRunsOnlyTheStartupProbe(t *testing.T) {
 		return time.Millisecond, nil
 	}
 	module := testProbeModule(probe, probe)
-	tempDir := t.TempDir()
-	module.cfg.StateFile = filepath.Join(tempDir, "mwan-health.state")
 	module.cfg.FailureThreshold = 1
 	module.cfg.RecoveryThreshold = 1
 	module.statuses = map[string]wanStatus{
@@ -1171,7 +1012,6 @@ func TestReconcileProbesUntilEveryProviderHasAVerdict(t *testing.T) {
 		return time.Millisecond, nil
 	}
 	module := testProbeModule(probe, probe)
-	module.cfg.StateFile = filepath.Join(t.TempDir(), "mwan-health.state")
 	module.cfg.FailureThreshold = 3
 	module.cfg.RecoveryThreshold = 2
 	module.statuses = map[string]wanStatus{

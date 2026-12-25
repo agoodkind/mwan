@@ -127,7 +127,6 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 		&config.DaemonWANRoutesSection{
 			InternalInterfaces: []string{"vmbr250"},
 			InternalNetworksV4: []string{"10.250.250.0/29"},
-			HealthStateFile:    "/var/run/mwan-health.state",
 		},
 	)
 	if err != nil {
@@ -138,7 +137,6 @@ func TestBuildWANRoutesConfig(t *testing.T) {
 	want := wanroutes.Config{
 		InternalInterfaces: []string{"vmbr250"},
 		InternalNetworksV4: []string{"10.250.250.0/29"},
-		HealthStateFile:    "/var/run/mwan-health.state",
 		WANs: []wanroutes.WAN{
 			{
 				WANRef:        controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
@@ -218,7 +216,6 @@ func TestBuildHealthConfig(t *testing.T) {
 	cfg, err := HealthConfig(
 		shared,
 		&config.DaemonHealthSection{
-			StateFile:          "/run/health",
 			ProbeTimeoutMillis: 3000,
 			WAN: map[string]config.DaemonHealthWANSection{
 				"isp1": {
@@ -251,7 +248,6 @@ func TestBuildHealthConfig(t *testing.T) {
 	}
 
 	want := health.Config{
-		StateFile:         "/run/health",
 		TargetsV4:         nil,
 		TargetsV6:         nil,
 		HTTPURLs:          nil,
@@ -685,7 +681,6 @@ func TestBuildSteeringConfig(t *testing.T) {
 		&config.DaemonWANRoutesSection{
 			InternalInterfaces: []string{"vmbr250"},
 			InternalNetworksV4: []string{"10.250.250.0/29"},
-			HealthStateFile:    "/var/run/mwan-health.state",
 		},
 	)
 	if err != nil {
@@ -696,7 +691,6 @@ func TestBuildSteeringConfig(t *testing.T) {
 		InternalInterfaces: []string{"vmbr250"},
 		InternalNetworksV4: []string{"10.250.250.0/29"},
 		HashMode:           "source",
-		HealthStateFile:    "/var/run/mwan-health.state",
 		Members: []steering.Member{
 			{
 				WANRef:        controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
@@ -763,10 +757,9 @@ table_id = 999
 [daemon.modules.wan.routes]
 internal_iface = "stale0"
 internal_net_v4 = "192.0.2.240/29"
-health_state_file = "/run/mwan-health.state"
 
 [daemon.modules.health]
-state_file = "/run/mwan-health.state"
+max_state_age = "90s"
 persist_state_file = "/var/lib/mwan/health-state"
 timeout = "2s"
 
@@ -798,16 +791,8 @@ ping_count = 99
 		)
 	}
 
-	// TOML retains the health and route state paths.
-	if cfg.Daemon.Modules.Health.StateFile != "/run/mwan-health.state" {
-		t.Fatalf("health state_file did not parse: %q", cfg.Daemon.Modules.Health.StateFile)
-	}
-
-	if cfg.Daemon.Modules.WAN.Routes.HealthStateFile != "/run/mwan-health.state" {
-		t.Fatalf(
-			"wan.routes health_state_file did not parse: %q",
-			cfg.Daemon.Modules.WAN.Routes.HealthStateFile,
-		)
+	if cfg.Daemon.Modules.Health.MaxStateAge != "90s" {
+		t.Fatalf("health max_state_age did not parse: %q", cfg.Daemon.Modules.Health.MaxStateAge)
 	}
 
 	network := networkjson.Config{
@@ -875,13 +860,6 @@ ping_count = 99
 		t.Fatalf("wan.routes internal iface = %q, want enmwanbr0", wr.InternalInterfaces[0])
 	}
 
-	if wr.HealthStateFile != "/run/mwan-health.state" {
-		t.Fatalf(
-			"wan.routes health state file = %q, want /run/mwan-health.state",
-			wr.HealthStateFile,
-		)
-	}
-
 	byName := map[string]wanroutes.WAN{}
 
 	for _, w := range wr.WANs {
@@ -915,19 +893,13 @@ ping_count = 99
 }
 
 // TestGatewayLoadWithoutNetworkTOML checks module configuration from network data
-// while TOML supplies the health and route state paths.
+// without network settings in TOML.
 func TestGatewayLoadWithoutNetworkTOML(t *testing.T) {
 	t.Parallel()
 
 	const configTOML = `
 [daemon]
 role = "wan"
-
-[daemon.modules.wan.routes]
-health_state_file = "/run/mwan-health.state"
-
-[daemon.modules.health]
-state_file = "/run/mwan-health.state"
 `
 
 	var cfg config.Config
@@ -992,17 +964,9 @@ state_file = "/run/mwan-health.state"
 		)
 	}
 
-	if wr.HealthStateFile != "/run/mwan-health.state" {
-		t.Fatalf("wan.routes health state file = %q, want TOML's value", wr.HealthStateFile)
-	}
-
 	hc, ok := set["health"].(health.Config)
 	if !ok {
 		t.Fatalf("health config missing or wrong type: %T", set["health"])
-	}
-
-	if hc.StateFile != "/run/mwan-health.state" {
-		t.Fatalf("health state file = %q, want TOML's value", hc.StateFile)
 	}
 
 	if len(hc.WANs) != 1 || hc.WANs[0].CheckInterval != 10*time.Second {

@@ -545,15 +545,12 @@ state_file = %q
 state_file = %q
 [daemon.modules.autoconfiguration]
 state_file = %q
-[daemon.modules.health]
-state_file = %q
 `,
 		interval.String(),
 		root,
 		filepath.Join(root, "links.json"),
 		filepath.Join(root, "addresses.json"),
 		filepath.Join(root, "policy.json"),
-		filepath.Join(root, "health.state"),
 	)
 	if !strings.Contains(extra, "[api]") {
 		configuration += fmt.Sprintf(

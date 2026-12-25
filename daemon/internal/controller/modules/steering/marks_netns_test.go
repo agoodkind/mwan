@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -131,6 +130,10 @@ func testSteeringMapRoutes(t *testing.T, mode hashMode, family int) {
 		"wan0": translation,
 		"wan1": translation,
 	})
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan0": {Verdict: wanstate.HealthHealthy},
+		"wan1": {Verdict: wanstate.HealthHealthy},
+	})
 	writer, err := New(policy)
 	if err != nil {
 		t.Fatal(err)
@@ -149,15 +152,10 @@ func testSteeringMapRoutes(t *testing.T, mode hashMode, family int) {
 
 func markProofPolicy(t *testing.T, mode hashMode, input, first, second netlink.Link) Config {
 	t.Helper()
-	healthPath := filepath.Join(t.TempDir(), "health.state")
-	if err := os.WriteFile(healthPath, []byte("wan0:healthy\nwan1:healthy\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	return Config{
 		InternalInterfaces: []string{input.Attrs().Name},
 		InternalNetworksV4: []string{"10.0.0.0/16"},
 		HashMode:           string(mode),
-		HealthStateFile:    healthPath,
 		Members: []Member{
 			{
 				WANRef: controller.WANRef{Name: "wan0", Iface: first.Attrs().Name},

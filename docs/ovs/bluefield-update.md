@@ -59,13 +59,13 @@ and restored it 2 seconds after startup.
    ```
 
 5. Check the active version, service status, WAN health verdicts, and OVS rules
-   and groups. Wait until `/var/run/mwan-health.state` reports every configured
-   WAN connection as healthy.
+   and groups. Wait until `mwan-cli status` reports every configured WAN
+   connection as healthy.
 
    ```sh
    /usr/local/bin/mwan-daemon version
    systemctl is-active mwan-daemon.service
-   cat /var/run/mwan-health.state
+   mwan-cli status
    mwan-cli ovs-rules
    ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
    ovs-ofctl -O OpenFlow15 dump-groups <bridge-name>
@@ -77,7 +77,7 @@ and restored it 2 seconds after startup.
    |---|---|
    | `/usr/local/bin/mwan-daemon version` | Prints the new commit hash and binary hash |
    | `systemctl is-active mwan-daemon.service` | Prints `active` |
-   | `cat /var/run/mwan-health.state` | Lists each healthy WAN connection such as `isp-a:healthy` |
+   | `mwan-cli status` | Reports each configured WAN connection as `healthy` |
    | `ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> \| wc -l` | Matches the installed OpenFlow rule count |
    | `ovs-ofctl -O OpenFlow15 dump-groups <bridge-name>` | Lists each select group and healthy bucket weight |
 
@@ -113,7 +113,7 @@ and restored it 2 seconds after startup.
    ```sh
    /usr/local/bin/mwan-daemon version
    systemctl is-active mwan-daemon.service
-   cat /var/run/mwan-health.state
+   mwan-cli status
    ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
    ovs-ofctl -O OpenFlow15 dump-groups <bridge-name>
    ```
@@ -152,7 +152,7 @@ and restored it 2 seconds after startup.
 
    ```sh
    systemctl show mwan-daemon.service -p ActiveState,MainPID
-   cat /var/run/mwan-health.state
+   mwan-cli status
    ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
    ovs-ofctl -O OpenFlow15 dump-groups <bridge-name>
    ```

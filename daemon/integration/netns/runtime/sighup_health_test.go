@@ -8,8 +8,8 @@ package runtime_test
 //
 // Example:
 //
-//	wan-a probes blocked 198.51.100.1 -> health.state reports wan-a:unhealthy
-//	SIGHUP updates wan-a to 198.51.100.2 -> same PID reports wan-a:healthy
+//	wan-a probes blocked 198.51.100.1 -> GetStatus reports wan-a unhealthy
+//	SIGHUP updates wan-a to 198.51.100.2 -> same PID reports wan-a healthy
 
 import (
 	"context"
@@ -46,14 +46,15 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 						path,
 						writeOVSPacketConfig(t, time.Hour, ""),
 					)
-					state := filepath.Join(filepath.Dir(service.config), "health.state")
+					socket := filepath.Join(filepath.Dir(service.config), "daemon.sock")
 					startPID := service.pid
 					startTime := readProcStartTime(t, startPID)
 
 					// Block firstTarget so wan-a starts unhealthy while wan-b is healthy.
 					changeOVSBlockedProbe(t, "add", firstTarget)
-					waitHealthStateContains(t, state, "wan-a:unhealthy\n", ovsReconcileWait)
-					waitHealthStateContains(t, state, "wan-b:healthy\n", ovsReconcileWait)
+					waitHealthLogTransition(t, service.logs, "wan-a", "unhealthy", ovsReconcileWait)
+					waitProviderHealth(t, socket, "wan-a", false, ovsReconcileWait)
+					waitProviderHealth(t, socket, "wan-b", true, ovsReconcileWait)
 
 					// SIGHUP replaces wan-a's probe target with reloadedTarget (reachable on hc-a) without restart.
 					updated := strings.Replace(doc, `"`+firstTarget+`"`, `"`+reloadedTarget+`"`, 1)
@@ -72,8 +73,8 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 						)
 					}
 
-					waitHealthStateContains(t, state, "wan-a:healthy\n", ovsReconcileWait)
-					waitHealthStateContains(t, state, "wan-b:healthy\n", ovsReconcileWait)
+					waitProviderHealth(t, socket, "wan-a", true, ovsReconcileWait)
+					waitProviderHealth(t, socket, "wan-b", true, ovsReconcileWait)
 					service.stop()
 				},
 			)
@@ -217,11 +218,12 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 						path,
 						writeOVSPacketConfig(t, time.Hour, ""),
 					)
-					state := filepath.Join(filepath.Dir(service.config), "health.state")
+					socket := filepath.Join(filepath.Dir(service.config), "daemon.sock")
 					startPID := service.pid
 					startTime := readProcStartTime(t, startPID)
 
-					waitHealthStateContains(t, state, "wan-k:unhealthy", 10*time.Second)
+					waitHealthLogTransition(t, service.logs, "wan-k", "unhealthy", 10*time.Second)
+					waitProviderHealth(t, socket, "wan-k", false, 10*time.Second)
 
 					writeOVSPacketDocument(t, path, docForTarget(reachableTarget))
 					service.reload(t)
@@ -238,7 +240,7 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 						)
 					}
 
-					waitHealthStateContains(t, state, "wan-k:healthy", 10*time.Second)
+					waitProviderHealth(t, socket, "wan-k", true, 10*time.Second)
 					service.stop()
 				},
 			)
@@ -246,7 +248,50 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 	)
 }
 
-func waitHealthStateContains(t *testing.T, path, want string, timeout time.Duration) {
+func waitProviderHealth(
+	t *testing.T,
+	socket, name string,
+	wantHealthy bool,
+	timeout time.Duration,
+) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		providers, err := readProviderStatuses(ctx, socket)
+		lastErr = err
+		if err == nil {
+			for _, provider := range providers {
+				if provider.GetName() == name && provider.GetIpv4Healthy() == wantHealthy {
+					return
+				}
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf(
+				"provider %q did not reach healthy=%t on %q before deadline (lastErr=%v)",
+				name,
+				wantHealthy,
+				socket,
+				lastErr,
+			)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitHealthLogTransition(
+	t *testing.T,
+	logPath, wan, toState string,
+	timeout time.Duration,
+) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
@@ -256,20 +301,25 @@ func waitHealthStateContains(t *testing.T, path, want string, timeout time.Durat
 
 	var last string
 	for {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(logPath)
 		if err == nil {
 			last = string(data)
-			if strings.Contains(last, want) {
-				return
+			for line := range strings.SplitSeq(last, "\n") {
+				if strings.Contains(line, "health: WAN state transition") &&
+					strings.Contains(line, wan) &&
+					strings.Contains(line, toState) {
+					return
+				}
 			}
 		}
 
 		select {
 		case <-ctx.Done():
 			t.Fatalf(
-				"health state %q did not contain %q before deadline (last=%q)",
-				path,
-				want,
+				"log %q did not record transition for %q to %q before deadline (last=%q)",
+				logPath,
+				wan,
+				toState,
 				last,
 			)
 		case <-ticker.C:

@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	defaultStateFile         = "/var/run/mwan-health.state"
 	defaultTimeout           = 2 * time.Second
 	defaultInterval          = 10 * time.Second
 	defaultPingCount         = 3
@@ -27,7 +26,6 @@ var (
 	errEmptyRequiredInterface = errors.New(
 		"required_interfaces cannot contain an empty interface name",
 	)
-	errStateFileRequired      = errors.New("state_file is required")
 	errTargetsV6Required      = errors.New("at least one targets_v6 entry is required")
 	errTargetsV4Required      = errors.New("at least one targets_v4 entry is required")
 	errTimeoutPositive        = errors.New("timeout must be > 0")
@@ -85,10 +83,6 @@ func validateConfig(cfg Config) error {
 
 func validateProbeConfig(cfg Config) error {
 	var validationError error
-	if cfg.StateFile == "" {
-		validationError = errors.Join(validationError, errStateFileRequired)
-	}
-
 	if len(cfg.TargetsV6) == 0 {
 		validationError = errors.Join(validationError, errTargetsV6Required)
 	}
@@ -255,7 +249,6 @@ func validateRequiredInterfaces(wanLabel string, ifaces []string) error {
 func New(cfg controller.ModuleConfig) (*Module, error) {
 	healthConfig := Config{
 		Observations:      nil,
-		StateFile:         "",
 		TargetsV4:         nil,
 		TargetsV6:         nil,
 		HTTPURLs:          nil,
@@ -313,24 +306,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// StateFilePath returns the configured health state file path or the default
-// path under /var/run.
-//
-// When StateFile is empty, StateFilePath returns /var/run/mwan-health.state so
-// callers share one runtime status location.
-//
-// Example:
-//
-//	Input:  Config with empty StateFile
-//	Output: "/var/run/mwan-health.state"
-func (cfg Config) StateFilePath() string {
-	if cfg.StateFile == "" {
-		return defaultStateFile
-	}
-
-	return cfg.StateFile
-}
-
 // TierMembers returns provider keys and tiers in configuration order.
 //
 // Consumers use this slice to group WAN providers by failover tier without
@@ -350,7 +325,6 @@ func (cfg Config) TierMembers() []netif.TierMember {
 }
 
 func applyDefaults(cfg *Config) {
-	cfg.StateFile = cfg.StateFilePath()
 	if len(cfg.TargetsV4) == 0 {
 		cfg.TargetsV4 = defaultTargetsV4()
 	}

@@ -197,20 +197,17 @@ type StaticMapping struct {
 	Delivery interfaceintent.AddressDelivery
 }
 
-// DaemonWANRoutesSection is the [daemon.modules.wan.routes] table. The health
-// state file is a filesystem path and stays in TOML; the internal link and
-// network are network values and come from network.json.
+// DaemonWANRoutesSection is the [daemon.modules.wan.routes] table. The
+// internal links and networks are network values and come from network.json.
 type DaemonWANRoutesSection struct {
 	InternalInterfaces []string `toml:"-"`
 	InternalNetworksV4 []string `toml:"-"`
-	HealthStateFile    string   `toml:"health_state_file"`
 }
 
-// DaemonHealthSection defines the module runtime state-file path and
-// observation settings.
+// DaemonHealthSection defines observation and freshness settings for the
+// health module.
 type DaemonHealthSection struct {
 	ObservationSettingsFile string                            `toml:"observation_settings_file"`
-	StateFile               string                            `toml:"state_file"`
 	MaxStateAge             string                            `toml:"max_state_age"`
 	ProbeTimeoutMillis      int                               `toml:"-"`
 	WAN                     map[string]DaemonHealthWANSection `toml:"-"`

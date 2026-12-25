@@ -3,6 +3,7 @@ package wanroutes
 import (
 	"maps"
 
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -34,6 +35,17 @@ func (m *Module) familyHealth() map[string]wanstate.MemberHealth {
 	}
 
 	return m.Env.LiveState.Snapshot().Health
+}
+
+func healthStatesFromLive(members map[string]wanstate.MemberHealth) netif.HealthStates {
+	states := make(netif.HealthStates, len(members))
+	for key, member := range members {
+		if member.Verdict != "" {
+			states[key] = string(member.Verdict)
+		}
+	}
+
+	return states
 }
 
 func probeExclusions(

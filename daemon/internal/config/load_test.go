@@ -108,7 +108,7 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 		},
 		{
 			name:        "the setting is absent",
-			text:        "[daemon.modules.health]\nstate_file = \"/run/mwan-health.state\"\n",
+			text:        "[daemon.modules.health]\n",
 			wantAge:     0,
 			wantPresent: false,
 			wantFail:    false,

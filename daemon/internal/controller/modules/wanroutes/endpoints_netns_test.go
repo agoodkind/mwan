@@ -534,11 +534,10 @@ func enterTunnelRouteNamespace(t *testing.T) bool {
 	return false
 }
 
-func tunnelRouteConfig(healthPath string, withTunnel bool) Config {
+func tunnelRouteConfig(withTunnel bool) Config {
 	cfg := Config{
 		InternalInterfaces: []string{tunnelRouteInternal},
 		InternalNetworksV4: []string{"198.18.0.0/29"},
-		HealthStateFile:    healthPath,
 		WANs: []WAN{
 			{
 				WANRef:     controller.WANRef{ID: "isp", Name: "isp", Iface: tunnelRouteUnderlay},

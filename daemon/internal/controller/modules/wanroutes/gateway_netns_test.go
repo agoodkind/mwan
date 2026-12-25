@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -28,13 +27,11 @@ import (
 
 func (fixture *tunnelRouteFixture) writeHealth(t *testing.T, states map[string]string) {
 	t.Helper()
-	var contents bytes.Buffer
+	members := make(map[string]wanstate.MemberHealth, len(states))
 	for connectionID, state := range states {
-		contents.WriteString(connectionID + ":" + state + "\n")
+		members[connectionID] = wanstate.MemberHealth{Verdict: wanstate.Health(state)}
 	}
-	if err := os.WriteFile(fixture.healthPath, contents.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	fixture.store.SetHealth(members)
 }
 
 func (fixture *tunnelRouteFixture) reconcile(ctx context.Context, t *testing.T) wanstate.Snapshot {
@@ -218,7 +215,6 @@ type tunnelRouteFixture struct {
 	links       *controller.OwnedLinkResults
 	applied     []netif.OwnedLinkResult
 	repairs     chan string
-	healthPath  string
 	journalPath string
 }
 
@@ -328,10 +324,9 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 		store:       wanstate.New(),
 		links:       &controller.OwnedLinkResults{},
 		repairs:     make(chan string, 256),
-		healthPath:  filepath.Join(t.TempDir(), "mwan-health.state"),
 		journalPath: filepath.Join(t.TempDir(), "owned-addresses.json"),
 	}
-	cfg := tunnelRouteConfig(fixture.healthPath, true)
+	cfg := tunnelRouteConfig(true)
 	created, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -515,12 +510,11 @@ func buildProviderLinks(ctx context.Context, t *testing.T, module *Module) {
 }
 
 // newNamespaceModule wires a module whose every kernel read and write is the
-// real netif implementation. The health file path does not exist, which the
-// reader treats as no verdict recorded, so every provider reads healthy.
+// real netif implementation. No health verdicts are recorded in the store, so
+// every provider reads healthy.
 func newNamespaceModule(t *testing.T, store *wanstate.Store) *Module {
 	t.Helper()
 	cfg := testConfig()
-	cfg.HealthStateFile = filepath.Join(t.TempDir(), "mwan-health.state")
 	store.SetTranslation(readyTranslations(cfg))
 	module := &Module{cfg: cfg}
 	module.InitBase(testEnvWithStore(store), "module", moduleName)

@@ -116,7 +116,7 @@ func (s *HealthRunner) Start(ctx context.Context, app *App) error {
 //
 // Example:
 //
-//	Changing health state_file on SIGHUP returns an error and rolls back.
+//	Changing health observations on SIGHUP returns an error and rolls back.
 func (s *HealthRunner) ValidateReload(
 	ctx context.Context,
 	app *App,
