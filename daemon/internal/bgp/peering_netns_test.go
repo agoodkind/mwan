@@ -18,6 +18,8 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	apipb "github.com/osrg/gobgp/v4/api"
+	"github.com/osrg/gobgp/v4/pkg/apiutil"
+	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -25,6 +27,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestSessionRestartRetainsKernelRoutesUntilTheEndOfRIB(t *testing.T) {
@@ -619,4 +622,234 @@ func runBFDNeighbor(t *testing.T, routerAddress, peerAddress string) {
 	peer := &testPeer{server: s}
 	peer.announce(t, netip.MustParsePrefix(bfdPrefix), netip.MustParseAddr(peerAddress))
 	<-t.Context().Done()
+}
+
+func (p *testPeer) announceWithCommunities(
+	t *testing.T,
+	prefix netip.Prefix,
+	nextHop netip.Addr,
+	communities []uint32,
+	large []*bgppkt.LargeCommunity,
+) {
+	t.Helper()
+
+	nlri, err := bgppkt.NewIPAddrPrefix(prefix)
+	if err != nil {
+		t.Fatalf("build NLRI for %s: %v", prefix, err)
+	}
+
+	attrs := []bgppkt.PathAttributeInterface{
+		bgppkt.NewPathAttributeOrigin(bgppkt.BGP_ORIGIN_ATTR_TYPE_IGP),
+		nextHopAttribute(t, nlri, prefix, nextHop),
+	}
+	if len(communities) > 0 {
+		attrs = append(attrs, bgppkt.NewPathAttributeCommunities(communities))
+	}
+	if len(large) > 0 {
+		attrs = append(attrs, bgppkt.NewPathAttributeLargeCommunities(large))
+	}
+
+	path := &apiutil.Path{
+		Family: prefixRouteFamily(prefix),
+		Nlri:   nlri,
+		Attrs:  attrs,
+	}
+	if _, err := p.server.AddPath(apiutil.AddPathRequest{
+		Paths: []*apiutil.Path{path},
+	}); err != nil {
+		t.Fatalf("test peer announce %s with communities: %v", prefix, err)
+	}
+}
+
+func waitForLearnedRoutes(
+	t *testing.T,
+	ctx context.Context,
+	updates <-chan struct{},
+	store *wanstate.Store,
+	description string,
+	match func([]bgp.LearnedRoute) bool,
+) []bgp.LearnedRoute {
+	t.Helper()
+
+	for {
+		routes := store.LearnedRoutes()
+		if match(routes) {
+			return routes
+		}
+
+		select {
+		case <-updates:
+		case <-ctx.Done():
+			t.Fatalf(
+				"timed out waiting for %s; last learned routes = %+v",
+				description,
+				store.LearnedRoutes(),
+			)
+		}
+	}
+}
+
+func TestDynamicPeerPublishesLearnedRoutesAndCommunitiesToStore(t *testing.T) {
+	const childEnv = "MWAN_BGP_DYNAMIC_PEER_STORE_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		if os.Geteuid() != 0 {
+			t.Skip("network namespace requires root")
+		}
+		child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
+		child.Env = append(os.Environ(), childEnv+"=1")
+		if output, err := child.CombinedOutput(); err != nil {
+			t.Fatalf("isolated dynamic peer store test failed: %v: %s", err, output)
+		}
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	loopback, err := netlink.LinkByName("lo")
+	if err != nil {
+		t.Fatalf("find loopback link: %v", err)
+	}
+	if err := netlink.LinkSetUp(loopback); err != nil {
+		t.Fatalf("bring up loopback link: %v", err)
+	}
+	addDummyLink(t, "bgpint0", "192.0.2.1/29", "2001:db8:ffff::1/64")
+
+	transport := netip.MustParseAddr("2001:db8:ffff::1")
+	ipv6Transit := netip.MustParsePrefix("2001:db8:ffff::/64")
+	ipv4NextHop := netip.MustParseAddr("192.0.2.2")
+	ipv6NextHop := netip.MustParseAddr("2001:db8:ffff::2")
+	ipv4Learned := netip.MustParsePrefix("198.51.100.0/24")
+	ipv6Learned := netip.MustParsePrefix("2001:db8:5::/48")
+
+	wantCommunities := []bgp.Community{{ASN: 65000, Value: 1}}
+	wantLargeCommunities := []bgp.LargeCommunity{
+		{GlobalAdmin: 65000, LocalData1: 1, LocalData2: 10},
+	}
+
+	store := wanstate.New()
+	updates := make(chan struct{}, 16)
+	store.SetLearnedRoutesListener(func() {
+		select {
+		case updates <- struct{}{}:
+		default:
+		}
+	})
+
+	listenPort := unusedPort(t, transport)
+	speaker := ibgp.New(
+		bgp.Config{
+			Enabled:                 true,
+			ASN:                     sessionASN,
+			RouterID:                sessionRouterID,
+			KeepaliveSeconds:        keepaliveSeconds,
+			HoldSeconds:             holdSeconds,
+			ListenPort:              int32(listenPort),
+			DynamicNeighborPrefixes: []netip.Prefix{ipv6Transit},
+		},
+		sessionLogger(),
+	)
+	speaker.SetRouteSink(store)
+	if err := speaker.Start(ctx); err != nil {
+		t.Fatalf("start speaker: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := speaker.Stop(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("stop speaker: %v", err)
+		}
+	})
+
+	peer := startTestPeerWithOptions(
+		t,
+		testPeerOptions{
+			asn:          sessionASN,
+			routerID:     "192.0.2.2",
+			listen:       transport,
+			neighbor:     transport,
+			neighborASN:  sessionASN,
+			neighborPort: listenPort,
+			families:     []apipb.Family_Afi{apipb.Family_AFI_IP, apipb.Family_AFI_IP6},
+			restartTime:  0,
+		},
+	)
+	eventually(
+		t,
+		"dynamic peer session established",
+		func() bool {
+			return speaker.IsEstablished(ctx)
+		},
+	)
+
+	stdComm := []uint32{65000<<16 | 1}
+	largeComm := []*bgppkt.LargeCommunity{bgppkt.NewLargeCommunity(65000, 1, 10)}
+	peer.announceWithCommunities(t, ipv4Learned, ipv4NextHop, stdComm, largeComm)
+	peer.announceWithCommunities(t, ipv6Learned, ipv6NextHop, stdComm, largeComm)
+
+	routes := waitForLearnedRoutes(
+		t,
+		ctx,
+		updates,
+		store,
+		"IPv4 and IPv6 routes with standard and large communities",
+		func(got []bgp.LearnedRoute) bool {
+			return len(got) == 2
+		},
+	)
+
+	wantRoutes := []bgp.LearnedRoute{
+		{
+			Family:           bgp.LearnedRouteFamilyIPv4,
+			Prefix:           ipv4Learned,
+			NextHop:          ipv4NextHop,
+			Peer:             transport,
+			Communities:      wantCommunities,
+			LargeCommunities: wantLargeCommunities,
+		},
+		{
+			Family:           bgp.LearnedRouteFamilyIPv6,
+			Prefix:           ipv6Learned,
+			NextHop:          ipv6NextHop,
+			Peer:             transport,
+			Communities:      wantCommunities,
+			LargeCommunities: wantLargeCommunities,
+		},
+	}
+	for idx, want := range wantRoutes {
+		got := routes[idx]
+		if got.Family != want.Family || got.Prefix != want.Prefix ||
+			got.NextHop != want.NextHop || got.Peer != want.Peer ||
+			!slices.Equal(got.Communities, want.Communities) ||
+			!slices.Equal(got.LargeCommunities, want.LargeCommunities) {
+			t.Fatalf("learned route[%d] = %+v, want %+v", idx, got, want)
+		}
+	}
+
+	peer.withdraw(t, ipv4Learned)
+	remaining := waitForLearnedRoutes(
+		t,
+		ctx,
+		updates,
+		store,
+		"IPv4 route removal after withdrawal",
+		func(got []bgp.LearnedRoute) bool {
+			return len(got) == 1 && got[0].Prefix == ipv6Learned
+		},
+	)
+	if !slices.Equal(remaining[0].Communities, wantCommunities) ||
+		!slices.Equal(remaining[0].LargeCommunities, wantLargeCommunities) {
+		t.Fatalf("remaining IPv6 route communities changed: %+v", remaining[0])
+	}
+
+	peer.withdraw(t, ipv6Learned)
+	waitForLearnedRoutes(
+		t,
+		ctx,
+		updates,
+		store,
+		"empty learned route store after IPv6 withdrawal",
+		func(got []bgp.LearnedRoute) bool {
+			return len(got) == 0
+		},
+	)
 }
