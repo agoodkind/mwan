@@ -56,13 +56,13 @@ func TestConnectionTranslationTables(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(flows) < 3 {
+	if len(flows) < 2 {
 		t.Fatalf("expected translation helpers, got %d flows", len(flows))
 	}
 
 	var usedPrior bool
 
-	for _, flow := range flows[2:] {
+	for _, flow := range flows[1:] {
 		if flow.TableId >= 250 {
 			t.Fatalf("helper installed in occupied or referenced table %d", flow.TableId)
 		}
@@ -82,7 +82,7 @@ func TestConnectionTranslationTables(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, flow := range flows[1:] {
+	for _, flow := range flows {
 		if flow.TableId >= 250 {
 			t.Fatalf("inactive flow did not reserve table %d", flow.TableId)
 		}
@@ -91,7 +91,7 @@ func TestConnectionTranslationTables(t *testing.T) {
 	cfg.Flows[0].Condition = nil
 	cfg.Flows[0].Connection = ""
 	flows, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, installed)
-	if err != nil || len(flows) != 2 {
+	if err != nil || len(flows) != 1 {
 		t.Fatalf("unused mapping installed helpers: %d, %v", len(flows), err)
 	}
 }
@@ -201,8 +201,8 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 		t.Fatalf("compileOpenFlow: %v", err)
 	}
 
-	if len(flows) != 2 {
-		t.Fatalf("flows count = %d, want 2 without NPT helpers for offline bucket", len(flows))
+	if len(flows) != 1 {
+		t.Fatalf("flows count = %d, want 1 without NPT helpers for offline bucket", len(flows))
 	}
 
 	if len(groups) != 1 || len(groups[0].Buckets) != 1 || groups[0].Buckets[0].BucketId != 2 {
@@ -247,9 +247,9 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 	}
 
 	// Delegated mapping without an active lease emits 2 helper rules (entry reject + clear)
-	// plus 1 wrapper flow for the single online bucket (plus 1 removeOwned flow = 4 total).
-	if len(flows) != 4 {
-		t.Fatalf("flows count = %d, want 4 with one wrapper flow for online bucket", len(flows))
+	// plus 1 wrapper flow for the single online bucket (3 total).
+	if len(flows) != 3 {
+		t.Fatalf("flows count = %d, want 3 with one wrapper flow for online bucket", len(flows))
 	}
 
 	if len(groups[0].Buckets) != 1 ||
@@ -392,7 +392,7 @@ func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
 
 		var priorities []uint16
 
-		for _, flow := range flows[1:] {
+		for _, flow := range flows {
 			priorities = append(priorities, flow.Priority)
 		}
 
@@ -554,7 +554,7 @@ func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
 
 	var priorities []uint16
 
-	for _, flow := range flows[1:] {
+	for _, flow := range flows {
 		priorities = append(priorities, flow.Priority)
 	}
 
@@ -602,7 +602,7 @@ func TestUnknownHealthUsesRuleCookieAcrossRuleEdits(t *testing.T) {
 
 	var priorities []uint16
 
-	for _, flow := range flows[1:] {
+	for _, flow := range flows {
 		priorities = append(priorities, flow.Priority)
 	}
 
@@ -643,13 +643,23 @@ func TestGroupRejectsInvalidBuckets(t *testing.T) {
 			errFastFailoverWatch,
 		},
 		{
-			"watch-port on select group",
-			func(group *ovsconfig.Group) { group.Buckets[0].WatchPort = "wan0" },
+			"watch-port on all group",
+			func(group *ovsconfig.Group) {
+				group.Type = ovsconfig.GroupAll
+				group.SelectionMethod = ""
+				group.Buckets[0].Weight = nil
+				group.Buckets[1].Weight = nil
+				group.Buckets[0].WatchPort = "wan0"
+			},
 			errNonFastFailoverWatch,
 		},
 		{
-			"watch-group on select group",
+			"watch-group on indirect group",
 			func(group *ovsconfig.Group) {
+				group.Type = ovsconfig.GroupIndirect
+				group.SelectionMethod = ""
+				group.Buckets = group.Buckets[:1]
+				group.Buckets[0].Weight = nil
 				watched := uint32(9)
 				group.Buckets[0].WatchGroup = &watched
 			},

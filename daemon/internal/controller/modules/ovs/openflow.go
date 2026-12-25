@@ -451,14 +451,16 @@ func installOnSwitch(
 		return err
 	}
 
-	same, err := rulesMatch(installed.flows, flows[1:])
+	flowDiff, err := flowChanges(installed.flows, flows)
 	if err != nil {
 		return err
 	}
 
+	same := len(flowDiff) == 0
+
 	var refresh []*openflow15.FlowMod
 	if same && refreshTable0 {
-		refresh = table0RefreshFlows(flows[1:])
+		refresh = table0RefreshFlows(flows)
 	}
 
 	changes, err := groupChanges(installed.groups, groups)
@@ -475,18 +477,18 @@ func installOnSwitch(
 	}
 
 	if !same && (translations == nil || installed.managedOnly) {
-		if err := checkForeignFlowConflicts(ctx, conn, installed.flows, flows[1:]); err != nil {
+		if err := checkForeignFlowConflicts(ctx, conn, installed.flows, flows); err != nil {
 			return err
 		}
 	}
 
-	if err := checkGroupDeletionReferences(ctx, conn, flows[1:], changes, ruleNames); err != nil {
+	if err := checkGroupDeletionReferences(ctx, conn, flows, changes, ruleNames); err != nil {
 		return err
 	}
 
 	if same {
-		flows = refresh
+		flowDiff = refresh
 	}
 
-	return replaceEntries(ctx, conn, flows, changes, ruleNames)
+	return replaceEntries(ctx, conn, flowDiff, changes, ruleNames)
 }

@@ -45,6 +45,11 @@ type flowIdentity struct {
 type flowContents struct {
 	cookie       uint64
 	instructions string
+	rawMatch     string
+}
+
+func (c flowContents) equal(other flowContents) bool {
+	return c.cookie == other.cookie && c.instructions == other.instructions
 }
 
 type flowKey struct {
@@ -284,33 +289,152 @@ func readManagedFlows(ctx context.Context, conn net.Conn) (map[flowIdentity]flow
 }
 
 func rulesMatch(current map[flowIdentity]flowContents, wanted []*openflow15.FlowMod) (bool, error) {
-	var managed int
+	changes, err := flowChanges(current, wanted)
+	if err != nil {
+		return false, err
+	}
 
-	for _, flow := range current {
-		if flow.cookie&mwanFlowMask == mwanFlowCookie {
-			managed++
+	return len(changes) == 0, nil
+}
+
+func flowChanges(
+	current map[flowIdentity]flowContents,
+	wanted []*openflow15.FlowMod,
+) ([]*openflow15.FlowMod, error) {
+	remaining := make(map[flowIdentity]flowContents, len(current))
+	for id, entry := range current {
+		if entry.cookie&mwanFlowMask == mwanFlowCookie {
+			remaining[id] = entry
 		}
 	}
 
-	matches := managed == len(wanted)
+	var changes []*openflow15.FlowMod
 
 	for _, flow := range wanted {
 		key, err := ruleKey(flow.Cookie, flow.TableId, flow.Priority, flow.Match, flow.Instructions)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 
 		installed, found := current[key.identity]
 		if found && installed.cookie&mwanFlowMask != mwanFlowCookie {
-			return false, errForeignFlow
+			return nil, errForeignFlow
 		}
 
-		if !found || installed != key.contents {
-			matches = false
+		delete(remaining, key.identity)
+
+		if found {
+			if installed.equal(key.contents) {
+				continue
+			}
+
+			change := *flow
+			change.Command = openflow15.FC_MODIFY_STRICT
+			change.CookieMask = 0
+			change.OutPort = openflow15.P_ANY
+			change.OutGroup = openflow15.OFPG_ANY
+			changes = append(changes, &change)
+
+			continue
 		}
+
+		change := *flow
+		change.Command = openflow15.FC_ADD
+		changes = append(changes, &change)
 	}
 
-	return matches, nil
+	if len(remaining) == 0 {
+		return changes, nil
+	}
+
+	removed, err := removedFlowMods(remaining)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(changes, removed...), nil
+}
+
+func compareFlowIdentity(left, right flowIdentity) int {
+	if left.table != right.table {
+		if left.table < right.table {
+			return -1
+		}
+
+		return 1
+	}
+
+	if left.priority != right.priority {
+		if left.priority < right.priority {
+			return -1
+		}
+
+		return 1
+	}
+
+	return strings.Compare(left.match, right.match)
+}
+
+func removedFlowMods(remaining map[flowIdentity]flowContents) ([]*openflow15.FlowMod, error) {
+	removedIDs := make([]flowIdentity, 0, len(remaining))
+	for identity := range remaining {
+		removedIDs = append(removedIDs, identity)
+	}
+
+	slices.SortFunc(removedIDs, compareFlowIdentity)
+
+	changes := make([]*openflow15.FlowMod, 0, len(removedIDs))
+	for _, identity := range removedIDs {
+		entry := remaining[identity]
+		raw := entry.rawMatch
+		if raw == "" {
+			raw = identity.match
+		}
+
+		match, err := matchFromRawOXMs(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		remove := openflow15.NewFlowMod()
+		remove.Command = openflow15.FC_DELETE_STRICT
+		remove.TableId = identity.table
+		remove.Priority = identity.priority
+		remove.Cookie = entry.cookie
+		remove.CookieMask = ^uint64(0)
+		remove.OutPort = openflow15.P_ANY
+		remove.OutGroup = openflow15.OFPG_ANY
+		remove.Match = match
+		changes = append(changes, remove)
+	}
+
+	return changes, nil
+}
+
+func matchFromRawOXMs(raw string) (openflow15.Match, error) {
+	match := *openflow15.NewMatch()
+	data := []byte(raw)
+
+	for len(data) != 0 {
+		if len(data) < oxmHeaderSize {
+			return match, errFlowDescription
+		}
+
+		length := oxmHeaderSize + int(data[oxmHeaderSize-1])
+		if length > len(data) {
+			return match, errFlowDescription
+		}
+
+		field, err := rawOXM(data[:length])
+		if err != nil {
+			return match, err
+		}
+
+		match.AddField(field)
+		data = data[length:]
+	}
+
+	return match, nil
 }
 
 // FLOW_DESC uses a loose match and does not filter by priority.
@@ -326,7 +450,7 @@ func checkForeignFlowConflicts(
 			return err
 		}
 
-		if installed, found := current[key.identity]; found && installed == key.contents {
+		if installed, found := current[key.identity]; found && installed.equal(key.contents) {
 			continue
 		}
 
@@ -459,6 +583,7 @@ func decodedFlowKey(
 ) (flowKey, error) {
 	var empty flowKey
 	var fields []string
+	rawMatch := string(match)
 
 	for len(match) != 0 {
 		if len(match) < oxmHeaderSize {
@@ -485,6 +610,7 @@ func decodedFlowKey(
 		contents: flowContents{
 			cookie:       cookie,
 			instructions: string(instructions),
+			rawMatch:     rawMatch,
 		},
 	}, nil
 }
@@ -540,7 +666,7 @@ func ruleKey(
 
 	return flowKey{
 		identity: flowIdentity{table: table, priority: priority, match: strings.Join(fields, "")},
-		contents: flowContents{cookie: cookie, instructions: actions.String()},
+		contents: flowContents{cookie: cookie, instructions: actions.String(), rawMatch: ""},
 	}, nil
 }
 

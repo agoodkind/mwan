@@ -94,10 +94,32 @@ func (e *portRollbackError) Unwrap() error { return e.err }
 type setupStateKey struct{}
 
 type setupContextState struct {
-	skipPorts     bool
-	loadSnapshot  func(string) *portSnapshot
-	saveSnapshot  func(string, *portSnapshot)
-	clearSnapshot func(string)
+	skipPorts       bool
+	loadSnapshot    func(string) *portSnapshot
+	saveSnapshot    func(string, *portSnapshot)
+	clearSnapshot   func(string)
+	acquireDatabase func(context.Context, string) (databaseClient, error)
+}
+
+func openSetupDatabase(
+	ctx context.Context,
+	socket string,
+) (databaseClient, func(), error) {
+	if state := setupStateFromContext(ctx); state != nil && state.acquireDatabase != nil {
+		database, err := state.acquireDatabase(ctx, socket)
+		if err != nil {
+			return databaseClient{}, func() {}, err
+		}
+
+		return database, func() {}, nil
+	}
+
+	database, err := connect(ctx, socket)
+	if err != nil {
+		return databaseClient{}, func() {}, err
+	}
+
+	return database, func() { database.Close() }, nil
 }
 
 func withSetupState(parent context.Context, state *setupContextState) context.Context {
@@ -340,13 +362,13 @@ func installRulesOnly(
 	)
 	defer cancelUpdate()
 
-	database, err := connect(updateCtx, config.Socket)
+	database, releaseDB, err := openSetupDatabase(updateCtx, config.Socket)
 	if err != nil {
 		return finishOpenFlowError(parent, updateCtx, notifySlow, err)
 	}
-	defer database.Close()
+	defer releaseDB()
 
-	stopClose := closeOnContextDone(updateCtx, database.Client)
+	stopClose := closeOnContextDone(updateCtx, database)
 	defer stopClose()
 
 	err = install(updateCtx, database, config, health, refreshTable0)
@@ -398,11 +420,13 @@ func setupWithAlert(
 	}
 	defer finishSetup()
 
-	database, err := connect(setupCtx, config.Socket)
+	database, releaseDB, err := openSetupDatabase(setupCtx, config.Socket)
 	if err != nil {
-		return finishStartupError(parent, setupCtx, nil, notifySlow, err)
+		var empty databaseClient
+
+		return finishStartupError(parent, setupCtx, empty, notifySlow, err)
 	}
-	defer database.Close()
+	defer releaseDB()
 
 	sharedAlert := slowAlert{onSlow: notifySlow}
 	driver := buildSetupDriver(
@@ -437,12 +461,12 @@ func buildSetupDriver(
 ) setupDriver {
 	return setupDriver{
 		snapshot: func() (*portSnapshot, error) {
-			stopClose := closeOnContextDone(setupCtx, database.Client)
+			stopClose := closeOnContextDone(setupCtx, database)
 			defer stopClose()
 
 			snapshot, err := snapshotBridgePorts(setupCtx, database, config)
 			if err != nil {
-				return nil, finishStartupError(parent, setupCtx, database.Client, notifySlow, err)
+				return nil, finishStartupError(parent, setupCtx, database, notifySlow, err)
 			}
 
 			return snapshot, nil
@@ -458,7 +482,7 @@ func buildSetupDriver(
 				return nil
 			}
 
-			return finishStartupError(parent, setupCtx, database.Client, notifySlow, err)
+			return finishStartupError(parent, setupCtx, database, notifySlow, err)
 		},
 		reconcile: func() error {
 			defer finishSetup()
@@ -472,7 +496,7 @@ func buildSetupDriver(
 			)
 			defer cancelUpdate()
 
-			stopClose := closeOnContextDone(updateCtx, database.Client)
+			stopClose := closeOnContextDone(updateCtx, database)
 			defer stopClose()
 
 			err := install(updateCtx, database, config, health, refreshTable0)

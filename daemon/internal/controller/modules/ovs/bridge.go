@@ -82,7 +82,7 @@ func startStartupTimeout(
 func finishStartupError(
 	parent context.Context,
 	setupCtx context.Context,
-	database client.Client,
+	database databaseClient,
 	notifySlow func(),
 	err error,
 ) error {
@@ -129,7 +129,7 @@ func reconcileBridge(
 	setupCtx, cancel := startStartupTimeout(ctx, timeout)
 	defer cancel()
 
-	stopClose := closeOnContextDone(setupCtx, database.Client)
+	stopClose := closeOnContextDone(setupCtx, database)
 	defer stopClose()
 
 	notifySlow := alert.once()
@@ -138,7 +138,7 @@ func reconcileBridge(
 		return nil
 	}
 
-	return finishStartupError(ctx, setupCtx, database.Client, notifySlow, err)
+	return finishStartupError(ctx, setupCtx, database, notifySlow, err)
 }
 
 func reconcileBridgeWithContext(
@@ -198,7 +198,8 @@ func reconcileBridgeWithContext(
 		return err
 	}
 
-	events := watchCacheChanges(database.Client)
+	events, stopWatch := watchCacheChanges(database)
+	defer stopWatch()
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}

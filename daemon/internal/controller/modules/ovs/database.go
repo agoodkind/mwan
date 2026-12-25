@@ -11,7 +11,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/cache"
 	"github.com/ovn-kubernetes/libovsdb/client"
@@ -20,12 +22,114 @@ import (
 )
 
 const (
-	ownerKey   = "mwan-owner"
-	ownerValue = "mwan"
+	ownerKey               = "mwan-owner"
+	ownerValue             = "mwan"
+	ovsdbReconnectTimeout  = 5 * time.Second
+	ovsdbInactivityTimeout = 10 * time.Second
+	ovsdbBackoffInitial    = 100 * time.Millisecond
+	ovsdbBackoffMax        = 5 * time.Second
+	ovsdbBackoffMultiplier = 2
 )
 
 type databaseClient struct {
 	client.Client
+
+	shared  bool
+	watcher *cacheWatcher
+}
+
+type ovsdbBackoff struct {
+	mu      sync.Mutex
+	initial time.Duration
+	max     time.Duration
+	current time.Duration
+}
+
+func newOVSDBBackoff(initial, maxWait time.Duration) *ovsdbBackoff {
+	return &ovsdbBackoff{
+		mu:      sync.Mutex{},
+		initial: initial,
+		max:     maxWait,
+		current: initial,
+	}
+}
+
+func (b *ovsdbBackoff) NextBackOff() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	wait := b.current
+	next := wait * ovsdbBackoffMultiplier
+	if next > b.max || next <= 0 {
+		next = b.max
+	}
+
+	b.current = next
+
+	return wait
+}
+
+func (b *ovsdbBackoff) Reset() {
+	b.mu.Lock()
+	b.current = b.initial
+	b.mu.Unlock()
+}
+
+type cacheWatcher struct {
+	mu          sync.Mutex
+	nextID      uint64
+	subscribers map[uint64]chan struct{}
+}
+
+func newCacheWatcher(database client.Client) *cacheWatcher {
+	if database == nil {
+		return nil
+	}
+
+	tableCache := database.Cache()
+	if tableCache == nil {
+		return nil
+	}
+
+	watcher := &cacheWatcher{
+		mu:          sync.Mutex{},
+		nextID:      0,
+		subscribers: make(map[uint64]chan struct{}),
+	}
+	notify := func() {
+		watcher.mu.Lock()
+		for _, events := range watcher.subscribers {
+			select {
+			case events <- struct{}{}:
+			default:
+			}
+		}
+
+		watcher.mu.Unlock()
+	}
+
+	tableCache.AddEventHandler(&cache.EventHandlerFuncs{
+		AddFunc:    func(string, model.Model) { notify() },
+		UpdateFunc: func(string, model.Model, model.Model) { notify() },
+		DeleteFunc: func(string, model.Model) { notify() },
+	})
+
+	return watcher
+}
+
+func (w *cacheWatcher) subscribe() (<-chan struct{}, func()) {
+	events := make(chan struct{}, 1)
+	w.mu.Lock()
+	w.nextID++
+	subscriberID := w.nextID
+	w.subscribers[subscriberID] = events
+	w.mu.Unlock()
+
+	return events, func() {
+		w.mu.Lock()
+		delete(w.subscribers, subscriberID)
+		w.mu.Unlock()
+	}
 }
 
 type switchRow struct {
@@ -87,14 +191,23 @@ func connect(ctx context.Context, socket string) (databaseClient, error) {
 		return databaseClient{}, fmt.Errorf("define OVSDB client model: %w", err)
 	}
 
-	connection, err := client.NewOVSDBClient(database, client.WithEndpoint("unix:"+socket))
+	reconnectBackoff := newOVSDBBackoff(ovsdbBackoffInitial, ovsdbBackoffMax)
+	connection, err := client.NewOVSDBClient(
+		database,
+		client.WithEndpoint("unix:"+socket),
+		client.WithReconnect(ovsdbReconnectTimeout, reconnectBackoff),
+		client.WithInactivityCheck(ovsdbInactivityTimeout, ovsdbReconnectTimeout, reconnectBackoff),
+	)
 	if err != nil {
 		slog.ErrorContext(ctx, "OVSDB client creation failed", "socket", socket, "err", err)
 
 		return databaseClient{}, fmt.Errorf("configure OVSDB client: %w", err)
 	}
 
-	stopClose := closeOnContextDone(ctx, connection)
+	stopClose := closeOnContextDone(
+		ctx,
+		databaseClient{Client: connection, shared: false, watcher: nil},
+	)
 	defer stopClose()
 
 	if err := connection.Connect(ctx); err != nil {
@@ -123,7 +236,57 @@ func connect(ctx context.Context, socket string) (databaseClient, error) {
 		return databaseClient{}, fmt.Errorf("connect to OVSDB socket %s: %w", socket, err)
 	}
 
-	return databaseClient{Client: connection}, nil
+	return databaseClient{
+		Client:  connection,
+		shared:  false,
+		watcher: newCacheWatcher(connection),
+	}, nil
+}
+
+func (m *module) acquireDatabase(ctx context.Context, socket string) (databaseClient, error) {
+	m.ovsdbMu.Lock()
+	defer m.ovsdbMu.Unlock()
+
+	if m.ovsdbClient.Client != nil && m.ovsdbSocket == socket {
+		return m.ovsdbClient, nil
+	}
+
+	var empty databaseClient
+	if m.ovsdbClient.Client != nil {
+		m.ovsdbClient.Close()
+		m.ovsdbClient = empty
+		m.ovsdbSocket = ""
+	}
+
+	dial := m.connectDB
+	if dial == nil {
+		dial = connect
+	}
+
+	database, err := dial(ctx, socket)
+	if err != nil {
+		return empty, err
+	}
+
+	database.shared = true
+	m.ovsdbClient = database
+	m.ovsdbSocket = socket
+
+	return database, nil
+}
+
+func (m *module) closeModuleDatabase() {
+	var empty databaseClient
+
+	m.ovsdbMu.Lock()
+	database := m.ovsdbClient
+	m.ovsdbClient = empty
+	m.ovsdbSocket = ""
+	m.ovsdbMu.Unlock()
+
+	if database.Client != nil {
+		database.Close()
+	}
 }
 
 // OVSDB can send a statistics update alongside an MTU change. libovsdb rejects
@@ -149,14 +312,18 @@ func monitoredTables(database model.ClientDBModel) []client.TableMonitor {
 
 // Subscribe to libovsdb cache updates with a capacity-1 channel.
 // Readiness loops wake on monitor events without blocking the cache worker.
-func watchCacheChanges(database client.Client) <-chan struct{} {
-	if database == nil {
-		return nil
+func watchCacheChanges(database databaseClient) (<-chan struct{}, func()) {
+	if database.watcher != nil {
+		return database.watcher.subscribe()
+	}
+
+	if database.Client == nil {
+		return nil, func() {}
 	}
 
 	tableCache := database.Cache()
 	if tableCache == nil {
-		return nil
+		return nil, func() {}
 	}
 
 	changes := make(chan struct{}, 1)
@@ -180,7 +347,7 @@ func watchCacheChanges(database client.Client) <-chan struct{} {
 	}
 	tableCache.AddEventHandler(handler)
 
-	return changes
+	return changes, func() {}
 }
 
 func disconnectNotify(database client.Client) <-chan struct{} {
@@ -191,14 +358,14 @@ func disconnectNotify(database client.Client) <-chan struct{} {
 	return database.DisconnectNotify()
 }
 
-func closeDatabase(database client.Client) {
-	if database != nil {
+func closeDatabase(database databaseClient) {
+	if database.Client != nil && !database.shared {
 		database.Close()
 	}
 }
 
-func closeOnContextDone(ctx context.Context, database client.Client) func() bool {
-	if database == nil {
+func closeOnContextDone(ctx context.Context, database databaseClient) func() bool {
+	if database.Client == nil || database.shared {
 		return func() bool { return true }
 	}
 

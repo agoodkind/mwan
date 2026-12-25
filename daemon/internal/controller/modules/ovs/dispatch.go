@@ -100,7 +100,7 @@ func prepareNPT(
 		}
 	}
 
-	for _, flow := range configured[1:] {
+	for _, flow := range configured {
 		compiler.used[flow.TableId] = true
 		encoded, err := actionBytes(flow.Instructions)
 		if err != nil {
@@ -172,7 +172,7 @@ func compileNPT(
 		}
 	}
 
-	for _, flow := range flows[1:] {
+	for _, flow := range flows {
 		if table, ok := byCookie[flow.Cookie]; ok {
 			if err := prependCall(flow, table); err != nil {
 				return nil, err

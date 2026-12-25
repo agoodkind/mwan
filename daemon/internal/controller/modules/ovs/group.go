@@ -40,9 +40,11 @@ var (
 	errFastFailoverWatch = errors.New(
 		"a fast-failover group bucket requires watch-port or watch-group",
 	)
-	errNonFastFailoverWatch = errors.New("watch-port and watch-group require a fast-failover group")
-	errUnknownWatchPort     = errors.New("unknown watch-port")
-	errWatchGroupSelf       = errors.New("watch-group cannot reference its own group")
+	errNonFastFailoverWatch = errors.New(
+		"watch-port and watch-group require a fast-failover or select group",
+	)
+	errUnknownWatchPort = errors.New("unknown watch-port")
+	errWatchGroupSelf   = errors.New("watch-group cannot reference its own group")
 )
 
 func managedGroupID(id uint32) (uint32, error) {
@@ -227,7 +229,8 @@ func addBucketProperties(
 		return errFastFailoverWatch
 	}
 
-	if hasWatch && group.Type != ovsconfig.GroupFastFailover {
+	if hasWatch && group.Type != ovsconfig.GroupFastFailover &&
+		group.Type != ovsconfig.GroupSelect {
 		return errNonFastFailoverWatch
 	}
 

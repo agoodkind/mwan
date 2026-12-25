@@ -1,8 +1,8 @@
 package ovs
 
-// OpenFlow compilation gives the installer a cookie-scoped delete followed by
-// the configured flow additions. Rules with the same table, priority, and match
-// conflict even when they have different names.
+// OpenFlow compilation builds desired FlowMod entries for the configured
+// rules. Rules with the same table, priority, and match conflict even when
+// they have different names.
 
 import (
 	"context"
@@ -27,13 +27,7 @@ func compileFlows(
 		return nil, fmt.Errorf("identify configured OpenFlow rules: %w", err)
 	}
 
-	flows := make([]*openflow15.FlowMod, 0, len(rules)+1)
-	removeOwned := openflow15.NewFlowMod()
-	removeOwned.Command = openflow15.FC_DELETE
-	removeOwned.TableId = openflow15.OFPTT_ALL
-	removeOwned.Cookie = mwanFlowCookie
-	removeOwned.CookieMask = mwanFlowMask
-	flows = append(flows, removeOwned)
+	flows := make([]*openflow15.FlowMod, 0, len(rules))
 
 	seen := make(map[flowIdentity]string, len(rules))
 	for _, rule := range rules {
