@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"goodkind.io/mwan/daemon/internal/bfd"
 )
 
 func TestValidateBGPDynamicNeighbors(t *testing.T) {
@@ -181,6 +183,127 @@ func TestLoadHealthMaxStateAge(t *testing.T) {
 						tc.wantAge,
 						tc.wantPresent,
 					)
+				}
+			},
+		)
+	}
+}
+
+func TestLoadBGPBFDConfigAndValidation(t *testing.T) {
+	t.Run(
+		"loads static neighbor BFD, interface, and dynamic_bfd",
+		func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.toml")
+			configText := `
+[bgp]
+enabled = true
+asn = 65001
+router_id = "10.250.250.3"
+learned_route_iface = "enmwanbr0"
+dynamic_neighbors = ["10.250.250.0/29"]
+
+[bgp.dynamic_bfd]
+min_tx_millis = 150
+min_rx_millis = 200
+multiplier = 4
+
+[[bgp.neighbors]]
+address = "10.250.250.1"
+interface = "enmwanbr0"
+[bgp.neighbors.bfd]
+min_tx_millis = 100
+min_rx_millis = 300
+multiplier = 3
+
+[[bgp.neighbors_v6]]
+address = "fe80::1"
+interface = "enmwanbr0"
+[bgp.neighbors_v6.bfd]
+min_tx_millis = 250
+min_rx_millis = 250
+multiplier = 5
+`
+			if err := os.WriteFile(configPath, []byte(configText), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			cfg, err := LoadPath(configPath)
+			if err != nil {
+				t.Fatalf("LoadPath: %v", err)
+			}
+
+			wantDyn := bfd.Timers{MinTxMillis: 150, MinRxMillis: 200, Multiplier: 4}
+			if cfg.BGP.DynamicBFD == nil || *cfg.BGP.DynamicBFD != wantDyn {
+				t.Fatalf("DynamicBFD = %+v, want %+v", cfg.BGP.DynamicBFD, wantDyn)
+			}
+
+			if len(cfg.BGP.Neighbors) != 1 {
+				t.Fatalf("Neighbors len = %d, want 1", len(cfg.BGP.Neighbors))
+			}
+
+			wantV4 := bfd.Timers{MinTxMillis: 100, MinRxMillis: 300, Multiplier: 3}
+			if cfg.BGP.Neighbors[0].Interface != "enmwanbr0" ||
+				cfg.BGP.Neighbors[0].BFD == nil ||
+				*cfg.BGP.Neighbors[0].BFD != wantV4 {
+				t.Fatalf(
+					"Neighbors[0] = %+v, want iface enmwanbr0 and %+v",
+					cfg.BGP.Neighbors[0],
+					wantV4,
+				)
+			}
+
+			if len(cfg.BGP.NeighborsV6) != 1 {
+				t.Fatalf("NeighborsV6 len = %d, want 1", len(cfg.BGP.NeighborsV6))
+			}
+
+			wantV6 := bfd.Timers{MinTxMillis: 250, MinRxMillis: 250, Multiplier: 5}
+			if cfg.BGP.NeighborsV6[0].Address != "fe80::1" ||
+				cfg.BGP.NeighborsV6[0].Interface != "enmwanbr0" ||
+				cfg.BGP.NeighborsV6[0].BFD == nil ||
+				*cfg.BGP.NeighborsV6[0].BFD != wantV6 {
+				t.Fatalf(
+					"NeighborsV6[0] = %+v, want fe80::1 on enmwanbr0 and %+v",
+					cfg.BGP.NeighborsV6[0],
+					wantV6,
+				)
+			}
+		},
+	)
+
+	invalidCases := []struct {
+		name string
+		toml string
+	}{
+		{
+			name: "invalid dynamic_bfd min_tx_millis",
+			toml: "[bgp]\n[bgp.dynamic_bfd]\nmin_tx_millis = 4294968\n",
+		},
+		{
+			name: "invalid IPv4 neighbor bfd min_rx_millis",
+			toml: "[[bgp.neighbors]]\naddress = \"10.250.250.1\"\n[bgp.neighbors.bfd]\nmin_rx_millis = 4294968\n",
+		},
+		{
+			name: "invalid IPv6 neighbor bfd min_tx_millis",
+			toml: "[[bgp.neighbors_v6]]\naddress = \"fe80::1\"\n[bgp.neighbors_v6.bfd]\nmin_tx_millis = 4294968\n",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				configPath := filepath.Join(t.TempDir(), "config.toml")
+				if err := os.WriteFile(configPath, []byte(tc.toml), 0o600); err != nil {
+					t.Fatalf("write config: %v", err)
+				}
+
+				_, err := LoadPath(configPath)
+				if err == nil {
+					t.Fatalf("LoadPath accepted invalid BFD config %q", tc.toml)
+				}
+
+				if !strings.Contains(err.Error(), bfd.ErrInterval.Error()) {
+					t.Fatalf("LoadPath err = %q, want %q", err, bfd.ErrInterval)
 				}
 			},
 		)

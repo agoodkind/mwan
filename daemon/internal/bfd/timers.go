@@ -16,9 +16,9 @@ var ErrInterval = errors.New("BFD interval exceeds the protocol limit")
 // Timers configures optional BFD transmission, reception, and detection
 // settings. Zero values use the implementation defaults.
 type Timers struct {
-	MinTxMillis uint32 `json:"min-tx-millis,omitempty"`
-	MinRxMillis uint32 `json:"min-rx-millis,omitempty"`
-	Multiplier  uint8  `json:"multiplier,omitempty"`
+	MinTxMillis uint32 `json:"min-tx-millis,omitempty" toml:"min_tx_millis"`
+	MinRxMillis uint32 `json:"min-rx-millis,omitempty" toml:"min_rx_millis"`
+	Multiplier  uint8  `json:"multiplier,omitempty"    toml:"multiplier"`
 }
 
 // Validate checks that the configured intervals fit within MaxIntervalMillis.

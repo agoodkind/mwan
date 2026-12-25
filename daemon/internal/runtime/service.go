@@ -272,6 +272,7 @@ func BGPService() *BGPRunner {
 			Neighbors:         nil,
 			NeighborsV6:       nil,
 			DynamicNeighbors:  nil,
+			DynamicBFD:        nil,
 			LearnedRouteIface: "",
 			Announce: config.BGPAnnounce{
 				IPv4: nil,
@@ -319,6 +320,10 @@ func (s *BGPRunner) Start(ctx context.Context, app *App) error {
 	bgpSpeaker, stopBGP, err := startOptionalBGP(ctx, app.cfg, preserved, app.logger)
 	if err != nil {
 		return err
+	}
+
+	if bgpSpeaker != nil && app != nil && app.daemonConfig.Notifier != nil {
+		bgpSpeaker.SetAlerts(app.daemonConfig.Notifier)
 	}
 
 	if bgpSpeaker != nil && app != nil && app.daemonConfig.LiveState != nil {

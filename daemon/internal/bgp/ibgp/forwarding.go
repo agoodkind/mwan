@@ -7,9 +7,8 @@ package ibgp
 // global routing table for each determined family before adding that family's
 // peers, so GoBGP sends announced routes before its End-of-RIB marker.
 //
-// Because mwan-daemon embeds this speaker in the same process as the
-// controller, operators must configure BFD and BGP Graceful Restart on
-// internal BGP peers for clean restarts and fast crash failover.
+// BFD is optional on internal BGP peers. See docs/bgp/peering.md for
+// graceful restart and BFD failover guidance.
 //
 // Example:
 //
@@ -44,6 +43,10 @@ func (s *Speaker) startBGPLocked(ctx context.Context) error {
 		RouterId:   s.cfg.RouterID,
 		ListenPort: s.cfg.ListenPort,
 	}
+	if s.cfg.LearnedRouteIface != "" {
+		global.BindToDevice = s.cfg.LearnedRouteIface
+	}
+
 	if s.cfg.GracefulRestart.Enabled {
 		global.GracefulRestart = &apipb.GracefulRestart{
 			Enabled:             true,
@@ -115,11 +118,28 @@ func (s *Speaker) ReconcileForwarding(
 	ipv4 forwarding.Status,
 	ipv6 forwarding.Status,
 ) error {
+	checkAlerts, err := s.reconcileForwardingLocked(ctx, ipv4, ipv6)
+	if err != nil {
+		return err
+	}
+
+	if checkAlerts {
+		s.CheckBFDAlerts(ctx)
+	}
+
+	return nil
+}
+
+func (s *Speaker) reconcileForwardingLocked(
+	ctx context.Context,
+	ipv4 forwarding.Status,
+	ipv6 forwarding.Status,
+) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if !s.started {
-		return errSpeakerNotStarted
+		return false, errSpeakerNotStarted
 	}
 
 	updateV4 := isDeterminedStatus(ipv4)
@@ -133,11 +153,11 @@ func (s *Speaker) ReconcileForwarding(
 	}
 
 	if !s.ipv4Determined && !s.ipv6Determined {
-		return nil
+		return false, nil
 	}
 
 	if err := s.startBGPLocked(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := s.reconcileAnnouncementsLocked(
@@ -146,10 +166,14 @@ func (s *Speaker) ReconcileForwarding(
 		updateV4,
 		updateV6,
 	); err != nil {
-		return err
+		return false, err
 	}
 
-	return s.addDeterminedPeersLocked(ctx)
+	if err := s.addDeterminedPeersLocked(ctx); err != nil {
+		return false, err
+	}
+
+	return s.alerts != nil, nil
 }
 
 func (s *Speaker) reconcileAnnouncementsLocked(
@@ -247,7 +271,7 @@ func (s *Speaker) addDeterminedPeersLocked(ctx context.Context) error {
 
 func (s *Speaker) addIPv4NeighborsLocked(ctx context.Context) error {
 	for _, neighbor := range s.cfg.Neighbors {
-		if err := s.addPeer(ctx, neighbor.Address, false); err != nil {
+		if err := s.addPeer(ctx, neighbor, false); err != nil {
 			s.log.ErrorContext(ctx, "add BGP peer failed", "peer", neighbor.Address, "error", err)
 
 			return fmt.Errorf("add peer %s: %w", neighbor.Address, err)
@@ -259,7 +283,7 @@ func (s *Speaker) addIPv4NeighborsLocked(ctx context.Context) error {
 
 func (s *Speaker) addIPv6NeighborsLocked(ctx context.Context) error {
 	for _, neighbor := range s.cfg.NeighborsV6 {
-		if err := s.addPeer(ctx, neighbor.Address, true); err != nil {
+		if err := s.addPeer(ctx, neighbor, true); err != nil {
 			s.log.ErrorContext(ctx, "add BGP peer failed", "peer", neighbor.Address, "error", err)
 
 			return fmt.Errorf("add peer %s: %w", neighbor.Address, err)

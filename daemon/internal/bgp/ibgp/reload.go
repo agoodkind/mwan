@@ -17,6 +17,7 @@ import (
 
 	apipb "github.com/osrg/gobgp/v4/api"
 
+	"goodkind.io/mwan/daemon/internal/bfd"
 	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
@@ -61,12 +62,15 @@ func (s *Speaker) Reload(ctx context.Context, next bgp.Config) error {
 	peerSettingsChanged := next.KeepaliveSeconds != prev.KeepaliveSeconds ||
 		next.HoldSeconds != prev.HoldSeconds ||
 		next.GracefulRestart != prev.GracefulRestart
+	dynamicSettingsChanged := peerSettingsChanged ||
+		!equalBFDTimers(prev.DynamicBFD, next.DynamicBFD)
 
 	s.cfg.KeepaliveSeconds = next.KeepaliveSeconds
 	s.cfg.HoldSeconds = next.HoldSeconds
 	s.cfg.GracefulRestart = next.GracefulRestart
-	s.cfg.Neighbors = slices.Clone(next.Neighbors)
-	s.cfg.NeighborsV6 = slices.Clone(next.NeighborsV6)
+	s.cfg.DynamicBFD = cloneBFDTimers(next.DynamicBFD)
+	s.cfg.Neighbors = cloneNeighborConfigs(next.Neighbors)
+	s.cfg.NeighborsV6 = cloneNeighborConfigs(next.NeighborsV6)
 	s.cfg.DynamicNeighborPrefixes = slices.Clone(next.DynamicNeighborPrefixes)
 
 	if !s.started || !s.bgpStarted {
@@ -104,7 +108,7 @@ func (s *Speaker) Reload(ctx context.Context, next bgp.Config) error {
 			ctx,
 			prev.DynamicNeighborPrefixes,
 			s.cfg.DynamicNeighborPrefixes,
-			peerSettingsChanged,
+			dynamicSettingsChanged,
 		); err != nil {
 			reloadErr = errors.Join(reloadErr, err)
 		}
@@ -151,7 +155,7 @@ func (s *Speaker) reconcileStaticPeersLocked(
 			continue
 		}
 
-		req := &apipb.DeletePeerRequest{Address: neighbor.Address}
+		req := &apipb.DeletePeerRequest{Address: peerAddressForConfig(neighbor)}
 		if err := s.server.DeletePeer(ctx, req); err != nil {
 			s.log.ErrorContext(
 				ctx,
@@ -171,7 +175,7 @@ func (s *Speaker) reconcileStaticPeersLocked(
 	for _, neighbor := range next {
 		old, existed := prevByAddr[neighbor.Address]
 		if !existed {
-			if err := s.addPeerWithRestart(ctx, neighbor.Address, ipv6, false); err != nil {
+			if err := s.addPeerWithRestart(ctx, neighbor, ipv6, false); err != nil {
 				reconcileErr = errors.Join(
 					reconcileErr,
 					fmt.Errorf("add peer %s: %w", neighbor.Address, err),
@@ -181,8 +185,8 @@ func (s *Speaker) reconcileStaticPeersLocked(
 			continue
 		}
 
-		if settingsChanged || old != neighbor {
-			peer := s.buildPeer(neighbor.Address, ipv6, false)
+		if settingsChanged || !equalNeighborConfig(old, neighbor) {
+			peer := s.buildPeer(neighbor, ipv6, false)
 			if _, err := s.server.UpdatePeer(
 				ctx,
 				&apipb.UpdatePeerRequest{Peer: peer},
@@ -204,6 +208,47 @@ func (s *Speaker) reconcileStaticPeersLocked(
 	}
 
 	return reconcileErr
+}
+
+func equalNeighborConfig(left, right bgp.NeighborConfig) bool {
+	return left.Address == right.Address &&
+		left.Interface == right.Interface &&
+		equalBFDTimers(left.BFD, right.BFD)
+}
+
+func equalBFDTimers(left, right *bfd.Timers) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return *left == *right
+}
+
+func cloneBFDTimers(timers *bfd.Timers) *bfd.Timers {
+	if timers == nil {
+		return nil
+	}
+
+	copied := *timers
+
+	return &copied
+}
+
+func cloneNeighborConfigs(neighbors []bgp.NeighborConfig) []bgp.NeighborConfig {
+	if neighbors == nil {
+		return nil
+	}
+
+	cloned := make([]bgp.NeighborConfig, len(neighbors))
+	for i, neighbor := range neighbors {
+		cloned[i] = bgp.NeighborConfig{
+			Address:   neighbor.Address,
+			Interface: neighbor.Interface,
+			BFD:       cloneBFDTimers(neighbor.BFD),
+		}
+	}
+
+	return cloned
 }
 
 func (s *Speaker) reconcileDynamicPeersLocked(

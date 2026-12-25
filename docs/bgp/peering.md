@@ -35,3 +35,58 @@ waits for the startup grace period to expire.
 When BGP graceful restart is active, `mwan-daemon` shuts down without
 withdrawing its default announcements. A peer that supports graceful restart
 can retain those routes during reconnection.
+
+## Optional BFD on internal BGP peers
+
+BFD is optional on static internal neighbors (`bfd` on each `[[bgp.neighbors]]`
+or `[[bgp.neighbors_v6]]` entry) and on dynamic neighbor peer groups
+(`[bgp.dynamic_bfd]`). For IPv6 link-local static peers, set `interface` on the
+neighbor entry so GoBGP binds BGP and BFD to the internal interface.
+
+BFD runs inside `mwan-daemon` and is optional on each peer:
+
+| Event | Graceful restart only | Graceful restart and BFD |
+|---|---|---|
+| Clean restart | Route stays active | Route stays active (`AdminDown`) |
+| Unclean stop or frozen card | Router removes route when BGP hold timer ends | Router removes route after BFD detection time |
+
+Use graceful restart alone when the downstream router does not have an alternate
+path. Add BFD when the downstream router has another path and needs sub-second
+failover.
+
+### BIRD configuration examples
+
+Graceful restart only:
+
+```text
+protocol bgp mwan_gw {
+    local as 65001;
+    neighbor 10.250.250.3 as 65001;
+    graceful restart aware;
+    ipv4 { import all; export all; };
+}
+```
+
+Graceful restart with BFD:
+
+```text
+protocol bfd {
+    interface "eth0" {
+        min rx interval 100 ms;
+        min tx interval 100 ms;
+        multiplier 3;
+    };
+}
+
+protocol bgp mwan_gw {
+    local as 65001;
+    neighbor 10.250.250.3 as 65001;
+    graceful restart aware;
+    bfd on;
+    ipv4 { import all; export all; };
+}
+```
+
+Do not configure `bfd graceful;` in BIRD. With `bfd graceful;`, BIRD starts
+graceful restart after a real BFD failure and retains the route instead of
+failing over.
