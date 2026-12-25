@@ -219,7 +219,8 @@ func assertKernelPolicyCleanupOnly(t *testing.T, binary, networkDir, configPath,
 	}
 	testenv.WriteOwnedRuntimeNetwork(t, networkDir, false, false)
 	config := fmt.Sprintf(
-		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
+		"[daemon]\nrole = \"wan\"\nreconcile_interval = \"200ms\"\n[daemon.modules.addresses]\nstate_file = %q\n[daemon.modules.autoconfiguration]\nstate_file = %q\n[api]\nsocket_path = \"\"\ntcp_addr = \"\"\n[wanconfig]\npublish = false\n",
+		filepath.Join(root, "addresses.json"),
 		journalPath,
 	)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {

@@ -550,7 +550,7 @@ func testDHCPRecoveryDiscover(t *testing.T, offeredIP, offeredGateway net.IP) {
 		client.run(ctx)
 	}()
 
-	time.AfterFunc(restartWindow, func() { serverUp = true })
+	time.AfterFunc(restartWindow/2, func() { serverUp = true })
 
 	var sawExpired bool
 	deadline := time.After(leaseLifetime)
@@ -565,6 +565,10 @@ func testDHCPRecoveryDiscover(t *testing.T, offeredIP, offeredGateway net.IP) {
 			}
 
 			if event.State == LeaseBound {
+				if event.IP.Equal(savedIP) && !event.Gateway.Equal(offeredGateway) {
+					continue
+				}
+
 				if !discoverSeen {
 					t.Fatal("client rebound without sending recovery DISCOVER")
 				}

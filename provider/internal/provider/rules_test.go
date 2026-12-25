@@ -682,7 +682,11 @@ func TestNetworkConfigValidatesRuleMaps(t *testing.T) {
 				config,
 				"firewall_rules",
 				func(rules map[string]tftypes.Value) {
-					moveEntry(rules, saveMarkRuleKey, "inet|mwan_mangle|postrouting|save-mark|other")
+					moveEntry(
+						rules,
+						saveMarkRuleKey,
+						"inet|mwan_mangle|postrouting|save-mark|other",
+					)
 				},
 			),
 			want: `The key "inet|mwan_mangle|postrouting|save-mark|other" must equal "` + saveMarkRuleKey + `"`,

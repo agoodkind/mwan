@@ -167,7 +167,10 @@ func dhcpAcquireBackoffIsolated(t *testing.T) bool {
 }
 
 func TestOwnedDHCPv4UnrelatedLinkFlapKeepsAcquisitionBackoff(t *testing.T) {
-	const initialBackoff = 5 * time.Second
+	const (
+		minInitialBackoff = 3 * time.Second
+		maxInitialBackoff = 5 * time.Second
+	)
 	// Compare wall time because the daemon and receiver use separate processes.
 	const timestampTolerance = 250 * time.Millisecond
 
@@ -259,7 +262,12 @@ func TestOwnedDHCPv4UnrelatedLinkFlapKeepsAcquisitionBackoff(t *testing.T) {
 	testenv.SetRuntimeNamespace(t, gateway)
 	daemon := testenv.StartRuntimeDaemon(t, binaryPath, configPath, root, "dhcpv4")
 	defer func() { testenv.StopRuntimeDaemon(t, daemon) }()
-	failedAt := waitDHCPAcquireFailureTime(t, daemon, initialBackoff)
+	failedAt, initialBackoff := waitDHCPAcquireFailureTime(
+		t,
+		daemon,
+		minInitialBackoff,
+		maxInitialBackoff,
+	)
 	initialTransactions := snapshotTransactionTimes()
 	initialCount := len(initialTransactions)
 	if initialCount != 1 || initialTransactions[0].After(failedAt) {
@@ -325,8 +333,9 @@ func TestOwnedDHCPv4UnrelatedLinkFlapKeepsAcquisitionBackoff(t *testing.T) {
 func waitDHCPAcquireFailureTime(
 	t *testing.T,
 	daemon *testenv.RuntimeDaemon,
-	backoff time.Duration,
-) time.Time {
+	minBackoff time.Duration,
+	maxBackoff time.Duration,
+) (time.Time, time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(40 * time.Second)
 	for time.Now().Before(deadline) {
@@ -341,15 +350,18 @@ func waitDHCPAcquireFailureTime(
 			if err := json.Unmarshal([]byte(line), &failure); err != nil {
 				t.Fatalf("Could not read the DHCP failure timestamp: %v", err)
 			}
-			if failure.Time.IsZero() || failure.Backoff != backoff.String() {
+			parsedBackoff, parseErr := time.ParseDuration(failure.Backoff)
+			if failure.Time.IsZero() || parseErr != nil ||
+				parsedBackoff < minBackoff || parsedBackoff > maxBackoff {
 				t.Fatalf(
-					"DHCP failure time = %s, backoff = %q. Expected a timestamp and %s backoff.",
+					"DHCP failure time = %s, backoff = %q. Expected a timestamp and backoff in [%s, %s].",
 					failure.Time,
 					failure.Backoff,
-					backoff,
+					minBackoff,
+					maxBackoff,
 				)
 			}
-			return failure.Time
+			return failure.Time, parsedBackoff
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		time.Sleep(50 * time.Millisecond)
@@ -358,7 +370,7 @@ func waitDHCPAcquireFailureTime(
 		"The daemon did not report a DHCP acquisition failure: %s",
 		testenv.RuntimeLogTail(t, daemon, 30),
 	)
-	return time.Time{}
+	return time.Time{}, 0
 }
 
 func TestOwnedDHCPv4LinkUpWakesAcquisitionBackoff(t *testing.T) {

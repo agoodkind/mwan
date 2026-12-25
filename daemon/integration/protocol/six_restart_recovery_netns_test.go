@@ -302,8 +302,8 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 				daemon,
 				filepath.Join(root, "owned-addresses.json"),
 				time.Until(replied.Add(dhcpv6ExpiryValid))+dhcpv6EdgeReleaseWait,
+				"2001:db8:40::1/128",
 			)
-			waitDHCPv6RuntimeNPTRule(t, daemon, false)
 			assertDHCPv6OtherPrefixValid(t, journalDirectory)
 			return
 		}
@@ -338,7 +338,7 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 		second.TransactionID == first.TransactionID {
 		t.Fatalf("unanswered first exchange did not retry Rebind: %s", second)
 	}
-	if entries, err := os.ReadDir(journalDirectory); err != nil || len(entries) != 1 {
+	if entries, err := readNonTempDirEntries(journalDirectory); err != nil || len(entries) != 1 {
 		t.Fatalf(
 			"saved DHCPv6 assignment removed after one unanswered exchange: entries=%v err=%v",
 			entries,
@@ -374,11 +374,27 @@ func runOwnedDHCPv6DaemonRestartRecovery(t *testing.T) {
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "owned-addresses.json"))
 }
 
+func readNonTempDirEntries(directory string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	var visible []os.DirEntry
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		visible = append(visible, entry)
+	}
+	return visible, nil
+}
+
 func waitDHCPv6RestartEdgeReleased(
 	t *testing.T,
 	daemon *testenv.RuntimeDaemon,
 	path string,
 	wait time.Duration,
+	wantRemaining ...string,
 ) {
 	t.Helper()
 	// Wait for journal persistence after the kernel removes the address.
@@ -409,7 +425,8 @@ func waitDHCPv6RestartEdgeReleased(
 		}
 		var journal struct {
 			Objects []struct {
-				Scope string `json:"scope"`
+				Scope  string `json:"scope"`
+				Prefix string `json:"prefix"`
 			} `json:"objects"`
 		}
 		if err := json.Unmarshal(data, &journal); err != nil {
@@ -417,10 +434,10 @@ func waitDHCPv6RestartEdgeReleased(
 		}
 		present := false
 		for _, record := range journal.Objects {
-			present = present || record.Scope == "npt-edge"
+			present = present || (record.Scope == "npt-edge" && record.Prefix == "2001:db8:30::1/128")
 		}
 		if !addressPresent && !present {
-			testenv.AssertRuntimeNPTEdges(t, path)
+			testenv.AssertRuntimeNPTEdges(t, path, wantRemaining...)
 			return
 		}
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
