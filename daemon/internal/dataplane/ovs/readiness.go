@@ -5,6 +5,7 @@ package ovs
 
 import (
 	"goodkind.io/mwan/daemon/interfaceintent"
+	ovsmodule "goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -15,12 +16,22 @@ const (
 	pathReasonOpenFlowUnseen = "OpenFlow update not confirmed"
 )
 
+type openFlowOutcomeReporter interface {
+	OpenFlowOutcome() (map[string]wanstate.MemberHealth, ovsmodule.ApplyOutcome)
+}
+
 type openFlowApplyReporter interface {
 	OpenFlowApplied() (map[string]wanstate.MemberHealth, bool)
 }
 
 func openFlowApply(modules []dataplane.ModuleHandle) (map[string]wanstate.MemberHealth, bool) {
 	for _, mod := range modules {
+		if reporter, ok := mod.(openFlowOutcomeReporter); ok {
+			health, outcome := reporter.OpenFlowOutcome()
+
+			return health, outcome.ForwardingActive()
+		}
+
 		if reporter, ok := mod.(openFlowApplyReporter); ok {
 			return reporter.OpenFlowApplied()
 		}

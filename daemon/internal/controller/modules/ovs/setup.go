@@ -10,13 +10,94 @@ package ovs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"syscall"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
+
+// ApplyOutcome classifies the switch forwarding state
+// after an OVS configuration apply attempt.
+type ApplyOutcome int
+
+// Switch forwarding outcomes reported by the OVS module.
+const (
+	// ApplyOutcomeUnknown means switch forwarding
+	// state cannot be confirmed.
+	ApplyOutcomeUnknown ApplyOutcome = iota
+	// ApplyOutcomeApplied means the latest desired
+	// rules committed on the active switch connection.
+	ApplyOutcomeApplied
+	// ApplyOutcomeRejectedRestored means OVS rejected
+	// a change and prior ports were verified restored.
+	ApplyOutcomeRejectedRestored
+	// ApplyOutcomeRestorePending means OVS rejected a
+	// change and rollback timed out or hit a socket
+	// error while prior rules still forward.
+	ApplyOutcomeRestorePending
+)
+
+// String returns a human-readable label for o.
+//
+// Callstack: logging > OVS > [outcome label]
+//
+// Called by:
+//
+//	test diagnostics and status formatting
+//
+// What it does:
+//  1. Maps each ApplyOutcome constant to a short
+//     kebab-case label for logs and assertions.
+//
+// Example:
+//
+//	ApplyOutcomeRestorePending.String() returns
+//	"restore-pending".
+func (o ApplyOutcome) String() string {
+	switch o {
+	case ApplyOutcomeApplied:
+		return "applied"
+	case ApplyOutcomeRejectedRestored:
+		return "rejected-restored"
+	case ApplyOutcomeRestorePending:
+		return "restore-pending"
+	case ApplyOutcomeUnknown:
+		return "unknown"
+	default:
+		return "unknown"
+	}
+}
+
+// ForwardingActive reports whether confirmed forwarding
+// rules remain installed on the switch for o.
+//
+// Callstack: readiness > OVS > [outcome check]
+//
+// Called by:
+//
+//	module.OpenFlowApplied (module.go)
+//	Dataplane.EvaluateReadiness (readiness.go)
+//
+// What it does:
+//  1. Returns true when desired rules are applied,
+//     when prior rules were restored after a
+//     rejection, or while rollback verification is
+//     still pending on an active switch connection.
+//
+// Example:
+//
+//	When a port edit is rejected and rollback times
+//	out while prior rules still forward, returns
+//	true so BGP routes stay announced.
+func (o ApplyOutcome) ForwardingActive() bool {
+	return o == ApplyOutcomeApplied ||
+		o == ApplyOutcomeRejectedRestored ||
+		o == ApplyOutcomeRestorePending
+}
 
 // Setup configures an OVS bridge, its ports, and
 // its OpenFlow rules in one pass.
@@ -90,6 +171,32 @@ type portRollbackError struct {
 func (e *portRollbackError) Error() string { return e.err.Error() }
 
 func (e *portRollbackError) Unwrap() error { return e.err }
+
+type portRollbackPendingError struct {
+	err         error
+	rollbackErr error
+}
+
+func (e *portRollbackPendingError) Error() string {
+	return fmt.Sprintf("%v (rollback pending: %v)", e.err, e.rollbackErr)
+}
+
+func (e *portRollbackPendingError) Unwrap() []error {
+	return []error{e.err, e.rollbackErr}
+}
+
+type portRollbackFailedError struct {
+	err         error
+	rollbackErr error
+}
+
+func (e *portRollbackFailedError) Error() string {
+	return fmt.Sprintf("%v (rollback failed: %v)", e.err, e.rollbackErr)
+}
+
+func (e *portRollbackFailedError) Unwrap() []error {
+	return []error{e.err, e.rollbackErr}
+}
 
 type setupStateKey struct{}
 
@@ -172,6 +279,56 @@ func isTimeoutOrSocketClose(err error) bool {
 		isSocketCloseError(err)
 }
 
+func isRollbackPendingError(err error) bool {
+	_, ok := errors.AsType[*portRollbackPendingError](err)
+
+	return ok
+}
+
+func isRollbackFailedError(err error) bool {
+	_, ok := errors.AsType[*portRollbackFailedError](err)
+
+	return ok
+}
+
+func isPureOVSRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if _, ok := errors.AsType[*portRollbackError](err); ok {
+		return false
+	}
+
+	if isRollbackPendingError(err) || isRollbackFailedError(err) {
+		return false
+	}
+
+	return isOVSRejection(err)
+}
+
+func isTransientOVSError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	if isRollbackPendingError(err) {
+		return true
+	}
+
+	if isOVSRejection(err) {
+		return false
+	}
+
+	return isTimeoutOrSocketClose(err) ||
+		errors.Is(err, errMonitorDisconnected) ||
+		errors.Is(err, errOpenFlowBridge) ||
+		errors.Is(err, errSwitchRow) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ENOENT) ||
+		errors.Is(err, syscall.ECONNREFUSED)
+}
+
 func rollbackAfterStepError(
 	parent context.Context,
 	bridge string,
@@ -187,8 +344,17 @@ func rollbackAfterStepError(
 	rollbackErr := restore(snapshot)
 	if rollbackErr != nil {
 		slog.ErrorContext(parent, logMessage, "bridge", bridge, "err", rollbackErr)
+		if isTimeoutOrSocketClose(rollbackErr) {
+			return &portRollbackPendingError{
+				err:         err,
+				rollbackErr: rollbackErr,
+			}
+		}
 
-		return errors.Join(err, rollbackErr)
+		return &portRollbackFailedError{
+			err:         err,
+			rollbackErr: rollbackErr,
+		}
 	}
 
 	return &portRollbackError{

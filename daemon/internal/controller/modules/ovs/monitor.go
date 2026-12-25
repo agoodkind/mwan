@@ -72,6 +72,15 @@ func (m *switchMonitor) begin() (generation uint64, disconnected bool, watch *ta
 	return m.generation, lost, m.watch
 }
 
+func (m *switchMonitor) acknowledgeReconnect() {
+	m.mu.Lock()
+	if m.connected {
+		m.lost = false
+	}
+
+	m.mu.Unlock()
+}
+
 func (m *switchMonitor) finish(
 	generation uint64,
 	health map[string]wanstate.MemberHealth,
