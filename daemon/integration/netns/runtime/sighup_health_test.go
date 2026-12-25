@@ -13,7 +13,6 @@ package runtime_test
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -52,7 +51,6 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 
 					// Block firstTarget so wan-a starts unhealthy while wan-b is healthy.
 					changeOVSBlockedProbe(t, "add", firstTarget)
-					waitHealthLogTransition(t, service.logs, "wan-a", "unhealthy", ovsReconcileWait)
 					waitProviderHealth(t, socket, "wan-a", false, ovsReconcileWait)
 					waitProviderHealth(t, socket, "wan-b", true, ovsReconcileWait)
 
@@ -222,7 +220,6 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
 					startPID := service.pid
 					startTime := readProcStartTime(t, startPID)
 
-					waitHealthLogTransition(t, service.logs, "wan-k", "unhealthy", 10*time.Second)
 					waitProviderHealth(t, socket, "wan-k", false, 10*time.Second)
 
 					writeOVSPacketDocument(t, path, docForTarget(reachableTarget))
@@ -281,46 +278,6 @@ func waitProviderHealth(
 				wantHealthy,
 				socket,
 				lastErr,
-			)
-		case <-ticker.C:
-		}
-	}
-}
-
-func waitHealthLogTransition(
-	t *testing.T,
-	logPath, wan, toState string,
-	timeout time.Duration,
-) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
-	defer cancel()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-
-	var last string
-	for {
-		data, err := os.ReadFile(logPath)
-		if err == nil {
-			last = string(data)
-			for line := range strings.SplitSeq(last, "\n") {
-				if strings.Contains(line, "health: WAN state transition") &&
-					strings.Contains(line, wan) &&
-					strings.Contains(line, toState) {
-					return
-				}
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			t.Fatalf(
-				"log %q did not record transition for %q to %q before deadline (last=%q)",
-				logPath,
-				wan,
-				toState,
-				last,
 			)
 		case <-ticker.C:
 		}

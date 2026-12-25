@@ -377,17 +377,34 @@ func TestDHCPRestartClientWithServer(t *testing.T) {
 						RestartWindow:   300 * time.Millisecond,
 					},
 				)
-				select {
-				case event := <-client.Events:
-					if event.State != LeaseExpired {
-						t.Fatalf("Events = %+v", event)
-					}
+				deadline := time.After(3 * time.Second)
 
-					if elapsed := time.Since(expiresAt); elapsed > time.Second {
-						t.Fatalf("LeaseExpired elapsed after ExpiresAt = %s", elapsed)
+				for {
+					select {
+					case event := <-client.Events:
+						if (event.State == LeaseBound ||
+							event.State == LeaseRenewing ||
+							event.State == LeaseRebinding) &&
+							event.IP.Equal(address) {
+							continue
+						}
+
+						if event.State != LeaseExpired {
+							t.Fatalf("Events = %+v", event)
+						}
+
+						if elapsed := time.Since(expiresAt); elapsed > time.Second {
+							t.Fatalf("LeaseExpired elapsed after ExpiresAt = %s", elapsed)
+						}
+
+						return
+					case <-deadline:
+						t.Fatalf(
+							"LeaseExpired deadline: %+v; %s",
+							client.LastLease(),
+							logs.String(),
+						)
 					}
-				case <-time.After(3 * time.Second):
-					t.Fatalf("LeaseExpired deadline: %+v; %s", client.LastLease(), logs.String())
 				}
 			},
 		)

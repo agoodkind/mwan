@@ -201,6 +201,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
+	waitReleaseNPTForwarding(t)
 	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
 	receipt := releaseScopedNPTReceipt(
 		t,
@@ -222,6 +223,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
+	waitReleaseNPTForwarding(t)
 	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
 	after := releaseScopedNPTReceipt(t, filepath.Join(root, "addresses.json"), "2001:db8:53::1/128")
 	if !reflect.DeepEqual(receipt, after) {
@@ -353,6 +355,32 @@ func releaseScopedNPTReceipt(t *testing.T, path, prefix string) json.RawMessage 
 	}
 	t.Fatalf("scoped NPT receipt %s was absent: %s", prefix, data)
 	return nil
+}
+
+func waitReleaseNPTForwarding(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		filter, filterErr := systemdFixtureOutput(
+			"nft",
+			"list",
+			"chain",
+			"inet",
+			"mwan_filter",
+			"forward",
+		)
+		routes, routeErr := systemdFixtureOutput("ip", "-6", "route", "show", "table", "530")
+		if filterErr == nil && routeErr == nil &&
+			testenv.MappedRuntimeHasLine(
+				string(filter),
+				[]string{`iifname "enservice0" oifname "enmwanbr0" meta nfproto ipv6 accept`},
+			) &&
+			strings.Contains(string(routes), "default via fd53::2 dev enservice0") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for mwan_filter forward and table 530 default route")
 }
 
 func assertReleaseNPTReply(t *testing.T, gateway, upstream, downstream netns.NsHandle) {

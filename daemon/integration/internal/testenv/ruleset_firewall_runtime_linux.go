@@ -426,7 +426,7 @@ func AddRuntimeDefault(t *testing.T, interfaceName, nextHop string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := netlink.RouteAdd(&netlink.Route{
+	if err := netlink.RouteReplace(&netlink.Route{
 		LinkIndex: link.Attrs().Index,
 		Gw:        net.ParseIP(nextHop),
 	}); err != nil {

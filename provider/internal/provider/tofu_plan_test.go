@@ -340,7 +340,9 @@ func tofuPriorEntries() map[string]map[string]string {
 			),
 		},
 		"setchanged.json": {
-			"firewall_sets[inet|mwan_mangle|mwan_policy_isp1_v4]": tofuPolicySet(`"198.51.100.0/24"`),
+			"firewall_sets[inet|mwan_mangle|mwan_policy_isp1_v4]": tofuPolicySet(
+				`"198.51.100.0/24"`,
+			),
 		},
 	}
 }
@@ -625,9 +627,9 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"firewall_rules[" + sshIPv4.key() + "]": "",
-				"firewall_rules[" + sshIPv6.key() + "]": "",
-				"firewall_chains[inet|mwan_filter|input]":    tofuInputChain(agentRule),
+				"firewall_rules[" + sshIPv4.key() + "]":   "",
+				"firewall_rules[" + sshIPv6.key() + "]":   "",
+				"firewall_chains[inet|mwan_filter|input]": tofuInputChain(agentRule),
 			},
 			lines: []string{
 				`- "inet|mwan_filter|input|management-service|tcp,22,ipv4" = {`,
