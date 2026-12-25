@@ -49,6 +49,10 @@ func TestLoadPathUsesDefaultAPISocket(t *testing.T) {
 		t.Fatalf("api socket path = %q, want /run/mwan-daemon.sock", cfg.API.SocketPath)
 	}
 
+	if cfg.API.TCPAddr != "" {
+		t.Fatalf("api tcp addr = %q, want empty", cfg.API.TCPAddr)
+	}
+
 	if cfg.API.LogFile != "" {
 		t.Fatalf("api log file = %q, want empty", cfg.API.LogFile)
 	}

@@ -309,3 +309,23 @@ multiplier = 5
 		)
 	}
 }
+
+func TestLoadPathDefaultsEmptyAPITCPAddr(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := LoadPath(configPath)
+	if err != nil {
+		t.Fatalf("LoadPath: %v", err)
+	}
+
+	if cfg.API.SocketPath != "/run/mwan-daemon.sock" {
+		t.Fatalf("api socket path = %q, want /run/mwan-daemon.sock", cfg.API.SocketPath)
+	}
+
+	if cfg.API.TCPAddr != "" {
+		t.Fatalf("api tcp_addr = %q, want empty", cfg.API.TCPAddr)
+	}
+}

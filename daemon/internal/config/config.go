@@ -163,7 +163,7 @@ func defaultConfigBase() Config {
 	var cfg Config
 	cfg.API = APISection{
 		SocketPath: "/run/mwan-daemon.sock",
-		TCPAddr:    "[::]:50052",
+		TCPAddr:    "",
 		LogFile:    "",
 		Debug:      false,
 	}

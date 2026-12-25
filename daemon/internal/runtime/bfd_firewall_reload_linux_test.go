@@ -163,6 +163,7 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		},
 		logger,
 		daemon,
+		nil,
 	)
 	if err := reload(
 		ctx,

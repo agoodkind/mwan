@@ -15,6 +15,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -60,6 +61,7 @@ func applyNetworkDocument(
 	dataplanes map[string]DataplaneFactory,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
+	liveState *wanstate.Store,
 	check checkReload,
 	publish publishReload,
 ) error {
@@ -125,6 +127,9 @@ func applyNetworkDocument(
 	}
 
 	publish(&applied, settings.ModuleConfigs, rejected)
+	if liveState != nil {
+		liveState.PublishConfigChanged(previous.Hash, next.Hash)
+	}
 
 	return nil
 }
@@ -138,6 +143,7 @@ func newDocumentReloader(
 	dataplanes map[string]DataplaneFactory,
 	logger *slog.Logger,
 	ctrl *controller.Controller,
+	liveState *wanstate.Store,
 ) func(context.Context, checkReload, publishReload) error {
 	return func(
 		ctx context.Context,
@@ -163,6 +169,7 @@ func newDocumentReloader(
 			dataplanes,
 			logger,
 			ctrl,
+			liveState,
 			check,
 			publish,
 		)

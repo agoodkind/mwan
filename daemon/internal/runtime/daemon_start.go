@@ -200,6 +200,7 @@ func runDaemon(
 		flags.Manifest.Dataplanes,
 		logger,
 		ctrl,
+		daemonConfig.LiveState,
 	)
 
 	return runService(ctx, app)
