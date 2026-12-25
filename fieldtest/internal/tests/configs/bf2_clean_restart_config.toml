@@ -6,12 +6,7 @@ enabled = true
 asn = 65000
 router_id = "10.0.0.1"
 next_hop_v6 = "fd00:10::1"
-
-[[bgp.neighbors]]
-address = "10.0.0.2"
-
-[[bgp.neighbors_v6]]
-address = "fd00:10::2"
+dynamic_neighbors = ["10.0.0.0/24", "fd00:10::/64"]
 
 [bgp.announce]
 ipv4 = ["0.0.0.0/0"]
