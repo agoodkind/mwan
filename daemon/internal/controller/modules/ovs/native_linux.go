@@ -17,6 +17,7 @@ import "C"
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"unsafe"
@@ -142,4 +143,161 @@ func inspectActions(data []byte, bucket bool, tables *[256]byte) (bucketProgram,
 		hasGroup:     wire.has_group != 0,
 		group:        uint32(wire.target_group),
 	}, nil
+}
+
+func marshalCTFlush(zone uint16, addr netip.Addr, matchReplyDst bool) ([]byte, error) {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		err := fmt.Errorf("%w: invalid CT flush address", errCTFlushFailed)
+		slog.Error("OVS CT flush encoding failed", "zone", zone, "err", err)
+
+		return nil, err
+	}
+
+	var (
+		isIPv6  C.int
+		raw4    [4]byte
+		raw16   [16]byte
+		addrPtr *C.uint8_t
+	)
+
+	if addr.Is6() {
+		isIPv6 = 1
+		raw16 = addr.As16()
+		addrPtr = (*C.uint8_t)(unsafe.Pointer(&raw16[0]))
+	} else {
+		raw4 = addr.As4()
+		addrPtr = (*C.uint8_t)(unsafe.Pointer(&raw4[0]))
+	}
+
+	var replyFlag C.int
+	if matchReplyDst {
+		replyFlag = 1
+	}
+
+	wire := C.mwan_encode_ct_flush(C.uint16_t(zone), isIPv6, addrPtr, replyFlag)
+	if wire.error != nil {
+		defer C.mwan_string_free(wire.error)
+
+		err := fmt.Errorf("%w: %s", errCTFlushFailed, C.GoString(wire.error))
+		slog.Error("OVS CT flush encoding failed", "zone", zone, "addr", addr, "err", err)
+
+		return nil, err
+	}
+
+	defer C.mwan_string_free(wire.data)
+
+	return slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(wire.data)), int(wire.size))), nil
+}
+
+func extractCTNAT(data []byte, bucket bool) ([]ctNATBinding, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	var actions C.int
+	if bucket {
+		actions = 1
+	}
+
+	list := C.mwan_extract_ct_nat(
+		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))),
+		C.size_t(len(data)),
+		actions,
+	)
+	if list.error != nil {
+		defer C.mwan_string_free(list.error)
+
+		detail := fmt.Errorf("%w: %s", errExpression, C.GoString(list.error))
+		slog.Error("OpenFlow CT NAT extraction failed", "err", detail)
+
+		return nil, detail
+	}
+
+	if list.entries == nil || list.count == 0 {
+		return nil, nil
+	}
+
+	defer C.mwan_ct_nat_free(list.entries)
+
+	rawEntries := unsafe.Slice(list.entries, int(list.count))
+	bindings := make([]ctNATBinding, 0, len(rawEntries))
+	for _, raw := range rawEntries {
+		var addrMin, addrMax netip.Addr
+		if raw.is_ipv6 != 0 {
+			var minBytes, maxBytes [16]byte
+			for i := range minBytes {
+				minBytes[i] = byte(raw.addr_min[i])
+				maxBytes[i] = byte(raw.addr_max[i])
+			}
+
+			addrMin = netip.AddrFrom16(minBytes).Unmap()
+			addrMax = netip.AddrFrom16(maxBytes).Unmap()
+		} else {
+			var minBytes, maxBytes [4]byte
+			for i := range minBytes {
+				minBytes[i] = byte(raw.addr_min[i])
+				maxBytes[i] = byte(raw.addr_max[i])
+			}
+
+			addrMin = netip.AddrFrom4(minBytes)
+			addrMax = netip.AddrFrom4(maxBytes)
+		}
+
+		bindings = append(
+			bindings,
+			normalizeCTNATBinding(ctNATBinding{
+				zone:    uint16(raw.zone),
+				isSNAT:  raw.is_snat != 0,
+				addrMin: addrMin,
+				addrMax: addrMax,
+			}),
+		)
+	}
+
+	return bindings, nil
+}
+
+type deleteLearnedTarget struct {
+	tableID uint8
+	cookie  uint64
+}
+
+func extractDeleteLearned(data []byte) ([]deleteLearnedTarget, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	list := C.mwan_extract_delete_learned(
+		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))),
+		C.size_t(len(data)),
+	)
+	if list.error != nil {
+		defer C.mwan_string_free(list.error)
+
+		detail := fmt.Errorf("%w: %s", errExpression, C.GoString(list.error))
+		slog.Error("OpenFlow delete_learned extraction failed", "err", detail)
+
+		return nil, detail
+	}
+
+	if list.entries == nil || list.count == 0 {
+		return nil, nil
+	}
+
+	defer C.mwan_learn_free(list.entries)
+
+	rawEntries := unsafe.Slice(list.entries, int(list.count))
+	targets := make([]deleteLearnedTarget, 0, len(rawEntries))
+	for _, raw := range rawEntries {
+		targets = append(
+			targets,
+			deleteLearnedTarget{
+				tableID: uint8(raw.table_id),
+				cookie:  uint64(raw.cookie),
+			},
+		)
+	}
+
+	return targets, nil
 }

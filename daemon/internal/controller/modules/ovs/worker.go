@@ -143,6 +143,13 @@ func (m *module) buildBackoffRuleRequestLocked(req reconcileRequest) reconcileRe
 	return ruleReq
 }
 
+func (m *module) getPendingCTFlush() []ctNATBinding {
+	m.Lock()
+	defer m.Unlock()
+
+	return slices.Clone(m.pendingCTFlush)
+}
+
 func (m *module) loadPendingSnapshot(bridge string) *portSnapshot {
 	m.Lock()
 	defer m.Unlock()
@@ -660,6 +667,8 @@ func (m *module) finishSkipPortsRequestLocked(
 	outcome applyOutcome,
 	applied bool,
 ) {
+	ctErr, isCTFlush := errors.AsType[*ctFlushError](outcome.err)
+
 	switch {
 	case outcome.err == nil:
 		if applied {
@@ -681,9 +690,32 @@ func (m *module) finishSkipPortsRequestLocked(
 			m.resetTunnelRefreshStateLocked()
 		}
 
+		m.pendingCTFlush = nil
+		m.ctFlushErr = nil
 		m.clearWorkerRetryLocked()
 		m.slowWait = false
 		m.slowWaitTimeout = 0
+	case isCTFlush:
+		if applied {
+			m.hasApplied = true
+			if m.rolledBack != nil {
+				m.applyOutcome = ApplyOutcomeRejectedRestored
+			} else {
+				m.applyOutcome = ApplyOutcomeApplied
+			}
+
+			m.completeStartupRebindLocked()
+			copied := req
+			m.lastAppliedOpenFlow = &copied
+			m.omittedRules = slices.Clone(outcome.omitted)
+			m.recordAppliedTunnelStateLocked(req, outcome)
+		}
+
+		m.pendingCTFlush = slices.Clone(ctErr.stale)
+		m.ctFlushErr = ctErr.err
+		m.slowWait = false
+		m.slowWaitTimeout = 0
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
 	case isTimeoutOrSocketClose(outcome.err):
 		if !outcome.slowFired {
 			m.slowWait = true
@@ -766,7 +798,7 @@ func (m *module) finishWorkerRequest(
 }
 
 func workerRequestApplied(req reconcileRequest, err error) bool {
-	if err != nil {
+	if err != nil && !isCTFlushError(err) {
 		return false
 	}
 
@@ -787,6 +819,51 @@ func (m *module) resetAppliedStateLocked() {
 	m.resetTunnelRefreshStateLocked()
 }
 
+func (m *module) recordAppliedOutcomeLocked(
+	req reconcileRequest,
+	raw ovsconfig.Config,
+	outcome applyOutcome,
+	applied bool,
+) {
+	if applied {
+		m.hasApplied = true
+		m.applyOutcome = ApplyOutcomeApplied
+		m.completeStartupRebindLocked()
+		m.lastAppliedConfig = &raw
+		copied := req
+		m.lastAppliedOpenFlow = &copied
+		m.omittedRules = slices.Clone(outcome.omitted)
+		m.recordAppliedTunnelStateLocked(req, outcome)
+
+		return
+	}
+
+	m.applyOutcome = ApplyOutcomeUnknown
+	m.omittedRules = nil
+	m.completeStartupRebindLocked()
+	m.resetTunnelRefreshStateLocked()
+}
+
+func (m *module) recordCTFlushFailureLocked(
+	ctx context.Context,
+	req reconcileRequest,
+	raw ovsconfig.Config,
+	ctErr *ctFlushError,
+	outcome applyOutcome,
+	applied bool,
+) {
+	if applied {
+		m.recordAppliedOutcomeLocked(req, raw, outcome, true)
+	}
+
+	m.pendingCTFlush = slices.Clone(ctErr.stale)
+	m.ctFlushErr = ctErr.err
+	m.clearPortBackoffLocked()
+	m.slowWait = false
+	m.slowWaitTimeout = 0
+	m.scheduleWorkerRetryForFailureLocked(ctx, req)
+}
+
 func (m *module) applyWorkerOutcomeLocked(
 	ctx context.Context,
 	req reconcileRequest,
@@ -797,30 +874,21 @@ func (m *module) applyWorkerOutcomeLocked(
 	applied bool,
 	now time.Time,
 ) {
+	ctErr, isCTFlush := errors.AsType[*ctFlushError](outcome.err)
+
 	switch {
 	case req.skipPorts:
 		m.finishSkipPortsRequestLocked(ctx, req, outcome, applied)
 	case outcome.err == nil:
-		if applied {
-			m.hasApplied = true
-			m.applyOutcome = ApplyOutcomeApplied
-			m.completeStartupRebindLocked()
-			m.lastAppliedConfig = &raw
-			copied := req
-			m.lastAppliedOpenFlow = &copied
-			m.omittedRules = slices.Clone(outcome.omitted)
-			m.recordAppliedTunnelStateLocked(req, outcome)
-		} else {
-			m.applyOutcome = ApplyOutcomeUnknown
-			m.omittedRules = nil
-			m.completeStartupRebindLocked()
-			m.resetTunnelRefreshStateLocked()
-		}
-
+		m.recordAppliedOutcomeLocked(req, raw, outcome, applied)
+		m.pendingCTFlush = nil
+		m.ctFlushErr = nil
 		m.clearPortBackoffLocked()
 		m.clearWorkerRetryLocked()
 		m.slowWait = false
 		m.slowWaitTimeout = 0
+	case isCTFlush:
+		m.recordCTFlushFailureLocked(ctx, req, raw, ctErr, outcome, applied)
 	case isRollback:
 		m.stopStartupRetryTimerLocked()
 		m.clearWorkerRetryLocked()

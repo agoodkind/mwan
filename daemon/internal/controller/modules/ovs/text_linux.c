@@ -15,11 +15,14 @@
 #include "openvswitch/dynamic-string.h"
 #include "openvswitch/meta-flow.h"
 #include "openvswitch/ofp-actions.h"
+#include "openvswitch/ofp-ct.h"
 #include "openvswitch/ofp-flow.h"
 #include "openvswitch/ofp-match.h"
+#include "openvswitch/ofp-msgs.h"
 #include "openvswitch/ofp-parse.h"
 #include "openvswitch/ofp-port.h"
 #include "openvswitch/ofpbuf.h"
+#include "packets.h"
 #include "text.h"
 
 void mwan_string_free(char *s) { free(s); }
@@ -394,6 +397,165 @@ struct mwan_wire mwan_inspect(const uint8_t *data, size_t size, int actions, uin
             ofpbuf_uninit(&ordered);
         }
     }
+    ofpbuf_uninit(&unpacked);
+    return result;
+}
+
+void mwan_ct_nat_free(struct mwan_ct_nat *entries) { free(entries); }
+
+struct mwan_wire mwan_encode_ct_flush(uint16_t zone, int is_ipv6,
+                                      const uint8_t *addr, int match_reply_dst) {
+    struct mwan_wire result = {0};
+    if (!addr) {
+        result.error = xstrdup("CT flush address is missing");
+        return result;
+    }
+
+    struct ofp_ct_match match;
+    memset(&match, 0, sizeof match);
+
+    struct in6_addr target;
+    memset(&target, 0, sizeof target);
+    if (is_ipv6) {
+        match.l3_type = AF_INET6;
+        memcpy(&target, addr, sizeof target);
+    } else {
+        match.l3_type = AF_INET;
+        ovs_be32 ip4;
+        memcpy(&ip4, addr, sizeof ip4);
+        in6_addr_set_mapped_ipv4(&target, ip4);
+    }
+
+    if (match_reply_dst) {
+        match.tuple_reply.dst = target;
+    } else {
+        match.tuple_orig.dst = target;
+    }
+
+    uint16_t zone_id = zone;
+    struct ofpbuf *msg = ofp_ct_match_encode(&match, &zone_id, OFP15_VERSION);
+    if (!msg) {
+        result.error = xstrdup("failed to encode NXT_CT_FLUSH");
+        return result;
+    }
+
+    ofpmsg_update_length(msg);
+    result.size = msg->size;
+    result.data = ofpbuf_steal_data(msg);
+    ofpbuf_delete(msg);
+    return result;
+}
+
+struct mwan_ct_nat_list mwan_extract_ct_nat(const uint8_t *data, size_t size, int actions) {
+    struct mwan_ct_nat_list result = {0};
+    if (!data || size == 0) {
+        return result;
+    }
+
+    struct ofpbuf unpacked;
+    ofpbuf_init(&unpacked, size);
+    enum ofperr error = decode_actions(data, size, actions, &unpacked);
+    if (error) {
+        result.error = xstrdup(ofperr_get_name(error));
+        ofpbuf_uninit(&unpacked);
+        return result;
+    }
+
+    size_t capacity = 0;
+    const struct ofpact *a;
+    OFPACT_FOR_EACH_FLATTENED(a, unpacked.data, unpacked.size) {
+        if (a->type != OFPACT_CT) {
+            continue;
+        }
+        const struct ofpact_conntrack *oc = ofpact_get_CT(a);
+        if (oc->zone_src.field != NULL) {
+            continue;
+        }
+
+        const struct ofpact *inner;
+        OFPACT_FOR_EACH(inner, oc->actions, ofpact_ct_get_action_len(oc)) {
+            if (inner->type != OFPACT_NAT) {
+                continue;
+            }
+            const struct ofpact_nat *nat = ofpact_get_NAT(inner);
+            if ((nat->flags & (NX_NAT_F_SRC | NX_NAT_F_DST)) == 0) {
+                continue;
+            }
+            if (nat->range_af != AF_INET && nat->range_af != AF_INET6) {
+                continue;
+            }
+
+            if (result.count == capacity) {
+                capacity = capacity ? capacity * 2 : 4;
+                result.entries = xrealloc(result.entries, capacity * sizeof *result.entries);
+            }
+
+            struct mwan_ct_nat *entry = &result.entries[result.count++];
+            memset(entry, 0, sizeof *entry);
+            entry->zone = oc->zone_imm;
+            entry->is_snat = (nat->flags & NX_NAT_F_SRC) ? 1 : 0;
+            if (nat->range_af == AF_INET) {
+                entry->is_ipv6 = 0;
+                memcpy(entry->addr_min, &nat->range.addr.ipv4.min, 4);
+                if (nat->range.addr.ipv4.max != 0) {
+                    memcpy(entry->addr_max, &nat->range.addr.ipv4.max, 4);
+                } else {
+                    memcpy(entry->addr_max, &nat->range.addr.ipv4.min, 4);
+                }
+            } else {
+                entry->is_ipv6 = 1;
+                memcpy(entry->addr_min, &nat->range.addr.ipv6.min, 16);
+                if (!ipv6_is_zero(&nat->range.addr.ipv6.max)) {
+                    memcpy(entry->addr_max, &nat->range.addr.ipv6.max, 16);
+                } else {
+                    memcpy(entry->addr_max, &nat->range.addr.ipv6.min, 16);
+                }
+            }
+        }
+    }
+
+    ofpbuf_uninit(&unpacked);
+    return result;
+}
+
+void mwan_learn_free(struct mwan_learn_target *entries) { free(entries); }
+
+struct mwan_learn_list mwan_extract_delete_learned(const uint8_t *data, size_t size) {
+    struct mwan_learn_list result = {0};
+    if (!data || size == 0) {
+        return result;
+    }
+
+    struct ofpbuf unpacked;
+    ofpbuf_init(&unpacked, size);
+    enum ofperr error = decode_actions(data, size, 0, &unpacked);
+    if (error) {
+        result.error = xstrdup(ofperr_get_name(error));
+        ofpbuf_uninit(&unpacked);
+        return result;
+    }
+
+    size_t capacity = 0;
+    const struct ofpact *a;
+    OFPACT_FOR_EACH_FLATTENED(a, unpacked.data, unpacked.size) {
+        if (a->type != OFPACT_LEARN) {
+            continue;
+        }
+        const struct ofpact_learn *learn = ofpact_get_LEARN(a);
+        if ((learn->flags & NX_LEARN_F_DELETE_LEARNED) == 0) {
+            continue;
+        }
+
+        if (result.count == capacity) {
+            capacity = capacity ? capacity * 2 : 4;
+            result.entries = xrealloc(result.entries, capacity * sizeof *result.entries);
+        }
+
+        struct mwan_learn_target *entry = &result.entries[result.count++];
+        entry->table_id = learn->table_id;
+        entry->cookie = ntohll(learn->cookie);
+    }
+
     ofpbuf_uninit(&unpacked);
     return result;
 }

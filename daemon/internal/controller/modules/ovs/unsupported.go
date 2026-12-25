@@ -6,7 +6,10 @@ package ovs
 // expressions require a Linux build with libopenvswitch. Expression parsing,
 // flow validation, and action inspection all return that error.
 
-import "errors"
+import (
+	"errors"
+	"net/netip"
+)
 
 var errTextPlatform = errors.New("OpenFlow expressions require a Linux build with libopenvswitch")
 
@@ -24,4 +27,21 @@ func findGroupReference(_ []byte, _ []uint32) (uint32, error) {
 
 func inspectActions(_ []byte, _ bool, _ *[256]byte) (bucketProgram, error) {
 	return bucketProgram{}, errTextPlatform
+}
+
+func marshalCTFlush(_ uint16, _ netip.Addr, _ bool) ([]byte, error) {
+	return nil, errTextPlatform
+}
+
+func extractCTNAT(_ []byte, _ bool) ([]ctNATBinding, error) {
+	return nil, errTextPlatform
+}
+
+type deleteLearnedTarget struct {
+	tableID uint8
+	cookie  uint64
+}
+
+func extractDeleteLearned(_ []byte) ([]deleteLearnedTarget, error) {
+	return nil, errTextPlatform
 }

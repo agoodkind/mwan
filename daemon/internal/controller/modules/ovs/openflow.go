@@ -466,6 +466,11 @@ func installOnSwitch(
 		return err
 	}
 
+	staleNAT, err := computeStaleCTNAT(ctx, installed, flows, groups)
+	if err != nil {
+		return err
+	}
+
 	same := len(flowDiff) == 0
 
 	var refresh []*openflow15.FlowMod
@@ -475,11 +480,13 @@ func installOnSwitch(
 
 	changes, err := groupChanges(installed.groups, groups)
 	if err != nil || (same && len(changes) == 0 && len(refresh) == 0) {
-		if err == nil {
-			reportEffectiveOmitted(ctx, effectiveOmitted)
+		if err != nil {
+			return err
 		}
 
-		return err
+		reportEffectiveOmitted(ctx, effectiveOmitted)
+
+		return flushStaleCTEntries(ctx, conn, staleNAT)
 	}
 
 	ruleNames, err := ovsconfig.RuleCookies(config.Flows)
@@ -510,7 +517,35 @@ func installOnSwitch(
 
 	reportEffectiveOmitted(ctx, effectiveOmitted)
 
-	return nil
+	// Commit the bundle before flushing conntrack so old rules cannot recreate
+	// stale entries. A daemon crash in the narrow window between bundle commit
+	// and NXT_CT_FLUSH completion can leave old conntrack entries active until
+	// they expire because the old NAT addresses are no longer present in the
+	// installed OpenFlow rules after restart.
+	return flushStaleCTEntries(ctx, conn, staleNAT)
+}
+
+func computeStaleCTNAT(
+	ctx context.Context,
+	installed installedEntries,
+	flows []*openflow15.FlowMod,
+	groups []*openflow15.GroupMod,
+) ([]ctNATBinding, error) {
+	installedNAT, err := collectInstalledCTNAT(installed)
+	if err != nil {
+		return nil, err
+	}
+
+	if state := setupStateFromContext(ctx); state != nil && len(state.pendingCTFlush) > 0 {
+		installedNAT = append(installedNAT, state.pendingCTFlush...)
+	}
+
+	desiredNAT, err := collectDesiredCTNAT(flows, groups, installed)
+	if err != nil {
+		return nil, err
+	}
+
+	return staleCTNATBindings(installedNAT, desiredNAT), nil
 }
 
 func reportEffectiveOmitted(ctx context.Context, omitted []OmittedRule) {
