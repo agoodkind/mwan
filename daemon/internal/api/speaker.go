@@ -8,9 +8,14 @@ import (
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
-func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*ibgp.Speaker, error) {
+func newBGPSpeaker(
+	cfg *config.Config,
+	preserved forwarding.State,
+	log *slog.Logger,
+) (*ibgp.Speaker, error) {
 	bgpCfg := bgp.Config{
 		Enabled:                 true,
 		RequireReady:            true,
@@ -32,6 +37,7 @@ func newBGPSpeaker(cfg *config.Config, log *slog.Logger) (*ibgp.Speaker, error) 
 			RestartTime:         cfg.BGP.GracefulRestart.RestartTime,
 			NotificationEnabled: cfg.BGP.GracefulRestart.NotificationEnabled,
 		},
+		PreservedForwarding: preserved,
 	}
 
 	for _, neighbor := range cfg.BGP.Neighbors {

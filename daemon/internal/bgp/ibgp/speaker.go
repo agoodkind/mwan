@@ -52,6 +52,10 @@ type bgpServerPeering interface {
 	StopBgp(ctx context.Context, r *apipb.StopBgpRequest) error
 	AddPeer(ctx context.Context, r *apipb.AddPeerRequest) error
 	AddPeerGroup(ctx context.Context, r *apipb.AddPeerGroupRequest) error
+	UpdatePeerGroup(
+		ctx context.Context,
+		r *apipb.UpdatePeerGroupRequest,
+	) (*apipb.UpdatePeerGroupResponse, error)
 	AddDynamicNeighbor(ctx context.Context, r *apipb.AddDynamicNeighborRequest) error
 	WatchEvent(
 		ctx context.Context,
@@ -81,21 +85,22 @@ type Speaker struct {
 	// override it to inject a fake bgpServerAPI before Start runs.
 	newServer func(log *slog.Logger) bgpServerAPI
 
-	mu                sync.Mutex
-	announcing        bool
-	announcingV4      bool
-	announcingV6      bool
-	started           bool
-	bgpStarted        bool
-	ipv4Determined    bool
-	ipv6Determined    bool
-	ipv4PeersAdded    bool
-	ipv6PeersAdded    bool
-	dynPeersAdded     bool
-	watchCancel       context.CancelFunc
-	sweepArmed        bool
-	startupGraceTimer sweepTimer
-	afterFunc         func(time.Duration, func()) sweepTimer
+	mu                  sync.Mutex
+	announcing          bool
+	announcingV4        bool
+	announcingV6        bool
+	started             bool
+	bgpStarted          bool
+	ipv4Determined      bool
+	ipv6Determined      bool
+	ipv4PeersAdded      bool
+	ipv6PeersAdded      bool
+	dynPeersAdded       bool
+	watchCancel         context.CancelFunc
+	sweepArmed          bool
+	startupGraceTimer   sweepTimer
+	dynamicRestartTimer sweepTimer
+	afterFunc           func(time.Duration, func()) sweepTimer
 }
 
 type sweepTimer = bgp.SweepTimer
@@ -130,26 +135,27 @@ var errSpeakerServerPanic = errors.New("bgp server panic")
 //	Speaker ready for SetFIB and Start.
 func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 	return &Speaker{
-		cfg:               cfg,
-		log:               log,
-		server:            nil,
-		fib:               nil,
-		newServer:         nil,
-		mu:                sync.Mutex{},
-		announcing:        false,
-		announcingV4:      false,
-		announcingV6:      false,
-		started:           false,
-		bgpStarted:        false,
-		ipv4Determined:    false,
-		ipv6Determined:    false,
-		ipv4PeersAdded:    false,
-		ipv6PeersAdded:    false,
-		dynPeersAdded:     false,
-		watchCancel:       nil,
-		sweepArmed:        false,
-		startupGraceTimer: nil,
-		afterFunc:         nil,
+		cfg:                 cfg,
+		log:                 log,
+		server:              nil,
+		fib:                 nil,
+		newServer:           nil,
+		mu:                  sync.Mutex{},
+		announcing:          false,
+		announcingV4:        false,
+		announcingV6:        false,
+		started:             false,
+		bgpStarted:          false,
+		ipv4Determined:      false,
+		ipv6Determined:      false,
+		ipv4PeersAdded:      false,
+		ipv6PeersAdded:      false,
+		dynPeersAdded:       false,
+		watchCancel:         nil,
+		sweepArmed:          false,
+		startupGraceTimer:   nil,
+		dynamicRestartTimer: nil,
+		afterFunc:           nil,
 	}
 }
 
@@ -357,6 +363,11 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	if s.startupGraceTimer != nil {
 		s.startupGraceTimer.Stop()
 		s.startupGraceTimer = nil
+	}
+
+	if s.dynamicRestartTimer != nil {
+		s.dynamicRestartTimer.Stop()
+		s.dynamicRestartTimer = nil
 	}
 
 	s.started = false
@@ -900,10 +911,17 @@ func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
 	}
 
 	if s.cfg.GracefulRestart.Enabled {
+		localRestarting := s.cfg.PreservedForwarding.IPv4
+		if ipv6 {
+			localRestarting = s.cfg.PreservedForwarding.IPv6
+		}
+
 		peer.GracefulRestart = &apipb.GracefulRestart{
 			Enabled:             true,
 			RestartTime:         s.cfg.GracefulRestart.RestartTime,
+			DeferralTime:        s.cfg.GracefulRestart.RestartTime,
 			NotificationEnabled: s.cfg.GracefulRestart.NotificationEnabled,
+			LocalRestarting:     localRestarting,
 		}
 	}
 
@@ -941,29 +959,21 @@ func (s *Speaker) addDynamicPeers(ctx context.Context) error {
 		return nil
 	}
 
-	peerGroup := &apipb.PeerGroup{
-		Conf: &apipb.PeerGroupConf{
-			PeerAsn:       s.cfg.ASN,
-			PeerGroupName: dynamicPeerGroupName,
-		},
-		Timers: &apipb.Timers{
-			Config: &apipb.TimersConfig{
-				KeepaliveInterval: uint64(s.cfg.KeepaliveSeconds),
-				HoldTime:          uint64(s.cfg.HoldSeconds),
-			},
-		},
-		Transport: &apipb.Transport{PassiveMode: true},
-		AfiSafis: []*apipb.AfiSafi{
-			dynamicPeerGroupAfiSafi(apipb.Family_AFI_IP, s.cfg.GracefulRestart.Enabled),
-			dynamicPeerGroupAfiSafi(apipb.Family_AFI_IP6, s.cfg.GracefulRestart.Enabled),
-		},
-	}
+	// GoBGP v4.12.0 parses LocalRestarting on PeerGroup, but
+	// newDynamicPeer calls OverwriteNeighborConfigWithPeerGroup,
+	// which copies GracefulRestart.Config and omits
+	// GracefulRestart.State.LocalRestarting. Setting
+	// LocalRestarting on the peer group here takes effect once
+	// upstream GoBGP copies that field to dynamic neighbors.
+	localRestarting := s.dynamicLocalRestarting()
+	peerGroup := s.dynamicPeerGroup(localRestarting)
 	if s.cfg.GracefulRestart.Enabled {
-		peerGroup.GracefulRestart = &apipb.GracefulRestart{
-			Enabled:             true,
-			RestartTime:         s.cfg.GracefulRestart.RestartTime,
-			NotificationEnabled: s.cfg.GracefulRestart.NotificationEnabled,
-		}
+		s.log.WarnContext(
+			ctx,
+			"dynamic BGP neighbors drop routes on restart until GoBGP copies LocalRestarting from peer groups",
+			"dynamic_neighbor_prefixes",
+			s.cfg.DynamicNeighborPrefixes,
+		)
 	}
 
 	if err := s.server.AddPeerGroup(
@@ -1003,7 +1013,102 @@ func (s *Speaker) addDynamicPeers(ctx context.Context) error {
 		}
 	}
 
+	if localRestarting && s.cfg.GracefulRestart.RestartTime > 0 {
+		s.scheduleDynamicRestartClearLocked(
+			context.WithoutCancel(ctx),
+			time.Duration(s.cfg.GracefulRestart.RestartTime)*time.Second,
+		)
+	}
+
 	return nil
+}
+
+func (s *Speaker) dynamicLocalRestarting() bool {
+	if !s.cfg.GracefulRestart.Enabled {
+		return false
+	}
+
+	if !s.cfg.PreservedForwarding.IPv4 && !s.cfg.PreservedForwarding.IPv6 {
+		return false
+	}
+
+	if len(s.cfg.Announce.IPv4) > 0 && !s.cfg.PreservedForwarding.IPv4 {
+		return false
+	}
+
+	if len(s.cfg.Announce.IPv6) > 0 && !s.cfg.PreservedForwarding.IPv6 {
+		return false
+	}
+
+	return true
+}
+
+func (s *Speaker) dynamicPeerGroup(localRestarting bool) *apipb.PeerGroup {
+	peerGroup := &apipb.PeerGroup{
+		Conf: &apipb.PeerGroupConf{
+			PeerAsn:       s.cfg.ASN,
+			PeerGroupName: dynamicPeerGroupName,
+		},
+		Timers: &apipb.Timers{
+			Config: &apipb.TimersConfig{
+				KeepaliveInterval: uint64(s.cfg.KeepaliveSeconds),
+				HoldTime:          uint64(s.cfg.HoldSeconds),
+			},
+		},
+		Transport: &apipb.Transport{PassiveMode: true},
+		AfiSafis: []*apipb.AfiSafi{
+			dynamicPeerGroupAfiSafi(apipb.Family_AFI_IP, s.cfg.GracefulRestart.Enabled),
+			dynamicPeerGroupAfiSafi(apipb.Family_AFI_IP6, s.cfg.GracefulRestart.Enabled),
+		},
+	}
+	if s.cfg.GracefulRestart.Enabled {
+		peerGroup.GracefulRestart = &apipb.GracefulRestart{
+			Enabled:             true,
+			RestartTime:         s.cfg.GracefulRestart.RestartTime,
+			DeferralTime:        s.cfg.GracefulRestart.RestartTime,
+			NotificationEnabled: s.cfg.GracefulRestart.NotificationEnabled,
+			LocalRestarting:     localRestarting,
+		}
+	}
+
+	return peerGroup
+}
+
+func (s *Speaker) scheduleDynamicRestartClearLocked(ctx context.Context, delay time.Duration) {
+	clearRestart := func() {
+		s.mu.Lock()
+		if !s.started || !s.bgpStarted || !s.dynPeersAdded || s.server == nil {
+			s.mu.Unlock()
+
+			return
+		}
+
+		srv := s.server
+		peerGroup := s.dynamicPeerGroup(false)
+		s.dynamicRestartTimer = nil
+		s.mu.Unlock()
+
+		if _, err := srv.UpdatePeerGroup(
+			ctx,
+			&apipb.UpdatePeerGroupRequest{PeerGroup: peerGroup},
+		); err != nil {
+			s.log.WarnContext(
+				ctx,
+				"clear LocalRestarting on dynamic BGP peer group failed",
+				"peer_group",
+				dynamicPeerGroupName,
+				"error",
+				err,
+			)
+		}
+	}
+	if s.afterFunc != nil {
+		s.dynamicRestartTimer = s.afterFunc(delay, clearRestart)
+
+		return
+	}
+
+	s.dynamicRestartTimer = time.AfterFunc(delay, clearRestart)
 }
 
 func dynamicPeerGroupAfiSafi(afi apipb.Family_Afi, gracefulRestartEnabled bool) *apipb.AfiSafi {

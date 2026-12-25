@@ -6,7 +6,11 @@
 // speaker-specific configuration types.
 package bgp
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"goodkind.io/mwan/daemon/internal/forwarding"
+)
 
 // Config holds BGP speaker configuration.
 type Config struct {
@@ -25,7 +29,8 @@ type Config struct {
 
 	Announce AnnounceConfig
 
-	GracefulRestart GracefulRestartConfig
+	GracefulRestart     GracefulRestartConfig
+	PreservedForwarding forwarding.State
 }
 
 // GracefulRestartConfig mirrors config.BGPGracefulRestart on the speaker

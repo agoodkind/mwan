@@ -614,7 +614,7 @@ func discardLogger() *slog.Logger {
 // newTestSpeaker creates a BGP speaker without starting its sessions.
 func newTestSpeaker(t *testing.T, cfg *config.Config, log *slog.Logger) *ibgp.Speaker {
 	t.Helper()
-	speaker, err := newBGPSpeaker(cfg, log)
+	speaker, err := newBGPSpeaker(cfg, forwarding.State{}, log)
 	if err != nil {
 		t.Fatalf("newBGPSpeaker: %v", err)
 	}
