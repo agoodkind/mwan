@@ -594,7 +594,6 @@ func memberFromWAN(
 		V4Source:         wan.V4Source,
 		ForcedDSCP:       forcedDSCPFromConfig(cfg, wan.Key()),
 		Health:           probe,
-		LinkFiles:        linkFilesFromConfig(cfg, wan.Key()),
 		BGPSessions:      bgpSessionsFromConfig(cfg, wan.Key()),
 	}
 	if probed {
@@ -694,15 +693,6 @@ func translationV6FromConfig(cfg *config.Config, name string) *config.IPv6Transl
 	}
 
 	return cfg.Daemon.WAN[name].TranslationV6
-}
-
-// Read link file ownership from the loaded network configuration.
-func linkFilesFromConfig(cfg *config.Config, name string) string {
-	if cfg == nil {
-		return ""
-	}
-
-	return cfg.Daemon.WAN[name].LinkFiles
 }
 
 func connectionsFromConfig(cfg *config.Config) []interfaceintent.Connection {

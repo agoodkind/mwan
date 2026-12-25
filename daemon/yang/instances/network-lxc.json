@@ -4,7 +4,6 @@
       {
         "name": "enuplink0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "rendered",
         "goodkind-mwan-steering:link": {
           "match": { "hardware-address": "02:00:5e:00:53:10" }
         }
@@ -12,7 +11,6 @@
       {
         "name": "enuplink0v100",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "rendered",
         "goodkind-mwan-steering:link": {
           "vlan": { "parent": "enuplink0", "id": 100 }
         },

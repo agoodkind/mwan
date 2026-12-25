@@ -78,24 +78,13 @@ func linkDriver(name string) string {
 }
 
 // resolveConnectionLink matches a configured connection against current
-// kernel links. Networkd controls legacy physical device names and requires
-// observed identity checks rather than a global driver match.
+// kernel links.
 func resolveConnectionLink(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
 ) (resolvedLink, error) {
 	if connection.Link == nil {
 		return resolvedLink{link: nil}, nil
-	}
-
-	if connection.Owner == interfaceintent.OwnerNetworkd &&
-		(connection.Link.Kind == interfaceintent.KindPhysical || connection.Link.Kind == "") {
-		observed, err := ObserveLegacyLink(connection)
-		if IsLinkNotFound(err) {
-			return resolvedLink{link: nil}, nil
-		}
-
-		return resolvedLink{link: observed.Link}, err
 	}
 
 	links, err := LinkList()

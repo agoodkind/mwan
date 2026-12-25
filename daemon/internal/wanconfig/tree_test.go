@@ -58,12 +58,12 @@ func testGateway(members ...Member) Gateway {
 	return gateway
 }
 
-// renderedLinkConnection is a link like the free-form instance document's: matched
-// by driver, a static IPv4 address with a gateway and an extra source
-// address, a DHCPv6 client with every delegation leaf, and one free-form line.
+// renderedLinkConnection is a link matched by driver, a static IPv4 address
+// with a gateway and an extra source address, and a DHCPv6 client with every
+// delegation leaf.
 func renderedLinkConnection(name string) interfaceintent.Connection {
 	connection := testConnection(name)
-	connection.Owner = interfaceintent.OwnerNetworkd
+	connection.Owner = interfaceintent.OwnerExternal
 	connection.Link = &interfaceintent.Link{
 		Kind:            interfaceintent.KindPhysical,
 		Match:           interfaceintent.Match{Driver: "igc"},
@@ -100,26 +100,13 @@ func renderedLinkConnection(name string) interfaceintent.Connection {
 			RouterLifetimeSeconds: new(uint32(1800)),
 		},
 	}
-	connection.Networkd = []interfaceintent.UnitFile{
-		{
-			Kind: "network",
-			Sections: []interfaceintent.UnitSection{
-				{
-					Index:   0,
-					Name:    "DHCPv6",
-					Entries: []interfaceintent.UnitEntry{{Index: 0, Key: "UseDNS", Value: "no"}},
-				},
-			},
-		},
-	}
 
 	return connection
 }
 
 // TestConfigItems_DescribesTheLinkTheDaemonRenders checks the link identity,
-// family settings, delegation, and unit sections published for a rendered
-// connection. Networkd-owned connections without a link publish hand-authored
-// link-files. External connections publish no link-files leaf.
+// family settings, and delegation published for a connection with a link
+// container.
 func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 	t.Parallel()
 	webpass := testMember("webpass", "enwebpass0")
@@ -134,7 +121,6 @@ func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 
 	gateway := testGateway(webpass, att, monkeybrains)
 	gateway.Connections[1] = renderedLinkConnection("enwebpass0")
-	gateway.Connections[2].Owner = interfaceintent.OwnerNetworkd
 	items, err := ConfigItems(gateway)
 	if err != nil {
 		t.Fatalf("ConfigItems: %v", err)
@@ -146,14 +132,12 @@ func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 		ipv4        = webpassLink + "/ietf-ip:ipv4"
 		ipv6        = webpassLink + "/ietf-ip:ipv6"
 		delegation  = ipv6 + "/goodkind-mwan-steering:delegation"
-		section     = webpassLink + "/goodkind-mwan-steering:networkd/file[kind='network']/section[index='0']"
 	)
 	var got []Item
 
 	for _, item := range items {
 		if strings.Contains(item.Path, "link") ||
-			strings.Contains(item.Path, "ietf-ip:ipv") ||
-			strings.Contains(item.Path, "networkd") {
+			strings.Contains(item.Path, "ietf-ip:ipv") {
 			got = append(got, item)
 		}
 	}
@@ -168,7 +152,6 @@ func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 			Value: "true",
 		},
 
-		{Path: webpassLink + "/goodkind-mwan-steering:link-files", Value: "rendered"},
 		{Path: link + "/match/driver", Value: "igc"},
 		{Path: link + "/hardware-address", Value: "02:00:5e:00:53:01"},
 		{Path: ipv4 + "/forwarding", Value: "true"},
@@ -187,14 +170,6 @@ func TestConfigItems_DescribesTheLinkTheDaemonRenders(t *testing.T) {
 		{Path: delegation + "/without-ra", Value: "solicit"},
 		{Path: delegation + "/use-delegated-prefix", Value: "false"},
 		{Path: delegation + "/router-lifetime-seconds", Value: "1800"},
-		{Path: section + "/name", Value: "DHCPv6"},
-		{Path: section + "/entry[index='0']/key", Value: "UseDNS"},
-		{Path: section + "/entry[index='0']/value", Value: "no"},
-
-		{
-			Path:  "/ietf-interfaces:interfaces/interface[name='enatt0']/goodkind-mwan-steering:link-files",
-			Value: "hand-authored",
-		},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("link items differ\n got: %v\nwant: %v", got, want)
@@ -207,7 +182,7 @@ func TestConfigItems_PublishesAVLANLink(t *testing.T) {
 	t.Parallel()
 	member := testMember("sonic", "ensonic0.101")
 	gateway := testGateway(member)
-	gateway.Connections[1].Owner = interfaceintent.OwnerNetworkd
+	gateway.Connections[1].Owner = interfaceintent.OwnerExternal
 	gateway.Connections[1].Link = &interfaceintent.Link{
 		Kind: interfaceintent.KindVLAN,
 		VLAN: &interfaceintent.VLAN{Parent: "ensonic0", ID: 101},
@@ -332,7 +307,7 @@ func TestConfigItems_PublishesNonProviderConnectionIntent(t *testing.T) {
 	t.Parallel()
 	gateway := testGateway()
 	management := testConnection("enmanagement0")
-	management.Owner = interfaceintent.OwnerNetworkd
+	management.Owner = interfaceintent.OwnerExternal
 	management.Roles = interfaceintent.RoleManagement
 	management.Link = &interfaceintent.Link{
 		Kind:  interfaceintent.KindPhysical,
@@ -384,9 +359,8 @@ func TestConfigItems_PublishesNonProviderConnectionIntent(t *testing.T) {
 
 	want := map[string]string{
 		base + "/type":                                                                                    "iana-if-type:ethernetCsmacd",
-		base + "/goodkind-mwan-steering:owner":                                                            "networkd",
+		base + "/goodkind-mwan-steering:owner":                                                            "external",
 		base + "/goodkind-mwan-steering:connection-id":                                                    "management",
-		base + "/goodkind-mwan-steering:link-files":                                                       "rendered",
 		base + "/ietf-ip:ipv4/enabled":                                                                    "false",
 		base + "/ietf-ip:ipv4/forwarding":                                                                 "false",
 		base + "/ietf-ip:ipv4/address[ip='192.0.2.20']/prefix-length":                                     "24",
@@ -772,26 +746,6 @@ func TestConfigItems_RejectsWhatAPathCannotCarry(t *testing.T) {
 			) {
 				*connection = renderedLinkConnection("enatt0")
 				connection.IPv6.Delegation.Hint = netip.MustParsePrefix("10.0.0.0/8")
-			},
-		),
-		"free-form section with no name": withConnection(
-			func(connection *interfaceintent.Connection) {
-				*connection = renderedLinkConnection("enatt0")
-				connection.Networkd[0].Sections[0].Name = ""
-			},
-		),
-		"free-form line with no key": withConnection(
-			func(
-				connection *interfaceintent.Connection,
-			) {
-				*connection = renderedLinkConnection("enatt0")
-				connection.Networkd[0].Sections[0].Entries[0].Key = ""
-			},
-		),
-		"free-form file of an unknown kind": withConnection(
-			func(connection *interfaceintent.Connection) {
-				*connection = renderedLinkConnection("enatt0")
-				connection.Networkd[0].Kind = "unit"
 			},
 		),
 	}

@@ -166,7 +166,6 @@ func TestHealthReloadSIGHUPOVSAndKernelDataplanes(t *testing.T) {
         "name": "enwan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:connection-id": "wan-k",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }
         },

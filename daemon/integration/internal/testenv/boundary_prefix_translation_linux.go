@@ -94,8 +94,7 @@ func WriteRuntimeLegacyNPT(t *testing.T, directory, prefix string, removeWANs bo
 		delete(entry, "ietf-ip:ipv4")
 		delete(entry, "ietf-ip:ipv6")
 		if string(entry["name"]) == `"enwebpass0"` {
-			entry["goodkind-mwan-steering:owner"] = json.RawMessage(`"networkd"`)
-			entry["goodkind-mwan-steering:link-files"] = json.RawMessage(`"hand-authored"`)
+			entry["goodkind-mwan-steering:owner"] = json.RawMessage(`"external"`)
 			delete(entry, "goodkind-mwan-steering:link")
 			entry["ietf-ip:ipv6"] = json.RawMessage(
 				fmt.Sprintf(

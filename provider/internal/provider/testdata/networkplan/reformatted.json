@@ -151,7 +151,6 @@
 						"driver": "igc"
 					}
 				},
-				"goodkind-mwan-steering:link-files": "rendered",
 				"type": "iana-if-type:other",
 				"name": "enwebpass0"
 			},
@@ -178,7 +177,6 @@
 						"mode": "native"
 					}
 				},
-				"goodkind-mwan-steering:link-files": "hand-authored",
 				"type": "iana-if-type:other",
 				"name": "enatt0"
 			},
@@ -222,7 +220,6 @@
 						"hardware-address": "02:00:5e:00:53:03"
 					}
 				},
-				"goodkind-mwan-steering:link-files": "rendered",
 				"type": "iana-if-type:other",
 				"name": "enmbrains0"
 			},

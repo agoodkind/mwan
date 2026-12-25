@@ -435,7 +435,6 @@ const gatewayNetworkJSON = `{
       {
         "name": "enatt0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "goodkind-mwan-steering:steering": {
           "tier": 0,
           "weight": 1
@@ -470,7 +469,6 @@ const gatewayNetworkJSON = `{
       {
         "name": "enwebpass0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "rendered",
         "goodkind-mwan-steering:link": {
           "match": {
             "driver": "igc"
@@ -517,7 +515,6 @@ const gatewayNetworkJSON = `{
       {
         "name": "enmbrains0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "rendered",
         "goodkind-mwan-steering:link": {
           "match": {
             "hardware-address": "02:00:5e:00:53:03"

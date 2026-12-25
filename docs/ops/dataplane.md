@@ -24,9 +24,7 @@ The `wan.routes` module owns policy routing. It watches each WAN interface
 over netlink and reconciles the per-WAN tables and the `ip rule` set on every
 default-route change plus a periodic tick, so it does not miss a late
 RA-learned default route. It owns fixed catch-all priority `50` plus each
-WAN's configured `fwmark` and `from` rule priorities from `network.json`. Its
-fwmark rules share a priority with the networkd from-edge rules without
-thrash.
+WAN's configured `fwmark` and `from` rule priorities from `network.json`.
 
 ## npt controller module
 

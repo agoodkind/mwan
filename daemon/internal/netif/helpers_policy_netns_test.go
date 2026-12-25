@@ -440,7 +440,7 @@ func TestOwnedKernelPolicyARP(t *testing.T) {
 	}
 	assertKernelARPReply(t, providerPeer, transitIP, nil)
 	connections[0].Owner = interfaceintent.OwnerExternal
-	connections[1].Owner = interfaceintent.OwnerNetworkd
+	connections[1].Owner = interfaceintent.OwnerExternal
 	if err := restarted.Reconcile(t.Context(), connections, results); err != nil {
 		t.Fatal(err)
 	}

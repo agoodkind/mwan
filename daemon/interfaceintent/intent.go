@@ -15,8 +15,6 @@ type Owner string
 const (
 	// OwnerExternal assigns interface management to an external component.
 	OwnerExternal Owner = "external"
-	// OwnerNetworkd assigns interface management to networkd.
-	OwnerNetworkd Owner = "networkd"
 	// OwnerMWAN assigns interface management to mwan.
 	OwnerMWAN Owner = "mwan"
 )
@@ -98,7 +96,6 @@ type Connection struct {
 	IPv4       *IPv4
 	IPv6       *IPv6
 	LeaseStore string
-	Networkd   []UnitFile
 }
 
 // Link defines the device identity and link settings for a connection.
@@ -212,26 +209,6 @@ type ForwardingAddress struct {
 	Delivery AddressDelivery
 }
 
-// UnitFile defines free-form networkd sections for one file kind.
-type UnitFile struct {
-	Kind     string
-	Sections []UnitSection
-}
-
-// UnitSection defines one ordered networkd section.
-type UnitSection struct {
-	Index   uint16
-	Name    string
-	Entries []UnitEntry
-}
-
-// UnitEntry defines one ordered networkd key and value.
-type UnitEntry struct {
-	Index uint16
-	Key   string
-	Value string
-}
-
 // ResourceKind identifies a network resource claimed by a writer.
 type ResourceKind string
 
@@ -266,8 +243,6 @@ type Writer string
 const (
 	// WriterExternal identifies an external resource writer.
 	WriterExternal Writer = "external"
-	// WriterNetworkd identifies the networkd resource writer.
-	WriterNetworkd Writer = "networkd"
 	// WriterMWANLink identifies the mwan link writer.
 	WriterMWANLink Writer = "mwan-link"
 	// WriterMWANAddress identifies the mwan address writer.

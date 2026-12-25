@@ -334,7 +334,6 @@ func TestDecodeRejectsInvalidTunnelProviders(t *testing.T) {
       {
         "name": "enonlyv6",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv6": { "goodkind-mwan-steering:translation": { "mode": "native" } },
         "goodkind-mwan-steering:wan": {
           "name": "onlyv6", "table-id": 300, "fw-mark": 3, "fw-mark-prio": 300, "from-prio": 57

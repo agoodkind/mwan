@@ -201,7 +201,6 @@ func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 
 		provider.ProviderName = entry.WAN.Name
 		provider.Iface = entry.Name
-		provider.LinkFiles = entry.LinkFiles
 		provider.BGPSessions = sessions
 		loaded.WAN[connectionID] = provider
 		providerIDs = append(providerIDs, connectionID)

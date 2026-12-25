@@ -92,10 +92,7 @@ type Member struct {
 	ForcedDSCP uint8
 	// Health stores the provider's probe settings. Nil means the provider has
 	// no health container.
-	Health *ProbeSettings
-	// LinkFiles identifies whether the member's unit files are rendered or
-	// hand-authored. An empty value omits the leaf.
-	LinkFiles   string
+	Health      *ProbeSettings
 	BGPSessions []config.BGPSession
 }
 
@@ -162,10 +159,6 @@ const (
 
 	// maxVLANID is the largest tag the model's vlan/id leaf accepts.
 	maxVLANID = 4094
-
-	// These values match the link-files enumeration.
-	linkFilesRendered     = "rendered"
-	linkFilesHandAuthored = "hand-authored"
 
 	// These constants estimate item-slice capacity for populated members and
 	// groups. They do not limit the item count.
@@ -528,23 +521,10 @@ func probeItems(base string, probe *ProbeSettings) []Item {
 	return items
 }
 
-// linkItems projects link ownership, identity, address families, and networkd
-// sections for links that the daemon renders.
+// linkItems projects link identity and address families.
 func linkItems(connection interfaceintent.Connection) []Item {
 	base := interfacePath(connection.Name)
 	items := make([]Item, 0, itemsPerLink)
-	if connection.Owner == interfaceintent.OwnerNetworkd {
-		linkFiles := linkFilesHandAuthored
-		if connection.Link != nil {
-			linkFiles = linkFilesRendered
-		}
-
-		items = append(
-			items,
-			Item{Path: base + "/goodkind-mwan-steering:link-files", Value: linkFiles},
-		)
-	}
-
 	if connection.Link == nil {
 		return items
 	}
@@ -624,11 +604,6 @@ func linkItems(connection interfaceintent.Connection) []Item {
 			)
 		}
 	}
-
-	items = append(
-		items,
-		freeFormItems(base+"/goodkind-mwan-steering:networkd", connection.Networkd)...,
-	)
 
 	return items
 }
@@ -741,30 +716,6 @@ func delegationItems(base string, delegation interfaceintent.Delegation) []Item 
 			items,
 			Item{Path: base + "/iaid", Value: uintValue(uint64(*delegation.IAID))},
 		)
-	}
-
-	return items
-}
-
-// freeFormItems projects networkd sections and entries by their index keys.
-func freeFormItems(base string, files []interfaceintent.UnitFile) []Item {
-	var items []Item
-
-	for _, file := range files {
-		filePath := base + "/file[kind='" + file.Kind + "']"
-		for _, section := range file.Sections {
-			sectionPath := filePath + "/section[index='" + uintValue(uint64(section.Index)) + "']"
-
-			items = append(items, Item{Path: sectionPath + "/name", Value: section.Name})
-			for _, entry := range section.Entries {
-				entryPath := sectionPath + "/entry[index='" + uintValue(uint64(entry.Index)) + "']"
-				items = append(
-					items,
-					Item{Path: entryPath + "/key", Value: entry.Key},
-					Item{Path: entryPath + "/value", Value: entry.Value},
-				)
-			}
-		}
 	}
 
 	return items

@@ -15,7 +15,6 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/networkd"
 )
 
 const (
@@ -35,7 +34,6 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 		IPv4:       nil,
 		IPv6:       nil,
 		LeaseStore: entry.LeaseStore,
-		Networkd:   nil,
 	}
 	if entry.WAN != nil {
 		connection.Roles |= interfaceintent.RoleProvider
@@ -89,25 +87,10 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 		connection.IPv6 = ipv6
 	}
 
-	if entry.Networkd != nil {
-		files, err := buildIntentFiles(*entry.Networkd)
-		if err != nil {
-			slog.Error("networkjson: networkd entries invalid", "interface", entry.Name, "err", err)
-
-			return connection, fmt.Errorf("interface %s: %w", entry.Name, err)
-		}
-
-		connection.Networkd = files
-	}
-
 	if owner == interfaceintent.OwnerMWAN {
 		if err := validateMWANConnection(entry, connection); err != nil {
 			return connection, err
 		}
-	}
-
-	if err := validateRenderedConnection(entry, connection); err != nil {
-		return connection, err
 	}
 
 	return connection, nil
@@ -115,18 +98,11 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 
 var (
 	errUnknownOwner         = errors.New("unknown owner")
-	errExternalLinkFiles    = errors.New("external owner cannot set link-files")
-	errNetworkdLinkFilesReq = errors.New("networkd owner requires link-files")
 	errLeaseStoreRelative   = errors.New("lease-store must be an absolute path")
-	errHandAuthoredIntent   = errors.New(
-		"hand-authored files cannot include a renderable link or address intent",
-	)
-	errInvalidLinkFiles     = errors.New("invalid link-files")
-	errRenderedLinkNoCont   = errors.New("rendered link requires a link container")
 	errMWANConnIDRequired   = errors.New("mwan owner requires connection-id")
 	errMWANLinkRequired     = errors.New("mwan owner requires a link")
 	errMWANOwnerUnsupported = errors.New(
-		"mwan owner cannot use networkd files, a lease store, or steering without a provider",
+		"mwan owner cannot use a lease store or steering without a provider",
 	)
 	errMWANProvNeedsFamily = errors.New("mwan provider requires an address family")
 	errMWANMappingDelivery = errors.New("mwan provider mapping requires delivery local or routed")
@@ -154,24 +130,10 @@ var (
 	errMWANLinkNameLen      = errors.New("mwan link name must contain 1 to 15 ASCII characters")
 	errMWANLinkNameChar     = errors.New("mwan link name contains an invalid character")
 	errMWANLinkNameReserved = errors.New("mwan link name is reserved")
-	errIPv4DHCPRequired     = errors.New("ipv4/dhcp is required")
-	errIPv6DHCPRequired     = errors.New("ipv6/dhcp is required")
-	errNetdDisabledIface    = errors.New("networkd renderer does not support disabled interfaces")
-	errNetdBridgeCreate     = errors.New("networkd renderer does not support bridge creation")
-	errNetdLeaseStore       = errors.New("networkd owner does not support lease-store")
-	errNetdDisabledIPv4     = errors.New("networkd renderer does not support disabled ipv4")
-	errNetdTypedIPv4Client  = errors.New(
-		"networkd renderer does not support typed ipv4 client options",
-	)
-	errNetdDisabledIPv6    = errors.New("networkd renderer does not support disabled ipv6")
-	errNetdDelegationIAID  = errors.New("networkd renderer does not support delegation iaid")
-	errNetdTypedIPv6Client = errors.New(
-		"networkd renderer does not support typed ipv6 client, router, or forwarding options",
-	)
-	errBridgeNoVLAN      = errors.New("bridge link cannot include a vlan")
-	errVLANIDRequired    = errors.New("link/vlan/id is required")
-	errBridgeMatchOrVLAN = errors.New("bridge link cannot include a device match or vlan")
-	errLinkIdentityCount = errors.New(
+	errBridgeNoVLAN         = errors.New("bridge link cannot include a vlan")
+	errVLANIDRequired       = errors.New("link/vlan/id is required")
+	errBridgeMatchOrVLAN    = errors.New("bridge link cannot include a device match or vlan")
+	errLinkIdentityCount    = errors.New(
 		"link requires exactly one identity (driver, hardware-address, or vlan)",
 	)
 	errMWANPhysicalMACReq    = errors.New("mwan physical link requires a hardware-address match")
@@ -180,40 +142,22 @@ var (
 	errDelegDUIDConflict     = errors.New("delegation and dhcpv6-client duid conflict")
 	errDelegWithoutRAConfl   = errors.New("delegation and dhcpv6-client without-ra conflict")
 	errDelegIAIDConflict     = errors.New("delegation and dhcpv6-client ia-pd-iaid conflict")
-	errUnitSectionNoIndex    = errors.New("networkd file has a section with no index")
-	errUnitEntryNoIndex      = errors.New("networkd file section has an entry with no index")
 )
 
 func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 	owner := interfaceintent.Owner(entry.Owner)
 	if owner == "" {
-		if entry.LinkFiles != "" {
-			owner = interfaceintent.OwnerNetworkd
-		} else {
-			owner = interfaceintent.OwnerExternal
-		}
+		owner = interfaceintent.OwnerExternal
 	}
 
 	if owner == interfaceintent.OwnerMWAN {
 		return owner, validateMWANOwner(entry)
 	}
 
-	if owner != interfaceintent.OwnerNetworkd && owner != interfaceintent.OwnerExternal {
+	if owner != interfaceintent.OwnerExternal {
 		slog.Warn("networkjson: unknown interface owner", "interface", entry.Name, "owner", owner)
 
 		return owner, fmt.Errorf("interface %s: %w: %q", entry.Name, errUnknownOwner, owner)
-	}
-
-	if owner == interfaceintent.OwnerExternal && entry.LinkFiles != "" {
-		slog.Warn("networkjson: external owner sets link-files", "interface", entry.Name)
-
-		return owner, fmt.Errorf("interface %s: %w", entry.Name, errExternalLinkFiles)
-	}
-
-	if owner == interfaceintent.OwnerNetworkd && entry.LinkFiles == "" {
-		slog.Warn("networkjson: networkd owner missing link-files", "interface", entry.Name)
-
-		return owner, fmt.Errorf("interface %s: %w", entry.Name, errNetworkdLinkFilesReq)
 	}
 
 	if entry.LeaseStore != "" && !filepath.IsAbs(entry.LeaseStore) {
@@ -226,37 +170,6 @@ func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 		)
 
 		return owner, fmt.Errorf("interface %s: %w", entry.Name, errLeaseStoreRelative)
-	}
-
-	if entry.LinkFiles == linkFilesHandAuthored &&
-		(entry.Link != nil || entry.Networkd != nil || handAuthoredAddressing(entry)) {
-		slog.Warn("networkjson: hand-authored link-files includes intent", "interface", entry.Name)
-
-		return owner, fmt.Errorf("interface %s: %w", entry.Name, errHandAuthoredIntent)
-	}
-
-	if entry.LinkFiles != "" && entry.LinkFiles != linkFilesRendered &&
-		entry.LinkFiles != linkFilesHandAuthored {
-		slog.Warn(
-			"networkjson: invalid link-files value",
-			"interface",
-			entry.Name,
-			"link_files",
-			entry.LinkFiles,
-		)
-
-		return owner, fmt.Errorf(
-			"interface %s: %w: %q",
-			entry.Name,
-			errInvalidLinkFiles,
-			entry.LinkFiles,
-		)
-	}
-
-	if entry.LinkFiles == linkFilesRendered && entry.Link == nil {
-		slog.Warn("networkjson: rendered link missing link container", "interface", entry.Name)
-
-		return owner, fmt.Errorf("interface %s: %w", entry.Name, errRenderedLinkNoCont)
 	}
 
 	return owner, nil
@@ -277,8 +190,7 @@ func validateMWANOwner(entry ifaceEntry) error {
 		return fmt.Errorf("interface %s: %w", entry.Name, errMWANLinkRequired)
 	}
 
-	if entry.LinkFiles != "" || entry.Networkd != nil || entry.LeaseStore != "" ||
-		(entry.WAN == nil && entry.Steering != nil) {
+	if entry.LeaseStore != "" || (entry.WAN == nil && entry.Steering != nil) {
 		return fmt.Errorf("interface %s: %w", entry.Name, errMWANOwnerUnsupported)
 	}
 
@@ -576,124 +488,6 @@ func validateOwnedLinkName(name string) error {
 	return nil
 }
 
-func validateRenderedConnection(entry ifaceEntry, connection interfaceintent.Connection) error {
-	if entry.LinkFiles != linkFilesRendered {
-		return nil
-	}
-
-	if entry.WAN != nil {
-		if connection.IPv4 != nil && connection.IPv4.DHCP == nil {
-			return fmt.Errorf("interface %s: %w", entry.Name, errIPv4DHCPRequired)
-		}
-
-		if connection.IPv6 != nil && connection.IPv6.DHCP == nil {
-			return fmt.Errorf("interface %s: %w", entry.Name, errIPv6DHCPRequired)
-		}
-	}
-
-	if err := unsupportedNetworkdIntent(connection); err != nil {
-		return err
-	}
-
-	if err := networkd.Validate(connection); err != nil {
-		slog.Error(
-			"networkjson: networkd configuration invalid",
-			"interface",
-			entry.Name,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("interface %s: %w", entry.Name, err)
-	}
-
-	return nil
-}
-
-func unsupportedNetworkdIntent(connection interfaceintent.Connection) error {
-	if connection.Enabled != nil && !*connection.Enabled {
-		slog.Warn(
-			"networkjson: networkd disabled interface unsupported",
-			"interface",
-			connection.Name,
-		)
-
-		return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIface)
-	}
-
-	if connection.Link != nil && connection.Link.Kind == interfaceintent.KindBridge {
-		slog.Warn("networkjson: networkd bridge creation unsupported", "interface", connection.Name)
-
-		return fmt.Errorf("interface %s: %w", connection.Name, errNetdBridgeCreate)
-	}
-
-	if connection.LeaseStore != "" {
-		slog.Warn("networkjson: networkd lease-store unsupported", "interface", connection.Name)
-
-		return fmt.Errorf("interface %s: %w", connection.Name, errNetdLeaseStore)
-	}
-
-	if connection.IPv4 != nil {
-		ipv4 := connection.IPv4
-		if ipv4.Enabled != nil && !*ipv4.Enabled {
-			slog.Warn(
-				"networkjson: networkd disabled ipv4 unsupported",
-				"interface",
-				connection.Name,
-			)
-
-			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIPv4)
-		}
-
-		if ipv4.DHCPv4 != nil {
-			slog.Warn(
-				"networkjson: networkd typed ipv4 client unsupported",
-				"interface",
-				connection.Name,
-			)
-
-			return fmt.Errorf("interface %s: %w", connection.Name, errNetdTypedIPv4Client)
-		}
-	}
-
-	if connection.IPv6 != nil {
-		ipv6 := connection.IPv6
-		if ipv6.Enabled != nil && !*ipv6.Enabled {
-			slog.Warn(
-				"networkjson: networkd disabled ipv6 unsupported",
-				"interface",
-				connection.Name,
-			)
-
-			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDisabledIPv6)
-		}
-
-		if ipv6.Delegation != nil && ipv6.Delegation.IAID != nil {
-			slog.Warn(
-				"networkjson: networkd delegation iaid unsupported",
-				"interface",
-				connection.Name,
-			)
-
-			return fmt.Errorf("interface %s: %w", connection.Name, errNetdDelegationIAID)
-		}
-
-		if ipv6.DHCPv6 != nil || ipv6.AutoConf != nil || ipv6.AcceptRADefaultRoute != nil ||
-			ipv6.UseRADNS != nil ||
-			len(ipv6.ForwardingAddresses) > 0 {
-			slog.Warn(
-				"networkjson: networkd typed ipv6 options unsupported",
-				"interface",
-				connection.Name,
-			)
-
-			return fmt.Errorf("interface %s: %w", connection.Name, errNetdTypedIPv6Client)
-		}
-	}
-
-	return nil
-}
-
 func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 	wire := entry.Link
 	link := &interfaceintent.Link{
@@ -776,7 +570,7 @@ func validateLinkIdentities(
 	link *interfaceintent.Link,
 	identities int,
 ) error {
-	if entry.LinkFiles == linkFilesRendered || entry.Owner == string(interfaceintent.OwnerMWAN) {
+	if entry.Owner == string(interfaceintent.OwnerMWAN) {
 		if link.Kind == interfaceintent.KindBridge {
 			if identities != 0 {
 				slog.Warn(
@@ -1044,59 +838,6 @@ func validateDelegationClient(
 	}
 
 	return nil
-}
-
-func buildIntentFiles(container networkdContainer) ([]interfaceintent.UnitFile, error) {
-	files := make([]interfaceintent.UnitFile, 0, len(container.Files))
-	for _, file := range container.Files {
-		built := interfaceintent.UnitFile{Kind: file.Kind, Sections: nil}
-		for _, section := range file.Sections {
-			if section.Index == nil {
-				slog.Warn("networkjson: networkd section missing index", "file_kind", file.Kind)
-
-				return nil, fmt.Errorf("%w: %s", errUnitSectionNoIndex, file.Kind)
-			}
-
-			builtSection := interfaceintent.UnitSection{
-				Index:   *section.Index,
-				Name:    section.Name,
-				Entries: nil,
-			}
-			for _, entry := range section.Entries {
-				if entry.Index == nil {
-					slog.Warn(
-						"networkjson: networkd entry missing index",
-						"file_kind",
-						file.Kind,
-						"section",
-						section.Name,
-					)
-
-					return nil, fmt.Errorf(
-						"%w: %s section %s",
-						errUnitEntryNoIndex,
-						file.Kind,
-						section.Name,
-					)
-				}
-
-				builtSection.Entries = append(
-					builtSection.Entries,
-					interfaceintent.UnitEntry{
-						Index: *entry.Index,
-						Key:   entry.Key,
-						Value: entry.Value,
-					},
-				)
-			}
-
-			built.Sections = append(built.Sections, builtSection)
-		}
-
-		files = append(files, built)
-	}
-
-	return files, nil
 }
 
 func staticV4Source(connection interfaceintent.Connection) string {

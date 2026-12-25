@@ -78,8 +78,7 @@ type DaemonWANEntry struct {
 	// V4Source is the provider's static IPv4 link address, or empty on a
 	// leased link. The loader sets it from the link's first static address. The
 	// source rule and link address must match.
-	V4Source  string
-	LinkFiles string
+	V4Source string
 	// ForcedDSCP is a DSCP value that selects this provider for new flows.
 	// Zero means the provider has no forced-DSCP rule. The schema restricts
 	// configured values to 1 through 63.

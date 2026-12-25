@@ -21,7 +21,7 @@ func networkSchemaDirForTest(t *testing.T) string {
 
 func TestRunDirWritesOwnedLinkFiles(t *testing.T) {
 	t.Parallel()
-	body, err := os.ReadFile("../../yang/instances/network-freeform.json")
+	body, err := os.ReadFile("../../yang/instances/network-min.json")
 	if err != nil {
 		t.Fatal(err)
 	}

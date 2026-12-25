@@ -208,7 +208,6 @@ func bfdFirewallReloadDocument(minTxMillis uint32) string {
         "name": "enbgp0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:connection-id": "transit-a",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv6": {
           "goodkind-mwan-steering:translation": { "mode": "native" }
         },

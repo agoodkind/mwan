@@ -63,18 +63,6 @@ func modifiedNetworkFrom(t *testing.T, base string, replacements ...networkRepla
 	return path
 }
 
-func webpassIPv6NoDHCP(t *testing.T) string {
-	t.Helper()
-
-	return modifiedNetwork(
-		t,
-		networkReplacement{
-			old: `          "goodkind-mwan-steering:dhcp": false,` + "\n",
-			new: "",
-		},
-	)
-}
-
 func runCheckNetworkCommand(t *testing.T, arguments ...string) (int, string) {
 	t.Helper()
 	cmd := newCheckNetworkCommand()
@@ -125,14 +113,6 @@ func TestCheckNetwork(t *testing.T) {
 			want:   exitCheckFailed,
 			expect: []string{"management interface: invalid interface name"},
 		},
-		"an ipv6 container with no dhcp": {
-			document: webpassIPv6NoDHCP,
-			want:     exitCheckFailed,
-			expect: []string{
-				"interface enwebpass0: ipv6/dhcp is required",
-				"2 providers, 1 rejected",
-			},
-		},
 		"two rejected providers": {
 			document: func(t *testing.T) string {
 				t.Helper()
@@ -140,7 +120,7 @@ func TestCheckNetwork(t *testing.T) {
 				return modifiedNetwork(
 					t,
 					networkReplacement{
-						old: `          "goodkind-mwan-steering:dhcp": false,` + "\n",
+						old: "          \"from-prio\": 56,\n",
 						new: "",
 					},
 					networkReplacement{
@@ -151,7 +131,7 @@ func TestCheckNetwork(t *testing.T) {
 			},
 			want: exitCheckFailed,
 			expect: []string{
-				"interface enwebpass0: ipv6/dhcp is required",
+				"interface enwebpass0: wan webpass: from-prio is required",
 				"interface enmbrains0: wan monkeybrains: from-prio is required",
 				"1 providers, 2 rejected",
 			},
@@ -298,9 +278,27 @@ func TestCheckNetworkTranslation(t *testing.T) {
 			expect:   "3 providers, 0 rejected",
 		},
 		"delegated policy": {
-			document: func(*testing.T) string { return "../../yang/instances/network-freeform.json" },
-			want:     exitCheckOK,
-			expect:   "1 providers, 0 rejected",
+			document: func(t *testing.T) string {
+				t.Helper()
+
+				return modifiedNetwork(
+					t,
+					networkReplacement{
+						old: `"goodkind-mwan-steering:dhcp": false,`,
+						new: `"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:delegation": { "hint": "::/56" },`,
+					},
+					networkReplacement{
+						old: `"external-source": "configured",` + "\n              " + `"external-prefix": "2001:db8:beef:200::/60",`,
+						new: `"external-source": "delegated",`,
+					},
+					networkReplacement{
+						old: `"external-address": "2001:db8:beef:200::102",`,
+						new: `"external-host": "::102",`,
+					},
+				)
+			},
+			want:   exitCheckOK,
+			expect: "3 providers, 0 rejected",
 		},
 		"IPv4 mode on IPv6": {
 			document: func(t *testing.T) string {

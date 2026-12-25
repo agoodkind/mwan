@@ -117,12 +117,6 @@ func TestConfiguredRoutesProjectEveryOwner(t *testing.T) {
 	}{
 		{name: "external", link: `{ "name": "enmgmt0", "type": "iana-if-type:other", `},
 		{
-			name: "networkd",
-			link: `{ "name": "enmgmt0", "type": "iana-if-type:other", ` +
-				`"goodkind-mwan-steering:link-files": "rendered", ` +
-				`"goodkind-mwan-steering:link": { "match": { "hardware-address": "02:00:5e:00:53:78" } }, `,
-		},
-		{
 			name: "mwan",
 			link: `{ "name": "enmgmt0", "type": "iana-if-type:other", ` +
 				`"goodkind-mwan-steering:connection-id": "management", "goodkind-mwan-steering:owner": "mwan", ` +
@@ -1070,7 +1064,7 @@ func TestFirewallPlanNumbersIndistinguishableDuplicates(t *testing.T) {
 func TestFirewallPlanIsEmptyWithoutFirewallOwnership(t *testing.T) {
 	plan := projectedFirewall(
 		t,
-		decodeFixture(t, filepath.Join(planInstanceDir, "network-freeform.json")),
+		decodeFixture(t, filepath.Join(planInstanceDir, "network-tunnel.json")),
 	)
 	if len(plan.Chains) != 0 || len(plan.Rules) != 0 || len(plan.Sets) != 0 {
 		t.Fatalf("plan = %+v, want empty maps", plan)
@@ -1097,7 +1091,6 @@ func requireSameProjections(t *testing.T, want *networkjson.Config, got *network
 func TestRuleProjectionsIgnoreDocumentFormatting(t *testing.T) {
 	paths := planFixtures()
 
-	paths["network-freeform"] = filepath.Join(planInstanceDir, "network-freeform.json")
 	for name, path := range paths {
 		t.Run(
 			name,

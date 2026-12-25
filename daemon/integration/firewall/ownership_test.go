@@ -203,15 +203,9 @@ func runWANOwnershipRuntimeChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture = bytes.ReplaceAll(
-		fixture,
-		[]byte(`"goodkind-mwan-steering:link-files": "rendered"`),
-		[]byte(`"goodkind-mwan-steering:link-files": "hand-authored"`),
-	)
 	legacy := []byte(
 		`"name": "enatt0",
-        "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored"`,
+        "type": "iana-if-type:other"`,
 	)
 	typed := []byte(
 		`"name": "enatt0",
