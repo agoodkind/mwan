@@ -308,6 +308,7 @@ func appendWANRules(
 				UIDRange: "",
 				Table:    "",
 				TableID:  intent.TableID,
+				Protocol: netif.OwnedRuleProtocol,
 			},
 		)
 	}

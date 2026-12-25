@@ -16,6 +16,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// OwnedRuleProtocol identifies Linux policy routing rules installed by MWAN.
+const OwnedRuleProtocol uint8 = OwnedStaticRouteProtocol
+
+var errForeignRuleConflict = errors.New("foreign policy rule exists at managed priority")
+
 // DesiredRule describes one ip rule entry the daemon wants to keep present.
 // Matches what `ip [-6] rule add ...` accepts. Only the fields the daemon
 // actively manages are modeled; foreign rules are left alone.
@@ -28,6 +33,7 @@ type DesiredRule struct {
 	UIDRange string // "lo-hi" or "u-u"; empty means no uidrange clause
 	Table    string // table name (kept for log readability; not authoritative)
 	TableID  int    // numeric routing table ID; required (was Table string)
+	Protocol uint8  // FRA_PROTOCOL owner; zero defaults to OwnedRuleProtocol
 }
 
 // CurrentRule is one rule observed via netlink.RuleList. Mirrors the fields
@@ -40,6 +46,7 @@ type CurrentRule struct {
 	UIDRange string
 	Table    string // historical name, parsed reverse-mapped from TableID where possible
 	TableID  int
+	Protocol uint8
 }
 
 // ReconcileRules ensures every rule in desired is present, and removes
@@ -109,15 +116,54 @@ func reconcileFamilyRules(
 
 	flog.DebugContext(ctx, "rules: current snapshot", "count", len(current), "rules", current)
 
-	byPrio := map[int]CurrentRule{}
+	byPrio := map[int][]CurrentRule{}
 
 	for _, cur := range current {
-		byPrio[cur.Priority] = cur
+		byPrio[cur.Priority] = append(byPrio[cur.Priority], cur)
 	}
 
+	var foreignErr error
+
 	for _, desiredRule := range want {
-		cur, exists := byPrio[desiredRule.Priority]
-		if exists && rulesMatch(cur, desiredRule) {
+		conflictErr, err := reconcilePriorityRule(
+			ctx,
+			flog,
+			fam,
+			desiredRule,
+			byPrio[desiredRule.Priority],
+		)
+		if err != nil {
+			return err
+		}
+
+		foreignErr = errors.Join(foreignErr, conflictErr)
+	}
+
+	return foreignErr
+}
+
+func reconcilePriorityRule(
+	ctx context.Context,
+	flog *slog.Logger,
+	fam string,
+	desiredRule DesiredRule,
+	existing []CurrentRule,
+) (error, error) {
+	var foreignErr error
+	matched := false
+
+	for _, cur := range existing {
+		if cur.Protocol != OwnedRuleProtocol {
+			foreignErr = errors.Join(
+				foreignErr,
+				foreignRuleConflictError(ctx, flog, fam, desiredRule.Priority, cur),
+			)
+
+			continue
+		}
+
+		if !matched && rulesMatch(cur, desiredRule) {
+			matched = true
 			flog.DebugContext(
 				ctx,
 				"rules: already present",
@@ -130,59 +176,61 @@ func reconcileFamilyRules(
 			continue
 		}
 
-		if exists {
-			flog.DebugContext(
-				ctx,
-				"rules: replacing rule at priority",
-				"priority",
-				desiredRule.Priority,
-				"old",
-				cur,
-				"new",
-				desiredRule,
-			)
-			if err := delRuleNetlink(ctx, flog, fam, cur); err != nil {
-				flog.WarnContext(
-					ctx,
-					"rules: delRuleNetlink failed",
-					"priority",
-					desiredRule.Priority,
-					"err",
-					err,
-				)
-
-				return fmt.Errorf("del rule prio=%d: %w", desiredRule.Priority, err)
-			}
-		} else {
-			flog.DebugContext(
-				ctx,
-				"rules: adding new rule",
-				"priority",
-				desiredRule.Priority,
-				"from",
-				desiredRule.From,
-				"uidrange",
-				desiredRule.UIDRange,
-				"table_id",
-				desiredRule.TableID,
-			)
-		}
-
-		if err := addRuleNetlink(ctx, flog, fam, desiredRule); err != nil {
+		flog.DebugContext(
+			ctx,
+			"rules: replacing rule at priority",
+			"priority",
+			desiredRule.Priority,
+			"old",
+			cur,
+			"new",
+			desiredRule,
+		)
+		if err := delRuleNetlink(ctx, flog, fam, cur); err != nil {
 			flog.WarnContext(
 				ctx,
-				"rules: addRuleNetlink failed",
+				"rules: delRuleNetlink failed",
 				"priority",
 				desiredRule.Priority,
 				"err",
 				err,
 			)
 
-			return fmt.Errorf("add rule prio=%d: %w", desiredRule.Priority, err)
+			return nil, fmt.Errorf("del rule prio=%d: %w", desiredRule.Priority, err)
 		}
 	}
 
-	return nil
+	if matched {
+		return foreignErr, nil
+	}
+
+	flog.DebugContext(
+		ctx,
+		"rules: adding new rule",
+		"priority",
+		desiredRule.Priority,
+		"from",
+		desiredRule.From,
+		"uidrange",
+		desiredRule.UIDRange,
+		"table_id",
+		desiredRule.TableID,
+	)
+
+	if err := addRuleNetlink(ctx, flog, fam, desiredRule); err != nil {
+		flog.WarnContext(
+			ctx,
+			"rules: addRuleNetlink failed",
+			"priority",
+			desiredRule.Priority,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("add rule prio=%d: %w", desiredRule.Priority, err)
+	}
+
+	return foreignErr, nil
 }
 
 // ReconcileRulesAtPriority reconciles all kernel policy rules at one owned
@@ -221,9 +269,19 @@ func ReconcileRulesAtPriority(
 	}
 
 	remaining := slices.Clone(desired)
+	var foreignErr error
 
 	for _, rule := range current {
 		if rule.Priority != priority {
+			continue
+		}
+
+		if rule.Protocol != OwnedRuleProtocol {
+			foreignErr = errors.Join(
+				foreignErr,
+				foreignRuleConflictError(ctx, log, family, priority, rule),
+			)
+
 			continue
 		}
 
@@ -253,7 +311,36 @@ func ReconcileRulesAtPriority(
 		}
 	}
 
-	return nil
+	return foreignErr
+}
+
+func foreignRuleConflictError(
+	ctx context.Context,
+	log *slog.Logger,
+	family string,
+	priority int,
+	rule CurrentRule,
+) error {
+	log.WarnContext(
+		ctx,
+		"rules: foreign policy rule at managed priority",
+		"family",
+		family,
+		"priority",
+		priority,
+		"protocol",
+		rule.Protocol,
+		"table_id",
+		rule.TableID,
+	)
+
+	return fmt.Errorf(
+		"%w: family=%s priority=%d protocol=%d",
+		errForeignRuleConflict,
+		family,
+		priority,
+		rule.Protocol,
+	)
 }
 
 // RemoveRuleAtPriority deletes every kernel policy rule at priority in
@@ -299,6 +386,15 @@ func rulesMatch(cur CurrentRule, want DesiredRule) bool {
 	}
 
 	if cur.UIDRange != want.UIDRange {
+		return false
+	}
+
+	wantProtocol := want.Protocol
+	if wantProtocol == 0 {
+		wantProtocol = OwnedRuleProtocol
+	}
+
+	if cur.Protocol != wantProtocol {
 		return false
 	}
 
@@ -349,6 +445,7 @@ func ruleToCurrent(nlRule netlink.Rule) CurrentRule {
 		UIDRange: "",
 		Table:    "",
 		TableID:  nlRule.Table,
+		Protocol: nlRule.Protocol,
 	}
 	if nlRule.Src != nil && !isAllAddr(nlRule.Src) {
 		current.From = ipNetToString(nlRule.Src)
@@ -468,6 +565,7 @@ func delRuleNetlink(
 			UIDRange: current.UIDRange,
 			Table:    current.Table,
 			TableID:  current.TableID,
+			Protocol: current.Protocol,
 		},
 	)
 	if err != nil {
@@ -525,6 +623,13 @@ func buildNetlinkRule(family string, desired DesiredRule) (*netlink.Rule, error)
 	nlRule.Table = desired.TableID
 	nlRule.Mark = desired.Mark
 	nlRule.IifName = desired.IifName
+
+	protocol := desired.Protocol
+	if protocol == 0 {
+		protocol = OwnedRuleProtocol
+	}
+
+	nlRule.Protocol = protocol
 
 	if desired.From != "" {
 		ipnet, err := parseSelector(family, desired.From)

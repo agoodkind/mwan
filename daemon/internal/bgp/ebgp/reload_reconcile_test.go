@@ -744,7 +744,7 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 					Dest:     retainedDest,
 					Dev:      iface,
 					TableID:  unix.RT_TABLE_MAIN,
-					Protocol: unix.RTPROT_BGP,
+					Protocol: netif.EBGPRouteProtocol,
 					Metric:   routeMetric,
 				},
 			}

@@ -617,12 +617,12 @@ func TestFIBApplyInstallsEveryTable(t *testing.T) {
 						t.Fatalf("install[%d] table = %d, want %d", index, route.TableID, tableID)
 					}
 
-					if route.Protocol != unix.RTPROT_BGP {
+					if route.Protocol != netif.IBGPRouteProtocol {
 						t.Fatalf(
 							"install[%d] protocol = %d, want %d",
 							index,
 							route.Protocol,
-							unix.RTPROT_BGP,
+							netif.IBGPRouteProtocol,
 						)
 					}
 

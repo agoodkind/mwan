@@ -167,6 +167,7 @@ type RuleEvent struct {
 	Mark     uint32
 	IifName  string
 	UIDRange string
+	Protocol uint8
 }
 
 // MonitorConfig configures one Monitor instance. A typed connection matches

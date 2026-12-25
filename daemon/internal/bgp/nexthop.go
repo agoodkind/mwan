@@ -65,7 +65,7 @@ func (f *FIB) gateway(
 
 	installed := f.desired[prefix.String()].gateway
 	own := destination == prefix.String() && match.route.Metric == int(f.cfg.Metric) &&
-		match.route.Protocol == unix.RTPROT_BGP
+		match.route.Protocol == f.cfg.Protocol
 	if own && installed != "" {
 		return installed, nil
 	}
@@ -78,7 +78,7 @@ func (f *FIB) installedCounts(ctx context.Context) (map[string]int, error) {
 
 	for _, tableID := range f.cfg.Tables {
 		for _, family := range [...]string{ipv4RouteFamily, ipv6RouteFamily} {
-			routes, err := f.writer.ListProtocolRoutes(ctx, f.log, family, tableID, unix.RTPROT_BGP)
+			routes, err := f.writer.ListProtocolRoutes(ctx, f.log, family, tableID, f.cfg.Protocol)
 			if err != nil {
 				f.log.ErrorContext(ctx, "list BGP table routes", "err", err, "table_id", tableID)
 
@@ -92,10 +92,6 @@ func (f *FIB) installedCounts(ctx context.Context) (map[string]int, error) {
 
 				if route.Dest == listedDefaultRoute {
 					route.Dest = defaultPrefix(family)
-				}
-
-				if f.protectedMainRoute(tableID, family, route.Dest, route.Metric) {
-					continue
 				}
 
 				counts[route.Dest]++

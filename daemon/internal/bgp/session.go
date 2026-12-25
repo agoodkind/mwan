@@ -15,6 +15,7 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/server"
 
 	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // sessionListenPort disables the GoBGP listener because a session initiates
@@ -119,12 +120,12 @@ func NewSessionWithDependencies(
 
 	log = log.With("session", validated.Name)
 	fibConfig := FIBConfig{
-		Tables:              validated.Tables,
-		InternalIface:       validated.Interface,
-		Metric:              validated.RouteMetric,
-		ResolveNextHop:      true,
-		ProviderNextHops:    false,
-		ProtectedMainRoutes: nil,
+		Tables:           validated.Tables,
+		InternalIface:    validated.Interface,
+		Metric:           validated.RouteMetric,
+		Protocol:         netif.EBGPRouteProtocol,
+		ResolveNextHop:   true,
+		ProviderNextHops: false,
 	}
 
 	writer := deps.RouteWriter
