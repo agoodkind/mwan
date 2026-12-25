@@ -199,6 +199,24 @@ type transition struct {
 	To   State
 }
 
+// Prober runs network health probes and checks interface readiness. When nil
+// in Dependencies, Module uses Linux netlink and netif probes.
+type Prober interface {
+	Ping4(
+		ctx context.Context,
+		iface string,
+		target netip.Addr,
+		timeout time.Duration,
+	) (time.Duration, error)
+	Ping6(
+		ctx context.Context,
+		iface string,
+		target netip.Addr,
+		timeout time.Duration,
+	) (time.Duration, error)
+	InterfaceReady(iface string) (bool, string)
+}
+
 // Dependencies supplies the explicit runtime inputs that HealthService passes
 // to the standalone health prober. Using this struct avoids constructing a
 // sparse controller.Env and keeps health decoupled from controller-internal
@@ -209,6 +227,7 @@ type Dependencies struct {
 	Alerts       notify.Notifier
 	LiveState    *wanstate.Store
 	OnTransition func(reason string)
+	Prober       Prober
 }
 
 // Module serializes probe cycles so the interval loop and reconcile-triggered
@@ -267,6 +286,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 			Alerts:       env.Alerts,
 			LiveState:    env.LiveState,
 			OnTransition: env.RequestReconcile,
+			Prober:       nil,
 		}
 	}
 
@@ -341,6 +361,14 @@ func (m *Module) InitWithDependencies(ctx context.Context, deps Dependencies) er
 
 	if err := m.initObservations(ctx, deps, log, cfg); err != nil {
 		return err
+	}
+
+	if deps.Prober != nil {
+		m.probeV4 = deps.Prober.Ping4
+		m.probeV6 = deps.Prober.Ping6
+		m.checkInterfaceReady = func(iface string, _ addressRequirement) (bool, string) {
+			return deps.Prober.InterfaceReady(iface)
+		}
 	}
 
 	m.setDefaultProbes()

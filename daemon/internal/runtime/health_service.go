@@ -247,6 +247,7 @@ func (s *HealthRunner) startModule(
 		Alerts:       app.daemonConfig.Notifier,
 		LiveState:    app.daemonConfig.LiveState,
 		OnTransition: onTransition,
+		Prober:       nil,
 	}
 
 	if err := mod.InitWithDependencies(healthCtx, deps); err != nil {

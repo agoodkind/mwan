@@ -77,13 +77,14 @@ type module struct {
 	ovsdbSocket             string
 	ovsdbClient             databaseClient
 	subscribeNeigh          subscribeNeighFunc
+	readTunnelNeighbors     func(context.Context, ovsconfig.Config) (map[netip.Addr]string, error)
 	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
 	lastError               error
 	openFlowBlocked         bool
 	hasApplied              bool
-	hasAppliedHealth        bool
-	lastAppliedHealth       map[string]wanstate.MemberHealth
+	hasOVSTunnelMACs        bool
+	lastOVSTunnelMACs       map[netip.Addr]string
 	slowWait                bool
 	slowWaitTimeout         time.Duration
 	routeConflicts          []routeConflict
@@ -409,6 +410,8 @@ func (m *module) prepareRequestSettings(
 type refreshPlan struct {
 	refreshTable0      bool
 	neighborRefreshSeq uint64
+	hasTunnelMACs      bool
+	tunnelMACs         map[netip.Addr]string
 }
 
 type applyOutcome struct {
@@ -417,6 +420,8 @@ type applyOutcome struct {
 	deferred           bool
 	deferUntil         time.Time
 	neighborRefreshSeq uint64
+	hasTunnelMACs      bool
+	tunnelMACs         map[netip.Addr]string
 }
 
 func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
@@ -426,35 +431,75 @@ func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
 		deferred:           false,
 		deferUntil:         time.Time{},
 		neighborRefreshSeq: p.neighborRefreshSeq,
+		hasTunnelMACs:      p.hasTunnelMACs,
+		tunnelMACs:         p.tunnelMACs,
 	}
 }
 
 func (m *module) resetTunnelRefreshStateLocked() {
-	m.hasAppliedHealth = false
-	m.lastAppliedHealth = nil
+	m.hasOVSTunnelMACs = false
+	m.lastOVSTunnelMACs = nil
 }
 
-func (m *module) evaluateTable0Refresh(req reconcileRequest) refreshPlan {
+func (m *module) evaluateTable0Refresh(
+	ctx context.Context,
+	req reconcileRequest,
+) refreshPlan {
+	hasTunnels, targets, watchAll := configuredNeighborTargets(req.settings.Ports, req.snapshot)
+	if !hasTunnels {
+		return refreshPlan{
+			refreshTable0:      false,
+			neighborRefreshSeq: req.neighborRefreshSeq,
+			hasTunnelMACs:      false,
+			tunnelMACs:         nil,
+		}
+	}
+
 	m.Lock()
 	previouslyApplied := m.hasApplied
-	hasAppliedHealth := m.hasAppliedHealth
-	prevHealth := m.lastAppliedHealth
+	hasPrevMACs := m.hasOVSTunnelMACs
+	prevMACs := maps.Clone(m.lastOVSTunnelMACs)
 	lastNeighborSeq := m.lastNeighborRefreshSeq
+	readNeighbors := m.readTunnelNeighbors
 	m.Unlock()
+
+	var currMACs map[netip.Addr]string
+	hasCurrMACs := false
+	if readNeighbors != nil {
+		entries, err := readNeighbors(ctx, req.settings)
+		if err != nil {
+			slog.WarnContext(
+				ctx,
+				"OVS tunnel neighbor read failed",
+				"bridge",
+				req.settings.Bridge,
+				"err",
+				err,
+			)
+		} else {
+			currMACs = filterTunnelNeighborEntries(entries, targets, watchAll)
+			hasCurrMACs = true
+		}
+	}
 
 	if !previouslyApplied {
 		return refreshPlan{
 			refreshTable0:      false,
 			neighborRefreshSeq: req.neighborRefreshSeq,
+			hasTunnelMACs:      hasCurrMACs,
+			tunnelMACs:         currMACs,
 		}
 	}
 
-	healthChanged := hasAppliedHealth && !equalHealthMaps(prevHealth, req.snapshot.Health)
 	neighborChanged := req.neighborRefreshSeq > lastNeighborSeq
+	ovsTunnelChanged := hasPrevMACs && hasCurrMACs &&
+		ovsTunnelNeighborsLearned(prevMACs, currMACs)
 
 	return refreshPlan{
-		refreshTable0:      healthChanged || neighborChanged,
+		refreshTable0:      neighborChanged || ovsTunnelChanged,
 		neighborRefreshSeq: req.neighborRefreshSeq,
+		hasTunnelMACs:      hasCurrMACs,
+		tunnelMACs:         currMACs,
 	}
 }
 
@@ -465,6 +510,8 @@ func failedApplyOutcome(err error, slowFired bool) applyOutcome {
 		deferred:           false,
 		deferUntil:         time.Time{},
 		neighborRefreshSeq: 0,
+		hasTunnelMACs:      false,
+		tunnelMACs:         nil,
 	}
 }
 
@@ -475,6 +522,8 @@ func deferredApplyOutcome(until time.Time) applyOutcome {
 		deferred:           true,
 		deferUntil:         until,
 		neighborRefreshSeq: 0,
+		hasTunnelMACs:      false,
+		tunnelMACs:         nil,
 	}
 }
 
@@ -492,7 +541,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		return deferredApplyOutcome(req.startupDeadline)
 	}
 
-	plan := m.evaluateTable0Refresh(req)
+	plan := m.evaluateTable0Refresh(ctx, req)
 
 	setupCtx := withSetupState(
 		ctx,

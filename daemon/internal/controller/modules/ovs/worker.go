@@ -512,8 +512,13 @@ func (m *module) executeWorkerRequestGuarded(ctx context.Context, req reconcileR
 }
 
 func (m *module) recordAppliedTunnelStateLocked(req reconcileRequest, outcome applyOutcome) {
-	m.hasAppliedHealth = true
-	m.lastAppliedHealth = maps.Clone(req.snapshot.Health)
+	hasTunnels, _, _ := configuredNeighborTargets(req.settings.Ports, req.snapshot)
+	if !hasTunnels {
+		m.resetTunnelRefreshStateLocked()
+	} else if outcome.hasTunnelMACs {
+		m.hasOVSTunnelMACs = true
+		m.lastOVSTunnelMACs = maps.Clone(outcome.tunnelMACs)
+	}
 
 	if outcome.neighborRefreshSeq > m.lastNeighborRefreshSeq {
 		m.lastNeighborRefreshSeq = outcome.neighborRefreshSeq

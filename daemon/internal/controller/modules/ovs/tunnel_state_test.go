@@ -1,32 +1,36 @@
 package ovs
 
-// Table-0 refresh tests verify that WAN health changes and netlink neighbor
-// updates for configured tunnel endpoints trigger table-0 refreshes without
-// dialing ovs-vswitchd, and that the neighbor watcher stops cleanly on
-// shutdown or tunnel removal.
+// Table-0 refresh tests verify that table-0 refreshes run only for tunnel
+// configurations when OVS learns a new or changed tunnel peer hardware
+// address, and never on health failures or VLAN-only configurations.
 //
 // Example:
 //
-//	RTM_NEWNEIGH for vxlan0 remote_ip 192.0.2.1 with MAC 02:00:00:00:00:99
-//	-> watcher requests reconcile and worker applies setup with refreshTable0=true
+//	ovs-vswitchd tnl/neigh/show learns 192.0.2.1 -> 02:00:00:00:00:99 again
+//	-> worker applies setup with refreshTable0=true once
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -35,6 +39,13 @@ func (h *simulatedOVSHarness) lastRefresh() bool {
 	defer h.mu.Unlock()
 
 	return h.lastRefreshTable0
+}
+
+func (h *simulatedOVSHarness) refreshCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.refreshCalls
 }
 
 func TestNeighborTrackerFiltersAndDeduplicates(t *testing.T) {
@@ -301,43 +312,439 @@ func TestNeighborWatcherRefreshesAndStopsCleanly(t *testing.T) {
 	}
 }
 
-func TestHealthChangeWithoutNeighborEventRefreshesTable0(t *testing.T) {
-	f := newWorkerModuleFixture(t)
+var errTestHealthProbeFailed = errors.New("test probe failed")
 
-	// Steady state with identical health does not refresh table 0.
-	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
-		t.Fatalf("steady reconcile error = %v, want nil", err)
+type controlledHealthProber struct {
+	pass atomic.Bool
+}
+
+func (p *controlledHealthProber) Ping4(
+	_ context.Context,
+	_ string,
+	_ netip.Addr,
+	_ time.Duration,
+) (time.Duration, error) {
+	if p.pass.Load() {
+		return time.Millisecond, nil
 	}
 
-	if f.harness.lastRefresh() {
-		t.Fatal("steady reconcile refreshed table 0 without health or neighbor change")
+	return 0, errTestHealthProbeFailed
+}
+
+func (p *controlledHealthProber) Ping6(
+	_ context.Context,
+	_ string,
+	_ netip.Addr,
+	_ time.Duration,
+) (time.Duration, error) {
+	if p.pass.Load() {
+		return time.Millisecond, nil
 	}
 
-	// Failed health check without verdict change does not spam refreshes.
-	f.store.RecordFailedProbeCycle()
-	_ = receiveChannel(t, f.requests, "failed probe request")
-	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
-		t.Fatalf("failed probe reconcile error = %v, want nil", err)
-	}
+	return 0, errTestHealthProbeFailed
+}
 
-	if f.harness.lastRefresh() {
-		t.Fatal("unchanged health after failed probe refreshed table 0")
-	}
+func (*controlledHealthProber) InterfaceReady(string) (bool, string) {
+	return true, ""
+}
 
-	// Health verdict change refreshes table 0 even with no netlink event (DPDK path).
-	f.store.SetHealth(map[string]wanstate.MemberHealth{
-		"wan-a": {Verdict: wanstate.HealthUnhealthy},
+type realHealthOVSFixture struct {
+	mod      *module
+	harness  *simulatedOVSHarness
+	store    *wanstate.Store
+	logger   *slog.Logger
+	requests chan string
+	health   *health.Module
+	prober   *controlledHealthProber
+}
+
+func newRealHealthOVSFixture(
+	t *testing.T,
+	settings ovsconfig.Config,
+	readNeighbors func(context.Context, ovsconfig.Config) (map[netip.Addr]string, error),
+) *realHealthOVSFixture {
+	t.Helper()
+
+	harness := new(simulatedOVSHarness)
+	store := wanstate.New()
+	requests := make(chan string, 32)
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+
+	loader := Loader(func() (ovsconfig.Config, error) {
+		return cloneOVSConfig(settings), nil
 	})
+	mod, err := newModule(loader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mod.subscribeNeigh = func(
+		_ chan<- netlink.NeighUpdate,
+		_ <-chan struct{},
+		_ netlink.NeighSubscribeOptions,
+	) error {
+		return nil
+	}
+	if readNeighbors != nil {
+		mod.readTunnelNeighbors = readNeighbors
+	}
+
+	stubConnectedMonitor(mod)
+	mod.setup = harness.setup
+
+	env := testOVSEnv(logger, store, 10*time.Second)
+	env.RequestReconcile = func(reason string) { sendRequestReason(requests, reason) }
+	if err := mod.Init(t.Context(), env); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = mod.Shutdown(context.Background(), logger)
+	})
+
+	prober := new(controlledHealthProber)
+	prober.pass.Store(true)
+
+	healthCfg := health.Config{
+		Timeout:           time.Second,
+		Interval:          time.Hour,
+		PingCount:         1,
+		SuccessThreshold:  1,
+		FailureThreshold:  1,
+		RecoveryThreshold: 1,
+		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
+		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
+		WANs: []health.WAN{
+			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "wan0"}},
+		},
+	}
+	healthMod, err := health.New(healthCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	healthCtx, cancelHealth := context.WithCancel(t.Context())
+	deps := health.Dependencies{
+		Log:          logger,
+		LiveState:    store,
+		OnTransition: env.RequestReconcile,
+		Prober:       prober,
+	}
+	if err := healthMod.InitWithDependencies(healthCtx, deps); err != nil {
+		cancelHealth()
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		cancelHealth()
+		healthMod.Wait()
+	})
+
+	// Run initial passing health probe so wan-a starts healthy.
+	healthMod.TriggerStartupProbe()
+	waitForHealthCondition(
+		t,
+		store,
+		requests,
+		"initial healthy probe",
+		func(h wanstate.MemberHealth) bool {
+			return !healthMod.StartupProbePending() && h.Verdict == wanstate.HealthHealthy
+		},
+	)
+	drainRequests(requests)
+
+	if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, errApplyPending) {
+		t.Fatalf("initial reconcile = %v, want errApplyPending", err)
+	}
+
+	convergeOpenFlow(t, mod, harness, logger, requests, 1, 0, "startup convergence")
+	if harness.refreshCount() != 0 {
+		t.Fatalf("initial startup refreshCount = %d, want 0", harness.refreshCount())
+	}
+
+	return &realHealthOVSFixture{
+		mod:      mod,
+		harness:  harness,
+		store:    store,
+		logger:   logger,
+		requests: requests,
+		health:   healthMod,
+		prober:   prober,
+	}
+}
+
+func waitForHealthCondition(
+	t *testing.T,
+	store *wanstate.Store,
+	requests <-chan string,
+	label string,
+	predicate func(wanstate.MemberHealth) bool,
+) {
+	t.Helper()
+
+	timer := time.NewTimer(testChannelTimeout)
+	defer timer.Stop()
+
+	for {
+		if predicate(store.Snapshot().Health["wan-a"]) {
+			return
+		}
+
+		select {
+		case <-requests:
+		case <-timer.C:
+			t.Fatalf(
+				"timed out waiting for %s; health=%+v",
+				label,
+				store.Snapshot().Health["wan-a"],
+			)
+		}
+	}
+}
+
+func drainRequests(requests <-chan string) {
+	for {
+		select {
+		case <-requests:
+		default:
+			return
+		}
+	}
+}
+
+func runFailedHealthCycleAndReconcile(
+	t *testing.T,
+	f *realHealthOVSFixture,
+	wantFailures uint32,
+) {
+	t.Helper()
+
+	installsBefore := f.harness.snapshotStats().installs
+	f.prober.pass.Store(false)
+	f.health.TriggerStartupProbe()
+	waitForHealthCondition(
+		t,
+		f.store,
+		f.requests,
+		fmt.Sprintf("failed probe %d", wantFailures),
+		func(h wanstate.MemberHealth) bool {
+			return !f.health.StartupProbePending() &&
+				h.Verdict == wanstate.HealthUnhealthy &&
+				h.ConsecutiveFailures == wantFailures
+		},
+	)
+	drainRequests(f.requests)
+
 	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
-		t.Fatalf("unhealthy reconcile error = %v, want nil", err)
+		t.Fatalf("reconcile after failure %d error = %v, want nil", wantFailures, err)
 	}
 
-	if err := waitForWorkerReconcile(t, f.mod, f.logger, f.requests, "unhealthy pass"); err != nil {
-		t.Fatalf("unhealthy confirm error = %v, want nil", err)
+	waitForRequestReason(
+		t,
+		f.requests,
+		"OVS configuration applied",
+		fmt.Sprintf("worker apply after failure %d", wantFailures),
+	)
+
+	if err := f.mod.Reconcile(t.Context(), f.logger); err != nil {
+		t.Fatalf("worker confirm after failure %d error = %v, want nil", wantFailures, err)
 	}
 
-	if !f.harness.lastRefresh() {
-		t.Fatal("health verdict change did not trigger table-0 refresh")
+	if f.harness.snapshotStats().installs <= installsBefore {
+		t.Fatalf(
+			"installs after failure %d did not advance (still %d)",
+			wantFailures,
+			installsBefore,
+		)
+	}
+}
+
+func TestVLANOnlyConfigNeverRefreshesTable0OnFailedHealthChecks(t *testing.T) {
+	t.Parallel()
+
+	var readCalls atomic.Int32
+	settings := ovsconfig.Config{
+		Socket:             "/run/openvswitch/db.sock",
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 35000,
+		Bridge:             "br-vlan",
+		DatapathType:       "doca",
+		Ports: []ovsconfig.Port{
+			{Name: "p0", Type: "system"},
+			{Name: "wan-a", Type: "internal"},
+		},
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
+			Socket:              "/run/openvswitch/br-vlan.mgmt",
+		},
+	}
+
+	f := newRealHealthOVSFixture(
+		t,
+		settings,
+		func(context.Context, ovsconfig.Config) (map[netip.Addr]string, error) {
+			readCalls.Add(1)
+
+			return map[netip.Addr]string{}, nil
+		},
+	)
+
+	for failures := uint32(1); failures <= 4; failures++ {
+		runFailedHealthCycleAndReconcile(t, f, failures)
+	}
+
+	if f.harness.refreshCount() != 0 {
+		t.Fatalf("VLAN-only config refreshCount = %d, want 0", f.harness.refreshCount())
+	}
+
+	if readCalls.Load() != 0 {
+		t.Fatalf("VLAN-only config queried OVS tunnel neighbors %d times, want 0", readCalls.Load())
+	}
+}
+
+func TestTunnelConfigSamePeerMACDoesNotRefreshTable0OnFailedHealthChecks(t *testing.T) {
+	t.Parallel()
+
+	peerIP := netip.MustParseAddr("192.0.2.1")
+	settings := ovsconfig.Config{
+		Socket:             "/run/openvswitch/db.sock",
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 35000,
+		Bridge:             "br-tunnel",
+		DatapathType:       "doca",
+		Ports: []ovsconfig.Port{
+			{
+				Name:    "vxlan0",
+				Type:    "vxlan",
+				Options: []ovsconfig.Option{{Name: "remote_ip", Value: peerIP.String()}},
+			},
+		},
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
+			Socket:              "/run/openvswitch/br-tunnel.mgmt",
+		},
+	}
+
+	f := newRealHealthOVSFixture(
+		t,
+		settings,
+		func(context.Context, ovsconfig.Config) (map[netip.Addr]string, error) {
+			return map[netip.Addr]string{peerIP: "02:00:00:00:00:11"}, nil
+		},
+	)
+
+	for failures := uint32(1); failures <= 4; failures++ {
+		runFailedHealthCycleAndReconcile(t, f, failures)
+	}
+
+	if f.harness.refreshCount() != 0 {
+		t.Fatalf("unchanged tunnel peer MAC refreshCount = %d, want 0", f.harness.refreshCount())
+	}
+}
+
+func TestTunnelConfigPeerMACRelearnedRefreshesTable0Once(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, ovsPIDFileName)
+	if err := os.WriteFile(pidPath, []byte("5150\n"), 0o600); err != nil {
+		t.Fatalf("write pid file: %v", err)
+	}
+
+	ctlPath := filepath.Join(dir, "ovs-vswitchd.5150.ctl")
+	listener, err := net.Listen("unix", ctlPath)
+	if err != nil {
+		t.Fatalf("listen fake control socket: %v", err)
+	}
+
+	t.Cleanup(func() { _ = listener.Close() })
+
+	var dumpMu sync.Mutex
+	currentDump := "IP MAC Bridge\n===\n192.0.2.1 02:00:00:00:00:11 br-underlay\n"
+	setDump := func(next string) {
+		dumpMu.Lock()
+		currentDump = next
+		dumpMu.Unlock()
+	}
+
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			var req struct {
+				ID int `json:"id"`
+			}
+			_ = json.NewDecoder(conn).Decode(&req)
+
+			dumpMu.Lock()
+			replyText := currentDump
+			dumpMu.Unlock()
+
+			_ = json.NewEncoder(conn).Encode(
+				struct {
+					ID     int    `json:"id"`
+					Result string `json:"result"`
+				}{
+					ID:     req.ID,
+					Result: replyText,
+				},
+			)
+			_ = conn.Close()
+		}
+	}()
+
+	settings := ovsconfig.Config{
+		Socket:             filepath.Join(dir, "db.sock"),
+		TimeoutMillis:      5000,
+		StatusPollMillis:   50,
+		PortRetryMaxMillis: 35000,
+		Bridge:             "br-tunnel",
+		DatapathType:       "doca",
+		Ports: []ovsconfig.Port{
+			{
+				Name:    "vxlan0",
+				Type:    "vxlan",
+				Options: []ovsconfig.Option{{Name: "remote_ip", Value: "192.0.2.1"}},
+			},
+		},
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			UpdateTimeoutMillis: 2500,
+			ReconnectMaxMillis:  1000,
+			Socket:              filepath.Join(dir, "br-tunnel.mgmt"),
+		},
+	}
+
+	// Uses default readOVSTunnelNeighbors backed by the fake control socket.
+	f := newRealHealthOVSFixture(t, settings, nil)
+
+	// Peer neighbor disappears during failure 1 -> no refresh yet.
+	setDump("IP MAC Bridge\n===\n")
+	runFailedHealthCycleAndReconcile(t, f, 1)
+	if f.harness.refreshCount() != 0 {
+		t.Fatalf("after peer disappeared refreshCount = %d, want 0", f.harness.refreshCount())
+	}
+
+	// OVS learns peer hardware address again during failure 2 -> exactly 1 refresh.
+	setDump("IP MAC Bridge\n===\n192.0.2.1 02:00:00:00:00:11 br-underlay\n")
+	runFailedHealthCycleAndReconcile(t, f, 2)
+	if f.harness.refreshCount() != 1 {
+		t.Fatalf("after peer re-learned refreshCount = %d, want 1", f.harness.refreshCount())
+	}
+
+	// Peer hardware address stays unchanged during failure 3 -> no second refresh.
+	runFailedHealthCycleAndReconcile(t, f, 3)
+	if f.harness.refreshCount() != 1 {
+		t.Fatalf(
+			"after unchanged re-learned peer refreshCount = %d, want 1",
+			f.harness.refreshCount(),
+		)
 	}
 }
 
