@@ -18,6 +18,9 @@ policy. The [interface ownership specification](interfaces.md) defines daemon
 ownership of links, addresses, DHCP leases, and routes.
 The [internal router design](multirouter/spec.md)
 defines the BGP relationship with internal peers.
+Read [BGP-driven routing and ISP steering](multirouter/bgp-driven-steering.md)
+for how dynamic internal routers combine iBGP routes, BGP communities, DSCP,
+and VLANs across OVS and kernel dataplanes.
 The [network planning contract](networkplan/spec.md) requires native
 plan-time validation and stable configured interface, route, policy-rule, and
 firewall projections from `network.json`.
