@@ -21,12 +21,13 @@ import (
 )
 
 const (
-	sampleLinkMTUBytes     = 1514
-	sampleIPv4OctetLimit   = 250
-	sampleByteMask         = 0xff
-	sampleByteShift        = 8
-	sampleNextHopIPv4Class = 1
-	sampleNextHopIPv6Class = 2
+	sampleLinkMTUBytes      = 1514
+	sampleIPv4OctetLimit    = 250
+	sampleByteMask          = 0xff
+	sampleByteShift         = 8
+	sampleNextHopIPv4Class  = 1
+	sampleNextHopIPv6Class  = 2
+	sampleRouteNextHopClass = 3
 )
 
 // ValidateConfig compiles all configured OpenFlow rules and group buckets
@@ -66,11 +67,13 @@ func ValidateConfig(ctx context.Context, config ovsconfig.Config) error {
 
 type samplePlaceholderBinder struct {
 	connectionIndices map[string]int
+	templateIndices   map[ovsconfig.ForEachRoute]int
 }
 
 func newSamplePlaceholderBinder() *samplePlaceholderBinder {
 	return &samplePlaceholderBinder{
 		connectionIndices: make(map[string]int),
+		templateIndices:   make(map[ovsconfig.ForEachRoute]int),
 	}
 }
 
@@ -85,24 +88,43 @@ func (binder *samplePlaceholderBinder) connectionIndex(connectionID string) int 
 	return index
 }
 
+func (binder *samplePlaceholderBinder) templateIndex(template ovsconfig.ForEachRoute) int {
+	if index, found := binder.templateIndices[template]; found {
+		return index
+	}
+
+	index := len(binder.templateIndices) + 1
+	binder.templateIndices[template] = index
+
+	return index
+}
+
 func (binder *samplePlaceholderBinder) apply(settings *ovsconfig.OpenFlowConfig) error {
 	for index := range settings.Flows {
 		flow := &settings.Flows[index]
-		if err := visitMatchPlaceholderStrings(flow.Match, binder.replaceString); err != nil {
+		replace := func(target *string) error {
+			return binder.replaceString(target, flow.ForEachRoute)
+		}
+
+		if err := visitMatchPlaceholderStrings(flow.Match, replace); err != nil {
 			return err
 		}
 
-		if err := visitActionPlaceholderStrings(flow.Actions, binder.replaceString); err != nil {
+		if err := visitActionPlaceholderStrings(flow.Actions, replace); err != nil {
 			return err
 		}
 
 		replaceSampleFrameSizes(flow.Actions)
 	}
 
+	replaceBucket := func(target *string) error {
+		return binder.replaceString(target, nil)
+	}
+
 	for groupIndex := range settings.Groups {
 		for bucketIndex := range settings.Groups[groupIndex].Buckets {
 			actions := settings.Groups[groupIndex].Buckets[bucketIndex].Actions
-			if err := visitActionPlaceholderStrings(actions, binder.replaceString); err != nil {
+			if err := visitActionPlaceholderStrings(actions, replaceBucket); err != nil {
 				return err
 			}
 
@@ -113,10 +135,19 @@ func (binder *samplePlaceholderBinder) apply(settings *ovsconfig.OpenFlowConfig)
 	return nil
 }
 
-func (binder *samplePlaceholderBinder) replaceString(target *string) error {
+func (binder *samplePlaceholderBinder) replaceString(
+	target *string,
+	template *ovsconfig.ForEachRoute,
+) error {
 	value := *target
 	if !strings.Contains(value, "${") && !strings.Contains(value, "}") {
 		return nil
+	}
+
+	if value == ovsconfig.PlaceholderRoutePrefix ||
+		value == ovsconfig.PlaceholderRouteAddr ||
+		value == ovsconfig.PlaceholderRouteNextHopMAC {
+		return binder.replaceRoutePlaceholder(target, value, template)
 	}
 
 	ref, hasPrefix := strings.CutPrefix(value, "${")
@@ -146,6 +177,57 @@ func (binder *samplePlaceholderBinder) replaceString(target *string) error {
 	}
 
 	return nil
+}
+
+func (binder *samplePlaceholderBinder) replaceRoutePlaceholder(
+	target *string,
+	value string,
+	template *ovsconfig.ForEachRoute,
+) error {
+	if template == nil {
+		return errLeaseOperand
+	}
+
+	index := binder.templateIndex(*template)
+
+	switch value {
+	case ovsconfig.PlaceholderRoutePrefix:
+		switch template.Family {
+		case ovsconfig.RouteFamilyIPv4:
+			*target = sampleRouteIPv4Address(index) + "/32"
+		case ovsconfig.RouteFamilyIPv6:
+			*target = fmt.Sprintf("2001:db8:100:%x::/64", index)
+		default:
+			return errLeaseOperand
+		}
+	case ovsconfig.PlaceholderRouteAddr:
+		switch template.Family {
+		case ovsconfig.RouteFamilyIPv4:
+			*target = sampleRouteIPv4Address(index)
+		case ovsconfig.RouteFamilyIPv6:
+			*target = fmt.Sprintf("2001:db8:100::%x", index)
+		default:
+			return errLeaseOperand
+		}
+	case ovsconfig.PlaceholderRouteNextHopMAC:
+		*target = sampleMACAddress(sampleRouteNextHopClass, index)
+	default:
+		return errLeaseOperand
+	}
+
+	return nil
+}
+
+func sampleRouteIPv4Address(index int) string {
+	if index <= sampleIPv4OctetLimit {
+		return "198.51.100." + strconv.Itoa(index)
+	}
+
+	offset := index - sampleIPv4OctetLimit - 1
+	third := offset / sampleIPv4OctetLimit
+	fourth := (offset % sampleIPv4OctetLimit) + 1
+
+	return fmt.Sprintf("100.65.%d.%d", third, fourth)
 }
 
 func sampleIPv4Address(index int) string {

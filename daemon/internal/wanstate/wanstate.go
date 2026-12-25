@@ -655,6 +655,7 @@ type Snapshot struct {
 	TierValid           bool
 	BGP                 BGP
 	BGPSessions         map[string][]bgp.SessionState
+	LearnedRoutes       []bgp.LearnedRoute
 	CardMetrics         *cardmetrics.Snapshot
 	IntendedRuleset     string
 	IntendedByOwner     map[string]OwnedRuleset
@@ -707,6 +708,7 @@ func (s *Store) Snapshot() Snapshot {
 		TierValid:           s.tierValid,
 		BGP:                 s.bgp,
 		BGPSessions:         make(map[string][]bgp.SessionState, len(s.bgpSessions)),
+		LearnedRoutes:       cloneLearnedRoutes(s.learnedRoutes),
 		CardMetrics:         cloneCardMetrics(s.cardMetrics),
 		IntendedRuleset:     renderIntendedRulesets(s.intendedRulesets),
 		IntendedByOwner:     make(map[string]OwnedRuleset, len(s.intendedRulesets)),

@@ -78,6 +78,10 @@ func flowsHavePendingPlaceholder(
 			continue
 		}
 
+		if flow.ForEachRoute != nil && len(snapshot.LearnedRoutes) == 0 {
+			continue
+		}
+
 		if mappingPendingDelegation(rules.Mappings, flow.Connection, values, snapshot, leases) {
 			return true
 		}

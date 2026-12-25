@@ -365,6 +365,12 @@ func prepareOVSFlows(
 	flows []ovsconfig.Flow,
 ) error {
 	for _, flow := range flows {
+		if err := validateForEachRoute(flow.ForEachRoute); err != nil {
+			slog.Error("Invalid OpenFlow flow for-each-route", "flow", flow.Name, "err", err)
+
+			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
+		}
+
 		if err := checkOVSConnection(loaded, flow.Connection, flow.Condition); err != nil {
 			slog.Error("Invalid OpenFlow flow connection", "flow", flow.Name, "err", err)
 
@@ -377,7 +383,12 @@ func prepareOVSFlows(
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
-		if err := validateOVSMatch(loaded, connectionsByID, flow.Match); err != nil {
+		if err := validateOVSMatch(
+			loaded,
+			connectionsByID,
+			flow.Match,
+			flow.ForEachRoute,
+		); err != nil {
 			slog.Error("Invalid OpenFlow flow match", "flow", flow.Name, "err", err)
 
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
@@ -389,7 +400,13 @@ func prepareOVSFlows(
 			}
 		}
 
-		if err := validateOVSActions(loaded, connectionsByID, flow.Actions, false); err != nil {
+		if err := validateOVSActions(
+			loaded,
+			connectionsByID,
+			flow.Actions,
+			false,
+			flow.ForEachRoute,
+		); err != nil {
 			slog.Error("Invalid OpenFlow flow action", "flow", flow.Name, "err", err)
 
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
@@ -403,7 +420,11 @@ func prepareOVSFlows(
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 
-		if err := validateOVSFlowActionPrerequisites(flow.Match, flow.Actions); err != nil {
+		if err := validateOVSFlowActionPrerequisites(
+			flow.Match,
+			flow.Actions,
+			flow.ForEachRoute,
+		); err != nil {
 			return fmt.Errorf("OpenFlow flow %q: %w", flow.Name, err)
 		}
 	}
@@ -447,6 +468,7 @@ func prepareOVSGroups(
 				connectionsByID,
 				bucket.Actions,
 				false,
+				nil,
 			); err != nil {
 				return fmt.Errorf("OpenFlow group %d bucket %d: %w", group.ID, bucket.ID, err)
 			}

@@ -55,6 +55,12 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-25 {
+    description
+      "Add OpenFlow for-each-route template expansion and route placeholders
+       for learned internal BGP routes.";
+  }
+
   revision 2026-12-22 {
     description
       "Replace free-text OpenFlow match and action lists with strictly typed
@@ -1513,10 +1519,12 @@ module goodkind-mwan-steering {
       type inet:ipv4-address-no-zone;
       type inet:ipv4-prefix;
       type string {
-        pattern '[$]\{dhcpv4:[^{} \t\r\n:,()/]+\}';
+        pattern '[$]\{(dhcpv4:[^{} \t\r\n:,()/]+|route-prefix|route-addr)\}';
       }
     }
-    description "IPv4 address, IPv4 CIDR prefix, or ${dhcpv4:<connection-id>} placeholder.";
+    description
+      "IPv4 address, IPv4 CIDR prefix, ${dhcpv4:<connection-id>},
+       ${route-prefix}, or ${route-addr} placeholder.";
   }
 
   typedef ovs-ipv6-value {
@@ -1524,10 +1532,12 @@ module goodkind-mwan-steering {
       type inet:ipv6-address-no-zone;
       type inet:ipv6-prefix;
       type string {
-        pattern '[$]\{dhcpv6-pd:[^{} \t\r\n:,()/]+\}';
+        pattern '[$]\{(dhcpv6-pd:[^{} \t\r\n:,()/]+|route-prefix|route-addr)\}';
       }
     }
-    description "IPv6 address, IPv6 CIDR prefix, or ${dhcpv6-pd:<connection-id>} placeholder.";
+    description
+      "IPv6 address, IPv6 CIDR prefix, ${dhcpv6-pd:<connection-id>},
+       ${route-prefix}, or ${route-addr} placeholder.";
   }
 
   typedef ovs-arp-ipv4-value {
@@ -1542,22 +1552,23 @@ module goodkind-mwan-steering {
     type union {
       type inet:ip-address-no-zone;
       type string {
-        pattern '[$]\{dhcpv4:[^{} \t\r\n:,()/]+\}';
+        pattern '[$]\{(dhcpv4:[^{} \t\r\n:,()/]+|route-addr)\}';
       }
     }
-    description "IP address or ${dhcpv4:<connection-id>} placeholder for NAT.";
+    description
+      "IP address, ${dhcpv4:<connection-id>}, or ${route-addr} placeholder for NAT.";
   }
 
   typedef ovs-mac-value {
     type union {
       type yang:mac-address;
       type string {
-        pattern '[$]\{(ipv4|ipv6)-next-hop-mac:[^{} \t\r\n:,()/]+\}';
+        pattern '[$]\{((ipv4|ipv6)-next-hop-mac:[^{} \t\r\n:,()/]+|route-next-hop-mac)\}';
       }
     }
     description
-      "Ethernet MAC address or ${ipv4-next-hop-mac:<connection-id>} /
-       ${ipv6-next-hop-mac:<connection-id>} placeholder.";
+      "Ethernet MAC address, ${ipv4-next-hop-mac:<connection-id>},
+       ${ipv6-next-hop-mac:<connection-id>}, or ${route-next-hop-mac} placeholder.";
   }
 
   typedef ovs-frame-bytes {
@@ -2335,6 +2346,38 @@ module goodkind-mwan-steering {
           description "An OpenFlow rule.";
           uses ovs-connection;
           uses ovs-health-condition;
+          container for-each-route {
+            presence "Expand this rule once per matching learned internal BGP route.";
+            must "not(community and large-community)" {
+              error-message
+                "for-each-route accepts at most one of community or large-community.";
+            }
+            description
+              "Expand this OpenFlow rule once for each learned internal BGP route
+               matching the configured address family and optional community filter.";
+            leaf family {
+              type enumeration {
+                enum ipv4;
+                enum ipv6;
+              }
+              mandatory true;
+              description "Address family of learned internal BGP routes to expand.";
+            }
+            leaf community {
+              type string {
+                pattern '[0-9]{1,5}:[0-9]{1,5}';
+              }
+              description
+                "Optional RFC 1997 standard BGP community filter in ASN:value form.";
+            }
+            leaf large-community {
+              type string {
+                pattern '[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}';
+              }
+              description
+                "Optional RFC 8092 large BGP community filter in global:data1:data2 form.";
+            }
+          }
           leaf name {
             type string { length "1..max"; }
             description "Identifies this rule in configuration errors.";

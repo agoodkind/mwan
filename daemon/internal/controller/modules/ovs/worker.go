@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"reflect"
 	"time"
 
@@ -28,6 +29,7 @@ type reconcileRequest struct {
 	snapshot           wanstate.Snapshot
 	leaseEvaluatedAt   time.Time
 	leases             map[string]resolvedConnectionLeases
+	routeNextHopMACs   map[netip.Addr]string
 	startupPending     bool
 	startupDeadline    time.Time
 	neighborRefreshSeq uint64
@@ -79,6 +81,16 @@ func (req reconcileRequest) matches(other reconcileRequest) bool {
 		return false
 	}
 
+	if hasForEachRouteFlows(req.settings.OpenFlow) {
+		if !equalLearnedRoutes(req.snapshot.LearnedRoutes, other.snapshot.LearnedRoutes) {
+			return false
+		}
+
+		if !maps.Equal(req.routeNextHopMACs, other.routeNextHopMACs) {
+			return false
+		}
+	}
+
 	return true
 }
 
@@ -103,6 +115,16 @@ func (req reconcileRequest) matchesOpenFlowInputs(applied *reconcileRequest) boo
 
 	if hasLeaseValues(req.settings.OpenFlow) && !maps.Equal(req.leases, applied.leases) {
 		return false
+	}
+
+	if hasForEachRouteFlows(req.settings.OpenFlow) {
+		if !equalLearnedRoutes(req.snapshot.LearnedRoutes, applied.snapshot.LearnedRoutes) {
+			return false
+		}
+
+		if !maps.Equal(req.routeNextHopMACs, applied.routeNextHopMACs) {
+			return false
+		}
 	}
 
 	return true
@@ -658,6 +680,7 @@ func cloneSnapshotForWorker(snapshot wanstate.Snapshot) wanstate.Snapshot {
 	copied := snapshot
 	copied.Health = maps.Clone(snapshot.Health)
 	copied.Connections = maps.Clone(snapshot.Connections)
+	copied.LearnedRoutes = cloneLearnedRoutes(snapshot.LearnedRoutes)
 
 	return copied
 }
