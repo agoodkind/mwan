@@ -349,7 +349,7 @@ func loadStartupState(
 }
 
 // prepareController creates alerts, live state,
-// the controller, and networkd interface files.
+// the controller, and udev link files.
 //
 // Callstack: start > daemon > [controller] > loop
 //
@@ -369,7 +369,7 @@ func loadStartupState(
 //     state store.
 //  2. Constructs the controller and picks its
 //     modules.
-//  3. Writes systemd-networkd interface files.
+//  3. Writes udev .link files.
 func prepareController(
 	ctx context.Context,
 	cfg *config.Config,

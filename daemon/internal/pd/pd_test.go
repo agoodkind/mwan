@@ -10,53 +10,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
-func TestParseDescribePrefixesUsesDHCPv6Key(t *testing.T) {
-	t.Parallel()
-
-	fixture := []byte(
-		`{
-		"Name": "enmbrains0",
-		"DHCPv6": {
-			"Lease": {},
-			"Prefixes": [
-				{
-					"Prefix": [38,7,245,152,211,232,69,0,0,0,0,0,0,0,0,0],
-					"PrefixLength": 56
-				}
-			]
-		}
-	}`,
-	)
-
-	prefixes, err := UnmarshalDescribePrefixes(fixture)
-	if err != nil {
-		t.Fatalf("UnmarshalDescribePrefixes returned error: %v", err)
-	}
-
-	want := netip.MustParsePrefix("2607:f598:d3e8:4500::/56")
-	if len(prefixes) != 1 {
-		t.Fatalf("len(prefixes)=%d, want 1", len(prefixes))
-	}
-
-	if prefixes[0] != want {
-		t.Fatalf("prefix=%s, want %s", prefixes[0], want)
-	}
-}
-
-func TestAddrFromPrefixBytes(t *testing.T) {
-	t.Parallel()
-
-	got, err := addrFromPrefixBytes([]int{38, 7, 245, 152, 211, 232, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-	if err != nil {
-		t.Fatalf("addrFromPrefixBytes returned error: %v", err)
-	}
-
-	want := netip.MustParseAddr("2607:f598:d3e8:4500::")
-	if got != want {
-		t.Fatalf("addr=%s, want %s", got, want)
-	}
-}
-
 type assignmentFallback struct{ value netip.Prefix }
 
 func (fallback assignmentFallback) Prefix(context.Context, string) (netip.Prefix, bool, error) {

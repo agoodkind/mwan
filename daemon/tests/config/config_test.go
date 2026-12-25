@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,58 +51,6 @@ func TestLoadPathUsesDefaultAPISocket(t *testing.T) {
 
 	if cfg.API.LogFile != "" {
 		t.Fatalf("api log file = %q, want empty", cfg.API.LogFile)
-	}
-}
-
-func TestLoadPathNetworkdTimeout(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		text      string
-		want      time.Duration
-		wantError string
-	}{
-		{"default", "", 60 * time.Second, ""},
-		{"configured", "[daemon]\nnetworkd_timeout_seconds = 17\n", 17 * time.Second, ""},
-		{"zero", "[daemon]\nnetworkd_timeout_seconds = 0\n", 0, "must be greater than zero"},
-		{"negative", "[daemon]\nnetworkd_timeout_seconds = -1\n", 0, "must be greater than zero"},
-		{
-			"maximum duration",
-			"[daemon]\nnetworkd_timeout_seconds = 9223372036\n",
-			9223372036 * time.Second,
-			"",
-		},
-		{
-			"duration overflow",
-			"[daemon]\nnetworkd_timeout_seconds = 9223372037\n",
-			0,
-			"must not exceed 9223372036",
-		},
-	} {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				cfg, err := config.LoadPath(writeConfig(t, test.text))
-				if test.wantError != "" {
-					if err == nil ||
-						!strings.Contains(
-							err.Error(),
-							"[daemon] networkd_timeout_seconds "+test.wantError,
-						) {
-						t.Fatalf("LoadPath error = %v", err)
-					}
-
-					return
-				}
-
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				if actual := cfg.Daemon.NetworkdTimeout(); actual != test.want {
-					t.Fatalf("networkd timeout = %s, want %s", actual, test.want)
-				}
-			},
-		)
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
@@ -220,7 +219,7 @@ func buildModuleSettings(
 		loaded.Apply(&cfg)
 	}
 
-	dcfg, err := buildControllerConfig(&cfg, role, cfg.Daemon.NetworkdTimeout(), backend)
+	dcfg, err := buildControllerConfig(&cfg, role, backend)
 	if err != nil {
 		return cfg, dcfg, err
 	}
@@ -242,7 +241,6 @@ func buildModuleSettings(
 func buildControllerConfig(
 	cfg *config.Config,
 	role string,
-	timeout time.Duration,
 	backend dataplane.Dataplane,
 ) (controller.Config, error) {
 	logger := slog.Default().With("component", "daemon")
@@ -257,11 +255,6 @@ func buildControllerConfig(
 		logger.Warn("daemon: build module configs failed", "role", role, "err", err)
 
 		return controller.Config{}, err
-	}
-
-	if settings, found := moduleConfigs["addresses"].(addresses.Config); found {
-		settings.NetworkdTimeout = timeout
-		moduleConfigs["addresses"] = settings
 	}
 
 	if settings, found := moduleConfigs["bgp_sessions"].(ebgp.Config); found {
@@ -305,7 +298,7 @@ func daemonReconcileInterval(value string) (time.Duration, error) {
 	return interval, nil
 }
 
-// Provider settings must validate before the function writes networkd files.
+// Provider settings must validate before the function writes link files.
 func parseNetworkConfig(
 	ctx context.Context,
 	log *slog.Logger,

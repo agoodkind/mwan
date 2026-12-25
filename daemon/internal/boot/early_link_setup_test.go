@@ -19,7 +19,7 @@ func networkSchemaDirForTest(t *testing.T) string {
 	return dir
 }
 
-func TestRunDirWritesLinkAndNetworkFiles(t *testing.T) {
+func TestRunDirWritesOwnedLinkFiles(t *testing.T) {
 	t.Parallel()
 	body, err := os.ReadFile("../../yang/instances/network-freeform.json")
 	if err != nil {
@@ -54,11 +54,6 @@ func TestRunDirWritesLinkAndNetworkFiles(t *testing.T) {
 	}
 	if err := RunDir(t.Context(), options, unitDir); err != nil {
 		t.Fatalf("RunDir: %v", err)
-	}
-
-	networkFile := filepath.Join(unitDir, "20-enwebpass0.network")
-	if _, err := os.Stat(networkFile); err != nil {
-		t.Fatalf("rendered networkd file %s absent: %v", networkFile, err)
 	}
 
 	entries, err := os.ReadDir(unitDir)

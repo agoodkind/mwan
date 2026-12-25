@@ -3,7 +3,6 @@
 package firewall_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -20,8 +19,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestOwnedMappedDaemonRuntime(t *testing.T) {
@@ -256,68 +253,6 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 		testenv.WaitStaticRuntimeAddress(t, first, "enwebpass0", prefix, false)
 	}
 	testenv.KillOwnedRuntimeDaemon(t, first)
-	testenv.SetReleaseOwner(t, networkDir, "webpass", "networkd")
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"webpass",
-		"goodkind-mwan-steering:link-files",
-		json.RawMessage(`"hand-authored"`),
-	)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"webpass",
-		"ietf-ip:ipv4",
-		json.RawMessage(
-			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:napt44","static-mapping":[{"external":"10.20.0.3","internal":"192.0.2.3"},{"external":"10.20.0.4","internal":"192.0.2.4","delivery":"local"},{"external":"10.20.0.5","internal":"192.0.2.4","delivery":"routed"}]}}`,
-		),
-	)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"webpass",
-		"ietf-ip:ipv6",
-		json.RawMessage(
-			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:nptv6","nptv6":{"internal-prefix":"2001:db8:b01::/60","external-source":"configured","external-prefix":"2001:db8:beef:200::/60",`+testenv.RuntimeIPv6LocalMapping+`}}}`,
-		),
-	)
-	legacyMappings := testenv.StartRuntimeDaemon(
-		t,
-		os.Getenv(testenv.MappedRuntimeBinaryEnv),
-		configPath,
-		root,
-		"mapped-networkd",
-	)
-	defer testenv.KillOwnedRuntimeDaemon(t, legacyMappings)
-	defer func() {
-		if t.Failed() {
-			t.Logf(
-				"complete mapped-networkd daemon log: %s",
-				testenv.RuntimeDaemonLog(t, legacyMappings),
-			)
-		}
-	}()
-	for _, prefix := range []string{"10.20.0.3/32", "10.20.0.4/32"} {
-		testenv.WaitStaticRuntimeAddress(t, legacyMappings, "enwebpass0", prefix, true)
-	}
-	testenv.WaitStaticRuntimeAddress(t, legacyMappings, "enwebpass0", "10.20.0.5/32", false)
-	testenv.WaitStaticRuntimeAddress(t, legacyMappings, "enwebpass0", "10.20.0.1/24", true)
-	assertLegacyMappingReceipts(t, root, 2, 1)
-	testenv.WaitMappedRuntimeRule(t, legacyMappings, "ip", "nat", "10.20.0.3", 10*time.Second)
-	waitMappedRuntimeForwarding(t, legacyMappings, 10*time.Second)
-	testenv.AssertRuntimeTranslationSettled(t, legacyMappings)
-	testenv.AssertMappedRuntimeReply(
-		t,
-		legacyMappings,
-		gateway,
-		legacy.Namespace,
-		lan.Namespace,
-		"udp6",
-		"[2001:db8:beef:200::1]:20006",
-		"[2001:db8:b01:fe::2]:20006",
-	)
-	testenv.KillOwnedRuntimeDaemon(t, legacyMappings)
 	legacyLink, err := netlink.LinkByName("enwebpass0")
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +335,6 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	for _, prefix := range []string{"10.20.0.3/32", "10.20.0.4/32", "10.20.0.5/32"} {
 		testenv.WaitStaticRuntimeAddress(t, second, "enwebpass0", prefix, false)
 	}
-	assertLegacyMappingReceipts(t, root, 0, 0)
 	testenv.WaitStaticRuntimeAddress(t, second, "enwebpass0", "10.20.0.1/24", true)
 	recreated, err := netlink.LinkByName("enwebpass0")
 	if err != nil {
@@ -685,72 +619,6 @@ func runOwnedMappedDaemonRuntime(t *testing.T) {
 	testenv.AssertRuntimeNPTEdges(t, filepath.Join(root, "owned-addresses.json"))
 	testenv.KillOwnedRuntimeDaemon(t, removed)
 	testenv.CheckRuntimeInternalNPTRelocation(t, gateway, configPath, networkDir, root)
-	testenv.SetReleaseOwner(t, networkDir, "webpass", "networkd")
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"webpass",
-		"goodkind-mwan-steering:link-files",
-		json.RawMessage(`"hand-authored"`),
-	)
-	testenv.SetReleaseConnectionField(
-		t,
-		networkDir,
-		"webpass",
-		"ietf-ip:ipv4",
-		json.RawMessage(
-			`{"goodkind-mwan-steering:translation":{"mode":"ietf-nat:napt44","static-mapping":[{"external":"10.20.0.4","internal":"192.0.2.4","delivery":"local"}]}}`,
-		),
-	)
-	legacyLink, err = netlink.LinkByName("enwebpass0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	unrecorded, err = netlink.ParseAddr("10.20.0.4/32")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := netlink.AddrAdd(legacyLink, unrecorded); err != nil {
-		t.Fatal(err)
-	}
-	rejected := testenv.StartRuntimeDaemon(
-		t,
-		os.Getenv(testenv.MappedRuntimeBinaryEnv),
-		configPath,
-		root,
-		"mapped-unrecorded",
-	)
-	defer testenv.KillOwnedRuntimeDaemon(t, rejected)
-	testenv.WaitStaticRuntimeLog(
-		t,
-		rejected,
-		"address already exists without ownership record: 10.20.0.4/32",
-	)
-	testenv.WaitStaticRuntimeAddress(t, rejected, "enwebpass0", "10.20.0.4/32", true)
-	assertLegacyMappingReceipts(t, root, 0, 1)
-}
-
-func assertLegacyMappingReceipts(t *testing.T, root string, objects, promotions int) {
-	t.Helper()
-	receipts, err := netif.InspectOwnedRelease(
-		connectionid.ID("webpass"),
-		filepath.Join(root, "owned-links.json"),
-		filepath.Join(root, "owned-addresses.json"),
-		filepath.Join(root, "kernel-policy.json"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipts.PreviousBoot || receipts.OrdinaryObjects != objects ||
-		receipts.Promotions != promotions ||
-		receipts.NPTEdges != 1 {
-		t.Fatalf(
-			"legacy mapping receipts: %+v; expected %d objects, %d promotions, and one NPT edge",
-			receipts,
-			objects,
-			promotions,
-		)
-	}
 }
 
 func waitMappedRuntimeForwarding(

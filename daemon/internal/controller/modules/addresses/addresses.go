@@ -27,24 +27,18 @@ import (
 
 const moduleName = "addresses"
 
-var (
-	errStateFileForMappedAddresses = errors.New(
-		"addresses: state_file is required for networkd mapped addresses",
-	)
-	errStateFileForOwnedFamilies = errors.New(
-		"addresses: state_file is required for owned address families",
-	)
+var errStateFileForOwnedFamilies = errors.New(
+	"addresses: state_file is required for owned address families",
 )
 
-// Config supplies connection intent, provider translations, runtime deadlines,
-// and the lease journal path.
+// Config supplies connection intent, provider translations, and the lease
+// journal path.
 type Config struct {
-	Connections     []interfaceintent.Connection
-	Providers       map[string]Provider
-	ClientIDs       map[string][]byte
-	StateFile       string
-	LeaseDirectory  string
-	NetworkdTimeout time.Duration
+	Connections    []interfaceintent.Connection
+	Providers      map[string]Provider
+	ClientIDs      map[string][]byte
+	StateFile      string
+	LeaseDirectory string
 }
 
 // Provider supplies translation addresses for a WAN connection.
@@ -86,19 +80,18 @@ var (
 type Module struct {
 	controller.BaseModule
 
-	connections     []interfaceintent.Connection
-	providers       map[string]Provider
-	clientIDs       map[string][]byte
-	reconciler      *netif.OwnedStaticReconciler
-	leaseStore      *netif.LeaseRecoveryStore
-	stateFile       string
-	leaseDirectory  string
-	networkdTimeout time.Duration
-	reconcileMu     sync.Mutex
-	sessionMu       sync.Mutex
-	sessions        map[string]*dhcpSession
-	dhcpv6Sessions  map[string]*dhcpv6Session
-	nextGeneration  uint64
+	connections    []interfaceintent.Connection
+	providers      map[string]Provider
+	clientIDs      map[string][]byte
+	reconciler     *netif.OwnedStaticReconciler
+	leaseStore     *netif.LeaseRecoveryStore
+	stateFile      string
+	leaseDirectory string
+	reconcileMu    sync.Mutex
+	sessionMu      sync.Mutex
+	sessions       map[string]*dhcpSession
+	dhcpv6Sessions map[string]*dhcpv6Session
+	nextGeneration uint64
 }
 
 type dhcpSession struct {
@@ -175,20 +168,19 @@ func New(moduleConfig controller.ModuleConfig) (*Module, error) {
 
 func newModule() *Module {
 	return &Module{
-		BaseModule:      controller.NewBaseModule(moduleName),
-		connections:     nil,
-		providers:       nil,
-		clientIDs:       nil,
-		reconciler:      nil,
-		leaseStore:      nil,
-		stateFile:       "",
-		leaseDirectory:  "",
-		networkdTimeout: 0,
-		reconcileMu:     sync.Mutex{},
-		sessionMu:       sync.Mutex{},
-		sessions:        make(map[string]*dhcpSession),
-		dhcpv6Sessions:  make(map[string]*dhcpv6Session),
-		nextGeneration:  0,
+		BaseModule:     controller.NewBaseModule(moduleName),
+		connections:    nil,
+		providers:      nil,
+		clientIDs:      nil,
+		reconciler:     nil,
+		leaseStore:     nil,
+		stateFile:      "",
+		leaseDirectory: "",
+		reconcileMu:    sync.Mutex{},
+		sessionMu:      sync.Mutex{},
+		sessions:       make(map[string]*dhcpSession),
+		dhcpv6Sessions: make(map[string]*dhcpv6Session),
+		nextGeneration: 0,
 	}
 }
 
@@ -198,7 +190,6 @@ func configure(module *Module, settings Config) error {
 	module.connections = settings.Connections
 	module.providers = settings.Providers
 	module.clientIDs = settings.ClientIDs
-	module.networkdTimeout = settings.NetworkdTimeout
 
 	if settings.LeaseDirectory != "" {
 		store, err := netif.NewLeaseRecoveryStore(filepath.Join(settings.LeaseDirectory, "wan"))
@@ -253,10 +244,6 @@ func validateDHCPv4ClientIDs(settings Config) error {
 
 func validateStateFileOmission(settings Config) error {
 	for _, connection := range settings.Connections {
-		if networkdMappingProvider(connection, settings.Providers) != nil {
-			return errStateFileForMappedAddresses
-		}
-
 		if connection.Owner == interfaceintent.OwnerMWAN &&
 			(connection.IPv4 != nil || connection.IPv6 != nil) {
 			return errStateFileForOwnedFamilies
@@ -359,7 +346,6 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 // Calls:
 //   - stopRemovedClients (reload.go)
 //   - OwnedAddresses.Replace (in controller)
-//   - reconcileLegacyMappings (mapped.go)
 //   - reconcileConnection (addresses.go)
 //   - reconciler.PruneRemoved (in netif)
 //   - LiveState.ReplacePendingRemovals (in wanstate)
@@ -367,8 +353,7 @@ func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 // What it does:
 //  1. Stops DHCP clients for removed links and
 //     resets OwnedAddresses.
-//  2. Reconciles networkd static mappings and
-//     each MWAN-owned connection.
+//  2. Reconciles each MWAN-owned connection.
 //  3. Prunes removed static state and records
 //     any failed removals in LiveState.
 //
@@ -387,22 +372,8 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	module.stopRemovedClients()
 	module.Env.OwnedAddresses.Replace()
 	desiredFamilies := make(map[string]map[string]bool)
-	var mappingErr error
 
 	for _, connection := range module.connections {
-		if connection.Owner == interfaceintent.OwnerNetworkd {
-			provider := module.providers[connection.ID.String()]
-			if provider.IPv4 != nil && len(provider.IPv4.StaticMappings) != 0 {
-				desiredFamilies[connection.ID.String()] = map[string]bool{ipv4FamilyName: true}
-				mappingErr = errors.Join(
-					mappingErr,
-					module.reconcileLegacyMappings(ctx, log, connection, provider.IPv4),
-				)
-			}
-
-			continue
-		}
-
 		if connection.Owner != interfaceintent.OwnerMWAN {
 			continue
 		}
@@ -410,7 +381,7 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		desiredFamilies[connection.ID.String()] = module.reconcileConnection(ctx, log, connection)
 	}
 
-	err := errors.Join(mappingErr, module.reconciler.PruneRemoved(desiredFamilies))
+	err := module.reconciler.PruneRemoved(desiredFamilies)
 	var pending []wanstate.PendingRemoval
 	if err != nil {
 		var failure *netif.OwnedStaticPruneError

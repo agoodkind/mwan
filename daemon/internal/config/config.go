@@ -14,7 +14,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -23,16 +22,9 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 )
 
-const (
-	maxNetworkdTimeoutSeconds  = int64(1<<63-1) / int64(time.Second)
-	defaultGracefulRestartTime = 30
-)
+const defaultGracefulRestartTime = 30
 
 var (
-	errNetworkdTimeoutPositive = errors.New(
-		"[daemon] networkd_timeout_seconds must be greater than zero",
-	)
-	errNetworkdTimeoutExceeded  = errors.New("[daemon] networkd_timeout_seconds must not exceed")
 	errMissingLearnedRouteIface = errors.New(
 		"[bgp] learned_route_iface is required when dynamic_neighbors is configured",
 	)
@@ -135,15 +127,14 @@ type WanconfigSection struct {
 // Each role selects a module list in internal/controller/roles.go, and the
 // module config schema is modeled in DaemonModulesSection.
 type DaemonSection struct {
-	OVSDataplane           bool            `toml:"-"`
-	Firewall               firewall.Config `toml:"-"`
-	Role                   string          `toml:"role"`
-	ReconcileInterval      string          `toml:"reconcile_interval"`
-	NetworkdTimeoutSeconds int             `toml:"networkd_timeout_seconds"`
-	LeaseDirectory         string          `toml:"lease_directory"`
-	LogFile                string          `toml:"log_file"`
-	JSONLogFile            string          `toml:"json_log_file"`
-	Debug                  bool            `toml:"debug"`
+	OVSDataplane      bool            `toml:"-"`
+	Firewall          firewall.Config `toml:"-"`
+	Role              string          `toml:"role"`
+	ReconcileInterval string          `toml:"reconcile_interval"`
+	LeaseDirectory    string          `toml:"lease_directory"`
+	LogFile           string          `toml:"log_file"`
+	JSONLogFile       string          `toml:"json_log_file"`
+	Debug             bool            `toml:"debug"`
 	// HashMode and ReservedTables come from network.json's steering group
 	// beside the WAN map. The same skip tag keeps a stale config.toml key
 	// out of them. HashMode decides how the steering module assigns a new
@@ -158,28 +149,12 @@ type DaemonSection struct {
 	Connections           []interfaceintent.Connection `toml:"-"`
 }
 
-// NetworkdTimeout converts NetworkdTimeoutSeconds into a [time.Duration] for
-// controller startup and link-readiness waits against systemd-networkd.
-//
-// The value is validated to be positive and within int64 duration bounds by
-// loadConfig; multiplying by [time.Second] yields the exact deadline passed
-// to [context.WithTimeout] without side effects.
-//
-// Example:
-//
-//	Input:  NetworkdTimeoutSeconds set to 60 in /etc/mwan/config.toml
-//	Output: 60s [time.Duration] deadline for systemd-networkd readiness.
-func (section DaemonSection) NetworkdTimeout() time.Duration {
-	return time.Duration(section.NetworkdTimeoutSeconds) * time.Second
-}
-
 func defaultConfig() Config {
 	return defaultConfigBase()
 }
 
 func defaultConfigBase() Config {
 	var cfg Config
-	cfg.Daemon.NetworkdTimeoutSeconds = 60
 	cfg.API = APISection{
 		SocketPath: "/run/mwan-daemon.sock",
 		TCPAddr:    "[::]:50052",
@@ -211,8 +186,8 @@ func defaultConfigBase() Config {
 // What it does:
 //  1. Falls back to MWAN_CONFIG, then
 //     /etc/mwan/config.toml when path is empty.
-//  2. Parses TOML and checks timeout, health,
-//     and BGP fields.
+//  2. Parses TOML and checks health and BGP
+//     fields.
 //
 // Example:
 //
@@ -247,8 +222,8 @@ func LoadPath(path string) (*Config, error) {
 //  1. Resolves symlinks and reads the TOML file
 //     through [os.OpenRoot].
 //  2. Unmarshals over built-in defaults.
-//  3. Validates networkd timeout, health max
-//     state age, and dynamic BGP prefixes.
+//  3. Validates health max state age and
+//     dynamic BGP prefixes.
 func loadConfig(path string) (*Config, error) {
 	// The unit file and command line can select any configuration path.
 	path = filepath.Clean(path)
@@ -295,14 +270,6 @@ func loadConfig(path string) (*Config, error) {
 		slog.Error("parse config failed", "path", path, "error", err)
 
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
-	}
-
-	if cfg.Daemon.NetworkdTimeoutSeconds <= 0 {
-		return nil, errNetworkdTimeoutPositive
-	}
-
-	if int64(cfg.Daemon.NetworkdTimeoutSeconds) > maxNetworkdTimeoutSeconds {
-		return nil, fmt.Errorf("%w %d", errNetworkdTimeoutExceeded, maxNetworkdTimeoutSeconds)
 	}
 
 	if cfg.Daemon.Modules.Health != nil {

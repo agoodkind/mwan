@@ -16,7 +16,6 @@ import (
 
 const (
 	checkNetworkArgumentCount    = 2
-	checkNetworkdArgumentCount   = 3
 	checkReleaseArgumentCount    = 2
 	checkFirewallArgumentCount   = 2
 	inspectFirewallArgumentCount = 2
@@ -61,7 +60,7 @@ func Result(code int) error {
 var (
 	errEmptyArgument        = errors.New("must not be empty")
 	errEmptyConnectionID    = errors.New("connection ID is empty")
-	errInvalidPreviousOwner = errors.New("previous owner must be networkd or mwan")
+	errInvalidPreviousOwner = errors.New("previous owner must be mwan")
 )
 
 // Commands builds all host-local validation
@@ -78,11 +77,10 @@ var (
 //   - newCheckFirewallCommand (command.go)
 //   - newInspectFirewallCommand (command.go)
 //   - newCheckOwnedCommand (command.go)
-//   - newCheckNetworkdCommand (command.go)
 //   - newCheckReleaseCommand (command.go)
 //
 // What it does:
-//  1. Builds the six check and inspect Cobra
+//  1. Builds the five check and inspect Cobra
 //     subcommands with their flag and argument
 //     validators.
 //
@@ -97,7 +95,6 @@ func Commands() []*cobra.Command {
 		newCheckFirewallCommand(),
 		newInspectFirewallCommand(),
 		newCheckOwnedCommand(),
-		newCheckNetworkdCommand(),
 		newCheckReleaseCommand(),
 	}
 }
@@ -186,33 +183,15 @@ func newCheckNetworkCommand() *cobra.Command {
 	return command
 }
 
-func newCheckNetworkdCommand() *cobra.Command {
-	command := newLeaf(
-		"check-networkd <network_json> <schema_dir> <unit_dir>",
-		"Compare networkd units with configured network intent.",
-		"  mwan-daemon check-networkd /etc/mwan/network.json /usr/local/share/wanconfig/yang /etc/systemd/network",
-		cobra.ExactArgs(checkNetworkdArgumentCount),
-	)
-	command.Long = "Compare the networkd units in unit_dir with the WANCONFIG JSON file at " +
-		"network_json. Validate network_json against the YANG models in schema_dir."
-	command.RunE = func(current *cobra.Command, arguments []string) error {
-		return Result(
-			checkNetworkd(arguments[0], arguments[1], arguments[2], current.OutOrStdout()),
-		)
-	}
-
-	return command
-}
-
 func newCheckReleaseCommand() *cobra.Command {
 	command := newLeaf(
 		"check-release <connection_id> <previous_owner>",
-		"Verify release from networkd or mwan ownership.",
-		"  mwan-daemon check-release provider-1 networkd --config /etc/mwan/config.toml",
+		"Verify release from mwan ownership.",
+		"  mwan-daemon check-release provider-1 mwan --config /etc/mwan/config.toml",
 		requiredArguments(checkReleaseArgumentCount),
 	)
 	command.Long = "Verify that the previous owner released the WAN connection identified by " +
-		"connection_id. Use networkd or mwan for previous_owner."
+		"connection_id. Use mwan for previous_owner."
 	var path string
 	var connectionID connectionid.ID
 	var previous interfaceintent.Owner
@@ -223,16 +202,14 @@ func newCheckReleaseCommand() *cobra.Command {
 			return errEmptyConnectionID
 		}
 
-		if previous != interfaceintent.OwnerNetworkd && previous != interfaceintent.OwnerMWAN {
+		if previous != interfaceintent.OwnerMWAN {
 			return errInvalidPreviousOwner
 		}
 
 		return nil
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		return Result(
-			runCheckRelease(current.Context(), current.OutOrStdout(), path, connectionID, previous),
-		)
+		return Result(runCheckRelease(current.OutOrStdout(), path, connectionID))
 	}
 
 	return command

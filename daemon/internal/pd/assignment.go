@@ -12,8 +12,8 @@ import (
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
-// AssignmentSource selects negotiated leases for owned links and the legacy
-// observer for links still managed by networkd.
+// AssignmentSource uses negotiated leases for owned links and the fallback
+// observer for externally managed links.
 type AssignmentSource struct {
 	connections func() []interfaceintent.Connection
 	leases      *netif.DHCPv6PDStore
@@ -24,13 +24,13 @@ type AssignmentSource struct {
 // ownership on every delegated prefix lookup.
 //
 // Runtime callers wire NewAssignmentSource with the live connection list,
-// DHCPv6-PD lease store, and fallback observer for networkd-managed links so
+// DHCPv6-PD lease store, and fallback observer for externally managed links so
 // leases are checked against the current time.
 //
 // Example:
 //
 //	When enatt0 is owned by mwan, Prefix reads its valid lease from
-//	DHCPv6PDStore instead of querying systemd-networkd over D-Bus.
+//	DHCPv6PDStore instead of querying kernel DHCPv6 routes.
 func NewAssignmentSource(
 	connections func() []interfaceintent.Connection,
 	leases *netif.DHCPv6PDStore,
@@ -47,7 +47,7 @@ func NewAssignmentSource(
 //
 // Delegated prefix callers invoke Prefix on AssignmentSource to pick between
 // negotiated DHCPv6-PD leases for mwan-owned links and the fallback observer
-// for networkd-managed links. It returns false when leases are nil, missing,
+// for externally managed links. It returns false when leases are nil, missing,
 // or expired against the configured clock.
 //
 // Example:
@@ -63,7 +63,7 @@ func (source *AssignmentSource) Prefix(
 		if err != nil {
 			slog.WarnContext(
 				ctx,
-				"pd: networkd prefix observation failed",
+				"pd: fallback prefix observation failed",
 				"iface",
 				iface,
 				"err",
