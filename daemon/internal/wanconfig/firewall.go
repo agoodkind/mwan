@@ -71,6 +71,28 @@ func policyItems(policies []firewall.Policy) []Item {
 		for _, prefix := range policy.DestinationPrefixes {
 			items = append(items, Item{Path: path + "/destination-prefix", Value: prefix.String()})
 		}
+
+		if policy.Community != "" {
+			items = append(items, Item{Path: path + "/community", Value: policy.Community})
+		}
+
+		if policy.LargeCommunity != "" {
+			items = append(
+				items,
+				Item{Path: path + "/large-community", Value: policy.LargeCommunity},
+			)
+		}
+
+		if policy.DSCP != nil {
+			items = append(
+				items,
+				Item{Path: path + "/dscp", Value: uintValue(uint64(*policy.DSCP))},
+			)
+		}
+
+		if policy.InInterface != "" {
+			items = append(items, Item{Path: path + "/in-interface", Value: policy.InInterface})
+		}
 	}
 
 	return items
