@@ -99,14 +99,10 @@ WANCONFIG_STACK_ARCH ?= $(or \
 	$(lastword $(subst /, ,$(firstword $(RELEASE_PLATFORMS)))),\
 	$(WANCONFIG_DOCKER_ARCH))
 
-.PHONY: release wanconfig-stack-bundle
+.PHONY: release-compile wanconfig-stack-bundle
 
-ifeq ($(RELEASE_STAGE),compile)
-release: wanconfig-stack-bundle
-endif
-
-release: ## Run selected release stage in Linux builder.
-	$(BUILD) run --build --rm release
+release-compile: wanconfig-stack-bundle ## Compile daemon release binary in Linux builder.
+	$(BUILD) run --build --rm release go-mk release-compile
 
 wanconfig-stack-bundle: ## Build and verify WANCONFIG stack bundle.
 	$(COMPOSE) -f compose.$(WANCONFIG_STACK_ARCH).yaml run --build --rm stack-build
@@ -117,6 +113,9 @@ wanconfig-stack-bundle: ## Build and verify WANCONFIG stack bundle.
 
 # The shared release workflow calls these targets on the runner.
 RELEASE_TARGETS := \
+	release-tag \
+	release-package \
+	release-publish \
 	go-mk-platforms \
 	go-mk-cache-manifest \
 	go-mk-prepare-submodules \
