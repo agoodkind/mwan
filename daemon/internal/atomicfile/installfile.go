@@ -52,7 +52,30 @@ func Write(path string, content []byte, mode fs.FileMode) (bool, error) {
 		return false, failed("write the file", path, err)
 	}
 
+	if err := syncDirectory(parent); err != nil {
+		return false, err
+	}
+
 	return true, nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return failed("open the parent directory", path, err)
+	}
+
+	syncErr := directory.Sync()
+	closeErr := directory.Close()
+	if syncErr != nil {
+		return failed("sync the parent directory", path, syncErr)
+	}
+
+	if closeErr != nil {
+		return failed("close the parent directory", path, closeErr)
+	}
+
+	return nil
 }
 
 // failed logs one failure where it happened and returns it wrapped under the

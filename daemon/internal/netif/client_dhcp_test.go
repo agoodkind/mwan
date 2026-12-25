@@ -211,11 +211,12 @@ func newDHCPTimingClient(
 			RenewTimeout:       400 * time.Millisecond,
 			MinimumRenewalWait: 12 * time.Second,
 		},
-		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		origin:      LeaseInfo{LinkIndex: link.Index, LinkHardwareAddr: link.HardwareAddr},
-		Events:      make(chan LeaseInfo, 16),
-		linkChanged: make(chan struct{}, 1),
-		lookupLink:  func(string) (*net.Interface, error) { return link, nil },
+		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		origin:        LeaseInfo{LinkIndex: link.Index, LinkHardwareAddr: link.HardwareAddr},
+		Events:        make(chan LeaseInfo, 16),
+		linkChanged:   make(chan struct{}, 1),
+		lookupLink:    func(string) (*net.Interface, error) { return link, nil },
+		backoffJitter: func(time.Duration) time.Duration { return 0 },
 		openClient: func(_ *LeaseInfo, options ...nclient4.ClientOpt) (*nclient4.Client, error) {
 			wire, peer := net.Pipe()
 			t.Cleanup(func() { _ = peer.Close() })

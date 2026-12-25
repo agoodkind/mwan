@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"goodkind.io/mwan/daemon/internal/atomicfile"
 )
 
 const (
@@ -152,39 +154,8 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 		return err
 	}
 
-	temporary, err := os.CreateTemp(filepath.Dir(store.path), ".lease-*")
-	if err != nil {
-		return leaseStoreError("create temporary lease record", err)
-	}
-	defer os.Remove(temporary.Name())
-	if err := temporary.Chmod(0o600); err != nil {
-		temporary.Close()
-
-		return leaseStoreError("set lease record permissions", err)
-	}
-
-	if _, err := temporary.Write(encodedEnvelope); err != nil {
-		temporary.Close()
-
+	if _, err := atomicfile.Write(store.path, encodedEnvelope, 0o600); err != nil {
 		return leaseStoreError("write lease record", err)
-	}
-
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-
-		return leaseStoreError("sync lease record", err)
-	}
-
-	if err := temporary.Close(); err != nil {
-		return leaseStoreError("close lease record", err)
-	}
-
-	if err := os.Rename(temporary.Name(), store.path); err != nil {
-		return leaseStoreError("replace lease record", err)
-	}
-
-	if err := store.syncDirectory(); err != nil {
-		return err
 	}
 
 	slog.Debug("lease record saved", "path", store.path)

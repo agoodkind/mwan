@@ -550,7 +550,7 @@ func testDHCPRecoveryDiscover(t *testing.T, offeredIP, offeredGateway net.IP) {
 		client.run(ctx)
 	}()
 
-	time.AfterFunc(restartWindow+time.Second, func() { serverUp = true })
+	time.AfterFunc(restartWindow, func() { serverUp = true })
 
 	var sawExpired bool
 	deadline := time.After(leaseLifetime)

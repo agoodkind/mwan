@@ -16,7 +16,6 @@ import (
 
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/dhcpv6/nclient6"
-	"github.com/insomniacslk/dhcp/iana"
 )
 
 // DHCPv6PDConfig identifies the DHCPv6 associations on one link.
@@ -110,7 +109,20 @@ var (
 	errDHCPv6NoValidAssociation = errors.New("DHCPv6 response has no valid association")
 	errDHCPv6DuplicateIAPD      = errors.New("duplicate IA_PD")
 	errDHCPv6DuplicateIANA      = errors.New("duplicate IA_NA")
+	errDHCPv6NoBinding          = errors.New("DHCPv6 server returned NoBinding")
 )
+
+type dhcpv6NoBindingError struct {
+	serverID []byte
+}
+
+func (err *dhcpv6NoBindingError) Error() string {
+	return errDHCPv6NoBinding.Error()
+}
+
+func (err *dhcpv6NoBindingError) Unwrap() error {
+	return errDHCPv6NoBinding
+}
 
 // NewDHCPv6PDStore allocates an empty concurrency-safe DHCPv6PDStore for
 // tracking negotiated prefix delegations and IA_NA leases per interface.
@@ -535,6 +547,22 @@ func (client *DHCPv6PDClient) renewInNegotiation(
 		return true
 	}
 
+	if noBinding, ok := errors.AsType[*dhcpv6NoBindingError](err); ok {
+		return client.requestAfterNoBinding(
+			ctx,
+			log,
+			transport,
+			config,
+			link,
+			lease,
+			reacquireAddress,
+			backoff,
+			solicitMaxRT,
+			notifiedThrough,
+			noBinding.serverID,
+		)
+	}
+
 	log.WarnContext(
 		ctx,
 		"dhcpv6: renewal failed",
@@ -555,7 +583,33 @@ func (client *DHCPv6PDClient) renewInNegotiation(
 
 	// Any renewal error other than a timeout or an abandoned exchange ends the exchange
 	// early. The backoff spaces the next exchange.
-	_, rebindAt = dhcpv6AssociationTimers(*lease)
+	return client.waitRenewBackoff(
+		ctx,
+		log,
+		transport,
+		config,
+		lease,
+		reacquireAddress,
+		backoff,
+		solicitMaxRT,
+		notifiedThrough,
+		rebinding,
+	)
+}
+
+func (client *DHCPv6PDClient) waitRenewBackoff(
+	ctx context.Context,
+	log *slog.Logger,
+	transport *nclient6.Client,
+	config DHCPv6PDConfig,
+	lease *DHCPv6PDLease,
+	reacquireAddress *bool,
+	backoff *time.Duration,
+	solicitMaxRT *time.Duration,
+	notifiedThrough *time.Time,
+	rebinding bool,
+) bool {
+	_, rebindAt := dhcpv6AssociationTimers(*lease)
 	retryDeadline := rebindAt
 	if rebinding {
 		retryDeadline = latestDHCPv6Validity(*lease)
@@ -585,6 +639,73 @@ func (client *DHCPv6PDClient) renewInNegotiation(
 	*backoff = min(*backoff*dhcpv6BackoffFactor, dhcpv6MaxRenewBackoff)
 
 	return true
+}
+
+func (client *DHCPv6PDClient) requestAfterNoBinding(
+	ctx context.Context,
+	log *slog.Logger,
+	transport *nclient6.Client,
+	config DHCPv6PDConfig,
+	link *net.Interface,
+	lease *DHCPv6PDLease,
+	reacquireAddress *bool,
+	backoff *time.Duration,
+	solicitMaxRT *time.Duration,
+	notifiedThrough *time.Time,
+	serverID []byte,
+) bool {
+	if len(serverID) == 0 {
+		serverID = lease.ServerID
+	}
+
+	if len(serverID) == 0 {
+		var emptyLease DHCPv6PDLease
+		*lease = emptyLease
+		*backoff = time.Second
+		client.publish(*lease)
+
+		return true
+	}
+
+	log.InfoContext(
+		ctx,
+		"dhcpv6: server returned NoBinding; sending Request",
+		"iface",
+		config.Iface,
+	)
+	replacement, err := requestDHCPv6FromServer(
+		ctx,
+		log,
+		transport,
+		config,
+		serverID,
+		link,
+		solicitMaxRT,
+		lease,
+		nil,
+		latestDHCPv6Validity(*lease),
+	)
+	if err == nil {
+		*lease = replacement
+		*reacquireAddress = config.RequestAddress && len(lease.Addresses) == 0
+		client.publish(*lease)
+		*notifiedThrough = lease.AcquiredAt
+		*backoff = time.Second
+
+		return true
+	}
+
+	log.WarnContext(
+		ctx,
+		"dhcpv6: Request after NoBinding failed",
+		"iface",
+		config.Iface,
+		"err",
+		err,
+	)
+	*backoff = min(*backoff*dhcpv6BackoffFactor, dhcpv6MaxRenewBackoff)
+
+	return ctx.Err() == nil
 }
 
 // mergeMissingDHCPv6 keeps the held association and its timers while
@@ -809,350 +930,6 @@ func updateDHCPv6SolMaxRT(message *dhcpv6.Message, solicitMaxRT *time.Duration) 
 	}
 
 	*solicitMaxRT = time.Duration(seconds) * time.Second
-}
-
-func parseDHCPv6(
-	message *dhcpv6.Message,
-	config DHCPv6PDConfig,
-	expectedServer []byte,
-	link *net.Interface,
-	previous *DHCPv6PDLease,
-) (DHCPv6PDLease, error) {
-	server := message.Options.ServerID()
-	client := message.Options.ClientID()
-	if server == nil || client == nil || !bytes.Equal(client.ToBytes(), config.DUID) {
-		return DHCPv6PDLease{}, errDHCPv6ResponseIdentity
-	}
-
-	if len(expectedServer) != 0 && !bytes.Equal(server.ToBytes(), expectedServer) {
-		return DHCPv6PDLease{}, errDHCPv6ServerChanged
-	}
-
-	if status := message.Options.Status(); status != nil &&
-		status.StatusCode != iana.StatusSuccess {
-		slog.Warn(
-			"dhcpv6: server returned error status",
-			"iface",
-			config.Iface,
-			"status",
-			status.StatusCode,
-			"err",
-			errDHCPv6StatusFailure,
-		)
-
-		return DHCPv6PDLease{}, fmt.Errorf("%w %s", errDHCPv6StatusFailure, status.StatusCode)
-	}
-
-	now := time.Now()
-	lease := DHCPv6PDLease{
-		LinkName:         link.Name,
-		LinkIndex:        link.Index,
-		LinkHardwareAddr: bytes.Clone(link.HardwareAddr),
-		DUID:             bytes.Clone(config.DUID),
-		IAID:             config.IAID,
-		IANAIAID:         config.IANAIAID,
-		ServerID:         server.ToBytes(),
-		AcquiredAt:       now,
-		RenewAt:          time.Time{},
-		RebindAt:         time.Time{},
-		IANARenewAt:      time.Time{},
-		IANARebindAt:     time.Time{},
-		Prefixes:         nil,
-		Addresses:        nil,
-		RequestAddress:   config.RequestAddress,
-		RequestPrefix:    config.RequestPrefix,
-		Hint:             config.Hint,
-		WaitForRA:        config.WaitForRA,
-		UseDNS:           config.UseDNS,
-		DNS:              nil,
-	}
-	lease.DNS = dhcpv6DNS(message, config.UseDNS)
-	responded := false
-	if config.RequestPrefix {
-		var err error
-		lease.Prefixes, lease.RenewAt, lease.RebindAt, responded, err = parseDHCPv6PrefixAssociation(
-			message,
-			config.IAID,
-			previous,
-			now,
-		)
-		if err != nil {
-			return DHCPv6PDLease{}, err
-		}
-	}
-
-	if config.RequestAddress {
-		var addressResponded bool
-		var err error
-		lease.Addresses, lease.IANARenewAt, lease.IANARebindAt, addressResponded, err = parseDHCPv6AddressAssociation(
-			message,
-			config.IANAIAID,
-			previous,
-			now,
-		)
-		if err != nil {
-			return DHCPv6PDLease{}, err
-		}
-
-		responded = responded || addressResponded
-	}
-
-	lease = expireDHCPv6Assignments(lease, now)
-	if len(lease.Prefixes) == 0 && len(lease.Addresses) == 0 {
-		if previous != nil && responded {
-			return lease, nil
-		}
-
-		return DHCPv6PDLease{}, errDHCPv6NoValidAssociation
-	}
-
-	return lease, nil
-}
-
-func parseDHCPv6PrefixAssociation(
-	message *dhcpv6.Message,
-	iaid uint32,
-	previous *DHCPv6PDLease,
-	now time.Time,
-) ([]DelegatedPrefix, time.Time, time.Time, bool, error) {
-	return parseDHCPv6Association(
-		message.Options.IAPD(),
-		iaid,
-		previous,
-		now,
-		func(option *dhcpv6.OptIAPD) [4]byte { return option.IaId },
-		previousDHCPv6Prefixes,
-		readDHCPv6Prefixes,
-		func() error { return errDHCPv6DuplicateIAPD },
-	)
-}
-
-func parseDHCPv6AddressAssociation(
-	message *dhcpv6.Message,
-	iaid uint32,
-	previous *DHCPv6PDLease,
-	now time.Time,
-) ([]DelegatedAddress, time.Time, time.Time, bool, error) {
-	return parseDHCPv6Association(
-		message.Options.IANA(),
-		iaid,
-		previous,
-		now,
-		func(option *dhcpv6.OptIANA) [4]byte { return option.IaId },
-		previousDHCPv6Addresses,
-		readDHCPv6Addresses,
-		func() error { return errDHCPv6DuplicateIANA },
-	)
-}
-
-func previousDHCPv6Prefixes(previous *DHCPv6PDLease) ([]DelegatedPrefix, time.Time, time.Time) {
-	return previous.Prefixes, previous.RenewAt, previous.RebindAt
-}
-
-func previousDHCPv6Addresses(previous *DHCPv6PDLease) ([]DelegatedAddress, time.Time, time.Time) {
-	return previous.Addresses, previous.IANARenewAt, previous.IANARebindAt
-}
-
-func readDHCPv6Prefixes(option *dhcpv6.OptIAPD, now time.Time) (
-	[]DelegatedPrefix,
-	time.Time,
-	time.Time,
-) {
-	return readDHCPv6Assignments(
-		option.Options.Status(),
-		now,
-		option.T1,
-		option.T2,
-		func() ([]DelegatedPrefix, time.Duration) { return acceptedDHCPv6Prefixes(option, now) },
-	)
-}
-
-func readDHCPv6Addresses(option *dhcpv6.OptIANA, now time.Time) (
-	[]DelegatedAddress,
-	time.Time,
-	time.Time,
-) {
-	return readDHCPv6Assignments(
-		option.Options.Status(),
-		now,
-		option.T1,
-		option.T2,
-		func() ([]DelegatedAddress, time.Duration) { return acceptedDHCPv6Addresses(option, now) },
-	)
-}
-
-type dhcpv6Assignment interface {
-	DelegatedPrefix | DelegatedAddress
-}
-
-func parseDHCPv6Association[Option *dhcpv6.OptIAPD | *dhcpv6.OptIANA, Assignment dhcpv6Assignment](
-	options []Option,
-	iaid uint32,
-	previous *DHCPv6PDLease,
-	now time.Time,
-	optionIAID func(option Option) [4]byte,
-	readPrevious func(lease *DHCPv6PDLease) ([]Assignment, time.Time, time.Time),
-	readOption func(option Option, now time.Time) ([]Assignment, time.Time, time.Time),
-	duplicateError func() error,
-) ([]Assignment, time.Time, time.Time, bool, error) {
-	var association Option
-
-	for _, candidate := range options {
-		encodedIAID := optionIAID(candidate)
-		if binary.BigEndian.Uint32(encodedIAID[:]) != iaid {
-			continue
-		}
-
-		if association != nil {
-			return nil, time.Time{}, time.Time{}, false, duplicateError()
-		}
-
-		association = candidate
-	}
-
-	if association != nil {
-		assignments, renewAt, rebindAt := readOption(association, now)
-
-		return assignments, renewAt, rebindAt, true, nil
-	}
-
-	if previous == nil {
-		return nil, time.Time{}, time.Time{}, false, nil
-	}
-
-	const renewDelay = 30 * time.Second
-	assignments, renewAt, rebindAt := readPrevious(previous)
-	if minimumRenewAt := now.Add(renewDelay); renewAt.Before(minimumRenewAt) {
-		renewAt = minimumRenewAt
-	}
-
-	return append([]Assignment(nil), assignments...), renewAt, rebindAt, false, nil
-}
-
-func readDHCPv6Assignments[Assignment dhcpv6Assignment](
-	status *dhcpv6.OptStatusCode,
-	now time.Time,
-	renewAfter time.Duration,
-	rebindAfter time.Duration,
-	accept func() ([]Assignment, time.Duration),
-) ([]Assignment, time.Time, time.Time) {
-	if !successfulDHCPv6Status(status) {
-		return nil, time.Time{}, time.Time{}
-	}
-
-	assignments, shortest := accept()
-	if shortest == 0 {
-		return nil, time.Time{}, time.Time{}
-	}
-
-	renewAt, rebindAt := dhcpv6Timers(now, renewAfter, rebindAfter, shortest)
-
-	return assignments, renewAt, rebindAt
-}
-
-func successfulDHCPv6Status(status *dhcpv6.OptStatusCode) bool {
-	return status == nil || status.StatusCode == iana.StatusSuccess
-}
-
-func dhcpv6Timers(
-	now time.Time,
-	renewAfter time.Duration,
-	rebindAfter time.Duration,
-	shortest time.Duration,
-) (time.Time, time.Time) {
-	if renewAfter <= 0 || rebindAfter <= 0 || renewAfter >= rebindAfter ||
-		rebindAfter >= shortest {
-		renewAfter = shortest / dhcpv6T1Divisor
-		rebindAfter = shortest * dhcpv6T2Numerator / dhcpv6T2Denominator
-	}
-
-	return now.Add(renewAfter), now.Add(rebindAfter)
-}
-
-func acceptedDHCPv6Addresses(
-	association *dhcpv6.OptIANA,
-	now time.Time,
-) ([]DelegatedAddress, time.Duration) {
-	var addresses []DelegatedAddress
-	shortest := time.Duration(0)
-
-	for _, value := range association.Options.Addresses() {
-		if value.PreferredLifetime < 0 || value.ValidLifetime <= 0 ||
-			value.PreferredLifetime > value.ValidLifetime {
-			continue
-		}
-
-		if !successfulDHCPv6Status(value.Options.Status()) {
-			continue
-		}
-
-		address, ok := netip.AddrFromSlice(value.IPv6Addr)
-		if !ok || !address.Is6() || address.Is4In6() || address.IsMulticast() ||
-			address.IsUnspecified() ||
-			address.IsLinkLocalUnicast() {
-			continue
-		}
-
-		addresses = append(
-			addresses,
-			DelegatedAddress{
-				Address:        address,
-				PreferredUntil: now.Add(value.PreferredLifetime),
-				ValidUntil:     now.Add(value.ValidLifetime),
-			},
-		)
-		if shortest == 0 || value.ValidLifetime < shortest {
-			shortest = value.ValidLifetime
-		}
-	}
-
-	return addresses, shortest
-}
-
-func acceptedDHCPv6Prefixes(
-	association *dhcpv6.OptIAPD,
-	now time.Time,
-) ([]DelegatedPrefix, time.Duration) {
-	var prefixes []DelegatedPrefix
-	shortest := time.Duration(0)
-
-	for _, value := range association.Options.Prefixes() {
-		if value.Prefix == nil || value.PreferredLifetime < 0 || value.ValidLifetime <= 0 ||
-			value.PreferredLifetime > value.ValidLifetime {
-			continue
-		}
-
-		if status := value.Options.Status(); status != nil &&
-			status.StatusCode != iana.StatusSuccess {
-			continue
-		}
-
-		prefix, err := netip.ParsePrefix(value.Prefix.String())
-		if err != nil || !prefix.Addr().Is6() || prefix.Bits() > 64 {
-			continue
-		}
-
-		prefixes = append(
-			prefixes,
-			DelegatedPrefix{
-				Prefix:         prefix.Masked(),
-				PreferredUntil: now.Add(value.PreferredLifetime),
-				ValidUntil:     now.Add(value.ValidLifetime),
-			},
-		)
-		if shortest == 0 || value.ValidLifetime < shortest {
-			shortest = value.ValidLifetime
-		}
-	}
-
-	return prefixes, shortest
-}
-
-func prefixToIPNet(prefix netip.Prefix) *net.IPNet {
-	return &net.IPNet{
-		IP:   net.IP(prefix.Addr().AsSlice()),
-		Mask: net.CIDRMask(prefix.Bits(), ipv6AddressBits),
-	}
 }
 
 func jitterDHCPv6(duration time.Duration) time.Duration {

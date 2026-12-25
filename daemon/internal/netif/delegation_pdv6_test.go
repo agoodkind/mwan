@@ -445,13 +445,21 @@ func assertDHCPv6RestartRetransmission(
 		transmissions++
 	}
 
-	if exchanges < 2 || time.Now().Before(cached.Addresses[0].ValidUntil) || !sawConfirm {
+	if exchanges != 1 {
 		t.Fatalf(
-			"restart ended before cache expiry or missed Confirm: exchanges=%d time=%s saw_confirm=%t",
+			"restart should finish after one silent exchange: exchanges=%d time=%s saw_confirm=%t",
 			exchanges,
 			time.Now(),
 			sawConfirm,
 		)
+	}
+
+	if !cached.RequestPrefix && !sawConfirm {
+		t.Fatal("address-only restart did not send Confirm")
+	}
+
+	if transmissions < 3 {
+		t.Fatalf("first restart exchange had too few transmissions: %d", transmissions)
 	}
 }
 
@@ -474,19 +482,44 @@ func assertDHCPv6AcquisitionAfterRestartTimeout(
 	cached *DHCPv6PDLease,
 ) {
 	t.Helper()
-	solicit := readDHCPv6TestMessage(t, server)
-	if solicit.MessageType != dhcpv6.MessageTypeSolicit {
-		t.Fatalf("expected Solicit after restart timeout, got %s", solicit.Summary())
-	}
-
-	if lease := client.LastLease(); len(lease.Addresses) != 0 || len(lease.Prefixes) != 0 {
-		t.Fatalf("client published an unvalidated assignment after restart timeout: %+v", lease)
-	}
-
 	select {
 	case <-client.RecoveryDone():
 	default:
-		t.Fatal("ordinary Solicit preceded recovery completion")
+		t.Fatal("recovery did not complete after silent restart exchange")
+	}
+
+	retained := client.LastLease()
+	if len(retained.Addresses) != 1 ||
+		retained.Addresses[0].Address != cached.Addresses[0].Address {
+		t.Fatalf("client did not retain unexpired saved address on silence: %+v", retained)
+	}
+
+	if cached.RequestPrefix &&
+		(len(retained.Prefixes) != 1 || retained.Prefixes[0].Prefix != cached.Prefixes[0].Prefix) {
+		t.Fatalf("client did not retain unexpired saved prefix on silence: %+v", retained)
+	}
+
+	var solicit *dhcpv6.Message
+
+	for {
+		message := readDHCPv6TestMessage(t, server)
+		if message.MessageType == dhcpv6.MessageTypeSolicit {
+			solicit = message
+
+			break
+		}
+
+		if message.MessageType != dhcpv6.MessageTypeRenew &&
+			message.MessageType != dhcpv6.MessageTypeRebind {
+			t.Fatalf(
+				"expected Renew/Rebind/Solicit after silent restart, got %s",
+				message.Summary(),
+			)
+		}
+	}
+
+	if lease := client.LastLease(); len(lease.Addresses) != 0 || len(lease.Prefixes) != 0 {
+		t.Fatalf("client kept expired assignment after Solicit began: %+v", lease)
 	}
 
 	newAddress := netip.MustParseAddr("2001:db8::200")

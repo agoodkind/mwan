@@ -206,6 +206,7 @@ type DHCPClient struct {
 	linkChanged   chan struct{}
 	lookupLink    func(string) (*net.Interface, error)
 	openClient    func(*LeaseInfo, ...nclient4.ClientOpt) (*nclient4.Client, error)
+	backoffJitter func(time.Duration) time.Duration
 
 	Events chan LeaseInfo
 }
@@ -246,6 +247,7 @@ func StartDHCPClient(
 		linkChanged:   make(chan struct{}, 1),
 		lookupLink:    net.InterfaceByName,
 		openClient:    dhcpPacketClient(cfg.Iface),
+		backoffJitter: randomDHCPJitter,
 		Events:        make(chan LeaseInfo, 1),
 	}
 
@@ -427,16 +429,17 @@ func (c *DHCPClient) run(ctx context.Context) {
 
 		lease, err := c.acquire(ctx)
 		if err != nil {
+			wait := c.backoffWait(backoff)
 			logger.WarnContext(
 				ctx,
 				"dhcp: acquire failed; will retry",
 				"err",
 				err,
 				"backoff",
-				backoff.String(),
+				wait.String(),
 			)
 			c.emit(leaseState(LeaseSelecting, time.Time{}, err))
-			c.waitForAcquireRetry(ctx, backoff)
+			c.waitForAcquireRetry(ctx, wait)
 			backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 
 			continue
@@ -475,7 +478,10 @@ func (c *DHCPClient) waitForAcquireRetry(ctx context.Context, wait time.Duration
 	}
 }
 
-// recoverLease validates a saved address without publishing it before an ACK.
+// recoverLease validates a saved address via INIT-REBOOT. When no server
+// answers after INIT-REBOOT retransmissions and recovery DISCOVER, RFC 2131
+// section 3.2 allows continuing to use the unexpired saved lease until expiry
+// or a later renewal reply.
 func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLease {
 	if err := c.captureOrigin(); err != nil {
 		c.mu.Lock()
@@ -495,6 +501,7 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 	c.mu.Lock()
 	matches := len(cached.LinkHardwareAddr) > 0 &&
 		bytes.Equal(cached.LinkHardwareAddr, c.origin.LinkHardwareAddr)
+	originMAC := append(net.HardwareAddr(nil), c.origin.LinkHardwareAddr...)
 	c.mu.Unlock()
 
 	if !matches {
@@ -506,21 +513,8 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 	backoff := c.cfg.InitialBackoff
 	discoverAt := time.Now().Add(c.cfg.RestartWindow)
 	attemptDeadline := earlier(discoverAt, cached.ExpiresAt)
-	discoverStarted := false
 
-	for time.Now().Before(cached.ExpiresAt) && ctx.Err() == nil {
-		// RFC 2131 section 3.2 permits use of the saved address until its lease
-		// expires. Retain the address during DISCOVER.
-		if !time.Now().Before(discoverAt) {
-			discoverStarted = true
-			attemptDeadline = cached.ExpiresAt
-
-			acquired, finished := c.recoveryAcquire(ctx, cached)
-			if finished {
-				return acquired
-			}
-		}
-
+	for time.Now().Before(attemptDeadline) && ctx.Err() == nil {
 		attemptCtx, cancelAttempt := c.withDeadline(ctx, attemptDeadline)
 		lease, err := c.restartAttempt(attemptCtx, cached)
 
@@ -546,14 +540,37 @@ func (c *DHCPClient) recoverLease(ctx context.Context, cached LeaseInfo) *dhcpLe
 		c.log.WarnContext(ctx, "dhcp: restart request failed", "err", err)
 		c.emit(leaseState(LeaseRequesting, cached.AcquiredAt, err))
 
-		wait := min(backoff, max(time.Until(cached.ExpiresAt), 0))
-		if !discoverStarted {
-			wait = min(wait, max(time.Until(discoverAt), 0))
-		}
-
+		wait := min(c.backoffWait(backoff), max(time.Until(attemptDeadline), 0))
 		c.sleepOrCancel(ctx, wait)
 
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
+	}
+
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	if time.Now().Before(cached.ExpiresAt) {
+		acquired, finished := c.recoveryAcquire(ctx, cached)
+		if finished {
+			return acquired
+		}
+
+		if ctx.Err() == nil && time.Now().Before(cached.ExpiresAt) && c.originMatches() {
+			fallback, err := cachedDHCPLease(cached, originMAC)
+			if err == nil {
+				c.log.InfoContext(
+					ctx,
+					"dhcp: server silent during restart; using unexpired saved lease",
+					"ip",
+					cached.IP.String(),
+					"expires_at",
+					cached.ExpiresAt,
+				)
+
+				return fallback
+			}
+		}
 	}
 
 	if ctx.Err() == nil {

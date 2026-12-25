@@ -154,7 +154,7 @@ func (c *DHCPClient) renewBoundLease(
 	held *boundLease,
 	now time.Time,
 ) bool {
-	if !now.Before(held.current.RebindAt) {
+	if !now.Before(held.current.RebindAt) || held.current.Server.To4() == nil {
 		held.state = LeaseRebinding
 	} else {
 		held.state = LeaseRenewing
@@ -287,7 +287,7 @@ func (c *DHCPClient) verifyAfterReconnect(
 			return nil, true, false
 		}
 
-		c.sleepOrCancel(ctx, min(backoff, max(time.Until(requestUntil), 0)))
+		c.sleepOrCancel(ctx, min(c.backoffWait(backoff), max(time.Until(requestUntil), 0)))
 		backoff = nextBackoff(backoff, c.cfg.MaxBackoff)
 	}
 
