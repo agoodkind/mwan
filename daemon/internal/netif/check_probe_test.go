@@ -352,7 +352,14 @@ func testDHCPLeaseDeadline(t *testing.T, phase string) {
 }
 
 func TestRulesMatch(t *testing.T) {
-	cur := CurrentRule{Priority: 5, Mark: 0x42, IifName: "lan0", UIDRange: "997-997", TableID: 500}
+	cur := CurrentRule{
+		Priority: 5,
+		Mark:     0x42,
+		IifName:  "lan0",
+		UIDRange: "997-997",
+		TableID:  500,
+		Protocol: OwnedRuleProtocol,
+	}
 
 	cases := []struct {
 		name string
@@ -463,9 +470,17 @@ func TestRuleMarkAndIifRoundTrip(t *testing.T) {
 		t.Fatalf("iif got %q, want %q", rule.IifName, want.IifName)
 	}
 
+	if rule.Protocol != OwnedRuleProtocol {
+		t.Fatalf("protocol got %d, want %d", rule.Protocol, OwnedRuleProtocol)
+	}
+
 	current := ruleToCurrent(*rule)
 	if current.Mark != want.Mark {
 		t.Fatalf("current mark got %#x, want %#x", current.Mark, want.Mark)
+	}
+
+	if current.Protocol != OwnedRuleProtocol {
+		t.Fatalf("current protocol got %d, want %d", current.Protocol, OwnedRuleProtocol)
 	}
 
 	if current.IifName != want.IifName {

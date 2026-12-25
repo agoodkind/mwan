@@ -24,10 +24,9 @@ import (
 )
 
 const (
-	ethernetMACLength        = 6
-	multicastBitMask         = 0x01
-	neighborProbeDiscardPort = 9
-	resolvedNUDMask          = netlink.NUD_REACHABLE |
+	ethernetMACLength = 6
+	multicastBitMask  = 0x01
+	resolvedNUDMask   = netlink.NUD_REACHABLE |
 		netlink.NUD_STALE |
 		netlink.NUD_DELAY |
 		netlink.NUD_PROBE |
@@ -190,16 +189,17 @@ func (m *Monitor) neighUpdateToEvent(update netlink.NeighUpdate) Event {
 	return m.decorate(event)
 }
 
-// ProbeNeighbor sends a single 1-byte UDP datagram with hop limit 1 bound to
-// ifaceName toward target to initiate kernel ARP or NDP resolution.
+// ProbeNeighbor sends a netlink RTM_NEWNEIGH request carrying NTF_USE for
+// target on ifIndex to initiate kernel ARP or NDP resolution.
 //
-// Binding the socket to ifaceName and scoping link-local targets to ifIndex
-// keeps the probe on the WAN link. Linux delivers the resolved hardware
-// address via an RTM_NEWNEIGH event.
+// Linux handles NTF_USE by creating or refreshing the neighbor entry on
+// ifIndex and transmitting an ARP request or ICMPv6 Neighbor Solicitation.
+// When resolution succeeds, Linux delivers the hardware address via an
+// RTM_NEWNEIGH notification.
 //
 //	Interface enp3s0f0s12 (ifindex 9), target fe80::1
-//	Effect: Linux transmits a 1-byte UDP hop-limit-1 probe and an ICMPv6
-//	Neighbor Solicitation on enp3s0f0s12.
+//	Effect: Linux transmits an ICMPv6 Neighbor Solicitation for fe80::1 on
+//	enp3s0f0s12 without sending a UDP packet.
 func ProbeNeighbor(
 	ctx context.Context,
 	ifaceName string,
@@ -221,161 +221,43 @@ func ProbeNeighbor(
 		return errNeighborProbeTarget
 	}
 
+	family := unix.AF_INET6
 	if addr.Is4() {
-		return probeNeighborIPv4(ctx, ifaceName, addr)
+		family = unix.AF_INET
 	}
 
-	return probeNeighborIPv6(ctx, ifaceName, uint32(ifIndex), addr)
-}
-
-func probeNeighborIPv4(ctx context.Context, ifaceName string, addr netip.Addr) error {
-	sockFD, err := unix.Socket(
-		unix.AF_INET,
-		unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC,
-		0,
-	)
-	if err != nil {
+	neigh := &netlink.Neigh{
+		LinkIndex:    ifIndex,
+		Family:       family,
+		State:        netlink.NUD_NONE,
+		Type:         0,
+		Flags:        unix.NTF_USE,
+		FlagsExt:     0,
+		IP:           net.IP(addr.AsSlice()),
+		HardwareAddr: nil,
+		LLIPAddr:     nil,
+		Vlan:         0,
+		VNI:          0,
+		MasterIndex:  0,
+		Confirmed:    0,
+		Used:         0,
+		Updated:      0,
+	}
+	if err := netlink.NeighSet(neigh); err != nil {
 		slog.WarnContext(
 			ctx,
-			"open IPv4 neighbor probe socket failed",
+			"send netlink neighbor probe failed",
 			"iface",
 			ifaceName,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("open IPv4 neighbor probe socket: %w", err)
-	}
-
-	defer func() { _ = unix.Close(sockFD) }()
-
-	if err := unix.SetsockoptString(
-		sockFD,
-		unix.SOL_SOCKET,
-		unix.SO_BINDTODEVICE,
-		ifaceName,
-	); err != nil {
-		slog.WarnContext(
-			ctx,
-			"bind IPv4 neighbor probe socket failed",
-			"iface",
-			ifaceName,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("bind IPv4 neighbor probe socket to %s: %w", ifaceName, err)
-	}
-
-	if err := unix.SetsockoptInt(sockFD, unix.IPPROTO_IP, unix.IP_TTL, 1); err != nil {
-		slog.WarnContext(ctx, "set IPv4 neighbor probe TTL failed", "iface", ifaceName, "err", err)
-
-		return fmt.Errorf("set IPv4 neighbor probe TTL on %s: %w", ifaceName, err)
-	}
-
-	sockaddr := &unix.SockaddrInet4{
-		Port: neighborProbeDiscardPort,
-		Addr: addr.As4(),
-	}
-	if err := unix.Sendto(sockFD, []byte{0}, 0, sockaddr); err != nil &&
-		!errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EWOULDBLOCK) {
-		slog.WarnContext(
-			ctx,
-			"send IPv4 neighbor probe failed",
-			"iface",
-			ifaceName,
+			"ifindex",
+			ifIndex,
 			"target",
 			addr,
 			"err",
 			err,
 		)
 
-		return fmt.Errorf("send IPv4 neighbor probe to %s on %s: %w", addr, ifaceName, err)
-	}
-
-	return nil
-}
-
-func probeNeighborIPv6(
-	ctx context.Context,
-	ifaceName string,
-	zoneID uint32,
-	addr netip.Addr,
-) error {
-	sockFD, err := unix.Socket(
-		unix.AF_INET6,
-		unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC,
-		0,
-	)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"open IPv6 neighbor probe socket failed",
-			"iface",
-			ifaceName,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("open IPv6 neighbor probe socket: %w", err)
-	}
-
-	defer func() { _ = unix.Close(sockFD) }()
-
-	if err := unix.SetsockoptString(
-		sockFD,
-		unix.SOL_SOCKET,
-		unix.SO_BINDTODEVICE,
-		ifaceName,
-	); err != nil {
-		slog.WarnContext(
-			ctx,
-			"bind IPv6 neighbor probe socket failed",
-			"iface",
-			ifaceName,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("bind IPv6 neighbor probe socket to %s: %w", ifaceName, err)
-	}
-
-	if err := unix.SetsockoptInt(sockFD, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, 1); err != nil {
-		slog.WarnContext(
-			ctx,
-			"set IPv6 neighbor probe hop limit failed",
-			"iface",
-			ifaceName,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("set IPv6 neighbor probe hop limit on %s: %w", ifaceName, err)
-	}
-
-	sockaddr := &unix.SockaddrInet6{
-		Port:   neighborProbeDiscardPort,
-		ZoneId: 0,
-		Addr:   addr.As16(),
-	}
-	if addr.IsLinkLocalUnicast() {
-		sockaddr.ZoneId = zoneID
-	}
-
-	if err := unix.Sendto(sockFD, []byte{0}, 0, sockaddr); err != nil &&
-		!errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EWOULDBLOCK) {
-		slog.WarnContext(
-			ctx,
-			"send IPv6 neighbor probe failed",
-			"iface",
-			ifaceName,
-			"target",
-			addr,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("send IPv6 neighbor probe to %s on %s: %w", addr, ifaceName, err)
+		return fmt.Errorf("probe neighbor %s on %s: %w", addr, ifaceName, err)
 	}
 
 	return nil

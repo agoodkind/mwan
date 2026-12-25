@@ -608,6 +608,10 @@ func (m *Module) ownsDesiredRuleDeletion(
 	log *slog.Logger,
 	event netif.RuleEvent,
 ) bool {
+	if event.Protocol != netif.OwnedRuleProtocol {
+		return false
+	}
+
 	m.Lock()
 	defer m.Unlock()
 	discovery, err := m.discoverGateways(ctx, log)
@@ -688,6 +692,7 @@ func desiredState(
 						UIDRange: "",
 						Table:    "",
 						TableID:  carrier.TableID,
+						Protocol: netif.OwnedRuleProtocol,
 					},
 				)
 			}

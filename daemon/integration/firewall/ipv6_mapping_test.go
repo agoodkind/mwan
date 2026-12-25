@@ -19,6 +19,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
@@ -356,7 +357,7 @@ func waitMappingPacketRoute(t *testing.T, run *testenv.BgpRuntimeRun, agent *tes
 	}
 	testenv.WaitBGPRuntime(t, agent, run.Read, expected, 15*time.Second, func() bool {
 		for _, table := range []int{mappingTable, unix.RT_TABLE_MAIN} {
-			filter := &netlink.Route{Table: table, Protocol: unix.RTPROT_BGP}
+			filter := &netlink.Route{Table: table, Protocol: netif.IBGPRouteProtocol}
 			routes, err := netlink.RouteListFiltered(unix.AF_INET6, filter, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PROTOCOL)
 			if err != nil {
 				t.Fatal(err)

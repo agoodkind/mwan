@@ -268,10 +268,9 @@ func localAddressReady(
 	return false, nil
 }
 
-// The address module installs configured routes with the protocol number of
-// the session routes. The sweep must read only the interfaces and metrics in
-// the journal. The sweep does not delete routes for an owner with a future
-// restart deadline.
+// External BGP sessions install routes with EBGPRouteProtocol. The sweep reads
+// only the interfaces and metrics in the journal and does not delete routes for
+// an owner with a future restart deadline.
 func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now time.Time) error {
 	if len(m.owners) == 0 {
 		return nil
@@ -279,7 +278,13 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 
 	// A session can install a route after the listing. The accepted prefixes
 	// that the module reads after the listing include every listed live route.
-	routes, err := netif.ListProtocolRoutes(ctx, log, familyV6, unix.RT_TABLE_MAIN, unix.RTPROT_BGP)
+	routes, err := netif.ListProtocolRoutes(
+		ctx,
+		log,
+		familyV6,
+		unix.RT_TABLE_MAIN,
+		netif.EBGPRouteProtocol,
+	)
 	if err != nil {
 		log.WarnContext(ctx, "bgp_sessions: BGP route read failed", "err", err)
 
@@ -310,7 +315,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 			Dev:      route.Dev,
 			TableID:  unix.RT_TABLE_MAIN,
 			Metric:   route.Metric,
-			Protocol: unix.RTPROT_BGP,
+			Protocol: netif.EBGPRouteProtocol,
 		}
 		staleDestinations = append(staleDestinations, route.Dest+" dev "+route.Dev)
 		if err := netif.DeleteTableRoute(ctx, log, stale); err != nil {

@@ -38,22 +38,6 @@ func effectiveRouteMetric(family string, metric int) int {
 	return metric
 }
 
-func (f *FIB) protectedMainRoute(table int, family, destination string, metric int) bool {
-	if table != unix.RT_TABLE_MAIN {
-		return false
-	}
-
-	// The address reconciler uses the same protocol number as BGP.
-	for _, route := range f.cfg.ProtectedMainRoutes {
-		if route.Destination.String() == destination &&
-			effectiveRouteMetric(family, int(route.Metric)) == metric {
-			return true
-		}
-	}
-
-	return false
-}
-
 type providerResolutionRoutes struct {
 	kernel  []netif.CurrentRoute
 	learned []netif.CurrentRoute
@@ -78,9 +62,8 @@ func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionR
 
 	for _, route := range current {
 		// An old learned route cannot prove its own next hop is usable.
-		if route.Protocol == unix.RTPROT_BGP && route.Dev == f.cfg.InternalIface &&
-			route.Metric == metric &&
-			!f.protectedMainRoute(unix.RT_TABLE_MAIN, ipv6RouteFamily, route.Dest, route.Metric) {
+		if route.Protocol == f.cfg.Protocol && route.Dev == f.cfg.InternalIface &&
+			route.Metric == metric {
 			continue
 		}
 
@@ -90,8 +73,7 @@ func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionR
 	// Resolve accepted prefixes using their advertised next hops. The kernel
 	// stores the final on-link gateway, which can hide a recursive cycle.
 	for destination, path := range f.desired {
-		if !path.nextHop.Is6() ||
-			f.protectedMainRoute(unix.RT_TABLE_MAIN, ipv6RouteFamily, destination, metric) {
+		if !path.nextHop.Is6() {
 			continue
 		}
 
@@ -103,7 +85,7 @@ func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionR
 				Via:      path.nextHop.WithZone("").String(),
 				Dev:      f.cfg.InternalIface,
 				TableID:  unix.RT_TABLE_MAIN,
-				Protocol: unix.RTPROT_BGP,
+				Protocol: f.cfg.Protocol,
 				Metric:   metric,
 				Scope:    unix.RT_SCOPE_UNIVERSE,
 				Type:     unix.RTN_UNICAST,
@@ -241,12 +223,6 @@ func (f *FIB) reconcileProviderRoute(
 	want netif.RouteSpec,
 	current []netif.CurrentRoute,
 ) error {
-	if f.protectedMainRoute(want.TableID, want.Family, want.Dest, want.Metric) {
-		f.log.WarnContext(ctx, "BGP route conflicts with a configured route", "route", want)
-
-		return errRouteConflict
-	}
-
 	for _, route := range current {
 		if route.Dest != want.Dest || route.Metric != want.Metric {
 			continue
@@ -386,7 +362,7 @@ func (f *FIB) sweepNextHopDependencies(ctx context.Context) error {
 }
 
 func (f *FIB) installedDependencies(ctx context.Context, table int) (map[string]bool, error) {
-	routes, err := f.writer.ListProtocolRoutes(ctx, f.log, ipv6RouteFamily, table, unix.RTPROT_BGP)
+	routes, err := f.writer.ListProtocolRoutes(ctx, f.log, ipv6RouteFamily, table, f.cfg.Protocol)
 	if err != nil {
 		f.log.WarnContext(ctx, "read installed BGP next hops", "table", table, "error", err)
 

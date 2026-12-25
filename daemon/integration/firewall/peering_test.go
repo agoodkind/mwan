@@ -15,6 +15,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -34,7 +35,7 @@ func bgpMultihopKernelGateway(t *testing.T, prefix netip.Prefix) string {
 	}
 	filter := &netlink.Route{
 		Table:     unix.RT_TABLE_MAIN,
-		Protocol:  unix.RTPROT_BGP,
+		Protocol:  netif.EBGPRouteProtocol,
 		LinkIndex: link.Attrs().Index,
 	}
 	routes, err := netlink.RouteListFiltered(

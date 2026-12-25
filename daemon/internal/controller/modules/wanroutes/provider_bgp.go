@@ -72,7 +72,7 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 			log,
 			familyV6,
 			unix.RT_TABLE_MAIN,
-			unix.RTPROT_BGP,
+			netif.EBGPRouteProtocol,
 		)
 		if err != nil {
 			log.WarnContext(ctx, "wan.routes: main-table BGP route read failed", "err", err)
@@ -93,7 +93,7 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 				Dev:      route.Dev,
 				TableID:  wan.TableID,
 				Metric:   route.Metric,
-				Protocol: unix.RTPROT_BGP,
+				Protocol: netif.EBGPRouteProtocol,
 			}
 			if err := netif.ReconcileTableRoute(ctx, log, copied); err != nil {
 				log.WarnContext(
@@ -114,7 +114,22 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 		}
 	}
 
-	installed, err := netif.ListProtocolRoutes(ctx, log, familyV6, wan.TableID, unix.RTPROT_BGP)
+	return pruneStaleBGPTableRoutes(ctx, log, wan, desired)
+}
+
+func pruneStaleBGPTableRoutes(
+	ctx context.Context,
+	log *slog.Logger,
+	wan WAN,
+	desired map[string]bool,
+) error {
+	installed, err := netif.ListProtocolRoutes(
+		ctx,
+		log,
+		familyV6,
+		wan.TableID,
+		netif.EBGPRouteProtocol,
+	)
 	if err != nil {
 		log.WarnContext(
 			ctx,
@@ -142,7 +157,7 @@ func reconcileBGPTable(ctx context.Context, log *slog.Logger, wan WAN, ready boo
 			Dev:      route.Dev,
 			TableID:  wan.TableID,
 			Metric:   route.Metric,
-			Protocol: unix.RTPROT_BGP,
+			Protocol: netif.EBGPRouteProtocol,
 		}
 		if err := netif.DeleteTableRoute(ctx, log, stale); err != nil {
 			log.WarnContext(
@@ -185,7 +200,7 @@ func setUnreachableRoutes(ctx context.Context, log *slog.Logger, tableID int, wa
 			Table:    tableID,
 			Type:     unix.RTN_UNREACHABLE,
 			Priority: bgpUnreachableMetric,
-			Protocol: unix.RTPROT_BGP,
+			Protocol: netif.EBGPRouteProtocol,
 		}
 		if wanted {
 			err = netlink.RouteReplace(route)

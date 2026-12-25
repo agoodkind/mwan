@@ -20,12 +20,12 @@ import (
 // Metric selects the kernel default metric. ResolveNextHop installs the gateway
 // of the kernel route to a BGP next hop that is not on a connected network.
 type FIBConfig struct {
-	Tables              []int
-	InternalIface       string
-	Metric              uint32
-	ResolveNextHop      bool
-	ProviderNextHops    bool
-	ProtectedMainRoutes []netif.OwnedRoute
+	Tables           []int
+	InternalIface    string
+	Metric           uint32
+	Protocol         int
+	ResolveNextHop   bool
+	ProviderNextHops bool
 }
 
 // PathEvent is the accepted best-path change received from a BGP peer.
@@ -151,9 +151,10 @@ type desiredRoute struct {
 // NewFIB constructs a kernel route installer during BGP speaker or external
 // session initialization for the routing tables listed in cfg.Tables.
 //
-// It clones cfg.Tables and cfg.ProtectedMainRoutes, uses [slog.Default] when
-// log is nil, and binds the live netif RouteWriter. The returned FIB starts
-// with stale-route sweeping disarmed until ArmSweep is called.
+// It clones cfg.Tables, defaults cfg.Protocol to [netif.IBGPRouteProtocol]
+// when zero, uses [slog.Default] when log is nil, and binds the live netif
+// RouteWriter. The returned FIB starts with stale-route sweeping disarmed
+// until ArmSweep is called.
 //
 // Example:
 //
@@ -183,7 +184,9 @@ func newFIB(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
 	}
 
 	cfg.Tables = append([]int(nil), cfg.Tables...)
-	cfg.ProtectedMainRoutes = slices.Clone(cfg.ProtectedMainRoutes)
+	if cfg.Protocol == 0 {
+		cfg.Protocol = netif.IBGPRouteProtocol
+	}
 
 	return &FIB{
 		cfg:     cfg,
@@ -271,12 +274,12 @@ func (f *FIB) Apply(ctx context.Context, event PathEvent) error {
 	return f.installPrefix(ctx, prefix, event.NextHop)
 }
 
-// SweepStale removes RTPROT_BGP kernel routes owned by FIB that are no
+// SweepStale removes kernel routes with FIB's configured protocol that are no
 // longer present in desired state during periodic stale-route reconciliation.
 //
 // When ArmSweep has not been called, SweepStale returns nil without reading
 // kernel tables. Otherwise it scans IPv4 and IPv6 routes in each owned table
-// and deletes unreferenced routes while preserving ProtectedMainRoutes.
+// and deletes unreferenced routes.
 //
 // Example:
 //
@@ -436,7 +439,7 @@ func (f *FIB) CoversConnected(ctx context.Context, prefix netip.Prefix) (bool, e
 }
 
 func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error {
-	routes, err := f.writer.ListProtocolRoutes(ctx, f.log, family, tableID, unix.RTPROT_BGP)
+	routes, err := f.writer.ListProtocolRoutes(ctx, f.log, family, tableID, f.cfg.Protocol)
 	if err != nil {
 		f.log.ErrorContext(ctx, "list BGP table routes", "err", err, "table_id", tableID)
 
@@ -458,8 +461,7 @@ func (f *FIB) sweepFamily(ctx context.Context, tableID int, family string) error
 			route.Dest = defaultPrefix(family)
 		}
 
-		if _, ok := f.desired[route.Dest]; ok ||
-			f.protectedMainRoute(tableID, family, route.Dest, route.Metric) {
+		if _, ok := f.desired[route.Dest]; ok {
 			continue
 		}
 
@@ -643,9 +645,6 @@ func (f *FIB) deletePrefix(ctx context.Context, peer string, prefix netip.Prefix
 	for _, tableID := range f.cfg.Tables {
 		route := f.route(prefix, tableID)
 		metric := f.kernelMetric(route.Family)
-		if f.protectedMainRoute(tableID, route.Family, route.Dest, metric) {
-			continue
-		}
 
 		current := netif.CurrentRoute{
 			Family:   route.Family,
@@ -681,7 +680,7 @@ func (f *FIB) deleteRoute(
 		Dev:      current.Dev,
 		TableID:  tableID,
 		Metric:   current.Metric,
-		Protocol: unix.RTPROT_BGP,
+		Protocol: f.cfg.Protocol,
 	}
 	if err := f.writer.DeleteTableRoute(ctx, f.log, route); err != nil {
 		f.log.ErrorContext(
@@ -709,6 +708,6 @@ func (f *FIB) route(prefix netip.Prefix, tableID int) netif.RouteSpec {
 		Dev:      f.cfg.InternalIface,
 		TableID:  tableID,
 		Metric:   int(f.cfg.Metric),
-		Protocol: unix.RTPROT_BGP,
+		Protocol: f.cfg.Protocol,
 	}
 }

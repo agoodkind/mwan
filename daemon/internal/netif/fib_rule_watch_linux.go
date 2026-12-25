@@ -23,6 +23,7 @@ const (
 	ruleMonitorInitialBackoff    = 100 * time.Millisecond
 	ruleMonitorBackoffMultiplier = 2
 	ruleMonitorMaxBackoff        = 5 * time.Second
+	ruleAttrUint8Bytes           = 1
 	ruleAttrUint32Bytes          = 4
 	ruleAttrUIDRangeBytes        = 8
 )
@@ -31,6 +32,7 @@ var (
 	errRuleMonitorPanic        = errors.New("policy-rule monitor panic")
 	errShortRuleHeader         = errors.New("policy-rule header too short")
 	errInvalidFwmarkLength     = errors.New("fwmark attribute has invalid length")
+	errInvalidProtocolLength   = errors.New("protocol attribute has invalid length")
 	errInvalidUIDRangeLength   = errors.New("uid range attribute has invalid length")
 	errInvalidNumericAttrLen   = errors.New("numeric policy-rule attribute has invalid length")
 	errInvalidRuleSource       = errors.New("invalid policy-rule source")
@@ -198,6 +200,7 @@ func UnmarshalRuleDeletion(log *slog.Logger, message syscall.NetlinkMessage) (Ru
 		Mark:     0,
 		IifName:  "",
 		UIDRange: "",
+		Protocol: 0,
 	}
 	attributes, err := nl.ParseRouteAttr(message.Data[unix.SizeofRtMsg:])
 	if err != nil {
@@ -207,58 +210,88 @@ func UnmarshalRuleDeletion(log *slog.Logger, message syscall.NetlinkMessage) (Ru
 	}
 
 	for _, attribute := range attributes {
-		switch attribute.Attr.Type {
-		case unix.FRA_PRIORITY:
-			event.Priority, err = ruleAttributeInt(attribute.Value)
-		case unix.FRA_TABLE:
-			event.TableID, err = ruleAttributeInt(attribute.Value)
-		case unix.FRA_FWMARK:
-			if len(attribute.Value) != ruleAttrUint32Bytes {
-				log.Warn(
-					"invalid fwmark length",
-					"bytes",
-					len(attribute.Value),
-					"err",
-					errInvalidFwmarkLength,
-				)
-				err = fmt.Errorf("%w: %d bytes", errInvalidFwmarkLength, len(attribute.Value))
-
-				break
-			}
-
-			event.Mark = binary.NativeEndian.Uint32(attribute.Value)
-		case unix.FRA_IIFNAME:
-			event.IifName = strings.TrimRight(string(attribute.Value), "\x00")
-		case unix.FRA_SRC:
-			event.From, err = ruleSource(family, message.Data[2], attribute.Value)
-		case unix.FRA_UID_RANGE:
-			if len(attribute.Value) != ruleAttrUIDRangeBytes {
-				log.Warn(
-					"invalid uid range length",
-					"bytes",
-					len(attribute.Value),
-					"err",
-					errInvalidUIDRangeLength,
-				)
-				err = fmt.Errorf("%w: %d bytes", errInvalidUIDRangeLength, len(attribute.Value))
-
-				break
-			}
-
-			start := binary.NativeEndian.Uint32(attribute.Value[:ruleAttrUint32Bytes])
-			end := binary.NativeEndian.Uint32(attribute.Value[ruleAttrUint32Bytes:])
-			event.UIDRange = strconv.FormatUint(uint64(start), 10) + "-" + strconv.FormatUint(
-				uint64(end),
-				10,
-			)
-		}
-
-		if err != nil {
+		if err := applyRuleDeletionAttr(
+			log,
+			family,
+			message.Data[2],
+			&event,
+			attribute,
+		); err != nil {
 			return empty, err
 		}
 	}
 
 	return event, nil
+}
+
+func applyRuleDeletionAttr(
+	log *slog.Logger,
+	family string,
+	srcBits byte,
+	event *RuleEvent,
+	attribute syscall.NetlinkRouteAttr,
+) error {
+	var err error
+
+	switch attribute.Attr.Type {
+	case unix.FRA_PRIORITY:
+		event.Priority, err = ruleAttributeInt(attribute.Value)
+	case unix.FRA_TABLE:
+		event.TableID, err = ruleAttributeInt(attribute.Value)
+	case unix.FRA_FWMARK:
+		if len(attribute.Value) != ruleAttrUint32Bytes {
+			log.Warn(
+				"invalid fwmark length",
+				"bytes",
+				len(attribute.Value),
+				"err",
+				errInvalidFwmarkLength,
+			)
+
+			return fmt.Errorf("%w: %d bytes", errInvalidFwmarkLength, len(attribute.Value))
+		}
+
+		event.Mark = binary.NativeEndian.Uint32(attribute.Value)
+	case unix.FRA_IIFNAME:
+		event.IifName = strings.TrimRight(string(attribute.Value), "\x00")
+	case unix.FRA_PROTOCOL:
+		if len(attribute.Value) != ruleAttrUint8Bytes {
+			log.Warn(
+				"invalid protocol length",
+				"bytes",
+				len(attribute.Value),
+				"err",
+				errInvalidProtocolLength,
+			)
+
+			return fmt.Errorf("%w: %d bytes", errInvalidProtocolLength, len(attribute.Value))
+		}
+
+		event.Protocol = attribute.Value[0]
+	case unix.FRA_SRC:
+		event.From, err = ruleSource(family, srcBits, attribute.Value)
+	case unix.FRA_UID_RANGE:
+		if len(attribute.Value) != ruleAttrUIDRangeBytes {
+			log.Warn(
+				"invalid uid range length",
+				"bytes",
+				len(attribute.Value),
+				"err",
+				errInvalidUIDRangeLength,
+			)
+
+			return fmt.Errorf("%w: %d bytes", errInvalidUIDRangeLength, len(attribute.Value))
+		}
+
+		start := binary.NativeEndian.Uint32(attribute.Value[:ruleAttrUint32Bytes])
+		end := binary.NativeEndian.Uint32(attribute.Value[ruleAttrUint32Bytes:])
+		event.UIDRange = strconv.FormatUint(uint64(start), 10) + "-" + strconv.FormatUint(
+			uint64(end),
+			10,
+		)
+	}
+
+	return err
 }
 
 func ruleAttributeInt(value []byte) (int, error) {

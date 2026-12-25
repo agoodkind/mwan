@@ -20,8 +20,14 @@ import (
 
 const familyIPv4 = "ipv4"
 
-// OwnedStaticRouteProtocol identifies routes installed by the address module.
-const OwnedStaticRouteProtocol = 186
+// OwnedStaticRouteProtocol identifies static routes installed by addresses.
+const OwnedStaticRouteProtocol = 150
+
+// IBGPRouteProtocol identifies routes installed by the internal BGP speaker.
+const IBGPRouteProtocol = 151
+
+// EBGPRouteProtocol identifies routes installed by external BGP sessions.
+const EBGPRouteProtocol = 152
 
 // OwnedRoute is one main-table route assigned to an owned connection.
 type OwnedRoute struct {

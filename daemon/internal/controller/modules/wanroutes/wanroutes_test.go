@@ -569,6 +569,7 @@ func fwmarkRule(family string, priority int, mark uint32, tableID int) netif.Des
 		UIDRange: "",
 		Table:    "",
 		TableID:  tableID,
+		Protocol: netif.OwnedRuleProtocol,
 	}
 }
 
@@ -582,6 +583,7 @@ func fromRule(priority int, from string, tableID int) netif.DesiredRule {
 		UIDRange: "",
 		Table:    "",
 		TableID:  tableID,
+		Protocol: netif.OwnedRuleProtocol,
 	}
 }
 
@@ -595,6 +597,7 @@ func fromRuleV4(priority int, from string, tableID int) netif.DesiredRule {
 		UIDRange: "",
 		Table:    "",
 		TableID:  tableID,
+		Protocol: netif.OwnedRuleProtocol,
 	}
 }
 
@@ -608,6 +611,7 @@ func catchAllRule(family string, iifName string, tableID int) netif.DesiredRule 
 		UIDRange: "",
 		Table:    "",
 		TableID:  tableID,
+		Protocol: netif.OwnedRuleProtocol,
 	}
 }
 

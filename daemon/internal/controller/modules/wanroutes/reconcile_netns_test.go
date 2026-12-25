@@ -338,6 +338,7 @@ func TestTunnelRuleRemovalByTheModuleRequestsNoRepair(t *testing.T) {
 		TableID:  tunnelRouteTunnelTbl,
 		Priority: tunnelRouteTunnelMarkPrio,
 		Mark:     tunnelRouteTunnelMark,
+		Protocol: netif.OwnedRuleProtocol,
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	requested := false
