@@ -45,7 +45,6 @@ const validDocument = `{
       {
         "name": "enwebpass0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "rendered",
         "goodkind-mwan-steering:link": {
           "match": { "driver": "igc" },
           "hardware-address": "02:00:5e:00:53:01"
@@ -105,7 +104,6 @@ const validDocument = `{
       {
         "name": "enatt0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }
         },
@@ -293,12 +291,12 @@ func TestLoadValidFile(t *testing.T) {
 	for _, claim := range loaded.Claims {
 		if claim.Kind == interfaceintent.ResourceStaticAddress &&
 			claim.Key == "enwebpass0/203.0.113.2/29" &&
-			claim.Writer == interfaceintent.WriterNetworkd {
+			claim.Writer == interfaceintent.WriterExternal {
 			staticBase = true
 		}
 
 		if claim.Kind == interfaceintent.ResourceMappedAddress && claim.Key == "203.0.113.3" &&
-			claim.Writer == interfaceintent.WriterMWANAddress {
+			claim.Writer == interfaceintent.WriterExternal {
 			mappedAdditional = true
 		}
 
@@ -332,37 +330,6 @@ func TestLoadDoesNotClaimRoutedMappingAsAnAddress(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsUnsupportedRenderedSettings(t *testing.T) {
-	t.Parallel()
-
-	for name, change := range map[string]struct{ old, replacement string }{
-		"disabled interface": {`"name": "enwebpass0",`, `"name": "enwebpass0", "enabled": false,`},
-		"disabled family":    {`"ietf-ip:ipv4": {`, `"ietf-ip:ipv4": { "enabled": false,`},
-		"delegation iaid":    {`"hint": "::/56",`, `"hint": "::/56", "iaid": 42,`},
-	} {
-		t.Run(
-			name,
-			func(t *testing.T) {
-				t.Parallel()
-				body := strings.Replace(validDocument, change.old, change.replacement, 1)
-				loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-				if err != nil {
-					t.Fatalf("Load rejected all providers: %v", err)
-				}
-
-				if len(loaded.Rejected) != 1 || loaded.Rejected[0].Provider != "webpass" ||
-					len(loaded.WAN) != 1 {
-					t.Fatalf(
-						"unsupported setting did not reject only webpass: rejected=%+v wan=%+v",
-						loaded.Rejected,
-						loaded.WAN,
-					)
-				}
-			},
-		)
-	}
-}
-
 func TestLoadRejectsCaseVariantDeviceMatch(t *testing.T) {
 	t.Parallel()
 	body := strings.Replace(
@@ -374,7 +341,7 @@ func TestLoadRejectsCaseVariantDeviceMatch(t *testing.T) {
 	body = strings.Replace(
 		body,
 		`{ "name": "enmwanbr0", "type": "iana-if-type:other" }`,
-		`{ "name": "enmwanbr0", "type": "iana-if-type:other", "goodkind-mwan-steering:link-files": "rendered", "goodkind-mwan-steering:link": { "match": { "hardware-address": "02:00:5e:00:53:01" } } }`,
+		`{ "name": "enmwanbr0", "type": "iana-if-type:other", "goodkind-mwan-steering:link": { "match": { "hardware-address": "02:00:5e:00:53:01" } } }`,
 		1,
 	)
 	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
@@ -1093,62 +1060,6 @@ func TestLoadCarriesADeclaredEmptyIPv6TargetList(t *testing.T) {
 	}
 }
 
-func withWebpassFreeForm(key string, value string) string {
-	return strings.Replace(
-		validDocument,
-		`"goodkind-mwan-steering:wan": {`,
-		`"goodkind-mwan-steering:networkd": {"file": [{"kind": "network", "section": [`+
-			`{"index": 0, "name": "DHCPv6", "entry": [`+
-			`{"index": 0, "key": "`+key+`", "value": "`+value+`"}]}]}]},`+"\n"+
-			`      "goodkind-mwan-steering:wan": {`,
-		1,
-	)
-}
-
-func TestLoadRejectsAKeySetByBothLayers(t *testing.T) {
-	t.Parallel()
-
-	// The delegation hint already sets PrefixDelegationHint for webpass.
-	// A second assignment could append a value or override the first assignment.
-	body := withWebpassFreeForm("PrefixDelegationHint", "::/60")
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err != nil {
-		t.Fatalf("Load failed the whole document over one provider's free-form section: %v", err)
-	}
-
-	const want = "interface enwebpass0: networkd section DHCPv6 key PrefixDelegationHint is set by the delegation hint leaf; remove one"
-	requireOneRejection(t, loaded, "enwebpass0", "webpass", want)
-}
-
-func TestLoadCarriesAFreeFormSectionNoTypedLeafNames(t *testing.T) {
-	t.Parallel()
-
-	body := withWebpassFreeForm("UseDNS", "no")
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err != nil {
-		t.Fatalf("Load rejected a free-form UseDNS entry without a conflicting setting: %v", err)
-	}
-
-	want := []interfaceintent.UnitFile{
-		{
-			Kind: "network",
-			Sections: []interfaceintent.UnitSection{
-				{
-					Index:   0,
-					Name:    "DHCPv6",
-					Entries: []interfaceintent.UnitEntry{{Index: 0, Key: "UseDNS", Value: "no"}},
-				},
-			},
-		},
-	}
-	if got := requireConnection(t, loaded.Connections, "enwebpass0").Networkd; !reflect.DeepEqual(
-		got,
-		want,
-	) {
-		t.Fatalf("free-form files = %+v, want %+v", got, want)
-	}
-}
-
 func TestLoadCarriesTheLinkIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -1163,7 +1074,7 @@ func TestLoadCarriesTheLinkIdentity(t *testing.T) {
 
 	webpass := requireConnection(t, loaded.Connections, "enwebpass0")
 	if webpass.ID != "webpass" || webpass.Type != "iana-if-type:other" ||
-		webpass.Owner != interfaceintent.OwnerNetworkd || webpass.Roles&interfaceintent.RoleProvider == 0 {
+		webpass.Owner != interfaceintent.OwnerExternal || webpass.Roles&interfaceintent.RoleProvider == 0 {
 		t.Fatalf("webpass identity, type, owner, or role = %+v", webpass)
 	}
 
@@ -1201,9 +1112,9 @@ func TestLoadCarriesTheLinkIdentity(t *testing.T) {
 	}
 
 	att := requireConnection(t, loaded.Connections, "enatt0")
-	if att.Owner != interfaceintent.OwnerNetworkd || att.Link != nil ||
+	if att.Owner != interfaceintent.OwnerExternal || att.Link != nil ||
 		att.Roles&interfaceintent.RoleProvider == 0 {
-		t.Fatalf("hand-authored provider = %+v", att)
+		t.Fatalf("external provider = %+v", att)
 	}
 
 	internal := requireConnection(t, loaded.Connections, "enmwanbr0")
@@ -1274,15 +1185,9 @@ func TestLoadRejectsATypedV4Source(t *testing.T) {
 	requireOneRejection(t, loaded, "enwebpass0", "webpass", "v4-source")
 }
 
-func TestLoadInfersExternalOwnerWithoutLinkFiles(t *testing.T) {
+func TestLoadInfersExternalOwner(t *testing.T) {
 	t.Parallel()
-	body := strings.Replace(
-		validDocument,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		``,
-		1,
-	)
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+	loaded, err := networkload.Load(writeDocument(t, validDocument), schemaDirForTest(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -1295,22 +1200,6 @@ func TestLoadInfersExternalOwnerWithoutLinkFiles(t *testing.T) {
 	if att.Owner != interfaceintent.OwnerExternal || att.Link != nil {
 		t.Fatalf("inferred external provider = %+v", att)
 	}
-}
-
-func TestLoadRejectsNetworkdOwnerWithoutLinkFiles(t *testing.T) {
-	t.Parallel()
-	body := strings.Replace(
-		validDocument,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:owner": "networkd",`,
-		1,
-	)
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err != nil {
-		t.Fatalf("Load rejected the whole document: %v", err)
-	}
-
-	requireOneRejection(t, loaded, "enatt0", "att", "networkd owner requires link-files")
 }
 
 func TestLoadMWANOwnedLink(t *testing.T) {
@@ -1367,21 +1256,13 @@ func TestLoadMWANOwnedLink(t *testing.T) {
         "goodkind-mwan-steering:link": { "match": { "hardware-address": "02:00:5e:00:53:77" } }`,
 			"requires a link",
 		},
-		"link files": {
-			`"goodkind-mwan-steering:link-files": "rendered",`,
-			"cannot use networkd files",
-		},
-		"networkd": {
-			`"goodkind-mwan-steering:networkd": {},`,
-			"cannot use networkd files",
-		},
 		"IPv6": {
 			`"ietf-ip:ipv6": { "goodkind-mwan-steering:dhcp": true },`,
 			"DHCPv6 client must request an address or prefix",
 		},
 		"lease store": {
 			`"goodkind-mwan-steering:lease-store": "/tmp/leases",`,
-			"cannot use networkd files",
+			"cannot use a lease store",
 		},
 		"steering": {
 			`"goodkind-mwan-steering:steering": { "tier": 0 },`,
@@ -1532,59 +1413,6 @@ func TestLoadMWANOwnedLink(t *testing.T) {
 	)
 }
 
-func TestLoadRejectsARenderedLinkWithNoIdentity(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		link string
-		want string
-	}{
-		"no link container": {
-			link: ``,
-			want: "rendered link requires a link container",
-		},
-		"neither match nor vlan": {
-			link: `"goodkind-mwan-steering:link": { "hardware-address": "02:00:5e:00:53:01" },`,
-			want: "link requires exactly one identity (driver, hardware-address, or vlan), got 0",
-		},
-		"both match leaves": {
-			link: `"goodkind-mwan-steering:link": { "match": { "driver": "igc", "hardware-address": "02:00:5e:00:53:01" } },`,
-			want: "link requires exactly one identity (driver, hardware-address, or vlan), got 2",
-		},
-	}
-	for name, tc := range cases {
-		t.Run(
-			name,
-			func(t *testing.T) {
-				t.Parallel()
-
-				body := strings.Replace(
-					validDocument,
-					`"goodkind-mwan-steering:link": {
-          "match": { "driver": "igc" },
-          "hardware-address": "02:00:5e:00:53:01"
-        },`,
-					tc.link,
-					1,
-				)
-				if body == validDocument {
-					t.Fatal("The test did not change the link container for webpass")
-				}
-
-				loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-				if err != nil {
-					t.Fatalf(
-						"Load failed the whole document over one provider's link identity: %v",
-						err,
-					)
-				}
-
-				requireOneRejection(t, loaded, "enwebpass0", "webpass", tc.want)
-			},
-		)
-	}
-}
-
 func withWebpassVLAN(parent string) string {
 	return strings.Replace(
 		validDocument,
@@ -1602,8 +1430,7 @@ func TestLoadCarriesAVLANOnAnInterfaceTheDocumentDescribes(t *testing.T) {
 		withWebpassVLAN("ensonic0"),
 		`{ "name": "enmwanbr0", "type": "iana-if-type:other" }`,
 		`{ "name": "ensonic0", "type": "iana-if-type:ethernetCsmacd",
-        "goodkind-mwan-steering:owner": "networkd",
-        "goodkind-mwan-steering:link-files": "rendered",
+        "goodkind-mwan-steering:owner": "external",
         "goodkind-mwan-steering:link": { "match": { "driver": "ixgbe" } } },
       { "name": "enmwanbr0", "type": "iana-if-type:other" }`,
 		1,
@@ -1626,32 +1453,15 @@ func TestLoadCarriesAVLANOnAnInterfaceTheDocumentDescribes(t *testing.T) {
 	parent := requireConnection(t, loaded.Connections, "ensonic0")
 	if parent.Roles&interfaceintent.RoleParent == 0 ||
 		parent.Roles&interfaceintent.RoleProvider != 0 ||
-		parent.Owner != interfaceintent.OwnerNetworkd ||
+		parent.Owner != interfaceintent.OwnerExternal ||
 		parent.Link == nil {
 		t.Fatalf("non-provider parent = %+v", parent)
-	}
-}
-
-func TestLoadRejectsAVLANParentWithoutARenderedLink(t *testing.T) {
-	t.Parallel()
-	body := strings.Replace(
-		withWebpassVLAN("ensonic0"),
-		`{ "name": "enmwanbr0", "type": "iana-if-type:other" }`,
-		`{ "name": "ensonic0", "type": "iana-if-type:other" },
-      { "name": "enmwanbr0", "type": "iana-if-type:other" }`,
-		1,
-	)
-	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err == nil ||
-		!strings.Contains(err.Error(), "vlan parent ensonic0 needs a rendered networkd link") {
-		t.Fatalf("invalid shared parent error = %v", err)
 	}
 }
 
 func TestLoadRejectsAVLANParentTheDocumentDoesNotDescribe(t *testing.T) {
 	t.Parallel()
 
-	// networkd uses the parent interface configuration to create the VLAN.
 	// Schema validation rejects a parent reference without a matching interface.
 	body := withWebpassVLAN("ensonic0")
 	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
@@ -1662,77 +1472,6 @@ func TestLoadRejectsAVLANParentTheDocumentDoesNotDescribe(t *testing.T) {
 	if !strings.Contains(err.Error(), "ensonic0") {
 		t.Fatalf("error does not name the parent: %v", err)
 	}
-}
-
-func TestLoadRejectsOnlyTheEntryWithAFamilyThatOmitsDHCP(t *testing.T) {
-	t.Parallel()
-
-	// A rendered provider interface must specify whether each family uses DHCP.
-	// Interfaces without a provider can omit the setting. On September 20, 2026,
-	// one IPv6 configuration specified accept-ra but omitted dhcp. Rejecting the
-	// whole document stopped steering for three valid providers.
-	cases := map[string]struct {
-		leaf string
-		want string
-	}{
-		"ipv4": {
-			leaf: `"goodkind-mwan-steering:dhcp": false,`,
-			want: "interface enwebpass0: ipv4/dhcp is required",
-		},
-		"ipv6": {
-			leaf: `"goodkind-mwan-steering:dhcp": true,`,
-			want: "interface enwebpass0: ipv6/dhcp is required",
-		},
-	}
-	for name, tc := range cases {
-		t.Run(
-			name,
-			func(t *testing.T) {
-				t.Parallel()
-
-				body := strings.Replace(validDocument, tc.leaf, ``, 1)
-				if body == validDocument {
-					t.Fatalf("webpass's %s dhcp leaf is still in the document", name)
-				}
-
-				loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-				if err != nil {
-					t.Fatalf(
-						"Load failed the whole document over one provider's %s container: %v",
-						name,
-						err,
-					)
-				}
-
-				requireOneRejection(t, loaded, "enwebpass0", "webpass", tc.want)
-			},
-		)
-	}
-}
-
-func TestLoadRejectsAHandAuthoredEntryThatDescribesItsLink(t *testing.T) {
-	t.Parallel()
-
-	// The daemon does not render link settings for hand-authored files.
-	body := strings.Replace(
-		validDocument,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "hand-authored",
-        "goodkind-mwan-steering:link": { "match": { "driver": "i40e" } },`,
-		1,
-	)
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err != nil {
-		t.Fatalf("Load failed the whole document over one provider's contradiction: %v", err)
-	}
-
-	requireOneRejection(
-		t,
-		loaded,
-		"enatt0",
-		"att",
-		"hand-authored files cannot include a renderable link",
-	)
 }
 
 func TestLoadRejectsInvalidTranslation(t *testing.T) {
@@ -2135,7 +1874,7 @@ func TestLoadConfiguredDefaultChecksLegacyGateways(t *testing.T) {
 			legacy:  1024,
 		},
 	} {
-		for _, owner := range []string{"networkd", "external"} {
+		for _, owner := range []string{"external"} {
 			t.Run(
 				testCase.name+"/"+owner,
 				func(t *testing.T) {
@@ -2151,15 +1890,10 @@ func TestLoadConfiguredDefaultChecksLegacyGateways(t *testing.T) {
 						`"ietf-ip:`+testCase.family+`": `+family,
 						1,
 					)
-					linkFiles := ""
-					if owner == "networkd" {
-						linkFiles = `"goodkind-mwan-steering:link-files":"rendered",`
-					}
 
 					legacy := fmt.Sprintf(
-						`{"name":"legacy521","type":"iana-if-type:ethernetCsmacd","goodkind-mwan-steering:connection-id":"legacy521","goodkind-mwan-steering:owner":%q,%s"goodkind-mwan-steering:link":{"match":{"hardware-address":"02:00:5e:00:53:79"}},"ietf-ip:%s":{"goodkind-mwan-steering:gateway":%q,"goodkind-mwan-steering:route-metric":%d}},`,
+						`{"name":"legacy521","type":"iana-if-type:ethernetCsmacd","goodkind-mwan-steering:connection-id":"legacy521","goodkind-mwan-steering:owner":%q,"goodkind-mwan-steering:link":{"match":{"hardware-address":"02:00:5e:00:53:79"}},"ietf-ip:%s":{"goodkind-mwan-steering:gateway":%q,"goodkind-mwan-steering:route-metric":%d}},`,
 						owner,
-						linkFiles,
 						testCase.family,
 						testCase.gateway,
 						testCase.legacy,

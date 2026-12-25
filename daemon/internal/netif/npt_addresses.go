@@ -63,7 +63,7 @@ type ObservedLink struct {
 // ObserveLegacyLink looks up connection.Name and verifies its configured
 // permanent MAC, driver, and current MAC without modifying kernel settings.
 //
-// Legacy networkd-owned connections call ObserveLegacyLink before applying
+// Externally owned connections call ObserveLegacyLink before applying
 // NPT edge or mapped addresses so an unexpected interface rename or driver
 // swap fails loudly.
 //

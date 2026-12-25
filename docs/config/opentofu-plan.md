@@ -24,7 +24,7 @@ Gateway startup validates its network document against the same models. Valid or
 
 `Canonicalize` changes formatting only. It removes insignificant whitespace and sorts object members by decoded name while keeping array order, string values, and numeric literals through `json.Number` rather than floating-point conversion.
 
-Typed maps ignore system-ordered interface and route list ordering. Typed values normalize configured defaults and address representations through shared decoding. User-defined and operational ordering remains intact for networkd sections and entries, translation static mappings, DNS servers, health targets, and firewall rules. Reserved tables behave as a set.
+Typed maps ignore system-ordered interface and route list ordering. Typed values normalize configured defaults and address representations through shared decoding. User-defined and operational ordering remains intact for translation static mappings, DNS servers, health targets, and firewall rules. Reserved tables behave as a set.
 
 Whitespace and object-member reordering do not change the canonical file or typed state. System-ordered array reordering can update the canonical file while typed maps remain equal. Explicit defaults and equivalent IPv6 spelling can also change the canonical file without changing typed values.
 
@@ -46,7 +46,7 @@ Configured route destinations are canonical same-family prefixes without host bi
 
 Interface gateway shorthand appears under the corresponding default prefix, `0.0.0.0/0` or `::/0`, using table 254 and the configured `route-metric` (defaulting to 0). Shorthand entries report `source = "gateway"` and route-list entries report `source = "route"`. Combining a route-list default with shorthand for the same family fails validation.
 
-An absent `owner` defaults to `networkd` when `link-files` is configured and `external` otherwise. Connection identity resolves from explicit `connection-id`, then provider name, then interface name.
+An absent `owner` defaults to `external`. Connection identity resolves from explicit `connection-id`, then provider name, then interface name.
 
 Provider defaults exist only for configured translation families. DHCP or an IP container alone does not create an entry. Each entry uses the configured provider table and `internal-iface`, deriving the IPv4 internal destination from `internal-net-v4` and the IPv6 internal destination from the internal peer IPv6 edge address with prefix length 128.
 
@@ -92,7 +92,7 @@ Reordering firewall rules changes each chain's `rule_order` without changing rul
 
 Route additions and removals appear under their route keys, and field changes update existing keys in place. A pending canonical-file dependency does not hide known typed changes.
 
-Outputs are non-sensitive and exclude free-form networkd entries from typed maps. `canonical_content` includes the whole document. The steering schema does not define a secret leaf, so any secrets placed in free-form entries appear in file-content plans.
+Outputs are non-sensitive. `canonical_content` includes the whole document. The steering schema does not define a secret leaf.
 
 ## Native release packages
 

@@ -136,8 +136,6 @@ func claimConnectionResources(
 	writer := interfaceintent.WriterExternal
 	switch connection.Owner {
 	case interfaceintent.OwnerExternal:
-	case interfaceintent.OwnerNetworkd:
-		writer = interfaceintent.WriterNetworkd
 	case interfaceintent.OwnerMWAN:
 		writer = interfaceintent.WriterMWANLink
 	}

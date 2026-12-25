@@ -4,8 +4,7 @@
 
 Extend the existing [interface and routing model](model.md).
 Keep one configuration representation from inventory through validation and
-the served model. Reuse shared types; separate link intent from the networkd
-renderer where required.
+the served model. Reuse shared types for link and address intent.
 
 Give each connection a stable identity. Permit repeated provider names and
 ASNs, the numbers that identify routing networks. Configure device matching,
@@ -43,8 +42,8 @@ Transfer
 on-link mapped address installation to the address manager at the same
 boundary. Assign NPT's external prefix `::1/128` addresses to one journaled
 address authority for configured and delegated prefixes under every connection
-owner. Configured NPT intent authorizes only this edge address on a networkd
-or external connection; acquisition, ordinary addresses, and routes retain
+owner. Configured NPT intent authorizes only this edge address on an
+external connection; acquisition, ordinary addresses, and routes retain
 their configured owners. NPT consumes verified edge installation results
 and retains translation ownership. Preserve an unchanged edge across an
 owner change only while its link remains present with verified identity.

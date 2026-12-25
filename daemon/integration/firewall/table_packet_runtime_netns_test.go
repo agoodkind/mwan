@@ -61,15 +61,9 @@ func runWANFirewallRuntimeChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture = bytes.ReplaceAll(
-		fixture,
-		[]byte(`"goodkind-mwan-steering:link-files": "rendered"`),
-		[]byte(`"goodkind-mwan-steering:link-files": "hand-authored"`),
-	)
 	legacyWAN := []byte(
 		`"name": "enatt0",
-        "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored"`,
+        "type": "iana-if-type:other"`,
 	)
 	typedWAN := []byte(
 		`"name": "enatt0",
@@ -80,7 +74,7 @@ func runWANFirewallRuntimeChild(t *testing.T) {
         }`,
 	)
 	if !bytes.Contains(fixture, legacyWAN) {
-		t.Fatal("test fixture has no hand-authored enatt0 entry")
+		t.Fatal("test fixture has no enatt0 entry")
 	}
 	fixture = bytes.Replace(fixture, legacyWAN, typedWAN, 1)
 	healthTarget := []byte(`"forced-dscp": 8`)

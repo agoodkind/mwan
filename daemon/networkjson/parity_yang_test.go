@@ -285,7 +285,6 @@ func TestDecodeMatchesLoadForValidDocuments(t *testing.T) {
 
 	for _, name := range []string{
 		"network-min.json",
-		"network-freeform.json",
 		"network-routes.json",
 		"network-tunnel.json",
 		"network-tunnel-provider.json",

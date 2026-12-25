@@ -40,7 +40,6 @@ func TestNetworkAcceptsSchemaValidDocuments(t *testing.T) {
 
 	for _, name := range []string{
 		"network-min.json",
-		"network-freeform.json",
 		"network-routes.json",
 	} {
 		t.Run(

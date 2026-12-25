@@ -561,7 +561,7 @@ func tofuRuleVariants() []tofuVariant {
 			configAction: tofuActionUpdate,
 			fileAction:   tofuActionUpdate,
 			changed: map[string]string{
-				"interfaces[enatt0]": `{"connection_id":"attfiber","enabled":null,"name":"enatt0","owner":"networkd",` +
+				"interfaces[enatt0]": `{"connection_id":"attfiber","enabled":null,"name":"enatt0","owner":"external",` +
 					`"provider_name":"attfiber","roles":["provider"],"type":"iana-if-type:other"}`,
 				"provider_defaults[att|ipv4|100]": "",
 				"provider_defaults[att|ipv6|100]": "",

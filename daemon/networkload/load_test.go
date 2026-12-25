@@ -531,8 +531,8 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 	base = replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "rendered",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
       "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
       "ietf-ip:ipv4": {"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:route-metric": 100},
       "ietf-ip:ipv6": {
@@ -625,8 +625,8 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 	withDHCP := replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "rendered",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
       "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
       "ietf-ip:ipv4": {"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:route-metric": 100},
       "ietf-ip:ipv6": {
@@ -782,8 +782,8 @@ func TestOVSAcceptsStructuredLeaseOperands(t *testing.T) {
 	withDHCP := replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "rendered",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
       "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
       "ietf-ip:ipv4": {"goodkind-mwan-steering:dhcp": true, "goodkind-mwan-steering:route-metric": 100},
       "ietf-ip:ipv6": {
@@ -873,8 +873,9 @@ func TestOVSDelegatedTranslationWithDHCPv6RequestPrefix(t *testing.T) {
 	document = replaceOnce(
 		t,
 		document,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:owner": "mwan",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
+      "goodkind-mwan-steering:owner": "mwan",
       "goodkind-mwan-steering:link": {"match": {"hardware-address": "02:00:5e:00:53:77"}},
       "ietf-ip:ipv6": {
         "goodkind-mwan-steering:dhcp": true,

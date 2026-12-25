@@ -48,14 +48,11 @@ and tables that the network document lists in `reserved-tables`.
 
 The `connection-id` leaf identifies a connection independently of its
 provider name or BGP autonomous system number. The `owner` leaf identifies
-the component that configures the interface. Its values are `mwan`,
-`networkd`, and `external`.
+the component that configures the interface. Its values are `mwan` and
+`external`.
 
 The link model includes device matching, VLAN parent and tag, and tunnel
-endpoints. The `link-files` leaf distinguishes files that MWAN renders from
-files an operator supplies. The `networkd` container supports ordered
-sections and entries for link, network, and netdev files. The YANG model
-validates their structure. Networkd interprets their settings.
+endpoints.
 
 The address family model defines DHCP settings, resolver settings, and
 routes. The IPv6 model also defines router discovery and delegated prefix

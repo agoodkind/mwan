@@ -39,8 +39,9 @@ func nextHopTestFixtures(t *testing.T) ([]byte, []byte) {
 	dualStack := replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:owner": "mwan",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
+      "goodkind-mwan-steering:owner": "mwan",
       "ietf-ip:ipv4": {"enabled": true, "goodkind-mwan-steering:gateway": "192.0.2.1"},
       "ietf-ip:ipv6": {"enabled": true, "goodkind-mwan-steering:gateway": "fe80::1"},`,
 	)
@@ -106,15 +107,15 @@ func TestOVSNextHopMACRejectedLocations(t *testing.T) {
 	v4Disabled := replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "hand-authored",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
       "ietf-ip:ipv4": {"enabled": false},`,
 	)
 	v6Disabled := replaceOnce(
 		t,
 		base,
-		`"goodkind-mwan-steering:link-files": "hand-authored",`,
-		`"goodkind-mwan-steering:link-files": "hand-authored",
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
       "ietf-ip:ipv6": {"enabled": false},`,
 	)
 	unknownV4Action := `{"id": 1, "set-eth-dst": "${ipv4-next-hop-mac:missing}"}`

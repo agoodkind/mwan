@@ -285,7 +285,7 @@ func providerInterface(name string, connectionID string) networkInterface {
 		Name:         name,
 		Type:         "iana-if-type:other",
 		Enabled:      nil,
-		Owner:        "networkd",
+		Owner:        "external",
 		ConnectionID: connectionID,
 		Roles:        []string{"provider"},
 		ProviderName: pointerTo(connectionID),

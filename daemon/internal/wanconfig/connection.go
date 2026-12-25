@@ -104,21 +104,14 @@ func validateMember(member Member, seen map[string]bool, instances map[uint32]st
 
 func validateConnection(connection interfaceintent.Connection) error {
 	if connection.Owner != interfaceintent.OwnerExternal &&
-		connection.Owner != interfaceintent.OwnerNetworkd &&
 		connection.Owner != interfaceintent.OwnerMWAN {
 		return invalid(
 			fmt.Sprintf("interface %s has invalid owner %q", connection.Name, connection.Owner),
 		)
 	}
 
-	if connection.Owner == interfaceintent.OwnerMWAN &&
-		(connection.Link == nil || len(connection.Networkd) != 0) {
-		return invalid(
-			fmt.Sprintf(
-				"interface %s must have a mwan-owned link without networkd files",
-				connection.Name,
-			),
-		)
+	if connection.Owner == interfaceintent.OwnerMWAN && connection.Link == nil {
+		return invalid(fmt.Sprintf("interface %s must have a mwan-owned link", connection.Name))
 	}
 
 	if err := validateLink(connection.Name, connection.Link); err != nil {
@@ -165,7 +158,7 @@ func validateConnection(connection interfaceintent.Connection) error {
 		}
 	}
 
-	return validateFreeForm(connection.Name, connection.Networkd)
+	return nil
 }
 
 func validateMWANConnection(connection interfaceintent.Connection) error {
@@ -344,39 +337,6 @@ func validateFamily(
 					server,
 				),
 			)
-		}
-	}
-
-	return nil
-}
-
-func validateFreeForm(name string, files []interfaceintent.UnitFile) error {
-	type unitKind string
-	const (
-		unitLink    unitKind = "link"
-		unitNetwork unitKind = "network"
-		unitNetdev  unitKind = "netdev"
-	)
-
-	for _, file := range files {
-		switch unitKind(file.Kind) {
-		case unitLink, unitNetwork, unitNetdev:
-		default:
-			return invalid(
-				fmt.Sprintf("interface %s has invalid networkd file kind %q", name, file.Kind),
-			)
-		}
-
-		for _, section := range file.Sections {
-			if section.Name == "" {
-				return invalid(fmt.Sprintf("interface %s has unnamed networkd section", name))
-			}
-
-			for _, entry := range section.Entries {
-				if entry.Key == "" {
-					return invalid(fmt.Sprintf("interface %s has unnamed networkd entry", name))
-				}
-			}
 		}
 	}
 

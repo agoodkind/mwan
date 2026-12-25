@@ -6,7 +6,6 @@
       {
         "name": "npt-1",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "goodkind-mwan-steering:connection-id": "wan-1",
         "goodkind-mwan-steering:wan": {
           "name": "provider-1"
@@ -25,7 +24,6 @@
       {
         "name": "npt-2",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "goodkind-mwan-steering:connection-id": "wan-2",
         "goodkind-mwan-steering:wan": {
           "name": "provider-2"

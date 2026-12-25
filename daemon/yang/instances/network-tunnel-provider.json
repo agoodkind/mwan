@@ -4,7 +4,6 @@
       {
         "name": "enisp0",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv4": {
           "goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }
         },

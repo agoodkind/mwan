@@ -458,7 +458,6 @@ func TestHealthProviderConfigRequiredInterfaces(t *testing.T) {
         "name": "wan0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:connection-id": "uplink-a",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "goodkind-mwan-steering:wan": {
           "name": "provider-a",
           "health": {

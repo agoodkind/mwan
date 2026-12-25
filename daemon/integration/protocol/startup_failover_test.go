@@ -76,16 +76,10 @@ func runStartupPolicyChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture = bytes.ReplaceAll(
-		fixture,
-		[]byte(`"goodkind-mwan-steering:link-files": "rendered"`),
-		[]byte(`"goodkind-mwan-steering:link-files": "hand-authored"`),
-	)
 	fixture = replaceStartupFixture(
 		t,
 		fixture,
-		`"goodkind-mwan-steering:link-files": "hand-authored",
-        "goodkind-mwan-steering:link": {
+		`"goodkind-mwan-steering:link": {
           "match": { "driver": "igc" }
         },`,
 		`"goodkind-mwan-steering:owner": "external",
@@ -106,8 +100,7 @@ func runStartupPolicyChild(t *testing.T) {
             "static-mapping"`,
 	)
 	legacyWAN := `"name": "enatt0",
-        "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored"`
+        "type": "iana-if-type:other"`
 	typedWAN := `"name": "enatt0",
         "type": "iana-if-type:other",
         "goodkind-mwan-steering:owner": "external",

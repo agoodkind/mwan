@@ -197,7 +197,7 @@ func validateOwnedIntent(connections []interfaceintent.Connection) (bool, error)
 
 		owned = true
 		if connection.ID == "" || connection.Link == nil ||
-			connection.LeaseStore != "" || len(connection.Networkd) != 0 {
+			connection.LeaseStore != "" {
 			slog.Warn("links: unsupported owned intent", "connection", connection.Name)
 
 			return false, fmt.Errorf("%w: %s", errUnsupportedOwnedIntent, connection.Name)

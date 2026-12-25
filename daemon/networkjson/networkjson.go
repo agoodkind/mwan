@@ -49,26 +49,18 @@ type interfaces struct {
 }
 
 type ifaceEntry struct {
-	Name         string             `json:"name"`
-	Type         string             `json:"type"`
-	Enabled      *bool              `json:"enabled"`
-	ConnectionID string             `json:"goodkind-mwan-steering:connection-id"`
-	Owner        string             `json:"goodkind-mwan-steering:owner"`
-	LinkFiles    string             `json:"goodkind-mwan-steering:link-files"`
-	LeaseStore   string             `json:"goodkind-mwan-steering:lease-store"`
-	Link         *linkIdentity      `json:"goodkind-mwan-steering:link"`
-	Networkd     *networkdContainer `json:"goodkind-mwan-steering:networkd"`
-	IPv4         *familyV4          `json:"ietf-ip:ipv4"`
-	IPv6         *familyV6          `json:"ietf-ip:ipv6"`
-	WAN          *wan               `json:"goodkind-mwan-steering:wan"`
-	Steering     *steering          `json:"goodkind-mwan-steering:steering"`
+	Name         string        `json:"name"`
+	Type         string        `json:"type"`
+	Enabled      *bool         `json:"enabled"`
+	ConnectionID string        `json:"goodkind-mwan-steering:connection-id"`
+	Owner        string        `json:"goodkind-mwan-steering:owner"`
+	LeaseStore   string        `json:"goodkind-mwan-steering:lease-store"`
+	Link         *linkIdentity `json:"goodkind-mwan-steering:link"`
+	IPv4         *familyV4     `json:"ietf-ip:ipv4"`
+	IPv6         *familyV6     `json:"ietf-ip:ipv6"`
+	WAN          *wan          `json:"goodkind-mwan-steering:wan"`
+	Steering     *steering     `json:"goodkind-mwan-steering:steering"`
 }
-
-// The two values the link-files leaf takes.
-const (
-	linkFilesRendered     = "rendered"
-	linkFilesHandAuthored = "hand-authored"
-)
 
 // linkIdentity is the link container: how the device is matched, the address
 // set on it, and the VLAN it is created as. The vlan container has presence,
@@ -96,35 +88,12 @@ type linkMatch struct {
 	HardwareAddress string `json:"hardware-address"`
 }
 
-// The integer widths of the link, family, and free-form wire types are the
+// The integer widths of the link and family wire types are the
 // model's own, so the decoder refuses a value outside them and the loader
 // never narrows one.
 type linkVLAN struct {
 	Parent string  `json:"parent"`
 	ID     *uint16 `json:"id"`
-}
-
-// networkdContainer mirrors the free-form layer: per unit file kind, an
-// ordered list of sections, each an ordered list of key and value lines.
-type networkdContainer struct {
-	Files []networkdFile `json:"file"`
-}
-
-type networkdFile struct {
-	Kind     string            `json:"kind"`
-	Sections []networkdSection `json:"section"`
-}
-
-type networkdSection struct {
-	Index   *uint16         `json:"index"`
-	Name    string          `json:"name"`
-	Entries []networkdEntry `json:"entry"`
-}
-
-type networkdEntry struct {
-	Index *uint16 `json:"index"`
-	Key   string  `json:"key"`
-	Value string  `json:"value"`
 }
 
 // familyWire is what the two published per-family containers share: the
@@ -933,7 +902,6 @@ func buildProvider(
 		// The caller fills the source pin from the link specification, which
 		// buildLink builds after this returns.
 		V4Source:         "",
-		LinkFiles:        entry.LinkFiles,
 		ForcedDSCP:       forcedDSCP,
 		SelectionEnabled: entry.Steering.Enabled,
 		Tier:             tier,

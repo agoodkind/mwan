@@ -55,6 +55,12 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-27 {
+    description
+      "Remove systemd-networkd owner, link-files leaf, and networkd free-form
+       container from interface configuration.";
+  }
+
   revision 2026-12-26 {
     description
       "Add BGP community, large-community, DSCP, and ingress interface
@@ -890,24 +896,9 @@ module goodkind-mwan-steering {
          its interface name.";
     }
 
-    leaf link-files {
-      type enumeration {
-        enum rendered;
-        enum hand-authored;
-      }
-      description
-        "This leaf selects how the daemon handles interface unit files.
-         A rendered WAN interface has a link container the daemon writes
-         files from. A hand-authored WAN interface has files in the
-         repository, and this model does not select its startup method.
-         Every WAN interface must set this leaf. The loader rejects an
-         interface without a value.";
-    }
-
     leaf owner {
       type enumeration {
         enum external;
-        enum networkd;
         enum mwan;
       }
       description
@@ -1048,64 +1039,6 @@ module goodkind-mwan-steering {
           description
             "This field sets the hop limit of the outer packets. The hop
              limit is 64 when this field is absent.";
-        }
-      }
-    }
-
-    container networkd {
-      description
-        "Unit-file content the typed leaves do not name, written as the
-         network manager reads it. The schema validates the structure and
-         the network manager validates the keys, because it is the thing
-         that knows them. A key named here and by a typed leaf is a
-         load-time failure.";
-      list file {
-        key "kind";
-        description "One entry per unit file kind.";
-        leaf kind {
-          type enumeration {
-            enum link;
-            enum network;
-            enum netdev;
-          }
-          description "Which unit file these sections are written to.";
-        }
-        list section {
-          key "index";
-          ordered-by user;
-          description
-            "A heading and its lines, in file order. The key is positional
-             because the network manager reads a repeated heading as one
-             section and a repeated key within a section as a list, so
-             neither the heading nor the key is unique.";
-          leaf index {
-            type uint16;
-            description "Position in the file.";
-          }
-          leaf name {
-            mandatory true;
-            type string;
-            description "The heading, without its brackets.";
-          }
-          list entry {
-            key "index";
-            ordered-by user;
-            description "One line, in section order.";
-            leaf index {
-              type uint16;
-              description "Position in the section.";
-            }
-            leaf key {
-              mandatory true;
-              type string;
-              description "The name left of the equals sign.";
-            }
-            leaf value {
-              mandatory true;
-              type string;
-              description "The text right of the equals sign.";
-            }
-          }
         }
       }
     }

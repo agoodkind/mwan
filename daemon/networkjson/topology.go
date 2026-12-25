@@ -23,12 +23,11 @@ const (
 )
 
 var (
-	errUndeclaredInterface       = errors.New("is not declared")
-	errRejectedInterface         = errors.New("was rejected")
-	errMissingRenderedVLANParent = errors.New("needs a rendered networkd link")
-	errDuplicateDeviceMatch      = errors.New("match the same device")
-	errRejectedParent            = errors.New("requires rejected parent")
-	errParentCycle               = errors.New("parent cycle")
+	errUndeclaredInterface  = errors.New("is not declared")
+	errRejectedInterface    = errors.New("was rejected")
+	errDuplicateDeviceMatch = errors.New("match the same device")
+	errRejectedParent       = errors.New("requires rejected parent")
+	errParentCycle          = errors.New("parent cycle")
 )
 
 func compileConnections(
@@ -196,40 +195,6 @@ func validateConnectionDependencies(
 	for _, connection := range connections {
 		if err := checkParentCycle(connection.Name, connections, indexes, state); err != nil {
 			return err
-		}
-	}
-
-	return validateNetworkdVLANParents(connections, indexes)
-}
-
-func validateNetworkdVLANParents(
-	connections []interfaceintent.Connection,
-	indexes map[string]int,
-) error {
-	for _, connection := range connections {
-		if connection.Link == nil || connection.Link.VLAN == nil ||
-			connection.Owner != interfaceintent.OwnerNetworkd {
-			continue
-		}
-
-		parent := connections[indexes[connection.Link.VLAN.Parent]]
-		if parent.Owner != interfaceintent.OwnerNetworkd || parent.Link == nil {
-			slog.Error(
-				"networkjson: VLAN parent lacks a rendered networkd link",
-				"interface",
-				connection.Name,
-				"parent",
-				parent.Name,
-				"err",
-				errMissingRenderedVLANParent,
-			)
-
-			return fmt.Errorf(
-				"interface %s: vlan parent %s %w",
-				connection.Name,
-				parent.Name,
-				errMissingRenderedVLANParent,
-			)
 		}
 	}
 

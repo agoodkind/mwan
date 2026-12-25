@@ -3,7 +3,6 @@
     "interface": [
       {
         "name": "enatt0", "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "ietf-ip:ipv4": {"goodkind-mwan-steering:translation": {"mode": "native"}},
         "ietf-ip:ipv6": {"goodkind-mwan-steering:translation": {"mode": "native"}},
         "goodkind-mwan-steering:wan": {

@@ -29,7 +29,6 @@ func wanconfigTestConnections() []interfaceintent.Connection {
 			IPv4:       nil,
 			IPv6:       nil,
 			LeaseStore: "",
-			Networkd:   nil,
 		}
 	}
 

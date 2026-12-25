@@ -8,7 +8,6 @@
       {
         "name": "tn-wire",
         "type": "iana-if-type:other",
-        "goodkind-mwan-steering:link-files": "hand-authored",
         "goodkind-mwan-steering:connection-id": "tunnel-provider",
         "goodkind-mwan-steering:wan": {"name": "tunnel-provider"},
         "ietf-ip:ipv6": {

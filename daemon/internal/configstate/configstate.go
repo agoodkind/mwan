@@ -29,7 +29,7 @@ type State struct {
 // Read includes configPath and networkPath (defaulting empty values to
 // /etc/mwan/config.toml and /etc/mwan/network.json) alongside the host files
 // under /etc/mwan/mwan.env, /etc/iproute2, /etc/sysctl.d, /etc/wpa_supplicant,
-// and systemd-networkd directories. Read sorts and deduplicates all discovered
+// and /etc/systemd/network. Read sorts and deduplicates all discovered
 // files, skips unreadable paths or directories, and hashes each path and its
 // raw bytes separated by a NUL byte into State.ConfigHash while recording
 // "<sha256>  <path>" lines in State.ConfigManifest.
@@ -86,7 +86,6 @@ func criticalPaths(configPath string, networkPath string) []string {
 
 	for _, pattern := range []string{
 		"/etc/systemd/network/*",
-		"/etc/networkd-dispatcher/routable.d/*",
 	} {
 		matches, err := filepath.Glob(pattern)
 		if err != nil {
