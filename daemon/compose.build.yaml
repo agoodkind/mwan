@@ -168,7 +168,7 @@ services:
         source: ./dist
         target: /out
         bind:
-          create_host_path: true
+          create_host_path: false
 
   stack-verify:
     <<: *stack

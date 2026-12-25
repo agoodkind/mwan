@@ -105,6 +105,7 @@ release-compile: wanconfig-stack-bundle ## Compile daemon release binary in Linu
 	$(BUILD) run --build --rm release go-mk release-compile
 
 wanconfig-stack-bundle: ## Build and verify WANCONFIG stack bundle.
+	mkdir -p dist
 	$(COMPOSE) -f compose.$(WANCONFIG_STACK_ARCH).yaml run --build --rm stack-build
 
 ################################################################################
