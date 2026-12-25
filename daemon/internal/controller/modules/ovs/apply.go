@@ -81,6 +81,7 @@ type module struct {
 	lastAppliedHealth       map[string]wanstate.MemberHealth
 	slowWait                bool
 	slowWaitTimeout         time.Duration
+	routeConflicts          []routeConflict
 	bridge                  string
 	lastAlertKey            string
 	monitor                 *switchMonitor
@@ -129,6 +130,7 @@ func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfi
 	if cfg.Flows != nil {
 		openFlow.Flows = make([]ovsconfig.Flow, len(cfg.Flows))
 		for index, flow := range cfg.Flows {
+			flow.ForEachRoute = cloneForEachRoute(flow.ForEachRoute)
 			flow.Match = flow.Match.Copy()
 			flow.Actions = ovsconfig.CloneActions(flow.Actions)
 			flow.Condition = cloneCondition(flow.Condition)
@@ -166,6 +168,16 @@ func cloneOVSConfig(cfg ovsconfig.Config) ovsconfig.Config {
 	cloned.Metrics = cfg.Metrics.Clone()
 
 	return cloned
+}
+
+func cloneForEachRoute(template *ovsconfig.ForEachRoute) *ovsconfig.ForEachRoute {
+	if template == nil {
+		return nil
+	}
+
+	copied := *template
+
+	return &copied
 }
 
 func cloneCondition(condition *ovsconfig.Condition) *ovsconfig.Condition {
@@ -327,6 +339,12 @@ func (m *module) bindOpenFlowLeases(
 	return &rules, nil
 }
 
+func (m *module) setRouteConflicts(conflicts []routeConflict) {
+	m.Lock()
+	m.routeConflicts = cloneRouteConflicts(conflicts)
+	m.Unlock()
+}
+
 func (m *module) prepareRequestSettings(
 	ctx context.Context,
 	req reconcileRequest,
@@ -339,16 +357,19 @@ func (m *module) prepareRequestSettings(
 		}
 	}
 
-	bound, err := m.bindOpenFlowLeases(ctx, settings.OpenFlow, req)
+	expanded, conflicts := expandForEachRouteFlows(ctx, settings.OpenFlow, req.snapshot)
+	bound, err := m.bindOpenFlowLeases(ctx, expanded, req)
 	if err != nil {
 		if req.skipPorts && req.fallbackOpenFlow != nil {
-			fallback, fallbackErr := m.bindOpenFlowLeases(
+			fallbackExpanded, fallbackConflicts := expandForEachRouteFlows(
 				ctx,
 				cloneOpenFlowConfig(req.fallbackOpenFlow),
-				req,
+				req.snapshot,
 			)
+			fallback, fallbackErr := m.bindOpenFlowLeases(ctx, fallbackExpanded, req)
 			if fallbackErr == nil {
 				settings.OpenFlow = fallback
+				m.setRouteConflicts(fallbackConflicts)
 
 				return settings, nil
 			}
@@ -360,18 +381,22 @@ func (m *module) prepareRequestSettings(
 	settings.OpenFlow = bound
 	if req.skipPorts && req.fallbackOpenFlow != nil {
 		if validateErr := validateExpressions(ctx, settings); validateErr != nil {
-			fallback, fallbackErr := m.bindOpenFlowLeases(
+			fallbackExpanded, fallbackConflicts := expandForEachRouteFlows(
 				ctx,
 				cloneOpenFlowConfig(req.fallbackOpenFlow),
-				req,
+				req.snapshot,
 			)
+			fallback, fallbackErr := m.bindOpenFlowLeases(ctx, fallbackExpanded, req)
 			if fallbackErr != nil {
 				return settings, fallbackErr
 			}
 
 			settings.OpenFlow = fallback
+			conflicts = fallbackConflicts
 		}
 	}
+
+	m.setRouteConflicts(conflicts)
 
 	return settings, nil
 }

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"time"
 
@@ -79,6 +80,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		lastAppliedHealth:       nil,
 		slowWait:                false,
 		slowWaitTimeout:         0,
+		routeConflicts:          nil,
 		bridge:                  "",
 		lastAlertKey:            "",
 		monitor:                 nil,
@@ -313,6 +315,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.hasApplied = false
 	m.slowWait = false
 	m.slowWaitTimeout = 0
+	m.routeConflicts = nil
 	m.lastResult = nil
 	m.neighborTracker = neighborTracker{
 		hasTunnels: false,
@@ -357,6 +360,12 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 			m.lastAlertKey,
 			"OVS configuration apply completed",
 		)
+		m.Env.Alerts.Resolve(
+			ctx,
+			ovsRouteConflictAlertKind,
+			m.lastAlertKey,
+			"OVS for-each-route OpenFlow conflicts resolved",
+		)
 	}
 
 	m.lastAlertKey = key
@@ -374,6 +383,30 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 		)
 	} else {
 		m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
+	}
+
+	if len(m.routeConflicts) > 0 {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    ovsRouteConflictAlertKind,
+				Key:     key,
+				Message: "Conflicting OVS for-each-route OpenFlow rules omitted",
+				Fields: []slog.Attr{
+					slog.Int("conflict_count", len(m.routeConflicts)),
+					slog.String("conflicts", formatRouteConflicts(m.routeConflicts)),
+				},
+			},
+		)
+	} else {
+		m.Env.Alerts.Resolve(
+			ctx,
+			ovsRouteConflictAlertKind,
+			key,
+			"OVS for-each-route OpenFlow conflicts resolved",
+		)
 	}
 
 	if m.lastError != nil {
@@ -434,6 +467,17 @@ func (m *module) buildReconcileRequest(
 		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
 
+	var routeNextHopMACs map[netip.Addr]string
+	if hasForEachRouteFlows(settings.OpenFlow) {
+		now := leaseEvaluatedAt
+		if now.IsZero() {
+			now = time.Now()
+		}
+
+		routeNextHopMACs = resolveRouteNextHopMACs(settings.OpenFlow, snapshot)
+		m.triggerMissingRouteNeighborProbes(ctx, settings, snapshot, routeNextHopMACs, now)
+	}
+
 	m.configureNeighborWatcher(ctx, settings, snapshot)
 	m.Lock()
 	neighborRefreshSeq := m.neighborRefreshSeq
@@ -444,6 +488,7 @@ func (m *module) buildReconcileRequest(
 		snapshot:           snapshot,
 		leaseEvaluatedAt:   leaseEvaluatedAt,
 		leases:             leases,
+		routeNextHopMACs:   routeNextHopMACs,
 		startupPending:     false,
 		startupDeadline:    time.Time{},
 		neighborRefreshSeq: neighborRefreshSeq,

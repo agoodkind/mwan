@@ -336,3 +336,319 @@ func TestTypedOpenFlowRejectsRemovedFreeTextAndInvalidValues(t *testing.T) {
 		)
 	}
 }
+
+func TestForEachRouteYANGAndJSONValidation(t *testing.T) {
+	t.Parallel()
+
+	const schema = "../yangpub/schema"
+	document := []byte(
+		`{
+		"ietf-interfaces:interfaces": {
+			"interface": [
+				{
+					"name": "wan0",
+					"type": "iana-if-type:other",
+					"goodkind-mwan-steering:connection-id": "uplink-a",
+					"goodkind-mwan-steering:owner": "mwan",
+					"goodkind-mwan-steering:wan": {"name": "provider-a"},
+					"ietf-ip:ipv4": {
+						"enabled": true,
+						"goodkind-mwan-steering:dhcp": true,
+						"goodkind-mwan-steering:route-metric": 100
+					}
+				},
+				{
+					"name": "lan0",
+					"type": "iana-if-type:other"
+				}
+			],
+			"goodkind-mwan-steering:dataplane": "ovs",
+			"goodkind-mwan-steering:ovs": {
+				"database-socket": "/run/openvswitch/db.sock",
+				"bridge": "br-route",
+				"datapath-type": "netdev",
+				"port": [
+					{"name": "wan0", "type": "system"},
+					{"name": "lan0", "type": "system"}
+				],
+				"openflow": {
+					"socket": "/run/openvswitch/br-route.mgmt",
+					"flow": [
+						{
+							"name": "v4-route-forward",
+							"table": 0,
+							"priority": 200,
+							"for-each-route": {
+								"family": "ipv4",
+								"community": "65000:101"
+							},
+							"match": {
+								"in-port": "wan0",
+								"protocol": "ip",
+								"ipv4-dst": "${route-prefix}"
+							},
+							"action": [
+								{"id": 1, "set-eth-dst": "${route-next-hop-mac}"},
+								{"id": 2, "output": "lan0"}
+							]
+						},
+						{
+							"name": "v4-inbound-dnat",
+							"table": 0,
+							"priority": 210,
+							"for-each-route": {
+								"family": "ipv4",
+								"community": "65000:201"
+							},
+							"match": {
+								"in-port": "wan0",
+								"protocol": "ip",
+								"ipv4-dst": "${dhcpv4:uplink-a}"
+							},
+							"action": [
+								{
+									"id": 1,
+									"ct": {
+										"commit": true,
+										"zone": 10,
+										"nat": {
+											"direction": "dst",
+											"address": "${route-addr}"
+										}
+									}
+								},
+								{"id": 2, "set-eth-dst": "${route-next-hop-mac}"},
+								{"id": 3, "output": "lan0"}
+							]
+						},
+						{
+							"name": "v6-route-forward",
+							"table": 0,
+							"priority": 200,
+							"for-each-route": {
+								"family": "ipv6",
+								"large-community": "4200000001:100:200"
+							},
+							"match": {
+								"in-port": "wan0",
+								"protocol": "ipv6",
+								"ipv6-dst": "${route-prefix}"
+							},
+							"action": [
+								{"id": 1, "set-eth-dst": "${route-next-hop-mac}"},
+								{"id": 2, "output": "lan0"}
+							]
+						}
+					]
+				}
+			}
+		}
+	}`,
+	)
+
+	loaded, err := networkload.LoadOVS(writeDocument(t, document), schema)
+	if err != nil {
+		t.Fatalf("LoadOVS failed for valid for-each-route config: %v", err)
+	}
+
+	if len(loaded.OpenFlow.Flows) != 3 {
+		t.Fatalf("flow count = %d, want 3", len(loaded.OpenFlow.Flows))
+	}
+
+	v4Flow := loaded.OpenFlow.Flows[0]
+	if v4Flow.ForEachRoute == nil ||
+		v4Flow.ForEachRoute.Family != ovsconfig.RouteFamilyIPv4 ||
+		v4Flow.ForEachRoute.Community != "65000:101" {
+		t.Fatalf("unexpected v4 for-each-route: %+v", v4Flow.ForEachRoute)
+	}
+
+	v6Flow := loaded.OpenFlow.Flows[2]
+	if v6Flow.ForEachRoute == nil ||
+		v6Flow.ForEachRoute.Family != ovsconfig.RouteFamilyIPv6 ||
+		v6Flow.ForEachRoute.LargeCommunity != "4200000001:100:200" {
+		t.Fatalf("unexpected v6 for-each-route: %+v", v6Flow.ForEachRoute)
+	}
+}
+
+func TestForEachRouteRejectsInvalidConfigs(t *testing.T) {
+	t.Parallel()
+
+	const schema = "../yangpub/schema"
+	base := []byte(
+		`{
+		"ietf-interfaces:interfaces": {
+			"interface": [
+				{
+					"name": "wan0",
+					"type": "iana-if-type:other",
+					"goodkind-mwan-steering:connection-id": "uplink-a",
+					"goodkind-mwan-steering:owner": "mwan",
+					"goodkind-mwan-steering:wan": {"name": "provider-a"},
+					"ietf-ip:ipv4": {
+						"enabled": true,
+						"goodkind-mwan-steering:dhcp": true,
+						"goodkind-mwan-steering:route-metric": 100
+					}
+				},
+				{
+					"name": "lan0",
+					"type": "iana-if-type:other"
+				}
+			],
+			"goodkind-mwan-steering:dataplane": "ovs",
+			"goodkind-mwan-steering:ovs": {
+				"database-socket": "/run/openvswitch/db.sock",
+				"bridge": "br-route",
+				"datapath-type": "netdev",
+				"port": [
+					{"name": "wan0", "type": "system"},
+					{"name": "lan0", "type": "system"}
+				],
+				"openflow": {
+					"socket": "/run/openvswitch/br-route.mgmt",
+					"group": [
+						{
+							"id": 1,
+							"type": "select",
+							"bucket": [
+								{
+									"id": 1,
+									"weight": 100,
+									"action": [{"id": 1, "output": "wan0"}]
+								}
+							]
+						}
+					],
+					"flow": [
+						{
+							"name": "template-flow",
+							"table": 0,
+							"priority": 200,
+							"for-each-route": {
+								"family": "ipv4",
+								"community": "65000:101"
+							},
+							"match": {
+								"in-port": "wan0",
+								"protocol": "ip",
+								"ipv4-dst": "${route-prefix}"
+							},
+							"action": [
+								{"id": 1, "set-eth-dst": "${route-next-hop-mac}"},
+								{"id": 2, "output": "lan0"}
+							]
+						}
+					]
+				}
+			}
+		}
+	}`,
+	)
+
+	cases := []struct {
+		name       string
+		document   []byte
+		decodeWant string
+	}{
+		{
+			name: "both community and large-community",
+			document: replaceOnce(
+				t,
+				base,
+				`"community": "65000:101"`,
+				`"community": "65000:101", "large-community": "4200000001:1:2"`,
+			),
+			decodeWant: "at most one of community or large-community",
+		},
+		{
+			name: "invalid community overflow",
+			document: replaceOnce(
+				t,
+				base,
+				`"community": "65000:101"`,
+				`"community": "70000:101"`,
+			),
+			decodeWant: "canonical ASN:value",
+		},
+		{
+			name: "invalid large-community leading zero",
+			document: replaceOnce(
+				t,
+				base,
+				`"community": "65000:101"`,
+				`"large-community": "01:2:3"`,
+			),
+			decodeWant: "canonical global:data1:data2",
+		},
+		{
+			name: "route-prefix on plain flow",
+			document: replaceOnce(
+				t,
+				base,
+				`"for-each-route": {
+								"family": "ipv4",
+								"community": "65000:101"
+							},`,
+				``,
+			),
+			decodeWant: "requires flow for-each-route",
+		},
+		{
+			name: "route-next-hop-mac on group bucket",
+			document: replaceOnce(
+				t,
+				base,
+				`"action": [{"id": 1, "output": "wan0"}]`,
+				`"action": [{"id": 1, "set-eth-dst": "${route-next-hop-mac}"}, {"id": 2, "output": "wan0"}]`,
+			),
+			decodeWant: "requires flow for-each-route",
+		},
+		{
+			name:       "ipv6 for-each-route with ipv4-dst route-prefix",
+			document:   replaceOnce(t, base, `"family": "ipv4"`, `"family": "ipv6"`),
+			decodeWant: "does not match for-each-route family",
+		},
+		{
+			name: "ipv4 for-each-route with ipv6-dst route-addr",
+			document: replaceOnce(
+				t,
+				base,
+				`"protocol": "ip",
+								"ipv4-dst": "${route-prefix}"`,
+				`"protocol": "ipv6",
+								"ipv6-dst": "${route-addr}"`,
+			),
+			decodeWant: "does not match for-each-route family",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				if _, err := networkload.LoadOVS(
+					writeDocument(t, tc.document),
+					schema,
+				); err == nil {
+					t.Fatalf("LoadOVS(%s) succeeded, want error", tc.name)
+				}
+
+				_, decodeErr := networkjson.Decode(tc.document)
+				if decodeErr == nil {
+					t.Fatalf("networkjson.Decode(%s) succeeded, want error", tc.name)
+				}
+
+				if !strings.Contains(decodeErr.Error(), tc.decodeWant) {
+					t.Fatalf(
+						"networkjson.Decode(%s) error = %v, want substring %q",
+						tc.name,
+						decodeErr,
+						tc.decodeWant,
+					)
+				}
+			},
+		)
+	}
+}

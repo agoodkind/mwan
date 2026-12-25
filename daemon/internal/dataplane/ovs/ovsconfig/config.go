@@ -21,6 +21,18 @@ const (
 	MaxNATPortLimit             = 65535
 	MaxPercentThreshold         = 100
 	MaxInterfaceNameLength      = 15
+
+	// RouteFamilyIPv4 selects learned IPv4 internal BGP routes for for-each-route.
+	RouteFamilyIPv4 = "ipv4"
+	// RouteFamilyIPv6 selects learned IPv6 internal BGP routes for for-each-route.
+	RouteFamilyIPv6 = "ipv6"
+
+	// PlaceholderRoutePrefix expands to the learned route CIDR prefix.
+	PlaceholderRoutePrefix = "${route-prefix}"
+	// PlaceholderRouteAddr expands to the learned host route IP address.
+	PlaceholderRouteAddr = "${route-addr}"
+	// PlaceholderRouteNextHopMAC expands to the route next-hop MAC.
+	PlaceholderRouteNextHopMAC = "${route-next-hop-mac}"
 )
 
 // Config specifies a local database, bridge, ports, rules, and optional
@@ -118,15 +130,24 @@ type OpenFlowConfig struct {
 	Groups              []Group                            `json:"group"`
 }
 
+// ForEachRoute expands one OpenFlow template rule across matching learned
+// internal BGP routes.
+type ForEachRoute struct {
+	Family         string `json:"family"`
+	Community      string `json:"community,omitempty"`
+	LargeCommunity string `json:"large-community,omitempty"`
+}
+
 // Flow matches packets in one OpenFlow table and defines their actions.
 type Flow struct {
-	Connection string     `json:"connection,omitempty"`
-	Match      *Match     `json:"match,omitempty"`
-	Actions    []Action   `json:"action,omitempty"`
-	Condition  *Condition `json:"condition,omitempty"`
-	Name       string     `json:"name"`
-	Table      uint8      `json:"table"`
-	Priority   uint16     `json:"priority"`
+	Connection   string        `json:"connection,omitempty"`
+	ForEachRoute *ForEachRoute `json:"for-each-route,omitempty"`
+	Match        *Match        `json:"match,omitempty"`
+	Actions      []Action      `json:"action,omitempty"`
+	Condition    *Condition    `json:"condition,omitempty"`
+	Name         string        `json:"name"`
+	Table        uint8         `json:"table"`
+	Priority     uint16        `json:"priority"`
 }
 
 // Group uses a logical ID that flows reference across OpenFlow tables.

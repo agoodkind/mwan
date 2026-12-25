@@ -263,3 +263,104 @@ func TestValidateConfigRejectsInvalidRulesAndDuplicates(t *testing.T) {
 		)
 	}
 }
+
+func TestValidateConfigForEachRouteTemplates(t *testing.T) {
+	t.Parallel()
+
+	cfg := validationConfig([]ovsconfig.Flow{
+		{
+			Name:     "v4-community-a",
+			Table:    0,
+			Priority: 200,
+			ForEachRoute: &ovsconfig.ForEachRoute{
+				Family:    ovsconfig.RouteFamilyIPv4,
+				Community: "65000:101",
+			},
+			Match: &ovsconfig.Match{
+				InPort:   "wan0",
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  ovsconfig.PlaceholderRoutePrefix,
+			},
+			Actions: []ovsconfig.Action{
+				{ID: 1, SetEthDst: ovsconfig.PlaceholderRouteNextHopMAC},
+				{ID: 2, Output: "lan0"},
+			},
+		},
+		{
+			Name:     "v4-community-b",
+			Table:    0,
+			Priority: 200,
+			ForEachRoute: &ovsconfig.ForEachRoute{
+				Family:    ovsconfig.RouteFamilyIPv4,
+				Community: "65000:102",
+			},
+			Match: &ovsconfig.Match{
+				InPort:   "wan0",
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  ovsconfig.PlaceholderRoutePrefix,
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					CT: &ovsconfig.CTAction{
+						Commit: true,
+						Zone:   new(uint16(10)),
+						NAT: &ovsconfig.CTNAT{
+							Direction: "dst",
+							Address:   ovsconfig.PlaceholderRouteAddr,
+						},
+					},
+				},
+				{ID: 2, SetEthDst: ovsconfig.PlaceholderRouteNextHopMAC},
+				{ID: 3, Output: "lan0"},
+			},
+		},
+		{
+			Name:     "v6-large-community",
+			Table:    0,
+			Priority: 200,
+			ForEachRoute: &ovsconfig.ForEachRoute{
+				Family:         ovsconfig.RouteFamilyIPv6,
+				LargeCommunity: "4200000001:100:200",
+			},
+			Match: &ovsconfig.Match{
+				InPort:   "wan0",
+				Protocol: ovsconfig.ProtocolIPv6,
+				IPv6Dst:  ovsconfig.PlaceholderRoutePrefix,
+			},
+			Actions: []ovsconfig.Action{
+				{ID: 1, SetEthDst: ovsconfig.PlaceholderRouteNextHopMAC},
+				{ID: 2, Output: "lan0"},
+			},
+		},
+	})
+
+	if err := ovs.ValidateConfig(t.Context(), cfg); err != nil {
+		t.Fatalf("ValidateConfig rejected valid for-each-route config: %v", err)
+	}
+
+	if cfg.OpenFlow.Flows[0].Match.IPv4Dst != ovsconfig.PlaceholderRoutePrefix {
+		t.Fatalf(
+			"ValidateConfig mutated route-prefix placeholder: %q",
+			cfg.OpenFlow.Flows[0].Match.IPv4Dst,
+		)
+	}
+
+	invalid := validationConfig([]ovsconfig.Flow{
+		{
+			Name:     "plain-with-route-placeholder",
+			Table:    0,
+			Priority: 200,
+			Match: &ovsconfig.Match{
+				InPort:   "wan0",
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  ovsconfig.PlaceholderRoutePrefix,
+			},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "lan0"}},
+		},
+	})
+
+	if err := ovs.ValidateConfig(t.Context(), invalid); err == nil {
+		t.Fatal("ValidateConfig accepted route placeholder without for-each-route")
+	}
+}

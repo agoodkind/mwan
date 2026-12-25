@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bgpsession"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
@@ -36,32 +37,115 @@ const (
 )
 
 var (
-	errInvalidActionShape = errors.New("OpenFlow action must specify exactly one operation")
-	errInvalidSetField    = errors.New("set-field action must specify exactly one target field")
-	errInvalidPushVLAN    = errors.New(
+	errInvalidActionShape = errors.New(
+		"OpenFlow action must specify exactly one operation",
+	)
+	errInvalidSetField = errors.New(
+		"set-field action must specify exactly one target field",
+	)
+	errInvalidPushVLAN = errors.New(
 		"push-vlan requires vlan-id 1..4094 and ethertype 0x8100 or 0x88a8",
 	)
-	errInvalidResubmit     = errors.New("resubmit requires in-port or table")
-	errInvalidCTAction     = errors.New("invalid ct action")
-	errInvalidCTState      = errors.New("ct-state requires at least one state flag")
-	errInvalidRegister     = errors.New("register index must be 0..15")
-	errInvalidBit          = errors.New("check-pkt-larger register bit must be 0..31")
-	errInvalidVLANID       = errors.New("match vlan-id must be 1..4094")
-	errInvalidClone        = errors.New("clone action requires at least one nested action")
-	errInvalidLearn        = errors.New("learn action requires a valid table and typed entries")
-	errInvalidGroupID      = errors.New("group action requires a logical group ID in 1..65535")
+	errInvalidResubmit = errors.New("resubmit requires in-port or table")
+	errInvalidCTAction = errors.New("invalid ct action")
+	errInvalidCTState  = errors.New("ct-state requires at least one state flag")
+	errInvalidRegister = errors.New("register index must be 0..15")
+	errInvalidBit      = errors.New("check-pkt-larger register bit must be 0..31")
+	errInvalidVLANID   = errors.New("match vlan-id must be 1..4094")
+	errInvalidClone    = errors.New(
+		"clone action requires at least one nested action",
+	)
+	errInvalidLearn = errors.New(
+		"learn action requires a valid table and typed entries",
+	)
+	errInvalidGroupID = errors.New(
+		"group action requires a logical group ID in 1..65535",
+	)
 	errInvalidTableID      = errors.New("table number must be in 0..254")
 	errUnknownRulePort     = errors.New("OpenFlow rule references unknown OVS port")
-	errMissingPrerequisite = errors.New("OpenFlow field is missing its required protocol match")
-	errDuplicateOVSFlow    = errors.New(
+	errMissingPrerequisite = errors.New(
+		"OpenFlow field is missing its required protocol match",
+	)
+	errDuplicateOVSFlow = errors.New(
 		"OpenFlow rules have identical tables, priorities, and matches",
 	)
+	errInvalidForEachRouteFamily   = errors.New("for-each-route family must be ipv4 or ipv6")
+	errForEachRouteBothCommunities = errors.New(
+		"for-each-route accepts at most one of community or large-community",
+	)
+	errInvalidForEachRouteCommunity = errors.New(
+		"for-each-route community must use canonical ASN:value format",
+	)
+	errInvalidForEachRouteLargeCommunity = errors.New(
+		"for-each-route large-community must use canonical global:data1:data2 format",
+	)
+	errRoutePlaceholderRequiresForEach = errors.New(
+		"route placeholder requires flow for-each-route",
+	)
+	errRoutePlaceholderFamilyMismatch = errors.New(
+		"route placeholder does not match for-each-route family",
+	)
 )
+
+func validateForEachRoute(template *ovsconfig.ForEachRoute) error {
+	if template == nil {
+		return nil
+	}
+
+	if template.Family != ovsconfig.RouteFamilyIPv4 &&
+		template.Family != ovsconfig.RouteFamilyIPv6 {
+		err := fmt.Errorf("%w: %q", errInvalidForEachRouteFamily, template.Family)
+		slog.Error("Invalid OpenFlow for-each-route family", "family", template.Family, "err", err)
+
+		return err
+	}
+
+	if template.Community != "" && template.LargeCommunity != "" {
+		return errForEachRouteBothCommunities
+	}
+
+	if template.Community != "" {
+		if _, ok := bgpsession.ParseCommunity(template.Community); !ok {
+			err := fmt.Errorf("%w: %q", errInvalidForEachRouteCommunity, template.Community)
+			slog.Error(
+				"Invalid OpenFlow for-each-route community",
+				"community",
+				template.Community,
+				"err",
+				err,
+			)
+
+			return err
+		}
+	}
+
+	if template.LargeCommunity != "" {
+		if _, ok := bgpsession.ParseLargeCommunity(template.LargeCommunity); !ok {
+			err := fmt.Errorf(
+				"%w: %q",
+				errInvalidForEachRouteLargeCommunity,
+				template.LargeCommunity,
+			)
+			slog.Error(
+				"Invalid OpenFlow for-each-route large-community",
+				"large_community",
+				template.LargeCommunity,
+				"err",
+				err,
+			)
+
+			return err
+		}
+	}
+
+	return nil
+}
 
 func validateOVSMatch(
 	loaded *Config,
 	connections map[string]interfaceintent.Connection,
 	match *ovsconfig.Match,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if match == nil {
 		return nil
@@ -82,15 +166,21 @@ func validateOVSMatch(
 		}
 	}
 
+	routeAddressTokens := []string{
+		ovsconfig.PlaceholderRoutePrefix,
+		ovsconfig.PlaceholderRouteAddr,
+	}
+
 	checks := []struct {
-		field string
-		value string
-		kinds []string
+		field  string
+		value  string
+		kinds  []string
+		family string
 	}{
-		{"ipv4-src", match.IPv4Src, []string{ovsLeaseKindDHCPv4}},
-		{"ipv4-dst", match.IPv4Dst, []string{ovsLeaseKindDHCPv4}},
-		{"ipv6-src", match.IPv6Src, []string{ovsLeaseKindDHCPv6PD}},
-		{"ipv6-dst", match.IPv6Dst, []string{ovsLeaseKindDHCPv6PD}},
+		{"ipv4-src", match.IPv4Src, []string{ovsLeaseKindDHCPv4}, ovsconfig.RouteFamilyIPv4},
+		{"ipv4-dst", match.IPv4Dst, []string{ovsLeaseKindDHCPv4}, ovsconfig.RouteFamilyIPv4},
+		{"ipv6-src", match.IPv6Src, []string{ovsLeaseKindDHCPv6PD}, ovsconfig.RouteFamilyIPv6},
+		{"ipv6-dst", match.IPv6Dst, []string{ovsLeaseKindDHCPv6PD}, ovsconfig.RouteFamilyIPv6},
 	}
 	for _, check := range checks {
 		if err := validateTypedPlaceholder(
@@ -98,6 +188,9 @@ func validateOVSMatch(
 			connections,
 			check.value,
 			check.kinds,
+			forEachRoute,
+			routeAddressTokens,
+			check.family,
 		); err != nil {
 			slog.Error("OpenFlow match placeholder rejected", "field", check.field, "err", err)
 
@@ -118,9 +211,16 @@ func validateOVSActions(
 	connections map[string]interfaceintent.Connection,
 	actions []ovsconfig.Action,
 	inClone bool,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	for _, action := range actions {
-		if err := validateOVSAction(loaded, connections, action, inClone); err != nil {
+		if err := validateOVSAction(
+			loaded,
+			connections,
+			action,
+			inClone,
+			forEachRoute,
+		); err != nil {
 			slog.Error("OpenFlow action rejected", "action", action.ID, "err", err)
 
 			return fmt.Errorf("action %d: %w", action.ID, err)
@@ -135,6 +235,7 @@ func validateOVSAction(
 	connections map[string]interfaceintent.Connection,
 	action ovsconfig.Action,
 	inClone bool,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if action.OperationCount() != 1 {
 		return errInvalidActionShape
@@ -150,6 +251,9 @@ func validateOVSAction(
 			connections,
 			action.SetEthSrc,
 			[]string{ovsLeaseKindIPv4NextHopMAC, ovsLeaseKindIPv6NextHopMAC},
+			forEachRoute,
+			[]string{ovsconfig.PlaceholderRouteNextHopMAC},
+			"",
 		)
 	}
 
@@ -159,14 +263,17 @@ func validateOVSAction(
 			connections,
 			action.SetEthDst,
 			[]string{ovsLeaseKindIPv4NextHopMAC, ovsLeaseKindIPv6NextHopMAC},
+			forEachRoute,
+			[]string{ovsconfig.PlaceholderRouteNextHopMAC},
+			"",
 		)
 	}
 
 	if action.SetField != nil {
-		return validateSetField(loaded, connections, action.SetField)
+		return validateSetField(loaded, connections, action.SetField, forEachRoute)
 	}
 
-	return validateOVSControlAction(loaded, connections, action, inClone)
+	return validateOVSControlAction(loaded, connections, action, inClone, forEachRoute)
 }
 
 func validateOVSControlAction(
@@ -174,6 +281,7 @@ func validateOVSControlAction(
 	connections map[string]interfaceintent.Connection,
 	action ovsconfig.Action,
 	inClone bool,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if action.Resubmit != nil {
 		if action.Resubmit.InPort == "" && action.Resubmit.Table == nil {
@@ -196,7 +304,7 @@ func validateOVSControlAction(
 	}
 
 	if action.CT != nil {
-		return validateCTAction(loaded, connections, action.CT)
+		return validateCTAction(loaded, connections, action.CT, forEachRoute)
 	}
 
 	if action.CheckPktLarger != nil {
@@ -208,7 +316,7 @@ func validateOVSControlAction(
 			return errInvalidClone
 		}
 
-		return validateOVSActions(loaded, connections, action.Clone.Actions, true)
+		return validateOVSActions(loaded, connections, action.Clone.Actions, true, forEachRoute)
 	}
 
 	if action.Learn != nil {
@@ -236,6 +344,7 @@ func validateSetField(
 	loaded *Config,
 	connections map[string]interfaceintent.Connection,
 	field *ovsconfig.SetField,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if field.TargetCount() != 1 {
 		return errInvalidSetField
@@ -245,14 +354,20 @@ func validateSetField(
 		return errInvalidRegister
 	}
 
+	routeAddressTokens := []string{
+		ovsconfig.PlaceholderRoutePrefix,
+		ovsconfig.PlaceholderRouteAddr,
+	}
+
 	checks := []struct {
-		value string
-		kinds []string
+		value  string
+		kinds  []string
+		family string
 	}{
-		{field.IPv4Src, []string{ovsLeaseKindDHCPv4}},
-		{field.IPv4Dst, []string{ovsLeaseKindDHCPv4}},
-		{field.IPv6Src, []string{ovsLeaseKindDHCPv6PD}},
-		{field.IPv6Dst, []string{ovsLeaseKindDHCPv6PD}},
+		{field.IPv4Src, []string{ovsLeaseKindDHCPv4}, ovsconfig.RouteFamilyIPv4},
+		{field.IPv4Dst, []string{ovsLeaseKindDHCPv4}, ovsconfig.RouteFamilyIPv4},
+		{field.IPv6Src, []string{ovsLeaseKindDHCPv6PD}, ovsconfig.RouteFamilyIPv6},
+		{field.IPv6Dst, []string{ovsLeaseKindDHCPv6PD}, ovsconfig.RouteFamilyIPv6},
 	}
 	for _, check := range checks {
 		if err := validateTypedPlaceholder(
@@ -260,6 +375,9 @@ func validateSetField(
 			connections,
 			check.value,
 			check.kinds,
+			forEachRoute,
+			routeAddressTokens,
+			check.family,
 		); err != nil {
 			return err
 		}
@@ -272,6 +390,7 @@ func validateCTAction(
 	loaded *Config,
 	connections map[string]interfaceintent.Connection,
 	conntrack *ovsconfig.CTAction,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if !conntrack.Commit && conntrack.Zone == nil && conntrack.Table == nil &&
 		conntrack.NAT == nil && len(conntrack.Exec) == 0 {
@@ -287,7 +406,7 @@ func validateCTAction(
 	}
 
 	if conntrack.NAT != nil {
-		if err := validateCTNAT(loaded, connections, conntrack.NAT); err != nil {
+		if err := validateCTNAT(loaded, connections, conntrack.NAT, forEachRoute); err != nil {
 			return err
 		}
 	}
@@ -297,7 +416,12 @@ func validateCTAction(
 			return errInvalidCTAction
 		}
 
-		if err := validateSetField(loaded, connections, execAction.SetField); err != nil {
+		if err := validateSetField(
+			loaded,
+			connections,
+			execAction.SetField,
+			forEachRoute,
+		); err != nil {
 			return err
 		}
 	}
@@ -309,6 +433,7 @@ func validateCTNAT(
 	loaded *Config,
 	connections map[string]interfaceintent.Connection,
 	nat *ovsconfig.CTNAT,
+	forEachRoute *ovsconfig.ForEachRoute,
 ) error {
 	if (nat.Direction == "") != (nat.Address == "") {
 		return errInvalidCTAction
@@ -335,6 +460,9 @@ func validateCTNAT(
 		connections,
 		nat.Address,
 		[]string{ovsLeaseKindDHCPv4},
+		forEachRoute,
+		[]string{ovsconfig.PlaceholderRouteAddr},
+		"",
 	); err != nil {
 		return err
 	}
@@ -344,6 +472,9 @@ func validateCTNAT(
 		connections,
 		nat.AddressEnd,
 		[]string{ovsLeaseKindDHCPv4},
+		forEachRoute,
+		[]string{ovsconfig.PlaceholderRouteAddr},
+		"",
 	)
 }
 
@@ -383,13 +514,63 @@ func validateLearnAction(learn *ovsconfig.LearnAction) error {
 	return nil
 }
 
+func isRoutePlaceholder(value string) bool {
+	return value == ovsconfig.PlaceholderRoutePrefix ||
+		value == ovsconfig.PlaceholderRouteAddr ||
+		value == ovsconfig.PlaceholderRouteNextHopMAC
+}
+
 func validateTypedPlaceholder(
 	loaded *Config,
 	connections map[string]interfaceintent.Connection,
 	value string,
 	allowedKinds []string,
+	forEachRoute *ovsconfig.ForEachRoute,
+	allowedRouteTokens []string,
+	expectedRouteFamily string,
 ) error {
 	if !strings.Contains(value, "${") && !strings.Contains(value, "}") {
+		return nil
+	}
+
+	if isRoutePlaceholder(value) {
+		if forEachRoute == nil {
+			err := fmt.Errorf("%w: %s", errRoutePlaceholderRequiresForEach, value)
+			slog.Error("Route placeholder used without for-each-route", "value", value, "err", err)
+
+			return err
+		}
+
+		if !slices.Contains(allowedRouteTokens, value) {
+			err := fmt.Errorf("%w: %s", errInvalidOVSLeaseOperand, value)
+			slog.Error("Unsupported route placeholder for field", "value", value, "err", err)
+
+			return err
+		}
+
+		if expectedRouteFamily != "" && forEachRoute.Family != expectedRouteFamily {
+			err := fmt.Errorf(
+				"%w: %s requires %s, got %s",
+				errRoutePlaceholderFamilyMismatch,
+				value,
+				expectedRouteFamily,
+				forEachRoute.Family,
+			)
+			slog.Error(
+				"Route placeholder family mismatch",
+				"value",
+				value,
+				"expected",
+				expectedRouteFamily,
+				"got",
+				forEachRoute.Family,
+				"err",
+				err,
+			)
+
+			return err
+		}
+
 		return nil
 	}
 
@@ -531,25 +712,97 @@ func validateOVSMatchPrerequisites(match *ovsconfig.Match) error {
 	return nil
 }
 
-func validateOVSFlowActionPrerequisites(match *ovsconfig.Match, actions []ovsconfig.Action) error {
+func validateOVSFlowActionPrerequisites(
+	match *ovsconfig.Match,
+	actions []ovsconfig.Action,
+	forEachRoute *ovsconfig.ForEachRoute,
+) error {
 	for _, action := range actions {
 		if action.SetField != nil {
-			if (action.SetField.IPv4Src != "" || action.SetField.IPv4Dst != "") &&
-				!matchIsIPv4(match) {
-				return missingPrereqError("set-field ipv4 target requires IPv4 match")
+			if err := validateSetFieldPrerequisites(match, action.SetField); err != nil {
+				return err
 			}
+		}
 
-			if (action.SetField.IPv6Src != "" || action.SetField.IPv6Dst != "") &&
-				!matchIsIPv6(match) {
-				return missingPrereqError("set-field ipv6 target requires IPv6 match")
+		if action.CT != nil {
+			if err := validateCTNATRouteFamily(match, action.CT.NAT, forEachRoute); err != nil {
+				return err
 			}
 		}
 
 		if action.Clone != nil {
-			if err := validateOVSFlowActionPrerequisites(match, action.Clone.Actions); err != nil {
+			if err := validateOVSFlowActionPrerequisites(
+				match,
+				action.Clone.Actions,
+				forEachRoute,
+			); err != nil {
 				return err
 			}
 		}
+	}
+
+	return nil
+}
+
+func validateSetFieldPrerequisites(match *ovsconfig.Match, field *ovsconfig.SetField) error {
+	if (field.IPv4Src != "" || field.IPv4Dst != "") && !matchIsIPv4(match) {
+		return missingPrereqError("set-field ipv4 target requires IPv4 match")
+	}
+
+	if (field.IPv6Src != "" || field.IPv6Dst != "") && !matchIsIPv6(match) {
+		return missingPrereqError("set-field ipv6 target requires IPv6 match")
+	}
+
+	return nil
+}
+
+func validateCTNATRouteFamily(
+	match *ovsconfig.Match,
+	nat *ovsconfig.CTNAT,
+	forEachRoute *ovsconfig.ForEachRoute,
+) error {
+	if nat == nil || forEachRoute == nil {
+		return nil
+	}
+
+	usesRouteAddr := nat.Address == ovsconfig.PlaceholderRouteAddr ||
+		nat.AddressEnd == ovsconfig.PlaceholderRouteAddr
+	if !usesRouteAddr {
+		return nil
+	}
+
+	if matchIsIPv4(match) && forEachRoute.Family != ovsconfig.RouteFamilyIPv4 {
+		err := fmt.Errorf(
+			"%w: IPv4 match cannot use ipv6 %s in ct nat",
+			errRoutePlaceholderFamilyMismatch,
+			ovsconfig.PlaceholderRouteAddr,
+		)
+		slog.Error(
+			"CT NAT route placeholder family mismatch",
+			"family",
+			forEachRoute.Family,
+			"err",
+			err,
+		)
+
+		return err
+	}
+
+	if matchIsIPv6(match) && forEachRoute.Family != ovsconfig.RouteFamilyIPv6 {
+		err := fmt.Errorf(
+			"%w: IPv6 match cannot use ipv4 %s in ct nat",
+			errRoutePlaceholderFamilyMismatch,
+			ovsconfig.PlaceholderRouteAddr,
+		)
+		slog.Error(
+			"CT NAT route placeholder family mismatch",
+			"family",
+			forEachRoute.Family,
+			"err",
+			err,
+		)
+
+		return err
 	}
 
 	return nil
@@ -726,7 +979,13 @@ func canonicalOVSFlowKey(flow ovsconfig.Flow) (string, error) {
 		matchJSON = encoded
 	}
 
-	return strconv.FormatUint(uint64(flow.Table), decimalBase) + ":" +
+	templateKey := ""
+	if flow.ForEachRoute != nil {
+		templateKey = "for-each-route:" + flow.ForEachRoute.Family + ":" +
+			flow.ForEachRoute.Community + ":" + flow.ForEachRoute.LargeCommunity + ":"
+	}
+
+	return templateKey + strconv.FormatUint(uint64(flow.Table), decimalBase) + ":" +
 		strconv.FormatUint(uint64(flow.Priority), decimalBase) + ":" + string(matchJSON), nil
 }
 
