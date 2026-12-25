@@ -46,9 +46,9 @@ define _go_mk_get_bootstrap
 		mkdir -p .make/scripts; \
 		tmp=$$(mktemp "$(GO_MK_BOOTSTRAP).tmp.XXXXXX") || exit 1; \
 		if curl -fsSL --connect-timeout 5 --max-time 15 \
-			--speed-limit 1024 --speed-time 3 \
-			--retry 3 --retry-delay 2 --retry-max-time 4 \
-			"$(GO_MK_BOOTSTRAP_URL)" -o "$$tmp" 2>/dev/null && [ -s "$$tmp" ]; then \
+			--speed-limit 1024 --speed-time 10 \
+			--retry 3 --retry-delay 2 --retry-max-time 30 \
+			"$(GO_MK_BOOTSTRAP_URL)" -o "$$tmp" && [ -s "$$tmp" ]; then \
 			mv "$$tmp" "$(GO_MK_BOOTSTRAP)"; \
 		else \
 			rm -f "$$tmp"; \
