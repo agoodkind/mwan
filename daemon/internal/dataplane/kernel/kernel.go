@@ -2,12 +2,16 @@
 package kernel
 
 import (
+	"github.com/google/nftables"
+
 	"goodkind.io/mwan/daemon/internal/dataplane"
 )
 
 // Dataplane runs NPT, wan.routes, and steering modules against the Linux
 // kernel routing tables and nftables firewall.
-type Dataplane struct{}
+type Dataplane struct {
+	readRules func() ([]*nftables.Rule, error)
+}
 
 // New returns the Linux kernel dataplane.
 //
@@ -32,7 +36,7 @@ type Dataplane struct{}
 //	Starting mwan-daemon without OVS picks
 //	kernel.New and reports dataplane "kernel".
 func New() Dataplane {
-	return Dataplane{}
+	return Dataplane{readRules: nil}
 }
 
 // Name returns the kernel dataplane identifier.

@@ -259,6 +259,35 @@ func isPlaceholderPending(
 	}
 }
 
+// ReadPreservedSwitch inspects OVSDB and OpenFlow
+// to report whether managed flows survived restart.
+//
+// Callstack: start > bgp > [OVS check] > OVS
+//
+// Called by:
+//
+//	ovs.Dataplane.PreservedForwarding (ovs.go)
+//
+// Calls:
+//   - readOVSPreservedSwitch (startup_rebind.go)
+//
+// What it does:
+//  1. Queries the configured bridge without
+//     creating or modifying OVS state.
+//  2. Returns true only when the bridge already
+//     exists and contains managed mwan flows.
+//
+// Example:
+//
+//	After mwan-daemon restarts while ovs-vswitchd
+//	kept br0 flows, returns true.
+func ReadPreservedSwitch(
+	ctx context.Context,
+	settings ovsconfig.Config,
+) (bool, error) {
+	return readOVSPreservedSwitch(ctx, settings)
+}
+
 func readOVSPreservedSwitch(ctx context.Context, settings ovsconfig.Config) (bool, error) {
 	if settings.OpenFlow == nil || settings.Socket == "" || settings.OpenFlow.Socket == "" {
 		return false, nil
