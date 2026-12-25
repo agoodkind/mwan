@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/netip"
 
+	"goodkind.io/mwan/daemon/internal/bfd"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
@@ -47,6 +48,8 @@ func BGPConfigFromConfig(
 		Neighbors:               nil,
 		NeighborsV6:             nil,
 		DynamicNeighborPrefixes: nil,
+		DynamicBFD:              cloneBFDTimers(cfg.BGP.DynamicBFD),
+		LearnedRouteIface:       cfg.BGP.LearnedRouteIface,
 		Announce: bgp.AnnounceConfig{
 			IPv4: cfg.BGP.Announce.IPv4,
 			IPv6: cfg.BGP.Announce.IPv6,
@@ -59,16 +62,28 @@ func BGPConfigFromConfig(
 		PreservedForwarding: preserved,
 	}
 
-	for _, neighbor := range cfg.BGP.Neighbors {
-		bgpCfg.Neighbors = append(bgpCfg.Neighbors, bgp.NeighborConfig{Address: neighbor.Address})
+	if cfg.BGP.DynamicBFD != nil {
+		if err := cfg.BGP.DynamicBFD.Validate(); err != nil {
+			if log != nil {
+				log.Error("validate BGP dynamic_bfd failed", "error", err)
+			}
+
+			return bgp.Config{}, fmt.Errorf("validate BGP dynamic_bfd: %w", err)
+		}
 	}
 
-	for _, neighbor := range cfg.BGP.NeighborsV6 {
-		bgpCfg.NeighborsV6 = append(
-			bgpCfg.NeighborsV6,
-			bgp.NeighborConfig{Address: neighbor.Address},
-		)
+	neighbors, err := buildNeighborConfigs(cfg.BGP.Neighbors, "ipv4", log)
+	if err != nil {
+		return bgp.Config{}, err
 	}
+
+	neighborsV6, err := buildNeighborConfigs(cfg.BGP.NeighborsV6, "ipv6", log)
+	if err != nil {
+		return bgp.Config{}, err
+	}
+
+	bgpCfg.Neighbors = neighbors
+	bgpCfg.NeighborsV6 = neighborsV6
 
 	for _, prefixText := range cfg.BGP.DynamicNeighbors {
 		prefix, err := netip.ParsePrefix(prefixText)
@@ -90,6 +105,61 @@ func BGPConfigFromConfig(
 	}
 
 	return bgpCfg, nil
+}
+
+func buildNeighborConfigs(
+	neighbors []config.BGPNeighbor,
+	family string,
+	log *slog.Logger,
+) ([]bgp.NeighborConfig, error) {
+	result := make([]bgp.NeighborConfig, 0, len(neighbors))
+	for index, neighbor := range neighbors {
+		if neighbor.BFD != nil {
+			if err := neighbor.BFD.Validate(); err != nil {
+				if log != nil {
+					log.Error(
+						"validate BGP neighbor BFD failed",
+						"family",
+						family,
+						"index",
+						index,
+						"peer",
+						neighbor.Address,
+						"error",
+						err,
+					)
+				}
+
+				return nil, fmt.Errorf(
+					"validate BGP %s neighbor %q BFD: %w",
+					family,
+					neighbor.Address,
+					err,
+				)
+			}
+		}
+
+		result = append(
+			result,
+			bgp.NeighborConfig{
+				Address:   neighbor.Address,
+				Interface: neighbor.Interface,
+				BFD:       cloneBFDTimers(neighbor.BFD),
+			},
+		)
+	}
+
+	return result, nil
+}
+
+func cloneBFDTimers(timers *bfd.Timers) *bfd.Timers {
+	if timers == nil {
+		return nil
+	}
+
+	copied := *timers
+
+	return &copied
 }
 
 func newBGPSpeaker(

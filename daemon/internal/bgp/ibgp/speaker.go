@@ -15,15 +15,18 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/server"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 // PeerState represents the BGP session state of a single neighbor.
 type PeerState struct {
-	Address     string
-	AFI         string // "ipv4" or "ipv6"
-	State       string // "ESTABLISHED", "ACTIVE", "IDLE", etc.
-	Established bool
-	UpSince     int64
+	Address       string
+	AFI           string // "ipv4" or "ipv6"
+	State         string // "ESTABLISHED", "ACTIVE", "IDLE", etc.
+	Established   bool
+	UpSince       int64
+	BFDConfigured bool
+	BFDState      string // "UP", "DOWN", "INIT", "ADMIN_DOWN", etc.
 }
 
 // Status holds aggregate BGP status.
@@ -92,6 +95,7 @@ type Speaker struct {
 	server    bgpServerAPI
 	fib       *bgp.FIB
 	routeSink bgp.LearnedRouteSink
+	alerts    notify.Notifier
 
 	// newServer constructs the underlying GoBGP server. Production code
 	// leaves this nil so Start defaults to server.NewBgpServer; tests
@@ -116,6 +120,7 @@ type Speaker struct {
 	afterFunc           func(time.Duration, func()) sweepTimer
 	eorReceived         map[eorKey]struct{}
 	learnedRoutes       map[netip.Prefix]bgp.LearnedRoute
+	bfdAlertPeers       map[string]struct{}
 }
 
 type eorKey struct {
@@ -157,6 +162,7 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 		server:              nil,
 		fib:                 nil,
 		routeSink:           nil,
+		alerts:              nil,
 		newServer:           nil,
 		mu:                  sync.Mutex{},
 		announcing:          false,
@@ -176,6 +182,7 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 		afterFunc:           nil,
 		eorReceived:         make(map[eorKey]struct{}),
 		learnedRoutes:       make(map[netip.Prefix]bgp.LearnedRoute),
+		bfdAlertPeers:       make(map[string]struct{}),
 	}
 }
 
@@ -405,6 +412,7 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	s.sweepArmed = false
 	clear(s.eorReceived)
 	clear(s.learnedRoutes)
+	clear(s.bfdAlertPeers)
 	sink := s.routeSink
 	s.mu.Unlock()
 
@@ -636,14 +644,22 @@ func (s *Speaker) readPeers(ctx context.Context) ([]PeerState, error) {
 		ctx,
 		&apipb.ListPeerRequest{},
 		func(peer *apipb.Peer) {
+			bfdConfigured := peer.GetBfd().GetEnabled()
+			bfdState := ""
+			if bfdConfigured {
+				bfdState = formatBFDState(peer.GetState().GetBfdState().GetSessionState())
+			}
+
 			// Established, UpSince and AFI are filled in below only for a peer
 			// that reached the established state.
 			peerState := PeerState{
-				Address:     peerAddress(peer),
-				State:       peer.GetState().GetSessionState().String(),
-				AFI:         "",
-				Established: false,
-				UpSince:     0,
+				Address:       peerAddress(peer),
+				State:         peer.GetState().GetSessionState().String(),
+				AFI:           "",
+				Established:   false,
+				UpSince:       0,
+				BFDConfigured: bfdConfigured,
+				BFDState:      bfdState,
 			}
 
 			if peer.GetState().GetSessionState() == apipb.PeerState_SESSION_STATE_ESTABLISHED {
@@ -676,6 +692,8 @@ func (s *Speaker) readPeers(ctx context.Context) ([]PeerState, error) {
 		return peers, fmt.Errorf("list peers: %w", err)
 	}
 
+	s.evaluateBFDAlerts(ctx, peers)
+
 	return peers, nil
 }
 
@@ -690,11 +708,13 @@ func (s *Speaker) handlePeerUpdate(
 	peer := event.Peer.State.NeighborAddress.String()
 	if event.Peer.State.SessionState == bgppkt.BGP_FSM_ESTABLISHED {
 		s.handleEstablishedPeer(ctx, peer)
+		s.CheckBFDAlerts(ctx)
 
 		return
 	}
 
 	s.handlePeerDown(ctx, peer)
+	s.CheckBFDAlerts(ctx)
 }
 
 func (s *Speaker) handleEstablishedPeer(ctx context.Context, peer string) {
@@ -931,25 +951,25 @@ func (s *Speaker) addLegacyPeers(ctx context.Context) error {
 	return s.addIPv6NeighborsLocked(ctx)
 }
 
-func (s *Speaker) addPeer(ctx context.Context, addr string, ipv6 bool) error {
+func (s *Speaker) addPeer(ctx context.Context, neighbor bgp.NeighborConfig, ipv6 bool) error {
 	localRestarting := s.cfg.PreservedForwarding.IPv4
 	if ipv6 {
 		localRestarting = s.cfg.PreservedForwarding.IPv6
 	}
 
-	return s.addPeerWithRestart(ctx, addr, ipv6, localRestarting)
+	return s.addPeerWithRestart(ctx, neighbor, ipv6, localRestarting)
 }
 
 func (s *Speaker) addPeerWithRestart(
 	ctx context.Context,
-	addr string,
+	neighbor bgp.NeighborConfig,
 	ipv6 bool,
 	localRestarting bool,
 ) error {
-	peer := s.buildPeer(addr, ipv6, localRestarting)
+	peer := s.buildPeer(neighbor, ipv6, localRestarting)
 
 	if err := s.server.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
-		s.log.ErrorContext(ctx, "add bgp peer api failed", "peer", addr, "error", err)
+		s.log.ErrorContext(ctx, "add bgp peer api failed", "peer", neighbor.Address, "error", err)
 
 		return fmt.Errorf("add peer: %w", err)
 	}
@@ -957,7 +977,12 @@ func (s *Speaker) addPeerWithRestart(
 	return nil
 }
 
-func (s *Speaker) buildPeer(addr string, ipv6 bool, localRestarting bool) *apipb.Peer {
+func (s *Speaker) buildPeer(
+	neighbor bgp.NeighborConfig,
+	ipv6 bool,
+	localRestarting bool,
+) *apipb.Peer {
+	addr := peerAddressForConfig(neighbor)
 	peer := &apipb.Peer{
 		Conf: &apipb.PeerConf{
 			NeighborAddress: addr,
@@ -970,6 +995,16 @@ func (s *Speaker) buildPeer(addr string, ipv6 bool, localRestarting bool) *apipb
 			},
 		},
 		AfiSafis: []*apipb.AfiSafi{},
+	}
+
+	if neighbor.Interface != "" {
+		peer.Transport = &apipb.Transport{
+			BindInterface: neighbor.Interface,
+		}
+	}
+
+	if neighbor.BFD != nil {
+		peer.Bfd = bfdPeerConfig(neighbor.BFD)
 	}
 
 	if s.cfg.GracefulRestart.Enabled {
@@ -1112,6 +1147,10 @@ func (s *Speaker) dynamicPeerGroup(localRestarting bool) *apipb.PeerGroup {
 			dynamicPeerGroupAfiSafi(apipb.Family_AFI_IP6, s.cfg.GracefulRestart.Enabled),
 		},
 	}
+	if s.cfg.DynamicBFD != nil {
+		peerGroup.Bfd = bfdPeerConfig(s.cfg.DynamicBFD)
+	}
+
 	if s.cfg.GracefulRestart.Enabled {
 		peerGroup.GracefulRestart = &apipb.GracefulRestart{
 			Enabled:             true,
@@ -1268,14 +1307,14 @@ func (s *Speaker) allStaticPeersSentEoRLocked() bool {
 	}
 
 	for _, neighbor := range s.cfg.Neighbors {
-		key := eorKey{peer: neighbor.Address, family: bgppkt.RF_IPv4_UC}
+		key := eorKey{peer: peerAddressForConfig(neighbor), family: bgppkt.RF_IPv4_UC}
 		if _, ok := s.eorReceived[key]; !ok {
 			return false
 		}
 	}
 
 	for _, neighbor := range s.cfg.NeighborsV6 {
-		key := eorKey{peer: neighbor.Address, family: bgppkt.RF_IPv6_UC}
+		key := eorKey{peer: peerAddressForConfig(neighbor), family: bgppkt.RF_IPv6_UC}
 		if _, ok := s.eorReceived[key]; !ok {
 			return false
 		}

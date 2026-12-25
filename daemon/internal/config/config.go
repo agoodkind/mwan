@@ -20,6 +20,7 @@ import (
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/bfd"
 )
 
 const defaultGracefulRestartTime = 30
@@ -62,20 +63,23 @@ type BGPSection struct {
 	Neighbors         []BGPNeighbor      `toml:"neighbors"`
 	NeighborsV6       []BGPNeighbor      `toml:"neighbors_v6"`
 	DynamicNeighbors  []string           `toml:"dynamic_neighbors"`
+	DynamicBFD        *bfd.Timers        `toml:"dynamic_bfd"`
 	LearnedRouteIface string             `toml:"learned_route_iface"`
 	Announce          BGPAnnounce        `toml:"announce"`
 	GracefulRestart   BGPGracefulRestart `toml:"graceful_restart"`
 }
 
 // BGPGracefulRestart configures Graceful Restart (RFC 4724) for the embedded
-// GoBGP speaker in mwan-daemon. Because the interface controller and internal
-// BGP speaker run in one process, operators must configure BFD and BGP
-// Graceful Restart on internal BGP peers so clean restarts retain routes and
-// sudden crashes or host freezes fail over promptly.
+// GoBGP speaker in mwan-daemon.
 //
 // When Enabled is true, GoBGP advertises RestartTime in seconds to internal
-// peers. With NotificationEnabled, Graceful Restart also applies when a BGP
-// Notification resets a session (RFC 8538).
+// peers so clean restarts retain routes without dropping traffic. With
+// NotificationEnabled, Graceful Restart also applies when a BGP Notification
+// resets a session (RFC 8538).
+//
+// BFD is optional on static neighbors (`bfd`) and dynamic neighbor peer groups
+// (`dynamic_bfd`). See docs/bgp/peering.md for graceful restart and BFD
+// configuration examples.
 type BGPGracefulRestart struct {
 	Enabled             bool   `toml:"enabled"`
 	RestartTime         uint32 `toml:"restart_time"`
@@ -84,7 +88,9 @@ type BGPGracefulRestart struct {
 
 // BGPNeighbor identifies a single BGP peer.
 type BGPNeighbor struct {
-	Address string `toml:"address"`
+	Address   string      `toml:"address"`
+	Interface string      `toml:"interface"`
+	BFD       *bfd.Timers `toml:"bfd"`
 }
 
 // BGPAnnounce specifies prefixes to originate via BGP.
@@ -286,7 +292,65 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("validate BGP dynamic configuration: %w", err)
 	}
 
+	if err := validateBGPBFDConfig(&cfg.BGP); err != nil {
+		slog.Error("validate BGP BFD configuration failed", "error", err)
+
+		return nil, fmt.Errorf("validate BGP BFD configuration: %w", err)
+	}
+
 	return &cfg, nil
+}
+
+func validateBGPBFDConfig(bgpCfg *BGPSection) error {
+	if bgpCfg.DynamicBFD != nil {
+		if err := bgpCfg.DynamicBFD.Validate(); err != nil {
+			slog.Warn("invalid BGP dynamic_bfd timers", "err", err)
+
+			return fmt.Errorf("[bgp.dynamic_bfd]: %w", err)
+		}
+	}
+
+	for index, neighbor := range bgpCfg.Neighbors {
+		if neighbor.BFD == nil {
+			continue
+		}
+
+		if err := neighbor.BFD.Validate(); err != nil {
+			slog.Warn(
+				"invalid BGP neighbor BFD timers",
+				"index",
+				index,
+				"peer",
+				neighbor.Address,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("[bgp.neighbors[%d]] (%s): %w", index, neighbor.Address, err)
+		}
+	}
+
+	for index, neighbor := range bgpCfg.NeighborsV6 {
+		if neighbor.BFD == nil {
+			continue
+		}
+
+		if err := neighbor.BFD.Validate(); err != nil {
+			slog.Warn(
+				"invalid BGP IPv6 neighbor BFD timers",
+				"index",
+				index,
+				"peer",
+				neighbor.Address,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("[bgp.neighbors_v6[%d]] (%s): %w", index, neighbor.Address, err)
+		}
+	}
+
+	return nil
 }
 
 // validateBGPDynamicConfig checks the dynamic-neighbor settings. Load runs it

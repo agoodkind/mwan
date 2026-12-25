@@ -70,7 +70,7 @@ When the GoBGP speaker starts with forwarding gating enabled, it skips `StartBgp
 `mwan-daemon` runs the controller and the internal GoBGP speaker in one process. Configure BGP Graceful Restart (RFC 4724) on internal BGP peers:
 
 - During a clean stop, `mwan-daemon` preserves kernel and OVS forwarding rules and leaves routes intact when `[bgp.graceful_restart]` is active (the default). Internal peers with BGP Graceful Restart enabled retain the gateway's default routes across the brief TCP reconnect without dropping traffic.
-- `mwan-daemon` does not run a separate BGP daemon to send an explicit withdrawal after a sudden process crash or host freeze. The internal GoBGP speaker in `daemon/internal/bgp/ibgp/speaker.go` configures BGP Graceful Restart and does not configure BFD on internal peers, so internal peers rely on BGP Graceful Restart and hold timers to fail over promptly.
+- BFD is optional on static and dynamic internal BGP peers (`bfd` and `dynamic_bfd`). See [docs/bgp/peering.md](bgp/peering.md) for failover behavior and BIRD examples.
 
 ## Configuration ownership
 

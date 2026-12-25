@@ -9,6 +9,7 @@ package bgp
 import (
 	"net/netip"
 
+	"goodkind.io/mwan/daemon/internal/bfd"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
@@ -26,6 +27,8 @@ type Config struct {
 	Neighbors               []NeighborConfig
 	NeighborsV6             []NeighborConfig
 	DynamicNeighborPrefixes []netip.Prefix
+	DynamicBFD              *bfd.Timers
+	LearnedRouteIface       string
 
 	Announce AnnounceConfig
 
@@ -45,7 +48,9 @@ type GracefulRestartConfig struct {
 
 // NeighborConfig identifies a single BGP peer.
 type NeighborConfig struct {
-	Address string
+	Address   string
+	Interface string
+	BFD       *bfd.Timers
 }
 
 // AnnounceConfig specifies prefixes to originate.

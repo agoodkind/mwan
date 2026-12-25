@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"goodkind.io/mwan/daemon/internal/bfd"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
@@ -137,6 +138,29 @@ func TestBGPServiceValidateReloadRejectsChanges(t *testing.T) {
 	invalidDynamic.BGP.DynamicNeighbors = []string{"not-a-prefix"}
 	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &invalidDynamic}); err == nil {
 		t.Fatal("invalid dynamic neighbor prefix accepted by ValidateReload")
+	}
+
+	invalidDynamicBFD := *initial
+	invalidDynamicBFD.BGP.DynamicBFD = &bfd.Timers{MinTxMillis: bfd.MaxIntervalMillis + 1}
+	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &invalidDynamicBFD}); !errors.Is(
+		err,
+		bfd.ErrInterval,
+	) {
+		t.Fatalf("invalid dynamic_bfd ValidateReload err = %v, want %v", err, bfd.ErrInterval)
+	}
+
+	invalidPeerBFD := *initial
+	invalidPeerBFD.BGP.Neighbors = []config.BGPNeighbor{
+		{
+			Address: "10.0.0.2",
+			BFD:     &bfd.Timers{MinRxMillis: bfd.MaxIntervalMillis + 1},
+		},
+	}
+	if err := svc.ValidateReload(ctx, app, ReloadUpdate{Applied: &invalidPeerBFD}); !errors.Is(
+		err,
+		bfd.ErrInterval,
+	) {
+		t.Fatalf("invalid neighbor BFD ValidateReload err = %v, want %v", err, bfd.ErrInterval)
 	}
 
 	svc.ApplyReload(ctx, app, ReloadUpdate{Applied: &changedPeers})

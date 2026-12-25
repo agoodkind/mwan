@@ -6,10 +6,11 @@ the one-time host setup in [bluefield-setup.md](bluefield-setup.md) before using
 
 ## Prerequisites
 
-Enable BFD and RFC 4724 BGP Graceful Restart helper mode on internal BGP
-peers before updating `mwan-daemon`. By default, `mwan-daemon` runs the
-controller and BGP speaker in one process and advertises BGP Graceful Restart
-with a 30-second restart timer.
+Enable RFC 4724 BGP Graceful Restart helper mode on internal BGP peers before
+updating `mwan-daemon`. By default, `mwan-daemon` runs the controller and BGP
+speaker in one process and advertises BGP Graceful Restart with a 30-second
+restart timer. BFD on internal BGP peers is optional; see
+[docs/bgp/peering.md](../bgp/peering.md) for configuration and BIRD examples.
 
 In the card tests cited in this guide, upload traffic entered card physical
 port `p1` and exited card physical port `p0`. Download traffic entered card
