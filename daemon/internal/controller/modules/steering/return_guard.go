@@ -35,7 +35,9 @@ func appendReturnTrafficGuards(
 
 	guard := steerRule{
 		IifName:         member.Iface,
+		Family:          0,
 		Source:          policy.NPT.InternalPrefix,
+		DSCP:            nil,
 		Mode:            "",
 		Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
 		MatchMark:       0,
@@ -68,7 +70,7 @@ func returnTrafficGuardExprs(rule steerRule) []expr.Any {
 		)
 	}
 
-	expressions = append(expressions, familyMatchExprs(rule.Source)...)
+	expressions = append(expressions, familyMatchExprs(ruleFamily(rule))...)
 	if rule.ReturnTraffic == returnNPTDestination {
 		expressions = append(
 			expressions,

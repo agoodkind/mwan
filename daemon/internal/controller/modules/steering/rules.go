@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
+	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
@@ -49,9 +52,13 @@ type balancer struct {
 type steerRule struct {
 	// IifName is the incoming link the rule matches, or empty for no match.
 	IifName string
+	// Family is unix.NFPROTO_IPV4 or unix.NFPROTO_IPV6 when Source is unset.
+	Family uint8
 	// Source is the source prefix the rule matches. Its family decides which
 	// header offsets the rule reads.
 	Source netip.Prefix
+	// DSCP is an optional 6-bit IP DSCP value matched on the packet.
+	DSCP *uint8
 	// Mode is the hash mode the group is configured with.
 	Mode hashMode
 	// Assign is how the rule picks the mark.
@@ -98,10 +105,25 @@ func (r steerRule) String() string {
 		) + "} drop"
 	}
 
-	where := "saddr " + r.Source.String()
+	var parts []string
 	if r.IifName != "" {
-		where = "iif " + r.IifName + " " + where
+		parts = append(parts, "iif "+r.IifName)
 	}
+
+	switch {
+	case r.Source.IsValid():
+		parts = append(parts, "saddr "+r.Source.String())
+	case r.Family == unix.NFPROTO_IPV4:
+		parts = append(parts, "family ipv4")
+	case r.Family == unix.NFPROTO_IPV6:
+		parts = append(parts, "family ipv6")
+	}
+
+	if r.DSCP != nil {
+		parts = append(parts, "dscp "+strconv.FormatUint(uint64(*r.DSCP), 10))
+	}
+
+	where := strings.Join(parts, " ")
 
 	if len(r.Assign.Slots) == 0 {
 		return where + " mark set " + strconv.FormatUint(uint64(r.Assign.Mark), 10)
@@ -128,6 +150,8 @@ type ruleInput struct {
 	Members            []Member
 	EligibleV4         map[uint32]bool
 	EligibleV6         map[uint32]bool
+	FilterPolicies     []FilterPolicy
+	LearnedRoutes      []bgp.LearnedRoute
 }
 
 func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool {
@@ -145,7 +169,7 @@ func shouldAppendMemberRule(hasAssignment, selectionEnabled, eligible bool) bool
 // buildRules omits assignments for unavailable families and blocks provider
 // egress when a packet has no family-eligible mark.
 func buildRules(input ruleInput) []steerRule {
-	var rules []steerRule
+	rules := buildFilterRules(input)
 
 	for _, iface := range input.InternalInterfaces {
 		for _, network := range input.InternalNetworksV4 {
@@ -234,7 +258,9 @@ func appendMemberGuards(rules []steerRule, input ruleInput) []steerRule {
 				rules,
 				steerRule{
 					IifName:         iface,
+					Family:          0,
 					Source:          netip.MustParsePrefix("0.0.0.0/0"),
+					DSCP:            nil,
 					Mode:            "",
 					Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
 					MatchMark:       0,
@@ -245,7 +271,9 @@ func appendMemberGuards(rules []steerRule, input ruleInput) []steerRule {
 				},
 				steerRule{
 					IifName:         iface,
+					Family:          0,
 					Source:          netip.MustParsePrefix("::/0"),
+					DSCP:            nil,
 					Mode:            "",
 					Assign:          balancer{Mark: 0, Modulus: 0, Slots: nil},
 					MatchMark:       0,

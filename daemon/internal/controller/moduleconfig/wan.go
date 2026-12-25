@@ -115,6 +115,7 @@ func buildSteeringConfig(
 		HashMode:           daemonCfg.HashMode,
 		HealthStateFile:    "",
 		Members:            nil,
+		FilterPolicies:     buildSteeringFilterPolicies(daemonCfg),
 	}
 	if section == nil {
 		return cfg, nil
@@ -145,6 +146,36 @@ func buildSteeringConfig(
 	}
 
 	return cfg, nil
+}
+
+func buildSteeringFilterPolicies(daemonCfg config.DaemonSection) []steering.FilterPolicy {
+	var filters []steering.FilterPolicy
+
+	for _, policy := range daemonCfg.Firewall.Policies {
+		if !policy.IsSteeringFilter() {
+			continue
+		}
+
+		var dscp *uint8
+		if policy.DSCP != nil {
+			value := *policy.DSCP
+			dscp = &value
+		}
+
+		filters = append(
+			filters,
+			steering.FilterPolicy{
+				Name:           policy.Name,
+				ConnectionID:   policy.ConnectionID,
+				Community:      policy.Community,
+				LargeCommunity: policy.LargeCommunity,
+				DSCP:           dscp,
+				InInterface:    policy.InInterface,
+			},
+		)
+	}
+
+	return filters
 }
 
 func buildNPTConfig(shared WANInputs) npt.Config {

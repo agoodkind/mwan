@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"goodkind.io/mwan/daemon/internal/bgpsession"
 )
 
 const policySetPrefix = "mwan_policy_"
@@ -29,11 +31,19 @@ var (
 	errPolicyFamily        = errors.New(
 		"source-address and destination-prefix must use one address family",
 	)
+	errPolicyBothCommunities = errors.New("cannot specify both community and large-community")
+	errPolicyMixedFields     = errors.New(
+		"cannot mix firewall L4/address fields with steering filter fields",
+	)
+	errPolicyCommunity      = errors.New("invalid community")
+	errPolicyLargeCommunity = errors.New("invalid large-community")
+	errPolicyDSCPOutOfRange = errors.New("dscp must be between 0 and 63")
 )
 
 // Policy selects a WAN for new flows that match every configured
 // condition. For example, a policy can assign UDP traffic to port 28417
-// on 203.0.113.41 to isp-b.
+// on 203.0.113.41 to isp-b, or pin flows from learned BGP routes tagged
+// with community 65000:1 to isp-a.
 type Policy struct {
 	Name                string
 	ConnectionID        string
@@ -44,6 +54,34 @@ type Policy struct {
 	SourcePort          uint16
 	DestinationPort     uint16
 	DestinationPrefixes []netip.Prefix
+	Community           string
+	LargeCommunity      string
+	DSCP                *uint8
+	InInterface         string
+}
+
+// IsSteeringFilter reports whether policy belongs to inet mwan_steer.
+//
+// Policies that set community, large-community, dscp, or in-interface are
+// compiled by the steering module instead of the firewall mangle table.
+//
+// Example:
+//
+//	A policy with Community "65000:1" returns true, while a policy with
+//	Protocol "udp" and DestinationPort 53 returns false.
+func (policy Policy) IsSteeringFilter() bool {
+	return policy.Community != "" ||
+		policy.LargeCommunity != "" ||
+		policy.DSCP != nil ||
+		policy.InInterface != ""
+}
+
+func (policy Policy) hasFirewallMatch() bool {
+	return policy.Protocol != "" ||
+		policy.SourcePort != 0 ||
+		policy.DestinationPort != 0 ||
+		len(policy.SourceAddresses) != 0 ||
+		len(policy.DestinationPrefixes) != 0
 }
 
 func (c Config) validatePolicies(providers map[string]bool) error {
@@ -87,6 +125,16 @@ func (c Config) validatePolicies(providers map[string]bool) error {
 }
 
 func (policy Policy) validateMatch() error {
+	isFilter := policy.IsSteeringFilter()
+	hasFirewall := policy.hasFirewallMatch()
+	if isFilter && hasFirewall {
+		return errPolicyMixedFields
+	}
+
+	if isFilter {
+		return policy.validateSteeringFilter()
+	}
+
 	if policy.Protocol == "" && (policy.SourcePort != 0 || policy.DestinationPort != 0) {
 		return errPolicyPortProtocol
 	}
@@ -123,6 +171,46 @@ func (policy Policy) validateMatch() error {
 
 		if familyOf(prefix) != family {
 			return errPolicyFamily
+		}
+	}
+
+	return nil
+}
+
+func (policy Policy) validateSteeringFilter() error {
+	if policy.Community != "" && policy.LargeCommunity != "" {
+		return errPolicyBothCommunities
+	}
+
+	if policy.Community != "" {
+		if _, ok := bgpsession.ParseCommunity(policy.Community); !ok {
+			slog.Warn("invalid steering policy community", "community", policy.Community)
+
+			return fmt.Errorf("%w %q", errPolicyCommunity, policy.Community)
+		}
+	}
+
+	if policy.LargeCommunity != "" {
+		if _, ok := bgpsession.ParseLargeCommunity(policy.LargeCommunity); !ok {
+			slog.Warn(
+				"invalid steering policy large-community",
+				"large_community",
+				policy.LargeCommunity,
+			)
+
+			return fmt.Errorf("%w %q", errPolicyLargeCommunity, policy.LargeCommunity)
+		}
+	}
+
+	if policy.DSCP != nil && *policy.DSCP > maxDSCP {
+		slog.Warn("invalid steering policy dscp", "dscp", *policy.DSCP)
+
+		return fmt.Errorf("%w: %d", errPolicyDSCPOutOfRange, *policy.DSCP)
+	}
+
+	if policy.InInterface != "" {
+		if err := validInterface(policy.InInterface); err != nil {
+			return fmt.Errorf("in-interface: %w", err)
 		}
 	}
 
@@ -173,6 +261,10 @@ func compilePolicies(config Config) ([]Rule, []Set) {
 	var sets []Set
 
 	for _, policy := range config.Policies {
+		if policy.IsSteeringFilter() {
+			continue
+		}
+
 		matchFamily := policy.addressFamily()
 
 		for _, family := range []Family{IPv4, IPv6} {

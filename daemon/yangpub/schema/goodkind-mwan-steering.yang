@@ -55,6 +55,12 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-26 {
+    description
+      "Add BGP community, large-community, DSCP, and ingress interface
+       steering filter leaves to steering-group policy.";
+  }
+
   revision 2026-12-25 {
     description
       "Add OpenFlow for-each-route template expansion and route placeholders
@@ -2539,8 +2545,14 @@ module goodkind-mwan-steering {
         must "../firewall" {
           error-message "Steering policy requires firewall ownership.";
         }
-        must "protocol or source-address or destination-prefix" {
+        must "protocol or source-address or destination-prefix or community or large-community or dscp or in-interface" {
           error-message "Steering policy requires at least one match field.";
+        }
+        must "not(community and large-community)" {
+          error-message "Steering policy cannot specify both community and large-community.";
+        }
+        must "not((protocol or source-address or source-port or destination-port or destination-prefix) and (community or large-community or dscp or in-interface))" {
+          error-message "Steering policy cannot mix firewall L4/address fields with steering filter fields.";
         }
         description
           "Mwan uses its last matching policy to select a WAN for each
@@ -2550,7 +2562,10 @@ module goodkind-mwan-steering {
            matching packets with DSCP 8 use isp-a.
            Source addresses and destination prefixes within one policy
            must use one address family. A protocol policy without
-           addresses applies to any family supported by its WAN.";
+           addresses applies to any family supported by its WAN.
+           Policies that specify community, large-community, dscp, or
+           in-interface are compiled into inet mwan_steer rules instead
+           of inet mangle rules.";
 
         leaf name {
           type string {
@@ -2585,6 +2600,36 @@ module goodkind-mwan-steering {
         }
         leaf-list destination-prefix {
           type inet:ip-prefix;
+        }
+        leaf community {
+          type string {
+            pattern '[0-9]{1,5}:[0-9]{1,5}';
+          }
+          description
+            "RFC 1997 standard BGP community matched against learned internal
+             BGP routes, such as 65000:1.";
+        }
+        leaf large-community {
+          type string {
+            pattern '[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}';
+          }
+          description
+            "RFC 8092 large BGP community matched against learned internal
+             BGP routes, such as 65000:1:100.";
+        }
+        leaf dscp {
+          type inet:dscp;
+          description
+            "6-bit IP Differentiated Services Code Point (0 through 63)
+             matched on new flows in inet mwan_steer.";
+        }
+        leaf in-interface {
+          type string {
+            length "1..15";
+          }
+          description
+            "Ingress interface or VLAN subinterface name, such as lan0.100,
+             matched on new flows in inet mwan_steer.";
         }
       }
       container health {

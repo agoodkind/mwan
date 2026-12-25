@@ -8,10 +8,10 @@ This guide explains how trusted internal BGP routers interact with `mwan` for NA
 | --- | --- | --- |
 | Broad outbound NAT44 and NPTv6 rules in `network.json` | Works today | Works today |
 | Dynamic internal BGP peers (`dynamic_neighbors`) | Works today | Works today |
-| Per-flow steering by DSCP (`ip-dscp`) or VLAN (`vlan-id`) | Works today | Planned |
+| Per-flow steering by DSCP (`ip-dscp` / `dscp`) or VLAN (`vlan-id` / `in-interface`) | Works today | Works today |
 | Switch-level return MAC learning (OpenFlow `learn`) | Works today | Not applicable |
-| Automatic return routing from learned iBGP routes | Planned | Works today |
-| Automatic ISP pinning from standard BGP communities (RFC 1997 / RFC 8092) | Planned | Planned |
+| Automatic return routing from learned iBGP routes | Works today | Works today |
+| Automatic ISP pinning from standard BGP communities (RFC 1997 / RFC 8092) | Works today | Works today |
 
 ## Design rules
 
@@ -36,9 +36,9 @@ On a Linux kernel gateway, `mwan-daemon` already installs learned iBGP routes in
 On an Open vSwitch gateway, operators have two options that avoid per-router edits to `network.json`:
 
 - OpenFlow `learn` (works today): A rule in `network.json` uses the OpenFlow `learn` action so the switch records each router's MAC address from outbound packets and installs return flows automatically.
-- BGP route-template rules (planned): An operator writes one IPv4 template rule and one IPv6 template rule in `network.json`. Each template expands once per learned iBGP route using `${route-prefix}` for the destination match and `${route-next-hop-mac}` for the destination MAC rewrite, committed in one atomic OpenFlow bundle. When a router withdraws a subnet or disconnects, `mwan-daemon` removes the expanded rule in the next bundle.
+- BGP route-template rules (works today): An operator writes one IPv4 template rule and one IPv6 template rule in `network.json`. Each template expands once per learned iBGP route using `${route-prefix}` for the destination match and `${route-next-hop-mac}` for the destination MAC rewrite, committed in one atomic OpenFlow bundle. When a router withdraws a subnet or disconnects, `mwan-daemon` removes the expanded rule in the next bundle.
 
-## 3. Automatic ISP pinning with standard BGP communities (planned)
+## 3. Automatic ISP pinning with standard BGP communities
 
 Trusted internal routers can pin a subnet or prefix to a specific ISP by attaching a standard BGP community (RFC 1997, such as `65000:1`) or large BGP community (RFC 8092) to the BGP announcement. Untagged announcements use the default load-balancing policy.
 
@@ -54,7 +54,7 @@ If a pinned ISP fails health checks, the configured rule in `network.json` decid
 When an internal router wants to steer individual connections inside the same subnet, it can mark packets with a standard DSCP value or send them on a dedicated VLAN (for example, one VLAN per ISP and one VLAN for load balancing).
 
 - On Open vSwitch, `network.json` already supports `ip-dscp`, `vlan-id`, `push-vlan`, and `strip-vlan`.
-- On Linux kernel routing, steering rules can expose the same DSCP and VLAN matching so both dataplanes accept identical policy intent.
+- On Linux kernel routing, `steering-group` policies in `network.json` accept `dscp` and `in-interface` so both dataplanes accept identical policy intent.
 
 ## End-to-end example: wiring a downstream router
 
@@ -128,7 +128,7 @@ Matching `network.json` on `mwan`:
 
 ### Example 2: Automatic return routing from learned iBGP routes
 
-Planned (`MWAN-729`). `mwan` expands one return rule per learned IPv4 or IPv6 route using the router's resolved MAC address.
+Works today. `mwan` expands one return rule per learned IPv4 or IPv6 route using the router's resolved MAC address.
 
 BIRD on the downstream router:
 
@@ -199,7 +199,7 @@ Matching `network.json` on `mwan`:
 
 ### Example 3: Pin IPv4 and IPv6 prefixes to `isp-a` with community `65000:1`
 
-Planned (`MWAN-729`). Priority `250` overrides the default load-balancing rule at priority `200`.
+Works today. Priority `250` overrides the default load-balancing rule at priority `200`.
 
 BIRD on the downstream router:
 
@@ -264,7 +264,7 @@ Matching `network.json` on `mwan`:
 
 ### Example 4: Pin an IPv6 prefix to `isp-b` with community `65000:2`
 
-Planned (`MWAN-729`). `fd00:22::/48` uses `isp-b` and translates to `isp-b`'s public IPv6 prefix.
+Works today. `fd00:22::/48` uses `isp-b` and translates to `isp-b`'s public IPv6 prefix.
 
 BIRD on the downstream router:
 
@@ -341,7 +341,7 @@ Matching `network.json` on `mwan`:
 
 ### Example 6: Map three private `/32` IPv4 hosts 1:1 to three public IPv4s on `isp-b`
 
-Planned (`MWAN-729`). `isp-b` provides `198.51.100.11`, `198.51.100.12`, and `198.51.100.13`, and downstream routers agree that at most one router claims each community tag at a time. If two routes claim the same 1:1 inbound tag at once, `mwan` alerts instead of installing conflicting rules.
+Works today. `isp-b` provides `198.51.100.11`, `198.51.100.12`, and `198.51.100.13`, and downstream routers agree that at most one router claims each community tag at a time. If two routes claim the same 1:1 inbound tag at once, `mwan` alerts instead of installing conflicting rules.
 
 BIRD on the downstream router:
 

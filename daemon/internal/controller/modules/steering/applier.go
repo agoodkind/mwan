@@ -28,12 +28,27 @@ const (
 	steerChainPriority nftables.ChainPriority = -99
 	guardChainPriority nftables.ChainPriority = 1
 
+	// ipv4DSCPOffset, ipv4DSCPLen, ipv4DSCPMask, and ipv4DSCPShift locate
+	// the 6-bit DSCP field inside the IPv4 DS/ECN byte.
+	ipv4DSCPOffset uint32 = 1
+	ipv4DSCPLen    uint32 = 1
+	ipv4DSCPMask   byte   = 0xfc
+	ipv4DSCPShift  uint8  = 2
+
 	// ipv4SaddrOffset, ipv4DaddrOffset, and ipv4AddrLen locate the IPv4
 	// addresses relative to the network header.
 	ipv4SaddrOffset uint32 = 12
 	ipv4DaddrOffset uint32 = 16
 	ipv4AddrLen     uint32 = 4
 	ipv4AddrBits    int    = 32
+
+	// ipv6TrafficClassOffset, ipv6TrafficClassLen, ipv6DSCPMask, and
+	// ipv6DSCPShift locate the 6-bit DSCP field inside the IPv6 version
+	// and traffic-class header bytes.
+	ipv6TrafficClassOffset uint32 = 0
+	ipv6TrafficClassLen    uint32 = 2
+	ipv6DSCPMask           uint16 = 0x0fc0
+	ipv6DSCPShift          uint8  = 6
 
 	// ipv6SaddrOffset, ipv6DaddrOffset, and ipv6AddrLen locate the IPv6
 	// addresses relative to the network header.
@@ -267,10 +282,18 @@ func ruleExprs(conn nftConn, table *nftables.Table, rule steerRule) ([]expr.Any,
 		)
 	}
 
-	exprs = append(exprs, familyMatchExprs(rule.Source)...)
-	exprs = append(exprs, sourceMatchExprs(rule.Source)...)
+	family := ruleFamily(rule)
+	exprs = append(exprs, familyMatchExprs(family)...)
+	if rule.Source.IsValid() {
+		exprs = append(exprs, sourceMatchExprs(rule.Source)...)
+	}
+
+	if rule.DSCP != nil {
+		exprs = append(exprs, dscpMatchExprs(family, *rule.DSCP)...)
+	}
+
 	exprs = append(exprs, markMatchExprs(rule.MatchMark)...)
-	if rule.Source.Addr().Is6() {
+	if family == unix.NFPROTO_IPV6 {
 		exprs = append(exprs, nonHairpinGuardExprs()...)
 	}
 
@@ -293,7 +316,7 @@ func guardExprs(rule steerRule) []expr.Any {
 		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(rule.DropIface)},
 	}
-	exprs = append(exprs, familyMatchExprs(rule.Source)...)
+	exprs = append(exprs, familyMatchExprs(ruleFamily(rule))...)
 	if len(rule.AllowedMarks) > 0 {
 		exprs = append(exprs, &expr.Meta{Key: expr.MetaKeyMARK, Register: 1})
 
@@ -312,17 +335,81 @@ func guardExprs(rule steerRule) []expr.Any {
 	return append(exprs, &expr.Verdict{Kind: expr.VerdictDrop})
 }
 
-// familyMatchExprs compares the packet's protocol family, which an inet chain
-// must do before it reads any network-header offset.
-func familyMatchExprs(source netip.Prefix) []expr.Any {
-	proto := byte(unix.NFPROTO_IPV6)
-	if source.Addr().Is4() {
-		proto = byte(unix.NFPROTO_IPV4)
+func ruleFamily(rule steerRule) uint8 {
+	if rule.Source.IsValid() {
+		if rule.Source.Addr().Is4() {
+			return unix.NFPROTO_IPV4
+		}
+
+		return unix.NFPROTO_IPV6
 	}
 
+	return rule.Family
+}
+
+// familyMatchExprs compares the packet's protocol family, which an inet chain
+// must do before it reads any network-header offset.
+func familyMatchExprs(proto uint8) []expr.Any {
 	return []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyNFPROTO, SourceRegister: false, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
+	}
+}
+
+// dscpMatchExprs matches the 6-bit IP DSCP field in the IPv4 or IPv6 header.
+func dscpMatchExprs(family, dscp uint8) []expr.Any {
+	if family == unix.NFPROTO_IPV6 {
+		return []expr.Any{
+			&expr.Payload{
+				OperationType:  expr.PayloadLoad,
+				DestRegister:   1,
+				SourceRegister: 0,
+				Base:           expr.PayloadBaseNetworkHeader,
+				Offset:         ipv6TrafficClassOffset,
+				Len:            ipv6TrafficClassLen,
+				CsumType:       expr.CsumTypeNone,
+				CsumOffset:     0,
+				CsumFlags:      0,
+			},
+			&expr.Bitwise{
+				SourceRegister: 1,
+				DestRegister:   1,
+				Len:            ipv6TrafficClassLen,
+				Mask:           binaryutil.BigEndian.PutUint16(ipv6DSCPMask),
+				Xor:            make([]byte, ipv6TrafficClassLen),
+			},
+			&expr.Cmp{
+				Op:       expr.CmpOpEq,
+				Register: 1,
+				Data:     binaryutil.BigEndian.PutUint16(uint16(dscp) << ipv6DSCPShift),
+			},
+		}
+	}
+
+	return []expr.Any{
+		&expr.Payload{
+			OperationType:  expr.PayloadLoad,
+			DestRegister:   1,
+			SourceRegister: 0,
+			Base:           expr.PayloadBaseNetworkHeader,
+			Offset:         ipv4DSCPOffset,
+			Len:            ipv4DSCPLen,
+			CsumType:       expr.CsumTypeNone,
+			CsumOffset:     0,
+			CsumFlags:      0,
+		},
+		&expr.Bitwise{
+			SourceRegister: 1,
+			DestRegister:   1,
+			Len:            ipv4DSCPLen,
+			Mask:           []byte{ipv4DSCPMask},
+			Xor:            []byte{0},
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     []byte{dscp << ipv4DSCPShift},
+		},
 	}
 }
 

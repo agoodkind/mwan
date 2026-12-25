@@ -60,6 +60,7 @@ type Config struct {
 	HashMode           string
 	HealthStateFile    string
 	Members            []Member
+	FilterPolicies     []FilterPolicy
 }
 
 // ModuleConfigName returns the registry key for this module config block.
@@ -122,6 +123,7 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 		HashMode:           "",
 		HealthStateFile:    "",
 		Members:            nil,
+		FilterPolicies:     nil,
 	}
 
 	if cfg != nil {
@@ -479,7 +481,7 @@ func validateConfig(cfg Config) error {
 		return fmt.Errorf("%w: sum %d exceeds %d", errWeightSumExceedsMax, weightSum, maxSlots)
 	}
 
-	return nil
+	return validateFilterPolicies(cfg.FilterPolicies)
 }
 
 // desiredRules selects each family's active tier from the routing module's
@@ -542,6 +544,8 @@ func (m *Module) rulesForSnapshot(
 		Members:            m.cfg.Members,
 		EligibleV4:         eligibleV4,
 		EligibleV6:         eligibleV6,
+		FilterPolicies:     m.cfg.FilterPolicies,
+		LearnedRoutes:      snapshot.LearnedRoutes,
 	})
 }
 
