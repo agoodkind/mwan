@@ -366,7 +366,7 @@ func (m *module) triggerMissingRouteNeighborProbes(
 	}
 
 	if m.neighborProbes == nil {
-		m.neighborProbes = make(map[neighborProbeKey]time.Time)
+		m.neighborProbes = make(map[neighborProbeKey]*neighborProbeState)
 	}
 
 	for nextHop := range unresolved {
@@ -384,12 +384,17 @@ func (m *module) triggerMissingRouteNeighborProbes(
 			ifIndex:      ifIndex,
 			target:       nextHop,
 		}
-		if last, exists := m.neighborProbes[key]; exists && interval > 0 &&
-			now.Sub(last) < interval {
+		if state, exists := m.neighborProbes[key]; exists && interval > 0 &&
+			now.Sub(state.lastProbe) < interval {
 			continue
 		}
 
-		m.neighborProbes[key] = now
+		m.neighborProbes[key] = &neighborProbeState{
+			lastProbe: now,
+			wait:      interval,
+			retryStop: nil,
+			retrySeq:  0,
+		}
 		targets = append(targets, neighborProbeTarget{key: key, ifaceName: ifaceName})
 	}
 

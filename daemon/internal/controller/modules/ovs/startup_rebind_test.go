@@ -626,10 +626,60 @@ func TestStartupRebindExpiresOnSynctestDeadline(t *testing.T) {
 			synctest.Wait()
 			waitForRequestReason(t, harness.requests, startupRebindExpiredReason, "deadline expiry")
 
-			applied := harness.convergeApply(t, "deadline expiry")
-			if len(applied.OpenFlow.Flows) != 1 || applied.OpenFlow.Flows[0].Name != "permanent" {
-				t.Fatalf("post-deadline flows = %+v, want only permanent", applied.OpenFlow.Flows)
+			if err := harness.mod.Reconcile(t.Context(), harness.logger); !errors.Is(
+				err,
+				errApplyPending,
+			) {
+				t.Fatalf("post-deadline reconcile error = %v, want errApplyPending", err)
 			}
+
+			receiveChannel(t, harness.preservedChecks, "post-deadline preservation check")
+			synctest.Wait()
+
+			if harness.setupCalls() != 0 {
+				t.Fatalf(
+					"setup ran %d times after startup timeout; want 0 to keep installed rules",
+					harness.setupCalls(),
+				)
+			}
+
+			harness.mod.Lock()
+			timedOut := harness.mod.startupTimeoutExceeded
+			harness.mod.Unlock()
+			if !timedOut {
+				t.Fatal("startupTimeoutExceeded = false after startup timeout, want true")
+			}
+
+			harness.bindStartupDHCPv4()
+			harness.bindStartupDHCPv6PD()
+			harness.recordObservedSnapshot(
+				[]netif.CurrentRoute{
+					{
+						Family: startupTestFamilyV6,
+						Dest:   "default",
+						Via:    startupTestIPv6GW,
+						Metric: startupTestMetricV6,
+					},
+				},
+				[]netif.CurrentNeighbor{
+					{
+						Family:       startupTestFamilyV4,
+						IP:           startupTestIPv4GW,
+						HardwareAddr: startupTestV4MAC,
+						State:        netlink.NUD_REACHABLE,
+					},
+					{
+						Family:       startupTestFamilyV6,
+						IP:           startupTestIPv6GW,
+						HardwareAddr: startupTestV6MAC,
+						State:        netlink.NUD_REACHABLE,
+					},
+				},
+			)
+			waitForRequestReason(t, harness.requests, "connection observation changed", "neighbors")
+
+			applied := harness.convergeApply(t, "post-deadline dhcp resolution")
+			assertBoundStartupBundle(t, applied)
 		},
 	)
 }

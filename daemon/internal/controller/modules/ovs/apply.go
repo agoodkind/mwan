@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,9 +29,11 @@ import (
 )
 
 const (
-	moduleName            = "ovs"
-	ovsSlowAlertKind      = "ovs_slow"
-	portBackoffMultiplier = 2
+	moduleName                 = "ovs"
+	ovsSlowAlertKind           = "ovs_slow"
+	ovsStartupPendingAlertKind = "ovs_startup_pending"
+	ovsOmittedRulesAlertKind   = "ovs_omitted_rules"
+	portBackoffMultiplier      = 2
 )
 
 // Loader reads OVS settings from network documents.
@@ -88,6 +91,9 @@ type module struct {
 	lastOVSTunnelMACs       map[netip.Addr]string
 	slowWait                bool
 	slowWaitTimeout         time.Duration
+	startupTimeoutExceeded  bool
+	startupTimeout          time.Duration
+	omittedRules            []OmittedRule
 	routeConflicts          []routeConflict
 	bridge                  string
 	lastAlertKey            string
@@ -117,7 +123,7 @@ type module struct {
 	neighborCancel          context.CancelFunc
 	neighborStop            chan struct{}
 	neighborDone            chan struct{}
-	neighborProbes          map[neighborProbeKey]time.Time
+	neighborProbes          map[neighborProbeKey]*neighborProbeState
 	workerCancel            context.CancelFunc
 	workerWake              chan struct{}
 	workerDone              chan struct{}
@@ -327,13 +333,57 @@ func (m *module) slowAlertFor(
 	}
 }
 
+func (m *module) recordStartupTimeout(
+	ctx context.Context,
+	bridge string,
+	timeout time.Duration,
+) {
+	key := bridge
+	if key == "" {
+		key = moduleName
+	}
+
+	m.Lock()
+	alreadyAlerted := m.startupTimeoutExceeded
+	m.startupTimeoutExceeded = true
+	m.startupTimeout = timeout
+	m.Unlock()
+
+	if alreadyAlerted {
+		return
+	}
+
+	slog.WarnContext(
+		ctx,
+		"OVS startup live values still pending after startup timeout; keeping installed rules",
+		"bridge",
+		bridge,
+		"timeout",
+		timeout,
+	)
+
+	if m.Env != nil && m.Env.Alerts != nil {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     time.Now(),
+				Level:   slog.LevelWarn,
+				Kind:    ovsStartupPendingAlertKind,
+				Key:     key,
+				Message: "OVS startup live values still pending after startup timeout",
+				Fields:  []slog.Attr{slog.Duration("timeout", timeout)},
+			},
+		)
+	}
+}
+
 func (m *module) bindOpenFlowLeases(
 	ctx context.Context,
 	openFlow *ovsconfig.OpenFlowConfig,
 	req reconcileRequest,
-) (*ovsconfig.OpenFlowConfig, error) {
+) (*ovsconfig.OpenFlowConfig, []OmittedRule, error) {
 	if openFlow == nil || !hasLeaseValues(openFlow) {
-		return openFlow, nil
+		return openFlow, nil, nil
 	}
 
 	evaluatedAt := req.leaseEvaluatedAt
@@ -342,12 +392,12 @@ func (m *module) bindOpenFlowLeases(
 	}
 
 	values := leaseValues{connections: req.snapshot.Connections, now: evaluatedAt}
-	rules, err := values.openFlow(ctx, *openFlow)
+	rules, omitted, err := values.openFlow(ctx, *openFlow)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return &rules, nil
+	return &rules, omitted, nil
 }
 
 func (m *module) setRouteConflicts(conflicts []routeConflict) {
@@ -359,7 +409,7 @@ func (m *module) setRouteConflicts(conflicts []routeConflict) {
 func (m *module) prepareRequestSettings(
 	ctx context.Context,
 	req reconcileRequest,
-) (ovsconfig.Config, error) {
+) (ovsconfig.Config, []OmittedRule, error) {
 	settings := cloneOVSConfig(req.settings)
 	if req.skipPorts {
 		settings.Ports = cloneOVSPorts(req.restoredPorts)
@@ -369,7 +419,7 @@ func (m *module) prepareRequestSettings(
 	}
 
 	expanded, conflicts := expandForEachRouteFlows(ctx, settings.OpenFlow, req.snapshot)
-	bound, err := m.bindOpenFlowLeases(ctx, expanded, req)
+	bound, omitted, err := m.bindOpenFlowLeases(ctx, expanded, req)
 	if err != nil {
 		if req.skipPorts && req.fallbackOpenFlow != nil {
 			fallbackExpanded, fallbackConflicts := expandForEachRouteFlows(
@@ -377,16 +427,20 @@ func (m *module) prepareRequestSettings(
 				cloneOpenFlowConfig(req.fallbackOpenFlow),
 				req.snapshot,
 			)
-			fallback, fallbackErr := m.bindOpenFlowLeases(ctx, fallbackExpanded, req)
+			fallback, fallbackOmitted, fallbackErr := m.bindOpenFlowLeases(
+				ctx,
+				fallbackExpanded,
+				req,
+			)
 			if fallbackErr == nil {
 				settings.OpenFlow = fallback
 				m.setRouteConflicts(fallbackConflicts)
 
-				return settings, nil
+				return settings, fallbackOmitted, nil
 			}
 		}
 
-		return settings, err
+		return settings, nil, err
 	}
 
 	settings.OpenFlow = bound
@@ -397,19 +451,24 @@ func (m *module) prepareRequestSettings(
 				cloneOpenFlowConfig(req.fallbackOpenFlow),
 				req.snapshot,
 			)
-			fallback, fallbackErr := m.bindOpenFlowLeases(ctx, fallbackExpanded, req)
+			fallback, fallbackOmitted, fallbackErr := m.bindOpenFlowLeases(
+				ctx,
+				fallbackExpanded,
+				req,
+			)
 			if fallbackErr != nil {
-				return settings, fallbackErr
+				return settings, nil, fallbackErr
 			}
 
 			settings.OpenFlow = fallback
+			omitted = fallbackOmitted
 			conflicts = fallbackConflicts
 		}
 	}
 
 	m.setRouteConflicts(conflicts)
 
-	return settings, nil
+	return settings, omitted, nil
 }
 
 type refreshPlan struct {
@@ -427,9 +486,10 @@ type applyOutcome struct {
 	neighborRefreshSeq uint64
 	hasTunnelMACs      bool
 	tunnelMACs         map[netip.Addr]string
+	omitted            []OmittedRule
 }
 
-func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
+func (p refreshPlan) outcome(err error, slowFired bool, omitted []OmittedRule) applyOutcome {
 	return applyOutcome{
 		err:                err,
 		slowFired:          slowFired,
@@ -438,6 +498,7 @@ func (p refreshPlan) outcome(err error, slowFired bool) applyOutcome {
 		neighborRefreshSeq: p.neighborRefreshSeq,
 		hasTunnelMACs:      p.hasTunnelMACs,
 		tunnelMACs:         p.tunnelMACs,
+		omitted:            omitted,
 	}
 }
 
@@ -517,6 +578,7 @@ func failedApplyOutcome(err error, slowFired bool) applyOutcome {
 		neighborRefreshSeq: 0,
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,
+		omitted:            nil,
 	}
 }
 
@@ -529,6 +591,7 @@ func deferredApplyOutcome(until time.Time) applyOutcome {
 		neighborRefreshSeq: 0,
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,
+		omitted:            nil,
 	}
 }
 
@@ -542,22 +605,32 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 	previouslyApplied := m.hasApplied
 	m.Unlock()
 
-	if m.shouldDeferStartupApply(ctx, req, previouslyApplied) {
-		return deferredApplyOutcome(req.startupDeadline)
+	decision, deferErr := m.evaluateStartupDeferral(ctx, req, previouslyApplied)
+	switch decision {
+	case startupDeferReadFailed:
+		return failedApplyOutcome(deferErr, false)
+	case startupDeferWait:
+		until := time.Time{}
+		if !req.startupDeadline.IsZero() && time.Now().Before(req.startupDeadline) {
+			until = req.startupDeadline
+		}
+
+		return deferredApplyOutcome(until)
+	case startupDeferProceed:
 	}
 
 	plan := m.evaluateTable0Refresh(ctx, req)
 
-	setupCtx := withSetupState(
-		ctx,
-		&setupContextState{
-			skipPorts:       req.skipPorts,
-			loadSnapshot:    m.loadPendingSnapshot,
-			saveSnapshot:    m.savePendingSnapshot,
-			clearSnapshot:   m.clearPendingSnapshot,
-			acquireDatabase: m.acquireDatabase,
-		},
-	)
+	setupState := &setupContextState{
+		skipPorts:       req.skipPorts,
+		loadSnapshot:    m.loadPendingSnapshot,
+		saveSnapshot:    m.savePendingSnapshot,
+		clearSnapshot:   m.clearPendingSnapshot,
+		acquireDatabase: m.acquireDatabase,
+		pendingOmitted:  nil,
+		reportOmitted:   nil,
+	}
+	setupCtx := withSetupState(ctx, setupState)
 	appliedHealth := maps.Clone(req.snapshot.Health)
 
 	if req.monitor == nil {
@@ -571,11 +644,12 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 			notifySlow()
 		}
 
-		return plan.outcome(err, slowFired.Load())
+		return plan.outcome(err, slowFired.Load(), nil)
 	}
 
 	return m.applyWithMonitor(
 		setupCtx,
+		setupState,
 		req,
 		appliedHealth,
 		previouslyApplied,
@@ -588,6 +662,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 
 func (m *module) applyWithMonitor(
 	setupCtx context.Context,
+	setupState *setupContextState,
 	req reconcileRequest,
 	appliedHealth map[string]wanstate.MemberHealth,
 	previouslyApplied bool,
@@ -606,13 +681,24 @@ func (m *module) applyWithMonitor(
 		return failedApplyOutcome(errMonitorDisconnected, false)
 	}
 
-	settings, err := m.prepareRequestSettings(setupCtx, req)
+	settings, boundOmitted, err := m.prepareRequestSettings(setupCtx, req)
 	if err != nil {
 		if !req.skipPorts || !previouslyApplied || !monitor.isAppliedFor(generation) {
 			monitor.finish(generation, nil, false)
 		}
 
 		return failedApplyOutcome(err, false)
+	}
+
+	var (
+		effectiveOmitted []OmittedRule
+		reportedOmitted  bool
+	)
+
+	setupState.pendingOmitted = boundOmitted
+	setupState.reportOmitted = func(omitted []OmittedRule) {
+		effectiveOmitted = omitted
+		reportedOmitted = true
 	}
 
 	if watch != nil || monitor.target.bfd {
@@ -656,7 +742,46 @@ func (m *module) applyWithMonitor(
 
 	monitor.finish(generation, appliedHealth, err == nil)
 
-	return plan.outcome(err, slowFired.Load())
+	finalOmitted := effectiveOmitted
+	if !reportedOmitted {
+		m.Lock()
+		previouslyOmitted := slices.Clone(m.omittedRules)
+		m.Unlock()
+
+		finalOmitted = fallbackOmittedRules(boundOmitted, previouslyApplied, previouslyOmitted)
+	}
+
+	return plan.outcome(err, slowFired.Load(), finalOmitted)
+}
+
+func fallbackOmittedRules(
+	bound []OmittedRule,
+	previouslyApplied bool,
+	previouslyOmitted []OmittedRule,
+) []OmittedRule {
+	if len(bound) == 0 {
+		return nil
+	}
+
+	if !previouslyApplied {
+		return bound
+	}
+
+	omittedBefore := make(map[string]struct{}, len(previouslyOmitted))
+	for _, entry := range previouslyOmitted {
+		omittedBefore[entry.Rule] = struct{}{}
+	}
+
+	var effective []OmittedRule
+
+	for _, entry := range bound {
+		_, wasOmitted := omittedBefore[entry.Rule]
+		if entry.State != LiveValuePending || wasOmitted {
+			effective = append(effective, entry)
+		}
+	}
+
+	return effective
 }
 
 // Reconcile and Shutdown run serially in the daemon. The monitor worker uses

@@ -51,7 +51,7 @@ func TestConnectionTranslationTables(t *testing.T) {
 			{table: 249}: {cookie: mwanFlowCookie},
 		},
 	}
-	flows, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, installed)
+	flows, _, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, &installed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestConnectionTranslationTables(t *testing.T) {
 	}
 
 	cfg.Flows[0].Condition = &ovsconfig.Condition{HealthyConnection: "isp"}
-	flows, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, installed)
+	flows, _, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, &installed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestConnectionTranslationTables(t *testing.T) {
 
 	cfg.Flows[0].Condition = nil
 	cfg.Flows[0].Connection = ""
-	flows, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, installed)
+	flows, _, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, &installed)
 	if err != nil || len(flows) != 1 {
 		t.Fatalf("unused mapping installed helpers: %d, %v", len(flows), err)
 	}
@@ -134,13 +134,19 @@ func TestConnectionBucketRequiresExplicitResubmitTable(t *testing.T) {
 			},
 		},
 	}
-	_, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, installedEntries{})
+	_, _, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, &installedEntries{})
 	if !errors.Is(err, errCurrentTable) {
 		t.Fatalf("expected explicit table error, got %v", err)
 	}
 
 	cfg.Groups[1].Buckets[0].Actions[0].Resubmit.Table = new(uint8(123))
-	if _, _, err := compileOpenFlow(t.Context(), &cfg, nil, nil, installedEntries{}); err != nil {
+	if _, _, _, err := compileOpenFlow(
+		t.Context(),
+		&cfg,
+		nil,
+		nil,
+		&installedEntries{},
+	); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -190,12 +196,12 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 		},
 	}
 
-	flows, groups, err := compileOpenFlow(
+	flows, groups, _, err := compileOpenFlow(
 		t.Context(),
 		&onlyOfflineTranslated,
 		ports,
 		health,
-		installedEntries{},
+		&installedEntries{},
 	)
 	if err != nil {
 		t.Fatalf("compileOpenFlow: %v", err)
@@ -235,12 +241,12 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 		},
 	}
 
-	flows, groups, err = compileOpenFlow(
+	flows, groups, _, err = compileOpenFlow(
 		t.Context(),
 		&sharedMapping,
 		ports,
 		health,
-		installedEntries{},
+		&installedEntries{},
 	)
 	if err != nil {
 		t.Fatalf("compileOpenFlow shared mapping: %v", err)
@@ -300,12 +306,12 @@ func TestRewrittenConnectionGroupEnforcesMaxFlowSize(t *testing.T) {
 	}
 
 	fitting := buildConfig(fittingPlainBuckets)
-	if _, _, err := compileOpenFlow(
+	if _, _, _, err := compileOpenFlow(
 		t.Context(),
 		&fitting,
 		nil,
 		nil,
-		installedEntries{},
+		&installedEntries{},
 	); err != nil {
 		t.Fatalf("compileOpenFlow rejected fitting rewritten group: %v", err)
 	}
@@ -315,12 +321,12 @@ func TestRewrittenConnectionGroupEnforcesMaxFlowSize(t *testing.T) {
 		t.Fatalf("compileGroups rejected pre-rewrite group within maxFlowSize: %v", err)
 	}
 
-	if _, _, err := compileOpenFlow(
+	if _, _, _, err := compileOpenFlow(
 		t.Context(),
 		&overflowing,
 		nil,
 		nil,
-		installedEntries{},
+		&installedEntries{},
 	); !errors.Is(err, errFlowSize) {
 		t.Fatalf("compileOpenFlow rewritten group error = %v, want errFlowSize", err)
 	}
@@ -367,14 +373,14 @@ func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
 		wanstate.HealthUnhealthy,
 		wanstate.HealthHealthy,
 	} {
-		flows, groups, err := compileOpenFlow(
+		flows, groups, _, err := compileOpenFlow(
 			t.Context(),
 			config.OpenFlow,
 			map[string]uint32{"wan-a": 3, "wan-b": 5},
 			map[string]wanstate.MemberHealth{
 				"wan-a": {Verdict: verdict},
 			},
-			installedEntries{},
+			&installedEntries{},
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -484,12 +490,12 @@ func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				_, _, err := compileOpenFlow(
+				_, _, _, err := compileOpenFlow(
 					t.Context(),
 					&test.config,
 					ports,
 					nil,
-					installedEntries{},
+					&installedEntries{},
 				)
 				if !errors.Is(err, test.want) {
 					t.Fatalf("compileOpenFlow returned %v, want %v", err, test.want)
@@ -547,7 +553,7 @@ func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
 		"up":   {Verdict: wanstate.HealthHealthy},
 		"down": {Verdict: wanstate.HealthUnhealthy},
 	}
-	flows, groups, err := compileOpenFlow(t.Context(), &config, nil, health, installed)
+	flows, groups, _, err := compileOpenFlow(t.Context(), &config, nil, health, &installed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +601,7 @@ func TestUnknownHealthUsesRuleCookieAcrossRuleEdits(t *testing.T) {
 		},
 	}
 
-	flows, _, err := compileOpenFlow(t.Context(), &config, nil, nil, installed)
+	flows, _, _, err := compileOpenFlow(t.Context(), &config, nil, nil, &installed)
 	if err != nil {
 		t.Fatal(err)
 	}

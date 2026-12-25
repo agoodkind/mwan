@@ -843,7 +843,7 @@ func TestGroupChangesPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		key, err := groupDescriptionKey(data, nil)
+		key, err := groupDescriptionKey(data, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -932,7 +932,7 @@ func TestDelegatedMappingUsesCurrentAssignment(t *testing.T) {
 	}
 	check := func(want netip.Prefix) {
 		t.Helper()
-		resolved, err := values.openFlow(t.Context(), cfg)
+		resolved, _, err := values.openFlow(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

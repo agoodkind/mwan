@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/netip"
 	"reflect"
+	"slices"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
@@ -672,9 +673,11 @@ func (m *module) finishSkipPortsRequestLocked(
 			m.completeStartupRebindLocked()
 			copied := req
 			m.lastAppliedOpenFlow = &copied
+			m.omittedRules = slices.Clone(outcome.omitted)
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		} else {
 			m.applyOutcome = ApplyOutcomeUnknown
+			m.omittedRules = nil
 			m.resetTunnelRefreshStateLocked()
 		}
 
@@ -780,6 +783,7 @@ func (m *module) resetAppliedStateLocked() {
 	m.hasApplied = false
 	m.applyOutcome = ApplyOutcomeUnknown
 	m.lastAppliedOpenFlow = nil
+	m.omittedRules = nil
 	m.resetTunnelRefreshStateLocked()
 }
 
@@ -804,9 +808,11 @@ func (m *module) applyWorkerOutcomeLocked(
 			m.lastAppliedConfig = &raw
 			copied := req
 			m.lastAppliedOpenFlow = &copied
+			m.omittedRules = slices.Clone(outcome.omitted)
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		} else {
 			m.applyOutcome = ApplyOutcomeUnknown
+			m.omittedRules = nil
 			m.completeStartupRebindLocked()
 			m.resetTunnelRefreshStateLocked()
 		}
