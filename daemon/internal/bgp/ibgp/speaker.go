@@ -75,10 +75,11 @@ type bgpServerRIB interface {
 
 // Speaker wraps a GoBGP embedded server for programmatic route control.
 type Speaker struct {
-	cfg    bgp.Config
-	log    *slog.Logger
-	server bgpServerAPI
-	fib    *bgp.FIB
+	cfg       bgp.Config
+	log       *slog.Logger
+	server    bgpServerAPI
+	fib       *bgp.FIB
+	routeSink bgp.LearnedRouteSink
 
 	// newServer constructs the underlying GoBGP server. Production code
 	// leaves this nil so Start defaults to server.NewBgpServer; tests
@@ -101,6 +102,7 @@ type Speaker struct {
 	startupGraceTimer   sweepTimer
 	dynamicRestartTimer sweepTimer
 	afterFunc           func(time.Duration, func()) sweepTimer
+	learnedRoutes       map[netip.Prefix]bgp.LearnedRoute
 }
 
 type sweepTimer = bgp.SweepTimer
@@ -139,6 +141,7 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 		log:                 log,
 		server:              nil,
 		fib:                 nil,
+		routeSink:           nil,
 		newServer:           nil,
 		mu:                  sync.Mutex{},
 		announcing:          false,
@@ -156,6 +159,7 @@ func New(cfg bgp.Config, log *slog.Logger) *Speaker {
 		startupGraceTimer:   nil,
 		dynamicRestartTimer: nil,
 		afterFunc:           nil,
+		learnedRoutes:       make(map[netip.Prefix]bgp.LearnedRoute),
 	}
 }
 
@@ -336,9 +340,10 @@ func (s *Speaker) SweepStale(ctx context.Context) error {
 //	the embedded GoBGP speaker cleanly.
 func (s *Speaker) Stop(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if !s.started {
+		s.mu.Unlock()
+
 		return nil
 	}
 
@@ -354,6 +359,7 @@ func (s *Speaker) Stop(ctx context.Context) error {
 		}
 
 		if err := s.server.StopBgp(ctx, stopReq); err != nil {
+			s.mu.Unlock()
 			s.log.ErrorContext(ctx, "stop bgp failed", "error", err)
 
 			return fmt.Errorf("stop bgp: %w", err)
@@ -380,6 +386,14 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	s.announcing = false
 	s.announcingV4 = false
 	s.announcingV6 = false
+	clear(s.learnedRoutes)
+	sink := s.routeSink
+	s.mu.Unlock()
+
+	if sink != nil {
+		sink.SetLearnedRoutes(nil)
+	}
+
 	s.log.Info("bgp speaker stopped")
 
 	return nil
@@ -681,6 +695,8 @@ func (s *Speaker) handleEstablishedPeer(ctx context.Context, peer string) {
 }
 
 func (s *Speaker) handleBestPaths(ctx context.Context, paths []*apiutil.Path) {
+	s.recordLearnedBestPaths(ctx, paths)
+
 	if s.fib == nil {
 		return
 	}
@@ -867,6 +883,8 @@ func bestPathNextHop(path *apiutil.Path) (netip.Addr, error) {
 }
 
 func (s *Speaker) handlePeerDown(ctx context.Context, peer string) {
+	s.withdrawLearnedPeerRoutes(peer)
+
 	s.mu.Lock()
 	fib := s.fib
 	s.mu.Unlock()

@@ -322,6 +322,17 @@ func (s *BGPRunner) Start(ctx context.Context, app *App) error {
 		return err
 	}
 
+	if bgpSpeaker != nil && app != nil && app.daemonConfig.LiveState != nil {
+		if app.ctrl != nil {
+			ctrl := app.ctrl
+			app.daemonConfig.LiveState.SetLearnedRoutesListener(func() {
+				ctrl.RequestReconcile("bgp learned routes changed")
+			})
+		}
+
+		bgpSpeaker.SetRouteSink(app.daemonConfig.LiveState)
+	}
+
 	if app != nil && app.cfg != nil {
 		s.active = app.cfg.BGP
 		s.hasActive = true
