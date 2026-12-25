@@ -152,6 +152,8 @@ type Store struct {
 	tierValid                 bool
 	bgp                       BGP
 	bgpSessions               map[string][]bgp.SessionState
+	learnedRoutes             []bgp.LearnedRoute
+	learnedRoutesListener     func()
 	cardMetrics               *cardmetrics.Snapshot
 	intendedRulesets          map[string]OwnedRuleset
 	observer                  Observer
@@ -200,6 +202,8 @@ func New() *Store {
 		tierValid:                 false,
 		bgp:                       BGP{Peers: nil, ReadAt: time.Time{}, PollSucceeded: false},
 		bgpSessions:               map[string][]bgp.SessionState{},
+		learnedRoutes:             nil,
+		learnedRoutesListener:     nil,
 		cardMetrics:               nil,
 		intendedRulesets:          map[string]OwnedRuleset{},
 		observer:                  nil,
