@@ -179,47 +179,40 @@ func (c *Client) WaitHealthy(ctx context.Context) error {
 	}
 }
 
-// CardMetricsSeq returns the monotonic
-// sample_sequence counter from GetCardMetrics.
+// CardMetrics returns one decoded
+// GetCardMetrics sample including hardware
+// offload counters and active alerts.
 //
 // Callstack: cli > runner > [gateway]
 //
 // Called by:
 //
-//	runSingleMTU (internal/runner/engine.go)
+//	waitMetricsAdvance (internal/runner/engine.go)
+//
+// Calls:
+//   - parseCardMetricsResponse (cardmetrics.go)
 //
 // What it does:
 //  1. Calls GetCardMetrics over gRPC.
 //  2. Rejects unconfigured or unavailable card
 //     metrics as an error.
+//  3. Decodes snapshot_json measured fields or
+//     falls back to proto summary fields.
 //
 // Example:
 //
-//	Returns sample_sequence 42 when card metrics
-//	are active.
-func (c *Client) CardMetricsSeq(ctx context.Context) (uint64, error) {
+//	Returns a CardMetricsSample with
+//	SampleSequence 42 and ChipShareMeasured true
+//	when card metrics are active.
+func (c *Client) CardMetrics(ctx context.Context) (runner.CardMetricsSample, error) {
 	resp, err := c.rpc.GetCardMetrics(ctx, &mwanv1.GetCardMetricsRequest{})
 	if err != nil {
 		c.logger.Error("GetCardMetrics RPC failed", "err", err)
 
-		return 0, fmt.Errorf("GetCardMetrics: %w", err)
+		return runner.CardMetricsSample{}, fmt.Errorf("GetCardMetrics: %w", err)
 	}
 
-	if !resp.GetConfigured() || !resp.GetAvailable() {
-		c.logger.Error(
-			"card metrics unavailable",
-			"configured",
-			resp.GetConfigured(),
-			"available",
-			resp.GetAvailable(),
-			"err",
-			errMetricsUnavailable,
-		)
-
-		return 0, errMetricsUnavailable
-	}
-
-	return resp.GetSampleSequence(), nil
+	return parseCardMetricsResponse(resp, c.logger)
 }
 
 // InstallConfig writes both mwan-daemon config

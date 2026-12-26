@@ -133,17 +133,60 @@ type LinkDelta struct {
 	Delta     LinkStats `json:"delta"`
 }
 
+// CardMetricsSample records one GetCardMetrics
+// sample with explicit measurement presence
+// flags decoded from snapshot_json.
+type CardMetricsSample struct {
+	SampleSequence           uint64   `json:"sample_sequence"`
+	ChipSharePercent         uint32   `json:"chip_share_percent"`
+	ChipShareMeasured        bool     `json:"chip_share_measured"`
+	DPFlowsTotal             uint64   `json:"dp_flows_total"`
+	DPFlowsOffloaded         uint64   `json:"dp_flows_offloaded"`
+	DPFlowsOffloadedMeasured bool     `json:"dp_flows_offloaded_measured"`
+	DPFlowsSoftware          uint64   `json:"dp_flows_software"`
+	SWPacketsPerSec          uint64   `json:"sw_packets_per_sec"`
+	StuckDropFlows           uint32   `json:"stuck_drop_flows"`
+	StuckDropFlowsMeasured   bool     `json:"stuck_drop_flows_measured"`
+	ChipInternalOOBTotal     uint64   `json:"chip_internal_oob_total"`
+	HairpinOOBTotal          uint64   `json:"hairpin_oob_total"`
+	IntervalCardDrops        uint64   `json:"interval_card_drops"`
+	ActiveAlerts             []string `json:"active_alerts,omitempty"`
+}
+
+// OffloadCheck defines hardware-offload pass
+// criteria evaluated against the post-traffic
+// CardMetricsSample.
+type OffloadCheck struct {
+	RequireOffloadedFlows bool
+	MinChipSharePercent   uint32
+	MaxStuckDropFlows     uint32
+	AllowAlerts           []string
+}
+
+// CardMetricsReport pairs pre-traffic and
+// post-traffic card metrics samples with
+// computed OOB deltas and the offload verdict.
+type CardMetricsReport struct {
+	Before               CardMetricsSample `json:"before"`
+	After                CardMetricsSample `json:"after"`
+	DeltaChipInternalOOB uint64            `json:"delta_chip_internal_oob"`
+	DeltaHairpinOOB      uint64            `json:"delta_hairpin_oob"`
+	OffloadVerified      bool              `json:"offload_verified"`
+	FailureReason        string            `json:"failure_reason,omitempty"`
+}
+
 // Result is the structured outcome of running
 // one Test at one MTU.
 type Result struct {
-	TestID         string         `json:"test_id"`
-	MTU            int            `json:"mtu"`
-	Status         Status         `json:"status"`
-	Reason         string         `json:"reason,omitempty"`
-	Streams        []StreamReport `json:"streams,omitempty"`
-	RouteRemoved   bool           `json:"route_removed"`
-	MetricsSamples uint64         `json:"metrics_samples"`
-	HostCounters   []LinkDelta    `json:"host_counters,omitempty"`
+	TestID         string             `json:"test_id"`
+	MTU            int                `json:"mtu"`
+	Status         Status             `json:"status"`
+	Reason         string             `json:"reason,omitempty"`
+	Streams        []StreamReport     `json:"streams,omitempty"`
+	RouteRemoved   bool               `json:"route_removed"`
+	MetricsSamples uint64             `json:"metrics_samples"`
+	HostCounters   []LinkDelta        `json:"host_counters,omitempty"`
+	CardMetrics    *CardMetricsReport `json:"card_metrics,omitempty"`
 }
 
 // HostRoute is one static route on the load host.
@@ -267,7 +310,7 @@ type Gateway interface {
 	InstallConfig(ctx context.Context, config GatewayConfig) (Undo, error)
 	LoadedNetworkHash(ctx context.Context) (string, error)
 	WaitHealthy(ctx context.Context) error
-	CardMetricsSeq(ctx context.Context) (uint64, error)
+	CardMetrics(ctx context.Context) (CardMetricsSample, error)
 	RestartDaemon(ctx context.Context) error
 }
 
@@ -284,6 +327,7 @@ type Test struct {
 	WatchedRoute   netip.Prefix
 	MTUs           []int
 	Streams        []Stream
+	Offload        *OffloadCheck
 	Action         func(ctx context.Context, gw Gateway) error
 }
 
@@ -325,6 +369,7 @@ func Pass(
 		RouteRemoved:   false,
 		MetricsSamples: metricsSamples,
 		HostCounters:   counters,
+		CardMetrics:    nil,
 	}
 }
 
@@ -367,6 +412,7 @@ func Fail(
 		RouteRemoved:   routeRemoved,
 		MetricsSamples: metricsSamples,
 		HostCounters:   counters,
+		CardMetrics:    nil,
 	}
 }
 
@@ -401,5 +447,6 @@ func NotMeasured(testID string, mtu int, reason string) Result {
 		RouteRemoved:   false,
 		MetricsSamples: 0,
 		HostCounters:   nil,
+		CardMetrics:    nil,
 	}
 }

@@ -100,6 +100,7 @@ func TestEvaluate(t *testing.T) {
 					tc.routeRemoved,
 					tc.samples,
 					nil,
+					nil,
 				)
 				if got.Status != tc.want {
 					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.want)

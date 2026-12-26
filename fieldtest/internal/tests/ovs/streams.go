@@ -16,14 +16,24 @@ import (
 )
 
 const (
-	defaultRatePPS  = 1000
-	defaultSendTTL  = 64
-	routedExpectTTL = 63
-	probeNamespace  = "probe"
-	ispNamespace    = "isp"
-	linkProbeNIC    = "nic0"
-	linkISPNIC      = "nic1"
+	defaultRatePPS             = 1000
+	defaultSendTTL             = 64
+	routedExpectTTL            = 63
+	defaultMinChipSharePercent = 90
+	probeNamespace             = "probe"
+	ispNamespace               = "isp"
+	linkProbeNIC               = "nic0"
+	linkISPNIC                 = "nic1"
 )
+
+func defaultOffloadCheck(allowAlerts []string) *runner.OffloadCheck {
+	return &runner.OffloadCheck{
+		RequireOffloadedFlows: true,
+		MinChipSharePercent:   defaultMinChipSharePercent,
+		MaxStuckDropFlows:     0,
+		AllowAlerts:           allowAlerts,
+	}
+}
 
 type dualStackSpec struct {
 	namePrefix    string
@@ -73,6 +83,7 @@ func newDualStackTest(spec dualStackTestSpec) runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      dualStackStreams(spec.streams),
+		Offload:      defaultOffloadCheck(nil),
 		Action:       spec.action,
 	}
 }
