@@ -55,6 +55,13 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-31 {
+    description
+      "Restrict kernel-only settings when dataplane is ovs, mark derived
+       v4-source and probe-policy leaves config false, and deviate unread
+       IETF interface and IP leaves as not-supported.";
+  }
+
   revision 2026-12-30 {
     description
       "Add OVS packet-trap configuration for ICMPv6 error prefix translation.";
@@ -453,6 +460,7 @@ module goodkind-mwan-steering {
     description
       "Marks an interface as a steering member.";
     container steering {
+      when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
       presence
         "This interface is a steering member.";
       description
@@ -483,6 +491,7 @@ module goodkind-mwan-steering {
            never zero.";
       }
       leaf probe-policy {
+        config false;
         type string;
         description
           "Names the health probes that decide the member's state. Sits
@@ -586,6 +595,7 @@ module goodkind-mwan-steering {
            identity selects routing, health, translation, and steering state.";
       }
       leaf table-id {
+        when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
         type uint32 {
           range "1..max";
         }
@@ -594,6 +604,7 @@ module goodkind-mwan-steering {
            route.";
       }
       leaf fw-mark {
+        when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
         type uint32 {
           range "1..max";
         }
@@ -603,12 +614,14 @@ module goodkind-mwan-steering {
            link.";
       }
       leaf fw-mark-prio {
+        when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
         type uint32;
         description
           "The priority of the routing policy rule that matches this
            provider's firewall mark.";
       }
       leaf from-prio {
+        when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
         type uint32;
         description
           "The priority of the routing policy rule that matches
@@ -616,6 +629,7 @@ module goodkind-mwan-steering {
            address or translated prefix.";
       }
       leaf v4-source {
+        config false;
         type union {
           type inet:ipv4-address;
           type inet:ipv4-prefix;
@@ -630,6 +644,7 @@ module goodkind-mwan-steering {
            carries one.";
       }
       leaf forced-dscp {
+        when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
         type inet:dscp {
           range "1..63";
         }
@@ -853,6 +868,10 @@ module goodkind-mwan-steering {
           must "(mode = 'backup') = boolean(backup-for)" {
             error-message
               "The mode backup requires backup-for, and backup-for requires the mode backup.";
+          }
+          must "mode != 'backup' or /if:interfaces/mwan-steer:dataplane = 'kernel'" {
+            error-message
+              "BGP backup-for requires kernel ISP forwarding readiness.";
           }
           leaf prefix {
             type inet:ipv6-prefix;
@@ -1106,6 +1125,7 @@ module goodkind-mwan-steering {
         leaf external-prefix { type inet:ipv6-prefix; }
         leaf expected-prefix { type inet:ipv6-prefix; }
         list address-mapping {
+          when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
           key "name";
           ordered-by user;
           description "Address translations alongside NPTv6 prefix translation.";
@@ -1160,7 +1180,9 @@ module goodkind-mwan-steering {
   }
 
   augment "/if:interfaces/if:interface/ip:ipv4" {
-    uses translation-policy;
+    uses translation-policy {
+      when "/if:interfaces/mwan-steer:dataplane = 'kernel'";
+    }
     description "How this family is addressed on this interface.";
     leaf dhcp {
       type boolean;
@@ -1231,7 +1253,13 @@ module goodkind-mwan-steering {
   }
 
   augment "/if:interfaces/if:interface/ip:ipv6" {
-    uses translation-policy;
+    uses translation-policy {
+      refine "translation" {
+        must "/if:interfaces/mwan-steer:dataplane = 'kernel' or derived-from-or-self(mode, 'nat:nptv6')" {
+          error-message "The OVS dataplane only supports ietf-nat:nptv6 for IPv6 translation.";
+        }
+      }
+    }
     description
       "The delegation the provider on this interface currently holds,
        and how this family is addressed on this interface.";
@@ -2480,6 +2508,7 @@ module goodkind-mwan-steering {
       description
         "Settings that apply to the member group as a whole.";
       leaf hash-mode {
+        when "../../dataplane = 'kernel'";
         type enumeration {
           enum random {
             description
@@ -2500,6 +2529,7 @@ module goodkind-mwan-steering {
            tier.";
       }
       leaf-list reserved-tables {
+        when "../../dataplane = 'kernel'";
         type uint32;
         description
           "Routing tables that providers cannot use. The gateway rejects
@@ -2514,6 +2544,7 @@ module goodkind-mwan-steering {
           description "Gateway interfaces on internal networks, such as lan0.";
         }
         leaf-list internal-network-v4 {
+          when "../../../dataplane = 'kernel'";
           type inet:ipv4-prefix;
           description
             "Mwan adds an internal IPv4 route to each provider table
@@ -2550,6 +2581,7 @@ module goodkind-mwan-steering {
         }
       }
       list policy {
+        when "../../dataplane = 'kernel'";
         key "name";
         ordered-by user;
         must "../firewall" {
@@ -2858,5 +2890,33 @@ module goodkind-mwan-steering {
       description
         "The tier that was active before the change.";
     }
+  }
+
+  deviation "/if:interfaces/if:interface/if:description" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv4/ip:mtu" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv6/ip:mtu" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv4/ip:neighbor" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv6/ip:neighbor" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv6/ip:dup-addr-detect-transmits" {
+    deviate not-supported;
+  }
+
+  deviation "/if:interfaces/if:interface/ip:ipv6/ip:autoconf" {
+    deviate not-supported;
   }
 }

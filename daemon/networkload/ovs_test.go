@@ -450,7 +450,7 @@ func TestLoadOVSRejectsKernelOnlySettings(t *testing.T) {
 					}
 				}
 			}],`,
-			want: "ipv6/translation/nptv6/address-mapping",
+			want: "When condition",
 		},
 		{
 			name: "steering policy",
@@ -458,7 +458,7 @@ func TestLoadOVSRejectsKernelOnlySettings(t *testing.T) {
 				"firewall": {},
 				"policy": [{"name": "dns", "connection-id": "uplink-a", "protocol": "udp"}]
 			},`,
-			want: "steering-group/policy",
+			want: "When condition",
 		},
 	}
 

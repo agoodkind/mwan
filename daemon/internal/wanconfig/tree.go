@@ -428,10 +428,6 @@ func steeringItems(member Member) []Item {
 		)
 	}
 
-	if member.ProbePolicy != "" {
-		items = append(items, Item{Path: base + "/probe-policy", Value: member.ProbePolicy})
-	}
-
 	return items
 }
 
@@ -454,10 +450,6 @@ func wanItems(member Member, ovsDataplane bool) []Item {
 			Item{Path: base + "/fw-mark-prio", Value: uintValue(uint64(member.FwMarkPrio))},
 			Item{Path: base + "/from-prio", Value: uintValue(uint64(member.FromPrio))},
 		)
-	}
-
-	if member.V4Source != "" {
-		items = append(items, Item{Path: base + "/v4-source", Value: member.V4Source})
 	}
 
 	if member.ForcedDSCP != 0 {

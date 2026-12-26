@@ -61,17 +61,8 @@ var (
 		"an indirect group bucket cannot reference runtime placeholders. " +
 			"Put runtime-dependent actions on referring flows",
 	)
-	errOVSBackupExport = errors.New(
-		"BGP backup-for requires kernel ISP forwarding readiness",
-	)
 	errMissingOVSProbeTimeout = errors.New(
 		"steering-group/health/probe-timeout is required for enabled health probes",
-	)
-	errOVSAddressMapping = errors.New(
-		"the OVS dataplane does not support ipv6/translation/nptv6/address-mapping",
-	)
-	errOVSSteeringPolicy = errors.New(
-		"the OVS dataplane does not support steering-group/policy",
 	)
 	errNonSelectWeight = errors.New(
 		"bucket weight is valid only for select OpenFlow groups",
@@ -163,13 +154,6 @@ func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 	}
 
 	group := doc.Interfaces.SteeringGroup
-	if len(group.Policies) != 0 {
-		return nil, fmt.Errorf(
-			"steering policy %q: %w",
-			group.Policies[0].Name,
-			errOVSSteeringPolicy,
-		)
-	}
 
 	if group.Health.ProbeTimeout != nil {
 		loaded.ProbeTimeoutMillis = *group.Health.ProbeTimeout
@@ -178,10 +162,6 @@ func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 	var providerIDs []string
 
 	for _, entry := range doc.Interfaces.Interface {
-		if hasAddressMappings(entry) {
-			return nil, fmt.Errorf("interface %q: %w", entry.Name, errOVSAddressMapping)
-		}
-
 		if entry.WAN == nil {
 			continue
 		}
@@ -198,25 +178,6 @@ func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 		}
 
 		var provider config.DaemonWANEntry
-
-		for _, session := range sessions {
-			if len(session.BackupFor) != 0 {
-				slog.Error(
-					"OVS gateway rejected a BGP backup export",
-					"session",
-					session.Session.Name,
-					"err",
-					errOVSBackupExport,
-				)
-
-				return nil, fmt.Errorf(
-					"%s session %s: %w",
-					label,
-					session.Session.Name,
-					errOVSBackupExport,
-				)
-			}
-		}
 
 		provider.ProviderName = entry.WAN.Name
 		provider.Iface = entry.Name
@@ -777,14 +738,6 @@ func checkOVSProbe(loaded *Config, connectionID string) error {
 	}
 
 	return nil
-}
-
-func hasAddressMappings(entry ifaceEntry) bool {
-	if entry.IPv6 == nil || entry.IPv6.Translation == nil || entry.IPv6.Translation.NPT == nil {
-		return false
-	}
-
-	return len(entry.IPv6.Translation.NPT.AddressMappings) != 0
 }
 
 func validateOVSPacketTrap(loaded *Config, ports map[string]bool) error {
