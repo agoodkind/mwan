@@ -102,6 +102,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		bridge:                  "",
 		lastAlertKey:            "",
 		monitor:                 nil,
+		retiringMonitorDone:     nil,
 		after:                   time.After,
 		listen:                  monitorTarget.listen,
 		pendingSnapshot:         nil,
@@ -363,8 +364,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.resetTunnelRefreshStateLocked()
 	m.Unlock()
 
-	var disabled ovsconfig.Config
-	m.configureMonitor(ctx, disabled)
+	m.stopMonitor()
 
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -133,9 +134,21 @@ func (s *WatchRunner) Stop(_ context.Context, _ *App) {
 	}
 }
 
+type restconfReloadRequest struct {
+	cfg        *config.Config
+	settings   controller.ModuleConfigSet
+	rejections []networkjson.Rejection
+}
+
 // RestconfRunner manages the RESTCONF operational state publisher service.
 type RestconfRunner struct {
-	publisher *restconf.Service
+	publisher     *restconf.Service
+	reloadMu      sync.Mutex
+	reloadCancel  context.CancelFunc
+	reloadWake    chan struct{}
+	reloadDone    chan struct{}
+	reloadStopped bool
+	pendingReload *restconfReloadRequest
 }
 
 // RestconfService returns the RESTCONF
@@ -158,7 +171,15 @@ type RestconfRunner struct {
 //     settings.
 //  3. On Stop, shuts down publication.
 func RestconfService() *RestconfRunner {
-	return &RestconfRunner{publisher: nil}
+	return &RestconfRunner{
+		publisher:     nil,
+		reloadMu:      sync.Mutex{},
+		reloadCancel:  nil,
+		reloadWake:    nil,
+		reloadDone:    nil,
+		reloadStopped: false,
+		pendingReload: nil,
+	}
 }
 
 // Name returns the restconf service identifier.
@@ -185,6 +206,11 @@ func (s *RestconfRunner) Start(ctx context.Context, app *App) error {
 	// Forwarding reads LiveState if RESTCONF is unavailable.
 	s.publisher.Start(ctx, app.cfg, app.daemonConfig.ModuleConfigs, app.rejections)
 
+	s.reloadMu.Lock()
+	s.reloadStopped = false
+	s.startReloadCoordinatorLocked(ctx)
+	s.reloadMu.Unlock()
+
 	return nil
 }
 
@@ -200,31 +226,133 @@ func (*RestconfRunner) ValidateReload(context.Context, *App, ReloadUpdate) error
 	return nil
 }
 
-// ApplyReload republishes state using the reloaded configuration.
+// ApplyReload queues a RESTCONF republication using the reloaded configuration.
 //
-// If Start initialized the publisher, ApplyReload restarts publication
-// with the newly applied config, module settings, and rejections.
+// If Start initialized the publisher, ApplyReload stores the latest reload
+// payload and wakes the background reload coordinator without blocking
+// Controller.runLoop on sysrepo shutdown.
 //
 // Example:
 //
-//	After SIGHUP reloads network.json, ApplyReload updates RESTCONF.
+//	After SIGHUP reloads network.json, ApplyReload queues RESTCONF republication.
 func (s *RestconfRunner) ApplyReload(ctx context.Context, _ *App, update ReloadUpdate) {
-	if s.publisher != nil {
-		s.publisher.Start(ctx, update.Applied, update.Settings, update.Rejected)
+	if s.publisher == nil {
+		return
 	}
+
+	s.reloadMu.Lock()
+	if s.reloadStopped {
+		s.reloadMu.Unlock()
+
+		return
+	}
+
+	if s.reloadWake == nil {
+		s.startReloadCoordinatorLocked(ctx)
+	}
+
+	s.pendingReload = &restconfReloadRequest{
+		cfg:        update.Applied,
+		settings:   update.Settings,
+		rejections: update.Rejected,
+	}
+	select {
+	case s.reloadWake <- struct{}{}:
+	default:
+	}
+
+	s.reloadMu.Unlock()
 }
 
-// Stop shuts down RESTCONF publication.
+// Stop shuts down RESTCONF publication and waits for any pending reload.
 //
-// If Start initialized the publisher, Stop cancels its background loop.
+// Stop cancels and drains the background reload coordinator before closing
+// the active RESTCONF surface.
 //
 // Example:
 //
 //	On daemon exit, Stop terminates active RESTCONF publishing.
 func (s *RestconfRunner) Stop(_ context.Context, _ *App) {
+	s.reloadMu.Lock()
+	s.reloadStopped = true
+	cancel := s.reloadCancel
+	done := s.reloadDone
+	s.reloadCancel = nil
+	s.reloadWake = nil
+	s.reloadDone = nil
+	s.pendingReload = nil
+	s.reloadMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	if done != nil {
+		<-done
+	}
+
 	if s.publisher != nil {
 		s.publisher.Stop()
 	}
+}
+
+func (s *RestconfRunner) startReloadCoordinatorLocked(parent context.Context) {
+	if s.reloadCancel != nil {
+		return
+	}
+
+	reloadCtx, cancel := context.WithCancel(parent)
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	s.reloadCancel = cancel
+	s.reloadWake = wake
+	s.reloadDone = done
+
+	go func() {
+		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.ErrorContext(
+					reloadCtx,
+					"daemon: restconf reload coordinator panicked",
+					"err",
+					recovered,
+				)
+			}
+		}()
+
+		s.runReloadLoop(reloadCtx, wake)
+	}()
+}
+
+func (s *RestconfRunner) runReloadLoop(ctx context.Context, wake <-chan struct{}) {
+	for {
+		req := s.takePendingReload()
+		if req == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				continue
+			}
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		s.publisher.Start(ctx, req.cfg, req.settings, req.rejections)
+	}
+}
+
+func (s *RestconfRunner) takePendingReload() *restconfReloadRequest {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	req := s.pendingReload
+	s.pendingReload = nil
+
+	return req
 }
 
 // BGPRunner manages the optional embedded GoBGP speaker service.
@@ -573,16 +701,17 @@ func (*CardMetricsRunner) ValidateReload(context.Context, *App, ReloadUpdate) er
 	return nil
 }
 
-// ApplyReload restarts card metrics polling with the reloaded config.
+// ApplyReload queues a card metrics polling restart with the reloaded config.
 //
-// If Start initialized the runner, ApplyReload invokes runner.Start.
+// If Start initialized the runner, ApplyReload wakes the background reload
+// coordinator and returns immediately without blocking Controller.runLoop.
 //
 // Example:
 //
-//	After SIGHUP reloads OVS config, ApplyReload refreshes polling.
+//	After SIGHUP reloads OVS config, ApplyReload queues a polling refresh.
 func (s *CardMetricsRunner) ApplyReload(ctx context.Context, _ *App, _ ReloadUpdate) {
 	if s.runner != nil {
-		s.runner.Start(ctx)
+		s.runner.RequestReload(ctx)
 	}
 }
 

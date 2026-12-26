@@ -243,6 +243,9 @@ type Module struct {
 	observationWorkers sync.WaitGroup
 
 	cycleMu               sync.Mutex
+	cycleCancel           context.CancelFunc
+	pendingReload         *pendingHealthReload
+	probeOnPendingReload  bool
 	reconcileMu           sync.Mutex
 	reconcilePending      bool
 	reconcileCycleRunning bool
@@ -541,6 +544,16 @@ func (m *Module) TriggerStartupProbe() {
 //	Input:  SIGHUP reload adds isp-c and sets reconcilePending
 //	Output: probeLoop runs a cycle immediately without blocking reload
 func (m *Module) TriggerProbeIfPending() {
+	m.Lock()
+	if m.pendingReload != nil {
+		m.probeOnPendingReload = true
+		m.Unlock()
+
+		return
+	}
+
+	m.Unlock()
+
 	m.reconcileMu.Lock()
 	pending := m.reconcilePending
 	m.reconcilePending = false
@@ -710,12 +723,15 @@ func (m *Module) probeLoop(ctx context.Context, log *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-m.probeNow:
+			m.applyPendingReload(ctx)
 			m.runCycleGuarded(ctx, log)
 			m.completeStartupProbe()
 			arm()
 		case <-m.loopReset:
+			m.applyPendingReload(ctx)
 			arm()
 		case <-timerC:
+			m.applyPendingReload(ctx)
 			m.runCycleGuarded(ctx, log)
 			arm()
 		}
@@ -772,6 +788,21 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	m.cycleMu.Lock()
 	defer m.cycleMu.Unlock()
 
+	m.applyPendingReloadLocked(ctx)
+
+	cycleCtx, cycleCancel := context.WithCancel(ctx)
+	m.Lock()
+	m.cycleCancel = cycleCancel
+	m.Unlock()
+
+	defer func() {
+		m.Lock()
+		m.cycleCancel = nil
+		m.Unlock()
+		cycleCancel()
+		m.applyPendingReloadLocked(ctx)
+	}()
+
 	cfg := m.configSnapshot()
 	if len(cfg.WANs) == 0 {
 		return nil
@@ -784,24 +815,20 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	failedProbeCycles := 0
 
 	for _, wan := range cfg.WANs {
-		if err := ctx.Err(); err != nil {
-			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
-
-			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		if stopped, err := checkCycleCanceled(ctx, cycleCtx, log); stopped {
+			return err
 		}
 
 		current := nextStatuses[wan.Key()]
-		plan := m.planWANReadiness(ctx, cfg, wan, current, m.families[wan.Key()], log)
+		plan := m.planWANReadiness(cycleCtx, cfg, wan, current, m.families[wan.Key()], log)
 		if !plan.v6Active && !plan.v4Active {
 			continue
 		}
 
 		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
-		result := m.probeWANFamilies(ctx, cfg, wan, plan, log)
-		if err := ctx.Err(); err != nil {
-			log.WarnContext(ctx, "health: probe cycle canceled", "err", err)
-
-			return fmt.Errorf("health: probe cycle canceled: %w", err)
+		result := m.probeWANFamilies(cycleCtx, cfg, wan, plan, log)
+		if stopped, err := checkCycleCanceled(ctx, cycleCtx, log); stopped {
+			return err
 		}
 
 		m.recordLastProbe(wan.Key(), m.now(), plan.v6Active, plan.v4Active)
@@ -838,6 +865,26 @@ func (m *Module) runCycle(ctx context.Context, log *slog.Logger) error {
 	)
 
 	return nil
+}
+
+func checkCycleCanceled(
+	ctx context.Context,
+	cycleCtx context.Context,
+	log *slog.Logger,
+) (bool, error) {
+	if cycleCtx.Err() == nil {
+		return false, nil
+	}
+
+	if ctx.Err() == nil {
+		log.DebugContext(ctx, "health: probe cycle preempted by reload")
+
+		return true, nil
+	}
+
+	log.WarnContext(ctx, "health: probe cycle canceled", "err", ctx.Err())
+
+	return true, fmt.Errorf("health: probe cycle canceled: %w", ctx.Err())
 }
 
 func (m *Module) appendTransition(

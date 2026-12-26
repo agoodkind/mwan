@@ -49,11 +49,22 @@ func (Config) ModuleConfigName() string { return moduleName }
 type Module struct {
 	controller.BaseModule
 
-	mu          sync.Mutex
-	connections []interfaceintent.Connection
-	stateFile   string
-	ownership   *resolved.Ownership
-	ra          map[string]*raSession
+	mu            sync.Mutex
+	connections   []interfaceintent.Connection
+	stateFile     string
+	ownership     *resolved.Ownership
+	reconcileFunc func(context.Context, []resolved.Intent) error
+	ra            map[string]*raSession
+
+	workerCancel  context.CancelFunc
+	workerWake    chan struct{}
+	workerDone    chan struct{}
+	workerRunning bool
+	workerLog     *slog.Logger
+	generation    uint64
+	pending       *resolverRequest
+	active        *resolverRequest
+	lastCompleted *resolverResult
 }
 
 // New validates resolver config and opens the
@@ -90,12 +101,22 @@ func New(config controller.ModuleConfig) (*Module, error) {
 	}
 
 	module := &Module{
-		BaseModule:  controller.NewBaseModule(moduleName),
-		mu:          sync.Mutex{},
-		connections: settings.Connections,
-		stateFile:   settings.StateFile,
-		ownership:   nil,
-		ra:          map[string]*raSession{},
+		BaseModule:    controller.NewBaseModule(moduleName),
+		mu:            sync.Mutex{},
+		connections:   settings.Connections,
+		stateFile:     settings.StateFile,
+		ownership:     nil,
+		reconcileFunc: nil,
+		ra:            map[string]*raSession{},
+		workerCancel:  nil,
+		workerWake:    nil,
+		workerDone:    nil,
+		workerRunning: false,
+		workerLog:     nil,
+		generation:    0,
+		pending:       nil,
+		active:        nil,
+		lastCompleted: nil,
 	}
 	if settings.StateFile == "" && !hasStaticSettings(settings.Connections) {
 		return module, nil
@@ -167,6 +188,8 @@ func (module *Module) Reconfigure(ctx context.Context, config controller.ModuleC
 	module.mu.Lock()
 	defer module.mu.Unlock()
 	module.connections = settings.Connections
+	module.generation++
+	module.lastCompleted = nil
 
 	return nil
 }
@@ -211,13 +234,44 @@ func hasStaticSettings(connections []interfaceintent.Connection) bool {
 //
 //	When OwnedLinks is present, Init succeeds so
 //	Reconcile can update systemd-resolved DNS.
-func (module *Module) Init(_ context.Context, env *controller.Env) error {
+func (module *Module) Init(ctx context.Context, env *controller.Env) error {
 	module.InitBase(env, "module", moduleName)
 	if module.ownership == nil {
 		return controller.ErrModuleDisabled
 	}
 
-	return validateOwnedLinks(env, module.connections)
+	if err := validateOwnedLinks(env, module.connections); err != nil {
+		return err
+	}
+
+	module.mu.Lock()
+	module.startWorkerLocked(ctx)
+	module.mu.Unlock()
+
+	return nil
+}
+
+// Shutdown cancels active RA sessions and waits for the background resolver
+// worker goroutine to exit.
+//
+// Example:
+//
+//	On SIGTERM, Shutdown stops RA observers and drains in-flight D-Bus work.
+func (module *Module) Shutdown(_ context.Context, _ *slog.Logger) error {
+	module.mu.Lock()
+	for id, session := range module.ra {
+		if session.cancel != nil {
+			session.cancel()
+		}
+
+		delete(module.ra, id)
+	}
+
+	module.mu.Unlock()
+
+	module.stopWorker()
+
+	return nil
 }
 
 func validateOwnedLinks(env *controller.Env, connections []interfaceintent.Connection) error {
@@ -302,7 +356,24 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		}
 	}
 
-	if err := module.ownership.Reconcile(ctx, intents); err != nil {
+	intents = cloneIntents(intents)
+	module.workerLog = log
+	module.startWorkerLocked(ctx)
+
+	if module.pending != nil && intentsEqual(module.pending.intents, intents) {
+		return reconcileErr
+	}
+
+	if module.pending == nil && module.workerRunning && module.active != nil &&
+		intentsEqual(module.active.intents, intents) {
+		return reconcileErr
+	}
+
+	if module.pending == nil && !module.workerRunning && module.lastCompleted != nil &&
+		module.lastCompleted.generation == module.generation &&
+		intentsEqual(module.lastCompleted.intents, intents) &&
+		module.lastCompleted.err != nil && !module.lastCompleted.consumed {
+		module.lastCompleted.consumed = true
 		log.WarnContext(
 			ctx,
 			"resolver application failed",
@@ -312,8 +383,18 @@ func (module *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 			"failed",
 		)
 
-		return errors.Join(reconcileErr, fmt.Errorf("apply resolver configuration: %w", err))
+		return errors.Join(
+			reconcileErr,
+			fmt.Errorf("apply resolver configuration: %w", module.lastCompleted.err),
+		)
 	}
+
+	module.generation++
+	module.pending = &resolverRequest{
+		generation: module.generation,
+		intents:    intents,
+	}
+	module.wakeWorkerLocked()
 
 	return reconcileErr
 }

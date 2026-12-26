@@ -106,6 +106,7 @@ type module struct {
 	bridge                  string
 	lastAlertKey            string
 	monitor                 *switchMonitor
+	retiringMonitorDone     chan struct{}
 	after                   func(time.Duration) <-chan time.Time
 	listen                  listenFunc
 	pendingSnapshot         *portSnapshot
@@ -866,15 +867,24 @@ func (m *module) configureMonitor(
 		}
 	}
 
+	var prevDone chan struct{}
 	if previous != nil {
 		m.resetTunnelRefreshStateLocked()
+		prevDone = previous.done
+		m.retiringMonitorDone = nil
+	} else if settings.OpenFlow != nil {
+		prevDone = m.retiringMonitorDone
+		m.retiringMonitorDone = nil
 	}
 
 	m.monitor = nil
+	if settings.OpenFlow == nil && previous != nil {
+		m.retiringMonitorDone = previous.done
+	}
+
 	m.Unlock()
 	if previous != nil {
 		previous.cancel()
-		<-previous.done
 	}
 
 	if settings.OpenFlow == nil {
@@ -901,6 +911,14 @@ func (m *module) configureMonitor(
 			}
 		}()
 
+		if prevDone != nil {
+			<-prevDone
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
 		onMonitorRequest := func(reason string) {
 			if reason == "OpenFlow monitor connected" {
 				m.retryFailedRequestOnReconnect()
@@ -915,4 +933,26 @@ func (m *module) configureMonitor(
 	}()
 
 	return monitor
+}
+
+func (m *module) stopMonitor() {
+	m.Lock()
+	previous := m.monitor
+	m.monitor = nil
+	retiring := m.retiringMonitorDone
+	m.retiringMonitorDone = nil
+	if previous != nil {
+		m.resetTunnelRefreshStateLocked()
+	}
+
+	m.Unlock()
+
+	if previous != nil {
+		previous.cancel()
+		<-previous.done
+	}
+
+	if retiring != nil {
+		<-retiring
+	}
 }

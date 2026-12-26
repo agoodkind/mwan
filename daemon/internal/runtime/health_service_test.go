@@ -92,7 +92,7 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 
 	service.ApplyReload(ctx, app, update)
 
-	reloadedSnap := store.Snapshot()
+	reloadedSnap := waitForHealthReloadSnapshot(t, store, "wan-a", "wan-b")
 	if _, stillPresent := reloadedSnap.Health["wan-a"]; stillPresent {
 		t.Fatalf("reloaded health snapshot still contains removed wan-a: %+v", reloadedSnap.Health)
 	}
@@ -104,6 +104,36 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 	service.Stop(ctx, app)
 	if service.mod.Load() != nil {
 		t.Fatal("HealthService.Stop did not clear service module")
+	}
+}
+
+func waitForHealthReloadSnapshot(
+	t *testing.T,
+	store *wanstate.Store,
+	removed string,
+	added string,
+) wanstate.Snapshot {
+	t.Helper()
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		snap := store.Snapshot()
+		_, hasRemoved := snap.Health[removed]
+		_, hasAdded := snap.Health[added]
+		if !hasRemoved && hasAdded {
+			return snap
+		}
+
+		select {
+		case <-deadline.C:
+			return snap
+		case <-ticker.C:
+		}
 	}
 }
 

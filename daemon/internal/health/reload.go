@@ -21,6 +21,25 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 )
 
+type pendingHealthReload struct {
+	cfg Config
+}
+
+func (m *Module) effectiveConfigLocked() Config {
+	if m.pendingReload != nil {
+		return m.pendingReload.cfg
+	}
+
+	return m.cfg
+}
+
+func (m *Module) effectiveConfigSnapshot() Config {
+	m.Lock()
+	defer m.Unlock()
+
+	return m.effectiveConfigLocked()
+}
+
 // ValidateReload checks whether settings can replace the active health probe
 // policy during a SIGHUP reload without mutating active state.
 //
@@ -46,7 +65,7 @@ func (m *Module) ValidateReload(ctx context.Context, settings controller.ModuleC
 
 	applyDefaults(&next)
 
-	current := m.configSnapshot()
+	current := m.effectiveConfigSnapshot()
 
 	return validateReloadSettings(ctx, log, current, next)
 }
@@ -55,7 +74,9 @@ func (m *Module) ValidateReload(ctx context.Context, settings controller.ModuleC
 //
 // Unchanged WANs preserve their current verdict and hysteresis counters. Added
 // or changed WANs reset to StateUnknown for probing, and removed WANs resolve
-// active unhealthy alerts.
+// active unhealthy alerts. When a probe cycle is currently running, Reconfigure
+// queues the new configuration, cancels the in-flight probe cycle, and returns
+// immediately so Controller.runLoop does not block on live network probes.
 //
 // Example:
 //
@@ -76,38 +97,25 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 
 	applyDefaults(&next)
 
-	m.cycleMu.Lock()
-	defer m.cycleMu.Unlock()
-
-	current := m.configSnapshot()
+	m.Lock()
+	current := m.effectiveConfigLocked()
 	if err := validateReloadSettings(ctx, log, current, next); err != nil {
+		m.Unlock()
+
 		return err
 	}
 
-	reconfigured := m.reconfigureWANStates(current, next)
-
-	m.Lock()
-	m.cfg = next
-	m.statuses = reconfigured.statuses
-	m.familyStates = maps.Clone(reconfigured.families)
-	m.lastProbeAt = reconfigured.lastProbeAt
-	m.lastFamilyProbeAt = reconfigured.lastFamilyProbeAt
+	m.pendingReload = &pendingHealthReload{cfg: next}
+	cancelCycle := m.cycleCancel
 	m.Unlock()
 
-	m.families = reconfigured.families
-	m.lastTransition = reconfigured.transitions
-	m.lastResults = reconfigured.lastResults
-
-	m.resolveRemovedWANAlerts(ctx, current.WANs, reconfigured.active)
-
-	if len(next.WANs) > 0 || len(current.WANs) > 0 {
-		m.publishLiveState(next, reconfigured.statuses, reconfigured.lastResults)
+	if cancelCycle != nil {
+		cancelCycle()
 	}
 
-	if reconfigured.needsProbe && len(next.WANs) > 0 {
-		m.reconcileMu.Lock()
-		m.reconcilePending = true
-		m.reconcileMu.Unlock()
+	if m.cycleMu.TryLock() {
+		m.applyPendingReloadLocked(ctx)
+		m.cycleMu.Unlock()
 	}
 
 	if m.loopReset != nil {
@@ -118,6 +126,72 @@ func (m *Module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	}
 
 	return nil
+}
+
+func (m *Module) applyPendingReload(ctx context.Context) {
+	m.Lock()
+	hasPending := m.pendingReload != nil
+	m.Unlock()
+	if !hasPending {
+		return
+	}
+
+	m.cycleMu.Lock()
+	defer m.cycleMu.Unlock()
+
+	m.applyPendingReloadLocked(ctx)
+}
+
+func (m *Module) applyPendingReloadLocked(ctx context.Context) {
+	for {
+		m.Lock()
+		pending := m.pendingReload
+		if pending == nil {
+			m.Unlock()
+
+			return
+		}
+
+		m.pendingReload = nil
+		triggerProbe := m.probeOnPendingReload
+		m.probeOnPendingReload = false
+		current := m.cfg
+		m.Unlock()
+
+		next := pending.cfg
+		reconfigured := m.reconfigureWANStates(current, next)
+
+		m.Lock()
+		m.cfg = next
+		m.statuses = reconfigured.statuses
+		m.familyStates = maps.Clone(reconfigured.families)
+		m.lastProbeAt = reconfigured.lastProbeAt
+		m.lastFamilyProbeAt = reconfigured.lastFamilyProbeAt
+		m.Unlock()
+
+		m.families = reconfigured.families
+		m.lastTransition = reconfigured.transitions
+		m.lastResults = reconfigured.lastResults
+
+		m.resolveRemovedWANAlerts(ctx, current.WANs, reconfigured.active)
+
+		if len(next.WANs) > 0 || len(current.WANs) > 0 {
+			m.publishLiveState(next, reconfigured.statuses, reconfigured.lastResults)
+		}
+
+		if reconfigured.needsProbe && len(next.WANs) > 0 {
+			if triggerProbe && m.probeNow != nil {
+				select {
+				case m.probeNow <- struct{}{}:
+				default:
+				}
+			} else {
+				m.reconcileMu.Lock()
+				m.reconcilePending = true
+				m.reconcileMu.Unlock()
+			}
+		}
+	}
 }
 
 func validateReloadSettings(
