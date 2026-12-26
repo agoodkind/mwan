@@ -28,8 +28,9 @@ func AssertRuntimeTranslationSettled(t *testing.T, daemon *RuntimeDaemon) {
 	const reason = "NPT translation readiness changed"
 
 	WaitStaticRuntimeLog(t, daemon, reason)
+	SyncRuntimeReconcile(t, daemon)
 	before := strings.Count(RuntimeDaemonLog(t, daemon), reason)
-	time.Sleep(500 * time.Millisecond)
+	SyncRuntimeReconcile(t, daemon)
 	AssertRuntimeDaemonRunning(t, daemon)
 	if after := strings.Count(RuntimeDaemonLog(t, daemon), reason); after != before {
 		t.Fatalf("stable NPT state requested another reconcile: before=%d after=%d", before, after)

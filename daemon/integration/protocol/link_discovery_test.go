@@ -217,7 +217,7 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		)
 		defer replacement.Namespace.Close()
 		renameDHCPWANParent(t, "wan-under-old", "wan-under")
-		time.Sleep(2 * time.Second)
+		testenv.SyncRuntimeReconcile(t, daemon)
 		testenv.AssertRuntimeDaemonRunning(t, daemon)
 		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, true)
 		return

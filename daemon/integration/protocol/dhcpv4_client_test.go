@@ -489,18 +489,22 @@ func TestOwnedDHCPv4UnrelatedBridgePortFlapDoesNotVerifyLease(t *testing.T) {
 	}
 
 	waitDHCPv4RuntimeState(t, reconnect.daemon, `"to":"healthy"`, dhcpReconnectVerifyWait)
-	time.Sleep(2 * time.Second)
+	testenv.SyncRuntimeReconcile(t, reconnect.daemon)
 	packetsBefore := len(reconnect.snapshot())
 	if err := netlink.LinkSetDown(port); err != nil {
 		t.Fatal(err)
 	}
 
+	waitBridgePortFlags(t, "guest0", false)
+
 	if err := netlink.LinkSetUp(port); err != nil {
 		t.Fatal(err)
 	}
 
+	waitBridgePortFlags(t, "guest0", true)
+
 	testenv.SetRuntimeNamespace(t, gateway)
-	time.Sleep(3 * time.Second)
+	testenv.SyncRuntimeReconcile(t, reconnect.daemon)
 	testenv.AssertRuntimeDaemonRunning(t, reconnect.daemon)
 	packetsAfter := reconnect.snapshot()
 	if unexpected := packetsAfter[packetsBefore:]; len(unexpected) != 0 {
@@ -522,4 +526,36 @@ func TestOwnedDHCPv4UnrelatedBridgePortFlapDoesNotVerifyLease(t *testing.T) {
 			testenv.RuntimeLogTail(t, reconnect.daemon, 30),
 		)
 	}
+}
+
+const (
+	bridgePortStateTimeout      = 5 * time.Second
+	bridgePortStatePollInterval = 25 * time.Millisecond
+)
+
+func waitBridgePortFlags(t *testing.T, name string, wantUp bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(bridgePortStateTimeout)
+	for time.Now().Before(deadline) {
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		flags := link.Attrs().RawFlags
+		isUp := flags&unix.IFF_UP != 0
+		hasCarrier := flags&unix.IFF_LOWER_UP != 0
+		if wantUp && isUp && hasCarrier {
+			return
+		}
+
+		if !wantUp && !isUp {
+			return
+		}
+
+		time.Sleep(bridgePortStatePollInterval)
+	}
+
+	t.Fatalf("bridge port %s did not reach up=%t within %s", name, wantUp, bridgePortStateTimeout)
 }
