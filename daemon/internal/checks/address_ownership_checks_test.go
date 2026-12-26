@@ -34,7 +34,6 @@ func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {
 	}
 	var output strings.Builder
 	deps := gatewayCheckDeps{
-		out:         &output,
 		loadNetwork: func() (*networkjson.Config, error) { return network, nil },
 		listAddrs: func(
 			context.Context,
@@ -45,8 +44,13 @@ func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {
 		},
 	}
 
-	if code := checkOwnedAddresses(context.Background(), deps); code != exitCheckFailed {
+	report, code := checkOwnedAddresses(context.Background(), deps)
+	if code != exitCheckFailed {
 		t.Fatalf("exit code = %d, want %d", code, exitCheckFailed)
+	}
+
+	if err := report.WriteText(&output); err != nil {
+		t.Fatalf("WriteText: %v", err)
 	}
 
 	for _, want := range []string{

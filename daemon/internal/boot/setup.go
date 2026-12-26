@@ -1,10 +1,23 @@
 package boot
 
+// Early-boot link setup validates WANCONFIG and writes udev .link files for
+// MWAN-managed physical interfaces.
+//
+// Example:
+//
+//	Running mwan-daemon link-setup validates /etc/mwan/network.json, installs
+//	10-mwan-*.link files in /etc/systemd/network, and returns a LinkSetupReport.
+
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
 
+	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/linkboot"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -14,6 +27,51 @@ import (
 type Options struct {
 	NetworkPath string
 	SchemaDir   string
+}
+
+// LinkSetupReport records the outcome of early-boot udev .link reconciliation.
+type LinkSetupReport struct {
+	OK           bool     `json:"ok"`
+	UnitDir      string   `json:"unit_dir"`
+	FilesWritten []string `json:"files_written"`
+	Links        []string `json:"links"`
+	Error        string   `json:"error,omitempty"`
+}
+
+// WriteText preserves silent standard output in plain text mode.
+//
+// Example:
+//
+//	Running mwan-daemon link-setup without --json writes no lines to stdout
+//	while mwan-daemon --json link-setup encodes LinkSetupReport as JSON.
+func (LinkSetupReport) WriteText(io.Writer) error {
+	return nil
+}
+
+// TableHeaders returns CSV and TSV column names for LinkSetupReport.
+//
+// Example:
+//
+//	["ok", "unit_dir", "files_written", "links", "error"]
+func (LinkSetupReport) TableHeaders() []string {
+	return []string{"ok", "unit_dir", "files_written", "links", "error"}
+}
+
+// TableRows returns one tabular row summarizing reconciled link files.
+//
+// Example:
+//
+//	[["true", "/etc/systemd/network", "10-mwan-abc.link", "ownedboot0", ""]]
+func (report LinkSetupReport) TableRows() [][]string {
+	return [][]string{
+		{
+			strconv.FormatBool(report.OK),
+			report.UnitDir,
+			strings.Join(report.FilesWritten, ";"),
+			strings.Join(report.Links, ";"),
+			report.Error,
+		},
+	}
 }
 
 // Run writes udev .link files into the default host directory.
@@ -26,7 +84,7 @@ type Options struct {
 //
 //	Running link-setup on a gateway host validates /etc/mwan/network.json
 //	and installs updated udev .link files for wan0 in /etc/systemd/network.
-func Run(ctx context.Context, options Options) error {
+func Run(ctx context.Context, options Options) (LinkSetupReport, error) {
 	return RunDir(ctx, options, linkboot.DefaultUnitDir)
 }
 
@@ -43,13 +101,21 @@ func RunDir(
 	ctx context.Context,
 	options Options,
 	unitDir string,
-) error {
+) (LinkSetupReport, error) {
 	if options.NetworkPath == "" {
 		options.NetworkPath = networkjson.DefaultPath
 	}
 
 	if options.SchemaDir == "" {
 		options.SchemaDir = networkjson.DefaultSchemaDir
+	}
+
+	report := LinkSetupReport{
+		OK:           false,
+		UnitDir:      unitDir,
+		FilesWritten: []string{},
+		Links:        []string{},
+		Error:        "",
 	}
 
 	logger := slog.Default().With("component", "link-setup")
@@ -63,8 +129,10 @@ func RunDir(
 			"err",
 			err,
 		)
+		loadErr := fmt.Errorf("load network configuration: %w", err)
+		report.Error = loadErr.Error()
 
-		return fmt.Errorf("load network configuration: %w", err)
+		return report, loadErr
 	}
 
 	for _, rejected := range loaded.Rejected {
@@ -82,11 +150,22 @@ func RunDir(
 		)
 	}
 
-	if _, err := writeInterfaceConfigDir(ctx, logger, loaded, unitDir); err != nil {
-		return err
+	report.Links = ownedPhysicalLinks(loaded.Connections)
+
+	_, changed, err := writeInterfaceConfigDir(ctx, logger, loaded, unitDir)
+	if err != nil {
+		report.Error = err.Error()
+
+		return report, err
 	}
 
-	return nil
+	if changed != nil {
+		report.FilesWritten = changed
+	}
+
+	report.OK = true
+
+	return report, nil
 }
 
 // WriteInterfaceConfig renders udev .link files from loaded.
@@ -102,7 +181,9 @@ func WriteInterfaceConfig(
 	log *slog.Logger,
 	loaded *networkjson.Config,
 ) ([]networkjson.Rejection, error) {
-	return writeInterfaceConfigDir(ctx, log, loaded, linkboot.DefaultUnitDir)
+	rejected, _, err := writeInterfaceConfigDir(ctx, log, loaded, linkboot.DefaultUnitDir)
+
+	return rejected, err
 }
 
 func writeInterfaceConfigDir(
@@ -110,22 +191,44 @@ func writeInterfaceConfigDir(
 	log *slog.Logger,
 	loaded *networkjson.Config,
 	unitDir string,
-) ([]networkjson.Rejection, error) {
+) ([]networkjson.Rejection, []string, error) {
 	if loaded == nil {
-		return nil, nil
+		return nil, []string{}, nil
 	}
 
 	if err := linkboot.ValidateDir(unitDir, loaded.Connections); err != nil {
 		log.ErrorContext(ctx, "owned link name validation failed", "err", err)
 
-		return nil, fmt.Errorf("validate owned link names: %w", err)
+		return nil, nil, fmt.Errorf("validate owned link names: %w", err)
 	}
 
-	if _, err := linkboot.WriteDir(unitDir, loaded.Connections); err != nil {
+	changed, err := linkboot.WriteDir(unitDir, loaded.Connections)
+	if err != nil {
 		log.ErrorContext(ctx, "owned link name write failed", "err", err)
 
-		return nil, fmt.Errorf("write owned link names: %w", err)
+		return nil, nil, fmt.Errorf("write owned link names: %w", err)
 	}
 
-	return loaded.Rejected, nil
+	return loaded.Rejected, changed, nil
+}
+
+func ownedPhysicalLinks(connections []interfaceintent.Connection) []string {
+	links := []string{}
+
+	for _, connection := range connections {
+		if connection.Owner != interfaceintent.OwnerMWAN || connection.Link == nil ||
+			connection.Link.Kind != interfaceintent.KindPhysical {
+			continue
+		}
+
+		if connection.Link.Match.HardwareAddress == "" {
+			continue
+		}
+
+		links = append(links, connection.Name)
+	}
+
+	slices.Sort(links)
+
+	return links
 }

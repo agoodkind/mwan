@@ -11,6 +11,7 @@ import (
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -148,6 +149,23 @@ func (value *firstPath) Set(path string) error {
 	return nil
 }
 
+func presentCommandResult(command *cobra.Command, report present.Renderable, code int) error {
+	presenter, err := present.FromCommand(command)
+	if err != nil {
+		slog.Warn("checks: resolve presenter failed", "err", err)
+
+		return fmt.Errorf("check presenter: %w", err)
+	}
+
+	if err := presenter.Present(report); err != nil {
+		slog.Warn("checks: present report failed", "err", err)
+
+		return fmt.Errorf("present check report: %w", err)
+	}
+
+	return Result(code)
+}
+
 func newCheckOwnedCommand() *cobra.Command {
 	command := newLeaf(
 		"check-owned-addresses",
@@ -159,7 +177,9 @@ func newCheckOwnedCommand() *cobra.Command {
 		" against gateway interfaces. The command requires the YANG models in " +
 		networkjson.DefaultSchemaDir + "."
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		return Result(runCheckOwnedAddresses(current.Context(), current.OutOrStdout()))
+		report, code := runCheckOwnedAddresses(current.Context())
+
+		return presentCommandResult(current, report, code)
 	}
 
 	return command
@@ -175,9 +195,9 @@ func newCheckNetworkCommand() *cobra.Command {
 	command.Long = "Validate the WANCONFIG JSON file at network_json against the YANG models " +
 		"in schema_dir."
 	command.RunE = func(current *cobra.Command, arguments []string) error {
-		return Result(
-			runCheckNetwork(current.Context(), arguments[0], arguments[1], current.OutOrStdout()),
-		)
+		report, code := runCheckNetwork(current.Context(), arguments[0], arguments[1])
+
+		return presentCommandResult(current, report, code)
 	}
 
 	return command
@@ -209,7 +229,9 @@ func newCheckReleaseCommand() *cobra.Command {
 		return nil
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		return Result(runCheckRelease(current.OutOrStdout(), path, connectionID))
+		report, code := runCheckRelease(path, connectionID, previous)
+
+		return presentCommandResult(current, report, code)
 	}
 
 	return command
@@ -232,15 +254,9 @@ func newCheckFirewallCommand() *cobra.Command {
 		"Use the current network namespace. File descriptor 3 must identify a different caller network namespace.",
 	)
 	command.RunE = func(current *cobra.Command, arguments []string) error {
-		return Result(
-			checkFirewall(
-				arguments[0],
-				arguments[1],
-				isolated,
-				current.OutOrStdout(),
-				current.ErrOrStderr(),
-			),
-		)
+		report, code := checkFirewall(arguments[0], arguments[1], isolated)
+
+		return presentCommandResult(current, report, code)
 	}
 
 	return command
@@ -256,14 +272,9 @@ func newInspectFirewallCommand() *cobra.Command {
 	command.Long = "Compare the current firewall with the WANCONFIG JSON file at network_json. " +
 		"Validate the file against the YANG models in schema_dir."
 	command.RunE = func(current *cobra.Command, arguments []string) error {
-		return Result(
-			inspectFirewall(
-				arguments[0],
-				arguments[1],
-				current.OutOrStdout(),
-				current.ErrOrStderr(),
-			),
-		)
+		report, code := inspectFirewall(arguments[0], arguments[1])
+
+		return presentCommandResult(current, report, code)
 	}
 
 	return command

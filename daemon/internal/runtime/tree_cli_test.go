@@ -587,7 +587,7 @@ func TestIfMgrStdoutHonorsDebugSetting(t *testing.T) {
 				cfg.Daemon.Debug = test.configDebug
 				cfg.Daemon.JSONLogFile = filepath.Join(t.TempDir(), "mwan-daemon.json")
 				var stdout bytes.Buffer
-				logger, closer := buildDaemonLogger(&cfg, test.flagDebug, &stdout)
+				logger, closer := buildDaemonLogger(&cfg, test.flagDebug, true, &stdout)
 				logger.Debug(message)
 				if err := closer.Close(); err != nil {
 					t.Fatalf("close logger: %v", err)

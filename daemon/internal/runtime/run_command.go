@@ -14,6 +14,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -30,6 +31,7 @@ type RunOptions struct {
 	SchemaDir   string
 	Debug       bool
 	DryRun      bool
+	TextLogs    bool
 	Manifest    Manifest
 }
 
@@ -127,7 +129,20 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 		false,
 		"Record the dry run setting in the startup log. The daemon still performs network operations.",
 	)
-	command.PreRunE = func(_ *cobra.Command, _ []string) error {
+	command.PreRunE = func(current *cobra.Command, _ []string) error {
+		format, err := present.ResolveFormat(current)
+		if err != nil {
+			slog.Warn("daemon: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve run output format: %w", err)
+		}
+
+		if err := present.ValidateLogFormat(format); err != nil {
+			slog.Warn("daemon: validate output format failed", "format", format, "err", err)
+
+			return fmt.Errorf("validate run output format: %w", err)
+		}
+
 		if options.Role != "" && !slices.Contains(roles, options.Role) {
 			err := fmt.Errorf(
 				"%w %q; choose %s",
@@ -143,6 +158,15 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 		return nil
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
+		format, err := present.ResolveFormat(current)
+		if err != nil {
+			slog.Warn("daemon: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve run output format: %w", err)
+		}
+
+		options.TextLogs = runUsesTextLogs(current, format)
+
 		return runFromCLI(
 			current.Context(),
 			current.CommandPath(),
@@ -153,6 +177,12 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 	}
 
 	return command
+}
+
+func runUsesTextLogs(command *cobra.Command, format present.Format) bool {
+	return format == present.FormatText &&
+		command != nil &&
+		command.Flags().Changed(present.OutputFlagName)
 }
 
 // runFromCLI prepares reload signals, applies the
