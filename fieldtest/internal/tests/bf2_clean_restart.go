@@ -73,16 +73,18 @@ func BF2CleanRestart() runner.Test {
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),
 		},
-		WatchNS:      probeNamespace,
-		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
-		MTUs:         []int{1500, 1600},
-		Streams:      bf2CleanRestartStreams(),
-		Throughput:   nil,
+		WatchNS:                  probeNamespace,
+		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
+		ExpectRouteRemovalWithin: 0,
+		MTUs:                     []int{1500, 1600},
+		Streams:                  bf2CleanRestartStreams(),
+		Throughput:               nil,
 		Offload: &runner.OffloadCheck{
 			RequireOffloadedFlows: true,
 			MinChipSharePercent:   defaultMinChipSharePercent,
 			MaxStuckDropFlows:     0,
 			AllowAlerts:           nil,
+			RequireAlerts:         nil,
 		},
 		Action: restartDaemonAction,
 	}
@@ -236,7 +238,11 @@ func bf2CleanRestartPorts() []runner.HostPort {
 	}
 }
 
-func restartDaemonAction(ctx context.Context, gatewayClient runner.Gateway) error {
+func restartDaemonAction(
+	ctx context.Context,
+	_ runner.Host,
+	gatewayClient runner.Gateway,
+) error {
 	if err := gatewayClient.RestartDaemon(ctx); err != nil {
 		slog.Error("restart mwan-daemon failed", "err", err)
 

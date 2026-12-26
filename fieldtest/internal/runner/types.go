@@ -296,6 +296,8 @@ type CardMetricsSample struct {
 	ChipInternalOOBTotal     uint64              `json:"chip_internal_oob_total"`
 	HairpinOOBTotal          uint64              `json:"hairpin_oob_total"`
 	IntervalCardDrops        uint64              `json:"interval_card_drops"`
+	Table0RefreshCount       uint64              `json:"table0_refresh_count,omitempty"`
+	Table0RefreshMeasured    bool                `json:"table0_refresh_measured,omitempty"`
 	ActiveAlerts             []string            `json:"active_alerts,omitempty"`
 	CardResources            *CardResourceReport `json:"card_resources,omitempty"`
 }
@@ -308,6 +310,7 @@ type OffloadCheck struct {
 	MinChipSharePercent   uint32
 	MaxStuckDropFlows     uint32
 	AllowAlerts           []string
+	RequireAlerts         []string
 }
 
 // CardMetricsReport pairs pre-traffic and
@@ -323,25 +326,45 @@ type CardMetricsReport struct {
 	SoftwarePacketsDelta    uint64            `json:"software_packets_delta"`
 	OffloadedPacketsPercent float64           `json:"offloaded_packets_percent"`
 	SoftwarePacketsPercent  float64           `json:"software_packets_percent"`
+	Table0RefreshDelta      uint64            `json:"table0_refresh_delta,omitempty"`
 	OffloadVerified         bool              `json:"offload_verified"`
 	FailureReason           string            `json:"failure_reason,omitempty"`
+}
+
+// BGPPeerStatus records one GoBGP peer session
+// state reported by mwan-daemon.
+type BGPPeerStatus struct {
+	Address      string `json:"address"`
+	AFI          string `json:"afi"`
+	SessionState string `json:"session_state"`
+	Established  bool   `json:"established"`
+}
+
+// BGPStatus records daemon-wide BGP announcement
+// and peer establishment state reported by
+// mwan-daemon.
+type BGPStatus struct {
+	Announcing     bool            `json:"announcing"`
+	AllEstablished bool            `json:"all_established"`
+	Peers          []BGPPeerStatus `json:"peers,omitempty"`
 }
 
 // Result is the structured outcome of running
 // one Test at one MTU.
 type Result struct {
-	TestID         string              `json:"test_id"`
-	MTU            int                 `json:"mtu"`
-	Status         Status              `json:"status"`
-	Reason         string              `json:"reason,omitempty"`
-	Streams        []StreamReport      `json:"streams,omitempty"`
-	RouteRemoved   bool                `json:"route_removed"`
-	MetricsSamples uint64              `json:"metrics_samples"`
-	HostCounters   []LinkDelta         `json:"host_counters,omitempty"`
-	CardMetrics    *CardMetricsReport  `json:"card_metrics,omitempty"`
-	Throughput     *ThroughputReport   `json:"throughput,omitempty"`
-	HostResources  *HostResourceReport `json:"host_resources,omitempty"`
-	CardResources  *CardResourceReport `json:"card_resources,omitempty"`
+	TestID            string              `json:"test_id"`
+	MTU               int                 `json:"mtu"`
+	Status            Status              `json:"status"`
+	Reason            string              `json:"reason,omitempty"`
+	Streams           []StreamReport      `json:"streams,omitempty"`
+	RouteRemoved      bool                `json:"route_removed"`
+	RouteRemovedAfter time.Duration       `json:"route_removed_after,omitempty"`
+	MetricsSamples    uint64              `json:"metrics_samples"`
+	HostCounters      []LinkDelta         `json:"host_counters,omitempty"`
+	CardMetrics       *CardMetricsReport  `json:"card_metrics,omitempty"`
+	Throughput        *ThroughputReport   `json:"throughput,omitempty"`
+	HostResources     *HostResourceReport `json:"host_resources,omitempty"`
+	CardResources     *CardResourceReport `json:"card_resources,omitempty"`
 }
 
 // HostRoute is one static route on the load host.
@@ -523,25 +546,30 @@ type Gateway interface {
 	WaitHealthy(ctx context.Context) error
 	CardMetrics(ctx context.Context) (CardMetricsSample, error)
 	RestartDaemon(ctx context.Context) error
+	StopDaemon(ctx context.Context) error
+	FreezeDaemon(ctx context.Context) error
+	ThawDaemon(ctx context.Context) error
+	BGPStatus(ctx context.Context) (BGPStatus, error)
 }
 
 // Test declares one self-contained gateway
 // fieldtest scenario.
 type Test struct {
-	ID             string
-	Summary        string
-	SkipGateway    bool
-	Gateway        GatewayConfig
-	Ports          []HostPort
-	BIRDConfig     []byte
-	RequiredRoutes []netip.Prefix
-	WatchNS        string
-	WatchedRoute   netip.Prefix
-	MTUs           []int
-	Streams        []Stream
-	Throughput     *ThroughputSpec
-	Offload        *OffloadCheck
-	Action         func(ctx context.Context, gw Gateway) error
+	ID                       string
+	Summary                  string
+	SkipGateway              bool
+	Gateway                  GatewayConfig
+	Ports                    []HostPort
+	BIRDConfig               []byte
+	RequiredRoutes           []netip.Prefix
+	WatchNS                  string
+	WatchedRoute             netip.Prefix
+	ExpectRouteRemovalWithin time.Duration
+	MTUs                     []int
+	Streams                  []Stream
+	Throughput               *ThroughputSpec
+	Offload                  *OffloadCheck
+	Action                   func(ctx context.Context, host Host, gw Gateway) error
 }
 
 // Pass builds a passing Result when evidence is
@@ -574,18 +602,19 @@ func Pass(
 	}
 
 	return Result{
-		TestID:         testID,
-		MTU:            mtu,
-		Status:         StatusPass,
-		Reason:         "",
-		Streams:        streams,
-		RouteRemoved:   false,
-		MetricsSamples: metricsSamples,
-		HostCounters:   counters,
-		CardMetrics:    nil,
-		Throughput:     nil,
-		HostResources:  nil,
-		CardResources:  nil,
+		TestID:            testID,
+		MTU:               mtu,
+		Status:            StatusPass,
+		Reason:            "",
+		Streams:           streams,
+		RouteRemoved:      false,
+		RouteRemovedAfter: 0,
+		MetricsSamples:    metricsSamples,
+		HostCounters:      counters,
+		CardMetrics:       nil,
+		Throughput:        nil,
+		HostResources:     nil,
+		CardResources:     nil,
 	}
 }
 
@@ -620,18 +649,19 @@ func Fail(
 	}
 
 	return Result{
-		TestID:         testID,
-		MTU:            mtu,
-		Status:         StatusFail,
-		Reason:         reason,
-		Streams:        streams,
-		RouteRemoved:   routeRemoved,
-		MetricsSamples: metricsSamples,
-		HostCounters:   counters,
-		CardMetrics:    nil,
-		Throughput:     nil,
-		HostResources:  nil,
-		CardResources:  nil,
+		TestID:            testID,
+		MTU:               mtu,
+		Status:            StatusFail,
+		Reason:            reason,
+		Streams:           streams,
+		RouteRemoved:      routeRemoved,
+		RouteRemovedAfter: 0,
+		MetricsSamples:    metricsSamples,
+		HostCounters:      counters,
+		CardMetrics:       nil,
+		Throughput:        nil,
+		HostResources:     nil,
+		CardResources:     nil,
 	}
 }
 
@@ -658,17 +688,18 @@ func NotMeasured(testID string, mtu int, reason string) Result {
 	}
 
 	return Result{
-		TestID:         testID,
-		MTU:            mtu,
-		Status:         StatusNotMeasured,
-		Reason:         reason,
-		Streams:        nil,
-		RouteRemoved:   false,
-		MetricsSamples: 0,
-		HostCounters:   nil,
-		CardMetrics:    nil,
-		Throughput:     nil,
-		HostResources:  nil,
-		CardResources:  nil,
+		TestID:            testID,
+		MTU:               mtu,
+		Status:            StatusNotMeasured,
+		Reason:            reason,
+		Streams:           nil,
+		RouteRemoved:      false,
+		RouteRemovedAfter: 0,
+		MetricsSamples:    0,
+		HostCounters:      nil,
+		CardMetrics:       nil,
+		Throughput:        nil,
+		HostResources:     nil,
+		CardResources:     nil,
 	}
 }

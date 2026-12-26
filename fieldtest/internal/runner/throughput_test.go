@@ -117,6 +117,16 @@ func (forbiddenGateway) CardMetrics(context.Context) (runner.CardMetricsSample, 
 
 func (forbiddenGateway) RestartDaemon(context.Context) error { return errUnexpectedGatewayCall }
 
+func (forbiddenGateway) StopDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) FreezeDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) ThawDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
+	return runner.BGPStatus{}, errUnexpectedGatewayCall
+}
+
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
 	t.Parallel()
 

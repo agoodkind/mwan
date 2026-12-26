@@ -366,6 +366,147 @@ func (c *Client) RestartDaemon(ctx context.Context) error {
 	return shell.restartDaemon()
 }
 
+// StopDaemon runs systemctl stop mwan-daemon
+// over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC cannot stop mwan-daemon.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	test actions that verify daemon shutdown
+//
+// What it does:
+//  1. Runs sudo systemctl stop mwan-daemon over
+//     a native Go SSH session.
+//
+// Example:
+//
+//	Returns nil once systemd stops mwan-daemon.
+func (c *Client) StopDaemon(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	return shell.stopDaemon()
+}
+
+// FreezeDaemon sends SIGSTOP to the main
+// mwan-daemon process over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC cannot pause the mwan-daemon process.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	test actions that simulate a wedged daemon
+//
+// What it does:
+//  1. Runs sudo systemctl kill -s SIGSTOP
+//     --kill-whom=main mwan-daemon over SSH.
+//
+// Example:
+//
+//	Returns nil once systemd delivers SIGSTOP to
+//	the mwan-daemon main PID.
+func (c *Client) FreezeDaemon(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	return shell.freezeDaemon()
+}
+
+// ThawDaemon sends SIGCONT to the main
+// mwan-daemon process over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because a
+// frozen mwan-daemon cannot serve gRPC.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	test actions that resume a frozen daemon
+//
+// What it does:
+//  1. Runs sudo systemctl kill -s SIGCONT
+//     --kill-whom=main mwan-daemon over SSH.
+//
+// Example:
+//
+//	Returns nil once systemd delivers SIGCONT to
+//	the mwan-daemon main PID.
+func (c *Client) ThawDaemon(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	return shell.thawDaemon()
+}
+
+// BGPStatus reads daemon-wide BGP announcement
+// and per-peer session state over gRPC.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	test actions that verify BGP peer sessions
+//
+// What it does:
+//  1. Calls GetBGPStatus over gRPC.
+//  2. Copies announcement flags and each peer's
+//     address, AFI, state, and established flag.
+//
+// Example:
+//
+//	Returns BGPStatus with Announcing true and
+//	AllEstablished true when all peers are up.
+func (c *Client) BGPStatus(ctx context.Context) (runner.BGPStatus, error) {
+	resp, err := c.rpc.GetBGPStatus(ctx, &mwanv1.GetBGPStatusRequest{})
+	if err != nil {
+		c.logger.Error("GetBGPStatus RPC failed", "err", err)
+
+		return runner.BGPStatus{
+			Announcing:     false,
+			AllEstablished: false,
+			Peers:          nil,
+		}, fmt.Errorf("GetBGPStatus: %w", err)
+	}
+
+	protoPeers := resp.GetPeers()
+	peers := make([]runner.BGPPeerStatus, 0, len(protoPeers))
+
+	for _, peer := range protoPeers {
+		peers = append(
+			peers,
+			runner.BGPPeerStatus{
+				Address:      peer.GetAddress(),
+				AFI:          peer.GetAfi(),
+				SessionState: peer.GetSessionState(),
+				Established:  peer.GetEstablished(),
+			},
+		)
+	}
+
+	return runner.BGPStatus{
+		Announcing:     resp.GetAnnouncing(),
+		AllEstablished: resp.GetAllEstablished(),
+		Peers:          peers,
+	}, nil
+}
+
 func (c *Client) setExpectedWANs(wans []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

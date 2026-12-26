@@ -313,3 +313,71 @@ func TestParseCardMetricsResponseHostResources(t *testing.T) {
 		t.Fatalf("OVS/ct_clean = %+v", cr)
 	}
 }
+
+func TestParseCardMetricsResponseTable0RefreshCount(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		snapshotJSON string
+		wantCount    uint64
+		wantMeasured bool
+	}{
+		{
+			name:         "present non-zero",
+			snapshotJSON: `{"runtime":{"table0_refresh_count":7}}`,
+			wantCount:    7,
+			wantMeasured: true,
+		},
+		{
+			name:         "present zero",
+			snapshotJSON: `{"runtime":{"table0_refresh_count":0}}`,
+			wantCount:    0,
+			wantMeasured: true,
+		},
+		{
+			name:         "runtime absent",
+			snapshotJSON: `{"summary":{}}`,
+			wantCount:    0,
+			wantMeasured: false,
+		},
+		{
+			name:         "field absent in runtime",
+			snapshotJSON: `{"runtime":{}}`,
+			wantCount:    0,
+			wantMeasured: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				resp := &mwanv1.GetCardMetricsResponse{
+					Configured:     true,
+					Available:      true,
+					SampleSequence: 11,
+					SnapshotJson:   tc.snapshotJSON,
+				}
+
+				got, err := parseCardMetricsResponse(resp, slog.New(slog.DiscardHandler))
+				if err != nil {
+					t.Fatalf("parseCardMetricsResponse: %v", err)
+				}
+
+				if got.Table0RefreshCount != tc.wantCount ||
+					got.Table0RefreshMeasured != tc.wantMeasured {
+					t.Fatalf(
+						"Table0Refresh = (%d, %t), want (%d, %t)",
+						got.Table0RefreshCount,
+						got.Table0RefreshMeasured,
+						tc.wantCount,
+						tc.wantMeasured,
+					)
+				}
+			},
+		)
+	}
+}

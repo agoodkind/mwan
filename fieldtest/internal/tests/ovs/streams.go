@@ -32,6 +32,7 @@ func defaultOffloadCheck(allowAlerts []string) *runner.OffloadCheck {
 		MinChipSharePercent:   defaultMinChipSharePercent,
 		MaxStuckDropFlows:     0,
 		AllowAlerts:           allowAlerts,
+		RequireAlerts:         nil,
 	}
 }
 
@@ -62,7 +63,7 @@ type dualStackTestSpec struct {
 	birdConf    []byte
 	ports       []runner.HostPort
 	streams     dualStackSpec
-	action      func(ctx context.Context, gw runner.Gateway) error
+	action      func(ctx context.Context, host runner.Host, gw runner.Gateway) error
 }
 
 func newDualStackTest(spec dualStackTestSpec) runner.Test {
@@ -80,13 +81,14 @@ func newDualStackTest(spec dualStackTestSpec) runner.Test {
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),
 		},
-		WatchNS:      probeNamespace,
-		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
-		MTUs:         []int{1500, 1600},
-		Streams:      dualStackStreams(spec.streams),
-		Throughput:   nil,
-		Offload:      defaultOffloadCheck(nil),
-		Action:       spec.action,
+		WatchNS:                  probeNamespace,
+		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
+		ExpectRouteRemovalWithin: 0,
+		MTUs:                     []int{1500, 1600},
+		Streams:                  dualStackStreams(spec.streams),
+		Throughput:               nil,
+		Offload:                  defaultOffloadCheck(nil),
+		Action:                   spec.action,
 	}
 }
 

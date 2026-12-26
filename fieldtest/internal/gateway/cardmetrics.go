@@ -55,11 +55,16 @@ func (m measuredUint32) measured() (uint32, bool) {
 }
 
 type cardMetricsSnapshotJSON struct {
-	SampleSequence uint64                 `json:"sample_sequence"`
-	Summary        cardMetricsSummaryJSON `json:"summary"`
-	OVS            *cardMetricsOVSJSON    `json:"ovs"`
-	Host           *cardMetricsHostJSON   `json:"host"`
-	ActiveAlerts   []string               `json:"active_alerts"`
+	SampleSequence uint64                  `json:"sample_sequence"`
+	Summary        cardMetricsSummaryJSON  `json:"summary"`
+	OVS            *cardMetricsOVSJSON     `json:"ovs"`
+	Runtime        *cardMetricsRuntimeJSON `json:"runtime"`
+	Host           *cardMetricsHostJSON    `json:"host"`
+	ActiveAlerts   []string                `json:"active_alerts"`
+}
+
+type cardMetricsRuntimeJSON struct {
+	Table0RefreshCount *uint64 `json:"table0_refresh_count"`
 }
 
 type cardMetricsOVSJSON struct {
@@ -190,6 +195,11 @@ func applySnapshotJSON(
 		}
 
 		pmdThreads = snap.OVS.PMDThreads
+	}
+
+	if snap.Runtime != nil && snap.Runtime.Table0RefreshCount != nil {
+		sample.Table0RefreshCount = *snap.Runtime.Table0RefreshCount
+		sample.Table0RefreshMeasured = true
 	}
 
 	if snap.Host != nil {
