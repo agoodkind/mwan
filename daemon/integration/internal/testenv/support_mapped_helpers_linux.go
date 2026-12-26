@@ -92,6 +92,10 @@ func AssertMappedRuntimeReply(
 	mark := func(stage string) {
 		phases = append(phases, RuntimePacketPhase{Stage: stage, Elapsed: time.Since(started)})
 	}
+	SetRuntimeNamespace(t, gateway)
+	sendRuleset, sendRulesetErr := exec.Command("nft", "list", "ruleset").CombinedOutput()
+	sendIPv6Rules, sendIPv6RulesErr := exec.Command("ip", "-6", "rule", "show").CombinedOutput()
+	sendConntrack, sendConntrackErr := readMappedConntrackDiagnostics()
 	var upstreamDeadline, downstreamDeadline time.Time
 	defer func() {
 		if !t.Failed() {
@@ -100,11 +104,18 @@ func AssertMappedRuntimeReply(
 		t.Logf("mapped packet elapsed=%s phases=%+v", time.Since(started), phases)
 		LogMappedRuntimeDeadline(t, "upstream", started, upstreamDeadline)
 		LogMappedRuntimeDeadline(t, "downstream", started, downstreamDeadline)
+		t.Logf("mapped send-time gateway rules: %v: %s", sendRulesetErr, sendRuleset)
+		t.Logf("mapped send-time gateway ip -6 rule: %v: %s", sendIPv6RulesErr, sendIPv6Rules)
+		t.Logf("mapped send-time gateway conntrack: %v: %s", sendConntrackErr, sendConntrack)
 		LogMappedRuntimeNetwork(t, "downstream", downstream)
 		LogMappedRuntimeNetwork(t, "upstream", upstream)
 		LogMappedRuntimeNetwork(t, "gateway", gateway)
 		output, err := exec.Command("nft", "list", "ruleset").CombinedOutput()
-		t.Logf("mapped gateway rules: %v: %s", err, output)
+		t.Logf("mapped post-timeout gateway rules: %v: %s", err, output)
+		postIPv6Rules, postIPv6RulesErr := exec.Command("ip", "-6", "rule", "show").CombinedOutput()
+		t.Logf("mapped post-timeout gateway ip -6 rule: %v: %s", postIPv6RulesErr, postIPv6Rules)
+		postConntrack, postConntrackErr := readMappedConntrackDiagnostics()
+		t.Logf("mapped post-timeout gateway conntrack: %v: %s", postConntrackErr, postConntrack)
 		t.Logf("mapped gateway daemon: %s", RuntimeLogTail(t, daemon, 80))
 	}()
 	SetRuntimeNamespace(t, downstream)
@@ -157,6 +168,14 @@ func AssertMappedRuntimeReply(
 	if err != nil || string(buffer[:count]) != "mapped-reply" {
 		t.Fatalf("mapped reply: count=%d data=%q error=%v", count, buffer[:count], err)
 	}
+}
+
+func readMappedConntrackDiagnostics() ([]byte, error) {
+	if data, err := os.ReadFile("/proc/net/nf_conntrack"); err == nil {
+		return data, nil
+	}
+
+	return exec.Command("conntrack", "-L").CombinedOutput()
 }
 
 func LogMappedRuntimeDeadline(t *testing.T, scope string, started, deadline time.Time) {

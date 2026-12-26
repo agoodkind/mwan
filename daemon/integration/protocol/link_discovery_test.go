@@ -178,9 +178,10 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		}
 		renamedAt := time.Now()
 		renameDHCPRecoveryLink(t, boundLink)
-		replacement := newDHCPv4WANProvider(t, gateway, "198.51.100.2/24")
+		replacement, bringUnderlayUp := newDHCPv4WANProviderDown(t, gateway, "198.51.100.2/24")
 		defer replacement.Namespace.Close()
 		defer startDHCPRenamedLinkServer(t, replacement.Namespace, gateway)()
+		bringUnderlayUp()
 		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.77/24", true)
 		if elapsed := time.Since(renamedAt); elapsed > 30*time.Second {
 			t.Fatalf("New DHCP address appeared after %s, want at most 30s", elapsed)
@@ -222,9 +223,10 @@ func runOwnedDHCPv4RecoveryLinkChange(t *testing.T, change dhcpRecoveryLinkChang
 		return
 	}
 	renameDHCPRecoveryLink(t, oldLink)
-	replacement := newDHCPv4WANProvider(t, gateway, "198.51.100.2/24")
+	replacement, bringUnderlayUp := newDHCPv4WANProviderDown(t, gateway, "198.51.100.2/24")
 	defer replacement.Namespace.Close()
 	defer startDHCPRenamedLinkServer(t, replacement.Namespace, gateway)()
+	bringUnderlayUp()
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "198.51.100.77/24", true)
 	testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", dhcpRenamedLinkAddress, false)
 	testenv.AssertRuntimeDaemonRunning(t, daemon)
@@ -313,6 +315,73 @@ func assertDHCPBoundLinkFlapKeepsLease(
 			savedAfter.ExpiresAt,
 		)
 	}
+}
+
+func newDHCPv4WANProviderDown(
+	t *testing.T,
+	gateway netns.NsHandle,
+	address string,
+) (testenv.RuntimePeer, func()) {
+	t.Helper()
+
+	peerNamespace, err := netns.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testenv.SetRuntimeLoopback(t)
+	testenv.SetRuntimeNamespace(t, gateway)
+
+	veth := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: "wan-under"},
+		PeerName:  "wan-host",
+	}
+	if err := netlink.LinkAdd(veth); err != nil {
+		t.Fatal(err)
+	}
+
+	peerLink, err := netlink.LinkByName("wan-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := netlink.LinkSetNsFd(peerLink, int(peerNamespace)); err != nil {
+		t.Fatal(err)
+	}
+
+	testenv.SetRuntimeNamespace(t, peerNamespace)
+	testenv.ConfigureRuntimeLink(t, "wan-host", nil)
+
+	parent, err := netlink.LinkByName("wan-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dhcpOwnedAddLink(
+		t,
+		&netlink.Vlan{
+			LinkAttrs: netlink.LinkAttrs{Name: "wan-vlan", ParentIndex: parent.Attrs().Index},
+			VlanId:    101,
+		},
+	)
+	testenv.ConfigureRuntimeLink(t, "wan-vlan", []string{address})
+	testenv.SetRuntimeNamespace(t, gateway)
+
+	bringUp := func() {
+		t.Helper()
+		testenv.SetRuntimeNamespace(t, gateway)
+
+		underlay, lookupErr := netlink.LinkByName("wan-under")
+		if lookupErr != nil {
+			t.Fatal(lookupErr)
+		}
+
+		if upErr := netlink.LinkSetUp(underlay); upErr != nil {
+			t.Fatal(upErr)
+		}
+	}
+
+	return testenv.RuntimePeer{Namespace: peerNamespace}, bringUp
 }
 
 func startDHCPRenamedLinkServer(t *testing.T, serverNamespace, gateway netns.NsHandle) func() {

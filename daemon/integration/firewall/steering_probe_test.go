@@ -182,6 +182,9 @@ func TestSteeringPolicyReloadSelectsProvider(t *testing.T) {
 		for _, isp := range packetISPs {
 			testenv.WaitTunnelRuntimeFamily(t, daemon, run.Read, isp.name, "ipv4", "ready", "ready", 10*time.Second)
 		}
+		testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_mangle", policyOriginal, 10*time.Second)
+		testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_steer", "numgen random mod 2", 10*time.Second)
+		testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_filter", 10*time.Second)
 		for _, pinned := range []string{policyOriginal, policyReplacement} {
 			ordinary := policyReplacement
 			if pinned == policyReplacement {
@@ -189,6 +192,7 @@ func TestSteeringPolicyReloadSelectsProvider(t *testing.T) {
 				writeDestinationPolicy(t, run, pinned)
 				reloadRuntimeNetwork(t, daemon)
 				testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_mangle", pinned, 10*time.Second)
+				testenv.WaitMappedRuntimeRule(t, daemon, "inet", "mwan_steer", "numgen random mod 2", 10*time.Second)
 				assertRuntimeDaemonPID(t, daemon, pid)
 			}
 			testenv.SetRuntimeNamespace(t, topology.clients[0])

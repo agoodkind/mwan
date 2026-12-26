@@ -603,6 +603,8 @@ func TestRouteTemplateSteeringCommunityDSCPAndVLAN(t *testing.T) {
 				t.Fatalf("reconcile after community removal: %v", err)
 			}
 
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+
 			assertOutput("community fallback", netip.MustParseAddr("10.30.0.8"), 0, 0, 1)
 		},
 	)
