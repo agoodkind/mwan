@@ -4,21 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"path"
-	"strings"
 
-	"goodkind.io/mwan/daemon/internal/tracing"
+	"goodkind.io/gklog/correlation"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 )
-
-var traceMetadataKeys = []string{
-	"x-trace-id",
-	"trace-id",
-	"trace_id",
-}
 
 // tracedRPCKey marks a context whose RPC traceStatsHandler traced. Its value
 // is the RPC's full method name.
@@ -75,14 +67,13 @@ func (h *traceStatsHandler) TagRPC(
 	}
 
 	methodName := path.Base(info.FullMethodName)
-	traceID := incomingTraceID(ctx)
-	if traceID == "" {
-		traceID = tracing.NewID()
-	}
-
-	ctx = tracing.WithTraceID(ctx, traceID)
-	ctx = tracing.WithOperation(ctx, methodName)
-	ctx, _ = tracing.StartTrace(ctx, "", methodName)
+	corr := correlation.FromIncomingMetadata(ctx).Child().WithIdentityAttributes(
+		correlation.IdentityAttribute{
+			Key:   "operation",
+			Value: methodName,
+		},
+	)
+	ctx = correlation.WithContext(ctx, corr)
 
 	return context.WithValue(ctx, tracedRPCKey{}, info.FullMethodName)
 }
@@ -104,7 +95,6 @@ func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCSta
 		return
 	}
 
-	log := tracing.Logger(ctx, h.logger)
 	switch event := rpcStats.(type) {
 	case *stats.Begin:
 		peerAddr := ""
@@ -114,7 +104,7 @@ func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCSta
 			transport = peerInfo.Addr.Network()
 		}
 
-		log.InfoContext(
+		h.logger.InfoContext(
 			ctx,
 			"grpc request started",
 			"rpc_method",
@@ -125,7 +115,7 @@ func (h *traceStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCSta
 			transport,
 		)
 	case *stats.End:
-		log.InfoContext(
+		h.logger.InfoContext(
 			ctx,
 			"grpc request finished",
 			"rpc_method",
@@ -168,22 +158,3 @@ func (h *traceStatsHandler) TagConn(
 //	Input:  TCP client disconnects from [::]:50052
 //	Output: event ignored with no log record emitted.
 func (h *traceStatsHandler) HandleConn(context.Context, stats.ConnStats) {}
-
-func incomingTraceID(ctx context.Context) string {
-	metadataMap, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return ""
-	}
-
-	for _, key := range traceMetadataKeys {
-		values := metadataMap.Get(key)
-		for _, value := range values {
-			trimmed := strings.TrimSpace(value)
-			if trimmed != "" {
-				return trimmed
-			}
-		}
-	}
-
-	return ""
-}

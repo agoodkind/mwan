@@ -5,8 +5,8 @@
 //
 //   - re-exports of the bits mwan call sites use most so existing
 //     imports of "goodkind.io/mwan/daemon/internal/logging" keep working.
-//   - ContextHandler, the project-specific [slog.Handler] that pulls
-//     trace attrs out of context (depends on internal/tracing).
+//   - SlogHandler wiring through goodkind.io/gklog/correlation so context
+//     correlation attributes appear on every log record.
 //
 // Alert state tracking is owned by goodkind.io/mwan/daemon/internal/notify
 // so alerts follow one path with state-change semantics.
@@ -20,6 +20,7 @@ import (
 	"log/slog"
 
 	"goodkind.io/gklog"
+	"goodkind.io/gklog/correlation"
 )
 
 // Config is the gklog Config re-exported so mwan call sites read
@@ -27,7 +28,7 @@ import (
 type Config = gklog.Config
 
 // New builds the daemon logger during startup and wraps the gklog handler in
-// ContextHandler so context trace attributes appear on every record.
+// correlation.SlogHandler so context trace attributes appear on every record.
 //
 // When cfg.BuildVersion is non-empty, New attaches a permanent "build"
 // attribute to the returned logger. The returned [io.Closer] flushes and
@@ -40,7 +41,12 @@ type Config = gklog.Config
 //	Output: context-aware slog.Logger and io.Closer for daemon shutdown.
 func New(cfg Config) (*slog.Logger, io.Closer) {
 	logger, closer := gklog.New(cfg)
-	wrapped := slog.New(NewContextHandler(logger.Handler()))
+	wrapped := slog.New(
+		correlation.SlogHandler(
+			logger.Handler(),
+			correlation.HandlerOptions{Strict: false, Required: nil},
+		),
+	)
 	if cfg.BuildVersion != "" {
 		wrapped = wrapped.With("build", cfg.BuildVersion)
 	}
@@ -54,7 +60,7 @@ func New(cfg Config) (*slog.Logger, io.Closer) {
 const maxRotatedLogFiles = 20
 
 // StdoutJSON builds a debug-level JSON handler writing to stdout for
-// ContextHandler fallback logging and daemon startup defaults.
+// daemon startup defaults.
 //
 // It delegates to StdoutJSONLevel at [slog.LevelDebug] and performs no file
 // I/O or rotation setup.
