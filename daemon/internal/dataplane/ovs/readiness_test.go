@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	ovsmodule "goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -150,4 +151,99 @@ func TestOpenFlowProviderReadiness(t *testing.T) {
 	check(nil, true, false)
 	connections[0].Enabled = &enabled
 	check(nil, false, false)
+}
+
+type fakeOutcomeOpenFlowModule struct {
+	applied map[string]wanstate.MemberHealth
+	outcome ovsmodule.ApplyOutcome
+}
+
+func (fakeOutcomeOpenFlowModule) Name() string {
+	return "ovs"
+}
+
+func (m *fakeOutcomeOpenFlowModule) OpenFlowOutcome() (
+	map[string]wanstate.MemberHealth,
+	ovsmodule.ApplyOutcome,
+) {
+	return m.applied, m.outcome
+}
+
+func TestOpenFlowReadinessFromApplyOutcome(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	connections := []interfaceintent.Connection{
+		{
+			ID:    "wan-a",
+			Name:  "wan-a",
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  new(interfaceintent.IPv4),
+		},
+	}
+	store.SetConnections(connections)
+	store.SetFirewallProtection("wan-a", "ipv4", dataplane.FirewallReady)
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"wan-a": {
+			Verdict:   wanstate.HealthHealthy,
+			V4:        wanstate.ProbePass,
+			V4Verdict: wanstate.HealthHealthy,
+		},
+	})
+
+	dp := New(nil)
+
+	for _, testCase := range []struct {
+		name      string
+		outcome   ovsmodule.ApplyOutcome
+		wantReady bool
+	}{
+		{
+			name:      "applied keeps route",
+			outcome:   ovsmodule.ApplyOutcomeApplied,
+			wantReady: true,
+		},
+		{
+			name:      "rejected restored keeps route",
+			outcome:   ovsmodule.ApplyOutcomeRejectedRestored,
+			wantReady: true,
+		},
+		{
+			name:      "restore pending keeps route while old rules forward",
+			outcome:   ovsmodule.ApplyOutcomeRestorePending,
+			wantReady: true,
+		},
+		{
+			name:      "unknown withdraws route",
+			outcome:   ovsmodule.ApplyOutcomeUnknown,
+			wantReady: false,
+		},
+	} {
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				mod := &fakeOutcomeOpenFlowModule{
+					applied: store.Snapshot().Health,
+					outcome: testCase.outcome,
+				}
+				res := dp.EvaluateReadiness(dataplane.ReadinessInput{
+					Connections:   connections,
+					Snapshot:      store.Snapshot(),
+					InternalReady: forwarding.State{IPv4: true, IPv6: true},
+					ModuleFailed:  forwarding.State{},
+					Modules:       []dataplane.ModuleHandle{mod},
+				})
+				if res.Aggregate.IPv4 != testCase.wantReady {
+					t.Fatalf(
+						"outcome %v: Aggregate.IPv4 = %t, want %t",
+						testCase.outcome,
+						res.Aggregate.IPv4,
+						testCase.wantReady,
+					)
+				}
+			},
+		)
+	}
 }

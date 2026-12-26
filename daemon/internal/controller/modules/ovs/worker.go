@@ -375,6 +375,7 @@ func (m *module) stopWorker() {
 	m.Lock()
 	m.stopPortRetryTimerLocked()
 	m.stopStartupRetryTimerLocked()
+	m.clearWorkerRetryLocked()
 	cancel := m.workerCancel
 	done := m.workerDone
 	m.workerCancel = nil
@@ -525,7 +526,135 @@ func (m *module) recordAppliedTunnelStateLocked(req reconcileRequest, outcome ap
 	}
 }
 
+func workerRetryBounds(settings ovsconfig.Config) (time.Duration, time.Duration) {
+	var initial, maxWait time.Duration
+	if settings.OpenFlow != nil {
+		initial = time.Duration(settings.OpenFlow.ReconnectMaxMillis) * time.Millisecond
+		maxWait = time.Duration(settings.OpenFlow.UpdateTimeoutMillis) * time.Millisecond
+	}
+
+	if maxWait <= 0 {
+		maxWait = time.Duration(settings.TimeoutMillis) * time.Millisecond
+	}
+
+	if initial <= 0 {
+		initial = time.Duration(settings.StatusPollMillis) * time.Millisecond
+	}
+
+	if maxWait <= 0 {
+		maxWait = initial
+	}
+
+	if initial > maxWait {
+		initial = maxWait
+	}
+
+	return initial, maxWait
+}
+
+func (m *module) stopWorkerRetryTimerLocked() {
+	if m.workerRetryStop != nil {
+		m.workerRetryStop()
+		m.workerRetryStop = nil
+	}
+
+	m.workerRetrySeq++
+}
+
+func (m *module) clearWorkerRetryLocked() {
+	m.stopWorkerRetryTimerLocked()
+	m.workerRetry = nil
+	m.workerRetryWait = 0
+}
+
+func (m *module) nextWorkerRetryWaitLocked(settings ovsconfig.Config) time.Duration {
+	initial, maxWait := workerRetryBounds(settings)
+	if initial <= 0 || maxWait <= 0 {
+		return 0
+	}
+
+	var wait time.Duration
+	switch {
+	case m.workerRetryWait <= 0:
+		wait = initial
+	case m.workerRetryWait >= maxWait || m.workerRetryWait > maxWait/portBackoffMultiplier:
+		wait = maxWait
+	default:
+		wait = m.workerRetryWait * portBackoffMultiplier
+	}
+
+	m.workerRetryWait = wait
+
+	return wait
+}
+
+func (m *module) scheduleWorkerRetryForFailureLocked(
+	ctx context.Context,
+	req reconcileRequest,
+) {
+	if m.workerPending != nil || ctx.Err() != nil {
+		return
+	}
+
+	copied := req
+	m.workerRetry = &copied
+	wait := m.nextWorkerRetryWaitLocked(req.settings)
+	m.stopWorkerRetryTimerLocked()
+	if wait <= 0 {
+		return
+	}
+
+	seq := m.workerRetrySeq
+	m.workerRetryStop = m.scheduleRetryTimerLocked(
+		ctx,
+		wait,
+		"OVS worker retry timer panicked",
+		func() { m.onWorkerRetryTimer(seq) },
+	)
+}
+
+func (m *module) onWorkerRetryTimer(seq uint64) {
+	m.Lock()
+	if m.workerRetrySeq != seq || m.workerRetry == nil ||
+		m.workerRunning || m.workerPending != nil {
+		m.Unlock()
+
+		return
+	}
+
+	retryReq := *m.workerRetry
+	m.workerRetry = nil
+	m.workerRetryStop = nil
+	populateMonitorStatus(&retryReq)
+	m.workerPending = &retryReq
+	m.wakeWorkerLocked()
+	m.Unlock()
+}
+
+func (m *module) retryFailedRequestOnReconnect() {
+	m.Lock()
+	if m.workerRetry == nil || m.workerRunning || m.workerPending != nil {
+		m.Unlock()
+
+		return
+	}
+
+	m.stopWorkerRetryTimerLocked()
+	m.workerRetryWait = 0
+	retryReq := *m.workerRetry
+	m.workerRetry = nil
+	if retryReq.monitor != nil {
+		retryReq.monitor.acknowledgeReconnect()
+	}
+
+	populateMonitorStatus(&retryReq)
+	m.workerPending = &retryReq
+	m.wakeWorkerLocked()
+	m.Unlock()
+}
+
 func (m *module) finishSkipPortsRequestLocked(
+	ctx context.Context,
 	req reconcileRequest,
 	outcome applyOutcome,
 	applied bool,
@@ -534,22 +663,45 @@ func (m *module) finishSkipPortsRequestLocked(
 	case outcome.err == nil:
 		if applied {
 			m.hasApplied = true
+			if m.rolledBack != nil {
+				m.applyOutcome = ApplyOutcomeRejectedRestored
+			} else {
+				m.applyOutcome = ApplyOutcomeApplied
+			}
+
 			m.completeStartupRebindLocked()
 			copied := req
 			m.lastAppliedOpenFlow = &copied
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		} else {
+			m.applyOutcome = ApplyOutcomeUnknown
 			m.resetTunnelRefreshStateLocked()
 		}
 
+		m.clearWorkerRetryLocked()
 		m.slowWait = false
 		m.slowWaitTimeout = 0
 	case isTimeoutOrSocketClose(outcome.err):
 		if !outcome.slowFired {
 			m.slowWait = true
 		}
-	default:
+
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
+	case isTransientOVSError(outcome.err):
 		m.hasApplied = false
+		m.applyOutcome = ApplyOutcomeUnknown
+		m.lastAppliedOpenFlow = nil
+		m.resetTunnelRefreshStateLocked()
+		if !outcome.slowFired {
+			m.slowWait = false
+			m.slowWaitTimeout = 0
+		}
+
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
+	default:
+		m.clearWorkerRetryLocked()
+		m.hasApplied = false
+		m.applyOutcome = ApplyOutcomeUnknown
 		m.lastAppliedOpenFlow = nil
 		m.resetTunnelRefreshStateLocked()
 		if !outcome.slowFired {
@@ -624,6 +776,13 @@ func workerRequestApplied(req reconcileRequest, err error) bool {
 	return applied
 }
 
+func (m *module) resetAppliedStateLocked() {
+	m.hasApplied = false
+	m.applyOutcome = ApplyOutcomeUnknown
+	m.lastAppliedOpenFlow = nil
+	m.resetTunnelRefreshStateLocked()
+}
+
 func (m *module) applyWorkerOutcomeLocked(
 	ctx context.Context,
 	req reconcileRequest,
@@ -636,44 +795,78 @@ func (m *module) applyWorkerOutcomeLocked(
 ) {
 	switch {
 	case req.skipPorts:
-		m.finishSkipPortsRequestLocked(req, outcome, applied)
+		m.finishSkipPortsRequestLocked(ctx, req, outcome, applied)
 	case outcome.err == nil:
 		if applied {
 			m.hasApplied = true
+			m.applyOutcome = ApplyOutcomeApplied
 			m.completeStartupRebindLocked()
 			m.lastAppliedConfig = &raw
 			copied := req
 			m.lastAppliedOpenFlow = &copied
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		} else {
+			m.applyOutcome = ApplyOutcomeUnknown
 			m.completeStartupRebindLocked()
 			m.resetTunnelRefreshStateLocked()
 		}
 
 		m.clearPortBackoffLocked()
+		m.clearWorkerRetryLocked()
 		m.slowWait = false
 		m.slowWaitTimeout = 0
 	case isRollback:
 		m.stopStartupRetryTimerLocked()
-		if m.hasApplied && req.monitor != nil && !req.monitor.isAppliedFor(req.monitorGen) {
-			m.hasApplied = false
-			m.lastAppliedOpenFlow = nil
-			m.resetTunnelRefreshStateLocked()
+		m.clearWorkerRetryLocked()
+		switch {
+		case m.hasApplied && req.monitor != nil && !req.monitor.isAppliedFor(req.monitorGen):
+			m.resetAppliedStateLocked()
+		case m.hasApplied:
+			m.applyOutcome = ApplyOutcomeRejectedRestored
+		default:
+			m.applyOutcome = ApplyOutcomeUnknown
 		}
 
 		m.recordPortRollbackLocked(ctx, raw, rollback, outcome.err, now)
 		m.slowWait = false
 		m.slowWaitTimeout = 0
-	case isTimeoutOrSocketClose(outcome.err):
+	case isRollbackPendingError(outcome.err):
 		m.stopStartupRetryTimerLocked()
+		if m.hasApplied && (req.monitor == nil || req.monitor.isAppliedFor(req.monitorGen)) {
+			m.applyOutcome = ApplyOutcomeRestorePending
+		} else {
+			m.resetAppliedStateLocked()
+		}
+
 		if !outcome.slowFired {
 			m.slowWait = true
 		}
+
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
+	case isTimeoutOrSocketClose(outcome.err):
+		m.stopStartupRetryTimerLocked()
+		if !m.hasApplied || (req.monitor != nil && !req.monitor.isAppliedFor(req.monitorGen)) {
+			m.applyOutcome = ApplyOutcomeUnknown
+		}
+
+		if !outcome.slowFired {
+			m.slowWait = true
+		}
+
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
+	case isTransientOVSError(outcome.err):
+		m.stopStartupRetryTimerLocked()
+		m.resetAppliedStateLocked()
+		if !outcome.slowFired {
+			m.slowWait = false
+			m.slowWaitTimeout = 0
+		}
+
+		m.scheduleWorkerRetryForFailureLocked(ctx, req)
 	default:
 		m.stopStartupRetryTimerLocked()
-		m.hasApplied = false
-		m.lastAppliedOpenFlow = nil
-		m.resetTunnelRefreshStateLocked()
+		m.clearWorkerRetryLocked()
+		m.resetAppliedStateLocked()
 		if !outcome.slowFired {
 			m.slowWait = false
 			m.slowWaitTimeout = 0

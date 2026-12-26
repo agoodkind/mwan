@@ -82,6 +82,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		lastError:               nil,
 		openFlowBlocked:         false,
 		hasApplied:              false,
+		applyOutcome:            ApplyOutcomeUnknown,
 		hasOVSTunnelMACs:        false,
 		lastOVSTunnelMACs:       nil,
 		slowWait:                false,
@@ -127,6 +128,10 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		workerRunning:          false,
 		workerPending:          nil,
 		workerActive:           nil,
+		workerRetry:            nil,
+		workerRetryWait:        0,
+		workerRetryStop:        nil,
+		workerRetrySeq:         0,
 		lastResult:             nil,
 	}, nil
 }
@@ -204,6 +209,7 @@ func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	m.Lock()
 	m.load = load
 	m.clearPortBackoffLocked()
+	m.clearWorkerRetryLocked()
 	clear(m.neighborProbes)
 	if !m.hasApplied {
 		m.clearStartupRebindLocked()
@@ -320,6 +326,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.lastAppliedOpenFlow = nil
 	m.openFlowBlocked = false
 	m.hasApplied = false
+	m.applyOutcome = ApplyOutcomeUnknown
 	m.slowWait = false
 	m.slowWaitTimeout = 0
 	m.routeConflicts = nil
@@ -341,14 +348,25 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	return nil
 }
 
-func (m *module) OpenFlowApplied() (map[string]wanstate.MemberHealth, bool) {
+func (m *module) OpenFlowOutcome() (map[string]wanstate.MemberHealth, ApplyOutcome) {
 	m.Lock()
 	defer m.Unlock()
 	if m.monitor == nil || m.openFlowBlocked {
-		return nil, false
+		return nil, ApplyOutcomeUnknown
 	}
 
-	return m.monitor.report()
+	health, applied := m.monitor.report()
+	if !applied || !m.applyOutcome.ForwardingActive() {
+		return nil, ApplyOutcomeUnknown
+	}
+
+	return health, m.applyOutcome
+}
+
+func (m *module) OpenFlowApplied() (map[string]wanstate.MemberHealth, bool) {
+	health, outcome := m.OpenFlowOutcome()
+
+	return health, outcome.ForwardingActive()
 }
 
 func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
@@ -441,6 +459,10 @@ func isNonBlockingAppliedError(err error) bool {
 	}
 
 	if _, isRollback := errors.AsType[*portRollbackError](err); isRollback {
+		return true
+	}
+
+	if isRollbackPendingError(err) {
 		return true
 	}
 
@@ -549,11 +571,17 @@ func (m *module) completedResultLocked(
 		return nil, true
 	}
 
-	if m.lastResult.err != nil && !m.lastResult.consumed {
-		resultErr := m.lastResult.err
-		m.lastResult.consumed = true
+	if m.lastResult.err != nil {
+		if !m.lastResult.consumed {
+			resultErr := m.lastResult.err
+			m.lastResult.consumed = true
 
-		return m.classifyReconcileError(resultErr, currentlyApplied), true
+			return m.classifyReconcileError(resultErr, currentlyApplied), true
+		}
+
+		if isPureOVSRejection(m.lastResult.err) {
+			return m.classifyReconcileError(m.lastResult.err, currentlyApplied), true
+		}
 	}
 
 	return nil, false
@@ -569,6 +597,7 @@ func (m *module) enqueueRequestLocked(req reconcileRequest) {
 		return
 	}
 
+	m.clearWorkerRetryLocked()
 	copied := req
 	m.workerPending = &copied
 	m.wakeWorkerLocked()
@@ -674,6 +703,7 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 	m.bridge = settings.Bridge
 	if m.hasApplied && !monitorReady {
 		m.hasApplied = false
+		m.applyOutcome = ApplyOutcomeUnknown
 		m.lastAppliedOpenFlow = nil
 		m.pendingSnapshot = nil
 		m.resetTunnelRefreshStateLocked()

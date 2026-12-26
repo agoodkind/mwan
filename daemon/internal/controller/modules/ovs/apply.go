@@ -83,6 +83,7 @@ type module struct {
 	lastError               error
 	openFlowBlocked         bool
 	hasApplied              bool
+	applyOutcome            ApplyOutcome
 	hasOVSTunnelMACs        bool
 	lastOVSTunnelMACs       map[netip.Addr]string
 	slowWait                bool
@@ -123,6 +124,10 @@ type module struct {
 	workerRunning           bool
 	workerPending           *reconcileRequest
 	workerActive            *reconcileRequest
+	workerRetry             *reconcileRequest
+	workerRetryWait         time.Duration
+	workerRetryStop         func()
+	workerRetrySeq          uint64
 	lastResult              *workerResult
 }
 
@@ -562,7 +567,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		}
 
 		err := m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
-		if isTimeoutOrSocketClose(err) && notifySlow != nil {
+		if (isTimeoutOrSocketClose(err) || isRollbackPendingError(err)) && notifySlow != nil {
 			notifySlow()
 		}
 
@@ -621,6 +626,16 @@ func (m *module) applyWithMonitor(
 		)
 	} else {
 		err = m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
+	}
+
+	if isRollbackPendingError(err) {
+		if notifySlow != nil {
+			notifySlow()
+		}
+
+		if previouslyApplied && monitor.isAppliedFor(generation) {
+			return failedApplyOutcome(err, slowFired.Load())
+		}
 	}
 
 	if isTimeoutOrSocketClose(err) {
@@ -714,7 +729,17 @@ func (m *module) configureMonitor(
 			}
 		}()
 
-		monitor.run(ctx, m.Env.RequestReconcile, m.after, m.listen)
+		onMonitorRequest := func(reason string) {
+			if reason == "OpenFlow monitor connected" {
+				m.retryFailedRequestOnReconnect()
+			}
+
+			if m.Env != nil && m.Env.RequestReconcile != nil {
+				m.Env.RequestReconcile(reason)
+			}
+		}
+
+		monitor.run(ctx, onMonitorRequest, m.after, m.listen)
 	}()
 
 	return monitor
