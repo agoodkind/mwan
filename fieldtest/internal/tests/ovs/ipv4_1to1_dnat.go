@@ -142,7 +142,8 @@ func ipv41to1DNATPorts() []runner.HostPort {
 			LoopbackAddrs: []netip.Prefix{
 				netip.MustParsePrefix("10.30.0.10/32"),
 			},
-			Routes: nil,
+			Routes:    nil,
+			Neighbors: nil,
 		},
 		{
 			Namespace:  ispBNamespace,
@@ -158,7 +159,8 @@ func ipv41to1DNATPorts() []runner.HostPort {
 				netip.MustParsePrefix("198.51.100.2/32"),
 				netip.MustParsePrefix("2001:db8:20::2/128"),
 			},
-			Routes: nil,
+			Routes:    nil,
+			Neighbors: nil,
 		},
 	}
 }

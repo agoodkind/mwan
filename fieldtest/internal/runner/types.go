@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"time"
 )
@@ -27,9 +28,11 @@ const (
 )
 
 var (
-	errDSCPOutOfRange    = errors.New("DSCP value exceeds 6-bit maximum (63)")
-	errVLANParentMissing = errors.New("VLAN port requires ParentLink")
-	errVLANIDInvalid     = errors.New("VLAN port requires VLANID in range 1..4094")
+	errDSCPOutOfRange     = errors.New("DSCP value exceeds 6-bit maximum (63)")
+	errVLANParentMissing  = errors.New("VLAN port requires ParentLink")
+	errVLANIDInvalid      = errors.New("VLAN port requires VLANID in range 1..4094")
+	errNeighborIPInvalid  = errors.New("neighbor entry requires valid IP address")
+	errNeighborMACInvalid = errors.New("neighbor entry requires valid MAC address")
 )
 
 // Status classifies a single fieldtest run
@@ -347,6 +350,13 @@ type HostRoute struct {
 	Via netip.Addr
 }
 
+// HostNeighbor is one static ARP or NDP neighbor
+// entry on the load host.
+type HostNeighbor struct {
+	IP  netip.Addr
+	MAC string
+}
+
 // HostPort declares one test port on the load
 // host. For physical ports, SetupNetwork creates
 // Namespace and moves Link into it. When VLANID
@@ -363,10 +373,11 @@ type HostPort struct {
 	Addrs         []netip.Prefix
 	LoopbackAddrs []netip.Prefix
 	Routes        []HostRoute
+	Neighbors     []HostNeighbor
 }
 
-// ValidateHostPort checks that physical and VLAN
-// HostPort fields are consistent.
+// ValidateHostPort checks that physical, VLAN,
+// and neighbor HostPort fields are consistent.
 //
 // Callstack: cli > runner > host > [types]
 //
@@ -379,34 +390,64 @@ type HostPort struct {
 //     and VLANID unset.
 //  2. Requires both ParentLink and a 1..4094
 //     VLANID when either VLAN field is set.
+//  3. Requires a valid IP address and MAC address
+//     for every configured static neighbor entry.
 //
 // Example:
 //
 //	HostPort{Link: "nic0.100", ParentLink: "nic0",
 //	VLANID: 100} passes validation.
 func ValidateHostPort(port HostPort) error {
-	if port.VLANID == 0 && port.ParentLink == "" {
-		return nil
+	if port.VLANID != 0 || port.ParentLink != "" {
+		if port.ParentLink == "" {
+			slog.Error(
+				"VLAN port missing parent link",
+				"link",
+				port.Link,
+				"err",
+				errVLANParentMissing,
+			)
+
+			return fmt.Errorf("%w on %s", errVLANParentMissing, port.Link)
+		}
+
+		if port.VLANID == 0 || port.VLANID > maxVLANID {
+			slog.Error(
+				"VLAN port has invalid VLAN ID",
+				"link",
+				port.Link,
+				"vlan",
+				port.VLANID,
+				"err",
+				errVLANIDInvalid,
+			)
+
+			return fmt.Errorf("%w on %s: %d", errVLANIDInvalid, port.Link, port.VLANID)
+		}
 	}
 
-	if port.ParentLink == "" {
-		slog.Error("VLAN port missing parent link", "link", port.Link, "err", errVLANParentMissing)
+	for _, neighbor := range port.Neighbors {
+		if !neighbor.IP.IsValid() {
+			slog.Error("neighbor IP invalid", "link", port.Link, "err", errNeighborIPInvalid)
 
-		return fmt.Errorf("%w on %s", errVLANParentMissing, port.Link)
-	}
+			return fmt.Errorf("%w on %s", errNeighborIPInvalid, port.Link)
+		}
 
-	if port.VLANID == 0 || port.VLANID > maxVLANID {
-		slog.Error(
-			"VLAN port has invalid VLAN ID",
-			"link",
-			port.Link,
-			"vlan",
-			port.VLANID,
-			"err",
-			errVLANIDInvalid,
-		)
+		if _, err := net.ParseMAC(neighbor.MAC); err != nil {
+			slog.Error(
+				"neighbor MAC invalid",
+				"link",
+				port.Link,
+				"ip",
+				neighbor.IP,
+				"mac",
+				neighbor.MAC,
+				"err",
+				err,
+			)
 
-		return fmt.Errorf("%w on %s: %d", errVLANIDInvalid, port.Link, port.VLANID)
+			return fmt.Errorf("%w on %s: %w", errNeighborMACInvalid, port.Link, err)
+		}
 	}
 
 	return nil

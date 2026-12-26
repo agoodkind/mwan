@@ -106,6 +106,7 @@ func speedGatewayPorts() []runner.HostPort {
 			},
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
 		{
 			Namespace:  ispNamespace,
@@ -127,6 +128,7 @@ func speedGatewayPorts() []runner.HostPort {
 					Via: netip.MustParseAddr("2001:db8:30::1"),
 				},
 			},
+			Neighbors: nil,
 		},
 	}
 }

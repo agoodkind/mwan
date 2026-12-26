@@ -39,10 +39,11 @@ var errMetricsUnavailable = errors.New("gateway card metrics unavailable")
 // Client implements runner.Gateway over gRPC
 // and native Go SSH.
 type Client struct {
-	conn   *grpc.ClientConn
-	rpc    mwanv1.MwanDaemonClient
-	ssh    SSHConfig
-	logger *slog.Logger
+	conn       *grpc.ClientConn
+	rpc        mwanv1.MwanDaemonClient
+	ssh        SSHConfig
+	logger     *slog.Logger
+	pollPeriod time.Duration
 }
 
 // New dials mwan-daemon over gRPC and stores
@@ -76,10 +77,11 @@ func New(
 	}
 
 	return &Client{
-		conn:   conn,
-		rpc:    mwanv1.NewMwanDaemonClient(conn),
-		ssh:    sshCfg,
-		logger: logger,
+		conn:       conn,
+		rpc:        mwanv1.NewMwanDaemonClient(conn),
+		ssh:        sshCfg,
+		logger:     logger,
+		pollPeriod: healthPollPeriod,
 	}, nil
 }
 
@@ -135,8 +137,10 @@ func (c *Client) LoadedNetworkHash(ctx context.Context) (string, error) {
 	return resp.GetLoadedNetworkHash(), nil
 }
 
-// WaitHealthy polls GetForwardingStatus until
-// both IPv4 and IPv6 forwarding report UP.
+// WaitHealthy polls GetForwardingStatus and
+// GetHealth until both IPv4 and IPv6 forwarding
+// report UP and every configured WAN interface
+// reports link up with IPv4 and IPv6 reachability.
 //
 // Callstack: cli > runner > [gateway]
 //
@@ -148,24 +152,30 @@ func (c *Client) LoadedNetworkHash(ctx context.Context) (string, error) {
 // What it does:
 //  1. Polls GetForwardingStatus every 500ms up
 //     to 2 minutes or ctx cancellation.
-//  2. Returns nil once IPv4 and IPv6 are UP.
+//  2. Once IPv4 and IPv6 forwarding report UP,
+//     calls GetHealth and verifies at least one
+//     WAN interface is present with LinkUp,
+//     Ipv4Reachable, and Ipv6Reachable all true.
 //
 // Example:
 //
-//	After mwan-daemon restarts, returns nil once
-//	both address families resume forwarding.
+//	After mwan-daemon restarts with two WAN links,
+//	returns nil once forwarding is UP and both
+//	isp-a and isp-b report dual-stack reachability.
 func (c *Client) WaitHealthy(ctx context.Context) error {
 	waitCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 
-	ticker := time.NewTicker(healthPollPeriod)
+	pollPeriod := c.pollPeriod
+	if pollPeriod <= 0 {
+		pollPeriod = healthPollPeriod
+	}
+
+	ticker := time.NewTicker(pollPeriod)
 	defer ticker.Stop()
 
 	for {
-		resp, err := c.rpc.GetForwardingStatus(waitCtx, &mwanv1.GetForwardingStatusRequest{})
-		if err == nil &&
-			resp.GetIpv4() == mwanv1.ForwardingState_FORWARDING_STATE_UP &&
-			resp.GetIpv6() == mwanv1.ForwardingState_FORWARDING_STATE_UP {
+		if c.isHealthy(waitCtx) {
 			return nil
 		}
 
@@ -318,4 +328,37 @@ func (c *Client) RestartDaemon(ctx context.Context) error {
 	defer closeShell()
 
 	return shell.restartDaemon()
+}
+
+func (c *Client) isHealthy(ctx context.Context) bool {
+	resp, err := c.rpc.GetForwardingStatus(ctx, &mwanv1.GetForwardingStatusRequest{})
+	if err != nil {
+		return false
+	}
+
+	if resp.GetIpv4() != mwanv1.ForwardingState_FORWARDING_STATE_UP ||
+		resp.GetIpv6() != mwanv1.ForwardingState_FORWARDING_STATE_UP {
+		return false
+	}
+
+	health, err := c.rpc.GetHealth(ctx, &mwanv1.GetHealthRequest{})
+	if err != nil {
+		return false
+	}
+
+	return allWANsHealthy(health.GetWanInterfaces())
+}
+
+func allWANsHealthy(wans []*mwanv1.WANStatus) bool {
+	if len(wans) == 0 {
+		return false
+	}
+
+	for _, wan := range wans {
+		if !wan.GetLinkUp() || !wan.GetIpv4Reachable() || !wan.GetIpv6Reachable() {
+			return false
+		}
+	}
+
+	return true
 }

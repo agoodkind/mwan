@@ -197,29 +197,9 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			},
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
-		{
-			Namespace:  probeVLANNamespace,
-			Link:       "nic0.100",
-			ParentLink: linkProbeNIC,
-			VLANID:     vlanSteeringID,
-			MAC:        "",
-			Addrs: []netip.Prefix{
-				netip.MustParsePrefix("10.100.0.2/24"),
-				netip.MustParsePrefix("fd00:100::2/64"),
-			},
-			LoopbackAddrs: nil,
-			Routes: []runner.HostRoute{
-				{
-					Dst: netip.MustParsePrefix("198.51.102.2/32"),
-					Via: netip.MustParseAddr("10.100.0.1"),
-				},
-				{
-					Dst: netip.MustParsePrefix("2001:db8:21::2/128"),
-					Via: netip.MustParseAddr("fd00:100::1"),
-				},
-			},
-		},
+		probeVLAN100Port(),
 		{
 			Namespace:     ispParentNamespace,
 			Link:          linkISPNIC,
@@ -229,6 +209,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			Addrs:         nil,
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
 		{
 			Namespace:  ispANamespace,
@@ -250,6 +231,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 					Via: netip.MustParseAddr("2001:db8:30::1"),
 				},
 			},
+			Neighbors: nil,
 		},
 		{
 			Namespace:  ispBNamespace,
@@ -270,6 +252,42 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 					Dst: netip.MustParsePrefix("2001:db8:11::/48"),
 					Via: netip.MustParseAddr("2001:db8:31::1"),
 				},
+			},
+			Neighbors: nil,
+		},
+	}
+}
+
+func probeVLAN100Port() runner.HostPort {
+	return runner.HostPort{
+		Namespace:  probeVLANNamespace,
+		Link:       "nic0.100",
+		ParentLink: linkProbeNIC,
+		VLANID:     vlanSteeringID,
+		MAC:        "",
+		Addrs: []netip.Prefix{
+			netip.MustParsePrefix("10.100.0.2/24"),
+			netip.MustParsePrefix("fd00:100::2/64"),
+		},
+		LoopbackAddrs: nil,
+		Routes: []runner.HostRoute{
+			{
+				Dst: netip.MustParsePrefix("198.51.102.2/32"),
+				Via: netip.MustParseAddr("10.100.0.1"),
+			},
+			{
+				Dst: netip.MustParsePrefix("2001:db8:21::2/128"),
+				Via: netip.MustParseAddr("fd00:100::1"),
+			},
+		},
+		Neighbors: []runner.HostNeighbor{
+			{
+				IP:  netip.MustParseAddr("10.100.0.1"),
+				MAC: "00:00:5e:00:53:04",
+			},
+			{
+				IP:  netip.MustParseAddr("fd00:100::1"),
+				MAC: "00:00:5e:00:53:04",
 			},
 		},
 	}

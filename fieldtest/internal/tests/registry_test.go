@@ -2,6 +2,7 @@ package tests_test
 
 import (
 	"encoding/json"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -10,17 +11,44 @@ import (
 	"goodkind.io/mwan/fieldtest/internal/tests"
 )
 
+type ovsFlowAction struct {
+	ID        int       `json:"id"`
+	StripVLAN *struct{} `json:"strip-vlan"`
+	GotoTable int       `json:"goto-table"`
+	Output    string    `json:"output"`
+}
+
+type ovsFlow struct {
+	Name       string `json:"name"`
+	Table      int    `json:"table"`
+	Priority   int    `json:"priority"`
+	Connection string `json:"connection"`
+	Condition  *struct {
+		Family string `json:"family"`
+	} `json:"condition"`
+	ForEachRoute *struct {
+		Family string `json:"family"`
+	} `json:"for-each-route"`
+	Match struct {
+		InPort   string `json:"in-port"`
+		VLANID   int    `json:"vlan-id"`
+		Protocol string `json:"protocol"`
+		IPv6Dst  string `json:"ipv6-dst"`
+		CTMark   int    `json:"ct-mark"`
+		CTState  *struct {
+			Trk bool `json:"trk"`
+			Est bool `json:"est"`
+		} `json:"ct-state"`
+	} `json:"match"`
+	Action []ovsFlowAction `json:"action"`
+}
+
 type ovsDocument struct {
 	Interfaces struct {
 		Dataplane string `json:"goodkind-mwan-steering:dataplane"`
 		OVS       struct {
 			OpenFlow struct {
-				Flow []struct {
-					Name      string `json:"name"`
-					Condition *struct {
-						Family string `json:"family"`
-					} `json:"condition"`
-				} `json:"flow"`
+				Flow []ovsFlow `json:"flow"`
 			} `json:"openflow"`
 		} `json:"goodkind-mwan-steering:ovs"`
 	} `json:"ietf-interfaces:interfaces"`
@@ -156,14 +184,153 @@ func TestDSCPVLANSteeringUsesDSCPAndVLAN(t *testing.T) {
 	}
 
 	hasVLAN100 := false
+	wantNeighbors := []runner.HostNeighbor{
+		{IP: netip.MustParseAddr("10.100.0.1"), MAC: "00:00:5e:00:53:04"},
+		{IP: netip.MustParseAddr("fd00:100::1"), MAC: "00:00:5e:00:53:04"},
+	}
 
 	for _, port := range tc.Ports {
 		if port.VLANID == 100 && port.ParentLink == "nic0" {
 			hasVLAN100 = true
+			if !slices.Equal(port.Neighbors, wantNeighbors) {
+				t.Fatalf("nic0.100 neighbors = %+v, want %+v", port.Neighbors, wantNeighbors)
+			}
 		}
 	}
 
 	if !hasVLAN100 {
 		t.Fatal("dscp-vlan-steering missing VLAN 100 port on nic0")
 	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal dscp-vlan-steering NetworkJSON: %v", err)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	for _, want := range []struct {
+		name   string
+		table  int
+		ctMark int
+	}{
+		{name: "isp-a-known", table: 21, ctMark: 1},
+		{name: "isp-b-known", table: 22, ctMark: 2},
+	} {
+		flow, ok := flows[want.name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing flow %q", want.name)
+		}
+
+		if flow.Table != want.table {
+			t.Fatalf("%s table = %d, want %d", want.name, flow.Table, want.table)
+		}
+
+		if flow.Match.CTMark != want.ctMark {
+			t.Fatalf("%s ct-mark = %d, want %d", want.name, flow.Match.CTMark, want.ctMark)
+		}
+
+		if flow.Match.CTState == nil || !flow.Match.CTState.Trk || flow.Match.CTState.Est {
+			t.Fatalf("%s ct-state = %+v, want trk=true est=false", want.name, flow.Match.CTState)
+		}
+	}
+}
+
+func TestBGPCommunityPinningSplitsIPv6ReturnNPT(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("bgp-community-pinning")
+	if !ok {
+		t.Fatal("bgp-community-pinning not registered")
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal bgp-community-pinning NetworkJSON: %v", err)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	for _, oldName := range []string{"isp-a-return-v6", "isp-b-return-v6"} {
+		if _, exists := flows[oldName]; exists {
+			t.Fatalf("bgp-community-pinning must not contain legacy flow %q", oldName)
+		}
+	}
+
+	for _, want := range []struct {
+		name       string
+		connection string
+		vlanID     int
+		ipv6Dst    string
+	}{
+		{
+			name:       "isp-a-return-v6-npt",
+			connection: "isp-a",
+			vlanID:     101,
+			ipv6Dst:    "2001:db8:10::/48",
+		},
+		{
+			name:       "isp-b-return-v6-npt",
+			connection: "isp-b",
+			vlanID:     102,
+			ipv6Dst:    "2001:db8:11::/48",
+		},
+	} {
+		flow, exists := flows[want.name]
+		if !exists {
+			t.Fatalf("bgp-community-pinning missing flow %q", want.name)
+		}
+
+		if flow.Table != 0 || flow.Priority != 200 || flow.Connection != want.connection {
+			t.Fatalf(
+				"%s metadata = %+v, want table=0 priority=200 connection=%q",
+				want.name,
+				flow,
+				want.connection,
+			)
+		}
+
+		if flow.Match.InPort != "p0" || flow.Match.VLANID != want.vlanID ||
+			flow.Match.Protocol != "ipv6" || flow.Match.IPv6Dst != want.ipv6Dst {
+			t.Fatalf(
+				"%s match = %+v, want p0 vlan=%d ipv6 dst=%q",
+				want.name,
+				flow.Match,
+				want.vlanID,
+				want.ipv6Dst,
+			)
+		}
+
+		if len(flow.Action) != 2 || flow.Action[0].StripVLAN == nil ||
+			flow.Action[1].GotoTable != 24 {
+			t.Fatalf("%s actions = %+v, want strip-vlan then goto-table 24", want.name, flow.Action)
+		}
+	}
+
+	ret, exists := flows["return-v6"]
+	if !exists {
+		t.Fatal("bgp-community-pinning missing flow return-v6")
+	}
+
+	if ret.Table != 24 || ret.Priority != 100 ||
+		ret.ForEachRoute == nil || ret.ForEachRoute.Family != "ipv6" {
+		t.Fatalf("return-v6 = %+v, want table=24 priority=100 for-each-route ipv6", ret)
+	}
+
+	if ret.Match.Protocol != "ipv6" || ret.Match.IPv6Dst != "${route-prefix}" {
+		t.Fatalf("return-v6 match = %+v, want ipv6 dst ${route-prefix}", ret.Match)
+	}
+
+	if len(ret.Action) != 4 || ret.Action[3].Output != "p1" {
+		t.Fatalf("return-v6 actions = %+v, want 4 actions ending with output p1", ret.Action)
+	}
+}
+
+func indexOVSFlows(flows []ovsFlow) map[string]ovsFlow {
+	indexed := make(map[string]ovsFlow, len(flows))
+	for _, flow := range flows {
+		indexed[flow.Name] = flow
+	}
+
+	return indexed
 }

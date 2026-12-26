@@ -92,6 +92,7 @@ func bridgeCeilingPorts() []runner.HostPort {
 			Addrs:         []netip.Prefix{netip.MustParsePrefix(bridgeCeilingClientCID)},
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
 		{
 			Namespace:     ispNamespace,
@@ -102,6 +103,7 @@ func bridgeCeilingPorts() []runner.HostPort {
 			Addrs:         []netip.Prefix{netip.MustParsePrefix(bridgeCeilingServerCID)},
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
 	}
 }
