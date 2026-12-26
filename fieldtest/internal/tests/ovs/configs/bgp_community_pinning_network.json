@@ -323,47 +323,53 @@
             ]
           },
           {
-            "name": "isp-a-return-v6",
+            "name": "isp-a-return-v6-npt",
             "table": 0,
             "priority": 200,
             "connection": "isp-a",
-            "for-each-route": {
-              "family": "ipv6"
-            },
             "match": {
               "in-port": "p0",
               "vlan-id": 101,
               "protocol": "ipv6",
-              "ipv6-dst": "${route-prefix}"
+              "ipv6-dst": "2001:db8:10::/48"
             },
             "action": [
               { "id": 1, "strip-vlan": {} },
-              { "id": 2, "dec-ttl": {} },
-              { "id": 3, "set-eth-src": "00:00:5e:00:53:fe" },
-              { "id": 4, "set-eth-dst": "${route-next-hop-mac}" },
-              { "id": 5, "output": "p1" }
+              { "id": 2, "goto-table": 24 }
             ]
           },
           {
-            "name": "isp-b-return-v6",
+            "name": "isp-b-return-v6-npt",
             "table": 0,
             "priority": 200,
             "connection": "isp-b",
-            "for-each-route": {
-              "family": "ipv6"
-            },
             "match": {
               "in-port": "p0",
               "vlan-id": 102,
               "protocol": "ipv6",
-              "ipv6-dst": "${route-prefix}"
+              "ipv6-dst": "2001:db8:11::/48"
             },
             "action": [
               { "id": 1, "strip-vlan": {} },
-              { "id": 2, "dec-ttl": {} },
-              { "id": 3, "set-eth-src": "00:00:5e:00:53:fe" },
-              { "id": 4, "set-eth-dst": "${route-next-hop-mac}" },
-              { "id": 5, "output": "p1" }
+              { "id": 2, "goto-table": 24 }
+            ]
+          },
+          {
+            "name": "return-v6",
+            "table": 24,
+            "priority": 100,
+            "for-each-route": {
+              "family": "ipv6"
+            },
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "${route-prefix}"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "${route-next-hop-mac}" },
+              { "id": 4, "output": "p1" }
             ]
           },
           {

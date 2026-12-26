@@ -51,6 +51,7 @@ var (
 //   - movePort (setup_linux.go)
 //   - waitLinkUp (setup_linux.go)
 //   - addRoutes (setup_linux.go)
+//   - addNeighbors (setup_linux.go)
 //
 // What it does:
 //  1. Rejects any port attached to a bridge or
@@ -59,7 +60,8 @@ var (
 //  2. Creates each namespace, moves its port,
 //     and assigns configured MAC and IP values.
 //  3. Waits for each link to report operational
-//     state up, then installs static routes.
+//     state up, then installs static routes and
+//     static neighbor entries.
 //  4. Returns an Undo function that returns each
 //     port and deletes the created namespaces.
 //
@@ -114,7 +116,16 @@ func (h *LinuxHost) SetupNetwork(
 			return undo, err
 		}
 
-		if err := h.inNS(port.Namespace, func() error { return h.addRoutes(port) }); err != nil {
+		if err := h.inNS(
+			port.Namespace,
+			func() error {
+				if err := h.addRoutes(port); err != nil {
+					return err
+				}
+
+				return h.addNeighbors(port)
+			},
+		); err != nil {
 			return undo, err
 		}
 	}
@@ -443,6 +454,67 @@ func (h *LinuxHost) addRoutes(port runner.HostPort) error {
 			h.logger.Error("add route failed", "dst", route.Dst, "via", route.Via, "err", err)
 
 			return fmt.Errorf("add route %s via %s: %w", route.Dst, route.Via, err)
+		}
+	}
+
+	return nil
+}
+
+func (h *LinuxHost) addNeighbors(port runner.HostPort) error {
+	if len(port.Neighbors) == 0 {
+		return nil
+	}
+
+	link, err := netlink.LinkByName(port.Link)
+	if err != nil {
+		h.logger.Error("find neighbor link failed", "link", port.Link, "err", err)
+
+		return fmt.Errorf("find neighbor link %s: %w", port.Link, err)
+	}
+
+	for _, neighbor := range port.Neighbors {
+		mac, err := net.ParseMAC(neighbor.MAC)
+		if err != nil {
+			h.logger.Error(
+				"parse neighbor MAC failed",
+				"link",
+				port.Link,
+				"ip",
+				neighbor.IP,
+				"mac",
+				neighbor.MAC,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("parse neighbor MAC %s on %s: %w", neighbor.MAC, port.Link, err)
+		}
+
+		if err := netlink.NeighSet(&netlink.Neigh{
+			LinkIndex:    link.Attrs().Index,
+			State:        netlink.NUD_PERMANENT,
+			IP:           neighbor.IP.AsSlice(),
+			HardwareAddr: mac,
+		}); err != nil {
+			h.logger.Error(
+				"add neighbor failed",
+				"link",
+				port.Link,
+				"ip",
+				neighbor.IP,
+				"mac",
+				neighbor.MAC,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf(
+				"add neighbor %s (%s) on %s: %w",
+				neighbor.IP,
+				neighbor.MAC,
+				port.Link,
+				err,
+			)
 		}
 	}
 

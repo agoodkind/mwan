@@ -110,7 +110,8 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 				netip.MustParsePrefix("10.20.0.2/32"),
 				netip.MustParsePrefix("fd00:20::2/128"),
 			},
-			Routes: nil,
+			Routes:    nil,
+			Neighbors: nil,
 		},
 		{
 			Namespace:     ispParentNamespace,
@@ -121,6 +122,7 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 			Addrs:         nil,
 			LoopbackAddrs: nil,
 			Routes:        nil,
+			Neighbors:     nil,
 		},
 		{
 			Namespace:  ispANamespace,
@@ -142,6 +144,7 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 					Via: netip.MustParseAddr("2001:db8:30::1"),
 				},
 			},
+			Neighbors: nil,
 		},
 		{
 			Namespace:  ispBNamespace,
@@ -163,6 +166,7 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 					Via: netip.MustParseAddr("2001:db8:31::1"),
 				},
 			},
+			Neighbors: nil,
 		},
 	}
 }

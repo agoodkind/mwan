@@ -1,6 +1,7 @@
 package runner_test
 
 import (
+	"net/netip"
 	"testing"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -193,6 +194,53 @@ func TestValidateHostPort(t *testing.T) {
 				Link:       "nic0.4095",
 				ParentLink: "nic0",
 				VLANID:     4095,
+			},
+			wantErr: true,
+		},
+		{
+			name: "physical port with valid neighbors",
+			port: runner.HostPort{
+				Namespace: "probe",
+				Link:      "nic0",
+				Neighbors: []runner.HostNeighbor{
+					{IP: netip.MustParseAddr("10.100.0.1"), MAC: "00:00:5e:00:53:04"},
+					{IP: netip.MustParseAddr("fd00:100::1"), MAC: "00:00:5e:00:53:04"},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "neighbor with invalid IP",
+			port: runner.HostPort{
+				Namespace: "probe",
+				Link:      "nic0",
+				Neighbors: []runner.HostNeighbor{
+					{IP: netip.Addr{}, MAC: "00:00:5e:00:53:04"},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "neighbor with invalid MAC",
+			port: runner.HostPort{
+				Namespace:  "probe-vlan100",
+				Link:       "nic0.100",
+				ParentLink: "nic0",
+				VLANID:     100,
+				Neighbors: []runner.HostNeighbor{
+					{IP: netip.MustParseAddr("10.100.0.1"), MAC: "not-a-mac"},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "neighbor with empty MAC",
+			port: runner.HostPort{
+				Namespace: "probe",
+				Link:      "nic0",
+				Neighbors: []runner.HostNeighbor{
+					{IP: netip.MustParseAddr("10.100.0.1"), MAC: ""},
+				},
 			},
 			wantErr: true,
 		},

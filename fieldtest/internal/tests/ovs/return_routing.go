@@ -106,7 +106,8 @@ func bgpReturnRoutingPorts() []runner.HostPort {
 				netip.MustParsePrefix("10.10.0.2/32"),
 				netip.MustParsePrefix("fd00:10:0:1::2/128"),
 			},
-			Routes: nil,
+			Routes:    nil,
+			Neighbors: nil,
 		},
 		{
 			Namespace:  ispNamespace,
@@ -128,6 +129,7 @@ func bgpReturnRoutingPorts() []runner.HostPort {
 					Via: netip.MustParseAddr("2001:db8:30::1"),
 				},
 			},
+			Neighbors: nil,
 		},
 	}
 }
