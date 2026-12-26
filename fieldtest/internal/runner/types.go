@@ -11,8 +11,23 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/netip"
 	"time"
+)
+
+const (
+	maxDSCP       = 63
+	dscpShiftBits = 2
+	maxVLANID     = 4094
+)
+
+var (
+	errDSCPOutOfRange    = errors.New("DSCP value exceeds 6-bit maximum (63)")
+	errVLANParentMissing = errors.New("VLAN port requires ParentLink")
+	errVLANIDInvalid     = errors.New("VLAN port requires VLANID in range 1..4094")
 )
 
 // Status classifies a single fieldtest run
@@ -33,9 +48,38 @@ const (
 // Packet describes one UDP packet template or
 // expected received header.
 type Packet struct {
-	Src netip.AddrPort `json:"src"`
-	Dst netip.AddrPort `json:"dst"`
-	TTL int            `json:"ttl"`
+	Src  netip.AddrPort `json:"src"`
+	Dst  netip.AddrPort `json:"dst"`
+	TTL  int            `json:"ttl"`
+	DSCP uint8          `json:"dscp,omitempty"`
+}
+
+// DSCPToTrafficClass converts a 6-bit DSCP code
+// point into an IPv4 TOS or IPv6 traffic class
+// byte (DSCP << 2).
+//
+// Callstack: cli > runner > host > [types]
+//
+// Called by:
+//
+//	configurePacketConn (internal/host/traffic_linux.go)
+//
+// What it does:
+//  1. Rejects values above 63.
+//  2. Shifts dscp left by 2 bits to leave the
+//     ECN bits zero.
+//
+// Example:
+//
+//	DSCPToTrafficClass(10) returns 40 (0x28).
+func DSCPToTrafficClass(dscp uint8) (int, error) {
+	if dscp > maxDSCP {
+		slog.Error("DSCP value out of range", "dscp", dscp, "err", errDSCPOutOfRange)
+
+		return 0, fmt.Errorf("%w: %d", errDSCPOutOfRange, dscp)
+	}
+
+	return int(dscp) << dscpShiftBits, nil
 }
 
 // Stream defines one numbered UDP flow sent from
@@ -109,16 +153,68 @@ type HostRoute struct {
 }
 
 // HostPort declares one test port on the load
-// host. SetupNetwork creates Namespace and moves
-// Link into it. An empty MAC keeps the existing
-// hardware address.
+// host. For physical ports, SetupNetwork creates
+// Namespace and moves Link into it. When VLANID
+// and ParentLink are set, SetupNetwork creates an
+// 802.1Q VLAN subinterface named Link on
+// ParentLink inside Namespace. An empty MAC keeps
+// the existing hardware address.
 type HostPort struct {
 	Namespace     string
 	Link          string
+	ParentLink    string
+	VLANID        uint16
 	MAC           string
 	Addrs         []netip.Prefix
 	LoopbackAddrs []netip.Prefix
 	Routes        []HostRoute
+}
+
+// ValidateHostPort checks that physical and VLAN
+// HostPort fields are consistent.
+//
+// Callstack: cli > runner > host > [types]
+//
+// Called by:
+//
+//	SetupNetwork (internal/host/setup_linux.go)
+//
+// What it does:
+//  1. Accepts physical ports with both ParentLink
+//     and VLANID unset.
+//  2. Requires both ParentLink and a 1..4094
+//     VLANID when either VLAN field is set.
+//
+// Example:
+//
+//	HostPort{Link: "nic0.100", ParentLink: "nic0",
+//	VLANID: 100} passes validation.
+func ValidateHostPort(port HostPort) error {
+	if port.VLANID == 0 && port.ParentLink == "" {
+		return nil
+	}
+
+	if port.ParentLink == "" {
+		slog.Error("VLAN port missing parent link", "link", port.Link, "err", errVLANParentMissing)
+
+		return fmt.Errorf("%w on %s", errVLANParentMissing, port.Link)
+	}
+
+	if port.VLANID == 0 || port.VLANID > maxVLANID {
+		slog.Error(
+			"VLAN port has invalid VLAN ID",
+			"link",
+			port.Link,
+			"vlan",
+			port.VLANID,
+			"err",
+			errVLANIDInvalid,
+		)
+
+		return fmt.Errorf("%w on %s: %d", errVLANIDInvalid, port.Link, port.VLANID)
+	}
+
+	return nil
 }
 
 // GatewayConfig stores the network.json and

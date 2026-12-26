@@ -144,7 +144,36 @@ func prepareSteps(
 ) error {
 	forbidden := make([]string, 0, len(testCase.Ports))
 	for _, port := range testCase.Ports {
-		forbidden = append(forbidden, port.Link)
+		if err := ValidateHostPort(port); err != nil {
+			logger.Error("invalid host port", "test", testCase.ID, "link", port.Link, "err", err)
+
+			return fmt.Errorf("validate host port %s: %w", port.Link, err)
+		}
+
+		physLink := port.Link
+		if port.ParentLink != "" {
+			physLink = port.ParentLink
+		}
+
+		if !slices.Contains(forbidden, physLink) {
+			forbidden = append(forbidden, physLink)
+		}
+	}
+
+	for _, stream := range testCase.Streams {
+		if _, err := DSCPToTrafficClass(stream.Packet.DSCP); err != nil {
+			logger.Error(
+				"invalid stream DSCP",
+				"test",
+				testCase.ID,
+				"stream",
+				stream.Name,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("validate stream %s DSCP: %w", stream.Name, err)
+		}
 	}
 
 	// Verify the management route before SetupNetwork
@@ -412,6 +441,10 @@ func applyLinkMTUs(
 
 func verifyLinkSpeeds(links []HostPort, host Host, logger *slog.Logger) error {
 	for _, link := range links {
+		if link.VLANID > 0 {
+			continue
+		}
+
 		speed, err := host.LinkSpeedMbps(link.Namespace, link.Link)
 		if err != nil {
 			logger.Error(

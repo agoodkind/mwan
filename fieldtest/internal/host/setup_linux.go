@@ -83,8 +83,25 @@ func (h *LinuxHost) SetupNetwork(
 		return joined
 	}
 
+	createdNS := make(map[string]bool)
+	linkNS := make(map[string]string)
+
 	for _, port := range ports {
-		if err := h.movePort(port, &steps); err != nil {
+		if err := runner.ValidateHostPort(port); err != nil {
+			h.logger.Error("invalid host port", "link", port.Link, "err", err)
+
+			return undo, fmt.Errorf("validate host port %s: %w", port.Link, err)
+		}
+
+		if port.VLANID > 0 {
+			if err := h.createVLANPort(port, createdNS, linkNS, &steps); err != nil {
+				return undo, err
+			}
+
+			continue
+		}
+
+		if err := h.movePort(port, createdNS, linkNS, &steps); err != nil {
 			return undo, err
 		}
 	}
@@ -105,17 +122,39 @@ func (h *LinuxHost) SetupNetwork(
 	return undo, nil
 }
 
-func (h *LinuxHost) movePort(port runner.HostPort, steps *[]func() error) error {
+func (h *LinuxHost) ensureNamespace(
+	name string,
+	createdNS map[string]bool,
+	steps *[]func() error,
+) error {
+	if createdNS[name] {
+		return nil
+	}
+
+	if err := h.createNamespace(name); err != nil {
+		return err
+	}
+
+	createdNS[name] = true
+	*steps = append(*steps, func() error { return h.deleteNamespace(name) })
+
+	return nil
+}
+
+func (h *LinuxHost) movePort(
+	port runner.HostPort,
+	createdNS map[string]bool,
+	linkNS map[string]string,
+	steps *[]func() error,
+) error {
 	attrs, err := h.checkLinkFree(port.Link)
 	if err != nil {
 		return err
 	}
 
-	if err := h.createNamespace(port.Namespace); err != nil {
+	if err := h.ensureNamespace(port.Namespace, createdNS, steps); err != nil {
 		return err
 	}
-
-	*steps = append(*steps, func() error { return h.deleteNamespace(port.Namespace) })
 
 	target, err := netns.GetFromName(port.Namespace)
 	if err != nil {
@@ -131,9 +170,117 @@ func (h *LinuxHost) movePort(port runner.HostPort, steps *[]func() error) error 
 		return fmt.Errorf("move %s to %s: %w", port.Link, port.Namespace, err)
 	}
 
+	linkNS[port.Link] = port.Namespace
 	*steps = append(*steps, func() error { return h.returnLink(port, attrs) })
 
 	return h.inNS(port.Namespace, func() error { return h.configurePort(port) })
+}
+
+func (h *LinuxHost) createVLANPort(
+	port runner.HostPort,
+	createdNS map[string]bool,
+	linkNS map[string]string,
+	steps *[]func() error,
+) error {
+	if err := h.ensureNamespace(port.Namespace, createdNS, steps); err != nil {
+		return err
+	}
+
+	parentNS := linkNS[port.ParentLink]
+	if err := h.inNS(
+		parentNS,
+		func() error {
+			parent, err := netlink.LinkByName(port.ParentLink)
+			if err != nil {
+				h.logger.Error("find VLAN parent failed", "parent", port.ParentLink, "err", err)
+
+				return fmt.Errorf("find VLAN parent %s: %w", port.ParentLink, err)
+			}
+
+			attrs := netlink.NewLinkAttrs()
+			attrs.Name = port.Link
+			attrs.ParentIndex = parent.Attrs().Index
+
+			vlan := &netlink.Vlan{
+				LinkAttrs:    attrs,
+				VlanId:       int(port.VLANID),
+				VlanProtocol: netlink.VLAN_PROTOCOL_8021Q,
+			}
+			if err := netlink.LinkAdd(vlan); err != nil {
+				h.logger.Error(
+					"create VLAN link failed",
+					"link",
+					port.Link,
+					"parent",
+					port.ParentLink,
+					"vlan",
+					port.VLANID,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("create VLAN %s on %s: %w", port.Link, port.ParentLink, err)
+			}
+
+			if port.Namespace == parentNS {
+				return nil
+			}
+
+			target, err := netns.GetFromName(port.Namespace)
+			if err != nil {
+				_ = netlink.LinkDel(vlan)
+				h.logger.Error("open VLAN namespace failed", "ns", port.Namespace, "err", err)
+
+				return fmt.Errorf("open namespace %s: %w", port.Namespace, err)
+			}
+			defer target.Close()
+
+			if err := netlink.LinkSetNsFd(vlan, int(target)); err != nil {
+				_ = netlink.LinkDel(vlan)
+				h.logger.Error(
+					"move VLAN link failed",
+					"link",
+					port.Link,
+					"ns",
+					port.Namespace,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("move VLAN %s to %s: %w", port.Link, port.Namespace, err)
+			}
+
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+
+	*steps = append(*steps, func() error { return h.deleteVLANLink(port.Namespace, port.Link) })
+
+	return h.inNS(port.Namespace, func() error { return h.configurePort(port) })
+}
+
+func (h *LinuxHost) deleteVLANLink(nsName string, linkName string) error {
+	return h.inNS(
+		nsName,
+		func() error {
+			link, err := netlink.LinkByName(linkName)
+			if err != nil {
+				h.logger.Error("find VLAN link to delete failed", "link", linkName, "err", err)
+
+				return fmt.Errorf("find VLAN link %s: %w", linkName, err)
+			}
+
+			if err := netlink.LinkDel(link); err != nil {
+				h.logger.Error("delete VLAN link failed", "link", linkName, "err", err)
+
+				return fmt.Errorf("delete VLAN link %s: %w", linkName, err)
+			}
+
+			return nil
+		},
+	)
 }
 
 func (h *LinuxHost) checkLinkFree(name string) (*netlink.LinkAttrs, error) {

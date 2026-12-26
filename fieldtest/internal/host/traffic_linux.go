@@ -259,14 +259,25 @@ func (h *LinuxHost) openSockets(
 		ns   string
 		addr netip.AddrPort
 		ttl  int
+		dscp uint8
 	}
 
 	need := make([]socketSpec, 0, len(streams)*socketsPerStream)
 	for _, stream := range streams {
 		need = append(
 			need,
-			socketSpec{ns: stream.SendNS, addr: stream.Packet.Src, ttl: stream.Packet.TTL},
-			socketSpec{ns: stream.RecvNS, addr: stream.Expected.Dst, ttl: stream.Packet.TTL},
+			socketSpec{
+				ns:   stream.SendNS,
+				addr: stream.Packet.Src,
+				ttl:  stream.Packet.TTL,
+				dscp: stream.Packet.DSCP,
+			},
+			socketSpec{
+				ns:   stream.RecvNS,
+				addr: stream.Expected.Dst,
+				ttl:  stream.Packet.TTL,
+				dscp: 0,
+			},
 		)
 	}
 
@@ -276,7 +287,7 @@ func (h *LinuxHost) openSockets(
 			continue
 		}
 
-		sock, err := h.openOneSocket(ctx, item.ns, item.addr, item.ttl)
+		sock, err := h.openOneSocket(ctx, item.ns, item.addr, item.ttl, item.dscp)
 		if err != nil {
 			closeAll()
 
@@ -294,6 +305,7 @@ func (h *LinuxHost) openOneSocket(
 	nsName string,
 	bindAddr netip.AddrPort,
 	ttl int,
+	dscp uint8,
 ) (*streamSocket, error) {
 	var created *streamSocket
 	err := h.inNS(
@@ -343,7 +355,7 @@ func (h *LinuxHost) openOneSocket(
 				observed: atomic.Pointer[netip.AddrPort]{},
 			}
 
-			if cfgErr := h.configurePacketConn(sock, ttl); cfgErr != nil {
+			if cfgErr := h.configurePacketConn(sock, ttl, dscp); cfgErr != nil {
 				_ = conn.Close()
 
 				return cfgErr
@@ -361,31 +373,76 @@ func (h *LinuxHost) openOneSocket(
 	return created, nil
 }
 
-func (h *LinuxHost) configurePacketConn(sock *streamSocket, ttl int) error {
-	if sock.isV6 {
-		conn6 := ipv6.NewPacketConn(sock.conn)
-		if err := conn6.SetHopLimit(ttl); err != nil {
-			h.logger.Error("set hop limit failed", "err", err)
+func (h *LinuxHost) configurePacketConn(sock *streamSocket, ttl int, dscp uint8) error {
+	trafficClass := 0
+	if dscp > 0 {
+		var err error
+		trafficClass, err = runner.DSCPToTrafficClass(dscp)
+		if err != nil {
+			h.logger.Error("invalid packet DSCP", "dscp", dscp, "err", err)
 
-			return fmt.Errorf("set hop limit: %w", err)
+			return fmt.Errorf("invalid DSCP %d: %w", dscp, err)
 		}
-
-		if err := conn6.SetControlMessage(ipv6.FlagDst|ipv6.FlagHopLimit, true); err != nil {
-			h.logger.Error("set ipv6 control messages failed", "err", err)
-
-			return fmt.Errorf("set ipv6 control messages: %w", err)
-		}
-
-		sock.p6 = conn6
-
-		return nil
 	}
 
+	if sock.isV6 {
+		return h.configureV6PacketConn(sock, ttl, trafficClass, dscp)
+	}
+
+	return h.configureV4PacketConn(sock, ttl, trafficClass, dscp)
+}
+
+func (h *LinuxHost) configureV6PacketConn(
+	sock *streamSocket,
+	ttl int,
+	trafficClass int,
+	dscp uint8,
+) error {
+	conn6 := ipv6.NewPacketConn(sock.conn)
+	if err := conn6.SetHopLimit(ttl); err != nil {
+		h.logger.Error("set hop limit failed", "err", err)
+
+		return fmt.Errorf("set hop limit: %w", err)
+	}
+
+	if trafficClass > 0 {
+		if err := conn6.SetTrafficClass(trafficClass); err != nil {
+			h.logger.Error("set ipv6 traffic class failed", "dscp", dscp, "err", err)
+
+			return fmt.Errorf("set ipv6 traffic class: %w", err)
+		}
+	}
+
+	if err := conn6.SetControlMessage(ipv6.FlagDst|ipv6.FlagHopLimit, true); err != nil {
+		h.logger.Error("set ipv6 control messages failed", "err", err)
+
+		return fmt.Errorf("set ipv6 control messages: %w", err)
+	}
+
+	sock.p6 = conn6
+
+	return nil
+}
+
+func (h *LinuxHost) configureV4PacketConn(
+	sock *streamSocket,
+	ttl int,
+	trafficClass int,
+	dscp uint8,
+) error {
 	conn4 := ipv4.NewPacketConn(sock.conn)
 	if err := conn4.SetTTL(ttl); err != nil {
 		h.logger.Error("set ttl failed", "err", err)
 
 		return fmt.Errorf("set ttl: %w", err)
+	}
+
+	if trafficClass > 0 {
+		if err := conn4.SetTOS(trafficClass); err != nil {
+			h.logger.Error("set ipv4 TOS failed", "dscp", dscp, "err", err)
+
+			return fmt.Errorf("set ipv4 TOS: %w", err)
+		}
 	}
 
 	if err := conn4.SetControlMessage(ipv4.FlagDst|ipv4.FlagTTL, true); err != nil {
