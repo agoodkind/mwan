@@ -208,6 +208,7 @@ type setupContextState struct {
 	acquireDatabase func(context.Context, string) (databaseClient, error)
 	pendingOmitted  []OmittedRule
 	reportOmitted   func([]OmittedRule)
+	pendingCTFlush  []ctNATBinding
 }
 
 func openSetupDatabase(
@@ -258,6 +259,10 @@ type setupDriver struct {
 }
 
 func isOVSRejection(err error) bool {
+	if isCTFlushError(err) {
+		return false
+	}
+
 	if errors.Is(err, errOpenFlowRejected) ||
 		errors.Is(err, errInterfaceRejected) ||
 		errors.Is(err, errRenumber) {
@@ -477,6 +482,12 @@ func runSetupSteps(
 	}
 
 	if err := driver.install(); err != nil {
+		if isCTFlushError(err) {
+			clearSavedSnapshot(state, bridge)
+
+			return err
+		}
+
 		rolledErr := rollbackAfterStepError(
 			parent,
 			bridge,

@@ -93,6 +93,8 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		startupTimeout:          0,
 		omittedRules:            nil,
 		routeConflicts:          nil,
+		pendingCTFlush:          nil,
+		ctFlushErr:              nil,
 		bridge:                  "",
 		lastAlertKey:            "",
 		monitor:                 nil,
@@ -336,6 +338,8 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.slowWaitTimeout = 0
 	m.omittedRules = nil
 	m.routeConflicts = nil
+	m.pendingCTFlush = nil
+	m.ctFlushErr = nil
 	m.lastResult = nil
 	m.neighborTracker = neighborTracker{
 		hasTunnels: false,
@@ -427,6 +431,7 @@ func (m *module) resolveAlertsForKeyLocked(ctx context.Context, key string) {
 	m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
 	m.Env.Alerts.Resolve(ctx, ovsStartupPendingAlertKind, key, "OVS startup live values resolved")
 	m.Env.Alerts.Resolve(ctx, ovsOmittedRulesAlertKind, key, "OVS omitted rules resolved")
+	m.Env.Alerts.Resolve(ctx, ovsCTFlushAlertKind, key, "OVS conntrack flush recovered")
 	m.Env.Alerts.Resolve(
 		ctx,
 		ovsRouteConflictAlertKind,
@@ -474,6 +479,7 @@ func (m *module) evaluatePendingAlertsLocked(ctx context.Context, key string, no
 		)
 	} else {
 		m.Env.Alerts.Resolve(ctx, ovsOmittedRulesAlertKind, key, "OVS omitted rules resolved")
+		m.Env.Alerts.Resolve(ctx, ovsCTFlushAlertKind, key, "OVS conntrack flush recovered")
 	}
 }
 
@@ -507,6 +513,25 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	}
 
 	m.evaluatePendingAlertsLocked(ctx, key, now)
+
+	if m.ctFlushErr != nil || len(m.pendingCTFlush) > 0 {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    ovsCTFlushAlertKind,
+				Key:     key,
+				Message: "OVS conntrack flush failed for stale NAT addresses",
+				Fields: []slog.Attr{
+					slog.Int("pending_count", len(m.pendingCTFlush)),
+					slog.Any("err", m.ctFlushErr),
+				},
+			},
+		)
+	} else {
+		m.Env.Alerts.Resolve(ctx, ovsCTFlushAlertKind, key, "OVS conntrack flush recovered")
+	}
 
 	if len(m.routeConflicts) > 0 {
 		m.Env.Alerts.Notify(
@@ -554,6 +579,10 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 func isNonBlockingAppliedError(err error) bool {
 	if err == nil {
 		return false
+	}
+
+	if isCTFlushError(err) {
+		return true
 	}
 
 	if _, isRollback := errors.AsType[*portRollbackError](err); isRollback {

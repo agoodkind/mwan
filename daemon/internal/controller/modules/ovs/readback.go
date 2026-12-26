@@ -416,7 +416,10 @@ func flowChangesWithPreserved(
 		}
 	}
 
-	var changes []*openflow15.FlowMod
+	var (
+		changes        []*openflow15.FlowMod
+		flushedLearned map[deleteLearnedTarget]bool
+	)
 
 	for _, flow := range wanted {
 		key, err := ruleKey(flow.Cookie, flow.TableId, flow.Priority, flow.Match, flow.Instructions)
@@ -435,6 +438,12 @@ func flowChangesWithPreserved(
 			if installed.equal(key.contents) {
 				continue
 			}
+
+			changes, flushedLearned = appendDeleteLearnedRemovals(
+				changes,
+				flushedLearned,
+				installed.instructions,
+			)
 
 			change := *flow
 			change.Command = openflow15.FC_MODIFY_STRICT
@@ -461,6 +470,43 @@ func flowChangesWithPreserved(
 	}
 
 	return append(changes, removed...), nil
+}
+
+// OVS tracks NX_LEARN_F_DELETE_LEARNED by reference count per (table_id,
+// cookie). Modifying a learn flow in place keeps the refcount >= 1, so OVS
+// retains stale learned flows unless we delete them in the same atomic bundle.
+func appendDeleteLearnedRemovals(
+	changes []*openflow15.FlowMod,
+	flushed map[deleteLearnedTarget]bool,
+	instructions string,
+) ([]*openflow15.FlowMod, map[deleteLearnedTarget]bool) {
+	targets, err := extractDeleteLearned([]byte(instructions))
+	if err != nil {
+		// Unknown experimenter instructions cannot contain OVS NXAST_LEARN.
+		return changes, flushed
+	}
+
+	for _, target := range targets {
+		if flushed == nil {
+			flushed = make(map[deleteLearnedTarget]bool)
+		}
+
+		if flushed[target] {
+			continue
+		}
+
+		flushed[target] = true
+		removeLearned := openflow15.NewFlowMod()
+		removeLearned.Command = openflow15.FC_DELETE
+		removeLearned.TableId = target.tableID
+		removeLearned.Cookie = target.cookie
+		removeLearned.CookieMask = ^uint64(0)
+		removeLearned.OutPort = openflow15.P_ANY
+		removeLearned.OutGroup = openflow15.OFPG_ANY
+		changes = append(changes, removeLearned)
+	}
+
+	return changes, flushed
 }
 
 func compareFlowIdentity(left, right flowIdentity) int {

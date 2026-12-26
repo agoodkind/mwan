@@ -33,6 +33,7 @@ const (
 	ovsSlowAlertKind           = "ovs_slow"
 	ovsStartupPendingAlertKind = "ovs_startup_pending"
 	ovsOmittedRulesAlertKind   = "ovs_omitted_rules"
+	ovsCTFlushAlertKind        = "ovs_ct_flush"
 	portBackoffMultiplier      = 2
 )
 
@@ -95,6 +96,8 @@ type module struct {
 	startupTimeout          time.Duration
 	omittedRules            []OmittedRule
 	routeConflicts          []routeConflict
+	pendingCTFlush          []ctNATBinding
+	ctFlushErr              error
 	bridge                  string
 	lastAlertKey            string
 	monitor                 *switchMonitor
@@ -629,6 +632,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		acquireDatabase: m.acquireDatabase,
 		pendingOmitted:  nil,
 		reportOmitted:   nil,
+		pendingCTFlush:  m.getPendingCTFlush(),
 	}
 	setupCtx := withSetupState(ctx, setupState)
 	appliedHealth := maps.Clone(req.snapshot.Health)
@@ -640,7 +644,9 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		}
 
 		err := m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
-		if (isTimeoutOrSocketClose(err) || isRollbackPendingError(err)) && notifySlow != nil {
+		if !isCTFlushError(err) &&
+			(isTimeoutOrSocketClose(err) || isRollbackPendingError(err)) &&
+			notifySlow != nil {
 			notifySlow()
 		}
 
@@ -714,17 +720,23 @@ func (m *module) applyWithMonitor(
 		err = m.setup(setupCtx, settings, appliedHealth, plan.refreshTable0, alert)
 	}
 
-	if isRollbackPendingError(err) {
-		if notifySlow != nil {
-			notifySlow()
-		}
-
-		if previouslyApplied && monitor.isAppliedFor(generation) {
-			return failedApplyOutcome(err, slowFired.Load())
-		}
+	if isCTFlushError(err) {
+		return m.finishMonitorOutcome(
+			monitor,
+			generation,
+			appliedHealth,
+			true,
+			boundOmitted,
+			effectiveOmitted,
+			reportedOmitted,
+			previouslyApplied,
+			plan,
+			slowFired.Load(),
+			err,
+		)
 	}
 
-	if isTimeoutOrSocketClose(err) {
+	if isRollbackPendingError(err) || isTimeoutOrSocketClose(err) {
 		if notifySlow != nil {
 			notifySlow()
 		}
@@ -740,7 +752,35 @@ func (m *module) applyWithMonitor(
 		}
 	}
 
-	monitor.finish(generation, appliedHealth, err == nil)
+	return m.finishMonitorOutcome(
+		monitor,
+		generation,
+		appliedHealth,
+		err == nil,
+		boundOmitted,
+		effectiveOmitted,
+		reportedOmitted,
+		previouslyApplied,
+		plan,
+		slowFired.Load(),
+		err,
+	)
+}
+
+func (m *module) finishMonitorOutcome(
+	monitor *switchMonitor,
+	generation uint64,
+	appliedHealth map[string]wanstate.MemberHealth,
+	applied bool,
+	boundOmitted []OmittedRule,
+	effectiveOmitted []OmittedRule,
+	reportedOmitted bool,
+	previouslyApplied bool,
+	plan refreshPlan,
+	slowFired bool,
+	err error,
+) applyOutcome {
+	monitor.finish(generation, appliedHealth, applied)
 
 	finalOmitted := effectiveOmitted
 	if !reportedOmitted {
@@ -751,7 +791,7 @@ func (m *module) applyWithMonitor(
 		finalOmitted = fallbackOmittedRules(boundOmitted, previouslyApplied, previouslyOmitted)
 	}
 
-	return plan.outcome(err, slowFired.Load(), finalOmitted)
+	return plan.outcome(err, slowFired, finalOmitted)
 }
 
 func fallbackOmittedRules(

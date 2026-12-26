@@ -28,3 +28,36 @@ void mwan_string_free(char *);
 struct mwan_wire mwan_inspect(const uint8_t *, size_t, int actions, uint8_t *tables);
 const char *mwan_find_group(const uint8_t *, size_t, const uint32_t *groups,
                             size_t group_count, uint32_t *match);
+
+struct mwan_ct_nat {
+    uint16_t zone;
+    uint8_t is_ipv6;
+    uint8_t is_snat;
+    uint8_t addr_min[16];
+    uint8_t addr_max[16];
+};
+
+struct mwan_ct_nat_list {
+    char *error;
+    struct mwan_ct_nat *entries;
+    size_t count;
+};
+
+struct mwan_wire mwan_encode_ct_flush(uint16_t zone, int is_ipv6,
+                                      const uint8_t *addr, int match_reply_dst);
+struct mwan_ct_nat_list mwan_extract_ct_nat(const uint8_t *data, size_t size, int actions);
+void mwan_ct_nat_free(struct mwan_ct_nat *entries);
+
+struct mwan_learn_target {
+    uint8_t table_id;
+    uint64_t cookie;
+};
+
+struct mwan_learn_list {
+    char *error;
+    struct mwan_learn_target *entries;
+    size_t count;
+};
+
+struct mwan_learn_list mwan_extract_delete_learned(const uint8_t *data, size_t size);
+void mwan_learn_free(struct mwan_learn_target *entries);
