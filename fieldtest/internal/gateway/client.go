@@ -11,9 +11,13 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -39,11 +43,13 @@ var errMetricsUnavailable = errors.New("gateway card metrics unavailable")
 // Client implements runner.Gateway over gRPC
 // and native Go SSH.
 type Client struct {
-	conn       *grpc.ClientConn
-	rpc        mwanv1.MwanDaemonClient
-	ssh        SSHConfig
-	logger     *slog.Logger
-	pollPeriod time.Duration
+	conn         *grpc.ClientConn
+	rpc          mwanv1.MwanDaemonClient
+	ssh          SSHConfig
+	logger       *slog.Logger
+	pollPeriod   time.Duration
+	mu           sync.Mutex
+	expectedWANs []string
 }
 
 // New dials mwan-daemon over gRPC and stores
@@ -77,11 +83,13 @@ func New(
 	}
 
 	return &Client{
-		conn:       conn,
-		rpc:        mwanv1.NewMwanDaemonClient(conn),
-		ssh:        sshCfg,
-		logger:     logger,
-		pollPeriod: healthPollPeriod,
+		conn:         conn,
+		rpc:          mwanv1.NewMwanDaemonClient(conn),
+		ssh:          sshCfg,
+		logger:       logger,
+		pollPeriod:   healthPollPeriod,
+		mu:           sync.Mutex{},
+		expectedWANs: nil,
 	}, nil
 }
 
@@ -174,14 +182,29 @@ func (c *Client) WaitHealthy(ctx context.Context) error {
 	ticker := time.NewTicker(pollPeriod)
 	defer ticker.Stop()
 
+	var lastWANs []*mwanv1.WANStatus
+
 	for {
-		if c.isHealthy(waitCtx) {
+		healthy, wans := c.isHealthy(waitCtx)
+		if healthy {
 			return nil
+		}
+
+		if wans != nil {
+			lastWANs = wans
 		}
 
 		select {
 		case <-waitCtx.Done():
-			c.logger.Error("gateway did not become healthy", "err", waitCtx.Err())
+			c.logger.Error(
+				"gateway did not become healthy",
+				"wan_interfaces",
+				formatWANSummary(lastWANs),
+				"expected_wans",
+				c.getExpectedWANs(),
+				"err",
+				waitCtx.Err(),
+			)
 
 			return fmt.Errorf("wait healthy: %w", waitCtx.Err())
 		case <-ticker.C:
@@ -264,6 +287,13 @@ func (c *Client) InstallConfig(
 	ctx context.Context,
 	config runner.GatewayConfig,
 ) (runner.Undo, error) {
+	wans, err := extractWANInterfaces(config.NetworkJSON)
+	if err != nil {
+		c.logger.Error("extract WAN interfaces from network.json failed", "err", err)
+
+		return nil, err
+	}
+
 	shell, closeShell, err := c.openShell(ctx)
 	if err != nil {
 		return nil, err
@@ -293,11 +323,17 @@ func (c *Client) InstallConfig(
 		return undoShell.applyState(previous)
 	}
 
-	return undo, shell.applyState(gatewayState{
+	if err := shell.applyState(gatewayState{
 		config:      config,
 		running:     true,
 		extraBridge: "",
-	})
+	}); err != nil {
+		return undo, err
+	}
+
+	c.setExpectedWANs(wans)
+
+	return undo, nil
 }
 
 // RestartDaemon runs systemctl restart
@@ -330,23 +366,91 @@ func (c *Client) RestartDaemon(ctx context.Context) error {
 	return shell.restartDaemon()
 }
 
-func (c *Client) isHealthy(ctx context.Context) bool {
+func (c *Client) setExpectedWANs(wans []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.expectedWANs = slices.Clone(wans)
+}
+
+func (c *Client) getExpectedWANs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.expectedWANs)
+}
+
+func (c *Client) isHealthy(ctx context.Context) (bool, []*mwanv1.WANStatus) {
 	resp, err := c.rpc.GetForwardingStatus(ctx, &mwanv1.GetForwardingStatusRequest{})
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	if resp.GetIpv4() != mwanv1.ForwardingState_FORWARDING_STATE_UP ||
 		resp.GetIpv6() != mwanv1.ForwardingState_FORWARDING_STATE_UP {
-		return false
+		return false, nil
 	}
 
 	health, err := c.rpc.GetHealth(ctx, &mwanv1.GetHealthRequest{})
 	if err != nil {
-		return false
+		return false, nil
 	}
 
-	return allWANsHealthy(health.GetWanInterfaces())
+	wans := health.GetWanInterfaces()
+
+	return expectedWANsHealthy(wans, c.getExpectedWANs()), wans
+}
+
+type networkInterfacesDoc struct {
+	Interfaces struct {
+		Interface []struct {
+			Name string    `json:"name"`
+			WAN  *struct{} `json:"goodkind-mwan-steering:wan"`
+		} `json:"interface"`
+	} `json:"ietf-interfaces:interfaces"`
+}
+
+func extractWANInterfaces(networkJSON []byte) ([]string, error) {
+	var doc networkInterfacesDoc
+	if err := json.Unmarshal(networkJSON, &doc); err != nil {
+		slog.Error("parse network.json WAN interfaces failed", "err", err)
+
+		return nil, fmt.Errorf("parse network.json WAN interfaces: %w", err)
+	}
+
+	var wans []string
+
+	for _, iface := range doc.Interfaces.Interface {
+		if iface.WAN != nil && iface.Name != "" {
+			wans = append(wans, iface.Name)
+		}
+	}
+
+	return wans, nil
+}
+
+func wanHealthy(wan *mwanv1.WANStatus) bool {
+	return wan.GetLinkUp() && wan.GetIpv4Reachable() && wan.GetIpv6Reachable()
+}
+
+func expectedWANsHealthy(wans []*mwanv1.WANStatus, expected []string) bool {
+	if len(expected) == 0 {
+		return allWANsHealthy(wans)
+	}
+
+	statusByName := make(map[string]*mwanv1.WANStatus, len(wans))
+	for _, wan := range wans {
+		statusByName[wan.GetName()] = wan
+	}
+
+	for _, name := range expected {
+		wan, ok := statusByName[name]
+		if !ok || !wanHealthy(wan) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func allWANsHealthy(wans []*mwanv1.WANStatus) bool {
@@ -355,10 +459,32 @@ func allWANsHealthy(wans []*mwanv1.WANStatus) bool {
 	}
 
 	for _, wan := range wans {
-		if !wan.GetLinkUp() || !wan.GetIpv4Reachable() || !wan.GetIpv6Reachable() {
+		if !wanHealthy(wan) {
 			return false
 		}
 	}
 
 	return true
+}
+
+func formatWANSummary(wans []*mwanv1.WANStatus) string {
+	if len(wans) == 0 {
+		return "none"
+	}
+
+	parts := make([]string, 0, len(wans))
+	for _, wan := range wans {
+		parts = append(
+			parts,
+			fmt.Sprintf(
+				"%s(link=%t,v4=%t,v6=%t)",
+				wan.GetName(),
+				wan.GetLinkUp(),
+				wan.GetIpv4Reachable(),
+				wan.GetIpv6Reachable(),
+			),
+		)
+	}
+
+	return strings.Join(parts, ", ")
 }
