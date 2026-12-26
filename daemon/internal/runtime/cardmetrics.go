@@ -25,14 +25,20 @@ import (
 )
 
 type cardMetricsRunner struct {
-	mu         sync.Mutex
-	logger     *slog.Logger
-	liveState  *wanstate.Store
-	notifier   notify.Notifier
-	bgpSpeaker *ibgp.Speaker
-	currentOVS func() *ovsconfig.Config
-	cancel     context.CancelFunc
-	done       chan struct{}
+	mu            sync.Mutex
+	logger        *slog.Logger
+	liveState     *wanstate.Store
+	notifier      notify.Notifier
+	bgpSpeaker    *ibgp.Speaker
+	currentOVS    func() *ovsconfig.Config
+	cancel        context.CancelFunc
+	done          chan struct{}
+	reloadMu      sync.Mutex
+	reloadCancel  context.CancelFunc
+	reloadWake    chan struct{}
+	reloadDone    chan struct{}
+	reloadStopped bool
+	reloadPending bool
 }
 
 func newCardMetricsRunner(
@@ -67,7 +73,116 @@ func (r *cardMetricsRunner) Configured() bool {
 }
 
 func (r *cardMetricsRunner) Start(ctx context.Context) {
-	r.Stop()
+	r.reloadMu.Lock()
+	r.reloadStopped = false
+	r.reloadMu.Unlock()
+
+	r.restartService(ctx)
+}
+
+func (r *cardMetricsRunner) RequestReload(ctx context.Context) {
+	r.reloadMu.Lock()
+	if r.reloadStopped {
+		r.reloadMu.Unlock()
+
+		return
+	}
+
+	if r.reloadWake == nil {
+		r.startReloadCoordinatorLocked(ctx)
+	}
+
+	r.reloadPending = true
+	select {
+	case r.reloadWake <- struct{}{}:
+	default:
+	}
+
+	r.reloadMu.Unlock()
+}
+
+func (r *cardMetricsRunner) Stop() {
+	r.reloadMu.Lock()
+	r.reloadStopped = true
+	reloadCancel := r.reloadCancel
+	reloadDone := r.reloadDone
+	r.reloadCancel = nil
+	r.reloadWake = nil
+	r.reloadDone = nil
+	r.reloadPending = false
+	r.reloadMu.Unlock()
+
+	if reloadCancel != nil {
+		reloadCancel()
+	}
+
+	if reloadDone != nil {
+		<-reloadDone
+	}
+
+	r.stopService()
+}
+
+func (r *cardMetricsRunner) startReloadCoordinatorLocked(parent context.Context) {
+	if r.reloadCancel != nil {
+		return
+	}
+
+	reloadCtx, cancel := context.WithCancel(parent)
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	r.reloadCancel = cancel
+	r.reloadWake = wake
+	r.reloadDone = done
+
+	go func() {
+		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.ErrorContext(
+					reloadCtx,
+					"daemon: card-metrics reload coordinator panicked",
+					"err",
+					recovered,
+				)
+			}
+		}()
+
+		r.runReloadLoop(reloadCtx, wake)
+	}()
+}
+
+func (r *cardMetricsRunner) runReloadLoop(ctx context.Context, wake <-chan struct{}) {
+	for {
+		if !r.takeReloadPending() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				continue
+			}
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		r.restartService(ctx)
+	}
+}
+
+func (r *cardMetricsRunner) takeReloadPending() bool {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
+	pending := r.reloadPending
+	r.reloadPending = false
+
+	return pending
+}
+
+func (r *cardMetricsRunner) restartService(ctx context.Context) {
+	r.stopService()
 
 	if r.currentOVS == nil {
 		return
@@ -122,7 +237,7 @@ func (r *cardMetricsRunner) Start(ctx context.Context) {
 	}()
 }
 
-func (r *cardMetricsRunner) Stop() {
+func (r *cardMetricsRunner) stopService() {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
