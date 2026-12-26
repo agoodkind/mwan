@@ -2,6 +2,7 @@ package tests_test
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -94,6 +95,15 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 					if _, err := runner.DSCPToTrafficClass(stream.Packet.DSCP); err != nil {
 						t.Fatalf("%s invalid stream %q DSCP: %v", tc.ID, stream.Name, err)
 					}
+				}
+
+				if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows {
+					t.Fatalf("%s must enable Offload with RequireOffloadedFlows", tc.ID)
+				}
+
+				if tc.ID == "ipv4-1to1-dnat" &&
+					!slices.Contains(tc.Offload.AllowAlerts, "ovs_route_conflict") {
+					t.Fatalf("%s must allow ovs_route_conflict alert", tc.ID)
 				}
 			},
 		)

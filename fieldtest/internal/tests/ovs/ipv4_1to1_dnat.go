@@ -73,6 +73,7 @@ func IPv41to1DNAT() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      ipv41to1DNATStreams(),
+		Offload:      defaultOffloadCheck([]string{"ovs_route_conflict"}),
 		Action:       nil,
 	}
 }

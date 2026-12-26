@@ -82,6 +82,7 @@ func DSCPVLANSteering() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      dscpVLANSteeringStreams(),
+		Offload:      defaultOffloadCheck(nil),
 		Action:       nil,
 	}
 }
