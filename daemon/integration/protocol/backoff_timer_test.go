@@ -495,7 +495,7 @@ func TestOwnedDHCPv4DisabledRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(2 * time.Second)
+	testenv.SyncRuntimeReconcile(t, daemon)
 	testenv.AssertRuntimeDaemonRunning(t, daemon)
 	if count := len(replies.snapshot()); count != 0 {
 		t.Fatalf("DHCP sent %d packets for the disabled connection", count)

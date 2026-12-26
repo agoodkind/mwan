@@ -124,7 +124,8 @@ func runOwnedDHCPv6PDDaemonRuntime(t *testing.T, waitForRA bool) {
 	defer testenv.StopRuntimeDaemon(t, daemon)
 	if waitForRA {
 		testenv.WaitStaticRuntimeAddress(t, daemon, "enwan0", "2001:db8:2::1/64", true)
-		time.Sleep(2 * time.Second)
+		testenv.WaitStaticRuntimeLog(t, daemon, "ra: SolicitRA entry")
+		testenv.SyncRuntimeReconcile(t, daemon)
 		content, err := os.ReadFile(service.LogPath)
 		if err != nil {
 			t.Fatal(err)
