@@ -7,9 +7,9 @@ Before=systemd-networkd.service shutdown.target
 Conflicts=shutdown.target
 
 [Service]
-Type=notify
+Type=notify-reload
+ReloadSignal=SIGHUP
 ExecStart=/usr/local/bin/mwan-daemon run
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=10s
 StandardOutput=journal
