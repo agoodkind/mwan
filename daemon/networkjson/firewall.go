@@ -20,6 +20,7 @@ import (
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 )
 
 const (
@@ -363,6 +364,7 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 	baseline.LocalPermits = append(baseline.LocalPermits, permits...)
 	addBFDPermits(&baseline, loaded)
+	applyOVSPacketTrapPermits(&baseline, loaded)
 	baselineCopy := baseline
 	loaded.FirewallBaseline = &baselineCopy
 	if loaded.OVS != nil {
@@ -608,4 +610,12 @@ func tunnelPermit(name string, tunnel *interfaceintent.Tunnel) (firewall.Transpo
 	}
 
 	return permit, nil
+}
+
+func applyOVSPacketTrapPermits(baseline *firewall.BaselineConfig, loaded *Config) {
+	if loaded.OVS == nil {
+		return
+	}
+
+	packettrap.ApplyBaselinePermits(baseline, packettrap.ActiveTraps(*loaded.OVS))
 }

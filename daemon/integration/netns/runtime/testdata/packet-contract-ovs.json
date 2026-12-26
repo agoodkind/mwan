@@ -64,8 +64,27 @@
       "port": [
         { "name": "pc-lan", "type": "system" },
         { "name": "pc-wan1", "type": "system" },
-        { "name": "pc-wan2", "type": "system" }
+        { "name": "pc-wan2", "type": "system" },
+        { "name": "pc-trap48-e", "type": "system" },
+        { "name": "pc-trap48-i", "type": "system" },
+        { "name": "pc-trap56-e", "type": "system" },
+        { "name": "pc-trap56-i", "type": "system" }
       ],
+      "packet-trap": {
+        "rate-limit-pps": 1000,
+        "port": [
+          {
+            "connection": "wan-48",
+            "egress-port": "pc-trap48-e",
+            "ingress-port": "pc-trap48-i"
+          },
+          {
+            "connection": "wan-56",
+            "egress-port": "pc-trap56-e",
+            "ingress-port": "pc-trap56-i"
+          }
+        ]
+      },
       "openflow": {
         "update-timeout-millis": 2500,
         "reconnect-max-millis": 1000,

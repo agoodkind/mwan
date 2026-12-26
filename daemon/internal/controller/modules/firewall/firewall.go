@@ -17,6 +17,7 @@ import (
 
 	"goodkind.io/mwan/daemon/firewall"
 	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 )
 
 const moduleName = "firewall"
@@ -27,7 +28,8 @@ var errInvalidConfigType = errors.New("firewall: invalid config type")
 type Module struct {
 	controller.BaseModule
 
-	cfg firewall.Config
+	cfg   firewall.Config
+	traps []packettrap.Trap
 }
 
 // New builds the firewall module from its typed
@@ -67,7 +69,21 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	return &Module{
 		BaseModule: controller.NewBaseModule(moduleName),
 		cfg:        policy,
+		traps:      nil,
 	}, nil
+}
+
+// SetPacketTraps records active packet traps whose derived nftables permits
+// are merged into the compiled firewall ruleset on the next Reconcile.
+//
+// Example:
+//
+//	Passing one wan-48 trap adds IPv6 icmpv6 host permits for pc-trap48-e and
+//	pc-trap48-i when Reconcile compiles the active ruleset.
+func (m *Module) SetPacketTraps(traps []packettrap.Trap) {
+	m.Lock()
+	m.traps = append([]packettrap.Trap(nil), traps...)
+	m.Unlock()
 }
 
 // Reconfigure validates new firewall settings
@@ -241,7 +257,17 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 	protection := "not-ready"
 	defer func() { m.publishProtection(protection) }()
 
-	desired, err := m.cfg.Ruleset()
+	desiredCfg := m.cfg
+	if len(m.traps) > 0 {
+		if desiredCfg.HostBaseline != nil {
+			copiedBaseline := *desiredCfg.HostBaseline
+			desiredCfg.HostBaseline = &copiedBaseline
+		}
+
+		packettrap.ApplyConfigPermits(&desiredCfg, m.traps)
+	}
+
+	desired, err := desiredCfg.Ruleset()
 	if err != nil {
 		m.publish(desired.String(), err)
 

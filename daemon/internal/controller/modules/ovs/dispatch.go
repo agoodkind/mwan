@@ -17,6 +17,7 @@ import (
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 )
 
 var errCurrentTable = errors.New(
@@ -39,12 +40,18 @@ func reserveInstructions(compiler *nptCompiler, data []byte, bucket bool) (bucke
 	return ordered, nil
 }
 
-func prependCall(flow *openflow15.FlowMod, table uint8) error {
-	call, err := marshalText(bucketExpression, fmt.Sprintf("resubmit(,%d)", table), nil)
+func prependActionText(flow *openflow15.FlowMod, actionText string) error {
+	encoded, err := marshalTextFields(instructionExpression, actionText, nil)
 	if err != nil {
 		return err
 	}
 
+	if len(encoded) != 1 || len(encoded[0]) < instructionSize ||
+		binary.BigEndian.Uint16(encoded[0]) != openflow15.InstrType_APPLY_ACTIONS {
+		return errEncodedInstruction
+	}
+
+	call := encoded[0][instructionSize:]
 	if int(flow.Len())+len(call)+8 > maxFlowSize {
 		return errFlowSize
 	}
@@ -72,6 +79,21 @@ func prependCall(flow *openflow15.FlowMod, table uint8) error {
 	flow.Instructions = slices.Insert(flow.Instructions, 0, openflow15.Instruction(instruction))
 
 	return nil
+}
+
+func prependCall(flow *openflow15.FlowMod, table uint8) error {
+	return prependActionText(flow, fmt.Sprintf("resubmit(,%d)", table))
+}
+
+func prependTrapCall(flow *openflow15.FlowMod, table uint8, vlanID uint16) error {
+	return prependActionText(
+		flow,
+		fmt.Sprintf(
+			"push:NXM_NX_REG4[],load:%d->NXM_NX_REG4[],resubmit(,%d),pop:NXM_NX_REG4[]",
+			vlanID,
+			table,
+		),
+	)
 }
 
 func prepareNPT(
@@ -135,6 +157,8 @@ func compileNPT(
 	configuredBuckets [][]openflow15.Bucket,
 	flows []*openflow15.FlowMod,
 	groups []*openflow15.GroupMod,
+	traps []packettrap.Trap,
+	portNumbers map[string]uint32,
 ) ([]*openflow15.FlowMod, error) {
 	referenced := referencedMappings(cfg)
 	if len(referenced) == 0 {
@@ -151,10 +175,21 @@ func compileNPT(
 		return nil, err
 	}
 
+	trapsByConn := make(map[string]packettrap.Trap, len(traps))
+	for _, trap := range traps {
+		trapsByConn[trap.Connection] = trap
+	}
+
 	entries := make(map[string]uint8)
 
 	for _, name := range slices.Sorted(maps.Keys(referenced)) {
-		entry, err := compiler.mapping(cfg.Mappings[name])
+		var trapPtr *packettrap.Trap
+		if trap, ok := trapsByConn[name]; ok {
+			trapCopy := trap
+			trapPtr = &trapCopy
+		}
+
+		entry, err := compiler.mapping(cfg.Mappings[name], trapPtr, portNumbers)
 		if err != nil {
 			slog.Error("Connection translation compilation failed", "connection", name, "err", err)
 
@@ -164,23 +199,53 @@ func compileNPT(
 		entries[name] = entry
 	}
 
-	byCookie := make(map[uint64]uint8)
+	byCookie := make(map[uint64]string)
 
 	for _, rule := range cfg.Flows {
-		if table, ok := entries[rule.Connection]; ok {
-			byCookie[rule.Cookie()] = table
+		if _, ok := entries[rule.Connection]; ok {
+			byCookie[rule.Cookie()] = rule.Connection
 		}
 	}
 
 	for _, flow := range flows {
-		if table, ok := byCookie[flow.Cookie]; ok {
-			if err := prependCall(flow, table); err != nil {
+		conn, ok := byCookie[flow.Cookie]
+		if !ok {
+			continue
+		}
+
+		table := entries[conn]
+		if trap, hasTrap := trapsByConn[conn]; hasTrap {
+			origInstructions := slices.Clone(flow.Instructions)
+			vlanID := compiler.allocateTrapVLAN()
+			if err := prependTrapCall(flow, table, vlanID); err != nil {
 				return nil, err
 			}
+
+			if err := compiler.addTrapReturns(
+				trap,
+				portNumbers,
+				vlanID,
+				origInstructions,
+			); err != nil {
+				return nil, err
+			}
+
+			continue
+		}
+
+		if err := prependCall(flow, table); err != nil {
+			return nil, err
 		}
 	}
 
-	if err := compiler.attachBuckets(cfg, groups, ordered, entries); err != nil {
+	if err := compiler.attachBuckets(
+		cfg,
+		groups,
+		ordered,
+		entries,
+		trapsByConn,
+		portNumbers,
+	); err != nil {
 		return nil, err
 	}
 
@@ -239,12 +304,21 @@ func (compiler *nptCompiler) attachBuckets(
 	groups []*openflow15.GroupMod,
 	ordered map[bucketKey]bucketProgram,
 	entries map[string]uint8,
+	trapsByConn map[string]packettrap.Trap,
+	portNumbers map[string]uint32,
 ) error {
 	for groupIndex, group := range groups {
 		for bucketIndex := range group.Buckets {
-			table, ok := entries[cfg.Groups[groupIndex].Buckets[bucketIndex].Connection]
+			conn := cfg.Groups[groupIndex].Buckets[bucketIndex].Connection
+			table, ok := entries[conn]
 			if !ok {
 				continue
+			}
+
+			var trapPtr *packettrap.Trap
+			if trap, hasTrap := trapsByConn[conn]; hasTrap {
+				trapCopy := trap
+				trapPtr = &trapCopy
 			}
 
 			err := compiler.rewriteConnectionBucket(
@@ -252,6 +326,8 @@ func (compiler *nptCompiler) attachBuckets(
 				&group.Buckets[bucketIndex],
 				ordered[bucketKey{groupIndex, bucketIndex}],
 				table,
+				trapPtr,
+				portNumbers,
 			)
 			if err != nil {
 				return err
@@ -271,6 +347,8 @@ func (compiler *nptCompiler) rewriteConnectionBucket(
 	bucket *openflow15.Bucket,
 	program bucketProgram,
 	table uint8,
+	trap *packettrap.Trap,
+	portNumbers map[string]uint32,
 ) error {
 	wrapper, err := compiler.table()
 	if err != nil {
@@ -308,7 +386,22 @@ func (compiler *nptCompiler) rewriteConnectionBucket(
 		flow.AddInstruction(apply)
 	}
 
-	if err := prependCall(flow, table); err != nil {
+	if trap != nil {
+		origInstructions := slices.Clone(flow.Instructions)
+		vlanID := compiler.allocateTrapVLAN()
+		if err := prependTrapCall(flow, table, vlanID); err != nil {
+			return err
+		}
+
+		if err := compiler.addTrapReturns(
+			*trap,
+			portNumbers,
+			vlanID,
+			origInstructions,
+		); err != nil {
+			return err
+		}
+	} else if err := prependCall(flow, table); err != nil {
 		return err
 	}
 

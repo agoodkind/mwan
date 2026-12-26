@@ -15,6 +15,7 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -49,6 +50,17 @@ func compileOpenFlow(
 	health map[string]wanstate.MemberHealth,
 	installed *installedEntries,
 ) ([]*openflow15.FlowMod, []*openflow15.GroupMod, []OmittedRule, error) {
+	return compileOpenFlowWithTraps(ctx, config, ports, health, installed, nil)
+}
+
+func compileOpenFlowWithTraps(
+	ctx context.Context,
+	config *ovsconfig.OpenFlowConfig,
+	ports map[string]uint32,
+	health map[string]wanstate.MemberHealth,
+	installed *installedEntries,
+	traps []packettrap.Trap,
+) ([]*openflow15.FlowMod, []*openflow15.GroupMod, []OmittedRule, error) {
 	if installed == nil {
 		installed = new(installedEntries)
 	}
@@ -74,7 +86,16 @@ func compileOpenFlow(
 		return nil, nil, nil, err
 	}
 
-	flows, err = compileNPT(&activeCfg, *installed, configured, allBuckets, flows, groups)
+	flows, err = compileNPT(
+		&activeCfg,
+		*installed,
+		configured,
+		allBuckets,
+		flows,
+		groups,
+		traps,
+		ports,
+	)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -55,6 +55,11 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-30 {
+    description
+      "Add OVS packet-trap configuration for ICMPv6 error prefix translation.";
+  }
+
   revision 2026-12-29 {
     description
       "Require an address family on OVS OpenFlow health conditions.";
@@ -2143,6 +2148,56 @@ module goodkind-mwan-steering {
           error-message "OVS-DOCA requires datapath-type doca or netdev.";
         }
         description "Sets OVS hardware offload requirements.";
+      }
+      container packet-trap {
+        presence "Trap declared packet classes from OVS to Linux eBPF handlers.";
+        must "../openflow" {
+          error-message "OVS packet traps require OpenFlow settings.";
+        }
+        description
+          "Configures packet traps that divert declared exception traffic
+           from OpenFlow to Linux eBPF handlers and return translated
+           packets to OpenFlow for egress forwarding.";
+        leaf rate-limit-pps {
+          type uint32 { range "1..max"; }
+          mandatory true;
+          units "packets-per-second";
+          description
+            "Maximum packet rate admitted to each packet trap OpenFlow meter.";
+        }
+        list port {
+          key "connection";
+          min-elements 1;
+          unique "egress-port";
+          unique "ingress-port";
+          must "egress-port != ingress-port" {
+            error-message "Packet trap egress-port and ingress-port must differ.";
+          }
+          description
+            "Maps a WAN connection to its Linux veth pair OVS ports used
+             for exception-path packet translation.";
+          leaf connection {
+            type string { length "1..max"; }
+            description
+              "WAN connection-id that uses this trap port pair.";
+          }
+          leaf egress-port {
+            type string { length "1..15"; }
+            mandatory true;
+            description
+              "Configured OVS port name where the Linux eBPF handler attaches.
+               Outbound trapped packets leave OVS through this port and inbound
+               trapped packets return to OVS through this port.";
+          }
+          leaf ingress-port {
+            type string { length "1..15"; }
+            mandatory true;
+            description
+              "Configured OVS port name paired with egress-port.
+               Inbound trapped packets leave OVS through this port and outbound
+               trapped packets return to OVS through this port.";
+          }
+        }
       }
       list port {
         key "name";

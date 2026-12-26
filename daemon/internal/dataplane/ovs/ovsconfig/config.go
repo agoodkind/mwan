@@ -45,16 +45,51 @@ const (
 // Config specifies a local database, bridge, ports, rules, and optional
 // card and switch metrics settings.
 type Config struct {
-	Socket             string          `json:"database-socket"`
-	TimeoutMillis      uint32          `json:"startup-timeout-millis"`
-	StatusPollMillis   uint32          `json:"status-poll-millis"`
-	PortRetryMaxMillis uint32          `json:"port-retry-max-millis"`
-	Bridge             string          `json:"bridge"`
-	DatapathType       string          `json:"datapath-type"`
-	Offload            string          `json:"offload"`
-	Ports              []Port          `json:"port"`
-	OpenFlow           *OpenFlowConfig `json:"openflow"`
-	Metrics            *MetricsConfig  `json:"metrics,omitempty"`
+	Socket             string            `json:"database-socket"`
+	TimeoutMillis      uint32            `json:"startup-timeout-millis"`
+	StatusPollMillis   uint32            `json:"status-poll-millis"`
+	PortRetryMaxMillis uint32            `json:"port-retry-max-millis"`
+	Bridge             string            `json:"bridge"`
+	DatapathType       string            `json:"datapath-type"`
+	Offload            string            `json:"offload"`
+	Ports              []Port            `json:"port"`
+	PacketTrap         *PacketTrapConfig `json:"packet-trap,omitempty"`
+	OpenFlow           *OpenFlowConfig   `json:"openflow"`
+	Metrics            *MetricsConfig    `json:"metrics,omitempty"`
+}
+
+// PacketTrapConfig configures OVS exception-path packet traps that divert
+// declared traffic classes to Linux eBPF handlers and return translated
+// packets to OpenFlow for egress forwarding.
+type PacketTrapConfig struct {
+	RateLimitPPS uint32           `json:"rate-limit-pps"`
+	Ports        []PacketTrapPort `json:"port"`
+}
+
+// PacketTrapPort pairs a WAN connection with the two OVS ports of its Linux
+// trap veth pair. The eBPF handler attaches to EgressPort.
+type PacketTrapPort struct {
+	Connection  string `json:"connection"`
+	EgressPort  string `json:"egress-port"`
+	IngressPort string `json:"ingress-port"`
+}
+
+// Clone returns a deep copy of p so reconciliation snapshots can mutate slices
+// without affecting shared configuration state.
+//
+// Example:
+//
+//	Input:  PacketTrapConfig with RateLimitPPS 1000 and one connection port pair
+//	Output: independent PacketTrapConfig copy with cloned Ports slice
+func (p *PacketTrapConfig) Clone() *PacketTrapConfig {
+	if p == nil {
+		return nil
+	}
+
+	return &PacketTrapConfig{
+		RateLimitPPS: p.RateLimitPPS,
+		Ports:        slices.Clone(p.Ports),
+	}
 }
 
 // MetricsConfig controls card, switch, and offload counter sampling and

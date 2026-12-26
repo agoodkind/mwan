@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -209,6 +210,7 @@ type setupContextState struct {
 	pendingOmitted  []OmittedRule
 	reportOmitted   func([]OmittedRule)
 	pendingCTFlush  []ctNATBinding
+	reconcileTraps  func(context.Context, []packettrap.Trap) error
 }
 
 func openSetupDatabase(

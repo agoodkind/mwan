@@ -25,6 +25,7 @@ const (
 	ovsLeaseKindDHCPv6PD       = "dhcpv6-pd"
 	ovsLeaseKindIPv4NextHopMAC = "ipv4-next-hop-mac"
 	ovsLeaseKindIPv6NextHopMAC = "ipv6-next-hop-mac"
+	trapPortsPerEntry          = 2
 )
 
 var (
@@ -72,7 +73,9 @@ var (
 	errOVSSteeringPolicy = errors.New(
 		"the OVS dataplane does not support steering-group/policy",
 	)
-	errNonSelectWeight   = errors.New("bucket weight is valid only for select OpenFlow groups")
+	errNonSelectWeight = errors.New(
+		"bucket weight is valid only for select OpenFlow groups",
+	)
 	errFastFailoverWatch = errors.New(
 		"a fast-failover OpenFlow group bucket requires watch-port or watch-group",
 	)
@@ -83,6 +86,18 @@ var (
 	errUnknownWatchGroup = errors.New(
 		"watch-group must match another configured OpenFlow group ID",
 	)
+	errPacketTrapRateLimit = errors.New("ovs/packet-trap/rate-limit-pps must be at least 1")
+	errPacketTrapNoPorts   = errors.New(
+		"ovs/packet-trap requires at least one connection port pair",
+	)
+	errPacketTrapSamePort = errors.New(
+		"ovs/packet-trap egress-port and ingress-port must differ",
+	)
+	errPacketTrapUnknownPort   = errors.New("ovs/packet-trap port must match a configured OVS port")
+	errPacketTrapDuplicatePort = errors.New(
+		"ovs/packet-trap port name is used by more than one trap",
+	)
+	errPacketTrapDuplicateConn = errors.New("ovs/packet-trap connection is duplicated")
 )
 
 type ovsWire struct {
@@ -352,6 +367,10 @@ func prepareOVSRules(loaded *Config) error {
 	ports := make(map[string]bool, len(loaded.OVS.Ports))
 	for _, port := range loaded.OVS.Ports {
 		ports[port.Name] = true
+	}
+
+	if err := validateOVSPacketTrap(loaded, ports); err != nil {
+		return err
 	}
 
 	if err := prepareOVSFlows(loaded, connectionsByID, ports, settings.Flows); err != nil {
@@ -766,4 +785,91 @@ func hasAddressMappings(entry ifaceEntry) bool {
 	}
 
 	return len(entry.IPv6.Translation.NPT.AddressMappings) != 0
+}
+
+func validateOVSPacketTrap(loaded *Config, ports map[string]bool) error {
+	trapCfg := loaded.OVS.PacketTrap
+	if trapCfg == nil {
+		return nil
+	}
+
+	if trapCfg.RateLimitPPS == 0 {
+		return errPacketTrapRateLimit
+	}
+
+	if len(trapCfg.Ports) == 0 {
+		return errPacketTrapNoPorts
+	}
+
+	seenConns := make(map[string]bool, len(trapCfg.Ports))
+	seenPorts := make(map[string]bool, len(trapCfg.Ports)*trapPortsPerEntry)
+
+	for _, entry := range trapCfg.Ports {
+		if seenConns[entry.Connection] {
+			slog.Error(
+				"Duplicate OVS packet-trap connection",
+				"connection",
+				entry.Connection,
+				"err",
+				errPacketTrapDuplicateConn,
+			)
+
+			return fmt.Errorf("%w: %q", errPacketTrapDuplicateConn, entry.Connection)
+		}
+
+		seenConns[entry.Connection] = true
+		if err := checkOVSConnection(loaded, entry.Connection, nil); err != nil {
+			slog.Error(
+				"Invalid OVS packet-trap connection",
+				"connection",
+				entry.Connection,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("OVS packet-trap connection %q: %w", entry.Connection, err)
+		}
+
+		if entry.EgressPort == entry.IngressPort {
+			slog.Error(
+				"OVS packet-trap ports must differ",
+				"port",
+				entry.EgressPort,
+				"err",
+				errPacketTrapSamePort,
+			)
+
+			return fmt.Errorf("%w: %q", errPacketTrapSamePort, entry.EgressPort)
+		}
+
+		for _, portName := range []string{entry.EgressPort, entry.IngressPort} {
+			if !ports[portName] {
+				slog.Error(
+					"Unknown OVS packet-trap port",
+					"port",
+					portName,
+					"err",
+					errPacketTrapUnknownPort,
+				)
+
+				return fmt.Errorf("%w: %q", errPacketTrapUnknownPort, portName)
+			}
+
+			if seenPorts[portName] {
+				slog.Error(
+					"Duplicate OVS packet-trap port",
+					"port",
+					portName,
+					"err",
+					errPacketTrapDuplicatePort,
+				)
+
+				return fmt.Errorf("%w: %q", errPacketTrapDuplicatePort, portName)
+			}
+
+			seenPorts[portName] = true
+		}
+	}
+
+	return nil
 }

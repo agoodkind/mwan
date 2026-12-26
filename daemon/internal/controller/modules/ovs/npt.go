@@ -19,6 +19,7 @@ import (
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
 	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
@@ -41,10 +42,11 @@ const (
 )
 
 type nptCompiler struct {
-	used       [256]bool
-	groups     map[uint32][]bucketProgram
-	helpers    []*openflow15.FlowMod
-	clearTable uint8
+	used        [256]bool
+	groups      map[uint32][]bucketProgram
+	helpers     []*openflow15.FlowMod
+	clearTable  uint8
+	nextTrapVID uint16
 }
 
 func (c *nptCompiler) table() (uint8, error) {
@@ -116,7 +118,11 @@ func wordMatch(p netip.Prefix, prior int, long bool, fill byte, first uint16) st
 	return fmt.Sprintf("%s/%s", netip.AddrFrom16(addr), netip.AddrFrom16(mask))
 }
 
-func (c *nptCompiler) mapping(mapping config.NPTv6Translation) (uint8, error) {
+func (c *nptCompiler) mapping(
+	mapping config.NPTv6Translation,
+	trap *packettrap.Trap,
+	portNumbers map[string]uint32,
+) (uint8, error) {
 	internal, external := mapping.InternalPrefix, mapping.ExternalPrefix
 	if !internal.IsValid() || !internal.Addr().Is6() || internal.Bits() > 64 {
 		return 0, errNPTPrefix
@@ -168,12 +174,117 @@ func (c *nptCompiler) mapping(mapping config.NPTv6Translation) (uint8, error) {
 		}
 	}
 
+	if trap != nil {
+		if err := c.installTrapIntercepts(entry, *trap, portNumbers); err != nil {
+			return 0, err
+		}
+	}
+
 	return entry, c.rule(
 		entry,
 		1,
 		"ipv6",
 		fmt.Sprintf("resubmit(,%d),resubmit(,%d)", directions[0], directions[1]),
 	)
+}
+
+func (c *nptCompiler) ensureClearTable() (uint8, error) {
+	if c.clearTable != 0 {
+		return c.clearTable, nil
+	}
+
+	clearTable, err := c.table()
+	if err != nil {
+		return 0, err
+	}
+
+	c.clearTable = clearTable
+	if err := c.rule(clearTable, 1, "", "clear_actions"); err != nil {
+		return 0, err
+	}
+
+	return clearTable, nil
+}
+
+func (c *nptCompiler) installTrapIntercepts(
+	entry uint8,
+	trap packettrap.Trap,
+	portNumbers map[string]uint32,
+) error {
+	clearTable, err := c.ensureClearTable()
+	if err != nil {
+		return err
+	}
+
+	rules, err := packettrap.InterceptRules(trap, portNumbers, clearTable)
+	if err != nil {
+		slog.Error("Packet trap intercept derivation failed", "trap", trap.Name, "err", err)
+
+		return fmt.Errorf("derive packet trap intercept rules: %w", err)
+	}
+
+	for _, rule := range rules {
+		if err := c.rule(entry, rule.Priority, rule.Match, rule.Actions); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c *nptCompiler) allocateTrapVLAN() uint16 {
+	if c.nextTrapVID == 0 {
+		c.nextTrapVID = packettrap.ReturnVLANBase
+	}
+
+	vid := c.nextTrapVID
+	c.nextTrapVID--
+
+	return vid
+}
+
+func (c *nptCompiler) addTrapReturns(
+	trap packettrap.Trap,
+	portNumbers map[string]uint32,
+	vlanID uint16,
+	origInstructions []openflow15.Instruction,
+) error {
+	rules, err := packettrap.ReturnRules(trap, portNumbers, vlanID)
+	if err != nil {
+		slog.Error("Packet trap return derivation failed", "trap", trap.Name, "err", err)
+
+		return fmt.Errorf("derive packet trap return rules: %w", err)
+	}
+
+	for _, rule := range rules {
+		flow := openflow15.NewFlowMod()
+		flow.TableId = rule.Table
+		flow.Priority = rule.Priority
+		flow.Cookie = mwanFlowCookie
+
+		fields, err := marshalTextFields(matchExpression, rule.Match, nil)
+		if err != nil {
+			return err
+		}
+
+		for _, field := range fields {
+			oxm, err := rawOXM(field)
+			if err != nil {
+				return err
+			}
+
+			flow.Match.AddField(oxm)
+		}
+
+		flow.Instructions = append(flow.Instructions, origInstructions...)
+		if err := prependActionText(flow, rule.StripAction); err != nil {
+			return err
+		}
+
+		c.helpers = append(c.helpers, flow)
+	}
+
+	return nil
 }
 
 func (c *nptCompiler) direction(
@@ -297,19 +408,12 @@ func (c *nptCompiler) rejectZeroIID(
 }
 
 func (c *nptCompiler) reject(table uint8, priority uint16, match string) error {
-	if c.clearTable == 0 {
-		clearTable, err := c.table()
-		if err != nil {
-			return err
-		}
-
-		c.clearTable = clearTable
-		if err := c.rule(clearTable, 1, "", "clear_actions"); err != nil {
-			return err
-		}
+	clearTable, err := c.ensureClearTable()
+	if err != nil {
+		return err
 	}
 
-	return c.rule(table, priority, match, fmt.Sprintf("resubmit(,%d),exit", c.clearTable))
+	return c.rule(table, priority, match, fmt.Sprintf("resubmit(,%d),exit", clearTable))
 }
 
 func (c *nptCompiler) arithmetic(stages [6]uint8, direction, delta int) error {

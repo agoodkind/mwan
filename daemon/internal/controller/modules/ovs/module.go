@@ -22,6 +22,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -95,6 +96,9 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		routeConflicts:          nil,
 		pendingCTFlush:          nil,
 		ctFlushErr:              nil,
+		trapReconciler:          packettrap.NewReconciler(),
+		trapErr:                 nil,
+		activeTraps:             nil,
 		bridge:                  "",
 		lastAlertKey:            "",
 		monitor:                 nil,
@@ -323,6 +327,11 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.stopWorker()
 	m.stopNeighborWatcher()
 	m.closeModuleDatabase()
+	if m.trapReconciler != nil {
+		if closeErr := m.trapReconciler.Close(); closeErr != nil {
+			slog.WarnContext(ctx, "Packet trap reconciler close failed", "err", closeErr)
+		}
+	}
 
 	m.Lock()
 	m.clearPortBackoffLocked()
@@ -340,6 +349,8 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.routeConflicts = nil
 	m.pendingCTFlush = nil
 	m.ctFlushErr = nil
+	m.trapErr = nil
+	m.activeTraps = nil
 	m.lastResult = nil
 	m.neighborTracker = neighborTracker{
 		hasTunnels: false,
@@ -426,12 +437,70 @@ func formatOmittedRules(omitted []OmittedRule) string {
 	return strings.Join(parts, "; ")
 }
 
+func (m *module) reconcilePacketTraps(ctx context.Context, traps []packettrap.Trap) error {
+	if m.trapReconciler == nil {
+		m.trapReconciler = packettrap.NewReconciler()
+	}
+
+	err := m.trapReconciler.Reconcile(ctx, traps)
+
+	m.Lock()
+	m.trapErr = err
+	if err == nil {
+		m.activeTraps = slices.Clone(traps)
+	}
+
+	m.Unlock()
+
+	if err != nil {
+		slog.ErrorContext(ctx, "OVS packet trap reconciliation failed", "err", err)
+
+		return fmt.Errorf("reconcile packet traps: %w", err)
+	}
+
+	return nil
+}
+
+// PacketTrapStatus returns the active packet trap declarations paired with
+// live OpenFlow meter packet and drop counters.
+//
+// Example:
+//
+//	Input:  active trap on wan-48 after 2 trapped ICMPv6 packets
+//	Output: one TrapStatus with MeterID 1000 and Counters.PacketCount 2
+func (m *module) PacketTrapStatus(ctx context.Context) ([]packettrap.TrapStatus, error) {
+	m.Lock()
+	traps := slices.Clone(m.activeTraps)
+	var socket string
+	if m.lastAppliedConfig != nil && m.lastAppliedConfig.OpenFlow != nil {
+		socket = m.lastAppliedConfig.OpenFlow.Socket
+	}
+
+	m.Unlock()
+
+	if len(traps) == 0 {
+		return nil, nil
+	}
+
+	var counters map[uint32]packettrap.Counters
+	if socket != "" {
+		var err error
+		counters, err = packettrap.ReadMeterCounters(ctx, socket)
+		if err != nil {
+			return packettrap.BuildStatus(traps, nil), err
+		}
+	}
+
+	return packettrap.BuildStatus(traps, counters), nil
+}
+
 func (m *module) resolveAlertsForKeyLocked(ctx context.Context, key string) {
 	m.Env.Alerts.Resolve(ctx, "ovs_reconcile", key, "OVS configuration recovered")
 	m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
 	m.Env.Alerts.Resolve(ctx, ovsStartupPendingAlertKind, key, "OVS startup live values resolved")
 	m.Env.Alerts.Resolve(ctx, ovsOmittedRulesAlertKind, key, "OVS omitted rules resolved")
 	m.Env.Alerts.Resolve(ctx, ovsCTFlushAlertKind, key, "OVS conntrack flush recovered")
+	m.Env.Alerts.Resolve(ctx, ovsPacketTrapAlertKind, key, "OVS packet trap recovered")
 	m.Env.Alerts.Resolve(
 		ctx,
 		ovsRouteConflictAlertKind,
@@ -533,6 +602,8 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 		m.Env.Alerts.Resolve(ctx, ovsCTFlushAlertKind, key, "OVS conntrack flush recovered")
 	}
 
+	m.evaluatePacketTrapAlertLocked(ctx, key, now)
+
 	if len(m.routeConflicts) > 0 {
 		m.Env.Alerts.Notify(
 			ctx,
@@ -574,6 +645,30 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	}
 
 	m.Env.Alerts.Resolve(ctx, "ovs_reconcile", key, "OVS configuration recovered")
+}
+
+func (m *module) evaluatePacketTrapAlertLocked(
+	ctx context.Context,
+	key string,
+	now time.Time,
+) {
+	if m.trapErr != nil {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelError,
+				Kind:    ovsPacketTrapAlertKind,
+				Key:     key,
+				Message: "OVS packet trap handler reconciliation failed",
+				Fields:  []slog.Attr{slog.Any("err", m.trapErr)},
+			},
+		)
+
+		return
+	}
+
+	m.Env.Alerts.Resolve(ctx, ovsPacketTrapAlertKind, key, "OVS packet trap recovered")
 }
 
 func isNonBlockingAppliedError(err error) bool {

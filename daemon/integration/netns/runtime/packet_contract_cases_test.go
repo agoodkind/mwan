@@ -109,6 +109,7 @@ func packetContractCases(t *testing.T) []packetContractCase {
 	var cases []packetContractCase
 	cases = append(cases, nptv6TransportCases(t)...)
 	cases = append(cases, nptv6ICMPv6Cases(t)...)
+	cases = append(cases, nptv6ICMPv6ErrorTranslationCases(t)...)
 	cases = append(cases, nptv6FragmentCases(t)...)
 	cases = append(cases, ipv4NATCases(t)...)
 	cases = append(cases, ipv4NATErrorCases(t)...)
@@ -495,6 +496,247 @@ func nptv6ICMPv6Cases(t *testing.T) []packetContractCase {
 			},
 		},
 	}
+}
+
+func nptv6ICMPv6ErrorTranslationCases(t *testing.T) []packetContractCase {
+	t.Helper()
+
+	type errorSpec struct {
+		name      string
+		typeCode  layers.ICMPv6TypeCode
+		bodyValue uint32
+	}
+
+	errorSpecs := []errorSpec{
+		{
+			name:      "type1-dest-unreach",
+			typeCode:  layers.CreateICMPv6TypeCode(layers.ICMPv6TypeDestinationUnreachable, 3),
+			bodyValue: 0,
+		},
+		{
+			name:      "type2-packet-too-big",
+			typeCode:  layers.CreateICMPv6TypeCode(layers.ICMPv6TypePacketTooBig, 0),
+			bodyValue: 1280,
+		},
+		{
+			name:      "type3-time-exceeded",
+			typeCode:  layers.CreateICMPv6TypeCode(layers.ICMPv6TypeTimeExceeded, 0),
+			bodyValue: 0,
+		},
+		{
+			name:      "type4-param-problem",
+			typeCode:  layers.CreateICMPv6TypeCode(layers.ICMPv6TypeParameterProblem, 0),
+			bodyValue: 40,
+		},
+	}
+
+	type quotedSpec struct {
+		name       string
+		buildFwd   func(src, dst netip.Addr, ttl uint8, marker []byte) []byte
+		buildRev   func(src, dst netip.Addr, ttl uint8, marker []byte) []byte
+	}
+
+	quotedSpecs := []quotedSpec{
+		{
+			name: "tcp",
+			buildFwd: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildIPv6TCPPacket(
+					t,
+					netip.AddrPortFrom(src, 42001),
+					netip.AddrPortFrom(dst, 443),
+					ttl,
+					true,
+					false,
+					0x10203040,
+					0,
+					marker,
+				)
+			},
+			buildRev: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildIPv6TCPPacket(
+					t,
+					netip.AddrPortFrom(src, 443),
+					netip.AddrPortFrom(dst, 42001),
+					ttl,
+					true,
+					true,
+					0x50607080,
+					0x10203041,
+					marker,
+				)
+			},
+		},
+		{
+			name: "udp",
+			buildFwd: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildIPv6UDPPacket(
+					t,
+					netip.AddrPortFrom(src, 42002),
+					netip.AddrPortFrom(dst, 5353),
+					ttl,
+					marker,
+				)
+			},
+			buildRev: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildIPv6UDPPacket(
+					t,
+					netip.AddrPortFrom(src, 5353),
+					netip.AddrPortFrom(dst, 42002),
+					ttl,
+					marker,
+				)
+			},
+		},
+		{
+			name: "icmpv6-echo",
+			buildFwd: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildICMPv6EchoPacket(
+					t,
+					src,
+					dst,
+					ttl,
+					false,
+					0x4242,
+					1,
+					marker,
+				)
+			},
+			buildRev: func(src, dst netip.Addr, ttl uint8, marker []byte) []byte {
+				return buildICMPv6EchoPacket(
+					t,
+					src,
+					dst,
+					ttl,
+					true,
+					0x4242,
+					1,
+					marker,
+				)
+			},
+		},
+	}
+
+	type prefixTarget struct {
+		name    string
+		wanSide packetSide
+		lanAddr netip.Addr
+		wanAddr netip.Addr
+		remote  netip.Addr
+	}
+
+	targets := []prefixTarget{
+		{"48", sideWAN48, pcLAN48V6, pcWAN48V6, pcRemote48V6},
+		{"56", sideWAN56, pcLAN56V6, pcWAN56V6, pcRemote56V6},
+	}
+
+	var cases []packetContractCase
+	for _, target := range targets {
+		for _, errSpec := range errorSpecs {
+			steps := make([]packetContractStep, 0, len(quotedSpecs)*4)
+			for _, qSpec := range quotedSpecs {
+				seedOut := []byte("pc-seed-" + target.name + "-" + errSpec.name + "-" + qSpec.name + "-out")
+				seedIn := []byte("pc-seed-" + target.name + "-" + errSpec.name + "-" + qSpec.name + "-in")
+				outMarker := []byte("pc-err-" + target.name + "-" + errSpec.name + "-" + qSpec.name + "-out")
+				inMarker := []byte("pc-err-" + target.name + "-" + errSpec.name + "-" + qSpec.name + "-in")
+
+				// Seed the flow in both directions so stateful conntrack recognizes
+				// the subsequent outbound and inbound ICMPv6 errors as RELATED.
+				steps = append(steps,
+					packetContractStep{
+						label:     qSpec.name + "-seed-outbound",
+						inSide:    sideLAN,
+						outSide:   target.wanSide,
+						etherType: uint16(layers.EthernetTypeIPv6),
+						inputPackets: [][]byte{
+							qSpec.buildFwd(target.lanAddr, target.remote, pcInputTTL, seedOut),
+						},
+						expect: expectExact,
+						expectedPacket: qSpec.buildFwd(
+							target.wanAddr, target.remote, pcOutputTTL, seedOut,
+						),
+						match: matchContains(seedOut),
+					},
+					packetContractStep{
+						label:     qSpec.name + "-seed-inbound",
+						inSide:    target.wanSide,
+						outSide:   sideLAN,
+						etherType: uint16(layers.EthernetTypeIPv6),
+						inputPackets: [][]byte{
+							qSpec.buildRev(target.remote, target.wanAddr, pcInputTTL, seedIn),
+						},
+						expect: expectExact,
+						expectedPacket: qSpec.buildRev(
+							target.remote, target.lanAddr, pcOutputTTL, seedIn,
+						),
+						match: matchContains(seedIn),
+					},
+				)
+
+				// Outbound error (LAN -> WAN): outer src is internal, quoted dst is internal.
+				steps = append(steps, packetContractStep{
+					label:     qSpec.name + "-outbound",
+					inSide:    sideLAN,
+					outSide:   target.wanSide,
+					etherType: uint16(layers.EthernetTypeIPv6),
+					inputPackets: [][]byte{buildICMPv6ErrorPacket(
+						t,
+						target.lanAddr,
+						target.remote,
+						pcInputTTL,
+						errSpec.typeCode,
+						errSpec.bodyValue,
+						qSpec.buildRev(target.remote, target.lanAddr, pcOutputTTL, outMarker),
+					)},
+					expect: expectExact,
+					expectedPacket: buildICMPv6ErrorPacket(
+						t,
+						target.wanAddr,
+						target.remote,
+						pcOutputTTL,
+						errSpec.typeCode,
+						errSpec.bodyValue,
+						qSpec.buildRev(target.remote, target.wanAddr, pcOutputTTL, outMarker),
+					),
+					match: matchContains(outMarker),
+				})
+
+				// Inbound error (WAN -> LAN): outer dst is external, quoted src is external.
+				steps = append(steps, packetContractStep{
+					label:     qSpec.name + "-inbound",
+					inSide:    target.wanSide,
+					outSide:   sideLAN,
+					etherType: uint16(layers.EthernetTypeIPv6),
+					inputPackets: [][]byte{buildICMPv6ErrorPacket(
+						t,
+						target.remote,
+						target.wanAddr,
+						pcInputTTL,
+						errSpec.typeCode,
+						errSpec.bodyValue,
+						qSpec.buildFwd(target.wanAddr, target.remote, pcOutputTTL, inMarker),
+					)},
+					expect: expectExact,
+					expectedPacket: buildICMPv6ErrorPacket(
+						t,
+						target.remote,
+						target.lanAddr,
+						pcOutputTTL,
+						errSpec.typeCode,
+						errSpec.bodyValue,
+						qSpec.buildFwd(target.lanAddr, target.remote, pcOutputTTL, inMarker),
+					),
+					match: matchContains(inMarker),
+				})
+			}
+
+			cases = append(cases, packetContractCase{
+				name:  "icmpv6-error-" + target.name + "-" + errSpec.name,
+				steps: steps,
+			})
+		}
+	}
+
+	return cases
 }
 
 func nptv6FragmentCases(t *testing.T) []packetContractCase {
