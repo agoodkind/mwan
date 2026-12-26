@@ -116,13 +116,50 @@ type RouteEvent struct {
 	Err     error
 }
 
-// LinkStats stores kernel interface packet and
-// drop counters at one point in time.
+// LinkStats stores kernel interface packet,
+// byte, and drop counters at one point in time.
 type LinkStats struct {
 	TxPackets uint64 `json:"tx_packets"`
 	RxPackets uint64 `json:"rx_packets"`
+	TxBytes   uint64 `json:"tx_bytes"`
+	RxBytes   uint64 `json:"rx_bytes"`
 	TxDrops   uint64 `json:"tx_drops"`
 	RxDrops   uint64 `json:"rx_drops"`
+}
+
+// ThroughputSpec configures one iperf3
+// throughput measurement across two load-host
+// network namespaces.
+type ThroughputSpec struct {
+	Protocol        string        `json:"protocol"`
+	Bidirectional   bool          `json:"bidirectional"`
+	ParallelStreams int           `json:"parallel_streams"`
+	Duration        time.Duration `json:"duration"`
+	Bitrate         string        `json:"bitrate,omitempty"`
+	ServerNS        string        `json:"server_ns"`
+	ServerBind      string        `json:"server_bind"`
+	ClientNS        string        `json:"client_ns"`
+	TargetAddr      string        `json:"target_addr"`
+	Port            int           `json:"port"`
+	UploadLink      string        `json:"upload_link"`
+	DownloadLink    string        `json:"download_link"`
+}
+
+// ThroughputReport records measured Mbps, packet
+// rates, and loss or retransmit counts from one
+// iperf3 run.
+type ThroughputReport struct {
+	Protocol          string  `json:"protocol"`
+	DurationSeconds   float64 `json:"duration_seconds"`
+	UploadMbps        float64 `json:"upload_mbps"`
+	DownloadMbps      float64 `json:"download_mbps"`
+	TotalMbps         float64 `json:"total_mbps"`
+	UploadPPS         float64 `json:"upload_pps"`
+	DownloadPPS       float64 `json:"download_pps"`
+	TotalPPS          float64 `json:"total_pps"`
+	UploadRetransmits uint64  `json:"upload_retransmits,omitempty"`
+	UDPLostPackets    uint64  `json:"udp_lost_packets,omitempty"`
+	UDPPackets        uint64  `json:"udp_packets,omitempty"`
 }
 
 // LinkDelta records packet counter changes on
@@ -187,6 +224,7 @@ type Result struct {
 	MetricsSamples uint64             `json:"metrics_samples"`
 	HostCounters   []LinkDelta        `json:"host_counters,omitempty"`
 	CardMetrics    *CardMetricsReport `json:"card_metrics,omitempty"`
+	Throughput     *ThroughputReport  `json:"throughput,omitempty"`
 }
 
 // HostRoute is one static route on the load host.
@@ -302,6 +340,11 @@ type Host interface {
 		ready chan<- struct{},
 		stop <-chan struct{},
 	) ([]StreamReport, error)
+	RunThroughput(
+		ctx context.Context,
+		spec ThroughputSpec,
+		mtu int,
+	) (ThroughputReport, error)
 }
 
 // Gateway abstracts gateway gRPC and SSH
@@ -319,6 +362,7 @@ type Gateway interface {
 type Test struct {
 	ID             string
 	Summary        string
+	SkipGateway    bool
 	Gateway        GatewayConfig
 	Ports          []HostPort
 	BIRDConfig     []byte
@@ -327,6 +371,7 @@ type Test struct {
 	WatchedRoute   netip.Prefix
 	MTUs           []int
 	Streams        []Stream
+	Throughput     *ThroughputSpec
 	Offload        *OffloadCheck
 	Action         func(ctx context.Context, gw Gateway) error
 }
@@ -370,6 +415,7 @@ func Pass(
 		MetricsSamples: metricsSamples,
 		HostCounters:   counters,
 		CardMetrics:    nil,
+		Throughput:     nil,
 	}
 }
 
@@ -413,6 +459,7 @@ func Fail(
 		MetricsSamples: metricsSamples,
 		HostCounters:   counters,
 		CardMetrics:    nil,
+		Throughput:     nil,
 	}
 }
 
@@ -448,5 +495,6 @@ func NotMeasured(testID string, mtu int, reason string) Result {
 		MetricsSamples: 0,
 		HostCounters:   nil,
 		CardMetrics:    nil,
+		Throughput:     nil,
 	}
 }

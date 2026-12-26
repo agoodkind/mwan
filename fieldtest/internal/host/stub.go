@@ -184,7 +184,14 @@ func (h *LinuxHost) SetMTU(_ string, _ string, _ int) (int, error) {
 func (h *LinuxHost) LinkCounters(_ string, _ string) (runner.LinkStats, error) {
 	h.logger.Error("unsupported platform", "err", errLinuxOnly)
 
-	return runner.LinkStats{TxPackets: 0, RxPackets: 0, TxDrops: 0, RxDrops: 0}, errLinuxOnly
+	return runner.LinkStats{
+		TxPackets: 0,
+		RxPackets: 0,
+		TxBytes:   0,
+		RxBytes:   0,
+		TxDrops:   0,
+		RxDrops:   0,
+	}, errLinuxOnly
 }
 
 // WatchRoute returns errLinuxOnly.
@@ -235,4 +242,41 @@ func (h *LinuxHost) RunStreams(
 	h.logger.Error("unsupported platform", "err", errLinuxOnly)
 
 	return nil, errLinuxOnly
+}
+
+// RunThroughput returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runSingleMTU (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty ThroughputReport and
+//	errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) RunThroughput(
+	_ context.Context,
+	_ runner.ThroughputSpec,
+	_ int,
+) (runner.ThroughputReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.ThroughputReport{
+		Protocol:          "",
+		DurationSeconds:   0,
+		UploadMbps:        0,
+		DownloadMbps:      0,
+		TotalMbps:         0,
+		UploadPPS:         0,
+		DownloadPPS:       0,
+		TotalPPS:          0,
+		UploadRetransmits: 0,
+		UDPLostPackets:    0,
+		UDPPackets:        0,
+	}, errLinuxOnly
 }

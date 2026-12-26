@@ -67,8 +67,9 @@ type dualStackTestSpec struct {
 
 func newDualStackTest(spec dualStackTestSpec) runner.Test {
 	return runner.Test{
-		ID:      spec.id,
-		Summary: spec.summary,
+		ID:          spec.id,
+		Summary:     spec.summary,
+		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
 			NetworkJSON: spec.networkJSON,
 			ConfigTOML:  spec.configTOML,
@@ -83,6 +84,7 @@ func newDualStackTest(spec dualStackTestSpec) runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      dualStackStreams(spec.streams),
+		Throughput:   nil,
 		Offload:      defaultOffloadCheck(nil),
 		Action:       spec.action,
 	}

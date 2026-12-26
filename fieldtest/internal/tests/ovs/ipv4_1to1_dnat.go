@@ -57,8 +57,9 @@ const (
 //	verifies 1:1 SNAT/DNAT on 198.51.101.20.
 func IPv41to1DNAT() runner.Test {
 	return runner.Test{
-		ID:      ipv41to1DNATID,
-		Summary: "Map iBGP /32 host routes 1:1 to public IPv4 on isp-b with ovs_route_conflict protection",
+		ID:          ipv41to1DNATID,
+		Summary:     "Map iBGP /32 host routes 1:1 to public IPv4 on isp-b with ovs_route_conflict protection",
+		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
 			NetworkJSON: ipv41to1DNATNetworkJSON,
 			ConfigTOML:  ipv41to1DNATConfigTOML,
@@ -73,6 +74,7 @@ func IPv41to1DNAT() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      ipv41to1DNATStreams(),
+		Throughput:   nil,
 		Offload:      defaultOffloadCheck([]string{"ovs_route_conflict"}),
 		Action:       nil,
 	}
