@@ -183,7 +183,7 @@ func TestOVSOpenFlowSemanticsAllowsLocalPortAndMutuallyExclusiveConditions(t *te
 		document,
 		`"flow": [{`,
 		`"flow": [{"name": "fallback-uplink", "priority": 100, `+
-			`"condition": {"unhealthy-connection": "uplink-a"}, `+
+			`"condition": {"family": "any", "unhealthy-connection": "uplink-a"}, `+
 			`"match": {"protocol": "ip"}, `+
 			`"action": [{"id": 1, "drop": {}}]}, {`,
 	)

@@ -57,20 +57,20 @@
         "group": [{
           "id": 7, "type": "select",
           "bucket": [
-            {"id": 1, "weight": 200, "action": [{"id": 1, "output": "hc-a"}], "condition": {"healthy-connection": "wan-a"}},
-            {"id": 2, "weight": 100, "action": [{"id": 1, "output": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
+            {"id": 1, "weight": 200, "action": [{"id": 1, "output": "hc-a"}], "condition": {"family": "any", "healthy-connection": "wan-a"}},
+            {"id": 2, "weight": 100, "action": [{"id": 1, "output": "hc-b"}], "condition": {"family": "any", "healthy-connection": "wan-b"}}
           ]
         }, {
           "id": 8, "type": "select",
           "bucket": [
-            {"id": 3, "action": [{"id": 1, "output": "hc-b"}], "condition": {"healthy-connection": "wan-b"}}
+            {"id": 3, "action": [{"id": 1, "output": "hc-b"}], "condition": {"family": "any", "healthy-connection": "wan-b"}}
           ]
         }, {
           "id": 9, "type": "select",
           "bucket": [
-            {"id": 4, "condition": {"healthy-connection": "wan-a"},
+            {"id": 4, "condition": {"family": "any", "healthy-connection": "wan-a"},
              "action": [{"id": 1, "output": "hc-a"}]},
-            {"id": 5, "condition": {"unhealthy-connection": "wan-a"},
+            {"id": 5, "condition": {"family": "any", "unhealthy-connection": "wan-a"},
              "action": [{"id": 1, "resubmit": {"table": 13}}]}
           ]
         }],
@@ -109,28 +109,28 @@
            "match": {"in-port": "hc-b", "ct-state": {"trk": true, "est": true, "rpl": true}, "ct-mark": 2},
            "action": [{"id": 1, "output": "hc-in"}]},
           {"name": "remember-incoming-ipv4-a", "table": 10, "priority": 300,
-           "condition": {"unhealthy-connection": "wan-b"},
+           "condition": {"family": "any", "unhealthy-connection": "wan-b"},
            "match": {"protocol": "udp", "in-port": "hc-a", "ct-state": {"trk": true, "new": true}},
            "action": [
              {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 1}}}]}},
              {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv4-b", "table": 10, "priority": 300,
-           "condition": {"unhealthy-connection": "wan-a"},
+           "condition": {"family": "any", "unhealthy-connection": "wan-a"},
            "match": {"protocol": "udp", "in-port": "hc-b", "ct-state": {"trk": true, "new": true}},
            "action": [
              {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
              {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv6-a", "table": 10, "priority": 300,
-           "condition": {"unhealthy-connection": "wan-b"},
+           "condition": {"family": "any", "unhealthy-connection": "wan-b"},
            "match": {"protocol": "udp6", "in-port": "hc-a", "ct-state": {"trk": true, "new": true}},
            "action": [
              {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 1}}}]}},
              {"id": 2, "output": "hc-in"}
            ]},
           {"name": "remember-incoming-ipv6-b", "table": 10, "priority": 300,
-           "condition": {"unhealthy-connection": "wan-a"},
+           "condition": {"family": "any", "unhealthy-connection": "wan-a"},
            "match": {"protocol": "udp6", "in-port": "hc-b", "ct-state": {"trk": true, "new": true}},
            "action": [
              {"id": 1, "ct": {"commit": true, "zone": 147, "exec": [{"id": 1, "set-field": {"ct-mark": {"value": 2}}}]}},
@@ -168,11 +168,11 @@
           {"name": "ipv6", "priority": 100,
            "match": {"in-port": "hc-in", "protocol": "ipv6"},
            "action": [{"id": 1, "group": 7}],
-           "condition": {"healthy-connection": "wan-a"}},
+           "condition": {"family": "any", "healthy-connection": "wan-a"}},
           {"name": "ipv6-outage", "priority": 90,
            "match": {"in-port": "hc-in", "protocol": "ipv6"},
            "action": [{"id": 1, "group": 8}],
-           "condition": {"unhealthy-connection": "wan-a"}}
+           "condition": {"family": "any", "unhealthy-connection": "wan-a"}}
         ]
       }
     }

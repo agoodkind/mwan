@@ -195,6 +195,55 @@ func TestGetHealthFallsBackToLiveStateWhenForwardingUnknown(t *testing.T) {
 	}
 }
 
+func TestGetHealthDoesNotReportUntestedFamilyHealthy(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"isp-v4-only": {
+			Verdict:   wanstate.HealthHealthy,
+			V4:        wanstate.ProbePass,
+			V4Verdict: wanstate.HealthHealthy,
+			V6:        wanstate.ProbeNone,
+			V6Verdict: wanstate.HealthUnknown,
+		},
+	})
+
+	srv := NewServer(testLogger(t), Dependencies{LiveState: store})
+	cli := startTestServer(t, srv)
+
+	healthRes, err := cli.GetHealth(context.Background(), &mwanv1.GetHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !healthRes.GetIpv4Ok() || healthRes.GetIpv6Ok() {
+		t.Fatalf(
+			"ipv4_ok=%v ipv6_ok=%v want true,false for v4-only probe",
+			healthRes.GetIpv4Ok(),
+			healthRes.GetIpv6Ok(),
+		)
+	}
+
+	statusRes, err := cli.GetStatus(context.Background(), &mwanv1.GetStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(statusRes.GetProviders()) != 1 {
+		t.Fatalf("providers=%+v want 1", statusRes.GetProviders())
+	}
+
+	provider := statusRes.GetProviders()[0]
+	if !provider.GetIpv4Healthy() || provider.GetIpv6Healthy() {
+		t.Fatalf(
+			"provider ipv4_healthy=%v ipv6_healthy=%v want true,false",
+			provider.GetIpv4Healthy(),
+			provider.GetIpv6Healthy(),
+		)
+	}
+}
+
 func TestGetForwardingStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

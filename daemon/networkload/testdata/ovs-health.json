@@ -36,12 +36,12 @@
         "group": [{
           "id": 1,
           "type": "select",
-          "bucket": [{"id": 7, "condition": {"healthy-connection": "uplink-a"}, "action": [{"id": 1, "output": "wan0"}]}]
+          "bucket": [{"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}, "action": [{"id": 1, "output": "wan0"}]}]
         }],
         "flow": [{
           "name": "send-to-uplink",
           "priority": 100,
-          "condition": {"healthy-connection": "uplink-a"},
+          "condition": {"family": "any", "healthy-connection": "uplink-a"},
           "action": [{"id": 1, "group": 1}]
         }]
       }

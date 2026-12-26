@@ -76,7 +76,10 @@ func TestConnectionTranslationTables(t *testing.T) {
 		t.Fatal("previously owned table was not reused")
 	}
 
-	cfg.Flows[0].Condition = &ovsconfig.Condition{HealthyConnection: "isp"}
+	cfg.Flows[0].Condition = &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "isp",
+	}
 	flows, _, _, err = compileOpenFlow(t.Context(), &cfg, nil, nil, &installed)
 	if err != nil {
 		t.Fatal(err)
@@ -184,8 +187,11 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 					{
 						ID:         1,
 						Connection: "isp-offline",
-						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-offline"},
-						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
+						Condition: &ovsconfig.Condition{
+							Family:            ovsconfig.ConditionFamilyAny,
+							HealthyConnection: "isp-offline",
+						},
+						Actions: []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 					},
 					{
 						ID:      2,
@@ -227,14 +233,20 @@ func TestOfflineConnectionBucketSkipsNPTHelpers(t *testing.T) {
 					{
 						ID:         1,
 						Connection: "isp-online",
-						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-offline"},
-						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan0"}},
+						Condition: &ovsconfig.Condition{
+							Family:            ovsconfig.ConditionFamilyAny,
+							HealthyConnection: "isp-offline",
+						},
+						Actions: []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 					},
 					{
 						ID:         2,
 						Connection: "isp-online",
-						Condition:  &ovsconfig.Condition{HealthyConnection: "isp-online"},
-						Actions:    []ovsconfig.Action{{ID: 1, Output: "wan1"}},
+						Condition: &ovsconfig.Condition{
+							Family:            ovsconfig.ConditionFamilyAny,
+							HealthyConnection: "isp-online",
+						},
+						Actions: []ovsconfig.Action{{ID: 1, Output: "wan1"}},
 					},
 				},
 			},
@@ -333,16 +345,22 @@ func TestRewrittenConnectionGroupEnforcesMaxFlowSize(t *testing.T) {
 }
 
 func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
-	condition := &ovsconfig.Condition{HealthyConnection: "wan-a"}
+	condition := &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "wan-a",
+	}
 	config := ovsconfig.Config{
 		OpenFlow: &ovsconfig.OpenFlowConfig{
 			Flows: []ovsconfig.Flow{
 				{Name: "always", Priority: 1},
 				{Name: "conditional", Priority: 2, Condition: condition},
 				{
-					Name:      "outage",
-					Priority:  3,
-					Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
+					Name:     "outage",
+					Priority: 3,
+					Condition: &ovsconfig.Condition{
+						Family:              ovsconfig.ConditionFamilyAny,
+						UnhealthyConnection: "wan-a",
+					},
 				},
 			},
 			Groups: []ovsconfig.Group{
@@ -357,9 +375,12 @@ func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
 						},
 						{ID: 1, Actions: []ovsconfig.Action{{ID: 1, Output: "wan-b"}}},
 						{
-							ID:        2,
-							Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
-							Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
+							ID:      2,
+							Actions: []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
+							Condition: &ovsconfig.Condition{
+								Family:              ovsconfig.ConditionFamilyAny,
+								UnhealthyConnection: "wan-a",
+							},
 						},
 					},
 				},
@@ -427,7 +448,10 @@ func TestConditionsFollowHealthWithoutChangingConfiguredRules(t *testing.T) {
 }
 
 func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
-	condition := &ovsconfig.Condition{HealthyConnection: "uplink"}
+	condition := &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "uplink",
+	}
 	ports := map[string]uint32{"wan": 9}
 
 	for _, test := range []struct {
@@ -506,9 +530,18 @@ func TestCompileOpenFlowRejectsInvalidInactiveEntries(t *testing.T) {
 }
 
 func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
-	unknown := &ovsconfig.Condition{UnhealthyConnection: "unknown"}
-	up := &ovsconfig.Condition{HealthyConnection: "up"}
-	down := &ovsconfig.Condition{HealthyConnection: "down"}
+	unknown := &ovsconfig.Condition{
+		Family:              ovsconfig.ConditionFamilyAny,
+		UnhealthyConnection: "unknown",
+	}
+	up := &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "up",
+	}
+	down := &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "down",
+	}
 	config := ovsconfig.OpenFlowConfig{
 		Flows: []ovsconfig.Flow{
 			{Name: "retained", Priority: 1, Condition: unknown},
@@ -584,7 +617,10 @@ func TestUnknownHealthPreservesOnlyInstalledMembers(t *testing.T) {
 }
 
 func TestUnknownHealthUsesRuleCookieAcrossRuleEdits(t *testing.T) {
-	unknown := &ovsconfig.Condition{HealthyConnection: "unknown"}
+	unknown := &ovsconfig.Condition{
+		Family:            ovsconfig.ConditionFamilyAny,
+		HealthyConnection: "unknown",
+	}
 	otherInstalled := ovsconfig.Flow{Name: "previous-rule", Priority: 1}
 	config := ovsconfig.OpenFlowConfig{
 		Flows: []ovsconfig.Flow{

@@ -297,7 +297,7 @@ func checkFlowDuplicate(
 }
 
 func mutuallyExclusiveConditions(left *ovsconfig.Condition, right *ovsconfig.Condition) bool {
-	if left == nil || right == nil {
+	if left == nil || right == nil || left.Family != right.Family {
 		return false
 	}
 

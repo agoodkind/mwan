@@ -27,6 +27,13 @@ const (
 	// RouteFamilyIPv6 selects learned IPv6 internal BGP routes for for-each-route.
 	RouteFamilyIPv6 = "ipv6"
 
+	// ConditionFamilyIPv4 evaluates the WAN connection's IPv4 health verdict.
+	ConditionFamilyIPv4 = "ipv4"
+	// ConditionFamilyIPv6 evaluates the WAN connection's IPv6 health verdict.
+	ConditionFamilyIPv6 = "ipv6"
+	// ConditionFamilyAny evaluates the WAN connection's combined health verdict.
+	ConditionFamilyAny = "any"
+
 	// PlaceholderRoutePrefix expands to the learned route CIDR prefix.
 	PlaceholderRoutePrefix = "${route-prefix}"
 	// PlaceholderRouteAddr expands to the learned host route IP address.
@@ -184,6 +191,7 @@ type Bucket struct {
 // Condition includes a flow or bucket according to connection health.
 // An unknown verdict preserves its current membership in OVS.
 type Condition struct {
+	Family              string `json:"family"`
 	HealthyConnection   string `json:"healthy-connection,omitempty"`
 	UnhealthyConnection string `json:"unhealthy-connection,omitempty"`
 }

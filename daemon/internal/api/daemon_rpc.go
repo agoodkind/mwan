@@ -1037,7 +1037,7 @@ func memberFamilyHealthy(health wanstate.MemberHealth, hasHealth bool, ipv4 bool
 		return familyProbe == wanstate.ProbePass
 	}
 
-	return health.Verdict == wanstate.HealthHealthy
+	return false
 }
 
 func readUptimeSecondsFrom(path string) (int64, error) {

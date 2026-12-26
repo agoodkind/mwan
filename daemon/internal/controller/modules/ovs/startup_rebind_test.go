@@ -784,9 +784,12 @@ func TestStartupRebindImmediateApplyOnSwitchLossPortEditAndUnhealthy(t *testing.
 					cfg := startupRebindConfig(startupTestMTU)
 					cfg.OpenFlow.Flows = []ovsconfig.Flow{
 						{
-							Name:      "gated-v4",
-							Priority:  startupTestDynamicPrio,
-							Condition: &ovsconfig.Condition{HealthyConnection: startupTestConnID},
+							Name:     "gated-v4",
+							Priority: startupTestDynamicPrio,
+							Condition: &ovsconfig.Condition{
+								Family:            ovsconfig.ConditionFamilyAny,
+								HealthyConnection: startupTestConnID,
+							},
 							Actions: []ovsconfig.Action{
 								{ID: 1, SetEthDst: "${ipv4-next-hop-mac:isp}"},
 							},

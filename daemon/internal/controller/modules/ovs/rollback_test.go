@@ -68,6 +68,7 @@ func TestLivePortRollbackContinuesOpenFlowUpdatesAndClearsOnSIGHUP(t *testing.T)
 			},
 			Actions: []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyAny,
 				HealthyConnection: "wan-a",
 			},
 		},

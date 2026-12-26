@@ -356,6 +356,24 @@ func activeFlows(
 	return flows
 }
 
+func conditionVerdict(
+	condition *ovsconfig.Condition,
+	health map[string]wanstate.MemberHealth,
+) wanstate.Health {
+	member := health[condition.ConnectionID()]
+
+	switch condition.Family {
+	case ovsconfig.ConditionFamilyIPv4:
+		return member.V4Verdict
+	case ovsconfig.ConditionFamilyIPv6:
+		return member.V6Verdict
+	case ovsconfig.ConditionFamilyAny:
+		return member.Verdict
+	default:
+		return member.Verdict
+	}
+}
+
 func entryActive(
 	condition *ovsconfig.Condition,
 	health map[string]wanstate.MemberHealth,
@@ -365,7 +383,7 @@ func entryActive(
 		return true
 	}
 
-	switch health[condition.ConnectionID()].Verdict {
+	switch conditionVerdict(condition, health) {
 	case wanstate.HealthHealthy:
 		return condition.HealthyConnection != ""
 	case wanstate.HealthUnhealthy:

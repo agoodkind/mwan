@@ -347,9 +347,12 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 	}
 	current.OpenFlow.Flows = []ovsconfig.Flow{
 		{
-			Name:      "primary-wan",
-			Priority:  200,
-			Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
+			Name:     "primary-wan",
+			Priority: 200,
+			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyAny,
+				HealthyConnection: "wan-a",
+			},
 			Match: &ovsconfig.Match{
 				InPort:   "lan",
 				Protocol: ovsconfig.ProtocolIP,
@@ -360,9 +363,12 @@ func testLivePortRollbackUpdatesRealOpenFlowAndRetriesOnSIGHUP(
 			},
 		},
 		{
-			Name:      "backup-wan",
-			Priority:  100,
-			Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
+			Name:     "backup-wan",
+			Priority: 100,
+			Condition: &ovsconfig.Condition{
+				Family:              ovsconfig.ConditionFamilyAny,
+				UnhealthyConnection: "wan-a",
+			},
 			Match: &ovsconfig.Match{
 				InPort:   "lan",
 				Protocol: ovsconfig.ProtocolIP,
