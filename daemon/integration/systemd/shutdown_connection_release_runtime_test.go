@@ -201,7 +201,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
-	waitReleaseNPTForwarding(t)
+	waitReleaseNPTForwarding(t, daemon)
 	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
 	receipt := releaseScopedNPTReceipt(
 		t,
@@ -223,7 +223,7 @@ func TestConnectionReleaseDaemonRuntime(t *testing.T) {
 		10*time.Second,
 	)
 	testenv.WaitRuntimeAttachedEdge(t, "enservice0", "2001:db8:53::1")
-	waitReleaseNPTForwarding(t)
+	waitReleaseNPTForwarding(t, restarted)
 	assertReleaseNPTReply(t, gateway, provider.Namespace, lan.Namespace)
 	after := releaseScopedNPTReceipt(t, filepath.Join(root, "addresses.json"), "2001:db8:53::1/128")
 	if !reflect.DeepEqual(receipt, after) {
@@ -357,30 +357,24 @@ func releaseScopedNPTReceipt(t *testing.T, path, prefix string) json.RawMessage 
 	return nil
 }
 
-func waitReleaseNPTForwarding(t *testing.T) {
+func waitReleaseNPTForwarding(t *testing.T, daemon *testenv.RuntimeDaemon) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		filter, filterErr := systemdFixtureOutput(
-			"nft",
-			"list",
-			"chain",
-			"inet",
-			"mwan_filter",
-			"forward",
-		)
-		routes, routeErr := systemdFixtureOutput("ip", "-6", "route", "show", "table", "530")
-		if filterErr == nil && routeErr == nil &&
-			testenv.MappedRuntimeHasLine(
-				string(filter),
-				[]string{`iifname "enservice0" oifname "enmwanbr0" meta nfproto ipv6 accept`},
-			) &&
-			strings.Contains(string(routes), "default via fd53::2 dev enservice0") {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for mwan_filter forward and table 530 default route")
+	testenv.WaitNPTv6FullPathReady(
+		t,
+		daemon,
+		testenv.NPTv6PathSpec{
+			WANInterface: "enservice0",
+			LANInterface: "enmwanbr0",
+			NPTMatch:     "2001:db8:53::1",
+			TableID:      530,
+			FWMark:       5,
+			FWMarkPrio:   530,
+			SourcePrefix: "2001:db8:53::/60",
+			FromPrio:     60,
+			Gateway:      "fd53::2",
+		},
+		10*time.Second,
+	)
 }
 
 func assertReleaseNPTReply(t *testing.T, gateway, upstream, downstream netns.NsHandle) {

@@ -482,6 +482,8 @@ func assertDHCPv6AcquisitionAfterRestartTimeout(
 	cached *DHCPv6PDLease,
 ) {
 	t.Helper()
+	synctest.Wait()
+
 	select {
 	case <-client.RecoveryDone():
 	default:

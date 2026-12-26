@@ -934,6 +934,7 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 			sendRawTestFrame(t, inPeerIndex, rawFrame)
 
 			// Wait for the datapath flow to appear and synchronize revalidators.
+			const dpFlowPollInterval = 50 * time.Millisecond
 			deadline := time.Now().Add(5 * time.Second)
 			var dpFlows string
 			for time.Now().Before(deadline) {
@@ -948,6 +949,8 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				if strings.Contains(dpFlows, "eth_type(0x88b5)") {
 					break
 				}
+				time.Sleep(dpFlowPollInterval)
+				sendRawTestFrame(t, inPeerIndex, rawFrame)
 			}
 
 			if !strings.Contains(dpFlows, "eth_type(0x88b5)") {
@@ -1011,6 +1014,9 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				t.Fatalf("set br-t0-refresh up: %v", err)
 			}
 
+			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
+			revBeforeLearn, revBeforeLearnLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
+
 			drainRequestReasons(requests)
 			peerNeigh := &netlink.Neigh{
 				LinkIndex:    bridgeLink.Attrs().Index,
@@ -1043,15 +1049,15 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 			revAfter, revAfterLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
 			t.Logf(
 				"real OVS rev_flow_table after netlink neighbor: before=%d after=%d (dpFlows=%q)",
-				revAfterUnchanged,
+				revBeforeLearn,
 				revAfter,
 				strings.TrimSpace(dpFlows),
 			)
-			if revAfter != revAfterUnchanged+1 {
+			if revAfter != revBeforeLearn+1 {
 				t.Fatalf(
 					"rev_flow_table did not increment by 1 on table-0 refresh: before=%d (%s) after=%d (%s)",
-					revAfterUnchanged,
-					revUnchangedLine,
+					revBeforeLearn,
+					revBeforeLearnLine,
 					revAfter,
 					revAfterLine,
 				)

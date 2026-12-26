@@ -250,9 +250,29 @@ func TestWorkerRetriesImmediatelyOnReconnectAndReplacesOnNewerRequest(t *testing
 			harness.setErrors(nil, net.ErrClosed, nil)
 			_ = mod.Reconcile(t.Context(), logger)
 			waitForRequestReason(t, requests, "OpenFlow monitor connected", "initial connect")
-			_ = mod.Reconcile(t.Context(), logger)
-			waitForRequestReason(t, requests, "OVS configuration failed", "initial fail")
-			_ = mod.Reconcile(t.Context(), logger)
+			synctest.Wait()
+
+			for len(requests) > 0 {
+				<-requests
+			}
+
+			if err := mod.Reconcile(t.Context(), logger); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("initial fail reconcile error = %v, want net.ErrClosed", err)
+			}
+
+			synctest.Wait()
+
+			for len(requests) > 0 {
+				<-requests
+			}
+
+			mod.Lock()
+			initialRetryArmed := mod.workerRetry != nil && mod.workerRetryStop != nil &&
+				!mod.workerRunning && mod.workerPending == nil
+			mod.Unlock()
+			if !initialRetryArmed {
+				t.Fatal("expected armed retry request and idle worker after initial socket failure")
+			}
 
 			// Reconnect occurs immediately (0s elapsed, well before the 5s backoff timer).
 			// Worker retries immediately on reconnect without waiting for the 5s timer.

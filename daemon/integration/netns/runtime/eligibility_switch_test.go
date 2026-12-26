@@ -604,6 +604,7 @@ socket_path = %q
 			ovs.StartSwitch(t)
 			after := [2]bool{true, false}
 			waitForOVSHealth(t, bridge, after)
+			waitForOVSReadiness(t, readiness, true)
 			checkOVSHealthPackets(
 				t,
 				input,
@@ -656,12 +657,22 @@ socket_path = %q
 
 func waitForOVSReadiness(t *testing.T, socket string, ready bool) {
 	t.Helper()
+	conn, err := grpc.NewClient(
+		"unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("create OVS readiness gRPC client for %s: %v", socket, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	client := mwanv1.NewMwanDaemonClient(conn)
 	deadline := time.NewTimer(8 * time.Second)
 	defer deadline.Stop()
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		ipv4Ready, ipv6Ready, err := readOVSForwardingStatus(t.Context(), socket)
+		ipv4Ready, ipv6Ready, err := readOVSForwardingStatus(t.Context(), client)
 		if err == nil && ipv4Ready == ready && !ipv6Ready {
 			return
 		}
@@ -679,20 +690,14 @@ func waitForOVSReadiness(t *testing.T, socket string, ready bool) {
 	}
 }
 
-func readOVSForwardingStatus(ctx context.Context, socket string) (bool, bool, error) {
-	conn, err := grpc.NewClient(
-		"unix://"+socket,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		return false, false, err
-	}
-	defer func() { _ = conn.Close() }()
-
+func readOVSForwardingStatus(
+	ctx context.Context,
+	client mwanv1.MwanDaemonClient,
+) (bool, bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 
-	resp, err := mwanv1.NewMwanDaemonClient(conn).GetForwardingStatus(
+	resp, err := client.GetForwardingStatus(
 		callCtx,
 		&mwanv1.GetForwardingStatusRequest{},
 	)
