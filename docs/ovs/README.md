@@ -1,28 +1,30 @@
 # Open vSwitch
 
-Mwan uses a running Open vSwitch (OVS) installation to manage bridges, ports,
-and OpenFlow forwarding rules. For fresh card provisioning, follow the
-[BlueField-2 one-time host setup guide](bluefield-setup.md). For binary updates,
-rollbacks, and configuration reloads on a running card, follow the
-[BlueField-2 update guide](bluefield-update.md). For a commented single-ISP VLAN
-configuration using DHCPv4, SLAAC, DHCPv6-PD, and live next-hop MAC
-placeholders, read [one-isp-vlan-dhcp.jsonc](one-isp-vlan-dhcp.jsonc).
+Open vSwitch (OVS) is the network switch software that forwards packets when mwan runs in OVS mode. Mwan creates the OVS bridge, ports, and forwarding rules from the network configuration.
+
+Related guides:
+
+- [BlueField-2 one-time host setup](bluefield-setup.md) for preparing a new card.
+- [BlueField-2 update guide](bluefield-update.md) for binary updates, rollbacks, and reloads.
+- [Single-ISP VLAN example](one-isp-vlan-dhcp.jsonc) for a commented OVS configuration.
 
 ## Prerequisites
 
-Mwan requires these runtime services, sockets, and tools before it can
-configure an OVS bridge:
+Start the OVS services and grant socket access before starting mwan. Follow the host setup guide above for card installation commands.
+
+Required runtime components:
 
 | Component | Requirement |
 |---|---|
-| OVS daemons | Run both `ovsdb-server` and `ovs-vswitchd`. |
-| OVSDB access | Grant mwan access to the OVSDB Unix socket. |
-| OpenFlow rules | Enable OpenFlow 1.5 and grant mwan access to the bridge management socket. |
-| OpenFlow port numbers | Field `ofport-request` is optional on port creation. When omitted, OVS assigns an OpenFlow port number automatically. To pin a fixed number, supply an unused value from 1 to 65,279 on port creation. Mwan rejects live renumbering of an existing port. |
+| OVS daemons | Run `ovsdb-server` and `ovs-vswitchd`. |
+| OVSDB socket | Grant mwan access to the OVSDB Unix socket. |
+| OpenFlow 1.5 | Enable OpenFlow 1.5 and grant mwan access to the bridge management socket. |
 
-Mwan runs hardware offload readiness checks when `datapath-type` equals `doca`.
-Mwan also runs those readiness checks when `offload` equals `doca`. Those
-checks require these OVS and devlink settings before mwan configures a bridge:
+To pin a fixed OpenFlow port number when creating a port, set `ofport-request` according to the [steering YANG schema](../../daemon/yangpub/schema/goodkind-mwan-steering.yang). Mwan rejects changing that number on an existing port.
+
+When the configuration enables DOCA hardware offload, mwan verifies four host settings at startup using [multiport_linux.go](../../daemon/internal/controller/modules/ovs/multiport_linux.go) and OVSDB checks.
+
+Required DOCA offload settings:
 
 | Setting | Required value |
 |---|---|
@@ -31,15 +33,13 @@ checks require these OVS and devlink settings before mwan configures a bridge:
 | `hw-offload-ct-unidir-udp-enabled` | `false` or unset |
 | `esw_multiport` | `true` in devlink runtime mode |
 
-## Known NVIDIA OVS-DOCA bugs and mwan workarounds
+## Known NVIDIA OVS-DOCA bugs
 
-Hardware tests on BlueField-2 uncovered four defects in stock NVIDIA OVS
-`3.6.0038`. Those tests ran with DOCA `3.6.0085`. Mwan includes startup checks
-and runtime workarounds for each defect.
+BlueField-2 hardware tests found four bugs in stock NVIDIA OVS `3.6.0038` with DOCA `3.6.0085`. Mwan handles each bug automatically.
 
-| Bug | Real-world effect | Mwan workaround |
-|---|---|---|
-| Stuck tunnel neighbor drop entry | An ARP packet can match an explicit tunnel output rule before OVS learns the peer address. NVIDIA OVS caches a drop entry and leaves it valid after the peer address arrives. | After a failed ISP health check, mwan reads OVS tunnel neighbor state from ovs-vswitchd. When OVS learned a tunnel far-end hardware address again, mwan deletes and adds one owned table-0 rule in one atomic bundle to clear the stuck drop entry. |
-| Unidirectional UDP offload freeze | For `hw-offload-ct-unidir-udp-enabled`, the DOCA 3.6.0 manual lists a default of `false` when omitted. The stock BlueField-2 image overrides that default and pre-sets `true` in OVSDB. Under UDP burst traffic, that setting froze a BlueField-2 packet core for 16 seconds. | During DOCA readiness checks, mwan inspects this setting in OVSDB. Mwan accepts `false` or an omitted key, and it stops with an error when the value is `true`. |
-| IPv6 tracking table overflow | Opening more than 2,550 simultaneous tracked connections to distinct IPv6 destinations overflows an internal DOCA prefix table. That overflow restarts the OVS daemon `ovs-vswitchd`. | A background monitor in mwan detects the disconnect and automatically reinstalls all OVS rules after the daemon restarts. |
-| Multiport manager port live state | In NVIDIA multiport mode, physical network port `p0` manages the shared hardware switch. That port keeps reporting live inside OVS after a Linux admin-down command. | For provider failover, mwan uses active ISP health checks and BFD sessions instead of relying on OVS port live state alone. |
+| Bug | What goes wrong | How mwan handles it | Source |
+|---|---|---|---|
+| Stuck tunnel neighbor drop | OVS can cache a drop rule before learning a tunnel peer's hardware address, and then leave that drop rule active. | For configurations with tunnel ports, mwan reads OVS tunnel neighbors and refreshes one table-0 rule when a peer's hardware address changes. | [apply.go](../../daemon/internal/controller/modules/ovs/apply.go), [tunnel_neighbors.go](../../daemon/internal/dataplane/ovs/ovsreport/tunnel_neighbors.go) |
+| Unidirectional UDP freeze | The stock card image enables `hw-offload-ct-unidir-udp-enabled`, which froze a BlueField-2 packet core for 16 seconds under UDP bursts. | Startup checks stop with an error when this setting is `true`. | [bridge.go](../../daemon/internal/controller/modules/ovs/bridge.go) |
+| IPv6 tracking overflow | More than 2,550 active tracked connections to distinct IPv6 destinations overflow an internal DOCA table and restart `ovs-vswitchd`. | Mwan detects the disconnect and reinstalls all OVS rules after `ovs-vswitchd` restarts. | [monitor.go](../../daemon/internal/controller/modules/ovs/monitor.go) |
+| Multiport manager port state | Physical port `p0` keeps reporting live inside OVS after a Linux admin-down command. | Mwan fails over using active ISP health checks and [BGP BFD](../bgp/peering.md) instead of OVS port state alone. | [bfd.go](../../daemon/internal/controller/modules/ovs/bfd.go) |
