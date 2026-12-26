@@ -24,26 +24,26 @@ import (
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
-// Transport and formatting constants configure default mwan-daemon socket
-// discovery, unary RPC deadlines, and supported output modes for mwan-cli.
+// Transport constants configure default mwan-daemon socket discovery and unary
+// RPC deadlines for mwan-cli.
 const (
 	DefaultSocketPath = "/run/mwan-daemon.sock"
 	DefaultTimeout    = 10 * time.Second
-	FormatText        = "text"
-	FormatJSON        = "json"
 	unixTargetPrefix  = "unix://"
 )
 
 // Sentinel errors classify input validation failures and daemon-reported
 // operation failures before callers exit.
 var (
-	ErrInvalidOutputFormat   = errors.New("invalid output format")
-	ErrInvalidTimeout        = errors.New("timeout must be positive")
-	ErrEmptySocketPath       = errors.New("socket path must not be empty")
-	ErrEmptyPingTarget       = errors.New("ping target must not be empty")
-	ErrInvalidPingCount      = errors.New("ping count must not be negative")
-	ErrInvalidPingTimeout    = errors.New("ping timeout must not be negative")
-	ErrRemoteOperationFailed = errors.New("daemon reported operation failure")
+	ErrInvalidOutputFormat     = errors.New("invalid output format")
+	ErrConflictingOutputFlags  = errors.New("conflicting output format flags")
+	ErrUnsupportedOutputFormat = errors.New("output format not supported for this command")
+	ErrInvalidTimeout          = errors.New("timeout must be positive")
+	ErrEmptySocketPath         = errors.New("socket path must not be empty")
+	ErrEmptyPingTarget         = errors.New("ping target must not be empty")
+	ErrInvalidPingCount        = errors.New("ping count must not be negative")
+	ErrInvalidPingTimeout      = errors.New("ping timeout must not be negative")
+	ErrRemoteOperationFailed   = errors.New("daemon reported operation failure")
 )
 
 // Options supplies optional I/O writers and gRPC dial options for the root
@@ -58,10 +58,45 @@ type Options struct {
 // globalFlags stores persistent root flag values parsed by cobra before any
 // subcommand action runs.
 type globalFlags struct {
-	socket       string
-	addr         string
-	timeout      time.Duration
-	outputFormat string
+	socket         string
+	addr           string
+	timeout        time.Duration
+	output         string
+	jsonOutput     bool
+	resolvedFormat OutputFormat
+
+	presentOverride      func(io.Writer, OutputFormat, Result) error
+	presentEventOverride func(io.Writer, OutputFormat, StreamEvent) error
+}
+
+// presentResult routes result through the single Presenter chokepoint (or a
+// test observer when installed).
+func (f *globalFlags) presentResult(writer io.Writer, result Result) error {
+	if f.presentOverride != nil {
+		return f.presentOverride(writer, f.resolvedFormat, result)
+	}
+
+	presenter := Presenter{
+		Format: f.resolvedFormat,
+		Out:    writer,
+	}
+
+	return presenter.Present(result)
+}
+
+// presentStreamEvent routes event through the single Presenter chokepoint (or
+// a test observer when installed).
+func (f *globalFlags) presentStreamEvent(writer io.Writer, event StreamEvent) error {
+	if f.presentEventOverride != nil {
+		return f.presentEventOverride(writer, f.resolvedFormat, event)
+	}
+
+	presenter := Presenter{
+		Format: f.resolvedFormat,
+		Out:    writer,
+	}
+
+	return presenter.PresentEvent(event)
 }
 
 // RunProcess runs mwan-cli with signal handling
@@ -133,9 +168,8 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 //
 // Example:
 //
-//	Passing an unsupported output format returns
-//	ErrInvalidOutputFormat and keeps the caller
-//	running.
+//	Passing a non-positive --timeout returns
+//	ErrInvalidTimeout and keeps the caller running.
 func Execute(ctx context.Context, args []string, opts Options) error {
 	return executeWithBuilder(ctx, newRootCommand, args, opts)
 }
@@ -177,26 +211,34 @@ func executeWithBuilder(
 //     newVersionCommand (commands.go)
 //
 // What it does:
-//  1. Binds socket, addr, timeout, and output
-//     format flags on the root command.
+//  1. Binds socket, addr, timeout, output, and
+//     json flags on the root command.
 //  2. Checks global flags before any subcommand
 //     runs.
-//  3. Registers all nine operator subcommands.
+//  3. Registers all operator subcommands.
 func newRootCommand(opts Options) *cobra.Command {
 	flags := &globalFlags{
-		socket:       DefaultSocketPath,
-		addr:         "",
-		timeout:      DefaultTimeout,
-		outputFormat: FormatText,
+		socket:               DefaultSocketPath,
+		addr:                 "",
+		timeout:              DefaultTimeout,
+		output:               string(FormatText),
+		jsonOutput:           false,
+		resolvedFormat:       FormatText,
+		presentOverride:      nil,
+		presentEventOverride: nil,
 	}
 
+	return newRootCommandWithFlags(opts, flags)
+}
+
+func newRootCommandWithFlags(opts Options, flags *globalFlags) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:           "mwan-cli",
 		Short:         "Operator CLI for mwan-daemon",
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-			return validateGlobalFlags(flags)
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return validateGlobalFlags(cmd, flags)
 		},
 	}
 
@@ -223,10 +265,16 @@ func newRootCommand(opts Options) *cobra.Command {
 	)
 	persistent.DurationVar(&flags.timeout, "timeout", DefaultTimeout, "RPC request timeout")
 	persistent.StringVar(
-		&flags.outputFormat,
-		"output-format",
-		FormatText,
-		"Output format: text or json",
+		&flags.output,
+		"output",
+		string(FormatText),
+		"Output format: text, json, csv, or tsv",
+	)
+	persistent.BoolVar(
+		&flags.jsonOutput,
+		"json",
+		false,
+		"Render output as JSON (shorthand for --output json)",
 	)
 
 	rootCmd.AddCommand(
@@ -245,28 +293,59 @@ func newRootCommand(opts Options) *cobra.Command {
 	return rootCmd
 }
 
-// validateGlobalFlags checks persistent root flags after cobra parses them
-// and before any subcommand runs. It rejects unsupported output formats,
-// non-positive timeouts, and empty socket paths when --addr is unset.
-func validateGlobalFlags(flags *globalFlags) error {
-	if flags.outputFormat != FormatText && flags.outputFormat != FormatJSON {
+// resolveOutputFormat validates --output and --json together and returns the
+// single OutputFormat used by Presenter.
+func resolveOutputFormat(cmd *cobra.Command, flags *globalFlags) (OutputFormat, error) {
+	parsed := OutputFormat(flags.output)
+	switch parsed {
+	case FormatText, FormatJSON, FormatCSV, FormatTSV:
+	default:
 		err := fmt.Errorf(
-			"%w: %q (expected %q or %q)",
+			"%w: %q (expected text, json, csv, or tsv)",
 			ErrInvalidOutputFormat,
-			flags.outputFormat,
-			FormatText,
-			FormatJSON,
+			flags.output,
 		)
-		slog.Error("invalid output format flag", "output_format", flags.outputFormat, "err", err)
+		slog.Error("invalid output format flag", "output", flags.output, "err", err)
 
+		return "", err
+	}
+
+	outputChanged := cmd.Flags().Changed("output")
+	if flags.jsonOutput {
+		if outputChanged && parsed != FormatJSON {
+			err := fmt.Errorf(
+				"%w: --json cannot be combined with --output %s",
+				ErrConflictingOutputFlags,
+				parsed,
+			)
+			slog.Error("conflicting output format flags", "output", parsed, "err", err)
+
+			return "", err
+		}
+
+		return FormatJSON, nil
+	}
+
+	return parsed, nil
+}
+
+// validateGlobalFlags checks persistent root flags after cobra parses them
+// and before any subcommand runs. It resolves output format flags and rejects
+// invalid formats, conflicting flags, non-positive timeouts, and empty socket
+// paths when --addr is unset.
+func validateGlobalFlags(cmd *cobra.Command, flags *globalFlags) error {
+	format, err := resolveOutputFormat(cmd, flags)
+	if err != nil {
 		return err
 	}
 
-	if flags.timeout <= 0 {
-		err := fmt.Errorf("%w: %s", ErrInvalidTimeout, flags.timeout)
-		slog.Error("non-positive timeout flag", "timeout", flags.timeout, "err", err)
+	flags.resolvedFormat = format
 
-		return err
+	if flags.timeout <= 0 {
+		timeoutErr := fmt.Errorf("%w: %s", ErrInvalidTimeout, flags.timeout)
+		slog.Error("non-positive timeout flag", "timeout", flags.timeout, "err", timeoutErr)
+
+		return timeoutErr
 	}
 
 	if strings.TrimSpace(flags.addr) == "" && strings.TrimSpace(flags.socket) == "" {

@@ -1,12 +1,12 @@
 package cli
 
 // Card metrics command queries GetCardMetrics on mwan-daemon and renders the
-// latest card, switch, offload, conntrack, and daemon telemetry snapshot in
-// aligned text or protobuf JSON format.
+// latest card, switch, offload, conntrack, and daemon telemetry snapshot
+// through the shared Presenter chokepoint.
 //
 // Example:
 //
-//	Input:  mwan-cli card-metrics --output-format text
+//	Input:  mwan-cli card-metrics
 //	Output: bridge header, aligned summary counter table, and active alerts
 
 import (
@@ -27,6 +27,10 @@ type cardMetricRow struct {
 	value string
 }
 
+type cardMetricsResult struct {
+	resp *mwanv1.GetCardMetricsResponse
+}
+
 // newCardMetricsCommand builds the card-metrics subcommand that calls
 // GetCardMetrics on mwan-daemon and prints live card and switch counters.
 func newCardMetricsCommand(opts Options, flags *globalFlags) *cobra.Command {
@@ -43,7 +47,7 @@ func newCardMetricsCommand(opts Options, flags *globalFlags) *cobra.Command {
 					return fmt.Errorf("get card metrics: %w", err)
 				}
 
-				return writeCardMetrics(cmd.OutOrStdout(), flags.outputFormat, resp)
+				return flags.presentResult(cmd.OutOrStdout(), cardMetricsResult{resp: resp})
 			}
 
 			return withClient(cmd, opts, flags, flags.timeout, call)
@@ -51,13 +55,20 @@ func newCardMetricsCommand(opts Options, flags *globalFlags) *cobra.Command {
 	}
 }
 
-// writeCardMetrics renders a GetCardMetricsResponse to writer in JSON or
-// aligned text format.
-func writeCardMetrics(writer io.Writer, format string, resp *mwanv1.GetCardMetricsResponse) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
-
+// WriteText renders a GetCardMetricsResponse to writer in aligned text format.
+//
+// It prints configured and availability headers first, followed by bridge
+// metadata, the aligned counter summary table, and any active alerts when the
+// telemetry snapshot is available.
+//
+// Example:
+//
+//	Output:
+//	  Configured: true
+//	  Available: true
+//	  Bridge: br-wan
+func (r cardMetricsResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 	header := fmt.Sprintf(
 		"Configured: %t\nAvailable: %t\n",
 		resp.GetConfigured(),
@@ -89,6 +100,13 @@ func writeCardMetrics(writer io.Writer, format string, resp *mwanv1.GetCardMetri
 	}
 
 	return writeCardMetricsAlerts(writer, resp.GetActiveAlerts())
+}
+
+func (r cardMetricsResult) jsonPayload() jsonPayload {
+	return jsonPayload{
+		proto:   r.resp,
+		version: nil,
+	}
 }
 
 func writeCardMetricsSummary(writer io.Writer, summary *mwanv1.CardMetricsSummary) error {
