@@ -42,10 +42,10 @@ type document struct {
 }
 
 type interfaces struct {
-	OVS           *ovsWire      `json:"goodkind-mwan-steering:ovs"`
-	Dataplane     string        `json:"goodkind-mwan-steering:dataplane"`
-	Interface     []ifaceEntry  `json:"interface"`
-	SteeringGroup steeringGroup `json:"goodkind-mwan-steering:steering-group"`
+	OVS           *ovsconfig.Config `json:"goodkind-mwan-steering:ovs"`
+	Dataplane     string            `json:"goodkind-mwan-steering:dataplane"`
+	Interface     []ifaceEntry      `json:"interface"`
+	SteeringGroup steeringGroup     `json:"goodkind-mwan-steering:steering-group"`
 }
 
 type ifaceEntry struct {
@@ -92,8 +92,8 @@ type linkMatch struct {
 // model's own, so the decoder refuses a value outside them and the loader
 // never narrows one.
 type linkVLAN struct {
-	Parent string  `json:"parent"`
-	ID     *uint16 `json:"id"`
+	Parent string `json:"parent"`
+	ID     uint16 `json:"id"`
 }
 
 // familyWire is what the two published per-family containers share: the
@@ -166,7 +166,7 @@ type dhcpv6 struct {
 
 type ipAddress struct {
 	IP           string `json:"ip"`
-	PrefixLength *uint8 `json:"prefix-length"`
+	PrefixLength uint8  `json:"prefix-length"`
 }
 
 type delegation struct {
@@ -180,13 +180,12 @@ type delegation struct {
 }
 
 // steering is the member's steering properties: which tier it sits in and how
-// much of that tier's traffic it takes. Both are pointers so an absent leaf is
-// distinguishable from a zero the daemon would act on. Tier zero is the
-// preferred tier, and weight zero would make the balancer's divisor wrong.
+// much of that tier's traffic it takes. Libyang enforces tier presence and
+// populates the schema default weight of 1.
 type steering struct {
-	Enabled *bool `json:"enabled"`
-	Tier    *int  `json:"tier"`
-	Weight  *int  `json:"weight"`
+	Enabled *bool  `json:"enabled"`
+	Tier    uint8  `json:"tier"`
+	Weight  uint16 `json:"weight"`
 }
 
 type wan struct {
@@ -290,8 +289,6 @@ var (
 
 var kernelReservedTables = []int{0, 253, 254, 255}
 
-var errMissingOVS = errors.New("dataplane ovs requires OVS settings")
-
 // build turns the decoded document into the daemon's shape, rejecting a value
 // the schema cannot require. The schema makes a provider's name mandatory and
 // bounds the table id and firewall mark; it leaves the rest optional, because a
@@ -302,12 +299,8 @@ var errMissingOVS = errors.New("dataplane ovs requires OVS settings")
 // translation.
 func build(doc *document) (*Config, error) {
 	loaded := newWANNetworkConfig(doc)
-	if doc.Interfaces.Dataplane == "ovs" {
-		if doc.Interfaces.OVS == nil {
-			return nil, errMissingOVS
-		}
-
-		loaded.OVS = doc.Interfaces.OVS.config()
+	if doc.Interfaces.Dataplane == "ovs" && doc.Interfaces.OVS != nil {
+		loaded.OVS = doc.Interfaces.OVS
 	}
 
 	if loaded.OVS == nil {
@@ -371,20 +364,13 @@ var (
 	errRoutingSlotTaken    = errors.New("is already taken by wan")
 	errPrioritySlotTaken   = errors.New("is already taken by wan")
 	errTableIDReserved     = errors.New("table-id is reserved")
-	errWeightTooSmall      = errors.New("steering/weight must be at least 1")
-	errStaticMappingIPv4   = errors.New("static-mapping requires IPv4 addresses")
-	errStaticMappingDup    = errors.New("static-mapping external address is duplicated")
-	errProviderNoName      = errors.New("interface carries a provider with no name")
 	errProviderFieldReq    = errors.New("is required")
 	errV4SourceDerived     = errors.New(
 		"v4-source is derived from the link's static ipv4 address and must not be typed",
 	)
-	errSteeringRequired  = errors.New("steering is required")
-	errSteeringTierReq   = errors.New("steering/tier is required")
-	errSteeringWeightReq = errors.New("steering/weight is required")
-	errSteeringTierRange = errors.New("steering/tier is outside 0 to 255")
-	errHealthEnabledReq  = errors.New("health/enabled is required")
-	errHealthCountReq    = errors.New("health field is required")
+	errSteeringRequired = errors.New("steering is required")
+	errHealthEnabledReq = errors.New("health/enabled is required")
+	errHealthCountReq   = errors.New("health field is required")
 )
 
 func finishNetwork(
@@ -675,24 +661,6 @@ func checkProviderSet(loaded *Config) error {
 
 			return fmt.Errorf("wan %s: %w: %d (%s)", name, errTableIDReserved, entry.TableID, owner)
 		}
-
-		// The schema already ranges weight at 1..max, so libyang rejects a zero
-		// before build ever runs, and no test through Load can reach this branch
-		// today. It stays as a decode-boundary guard: checkProviderSet is the
-		// one place that reasons about the whole provider set, and a schema
-		// revision that drops or loosens the range must not silently let a
-		// zero-weight provider through it.
-		if entry.Weight < 1 {
-			slog.Warn(
-				"networkjson: provider weight below minimum",
-				"provider",
-				name,
-				"weight",
-				entry.Weight,
-			)
-
-			return fmt.Errorf("wan %s: %w: got %d", name, errWeightTooSmall, entry.Weight)
-		}
 	}
 
 	return nil
@@ -800,16 +768,6 @@ func buildStaticMappings(label string, entries []staticMapping) ([]config.Static
 			return nil, fmt.Errorf("%s: static-mapping internal %q: %w", label, entry.Internal, err)
 		}
 
-		if !external.Is4() || !internal.Is4() {
-			return nil, fmt.Errorf("%s: %w", label, errStaticMappingIPv4)
-		}
-
-		for _, existing := range mappings {
-			if existing.External == external {
-				return nil, fmt.Errorf("%s: %w: %s", label, errStaticMappingDup, external)
-			}
-		}
-
 		mappings = append(
 			mappings,
 			config.StaticMapping{
@@ -849,16 +807,6 @@ func buildProvider(
 	entry ifaceEntry,
 ) (config.DaemonWANEntry, *config.DaemonHealthWANSection, error) {
 	provider := entry.WAN
-	if provider.Name == "" {
-		slog.Warn("networkjson: provider missing name", "interface", entry.Name)
-
-		return config.DaemonWANEntry{}, nil, fmt.Errorf(
-			"interface %q: %w",
-			entry.Name,
-			errProviderNoName,
-		)
-	}
-
 	label := "wan " + provider.Name
 
 	if err := validateProviderFields(label, provider); err != nil {
@@ -954,11 +902,8 @@ func validateProviderFields(label string, provider *wan) error {
 }
 
 // buildSteering reads one provider's tier and weight. The schema cannot require
-// the container, because an interface carrying no provider must be free of it,
-// and the schema's weight default fills only the served tree rather than the
-// file this decodes. Both values are therefore required here: a provider with
-// no tier cannot be placed in the failover order, and one with no weight cannot
-// be given a share of its tier.
+// the container, because an interface carrying no provider must be free of it.
+// Libyang validates tier and populates the schema default weight of 1.
 func buildSteering(label string, member *steering) (uint8, int, error) {
 	if member == nil {
 		slog.Warn("networkjson: missing steering container", "wan", label)
@@ -966,26 +911,7 @@ func buildSteering(label string, member *steering) (uint8, int, error) {
 		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringRequired)
 	}
 
-	if member.Tier == nil {
-		slog.Warn("networkjson: missing steering tier", "wan", label)
-
-		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringTierReq)
-	}
-
-	if member.Weight == nil {
-		slog.Warn("networkjson: missing steering weight", "wan", label)
-
-		return 0, 0, fmt.Errorf("%s: %w", label, errSteeringWeightReq)
-	}
-
-	tier := *member.Tier
-	if tier < 0 || tier > int(^uint8(0)) {
-		slog.Warn("networkjson: steering tier out of range", "wan", label, "tier", tier)
-
-		return 0, 0, fmt.Errorf("%s: %w: %d", label, errSteeringTierRange, tier)
-	}
-
-	return uint8(tier), *member.Weight, nil
+	return member.Tier, int(member.Weight), nil
 }
 
 // buildHealth reads one provider's probe. Every setting of an enabled probe is
@@ -1095,7 +1021,8 @@ func buildRequiredInterfaces(label string, values []string) ([]string, error) {
 }
 
 func reservedProviderTables(tables []int) map[int]string {
-	reserved := make(map[int]string, len(tables)+len(kernelReservedTables))
+	reserved := make(map[int]string)
+
 	for _, table := range kernelReservedTables {
 		reserved[table] = "the kernel"
 	}

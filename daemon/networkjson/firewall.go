@@ -31,23 +31,17 @@ const (
 	bgpTCPPort       = 179
 	bfdSingleHopPort = 3784
 	bfdEchoPort      = 3785
-	maxDSCPValue     = 63
 )
 
 var (
-	errPolicyFirewall         = errors.New("steering-group/policy requires firewall ownership")
 	errVXLANPermitPort        = errors.New("VXLAN firewall permit requires a destination UDP port")
 	errTunnelPermitProtocol   = errors.New("firewall does not support tunnel protocol")
 	errFirewallContainerAbs   = errors.New("steering-group/firewall is absent")
 	errProviderInterfaceTwice = errors.New("provider interface appears twice")
-	errInterfaceTwice         = errors.New("interface appears twice")
 	errMgmtOrInternalMissing  = errors.New(
 		"firewall management or internal interface is not declared",
 	)
-	errMgmtServiceNoPort   = errors.New("firewall management-service has no port")
-	errMgmtServiceDup      = errors.New("firewall management-service is duplicated")
 	errProviderMarkInvalid = errors.New("firewall provider has invalid mark")
-	errProviderDSCPInvalid = errors.New("firewall provider has invalid DSCP")
 )
 
 type firewallWire struct {
@@ -57,7 +51,7 @@ type firewallWire struct {
 
 type managementServiceWire struct {
 	Protocol      string   `json:"protocol"`
-	Port          *uint16  `json:"port"`
+	Port          uint16   `json:"port"`
 	AllowedSource []string `json:"allowed-source"`
 }
 
@@ -225,10 +219,6 @@ func buildBaseline(
 
 	known := make(map[string]bool, len(declared))
 	for _, name := range declared {
-		if known[name] {
-			return firewall.BaselineConfig{}, fmt.Errorf("%w: %q", errInterfaceTwice, name)
-		}
-
 		known[name] = true
 	}
 
@@ -251,21 +241,11 @@ func buildBaseline(
 
 func buildManagementServices(entries []managementServiceWire) ([]firewall.Service, error) {
 	services := make([]firewall.Service, 0, len(entries))
-	seen := make(map[string]bool)
 
 	for _, entry := range entries {
-		if entry.Port == nil {
-			return nil, fmt.Errorf("%w: %s", errMgmtServiceNoPort, entry.Protocol)
-		}
+		key := fmt.Sprintf("%s/%d", entry.Protocol, entry.Port)
+		service := firewall.Service{Protocol: entry.Protocol, Port: entry.Port, Sources: nil}
 
-		key := fmt.Sprintf("%s/%d", entry.Protocol, *entry.Port)
-		if seen[key] {
-			return nil, fmt.Errorf("%w: %s", errMgmtServiceDup, key)
-		}
-
-		seen[key] = true
-
-		service := firewall.Service{Protocol: entry.Protocol, Port: *entry.Port, Sources: nil}
 		for _, raw := range entry.AllowedSource {
 			prefix, err := netip.ParsePrefix(raw)
 			if err != nil {
@@ -319,10 +299,6 @@ func buildFirewall(doc *document, loaded *Config) (firewall.Config, error) {
 
 	group := doc.Interfaces.SteeringGroup
 	if group.Firewall == nil {
-		if len(group.Policies) != 0 {
-			return none, errPolicyFirewall
-		}
-
 		return none, nil
 	}
 
@@ -476,23 +452,13 @@ func populateFirewallProviders(
 			return fmt.Errorf("%w: %s (%d)", errProviderMarkInvalid, entry.WAN.Name, wan.FwMark)
 		}
 
-		if wan.ForcedDSCP < 0 || wan.ForcedDSCP > maxDSCPValue {
-			slog.Warn(
-				"networkjson: invalid provider forced DSCP",
-				"provider",
-				entry.WAN.Name,
-				"dscp",
-				wan.ForcedDSCP,
-			)
-
-			return fmt.Errorf("%w: %s (%d)", errProviderDSCPInvalid, entry.WAN.Name, wan.ForcedDSCP)
-		}
-
 		var provider firewall.Provider
 
 		provider.Interface = wan.Iface
 		provider.Mark = uint32(wan.FwMark)
-		provider.ForcedDSCP = uint8(wan.ForcedDSCP)
+		if wan.ForcedDSCP >= 0 && wan.ForcedDSCP <= math.MaxUint8 {
+			provider.ForcedDSCP = uint8(wan.ForcedDSCP)
+		}
 
 		provider.ReducedMTU = tunnel != nil
 		if policy := wan.TranslationV4; policy != nil && policy.Mode == config.TranslationNAPT44 {

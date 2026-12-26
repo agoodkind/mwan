@@ -11,6 +11,7 @@ package networkload
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -156,16 +157,234 @@ func ValidateAndDecodeStandard(
 		return nil, &JSONError{err: err}
 	}
 
-	if err := schema.ValidateConfigJSON(standard); err != nil {
+	validated, err := schema.ValidateAndPrintConfigJSON(standard)
+	if err != nil {
 		return nil, &SchemaError{err: err}
 	}
 
-	loaded, err := networkjson.DecodeStandard(standard)
+	validated = restoreExplicitEmptyHealthTargets(standard, validated)
+
+	loaded, err := networkjson.DecodeStandard(validated)
 	if err != nil {
 		return nil, &SemanticError{err: err}
 	}
 
 	return loaded, nil
+}
+
+type rawHealthTargetsDoc struct {
+	Interfaces struct {
+		Interface []struct {
+			Name string `json:"name"`
+			WAN  *struct {
+				Health *struct {
+					TargetsV4 []string `json:"targets-v4"`
+					TargetsV6 []string `json:"targets-v6"`
+				} `json:"health"`
+			} `json:"goodkind-mwan-steering:wan"`
+		} `json:"interface"`
+	} `json:"ietf-interfaces:interfaces"`
+}
+
+type emptyHealthTargets struct {
+	v4 bool
+	v6 bool
+}
+
+// YANG leaf-lists do not distinguish an explicit empty JSON array from an
+// absent leaf-list, so libyang omits empty targets-v4 and targets-v6 arrays
+// when printing the validated tree. Re-inserting explicit empty arrays before
+// semantic decode preserves the distinction between disabling probes for a
+// family ([]string{}) and inheriting default resolvers (nil).
+func restoreExplicitEmptyHealthTargets(standard []byte, validated []byte) []byte {
+	missing := collectEmptyHealthTargets(standard)
+	if len(missing) == 0 {
+		return validated
+	}
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(validated, &doc); err != nil {
+		return validated
+	}
+
+	rawIfacesContainer, hasIfaces := doc["ietf-interfaces:interfaces"]
+	if !hasIfaces {
+		return validated
+	}
+
+	var ifacesContainer map[string]json.RawMessage
+	if err := json.Unmarshal(rawIfacesContainer, &ifacesContainer); err != nil {
+		return validated
+	}
+
+	rawIfaces, hasList := ifacesContainer["interface"]
+	if !hasList {
+		return validated
+	}
+
+	var ifaces []json.RawMessage
+	if err := json.Unmarshal(rawIfaces, &ifaces); err != nil {
+		return validated
+	}
+
+	if !applyEmptyHealthTargets(ifaces, missing) {
+		return validated
+	}
+
+	encodedIfaces, err := json.Marshal(ifaces)
+	if err != nil {
+		return validated
+	}
+
+	ifacesContainer["interface"] = encodedIfaces
+
+	encodedContainer, err := json.Marshal(ifacesContainer)
+	if err != nil {
+		return validated
+	}
+
+	doc["ietf-interfaces:interfaces"] = encodedContainer
+
+	patched, err := json.Marshal(doc)
+	if err != nil {
+		return validated
+	}
+
+	return patched
+}
+
+func collectEmptyHealthTargets(standard []byte) map[string]emptyHealthTargets {
+	var raw rawHealthTargetsDoc
+	if err := json.Unmarshal(standard, &raw); err != nil {
+		return nil
+	}
+
+	missing := make(map[string]emptyHealthTargets)
+
+	for _, entry := range raw.Interfaces.Interface {
+		if entry.WAN == nil || entry.WAN.Health == nil {
+			continue
+		}
+
+		v4Empty := entry.WAN.Health.TargetsV4 != nil && len(entry.WAN.Health.TargetsV4) == 0
+		v6Empty := entry.WAN.Health.TargetsV6 != nil && len(entry.WAN.Health.TargetsV6) == 0
+		if v4Empty || v6Empty {
+			missing[entry.Name] = emptyHealthTargets{v4: v4Empty, v6: v6Empty}
+		}
+	}
+
+	return missing
+}
+
+func applyEmptyHealthTargets(
+	ifaces []json.RawMessage,
+	missing map[string]emptyHealthTargets,
+) bool {
+	changed := false
+
+	for idx, rawItem := range ifaces {
+		updated, itemChanged := patchInterfaceEmptyHealthTargets(rawItem, missing)
+		if itemChanged {
+			ifaces[idx] = updated
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+func patchInterfaceEmptyHealthTargets(
+	rawItem json.RawMessage,
+	missing map[string]emptyHealthTargets,
+) (json.RawMessage, bool) {
+	var ifaceMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawItem, &ifaceMap); err != nil {
+		return rawItem, false
+	}
+
+	var name string
+	if err := json.Unmarshal(ifaceMap["name"], &name); err != nil {
+		return rawItem, false
+	}
+
+	flags, needsPatch := missing[name]
+	if !needsPatch {
+		return rawItem, false
+	}
+
+	rawWAN, hasWAN := ifaceMap["goodkind-mwan-steering:wan"]
+	if !hasWAN {
+		return rawItem, false
+	}
+
+	var wanMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawWAN, &wanMap); err != nil {
+		return rawItem, false
+	}
+
+	rawHealth, hasHealth := wanMap["health"]
+	if !hasHealth {
+		return rawItem, false
+	}
+
+	encodedHealth, patched := patchHealthTargetsMap(rawHealth, flags)
+	if !patched {
+		return rawItem, false
+	}
+
+	wanMap["health"] = encodedHealth
+
+	encodedWAN, err := json.Marshal(wanMap)
+	if err != nil {
+		return rawItem, false
+	}
+
+	ifaceMap["goodkind-mwan-steering:wan"] = encodedWAN
+
+	encodedIface, err := json.Marshal(ifaceMap)
+	if err != nil {
+		return rawItem, false
+	}
+
+	return encodedIface, true
+}
+
+func patchHealthTargetsMap(
+	rawHealth json.RawMessage,
+	flags emptyHealthTargets,
+) (json.RawMessage, bool) {
+	var healthMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawHealth, &healthMap); err != nil {
+		return rawHealth, false
+	}
+
+	emptyList := json.RawMessage("[]")
+	patched := false
+
+	if flags.v4 {
+		if _, exists := healthMap["targets-v4"]; !exists {
+			healthMap["targets-v4"] = emptyList
+			patched = true
+		}
+	}
+
+	if flags.v6 {
+		if _, exists := healthMap["targets-v6"]; !exists {
+			healthMap["targets-v6"] = emptyList
+			patched = true
+		}
+	}
+
+	if !patched {
+		return rawHealth, false
+	}
+
+	encodedHealth, err := json.Marshal(healthMap)
+	if err != nil {
+		return rawHealth, false
+	}
+
+	return encodedHealth, true
 }
 
 // LoadWithHash reads path, computes the SHA-256 hex digest of its raw bytes,

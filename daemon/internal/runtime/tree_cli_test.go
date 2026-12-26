@@ -66,6 +66,9 @@ var servedOnlyPaths = []*regexp.Regexp{
 		`^/ietf-interfaces:interfaces/interface\[name='[^']+'\]/goodkind-mwan-steering:owner$`,
 	),
 	regexp.MustCompile(
+		`^/ietf-interfaces:interfaces/interface\[name='[^']+'\]/goodkind-mwan-steering:steering/enabled$`,
+	),
+	regexp.MustCompile(
 		`^/ietf-interfaces:interfaces/interface\[name='[^']+'\]/goodkind-mwan-steering:steering/probe-policy$`,
 	),
 	regexp.MustCompile(

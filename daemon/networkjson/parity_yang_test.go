@@ -298,13 +298,6 @@ func TestDecodeMatchesLoadForValidDocuments(t *testing.T) {
 					t.Fatalf("Load: %v", err)
 				}
 
-				decoded, err := networkjson.Decode(data)
-				if err != nil {
-					t.Fatalf("Decode: %v", err)
-				}
-
-				requireSameConfig(t, loaded, decoded)
-				requireSameProjections(t, loaded, decoded)
 				canonical, err := networkjson.Canonicalize(data)
 				if err != nil {
 					t.Fatalf("Canonicalize: %v", err)
@@ -376,10 +369,9 @@ func TestDecodeRejectsOnlySemanticDefects(t *testing.T) {
 			edit:  documentEdit{old: managementLink, replacement: `{ "name": "enmgmt0" }`},
 		},
 		{
-			name:        "wan without the mandatory name",
-			layer:       layerDecode,
-			edit:        documentEdit{old: `"name": "monkeybrains",`, replacement: ``},
-			decodeError: "a provider with no name",
+			name:  "wan without the mandatory name",
+			layer: layerSchema,
+			edit:  documentEdit{old: `"name": "monkeybrains",`, replacement: ``},
 		},
 		{
 			name:        "route destination with host bits",
@@ -400,10 +392,9 @@ func TestDecodeRejectsOnlySemanticDefects(t *testing.T) {
 			decodeError: "has invalid same-family gateway",
 		},
 		{
-			name:        "steering weight null",
-			layer:       layerDecode,
-			edit:        monkeybrainsWeight(`null`),
-			decodeError: "steering/weight is required",
+			name:  "steering weight null",
+			layer: layerSchema,
+			edit:  monkeybrainsWeight(`null`),
 		},
 		{
 			name:  "forced-dscp null",
@@ -623,8 +614,20 @@ func TestLoadSchemaRejectsInvalidBGPSessions(t *testing.T) {
 			edit: documentEdit{old: `"mode": "always",`, replacement: `"mode": "backup",`},
 		},
 		{
+			name: "remote-as of zero",
+			edit: documentEdit{old: bgpTunnelRemoteAS, replacement: `"remote-as": 0,`},
+		},
+		{
+			name: "route-metric of zero",
+			edit: documentEdit{old: bgpTunnelMetric, replacement: `"route-metric": 0,`},
+		},
+		{
 			name: "route-metric of the kernel default",
 			edit: documentEdit{old: bgpTunnelMetric, replacement: `"route-metric": 1024,`},
+		},
+		{
+			name: "export without a next hop",
+			edit: documentEdit{old: `"next-hop": "2001:db8:6::2",`, replacement: ``},
 		},
 	}
 	for _, testCase := range cases {

@@ -44,6 +44,21 @@ static struct mwan_ly_ctx_result mwan_ly_ctx_new(
 	result.err = ly_ctx_new(search_dir, options, &result.ctx);
 	return result;
 }
+
+struct mwan_ly_print_result {
+	char *data;
+	LY_ERR err;
+};
+
+static struct mwan_ly_print_result mwan_ly_print_json(
+	const struct lyd_node *tree,
+	uint32_t options
+) {
+	struct mwan_ly_print_result result;
+	result.data = NULL;
+	result.err = lyd_print_mem(&result.data, tree, LYD_JSON, options);
+	return result;
+}
 */
 import "C"
 
@@ -69,6 +84,7 @@ var (
 	errModuleNoName   = errors.New("yangschema: module file has no name before its revision")
 	errModuleLoad     = errors.New("yangschema: load module failed")
 	errValidateFailed = errors.New("yangschema: validation failed")
+	errPrintFailed    = errors.New("yangschema: print validated JSON failed")
 	errObsoleteNode   = errors.New("yangschema: obsolete schema node instantiated in data")
 )
 
@@ -225,8 +241,64 @@ func loadSchemaModule(ctx *C.struct_ly_ctx, module schema.Module) error {
 //	A network.json containing an obsolete steering leaf fails validation
 //	with an error naming the instantiated node path.
 func (s *Schema) ValidateConfigJSON(data []byte) error {
+	_, err := s.validateTree(data, false)
+
+	return err
+}
+
+// ValidateAndPrintConfigJSON validates a JSON configuration document against
+// the loaded YANG modules and prints the validated tree back to JSON with
+// schema defaults populated.
+//
+// Callers decode the returned JSON so schema default values such as
+// dataplane, steering weight, OVS timeouts, and BGP peer ports come directly
+// from libyang rather than Go fallbacks. Implicit default ietf-ip:forwarding
+// leaves are unlinked before printing so omitted forwarding leaves decode as
+// nil instead of false.
+//
+// Example:
+//
+//	A document omitting steering/weight returns JSON with "weight": 1 while
+//	an omitted ietf-ip:ipv6/forwarding leaf stays absent from the output.
+func (s *Schema) ValidateAndPrintConfigJSON(data []byte) ([]byte, error) {
+	return s.validateTree(data, true)
+}
+
+// Close frees the libyang context and removes any temporary schema
+// directory.
+//
+// Calling Close on a nil or already closed handle returns without doing
+// work. Errors while removing the temporary directory are logged as
+// warnings.
+//
+// Example:
+//
+//	After validating /etc/mwan/network.json during startup, the loader
+//	calls Close to release the libyang memory allocated for the schema.
+func (s *Schema) Close() {
 	if s == nil || s.ctx == nil {
-		return ErrSchemaClosed
+		return
+	}
+	C.ly_ctx_destroy(s.ctx)
+	s.ctx = nil
+	if s.tempDir == "" {
+		return
+	}
+	if err := os.RemoveAll(s.tempDir); err != nil {
+		slog.Warn(
+			"yangschema: remove the temporary schema directory failed",
+			"dir",
+			s.tempDir,
+			"err",
+			err,
+		)
+	}
+	s.tempDir = ""
+}
+
+func (s *Schema) validateTree(data []byte, printJSON bool) ([]byte, error) {
+	if s == nil || s.ctx == nil {
+		return nil, ErrSchemaClosed
 	}
 	// libyang keeps its error record per operating system thread, and the
 	// parse and the read of its message are two cgo calls. The goroutine is
@@ -253,13 +325,68 @@ func (s *Schema) ValidateConfigJSON(data []byte) error {
 		err := fmt.Errorf("%w: %s", errValidateFailed, msg)
 		slog.Error("yangschema: validation failed", "detail", msg, "err", err)
 
-		return err
+		return nil, err
 	}
 	if obsolete := firstObsoleteNode(parsed.tree); obsolete != nil {
-		return obsoleteNodeError(obsolete)
+		return nil, obsoleteNodeError(obsolete)
+	}
+	if !printJSON {
+		return nil, nil
+	}
+	if parsed.tree == nil {
+		return []byte("{}"), nil
 	}
 
-	return nil
+	unlinkDefaultForwarding(parsed.tree)
+
+	printed := C.mwan_ly_print_json(
+		parsed.tree,
+		C.uint32_t(C.LYD_PRINT_WITHSIBLINGS|C.LYD_PRINT_WD_ALL),
+	)
+	if printed.data != nil {
+		defer C.free(unsafe.Pointer(printed.data))
+	}
+	if lyFailed(printed.err) {
+		msg := lastSchemaError(s.ctx)
+		err := fmt.Errorf("%w: %s", errPrintFailed, msg)
+		slog.Error("yangschema: print validated JSON failed", "detail", msg, "err", err)
+
+		return nil, err
+	}
+
+	return []byte(C.GoString(printed.data)), nil
+}
+
+// unlinkDefaultForwarding removes implicit default ietf-ip:forwarding leaf
+// nodes before printing with LYD_PRINT_WD_ALL. RFC 8344 defaults forwarding
+// to false, whereas the daemon treats nil as leaving the kernel sysctl
+// unchanged and an explicit false as disabling forwarding.
+func unlinkDefaultForwarding(first *C.struct_lyd_node) {
+	for node := first; node != nil; {
+		next := node.next
+		if isDefaultIPForwarding(node) {
+			C.lyd_free_tree(node)
+			node = next
+
+			continue
+		}
+		unlinkDefaultForwarding(C.lyd_child(node))
+		node = next
+	}
+}
+
+func isDefaultIPForwarding(node *C.struct_lyd_node) bool {
+	if node.schema == nil || node.flags&C.LYD_DEFAULT == 0 {
+		return false
+	}
+	if C.GoString(node.schema.name) != "forwarding" {
+		return false
+	}
+	if node.schema.module == nil {
+		return false
+	}
+
+	return C.GoString(node.schema.module.name) == "ietf-ip"
 }
 
 // libyang warns about obsolete nodes but does not reject the document.
@@ -326,36 +453,4 @@ func lastSchemaError(ctx *C.struct_ly_ctx) string {
 	}
 
 	return C.GoString(item.msg)
-}
-
-// Close frees the libyang context and removes any temporary schema
-// directory.
-//
-// Calling Close on a nil or already closed handle returns without doing
-// work. Errors while removing the temporary directory are logged as
-// warnings.
-//
-// Example:
-//
-//	After validating /etc/mwan/network.json during startup, the loader
-//	calls Close to release the libyang memory allocated for the schema.
-func (s *Schema) Close() {
-	if s == nil || s.ctx == nil {
-		return
-	}
-	C.ly_ctx_destroy(s.ctx)
-	s.ctx = nil
-	if s.tempDir == "" {
-		return
-	}
-	if err := os.RemoveAll(s.tempDir); err != nil {
-		slog.Warn(
-			"yangschema: remove the temporary schema directory failed",
-			"dir",
-			s.tempDir,
-			"err",
-			err,
-		)
-	}
-	s.tempDir = ""
 }

@@ -2,6 +2,7 @@ package yangschema_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -422,5 +423,112 @@ func TestValidateConfigJSONAlwaysReturnsTheMessage(t *testing.T) {
 
 	for failure := range failures {
 		t.Error(failure)
+	}
+}
+
+func TestValidateAndPrintConfigJSONPopulatesDefaultsAndPreservesOmittedForwarding(t *testing.T) {
+	t.Parallel()
+	loaded := loadEmbedded(t)
+
+	emptyPrinted, err := loaded.ValidateAndPrintConfigJSON([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ValidateAndPrintConfigJSON({}): %v", err)
+	}
+
+	if strings.TrimSpace(string(emptyPrinted)) != "{}" {
+		t.Fatalf("printed empty doc = %q, want {}", string(emptyPrinted))
+	}
+
+	base := readNetworkMin(t)
+	doc := replaceOnce(t, base, `"hash-mode": "source",`, ``)
+	doc = replaceOnce(t, doc, `"tier": 2,`+"\n"+`          "weight": 1`, `"tier": 2`)
+	doc = strings.Replace(
+		doc,
+		`"ietf-ip:ipv4": {`+"\n"+`          "goodkind-mwan-steering:dhcp": true,`,
+		`"ietf-ip:ipv4": {`+"\n"+`          "forwarding": false,`+"\n"+`          "goodkind-mwan-steering:dhcp": true,`,
+		1,
+	)
+
+	printed, err := loaded.ValidateAndPrintConfigJSON([]byte(doc))
+	if err != nil {
+		t.Fatalf("ValidateAndPrintConfigJSON: %v", err)
+	}
+
+	var parsed struct {
+		Interfaces struct {
+			Dataplane     string `json:"goodkind-mwan-steering:dataplane"`
+			SteeringGroup struct {
+				HashMode string `json:"hash-mode"`
+			} `json:"goodkind-mwan-steering:steering-group"`
+			Interface []struct {
+				Name     string `json:"name"`
+				Steering *struct {
+					Weight *uint16 `json:"weight"`
+				} `json:"goodkind-mwan-steering:steering"`
+				IPv4 *struct {
+					Forwarding *bool `json:"forwarding"`
+				} `json:"ietf-ip:ipv4"`
+				IPv6 *struct {
+					Forwarding *bool `json:"forwarding"`
+				} `json:"ietf-ip:ipv6"`
+			} `json:"interface"`
+		} `json:"ietf-interfaces:interfaces"`
+	}
+	if err := json.Unmarshal(printed, &parsed); err != nil {
+		t.Fatalf("unmarshal printed JSON: %v", err)
+	}
+
+	if parsed.Interfaces.Dataplane != "kernel" {
+		t.Fatalf("dataplane = %q, want kernel", parsed.Interfaces.Dataplane)
+	}
+
+	if parsed.Interfaces.SteeringGroup.HashMode != "random" {
+		t.Fatalf("hash-mode = %q, want random", parsed.Interfaces.SteeringGroup.HashMode)
+	}
+
+	var foundExplicitFalse, foundOmittedV4, foundOmittedV6, foundDefaultWeight bool
+
+	for _, entry := range parsed.Interfaces.Interface {
+		switch entry.Name {
+		case "enwebpass0":
+			if entry.IPv4 == nil || entry.IPv4.Forwarding == nil || *entry.IPv4.Forwarding {
+				t.Fatalf("enwebpass0 ipv4 forwarding = %v, want explicit false", entry.IPv4)
+			}
+
+			foundExplicitFalse = true
+			if entry.IPv6 != nil && entry.IPv6.Forwarding != nil {
+				t.Fatalf(
+					"enwebpass0 omitted ipv6 forwarding = %v, want nil",
+					*entry.IPv6.Forwarding,
+				)
+			}
+
+			foundOmittedV6 = true
+		case "enmbrains0":
+			if entry.Steering == nil || entry.Steering.Weight == nil ||
+				*entry.Steering.Weight != 1 {
+				t.Fatalf("enmbrains0 steering weight = %+v, want schema default 1", entry.Steering)
+			}
+
+			foundDefaultWeight = true
+			if entry.IPv4 != nil && entry.IPv4.Forwarding != nil {
+				t.Fatalf(
+					"enmbrains0 omitted ipv4 forwarding = %v, want nil",
+					*entry.IPv4.Forwarding,
+				)
+			}
+
+			foundOmittedV4 = true
+		}
+	}
+
+	if !foundExplicitFalse || !foundOmittedV4 || !foundOmittedV6 || !foundDefaultWeight {
+		t.Fatalf(
+			"missing expected checks: explicitFalse=%v omittedV4=%v omittedV6=%v defaultWeight=%v",
+			foundExplicitFalse,
+			foundOmittedV4,
+			foundOmittedV6,
+			foundDefaultWeight,
+		)
 	}
 }

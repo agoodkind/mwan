@@ -25,17 +25,11 @@ const (
 	ovsLeaseKindDHCPv6PD       = "dhcpv6-pd"
 	ovsLeaseKindIPv4NextHopMAC = "ipv4-next-hop-mac"
 	ovsLeaseKindIPv6NextHopMAC = "ipv6-next-hop-mac"
-	trapPortsPerEntry          = 2
 )
 
 var (
-	errOVSStartupTimeout    = errors.New("ovs/startup-timeout-millis must be at least 1")
-	errOVSStatusPoll        = errors.New("ovs/status-poll-millis must be at least 1")
-	errOVSPortRetryMax      = errors.New("ovs/port-retry-max-millis must be at least 1")
-	errOpenFlowTimeout      = errors.New("openflow/update-timeout-millis must be at least 1")
-	errOpenFlowReconnectMax = errors.New("openflow/reconnect-max-millis must be at least 1")
-	errUnknownOVSWAN        = errors.New("unknown WAN connection")
-	errMissingOVSNPTv6      = errors.New(
+	errUnknownOVSWAN   = errors.New("unknown WAN connection")
+	errMissingOVSNPTv6 = errors.New(
 		"OpenFlow connection requires an NPTv6 translation mapping",
 	)
 	errInvalidOVSLeaseOperand = errors.New(
@@ -46,16 +40,10 @@ var (
 	errOVSLeaseNotEnabled  = errors.New(
 		"WAN connection does not support requested placeholder kind",
 	)
-	errConditionProbe  = errors.New("health condition requires an enabled WAN health probe")
-	errConditionChoice = errors.New(
-		"select exactly one healthy-connection or unhealthy-connection",
-	)
+	errConditionProbe        = errors.New("health condition requires an enabled WAN health probe")
 	errConditionFamily       = errors.New("health condition family must be ipv4, ipv6, or any")
 	errConditionFamilyTarget = errors.New(
 		"health condition family requires a health target for that family",
-	)
-	errIndirectCondition = errors.New(
-		"an indirect group requires an unconditional bucket. Apply health conditions to referring flows",
 	)
 	errIndirectLeaseAction = errors.New(
 		"an indirect group bucket cannot reference runtime placeholders. " +
@@ -63,15 +51,6 @@ var (
 	)
 	errMissingOVSProbeTimeout = errors.New(
 		"steering-group/health/probe-timeout is required for enabled health probes",
-	)
-	errNonSelectWeight = errors.New(
-		"bucket weight is valid only for select OpenFlow groups",
-	)
-	errFastFailoverWatch = errors.New(
-		"a fast-failover OpenFlow group bucket requires watch-port or watch-group",
-	)
-	errNonFastFailoverWatch = errors.New(
-		"bucket watch-port and watch-group are valid only for fast-failover and select OpenFlow groups",
 	)
 	errUnknownWatchPort  = errors.New("watch-port must match a configured OVS port or LOCAL")
 	errUnknownWatchGroup = errors.New(
@@ -90,59 +69,6 @@ var (
 	)
 	errPacketTrapDuplicateConn = errors.New("ovs/packet-trap connection is duplicated")
 )
-
-type ovsWire struct {
-	ovsconfig.Config
-
-	TimeoutMillis      *uint32       `json:"startup-timeout-millis"`
-	StatusPollMillis   *uint32       `json:"status-poll-millis"`
-	PortRetryMaxMillis *uint32       `json:"port-retry-max-millis"`
-	OpenFlow           *openFlowWire `json:"openflow"`
-}
-
-type openFlowWire struct {
-	ovsconfig.OpenFlowConfig
-
-	UpdateTimeoutMillis *uint32 `json:"update-timeout-millis"`
-	ReconnectMaxMillis  *uint32 `json:"reconnect-max-millis"`
-}
-
-func (wire *ovsWire) config() *ovsconfig.Config {
-	cfg := wire.Config
-	cfg.TimeoutMillis = defaultMillis(wire.TimeoutMillis, ovsconfig.DefaultStartupTimeoutMillis)
-	cfg.StatusPollMillis = defaultMillis(wire.StatusPollMillis, ovsconfig.DefaultStatusPollMillis)
-	cfg.PortRetryMaxMillis = defaultMillis(
-		wire.PortRetryMaxMillis,
-		ovsconfig.DefaultPortRetryMaxMillis,
-	)
-	if wire.OpenFlow != nil {
-		cfg.OpenFlow = wire.OpenFlow.config()
-	}
-
-	return &cfg
-}
-
-func (wire *openFlowWire) config() *ovsconfig.OpenFlowConfig {
-	cfg := wire.OpenFlowConfig
-	cfg.UpdateTimeoutMillis = defaultMillis(
-		wire.UpdateTimeoutMillis,
-		ovsconfig.DefaultUpdateTimeoutMillis,
-	)
-	cfg.ReconnectMaxMillis = defaultMillis(
-		wire.ReconnectMaxMillis,
-		ovsconfig.DefaultReconnectMaxMillis,
-	)
-
-	return &cfg
-}
-
-func defaultMillis(value *uint32, fallback uint32) uint32 {
-	if value == nil {
-		return fallback
-	}
-
-	return *value
-}
 
 func buildOVSHost(doc *document, loaded *Config) (*Config, error) {
 	if len(loaded.Rejected) != 0 {
@@ -275,18 +201,6 @@ func checkOVSConnection(loaded *Config, connectionID string, condition *ovsconfi
 }
 
 func prepareOVSRules(loaded *Config) error {
-	if loaded.OVS.TimeoutMillis == 0 {
-		return errOVSStartupTimeout
-	}
-
-	if loaded.OVS.StatusPollMillis == 0 {
-		return errOVSStatusPoll
-	}
-
-	if loaded.OVS.PortRetryMaxMillis == 0 {
-		return errOVSPortRetryMax
-	}
-
 	for _, port := range loaded.OVS.Ports {
 		if port.BFD == nil {
 			continue
@@ -304,14 +218,6 @@ func prepareOVSRules(loaded *Config) error {
 	settings := loaded.OVS.OpenFlow
 	if settings == nil {
 		return nil
-	}
-
-	if settings.UpdateTimeoutMillis == 0 {
-		return errOpenFlowTimeout
-	}
-
-	if settings.ReconnectMaxMillis == 0 {
-		return errOpenFlowReconnectMax
 	}
 
 	if _, err := ovsconfig.RuleCookies(settings.Flows); err != nil {
@@ -567,20 +473,6 @@ func validateOVSGroupBucket(
 	ports map[string]bool,
 	groupIDs map[uint32]bool,
 ) error {
-	if bucket.Weight != nil && group.Type != ovsconfig.GroupSelect {
-		return errNonSelectWeight
-	}
-
-	hasWatch := bucket.WatchPort != "" || bucket.WatchGroup != nil
-	if group.Type == ovsconfig.GroupFastFailover && !hasWatch {
-		return errFastFailoverWatch
-	}
-
-	if hasWatch && group.Type != ovsconfig.GroupFastFailover &&
-		group.Type != ovsconfig.GroupSelect {
-		return errNonFastFailoverWatch
-	}
-
 	if bucket.WatchPort != "" && bucket.WatchPort != "LOCAL" && !ports[bucket.WatchPort] {
 		return fmt.Errorf("%w: %q", errUnknownWatchPort, bucket.WatchPort)
 	}
@@ -588,20 +480,6 @@ func validateOVSGroupBucket(
 	if bucket.WatchGroup != nil &&
 		(*bucket.WatchGroup == group.ID || !groupIDs[*bucket.WatchGroup]) {
 		return fmt.Errorf("%w: %d", errUnknownWatchGroup, *bucket.WatchGroup)
-	}
-
-	if group.Type == ovsconfig.GroupIndirect && bucket.Condition != nil {
-		slog.Error(
-			"Invalid OpenFlow bucket condition",
-			"group",
-			group.ID,
-			"bucket",
-			bucket.ID,
-			"err",
-			errIndirectCondition,
-		)
-
-		return errIndirectCondition
 	}
 
 	if err := checkOVSConnection(loaded, bucket.Connection, bucket.Condition); err != nil {
@@ -631,10 +509,6 @@ func validateOVSGroupBucket(
 func checkOVSCondition(loaded *Config, condition *ovsconfig.Condition) error {
 	if condition == nil {
 		return nil
-	}
-
-	if (condition.HealthyConnection == "") == (condition.UnhealthyConnection == "") {
-		return errConditionChoice
 	}
 
 	switch condition.Family {
@@ -754,8 +628,8 @@ func validateOVSPacketTrap(loaded *Config, ports map[string]bool) error {
 		return errPacketTrapNoPorts
 	}
 
-	seenConns := make(map[string]bool, len(trapCfg.Ports))
-	seenPorts := make(map[string]bool, len(trapCfg.Ports)*trapPortsPerEntry)
+	seenConns := make(map[string]bool)
+	seenPorts := make(map[string]bool)
 
 	for _, entry := range trapCfg.Ports {
 		if seenConns[entry.Connection] {

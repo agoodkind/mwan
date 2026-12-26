@@ -934,3 +934,92 @@ func TestOVSDelegatedTranslationWithDHCPv6RequestPrefix(t *testing.T) {
 		t.Fatalf("Decode without prefix request error = %v, want %q", err, wantErr)
 	}
 }
+
+func TestValidateAndDecodePopulatesSchemaDefaultsAndForwardingTriState(t *testing.T) {
+	t.Parallel()
+
+	schema, err := yangschema.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded: %v", err)
+	}
+	defer schema.Close()
+
+	bgpRaw, err := os.ReadFile("../yang/instances/network-bgp-tunnel.json")
+	if err != nil {
+		t.Fatalf("read network-bgp-tunnel.json: %v", err)
+	}
+
+	doc := string(bgpRaw)
+	doc = strings.Replace(doc, `"hash-mode": "source",`, ``, 1)
+	doc = strings.Replace(doc, `"weight": 1`, ``, 1)
+	doc = strings.Replace(doc, `"tier": 0,`+"\n"+`          `, `"tier": 0`, 1)
+	doc = strings.Replace(doc, `"peer-port": 179,`, ``, 1)
+	doc = strings.Replace(doc, `"family": ["ipv6-unicast"],`, ``, 1)
+	doc = strings.Replace(
+		doc,
+		`"address": [{ "ip": "2001:db8:6::2", "prefix-length": 64 }]`,
+		`"forwarding": false, "address": [{ "ip": "2001:db8:6::2", "prefix-length": 64 }]`,
+		1,
+	)
+	doc = strings.Replace(
+		doc,
+		`"goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }`,
+		`"forwarding": true, "goodkind-mwan-steering:translation": { "mode": "ietf-nat:napt44" }`,
+		1,
+	)
+
+	loaded, err := networkload.ValidateAndDecode([]byte(doc), schema)
+	if err != nil {
+		t.Fatalf("ValidateAndDecode: %v", err)
+	}
+
+	if loaded.HashMode != "random" {
+		t.Fatalf("HashMode = %q, want schema default random", loaded.HashMode)
+	}
+
+	if got := loaded.WAN["isp"].Weight; got != 1 {
+		t.Fatalf("isp Weight = %d, want schema default 1", got)
+	}
+
+	session := loaded.WAN["tunnel-6in4"].BGPSessions[0].Session
+	if session.PeerPort != 179 {
+		t.Fatalf("PeerPort = %d, want schema default 179", session.PeerPort)
+	}
+
+	if len(session.Families) != 1 || session.Families[0].String() != "ipv6-unicast" {
+		t.Fatalf("Families = %v, want [ipv6-unicast]", session.Families)
+	}
+
+	for _, conn := range loaded.Connections {
+		switch conn.Name {
+		case "enisp0":
+			if conn.IPv4 == nil || conn.IPv4.Forwarding == nil || !*conn.IPv4.Forwarding {
+				t.Fatalf("enisp0 ipv4 forwarding = %+v, want explicit true", conn.IPv4)
+			}
+		case "tun6in4":
+			if conn.IPv6 == nil || conn.IPv6.Forwarding == nil || *conn.IPv6.Forwarding {
+				t.Fatalf("tun6in4 ipv6 forwarding = %+v, want explicit false", conn.IPv6)
+			}
+		}
+	}
+
+	minRaw, err := os.ReadFile("../yang/instances/network-min.json")
+	if err != nil {
+		t.Fatalf("read network-min.json: %v", err)
+	}
+
+	minLoaded, err := networkload.ValidateAndDecode(minRaw, schema)
+	if err != nil {
+		t.Fatalf("ValidateAndDecode(network-min.json): %v", err)
+	}
+
+	for _, conn := range minLoaded.Connections {
+		if conn.IPv4 != nil && conn.IPv4.Forwarding != nil {
+			t.Fatalf("%s omitted ipv4 forwarding = %v, want nil", conn.Name, *conn.IPv4.Forwarding)
+		}
+
+		if conn.IPv6 != nil && conn.IPv6.Forwarding != nil {
+			t.Fatalf("%s omitted ipv6 forwarding = %v, want nil", conn.Name, *conn.IPv6.Forwarding)
+		}
+	}
+}

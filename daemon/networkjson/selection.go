@@ -14,7 +14,6 @@ import (
 var (
 	errPolicyInvalidCommunity      = errors.New("invalid community")
 	errPolicyInvalidLargeCommunity = errors.New("invalid large-community")
-	errPolicyDSCPOutOfRange        = errors.New("dscp must be between 0 and 63")
 )
 
 type policyWire struct {
@@ -79,12 +78,6 @@ func decodeFirewallPolicy(entry policyWire, wan config.DaemonWANEntry) (firewall
 
 	var dscp *uint8
 	if entry.DSCP != nil {
-		if *entry.DSCP > maxDSCPValue {
-			slog.Warn("invalid steering policy dscp", "dscp", *entry.DSCP)
-
-			return firewall.Policy{}, fmt.Errorf("%w: %d", errPolicyDSCPOutOfRange, *entry.DSCP)
-		}
-
 		value := *entry.DSCP
 		dscp = &value
 	}

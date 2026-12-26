@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"path/filepath"
 	"strings"
 
 	"goodkind.io/mwan/daemon/connectionid"
@@ -97,8 +96,6 @@ func buildConnection(entry ifaceEntry, id connectionid.ID) (interfaceintent.Conn
 }
 
 var (
-	errUnknownOwner         = errors.New("unknown owner")
-	errLeaseStoreRelative   = errors.New("lease-store must be an absolute path")
 	errMWANConnIDRequired   = errors.New("mwan owner requires connection-id")
 	errMWANLinkRequired     = errors.New("mwan owner requires a link")
 	errMWANOwnerUnsupported = errors.New(
@@ -131,13 +128,11 @@ var (
 	errMWANLinkNameChar     = errors.New("mwan link name contains an invalid character")
 	errMWANLinkNameReserved = errors.New("mwan link name is reserved")
 	errBridgeNoVLAN         = errors.New("bridge link cannot include a vlan")
-	errVLANIDRequired       = errors.New("link/vlan/id is required")
 	errBridgeMatchOrVLAN    = errors.New("bridge link cannot include a device match or vlan")
 	errLinkIdentityCount    = errors.New(
 		"link requires exactly one identity (driver, hardware-address, or vlan)",
 	)
 	errMWANPhysicalMACReq    = errors.New("mwan physical link requires a hardware-address match")
-	errAddrMissingPrefixLen  = errors.New("address has no prefix-length")
 	errDelegDUIDTypeConflict = errors.New("delegation and dhcpv6-client duid-type conflict")
 	errDelegDUIDConflict     = errors.New("delegation and dhcpv6-client duid conflict")
 	errDelegWithoutRAConfl   = errors.New("delegation and dhcpv6-client without-ra conflict")
@@ -152,24 +147,6 @@ func validatedOwner(entry ifaceEntry) (interfaceintent.Owner, error) {
 
 	if owner == interfaceintent.OwnerMWAN {
 		return owner, validateMWANOwner(entry)
-	}
-
-	if owner != interfaceintent.OwnerExternal {
-		slog.Warn("networkjson: unknown interface owner", "interface", entry.Name, "owner", owner)
-
-		return owner, fmt.Errorf("interface %s: %w: %q", entry.Name, errUnknownOwner, owner)
-	}
-
-	if entry.LeaseStore != "" && !filepath.IsAbs(entry.LeaseStore) {
-		slog.Warn(
-			"networkjson: relative lease-store path",
-			"interface",
-			entry.Name,
-			"lease_store",
-			entry.LeaseStore,
-		)
-
-		return owner, fmt.Errorf("interface %s: %w", entry.Name, errLeaseStoreRelative)
 	}
 
 	return owner, nil
@@ -539,14 +516,8 @@ func buildIntentLink(entry ifaceEntry) (*interfaceintent.Link, error) {
 		}
 
 		identities++
-		if wire.VLAN.ID == nil {
-			slog.Warn("networkjson: vlan id missing", "interface", entry.Name)
-
-			return nil, fmt.Errorf("interface %s: %w", entry.Name, errVLANIDRequired)
-		}
-
 		link.Kind = interfaceintent.KindVLAN
-		link.VLAN = &interfaceintent.VLAN{Parent: wire.VLAN.Parent, ID: *wire.VLAN.ID}
+		link.VLAN = &interfaceintent.VLAN{Parent: wire.VLAN.Parent, ID: wire.VLAN.ID}
 	}
 
 	if entry.Owner == string(interfaceintent.OwnerMWAN) &&
@@ -636,27 +607,7 @@ func buildIntentFamily(
 			return built, err
 		}
 
-		if address.PrefixLength == nil {
-			slog.Warn(
-				"networkjson: address missing prefix-length",
-				"interface",
-				name,
-				"family",
-				family,
-				"ip",
-				address.IP,
-			)
-
-			return built, fmt.Errorf(
-				"interface %s: %s/address %s: %w",
-				name,
-				family,
-				address.IP,
-				errAddrMissingPrefixLen,
-			)
-		}
-
-		prefix := netip.PrefixFrom(addr, int(*address.PrefixLength))
+		prefix := netip.PrefixFrom(addr, int(address.PrefixLength))
 		built.Addresses = append(
 			built.Addresses,
 			interfaceintent.Address{Prefix: prefix, Purpose: interfaceintent.PurposeLocal},

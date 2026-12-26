@@ -11,15 +11,8 @@ import (
 )
 
 var (
-	errBGPPrefixNotIPv6       = errors.New("is not an IPv6 prefix")
-	errBGPImportLengthBounds  = errors.New("import requires min-length and max-length")
-	errBGPExportModeInvalid   = errors.New("export mode is not always or backup")
-	errBGPBackupForRequired   = errors.New("mode backup requires backup-for")
-	errBGPBackupForDisallowed = errors.New("backup-for requires mode backup")
-	errBGPNextHopRequired     = errors.New("next-hop is required")
-	errBGPCommunityFormat     = errors.New(
-		"community is not ASN:value with two 16-bit decimal numbers",
-	)
+	errBGPPrefixNotIPv6   = errors.New("is not an IPv6 prefix")
+	errBGPCommunityFormat = errors.New("community is not ASN:value with two 16-bit decimal numbers")
 	errBGPLargeCommFormat = errors.New(
 		"large-community is not three 32-bit decimal numbers separated by colons",
 	)
@@ -27,8 +20,8 @@ var (
 
 type bgpImportWire struct {
 	Prefix    string `json:"prefix"`
-	MinLength *uint8 `json:"min-length"`
-	MaxLength *uint8 `json:"max-length"`
+	MinLength uint8  `json:"min-length"`
+	MaxLength uint8  `json:"max-length"`
 }
 
 type bgpExportWire struct {
@@ -76,24 +69,12 @@ func buildBGPImports(label string, wires []bgpImportWire) ([]bgpsession.ImportRu
 			return nil, err
 		}
 
-		if wire.MinLength == nil || wire.MaxLength == nil {
-			slog.Warn(
-				"networkjson: bgp import missing length bounds",
-				"session",
-				label,
-				"prefix",
-				prefix,
-			)
-
-			return nil, fmt.Errorf("%s: %w: %s", label, errBGPImportLengthBounds, prefix)
-		}
-
 		rules = append(
 			rules,
 			bgpsession.ImportRule{
 				Prefix:    prefix,
-				MinLength: *wire.MinLength,
-				MaxLength: *wire.MaxLength,
+				MinLength: wire.MinLength,
+				MaxLength: wire.MaxLength,
 			},
 		)
 	}
@@ -115,23 +96,7 @@ func buildBGPExports(
 		}
 
 		exportLabel := label + " export " + prefix.String()
-		mode, known := bgpsession.ParseExportMode(wire.Mode)
-		if !known {
-			slog.Warn(
-				"networkjson: bgp export invalid mode",
-				"export",
-				exportLabel,
-				"mode",
-				wire.Mode,
-			)
-
-			return nil, nil, fmt.Errorf(
-				"%s: %w: %q",
-				exportLabel,
-				errBGPExportModeInvalid,
-				wire.Mode,
-			)
-		}
+		mode, _ := bgpsession.ParseExportMode(wire.Mode)
 
 		rule := bgpsession.ExportRule{
 			Prefix:           prefix,
@@ -143,31 +108,8 @@ func buildBGPExports(
 			LargeCommunities: nil,
 			NextHop:          netip.Addr{},
 		}
-		backup := mode == bgpsession.ExportBackup
-		if backup && len(wire.BackupFor) == 0 {
-			slog.Warn("networkjson: bgp backup export missing backup-for", "export", exportLabel)
-
-			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPBackupForRequired)
-		}
-
-		if !backup && len(wire.BackupFor) != 0 {
-			slog.Warn(
-				"networkjson: bgp non-backup export includes backup-for",
-				"export",
-				exportLabel,
-			)
-
-			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPBackupForDisallowed)
-		}
-
 		for _, id := range wire.BackupFor {
 			backupFor[prefix.Masked()] = append(backupFor[prefix.Masked()], connectionid.ID(id))
-		}
-
-		if wire.NextHop == "" {
-			slog.Warn("networkjson: bgp export missing next-hop", "export", exportLabel)
-
-			return nil, nil, fmt.Errorf("%s: %w", exportLabel, errBGPNextHopRequired)
 		}
 
 		if rule.NextHop, err = parseAddress(exportLabel, "next-hop", wire.NextHop); err != nil {
