@@ -402,22 +402,37 @@ func finishMTUMonitor(
 		return 0, false, nil, routeErr
 	}
 
-	cardMetrics := &CardMetricsReport{
-		Before: mon.beforeMetrics,
-		After:  afterMetrics,
-		DeltaChipInternalOOB: subU64(
-			afterMetrics.ChipInternalOOBTotal,
-			mon.beforeMetrics.ChipInternalOOBTotal,
-		),
-		DeltaHairpinOOB: subU64(
-			afterMetrics.HairpinOOBTotal,
-			mon.beforeMetrics.HairpinOOBTotal,
-		),
-		OffloadVerified: false,
-		FailureReason:   "",
-	}
+	cardMetrics := buildCardMetricsReport(mon.beforeMetrics, afterMetrics)
 
 	return mon.preSamples + postSamples, routeRemoved, cardMetrics, nil
+}
+
+func buildCardMetricsReport(
+	before CardMetricsSample,
+	after CardMetricsSample,
+) *CardMetricsReport {
+	offloadedDelta := subU64(after.OffloadedPackets, before.OffloadedPackets)
+	softwareDelta := subU64(after.SoftwarePackets, before.SoftwarePackets)
+
+	var offloadedPct float64
+	var softwarePct float64
+	if totalPkts := offloadedDelta + softwareDelta; totalPkts > 0 {
+		offloadedPct = (float64(offloadedDelta) * float64(percentScale)) / float64(totalPkts)
+		softwarePct = (float64(softwareDelta) * float64(percentScale)) / float64(totalPkts)
+	}
+
+	return &CardMetricsReport{
+		Before:                  before,
+		After:                   after,
+		DeltaChipInternalOOB:    subU64(after.ChipInternalOOBTotal, before.ChipInternalOOBTotal),
+		DeltaHairpinOOB:         subU64(after.HairpinOOBTotal, before.HairpinOOBTotal),
+		OffloadedPacketsDelta:   offloadedDelta,
+		SoftwarePacketsDelta:    softwareDelta,
+		OffloadedPacketsPercent: offloadedPct,
+		SoftwarePacketsPercent:  softwarePct,
+		OffloadVerified:         false,
+		FailureReason:           "",
+	}
 }
 
 func runSingleMTU(
@@ -444,42 +459,42 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
+	startResources, err := host.ResourceSnapshot()
+	if err != nil {
+		logger.Error("read start host resources failed", "test", testCase.ID, "err", err)
+
+		return NotMeasured(testCase.ID, mtu, fmt.Sprintf("read start host resources: %v", err))
+	}
+
 	mon, err := startMTUMonitor(ctx, testCase, host, gatewayClient, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 	defer mon.cancelWatch()
 
-	var (
-		reports    []StreamReport
-		throughput *ThroughputReport
+	reports, throughput, err := executeMTUTraffic(
+		ctx,
+		testCase,
+		mtu,
+		opts.Settle,
+		host,
+		gatewayClient,
+		logger,
 	)
-
-	if testCase.Throughput != nil {
-		tp, tpErr := host.RunThroughput(ctx, *testCase.Throughput, mtu)
-		if tpErr != nil {
-			return NotMeasured(testCase.ID, mtu, tpErr.Error())
-		}
-
-		throughput = &tp
-	} else {
-		reports, err = runTrafficAndAction(
-			ctx,
-			testCase,
-			mtu,
-			opts.Settle,
-			host,
-			gatewayClient,
-			logger,
-		)
-		if err != nil {
-			return NotMeasured(testCase.ID, mtu, err.Error())
-		}
+	if err != nil {
+		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
 	endCounters, err := readLinkCounters(testCase.Ports, host, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
+	}
+
+	endResources, err := host.ResourceSnapshot()
+	if err != nil {
+		logger.Error("read end host resources failed", "test", testCase.ID, "err", err)
+
+		return NotMeasured(testCase.ID, mtu, fmt.Sprintf("read end host resources: %v", err))
 	}
 
 	totalSamples, routeRemoved, cardMetrics, err := finishMTUMonitor(
@@ -494,9 +509,11 @@ func runSingleMTU(
 	}
 
 	deltas := diffLinkCounters(testCase.Ports, startCounters, endCounters)
+	hostResources := ComputeHostResourceReport(startResources, endResources)
 
+	var res Result
 	if testCase.Throughput != nil {
-		return EvaluateThroughput(
+		res = EvaluateThroughput(
 			testCase,
 			mtu,
 			throughput,
@@ -505,9 +522,41 @@ func runSingleMTU(
 			deltas,
 			cardMetrics,
 		)
+	} else {
+		res = Evaluate(testCase, mtu, reports, routeRemoved, totalSamples, deltas, cardMetrics)
 	}
 
-	return Evaluate(testCase, mtu, reports, routeRemoved, totalSamples, deltas, cardMetrics)
+	res.HostResources = &hostResources
+
+	return res
+}
+
+func executeMTUTraffic(
+	ctx context.Context,
+	testCase Test,
+	mtu int,
+	settle time.Duration,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) ([]StreamReport, *ThroughputReport, error) {
+	if testCase.Throughput != nil {
+		throughput, err := host.RunThroughput(ctx, *testCase.Throughput, mtu)
+		if err != nil {
+			logger.Error("run throughput failed", "test", testCase.ID, "err", err)
+
+			return nil, nil, fmt.Errorf("run throughput: %w", err)
+		}
+
+		return nil, &throughput, nil
+	}
+
+	reports, err := runTrafficAndAction(ctx, testCase, mtu, settle, host, gatewayClient, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return reports, nil, nil
 }
 
 func applyLinkMTUs(
@@ -828,6 +877,7 @@ func Evaluate(
 	}
 
 	reportCopy := cloneCardMetricsReport(cardMetrics)
+	cardResCopy := cardResourcesFromReport(reportCopy)
 
 	if routeRemoved {
 		res := Fail(
@@ -840,6 +890,7 @@ func Evaluate(
 			counters,
 		)
 		res.CardMetrics = reportCopy
+		res.CardResources = cardResCopy
 
 		return res
 	}
@@ -847,6 +898,7 @@ func Evaluate(
 	if reason := firstStreamFailure(reports); reason != "" {
 		res := Fail(testCase.ID, mtu, reason, reports, false, metricsSamples, counters)
 		res.CardMetrics = reportCopy
+		res.CardResources = cardResCopy
 
 		return res
 	}
@@ -868,11 +920,13 @@ func Evaluate(
 			res.MetricsSamples = metricsSamples
 			res.HostCounters = counters
 			res.CardMetrics = reportCopy
+			res.CardResources = cardResCopy
 
 			return res
 		case StatusFail:
 			res := Fail(testCase.ID, mtu, reason, reports, false, metricsSamples, counters)
 			res.CardMetrics = reportCopy
+			res.CardResources = cardResCopy
 
 			return res
 		case StatusPass:
@@ -881,6 +935,7 @@ func Evaluate(
 
 	res := Pass(testCase.ID, mtu, reports, metricsSamples, counters)
 	res.CardMetrics = reportCopy
+	res.CardResources = cardResCopy
 
 	return res
 }
@@ -936,6 +991,7 @@ func EvaluateThroughput(
 
 	tpCopy := *throughput
 	reportCopy := cloneCardMetricsReport(cardMetrics)
+	cardResCopy := cardResourcesFromReport(reportCopy)
 
 	if routeRemoved {
 		res := Fail(
@@ -948,6 +1004,7 @@ func EvaluateThroughput(
 			counters,
 		)
 		res.CardMetrics = reportCopy
+		res.CardResources = cardResCopy
 		res.Throughput = &tpCopy
 
 		return res
@@ -969,12 +1026,14 @@ func EvaluateThroughput(
 			res.MetricsSamples = metricsSamples
 			res.HostCounters = counters
 			res.CardMetrics = reportCopy
+			res.CardResources = cardResCopy
 			res.Throughput = &tpCopy
 
 			return res
 		case StatusFail:
 			res := Fail(testCase.ID, mtu, reason, nil, false, metricsSamples, counters)
 			res.CardMetrics = reportCopy
+			res.CardResources = cardResCopy
 			res.Throughput = &tpCopy
 
 			return res
@@ -993,7 +1052,21 @@ func EvaluateThroughput(
 		HostCounters:   counters,
 		CardMetrics:    reportCopy,
 		Throughput:     &tpCopy,
+		HostResources:  nil,
+		CardResources:  cardResCopy,
 	}
+}
+
+func cardResourcesFromReport(report *CardMetricsReport) *CardResourceReport {
+	if report == nil || report.After.CardResources == nil {
+		return nil
+	}
+
+	copied := *report.After.CardResources
+	copied.CPUCores = slices.Clone(report.After.CardResources.CPUCores)
+	copied.PMDThreads = slices.Clone(report.After.CardResources.PMDThreads)
+
+	return &copied
 }
 
 func cloneCardMetricsReport(cardMetrics *CardMetricsReport) *CardMetricsReport {
@@ -1001,14 +1074,11 @@ func cloneCardMetricsReport(cardMetrics *CardMetricsReport) *CardMetricsReport {
 		return nil
 	}
 
-	copied := *cardMetrics
-	copied.DeltaChipInternalOOB = subU64(
-		copied.After.ChipInternalOOBTotal,
-		copied.Before.ChipInternalOOBTotal,
-	)
-	copied.DeltaHairpinOOB = subU64(copied.After.HairpinOOBTotal, copied.Before.HairpinOOBTotal)
+	copied := buildCardMetricsReport(cardMetrics.Before, cardMetrics.After)
+	copied.OffloadVerified = cardMetrics.OffloadVerified
+	copied.FailureReason = cardMetrics.FailureReason
 
-	return &copied
+	return copied
 }
 
 func firstStreamFailure(reports []StreamReport) string {

@@ -22,6 +22,8 @@ func TestEvaluateOffload(t *testing.T) {
 		SampleSequence:       10,
 		ChipInternalOOBTotal: 100,
 		HairpinOOBTotal:      20,
+		OffloadedPackets:     1000,
+		SoftwarePackets:      100,
 	}
 	goodAfter := runner.CardMetricsSample{
 		SampleSequence:           12,
@@ -31,6 +33,8 @@ func TestEvaluateOffload(t *testing.T) {
 		DPFlowsOffloaded:         6,
 		DPFlowsOffloadedMeasured: true,
 		DPFlowsSoftware:          2,
+		OffloadedPackets:         10000,
+		SoftwarePackets:          1100,
 		StuckDropFlows:           0,
 		StuckDropFlowsMeasured:   true,
 		ChipInternalOOBTotal:     115,
@@ -208,6 +212,20 @@ func TestEvaluateOffload(t *testing.T) {
 						"OOB deltas = (%d, %d), want (15, 3)",
 						got.CardMetrics.DeltaChipInternalOOB,
 						got.CardMetrics.DeltaHairpinOOB,
+					)
+				}
+
+				// Offloaded delta = 9000, software delta = 1000 -> 90.0% offloaded, 10.0% software.
+				if got.CardMetrics.OffloadedPacketsDelta != 9000 ||
+					got.CardMetrics.SoftwarePacketsDelta != 1000 ||
+					got.CardMetrics.OffloadedPacketsPercent != 90.0 ||
+					got.CardMetrics.SoftwarePacketsPercent != 10.0 {
+					t.Fatalf(
+						"packet deltas = (offload=%d/%.1f%% sw=%d/%.1f%%), want (9000/90.0%%, 1000/10.0%%)",
+						got.CardMetrics.OffloadedPacketsDelta,
+						got.CardMetrics.OffloadedPacketsPercent,
+						got.CardMetrics.SoftwarePacketsDelta,
+						got.CardMetrics.SoftwarePacketsPercent,
 					)
 				}
 

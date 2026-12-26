@@ -194,6 +194,32 @@ func (h *LinuxHost) LinkCounters(_ string, _ string) (runner.LinkStats, error) {
 	}, errLinuxOnly
 }
 
+// ResourceSnapshot returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runSingleMTU (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty HostResourceSnapshot and
+//	errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) ResourceSnapshot() (runner.HostResourceSnapshot, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.HostResourceSnapshot{
+		TotalTicks:    0,
+		IdleTicks:     0,
+		MemTotalBytes: 0,
+		MemUsedBytes:  0,
+	}, errLinuxOnly
+}
+
 // WatchRoute returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]

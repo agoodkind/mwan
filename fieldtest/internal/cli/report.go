@@ -55,59 +55,83 @@ func (r RunResults) MarshalJSON() ([]byte, error) {
 //	bf2-clean-restart mtu=1500 status=pass metrics_samples=3 route_removed=false
 func (r RunResults) WriteText(out io.Writer, logger *slog.Logger) error {
 	for _, res := range r.Results {
+		if err := writeSingleResult(out, res, logger); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func writeSingleResult(out io.Writer, res runner.Result, logger *slog.Logger) error {
+	if _, err := fmt.Fprintf(
+		out,
+		"%s mtu=%d status=%s metrics_samples=%d route_removed=%t\n",
+		res.TestID,
+		res.MTU,
+		res.Status,
+		res.MetricsSamples,
+		res.RouteRemoved,
+	); err != nil {
+		logger.Error("write result line failed", "err", err)
+
+		return fmt.Errorf("write result line: %w", err)
+	}
+
+	if res.Reason != "" {
+		if _, err := fmt.Fprintf(out, "  reason: %s\n", res.Reason); err != nil {
+			logger.Error("write result reason failed", "err", err)
+
+			return fmt.Errorf("write result reason: %w", err)
+		}
+	}
+
+	if res.CardMetrics != nil {
+		if err := writeCardMetrics(out, res.CardMetrics, logger); err != nil {
+			return err
+		}
+	}
+
+	if res.Throughput != nil {
+		if err := writeThroughput(out, res.Throughput, logger); err != nil {
+			return err
+		}
+	}
+
+	if res.HostResources != nil {
+		if err := writeHostResources(out, res.HostResources, logger); err != nil {
+			return err
+		}
+	}
+
+	if res.CardResources != nil {
+		if err := writeCardResources(out, res.CardResources, logger); err != nil {
+			return err
+		}
+	}
+
+	return writeStreams(out, res.Streams, logger)
+}
+
+func writeStreams(out io.Writer, streams []runner.StreamReport, logger *slog.Logger) error {
+	for _, stream := range streams {
 		if _, err := fmt.Fprintf(
 			out,
-			"%s mtu=%d status=%s metrics_samples=%d route_removed=%t\n",
-			res.TestID,
-			res.MTU,
-			res.Status,
-			res.MetricsSamples,
-			res.RouteRemoved,
+			"  stream=%s sent=%d send_err=%d received=%d dup=%d lost=%d wrong_src=%d wrong_dst=%d wrong_ttl=%d port_chg=%d\n",
+			stream.Name,
+			stream.Sent,
+			stream.SendErrors,
+			stream.Received,
+			stream.Duplicates,
+			stream.Lost,
+			stream.WrongSrc,
+			stream.WrongDst,
+			stream.WrongTTL,
+			stream.PortChanged,
 		); err != nil {
-			logger.Error("write result line failed", "err", err)
+			logger.Error("write stream line failed", "err", err)
 
-			return fmt.Errorf("write result line: %w", err)
-		}
-
-		if res.Reason != "" {
-			if _, err := fmt.Fprintf(out, "  reason: %s\n", res.Reason); err != nil {
-				logger.Error("write result reason failed", "err", err)
-
-				return fmt.Errorf("write result reason: %w", err)
-			}
-		}
-
-		if res.CardMetrics != nil {
-			if err := writeCardMetrics(out, res.CardMetrics, logger); err != nil {
-				return err
-			}
-		}
-
-		if res.Throughput != nil {
-			if err := writeThroughput(out, res.Throughput, logger); err != nil {
-				return err
-			}
-		}
-
-		for _, stream := range res.Streams {
-			if _, err := fmt.Fprintf(
-				out,
-				"  stream=%s sent=%d send_err=%d received=%d dup=%d lost=%d wrong_src=%d wrong_dst=%d wrong_ttl=%d port_chg=%d\n",
-				stream.Name,
-				stream.Sent,
-				stream.SendErrors,
-				stream.Received,
-				stream.Duplicates,
-				stream.Lost,
-				stream.WrongSrc,
-				stream.WrongDst,
-				stream.WrongTTL,
-				stream.PortChanged,
-			); err != nil {
-				logger.Error("write stream line failed", "err", err)
-
-				return fmt.Errorf("write stream line: %w", err)
-			}
+			return fmt.Errorf("write stream line: %w", err)
 		}
 	}
 
@@ -118,13 +142,17 @@ func (r RunResults) WriteText(out io.Writer, logger *slog.Logger) error {
 // tabular run result output.
 //
 // What it does:
-//  1. Returns the fourteen column labels for run
-//     results, card metrics, and throughput.
+//  1. Returns the twenty-four column labels for
+//     run results, card metrics, throughput, and
+//     host/card resource utilization.
 //
 // Example:
 //
-//	test_id,mtu,status,metrics_samples,route_removed,offload_verified,chip_share_percent
-//	upload_mbps,download_mbps,total_mbps,upload_pps,download_pps,total_pps,reason
+//	test_id,mtu,status,metrics_samples,route_removed,offload_verified,chip_share_percent,
+//	offloaded_pkts_delta,sw_cpu_pkts_delta,upload_mbps,download_mbps,total_mbps,
+//	upload_pps,download_pps,total_pps,host_cpu_percent,host_mem_used_mib,
+//	card_cpu_avg_percent,card_cpu_max_percent,card_real_cpu_percent,
+//	card_busy_loop_cpu_percent,card_mem_used_mib,card_temp_c,reason
 func (RunResults) TableHeaders() []string {
 	return []string{
 		"test_id",
@@ -134,12 +162,22 @@ func (RunResults) TableHeaders() []string {
 		"route_removed",
 		"offload_verified",
 		"chip_share_percent",
+		"offloaded_pkts_delta",
+		"sw_cpu_pkts_delta",
 		"upload_mbps",
 		"download_mbps",
 		"total_mbps",
 		"upload_pps",
 		"download_pps",
 		"total_pps",
+		"host_cpu_percent",
+		"host_mem_used_mib",
+		"card_cpu_avg_percent",
+		"card_cpu_max_percent",
+		"card_real_cpu_percent",
+		"card_busy_loop_cpu_percent",
+		"card_mem_used_mib",
+		"card_temp_c",
 		"reason",
 	}
 }
@@ -160,8 +198,12 @@ func (r RunResults) TableRows() [][]string {
 	for _, res := range r.Results {
 		offloadVerified := ""
 		chipSharePercent := ""
+		offloadedPktsDelta := ""
+		swCPUPktsDelta := ""
 		if res.CardMetrics != nil {
 			offloadVerified = strconv.FormatBool(res.CardMetrics.OffloadVerified)
+			offloadedPktsDelta = strconv.FormatUint(res.CardMetrics.OffloadedPacketsDelta, 10)
+			swCPUPktsDelta = strconv.FormatUint(res.CardMetrics.SoftwarePacketsDelta, 10)
 			if res.CardMetrics.After.ChipShareMeasured {
 				chipSharePercent = strconv.FormatUint(
 					uint64(res.CardMetrics.After.ChipSharePercent),
@@ -185,6 +227,30 @@ func (r RunResults) TableRows() [][]string {
 			totalPPS = fmt.Sprintf("%.0f", res.Throughput.TotalPPS)
 		}
 
+		hostCPUPercent := ""
+		hostMemUsedMiB := ""
+		if res.HostResources != nil {
+			hostCPUPercent = fmt.Sprintf("%.1f", res.HostResources.CPUPercent)
+			hostMemUsedMiB = strconv.FormatUint(res.HostResources.MemUsedMiB, 10)
+		}
+
+		cardCPUAvgPercent := ""
+		cardCPUMaxPercent := ""
+		cardRealCPUPercent := ""
+		cardBusyLoopCPUPercent := ""
+		cardMemUsedMiB := ""
+		cardTempC := ""
+		if res.CardResources != nil {
+			cardCPUAvgPercent = fmt.Sprintf("%.1f", res.CardResources.CPUAveragePercent)
+			cardCPUMaxPercent = fmt.Sprintf("%.1f", res.CardResources.CPUMaxCorePercent)
+			cardRealCPUPercent = fmt.Sprintf("%.1f", res.CardResources.RealWorkCPUPercent)
+			cardBusyLoopCPUPercent = fmt.Sprintf("%.1f", res.CardResources.BusyLoopCPUPercent)
+			cardMemUsedMiB = strconv.FormatUint(res.CardResources.MemUsedMiB, 10)
+			if res.CardResources.TemperatureMeasured {
+				cardTempC = fmt.Sprintf("%.1f", res.CardResources.TemperatureCelsius)
+			}
+		}
+
 		rows = append(
 			rows,
 			[]string{
@@ -195,12 +261,22 @@ func (r RunResults) TableRows() [][]string {
 				strconv.FormatBool(res.RouteRemoved),
 				offloadVerified,
 				chipSharePercent,
+				offloadedPktsDelta,
+				swCPUPktsDelta,
 				uploadMbps,
 				downloadMbps,
 				totalMbps,
 				uploadPPS,
 				downloadPPS,
 				totalPPS,
+				hostCPUPercent,
+				hostMemUsedMiB,
+				cardCPUAvgPercent,
+				cardCPUMaxPercent,
+				cardRealCPUPercent,
+				cardBusyLoopCPUPercent,
+				cardMemUsedMiB,
+				cardTempC,
 				res.Reason,
 			},
 		)
@@ -239,7 +315,8 @@ func writeCardMetrics(
 	}
 
 	const format = "  card_metrics: offload_verified=%t chip_share_percent=%s " +
-		"dp_flows_offloaded=%s/%d stuck_drop_flows=%s active_alerts=%s\n"
+		"dp_flows_offloaded=%s/%d offloaded_pkts=%d sw_cpu_pkts=%d " +
+		"offload_pkt_pct=%.1f%% sw_cpu_pkt_pct=%.1f%% stuck_drop_flows=%s active_alerts=%s\n"
 
 	if _, err := fmt.Fprintf(
 		out,
@@ -248,6 +325,10 @@ func writeCardMetrics(
 		chipShare,
 		dpOffloaded,
 		after.DPFlowsTotal,
+		report.OffloadedPacketsDelta,
+		report.SoftwarePacketsDelta,
+		report.OffloadedPacketsPercent,
+		report.SoftwarePacketsPercent,
 		stuckDrops,
 		alerts,
 	); err != nil {
@@ -300,6 +381,63 @@ func writeThroughput(
 		logger.Error("write throughput summary failed", "err", err)
 
 		return fmt.Errorf("write throughput summary: %w", err)
+	}
+
+	return nil
+}
+
+func writeHostResources(
+	out io.Writer,
+	report *runner.HostResourceReport,
+	logger *slog.Logger,
+) error {
+	if _, err := fmt.Fprintf(
+		out,
+		"  host_resources: cpu=%.1f%% mem=%d/%d MiB\n",
+		report.CPUPercent,
+		report.MemUsedMiB,
+		report.MemTotalMiB,
+	); err != nil {
+		logger.Error("write host resources line failed", "err", err)
+
+		return fmt.Errorf("write host resources line: %w", err)
+	}
+
+	return nil
+}
+
+func writeCardResources(
+	out io.Writer,
+	report *runner.CardResourceReport,
+	logger *slog.Logger,
+) error {
+	temp := notMeasuredLabel
+	if report.TemperatureMeasured {
+		temp = fmt.Sprintf("%.1fC", report.TemperatureCelsius)
+	}
+
+	const format = "  card_resources: real_work_cpu=%.1f%% busy_loop_cpu=%.1f%% " +
+		"non_pmd_cpu=%.1f%% pmd_work=%.1f%% pmd_busy_loop=%.1f%% " +
+		"raw_cpu_avg=%.1f%% raw_cpu_max=%.1f%% ct_clean=%.1f%% mem=%d/%dMiB temp=%s\n"
+
+	if _, err := fmt.Fprintf(
+		out,
+		format,
+		report.RealWorkCPUPercent,
+		report.BusyLoopCPUPercent,
+		report.NonPMDCPUAveragePercent,
+		report.PMDProcessingPercent,
+		report.PMDBusyLoopPercent,
+		report.CPUAveragePercent,
+		report.CPUMaxCorePercent,
+		report.CTCleanCPUPercent,
+		report.MemUsedMiB,
+		report.MemTotalMiB,
+		temp,
+	); err != nil {
+		logger.Error("write card resources line failed", "err", err)
+
+		return fmt.Errorf("write card resources line: %w", err)
 	}
 
 	return nil

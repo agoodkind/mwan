@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"testing"
 
@@ -193,5 +194,122 @@ func TestParseCardMetricsResponseErrors(t *testing.T) {
 		logger,
 	); err == nil {
 		t.Fatal("invalid snapshot_json returned nil error, want decode error")
+	}
+}
+
+func TestParseCardMetricsResponseHostResources(t *testing.T) {
+	t.Parallel()
+
+	resp := &mwanv1.GetCardMetricsResponse{
+		Configured:     true,
+		Available:      true,
+		SampleSequence: 55,
+		SnapshotJson: `{
+			"sample_sequence": 55,
+			"summary": {
+				"chip_share_percent": {"status": "measured", "value": 99},
+				"software_fallback_percent": {"status": "measured", "value": 1}
+			},
+			"ovs": {
+				"datapath": {
+					"offloaded_packets": 9500,
+					"software_packets": 500
+				},
+				"pmd_threads": [
+					{
+						"numa_id": 0,
+						"core_id": 1,
+						"packets_received": 500,
+						"processing_percent": 10.0,
+						"idle_poll_percent": 90.0
+					}
+				]
+			},
+			"host": {
+				"cpu_cores": [
+					{"core": "cpu0", "busy_percent": 20.0},
+					{"core": "cpu1", "busy_percent": 100.0}
+				],
+				"temperature_millicelsius": 54500,
+				"memory_total_bytes": 17179869184,
+				"memory_used_bytes": 4294967296,
+				"hugepages_total": 2048,
+				"hugepages_free": 512,
+				"hugepage_size_kib": 2048,
+				"ovs_restarts": 1,
+				"ovs_uptime_seconds": 3600,
+				"ct_clean_cpu_percent": 12.5
+			}
+		}`,
+	}
+
+	got, err := parseCardMetricsResponse(resp, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("parseCardMetricsResponse: %v", err)
+	}
+
+	if got.OffloadedPackets != 9500 || got.SoftwarePackets != 500 ||
+		!got.SoftwareFallbackMeasured || got.SoftwareFallbackPercent != 1 {
+		t.Fatalf(
+			"packet counters = (offload=%d sw=%d fallback=%d measured=%t), want (9500, 500, 1, true)",
+			got.OffloadedPackets,
+			got.SoftwarePackets,
+			got.SoftwareFallbackPercent,
+			got.SoftwareFallbackMeasured,
+		)
+	}
+
+	if got.CardResources == nil {
+		t.Fatal("CardResources is nil, want populated report")
+	}
+
+	cr := got.CardResources
+	if math.Abs(cr.CPUAveragePercent-60.0) > 0.01 || math.Abs(cr.CPUMaxCorePercent-100.0) > 0.01 {
+		t.Fatalf(
+			"CPU avg/max = (%.2f, %.2f), want (60.0, 100.0)",
+			cr.CPUAveragePercent,
+			cr.CPUMaxCorePercent,
+		)
+	}
+
+	// cpu0 is non-PMD (20%), cpu1 is PMD (10% work, 90% busy-loop):
+	// real_work = (20 + 10) / 2 = 15%, busy_loop = 90 / 2 = 45%, non_pmd = 20%.
+	if math.Abs(cr.RealWorkCPUPercent-15.0) > 0.01 ||
+		math.Abs(cr.BusyLoopCPUPercent-45.0) > 0.01 ||
+		math.Abs(cr.NonPMDCPUAveragePercent-20.0) > 0.01 ||
+		math.Abs(cr.PMDProcessingPercent-10.0) > 0.01 ||
+		math.Abs(cr.PMDBusyLoopPercent-90.0) > 0.01 ||
+		cr.PMDCoreCount != 1 || len(cr.PMDThreads) != 1 {
+		t.Fatalf("unexpected PMD/real CPU breakdown: %+v", cr)
+	}
+
+	if len(cr.CPUCores) != 2 || cr.CPUCores[0].Core != "cpu0" || cr.CPUCores[1].Core != "cpu1" {
+		t.Fatalf("CPUCores = %+v, want cpu0 and cpu1", cr.CPUCores)
+	}
+
+	if !cr.TemperatureMeasured || math.Abs(cr.TemperatureCelsius-54.5) > 0.01 {
+		t.Fatalf(
+			"Temperature = (%.2f, %t), want (54.5, true)",
+			cr.TemperatureCelsius,
+			cr.TemperatureMeasured,
+		)
+	}
+
+	if cr.MemUsedMiB != 4096 || cr.MemTotalMiB != 16384 {
+		t.Fatalf("Mem = (%d/%d MiB), want (4096/16384)", cr.MemUsedMiB, cr.MemTotalMiB)
+	}
+
+	if cr.HugePagesUsed != 1536 || cr.HugePagesTotal != 2048 || cr.HugePageSizeKiB != 2048 {
+		t.Fatalf(
+			"HugePages = (%d/%d @ %d KiB), want (1536/2048 @ 2048 KiB)",
+			cr.HugePagesUsed,
+			cr.HugePagesTotal,
+			cr.HugePageSizeKiB,
+		)
+	}
+
+	if cr.OVSRestarts != 1 || cr.OVSUptimeSeconds != 3600 ||
+		math.Abs(cr.CTCleanCPUPercent-12.5) > 0.01 {
+		t.Fatalf("OVS/ct_clean = %+v", cr)
 	}
 }
