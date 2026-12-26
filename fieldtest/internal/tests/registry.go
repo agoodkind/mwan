@@ -80,6 +80,7 @@ func Find(id string) (runner.Test, bool) {
 		WatchedRoute:   netip.Prefix{},
 		MTUs:           nil,
 		Streams:        nil,
+		Offload:        nil,
 		Action:         nil,
 	}, false
 }

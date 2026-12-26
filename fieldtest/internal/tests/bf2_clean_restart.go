@@ -20,18 +20,19 @@ var bf2CleanRestartConfigTOML []byte
 var bf2CleanRestartBIRDConf []byte
 
 const (
-	bf2CleanRestartID = "bf2-clean-restart"
-	defaultRatePPS    = 1000
-	defaultSendTTL    = 64
-	routedExpectTTL   = 63
-	probeNamespace    = "probe"
-	ispNamespace      = "isp"
-	portProbeV4       = 41001
-	portISPV4         = 42001
-	portProbeV6       = 41002
-	portISPV6         = 42002
-	portProbeV6In     = 41003
-	portISPV6In       = 42003
+	bf2CleanRestartID          = "bf2-clean-restart"
+	defaultRatePPS             = 1000
+	defaultSendTTL             = 64
+	routedExpectTTL            = 63
+	defaultMinChipSharePercent = 90
+	probeNamespace             = "probe"
+	ispNamespace               = "isp"
+	portProbeV4                = 41001
+	portISPV4                  = 42001
+	portProbeV6                = 41002
+	portISPV6                  = 42002
+	portProbeV6In              = 41003
+	portISPV6In                = 42003
 )
 
 // BF2CleanRestart returns the bf2-clean-restart
@@ -75,7 +76,13 @@ func BF2CleanRestart() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      bf2CleanRestartStreams(),
-		Action:       restartDaemonAction,
+		Offload: &runner.OffloadCheck{
+			RequireOffloadedFlows: true,
+			MinChipSharePercent:   defaultMinChipSharePercent,
+			MaxStuckDropFlows:     0,
+			AllowAlerts:           nil,
+		},
+		Action: restartDaemonAction,
 	}
 }
 
