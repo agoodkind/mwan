@@ -1,5 +1,15 @@
-// Package wanroutes ports the MWAN update-routes policy-routing inventory into
-// a controller module.
+// Package wanroutes reconciles per-WAN Linux routing tables and IP policy
+// rules for the kernel dataplane.
+//
+// For each configured uplink, the module maintains a dedicated routing table,
+// firewall-mark lookup rules, source-address lookup rules, and catch-all rules
+// for traffic arriving on internal interfaces.
+//
+// Example:
+//
+//	For uplink isp1 with table 101 and firewall mark 0x101, wanroutes installs
+//	a policy rule routing marked packets to table 101 and updates table 101's
+//	default route to the live gateway on isp1.
 package wanroutes
 
 import (

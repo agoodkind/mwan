@@ -59,30 +59,6 @@ func New(cfg Config) (*slog.Logger, io.Closer) {
 // maxRotatedLogFiles limits retention to 20 rotated files.
 const maxRotatedLogFiles = 20
 
-// StdoutJSON builds a debug-level JSON handler writing to stdout for
-// daemon startup defaults.
-//
-// It delegates to StdoutJSONLevel at [slog.LevelDebug] and performs no file
-// I/O or rotation setup.
-//
-// Example:
-//
-//	Input:  daemon startup initializing stdout fallback logging
-//	Output: debug-level JSON handler writing structured lines to stdout.
-func StdoutJSON() slog.Handler { return StdoutJSONLevel(slog.LevelDebug) }
-
-// StdoutJSONLevel builds a JSON handler writing to stdout at level for
-// daemons whose stdout rsyslog copies into syslog.
-//
-// Setting level above [slog.LevelDebug] suppresses verbose debug records in
-// syslog without changing the JSON format.
-//
-// Example:
-//
-//	Input:  minimum level INFO for systemd service stdout forwarded to rsyslog
-//	Output: JSON handler omitting DEBUG records while keeping INFO and above.
-func StdoutJSONLevel(level slog.Level) slog.Handler { return gklog.StdoutJSON(level) }
-
 // FileText builds a rotating text-format [slog.Handler] writing to path
 // during daemon logging initialization.
 //

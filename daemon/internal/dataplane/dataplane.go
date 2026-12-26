@@ -1,5 +1,15 @@
-// Package dataplane defines the pluggable forwarding backend boundary shared
-// between the controller loop, daemon startup, and the gRPC API server.
+// Package dataplane defines the forwarding backend interface shared by the
+// controller loop, daemon startup, and the gRPC API server.
+//
+// Daemon startup builds either the kernel backend or the OVS backend from the
+// network configuration and passes that backend to the controller and API
+// server.
+//
+// Example:
+//
+//	With dataplane set to "ovs" in network.json, startup creates the OVS
+//	backend, which builds the OVS module list for the controller and exposes
+//	live OpenFlow rule counters through RuleInspector.
 package dataplane
 
 import (

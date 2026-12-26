@@ -23,8 +23,8 @@ import (
 	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
-// fakeSource is an injected pd.Source: it returns a canned prefix/ok/err per
-// iface so the module runs without touching systemd-networkd or netlink.
+// fakeSource is an injected pd.Source that returns a canned prefix, availability
+// flag, and error per interface for unit tests without querying live netlink state.
 type fakeSource struct {
 	prefixes map[string]netip.Prefix
 	ok       map[string]bool
