@@ -532,6 +532,13 @@ func (m *module) recordAppliedTunnelStateLocked(req reconcileRequest, outcome ap
 	if outcome.neighborRefreshSeq > m.lastNeighborRefreshSeq {
 		m.lastNeighborRefreshSeq = outcome.neighborRefreshSeq
 	}
+
+	if outcome.refreshTable0 {
+		m.table0RefreshCount.Add(1)
+		if m.Env != nil && m.Env.LiveState != nil {
+			m.Env.LiveState.RecordTable0Refresh()
+		}
+	}
 }
 
 func workerRetryBounds(settings ovsconfig.Config) (time.Duration, time.Duration) {

@@ -58,8 +58,12 @@ type ovsDocument struct {
 		Dataplane string `json:"goodkind-mwan-steering:dataplane"`
 		OVS       struct {
 			Port []struct {
-				Name string `json:"name"`
-				Type string `json:"type"`
+				Name    string `json:"name"`
+				Type    string `json:"type"`
+				Options []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				} `json:"options"`
 			} `json:"port"`
 			PacketTrap *struct {
 				RateLimitPPS uint32 `json:"rate-limit-pps"`
@@ -90,6 +94,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"tcp-both-ways",
 		"icmpv6-error-offload",
 		"ip-fragmentation",
+		"table0-refresh-vlan",
+		"table0-refresh-tunnel",
 	}
 
 	all := tests.All()
@@ -640,5 +646,89 @@ func TestIPFragmentationRegistersActionAndDualStackStreams(t *testing.T) {
 
 	if len(tc.Streams) != 4 {
 		t.Fatalf("ip-fragmentation streams = %d, want 4", len(tc.Streams))
+	}
+}
+
+func TestTable0RefreshVLANRequiresZeroRefreshes(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("table0-refresh-vlan")
+	if !ok {
+		t.Fatal("table0-refresh-vlan not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("table0-refresh-vlan missing Action")
+	}
+
+	if tc.Offload == nil || tc.Offload.MaxTable0RefreshDelta == nil ||
+		*tc.Offload.MaxTable0RefreshDelta != 0 {
+		t.Fatalf("table0-refresh-vlan Offload = %+v, want MaxTable0RefreshDelta == 0", tc.Offload)
+	}
+
+	for _, port := range tc.Ports {
+		if port.Tunnel != nil {
+			t.Fatalf("table0-refresh-vlan must not configure tunnel port %q", port.Link)
+		}
+	}
+}
+
+func TestTable0RefreshTunnelConfiguresVXLANAndMinRefresh(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("table0-refresh-tunnel")
+	if !ok {
+		t.Fatal("table0-refresh-tunnel not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("table0-refresh-tunnel missing Action")
+	}
+
+	if tc.Offload == nil || tc.Offload.MinTable0RefreshDelta < 1 {
+		t.Fatalf("table0-refresh-tunnel Offload = %+v, want MinTable0RefreshDelta >= 1", tc.Offload)
+	}
+
+	hasHostVXLAN := false
+
+	for _, port := range tc.Ports {
+		if port.Tunnel != nil && port.Tunnel.Type == "vxlan" && port.Namespace == "isp" {
+			hasHostVXLAN = true
+		}
+	}
+
+	if !hasHostVXLAN {
+		t.Fatal("table0-refresh-tunnel missing VXLAN HostPort in isp namespace")
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal table0-refresh-tunnel NetworkJSON: %v", err)
+	}
+
+	var vxlanOptions map[string]string
+
+	for _, port := range doc.Interfaces.OVS.Port {
+		if port.Name == "vxlan0" && port.Type == "vxlan" {
+			vxlanOptions = make(map[string]string, len(port.Options))
+			for _, opt := range port.Options {
+				vxlanOptions[opt.Name] = opt.Value
+			}
+		}
+	}
+
+	if vxlanOptions == nil {
+		t.Fatal("table0-refresh-tunnel NetworkJSON missing vxlan0 port with type vxlan")
+	}
+
+	for key, want := range map[string]string{
+		"local_ip":  "203.0.113.10",
+		"remote_ip": "203.0.113.1",
+		"key":       "100",
+		"dst_port":  "4789",
+	} {
+		if got := vxlanOptions[key]; got != want {
+			t.Fatalf("vxlan0 option %q = %q, want %q", key, got, want)
+		}
 	}
 }

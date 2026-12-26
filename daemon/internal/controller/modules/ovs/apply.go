@@ -131,6 +131,7 @@ type module struct {
 	neighborTracker         neighborTracker
 	neighborRefreshSeq      uint64
 	lastNeighborRefreshSeq  uint64
+	table0RefreshCount      atomic.Uint64
 	neighborCancel          context.CancelFunc
 	neighborStop            chan struct{}
 	neighborDone            chan struct{}
@@ -297,6 +298,17 @@ func actionsUseLeases(actions []ovsconfig.Action) bool {
 	)
 
 	return found
+}
+
+// Table0RefreshCount returns the monotonic count of completed OpenFlow
+// table-0 tunnel neighbor refreshes applied by this module.
+//
+// Example:
+//
+//	Input:  one completed apply with refreshTable0=true
+//	Output: returns 1
+func (m *module) Table0RefreshCount() uint64 {
+	return m.table0RefreshCount.Load()
 }
 
 func (m *module) recordSlowWait(ctx context.Context, bridge string, timeout time.Duration) {
@@ -507,6 +519,7 @@ type applyOutcome struct {
 	slowFired          bool
 	deferred           bool
 	deferUntil         time.Time
+	refreshTable0      bool
 	neighborRefreshSeq uint64
 	hasTunnelMACs      bool
 	tunnelMACs         map[netip.Addr]string
@@ -519,6 +532,7 @@ func (p refreshPlan) outcome(err error, slowFired bool, omitted []OmittedRule) a
 		slowFired:          slowFired,
 		deferred:           false,
 		deferUntil:         time.Time{},
+		refreshTable0:      p.refreshTable0,
 		neighborRefreshSeq: p.neighborRefreshSeq,
 		hasTunnelMACs:      p.hasTunnelMACs,
 		tunnelMACs:         p.tunnelMACs,
@@ -599,6 +613,7 @@ func failedApplyOutcome(err error, slowFired bool) applyOutcome {
 		slowFired:          slowFired,
 		deferred:           false,
 		deferUntil:         time.Time{},
+		refreshTable0:      false,
 		neighborRefreshSeq: 0,
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,
@@ -612,6 +627,7 @@ func deferredApplyOutcome(until time.Time) applyOutcome {
 		slowFired:          false,
 		deferred:           true,
 		deferUntil:         until,
+		refreshTable0:      false,
 		neighborRefreshSeq: 0,
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,

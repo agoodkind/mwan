@@ -252,6 +252,99 @@ func TestValidateHostPort(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "valid VXLAN tunnel port",
+			port: runner.HostPort{
+				Namespace:  "isp",
+				Link:       "vxlan0",
+				ParentLink: "nic1",
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   4789,
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "tunnel and VLAN conflict",
+			port: runner.HostPort{
+				Namespace:  "isp",
+				Link:       "vxlan0",
+				ParentLink: "nic1",
+				VLANID:     101,
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   4789,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "tunnel with unsupported type",
+			port: runner.HostPort{
+				Namespace: "isp",
+				Link:      "gre0",
+				Tunnel: &runner.HostTunnel{
+					Type:   "gre",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   4789,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "tunnel with zero VNI",
+			port: runner.HostPort{
+				Namespace: "isp",
+				Link:      "vxlan0",
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    0,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   4789,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "tunnel with invalid remote IP",
+			port: runner.HostPort{
+				Namespace: "isp",
+				Link:      "vxlan0",
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.Addr{},
+					Port:   4789,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "tunnel with invalid port",
+			port: runner.HostPort{
+				Namespace: "isp",
+				Link:      "vxlan0",
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   0,
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -376,6 +469,12 @@ func (h *actionTestHost) WaitRoute(context.Context, string, netip.Prefix) error 
 func (h *actionTestHost) LinkSpeedMbps(string, string) (uint32, error) { return 25000, nil }
 
 func (h *actionTestHost) SetMTU(string, string, int) (int, error) { return 1500, nil }
+
+func (h *actionTestHost) SetLinkMAC(context.Context, string, string, string) error { return nil }
+
+func (h *actionTestHost) SetLoopbackAddr(context.Context, string, netip.Prefix, bool) error {
+	return nil
+}
 
 func (h *actionTestHost) LinkCounters(string, string) (runner.LinkStats, error) {
 	return runner.LinkStats{}, nil

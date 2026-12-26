@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -280,5 +281,46 @@ func TestCardMetricsRunnerSkipsOTLPWhenEndpointEmpty(t *testing.T) {
 
 	if runner.exporter != nil {
 		t.Fatal("exporter != nil with empty OTLP endpoint, want nil")
+	}
+}
+
+func TestReadRuntimeCardMetricsReportsTable0RefreshCount(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	if got := readRuntimeCardMetrics(nil, store).Table0RefreshCount; got != 0 {
+		t.Fatalf("initial Table0RefreshCount = %d, want 0", got)
+	}
+
+	store.RecordTable0Refresh()
+	store.RecordTable0Refresh()
+
+	runtimeMetrics := readRuntimeCardMetrics(nil, store)
+	if runtimeMetrics.Table0RefreshCount != 2 {
+		t.Fatalf("Table0RefreshCount = %d, want 2", runtimeMetrics.Table0RefreshCount)
+	}
+
+	var snap cardmetrics.Snapshot
+	snap.Runtime = runtimeMetrics
+
+	encoded, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("json.Marshal(Snapshot) failed: %v", err)
+	}
+
+	var decoded struct {
+		Runtime struct {
+			Table0RefreshCount uint64 `json:"table0_refresh_count"`
+		} `json:"runtime"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal(Snapshot) failed: %v", err)
+	}
+
+	if decoded.Runtime.Table0RefreshCount != 2 {
+		t.Fatalf(
+			"snapshot_json runtime.table0_refresh_count = %d, want 2",
+			decoded.Runtime.Table0RefreshCount,
+		)
 	}
 }

@@ -23,14 +23,23 @@ const (
 	maxDSCP       = 63
 	dscpShiftBits = 2
 	maxVLANID     = 4094
+	maxVXLANVNI   = 0x00ffffff
+	maxUDPPort    = 65535
 	percentScale  = 100
 	bytesPerMiB   = 1024 * 1024
 )
 
 var (
-	errDSCPOutOfRange     = errors.New("DSCP value exceeds 6-bit maximum (63)")
-	errVLANParentMissing  = errors.New("VLAN port requires ParentLink")
-	errVLANIDInvalid      = errors.New("VLAN port requires VLANID in range 1..4094")
+	errDSCPOutOfRange        = errors.New("DSCP value exceeds 6-bit maximum (63)")
+	errVLANParentMissing     = errors.New("VLAN port requires ParentLink")
+	errVLANIDInvalid         = errors.New("VLAN port requires VLANID in range 1..4094")
+	errVLANAndTunnelConflict = errors.New("port cannot configure both VLANID and Tunnel")
+	errTunnelTypeUnsupported = errors.New("tunnel port requires supported Type (vxlan)")
+	errTunnelVNIInvalid      = errors.New("tunnel port requires VNI in range 1..16777215")
+	errTunnelAddrInvalid     = errors.New(
+		"tunnel port requires valid Local and Remote IP addresses",
+	)
+	errTunnelPortInvalid  = errors.New("tunnel port requires Port in range 1..65535")
 	errNeighborIPInvalid  = errors.New("neighbor entry requires valid IP address")
 	errNeighborMACInvalid = errors.New("neighbor entry requires valid MAC address")
 )
@@ -348,6 +357,8 @@ type OffloadCheck struct {
 	MaxStuckDropFlows     uint32
 	AllowAlerts           []string
 	RequireAlerts         []string
+	MinTable0RefreshDelta uint64
+	MaxTable0RefreshDelta *uint64
 }
 
 // CardMetricsReport pairs pre-traffic and
@@ -417,18 +428,32 @@ type HostNeighbor struct {
 	MAC string
 }
 
+// HostTunnel declares one virtual tunnel
+// interface (such as VXLAN) created inside a
+// HostPort namespace on the load host.
+type HostTunnel struct {
+	Type   string
+	VNI    uint32
+	Local  netip.Addr
+	Remote netip.Addr
+	Port   int
+}
+
 // HostPort declares one test port on the load
 // host. For physical ports, SetupNetwork creates
 // Namespace and moves Link into it. When VLANID
 // and ParentLink are set, SetupNetwork creates an
 // 802.1Q VLAN subinterface named Link on
-// ParentLink inside Namespace. An empty MAC keeps
-// the existing hardware address.
+// ParentLink inside Namespace. When Tunnel is
+// set, SetupNetwork creates the tunnel interface
+// inside Namespace. An empty MAC keeps the
+// existing hardware address.
 type HostPort struct {
 	Namespace     string
 	Link          string
 	ParentLink    string
 	VLANID        uint16
+	Tunnel        *HostTunnel
 	MAC           string
 	Addrs         []netip.Prefix
 	LoopbackAddrs []netip.Prefix
@@ -437,7 +462,8 @@ type HostPort struct {
 }
 
 // ValidateHostPort checks that physical, VLAN,
-// and neighbor HostPort fields are consistent.
+// tunnel, and neighbor HostPort fields are
+// consistent.
 //
 // Callstack: cli > runner > host > [types]
 //
@@ -446,11 +472,14 @@ type HostPort struct {
 //	SetupNetwork (internal/host/setup_linux.go)
 //
 // What it does:
-//  1. Accepts physical ports with both ParentLink
-//     and VLANID unset.
+//  1. Accepts physical ports with ParentLink,
+//     VLANID, and Tunnel unset.
 //  2. Requires both ParentLink and a 1..4094
-//     VLANID when either VLAN field is set.
-//  3. Requires a valid IP address and MAC address
+//     VLANID when either VLAN field is set
+//     without Tunnel.
+//  3. Rejects ports that set both VLANID and
+//     Tunnel, and validates VXLAN tunnel fields.
+//  4. Requires a valid IP address and MAC address
 //     for every configured static neighbor entry.
 //
 // Example:
@@ -458,7 +487,23 @@ type HostPort struct {
 //	HostPort{Link: "nic0.100", ParentLink: "nic0",
 //	VLANID: 100} passes validation.
 func ValidateHostPort(port HostPort) error {
-	if port.VLANID != 0 || port.ParentLink != "" {
+	if port.VLANID != 0 && port.Tunnel != nil {
+		slog.Error(
+			"port configures both VLANID and Tunnel",
+			"link",
+			port.Link,
+			"err",
+			errVLANAndTunnelConflict,
+		)
+
+		return fmt.Errorf("%w on %s", errVLANAndTunnelConflict, port.Link)
+	}
+
+	if port.Tunnel != nil {
+		if err := validateHostTunnel(port.Link, port.Tunnel); err != nil {
+			return err
+		}
+	} else if port.VLANID != 0 || port.ParentLink != "" {
 		if port.ParentLink == "" {
 			slog.Error(
 				"VLAN port missing parent link",
@@ -513,6 +558,68 @@ func ValidateHostPort(port HostPort) error {
 	return nil
 }
 
+func validateHostTunnel(link string, tunnel *HostTunnel) error {
+	if tunnel.Type != "vxlan" {
+		slog.Error(
+			"tunnel port has unsupported type",
+			"link",
+			link,
+			"type",
+			tunnel.Type,
+			"err",
+			errTunnelTypeUnsupported,
+		)
+
+		return fmt.Errorf("%w on %s: %q", errTunnelTypeUnsupported, link, tunnel.Type)
+	}
+
+	if tunnel.VNI == 0 || tunnel.VNI > maxVXLANVNI {
+		slog.Error(
+			"tunnel port has invalid VNI",
+			"link",
+			link,
+			"vni",
+			tunnel.VNI,
+			"err",
+			errTunnelVNIInvalid,
+		)
+
+		return fmt.Errorf("%w on %s: %d", errTunnelVNIInvalid, link, tunnel.VNI)
+	}
+
+	if !tunnel.Local.IsValid() || !tunnel.Remote.IsValid() {
+		slog.Error(
+			"tunnel port has invalid endpoint IP",
+			"link",
+			link,
+			"local",
+			tunnel.Local,
+			"remote",
+			tunnel.Remote,
+			"err",
+			errTunnelAddrInvalid,
+		)
+
+		return fmt.Errorf("%w on %s", errTunnelAddrInvalid, link)
+	}
+
+	if tunnel.Port <= 0 || tunnel.Port > maxUDPPort {
+		slog.Error(
+			"tunnel port has invalid UDP port",
+			"link",
+			link,
+			"port",
+			tunnel.Port,
+			"err",
+			errTunnelPortInvalid,
+		)
+
+		return fmt.Errorf("%w on %s: %d", errTunnelPortInvalid, link, tunnel.Port)
+	}
+
+	return nil
+}
+
 // GatewayConfig stores the network.json and
 // config.toml bytes that a test installs on the
 // gateway.
@@ -542,6 +649,8 @@ type HostNetwork interface {
 	WaitRoute(ctx context.Context, nsName string, prefix netip.Prefix) error
 	LinkSpeedMbps(nsName string, linkName string) (uint32, error)
 	SetMTU(nsName string, linkName string, mtu int) (int, error)
+	SetLinkMAC(ctx context.Context, nsName string, linkName string, mac string) error
+	SetLoopbackAddr(ctx context.Context, nsName string, addr netip.Prefix, present bool) error
 	LinkCounters(nsName string, linkName string) (LinkStats, error)
 	WatchRoute(
 		ctx context.Context,

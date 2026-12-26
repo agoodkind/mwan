@@ -366,6 +366,8 @@ func readRuntimeCardMetrics(
 		return &out
 	}
 
+	out.Table0RefreshCount = liveState.Table0RefreshCount()
+
 	snap := liveState.Snapshot()
 	if snap.CardMetrics != nil && snap.CardMetrics.OVS != nil {
 		for _, table := range snap.CardMetrics.OVS.Tables {

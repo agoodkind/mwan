@@ -42,6 +42,14 @@ func (s *stubSpeedHost) SetMTU(_ string, _ string, mtu int) (int, error) {
 	return 1500, nil
 }
 
+func (s *stubSpeedHost) SetLinkMAC(context.Context, string, string, string) error {
+	return errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) SetLoopbackAddr(context.Context, string, netip.Prefix, bool) error {
+	return errUnexpectedGatewayCall
+}
+
 func (s *stubSpeedHost) LinkCounters(string, string) (runner.LinkStats, error) {
 	s.counterCalls++
 	base := uint64(s.counterCalls) * 1000

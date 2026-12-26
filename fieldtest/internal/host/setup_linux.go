@@ -95,6 +95,14 @@ func (h *LinuxHost) SetupNetwork(
 			return undo, fmt.Errorf("validate host port %s: %w", port.Link, err)
 		}
 
+		if port.Tunnel != nil {
+			if err := h.createTunnelPort(port, createdNS, &steps); err != nil {
+				return undo, err
+			}
+
+			continue
+		}
+
 		if port.VLANID > 0 {
 			if err := h.createVLANPort(port, createdNS, linkNS, &steps); err != nil {
 				return undo, err
@@ -259,6 +267,72 @@ func (h *LinuxHost) createVLANPort(
 				)
 
 				return fmt.Errorf("move VLAN %s to %s: %w", port.Link, port.Namespace, err)
+			}
+
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+
+	*steps = append(*steps, func() error { return h.deleteVLANLink(port.Namespace, port.Link) })
+
+	return h.inNS(port.Namespace, func() error { return h.configurePort(port) })
+}
+
+func (h *LinuxHost) createTunnelPort(
+	port runner.HostPort,
+	createdNS map[string]bool,
+	steps *[]func() error,
+) error {
+	if err := h.ensureNamespace(port.Namespace, createdNS, steps); err != nil {
+		return err
+	}
+
+	if err := h.inNS(
+		port.Namespace,
+		func() error {
+			attrs := netlink.NewLinkAttrs()
+			attrs.Name = port.Link
+
+			vtepIndex := 0
+			if port.ParentLink != "" {
+				parent, err := netlink.LinkByName(port.ParentLink)
+				if err != nil {
+					h.logger.Error(
+						"find tunnel parent link failed",
+						"parent",
+						port.ParentLink,
+						"err",
+						err,
+					)
+
+					return fmt.Errorf("find tunnel parent %s: %w", port.ParentLink, err)
+				}
+
+				vtepIndex = parent.Attrs().Index
+			}
+
+			vxlan := &netlink.Vxlan{
+				LinkAttrs:    attrs,
+				VxlanId:      int(port.Tunnel.VNI),
+				VtepDevIndex: vtepIndex,
+				SrcAddr:      port.Tunnel.Local.AsSlice(),
+				Group:        port.Tunnel.Remote.AsSlice(),
+				Port:         port.Tunnel.Port,
+			}
+			if err := netlink.LinkAdd(vxlan); err != nil {
+				h.logger.Error(
+					"create VXLAN link failed",
+					"link",
+					port.Link,
+					"vni",
+					port.Tunnel.VNI,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("create VXLAN %s: %w", port.Link, err)
 			}
 
 			return nil
@@ -438,6 +512,12 @@ func (h *LinuxHost) waitLinkUp(ctx context.Context, port runner.HostPort) error 
 				h.logger.Error("read link state failed", "link", port.Link, "err", err)
 
 				return false, fmt.Errorf("read link %s: %w", port.Link, err)
+			}
+
+			if port.Tunnel != nil {
+				return link.Attrs().OperState == netlink.OperUp ||
+					(link.Attrs().OperState == netlink.OperUnknown &&
+						link.Attrs().Flags&net.FlagUp != 0), nil
 			}
 
 			return link.Attrs().OperState == netlink.OperUp, nil
@@ -766,6 +846,199 @@ func (h *LinuxHost) pollInNS(
 		case <-ticker.C:
 		}
 	}
+}
+
+// SetLinkMAC changes the hardware MAC address of
+// linkName inside nsName, cycling the link down
+// and back up if it was administratively up.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	table0RefreshTunnelAction (internal/tests/ovs/table0_refresh.go)
+//
+// What it does:
+//  1. Parses mac with [net.ParseMAC].
+//  2. Switches into nsName, brings linkName down
+//     if up, applies the new MAC, and brings it
+//     back up.
+//  3. Waits for linkName to report carrier up.
+//
+// Example:
+//
+//	SetLinkMAC(ctx, "isp", "nic1",
+//	"00:00:5e:00:53:22") rewrites nic1's MAC so
+//	OVS relearns the tunnel peer hardware address.
+func (h *LinuxHost) SetLinkMAC(
+	ctx context.Context,
+	nsName string,
+	linkName string,
+	mac string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("set link MAC canceled: %w", err)
+	}
+
+	parsedMAC, err := net.ParseMAC(mac)
+	if err != nil {
+		h.logger.Error("parse MAC failed", "mac", mac, "err", err)
+
+		return fmt.Errorf("parse MAC %s: %w", mac, err)
+	}
+
+	wasUp := false
+	if err := h.inNS(
+		nsName,
+		func() error {
+			link, err := netlink.LinkByName(linkName)
+			if err != nil {
+				h.logger.Error("find link for MAC update failed", "link", linkName, "err", err)
+
+				return fmt.Errorf("find link %s: %w", linkName, err)
+			}
+
+			wasUp = link.Attrs().Flags&net.FlagUp != 0
+			if wasUp {
+				if err := netlink.LinkSetDown(link); err != nil {
+					h.logger.Error(
+						"bring link down for MAC update failed",
+						"link",
+						linkName,
+						"err",
+						err,
+					)
+
+					return fmt.Errorf("bring down %s: %w", linkName, err)
+				}
+			}
+
+			if err := netlink.LinkSetHardwareAddr(link, parsedMAC); err != nil {
+				h.logger.Error("set link MAC failed", "link", linkName, "mac", mac, "err", err)
+
+				return fmt.Errorf("set MAC on %s: %w", linkName, err)
+			}
+
+			if wasUp {
+				if err := netlink.LinkSetUp(link); err != nil {
+					h.logger.Error(
+						"bring link up after MAC update failed",
+						"link",
+						linkName,
+						"err",
+						err,
+					)
+
+					return fmt.Errorf("bring up %s: %w", linkName, err)
+				}
+			}
+
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+
+	if !wasUp {
+		return nil
+	}
+
+	return h.waitLinkUp(
+		ctx,
+		runner.HostPort{
+			Namespace:     nsName,
+			Link:          linkName,
+			ParentLink:    "",
+			VLANID:        0,
+			Tunnel:        nil,
+			MAC:           "",
+			Addrs:         nil,
+			LoopbackAddrs: nil,
+			Routes:        nil,
+			Neighbors:     nil,
+		},
+	)
+}
+
+// SetLoopbackAddr adds or removes addr on the
+// loopback interface (lo) inside nsName.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	table0RefreshVLANAction (internal/tests/ovs/table0_refresh.go)
+//
+// What it does:
+//  1. Switches into nsName and locates lo.
+//  2. Calls AddrReplace when present is true, or
+//     AddrDel when present is false.
+//
+// Example:
+//
+//	SetLoopbackAddr(ctx, "isp-a",
+//	198.51.100.2/32, false) removes the ISP health
+//	probe target to trigger an ISP health flap.
+func (h *LinuxHost) SetLoopbackAddr(
+	ctx context.Context,
+	nsName string,
+	addr netip.Prefix,
+	present bool,
+) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("set loopback addr canceled: %w", err)
+	}
+
+	return h.inNS(
+		nsName,
+		func() error {
+			loopback, err := netlink.LinkByName(loopbackLink)
+			if err != nil {
+				h.logger.Error("find loopback failed", "ns", nsName, "err", err)
+
+				return fmt.Errorf("find loopback in %s: %w", nsName, err)
+			}
+
+			nlAddr := &netlink.Addr{IPNet: ipNet(addr)}
+			if addr.Addr().Is6() {
+				nlAddr.Flags = unix.IFA_F_NODAD
+			}
+
+			if present {
+				if err := netlink.AddrReplace(loopback, nlAddr); err != nil {
+					h.logger.Error(
+						"add loopback addr failed",
+						"ns",
+						nsName,
+						"addr",
+						addr,
+						"err",
+						err,
+					)
+
+					return fmt.Errorf("add loopback %s in %s: %w", addr, nsName, err)
+				}
+
+				return nil
+			}
+
+			if err := netlink.AddrDel(loopback, nlAddr); err != nil {
+				h.logger.Error(
+					"delete loopback addr failed",
+					"ns",
+					nsName,
+					"addr",
+					addr,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("delete loopback %s in %s: %w", addr, nsName, err)
+			}
+
+			return nil
+		},
+	)
 }
 
 func ipNet(prefix netip.Prefix) *net.IPNet {
