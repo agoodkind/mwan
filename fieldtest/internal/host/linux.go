@@ -353,6 +353,8 @@ func (h *LinuxHost) LinkCounters(
 			stats = runner.LinkStats{
 				TxPackets: raw.TxPackets,
 				RxPackets: raw.RxPackets,
+				TxBytes:   raw.TxBytes,
+				RxBytes:   raw.RxBytes,
 				TxDrops:   raw.TxDropped,
 				RxDrops:   raw.RxDropped,
 			}
@@ -361,7 +363,14 @@ func (h *LinuxHost) LinkCounters(
 		},
 	)
 	if err != nil {
-		return runner.LinkStats{TxPackets: 0, RxPackets: 0, TxDrops: 0, RxDrops: 0}, err
+		return runner.LinkStats{
+			TxPackets: 0,
+			RxPackets: 0,
+			TxBytes:   0,
+			RxBytes:   0,
+			TxDrops:   0,
+			RxDrops:   0,
+		}, err
 	}
 
 	return stats, nil
