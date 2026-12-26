@@ -4,6 +4,7 @@ import (
 	"net/netip"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
+	"goodkind.io/mwan/fieldtest/internal/tests/ovs"
 )
 
 // All returns the registered fieldtest scenarios
@@ -17,16 +18,26 @@ import (
 //
 // Calls:
 //   - BF2CleanRestart (bf2_clean_restart.go)
+//   - ovs.BGPReturnRouting (ovs/return_routing.go)
+//   - ovs.BGPCommunityPinning (ovs/community_pinning.go)
+//   - ovs.DSCPVLANSteering (ovs/dscp_vlan_steering.go)
+//   - ovs.IPv41to1DNAT (ovs/ipv4_1to1_dnat.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
 //
 // Example:
 //
-//	The returned slice contains bf2-clean-restart.
+//	The returned slice contains bf2-clean-restart,
+//	bgp-return-routing, bgp-community-pinning,
+//	dscp-vlan-steering, and ipv4-1to1-dnat.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
+		ovs.BGPReturnRouting(),
+		ovs.BGPCommunityPinning(),
+		ovs.DSCPVLANSteering(),
+		ovs.IPv41to1DNAT(),
 	}
 }
 
