@@ -1,0 +1,273 @@
+package ovs
+
+// DSCP and VLAN steering scenario (MWAN-738) verifies that DSCP 10 packets
+// steer out isp-a and VLAN 100 packets from a dedicated 802.1Q subinterface
+// steer out isp-b.
+//
+// Example:
+//
+//	Running dscp-vlan-steering sends AF11 (DSCP 10) UDP packets from probe to
+//	isp-a and VLAN 100 UDP packets from probe-vlan100 to isp-b.
+
+import (
+	_ "embed"
+	"net/netip"
+
+	"goodkind.io/mwan/fieldtest/internal/runner"
+)
+
+//go:embed configs/dscp_vlan_steering_network.json
+var dscpVLANSteeringNetworkJSON []byte
+
+//go:embed configs/dscp_vlan_steering_config.toml
+var dscpVLANSteeringConfigTOML []byte
+
+//go:embed configs/dscp_vlan_steering_bird.conf
+var dscpVLANSteeringBIRDConf []byte
+
+const (
+	dscpVLANSteeringID = "dscp-vlan-steering"
+	probeVLANNamespace = "probe-vlan100"
+	dscpAF11           = 10
+	vlanSteeringID     = 100
+	portDSCPProbeV4    = 41301
+	portDSCPISPAV4     = 42301
+	portDSCPProbeV6    = 41302
+	portDSCPISPAV6     = 42302
+	portVLANProbeV4    = 41303
+	portVLANISPBV4     = 42303
+	portVLANProbeV6    = 41304
+	portVLANISPBV6     = 42304
+)
+
+// DSCPVLANSteering returns the dscp-vlan-steering
+// scenario definition (MWAN-738).
+//
+// Callstack: cli > tests > [dscp-vlan-steering]
+//
+// Called by:
+//
+//	All (internal/tests/registry.go)
+//
+// Calls:
+//   - translateNPTv648 (streams.go)
+//
+// What it does:
+//  1. Sends IPv4 and IPv6 UDP streams marked
+//     with DSCP 10 from probe and verifies they
+//     exit isp-a.
+//  2. Sends IPv4 and IPv6 UDP streams over VLAN
+//     100 subinterface nic0.100 and verifies they
+//     exit isp-b.
+//
+// Example:
+//
+//	The returned Test has ID "dscp-vlan-steering"
+//	and verifies per-flow DSCP and VLAN steering.
+func DSCPVLANSteering() runner.Test {
+	return runner.Test{
+		ID:      dscpVLANSteeringID,
+		Summary: "Steer DSCP 10 streams to isp-a and VLAN 100 streams to isp-b",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: dscpVLANSteeringNetworkJSON,
+			ConfigTOML:  dscpVLANSteeringConfigTOML,
+		},
+		Ports:      dscpVLANSteeringPorts(),
+		BIRDConfig: dscpVLANSteeringBIRDConf,
+		RequiredRoutes: []netip.Prefix{
+			netip.MustParsePrefix("0.0.0.0/0"),
+			netip.MustParsePrefix("::/0"),
+		},
+		WatchNS:      probeNamespace,
+		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
+		MTUs:         []int{1500, 1600},
+		Streams:      dscpVLANSteeringStreams(),
+		Action:       nil,
+	}
+}
+
+func dscpVLANSteeringStreams() []runner.Stream {
+	dscpInnerV6 := netip.MustParseAddr("fd00:10::2")
+	dscpTranslatedV6 := translateNPTv648(
+		dscpInnerV6,
+		netip.MustParseAddr("fd00:10::"),
+		netip.MustParseAddr("2001:db8:10::"),
+	)
+	vlanInnerV6 := netip.MustParseAddr("fd00:100::2")
+	vlanTranslatedV6 := translateNPTv648(
+		vlanInnerV6,
+		netip.MustParseAddr("fd00:100::"),
+		netip.MustParseAddr("2001:db8:11::"),
+	)
+
+	return []runner.Stream{
+		{
+			Name:   "dscp10-ipv4-out",
+			SendNS: probeNamespace,
+			RecvNS: ispANamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), portDSCPProbeV4),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), portDSCPISPAV4),
+				TTL:  defaultSendTTL,
+				DSCP: dscpAF11,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(netip.MustParseAddr("203.0.113.10"), 0),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), portDSCPISPAV4),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
+		{
+			Name:   "dscp10-ipv6-out",
+			SendNS: probeNamespace,
+			RecvNS: ispANamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(dscpInnerV6, portDSCPProbeV6),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:20::2"), portDSCPISPAV6),
+				TTL:  defaultSendTTL,
+				DSCP: dscpAF11,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(dscpTranslatedV6, portDSCPProbeV6),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:20::2"), portDSCPISPAV6),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
+		{
+			Name:   "vlan100-ipv4-out",
+			SendNS: probeVLANNamespace,
+			RecvNS: ispBNamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(netip.MustParseAddr("10.100.0.2"), portVLANProbeV4),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(netip.MustParseAddr("198.51.101.10"), 0),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
+		{
+			Name:   "vlan100-ipv6-out",
+			SendNS: probeVLANNamespace,
+			RecvNS: ispBNamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(vlanInnerV6, portVLANProbeV6),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(vlanTranslatedV6, portVLANProbeV6),
+				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
+	}
+}
+
+func dscpVLANSteeringPorts() []runner.HostPort {
+	return []runner.HostPort{
+		{
+			Namespace:  probeNamespace,
+			Link:       linkProbeNIC,
+			ParentLink: "",
+			VLANID:     0,
+			MAC:        "00:00:5e:00:53:13",
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("10.0.0.2/24"),
+				netip.MustParsePrefix("fd00:10::2/64"),
+			},
+			LoopbackAddrs: nil,
+			Routes:        nil,
+		},
+		{
+			Namespace:  probeVLANNamespace,
+			Link:       "nic0.100",
+			ParentLink: linkProbeNIC,
+			VLANID:     vlanSteeringID,
+			MAC:        "",
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("10.100.0.2/24"),
+				netip.MustParsePrefix("fd00:100::2/64"),
+			},
+			LoopbackAddrs: nil,
+			Routes: []runner.HostRoute{
+				{
+					Dst: netip.MustParsePrefix("198.51.102.2/32"),
+					Via: netip.MustParseAddr("10.100.0.1"),
+				},
+				{
+					Dst: netip.MustParsePrefix("2001:db8:21::2/128"),
+					Via: netip.MustParseAddr("fd00:100::1"),
+				},
+			},
+		},
+		{
+			Namespace:     ispParentNamespace,
+			Link:          linkISPNIC,
+			ParentLink:    "",
+			VLANID:        0,
+			MAC:           "",
+			Addrs:         nil,
+			LoopbackAddrs: nil,
+			Routes:        nil,
+		},
+		{
+			Namespace:  ispANamespace,
+			Link:       "nic1.101",
+			ParentLink: linkISPNIC,
+			VLANID:     vlanISPA,
+			MAC:        "",
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("203.0.113.1/24"),
+				netip.MustParsePrefix("2001:db8:30::ffff/64"),
+			},
+			LoopbackAddrs: []netip.Prefix{
+				netip.MustParsePrefix("198.51.100.2/32"),
+				netip.MustParsePrefix("2001:db8:20::2/128"),
+			},
+			Routes: []runner.HostRoute{
+				{
+					Dst: netip.MustParsePrefix("2001:db8:10::/48"),
+					Via: netip.MustParseAddr("2001:db8:30::1"),
+				},
+			},
+		},
+		{
+			Namespace:  ispBNamespace,
+			Link:       "nic1.102",
+			ParentLink: linkISPNIC,
+			VLANID:     vlanISPB,
+			MAC:        "",
+			Addrs: []netip.Prefix{
+				netip.MustParsePrefix("198.51.101.1/24"),
+				netip.MustParsePrefix("2001:db8:31::ffff/64"),
+			},
+			LoopbackAddrs: []netip.Prefix{
+				netip.MustParsePrefix("198.51.102.2/32"),
+				netip.MustParsePrefix("2001:db8:21::2/128"),
+			},
+			Routes: []runner.HostRoute{
+				{
+					Dst: netip.MustParsePrefix("2001:db8:11::/48"),
+					Via: netip.MustParseAddr("2001:db8:31::1"),
+				},
+			},
+		},
+	}
+}
