@@ -451,12 +451,14 @@ func TestEvaluateExpectRouteRemovalWithin(t *testing.T) {
 }
 
 type actionTestHost struct {
-	routeEvents     chan runner.RouteEvent
-	dhcpStarted     atomic.Int32
-	dhcpStopped     atomic.Int32
-	dhcpLastDelay   atomic.Int64
-	orderLog        *[]string
-	dhcpServerSpecs []runner.DHCPv4ServerSpec
+	routeEvents      chan runner.RouteEvent
+	dhcpStarted      atomic.Int32
+	dhcpStopped      atomic.Int32
+	dhcpLastDelay    atomic.Int64
+	multiTupleCalls  atomic.Int32
+	runStreamsCalled atomic.Int32
+	orderLog         *[]string
+	dhcpServerSpecs  []runner.DHCPv4ServerSpec
 }
 
 func (h *actionTestHost) VerifyMgmtRoute(string, []string) error { return nil }
@@ -538,6 +540,7 @@ func (h *actionTestHost) RunStreams(
 	ready chan<- struct{},
 	stop <-chan struct{},
 ) ([]runner.StreamReport, error) {
+	h.runStreamsCalled.Add(1)
 	close(ready)
 	<-stop
 
@@ -587,6 +590,15 @@ func (h *actionTestHost) SendAndVerifyFragmentedUDP(
 	return nil
 }
 
+func (h *actionTestHost) SendMultiTupleUDP(
+	context.Context,
+	runner.MultiTupleUDPSpec,
+) error {
+	h.multiTupleCalls.Add(1)
+
+	return nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64
@@ -594,6 +606,7 @@ type actionTestGateway struct {
 	frozen       atomic.Int32
 	thawed       atomic.Int32
 	bgpStatusVal runner.BGPStatus
+	activeAlerts []string
 	orderLog     *[]string
 }
 
@@ -627,6 +640,7 @@ func (g *actionTestGateway) CardMetrics(context.Context) (runner.CardMetricsSamp
 		SampleSequence:        seq,
 		Table0RefreshCount:    seq * 2,
 		Table0RefreshMeasured: true,
+		ActiveAlerts:          g.activeAlerts,
 	}, nil
 }
 
@@ -834,5 +848,82 @@ func TestRunStartsAndUndoesDHCPv4ServerBeforeInstallConfig(t *testing.T) {
 	wantOrder := []string{"start-dhcpv4", "install-config", "undo-config", "stop-dhcpv4"}
 	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("lifecycle order = %v, want %v", order, wantOrder)
+	}
+}
+
+func TestRunActionOnlyExecutesWithoutStreams(t *testing.T) {
+	t.Parallel()
+
+	netJSON := []byte(`{"action-only":true}`)
+	sum := sha256.Sum256(netJSON)
+
+	mockHost := &actionTestHost{
+		routeEvents: make(chan runner.RouteEvent, 1),
+	}
+	mockGW := &actionTestGateway{
+		networkHash:  hex.EncodeToString(sum[:]),
+		activeAlerts: []string{"conntrack-utilization"},
+	}
+
+	testCase := runner.Test{
+		ID: "action-only-alerts",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: netJSON,
+		},
+		Ports:        []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+		WatchNS:      "probe",
+		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
+		MTUs:         []int{1500},
+		Streams:      nil,
+		Throughput:   nil,
+		Offload: &runner.OffloadCheck{
+			RequireOffloadedFlows: false,
+			MinChipSharePercent:   0,
+			RequireAlerts:         []string{"conntrack-utilization"},
+		},
+		Action: func(ctx context.Context, host runner.Host, _ runner.Gateway) error {
+			return host.SendMultiTupleUDP(
+				ctx,
+				runner.MultiTupleUDPSpec{
+					SendNS:      "probe",
+					SrcIP:       netip.MustParseAddr("10.0.0.2"),
+					Dst:         netip.MustParseAddrPort("198.51.100.2:42500"),
+					BaseSrcPort: 43000,
+					FlowCount:   20,
+					Repeat:      1,
+					Interval:    0,
+				},
+			)
+		},
+	}
+
+	results := runner.Run(
+		t.Context(),
+		testCase,
+		runner.RunOptions{Settle: time.Millisecond},
+		mockHost,
+		mockGW,
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 1 {
+		t.Fatalf("len(results) = %d, want 1", len(results))
+	}
+
+	res := results[0]
+	if res.Status != runner.StatusPass {
+		t.Fatalf("status = %q (%s), want pass", res.Status, res.Reason)
+	}
+
+	if mockHost.runStreamsCalled.Load() != 0 {
+		t.Fatalf("RunStreams called %d times, want 0", mockHost.runStreamsCalled.Load())
+	}
+
+	if mockHost.multiTupleCalls.Load() != 1 {
+		t.Fatalf("SendMultiTupleUDP called %d times, want 1", mockHost.multiTupleCalls.Load())
+	}
+
+	if res.CardMetrics == nil || !res.CardMetrics.OffloadVerified {
+		t.Fatalf("CardMetrics = %+v, want OffloadVerified=true", res.CardMetrics)
 	}
 }

@@ -64,7 +64,14 @@ type ovsDocument struct {
 		Dataplane string `json:"goodkind-mwan-steering:dataplane"`
 		OVS       struct {
 			StartupTimeoutMillis uint32 `json:"startup-timeout-millis"`
-			Port                 []struct {
+			Metrics              *struct {
+				IntervalMillis uint32 `json:"interval-millis"`
+				ConntrackLimit uint32 `json:"conntrack-limit"`
+				Alerts         *struct {
+					ConntrackUtilizationPercent uint8 `json:"conntrack-utilization-percent"`
+				} `json:"alerts"`
+			} `json:"metrics"`
+			Port []struct {
 				Name    string `json:"name"`
 				Type    string `json:"type"`
 				Options []struct {
@@ -111,6 +118,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"table0-refresh-vlan",
 		"table0-refresh-tunnel",
 		"slow-dhcp-restart",
+		"bfd-frozen-card",
+		"card-alerts",
 	}
 
 	all := tests.All()
@@ -202,6 +211,23 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 							flow.Name,
 						)
 					}
+				}
+
+				if tc.ID == "bfd-frozen-card" {
+					if tc.Offload != nil {
+						t.Fatalf("%s must leave Offload nil", tc.ID)
+					}
+
+					return
+				}
+
+				if tc.ID == "card-alerts" {
+					if tc.Offload == nil ||
+						!slices.Contains(tc.Offload.RequireAlerts, "conntrack-utilization") {
+						t.Fatalf("%s must require conntrack-utilization alert", tc.ID)
+					}
+
+					return
 				}
 
 				if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows {
@@ -832,5 +858,102 @@ func TestSlowDHCPRestartConfiguresDHCPAndStartupTimeout(t *testing.T) {
 
 	if !foundISP {
 		t.Fatal("slow-dhcp-restart NetworkJSON missing interface enp3s0f0s12")
+	}
+}
+
+func TestBFDFrozenCardConfiguresBFDAndGracefulRestart(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("bfd-frozen-card")
+	if !ok {
+		t.Fatal("bfd-frozen-card not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("bfd-frozen-card missing Action")
+	}
+
+	if tc.ExpectRouteRemovalWithin != 5*time.Second {
+		t.Fatalf("ExpectRouteRemovalWithin = %s, want 5s", tc.ExpectRouteRemovalWithin)
+	}
+
+	if len(tc.Streams) != 0 || tc.Throughput != nil {
+		t.Fatalf(
+			"bfd-frozen-card must be action-only (streams=%d throughput=%v)",
+			len(tc.Streams),
+			tc.Throughput,
+		)
+	}
+
+	birdText := string(tc.BIRDConfig)
+
+	for _, want := range []string{
+		"protocol bfd",
+		"min rx interval 300 ms;",
+		"min tx interval 300 ms;",
+		"multiplier 3;",
+		"bfd on;",
+	} {
+		if !strings.Contains(birdText, want) {
+			t.Fatalf("bfd-frozen-card BIRDConfig missing %q", want)
+		}
+	}
+
+	if strings.Contains(birdText, "bfd graceful") {
+		t.Fatal("bfd-frozen-card BIRDConfig must not enable bfd graceful")
+	}
+
+	tomlText := string(tc.Gateway.ConfigTOML)
+
+	for _, want := range []string{
+		"[bgp.graceful_restart]",
+		"[[bgp.neighbors]]",
+		"[bgp.neighbors.bfd]",
+		"[[bgp.neighbors_v6]]",
+		"[bgp.neighbors_v6.bfd]",
+		"min_tx_millis = 300",
+		"min_rx_millis = 300",
+		"multiplier = 3",
+	} {
+		if !strings.Contains(tomlText, want) {
+			t.Fatalf("bfd-frozen-card ConfigTOML missing %q", want)
+		}
+	}
+}
+
+func TestCardAlertsConfiguresConntrackLimitAndAlert(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("card-alerts")
+	if !ok {
+		t.Fatal("card-alerts not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("card-alerts missing Action")
+	}
+
+	if len(tc.Streams) != 0 || tc.Throughput != nil {
+		t.Fatalf(
+			"card-alerts must be action-only (streams=%d throughput=%v)",
+			len(tc.Streams),
+			tc.Throughput,
+		)
+	}
+
+	if tc.Offload == nil || tc.Offload.MinChipSharePercent != 0 ||
+		!slices.Equal(tc.Offload.RequireAlerts, []string{"conntrack-utilization"}) {
+		t.Fatalf("card-alerts Offload = %+v", tc.Offload)
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal card-alerts NetworkJSON: %v", err)
+	}
+
+	metrics := doc.Interfaces.OVS.Metrics
+	if metrics == nil || metrics.ConntrackLimit != 10 || metrics.Alerts == nil ||
+		metrics.Alerts.ConntrackUtilizationPercent != 50 {
+		t.Fatalf("card-alerts ovs.metrics = %+v, want conntrack-limit=10 alert=50", metrics)
 	}
 }

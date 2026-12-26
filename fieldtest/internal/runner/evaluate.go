@@ -116,7 +116,8 @@ func Evaluate(
 	counters []LinkDelta,
 	cardMetrics *CardMetricsReport,
 ) Result {
-	if len(reports) == 0 {
+	actionOnly := len(testCase.Streams) == 0 && testCase.Action != nil
+	if !actionOnly && len(reports) == 0 {
 		return NotMeasured(testCase.ID, mtu, "no stream reports collected")
 	}
 
@@ -192,11 +193,55 @@ func Evaluate(
 		}
 	}
 
-	res := Pass(testCase.ID, mtu, reports, metricsSamples, counters)
+	return buildEvaluatedPassResult(
+		testCase.ID,
+		mtu,
+		actionOnly,
+		reports,
+		routeRemoved,
+		routeRemovedAfter,
+		metricsSamples,
+		counters,
+		reportCopy,
+		cardResCopy,
+	)
+}
+
+func buildEvaluatedPassResult(
+	testID string,
+	mtu int,
+	actionOnly bool,
+	reports []StreamReport,
+	routeRemoved bool,
+	routeRemovedAfter time.Duration,
+	metricsSamples uint64,
+	counters []LinkDelta,
+	cardMetrics *CardMetricsReport,
+	cardResources *CardResourceReport,
+) Result {
+	if actionOnly {
+		return Result{
+			TestID:            testID,
+			MTU:               mtu,
+			Status:            StatusPass,
+			Reason:            "",
+			Streams:           nil,
+			RouteRemoved:      routeRemoved,
+			RouteRemovedAfter: routeRemovedAfter,
+			MetricsSamples:    metricsSamples,
+			HostCounters:      counters,
+			CardMetrics:       cardMetrics,
+			Throughput:        nil,
+			HostResources:     nil,
+			CardResources:     cardResources,
+		}
+	}
+
+	res := Pass(testID, mtu, reports, metricsSamples, counters)
 	res.RouteRemoved = routeRemoved
 	res.RouteRemovedAfter = routeRemovedAfter
-	res.CardMetrics = reportCopy
-	res.CardResources = cardResCopy
+	res.CardMetrics = cardMetrics
+	res.CardResources = cardResources
 
 	return res
 }
