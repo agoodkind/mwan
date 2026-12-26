@@ -6,6 +6,7 @@ Related guides:
 
 - [BlueField-2 one-time host setup](bluefield-setup.md) for preparing a new card.
 - [BlueField-2 update guide](bluefield-update.md) for binary updates, rollbacks, and reloads.
+- [Open vSwitch packet traps](packet-traps.md) for exception packet handling such as ICMPv6 error translation.
 - [Single-ISP VLAN example](one-isp-vlan-dhcp.jsonc) for a commented OVS configuration.
 
 ## Prerequisites
