@@ -33,7 +33,7 @@ func nextHopTestFixtures(t *testing.T) ([]byte, []byte) {
 	base := replaceOnce(
 		t,
 		readFile(t, "testdata/ovs-health.json"),
-		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
 	dualStack := replaceOnce(

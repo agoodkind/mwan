@@ -49,6 +49,10 @@ var (
 	errConditionChoice = errors.New(
 		"select exactly one healthy-connection or unhealthy-connection",
 	)
+	errConditionFamily       = errors.New("health condition family must be ipv4, ipv6, or any")
+	errConditionFamilyTarget = errors.New(
+		"health condition family requires a health target for that family",
+	)
 	errIndirectCondition = errors.New(
 		"an indirect group requires an unconditional bucket. Apply health conditions to referring flows",
 	)
@@ -653,7 +657,91 @@ func checkOVSCondition(loaded *Config, condition *ovsconfig.Condition) error {
 		return errConditionChoice
 	}
 
-	return checkOVSProbe(loaded, condition.ConnectionID())
+	switch condition.Family {
+	case ovsconfig.ConditionFamilyIPv4,
+		ovsconfig.ConditionFamilyIPv6,
+		ovsconfig.ConditionFamilyAny:
+	default:
+		slog.Error(
+			"OVS health condition has invalid family",
+			"family",
+			condition.Family,
+			"err",
+			errConditionFamily,
+		)
+
+		return fmt.Errorf("%w: %q", errConditionFamily, condition.Family)
+	}
+
+	connectionID := condition.ConnectionID()
+	if err := checkOVSProbe(loaded, connectionID); err != nil {
+		return err
+	}
+
+	return checkOVSConditionFamilyTargets(
+		loaded.Health[connectionID],
+		connectionID,
+		condition.Family,
+	)
+}
+
+func checkOVSConditionFamilyTargets(
+	probe config.DaemonHealthWANSection,
+	connectionID string,
+	family string,
+) error {
+	switch family {
+	case ovsconfig.ConditionFamilyIPv4:
+		if !hasHealthTargets(probe.TargetsV4) {
+			slog.Error(
+				"OVS IPv4 health condition references connection without IPv4 health targets",
+				"connection_id",
+				connectionID,
+				"err",
+				errConditionFamilyTarget,
+			)
+
+			return fmt.Errorf(
+				"%w: %q has no ipv4 health target",
+				errConditionFamilyTarget,
+				connectionID,
+			)
+		}
+	case ovsconfig.ConditionFamilyIPv6:
+		if !hasHealthTargets(probe.TargetsV6) {
+			slog.Error(
+				"OVS IPv6 health condition references connection without IPv6 health targets",
+				"connection_id",
+				connectionID,
+				"err",
+				errConditionFamilyTarget,
+			)
+
+			return fmt.Errorf(
+				"%w: %q has no ipv6 health target",
+				errConditionFamilyTarget,
+				connectionID,
+			)
+		}
+	case ovsconfig.ConditionFamilyAny:
+		if !hasHealthTargets(probe.TargetsV4) && !hasHealthTargets(probe.TargetsV6) {
+			slog.Error(
+				"OVS health condition references connection without any health targets",
+				"connection_id",
+				connectionID,
+				"err",
+				errConditionFamilyTarget,
+			)
+
+			return fmt.Errorf("%w: %q has no health target", errConditionFamilyTarget, connectionID)
+		}
+	}
+
+	return nil
+}
+
+func hasHealthTargets(targets []string) bool {
+	return targets == nil || len(targets) > 0
 }
 
 func checkOVSProbe(loaded *Config, connectionID string) error {

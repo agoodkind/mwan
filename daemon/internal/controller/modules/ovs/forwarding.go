@@ -76,6 +76,8 @@ func applyBFD(
 		id := port.BFD.Connection
 		member := health[id]
 		member.Verdict = wanstate.HealthUnhealthy
+		member.V4Verdict = wanstate.HealthUnhealthy
+		member.V6Verdict = wanstate.HealthUnhealthy
 		health[id] = member
 	}
 }

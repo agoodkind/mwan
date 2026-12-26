@@ -400,3 +400,51 @@ func TestOpenFlowPerFamilyReadinessColdBootAndStaticISP(t *testing.T) {
 		t.Fatalf("Aggregate with healthy static ISP = %+v, want both true", res.Aggregate)
 	}
 }
+
+func TestUntestedFamilyProbeStateDoesNotInheritOtherFamily(t *testing.T) {
+	t.Parallel()
+
+	v4PassedOnly := wanstate.MemberHealth{
+		Verdict:   wanstate.HealthHealthy,
+		V4:        wanstate.ProbePass,
+		V4Verdict: wanstate.HealthHealthy,
+		V6:        wanstate.ProbeNone,
+		V6Verdict: wanstate.HealthUnknown,
+	}
+	probeV4, probeV6 := dataplane.MemberProbeStates(v4PassedOnly, true)
+	if probeV4 != dataplane.ProbePassed || probeV6 != dataplane.ProbeNotConfigured {
+		t.Fatalf(
+			"v4-only pass: got (%v, %v), want (ProbePassed, ProbeNotConfigured)",
+			probeV4,
+			probeV6,
+		)
+	}
+
+	v4FailedOnly := wanstate.MemberHealth{
+		Verdict:   wanstate.HealthUnhealthy,
+		V4:        wanstate.ProbeFail,
+		V4Verdict: wanstate.HealthUnhealthy,
+		V6:        wanstate.ProbeNone,
+		V6Verdict: wanstate.HealthUnknown,
+	}
+	probeV4, probeV6 = dataplane.MemberProbeStates(v4FailedOnly, true)
+	if probeV4 != dataplane.ProbeFailed || probeV6 != dataplane.ProbeNotConfigured {
+		t.Fatalf(
+			"v4-only fail: got (%v, %v), want (ProbeFailed, ProbeNotConfigured)",
+			probeV4,
+			probeV6,
+		)
+	}
+
+	v4DownV6Up := wanstate.MemberHealth{
+		Verdict:   wanstate.HealthHealthy,
+		V4:        wanstate.ProbeFail,
+		V4Verdict: wanstate.HealthUnhealthy,
+		V6:        wanstate.ProbePass,
+		V6Verdict: wanstate.HealthHealthy,
+	}
+	probeV4, probeV6 = dataplane.MemberProbeStates(v4DownV6Up, true)
+	if probeV4 != dataplane.ProbeFailed || probeV6 != dataplane.ProbePassed {
+		t.Fatalf("v4 down v6 up: got (%v, %v), want (ProbeFailed, ProbePassed)", probeV4, probeV6)
+	}
+}

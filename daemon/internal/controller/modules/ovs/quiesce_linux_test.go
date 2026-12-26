@@ -483,18 +483,24 @@ func testRuleStepTimeoutSkipsRollbackKeepsReadinessAndRetries(t *testing.T, sw *
 	}
 	current.OpenFlow.Flows = []ovsconfig.Flow{
 		{
-			Name:      "primary",
-			Priority:  100,
-			Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
-			Match:     &ovsconfig.Match{InPort: "lan"},
-			Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-a"}},
+			Name:     "primary",
+			Priority: 100,
+			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyAny,
+				HealthyConnection: "wan-a",
+			},
+			Match:   &ovsconfig.Match{InPort: "lan"},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "wan-a"}},
 		},
 		{
-			Name:      "backup",
-			Priority:  90,
-			Condition: &ovsconfig.Condition{UnhealthyConnection: "wan-a"},
-			Match:     &ovsconfig.Match{InPort: "lan"},
-			Actions:   []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
+			Name:     "backup",
+			Priority: 90,
+			Condition: &ovsconfig.Condition{
+				Family:              ovsconfig.ConditionFamilyAny,
+				UnhealthyConnection: "wan-a",
+			},
+			Match:   &ovsconfig.Match{InPort: "lan"},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "wan-b"}},
 		},
 	}
 

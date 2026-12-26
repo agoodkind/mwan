@@ -835,7 +835,10 @@ func TestConditionRequiresRuntimeEvaluation(t *testing.T) {
 			ReconnectMaxMillis: 1000,
 			Flows: []ovsconfig.Flow{
 				{
-					Condition: &ovsconfig.Condition{HealthyConnection: "wan-a"},
+					Condition: &ovsconfig.Condition{
+						Family:            ovsconfig.ConditionFamilyAny,
+						HealthyConnection: "wan-a",
+					},
 				},
 			},
 		},

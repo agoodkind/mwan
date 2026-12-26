@@ -60,7 +60,7 @@ func isUnhealthyGated(
 		return false
 	}
 
-	return health[condition.HealthyConnection].Verdict == wanstate.HealthUnhealthy
+	return conditionVerdict(condition, health) == wanstate.HealthUnhealthy
 }
 
 func hasPendingStartupPlaceholders(

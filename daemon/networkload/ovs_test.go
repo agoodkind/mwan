@@ -16,7 +16,7 @@ func TestOVSConnectionTranslation(t *testing.T) {
 	document = []byte(
 		strings.ReplaceAll(
 			string(document),
-			`"condition": {"healthy-connection": "uplink-a"}`,
+			`"condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 			`"connection": "uplink-a"`,
 		),
 	)
@@ -252,7 +252,7 @@ func TestIndirectGroupHealthCondition(t *testing.T) {
 	unconditional := replaceOnce(
 		t,
 		indirect,
-		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
 	if _, err := networkload.LoadOVS(writeDocument(t, unconditional), schema); err != nil {
@@ -276,6 +276,8 @@ func TestLoadOVSHealthConditions(t *testing.T) {
 	flow := settings.OpenFlow.Flows[0]
 	bucket := settings.OpenFlow.Groups[0].Buckets[0]
 	if flow.Condition == nil || bucket.Condition == nil ||
+		flow.Condition.Family != "any" ||
+		bucket.Condition.Family != "any" ||
 		flow.Condition.HealthyConnection != "uplink-a" ||
 		bucket.Condition.HealthyConnection != "uplink-a" {
 		t.Fatalf("loaded conditions: flow %+v, bucket %+v", flow.Condition, bucket.Condition)
@@ -291,8 +293,8 @@ func TestLoadOVSHealthConditions(t *testing.T) {
 	tests := []struct{ name, before, after, want string }{
 		{
 			name:   "unknown bucket connection",
-			before: `"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
-			after:  `"id": 7, "condition": {"healthy-connection": "unknown"}`,
+			before: `"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
+			after:  `"id": 7, "condition": {"family": "any", "healthy-connection": "unknown"}`,
 			want:   `OpenFlow group 1 bucket 7: health condition requires an enabled WAN health probe: "unknown"`,
 		},
 		{
@@ -303,9 +305,21 @@ func TestLoadOVSHealthConditions(t *testing.T) {
 		},
 		{
 			name:   "empty condition",
-			before: `"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+			before: `"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 			after:  `"id": 7, "condition": {}`,
 			want:   "connection-verdict",
+		},
+		{
+			name:   "missing family",
+			before: `"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
+			after:  `"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+			want:   "family",
+		},
+		{
+			name:   "invalid family",
+			before: `"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
+			after:  `"id": 7, "condition": {"family": "bogus", "healthy-connection": "uplink-a"}`,
+			want:   "bogus",
 		},
 	}
 	for _, test := range tests {

@@ -55,6 +55,11 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-29 {
+    description
+      "Require an address family on OVS OpenFlow health conditions.";
+  }
+
   revision 2026-12-28 {
     description
       "Allow watch-port and watch-group on select OpenFlow group buckets.";
@@ -2044,8 +2049,19 @@ module goodkind-mwan-steering {
       description
         "While a WAN health verdict is unknown, preserve the entry's current membership in OVS.
          Identify the WAN by connection-id if present, or by WAN name otherwise.
+         Select which address family verdict gates the entry: ipv4, ipv6, or any.
          Enable a health probe for this WAN. Restart mwan-daemon.service after changing
          probe definitions. Verdict changes apply during service operation.";
+      leaf family {
+        type enumeration {
+          enum ipv4;
+          enum ipv6;
+          enum any;
+        }
+        mandatory true;
+        description
+          "Address family health verdict evaluated by this condition: ipv4, ipv6, or any.";
+      }
       choice connection-verdict {
         mandatory true;
         leaf healthy-connection {

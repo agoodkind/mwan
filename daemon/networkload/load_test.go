@@ -525,7 +525,7 @@ func TestOVSBucketLeaseReferences(t *testing.T) {
 	base := replaceOnce(
 		t,
 		readFile(t, "testdata/ovs-health.json"),
-		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
 	base = replaceOnce(
@@ -619,7 +619,7 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 	base := replaceOnce(
 		t,
 		readFile(t, "testdata/ovs-health.json"),
-		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
 	withDHCP := replaceOnce(
@@ -776,7 +776,7 @@ func TestOVSAcceptsStructuredLeaseOperands(t *testing.T) {
 	base := replaceOnce(
 		t,
 		readFile(t, "testdata/ovs-health.json"),
-		`"id": 7, "condition": {"healthy-connection": "uplink-a"}`,
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 		`"id": 7`,
 	)
 	withDHCP := replaceOnce(
@@ -860,7 +860,7 @@ func TestOVSDelegatedTranslationWithDHCPv6RequestPrefix(t *testing.T) {
 	document = []byte(
 		strings.ReplaceAll(
 			string(document),
-			`"condition": {"healthy-connection": "uplink-a"}`,
+			`"condition": {"family": "any", "healthy-connection": "uplink-a"}`,
 			`"connection": "uplink-a"`,
 		),
 	)

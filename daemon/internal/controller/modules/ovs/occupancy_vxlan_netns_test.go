@@ -472,16 +472,22 @@ func testVXLANBFDForwarding(t *testing.T, local *ovstest.Switch) {
 	}
 	settings.OpenFlow.Flows = []ovsconfig.Flow{
 		{
-			Name:      "primary",
-			Priority:  100,
-			Condition: &ovsconfig.Condition{HealthyConnection: "isp-a"},
-			Actions:   []ovsconfig.Action{{ID: 1, Output: "vx-local"}},
+			Name:     "primary",
+			Priority: 100,
+			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyAny,
+				HealthyConnection: "isp-a",
+			},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "vx-local"}},
 		},
 		{
-			Name:      "backup",
-			Priority:  90,
-			Condition: &ovsconfig.Condition{HealthyConnection: "isp-c"},
-			Actions:   []ovsconfig.Action{{ID: 1, Output: "LOCAL"}},
+			Name:     "backup",
+			Priority: 90,
+			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyAny,
+				HealthyConnection: "isp-c",
+			},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "LOCAL"}},
 		},
 	}
 

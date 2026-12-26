@@ -88,20 +88,26 @@ func TestValidateConfigAcceptsPlaceholdersAndMutuallyExclusiveConditions(t *test
 			},
 		},
 		{
-			Name:      "primary-when-healthy",
-			Table:     1,
-			Priority:  100,
-			Condition: &ovsconfig.Condition{HealthyConnection: "uplink-a"},
-			Match:     &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
-			Actions:   []ovsconfig.Action{{ID: 1, Output: "wan0"}},
+			Name:     "primary-when-healthy",
+			Table:    1,
+			Priority: 100,
+			Condition: &ovsconfig.Condition{
+				Family:            ovsconfig.ConditionFamilyIPv4,
+				HealthyConnection: "uplink-a",
+			},
+			Match:   &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
+			Actions: []ovsconfig.Action{{ID: 1, Output: "wan0"}},
 		},
 		{
-			Name:      "fallback-when-unhealthy",
-			Table:     1,
-			Priority:  100,
-			Condition: &ovsconfig.Condition{UnhealthyConnection: "uplink-a"},
-			Match:     &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
-			Actions:   []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
+			Name:     "fallback-when-unhealthy",
+			Table:    1,
+			Priority: 100,
+			Condition: &ovsconfig.Condition{
+				Family:              ovsconfig.ConditionFamilyIPv4,
+				UnhealthyConnection: "uplink-a",
+			},
+			Match:   &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
+			Actions: []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 		},
 	})
 

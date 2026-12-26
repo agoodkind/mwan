@@ -162,17 +162,28 @@ func (family familyEvaluation) dependencies(
 // MemberProbeStates translates a provider's live health record into IPv4 and
 // IPv6 ProbeState values.
 //
-// It checks whether health probing is configured for the member, whether the
-// member verdict is known, and whether each address family reported a pass or
-// fail probe result.
+// It evaluates each address family from its own verdict and probe result so an
+// untested family reports ProbeNotConfigured instead of inheriting the other
+// family's verdict.
 //
 // Example:
 //
 //	A healthy member with IPv4 ProbePass and IPv6 ProbeFail returns
 //	(ProbePassed, ProbeFailed).
 func MemberProbeStates(health wanstate.MemberHealth, known bool) (ipv4, ipv6 ProbeState) {
-	return familyProbeState(known, health.Verdict, health.V4, health.V4Verdict),
-		familyProbeState(known, health.Verdict, health.V6, health.V6Verdict)
+	v4Probed := familyWasProbed(health.V4, health.V4Verdict)
+	v6Probed := familyWasProbed(health.V6, health.V6Verdict)
+
+	return familyProbeState(known, health.Verdict, health.V4, health.V4Verdict, v6Probed),
+		familyProbeState(known, health.Verdict, health.V6, health.V6Verdict, v4Probed)
+}
+
+func familyWasProbed(result wanstate.ProbeResult, verdict wanstate.Health) bool {
+	if result == wanstate.ProbePass || result == wanstate.ProbeFail {
+		return true
+	}
+
+	return verdict == wanstate.HealthHealthy || verdict == wanstate.HealthUnhealthy
 }
 
 func familyProbeState(
@@ -180,26 +191,37 @@ func familyProbeState(
 	member wanstate.Health,
 	result wanstate.ProbeResult,
 	family wanstate.Health,
+	otherFamilyProbed bool,
 ) ProbeState {
-	memberStates := map[wanstate.Health]ProbeState{
-		wanstate.HealthHealthy:   ProbePassed,
-		wanstate.HealthUnhealthy: ProbeFailed,
-	}
-	memberState, decided := memberStates[member]
-	familyState, familyDecided := memberStates[family]
-	familyProbed := result == wanstate.ProbePass || result == wanstate.ProbeFail
-	switch {
-	case !probed:
+	if !probed {
 		return ProbeNotConfigured
-	case !decided:
-		return ProbePending
-	case memberState == ProbeFailed || !familyProbed:
-		return memberState
-	case !familyDecided:
+	}
+
+	switch family {
+	case wanstate.HealthHealthy:
+		return ProbePassed
+	case wanstate.HealthUnhealthy:
+		return ProbeFailed
+	case wanstate.HealthUnknown, "":
+	}
+
+	if result == wanstate.ProbePass || result == wanstate.ProbeFail {
 		return ProbePending
 	}
 
-	return familyState
+	if otherFamilyProbed {
+		return ProbeNotConfigured
+	}
+
+	if member == wanstate.HealthUnhealthy {
+		return ProbeFailed
+	}
+
+	if member == wanstate.HealthHealthy {
+		return ProbeNotConfigured
+	}
+
+	return ProbePending
 }
 
 // EvaluateProvider evaluates per-family readiness and path verdicts for one

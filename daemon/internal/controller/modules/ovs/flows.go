@@ -29,7 +29,7 @@ func compileFlows(
 
 	flows := make([]*openflow15.FlowMod, 0, len(rules))
 
-	seen := make(map[flowIdentity]string, len(rules))
+	seen := make(map[flowIdentity][]ovsconfig.Flow, len(rules))
 	for _, rule := range rules {
 		flow, err := marshalFlow(ctx, rule, numbers)
 		if err != nil {
@@ -50,11 +50,10 @@ func compileFlows(
 			return nil, fmt.Errorf("encode match for OpenFlow rule %q: %w", rule.Name, err)
 		}
 
-		if original, found := seen[key.identity]; found {
-			return nil, fmt.Errorf("%w: %q and %q", errDuplicateFlow, original, rule.Name)
+		if err := checkFlowDuplicate(ctx, seen, rule, key.identity); err != nil {
+			return nil, err
 		}
 
-		seen[key.identity] = rule.Name
 		flows = append(flows, flow)
 	}
 

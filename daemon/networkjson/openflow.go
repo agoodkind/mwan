@@ -990,7 +990,7 @@ func canonicalOVSFlowKey(flow ovsconfig.Flow) (string, error) {
 }
 
 func mutuallyExclusiveOVSConditions(left *ovsconfig.Condition, right *ovsconfig.Condition) bool {
-	if left == nil || right == nil {
+	if left == nil || right == nil || left.Family != right.Family {
 		return false
 	}
 
