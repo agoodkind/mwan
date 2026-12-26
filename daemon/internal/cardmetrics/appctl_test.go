@@ -12,6 +12,7 @@ package cardmetrics_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,13 @@ func TestCollectOVSControlSocketEndToEnd(t *testing.T) {
 				return "Event coverage, avg rate over last: 5 seconds:\nrev_flow_table 1.0/sec 0.1/sec 0.01/sec total: 12\n", ""
 			case "dpctl/dump-conntrack":
 				return "udp,orig=(src=2001:db8:1::2,dst=2001:db8:2::9,sport=5000,dport=443),reply=(src=2001:db8:2::9,dst=2001:db8:1::2,sport=443,dport=5000),zone=1\n", ""
+			case "dpif-netdev/pmd-stats-show":
+				return "pmd thread numa_id 0 core_id 7:\n" +
+					"  packets received: 42\n" +
+					"  idle cycles: 300 (75.00%)\n" +
+					"  processing cycles: 100 (25.00%)\n" +
+					"main thread:\n" +
+					"  packets received: 999\n", ""
 			default:
 				return "", "unknown command"
 			}
@@ -170,6 +178,99 @@ func TestCollectOVSControlSocketEndToEnd(t *testing.T) {
 
 	if ct.Total != 1 || ct.IPv6Destinations != 1 {
 		t.Fatalf("unexpected conntrack metrics: %+v", ct)
+	}
+
+	pmd, err := cardmetrics.CollectOVSPMDStats(ctx, socketPath)
+	if err != nil {
+		t.Fatalf("CollectOVSPMDStats failed: %v", err)
+	}
+
+	if len(pmd) != 1 || pmd[0].CoreID != 7 || pmd[0].PacketsReceived != 42 ||
+		pmd[0].IdleCycles != 300 || pmd[0].ProcessingCycles != 100 {
+		t.Fatalf("unexpected PMD stats: %+v", pmd)
+	}
+}
+
+func TestParseAndApplyOVSPMDStats(t *testing.T) {
+	t.Parallel()
+
+	prevDump := strings.Join(
+		[]string{
+			"pmd thread numa_id 0 core_id 6:",
+			"  packets received: 1000",
+			"  packet recirculations: 0",
+			"  idle cycles: 400000000 (80.00%)",
+			"  processing cycles: 100000000 (20.00%)",
+			"pmd thread numa_id 0 core_id 7:",
+			"  packets received: 0",
+			"  idle cycles: 409766148 (100.00%)",
+			"  processing cycles: 0 (0.00%)",
+			"main thread:",
+			"  packets received: 50",
+			"  idle cycles: 10 (50.00%)",
+			"  processing cycles: 10 (50.00%)",
+		},
+		"\n",
+	)
+
+	currDump := strings.Join(
+		[]string{
+			"pmd thread numa_id 0 core_id 6:",
+			"  packets received: 2500",
+			"  idle cycles: 475000000 (79.17%)",
+			"  processing cycles: 125000000 (20.83%)",
+			"pmd thread numa_id 0 core_id 7:",
+			"  packets received: 0",
+			"  idle cycles: 509766148 (100.00%)",
+			"  processing cycles: 0 (0.00%)",
+			"pmd thread numa_id 0 core_id 5:",
+			"  packets received: 0",
+		},
+		"\n",
+	)
+
+	prev := cardmetrics.ParseOVSPMDStats(prevDump)
+	curr := cardmetrics.ParseOVSPMDStats(currDump)
+	if len(prev) != 2 || len(curr) != 3 {
+		t.Fatalf("unexpected PMD counts: prev=%d curr=%d", len(prev), len(curr))
+	}
+
+	cardmetrics.ApplyPMDThreadPercents(prev, curr)
+
+	// core 6 delta: proc=25M, idle=75M -> 25.0% processing, 75.0% idle poll.
+	if math.Abs(curr[0].ProcessingPercent-25.0) > 0.01 ||
+		math.Abs(curr[0].IdlePollPercent-75.0) > 0.01 {
+		t.Fatalf(
+			"core 6 pct = (proc=%.2f idle=%.2f), want (25.0, 75.0)",
+			curr[0].ProcessingPercent,
+			curr[0].IdlePollPercent,
+		)
+	}
+
+	// core 7 delta: proc=0, idle=100M -> 0.0% processing, 100.0% idle poll.
+	if math.Abs(curr[1].ProcessingPercent-0.0) > 0.01 ||
+		math.Abs(curr[1].IdlePollPercent-100.0) > 0.01 {
+		t.Fatalf(
+			"core 7 pct = (proc=%.2f idle=%.2f), want (0.0, 100.0)",
+			curr[1].ProcessingPercent,
+			curr[1].IdlePollPercent,
+		)
+	}
+
+	// core 5 omitted cycles -> 0.0% processing, 0.0% idle poll.
+	if curr[2].CoreID != 5 || curr[2].ProcessingPercent != 0 || curr[2].IdlePollPercent != 0 {
+		t.Fatalf("core 5 unexpected values: %+v", curr[2])
+	}
+
+	// Cumulative fallback when prev is nil.
+	cardmetrics.ApplyPMDThreadPercents(nil, prev)
+	if math.Abs(prev[0].ProcessingPercent-20.0) > 0.01 ||
+		math.Abs(prev[0].IdlePollPercent-80.0) > 0.01 {
+		t.Fatalf(
+			"cumulative fallback core 6 = (proc=%.2f idle=%.2f), want (20.0, 80.0)",
+			prev[0].ProcessingPercent,
+			prev[0].IdlePollPercent,
+		)
 	}
 }
 
@@ -220,6 +321,11 @@ func startFakeOVSControlServer(
 				}
 
 				_ = json.NewEncoder(c).Encode(resp)
+
+				// Keep the Unix socket open until the client closes it, matching
+				// ovs-vswitchd persistent JSON-RPC stream behavior.
+				var drain [1]byte
+				_, _ = c.Read(drain[:])
 			}(
 				conn,
 			)

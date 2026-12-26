@@ -261,6 +261,18 @@ type OVSDatapathMetrics struct {
 	RevFlowTable     *uint64 `json:"rev_flow_table,omitempty"`
 }
 
+// PMDThreadMetric records per-core DPDK/DOCA poll-mode driver (PMD) packet
+// and cycle counters from ovs-vswitchd dpif-netdev/pmd-stats-show.
+type PMDThreadMetric struct {
+	NUMAID            int     `json:"numa_id"`
+	CoreID            int     `json:"core_id"`
+	PacketsReceived   uint64  `json:"packets_received"`
+	IdleCycles        uint64  `json:"idle_cycles"`
+	ProcessingCycles  uint64  `json:"processing_cycles"`
+	ProcessingPercent float64 `json:"processing_percent"`
+	IdlePollPercent   float64 `json:"idle_poll_percent"`
+}
+
 // OVSSwitchMetrics records structured OVSDB, OpenFlow 1.5, and OVS datapath
 // switch state.
 type OVSSwitchMetrics struct {
@@ -273,6 +285,7 @@ type OVSSwitchMetrics struct {
 	TotalFlowPackets     uint64              `json:"total_flow_packets"`
 	TotalFlowBytes       uint64              `json:"total_flow_bytes"`
 	Datapath             *OVSDatapathMetrics `json:"datapath,omitempty"`
+	PMDThreads           []PMDThreadMetric   `json:"pmd_threads,omitempty"`
 	CTCleanCPUTicks      uint64              `json:"ct_clean_cpu_ticks"`
 	CTCleanCPUPercent    float64             `json:"ct_clean_cpu_percent"`
 }
@@ -379,12 +392,14 @@ type InterfaceReadinessMetric struct {
 	IPv6Tentative      bool   `json:"ipv6_tentative"`
 }
 
-// HostMetrics records Linux card Arm CPU usage, chip temperature, hugepages,
-// and ovs-vswitchd process status.
+// HostMetrics records Linux card Arm CPU usage, chip temperature, RAM,
+// hugepages, and ovs-vswitchd process status.
 type HostMetrics struct {
 	CPUCores                []CoreCPUMetric `json:"cpu_cores,omitempty"`
 	TemperatureMillicelsius *int32          `json:"temperature_millicelsius,omitempty"`
 	TemperatureSource       string          `json:"temperature_source,omitempty"`
+	MemoryTotalBytes        uint64          `json:"memory_total_bytes"`
+	MemoryUsedBytes         uint64          `json:"memory_used_bytes"`
 	HugePagesTotal          uint64          `json:"hugepages_total"`
 	HugePagesFree           uint64          `json:"hugepages_free"`
 	HugePagesReserved       uint64          `json:"hugepages_reserved"`
@@ -395,6 +410,16 @@ type HostMetrics struct {
 	OVSStartAttempts        uint64          `json:"ovs_start_attempts"`
 	CTCleanCPUTicks         uint64          `json:"ct_clean_cpu_ticks"`
 	CTCleanCPUPercent       float64         `json:"ct_clean_cpu_percent"`
+}
+
+// ProcMeminfo stores Linux /proc/meminfo RAM and hugepage counters.
+type ProcMeminfo struct {
+	MemoryTotalBytes  uint64
+	MemoryUsedBytes   uint64
+	HugePagesTotal    uint64
+	HugePagesFree     uint64
+	HugePagesReserved uint64
+	HugePageSizeKiB   uint64
 }
 
 // CoreCPUMetric reports one Arm CPU core's jiffies and busy percentage.

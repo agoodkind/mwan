@@ -45,6 +45,8 @@ const (
 type meminfoKey string
 
 const (
+	meminfoMemTotal       meminfoKey = "MemTotal"
+	meminfoMemAvailable   meminfoKey = "MemAvailable"
 	meminfoHugePagesTotal meminfoKey = "HugePages_Total"
 	meminfoHugePagesFree  meminfoKey = "HugePages_Free"
 	meminfoHugePagesRsvd  meminfoKey = "HugePages_Rsvd"
@@ -180,11 +182,13 @@ func collectHostHealth(ctx context.Context, configuredTempPath string) (*HostMet
 	}
 
 	if raw, err := os.ReadFile(defaultProcMeminfoPath); err == nil {
-		total, free, rsvd, pageSize := ParseProcMeminfo(string(raw))
-		metrics.HugePagesTotal = total
-		metrics.HugePagesFree = free
-		metrics.HugePagesReserved = rsvd
-		metrics.HugePageSizeKiB = pageSize
+		mem := ParseProcMeminfo(string(raw))
+		metrics.MemoryTotalBytes = mem.MemoryTotalBytes
+		metrics.MemoryUsedBytes = mem.MemoryUsedBytes
+		metrics.HugePagesTotal = mem.HugePagesTotal
+		metrics.HugePagesFree = mem.HugePagesFree
+		metrics.HugePagesReserved = mem.HugePagesReserved
+		metrics.HugePageSizeKiB = mem.HugePageSizeKiB
 	}
 
 	pid, restarts, err := queryOVSUnitSystemd(ctx)
@@ -285,15 +289,18 @@ func ApplyCoreCPUPercents(prev, curr []CoreCPUMetric) {
 	}
 }
 
-// ParseProcMeminfo extracts HugePages_Total, HugePages_Free, HugePages_Rsvd,
-// and Hugepagesize (in KiB) from /proc/meminfo text.
+// ParseProcMeminfo extracts RAM (MemTotal and MemAvailable) and hugepage
+// counters from /proc/meminfo text.
 //
 // Example:
 //
-//	Input:  "HugePages_Total: 1024\nHugePages_Free: 512\nHugepagesize: 2048 kB\n"
-//	Output: total 1024, free 512, reserved 0, pageSizeKiB 2048
-func ParseProcMeminfo(content string) (uint64, uint64, uint64, uint64) {
-	var total, free, rsvd, pageSize uint64
+//	Input:  "MemTotal: 16384000 kB\nMemAvailable: 12288000 kB\nHugePages_Total: 1024\n"
+//	Output: ProcMeminfo with MemoryTotalBytes 16777216000, MemoryUsedBytes 4194304000, HugePagesTotal 1024
+func ParseProcMeminfo(content string) ProcMeminfo {
+	var out ProcMeminfo
+	var memTotalKiB uint64
+	var memAvailKiB uint64
+	var hasMemAvail bool
 
 	for line := range strings.Lines(content) {
 		key, rest, found := strings.Cut(line, ":")
@@ -312,18 +319,28 @@ func ParseProcMeminfo(content string) (uint64, uint64, uint64, uint64) {
 		}
 
 		switch meminfoKey(strings.TrimSpace(key)) {
+		case meminfoMemTotal:
+			memTotalKiB = val
+		case meminfoMemAvailable:
+			memAvailKiB = val
+			hasMemAvail = true
 		case meminfoHugePagesTotal:
-			total = val
+			out.HugePagesTotal = val
 		case meminfoHugePagesFree:
-			free = val
+			out.HugePagesFree = val
 		case meminfoHugePagesRsvd:
-			rsvd = val
+			out.HugePagesReserved = val
 		case meminfoHugePageSize:
-			pageSize = val
+			out.HugePageSizeKiB = val
 		}
 	}
 
-	return total, free, rsvd, pageSize
+	out.MemoryTotalBytes = memTotalKiB * bytesPerKiB
+	if hasMemAvail && memTotalKiB >= memAvailKiB {
+		out.MemoryUsedBytes = (memTotalKiB - memAvailKiB) * bytesPerKiB
+	}
+
+	return out
 }
 
 // ReadHwmonTempFile reads a Linux sysfs hwmon temperature file in millidegrees
