@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -71,6 +72,10 @@ type module struct {
 		bool,
 		slowAlert,
 	) error
+	connectDB               func(context.Context, string) (databaseClient, error)
+	ovsdbMu                 sync.Mutex
+	ovsdbSocket             string
+	ovsdbClient             databaseClient
 	subscribeNeigh          subscribeNeighFunc
 	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
@@ -492,10 +497,11 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 	setupCtx := withSetupState(
 		ctx,
 		&setupContextState{
-			skipPorts:     req.skipPorts,
-			loadSnapshot:  m.loadPendingSnapshot,
-			saveSnapshot:  m.savePendingSnapshot,
-			clearSnapshot: m.clearPendingSnapshot,
+			skipPorts:       req.skipPorts,
+			loadSnapshot:    m.loadPendingSnapshot,
+			saveSnapshot:    m.savePendingSnapshot,
+			clearSnapshot:   m.clearPendingSnapshot,
+			acquireDatabase: m.acquireDatabase,
 		},
 	)
 	appliedHealth := maps.Clone(req.snapshot.Health)

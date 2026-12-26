@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"reflect"
+	"sync"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -70,6 +71,10 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		BaseModule:              controller.NewBaseModule(moduleName),
 		load:                    load,
 		setup:                   setupMode,
+		connectDB:               connect,
+		ovsdbMu:                 sync.Mutex{},
+		ovsdbSocket:             "",
+		ovsdbClient:             databaseClient{Client: nil, shared: false, watcher: nil},
 		subscribeNeigh:          nil,
 		readPreservedSwitch:     readOVSPreservedSwitch,
 		probeNeighbor:           netif.ProbeNeighbor,
@@ -303,6 +308,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 
 	m.stopWorker()
 	m.stopNeighborWatcher()
+	m.closeModuleDatabase()
 
 	m.Lock()
 	m.clearPortBackoffLocked()

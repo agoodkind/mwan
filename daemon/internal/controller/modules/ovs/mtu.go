@@ -142,7 +142,7 @@ func (snapshot *portSnapshot) restore(
 	ctx, cancel := startStartupTimeout(rollbackParent, timeout)
 	defer cancel()
 
-	stopClose := closeOnContextDone(ctx, database.Client)
+	stopClose := closeOnContextDone(ctx, database)
 	defer stopClose()
 
 	notifySlow := alert.once()
@@ -158,7 +158,7 @@ func (snapshot *portSnapshot) restore(
 		return nil
 	}
 
-	return finishStartupError(rollbackParent, ctx, database.Client, notifySlow, err)
+	return finishStartupError(rollbackParent, ctx, database, notifySlow, err)
 }
 
 func (snapshot *portSnapshot) restorePorts(
@@ -281,7 +281,8 @@ func (snapshot *portSnapshot) applyRollbackPorts(
 		return err
 	}
 
-	events := watchCacheChanges(database.Client)
+	events, stopWatch := watchCacheChanges(database)
+	defer stopWatch()
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}
@@ -440,7 +441,8 @@ func (snapshot *portSnapshot) restoreUnpinnedLiveMTUs(
 		return err
 	}
 
-	events := watchCacheChanges(database.Client)
+	events, stopWatch := watchCacheChanges(database)
+	defer stopWatch()
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}
@@ -523,7 +525,8 @@ func (snapshot *portSnapshot) removeCreatedBridge(
 	}
 
 	operations = append(operations, updateOps...)
-	events := watchCacheChanges(database.Client)
+	events, stopWatch := watchCacheChanges(database)
+	defer stopWatch()
 	if err := transact(ctx, database, operations); err != nil {
 		return err
 	}

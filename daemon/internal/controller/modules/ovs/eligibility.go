@@ -125,10 +125,9 @@ func activeFlows(
 		}
 	}
 
-	flows := make([]*openflow15.FlowMod, 1, len(configured))
-	flows[0] = configured[0]
+	flows := make([]*openflow15.FlowMod, 0, len(configured))
 
-	for index, flow := range configured[1:] {
+	for index, flow := range configured {
 		condition := rules[index].Condition
 		if condition == nil {
 			flows = append(flows, flow)

@@ -1013,7 +1013,13 @@ func TestExplicitRejectionsSkipSlowAlert(t *testing.T) {
 
 			var alerts atomic.Int32
 			onSlow := func() { alerts.Add(1) }
-			err := finishStartupError(t.Context(), setupCtx, db, onSlow, errInterfaceMTU)
+			err := finishStartupError(
+				t.Context(),
+				setupCtx,
+				databaseClient{Client: db},
+				onSlow,
+				errInterfaceMTU,
+			)
 			if !errors.Is(err, errInterfaceMTU) {
 				t.Fatalf("finishStartupError returned %v, want errInterfaceMTU", err)
 			}

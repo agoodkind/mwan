@@ -305,14 +305,14 @@ func readOVSPreservedSwitch(ctx context.Context, settings ovsconfig.Config) (boo
 	queryCtx, cancel := startUpdateTimeout(ctx, timeout)
 	defer cancel()
 
-	database, err := connect(queryCtx, settings.Socket)
+	database, releaseDB, err := openSetupDatabase(queryCtx, settings.Socket)
 	if err != nil {
 		return false, err
 	}
 
-	defer database.Close()
+	defer releaseDB()
 
-	stopClose := closeOnContextDone(queryCtx, database.Client)
+	stopClose := closeOnContextDone(queryCtx, database)
 	defer stopClose()
 
 	snapshot, err := snapshotBridgePorts(queryCtx, database, settings)

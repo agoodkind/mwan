@@ -55,6 +55,11 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2026-12-28 {
+    description
+      "Allow watch-port and watch-group on select OpenFlow group buckets.";
+  }
+
   revision 2026-12-27 {
     description
       "Remove systemd-networkd owner, link-files leaf, and networkd free-form
@@ -2254,9 +2259,9 @@ module goodkind-mwan-steering {
               error-message
                 "A fast-failover OpenFlow group bucket requires watch-port or watch-group.";
             }
-            must "(not(watch-port) and not(watch-group)) or ../type = 'fast-failover'" {
+            must "(not(watch-port) and not(watch-group)) or ../type = 'fast-failover' or ../type = 'select'" {
               error-message
-                "Bucket watch-port and watch-group are valid only for fast-failover OpenFlow groups.";
+                "Bucket watch-port and watch-group are valid only for fast-failover and select OpenFlow groups.";
             }
             uses ovs-connection;
             uses ovs-health-condition;
@@ -2271,11 +2276,12 @@ module goodkind-mwan-steering {
             leaf watch-port {
               type string { length "1..max"; }
               description
-                "Bridge port name or LOCAL watched for liveness in a fast-failover group.";
+                "Bridge port name or LOCAL watched for liveness in a fast-failover or select group.";
             }
             leaf watch-group {
               type uint32 { range "1..65535"; }
-              description "Logical group ID watched for liveness in a fast-failover group.";
+              description
+                "Logical group ID watched for liveness in a fast-failover or select group.";
             }
             uses ovs-actions;
           }

@@ -73,7 +73,7 @@ var (
 		"a fast-failover OpenFlow group bucket requires watch-port or watch-group",
 	)
 	errNonFastFailoverWatch = errors.New(
-		"bucket watch-port and watch-group are valid only for fast-failover OpenFlow groups",
+		"bucket watch-port and watch-group are valid only for fast-failover and select OpenFlow groups",
 	)
 	errUnknownWatchPort  = errors.New("watch-port must match a configured OVS port or LOCAL")
 	errUnknownWatchGroup = errors.New(
@@ -592,7 +592,8 @@ func validateOVSGroupBucket(
 		return errFastFailoverWatch
 	}
 
-	if hasWatch && group.Type != ovsconfig.GroupFastFailover {
+	if hasWatch && group.Type != ovsconfig.GroupFastFailover &&
+		group.Type != ovsconfig.GroupSelect {
 		return errNonFastFailoverWatch
 	}
 

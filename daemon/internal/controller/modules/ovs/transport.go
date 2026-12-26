@@ -176,6 +176,50 @@ func replaceEntries(
 	return nil
 }
 
+func isFlowDelete(flow *openflow15.FlowMod) bool {
+	return flow.Command == openflow15.FC_DELETE || flow.Command == openflow15.FC_DELETE_STRICT
+}
+
+func stageBundleEntries(
+	flows []*openflow15.FlowMod,
+	groups []*openflow15.GroupMod,
+	add func(uint32, util.Message) error,
+) error {
+	for _, flow := range flows {
+		if isFlowDelete(flow) {
+			if err := add(flow.Xid, flow); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, group := range groups {
+		if group.Command != openflow15.OFPGC_DELETE {
+			if err := add(group.Xid, group); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, flow := range flows {
+		if !isFlowDelete(flow) {
+			if err := add(flow.Xid, flow); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, group := range groups {
+		if group.Command == openflow15.OFPGC_DELETE {
+			if err := add(group.Xid, group); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 func stageBundle(
 	ctx context.Context,
 	conn net.Conn,
@@ -194,26 +238,9 @@ func stageBundle(
 
 		return nil
 	}
-	if len(flows) > 0 &&
-		(flows[0].Command == openflow15.FC_DELETE ||
-			flows[0].Command == openflow15.FC_DELETE_STRICT) {
-		if err := add(flows[0].Xid, flows[0]); err != nil {
-			return nil, err
-		}
 
-		flows = flows[1:]
-	}
-
-	for _, group := range groups {
-		if err := add(group.Xid, group); err != nil {
-			return nil, err
-		}
-	}
-
-	for _, flow := range flows {
-		if err := add(flow.Xid, flow); err != nil {
-			return nil, err
-		}
+	if err := stageBundleEntries(flows, groups, add); err != nil {
+		return nil, err
 	}
 
 	// The barrier reply follows all failures for the staged entries.

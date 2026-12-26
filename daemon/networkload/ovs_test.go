@@ -504,6 +504,30 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 		t.Fatalf("unexpected fast-failover buckets: %+v", buckets)
 	}
 
+	validSelectWatch := replaceOnce(
+		t,
+		base,
+		groupBlock,
+		`{
+          "id": 18, "type": "select", "selection-method": "hash",
+          "bucket": [
+            {"id": 1, "weight": 200, "watch-port": "mwan-of-a", "action": [{"id": 1, "output": "mwan-of-a"}]},
+            {"id": 2, "weight": 100, "watch-group": 17, "action": [{"id": 1, "group": 17}]}
+          ]
+        }`,
+	)
+	selectSettings, err := networkload.LoadOVS(writeDocument(t, validSelectWatch), schema)
+	if err != nil {
+		t.Fatalf("LoadOVS rejected valid select group with watch properties: %v", err)
+	}
+
+	selectBuckets := selectSettings.OpenFlow.Groups[1].Buckets
+	if selectBuckets[0].WatchPort != "mwan-of-a" || selectBuckets[0].Weight == nil ||
+		*selectBuckets[0].Weight != 200 ||
+		selectBuckets[1].WatchGroup == nil || *selectBuckets[1].WatchGroup != 17 {
+		t.Fatalf("unexpected select group buckets: %+v", selectBuckets)
+	}
+
 	cases := []struct {
 		name  string
 		group string
@@ -542,12 +566,20 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 			want: "watch-port or watch-group",
 		},
 		{
-			name: "watch-port on select group",
+			name: "watch-port on all group",
 			group: `{
-				"id": 18, "type": "select",
+				"id": 18, "type": "all",
 				"bucket": [{"id": 1, "watch-port": "mwan-of-a", "action": [{"id": 1, "output": "mwan-of-a"}]}]
 			}`,
-			want: "fast-failover",
+			want: "fast-failover and select",
+		},
+		{
+			name: "watch-group on indirect group",
+			group: `{
+				"id": 18, "type": "indirect",
+				"bucket": [{"id": 1, "watch-group": 17, "action": [{"id": 1, "group": 17}]}]
+			}`,
+			want: "fast-failover and select",
 		},
 		{
 			name: "unknown watch-port",
