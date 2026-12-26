@@ -23,6 +23,7 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/config"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
+	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -613,6 +614,142 @@ func TestIfMgrStdoutHonorsDebugSetting(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestDaemonLoggerHonorsJSONFormat(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"text mode writes key=value log lines",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var cfg config.Config
+			var stdout bytes.Buffer
+			logger, closer := buildDaemonLogger(&cfg, false, false, &stdout)
+			logger.Info("hello-text")
+			if err := closer.Close(); err != nil {
+				t.Fatalf("close logger: %v", err)
+			}
+
+			if !strings.Contains(stdout.String(), "msg=hello-text") {
+				t.Fatalf("text log stdout = %q, want msg=hello-text", stdout.String())
+			}
+		},
+	)
+
+	t.Run(
+		"json mode writes valid json log lines",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var cfg config.Config
+			var stdout bytes.Buffer
+			logger, closer := buildDaemonLogger(&cfg, false, true, &stdout)
+			logger.Info("hello-json")
+			if err := closer.Close(); err != nil {
+				t.Fatalf("close logger: %v", err)
+			}
+
+			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			if len(lines) == 0 {
+				t.Fatal("json log stdout is empty")
+			}
+
+			for _, line := range lines {
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+					t.Fatalf("invalid json log line %q: %v", line, err)
+				}
+			}
+
+			if !strings.Contains(stdout.String(), `"msg":"hello-json"`) {
+				t.Fatalf("json log stdout = %q, want hello-json message", stdout.String())
+			}
+		},
+	)
+
+	t.Run(
+		"run defaults to json logs and switches to text only on explicit --output text",
+		func(t *testing.T) {
+			t.Parallel()
+
+			cases := []struct {
+				name         string
+				args         []string
+				wantTextLogs bool
+			}{
+				{name: "default no flags", args: []string{"run"}, wantTextLogs: false},
+				{name: "explicit --json", args: []string{"--json", "run"}, wantTextLogs: false},
+				{
+					name:         "explicit --output json",
+					args:         []string{"--output", "json", "run"},
+					wantTextLogs: false,
+				},
+				{
+					name:         "explicit --output text before subcommand",
+					args:         []string{"--output", "text", "run"},
+					wantTextLogs: true,
+				},
+				{
+					name:         "explicit --output text after subcommand",
+					args:         []string{"run", "--output", "text"},
+					wantTextLogs: true,
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(
+					tc.name,
+					func(t *testing.T) {
+						t.Parallel()
+
+						started := false
+						root := newRootCommand(&started, func(string) {})
+						var runCmd *cobra.Command
+
+						for _, child := range root.Commands() {
+							if child.Name() == "run" {
+								runCmd = child
+
+								break
+							}
+						}
+
+						if runCmd == nil {
+							t.Fatal("run command not found")
+						}
+
+						var gotTextLogs bool
+						runCmd.RunE = func(current *cobra.Command, _ []string) error {
+							format, err := present.ResolveFormat(current)
+							if err != nil {
+								return err
+							}
+
+							gotTextLogs = runUsesTextLogs(current, format)
+
+							return nil
+						}
+
+						root.SetArgs(tc.args)
+						if err := root.Execute(); err != nil {
+							t.Fatalf("Execute(%v): %v", tc.args, err)
+						}
+
+						if gotTextLogs != tc.wantTextLogs {
+							t.Fatalf(
+								"runUsesTextLogs(%v) = %t, want %t",
+								tc.args,
+								gotTextLogs,
+								tc.wantTextLogs,
+							)
+						}
+					},
+				)
+			}
+		},
+	)
 }
 
 func CommandPathsForTest() [][]string {
