@@ -126,7 +126,7 @@
           {
             "name": "isp-b-arp-in",
             "table": 0,
-            "priority": 100,
+            "priority": 300,
             "match": {
               "in-port": "p0",
               "protocol": "arp"
@@ -138,7 +138,7 @@
           {
             "name": "isp-b-icmp-in",
             "table": 0,
-            "priority": 100,
+            "priority": 300,
             "match": {
               "in-port": "p0",
               "protocol": "icmp"
@@ -150,7 +150,7 @@
           {
             "name": "isp-b-icmp6-in",
             "table": 0,
-            "priority": 100,
+            "priority": 300,
             "match": {
               "in-port": "p0",
               "protocol": "icmp6"
