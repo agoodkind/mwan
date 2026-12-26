@@ -531,7 +531,7 @@ func TestSubcommandsTextAndJSON(t *testing.T) {
 		t.Run(
 			tc.name+"/json",
 			func(t *testing.T) {
-				jsonArgs := append([]string{"--output-format", "json"}, tc.args...)
+				jsonArgs := append([]string{"--json"}, tc.args...)
 
 				out, _, err := harness.run(context.Background(), jsonArgs...)
 				if err != nil {
@@ -594,7 +594,7 @@ func TestWatchTextJSONAndCancellation(t *testing.T) {
 	t.Run(
 		"json",
 		func(t *testing.T) {
-			out, _, err := harness.run(context.Background(), "--output-format", "json", "watch")
+			out, _, err := harness.run(context.Background(), "--json", "watch")
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -712,9 +712,49 @@ func TestFlagValidationErrors(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "invalid output format",
-			args:    []string{"--output-format", "yaml", "status"},
+			name:    "removed output-format flag",
+			args:    []string{"--output-format", "json", "status"},
+			wantErr: nil,
+		},
+		{
+			name:    "invalid output flag",
+			args:    []string{"--output", "yaml", "status"},
 			wantErr: cli.ErrInvalidOutputFormat,
+		},
+		{
+			name:    "conflicting json and output csv",
+			args:    []string{"--json", "--output", "csv", "status"},
+			wantErr: cli.ErrConflictingOutputFlags,
+		},
+		{
+			name:    "conflicting json and output text",
+			args:    []string{"--json", "--output", "text", "status"},
+			wantErr: cli.ErrConflictingOutputFlags,
+		},
+		{
+			name:    "conflicting json and output tsv",
+			args:    []string{"--json", "--output", "tsv", "status"},
+			wantErr: cli.ErrConflictingOutputFlags,
+		},
+		{
+			name:    "unsupported csv on watch",
+			args:    []string{"--output", "csv", "watch"},
+			wantErr: cli.ErrUnsupportedOutputFormat,
+		},
+		{
+			name:    "unsupported tsv on watch",
+			args:    []string{"--output", "tsv", "watch"},
+			wantErr: cli.ErrUnsupportedOutputFormat,
+		},
+		{
+			name:    "unsupported csv on bgp announce",
+			args:    []string{"--output", "csv", "bgp", "announce"},
+			wantErr: cli.ErrUnsupportedOutputFormat,
+		},
+		{
+			name:    "unsupported tsv on bgp withdraw",
+			args:    []string{"--output", "tsv", "bgp", "withdraw"},
+			wantErr: cli.ErrUnsupportedOutputFormat,
 		},
 		{
 			name:    "zero timeout",

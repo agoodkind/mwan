@@ -1,15 +1,11 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
 	"text/tabwriter"
-
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	"goodkind.io/mwan/cli/internal/version"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
@@ -49,43 +45,6 @@ func flushTable(table *tabwriter.Writer) error {
 	return nil
 }
 
-// writeProtoJSON marshals msg as indented JSON with unpopulated fields
-// included and writes a trailing newline to writer.
-func writeProtoJSON(writer io.Writer, msg proto.Message) error {
-	opts := protojson.MarshalOptions{
-		Multiline:       true,
-		Indent:          "  ",
-		EmitUnpopulated: true,
-	}
-
-	raw, err := opts.Marshal(msg)
-	if err != nil {
-		slog.Error("failed to marshal protobuf message as JSON", "err", err)
-
-		return fmt.Errorf("marshal protobuf JSON: %w", err)
-	}
-
-	return writeText(writer, string(raw)+"\n")
-}
-
-// writeProtoJSONLine marshals msg as a single compact JSON line for
-// streaming commands such as watch so line-oriented consumers can parse
-// each event incrementally.
-func writeProtoJSONLine(writer io.Writer, msg proto.Message) error {
-	opts := protojson.MarshalOptions{
-		EmitUnpopulated: true,
-	}
-
-	raw, err := opts.Marshal(msg)
-	if err != nil {
-		slog.Error("failed to marshal streaming event as JSON", "err", err)
-
-		return fmt.Errorf("marshal event JSON: %w", err)
-	}
-
-	return writeText(writer, string(raw)+"\n")
-}
-
 // formatForwardingState maps a protobuf ForwardingState enum value to a
 // lowercase operator-facing label. Every enum variant is matched
 // explicitly.
@@ -104,13 +63,23 @@ func formatForwardingState(state mwanv1.ForwardingState) string {
 	return "unspecified"
 }
 
-// writeStatus renders a GetStatusResponse to writer in either JSON or
-// human-readable text format.
-func writeStatus(writer io.Writer, format string, resp *mwanv1.GetStatusResponse) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+type statusResult struct {
+	resp *mwanv1.GetStatusResponse
+}
 
+// WriteText renders a GetStatusResponse to writer in human-readable text
+// format.
+//
+// It prints role and dataplane headers followed by optional forwarding, BGP,
+// health, and aligned provider rows.
+//
+// Example:
+//
+//	Output:
+//	  Role: primary
+//	  Dataplane: ovs
+func (r statusResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 	if err := writeText(
 		writer,
 		fmt.Sprintf("Role: %s\nDataplane: %s\n", resp.GetRole(), resp.GetDataplane()),
@@ -164,6 +133,10 @@ func writeStatus(writer io.Writer, format string, resp *mwanv1.GetStatusResponse
 	return writeProvidersTable(writer, resp.GetProviders())
 }
 
+func (r statusResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
+
 // writeProvidersTable writes aligned WAN provider rows under status output
 // when at least one provider is present.
 func writeProvidersTable(writer io.Writer, providers []*mwanv1.ProviderStatus) error {
@@ -204,34 +177,52 @@ func writeProvidersTable(writer io.Writer, providers []*mwanv1.ProviderStatus) e
 	return flushTable(table)
 }
 
-// writeForwarding renders a GetForwardingStatusResponse to writer in JSON
-// or text format.
-func writeForwarding(
-	writer io.Writer,
-	format string,
-	resp *mwanv1.GetForwardingStatusResponse,
-) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+type forwardingResult struct {
+	resp *mwanv1.GetForwardingStatusResponse
+}
 
+// WriteText renders a GetForwardingStatusResponse to writer in text format.
+//
+// It maps both IPv4 and IPv6 forwarding state enum values to lowercase labels
+// and writes one line per address family.
+//
+// Example:
+//
+//	Output:
+//	  IPv4: up
+//	  IPv6: unknown
+func (r forwardingResult) WriteText(writer io.Writer) error {
 	return writeText(
 		writer,
 		fmt.Sprintf(
 			"IPv4: %s\nIPv6: %s\n",
-			formatForwardingState(resp.GetIpv4()),
-			formatForwardingState(resp.GetIpv6()),
+			formatForwardingState(r.resp.GetIpv4()),
+			formatForwardingState(r.resp.GetIpv6()),
 		),
 	)
 }
 
-// writeOVSRules renders a GetOVSRulesResponse to writer in JSON or aligned
-// text format, displaying "-" when optional packet counters are absent.
-func writeOVSRules(writer io.Writer, format string, resp *mwanv1.GetOVSRulesResponse) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+func (r forwardingResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
 
+type ovsRulesResult struct {
+	resp *mwanv1.GetOVSRulesResponse
+}
+
+// WriteText renders a GetOVSRulesResponse to writer in aligned text format.
+//
+// It prints configured and bridge headers followed by an aligned table of rule
+// definitions and packet counters, showing "-" when optional counters are
+// absent.
+//
+// Example:
+//
+//	Output:
+//	  Configured: true
+//	  Bridge: br-mwan
+func (r ovsRulesResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 	if err := writeText(
 		writer,
 		fmt.Sprintf("Configured: %t\nBridge: %s\n", resp.GetConfigured(), resp.GetBridge()),
@@ -271,6 +262,10 @@ func writeOVSRules(writer io.Writer, format string, resp *mwanv1.GetOVSRulesResp
 	return flushTable(table)
 }
 
+func (r ovsRulesResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
+
 // formatOptionalUint64 formats a proto3 optional uint64 pointer as a base-10
 // string or "-" when unset.
 func formatOptionalUint64(value *uint64) string {
@@ -281,13 +276,22 @@ func formatOptionalUint64(value *uint64) string {
 	return strconv.FormatUint(*value, 10)
 }
 
-// writeBGPStatus renders a GetBGPStatusResponse to writer in JSON or text
-// format including per-peer session state rows.
-func writeBGPStatus(writer io.Writer, format string, resp *mwanv1.GetBGPStatusResponse) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+type bgpStatusResult struct {
+	resp *mwanv1.GetBGPStatusResponse
+}
 
+// WriteText renders a GetBGPStatusResponse to writer in text format.
+//
+// It prints announcement flags, session health summary, and an aligned table
+// of peer sessions when peers are present.
+//
+// Example:
+//
+//	Output:
+//	  Announcing: true (ipv4=true ipv6=false)
+//	  All Established: false
+func (r bgpStatusResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 	if err := writeText(
 		writer,
 		fmt.Sprintf(
@@ -330,59 +334,82 @@ func writeBGPStatus(writer io.Writer, format string, resp *mwanv1.GetBGPStatusRe
 	return flushTable(table)
 }
 
-// writeRouteAction renders an AnnounceRoutesResponse or
-// WithdrawRoutesResponse to writer in JSON or text format.
-func writeRouteAction(
-	writer io.Writer,
-	format string,
-	action string,
-	msg proto.Message,
-	success bool,
-	errMsg string,
-) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, msg)
-	}
+func (r bgpStatusResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
 
-	if errMsg != "" {
+// WriteText renders an AnnounceRoutesResponse or WithdrawRoutesResponse to
+// writer in text format.
+//
+// It writes the action name, success boolean, and an Error line when the
+// daemon reported a non-empty failure reason.
+//
+// Example:
+//
+//	Output:
+//	  Action: announce
+//	  Success: true
+func (r routeActionResult) WriteText(writer io.Writer) error {
+	if r.errMsg != "" {
 		return writeText(
 			writer,
-			fmt.Sprintf("Action: %s\nSuccess: %t\nError: %s\n", action, success, errMsg),
+			fmt.Sprintf("Action: %s\nSuccess: %t\nError: %s\n", r.action, r.success, r.errMsg),
 		)
 	}
 
-	return writeText(writer, fmt.Sprintf("Action: %s\nSuccess: %t\n", action, success))
+	return writeText(writer, fmt.Sprintf("Action: %s\nSuccess: %t\n", r.action, r.success))
 }
 
-// writePing renders a PingResponse to writer in JSON or text format.
-func writePing(
-	writer io.Writer,
-	format string,
-	target string,
-	resp *mwanv1.PingResponse,
-) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+func (r routeActionResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.message, version: nil}
+}
 
+type pingResult struct {
+	target string
+	resp   *mwanv1.PingResponse
+}
+
+// WriteText renders a PingResponse to writer in text format.
+//
+// It prints the probe target, overall success flag, and count of echoed
+// packets received.
+//
+// Example:
+//
+//	Output:
+//	  Target: 1.1.1.1
+//	  Success: true
+//	  Packets Received: 3
+func (r pingResult) WriteText(writer io.Writer) error {
 	return writeText(
 		writer,
 		fmt.Sprintf(
 			"Target: %s\nSuccess: %t\nPackets Received: %d\n",
-			target,
-			resp.GetSuccess(),
-			resp.GetPacketsReceived(),
+			r.target,
+			r.resp.GetSuccess(),
+			r.resp.GetPacketsReceived(),
 		),
 	)
 }
 
-// writeDaemonEvent renders one streamed DaemonEvent to writer as a compact
-// JSON line or a single structured text line.
-func writeDaemonEvent(writer io.Writer, format string, event *mwanv1.DaemonEvent) error {
-	if format == FormatJSON {
-		return writeProtoJSONLine(writer, event)
-	}
+func (r pingResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
 
+type daemonEventResult struct {
+	event *mwanv1.DaemonEvent
+}
+
+// WriteText renders one streamed DaemonEvent to writer as a single text line.
+//
+// It formats config change and health transition events with key=value fields
+// and falls back to unknown_event for unrecognized payloads.
+//
+// Example:
+//
+//	Output: 1700000300 config_changed old_hash=old111 new_hash=new222
+func (r daemonEventResult) WriteText(writer io.Writer) error {
+	event := r.event
 	switch payload := event.GetEvent().(type) {
 	case *mwanv1.DaemonEvent_ConfigChanged:
 		cfg := payload.ConfigChanged
@@ -414,17 +441,26 @@ func writeDaemonEvent(writer io.Writer, format string, event *mwanv1.DaemonEvent
 	}
 }
 
-// writeConfigState renders a GetConfigStateResponse to writer in JSON or
-// text format.
-func writeConfigState(
-	writer io.Writer,
-	format string,
-	resp *mwanv1.GetConfigStateResponse,
-) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+func (r daemonEventResult) daemonEvent() *mwanv1.DaemonEvent {
+	return r.event
+}
 
+type configStateResult struct {
+	resp *mwanv1.GetConfigStateResponse
+}
+
+// WriteText renders a GetConfigStateResponse to writer in text format.
+//
+// It prints the active configuration hash and last change timestamp, followed
+// by the file manifest when non-empty.
+//
+// Example:
+//
+//	Output:
+//	  Config Hash: abc123def456
+//	  Last Change Epoch: 1700000200
+func (r configStateResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 	if err := writeText(
 		writer,
 		fmt.Sprintf(
@@ -443,16 +479,26 @@ func writeConfigState(
 	return nil
 }
 
-// writeSystemInfo renders a GetSystemInfoResponse to writer in JSON or text
-// format.
-func writeSystemInfo(
-	writer io.Writer,
-	format string,
-	resp *mwanv1.GetSystemInfoResponse,
-) error {
-	if format == FormatJSON {
-		return writeProtoJSON(writer, resp)
-	}
+func (r configStateResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
+
+type systemInfoResult struct {
+	resp *mwanv1.GetSystemInfoResponse
+}
+
+// WriteText renders a GetSystemInfoResponse to writer in text format.
+//
+// It prints hostname, uptime, load averages, and used/total memory and disk
+// byte counts.
+//
+// Example:
+//
+//	Output:
+//	  Hostname: gw-primary
+//	  Uptime Seconds: 86400
+func (r systemInfoResult) WriteText(writer io.Writer) error {
+	resp := r.resp
 
 	return writeText(
 		writer,
@@ -470,28 +516,39 @@ func writeSystemInfo(
 	)
 }
 
-// writeVersion renders local build Metadata to writer in JSON or text
-// format.
-func writeVersion(writer io.Writer, format string, meta version.Metadata) error {
-	if format == FormatJSON {
-		raw, err := json.MarshalIndent(meta, "", "  ")
-		if err != nil {
-			slog.Error("failed to marshal version metadata", "err", err)
+func (r systemInfoResult) jsonPayload() jsonPayload {
+	return jsonPayload{proto: r.resp, version: nil}
+}
 
-			return fmt.Errorf("marshal version JSON: %w", err)
-		}
+type versionResult struct {
+	meta version.Metadata
+}
 
-		return writeText(writer, string(raw)+"\n")
-	}
-
+// WriteText renders local build Metadata to writer in text format.
+//
+// It prints Version, Commit, Dirty, and Build Time on separate lines without
+// contacting mwan-daemon.
+//
+// Example:
+//
+//	Output:
+//	  Version: dev
+//	  Commit: unknown
+func (r versionResult) WriteText(writer io.Writer) error {
 	return writeText(
 		writer,
 		fmt.Sprintf(
 			"Version: %s\nCommit: %s\nDirty: %s\nBuild Time: %s\n",
-			meta.Version,
-			meta.Commit,
-			meta.Dirty,
-			meta.BuildTime,
+			r.meta.Version,
+			r.meta.Commit,
+			r.meta.Dirty,
+			r.meta.BuildTime,
 		),
 	)
+}
+
+func (r versionResult) jsonPayload() jsonPayload {
+	meta := r.meta
+
+	return jsonPayload{proto: nil, version: &meta}
 }

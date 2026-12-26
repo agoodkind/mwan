@@ -25,9 +25,11 @@ type pingFlags struct {
 	timeoutSeconds int32
 }
 
-// routeActionResult carries the common fields returned by AnnounceRoutes
-// and WithdrawRoutes so both subcommands share rendering and error checks.
+// routeActionResult wraps the common fields returned by AnnounceRoutes
+// and WithdrawRoutes so both subcommands share Result presentation and error
+// checks.
 type routeActionResult struct {
+	action  string
 	message proto.Message
 	success bool
 	errMsg  string
@@ -69,7 +71,7 @@ func newStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get status: %w", err)
 					}
 
-					return writeStatus(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), statusResult{resp: resp})
 				},
 			)
 		},
@@ -116,7 +118,7 @@ func newForwardingCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get forwarding status: %w", err)
 					}
 
-					return writeForwarding(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), forwardingResult{resp: resp})
 				},
 			)
 		},
@@ -160,7 +162,7 @@ func newOVSRulesCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get OVS rules: %w", err)
 					}
 
-					return writeOVSRules(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), ovsRulesResult{resp: resp})
 				},
 			)
 		},
@@ -210,6 +212,7 @@ func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 				}
 
 				return routeActionResult{
+					action:  "announce",
 					message: resp,
 					success: resp.GetSuccess(),
 					errMsg:  resp.GetError(),
@@ -233,6 +236,7 @@ func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 				}
 
 				return routeActionResult{
+					action:  "withdraw",
 					message: resp,
 					success: resp.GetSuccess(),
 					errMsg:  resp.GetError(),
@@ -281,7 +285,7 @@ func newBGPStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get BGP status: %w", err)
 					}
 
-					return writeBGPStatus(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), bgpStatusResult{resp: resp})
 				},
 			)
 		},
@@ -330,14 +334,7 @@ func newBGPRouteActionCommand(
 						return err
 					}
 
-					if err := writeRouteAction(
-						cmd.OutOrStdout(),
-						flags.outputFormat,
-						action,
-						res.message,
-						res.success,
-						res.errMsg,
-					); err != nil {
+					if err := flags.presentResult(cmd.OutOrStdout(), res); err != nil {
 						return err
 					}
 
@@ -433,7 +430,10 @@ func newPingCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("ping %s: %w", target, err)
 					}
 
-					return writePing(cmd.OutOrStdout(), flags.outputFormat, target, resp)
+					return flags.presentResult(
+						cmd.OutOrStdout(),
+						pingResult{target: target, resp: resp},
+					)
 				},
 			)
 		},
@@ -519,10 +519,9 @@ func newWatchCommand(opts Options, flags *globalFlags) *cobra.Command {
 							return fmt.Errorf("receive daemon event: %w", recvErr)
 						}
 
-						if err := writeDaemonEvent(
+						if err := flags.presentStreamEvent(
 							cmd.OutOrStdout(),
-							flags.outputFormat,
-							event,
+							daemonEventResult{event: event},
 						); err != nil {
 							return err
 						}
@@ -580,7 +579,7 @@ func newConfigStateCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get config state: %w", err)
 					}
 
-					return writeConfigState(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), configStateResult{resp: resp})
 				},
 			)
 		},
@@ -625,7 +624,7 @@ func newSystemInfoCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("get system info: %w", err)
 					}
 
-					return writeSystemInfo(cmd.OutOrStdout(), flags.outputFormat, resp)
+					return flags.presentResult(cmd.OutOrStdout(), systemInfoResult{resp: resp})
 				},
 			)
 		},
@@ -655,7 +654,10 @@ func newVersionCommand(flags *globalFlags) *cobra.Command {
 		Short: "Show mwan-cli build version",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeVersion(cmd.OutOrStdout(), flags.outputFormat, version.Current())
+			return flags.presentResult(
+				cmd.OutOrStdout(),
+				versionResult{meta: version.Current()},
+			)
 		},
 	}
 }

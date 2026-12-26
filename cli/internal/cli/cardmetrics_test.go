@@ -175,7 +175,7 @@ func TestCardMetricsCommandTextAndJSON(t *testing.T) {
 		}
 	}
 
-	jsonOut, err := run(ctx, "card-metrics", "--output-format", "json")
+	jsonOut, err := run(ctx, "card-metrics", "--json")
 	if err != nil {
 		t.Fatalf("card-metrics json error = %v", err)
 	}
