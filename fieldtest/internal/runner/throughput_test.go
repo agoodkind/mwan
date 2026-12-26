@@ -14,9 +14,10 @@ import (
 var errUnexpectedGatewayCall = errors.New("unexpected gateway or BIRD call during SkipGateway run")
 
 type stubSpeedHost struct {
-	counterCalls int
-	mtuCalls     []int
-	throughput   runner.ThroughputReport
+	counterCalls  int
+	resourceCalls int
+	mtuCalls      []int
+	throughput    runner.ThroughputReport
 }
 
 func (s *stubSpeedHost) VerifyMgmtRoute(string, []string) error { return nil }
@@ -50,6 +51,25 @@ func (s *stubSpeedHost) LinkCounters(string, string) (runner.LinkStats, error) {
 		RxPackets: base,
 		TxBytes:   base * 1500,
 		RxBytes:   base * 1500,
+	}, nil
+}
+
+func (s *stubSpeedHost) ResourceSnapshot() (runner.HostResourceSnapshot, error) {
+	s.resourceCalls++
+	if s.resourceCalls%2 == 1 {
+		return runner.HostResourceSnapshot{
+			TotalTicks:    1000,
+			IdleTicks:     800,
+			MemTotalBytes: 32768 * 1024 * 1024,
+			MemUsedBytes:  4096 * 1024 * 1024,
+		}, nil
+	}
+
+	return runner.HostResourceSnapshot{
+		TotalTicks:    1200,
+		IdleTicks:     850,
+		MemTotalBytes: 32768 * 1024 * 1024,
+		MemUsedBytes:  5120 * 1024 * 1024,
 	}, nil
 }
 
@@ -174,6 +194,15 @@ func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
 		if len(res.HostCounters) != 2 {
 			t.Fatalf("results[%d].HostCounters len = %d, want 2", idx, len(res.HostCounters))
 		}
+
+		if res.HostResources == nil || res.HostResources.CPUPercent != 75.0 ||
+			res.HostResources.MemUsedMiB != 5120 || res.HostResources.MemTotalMiB != 32768 {
+			t.Fatalf(
+				"results[%d].HostResources = %+v, want cpu=75.0 mem=5120/32768",
+				idx,
+				res.HostResources,
+			)
+		}
 	}
 }
 
@@ -199,6 +228,14 @@ func TestEvaluateThroughput(t *testing.T) {
 			DPFlowsOffloadedMeasured: true,
 			StuckDropFlows:           0,
 			StuckDropFlowsMeasured:   true,
+			CardResources: &runner.CardResourceReport{
+				CPUAveragePercent:   25.0,
+				CPUMaxCorePercent:   40.0,
+				TemperatureCelsius:  55.0,
+				TemperatureMeasured: true,
+				MemUsedMiB:          4096,
+				MemTotalMiB:         16384,
+			},
 		},
 	}
 
@@ -278,6 +315,12 @@ func TestEvaluateThroughput(t *testing.T) {
 				)
 				if got.Status != tc.want {
 					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.want)
+				}
+
+				if tc.cardMetrics != nil && tc.cardMetrics.After.CardResources != nil {
+					if got.CardResources == nil || got.CardResources.MemUsedMiB != 4096 {
+						t.Fatalf("CardResources = %+v, want MemUsedMiB=4096", got.CardResources)
+					}
 				}
 			},
 		)

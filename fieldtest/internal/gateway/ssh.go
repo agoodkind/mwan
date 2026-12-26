@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,14 +68,15 @@ func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
 	}
 	defer closeAgent()
 
-	hostKeyCallback, err := c.knownHostsCallback()
+	hostKeyCallback, knownHostsPath, err := c.knownHostsCallback()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	addr := net.JoinHostPort(c.ssh.Host, strconv.Itoa(c.ssh.Port))
+	host := normalizeSSHHost(c.ssh.Host)
+	addr := net.JoinHostPort(host, strconv.Itoa(c.ssh.Port))
 
-	algorithms, err := c.hostKeyAlgorithms(hostKeyCallback, addr)
+	algorithms, err := c.hostKeyAlgorithms(hostKeyCallback, knownHostsPath, addr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -196,14 +198,27 @@ func (c *Client) sshAuthMethods(ctx context.Context) ([]ssh.AuthMethod, func(), 
 	}, cleanup, nil
 }
 
-func (c *Client) knownHostsCallback() (ssh.HostKeyCallback, error) {
+func normalizeSSHHost(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+
+	if parsed, err := netip.ParseAddr(trimmed); err == nil {
+		return parsed.String()
+	}
+
+	return trimmed
+}
+
+func (c *Client) knownHostsCallback() (ssh.HostKeyCallback, string, error) {
 	path := c.ssh.KnownHostsPath
 	if path == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			c.logger.Error("resolve home dir for known_hosts failed", "err", err)
 
-			return nil, fmt.Errorf("resolve home dir: %w", err)
+			return nil, "", fmt.Errorf("resolve home dir: %w", err)
 		}
 
 		path = filepath.Join(home, sshDirName, knownHostsName)
@@ -213,17 +228,21 @@ func (c *Client) knownHostsCallback() (ssh.HostKeyCallback, error) {
 	if err != nil {
 		c.logger.Error("load known_hosts failed", "path", path, "err", err)
 
-		return nil, fmt.Errorf("load known_hosts %s: %w", path, err)
+		return nil, "", fmt.Errorf("load known_hosts %s: %w", path, err)
 	}
 
-	return callback, nil
+	return callback, path, nil
 }
 
 // hostKeyAlgorithms returns the key types that
 // known_hosts stores for addr. Without this list,
 // the server can offer a type that known_hosts
 // does not store, and the callback rejects it.
-func (c *Client) hostKeyAlgorithms(callback ssh.HostKeyCallback, addr string) ([]string, error) {
+func (c *Client) hostKeyAlgorithms(
+	callback ssh.HostKeyCallback,
+	knownHostsPath string,
+	addr string,
+) ([]string, error) {
 	// Probe the callback with an all-zero key. The
 	// rejection error lists every stored key type.
 	placeholder, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
@@ -235,17 +254,34 @@ func (c *Client) hostKeyAlgorithms(callback ssh.HostKeyCallback, addr string) ([
 
 	var remote net.TCPAddr
 
-	keyErr, ok := errors.AsType[*knownhosts.KeyError](callback(addr, &remote, placeholder))
-	if !ok || len(keyErr.Want) == 0 {
+	checkErr := callback(addr, &remote, placeholder)
+	keyErr, ok := errors.AsType[*knownhosts.KeyError](checkErr)
+	if !ok {
+		c.logger.Error(
+			"check known_hosts failed",
+			"addr",
+			addr,
+			"known_hosts",
+			knownHostsPath,
+			"err",
+			checkErr,
+		)
+
+		return nil, fmt.Errorf("check known_hosts %s for %s: %w", knownHostsPath, addr, checkErr)
+	}
+
+	if len(keyErr.Want) == 0 {
 		c.logger.Error(
 			"gateway host key missing from known_hosts",
 			"addr",
 			addr,
+			"known_hosts",
+			knownHostsPath,
 			"err",
 			errSSHHostUnknown,
 		)
 
-		return nil, fmt.Errorf("%w: %s", errSSHHostUnknown, addr)
+		return nil, fmt.Errorf("%w: %s (file %s)", errSSHHostUnknown, addr, knownHostsPath)
 	}
 
 	algorithms := make([]string, 0, len(keyErr.Want))

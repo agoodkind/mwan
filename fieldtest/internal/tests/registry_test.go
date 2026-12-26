@@ -3,6 +3,7 @@ package tests_test
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -91,6 +92,15 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 
 				if len(tc.Gateway.ConfigTOML) == 0 {
 					t.Fatalf("%s has empty ConfigTOML", tc.ID)
+				}
+
+				tomlText := string(tc.Gateway.ConfigTOML)
+				if strings.Contains(tomlText, "dynamic_neighbors") &&
+					!strings.Contains(tomlText, "learned_route_iface") {
+					t.Fatalf(
+						"%s ConfigTOML configures dynamic_neighbors without learned_route_iface",
+						tc.ID,
+					)
 				}
 
 				if len(tc.BIRDConfig) == 0 {

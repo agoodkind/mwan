@@ -22,6 +22,8 @@ const (
 	maxDSCP       = 63
 	dscpShiftBits = 2
 	maxVLANID     = 4094
+	percentScale  = 100
+	bytesPerMiB   = 1024 * 1024
 )
 
 var (
@@ -170,24 +172,129 @@ type LinkDelta struct {
 	Delta     LinkStats `json:"delta"`
 }
 
+// HostResourceSnapshot captures raw load-host CPU
+// jiffies and RAM usage at one point in time.
+type HostResourceSnapshot struct {
+	TotalTicks    uint64
+	IdleTicks     uint64
+	MemTotalBytes uint64
+	MemUsedBytes  uint64
+}
+
+// HostResourceReport records load-host CPU busy
+// percentage and RAM usage for one MTU run.
+type HostResourceReport struct {
+	CPUPercent  float64 `json:"cpu_percent"`
+	MemUsedMiB  uint64  `json:"mem_used_mib"`
+	MemTotalMiB uint64  `json:"mem_total_mib"`
+}
+
+// CoreCPU records one BlueField Arm core's busy
+// percentage.
+type CoreCPU struct {
+	Core        string  `json:"core"`
+	BusyPercent float64 `json:"busy_percent"`
+}
+
+// PMDThreadReport records one OVS-DOCA/DPDK PMD
+// thread's packet count and processing vs
+// busy-loop percentage.
+type PMDThreadReport struct {
+	CoreID            int     `json:"core_id"`
+	PacketsReceived   uint64  `json:"packets_received"`
+	ProcessingPercent float64 `json:"processing_percent"`
+	BusyLoopPercent   float64 `json:"busy_loop_percent"`
+}
+
+// CardResourceReport records BlueField-2 card
+// Arm CPU, PMD work vs busy-loop breakdown,
+// memory, hugepages, temperature, and OVS
+// process status decoded from GetCardMetrics.
+type CardResourceReport struct {
+	CPUAveragePercent       float64           `json:"cpu_average_percent"`
+	CPUMaxCorePercent       float64           `json:"cpu_max_core_percent"`
+	CPUCores                []CoreCPU         `json:"cpu_cores,omitempty"`
+	RealWorkCPUPercent      float64           `json:"real_work_cpu_percent"`
+	BusyLoopCPUPercent      float64           `json:"busy_loop_cpu_percent"`
+	NonPMDCPUAveragePercent float64           `json:"non_pmd_cpu_avg_percent"`
+	PMDProcessingPercent    float64           `json:"pmd_processing_percent"`
+	PMDBusyLoopPercent      float64           `json:"pmd_busy_loop_percent"`
+	PMDCoreCount            int               `json:"pmd_core_count,omitempty"`
+	PMDThreads              []PMDThreadReport `json:"pmd_threads,omitempty"`
+	CTCleanCPUPercent       float64           `json:"ct_clean_cpu_percent"`
+	TemperatureCelsius      float64           `json:"temperature_celsius"`
+	TemperatureMeasured     bool              `json:"temperature_measured"`
+	MemUsedMiB              uint64            `json:"mem_used_mib"`
+	MemTotalMiB             uint64            `json:"mem_total_mib"`
+	HugePagesUsed           uint64            `json:"hugepages_used"`
+	HugePagesTotal          uint64            `json:"hugepages_total"`
+	HugePageSizeKiB         uint64            `json:"hugepage_size_kib"`
+	OVSRestarts             uint64            `json:"ovs_restarts"`
+	OVSUptimeSeconds        uint64            `json:"ovs_uptime_seconds"`
+}
+
+// ComputeHostResourceReport calculates delta CPU
+// busy percentage and post-run RAM MiB from two
+// HostResourceSnapshot readings.
+//
+// Callstack: cli > [runner] > report
+//
+// Called by:
+//
+//	runSingleMTU (engine.go)
+//
+// What it does:
+//  1. Computes busy percentage from total and
+//     idle jiffies deltas when total ticks
+//     advanced.
+//  2. Converts post-run memory bytes into MiB.
+//
+// Example:
+//
+//	Total delta 200 and idle delta 50 yields
+//	CPUPercent 75.0.
+func ComputeHostResourceReport(
+	before HostResourceSnapshot,
+	after HostResourceSnapshot,
+) HostResourceReport {
+	var cpuPercent float64
+	totalDelta := subU64(after.TotalTicks, before.TotalTicks)
+	if totalDelta > 0 {
+		idleDelta := min(subU64(after.IdleTicks, before.IdleTicks), totalDelta)
+		busyDelta := totalDelta - idleDelta
+		cpuPercent = (float64(busyDelta) * float64(percentScale)) / float64(totalDelta)
+	}
+
+	return HostResourceReport{
+		CPUPercent:  cpuPercent,
+		MemUsedMiB:  after.MemUsedBytes / bytesPerMiB,
+		MemTotalMiB: after.MemTotalBytes / bytesPerMiB,
+	}
+}
+
 // CardMetricsSample records one GetCardMetrics
 // sample with explicit measurement presence
 // flags decoded from snapshot_json.
 type CardMetricsSample struct {
-	SampleSequence           uint64   `json:"sample_sequence"`
-	ChipSharePercent         uint32   `json:"chip_share_percent"`
-	ChipShareMeasured        bool     `json:"chip_share_measured"`
-	DPFlowsTotal             uint64   `json:"dp_flows_total"`
-	DPFlowsOffloaded         uint64   `json:"dp_flows_offloaded"`
-	DPFlowsOffloadedMeasured bool     `json:"dp_flows_offloaded_measured"`
-	DPFlowsSoftware          uint64   `json:"dp_flows_software"`
-	SWPacketsPerSec          uint64   `json:"sw_packets_per_sec"`
-	StuckDropFlows           uint32   `json:"stuck_drop_flows"`
-	StuckDropFlowsMeasured   bool     `json:"stuck_drop_flows_measured"`
-	ChipInternalOOBTotal     uint64   `json:"chip_internal_oob_total"`
-	HairpinOOBTotal          uint64   `json:"hairpin_oob_total"`
-	IntervalCardDrops        uint64   `json:"interval_card_drops"`
-	ActiveAlerts             []string `json:"active_alerts,omitempty"`
+	SampleSequence           uint64              `json:"sample_sequence"`
+	ChipSharePercent         uint32              `json:"chip_share_percent"`
+	ChipShareMeasured        bool                `json:"chip_share_measured"`
+	DPFlowsTotal             uint64              `json:"dp_flows_total"`
+	DPFlowsOffloaded         uint64              `json:"dp_flows_offloaded"`
+	DPFlowsOffloadedMeasured bool                `json:"dp_flows_offloaded_measured"`
+	DPFlowsSoftware          uint64              `json:"dp_flows_software"`
+	OffloadedPackets         uint64              `json:"offloaded_packets"`
+	SoftwarePackets          uint64              `json:"software_packets"`
+	SoftwareFallbackPercent  uint32              `json:"software_fallback_percent"`
+	SoftwareFallbackMeasured bool                `json:"software_fallback_measured"`
+	SWPacketsPerSec          uint64              `json:"sw_packets_per_sec"`
+	StuckDropFlows           uint32              `json:"stuck_drop_flows"`
+	StuckDropFlowsMeasured   bool                `json:"stuck_drop_flows_measured"`
+	ChipInternalOOBTotal     uint64              `json:"chip_internal_oob_total"`
+	HairpinOOBTotal          uint64              `json:"hairpin_oob_total"`
+	IntervalCardDrops        uint64              `json:"interval_card_drops"`
+	ActiveAlerts             []string            `json:"active_alerts,omitempty"`
+	CardResources            *CardResourceReport `json:"card_resources,omitempty"`
 }
 
 // OffloadCheck defines hardware-offload pass
@@ -202,29 +309,36 @@ type OffloadCheck struct {
 
 // CardMetricsReport pairs pre-traffic and
 // post-traffic card metrics samples with
-// computed OOB deltas and the offload verdict.
+// computed OOB and packet deltas and the offload
+// verdict.
 type CardMetricsReport struct {
-	Before               CardMetricsSample `json:"before"`
-	After                CardMetricsSample `json:"after"`
-	DeltaChipInternalOOB uint64            `json:"delta_chip_internal_oob"`
-	DeltaHairpinOOB      uint64            `json:"delta_hairpin_oob"`
-	OffloadVerified      bool              `json:"offload_verified"`
-	FailureReason        string            `json:"failure_reason,omitempty"`
+	Before                  CardMetricsSample `json:"before"`
+	After                   CardMetricsSample `json:"after"`
+	DeltaChipInternalOOB    uint64            `json:"delta_chip_internal_oob"`
+	DeltaHairpinOOB         uint64            `json:"delta_hairpin_oob"`
+	OffloadedPacketsDelta   uint64            `json:"offloaded_packets_delta"`
+	SoftwarePacketsDelta    uint64            `json:"software_packets_delta"`
+	OffloadedPacketsPercent float64           `json:"offloaded_packets_percent"`
+	SoftwarePacketsPercent  float64           `json:"software_packets_percent"`
+	OffloadVerified         bool              `json:"offload_verified"`
+	FailureReason           string            `json:"failure_reason,omitempty"`
 }
 
 // Result is the structured outcome of running
 // one Test at one MTU.
 type Result struct {
-	TestID         string             `json:"test_id"`
-	MTU            int                `json:"mtu"`
-	Status         Status             `json:"status"`
-	Reason         string             `json:"reason,omitempty"`
-	Streams        []StreamReport     `json:"streams,omitempty"`
-	RouteRemoved   bool               `json:"route_removed"`
-	MetricsSamples uint64             `json:"metrics_samples"`
-	HostCounters   []LinkDelta        `json:"host_counters,omitempty"`
-	CardMetrics    *CardMetricsReport `json:"card_metrics,omitempty"`
-	Throughput     *ThroughputReport  `json:"throughput,omitempty"`
+	TestID         string              `json:"test_id"`
+	MTU            int                 `json:"mtu"`
+	Status         Status              `json:"status"`
+	Reason         string              `json:"reason,omitempty"`
+	Streams        []StreamReport      `json:"streams,omitempty"`
+	RouteRemoved   bool                `json:"route_removed"`
+	MetricsSamples uint64              `json:"metrics_samples"`
+	HostCounters   []LinkDelta         `json:"host_counters,omitempty"`
+	CardMetrics    *CardMetricsReport  `json:"card_metrics,omitempty"`
+	Throughput     *ThroughputReport   `json:"throughput,omitempty"`
+	HostResources  *HostResourceReport `json:"host_resources,omitempty"`
+	CardResources  *CardResourceReport `json:"card_resources,omitempty"`
 }
 
 // HostRoute is one static route on the load host.
@@ -318,9 +432,9 @@ type RunOptions struct {
 	Settle      time.Duration
 }
 
-// Host abstracts Linux load-host operations so
-// the engine stays testable without root.
-type Host interface {
+// HostNetwork abstracts load-host network setup,
+// routing, and link inspection operations.
+type HostNetwork interface {
 	VerifyMgmtRoute(target string, forbiddenLinks []string) error
 	SetupNetwork(ctx context.Context, ports []HostPort) (Undo, error)
 	StartBIRD(ctx context.Context, nsName string, config []byte) (Undo, error)
@@ -333,6 +447,12 @@ type Host interface {
 		nsName string,
 		prefix netip.Prefix,
 	) (<-chan RouteEvent, error)
+}
+
+// HostTraffic abstracts load-host traffic
+// generation and resource sampling operations.
+type HostTraffic interface {
+	ResourceSnapshot() (HostResourceSnapshot, error)
 	RunStreams(
 		ctx context.Context,
 		streams []Stream,
@@ -345,6 +465,13 @@ type Host interface {
 		spec ThroughputSpec,
 		mtu int,
 	) (ThroughputReport, error)
+}
+
+// Host abstracts Linux load-host operations so
+// the engine stays testable without root.
+type Host interface {
+	HostNetwork
+	HostTraffic
 }
 
 // Gateway abstracts gateway gRPC and SSH
@@ -416,6 +543,8 @@ func Pass(
 		HostCounters:   counters,
 		CardMetrics:    nil,
 		Throughput:     nil,
+		HostResources:  nil,
+		CardResources:  nil,
 	}
 }
 
@@ -460,6 +589,8 @@ func Fail(
 		HostCounters:   counters,
 		CardMetrics:    nil,
 		Throughput:     nil,
+		HostResources:  nil,
+		CardResources:  nil,
 	}
 }
 
@@ -496,5 +627,7 @@ func NotMeasured(testID string, mtu int, reason string) Result {
 		HostCounters:   nil,
 		CardMetrics:    nil,
 		Throughput:     nil,
+		HostResources:  nil,
+		CardResources:  nil,
 	}
 }
