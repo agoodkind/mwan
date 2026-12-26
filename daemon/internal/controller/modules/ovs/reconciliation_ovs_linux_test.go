@@ -1083,8 +1083,8 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 				)
 			}
 
-			// A WAN health verdict change must also refresh table 0 without a netlink
-			// neighbor event so DPDK/netdev gateways refresh their tunnel rules.
+			// A WAN health verdict change alone must not refresh table 0 when the
+			// tunnel peer hardware address did not change.
 			drainRequestReasons(requests)
 			store.SetHealth(map[string]wanstate.MemberHealth{
 				"wan-a": {Verdict: wanstate.HealthUnhealthy},
@@ -1102,9 +1102,9 @@ func TestFailedProbeCycleRefreshesTable0OnRealOVS(t *testing.T) {
 
 			runCommandWithTimeout(t, ctx, "ovs-appctl", "-t", "ovs-vswitchd", "revalidator/wait")
 			revAfterHealth, revHealthLine := readOVSCoverageCounter(t, ctx, "rev_flow_table")
-			if revAfterHealth != revSteady+1 {
+			if revAfterHealth != revSteady {
 				t.Fatalf(
-					"rev_flow_table did not increment by 1 on WAN health change: before=%d (%s) after=%d (%s)",
+					"rev_flow_table incremented on WAN health change alone: before=%d (%s) after=%d (%s)",
 					revSteady,
 					revSteadyLine,
 					revAfterHealth,

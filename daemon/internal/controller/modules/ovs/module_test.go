@@ -517,6 +517,7 @@ type simulatedOVSHarness struct {
 	reconcileCalls    int
 	installCalls      int
 	restoreCalls      int
+	refreshCalls      int
 	lastHealth        map[string]wanstate.MemberHealth
 	lastRefreshTable0 bool
 	lastInstallCfg    ovsconfig.Config
@@ -626,6 +627,10 @@ func (h *simulatedOVSHarness) setup(
 		install: func() error {
 			h.mu.Lock()
 			h.installCalls++
+			if refreshTable0 {
+				h.refreshCalls++
+			}
+
 			h.lastHealth = health
 			h.lastRefreshTable0 = refreshTable0
 			h.lastInstallCfg = cloneOVSConfig(settings)
@@ -1432,7 +1437,7 @@ func TestMonitorDisconnectBlocksForwardingUntilReapplied(t *testing.T) {
 	)
 }
 
-func TestHealthChangeTriggersTable0Refresh(t *testing.T) {
+func TestHealthChangeDoesNotTriggerTable0RefreshWithoutTunnel(t *testing.T) {
 	f := newWorkerModuleFixture(t)
 
 	f.store.SetHealth(map[string]wanstate.MemberHealth{
@@ -1446,8 +1451,8 @@ func TestHealthChangeTriggersTable0Refresh(t *testing.T) {
 		t.Fatalf("unhealthy confirm error = %v, want nil", err)
 	}
 
-	if !f.harness.lastRefresh() {
-		t.Fatal("lastRefreshTable0 = false after health change, want true")
+	if f.harness.lastRefresh() {
+		t.Fatal("lastRefreshTable0 = true after health change without tunnel, want false")
 	}
 
 	f.store.SetHealth(map[string]wanstate.MemberHealth{
@@ -1461,8 +1466,8 @@ func TestHealthChangeTriggersTable0Refresh(t *testing.T) {
 		t.Fatalf("recovery confirm error = %v, want nil", err)
 	}
 
-	if !f.harness.lastRefresh() {
-		t.Fatal("lastRefreshTable0 = false after health recovery, want true")
+	if f.harness.lastRefresh() {
+		t.Fatal("lastRefreshTable0 = true after health recovery without tunnel, want false")
 	}
 }
 

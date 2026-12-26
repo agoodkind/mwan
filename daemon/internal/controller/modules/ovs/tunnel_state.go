@@ -1,40 +1,44 @@
 package ovs
 
-// Tunnel neighbor tracking replaces ovs-vswitchd appctl text scraping with
-// two table-0 refresh triggers: Linux netlink neighbor events for configured
-// tunnel remote endpoints and WAN default gateways, and WAN health status
-// changes during reconciliation. Both Linux kernel OVS with TC offload and
-// userspace DPDK refresh table 0 without dialing ovs-vswitchd.
+// Tunnel neighbor tracking triggers an OpenFlow table-0 refresh only for
+// configurations that include a tunnel port, and only when a tunnel peer
+// hardware address changes or is learned again. Linux kernel OVS receives
+// netlink neighbor events, while hardware-offloaded DOCA ports read OVS
+// tunnel neighbor state from ovs-vswitchd via ovsreport.
 //
 // Example:
 //
-//	kernel reports RTM_NEWNEIGH for 192.0.2.1 with MAC 02:00:00:00:00:99
-//	-> neighborTracker marks a change and requests an immediate table-0 refresh
+//	ovs-vswitchd tnl/neigh/show reports 192.0.2.1 with MAC 02:00:00:00:00:99
+//	after 192.0.2.1 was absent -> worker refreshes table 0 once
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (
-	ovsPIDFileName          = "ovs-vswitchd.pid"
-	ovsTunnelFlowToken      = "flow"
-	neighborEventBufferSize = 64
-	neighborChangedReason   = "tunnel neighbor changed"
+	ovsPIDFileName             = "ovs-vswitchd.pid"
+	ovsTunnelFlowToken         = "flow"
+	neighborEventBufferSize    = 64
+	neighborChangedReason      = "tunnel neighbor changed"
+	defaultTunnelControlExpiry = 5 * time.Second
 )
 
 var errTunnelControlPID = errors.New("invalid ovs-vswitchd PID")
@@ -471,4 +475,65 @@ func ControlSocketPath(ctx context.Context, settings ovsconfig.Config) (string, 
 	}
 
 	return filepath.Join(dir, fmt.Sprintf("ovs-vswitchd.%d.ctl", pid)), nil
+}
+
+func readOVSTunnelNeighbors(
+	ctx context.Context,
+	settings ovsconfig.Config,
+) (map[netip.Addr]string, error) {
+	ctlPath, err := ControlSocketPath(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+
+	timeout := defaultTunnelControlExpiry
+	if settings.TimeoutMillis > 0 {
+		timeout = time.Duration(settings.TimeoutMillis) * time.Millisecond
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	entries, err := ovsreport.ReadTunnelNeighbors(readCtx, ctlPath)
+	if err != nil {
+		slog.WarnContext(ctx, "OVS tunnel neighbor read failed", "socket", ctlPath, "err", err)
+
+		return nil, fmt.Errorf("read OVS tunnel neighbors: %w", err)
+	}
+
+	return entries, nil
+}
+
+func filterTunnelNeighborEntries(
+	entries map[netip.Addr]string,
+	targets map[netip.Addr]struct{},
+	watchAll bool,
+) map[netip.Addr]string {
+	if watchAll {
+		return maps.Clone(entries)
+	}
+
+	filtered := make(map[netip.Addr]string, len(targets))
+
+	for ip, mac := range entries {
+		if _, ok := targets[ip]; ok {
+			filtered[ip] = mac
+		}
+	}
+
+	return filtered
+}
+
+func ovsTunnelNeighborsLearned(
+	prev map[netip.Addr]string,
+	curr map[netip.Addr]string,
+) bool {
+	for ip, mac := range curr {
+		prevMAC, known := prev[ip]
+		if !known || prevMAC != mac {
+			return true
+		}
+	}
+
+	return false
 }

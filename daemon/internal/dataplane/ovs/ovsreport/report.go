@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -22,9 +23,10 @@ import (
 )
 
 const (
-	decimalBase = 10
-	uint8Bits   = 8
-	uint64Bits  = 64
+	decimalBase             = 10
+	uint8Bits               = 8
+	uint64Bits              = 64
+	maxControlResponseBytes = 4 << 20
 )
 
 // Rule identifies an installed OpenFlow rule and its forwarding counters.
@@ -43,11 +45,14 @@ var (
 
 var (
 	errOffloadStatsUnsupported = errors.New("ovs-vswitchd supports only basic rule counters")
-	errDeadline                = errors.New("set a deadline for reading OVS rule counters")
+	errDeadline                = errors.New("set a deadline for reading OVS control socket")
 	errRejected                = errors.New("ovs-vswitchd rejected bridge/dump-flows")
-	errResponse                = errors.New("invalid ovs-vswitchd rule counter response")
-	errActions                 = errors.New("missing actions in ovs-vswitchd rule")
-	errCounts                  = errors.New("offloaded packets exceed total packets")
+	errResponse                = errors.New("invalid ovs-vswitchd control socket response")
+	errResponseTooLarge        = errors.New(
+		"ovs-vswitchd control socket response exceeded size limit",
+	)
+	errActions = errors.New("missing actions in ovs-vswitchd rule")
+	errCounts  = errors.New("offloaded packets exceed total packets")
 )
 
 // Read returns packet counters for configured rules and generated rules.
@@ -178,20 +183,26 @@ func parseGeneratedTable(ctx context.Context, definition string) (uint8, error) 
 	return uint8(tableID), nil
 }
 
-func dumpRules(ctx context.Context, socket string, params []string) ([]Rule, error) {
+func callControlSocket(
+	ctx context.Context,
+	socket string,
+	method string,
+	params []string,
+) (string, string, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		return nil, errDeadline
+		return "", "", errDeadline
 	}
 
 	dialer := net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
-		slog.ErrorContext(ctx, "OVS control socket connection failed", "err", err)
+		slog.ErrorContext(ctx, "OVS control socket connection failed", "method", method, "err", err)
 
-		return nil, fmt.Errorf("connect to ovs-vswitchd: %w", err)
+		return "", "", fmt.Errorf("connect to ovs-vswitchd: %w", err)
 	}
 	defer conn.Close()
+
 	cancelRead := context.AfterFunc(
 		ctx,
 		func() {
@@ -199,10 +210,11 @@ func dumpRules(ctx context.Context, socket string, params []string) ([]Rule, err
 		},
 	)
 	defer cancelRead()
-	if err := conn.SetDeadline(deadline); err != nil {
-		slog.ErrorContext(ctx, "OVS control socket deadline failed", "err", err)
 
-		return nil, fmt.Errorf("set control socket deadline: %w", err)
+	if err := conn.SetDeadline(deadline); err != nil {
+		slog.ErrorContext(ctx, "OVS control socket deadline failed", "method", method, "err", err)
+
+		return "", "", fmt.Errorf("set control socket deadline: %w", err)
 	}
 
 	request := struct {
@@ -210,50 +222,84 @@ func dumpRules(ctx context.Context, socket string, params []string) ([]Rule, err
 		Params []string `json:"params"`
 		ID     int      `json:"id"`
 	}{
-		"bridge/dump-flows",
-		params,
-		1,
+		Method: method,
+		Params: params,
+		ID:     1,
 	}
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
-		slog.ErrorContext(ctx, "OVS rule counter request failed", "err", err)
+		slog.ErrorContext(ctx, "OVS control socket request failed", "method", method, "err", err)
 
-		return nil, fmt.Errorf("request OVS rule counters: %w", err)
+		return "", "", fmt.Errorf("request %s: %w", method, err)
 	}
+
+	limited := &io.LimitedReader{R: conn, N: maxControlResponseBytes + 1}
 
 	var response struct {
 		Result *string `json:"result"`
 		Error  *string `json:"error"`
 		ID     int     `json:"id"`
 	}
-	if err := json.NewDecoder(conn).Decode(&response); err != nil {
-		if contextErr := ctx.Err(); contextErr != nil {
-			return nil, fmt.Errorf("read OVS counters: %w", contextErr)
+	if err := json.NewDecoder(limited).Decode(&response); err != nil {
+		if limited.N == 0 {
+			slog.ErrorContext(
+				ctx,
+				"OVS control socket response exceeded size limit",
+				"method",
+				method,
+				"limit",
+				maxControlResponseBytes,
+				"err",
+				errResponseTooLarge,
+			)
+
+			return "", "", errResponseTooLarge
 		}
 
-		slog.ErrorContext(ctx, "OVS rule counter response failed", "err", err)
+		if contextErr := ctx.Err(); contextErr != nil {
+			return "", "", fmt.Errorf("read %s: %w", method, contextErr)
+		}
 
-		return nil, fmt.Errorf("read OVS rule counters: %w", err)
+		slog.ErrorContext(ctx, "OVS control socket response failed", "method", method, "err", err)
+
+		return "", "", fmt.Errorf("read %s: %w", method, err)
+	}
+
+	if limited.N == 0 {
+		return "", "", errResponseTooLarge
 	}
 
 	if response.ID != request.ID {
-		return nil, errResponse
+		return "", "", errResponse
 	}
 
 	if response.Error != nil {
-		if *response.Error == `"bridge/dump-flows" command takes at most 1 arguments` {
-			return nil, errOffloadStatsUnsupported
-		}
-
-		slog.ErrorContext(ctx, "OVS rule counter request rejected", "err", *response.Error)
-
-		return nil, fmt.Errorf("%w: %s", errRejected, *response.Error)
+		return "", *response.Error, nil
 	}
 
 	if response.Result == nil {
-		return nil, errResponse
+		return "", "", errResponse
 	}
 
-	return unmarshalRules(*response.Result)
+	return *response.Result, "", nil
+}
+
+func dumpRules(ctx context.Context, socket string, params []string) ([]Rule, error) {
+	result, rpcErr, err := callControlSocket(ctx, socket, "bridge/dump-flows", params)
+	if err != nil {
+		return nil, err
+	}
+
+	if rpcErr != "" {
+		if rpcErr == `"bridge/dump-flows" command takes at most 1 arguments` {
+			return nil, errOffloadStatsUnsupported
+		}
+
+		slog.ErrorContext(ctx, "OVS rule counter request rejected", "err", rpcErr)
+
+		return nil, fmt.Errorf("%w: %s", errRejected, rpcErr)
+	}
+
+	return unmarshalRules(result)
 }
 
 func unmarshalRules(dump string) ([]Rule, error) {

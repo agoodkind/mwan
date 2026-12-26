@@ -282,6 +282,7 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 			Alerts:       nil,
 			LiveState:    nil,
 			OnTransition: nil,
+			Prober:       nil,
 		},
 		cfg:                   healthConfig,
 		configured:            cfg != nil,
