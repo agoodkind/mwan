@@ -55,6 +55,11 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2027-01-01 {
+    description
+      "Allow ${local-mac:<connection-id>} placeholder on OVS MAC values.";
+  }
+
   revision 2026-12-31 {
     description
       "Restrict kernel-only settings when dataplane is ovs, mark derived
@@ -1545,12 +1550,13 @@ module goodkind-mwan-steering {
     type union {
       type yang:mac-address;
       type string {
-        pattern '[$]\{((ipv4|ipv6)-next-hop-mac:[^{} \t\r\n:,()/]+|route-next-hop-mac)\}';
+        pattern '[$]\{(((ipv4|ipv6)-next-hop-mac|local-mac):[^{} \t\r\n:,()/]+|route-next-hop-mac)\}';
       }
     }
     description
       "Ethernet MAC address, ${ipv4-next-hop-mac:<connection-id>},
-       ${ipv6-next-hop-mac:<connection-id>}, or ${route-next-hop-mac} placeholder.";
+       ${ipv6-next-hop-mac:<connection-id>}, ${local-mac:<connection-id>},
+       or ${route-next-hop-mac} placeholder.";
   }
 
   typedef ovs-frame-bytes {

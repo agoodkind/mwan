@@ -744,7 +744,8 @@ func TestOVSRejectsInvalidLeasePlaceholders(t *testing.T) {
 			),
 			loadWant: "Invalid union value",
 			want: `expected ${dhcpv4:connection-id}, ${dhcpv6-pd:connection-id}, ` +
-				`${ipv4-next-hop-mac:connection-id}, or ${ipv6-next-hop-mac:connection-id}`,
+				`${ipv4-next-hop-mac:connection-id}, ${ipv6-next-hop-mac:connection-id}, ` +
+				`or ${local-mac:connection-id}`,
 		},
 	} {
 		t.Run(
