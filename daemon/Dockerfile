@@ -108,7 +108,7 @@ ENV PKG_CONFIG_PATH=/opt/mwan/cgo/lib/pkgconfig
 FROM builder AS network-tests
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        iproute2 kea-dhcp4-server kea-dhcp6-server openvswitch-switch radvd \
+        bird2 iproute2 kea-dhcp4-server kea-dhcp6-server openvswitch-switch radvd \
     && rm -rf /var/lib/apt/lists/*
 
 FROM builder AS systemd-tests
