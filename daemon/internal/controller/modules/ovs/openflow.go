@@ -22,6 +22,7 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -126,6 +127,11 @@ func (watch *tableWatch) install(
 
 	numbers := bridgePortNumbers(bridge, ports, interfaces, config.Ports)
 	applyBFD(health, config.Ports, numbers, interfaces)
+	traps := packettrap.ActiveTraps(config)
+
+	if err := reconcilePacketTrapHandlers(ctx, traps); err != nil {
+		return err
+	}
 
 	return withSwitch(
 		ctx,
@@ -144,9 +150,35 @@ func (watch *tableWatch) install(
 				health,
 				*installed,
 				refreshTable0,
+				traps,
 			)
 		},
 	)
+}
+
+func reconcilePacketTrapHandlers(ctx context.Context, traps []packettrap.Trap) error {
+	if state := setupStateFromContext(ctx); state != nil && state.reconcileTraps != nil {
+		return state.reconcileTraps(ctx, traps)
+	}
+
+	if len(traps) == 0 {
+		return nil
+	}
+
+	reconciler := packettrap.NewReconciler()
+	defer func() {
+		if closeErr := reconciler.Close(); closeErr != nil {
+			slog.DebugContext(ctx, "Packet trap reconciler close failed", "err", closeErr)
+		}
+	}()
+
+	if err := reconciler.Reconcile(ctx, traps); err != nil {
+		slog.ErrorContext(ctx, "Packet trap handler reconciliation failed", "err", err)
+
+		return fmt.Errorf("reconcile packet trap handlers: %w", err)
+	}
+
+	return nil
 }
 
 func bridgePortNumbers(
@@ -418,6 +450,38 @@ func table0RefreshFlows(flows []*openflow15.FlowMod) []*openflow15.FlowMod {
 //  3. Rejects foreign flow conflicts and active
 //     group delete references, then commits the
 //     atomic bundle.
+func readInstalledSwitchState(
+	ctx context.Context,
+	conn net.Conn,
+	config *ovsconfig.OpenFlowConfig,
+	installed *installedEntries,
+) (*installedEntries, error) {
+	var translations *installedEntries
+	var err error
+	if len(referencedMappings(config)) > 0 {
+		translations = installed
+		installed.dependencies = make(map[uint32][]bucketProgram)
+		err = installed.readTranslationFlows(ctx, conn, config.Flows)
+	} else {
+		installed.flows, err = readManagedFlows(ctx, conn)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	installed.groups, err = readGroups(ctx, conn, translations)
+	if err != nil {
+		return nil, err
+	}
+
+	if state := setupStateFromContext(ctx); state != nil && len(state.pendingOmitted) > 0 {
+		installed.omitted = state.pendingOmitted
+	}
+
+	return translations, nil
+}
+
 func installOnSwitch(
 	ctx context.Context,
 	conn net.Conn,
@@ -426,36 +490,25 @@ func installOnSwitch(
 	health map[string]wanstate.MemberHealth,
 	installed installedEntries,
 	refreshTable0 bool,
+	traps []packettrap.Trap,
 ) error {
-	var translations *installedEntries
-	var err error
-	if len(referencedMappings(config)) > 0 {
-		translations = &installed
-		installed.dependencies = make(map[uint32][]bucketProgram)
-		err = installed.readTranslationFlows(ctx, conn, config.Flows)
-	} else {
-		installed.flows, err = readManagedFlows(ctx, conn)
-	}
-
+	translations, err := readInstalledSwitchState(ctx, conn, config, &installed)
 	if err != nil {
 		return err
 	}
 
-	installed.groups, err = readGroups(ctx, conn, translations)
+	staleMeters, err := reconcileTrapMeters(ctx, conn, traps)
 	if err != nil {
 		return err
 	}
 
-	if state := setupStateFromContext(ctx); state != nil && len(state.pendingOmitted) > 0 {
-		installed.omitted = state.pendingOmitted
-	}
-
-	flows, groups, effectiveOmitted, err := compileOpenFlow(
+	flows, groups, effectiveOmitted, err := compileOpenFlowWithTraps(
 		ctx,
 		config,
 		numbers,
 		health,
 		&installed,
+		traps,
 	)
 	if err != nil {
 		return err
@@ -481,6 +534,10 @@ func installOnSwitch(
 	changes, err := groupChanges(installed.groups, groups)
 	if err != nil || (same && len(changes) == 0 && len(refresh) == 0) {
 		if err != nil {
+			return err
+		}
+
+		if err := deleteStaleTrapMeters(ctx, conn, staleMeters); err != nil {
 			return err
 		}
 
@@ -512,6 +569,20 @@ func installOnSwitch(
 	}
 
 	if err := replaceEntries(ctx, conn, flowDiff, changes, ruleNames); err != nil {
+		return err
+	}
+
+	return finishSwitchInstall(ctx, conn, staleMeters, effectiveOmitted, staleNAT)
+}
+
+func finishSwitchInstall(
+	ctx context.Context,
+	conn net.Conn,
+	staleMeters []uint32,
+	effectiveOmitted []OmittedRule,
+	staleNAT []ctNATBinding,
+) error {
+	if err := deleteStaleTrapMeters(ctx, conn, staleMeters); err != nil {
 		return err
 	}
 

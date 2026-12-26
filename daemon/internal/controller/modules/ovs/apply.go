@@ -24,6 +24,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 	"goodkind.io/mwan/daemon/internal/notify"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -34,6 +35,7 @@ const (
 	ovsStartupPendingAlertKind = "ovs_startup_pending"
 	ovsOmittedRulesAlertKind   = "ovs_omitted_rules"
 	ovsCTFlushAlertKind        = "ovs_ct_flush"
+	ovsPacketTrapAlertKind     = "ovs_packet_trap"
 	portBackoffMultiplier      = 2
 )
 
@@ -98,6 +100,9 @@ type module struct {
 	routeConflicts          []routeConflict
 	pendingCTFlush          []ctNATBinding
 	ctFlushErr              error
+	trapReconciler          *packettrap.Reconciler
+	trapErr                 error
+	activeTraps             []packettrap.Trap
 	bridge                  string
 	lastAlertKey            string
 	monitor                 *switchMonitor
@@ -184,6 +189,7 @@ func cloneOpenFlowConfig(cfg *ovsconfig.OpenFlowConfig) *ovsconfig.OpenFlowConfi
 func cloneOVSConfig(cfg ovsconfig.Config) ovsconfig.Config {
 	cloned := cfg
 	cloned.Ports = cloneOVSPorts(cfg.Ports)
+	cloned.PacketTrap = cfg.PacketTrap.Clone()
 	cloned.OpenFlow = cloneOpenFlowConfig(cfg.OpenFlow)
 	cloned.Metrics = cfg.Metrics.Clone()
 
@@ -633,6 +639,7 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 		pendingOmitted:  nil,
 		reportOmitted:   nil,
 		pendingCTFlush:  m.getPendingCTFlush(),
+		reconcileTraps:  m.reconcilePacketTraps,
 	}
 	setupCtx := withSetupState(ctx, setupState)
 	appliedHealth := maps.Clone(req.snapshot.Health)
