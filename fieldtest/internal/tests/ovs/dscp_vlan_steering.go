@@ -66,8 +66,9 @@ const (
 //	and verifies per-flow DSCP and VLAN steering.
 func DSCPVLANSteering() runner.Test {
 	return runner.Test{
-		ID:      dscpVLANSteeringID,
-		Summary: "Steer DSCP 10 streams to isp-a and VLAN 100 streams to isp-b",
+		ID:          dscpVLANSteeringID,
+		Summary:     "Steer DSCP 10 streams to isp-a and VLAN 100 streams to isp-b",
+		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
 			NetworkJSON: dscpVLANSteeringNetworkJSON,
 			ConfigTOML:  dscpVLANSteeringConfigTOML,
@@ -82,6 +83,7 @@ func DSCPVLANSteering() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      dscpVLANSteeringStreams(),
+		Throughput:   nil,
 		Offload:      defaultOffloadCheck(nil),
 		Action:       nil,
 	}

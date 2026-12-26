@@ -60,8 +60,9 @@ const (
 //	and verifies zero packet loss across restart.
 func BF2CleanRestart() runner.Test {
 	return runner.Test{
-		ID:      bf2CleanRestartID,
-		Summary: "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
+		ID:          bf2CleanRestartID,
+		Summary:     "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
+		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
 			NetworkJSON: bf2CleanRestartNetworkJSON,
 			ConfigTOML:  bf2CleanRestartConfigTOML,
@@ -76,6 +77,7 @@ func BF2CleanRestart() runner.Test {
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
 		Streams:      bf2CleanRestartStreams(),
+		Throughput:   nil,
 		Offload: &runner.OffloadCheck{
 			RequireOffloadedFlows: true,
 			MinChipSharePercent:   defaultMinChipSharePercent,

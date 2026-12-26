@@ -58,6 +58,12 @@ func writeResults(
 			}
 		}
 
+		if res.Throughput != nil {
+			if err := writeThroughput(out, res.Throughput, logger); err != nil {
+				return err
+			}
+		}
+
 		for _, stream := range res.Streams {
 			if _, err := fmt.Fprintf(
 				out,
@@ -128,6 +134,52 @@ func writeCardMetrics(
 		logger.Error("write card metrics line failed", "err", err)
 
 		return fmt.Errorf("write card metrics line: %w", err)
+	}
+
+	return nil
+}
+
+func writeThroughput(
+	out io.Writer,
+	report *runner.ThroughputReport,
+	logger *slog.Logger,
+) error {
+	header := fmt.Sprintf(
+		"  throughput: protocol=%s duration=%.2fs",
+		report.Protocol,
+		report.DurationSeconds,
+	)
+	if report.Protocol == "udp" {
+		header += fmt.Sprintf(" udp_lost=%d/%d", report.UDPLostPackets, report.UDPPackets)
+	}
+
+	if _, err := fmt.Fprintf(out, "%s\n", header); err != nil {
+		logger.Error("write throughput header failed", "err", err)
+
+		return fmt.Errorf("write throughput header: %w", err)
+	}
+
+	uploadLine := fmt.Sprintf(
+		"    upload   (nic0 -> p1): %.2f Mbps  %.0f pps",
+		report.UploadMbps,
+		report.UploadPPS,
+	)
+	if report.Protocol == "tcp" {
+		uploadLine += fmt.Sprintf("  retransmits=%d", report.UploadRetransmits)
+	}
+
+	if _, err := fmt.Fprintf(
+		out,
+		"%s\n    download (nic1 -> p0): %.2f Mbps  %.0f pps\n    total:                 %.2f Mbps  %.0f pps\n",
+		uploadLine,
+		report.DownloadMbps,
+		report.DownloadPPS,
+		report.TotalMbps,
+		report.TotalPPS,
+	); err != nil {
+		logger.Error("write throughput summary failed", "err", err)
+
+		return fmt.Errorf("write throughput summary: %w", err)
 	}
 
 	return nil
