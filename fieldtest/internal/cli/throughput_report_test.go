@@ -50,8 +50,9 @@ func TestWriteResultsIncludesThroughputSummary(t *testing.T) {
 	}
 
 	var human bytes.Buffer
-	if err := writeResults(&human, results, false, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatalf("writeResults human: %v", err)
+	textPresenter := newPresenter(FormatText, slog.New(slog.DiscardHandler))
+	if err := textPresenter.Present(&human, RunResults{Results: results}); err != nil {
+		t.Fatalf("present human: %v", err)
 	}
 
 	wantSubstrings := []string{
@@ -68,8 +69,9 @@ func TestWriteResultsIncludesThroughputSummary(t *testing.T) {
 	}
 
 	var rawJSON bytes.Buffer
-	if err := writeResults(&rawJSON, results, true, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatalf("writeResults json: %v", err)
+	jsonPresenter := newPresenter(FormatJSON, slog.New(slog.DiscardHandler))
+	if err := jsonPresenter.Present(&rawJSON, RunResults{Results: results}); err != nil {
+		t.Fatalf("present json: %v", err)
 	}
 
 	var decoded []runner.Result

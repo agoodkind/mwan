@@ -11,25 +11,50 @@ import (
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
-func writeResults(
-	out io.Writer,
-	results []runner.Result,
-	asJSON bool,
-	logger *slog.Logger,
-) error {
-	if asJSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(results); err != nil {
-			logger.Error("encode JSON results failed", "err", err)
+// RunResults wraps the runner results produced by
+// one execution of the run subcommand.
+type RunResults struct {
+	Results []runner.Result
+}
 
-			return fmt.Errorf("encode JSON results: %w", err)
-		}
-
-		return nil
+// MarshalJSON encodes RunResults as a JSON array
+// of runner.Result values.
+//
+// What it does:
+//  1. Normalizes a nil Results slice to an empty
+//     slice so JSON output is always an array.
+//  2. Marshals the slice with encoding/json.
+//
+// Example:
+//
+//	[{"test_id":"bf2-clean-restart","mtu":1500,"status":"pass"}]
+func (r RunResults) MarshalJSON() ([]byte, error) {
+	results := r.Results
+	if results == nil {
+		results = []runner.Result{}
 	}
 
-	for _, res := range results {
+	data, err := json.Marshal(results)
+	if err != nil {
+		return nil, fmt.Errorf("marshal run results: %w", err)
+	}
+
+	return data, nil
+}
+
+// WriteText writes the human-readable run result
+// summary to out.
+//
+// What it does:
+//  1. Writes the status line for each result.
+//  2. Appends optional failure reason, card
+//     metrics, throughput, and stream lines.
+//
+// Example:
+//
+//	bf2-clean-restart mtu=1500 status=pass metrics_samples=3 route_removed=false
+func (r RunResults) WriteText(out io.Writer, logger *slog.Logger) error {
+	for _, res := range r.Results {
 		if _, err := fmt.Fprintf(
 			out,
 			"%s mtu=%d status=%s metrics_samples=%d route_removed=%t\n",
@@ -87,6 +112,101 @@ func writeResults(
 	}
 
 	return nil
+}
+
+// TableHeaders returns the column names for
+// tabular run result output.
+//
+// What it does:
+//  1. Returns the fourteen column labels for run
+//     results, card metrics, and throughput.
+//
+// Example:
+//
+//	test_id,mtu,status,metrics_samples,route_removed,offload_verified,chip_share_percent
+//	upload_mbps,download_mbps,total_mbps,upload_pps,download_pps,total_pps,reason
+func (RunResults) TableHeaders() []string {
+	return []string{
+		"test_id",
+		"mtu",
+		"status",
+		"metrics_samples",
+		"route_removed",
+		"offload_verified",
+		"chip_share_percent",
+		"upload_mbps",
+		"download_mbps",
+		"total_mbps",
+		"upload_pps",
+		"download_pps",
+		"total_pps",
+		"reason",
+	}
+}
+
+// TableRows returns one tabular row per runner
+// result.
+//
+// What it does:
+//  1. Formats core status fields for each result.
+//  2. Leaves optional card metrics and throughput
+//     columns empty when absent or unmeasured.
+//
+// Example:
+//
+//	bf2-clean-restart,1500,pass,3,false,true,98,,,,,,,
+func (r RunResults) TableRows() [][]string {
+	rows := make([][]string, 0, len(r.Results))
+	for _, res := range r.Results {
+		offloadVerified := ""
+		chipSharePercent := ""
+		if res.CardMetrics != nil {
+			offloadVerified = strconv.FormatBool(res.CardMetrics.OffloadVerified)
+			if res.CardMetrics.After.ChipShareMeasured {
+				chipSharePercent = strconv.FormatUint(
+					uint64(res.CardMetrics.After.ChipSharePercent),
+					10,
+				)
+			}
+		}
+
+		uploadMbps := ""
+		downloadMbps := ""
+		totalMbps := ""
+		uploadPPS := ""
+		downloadPPS := ""
+		totalPPS := ""
+		if res.Throughput != nil {
+			uploadMbps = fmt.Sprintf("%.2f", res.Throughput.UploadMbps)
+			downloadMbps = fmt.Sprintf("%.2f", res.Throughput.DownloadMbps)
+			totalMbps = fmt.Sprintf("%.2f", res.Throughput.TotalMbps)
+			uploadPPS = fmt.Sprintf("%.0f", res.Throughput.UploadPPS)
+			downloadPPS = fmt.Sprintf("%.0f", res.Throughput.DownloadPPS)
+			totalPPS = fmt.Sprintf("%.0f", res.Throughput.TotalPPS)
+		}
+
+		rows = append(
+			rows,
+			[]string{
+				res.TestID,
+				strconv.Itoa(res.MTU),
+				string(res.Status),
+				strconv.FormatUint(res.MetricsSamples, 10),
+				strconv.FormatBool(res.RouteRemoved),
+				offloadVerified,
+				chipSharePercent,
+				uploadMbps,
+				downloadMbps,
+				totalMbps,
+				uploadPPS,
+				downloadPPS,
+				totalPPS,
+				res.Reason,
+			},
+		)
+	}
+
+	return rows
 }
 
 const notMeasuredLabel = "not_measured"
