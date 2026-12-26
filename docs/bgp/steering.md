@@ -225,7 +225,7 @@ Matching `network.json` on `mwan`:
         "name": "pin-v4-isp-a",
         "table": 0,
         "priority": 250,
-        "condition": { "healthy-connection": "isp-a" },
+        "condition": { "healthy-connection": "isp-a", "family": "ipv4" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:1" // pairs with BIRD bgp_community.add((65000, 1))
@@ -324,7 +324,7 @@ Matching `network.json` on `mwan`:
         "name": "dscp-pin-isp-a",
         "table": 0,
         "priority": 260,
-        "condition": { "healthy-connection": "isp-a" },
+        "condition": { "healthy-connection": "isp-a", "family": "ipv4" },
         "match": {
           "in-port": "p1",
           "protocol": "ip",
@@ -364,7 +364,7 @@ Matching `network.json` on `mwan` (repeat the same pair for `65000:212` and `650
         "name": "snat-isp-b-11",
         "table": 0,
         "priority": 255,
-        "condition": { "healthy-connection": "isp-b" },
+        "condition": { "healthy-connection": "isp-b", "family": "ipv4" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:211" // pairs with BIRD bgp_community.add((65000, 211))
@@ -385,7 +385,7 @@ Matching `network.json` on `mwan` (repeat the same pair for `65000:212` and `650
         "name": "dnat-isp-b-11",
         "table": 0,
         "priority": 255,
-        "condition": { "healthy-connection": "isp-b" },
+        "condition": { "healthy-connection": "isp-b", "family": "ipv4" },
         "for-each-route": {
           "family": "ipv4",
           "community": "65000:211" // pairs with BIRD bgp_community.add((65000, 211))
