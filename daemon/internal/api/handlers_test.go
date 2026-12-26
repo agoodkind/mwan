@@ -23,10 +23,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/networkload"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
@@ -358,11 +358,14 @@ func TestBGPControlUngatedAndUnavailable(t *testing.T) {
 func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	t.Parallel()
 
+	const incomingTraceID = "0123456789abcdef0123456789abcdef"
+
 	var buffer bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buffer, nil)).
-		With(
-			slog.String(tracing.ComponentKey, "api"),
-		)
+	handler := correlation.SlogHandler(
+		slog.NewTextHandler(&buffer, nil),
+		correlation.HandlerOptions{Strict: false, Required: nil},
+	)
+	logger := slog.New(handler).With(slog.String("component", "api"))
 
 	listener := bufconn.Listen(bufSize)
 	server := grpc.NewServer(
@@ -388,7 +391,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	client := mwanv1.NewMwanDaemonClient(conn)
 	ctx := metadata.NewOutgoingContext(
 		context.Background(),
-		metadata.Pairs("x-trace-id", "trace-abc"),
+		metadata.Pairs("x-trace-id", incomingTraceID),
 	)
 	if _, err := client.GetConfigState(ctx, &mwanv1.GetConfigStateRequest{}); err != nil {
 		t.Fatal(err)
@@ -400,7 +403,7 @@ func TestTraceStatsHandlerUsesIncomingTraceID(t *testing.T) {
 	server.GracefulStop()
 
 	output := buffer.String()
-	if !strings.Contains(output, "trace_id=trace-abc") {
+	if !strings.Contains(output, "trace_id="+incomingTraceID) {
 		t.Fatalf("output=%q", output)
 	}
 

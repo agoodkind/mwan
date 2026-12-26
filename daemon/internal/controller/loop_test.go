@@ -13,13 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -520,7 +520,7 @@ func (f *fakeModule) Init(_ context.Context, env *Env) error {
 
 func (f *fakeModule) Reconcile(ctx context.Context, _ *slog.Logger) error {
 	atomic.AddInt32(&f.reconcile, 1)
-	if tracing.TraceID(ctx) != "" {
+	if correlation.FromContext(ctx).TraceID != "" {
 		atomic.AddInt32(&f.traceSeen, 1)
 	}
 

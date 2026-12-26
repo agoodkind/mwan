@@ -17,12 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
@@ -604,11 +604,24 @@ func (c *Controller) shutdownModules(ctx context.Context) error {
 	return failures
 }
 
+func startLoopSpan(
+	ctx context.Context,
+	operation string,
+	extra ...correlation.IdentityAttribute,
+) context.Context {
+	ctx, corr := correlation.Ensure(ctx, "")
+	attrs := make([]correlation.IdentityAttribute, 0, 1+len(extra))
+	attrs = append(attrs, correlation.IdentityAttribute{Key: "operation", Value: operation})
+	attrs = append(attrs, extra...)
+	corr = corr.Child().WithIdentityAttributes(attrs...)
+
+	return correlation.WithContext(ctx, corr)
+}
+
 func (c *Controller) runLoop(ctx context.Context) error {
 	// Initial reconcile pass.
-	initialCtx := tracing.WithOperation(ctx, "initial_reconcile")
-	initialCtx, _ = tracing.StartTrace(initialCtx, "", "initial_reconcile")
-	initLog := tracing.Logger(initialCtx, c.log).With("phase", "initial-reconcile")
+	initialCtx := startLoopSpan(ctx, "initial_reconcile")
+	initLog := c.log.With("phase", "initial-reconcile")
 	c.reconcileAll(initialCtx, initLog)
 
 	tick := time.NewTicker(c.cfg.ReconcileInterval)
@@ -623,11 +636,13 @@ func (c *Controller) runLoop(ctx context.Context) error {
 
 			return nil
 		case event := <-c.monitorEvents:
-			eventCtx := tracing.WithOperation(ctx, "kernel_event")
-			eventCtx = tracing.WithEvent(eventCtx, event.Kind.String())
-			eventCtx = tracing.WithAttrs(eventCtx, slog.String("iface", event.Iface))
-			eventCtx, _ = tracing.StartTrace(eventCtx, "", "kernel_event")
-			elog := tracing.Logger(eventCtx, c.log).With(
+			eventCtx := startLoopSpan(
+				ctx,
+				"kernel_event",
+				correlation.IdentityAttribute{Key: "event", Value: event.Kind.String()},
+				correlation.IdentityAttribute{Key: "iface", Value: event.Iface},
+			)
+			elog := c.log.With(
 				"phase",
 				"kernel-event",
 				"kind",
@@ -642,9 +657,8 @@ func (c *Controller) runLoop(ctx context.Context) error {
 			}
 
 		case <-tick.C:
-			tickCtx := tracing.WithOperation(ctx, "periodic_reconcile")
-			tickCtx, _ = tracing.StartTrace(tickCtx, "", "periodic_reconcile")
-			tlog := tracing.Logger(tickCtx, c.log).With("phase", "periodic-reconcile")
+			tickCtx := startLoopSpan(ctx, "periodic_reconcile")
+			tlog := c.log.With("phase", "periodic-reconcile")
 			tlog.DebugContext(tickCtx, "controller: tick")
 			c.reconcileAll(tickCtx, tlog)
 			c.evaluateAlertsAll(tickCtx, tlog, time.Now())
@@ -658,9 +672,8 @@ func (c *Controller) runLoop(ctx context.Context) error {
 			dispatch()
 
 		case <-c.reconcileReq:
-			reqCtx := tracing.WithOperation(ctx, "requested_reconcile")
-			reqCtx, _ = tracing.StartTrace(reqCtx, "", "requested_reconcile")
-			rlog := tracing.Logger(reqCtx, c.log).With("phase", "requested-reconcile")
+			reqCtx := startLoopSpan(ctx, "requested_reconcile")
+			rlog := c.log.With("phase", "requested-reconcile")
 			rlog.DebugContext(reqCtx, "controller: reconcile on request")
 			c.reconcileAll(reqCtx, rlog)
 			c.evaluateAlertsAll(reqCtx, rlog, time.Now())

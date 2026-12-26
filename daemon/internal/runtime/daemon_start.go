@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -22,7 +23,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
@@ -238,8 +238,8 @@ func initDaemonLogger(
 	output io.Writer,
 ) (*slog.Logger, io.Closer, string) {
 	logger, closer := buildDaemonLogger(cfg, flags.Debug, output)
-	runID := tracing.NewID()
-	logger = logger.With(slog.String("run_id", runID), slog.String(tracing.ComponentKey, "daemon"))
+	runID := string(correlation.NewSpanID())
+	logger = logger.With(slog.String("run_id", runID), slog.String("component", "daemon"))
 	logger.Info(
 		"daemon: starting",
 		"build",

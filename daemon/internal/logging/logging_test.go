@@ -2,22 +2,20 @@ package logging
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"goodkind.io/gklog"
-	"goodkind.io/mwan/daemon/internal/tracing"
+	"goodkind.io/gklog/correlation"
 )
 
 type captureHandler struct {
 	attrs []slog.Attr
-	last  map[string]string
+	last  *map[string]string
 }
 
 func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
@@ -34,7 +32,7 @@ func (h *captureHandler) Handle(_ context.Context, record slog.Record) error {
 
 		return true
 	})
-	h.last = out
+	*h.last = out
 
 	return nil
 }
@@ -42,73 +40,54 @@ func (h *captureHandler) Handle(_ context.Context, record slog.Record) error {
 func (h *captureHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return &captureHandler{
 		attrs: append(append([]slog.Attr(nil), h.attrs...), attrs...),
+		last:  h.last,
 	}
 }
 
 func (h *captureHandler) WithGroup(_ string) slog.Handler {
-	return &captureHandler{attrs: append([]slog.Attr(nil), h.attrs...)}
+	return &captureHandler{
+		attrs: append([]slog.Attr(nil), h.attrs...),
+		last:  h.last,
+	}
 }
 
-func TestContextHandlerAddsTracingAttrs(t *testing.T) {
+func TestNewLoggerAddsCorrelationAttrs(t *testing.T) {
 	t.Parallel()
 
-	capture := &captureHandler{}
-	logger := slog.New(NewContextHandler(capture))
-	ctx := tracing.WithTraceID(context.Background(), "trace-123")
-	ctx = tracing.WithOperation(ctx, "ping")
+	var last map[string]string
+	capture := &captureHandler{last: &last}
+	logger, closer := New(Config{
+		BuildVersion: "test-build",
+		Handlers:     []slog.Handler{capture},
+	})
+	t.Cleanup(func() { _ = closer.Close() })
+
+	corr := correlation.New("").WithIdentityAttributes(correlation.IdentityAttribute{
+		Key:   "operation",
+		Value: "ping",
+	})
+	ctx := correlation.WithContext(context.Background(), corr)
 
 	logger.InfoContext(ctx, "hello", "key", "value")
 
-	if capture.last["trace_id"] != "trace-123" {
-		t.Fatalf("trace_id=%q", capture.last["trace_id"])
+	if last["trace_id"] != string(corr.TraceID) {
+		t.Fatalf("trace_id=%q, want %q", last["trace_id"], corr.TraceID)
 	}
 
-	if capture.last["operation"] != "ping" {
-		t.Fatalf("operation=%q", capture.last["operation"])
+	if last["span_id"] != string(corr.SpanID) {
+		t.Fatalf("span_id=%q, want %q", last["span_id"], corr.SpanID)
 	}
 
-	if capture.last["key"] != "value" {
-		t.Fatalf("key=%q", capture.last["key"])
-	}
-}
-
-// TestContextHandlerReportsAndReturnsAWriteFailure writes through a JSON
-// handler whose file is already closed, which is how a real sink fails.
-func TestContextHandlerReportsAndReturnsAWriteFailure(t *testing.T) {
-	t.Parallel()
-
-	closedFile, err := os.Create(filepath.Join(t.TempDir(), "closed.log"))
-	if err != nil {
-		t.Fatal(err)
+	if last["operation"] != "ping" {
+		t.Fatalf("operation=%q, want ping", last["operation"])
 	}
 
-	if err := closedFile.Close(); err != nil {
-		t.Fatal(err)
+	if last["build"] != "test-build" {
+		t.Fatalf("build=%q, want test-build", last["build"])
 	}
 
-	var fallbackOutput strings.Builder
-	handler := newContextHandler(
-		slog.NewJSONHandler(closedFile, nil),
-		slog.NewTextHandler(&fallbackOutput, nil),
-	)
-	record := slog.NewRecord(time.Now(), slog.LevelInfo, "hello", 0)
-
-	handleErr := handler.WithAttrs([]slog.Attr{slog.String("key", "value")}).
-		Handle(
-			context.Background(),
-			record,
-		)
-
-	if !errors.Is(handleErr, os.ErrClosed) {
-		t.Fatalf("err = %v, want one wrapping %v", handleErr, os.ErrClosed)
-	}
-
-	output := fallbackOutput.String()
-
-	for _, want := range []string{"log record not written", "message=hello", "file already closed"} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("fallback output %q is missing %q", output, want)
-		}
+	if last["key"] != "value" {
+		t.Fatalf("key=%q, want value", last["key"])
 	}
 }
 
@@ -133,13 +112,16 @@ func TestTextHandlerPreservesWithAttrsAndGroups(t *testing.T) {
 	}
 }
 
-func TestNewLoggerAppliesContextHandler(t *testing.T) {
+func TestNewLoggerAppliesCorrelationHandler(t *testing.T) {
 	t.Parallel()
 
 	logger, _ := New(Config{BuildVersion: "test-build"})
 
-	ctx := tracing.WithTraceID(context.Background(), "trace-789")
-	ctx = tracing.WithOperation(ctx, "noop")
+	corr := correlation.New("").WithIdentityAttributes(correlation.IdentityAttribute{
+		Key:   "operation",
+		Value: "noop",
+	})
+	ctx := correlation.WithContext(context.Background(), corr)
 
 	// Smoke test only. The dedicated handler test above checks exact attrs.
 	logger.With("discard", io.Discard).InfoContext(ctx, "probe")

@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/daemon/internal/configstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/tracing"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc/codes"
@@ -822,20 +822,29 @@ func daemonEventFromWanstate(event wanstate.Event) *mwanv1.DaemonEvent {
 func (s *Server) enrichRPCContext(ctx context.Context) context.Context {
 	peerInfo, _ := peer.FromContext(ctx)
 	metadataMap, _ := metadata.FromIncomingContext(ctx)
-	attrs := make([]slog.Attr, 0, rpcAttrCapacity)
+	attrs := make([]correlation.IdentityAttribute, 0, rpcAttrCapacity)
 	if peerInfo != nil && peerInfo.Addr != nil {
 		attrs = append(
 			attrs,
-			slog.String("peer_addr", peerInfo.Addr.String()),
-			slog.String("transport", peerInfo.Addr.Network()),
+			correlation.IdentityAttribute{Key: "peer_addr", Value: peerInfo.Addr.String()},
+			correlation.IdentityAttribute{Key: "transport", Value: peerInfo.Addr.Network()},
 		)
 	}
 
 	if authorityValues := metadataMap.Get(":authority"); len(authorityValues) > 0 {
-		attrs = append(attrs, slog.String("grpc_authority", authorityValues[0]))
+		attrs = append(
+			attrs,
+			correlation.IdentityAttribute{Key: "grpc_authority", Value: authorityValues[0]},
+		)
 	}
 
-	return tracing.WithAttrs(ctx, attrs...)
+	if len(attrs) == 0 {
+		return ctx
+	}
+
+	corr := correlation.FromContext(ctx).WithIdentityAttributes(attrs...)
+
+	return correlation.WithContext(ctx, corr)
 }
 
 func (s *Server) buildHealthResponse(
