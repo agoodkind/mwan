@@ -34,6 +34,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"bgp-community-pinning",
 		"dscp-vlan-steering",
 		"ipv4-1to1-dnat",
+		"bridge-ceiling",
+		"udp-both-ways",
+		"tcp-both-ways",
 	}
 
 	all := tests.All()
@@ -62,6 +65,30 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
+				for _, port := range tc.Ports {
+					if err := runner.ValidateHostPort(port); err != nil {
+						t.Fatalf("%s invalid host port %q: %v", tc.ID, port.Link, err)
+					}
+				}
+
+				for _, stream := range tc.Streams {
+					if _, err := runner.DSCPToTrafficClass(stream.Packet.DSCP); err != nil {
+						t.Fatalf("%s invalid stream %q DSCP: %v", tc.ID, stream.Name, err)
+					}
+				}
+
+				if tc.SkipGateway {
+					if tc.Throughput == nil {
+						t.Fatalf("%s with SkipGateway must configure Throughput", tc.ID)
+					}
+
+					if tc.Offload != nil {
+						t.Fatalf("%s with SkipGateway must leave Offload nil", tc.ID)
+					}
+
+					return
+				}
+
 				if len(tc.Gateway.ConfigTOML) == 0 {
 					t.Fatalf("%s has empty ConfigTOML", tc.ID)
 				}
@@ -82,18 +109,6 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 				for _, flow := range doc.Interfaces.OVS.OpenFlow.Flow {
 					if flow.Condition != nil && flow.Condition.Family == "" {
 						t.Fatalf("%s flow %q omits condition.family", tc.ID, flow.Name)
-					}
-				}
-
-				for _, port := range tc.Ports {
-					if err := runner.ValidateHostPort(port); err != nil {
-						t.Fatalf("%s invalid host port %q: %v", tc.ID, port.Link, err)
-					}
-				}
-
-				for _, stream := range tc.Streams {
-					if _, err := runner.DSCPToTrafficClass(stream.Packet.DSCP); err != nil {
-						t.Fatalf("%s invalid stream %q DSCP: %v", tc.ID, stream.Name, err)
 					}
 				}
 

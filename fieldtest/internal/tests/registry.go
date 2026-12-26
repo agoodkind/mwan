@@ -22,6 +22,9 @@ import (
 //   - ovs.BGPCommunityPinning (ovs/community_pinning.go)
 //   - ovs.DSCPVLANSteering (ovs/dscp_vlan_steering.go)
 //   - ovs.IPv41to1DNAT (ovs/ipv4_1to1_dnat.go)
+//   - ovs.BridgeCeiling (ovs/bridge_ceiling.go)
+//   - ovs.UDPBothWays (ovs/udp_both_ways.go)
+//   - ovs.TCPBothWays (ovs/tcp_both_ways.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -30,7 +33,9 @@ import (
 //
 //	The returned slice contains bf2-clean-restart,
 //	bgp-return-routing, bgp-community-pinning,
-//	dscp-vlan-steering, and ipv4-1to1-dnat.
+//	dscp-vlan-steering, ipv4-1to1-dnat,
+//	bridge-ceiling, udp-both-ways, and
+//	tcp-both-ways.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
@@ -38,6 +43,9 @@ func All() []runner.Test {
 		ovs.BGPCommunityPinning(),
 		ovs.DSCPVLANSteering(),
 		ovs.IPv41to1DNAT(),
+		ovs.BridgeCeiling(),
+		ovs.UDPBothWays(),
+		ovs.TCPBothWays(),
 	}
 }
 
