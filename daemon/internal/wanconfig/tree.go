@@ -122,7 +122,8 @@ type GroupSettings struct {
 
 // Gateway stores configuration for the management surface.
 type Gateway struct {
-	Firewall firewall.Config
+	OVSDataplane bool
+	Firewall     firewall.Config
 
 	ConnectionIDs      map[string]connectionid.ID
 	Connections        []interfaceintent.Connection
@@ -196,8 +197,11 @@ func ConfigItems(gateway Gateway) ([]Item, error) {
 	}
 
 	for _, member := range gateway.Members {
-		items = append(items, steeringItems(member)...)
-		items = append(items, wanItems(member)...)
+		if !gateway.OVSDataplane {
+			items = append(items, steeringItems(member)...)
+		}
+
+		items = append(items, wanItems(member, gateway.OVSDataplane)...)
 	}
 
 	items = append(items, steeringGroupItems(gateway)...)
@@ -432,7 +436,7 @@ func steeringItems(member Member) []Item {
 }
 
 // wanItems projects provider routing, translation, source, and health settings.
-func wanItems(member Member) []Item {
+func wanItems(member Member, ovsDataplane bool) []Item {
 	base := interfacePath(member.Iface) + "/goodkind-mwan-steering:wan"
 	providerName := member.ProviderName
 	if providerName == "" {
@@ -441,11 +445,17 @@ func wanItems(member Member) []Item {
 
 	items := []Item{
 		{Path: base + "/name", Value: providerName},
-		{Path: base + "/table-id", Value: uintValue(uint64(member.TableID))},
-		{Path: base + "/fw-mark", Value: uintValue(uint64(member.FwMark))},
-		{Path: base + "/fw-mark-prio", Value: uintValue(uint64(member.FwMarkPrio))},
-		{Path: base + "/from-prio", Value: uintValue(uint64(member.FromPrio))},
 	}
+	if !ovsDataplane {
+		items = append(
+			items,
+			Item{Path: base + "/table-id", Value: uintValue(uint64(member.TableID))},
+			Item{Path: base + "/fw-mark", Value: uintValue(uint64(member.FwMark))},
+			Item{Path: base + "/fw-mark-prio", Value: uintValue(uint64(member.FwMarkPrio))},
+			Item{Path: base + "/from-prio", Value: uintValue(uint64(member.FromPrio))},
+		)
+	}
+
 	if member.V4Source != "" {
 		items = append(items, Item{Path: base + "/v4-source", Value: member.V4Source})
 	}
@@ -780,7 +790,7 @@ func invalid(reason string) error {
 
 // validate rejects gateway values that the model cannot express.
 func validate(gateway Gateway) error {
-	if len(gateway.InternalInterfaces) == 0 {
+	if !gateway.OVSDataplane && len(gateway.InternalInterfaces) == 0 {
 		return invalid("internal-interface is required")
 	}
 
@@ -809,7 +819,7 @@ func validate(gateway Gateway) error {
 		return err
 	}
 
-	if err := validateMembers(gateway.Members, seen); err != nil {
+	if err := validateMembers(gateway.Members, seen, gateway.OVSDataplane); err != nil {
 		return err
 	}
 
@@ -827,12 +837,12 @@ func validateConnectionIDInterfaces(ids map[string]connectionid.ID) error {
 }
 
 // validateProvider rejects provider values outside the model's constraints.
-func validateProvider(member Member) error {
-	if member.TableID == 0 {
+func validateProvider(member Member, ovsDataplane bool) error {
+	if !ovsDataplane && member.TableID == 0 {
 		return invalid(fmt.Sprintf("member %s table-id must be at least 1", member.Name))
 	}
 
-	if member.FwMark == 0 {
+	if !ovsDataplane && member.FwMark == 0 {
 		return invalid(fmt.Sprintf("member %s fw-mark must be at least 1", member.Name))
 	}
 

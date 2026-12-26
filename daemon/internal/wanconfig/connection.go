@@ -49,11 +49,11 @@ func validateConnections(connections []interfaceintent.Connection) (map[string]b
 	return seen, nil
 }
 
-func validateMembers(members []Member, seen map[string]bool) error {
+func validateMembers(members []Member, seen map[string]bool, ovsDataplane bool) error {
 	instances := make(map[uint32]string)
 
 	for _, member := range members {
-		if err := validateMember(member, seen, instances); err != nil {
+		if err := validateMember(member, seen, instances, ovsDataplane); err != nil {
 			return err
 		}
 	}
@@ -61,7 +61,12 @@ func validateMembers(members []Member, seen map[string]bool) error {
 	return nil
 }
 
-func validateMember(member Member, seen map[string]bool, instances map[uint32]string) error {
+func validateMember(
+	member Member,
+	seen map[string]bool,
+	instances map[uint32]string,
+	ovsDataplane bool,
+) error {
 	if err := validateKey("member name", member.Name); err != nil {
 		return err
 	}
@@ -70,7 +75,7 @@ func validateMember(member Member, seen map[string]bool, instances map[uint32]st
 		return err
 	}
 
-	if member.Weight == 0 {
+	if !ovsDataplane && member.Weight == 0 {
 		return invalid(fmt.Sprintf("member %s weight must be at least 1", member.Name))
 	}
 
@@ -99,7 +104,7 @@ func validateMember(member Member, seen map[string]bool, instances map[uint32]st
 		return err
 	}
 
-	return validateProvider(member)
+	return validateProvider(member, ovsDataplane)
 }
 
 func validateConnection(connection interfaceintent.Connection) error {

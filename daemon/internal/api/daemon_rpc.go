@@ -707,8 +707,8 @@ func (s *Server) GetOVSRules(
 	}, nil
 }
 
-// WatchEvents keeps a server-streaming RPC open
-// until the client cancels stream.Context().
+// WatchEvents streams live health transitions
+// and config reload events until stream cancel.
 //
 // Callstack: api > gRPC > [WatchEvents]
 //
@@ -718,30 +718,105 @@ func (s *Server) GetOVSRules(
 //
 // Calls:
 //   - enrichRPCContext (daemon_rpc.go)
+//   - liveState.SubscribeEvents (in wanstate)
+//   - daemonEventFromWanstate (daemon_rpc.go)
 //
 // What it does:
-//  1. Enriches tracing metadata from the stream.
-//  2. Waits until stream.Context() is done and
-//     returns any wrapped context error.
+//  1. Subscribes to liveState events when
+//     available and unsubscribes on exit.
+//  2. Streams each health transition or config
+//     change event to the gRPC client until
+//     stream.Context() cancels or Send fails.
 //
 // Example:
 //
-//	mwan-cli watch keeps the stream open until
-//	Ctrl-C cancels the client context.
+//	mwan-cli watch receives a HealthTransition
+//	event when enwan0 fails health probes and a
+//	ConfigChanged event after a SIGHUP reload.
 func (s *Server) WatchEvents(
 	_ *mwanv1.WatchEventsRequest,
 	stream mwanv1.MwanDaemon_WatchEventsServer,
 ) error {
 	ctx := s.enrichRPCContext(stream.Context())
-	<-ctx.Done()
-	err := ctx.Err()
-	if err != nil {
-		s.log.WarnContext(ctx, "watch events stream ended", "err", err)
+	if s.liveState == nil {
+		<-ctx.Done()
+		err := ctx.Err()
+		if err != nil {
+			s.log.WarnContext(ctx, "watch events stream ended", "err", err)
 
-		return fmt.Errorf("watch events stream: %w", err)
+			return fmt.Errorf("watch events stream: %w", err)
+		}
+
+		return nil
 	}
 
-	return nil
+	events, unsubscribe := s.liveState.SubscribeEvents()
+	defer unsubscribe()
+
+	for {
+		select {
+		case <-ctx.Done():
+			err := ctx.Err()
+			if err != nil {
+				s.log.WarnContext(ctx, "watch events stream ended", "err", err)
+
+				return fmt.Errorf("watch events stream: %w", err)
+			}
+
+			return nil
+		case ev, ok := <-events:
+			if !ok {
+				return nil
+			}
+
+			protoEvent := daemonEventFromWanstate(ev)
+			if protoEvent == nil {
+				continue
+			}
+
+			if err := stream.Send(protoEvent); err != nil {
+				s.log.WarnContext(ctx, "watch events stream send failed", "err", err)
+
+				return fmt.Errorf("send watch event: %w", err)
+			}
+		}
+	}
+}
+
+func daemonEventFromWanstate(event wanstate.Event) *mwanv1.DaemonEvent {
+	switch event.Kind {
+	case wanstate.EventHealthTransition:
+		if event.HealthTransition == nil {
+			return nil
+		}
+
+		return &mwanv1.DaemonEvent{
+			TimestampEpoch: event.Timestamp.Unix(),
+			Event: &mwanv1.DaemonEvent_HealthTransition{
+				HealthTransition: &mwanv1.HealthTransitionEvent{
+					InterfaceName: event.HealthTransition.Iface,
+					OldState:      string(event.HealthTransition.Previous),
+					NewState:      string(event.HealthTransition.Current),
+				},
+			},
+		}
+	case wanstate.EventConfigChanged:
+		if event.ConfigChange == nil {
+			return nil
+		}
+
+		return &mwanv1.DaemonEvent{
+			TimestampEpoch: event.Timestamp.Unix(),
+			Event: &mwanv1.DaemonEvent_ConfigChanged{
+				ConfigChanged: &mwanv1.ConfigChangedEvent{
+					OldHash: event.ConfigChange.OldHash,
+					NewHash: event.ConfigChange.NewHash,
+				},
+			},
+		}
+	default:
+		return nil
+	}
 }
 
 func (s *Server) enrichRPCContext(ctx context.Context) context.Context {

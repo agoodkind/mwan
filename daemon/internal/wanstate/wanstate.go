@@ -162,6 +162,8 @@ type Store struct {
 	failedProbeListener       func()
 	observationListener       func()
 	healthTransitionListeners []func(HealthTransition)
+	eventSubscribers          map[uint64]chan Event
+	nextEventSubscriberID     uint64
 }
 
 // New returns an empty concurrent wanstate Store.
@@ -212,6 +214,8 @@ func New() *Store {
 		failedProbeListener:       nil,
 		observationListener:       nil,
 		healthTransitionListeners: nil,
+		eventSubscribers:          map[uint64]chan Event{},
+		nextEventSubscriberID:     0,
 	}
 }
 
@@ -274,13 +278,25 @@ func (s *Store) Observe(observer Observer) func() {
 //
 //	When wan0 moves from healthy to unhealthy,
 //	health calls NotifyHealthTransition.
-func (s *Store) NotifyHealthTransition(member string, from Health, to Health) {
+func (s *Store) NotifyHealthTransition(member string, from Health, current Health) {
 	s.mu.RLock()
 	observer := s.observer
 	s.mu.RUnlock()
 	if observer != nil {
-		observer.HealthTransition(member, from, to)
+		observer.HealthTransition(member, from, current)
 	}
+
+	s.broadcastEvent(Event{
+		Timestamp: time.Now(),
+		Kind:      EventHealthTransition,
+		HealthTransition: &HealthTransition{
+			Iface:    member,
+			Family:   "",
+			Previous: from,
+			Current:  current,
+		},
+		ConfigChange: nil,
+	})
 }
 
 // SetHealth replaces the health snapshot for
@@ -423,6 +439,14 @@ func (s *Store) PublishHealthTransition(transition HealthTransition) {
 	for _, listener := range listeners {
 		listener(transition)
 	}
+
+	copied := transition
+	s.broadcastEvent(Event{
+		Timestamp:        time.Now(),
+		Kind:             EventHealthTransition,
+		HealthTransition: &copied,
+		ConfigChange:     nil,
+	})
 }
 
 // RecordFailedProbeCycle bumps FailedProbeEpoch

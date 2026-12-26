@@ -88,6 +88,10 @@ func TestReloadSplitUpdatesLoadedHashAndRollsBackOnBadDocument(t *testing.T) {
 		},
 	}
 
+	liveState := wanstate.New()
+	events, unsubscribe := liveState.SubscribeEvents()
+	defer unsubscribe()
+
 	ctrl, err := controller.New(
 		logger,
 		controller.Config{
@@ -95,7 +99,7 @@ func TestReloadSplitUpdatesLoadedHashAndRollsBackOnBadDocument(t *testing.T) {
 			Connections: nil,
 			Dataplane:   kerneldp.New(),
 			Notifier:    alerts,
-			LiveState:   wanstate.New(),
+			LiveState:   liveState,
 		},
 	)
 	if err != nil {
@@ -111,6 +115,7 @@ func TestReloadSplitUpdatesLoadedHashAndRollsBackOnBadDocument(t *testing.T) {
 		dataplanes,
 		logger,
 		ctrl,
+		liveState,
 	)
 
 	updatedText := strings.Replace(
@@ -171,6 +176,7 @@ func TestReloadSplitUpdatesLoadedHashAndRollsBackOnBadDocument(t *testing.T) {
 					dataplanes,
 					logger,
 					ctrl,
+					liveState,
 					nil,
 					func(*config.Config, controller.ModuleConfigSet, []networkjson.Rejection) {
 						published = true
@@ -219,6 +225,24 @@ func TestReloadSplitUpdatesLoadedHashAndRollsBackOnBadDocument(t *testing.T) {
 		t.Fatalf(
 			"after valid apply CurrentHash() = %q, want %q",
 			store.CurrentHash(),
+			wantUpdatedHash,
+		)
+	}
+
+	var configEvent wanstate.Event
+	select {
+	case configEvent = <-events:
+	default:
+		t.Fatal("applyNetworkDocument did not publish a config_changed event")
+	}
+
+	if configEvent.Kind != wanstate.EventConfigChanged || configEvent.ConfigChange == nil ||
+		configEvent.ConfigChange.OldHash != wantInitialHash ||
+		configEvent.ConfigChange.NewHash != wantUpdatedHash {
+		t.Fatalf(
+			"config_changed event = %+v, want %q -> %q",
+			configEvent,
+			wantInitialHash,
 			wantUpdatedHash,
 		)
 	}

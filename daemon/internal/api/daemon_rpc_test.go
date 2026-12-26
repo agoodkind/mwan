@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -758,6 +759,111 @@ func TestWatchEvents_ContextCancelled(t *testing.T) {
 	_, err = stream.Recv()
 	if err == nil {
 		t.Fatal("expected error after cancel")
+	}
+}
+
+type recordingWatchStream struct {
+	ctx    context.Context
+	events chan *mwanv1.DaemonEvent
+}
+
+func (r *recordingWatchStream) Send(ev *mwanv1.DaemonEvent) error {
+	r.events <- ev
+
+	return nil
+}
+
+func (r *recordingWatchStream) SetHeader(metadata.MD) error  { return nil }
+func (r *recordingWatchStream) SendHeader(metadata.MD) error { return nil }
+func (r *recordingWatchStream) SetTrailer(metadata.MD)       {}
+func (r *recordingWatchStream) Context() context.Context     { return r.ctx }
+func (r *recordingWatchStream) SendMsg(any) error            { return nil }
+func (r *recordingWatchStream) RecvMsg(any) error            { return nil }
+
+func TestWatchEvents_StreamsHealthAndConfigToMultipleSubscribers(t *testing.T) {
+	t.Parallel()
+	store := wanstate.New()
+	srv := NewServer(testLogger(t), Dependencies{LiveState: store})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	stream1 := &recordingWatchStream{ctx: ctx1, events: make(chan *mwanv1.DaemonEvent, 8)}
+	stream2 := &recordingWatchStream{ctx: ctx2, events: make(chan *mwanv1.DaemonEvent, 8)}
+
+	done1 := make(chan error, 1)
+	done2 := make(chan error, 1)
+	go func() { done1 <- srv.WatchEvents(&mwanv1.WatchEventsRequest{}, stream1) }()
+	go func() { done2 <- srv.WatchEvents(&mwanv1.WatchEventsRequest{}, stream2) }()
+
+	// Wait until both WatchEvents goroutines have registered their subscriptions.
+	deadline := time.Now().Add(2 * time.Second)
+
+	for store.EventSubscriberCount() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf(
+				"timed out waiting for WatchEvents subscriptions (count=%d)",
+				store.EventSubscriberCount(),
+			)
+		}
+
+		runtime.Gosched()
+	}
+
+	store.NotifyHealthTransition("enwan0", wanstate.HealthHealthy, wanstate.HealthUnhealthy)
+	store.PublishConfigChanged("hash-1", "hash-2")
+
+	for idx, ch := range []chan *mwanv1.DaemonEvent{stream1.events, stream2.events} {
+		healthEv := recvProtoEvent(t, ch)
+		ht := healthEv.GetHealthTransition()
+		if ht == nil || ht.GetInterfaceName() != "enwan0" ||
+			ht.GetOldState() != "healthy" || ht.GetNewState() != "unhealthy" {
+			t.Fatalf("subscriber %d health event = %+v", idx+1, healthEv)
+		}
+
+		cfgEv := recvProtoEvent(t, ch)
+		cc := cfgEv.GetConfigChanged()
+		if cc == nil || cc.GetOldHash() != "hash-1" || cc.GetNewHash() != "hash-2" {
+			t.Fatalf("subscriber %d config event = %+v", idx+1, cfgEv)
+		}
+	}
+
+	// Cancel subscriber 1 and verify it exits cleanly while subscriber 2 continues.
+	cancel1()
+	if err := <-done1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("subscriber 1 exit err = %v, want Canceled", err)
+	}
+
+	if got := store.EventSubscriberCount(); got != 1 {
+		t.Fatalf("subscriber count after cancel1 = %d, want 1", got)
+	}
+
+	store.PublishConfigChanged("hash-2", "hash-3")
+	nextEv := recvProtoEvent(t, stream2.events)
+	if cc := nextEv.GetConfigChanged(); cc == nil || cc.GetNewHash() != "hash-3" {
+		t.Fatalf("subscriber 2 post-cancel event = %+v", nextEv)
+	}
+
+	cancel2()
+	if err := <-done2; !errors.Is(err, context.Canceled) {
+		t.Fatalf("subscriber 2 exit err = %v, want Canceled", err)
+	}
+
+	if got := store.EventSubscriberCount(); got != 0 {
+		t.Fatalf("subscriber count after cancel2 = %d, want 0", got)
+	}
+}
+
+func recvProtoEvent(t *testing.T, ch <-chan *mwanv1.DaemonEvent) *mwanv1.DaemonEvent {
+	t.Helper()
+	select {
+	case ev := <-ch:
+		return ev
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for DaemonEvent")
+
+		return nil
 	}
 }
 

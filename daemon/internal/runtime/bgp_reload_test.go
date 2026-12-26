@@ -236,6 +236,7 @@ func TestRejectedBGPReloadKeepsOldDocumentAndRaisesAlert(t *testing.T) {
 		},
 		logger,
 		nil,
+		nil,
 	)
 
 	ctrl, err := controller.New(

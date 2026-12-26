@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"sort"
 	"sync"
 	"time"
 
@@ -502,17 +503,22 @@ func (r RunningReplacer) ReplaceConfig(
 // Calls:
 //   - groupSettings (service.go)
 //   - memberFromWAN (service.go)
+//   - ovsGatewayFromModuleConfigs (service.go)
 //
 // What it does:
-//  1. Returns false when wan.routes has no WANs.
-//  2. Builds group settings, probe flags, and
-//     firewall metadata from cfg and configs.
-//  3. Projects each WAN member for publication.
+//  1. Projects kernel WAN gateways when
+//     wan.routes has configured WANs.
+//  2. Projects OVS gateways when the ovs module
+//     config or OVSDataplane flag is present.
+//  3. Returns false when neither dataplane has
+//     WAN config to publish.
 //
 // Example:
 //
-//	Projecting wan.routes and health configs
-//	produces a Gateway ready for sysrepo.
+//	Projecting an OVS gateway config without
+//	wan.routes still returns a Gateway so
+//	sysrepo publishes live state and card
+//	metrics.
 func GatewayFromModuleConfigs(
 	cfg *config.Config,
 	configs controller.ModuleConfigSet,
@@ -521,6 +527,10 @@ func GatewayFromModuleConfigs(
 
 	routesCfg, isRoutes := configs["wan.routes"].(wanroutes.Config)
 	if !isRoutes || len(routesCfg.WANs) == 0 {
+		if hasOVSModuleConfig(cfg, configs) {
+			return ovsGatewayFromModuleConfigs(cfg, configs)
+		}
+
 		return none, false, nil
 	}
 
@@ -529,13 +539,7 @@ func GatewayFromModuleConfigs(
 		return none, false, err
 	}
 
-	probed := map[string]bool{}
-
-	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
-		for _, wan := range healthCfg.WANs {
-			probed[wan.Key()] = true
-		}
-	}
+	probed := probedWANKeys(configs)
 
 	var explicitConnectionIDs map[string]connectionid.ID
 	if cfg != nil {
@@ -543,6 +547,7 @@ func GatewayFromModuleConfigs(
 	}
 
 	gateway := wanconfig.Gateway{
+		OVSDataplane:       false,
 		InternalInterfaces: routesCfg.InternalInterfaces,
 		Firewall:           firewallFromConfig(cfg),
 
@@ -562,6 +567,130 @@ func GatewayFromModuleConfigs(
 	}
 
 	return gateway, true, nil
+}
+
+func hasOVSModuleConfig(cfg *config.Config, configs controller.ModuleConfigSet) bool {
+	if _, hasOVS := configs["ovs"]; hasOVS {
+		return true
+	}
+
+	return cfg != nil && cfg.Daemon.OVSDataplane
+}
+
+func probedWANKeys(configs controller.ModuleConfigSet) map[string]bool {
+	probed := map[string]bool{}
+	if healthCfg, isHealth := configs["health"].(health.Config); isHealth {
+		for _, wan := range healthCfg.WANs {
+			probed[wan.Key()] = true
+		}
+	}
+
+	return probed
+}
+
+func ovsGatewayFromModuleConfigs(
+	cfg *config.Config,
+	configs controller.ModuleConfigSet,
+) (wanconfig.Gateway, bool, error) {
+	var none wanconfig.Gateway
+
+	group, err := groupSettings(
+		cfg,
+		wanroutes.Config{
+			InternalInterfaces: nil,
+			InternalNetworksV4: nil,
+			WANs:               nil,
+		},
+		configs,
+	)
+	if err != nil {
+		return none, false, err
+	}
+
+	probed := probedWANKeys(configs)
+
+	var explicitConnectionIDs map[string]connectionid.ID
+	if cfg != nil {
+		explicitConnectionIDs = cfg.Daemon.ExplicitConnectionIDs
+	}
+
+	connections := connectionsFromConfig(cfg)
+	internalIfaces := internalInterfacesFromConnections(connections)
+
+	gateway := wanconfig.Gateway{
+		OVSDataplane:       true,
+		InternalInterfaces: internalIfaces,
+		Firewall:           firewallFromConfig(cfg),
+		ConnectionIDs:      explicitConnectionIDs,
+		Connections:        connections,
+		HashMode:           hashModeFromConfig(cfg),
+		Group:              group,
+		Members:            nil,
+	}
+
+	if cfg != nil && len(cfg.Daemon.WAN) > 0 {
+		names := make([]string, 0, len(cfg.Daemon.WAN))
+		for name := range cfg.Daemon.WAN {
+			names = append(names, name)
+		}
+
+		sort.Strings(names)
+
+		gateway.Members = make([]wanconfig.Member, 0, len(names))
+		for _, name := range names {
+			entry := cfg.Daemon.WAN[name]
+			providerName := entry.ProviderName
+			if providerName == "" {
+				providerName = name
+			}
+
+			probe, err := probeSettings(cfg, name)
+			if err != nil {
+				return none, false, err
+			}
+
+			member := wanconfig.Member{
+				SelectionEnabled: entry.SelectionEnabled,
+				Name:             name,
+				ProviderName:     providerName,
+				Iface:            entry.Iface,
+				Tier:             entry.Tier,
+				Weight:           clampUint16(entry.Weight),
+				ProbePolicy:      "",
+				TranslationV4:    entry.TranslationV4,
+				TranslationV6:    entry.TranslationV6,
+				TranslationIDV4:  wanconfig.TranslationInstanceID(name, "ipv4"),
+				TranslationIDV6:  wanconfig.TranslationInstanceID(name, "ipv6"),
+				TableID:          0,
+				FwMark:           0,
+				FwMarkPrio:       0,
+				FromPrio:         0,
+				V4Source:         "",
+				ForcedDSCP:       0,
+				Health:           probe,
+				BGPSessions:      entry.BGPSessions,
+			}
+			if probed[name] {
+				member.ProbePolicy = name
+			}
+
+			gateway.Members = append(gateway.Members, member)
+		}
+	}
+
+	return gateway, true, nil
+}
+
+func internalInterfacesFromConnections(connections []interfaceintent.Connection) []string {
+	var internal []string
+
+	for _, connection := range connections {
+		if connection.Roles&interfaceintent.RoleInternal != 0 {
+			internal = append(internal, connection.Name)
+		}
+	}
+
+	return internal
 }
 
 func memberFromWAN(
