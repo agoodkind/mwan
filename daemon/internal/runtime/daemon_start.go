@@ -238,7 +238,7 @@ func initDaemonLogger(
 	role string,
 	output io.Writer,
 ) (*slog.Logger, io.Closer, string) {
-	logger, closer := buildDaemonLogger(cfg, flags.Debug, output)
+	logger, closer := buildDaemonLogger(cfg, flags.Debug, !flags.TextLogs, output)
 	runID := string(correlation.NewSpanID())
 	logger = logger.With(slog.String("run_id", runID), slog.String("component", "daemon"))
 	logger.Info(
@@ -256,7 +256,12 @@ func initDaemonLogger(
 	return logger, closer, runID
 }
 
-func buildDaemonLogger(cfg *config.Config, debug bool, output io.Writer) (*slog.Logger, io.Closer) {
+func buildDaemonLogger(
+	cfg *config.Config,
+	debug bool,
+	jsonOutput bool,
+	output io.Writer,
+) (*slog.Logger, io.Closer) {
 	debugEnabled := debug || cfg.Daemon.Debug
 	// rsyslog copies standard output to the system log. The default level excludes debug
 	// records from that log.
@@ -265,9 +270,14 @@ func buildDaemonLogger(cfg *config.Config, debug bool, output io.Writer) (*slog.
 		stdoutLevel = slog.LevelDebug
 	}
 
-	handlers := []slog.Handler{
-		slog.NewJSONHandler(output, &slog.HandlerOptions{Level: stdoutLevel}),
+	var stdoutHandler slog.Handler
+	if jsonOutput {
+		stdoutHandler = slog.NewJSONHandler(output, &slog.HandlerOptions{Level: stdoutLevel})
+	} else {
+		stdoutHandler = slog.NewTextHandler(output, &slog.HandlerOptions{Level: stdoutLevel})
 	}
+
+	handlers := []slog.Handler{stdoutHandler}
 	if p := cfg.Daemon.LogFile; p != "" {
 		handlers = append(handlers, logging.FileText(p, "[mwan-daemon]"))
 	}

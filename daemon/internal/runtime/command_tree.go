@@ -13,6 +13,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
+	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/version"
 )
 
@@ -324,6 +325,12 @@ func newRootCommandWithManifest(
 		"  mwan-daemon check-network /etc/mwan/network.json /usr/local/share/wanconfig/yang"
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.PersistentFlags().String(
+		present.OutputFlagName,
+		string(present.FormatText),
+		"Output format: text, json, csv, or tsv.",
+	)
+	root.PersistentFlags().Bool(present.JSONFlagName, false, "Shorthand for --output json.")
 	root.AddCommand(newRunCommand(manifest), boot.NewCommand(), newVersionCommand())
 	root.AddCommand(checks.Commands()...)
 	addHelpCommand(root)
@@ -342,7 +349,20 @@ func newVersionCommand() *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		return checks.Result(runVersion(current.OutOrStdout()))
+		presenter, err := present.FromCommand(current)
+		if err != nil {
+			slog.Warn("version: resolve presenter failed", "err", err)
+
+			return fmt.Errorf("version presenter: %w", err)
+		}
+
+		if err := presenter.Present(collectVersionReport()); err != nil {
+			slog.Warn("version: present report failed", "err", err)
+
+			return fmt.Errorf("present version report: %w", err)
+		}
+
+		return nil
 	}
 
 	return command

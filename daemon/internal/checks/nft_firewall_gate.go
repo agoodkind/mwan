@@ -2,9 +2,14 @@
 
 package checks
 
-// Firewall checks compile the same nftables policy as the daemon, including
-// the host baseline on OVS gateways. Validation applies rules in a separate
-// Linux network namespace. Inspection reads the caller's rules in place.
+// Firewall checks compile and inspect nftables policy for check-firewall and
+// inspect-firewall, returning structured readback reports.
+//
+// Example:
+//
+//	Running mwan-daemon check-firewall network.json schema applies the policy in
+//	an isolated network namespace and returns a FirewallInspectReport with the
+//	readback lines.
 
 import (
 	"context"
@@ -32,101 +37,136 @@ var errFirewallNamespaceNotIsolated = errors.New(
 	"firewall check did not enter a separate network namespace",
 )
 
+// FirewallInspectReport holds the structured result of check-firewall and
+// inspect-firewall.
+type FirewallInspectReport struct {
+	OK    bool     `json:"ok"`
+	Lines []string `json:"lines"`
+	Error string   `json:"error,omitempty"`
+}
+
+// WriteText writes the firewall readback lines or the error message to w.
+//
+// Example:
+//
+//	Writing a successful FirewallInspectReport emits each readback line ending
+//	with a newline.
+func (report FirewallInspectReport) WriteText(output io.Writer) error {
+	if report.Error != "" {
+		if _, err := fmt.Fprintln(output, report.Error); err != nil {
+			slog.Warn("firewall check: write error line failed", "err", err)
+
+			return fmt.Errorf("write firewall error: %w", err)
+		}
+
+		return nil
+	}
+
+	for _, line := range report.Lines {
+		if _, err := fmt.Fprintln(output, line); err != nil {
+			slog.Warn("firewall check: write readback line failed", "err", err)
+
+			return fmt.Errorf("write firewall readback: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func firewallErrorReport(message string) (FirewallInspectReport, int) {
+	return FirewallInspectReport{
+		OK:    false,
+		Lines: []string{},
+		Error: message,
+	}, exitCheckFailed
+}
+
+func splitReadbackLines(readback string) []string {
+	trimmed := strings.TrimSuffix(readback, "\n")
+	if trimmed == "" {
+		return []string{}
+	}
+
+	return strings.Split(trimmed, "\n")
+}
+
 // Compare the isolated process's network namespace with the caller's before
 // applying firewall rules.
-func checkFirewall(path, schemaDir string, isolated bool, output, diagnostics io.Writer) int {
+func checkFirewall(path, schemaDir string, isolated bool) (FirewallInspectReport, int) {
 	loaded, err := networkload.Load(path, schemaDir)
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
 	desired, err := loaded.Firewall.Ruleset()
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
 	if !loaded.Firewall.Enabled {
-		fmt.Fprintln(diagnostics, "firewall ownership is disabled")
-
-		return 1
+		return firewallErrorReport("firewall ownership is disabled")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), firewallCheckTimeout)
 	defer cancel()
 	if isolated {
 		if err := verifyDifferentNamespace(); err != nil {
-			fmt.Fprintln(diagnostics, err)
-
-			return 1
+			return firewallErrorReport(err.Error())
 		}
 
-		return applyAndInspectFirewall(ctx, desired, output, diagnostics)
+		return applyAndInspectFirewall(ctx, desired)
 	}
 
-	return runFirewallCheckIsolated(ctx, desired, output, diagnostics)
+	return runFirewallCheckIsolated(ctx, desired)
 }
 
 func applyAndInspectFirewall(
 	ctx context.Context,
 	desired firewall.Ruleset,
-	output io.Writer,
-	diagnostics io.Writer,
-) int {
+) (FirewallInspectReport, int) {
 	if err := firewall.Apply(ctx, desired); err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
 	readback, err := firewall.Inspect(ctx, desired)
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
-	fmt.Fprint(output, readback)
-
-	return 0
+	return FirewallInspectReport{
+		OK:    true,
+		Lines: splitReadbackLines(readback),
+		Error: "",
+	}, exitCheckOK
 }
 
-func inspectFirewall(path, schemaDir string, output, diagnostics io.Writer) int {
+func inspectFirewall(path, schemaDir string) (FirewallInspectReport, int) {
 	loaded, err := networkload.Load(path, schemaDir)
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
 	if !loaded.Firewall.Enabled {
-		fmt.Fprintln(diagnostics, "firewall ownership is disabled")
-
-		return 1
+		return firewallErrorReport("firewall ownership is disabled")
 	}
 
 	desired, err := loaded.Firewall.Ruleset()
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), firewallCheckTimeout)
 	defer cancel()
 	readback, err := firewall.Inspect(ctx, desired)
 	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 
-	fmt.Fprint(output, readback)
-
-	return 0
+	return FirewallInspectReport{
+		OK:    true,
+		Lines: splitReadbackLines(readback),
+		Error: "",
+	}, exitCheckOK
 }
 
 // runFirewallCheckIsolated unshares the network namespace on a locked OS
@@ -136,9 +176,7 @@ func inspectFirewall(path, schemaDir string, output, diagnostics io.Writer) int 
 func runFirewallCheckIsolated(
 	ctx context.Context,
 	desired firewall.Ruleset,
-	output io.Writer,
-	diagnostics io.Writer,
-) int {
+) (FirewallInspectReport, int) {
 	slog.InfoContext(ctx, "start isolated firewall check")
 	runtime.LockOSThread()
 	restored := false
@@ -151,9 +189,8 @@ func runFirewallCheckIsolated(
 	parentNamespace, err := os.Open(threadNetNSPath)
 	if err != nil {
 		restored = true
-		fmt.Fprintln(diagnostics, err)
 
-		return 1
+		return firewallErrorReport(err.Error())
 	}
 	defer parentNamespace.Close()
 
@@ -161,17 +198,15 @@ func runFirewallCheckIsolated(
 	if err != nil {
 		restored = true
 		slog.ErrorContext(ctx, "read caller network namespace failed", "err", err)
-		fmt.Fprintf(diagnostics, "cannot verify caller network namespace: %v\n", err)
 
-		return 1
+		return firewallErrorReport(fmt.Sprintf("cannot verify caller network namespace: %v", err))
 	}
 
 	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
 		restored = true
 		slog.ErrorContext(ctx, "unshare network namespace failed", "err", err)
-		fmt.Fprintf(diagnostics, "unshare network namespace: %v\n", err)
 
-		return 1
+		return firewallErrorReport(fmt.Sprintf("unshare network namespace: %v", err))
 	}
 
 	defer func() {
@@ -187,19 +222,16 @@ func runFirewallCheckIsolated(
 	currentID, err := os.Readlink(threadNetNSPath)
 	if err != nil {
 		slog.ErrorContext(ctx, "read isolated network namespace failed", "err", err)
-		fmt.Fprintf(diagnostics, "cannot verify isolated network namespace: %v\n", err)
 
-		return 1
+		return firewallErrorReport(fmt.Sprintf("cannot verify isolated network namespace: %v", err))
 	}
 
 	if !strings.HasPrefix(parentID, "net:[") || !strings.HasPrefix(currentID, "net:[") ||
 		parentID == currentID {
-		fmt.Fprintln(diagnostics, errFirewallNamespaceNotIsolated)
-
-		return 1
+		return firewallErrorReport(errFirewallNamespaceNotIsolated.Error())
 	}
 
-	return applyAndInspectFirewall(ctx, desired, output, diagnostics)
+	return applyAndInspectFirewall(ctx, desired)
 }
 
 func verifyDifferentNamespace() error {

@@ -2,8 +2,12 @@ package runtime
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 
 	"github.com/spf13/cobra"
+
+	"goodkind.io/mwan/daemon/internal/present"
 )
 
 const fullHelpTemplate = `{{with (or .Long .Short)}}{{. | trimTrailingWhitespaces}}
@@ -53,6 +57,12 @@ func installHelpRendering(command *cobra.Command, started *bool, boundary func(s
 		if option := current.Flags().Lookup("config"); option != nil && option.Changed &&
 			option.Value.String() == "" {
 			return errEmptyConfigPath
+		}
+
+		if _, err := present.ResolveFormat(current); err != nil {
+			slog.Warn("cli: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve output format: %w", err)
 		}
 
 		if validate != nil {

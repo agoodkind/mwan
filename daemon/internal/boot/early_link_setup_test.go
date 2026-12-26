@@ -52,8 +52,13 @@ func TestRunDirWritesOwnedLinkFiles(t *testing.T) {
 		NetworkPath: networkPath,
 		SchemaDir:   networkSchemaDirForTest(t),
 	}
-	if err := RunDir(t.Context(), options, unitDir); err != nil {
+	report, err := RunDir(t.Context(), options, unitDir)
+	if err != nil {
 		t.Fatalf("RunDir: %v", err)
+	}
+
+	if !report.OK {
+		t.Fatalf("RunDir report.OK = false, want true")
 	}
 
 	entries, err := os.ReadDir(unitDir)
@@ -90,7 +95,7 @@ func TestRunDirReturnsErrorForMissingNetworkFile(t *testing.T) {
 		NetworkPath: filepath.Join(t.TempDir(), "missing.json"),
 		SchemaDir:   networkSchemaDirForTest(t),
 	}
-	if err := RunDir(t.Context(), options, t.TempDir()); err == nil {
+	if _, err := RunDir(t.Context(), options, t.TempDir()); err == nil {
 		t.Fatal("RunDir with missing network file returned nil, want error")
 	}
 }

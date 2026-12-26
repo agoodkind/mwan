@@ -2,11 +2,14 @@
 package boot
 
 import (
+	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"goodkind.io/mwan/daemon/internal/linkboot"
+	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/networkjson"
 )
 
@@ -61,7 +64,21 @@ func NewCommand() *cobra.Command {
 		"Validate WANCONFIG with YANG models from this directory.",
 	)
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		return Run(current.Context(), options)
+		presenter, err := present.FromCommand(current)
+		if err != nil {
+			slog.Warn("link-setup: resolve presenter failed", "err", err)
+
+			return fmt.Errorf("link-setup presenter: %w", err)
+		}
+
+		report, runErr := Run(current.Context(), options)
+		if presentErr := presenter.Present(report); presentErr != nil {
+			slog.Warn("link-setup: present report failed", "err", presentErr)
+
+			return fmt.Errorf("present link-setup report: %w", presentErr)
+		}
+
+		return runErr
 	}
 
 	return command
