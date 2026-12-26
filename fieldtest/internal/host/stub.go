@@ -15,6 +15,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
@@ -305,4 +306,75 @@ func (h *LinuxHost) RunThroughput(
 		UDPLostPackets:    0,
 		UDPPackets:        0,
 	}, errLinuxOnly
+}
+
+// SendAndVerifyICMPv6Error returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	icmpv6ErrorsAction (internal/tests/ovs/icmpv6_errors.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SendAndVerifyICMPv6Error(
+	_ context.Context,
+	_ runner.ICMPv6ErrorSpec,
+) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// SendICMPv6ErrorFlood returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	icmpv6ErrorsAction (internal/tests/ovs/icmpv6_errors.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SendICMPv6ErrorFlood(
+	_ context.Context,
+	_ runner.ICMPv6ErrorSpec,
+	_ int,
+	_ time.Duration,
+) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// SendAndVerifyFragmentedUDP returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	fragmentationAction (internal/tests/ovs/fragmentation.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SendAndVerifyFragmentedUDP(
+	_ context.Context,
+	_ runner.FragmentedUDPSpec,
+) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
 }

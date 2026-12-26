@@ -436,6 +436,29 @@ func (h *actionTestHost) RunThroughput(
 	return runner.ThroughputReport{}, nil
 }
 
+func (h *actionTestHost) SendAndVerifyICMPv6Error(
+	context.Context,
+	runner.ICMPv6ErrorSpec,
+) error {
+	return nil
+}
+
+func (h *actionTestHost) SendICMPv6ErrorFlood(
+	context.Context,
+	runner.ICMPv6ErrorSpec,
+	int,
+	time.Duration,
+) error {
+	return nil
+}
+
+func (h *actionTestHost) SendAndVerifyFragmentedUDP(
+	context.Context,
+	runner.FragmentedUDPSpec,
+) error {
+	return nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64

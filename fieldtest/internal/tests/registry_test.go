@@ -57,6 +57,18 @@ type ovsDocument struct {
 	Interfaces struct {
 		Dataplane string `json:"goodkind-mwan-steering:dataplane"`
 		OVS       struct {
+			Port []struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"port"`
+			PacketTrap *struct {
+				RateLimitPPS uint32 `json:"rate-limit-pps"`
+				Port         []struct {
+					Connection  string `json:"connection"`
+					EgressPort  string `json:"egress-port"`
+					IngressPort string `json:"ingress-port"`
+				} `json:"port"`
+			} `json:"packet-trap"`
 			OpenFlow struct {
 				Flow []ovsFlow `json:"flow"`
 			} `json:"openflow"`
@@ -76,6 +88,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"bridge-ceiling",
 		"udp-both-ways",
 		"tcp-both-ways",
+		"icmpv6-error-offload",
+		"ip-fragmentation",
 	}
 
 	all := tests.All()
@@ -567,4 +581,64 @@ func indexOVSFlows(flows []ovsFlow) map[string]ovsFlow {
 	}
 
 	return indexed
+}
+
+func TestICMPv6ErrorOffloadConfiguresPacketTrap(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("icmpv6-error-offload")
+	if !ok {
+		t.Fatal("icmpv6-error-offload not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("icmpv6-error-offload missing Action")
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal icmpv6-error-offload NetworkJSON: %v", err)
+	}
+
+	trap := doc.Interfaces.OVS.PacketTrap
+	if trap == nil {
+		t.Fatal("icmpv6-error-offload missing ovs.packet-trap")
+	}
+
+	if trap.RateLimitPPS != 1000 {
+		t.Fatalf("packet-trap rate-limit-pps = %d, want 1000", trap.RateLimitPPS)
+	}
+
+	if len(trap.Port) != 1 || trap.Port[0].Connection != "isp" ||
+		trap.Port[0].EgressPort != "trap-isp-e" || trap.Port[0].IngressPort != "trap-isp-i" {
+		t.Fatalf("packet-trap ports = %+v, want isp trap-isp-e/trap-isp-i", trap.Port)
+	}
+
+	ports := make(map[string]string, len(doc.Interfaces.OVS.Port))
+	for _, port := range doc.Interfaces.OVS.Port {
+		ports[port.Name] = port.Type
+	}
+
+	for _, name := range []string{"trap-isp-e", "trap-isp-i"} {
+		if ports[name] != "system" {
+			t.Fatalf("ovs.port[%q].type = %q, want system", name, ports[name])
+		}
+	}
+}
+
+func TestIPFragmentationRegistersActionAndDualStackStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("ip-fragmentation")
+	if !ok {
+		t.Fatal("ip-fragmentation not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("ip-fragmentation missing Action")
+	}
+
+	if len(tc.Streams) != 4 {
+		t.Fatalf("ip-fragmentation streams = %d, want 4", len(tc.Streams))
+	}
 }
