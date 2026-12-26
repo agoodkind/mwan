@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -165,14 +166,43 @@ func TestLoadOVSRejectsCollidingRuleCookies(t *testing.T) {
 	}
 }
 
+func findOVSPort(t *testing.T, ports []ovsconfig.Port, name string) ovsconfig.Port {
+	t.Helper()
+
+	for _, port := range ports {
+		if port.Name == name {
+			return port
+		}
+	}
+
+	t.Fatalf("OVS port %q not found in %+v", name, ports)
+
+	return ovsconfig.Port{}
+}
+
+func findOVSFlow(t *testing.T, flows []ovsconfig.Flow, name string) ovsconfig.Flow {
+	t.Helper()
+
+	for _, flow := range flows {
+		if flow.Name == name {
+			return flow
+		}
+	}
+
+	t.Fatalf("OVS flow %q not found in %+v", name, flows)
+
+	return ovsconfig.Flow{}
+}
+
 func TestLoadOVS(t *testing.T) {
 	settings, err := networkload.LoadOVS("testdata/ovs.json", "../yangpub/schema")
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	p0 := findOVSPort(t, settings.Ports, "p0")
 	if settings.Bridge != "br-mwan" || settings.DatapathType != "doca" ||
-		settings.Offload != "doca" || len(settings.Ports) != 4 || settings.Ports[0].Type != "doca" {
+		settings.Offload != "doca" || len(settings.Ports) != 4 || p0.Type != "doca" {
 		t.Fatalf("unexpected OVS settings: %+v", settings)
 	}
 
@@ -193,8 +223,10 @@ func TestLoadOVSPortNumber(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	number := settings.Ports[0].OFPortRequest
-	if number == nil || *number != 65279 || settings.Ports[1].OFPortRequest != nil {
+	p0 := findOVSPort(t, settings.Ports, "p0")
+	p1 := findOVSPort(t, settings.Ports, "p1")
+	number := p0.OFPortRequest
+	if number == nil || *number != 65279 || p1.OFPortRequest != nil {
 		t.Fatal("expected port 65279 on p0 and an automatic port number on p1")
 	}
 
@@ -220,7 +252,9 @@ func TestLoadOVSPortMTU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if mtu := settings.Ports[0].MTU; mtu == nil || *mtu != 1600 || settings.Ports[1].MTU != nil {
+	p0 := findOVSPort(t, settings.Ports, "p0")
+	p1 := findOVSPort(t, settings.Ports, "p1")
+	if mtu := p0.MTU; mtu == nil || *mtu != 1600 || p1.MTU != nil {
 		t.Fatal("expected an MTU of 1600 on p0 and an unset MTU on p1")
 	}
 
@@ -243,10 +277,6 @@ func TestIndirectGroupHealthCondition(t *testing.T) {
 	if _, err := networkload.LoadOVS(writeDocument(t, indirect), schema); err == nil ||
 		!strings.Contains(err.Error(), want) {
 		t.Fatalf("LoadOVS returned an unexpected result for a conditional indirect bucket: %v", err)
-	}
-
-	if _, err := networkjson.Decode(indirect); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Decode returned an unexpected result for a conditional indirect bucket: %v", err)
 	}
 
 	unconditional := replaceOnce(
@@ -360,10 +390,6 @@ func TestLoadOVSUnhealthyConnection(t *testing.T) {
 		"../yangpub/schema",
 	); err == nil {
 		t.Fatal("LoadOVS accepted two health conditions on one entry")
-	}
-
-	if _, err := networkjson.Decode([]byte(both)); err == nil {
-		t.Fatal("Decode accepted two health conditions on one entry")
 	}
 }
 
@@ -630,11 +656,6 @@ func TestOVSGroupBucketValidation(t *testing.T) {
 					!strings.Contains(err.Error(), test.want) {
 					t.Fatalf("LoadOVS error = %v, want %q", err, test.want)
 				}
-
-				if _, err := networkjson.Decode(document); err == nil ||
-					!strings.Contains(err.Error(), test.want) {
-					t.Fatalf("Decode error = %v, want %q", err, test.want)
-				}
 			},
 		)
 	}
@@ -672,26 +693,6 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 		}
 		if gotLoaded != want {
 			t.Fatalf("LoadOVS timings = %+v, want %+v", gotLoaded, want)
-		}
-
-		decoded, err := networkjson.Decode(document)
-		if err != nil {
-			t.Fatalf("Decode returned error: %v", err)
-		}
-
-		if decoded.OVS == nil || decoded.OVS.OpenFlow == nil {
-			t.Fatalf("Decode returned incomplete OVS config: %+v", decoded.OVS)
-		}
-
-		gotDecoded := ovsTimings{
-			startupTimeout: decoded.OVS.TimeoutMillis,
-			statusPoll:     decoded.OVS.StatusPollMillis,
-			portRetryMax:   decoded.OVS.PortRetryMaxMillis,
-			updateTimeout:  decoded.OVS.OpenFlow.UpdateTimeoutMillis,
-			reconnectMax:   decoded.OVS.OpenFlow.ReconnectMaxMillis,
-		}
-		if gotDecoded != want {
-			t.Fatalf("Decode timings = %+v, want %+v", gotDecoded, want)
 		}
 	}
 
@@ -869,11 +870,6 @@ func TestLoadOVSTimingSettings(t *testing.T) {
 			test.name,
 			func(t *testing.T) {
 				document := replaceOnce(t, base, test.old, test.replacement)
-				if _, err := networkjson.Decode(document); err == nil ||
-					!strings.Contains(err.Error(), test.decodeWant) {
-					t.Fatalf("Decode error = %v, want %q", err, test.decodeWant)
-				}
-
 				if _, err := networkload.LoadOVS(
 					writeDocument(t, document),
 					schema,
@@ -937,7 +933,8 @@ func TestOVSLinkMTUOperand(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				got := settings.OpenFlow.Flows[0].Actions[0].CheckPktLarger
+				flow := findOVSFlow(t, settings.OpenFlow.Flows, "set-ipv4-source-and-continue")
+				got := flow.Actions[0].CheckPktLarger
 				if got == nil || got.Bytes.Bytes != test.want || got.Bytes.LinkMTU != "" ||
 					got.Register != 0 || got.Bit != 1 {
 					t.Fatalf("check-pkt-larger = %+v, want bytes=%d reg0[1]", got, test.want)

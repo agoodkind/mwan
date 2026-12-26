@@ -181,7 +181,7 @@ func TestTypedOpenFlowYANGValidation(t *testing.T) {
 		t.Fatalf("LoadOVS failed: %v", err)
 	}
 
-	flow := loaded.OpenFlow.Flows[0]
+	flow := findOVSFlow(t, loaded.OpenFlow.Flows, "full-match-and-actions")
 	if flow.Match.Protocol != ovsconfig.ProtocolTCP || *flow.Match.VLANID != 100 ||
 		*flow.Match.TunnelID != 42 || *flow.Match.Metadata != 7 {
 		t.Fatalf("unexpected decoded match: %+v", flow.Match)
@@ -455,14 +455,14 @@ func TestForEachRouteYANGAndJSONValidation(t *testing.T) {
 		t.Fatalf("flow count = %d, want 3", len(loaded.OpenFlow.Flows))
 	}
 
-	v4Flow := loaded.OpenFlow.Flows[0]
+	v4Flow := findOVSFlow(t, loaded.OpenFlow.Flows, "v4-route-forward")
 	if v4Flow.ForEachRoute == nil ||
 		v4Flow.ForEachRoute.Family != ovsconfig.RouteFamilyIPv4 ||
 		v4Flow.ForEachRoute.Community != "65000:101" {
 		t.Fatalf("unexpected v4 for-each-route: %+v", v4Flow.ForEachRoute)
 	}
 
-	v6Flow := loaded.OpenFlow.Flows[2]
+	v6Flow := findOVSFlow(t, loaded.OpenFlow.Flows, "v6-route-forward")
 	if v6Flow.ForEachRoute == nil ||
 		v6Flow.ForEachRoute.Family != ovsconfig.RouteFamilyIPv6 ||
 		v6Flow.ForEachRoute.LargeCommunity != "4200000001:100:200" {

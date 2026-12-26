@@ -698,8 +698,9 @@ func TestLoadHealthRequiredInterfaces(t *testing.T) {
 		t.Fatalf("Load returned error: %v", err)
 	}
 
-	if got := loaded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Load required-interfaces = %v, want %v", got, want)
+	wantLoaded := []string{"br-wan", "enwebpass0"}
+	if got := loaded.Health["webpass"].RequiredInterfaces; !reflect.DeepEqual(got, wantLoaded) {
+		t.Fatalf("Load required-interfaces = %v, want %v", got, wantLoaded)
 	}
 
 	invalidCases := []struct {
@@ -850,11 +851,10 @@ func TestLoadRejectsAProviderWithNoSteeringContainer(t *testing.T) {
 	requireOneRejection(t, loaded, "enwan0", "isp1", "wan isp1: steering is required")
 }
 
-func TestLoadRejectsAMissingWeight(t *testing.T) {
+func TestLoadDefaultsMissingWeight(t *testing.T) {
 	t.Parallel()
 
-	// The management datastore applies the schema default of 1. The daemon reads
-	// the file directly and requires an explicit weight instead of using zero.
+	// libyang populates the schema default steering/weight of 1.
 	body := strings.Replace(
 		validDocument,
 		`"goodkind-mwan-steering:steering": { "tier": 0, "weight": 2 },`,
@@ -863,31 +863,30 @@ func TestLoadRejectsAMissingWeight(t *testing.T) {
 	)
 	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
 	if err != nil {
-		t.Fatalf("Load failed the whole document over one provider's weight: %v", err)
+		t.Fatalf("Load rejected omitted steering/weight: %v", err)
 	}
 
-	requireOneRejection(
-		t,
-		loaded,
-		"enwebpass0",
-		"webpass",
-		"wan webpass: steering/weight is required",
-	)
+	if len(loaded.Rejected) != 0 {
+		t.Fatalf("rejected = %+v, want none", loaded.Rejected)
+	}
+
+	if got := loaded.WAN["webpass"].Weight; got != 1 {
+		t.Fatalf("webpass weight = %d, want schema default 1", got)
+	}
 }
 
-func TestLoadRejectsAMissingHashMode(t *testing.T) {
+func TestLoadDefaultsMissingHashMode(t *testing.T) {
 	t.Parallel()
 
-	// The renderer must specify the hash mode that the steering module uses.
-	// Load does not substitute the schema default for a missing value.
+	// libyang populates the schema default steering-group/hash-mode of random.
 	body := strings.Replace(validDocument, `"hash-mode": "source",`, ``, 1)
-	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err == nil {
-		t.Fatal("Load accepted a steering group without a hash mode")
+	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+	if err != nil {
+		t.Fatalf("Load rejected omitted hash-mode: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), "hash-mode") {
-		t.Fatalf("error does not name the missing leaf: %v", err)
+	if loaded.HashMode != "random" {
+		t.Fatalf("hash-mode = %q, want schema default %q", loaded.HashMode, "random")
 	}
 }
 
@@ -1458,7 +1457,8 @@ func TestLoadMWANOwnedLink(t *testing.T) {
 				writeDocument(t, invalid),
 				schemaDirForTest(t),
 			); err == nil ||
-				!strings.Contains(err.Error(), "requires exactly one identity") {
+				(!strings.Contains(err.Error(), "requires exactly one identity") &&
+					!strings.Contains(err.Error(), "mwan owner requires a link")) {
 				t.Fatalf("physical identity error = %v", err)
 			}
 		},

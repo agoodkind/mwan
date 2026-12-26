@@ -284,7 +284,7 @@ func providerInterface(name string, connectionID string) networkInterface {
 	return networkInterface{
 		Name:         name,
 		Type:         "iana-if-type:other",
-		Enabled:      nil,
+		Enabled:      pointerTo(true),
 		Owner:        "external",
 		ConnectionID: connectionID,
 		Roles:        []string{"provider"},
@@ -360,7 +360,7 @@ func TestNetworkReturnsConfiguredMaps(t *testing.T) {
 		"enmwanbr0": {
 			Name:         "enmwanbr0",
 			Type:         "iana-if-type:other",
-			Enabled:      nil,
+			Enabled:      pointerTo(true),
 			Owner:        "external",
 			ConnectionID: "enmwanbr0",
 			Roles:        []string{"internal"},

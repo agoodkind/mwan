@@ -311,7 +311,7 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 		t.Fatalf("read NPT rule counters: %v", err)
 	}
 
-	wantConfigured := []string{"fixed-wan", "select-wan", "return-1", "return-2"}
+	wantConfigured := []string{"fixed-wan", "return-1", "return-2", "select-wan"}
 	if len(rules) <= len(wantConfigured) {
 		t.Fatalf("expected generated NPTv6 flows after configured rules: %+v", rules)
 	}
