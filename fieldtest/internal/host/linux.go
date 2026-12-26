@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -53,7 +54,8 @@ var (
 
 // LinuxHost implements runner.Host on Linux.
 type LinuxHost struct {
-	logger *slog.Logger
+	logger         *slog.Logger
+	dhcpDelayNanos atomic.Int64
 }
 
 // New constructs a LinuxHost for fieldtest.
@@ -71,7 +73,10 @@ type LinuxHost struct {
 //
 //	host.New(logger) returns a ready runner.Host.
 func New(logger *slog.Logger) *LinuxHost {
-	return &LinuxHost{logger: logger}
+	return &LinuxHost{
+		logger:         logger,
+		dhcpDelayNanos: atomic.Int64{},
+	}
 }
 
 // VerifyMgmtRoute checks that traffic to host

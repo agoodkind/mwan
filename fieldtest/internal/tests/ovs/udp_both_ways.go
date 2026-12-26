@@ -63,8 +63,9 @@ func UDPBothWays() runner.Test {
 			NetworkJSON: speedNetworkJSON,
 			ConfigTOML:  speedConfigTOML,
 		},
-		Ports:      speedGatewayPorts(),
-		BIRDConfig: speedBIRDConf,
+		Ports:        speedGatewayPorts(),
+		BIRDConfig:   speedBIRDConf,
+		DHCPv4Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

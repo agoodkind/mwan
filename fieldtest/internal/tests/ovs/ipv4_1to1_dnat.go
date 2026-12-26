@@ -64,8 +64,9 @@ func IPv41to1DNAT() runner.Test {
 			NetworkJSON: ipv41to1DNATNetworkJSON,
 			ConfigTOML:  ipv41to1DNATConfigTOML,
 		},
-		Ports:      ipv41to1DNATPorts(),
-		BIRDConfig: ipv41to1DNATBIRDConf,
+		Ports:        ipv41to1DNATPorts(),
+		BIRDConfig:   ipv41to1DNATBIRDConf,
+		DHCPv4Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

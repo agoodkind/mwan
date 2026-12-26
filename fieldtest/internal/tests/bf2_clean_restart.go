@@ -67,8 +67,9 @@ func BF2CleanRestart() runner.Test {
 			NetworkJSON: bf2CleanRestartNetworkJSON,
 			ConfigTOML:  bf2CleanRestartConfigTOML,
 		},
-		Ports:      bf2CleanRestartPorts(),
-		BIRDConfig: bf2CleanRestartBIRDConf,
+		Ports:        bf2CleanRestartPorts(),
+		BIRDConfig:   bf2CleanRestartBIRDConf,
+		DHCPv4Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

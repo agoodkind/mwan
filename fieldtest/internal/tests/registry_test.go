@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 	"goodkind.io/mwan/fieldtest/internal/tests"
@@ -18,9 +19,12 @@ type ovsFlowAction struct {
 		VLANID int `json:"vlan-id"`
 	} `json:"push-vlan"`
 	CT *struct {
-		Zone  int       `json:"zone"`
-		Table int       `json:"table"`
-		NAT   *struct{} `json:"nat"`
+		Zone  int `json:"zone"`
+		Table int `json:"table"`
+		NAT   *struct {
+			Direction string `json:"direction"`
+			Address   string `json:"address"`
+		} `json:"nat"`
 	} `json:"ct"`
 	GotoTable int    `json:"goto-table"`
 	Output    string `json:"output"`
@@ -41,6 +45,8 @@ type ovsFlow struct {
 		InPort   string `json:"in-port"`
 		VLANID   int    `json:"vlan-id"`
 		Protocol string `json:"protocol"`
+		TPSrc    int    `json:"tp-src"`
+		TPDst    int    `json:"tp-dst"`
 		IPv4Dst  string `json:"ipv4-dst"`
 		IPv6Dst  string `json:"ipv6-dst"`
 		CTMark   *int   `json:"ct-mark"`
@@ -57,7 +63,8 @@ type ovsDocument struct {
 	Interfaces struct {
 		Dataplane string `json:"goodkind-mwan-steering:dataplane"`
 		OVS       struct {
-			Port []struct {
+			StartupTimeoutMillis uint32 `json:"startup-timeout-millis"`
+			Port                 []struct {
 				Name    string `json:"name"`
 				Type    string `json:"type"`
 				Options []struct {
@@ -77,6 +84,13 @@ type ovsDocument struct {
 				Flow []ovsFlow `json:"flow"`
 			} `json:"openflow"`
 		} `json:"goodkind-mwan-steering:ovs"`
+		Interface []struct {
+			Name string `json:"name"`
+			IPv4 *struct {
+				Enabled bool  `json:"enabled"`
+				DHCP    *bool `json:"goodkind-mwan-steering:dhcp"`
+			} `json:"ietf-ip:ipv4"`
+		} `json:"interface"`
 	} `json:"ietf-interfaces:interfaces"`
 }
 
@@ -96,6 +110,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ip-fragmentation",
 		"table0-refresh-vlan",
 		"table0-refresh-tunnel",
+		"slow-dhcp-restart",
 	}
 
 	all := tests.All()
@@ -730,5 +745,92 @@ func TestTable0RefreshTunnelConfiguresVXLANAndMinRefresh(t *testing.T) {
 		if got := vxlanOptions[key]; got != want {
 			t.Fatalf("vxlan0 option %q = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestSlowDHCPRestartConfiguresDHCPAndStartupTimeout(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("slow-dhcp-restart")
+	if !ok {
+		t.Fatal("slow-dhcp-restart not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("slow-dhcp-restart missing Action")
+	}
+
+	if tc.DHCPv4Server == nil {
+		t.Fatal("slow-dhcp-restart missing DHCPv4Server")
+	}
+
+	if tc.DHCPv4Server.Namespace != "isp" || tc.DHCPv4Server.Link != "nic1" ||
+		tc.DHCPv4Server.ClientIP != netip.MustParseAddr("203.0.113.10") ||
+		tc.DHCPv4Server.ServerIP != netip.MustParseAddr("203.0.113.1") ||
+		tc.DHCPv4Server.RouterIP != netip.MustParseAddr("203.0.113.1") ||
+		tc.DHCPv4Server.PrefixLen != 24 ||
+		tc.DHCPv4Server.LeaseDuration != 5*time.Minute ||
+		tc.DHCPv4Server.InitialDelay != 0 {
+		t.Fatalf("slow-dhcp-restart DHCPv4Server = %+v", tc.DHCPv4Server)
+	}
+
+	tomlText := string(tc.Gateway.ConfigTOML)
+	if strings.Contains(tomlText, "dynamic_neighbors") {
+		t.Fatal("slow-dhcp-restart ConfigTOML must use static BGP neighbors, not dynamic_neighbors")
+	}
+
+	if !strings.Contains(tomlText, "[[bgp.neighbors]]") ||
+		!strings.Contains(tomlText, "[[bgp.neighbors_v6]]") {
+		t.Fatal("slow-dhcp-restart ConfigTOML missing static IPv4/IPv6 BGP neighbors")
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal slow-dhcp-restart NetworkJSON: %v", err)
+	}
+
+	if doc.Interfaces.OVS.StartupTimeoutMillis != 3000 {
+		t.Fatalf("startup-timeout-millis = %d, want 3000", doc.Interfaces.OVS.StartupTimeoutMillis)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	dhcpIn, ok := flows["isp-dhcpv4-in"]
+	if !ok || dhcpIn.Match.InPort != "p0" || dhcpIn.Match.Protocol != "udp" ||
+		dhcpIn.Match.TPSrc != 67 || dhcpIn.Match.TPDst != 68 {
+		t.Fatalf("isp-dhcpv4-in = %+v, want p0 udp 67->68", dhcpIn)
+	}
+
+	dhcpOut, ok := flows["isp-dhcpv4-out"]
+	if !ok || dhcpOut.Match.InPort != "en3f0pf0sf12" || dhcpOut.Match.Protocol != "udp" ||
+		dhcpOut.Match.TPSrc != 68 || dhcpOut.Match.TPDst != 67 {
+		t.Fatalf("isp-dhcpv4-out = %+v, want en3f0pf0sf12 udp 68->67", dhcpOut)
+	}
+
+	sharedRet, ok := flows["shared-return"]
+	if !ok || sharedRet.Match.IPv4Dst != "${dhcpv4:isp}" {
+		t.Fatalf("shared-return = %+v, want ipv4-dst ${dhcpv4:isp}", sharedRet)
+	}
+
+	sharedNew, ok := flows["shared-new"]
+	if !ok || len(sharedNew.Action) == 0 || sharedNew.Action[0].CT == nil ||
+		sharedNew.Action[0].CT.NAT == nil || sharedNew.Action[0].CT.NAT.Address != "${dhcpv4:isp}" {
+		t.Fatalf("shared-new = %+v, want ct.nat.address ${dhcpv4:isp}", sharedNew)
+	}
+
+	foundISP := false
+
+	for _, iface := range doc.Interfaces.Interface {
+		if iface.Name == "enp3s0f0s12" {
+			foundISP = true
+			if iface.IPv4 == nil || !iface.IPv4.Enabled ||
+				iface.IPv4.DHCP == nil || !*iface.IPv4.DHCP {
+				t.Fatalf("enp3s0f0s12 ipv4 = %+v, want enabled=true dhcp=true", iface.IPv4)
+			}
+		}
+	}
+
+	if !foundISP {
+		t.Fatal("slow-dhcp-restart NetworkJSON missing interface enp3s0f0s12")
 	}
 }

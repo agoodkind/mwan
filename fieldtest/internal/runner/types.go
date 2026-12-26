@@ -196,6 +196,20 @@ type FragmentedUDPSpec struct {
 	Timeout      time.Duration  `json:"timeout"`
 }
 
+// DHCPv4ServerSpec configures one minimal
+// RFC 2131 DHCPv4 server running inside a
+// load-host network namespace.
+type DHCPv4ServerSpec struct {
+	Namespace     string
+	Link          string
+	ServerIP      netip.Addr
+	ClientIP      netip.Addr
+	PrefixLen     int
+	RouterIP      netip.Addr
+	LeaseDuration time.Duration
+	InitialDelay  time.Duration
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -659,6 +673,13 @@ type HostNetwork interface {
 	) (<-chan RouteEvent, error)
 }
 
+// HostDHCP abstracts the load-host DHCPv4
+// responder lifecycle and reply delay control.
+type HostDHCP interface {
+	StartDHCPv4Server(ctx context.Context, spec DHCPv4ServerSpec) (Undo, error)
+	SetDHCPv4Delay(delay time.Duration)
+}
+
 // HostTraffic abstracts load-host traffic
 // generation and resource sampling operations.
 type HostTraffic interface {
@@ -690,6 +711,7 @@ type HostTraffic interface {
 type Host interface {
 	HostNetwork
 	HostTraffic
+	HostDHCP
 }
 
 // Gateway abstracts gateway gRPC and SSH
@@ -715,6 +737,7 @@ type Test struct {
 	Gateway                  GatewayConfig
 	Ports                    []HostPort
 	BIRDConfig               []byte
+	DHCPv4Server             *DHCPv4ServerSpec
 	RequiredRoutes           []netip.Prefix
 	WatchNS                  string
 	WatchedRoute             netip.Prefix

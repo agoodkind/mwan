@@ -108,6 +108,47 @@ func (h *LinuxHost) StartBIRD(_ context.Context, _ string, _ []byte) (runner.Und
 	return nil, errLinuxOnly
 }
 
+// StartDHCPv4Server returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	prepareSteps (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil and errLinuxOnly.
+func (h *LinuxHost) StartDHCPv4Server(
+	_ context.Context,
+	_ runner.DHCPv4ServerSpec,
+) (runner.Undo, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
+
+// SetDHCPv4Delay logs errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	slowDHCPRestartAction (internal/tests/ovs/slow_dhcp_restart.go)
+//
+// What it does:
+//  1. Logs errLinuxOnly on non-Linux hosts.
+//
+// Example:
+//
+//	Logs that host operations require Linux.
+func (h *LinuxHost) SetDHCPv4Delay(_ time.Duration) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+}
+
 // WaitRoute returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]
