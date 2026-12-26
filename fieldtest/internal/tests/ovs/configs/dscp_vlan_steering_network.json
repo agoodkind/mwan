@@ -284,8 +284,7 @@
             "priority": 100,
             "match": {
               "protocol": "ip",
-              "ct-state": { "trk": true, "new": true },
-              "ct-mark": 0
+              "ct-state": { "trk": true, "new": true }
             },
             "action": [
               {
@@ -317,7 +316,7 @@
             "priority": 100,
             "match": {
               "protocol": "ip",
-              "ct-state": { "trk": true },
+              "ct-state": { "trk": true, "est": true },
               "ct-mark": 1
             },
             "action": [
@@ -334,8 +333,7 @@
             "priority": 100,
             "match": {
               "protocol": "ip",
-              "ct-state": { "trk": true, "new": true },
-              "ct-mark": 0
+              "ct-state": { "trk": true, "new": true }
             },
             "action": [
               {
@@ -367,7 +365,7 @@
             "priority": 100,
             "match": {
               "protocol": "ip",
-              "ct-state": { "trk": true },
+              "ct-state": { "trk": true, "est": true },
               "ct-mark": 2
             },
             "action": [

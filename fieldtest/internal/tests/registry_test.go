@@ -34,9 +34,10 @@ type ovsFlow struct {
 		VLANID   int    `json:"vlan-id"`
 		Protocol string `json:"protocol"`
 		IPv6Dst  string `json:"ipv6-dst"`
-		CTMark   int    `json:"ct-mark"`
+		CTMark   *int   `json:"ct-mark"`
 		CTState  *struct {
 			Trk bool `json:"trk"`
+			New bool `json:"new"`
 			Est bool `json:"est"`
 		} `json:"ct-state"`
 	} `json:"match"`
@@ -148,6 +149,15 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 					if flow.Condition != nil && flow.Condition.Family == "" {
 						t.Fatalf("%s flow %q omits condition.family", tc.ID, flow.Name)
 					}
+
+					if flow.Match.CTState != nil && flow.Match.CTState.New &&
+						flow.Match.CTMark != nil && *flow.Match.CTMark == 0 {
+						t.Fatalf(
+							"%s flow %q restricts ct-state.new with ct-mark 0",
+							tc.ID,
+							flow.Name,
+						)
+					}
 				}
 
 				if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows {
@@ -210,6 +220,36 @@ func TestDSCPVLANSteeringUsesDSCPAndVLAN(t *testing.T) {
 	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
 
 	for _, want := range []struct {
+		name  string
+		table int
+	}{
+		{name: "isp-a-new", table: 21},
+		{name: "isp-b-new", table: 22},
+	} {
+		flow, ok := flows[want.name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing flow %q", want.name)
+		}
+
+		if flow.Table != want.table {
+			t.Fatalf("%s table = %d, want %d", want.name, flow.Table, want.table)
+		}
+
+		if flow.Match.CTMark != nil {
+			t.Fatalf("%s ct-mark = %d, want unset", want.name, *flow.Match.CTMark)
+		}
+
+		if flow.Match.CTState == nil || !flow.Match.CTState.Trk ||
+			!flow.Match.CTState.New || flow.Match.CTState.Est {
+			t.Fatalf(
+				"%s ct-state = %+v, want trk=true new=true est=false",
+				want.name,
+				flow.Match.CTState,
+			)
+		}
+	}
+
+	for _, want := range []struct {
 		name   string
 		table  int
 		ctMark int
@@ -226,12 +266,17 @@ func TestDSCPVLANSteeringUsesDSCPAndVLAN(t *testing.T) {
 			t.Fatalf("%s table = %d, want %d", want.name, flow.Table, want.table)
 		}
 
-		if flow.Match.CTMark != want.ctMark {
-			t.Fatalf("%s ct-mark = %d, want %d", want.name, flow.Match.CTMark, want.ctMark)
+		if flow.Match.CTMark == nil || *flow.Match.CTMark != want.ctMark {
+			t.Fatalf("%s ct-mark = %v, want %d", want.name, flow.Match.CTMark, want.ctMark)
 		}
 
-		if flow.Match.CTState == nil || !flow.Match.CTState.Trk || flow.Match.CTState.Est {
-			t.Fatalf("%s ct-state = %+v, want trk=true est=false", want.name, flow.Match.CTState)
+		if flow.Match.CTState == nil || !flow.Match.CTState.Trk ||
+			!flow.Match.CTState.Est || flow.Match.CTState.New {
+			t.Fatalf(
+				"%s ct-state = %+v, want trk=true new=false est=true",
+				want.name,
+				flow.Match.CTState,
+			)
 		}
 	}
 }
