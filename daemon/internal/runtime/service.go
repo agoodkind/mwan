@@ -945,31 +945,11 @@ func (*ControllerRunner) Run(ctx context.Context, app *App) error {
 	app.ctrl.SetReloadHandler(
 		app.signals,
 		func(reloadCtx context.Context) error {
-			return app.reload(
-				reloadCtx,
-				func(checkCtx context.Context, update ReloadUpdate) error {
-					return validateServiceReloads(checkCtx, app, update)
-				},
-				func(
-					applied *config.Config,
-					settings controller.ModuleConfigSet,
-					rejected []networkjson.Rejection,
-				) {
-					update := ReloadUpdate{
-						Applied:  applied,
-						Settings: settings,
-						Rejected: rejected,
-					}
-
-					for _, svc := range app.services {
-						svc.ApplyReload(ctx, app, update)
-					}
-				},
-			)
+			return runDaemonReload(ctx, reloadCtx, app)
 		},
 	)
 
-	if err := notifyDaemonReady(ctx, app.role, app.logger); err != nil {
+	if err := notifyDaemonReady(ctx, app); err != nil {
 		return err
 	}
 
@@ -980,6 +960,35 @@ func (*ControllerRunner) Run(ctx context.Context, app *App) error {
 	}
 
 	return nil
+}
+
+func runDaemonReload(serviceCtx, reloadCtx context.Context, app *App) error {
+	if app.role == daemonWANRole {
+		notifyDaemonReloading(reloadCtx, app)
+		defer notifyDaemonReloadDone(reloadCtx, app)
+	}
+
+	return app.reload(
+		reloadCtx,
+		func(checkCtx context.Context, update ReloadUpdate) error {
+			return validateServiceReloads(checkCtx, app, update)
+		},
+		func(
+			applied *config.Config,
+			settings controller.ModuleConfigSet,
+			rejected []networkjson.Rejection,
+		) {
+			update := ReloadUpdate{
+				Applied:  applied,
+				Settings: settings,
+				Rejected: rejected,
+			}
+
+			for _, svc := range app.services {
+				svc.ApplyReload(serviceCtx, app, update)
+			}
+		},
+	)
 }
 
 // runService starts background services in order,
@@ -1136,18 +1145,39 @@ func stopServices(ctx context.Context, app *App, started []Service) {
 
 // notifyDaemonReady sends READY=1 to systemd for
 // the wan role.
-func notifyDaemonReady(ctx context.Context, role string, logger *slog.Logger) error {
-	if role != daemonWANRole {
+func notifyDaemonReady(ctx context.Context, app *App) error {
+	if app.role != daemonWANRole {
 		return nil
 	}
 
-	if _, err := systemddaemon.SdNotify(false, systemddaemon.SdNotifyReady); err != nil {
-		logger.ErrorContext(ctx, "daemon: notify systemd readiness failed", "err", err)
+	if _, err := app.notifySystemd(systemddaemon.SdNotifyReady); err != nil {
+		app.logger.ErrorContext(ctx, "daemon: notify systemd readiness failed", "err", err)
 
 		return fmt.Errorf("notify systemd readiness: %w", err)
 	}
 
 	return nil
+}
+
+// notifyDaemonReloading sends RELOADING=1 with MONOTONIC_USEC to systemd
+// before a SIGHUP reload starts.
+func notifyDaemonReloading(ctx context.Context, app *App) {
+	payload := fmt.Sprintf(
+		"%s\nMONOTONIC_USEC=%d",
+		systemddaemon.SdNotifyReloading,
+		monotonicUsec(),
+	)
+	if _, err := app.notifySystemd(payload); err != nil && app.logger != nil {
+		app.logger.WarnContext(ctx, "daemon: notify systemd reloading failed", "err", err)
+	}
+}
+
+// notifyDaemonReloadDone sends READY=1 to systemd after a SIGHUP reload
+// completes or fails so systemd does not remain stuck in the reloading state.
+func notifyDaemonReloadDone(ctx context.Context, app *App) {
+	if _, err := app.notifySystemd(systemddaemon.SdNotifyReady); err != nil && app.logger != nil {
+		app.logger.WarnContext(ctx, "daemon: notify systemd ready after reload failed", "err", err)
+	}
 }
 
 // startAPIServer runs api.Serve in a goroutine

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 
+	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
+
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -99,8 +101,18 @@ type App struct {
 	rejections    []networkjson.Rejection
 	signals       <-chan os.Signal
 	reload        func(context.Context, checkReload, publishReload) error
+	sdNotify      func(unsetEnvironment bool, state string) (bool, error)
 	services      []Service
 	cancelService context.CancelCauseFunc
+}
+
+func (app *App) notifySystemd(state string) (bool, error) {
+	notifyFn := systemddaemon.SdNotify
+	if app != nil && app.sdNotify != nil {
+		notifyFn = app.sdNotify
+	}
+
+	return notifyFn(false, state)
 }
 
 func (app *App) bgpSpeaker() *ibgp.Speaker {
