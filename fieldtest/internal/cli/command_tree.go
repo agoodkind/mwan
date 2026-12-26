@@ -158,58 +158,87 @@ func Run(
 	return 0
 }
 
+type testExecutor func(
+	ctx context.Context,
+	testCase runner.Test,
+	flags runFlags,
+	logger *slog.Logger,
+) ([]runner.Result, error)
+
 func newRootCommand(logger *slog.Logger) *cobra.Command {
+	return newRootCommandWithExecutor(logger, runAgainstGateway)
+}
+
+func newRootCommandWithExecutor(
+	logger *slog.Logger,
+	executor testExecutor,
+) *cobra.Command {
+	rawOutput := string(FormatText)
+	asJSON := false
+	presenter := newPresenter(FormatText, logger)
+
 	root := &cobra.Command{
-		Use:           "mwan-fieldtest",
+		Use:           binaryName,
 		Short:         "Run real-traffic tests against an mwan gateway",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := resolveOutputFormat(
+				rawOutput,
+				cmd.Flags().Changed("output"),
+				asJSON,
+				logger,
+			)
+			if err != nil {
+				return err
+			}
+
+			presenter.setFormat(format)
+
+			return nil
+		},
 	}
-	root.AddCommand(newVersionCommand(logger), newListCommand(logger), newRunCommand(logger))
+	root.PersistentFlags().StringVar(
+		&rawOutput,
+		"output",
+		string(FormatText),
+		"output format: text, json, csv, or tsv",
+	)
+	root.PersistentFlags().BoolVar(&asJSON, "json", false, "shorthand for --output json")
+	root.AddCommand(
+		newVersionCommand(presenter),
+		newListCommand(presenter),
+		newRunCommand(presenter, logger, executor),
+	)
 
 	return root
 }
 
-func newVersionCommand(logger *slog.Logger) *cobra.Command {
+func newVersionCommand(presenter *Presenter) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print mwan-fieldtest build version",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			meta := version.Current()
-			_, err := fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"mwan-fieldtest %s (%s)\n",
-				meta.Version,
-				meta.Commit,
-			)
-			if err != nil {
-				logger.Error("write version output failed", "err", err)
-
-				return fmt.Errorf("write version output: %w", err)
+			info := VersionInfo{
+				Binary:  binaryName,
+				Version: meta.Version,
+				Commit:  meta.Commit,
 			}
 
-			return nil
+			return presenter.Present(cmd.OutOrStdout(), info)
 		},
 	}
 }
 
-func newListCommand(logger *slog.Logger) *cobra.Command {
+func newListCommand(presenter *Presenter) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List available gateway tests",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			for _, tc := range tests.All() {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", tc.ID, tc.Summary)
-				if err != nil {
-					logger.Error("write test list failed", "err", err)
-
-					return fmt.Errorf("write test list: %w", err)
-				}
-			}
-
-			return nil
+			return presenter.Present(cmd.OutOrStdout(), newTestList(tests.All()))
 		},
 	}
 }
@@ -222,10 +251,13 @@ type runFlags struct {
 	sshKey        string
 	sshKnownHosts string
 	mtuOverride   int
-	asJSON        bool
 }
 
-func newRunCommand(logger *slog.Logger) *cobra.Command {
+func newRunCommand(
+	presenter *Presenter,
+	logger *slog.Logger,
+	executor testExecutor,
+) *cobra.Command {
 	flags := runFlags{
 		gatewayHost:   "",
 		grpcPort:      defaultGRPCPort,
@@ -234,7 +266,6 @@ func newRunCommand(logger *slog.Logger) *cobra.Command {
 		sshKey:        "",
 		sshKnownHosts: "",
 		mtuOverride:   0,
-		asJSON:        false,
 	}
 
 	cmd := &cobra.Command{
@@ -242,7 +273,7 @@ func newRunCommand(logger *slog.Logger) *cobra.Command {
 		Short: "Run one gateway hardware test",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return executeRun(cmd, args[0], flags, logger)
+			return executeRun(cmd, args[0], flags, presenter, logger, executor)
 		},
 	}
 
@@ -263,7 +294,6 @@ func newRunCommand(logger *slog.Logger) *cobra.Command {
 		"SSH known_hosts path (defaults to ~/.ssh/known_hosts)",
 	)
 	cmd.Flags().IntVar(&flags.mtuOverride, "mtu", 0, "override MTU for a single run")
-	cmd.Flags().BoolVar(&flags.asJSON, "json", false, "emit JSON output")
 	_ = cmd.MarkFlagRequired("gateway-host")
 	_ = cmd.MarkFlagRequired("ssh-user")
 
@@ -274,7 +304,9 @@ func executeRun(
 	cmd *cobra.Command,
 	testID string,
 	flags runFlags,
+	presenter *Presenter,
 	logger *slog.Logger,
+	executor testExecutor,
 ) error {
 	testCase, ok := tests.Find(testID)
 	if !ok {
@@ -283,6 +315,40 @@ func executeRun(
 		return fmt.Errorf("%w: %s", errUnknownTest, testID)
 	}
 
+	// SIGHUP arrives when an operator SSH session
+	// disconnects. Catching SIGHUP triggers cleanup.
+	ctx, stopSig := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+		syscall.SIGHUP,
+	)
+	defer stopSig()
+
+	results, err := executor(ctx, testCase, flags, logger)
+	if err != nil {
+		return err
+	}
+
+	if err := presenter.Present(cmd.OutOrStdout(), RunResults{Results: results}); err != nil {
+		return err
+	}
+
+	if !allPassed(results) {
+		logger.Error("fieldtest run did not pass", "test", testCase.ID, "err", errTestFailed)
+
+		return errTestFailed
+	}
+
+	return nil
+}
+
+func runAgainstGateway(
+	ctx context.Context,
+	testCase runner.Test,
+	flags runFlags,
+	logger *slog.Logger,
+) ([]runner.Result, error) {
 	grpcAddr := net.JoinHostPort(flags.gatewayHost, strconv.Itoa(flags.grpcPort))
 	sshCfg := gateway.SSHConfig{
 		Host:           flags.gatewayHost,
@@ -296,22 +362,12 @@ func executeRun(
 	if err != nil {
 		logger.Error("connect gateway failed", "addr", grpcAddr, "err", err)
 
-		return fmt.Errorf("connect gateway: %w", err)
+		return nil, fmt.Errorf("connect gateway: %w", err)
 	}
 
 	defer func() {
 		_ = client.Close()
 	}()
-
-	// SIGHUP arrives when an operator SSH session
-	// disconnects. Catching SIGHUP triggers cleanup.
-	ctx, stopSig := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-		syscall.SIGHUP,
-	)
-	defer stopSig()
 
 	opts := runner.RunOptions{
 		GatewayHost: flags.gatewayHost,
@@ -319,16 +375,5 @@ func executeRun(
 		Settle:      0,
 	}
 
-	results := runner.Run(ctx, testCase, opts, host.New(logger), client, logger)
-	if err := writeResults(cmd.OutOrStdout(), results, flags.asJSON, logger); err != nil {
-		return err
-	}
-
-	if !allPassed(results) {
-		logger.Error("fieldtest run did not pass", "test", testCase.ID, "err", errTestFailed)
-
-		return errTestFailed
-	}
-
-	return nil
+	return runner.Run(ctx, testCase, opts, host.New(logger), client, logger), nil
 }
