@@ -28,6 +28,7 @@ const (
 	sampleNextHopIPv4Class  = 1
 	sampleNextHopIPv6Class  = 2
 	sampleRouteNextHopClass = 3
+	sampleLocalMACClass     = 4
 )
 
 // ValidateConfig compiles all configured OpenFlow rules and group buckets
@@ -172,6 +173,8 @@ func (binder *samplePlaceholderBinder) replaceString(
 		*target = sampleMACAddress(sampleNextHopIPv4Class, index)
 	case ipv6NextHopMAC:
 		*target = sampleMACAddress(sampleNextHopIPv6Class, index)
+	case localMAC:
+		*target = sampleMACAddress(sampleLocalMACClass, index)
 	default:
 		return errLeaseOperand
 	}

@@ -50,16 +50,17 @@ func TestValidateConfigAcceptsPlaceholdersAndMutuallyExclusiveConditions(t *test
 				IPv4Dst:  "${dhcpv4:uplink-a}",
 			},
 			Actions: []ovsconfig.Action{
-				{ID: 1, SetEthDst: "${ipv4-next-hop-mac:uplink-a}"},
+				{ID: 1, SetEthSrc: "${local-mac:uplink-a}"},
+				{ID: 2, SetEthDst: "${ipv4-next-hop-mac:uplink-a}"},
 				{
-					ID: 2,
+					ID: 3,
 					CheckPktLarger: &ovsconfig.CheckPktLarger{
 						Bytes:    ovsconfig.FrameSize{LinkMTU: "${link-mtu:wan0}"},
 						Register: 0,
 						Bit:      0,
 					},
 				},
-				{ID: 3, Output: "lan0"},
+				{ID: 4, Output: "lan0"},
 			},
 		},
 		{
@@ -119,7 +120,7 @@ func TestValidateConfigAcceptsPlaceholdersAndMutuallyExclusiveConditions(t *test
 		t.Fatalf("ValidateConfig mutated flow match: %q", cfg.OpenFlow.Flows[0].Match.IPv4Dst)
 	}
 
-	if cfg.OpenFlow.Flows[0].Actions[1].CheckPktLarger.Bytes.LinkMTU != "${link-mtu:wan0}" {
+	if cfg.OpenFlow.Flows[0].Actions[2].CheckPktLarger.Bytes.LinkMTU != "${link-mtu:wan0}" {
 		t.Fatal("ValidateConfig mutated link-mtu placeholder")
 	}
 }

@@ -73,6 +73,7 @@ const (
 	OmitReasonNoLease        = "no lease"
 	OmitReasonNoPrefix       = "no delegated prefix"
 	OmitReasonNoNextHop      = "no next-hop hardware address"
+	OmitReasonNoLocalMAC     = "no local hardware address"
 	OmitReasonAmbiguous      = "ambiguous live value"
 	OmitReasonPrefixTooSmall = "delegated prefix too small"
 )
@@ -103,8 +104,9 @@ var (
 )
 
 type leaseValues struct {
-	connections map[string]wanstate.ConnectionState
-	now         time.Time
+	connections    map[string]wanstate.ConnectionState
+	now            time.Time
+	lookupLocalMAC lookupLocalMACFunc
 }
 
 type leaseKind string
@@ -128,6 +130,7 @@ type resolvedConnectionLeases struct {
 	ipv6PD    resolvedLease
 	ipv4NHMAC resolvedMAC
 	ipv6NHMAC resolvedMAC
+	localMAC  resolvedMAC
 }
 
 func (k leaseKind) family() string {
@@ -136,6 +139,8 @@ func (k leaseKind) family() string {
 		return familyIPv4Name
 	case ipv6Delegation, ipv6NextHopMAC:
 		return familyIPv6Name
+	case localMAC:
+		return ""
 	default:
 		return ""
 	}
@@ -149,6 +154,8 @@ func (k leaseKind) missingReason() string {
 		return OmitReasonNoPrefix
 	case ipv4NextHopMAC, ipv6NextHopMAC:
 		return OmitReasonNoNextHop
+	case localMAC:
+		return OmitReasonNoLocalMAC
 	default:
 		return OmitReasonNoLease
 	}
@@ -264,15 +271,56 @@ func resolveLeaseSnapshot(
 	connections map[string]wanstate.ConnectionState,
 	now time.Time,
 ) map[string]resolvedConnectionLeases {
-	values := leaseValues{connections: connections, now: now}
-	resolved := make(map[string]resolvedConnectionLeases, len(connections))
+	return resolveLeaseSnapshotWithLookup(connections, now, nil, nil)
+}
+
+func resolveLeaseSnapshotWithLookup(
+	connections map[string]wanstate.ConnectionState,
+	now time.Time,
+	localMACConns map[string]struct{},
+	lookupLocalMAC lookupLocalMACFunc,
+) map[string]resolvedConnectionLeases {
+	values := leaseValues{
+		connections:    connections,
+		now:            now,
+		lookupLocalMAC: lookupLocalMAC,
+	}
+	resolved := make(map[string]resolvedConnectionLeases, len(connections)+len(localMACConns))
 
 	for connectionID := range connections {
-		resolved[connectionID] = resolvedConnectionLeases{
+		entry := resolvedConnectionLeases{
 			ipv4:      values.resolveState(ipv4Lease, connectionID),
 			ipv6PD:    values.resolveState(ipv6Delegation, connectionID),
 			ipv4NHMAC: values.resolveMACState(ipv4NextHopMAC, connectionID),
 			ipv6NHMAC: values.resolveMACState(ipv6NextHopMAC, connectionID),
+			localMAC:  resolvedMAC{state: LiveValuePending, ambiguous: false, mac: ""},
+		}
+		if _, wantLocalMAC := localMACConns[connectionID]; wantLocalMAC {
+			entry.localMAC = values.resolveLocalMACState(connectionID)
+		}
+
+		resolved[connectionID] = entry
+	}
+
+	for connectionID := range localMACConns {
+		if _, exists := resolved[connectionID]; exists {
+			continue
+		}
+
+		resolved[connectionID] = resolvedConnectionLeases{
+			ipv4: resolvedLease{
+				state:     LiveValuePending,
+				ambiguous: false,
+				prefix:    netip.Prefix{},
+			},
+			ipv6PD: resolvedLease{
+				state:     LiveValuePending,
+				ambiguous: false,
+				prefix:    netip.Prefix{},
+			},
+			ipv4NHMAC: resolvedMAC{state: LiveValuePending, ambiguous: false, mac: ""},
+			ipv6NHMAC: resolvedMAC{state: LiveValuePending, ambiguous: false, mac: ""},
+			localMAC:  values.resolveLocalMACState(connectionID),
 		}
 	}
 
@@ -297,6 +345,8 @@ func (v leaseValues) value(reference string) (string, error) {
 	}
 
 	switch leaseKind(kind) {
+	case localMAC:
+		return v.localMAC(connectionID)
 	case ipv4NextHopMAC, ipv6NextHopMAC:
 		return v.nextHopMAC(leaseKind(kind), connectionID)
 	case ipv4Lease:
@@ -330,7 +380,7 @@ func (v leaseValues) assignment(kind leaseKind, connectionID string) (netip.Pref
 	case ipv6Delegation:
 		required = interfaceintent.AssignmentDHCPv6IAPD
 		assignments = connection.IPv6.Assignments
-	case ipv4NextHopMAC, ipv6NextHopMAC:
+	case ipv4NextHopMAC, ipv6NextHopMAC, localMAC:
 		return netip.Prefix{}, errLeaseOperand
 	default:
 		return netip.Prefix{}, errLeaseOperand

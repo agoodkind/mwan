@@ -250,7 +250,11 @@ func validateOVSAction(
 			loaded,
 			connections,
 			action.SetEthSrc,
-			[]string{ovsLeaseKindIPv4NextHopMAC, ovsLeaseKindIPv6NextHopMAC},
+			[]string{
+				ovsLeaseKindIPv4NextHopMAC,
+				ovsLeaseKindIPv6NextHopMAC,
+				ovsLeaseKindLocalMAC,
+			},
 			forEachRoute,
 			[]string{ovsconfig.PlaceholderRouteNextHopMAC},
 			"",
@@ -596,7 +600,8 @@ func hasOVSRuntimePlaceholder(value string) bool {
 	return strings.Contains(value, "${dhcpv4:") ||
 		strings.Contains(value, "${dhcpv6-pd:") ||
 		strings.Contains(value, "${ipv4-next-hop-mac:") ||
-		strings.Contains(value, "${ipv6-next-hop-mac:")
+		strings.Contains(value, "${ipv6-next-hop-mac:") ||
+		strings.Contains(value, "${local-mac:")
 }
 
 func actionUsesRuntimePlaceholder(action ovsconfig.Action) bool {
