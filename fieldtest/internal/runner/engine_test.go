@@ -108,3 +108,110 @@ func TestEvaluate(t *testing.T) {
 		)
 	}
 }
+
+func TestDSCPToTrafficClass(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		dscp    uint8
+		want    int
+		wantErr bool
+	}{
+		{name: "zero", dscp: 0, want: 0, wantErr: false},
+		{name: "af11", dscp: 10, want: 40, wantErr: false},
+		{name: "ef", dscp: 46, want: 184, wantErr: false},
+		{name: "max", dscp: 63, want: 252, wantErr: false},
+		{name: "out of range", dscp: 64, want: 0, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got, err := runner.DSCPToTrafficClass(tc.dscp)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("DSCPToTrafficClass(%d) = %d, want error", tc.dscp, got)
+					}
+
+					return
+				}
+
+				if err != nil {
+					t.Fatalf("DSCPToTrafficClass(%d) unexpected error: %v", tc.dscp, err)
+				}
+
+				if got != tc.want {
+					t.Fatalf("DSCPToTrafficClass(%d) = %d, want %d", tc.dscp, got, tc.want)
+				}
+			},
+		)
+	}
+}
+
+func TestValidateHostPort(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		port    runner.HostPort
+		wantErr bool
+	}{
+		{
+			name:    "physical port",
+			port:    runner.HostPort{Namespace: "probe", Link: "nic0"},
+			wantErr: false,
+		},
+		{
+			name: "valid VLAN port",
+			port: runner.HostPort{
+				Namespace:  "probe",
+				Link:       "nic0.100",
+				ParentLink: "nic0",
+				VLANID:     100,
+			},
+			wantErr: false,
+		},
+		{
+			name:    "VLAN without parent",
+			port:    runner.HostPort{Namespace: "probe", Link: "nic0.100", VLANID: 100},
+			wantErr: true,
+		},
+		{
+			name:    "parent without VLAN ID",
+			port:    runner.HostPort{Namespace: "probe", Link: "nic0.100", ParentLink: "nic0"},
+			wantErr: true,
+		},
+		{
+			name: "VLAN ID above 4094",
+			port: runner.HostPort{
+				Namespace:  "probe",
+				Link:       "nic0.4095",
+				ParentLink: "nic0",
+				VLANID:     4095,
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				err := runner.ValidateHostPort(tc.port)
+				if tc.wantErr && err == nil {
+					t.Fatalf("ValidateHostPort(%+v) = nil, want error", tc.port)
+				}
+
+				if !tc.wantErr && err != nil {
+					t.Fatalf("ValidateHostPort(%+v) unexpected error: %v", tc.port, err)
+				}
+			},
+		)
+	}
+}

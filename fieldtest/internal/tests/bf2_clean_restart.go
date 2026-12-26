@@ -58,17 +58,6 @@ const (
 //	The returned Test has ID "bf2-clean-restart"
 //	and verifies zero packet loss across restart.
 func BF2CleanRestart() runner.Test {
-	innerV6 := netip.MustParseAddr("fd00:10::2")
-	translatedV6 := TranslateNPTv648(
-		innerV6,
-		netip.MustParseAddr("fd00:10::"),
-		netip.MustParseAddr("2001:db8:10::"),
-	)
-	ispV6 := netip.MustParseAddr("2001:db8:20::2")
-	probeV4 := netip.MustParseAddr("10.0.0.2")
-	translatedV4 := netip.MustParseAddr("203.0.113.10")
-	ispV4 := netip.MustParseAddr("198.51.100.2")
-
 	return runner.Test{
 		ID:      bf2CleanRestartID,
 		Summary: "Restart mwan-daemon cleanly without losing packets or withdrawing the default route",
@@ -85,82 +74,105 @@ func BF2CleanRestart() runner.Test {
 		WatchNS:      probeNamespace,
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500, 1600},
-		Streams: []runner.Stream{
-			{
-				Name:   "ipv4-out",
-				SendNS: probeNamespace,
-				RecvNS: ispNamespace,
-				Packet: runner.Packet{
-					Src: netip.AddrPortFrom(probeV4, portProbeV4),
-					Dst: netip.AddrPortFrom(ispV4, portISPV4),
-					TTL: defaultSendTTL,
-				},
-				Expected: runner.Packet{
-					// NAT chooses the translated IPv4 source port (RFC 3022 Section 2.2,
-					// RFC 4787 Section 4.2.1), so Expected.Src port is 0 (any port).
-					Src: netip.AddrPortFrom(translatedV4, 0),
-					Dst: netip.AddrPortFrom(ispV4, portISPV4),
-					TTL: routedExpectTTL,
-				},
-				RatePPS: defaultRatePPS,
-				ReplyTo: "",
+		Streams:      bf2CleanRestartStreams(),
+		Action:       restartDaemonAction,
+	}
+}
+
+func bf2CleanRestartStreams() []runner.Stream {
+	innerV6 := netip.MustParseAddr("fd00:10::2")
+	translatedV6 := TranslateNPTv648(
+		innerV6,
+		netip.MustParseAddr("fd00:10::"),
+		netip.MustParseAddr("2001:db8:10::"),
+	)
+	ispV6 := netip.MustParseAddr("2001:db8:20::2")
+	probeV4 := netip.MustParseAddr("10.0.0.2")
+	translatedV4 := netip.MustParseAddr("203.0.113.10")
+	ispV4 := netip.MustParseAddr("198.51.100.2")
+
+	return []runner.Stream{
+		{
+			Name:   "ipv4-out",
+			SendNS: probeNamespace,
+			RecvNS: ispNamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(probeV4, portProbeV4),
+				Dst:  netip.AddrPortFrom(ispV4, portISPV4),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
 			},
-			{
-				Name:   "ipv4-reply",
-				SendNS: ispNamespace,
-				RecvNS: probeNamespace,
-				Packet: runner.Packet{
-					Src: netip.AddrPortFrom(ispV4, portISPV4),
-					Dst: netip.AddrPortFrom(translatedV4, 0),
-					TTL: defaultSendTTL,
-				},
-				Expected: runner.Packet{
-					Src: netip.AddrPortFrom(ispV4, portISPV4),
-					Dst: netip.AddrPortFrom(probeV4, portProbeV4),
-					TTL: routedExpectTTL,
-				},
-				RatePPS: defaultRatePPS,
-				ReplyTo: "ipv4-out",
+			Expected: runner.Packet{
+				// NAT chooses the translated IPv4 source port (RFC 3022 Section 2.2,
+				// RFC 4787 Section 4.2.1), so Expected.Src port is 0 (any port).
+				Src:  netip.AddrPortFrom(translatedV4, 0),
+				Dst:  netip.AddrPortFrom(ispV4, portISPV4),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
 			},
-			{
-				Name:   "ipv6-out",
-				SendNS: probeNamespace,
-				RecvNS: ispNamespace,
-				Packet: runner.Packet{
-					Src: netip.AddrPortFrom(innerV6, portProbeV6),
-					Dst: netip.AddrPortFrom(ispV6, portISPV6),
-					TTL: defaultSendTTL,
-				},
-				Expected: runner.Packet{
-					// NPTv6 leaves transport ports unchanged (RFC 6296 Section 6).
-					Src: netip.AddrPortFrom(translatedV6, portProbeV6),
-					Dst: netip.AddrPortFrom(ispV6, portISPV6),
-					TTL: routedExpectTTL,
-				},
-				RatePPS: defaultRatePPS,
-				ReplyTo: "",
-			},
-			{
-				Name:   "ipv6-in",
-				SendNS: ispNamespace,
-				RecvNS: probeNamespace,
-				Packet: runner.Packet{
-					// NPTv6 is stateless and translates inbound packets directly
-					// (RFC 6296 Sections 1.2, 2.5, and 5).
-					Src: netip.AddrPortFrom(ispV6, portISPV6In),
-					Dst: netip.AddrPortFrom(translatedV6, portProbeV6In),
-					TTL: defaultSendTTL,
-				},
-				Expected: runner.Packet{
-					Src: netip.AddrPortFrom(ispV6, portISPV6In),
-					Dst: netip.AddrPortFrom(innerV6, portProbeV6In),
-					TTL: routedExpectTTL,
-				},
-				RatePPS: defaultRatePPS,
-				ReplyTo: "",
-			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
 		},
-		Action: restartDaemonAction,
+		{
+			Name:   "ipv4-reply",
+			SendNS: ispNamespace,
+			RecvNS: probeNamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(ispV4, portISPV4),
+				Dst:  netip.AddrPortFrom(translatedV4, 0),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(ispV4, portISPV4),
+				Dst:  netip.AddrPortFrom(probeV4, portProbeV4),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "ipv4-out",
+		},
+		{
+			Name:   "ipv6-out",
+			SendNS: probeNamespace,
+			RecvNS: ispNamespace,
+			Packet: runner.Packet{
+				Src:  netip.AddrPortFrom(innerV6, portProbeV6),
+				Dst:  netip.AddrPortFrom(ispV6, portISPV6),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
+			},
+			Expected: runner.Packet{
+				// NPTv6 leaves transport ports unchanged (RFC 6296 Section 6).
+				Src:  netip.AddrPortFrom(translatedV6, portProbeV6),
+				Dst:  netip.AddrPortFrom(ispV6, portISPV6),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
+		{
+			Name:   "ipv6-in",
+			SendNS: ispNamespace,
+			RecvNS: probeNamespace,
+			Packet: runner.Packet{
+				// NPTv6 is stateless and translates inbound packets directly
+				// (RFC 6296 Sections 1.2, 2.5, and 5).
+				Src:  netip.AddrPortFrom(ispV6, portISPV6In),
+				Dst:  netip.AddrPortFrom(translatedV6, portProbeV6In),
+				TTL:  defaultSendTTL,
+				DSCP: 0,
+			},
+			Expected: runner.Packet{
+				Src:  netip.AddrPortFrom(ispV6, portISPV6In),
+				Dst:  netip.AddrPortFrom(innerV6, portProbeV6In),
+				TTL:  routedExpectTTL,
+				DSCP: 0,
+			},
+			RatePPS: defaultRatePPS,
+			ReplyTo: "",
+		},
 	}
 }
 
@@ -170,8 +182,10 @@ func BF2CleanRestart() runner.Test {
 func bf2CleanRestartPorts() []runner.HostPort {
 	return []runner.HostPort{
 		{
-			Namespace: probeNamespace,
-			Link:      "nic0",
+			Namespace:  probeNamespace,
+			Link:       "nic0",
+			ParentLink: "",
+			VLANID:     0,
 			// The OpenFlow return rules in network.json send
 			// packets to this address.
 			MAC: "00:00:5e:00:53:01",
@@ -185,9 +199,11 @@ func bf2CleanRestartPorts() []runner.HostPort {
 			Routes: nil,
 		},
 		{
-			Namespace: ispNamespace,
-			Link:      "nic1",
-			MAC:       "",
+			Namespace:  ispNamespace,
+			Link:       "nic1",
+			ParentLink: "",
+			VLANID:     0,
+			MAC:        "",
 			// The ISP link prefix is outside 2001:db8:10::/48.
 			// Rule prefix-return sends all packets for that
 			// translated prefix to p1.
