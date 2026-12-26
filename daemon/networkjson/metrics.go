@@ -19,28 +19,49 @@ import (
 )
 
 var (
-	errOVSMetricsInterval       = errors.New("ovs/metrics/interval-millis must be at least 100")
-	errOVSMetricsPath           = errors.New("ovs/metrics path must be an absolute filesystem path")
+	errOVSMetricsInterval = errors.New(
+		"ovs/metrics/interval-millis must be at least 100",
+	)
+	errOVSMetricsPath = errors.New(
+		"ovs/metrics path must be an absolute filesystem path",
+	)
 	errOVSMetricsLocalInterface = errors.New(
 		"ovs/metrics/local-interfaces entry must be 1 to 15 characters and unique",
 	)
-	errOVSMetricsConntrackLimit = errors.New("ovs/metrics/conntrack-limit must be at least 1")
-	errOVSMetricsNATPortLimit   = errors.New(
+	errOVSMetricsConntrackLimit = errors.New(
+		"ovs/metrics/conntrack-limit must be at least 1",
+	)
+	errOVSMetricsNATPortLimit = errors.New(
 		"ovs/metrics/nat-port-limit must be between 1 and 65535",
 	)
-	errOVSMetricsAlertPositive = errors.New("ovs/metrics/alerts threshold must be at least 1")
-	errOVSMetricsAlertPercent  = errors.New(
+	errOVSMetricsAlertPositive = errors.New(
+		"ovs/metrics/alerts threshold must be at least 1",
+	)
+	errOVSMetricsAlertPercent = errors.New(
 		"ovs/metrics/alerts percentage threshold must be between 1 and 100",
 	)
 	errOVSMetricsConntrackAlert = errors.New(
 		"ovs/metrics/alerts/conntrack-utilization-percent requires ovs/metrics/conntrack-limit",
 	)
+	errOVSMetricsSoftwareFallbackOffload = errors.New(
+		"ovs/metrics/alerts software-fallback alerts require ovs/offload set to doca",
+	)
+	errOVSMetricsControlSocket = errors.New(
+		"ovs/metrics/alerts requires an OVS database or OpenFlow socket path",
+	)
+	errOVSMetricsMonitoredPorts = errors.New(
+		"ovs/metrics/alerts requires at least one OVS port, local interface, or DPDK telemetry socket",
+	)
 )
 
-func validateOVSMetrics(metrics *ovsconfig.MetricsConfig) error {
-	if metrics == nil {
+const ovsOffloadDOCA = "doca"
+
+func validateOVSMetrics(ovsCfg *ovsconfig.Config) error {
+	if ovsCfg == nil || ovsCfg.Metrics == nil {
 		return nil
 	}
+
+	metrics := ovsCfg.Metrics
 
 	if metrics.IntervalMillis < ovsconfig.MinMetricsIntervalMillis {
 		return errOVSMetricsInterval
@@ -114,28 +135,103 @@ func validateOVSMetrics(metrics *ovsconfig.MetricsConfig) error {
 		return errOVSMetricsNATPortLimit
 	}
 
-	return validateOVSMetricsAlerts(metrics)
+	return validateOVSMetricsAlerts(ovsCfg)
 }
 
-func validateOVSMetricsAlerts(metrics *ovsconfig.MetricsConfig) error {
-	if metrics.Alerts == nil {
+func validateOVSMetricsAlerts(ovsCfg *ovsconfig.Config) error {
+	if ovsCfg == nil || ovsCfg.Metrics == nil || ovsCfg.Metrics.Alerts == nil {
 		return nil
 	}
 
+	metrics := ovsCfg.Metrics
 	alerts := metrics.Alerts
-	if alerts.SoftwareFallbackPPS != nil && *alerts.SoftwareFallbackPPS == 0 {
-		slog.Error(
-			"Invalid OVS metrics alert threshold",
-			"leaf",
-			"software-fallback-pps",
-			"err",
-			errOVSMetricsAlertPositive,
-		)
+	hasOffload := ovsCfg.Offload == ovsOffloadDOCA
+	hasControlSocket := ovsCfg.Socket != "" ||
+		(ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "")
+	hasMonitoredPorts := len(ovsCfg.Ports) > 0 ||
+		len(metrics.LocalInterfaces) > 0 ||
+		metrics.DPDKTelemetrySocket != ""
 
-		return fmt.Errorf("software-fallback-pps: %w", errOVSMetricsAlertPositive)
+	if err := validateSoftwareFallbackAlerts(
+		alerts,
+		hasOffload,
+		hasControlSocket,
+		hasMonitoredPorts,
+	); err != nil {
+		return err
 	}
 
-	if alerts.CardDropsPerInterval != nil && *alerts.CardDropsPerInterval == 0 {
+	if err := validateCardDropAlert(alerts, hasMonitoredPorts); err != nil {
+		return err
+	}
+
+	return validateConntrackAlerts(metrics, hasControlSocket)
+}
+
+func validateSoftwareFallbackAlerts(
+	alerts *ovsconfig.MetricsAlertsConfig,
+	hasOffload bool,
+	hasControlSocket bool,
+	hasMonitoredPorts bool,
+) error {
+	if alerts.SoftwareFallbackPPS != nil {
+		if *alerts.SoftwareFallbackPPS == 0 {
+			slog.Error(
+				"Invalid OVS metrics alert threshold",
+				"leaf",
+				"software-fallback-pps",
+				"err",
+				errOVSMetricsAlertPositive,
+			)
+
+			return fmt.Errorf("software-fallback-pps: %w", errOVSMetricsAlertPositive)
+		}
+
+		if !hasOffload {
+			return fmt.Errorf("software-fallback-pps: %w", errOVSMetricsSoftwareFallbackOffload)
+		}
+
+		if !hasControlSocket {
+			return fmt.Errorf("software-fallback-pps: %w", errOVSMetricsControlSocket)
+		}
+	}
+
+	if alerts.SoftwareFallbackPercent != nil {
+		if *alerts.SoftwareFallbackPercent == 0 ||
+			*alerts.SoftwareFallbackPercent > ovsconfig.MaxPercentThreshold {
+			slog.Error(
+				"Invalid OVS metrics alert threshold",
+				"leaf",
+				"software-fallback-percent",
+				"err",
+				errOVSMetricsAlertPercent,
+			)
+
+			return fmt.Errorf("software-fallback-percent: %w", errOVSMetricsAlertPercent)
+		}
+
+		if !hasOffload {
+			return fmt.Errorf("software-fallback-percent: %w", errOVSMetricsSoftwareFallbackOffload)
+		}
+
+		if !hasControlSocket {
+			return fmt.Errorf("software-fallback-percent: %w", errOVSMetricsControlSocket)
+		}
+
+		if !hasMonitoredPorts {
+			return fmt.Errorf("software-fallback-percent: %w", errOVSMetricsMonitoredPorts)
+		}
+	}
+
+	return nil
+}
+
+func validateCardDropAlert(alerts *ovsconfig.MetricsAlertsConfig, hasMonitoredPorts bool) error {
+	if alerts.CardDropsPerInterval == nil {
+		return nil
+	}
+
+	if *alerts.CardDropsPerInterval == 0 {
 		slog.Error(
 			"Invalid OVS metrics alert threshold",
 			"leaf",
@@ -147,30 +243,32 @@ func validateOVSMetricsAlerts(metrics *ovsconfig.MetricsConfig) error {
 		return fmt.Errorf("card-drops-per-interval: %w", errOVSMetricsAlertPositive)
 	}
 
-	if alerts.ConntrackIPv6DestinationsMax != nil && *alerts.ConntrackIPv6DestinationsMax == 0 {
-		slog.Error(
-			"Invalid OVS metrics alert threshold",
-			"leaf",
-			"conntrack-ipv6-destinations-max",
-			"err",
-			errOVSMetricsAlertPositive,
-		)
-
-		return fmt.Errorf("conntrack-ipv6-destinations-max: %w", errOVSMetricsAlertPositive)
+	if !hasMonitoredPorts {
+		return fmt.Errorf("card-drops-per-interval: %w", errOVSMetricsMonitoredPorts)
 	}
 
-	if alerts.SoftwareFallbackPercent != nil &&
-		(*alerts.SoftwareFallbackPercent == 0 ||
-			*alerts.SoftwareFallbackPercent > ovsconfig.MaxPercentThreshold) {
-		slog.Error(
-			"Invalid OVS metrics alert threshold",
-			"leaf",
-			"software-fallback-percent",
-			"err",
-			errOVSMetricsAlertPercent,
-		)
+	return nil
+}
 
-		return fmt.Errorf("software-fallback-percent: %w", errOVSMetricsAlertPercent)
+func validateConntrackAlerts(metrics *ovsconfig.MetricsConfig, hasControlSocket bool) error {
+	alerts := metrics.Alerts
+
+	if alerts.ConntrackIPv6DestinationsMax != nil {
+		if *alerts.ConntrackIPv6DestinationsMax == 0 {
+			slog.Error(
+				"Invalid OVS metrics alert threshold",
+				"leaf",
+				"conntrack-ipv6-destinations-max",
+				"err",
+				errOVSMetricsAlertPositive,
+			)
+
+			return fmt.Errorf("conntrack-ipv6-destinations-max: %w", errOVSMetricsAlertPositive)
+		}
+
+		if !hasControlSocket {
+			return fmt.Errorf("conntrack-ipv6-destinations-max: %w", errOVSMetricsControlSocket)
+		}
 	}
 
 	if alerts.ConntrackUtilizationPercent != nil {
@@ -189,6 +287,10 @@ func validateOVSMetricsAlerts(metrics *ovsconfig.MetricsConfig) error {
 
 		if metrics.ConntrackLimit == nil {
 			return errOVSMetricsConntrackAlert
+		}
+
+		if !hasControlSocket {
+			return fmt.Errorf("conntrack-utilization-percent: %w", errOVSMetricsControlSocket)
 		}
 	}
 

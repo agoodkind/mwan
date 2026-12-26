@@ -317,7 +317,7 @@ func prepareOVSRules(loaded *Config) error {
 		}
 	}
 
-	if err := validateOVSMetrics(loaded.OVS.Metrics); err != nil {
+	if err := validateOVSMetrics(loaded.OVS); err != nil {
 		return err
 	}
 

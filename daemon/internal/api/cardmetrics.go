@@ -87,26 +87,26 @@ func (s *Server) GetCardMetrics(
 
 func buildCardMetricsSummaryProto(summary cardmetrics.Summary) *mwanv1.CardMetricsSummary {
 	var out mwanv1.CardMetricsSummary
-	out.ChipInternalOobTotal = summary.ChipInternalOOBTotal
-	out.ChipInternalOobPerSec = summary.ChipInternalOOBPerSec
-	out.HairpinOobTotal = summary.HairpinOOBTotal
-	out.DpFlowsTotal = summary.DPFlowsTotal
-	out.DpFlowsOffloaded = summary.DPFlowsOffloaded
-	out.DpFlowsSoftware = summary.DPFlowsSoftware
-	out.SwPacketsPerSec = summary.SWPacketsPerSec
-	out.ChipSharePercent = uint32(summary.ChipSharePercent)
-	out.StuckDropFlows = summary.StuckDropFlows
-	out.ConntrackTotal = summary.ConntrackTotal
-	out.ConntrackIpv6Destinations = summary.ConntrackIPv6Destinations
-	out.LearnedTable6Entries = summary.LearnedTable6Entries
-	out.RevFlowTablePerSec = summary.RevFlowTablePerSec
-	out.Table0RefreshesPerMin = summary.Table0RefreshesPerMin
-	out.OvsPid = summary.OVSPID
-	out.OvsRestarts = summary.OVSRestarts
-	out.OvsUptimeSeconds = summary.OVSUptimeSeconds
+	out.ChipInternalOobTotal = summary.ChipInternalOOBTotal.ValueOrZero()
+	out.ChipInternalOobPerSec = summary.ChipInternalOOBPerSec.ValueOrZero()
+	out.HairpinOobTotal = summary.HairpinOOBTotal.ValueOrZero()
+	out.DpFlowsTotal = summary.DPFlowsTotal.ValueOrZero()
+	out.DpFlowsOffloaded = summary.DPFlowsOffloaded.ValueOrZero()
+	out.DpFlowsSoftware = summary.DPFlowsSoftware.ValueOrZero()
+	out.SwPacketsPerSec = summary.SWPacketsPerSec.ValueOrZero()
+	out.ChipSharePercent = uint32(summary.ChipSharePercent.ValueOrZero())
+	out.StuckDropFlows = summary.StuckDropFlows.ValueOrZero()
+	out.ConntrackTotal = summary.ConntrackTotal.ValueOrZero()
+	out.ConntrackIpv6Destinations = summary.ConntrackIPv6Destinations.ValueOrZero()
+	out.LearnedTable6Entries = summary.LearnedTable6Entries.ValueOrZero()
+	out.RevFlowTablePerSec = summary.RevFlowTablePerSec.ValueOrZero()
+	out.Table0RefreshesPerMin = summary.Table0RefreshesPerMin.ValueOrZero()
+	out.OvsPid = summary.OVSPID.ValueOrZero()
+	out.OvsRestarts = summary.OVSRestarts.ValueOrZero()
+	out.OvsUptimeSeconds = summary.OVSUptimeSeconds.ValueOrZero()
 
-	if summary.TemperatureMillicelsius != nil {
-		temp := *summary.TemperatureMillicelsius
+	if summary.TemperatureMillicelsius.IsMeasured() {
+		temp := summary.TemperatureMillicelsius.ValueOrZero()
 		out.TemperatureMillicelsius = &temp
 	}
 

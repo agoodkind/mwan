@@ -24,9 +24,11 @@ type SnapshotSink func(Snapshot)
 // ServiceConfig configures one cardmetrics polling Service from the active OVS
 // configuration and optional in-process runtime and BGP telemetry readers.
 type ServiceConfig struct {
-	OVS         *ovsconfig.Config
-	ReadRuntime func() *RuntimeMetrics
-	ReadBGP     func(context.Context) *BGPMetrics
+	OVS                       *ovsconfig.Config
+	ControlSocket             string
+	CollectorFailureThreshold int
+	ReadRuntime               func() *RuntimeMetrics
+	ReadBGP                   func(context.Context) *BGPMetrics
 }
 
 // Service polls native structured telemetry sources on the configured interval,
@@ -37,6 +39,7 @@ type Service struct {
 	cfg      ServiceConfig
 	sink     SnapshotSink
 	alerts   notify.Notifier
+	tracker  *CollectorFailureTracker
 	prev     *Snapshot
 	sequence uint64
 }
@@ -53,6 +56,7 @@ func NewService(cfg ServiceConfig, sink SnapshotSink, notifier notify.Notifier) 
 	service.cfg = cfg
 	service.sink = sink
 	service.alerts = notifier
+	service.tracker = NewCollectorFailureTracker(cfg.CollectorFailureThreshold)
 
 	return &service
 }
@@ -137,7 +141,7 @@ func (s *Service) SampleOnce(ctx context.Context, collectedAt time.Time) Snapsho
 	snap.Host = hostSample.Host
 	snap.Warnings = append(snap.Warnings, hostSample.Warnings...)
 
-	collectSwitchAndConntrack(sampleCtx, cfg.OVS, metricsCfg, &snap)
+	outcomes := collectSwitchAndConntrack(sampleCtx, cfg.OVS, metricsCfg, cfg.ControlSocket, &snap)
 
 	if cfg.ReadRuntime != nil {
 		snap.Runtime = cfg.ReadRuntime()
@@ -147,7 +151,16 @@ func (s *Service) SampleOnce(ctx context.Context, collectedAt time.Time) Snapsho
 		snap.BGP = cfg.ReadBGP(sampleCtx)
 	}
 
-	finalizeSnapshot(sampleCtx, s.alerts, metricsCfg.Alerts, prev, &snap, collectedAt)
+	finalizeSnapshot(
+		sampleCtx,
+		s.alerts,
+		metricsCfg.Alerts,
+		s.tracker,
+		outcomes,
+		prev,
+		&snap,
+		collectedAt,
+	)
 
 	s.mu.Lock()
 	copied := snap
@@ -165,34 +178,56 @@ func collectSwitchAndConntrack(
 	ctx context.Context,
 	ovsCfg *ovsconfig.Config,
 	metricsCfg *ovsconfig.MetricsConfig,
+	controlSocketOverride string,
 	snap *Snapshot,
-) {
+) map[string]string {
+	outcomes := make(map[string]string)
+
 	var ovsMetrics OVSSwitchMetrics
 	ovsMetrics.Bridge = ovsCfg.Bridge
 
 	var datapathID string
-	ovsdbSample, ovsdbErr := CollectOVSDB(ctx, ovsCfg.Socket, ovsCfg.Bridge)
-	if ovsdbErr != nil {
-		snap.Warnings = append(snap.Warnings, "ovsdb: "+ovsdbErr.Error())
-	} else if ovsdbSample != nil {
-		datapathID = ovsdbSample.DatapathID
-		ovsMetrics.OtherConfig = ovsdbSample.OtherConfig
-		mergeOVSDBIntoPorts(ovsdbSample, &snap.Ports)
+	if ovsCfg.Socket != "" {
+		ovsdbSample, ovsdbErr := CollectOVSDB(ctx, ovsCfg.Socket, ovsCfg.Bridge)
+		if ovsdbErr != nil {
+			recordCollectorError(snap, outcomes, "ovsdb", ovsdbErr)
+		} else {
+			outcomes["ovsdb"] = ""
+			if ovsdbSample != nil {
+				datapathID = ovsdbSample.DatapathID
+				ovsMetrics.OtherConfig = ovsdbSample.OtherConfig
+				mergeOVSDBIntoPorts(ovsdbSample, &snap.Ports)
+			}
+		}
 	}
 
 	if ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "" {
 		ofSample, ofErr := CollectOpenFlow(ctx, ovsCfg.OpenFlow.Socket, datapathID)
 		if ofErr != nil {
-			snap.Warnings = append(snap.Warnings, "openflow: "+ofErr.Error())
-		} else if ofSample != nil {
-			ovsMetrics.Groups = ofSample.Groups
-			ovsMetrics.Tables = ofSample.Tables
-			ovsMetrics.LearnedTable6Entries = ofSample.LearnedTable6Entries
-			ovsMetrics.TotalFlowPackets = ofSample.TotalFlowPackets
-			ovsMetrics.TotalFlowBytes = ofSample.TotalFlowBytes
-			mergeOpenFlowIntoPorts(ofSample, &snap.Ports)
+			recordCollectorError(snap, outcomes, "openflow", ofErr)
+		} else {
+			outcomes["openflow"] = ""
+			if ofSample != nil {
+				ovsMetrics.OpenFlowCollected = true
+				ovsMetrics.Groups = ofSample.Groups
+				ovsMetrics.Tables = ofSample.Tables
+				ovsMetrics.LearnedTable6Entries = ofSample.LearnedTable6Entries
+				ovsMetrics.TotalFlowPackets = ofSample.TotalFlowPackets
+				ovsMetrics.TotalFlowBytes = ofSample.TotalFlowBytes
+				mergeOpenFlowIntoPorts(ofSample, &snap.Ports)
+			}
 		}
 	}
+
+	collectOVSControlData(
+		ctx,
+		ovsCfg,
+		metricsCfg,
+		controlSocketOverride,
+		&ovsMetrics,
+		snap,
+		outcomes,
+	)
 
 	if snap.Host != nil {
 		ovsMetrics.CTCleanCPUTicks = snap.Host.CTCleanCPUTicks
@@ -200,18 +235,75 @@ func collectSwitchAndConntrack(
 
 	snap.OVS = &ovsMetrics
 
-	ctSample, ctErr := CollectConntrack(ctx, metricsCfg.ConntrackLimit, metricsCfg.NATPortLimit)
-	if ctErr != nil {
-		snap.Warnings = append(snap.Warnings, "conntrack: "+ctErr.Error())
+	return outcomes
+}
+
+func collectOVSControlData(
+	ctx context.Context,
+	ovsCfg *ovsconfig.Config,
+	metricsCfg *ovsconfig.MetricsConfig,
+	controlSocketOverride string,
+	ovsMetrics *OVSSwitchMetrics,
+	snap *Snapshot,
+	outcomes map[string]string,
+) {
+	ctlSocket := controlSocketOverride
+	if ctlSocket == "" {
+		hasSocket := ovsCfg.Socket != "" || (ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "")
+		if !hasSocket {
+			return
+		}
+
+		resolved, err := ResolveOVSControlSocket(ctx, ovsCfg)
+		if err != nil {
+			recordCollectorError(snap, outcomes, "ovs_datapath", err)
+			recordCollectorError(snap, outcomes, "conntrack", err)
+
+			return
+		}
+
+		ctlSocket = resolved
+	}
+
+	dpSample, dpErr := CollectOVSDatapath(ctx, ctlSocket)
+	if dpErr != nil {
+		recordCollectorError(snap, outcomes, "ovs_datapath", dpErr)
 	} else {
+		outcomes["ovs_datapath"] = ""
+		ovsMetrics.Datapath = dpSample
+	}
+
+	ctSample, ctErr := CollectOVSConntrack(
+		ctx,
+		ctlSocket,
+		metricsCfg.ConntrackLimit,
+		metricsCfg.NATPortLimit,
+	)
+	if ctErr != nil {
+		recordCollectorError(snap, outcomes, "conntrack", ctErr)
+	} else {
+		outcomes["conntrack"] = ""
 		snap.Conntrack = ctSample
 	}
+}
+
+func recordCollectorError(snap *Snapshot, outcomes map[string]string, name string, err error) {
+	msg := err.Error()
+	outcomes[name] = msg
+	snap.Warnings = append(snap.Warnings, name+": "+msg)
+	if snap.CollectorErrors == nil {
+		snap.CollectorErrors = make(map[string]string)
+	}
+
+	snap.CollectorErrors[name] = msg
 }
 
 func finalizeSnapshot(
 	ctx context.Context,
 	notifier notify.Notifier,
 	alertCfg *ovsconfig.MetricsAlertsConfig,
+	tracker *CollectorFailureTracker,
+	collectorOutcomes map[string]string,
 	prev *Snapshot,
 	snap *Snapshot,
 	collectedAt time.Time,
@@ -226,7 +318,15 @@ func finalizeSnapshot(
 	}
 
 	snap.Summary = BuildSummary(snap, prev, elapsed)
-	snap.ActiveAlerts = EvaluateAlerts(ctx, notifier, alertCfg, *snap, collectedAt)
+	snap.ActiveAlerts = EvaluateAlertsWithTracker(
+		ctx,
+		notifier,
+		alertCfg,
+		*snap,
+		tracker,
+		collectorOutcomes,
+		collectedAt,
+	)
 }
 
 func (s *Service) interval() time.Duration {

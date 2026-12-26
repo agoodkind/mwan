@@ -31,6 +31,18 @@ func ovsDocumentWithMetrics(metricsJSON string) string {
 	return strings.Replace(base, anchor, anchor+",\n      \"metrics\": "+metricsJSON, 1)
 }
 
+func ovsDOCADocumentWithMetrics(metricsJSON string) string {
+	base := ovsDocumentWithMetrics(metricsJSON)
+	base = strings.Replace(
+		base,
+		`"datapath-type": "system"`,
+		`"datapath-type": "doca", "offload": "doca"`,
+		1,
+	)
+
+	return base
+}
+
 func TestLoadOVSMetricsValid(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +68,7 @@ func TestLoadOVSMetricsValid(t *testing.T) {
           "conntrack-ipv6-destinations-max": 2000
         }
       }`
-			body := ovsDocumentWithMetrics(fullMetrics)
+			body := ovsDOCADocumentWithMetrics(fullMetrics)
 
 			loaded, err := networkload.Load(writeDocument(t, body), schemaDir)
 			if err != nil {
@@ -240,6 +252,16 @@ func TestLoadOVSMetricsRejectsInvalidValues(t *testing.T) {
 			name:        "zero conntrack ipv6 destinations threshold",
 			metricsJSON: `{"interval-millis": 1000, "alerts": {"conntrack-ipv6-destinations-max": 0}}`,
 			wantDecode:  "threshold must be at least 1",
+		},
+		{
+			name:        "software fallback pps without doca offload",
+			metricsJSON: `{"interval-millis": 1000, "alerts": {"software-fallback-pps": 500}}`,
+			wantDecode:  "require ovs/offload set to doca",
+		},
+		{
+			name:        "software fallback percent without doca offload",
+			metricsJSON: `{"interval-millis": 1000, "alerts": {"software-fallback-percent": 10}}`,
+			wantDecode:  "require ovs/offload set to doca",
 		},
 	}
 

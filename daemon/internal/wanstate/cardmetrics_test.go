@@ -21,8 +21,8 @@ func TestStoreSetCardMetricsDeepCopiesAndClears(t *testing.T) {
 	input.Bridge = "br-wan"
 	input.IntervalMillis = 1000
 	input.SampleSequence = 7
-	input.Summary.ChipInternalOOBTotal = 19
-	input.Summary.TemperatureMillicelsius = &temp
+	input.Summary.ChipInternalOOBTotal = cardmetrics.Measured(uint64(19))
+	input.Summary.TemperatureMillicelsius = cardmetrics.Measured(temp)
 	input.ActiveAlerts = []string{"card-metrics:card-drops"}
 	input.Ports = []cardmetrics.PortMetrics{{Name: "p0", Kind: "dpdk"}}
 
@@ -43,9 +43,12 @@ func TestStoreSetCardMetricsDeepCopiesAndClears(t *testing.T) {
 		t.Fatalf("stored header = %+v, want bridge br-wan seq 7", snap)
 	}
 
-	if snap.Summary.TemperatureMillicelsius == nil ||
-		*snap.Summary.TemperatureMillicelsius != 51250 {
-		t.Fatalf("stored temperature = %v, want 51250", snap.Summary.TemperatureMillicelsius)
+	if !snap.Summary.TemperatureMillicelsius.IsMeasured() ||
+		snap.Summary.TemperatureMillicelsius.ValueOrZero() != 51250 {
+		t.Fatalf(
+			"stored temperature = %+v, want measured 51250",
+			snap.Summary.TemperatureMillicelsius,
+		)
 	}
 
 	if len(snap.ActiveAlerts) != 1 || snap.ActiveAlerts[0] != "card-metrics:card-drops" {
@@ -58,15 +61,18 @@ func TestStoreSetCardMetricsDeepCopiesAndClears(t *testing.T) {
 
 	// Mutate returned snapshot; subsequent reads must remain unchanged.
 	snap.ActiveAlerts[0] = "caller-edited"
-	*snap.Summary.TemperatureMillicelsius = 12345
+	*snap.Summary.TemperatureMillicelsius.Value = 12345
 
 	again := store.Snapshot().CardMetrics
 	if again.ActiveAlerts[0] != "card-metrics:card-drops" {
 		t.Fatalf("second read alerts = %v, want original", again.ActiveAlerts)
 	}
 
-	if *again.Summary.TemperatureMillicelsius != 51250 {
-		t.Fatalf("second read temperature = %d, want 51250", *again.Summary.TemperatureMillicelsius)
+	if again.Summary.TemperatureMillicelsius.ValueOrZero() != 51250 {
+		t.Fatalf(
+			"second read temperature = %+v, want measured 51250",
+			again.Summary.TemperatureMillicelsius,
+		)
 	}
 
 	store.SetCardMetrics(nil)

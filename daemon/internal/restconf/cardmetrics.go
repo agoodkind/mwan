@@ -82,57 +82,34 @@ func CardMetricsLiveItems(snap *cardmetrics.Snapshot) ([]yangpub.Item, error) {
 
 	items = appendCardLeaf(items, "interval-millis", formatUint64(uint64(snap.IntervalMillis)))
 	items = appendCardLeaf(items, "sample-sequence", formatUint64(snap.SampleSequence))
-	items = appendCardLeaf(
-		items,
-		"chip-internal-oob-total",
-		formatUint64(summary.ChipInternalOOBTotal),
-	)
-	items = appendCardLeaf(
-		items,
-		"chip-internal-oob-per-sec",
-		formatUint64(summary.ChipInternalOOBPerSec),
-	)
-	items = appendCardLeaf(items, "hairpin-oob-total", formatUint64(summary.HairpinOOBTotal))
-	items = appendCardLeaf(items, "dp-flows-total", formatUint64(summary.DPFlowsTotal))
-	items = appendCardLeaf(items, "dp-flows-offloaded", formatUint64(summary.DPFlowsOffloaded))
-	items = appendCardLeaf(items, "dp-flows-software", formatUint64(summary.DPFlowsSoftware))
-	items = appendCardLeaf(items, "sw-packets-per-sec", formatUint64(summary.SWPacketsPerSec))
-	items = appendCardLeaf(
-		items,
-		"chip-share-percent",
-		formatUint64(uint64(summary.ChipSharePercent)),
-	)
-	items = appendCardLeaf(items, "stuck-drop-flows", formatUint64(uint64(summary.StuckDropFlows)))
-	items = appendCardLeaf(items, "conntrack-total", formatUint64(summary.ConntrackTotal))
-	items = appendCardLeaf(
+
+	items = appendMeasuredUint64(items, "chip-internal-oob-total", summary.ChipInternalOOBTotal)
+	items = appendMeasuredUint64(items, "chip-internal-oob-per-sec", summary.ChipInternalOOBPerSec)
+	items = appendMeasuredUint64(items, "hairpin-oob-total", summary.HairpinOOBTotal)
+	items = appendMeasuredUint64(items, "dp-flows-total", summary.DPFlowsTotal)
+	items = appendMeasuredUint64(items, "dp-flows-offloaded", summary.DPFlowsOffloaded)
+	items = appendMeasuredUint64(items, "dp-flows-software", summary.DPFlowsSoftware)
+	items = appendMeasuredUint64(items, "sw-packets-per-sec", summary.SWPacketsPerSec)
+	items = appendMeasuredUint8(items, "chip-share-percent", summary.ChipSharePercent)
+	items = appendMeasuredUint32(items, "stuck-drop-flows", summary.StuckDropFlows)
+	items = appendMeasuredUint64(items, "conntrack-total", summary.ConntrackTotal)
+	items = appendMeasuredUint32(
 		items,
 		"conntrack-ipv6-destinations",
-		formatUint64(uint64(summary.ConntrackIPv6Destinations)),
+		summary.ConntrackIPv6Destinations,
 	)
-	items = appendCardLeaf(
-		items,
-		"learned-table6-entries",
-		formatUint64(summary.LearnedTable6Entries),
-	)
-	items = appendCardLeaf(
-		items,
-		"rev-flow-table-per-sec",
-		formatUint64(summary.RevFlowTablePerSec),
-	)
-	items = appendCardLeaf(
-		items,
-		"table0-refreshes-per-min",
-		formatUint64(summary.Table0RefreshesPerMin),
-	)
-	items = appendCardLeaf(items, "ovs-pid", formatUint64(uint64(summary.OVSPID)))
-	items = appendCardLeaf(items, "ovs-restarts", formatUint64(summary.OVSRestarts))
-	items = appendCardLeaf(items, "ovs-uptime-seconds", formatUint64(summary.OVSUptimeSeconds))
+	items = appendMeasuredUint64(items, "learned-table6-entries", summary.LearnedTable6Entries)
+	items = appendMeasuredUint64(items, "rev-flow-table-per-sec", summary.RevFlowTablePerSec)
+	items = appendMeasuredUint64(items, "table0-refreshes-per-min", summary.Table0RefreshesPerMin)
+	items = appendMeasuredUint32(items, "ovs-pid", summary.OVSPID)
+	items = appendMeasuredUint64(items, "ovs-restarts", summary.OVSRestarts)
+	items = appendMeasuredUint64(items, "ovs-uptime-seconds", summary.OVSUptimeSeconds)
 
-	if summary.TemperatureMillicelsius != nil {
+	if summary.TemperatureMillicelsius.IsMeasured() {
 		items = appendCardLeaf(
 			items,
 			"temperature-millicelsius",
-			strconv.FormatInt(int64(*summary.TemperatureMillicelsius), 10),
+			strconv.FormatInt(int64(summary.TemperatureMillicelsius.ValueOrZero()), 10),
 		)
 	}
 
@@ -143,6 +120,42 @@ func CardMetricsLiveItems(snap *cardmetrics.Snapshot) ([]yangpub.Item, error) {
 	items = appendCardLeaf(items, "snapshot-json", string(encoded))
 
 	return items, nil
+}
+
+func appendMeasuredUint64(
+	items []yangpub.Item,
+	leaf string,
+	metric cardmetrics.MeasuredValue[uint64],
+) []yangpub.Item {
+	if !metric.IsMeasured() {
+		return items
+	}
+
+	return appendCardLeaf(items, leaf, formatUint64(metric.ValueOrZero()))
+}
+
+func appendMeasuredUint32(
+	items []yangpub.Item,
+	leaf string,
+	metric cardmetrics.MeasuredValue[uint32],
+) []yangpub.Item {
+	if !metric.IsMeasured() {
+		return items
+	}
+
+	return appendCardLeaf(items, leaf, formatUint64(uint64(metric.ValueOrZero())))
+}
+
+func appendMeasuredUint8(
+	items []yangpub.Item,
+	leaf string,
+	metric cardmetrics.MeasuredValue[uint8],
+) []yangpub.Item {
+	if !metric.IsMeasured() {
+		return items
+	}
+
+	return appendCardLeaf(items, leaf, formatUint64(uint64(metric.ValueOrZero())))
 }
 
 func appendCardLeaf(items []yangpub.Item, leaf string, value string) []yangpub.Item {

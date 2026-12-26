@@ -15,6 +15,7 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestDecodeOpenFlowPortDesc(t *testing.T) {
@@ -98,49 +99,75 @@ func TestDecodeOpenFlowGroupStats(t *testing.T) {
 	}
 }
 
-func TestDecodeOpenFlowFlowStatsAndTable6(t *testing.T) {
+func TestDecodeOpenFlowFlowDescCountsMWANLearnedAcrossAllTables(t *testing.T) {
 	t.Parallel()
 
 	var body []byte
-	body = append(body, encodeFlowStatsRecord(0, 100, 6400)...)
-	body = append(body, encodeFlowStatsRecord(6, 50, 3200)...)
-	body = append(body, encodeFlowStatsRecord(6, 25, 1600)...)
+	// Table 0: static configured mwan rule (non-prefix cookie, zero timeouts) -> not learned.
+	body = append(
+		body,
+		encodeFlowDescRecord(0, 0, 0, ovsconfig.FlowCookiePrefix|0x1234, 100, 6400)...,
+	)
+	// Table 6: foreign rule with timeouts -> must NOT be counted as mwan learned.
+	body = append(body, encodeFlowDescRecord(6, 30, 60, 0x7b, 20, 1280)...)
+	// Table 12: mwan learned rule with exact FlowCookiePrefix -> counted.
+	body = append(body, encodeFlowDescRecord(12, 0, 0, ovsconfig.FlowCookiePrefix, 50, 3200)...)
+	// Table 42: mwan learned rule with FlowCookiePrefix tag and idle timeout -> counted.
+	body = append(
+		body,
+		encodeFlowDescRecord(42, 30, 0, ovsconfig.FlowCookiePrefix|0xabcd, 25, 1600)...,
+	)
+	// Table 200: mwan learned rule with FlowCookiePrefix tag and hard timeout -> counted.
+	body = append(
+		body,
+		encodeFlowDescRecord(200, 0, 60, ovsconfig.FlowCookiePrefix|0xbeef, 15, 960)...,
+	)
 
-	tables, learned, totalPkts, totalBytes, err := cardmetrics.DecodeOpenFlowFlowStats(body)
+	tables, learned, totalPkts, totalBytes, err := cardmetrics.DecodeOpenFlowFlowDesc(body)
 	if err != nil {
-		t.Fatalf("DecodeOpenFlowFlowStats failed: %v", err)
+		t.Fatalf("DecodeOpenFlowFlowDesc failed: %v", err)
 	}
 
-	if learned != 2 || totalPkts != 175 || totalBytes != 11200 {
+	if learned != 3 || totalPkts != 210 || totalBytes != 13440 {
 		t.Fatalf("unexpected totals: learned=%d pkts=%d bytes=%d", learned, totalPkts, totalBytes)
 	}
 
-	if len(tables) != 2 || tables[0].TableID != 0 || tables[0].FlowCount != 1 ||
-		tables[1].TableID != 6 || tables[1].FlowCount != 2 || tables[1].PacketCount != 75 {
+	if len(tables) != 5 || tables[0].TableID != 0 || tables[2].TableID != 12 ||
+		tables[3].TableID != 42 || tables[4].TableID != 200 {
 		t.Fatalf("unexpected table breakdown: %+v", tables)
 	}
 }
 
-func encodeFlowStatsRecord(tableID uint8, packets, bytes uint64) []byte {
-	// 8-byte header + 8-byte empty match + 32-byte stats block (4 hdr + 2*12 OXS + 4 pad) = 48.
-	buf := make([]byte, 48)
-	binary.BigEndian.PutUint16(buf[0:2], 48)
+func encodeFlowDescRecord(
+	tableID uint8,
+	idleTimeout uint16,
+	hardTimeout uint16,
+	cookie uint64,
+	packets uint64,
+	bytes uint64,
+) []byte {
+	// 24-byte ofp_flow_desc header + 8-byte empty match + 32-byte stats block (4 hdr + 2*12 OXS + 4 pad) = 64.
+	buf := make([]byte, 64)
+	binary.BigEndian.PutUint16(buf[0:2], 64)
 	buf[4] = tableID
-	// Empty OXM match: type=1, len=4, padded to 8 bytes.
-	binary.BigEndian.PutUint16(buf[8:10], 1)
-	binary.BigEndian.PutUint16(buf[10:12], 4)
-	// ofp_stats header at offset 16: reserved=0, len=28 (4 hdr + 12 pkt + 12 byte).
-	binary.BigEndian.PutUint16(buf[18:20], 28)
-	// OXS packet count at offset 20.
-	binary.BigEndian.PutUint16(buf[20:22], openflow15.XSC_OPENFLOW_BASIC)
-	buf[22] = openflow15.XST_OFB_PACKET_COUNT << 1
-	buf[23] = 8
-	binary.BigEndian.PutUint64(buf[24:32], packets)
-	// OXS byte count at offset 32.
-	binary.BigEndian.PutUint16(buf[32:34], openflow15.XSC_OPENFLOW_BASIC)
-	buf[34] = openflow15.XST_OFB_BYTE_COUNT << 1
-	buf[35] = 8
-	binary.BigEndian.PutUint64(buf[36:44], bytes)
+	binary.BigEndian.PutUint16(buf[8:10], idleTimeout)
+	binary.BigEndian.PutUint16(buf[10:12], hardTimeout)
+	binary.BigEndian.PutUint64(buf[16:24], cookie)
+	// Empty OXM match at offset 24: type=1, len=4, padded to 8 bytes.
+	binary.BigEndian.PutUint16(buf[24:26], 1)
+	binary.BigEndian.PutUint16(buf[26:28], 4)
+	// ofp_stats header at offset 32: reserved=0, len=28 (4 hdr + 12 pkt + 12 byte).
+	binary.BigEndian.PutUint16(buf[34:36], 28)
+	// OXS packet count at offset 36.
+	binary.BigEndian.PutUint16(buf[36:38], openflow15.XSC_OPENFLOW_BASIC)
+	buf[38] = openflow15.XST_OFB_PACKET_COUNT << 1
+	buf[39] = 8
+	binary.BigEndian.PutUint64(buf[40:48], packets)
+	// OXS byte count at offset 48.
+	binary.BigEndian.PutUint16(buf[48:50], openflow15.XSC_OPENFLOW_BASIC)
+	buf[50] = openflow15.XST_OFB_BYTE_COUNT << 1
+	buf[51] = 8
+	binary.BigEndian.PutUint64(buf[52:60], bytes)
 
 	return buf
 }
