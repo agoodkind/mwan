@@ -26,6 +26,7 @@ const (
 		"cpu0 160 0 35 885 0 0 0 0\n" +
 		"cpu1 130 0 15 975 0 0 0 0\n"
 	sampleProcMeminfo = "MemTotal:       16384000 kB\n" +
+		"MemAvailable:   12288000 kB\n" +
 		"HugePages_Total:    2048\n" +
 		"HugePages_Free:     1024\n" +
 		"HugePages_Rsvd:       16\n" +
@@ -52,9 +53,38 @@ func TestParseProcStatAndApplyCoreCPUPercents(t *testing.T) {
 func TestParseProcMeminfoAndReadHwmonTempFile(t *testing.T) {
 	t.Parallel()
 
-	total, free, rsvd, pageSize := cardmetrics.ParseProcMeminfo(sampleProcMeminfo)
-	if total != 2048 || free != 1024 || rsvd != 16 || pageSize != 2048 {
-		t.Fatalf("unexpected hugepages: %d/%d/%d/%d", total, free, rsvd, pageSize)
+	mem := cardmetrics.ParseProcMeminfo(sampleProcMeminfo)
+	if mem.HugePagesTotal != 2048 || mem.HugePagesFree != 1024 ||
+		mem.HugePagesReserved != 16 || mem.HugePageSizeKiB != 2048 {
+		t.Fatalf(
+			"unexpected hugepages: %d/%d/%d/%d",
+			mem.HugePagesTotal,
+			mem.HugePagesFree,
+			mem.HugePagesReserved,
+			mem.HugePageSizeKiB,
+		)
+	}
+
+	const wantTotalBytes uint64 = 16384000 * 1024
+	const wantUsedBytes uint64 = (16384000 - 12288000) * 1024
+	if mem.MemoryTotalBytes != wantTotalBytes || mem.MemoryUsedBytes != wantUsedBytes {
+		t.Fatalf(
+			"memory bytes = (total=%d used=%d), want (%d, %d)",
+			mem.MemoryTotalBytes,
+			mem.MemoryUsedBytes,
+			wantTotalBytes,
+			wantUsedBytes,
+		)
+	}
+
+	// Verify HostMetrics JSON serialization includes memory_total_bytes and memory_used_bytes.
+	hostMetrics := cardmetrics.HostMetrics{
+		MemoryTotalBytes: mem.MemoryTotalBytes,
+		MemoryUsedBytes:  mem.MemoryUsedBytes,
+	}
+	if hostMetrics.MemoryTotalBytes != wantTotalBytes ||
+		hostMetrics.MemoryUsedBytes != wantUsedBytes {
+		t.Fatalf("HostMetrics memory mismatch: %+v", hostMetrics)
 	}
 
 	tempPath := filepath.Join(t.TempDir(), "temp1_input")

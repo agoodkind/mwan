@@ -51,6 +51,7 @@ var (
 	dpFlowOffloadedPattern = regexp.MustCompile(`(?:^|, )offloaded:(yes|partial|no)`)
 	ctZonePattern          = regexp.MustCompile(`(?:^|,)zone=([0-9]+)`)
 	coverageTotalPattern   = regexp.MustCompile(`\btotal:\s*([0-9]+)\b`)
+	pmdThreadHeaderPattern = regexp.MustCompile(`^pmd thread numa_id ([0-9]+) core_id ([0-9]+):$`)
 )
 
 // ResolveOVSControlSocket resolves the ovs-vswitchd appctl Unix socket path
@@ -201,6 +202,180 @@ func CollectOVSConntrack(
 	}
 
 	return ParseOVSConntrack(dump, configuredLimit, natPortLimit)
+}
+
+// CollectOVSPMDStats queries ovs-vswitchd over socket for DPDK/DOCA PMD thread
+// cycle and packet counters via dpif-netdev/pmd-stats-show.
+//
+// Callstack: cardmetrics > Service > [OVS PMD stats]
+//
+// Called by:
+//
+//	collectOVSControlData (service.go)
+//
+// Calls:
+//   - callOVSControl (appctl.go)
+//   - ParseOVSPMDStats (appctl.go)
+//
+// What it does:
+//  1. Queries dpif-netdev/pmd-stats-show over the ovs-vswitchd control socket.
+//  2. Parses each PMD thread section into PMDThreadMetric entries.
+//
+// Example:
+//
+//	A PMD section for core 7 with 409766148 idle cycles returns one
+//	PMDThreadMetric with CoreID 7 and IdleCycles 409766148.
+func CollectOVSPMDStats(ctx context.Context, socket string) ([]PMDThreadMetric, error) {
+	dump, err := callOVSControl(ctx, socket, "dpif-netdev/pmd-stats-show", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return ParseOVSPMDStats(dump), nil
+}
+
+type pmdStatKey string
+
+const (
+	pmdStatPacketsReceived  pmdStatKey = "packets received"
+	pmdStatIdleCycles       pmdStatKey = "idle cycles"
+	pmdStatProcessingCycles pmdStatKey = "processing cycles"
+)
+
+// ParseOVSPMDStats parses ovs-vswitchd dpif-netdev/pmd-stats-show text into
+// per-core PMDThreadMetric values, ignoring the main thread section.
+//
+// Callstack: cardmetrics > appctl > [parse PMD stats]
+//
+// Called by:
+//
+//	CollectOVSPMDStats (appctl.go)
+//
+// What it does:
+//  1. Starts a PMDThreadMetric for each "pmd thread numa_id <N> core_id <C>:".
+//  2. Stops reading fields at "main thread:" or another non-PMD header.
+//  3. Extracts "packets received", "idle cycles", and "processing cycles".
+//
+// Example:
+//
+//	"pmd thread numa_id 0 core_id 7:" with "idle cycles: 100 (100.00%)"
+//	returns one PMDThreadMetric with CoreID 7 and IdleCycles 100.
+func ParseOVSPMDStats(dump string) []PMDThreadMetric {
+	var threads []PMDThreadMetric
+	currentIdx := -1
+
+	for rawLine := range strings.Lines(dump) {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+
+		if match := pmdThreadHeaderPattern.FindStringSubmatch(trimmed); match != nil {
+			numaID, errN := strconv.Atoi(match[1])
+			coreID, errC := strconv.Atoi(match[2])
+			if errN != nil || errC != nil {
+				currentIdx = -1
+
+				continue
+			}
+
+			var metric PMDThreadMetric
+			metric.NUMAID = numaID
+			metric.CoreID = coreID
+			threads = append(threads, metric)
+			currentIdx = len(threads) - 1
+
+			continue
+		}
+
+		// Non-indented headers such as "main thread:" end the current PMD section.
+		if rawLine[0] != ' ' && rawLine[0] != '\t' {
+			currentIdx = -1
+
+			continue
+		}
+
+		if currentIdx < 0 {
+			continue
+		}
+
+		key, rest, found := strings.Cut(trimmed, ":")
+		if !found {
+			continue
+		}
+
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			continue
+		}
+
+		val, err := strconv.ParseUint(fields[0], decimalBase, bitSize64)
+		if err != nil {
+			continue
+		}
+
+		switch pmdStatKey(strings.TrimSpace(key)) {
+		case pmdStatPacketsReceived:
+			threads[currentIdx].PacketsReceived = val
+		case pmdStatIdleCycles:
+			threads[currentIdx].IdleCycles = val
+		case pmdStatProcessingCycles:
+			threads[currentIdx].ProcessingCycles = val
+		}
+	}
+
+	return threads
+}
+
+// ApplyPMDThreadPercents populates ProcessingPercent and IdlePollPercent on
+// each current PMD thread entry using cycle deltas from prev, falling back to
+// cumulative cycle ratios when prev has no matching core or zero delta.
+//
+// Callstack: cardmetrics > Service > [finalize snapshot]
+//
+// Called by:
+//
+//	finalizeSnapshot (service.go)
+//
+// What it does:
+//  1. Computes monotonic deltas for ProcessingCycles and IdleCycles.
+//  2. Falls back to cumulative ratios when no prior sample or delta exists.
+//
+// Example:
+//
+//	Delta processing 250 and idle 750 sets ProcessingPercent 25.0.
+func ApplyPMDThreadPercents(prev, curr []PMDThreadMetric) {
+	prevByCore := make(map[int]PMDThreadMetric, len(prev))
+	for _, thread := range prev {
+		prevByCore[thread.CoreID] = thread
+	}
+
+	for idx := range curr {
+		var procCycles uint64
+		var idleCycles uint64
+
+		if old, found := prevByCore[curr[idx].CoreID]; found {
+			procDelta := ComputeDelta(old.ProcessingCycles, curr[idx].ProcessingCycles)
+			idleDelta := ComputeDelta(old.IdleCycles, curr[idx].IdleCycles)
+			if procDelta+idleDelta > 0 {
+				procCycles = procDelta
+				idleCycles = idleDelta
+			}
+		}
+
+		if procCycles+idleCycles == 0 {
+			procCycles = curr[idx].ProcessingCycles
+			idleCycles = curr[idx].IdleCycles
+		}
+
+		total := procCycles + idleCycles
+		if total == 0 {
+			continue
+		}
+
+		curr[idx].ProcessingPercent = (float64(procCycles) * float64(percentScale)) / float64(total)
+		curr[idx].IdlePollPercent = (float64(idleCycles) * float64(percentScale)) / float64(total)
+	}
 }
 
 // ParseOVSDatapathFlows parses ovs-vswitchd dpctl/dump-flows -m text into
@@ -653,32 +828,7 @@ func readOVSControlReply(
 	method string,
 	maxBytes int64,
 ) (string, error) {
-	raw, err := io.ReadAll(io.LimitReader(conn, maxBytes+1))
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", fmt.Errorf("read OVS control %s: %w", method, ctxErr)
-		}
-
-		slog.WarnContext(
-			ctx,
-			"cardmetrics: read OVS control response failed",
-			"method",
-			method,
-			"err",
-			err,
-		)
-
-		return "", fmt.Errorf("read OVS control %s: %w", method, err)
-	}
-
-	if int64(len(raw)) > maxBytes {
-		return "", fmt.Errorf(
-			"%w: %s exceeded %d bytes",
-			errOVSControlResponseTooLarge,
-			method,
-			maxBytes,
-		)
-	}
+	limited := &io.LimitedReader{R: conn, N: maxBytes + 1}
 
 	var response struct {
 		Result *string `json:"result"`
@@ -686,8 +836,43 @@ func readOVSControlReply(
 		ID     int     `json:"id"`
 	}
 
-	if err := json.Unmarshal(raw, &response); err != nil {
+	if err := json.NewDecoder(limited).Decode(&response); err != nil {
+		if limited.N == 0 {
+			return "", fmt.Errorf(
+				"%w: %s exceeded %d bytes",
+				errOVSControlResponseTooLarge,
+				method,
+				maxBytes,
+			)
+		}
+
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("read OVS control %s: %w", method, ctxErr)
+		}
+
+		if _, ok := errors.AsType[net.Error](err); ok {
+			slog.WarnContext(
+				ctx,
+				"cardmetrics: read OVS control response failed",
+				"method",
+				method,
+				"err",
+				err,
+			)
+
+			return "", fmt.Errorf("read OVS control %s: %w", method, err)
+		}
+
 		return "", fmt.Errorf("%w: decode %s response: %w", errOVSControlResponse, method, err)
+	}
+
+	if limited.N == 0 {
+		return "", fmt.Errorf(
+			"%w: %s exceeded %d bytes",
+			errOVSControlResponseTooLarge,
+			method,
+			maxBytes,
+		)
 	}
 
 	if response.ID != ovsControlRequestID {

@@ -111,7 +111,8 @@ func CollectOpenFlow(ctx context.Context, socket, bridgeDPID string) (*OpenFlowS
 	var sample OpenFlowSample
 	sample.Ports = make(map[string]OpenFlowPortState)
 
-	portBody, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_PortDesc, nil)
+	portReq := openFlowPortDescRequest{portNo: openflow15.P_ANY}
+	portBody, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_PortDesc, &portReq)
 	if err != nil {
 		return nil, err
 	}
@@ -490,6 +491,31 @@ func handshakeOpenFlow(ctx context.Context, conn net.Conn, bridgeDPID string) er
 	return nil
 }
 
+type openFlowPortDescRequest struct {
+	portNo uint32
+}
+
+func (r *openFlowPortDescRequest) Len() uint16 {
+	return ofHeaderSize
+}
+
+func (r *openFlowPortDescRequest) MarshalBinary() ([]byte, error) {
+	buf := make([]byte, ofHeaderSize)
+	binary.BigEndian.PutUint32(buf[:4], r.portNo)
+
+	return buf, nil
+}
+
+func (r *openFlowPortDescRequest) UnmarshalBinary(data []byte) error {
+	if len(data) < ofHeaderSize {
+		return errOFMultipart
+	}
+
+	r.portNo = binary.BigEndian.Uint32(data[:4])
+
+	return nil
+}
+
 func queryOFMultipart(
 	ctx context.Context,
 	conn net.Conn,
@@ -588,6 +614,19 @@ func recvOFMessage(
 				return nil, fmt.Errorf("write OpenFlow echo: %w", err)
 			}
 		case openflow15.Type_Error:
+			if len(frame) >= ofHeaderSize+4 {
+				errType := binary.BigEndian.Uint16(frame[ofHeaderSize : ofHeaderSize+2])
+				errCode := binary.BigEndian.Uint16(frame[ofHeaderSize+2 : ofHeaderSize+4])
+
+				return nil, fmt.Errorf(
+					"%w: ofp_error type=%d code=%d want_type=%d",
+					errOFMultipart,
+					errType,
+					errCode,
+					wantType,
+				)
+			}
+
 			return nil, errOFMultipart
 		case wantType:
 			if wantXid == 0 || header.Xid == wantXid {

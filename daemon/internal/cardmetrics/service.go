@@ -285,6 +285,11 @@ func collectOVSControlData(
 		outcomes["conntrack"] = ""
 		snap.Conntrack = ctSample
 	}
+
+	if pmdThreads, pmdErr := CollectOVSPMDStats(ctx, ctlSocket); pmdErr == nil &&
+		len(pmdThreads) > 0 {
+		ovsMetrics.PMDThreads = pmdThreads
+	}
 }
 
 func recordCollectorError(snap *Snapshot, outcomes map[string]string, name string, err error) {
@@ -315,6 +320,15 @@ func finalizeSnapshot(
 			ApplyCoreCPUPercents(prev.Host.CPUCores, snap.Host.CPUCores)
 			applyCTCleanPercent(prev.Host, snap.Host, snap.OVS, elapsed)
 		}
+	}
+
+	if snap.OVS != nil && len(snap.OVS.PMDThreads) > 0 {
+		var prevPMD []PMDThreadMetric
+		if prev != nil && prev.OVS != nil {
+			prevPMD = prev.OVS.PMDThreads
+		}
+
+		ApplyPMDThreadPercents(prevPMD, snap.OVS.PMDThreads)
 	}
 
 	snap.Summary = BuildSummary(snap, prev, elapsed)
