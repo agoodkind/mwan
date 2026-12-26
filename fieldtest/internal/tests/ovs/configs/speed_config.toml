@@ -1,0 +1,27 @@
+[api]
+tcp_addr = "[::]:50051"
+
+[bgp]
+enabled = true
+asn = 65000
+router_id = "10.0.0.1"
+next_hop_v6 = "fd00:10::1"
+dynamic_neighbors = ["10.0.0.0/24", "fd00:10::/64"]
+
+[bgp.announce]
+ipv4 = ["0.0.0.0/0"]
+ipv6 = ["::/0"]
+
+[daemon]
+role = "wan"
+reconcile_interval = "1s"
+lease_directory = "/var/lib/mwan"
+
+[daemon.modules.links]
+state_file = "/var/lib/mwan/links.json"
+
+[daemon.modules.addresses]
+state_file = "/var/lib/mwan/addresses.json"
+
+[daemon.modules.autoconfiguration]
+state_file = "/var/lib/mwan/autoconfiguration.json"

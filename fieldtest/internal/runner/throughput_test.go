@@ -1,0 +1,285 @@
+package runner_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"testing"
+	"time"
+
+	"goodkind.io/mwan/fieldtest/internal/runner"
+)
+
+var errUnexpectedGatewayCall = errors.New("unexpected gateway or BIRD call during SkipGateway run")
+
+type stubSpeedHost struct {
+	counterCalls int
+	mtuCalls     []int
+	throughput   runner.ThroughputReport
+}
+
+func (s *stubSpeedHost) VerifyMgmtRoute(string, []string) error { return nil }
+
+func (s *stubSpeedHost) SetupNetwork(context.Context, []runner.HostPort) (runner.Undo, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
+func (s *stubSpeedHost) StartBIRD(context.Context, string, []byte) (runner.Undo, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) WaitRoute(context.Context, string, netip.Prefix) error {
+	return errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) LinkSpeedMbps(string, string) (uint32, error) { return 25000, nil }
+
+func (s *stubSpeedHost) SetMTU(_ string, _ string, mtu int) (int, error) {
+	s.mtuCalls = append(s.mtuCalls, mtu)
+
+	return 1500, nil
+}
+
+func (s *stubSpeedHost) LinkCounters(string, string) (runner.LinkStats, error) {
+	s.counterCalls++
+	base := uint64(s.counterCalls) * 1000
+
+	return runner.LinkStats{
+		TxPackets: base,
+		RxPackets: base,
+		TxBytes:   base * 1500,
+		RxBytes:   base * 1500,
+	}, nil
+}
+
+func (s *stubSpeedHost) WatchRoute(
+	context.Context,
+	string,
+	netip.Prefix,
+) (<-chan runner.RouteEvent, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) RunStreams(
+	context.Context,
+	[]runner.Stream,
+	int,
+	chan<- struct{},
+	<-chan struct{},
+) ([]runner.StreamReport, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) RunThroughput(
+	context.Context,
+	runner.ThroughputSpec,
+	int,
+) (runner.ThroughputReport, error) {
+	return s.throughput, nil
+}
+
+type forbiddenGateway struct{}
+
+func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) LoadedNetworkHash(context.Context) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) WaitHealthy(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) CardMetrics(context.Context) (runner.CardMetricsSample, error) {
+	return runner.CardMetricsSample{}, errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) RestartDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
+func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		throughput: runner.ThroughputReport{
+			Protocol:        "tcp",
+			DurationSeconds: 10.0,
+			UploadMbps:      18500.0,
+			DownloadMbps:    18400.0,
+			TotalMbps:       36900.0,
+			UploadPPS:       1540000.0,
+			DownloadPPS:     1530000.0,
+			TotalPPS:        3070000.0,
+		},
+	}
+
+	testCase := runner.Test{
+		ID:          "bridge-ceiling",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp", Link: "nic1"},
+		},
+		MTUs: []int{1500, 1600},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:        "tcp",
+			Bidirectional:   true,
+			ParallelStreams: 16,
+			Duration:        10 * time.Second,
+			ServerNS:        "isp",
+			ServerBind:      "10.99.0.1",
+			ClientNS:        "probe",
+			TargetAddr:      "10.99.0.1",
+			Port:            5201,
+			UploadLink:      "nic0",
+			DownloadLink:    "nic1",
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 2 {
+		t.Fatalf("len(results) = %d, want 2", len(results))
+	}
+
+	for idx, wantMTU := range []int{1500, 1600} {
+		res := results[idx]
+		if res.MTU != wantMTU {
+			t.Fatalf("results[%d].MTU = %d, want %d", idx, res.MTU, wantMTU)
+		}
+
+		if res.Status != runner.StatusPass {
+			t.Fatalf("results[%d].Status = %q (%s), want pass", idx, res.Status, res.Reason)
+		}
+
+		if res.Throughput == nil || res.Throughput.TotalMbps != 36900.0 {
+			t.Fatalf("results[%d].Throughput = %+v, want TotalMbps=36900", idx, res.Throughput)
+		}
+
+		if res.CardMetrics != nil {
+			t.Fatalf(
+				"results[%d].CardMetrics = %+v, want nil for SkipGateway",
+				idx,
+				res.CardMetrics,
+			)
+		}
+
+		if len(res.HostCounters) != 2 {
+			t.Fatalf("results[%d].HostCounters len = %d, want 2", idx, len(res.HostCounters))
+		}
+	}
+}
+
+func TestEvaluateThroughput(t *testing.T) {
+	t.Parallel()
+
+	goodTP := &runner.ThroughputReport{
+		Protocol:        "tcp",
+		DurationSeconds: 10.0,
+		UploadMbps:      18000.0,
+		DownloadMbps:    18000.0,
+		TotalMbps:       36000.0,
+	}
+
+	goodOffload := &runner.CardMetricsReport{
+		Before: runner.CardMetricsSample{SampleSequence: 1},
+		After: runner.CardMetricsSample{
+			SampleSequence:           3,
+			ChipSharePercent:         96,
+			ChipShareMeasured:        true,
+			DPFlowsTotal:             4,
+			DPFlowsOffloaded:         4,
+			DPFlowsOffloadedMeasured: true,
+			StuckDropFlows:           0,
+			StuckDropFlowsMeasured:   true,
+		},
+	}
+
+	tests := []struct {
+		name         string
+		testCase     runner.Test
+		throughput   *runner.ThroughputReport
+		routeRemoved bool
+		samples      uint64
+		cardMetrics  *runner.CardMetricsReport
+		want         runner.Status
+	}{
+		{
+			name:       "skip gateway pass with zero metrics samples",
+			testCase:   runner.Test{ID: "bridge-ceiling", SkipGateway: true},
+			throughput: goodTP,
+			samples:    0,
+			want:       runner.StatusPass,
+		},
+		{
+			name:     "zero throughput is not measured",
+			testCase: runner.Test{ID: "bridge-ceiling", SkipGateway: true},
+			throughput: &runner.ThroughputReport{
+				Protocol:        "tcp",
+				DurationSeconds: 10,
+				TotalMbps:       0,
+			},
+			samples: 0,
+			want:    runner.StatusNotMeasured,
+		},
+		{
+			name:       "gateway test with zero metrics samples is not measured",
+			testCase:   runner.Test{ID: "tcp-both-ways", SkipGateway: false},
+			throughput: goodTP,
+			samples:    0,
+			want:       runner.StatusNotMeasured,
+		},
+		{
+			name:         "route removed fails",
+			testCase:     runner.Test{ID: "tcp-both-ways", SkipGateway: false},
+			throughput:   goodTP,
+			routeRemoved: true,
+			samples:      2,
+			want:         runner.StatusFail,
+		},
+		{
+			name: "gateway throughput with verified offload passes",
+			testCase: runner.Test{
+				ID:          "tcp-both-ways",
+				SkipGateway: false,
+				Offload: &runner.OffloadCheck{
+					RequireOffloadedFlows: true,
+					MinChipSharePercent:   90,
+				},
+			},
+			throughput:  goodTP,
+			samples:     2,
+			cardMetrics: goodOffload,
+			want:        runner.StatusPass,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got := runner.EvaluateThroughput(
+					tc.testCase,
+					1500,
+					tc.throughput,
+					tc.routeRemoved,
+					tc.samples,
+					nil,
+					tc.cardMetrics,
+				)
+				if got.Status != tc.want {
+					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.want)
+				}
+			},
+		)
+	}
+}
