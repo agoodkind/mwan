@@ -165,12 +165,13 @@ func (s *Store) Reload() (bool, error) {
 // Restore reinstates a previous snapshot when mwan-daemon cannot apply
 // a valid edit.
 //
-// A read-only networkd directory can prevent mwan-daemon from writing
-// new settings. mwan-daemon then restores its previous document and hash.
+// A failing dataplane or interface reconciliation can prevent mwan-daemon
+// from applying new settings. mwan-daemon then restores its previous document
+// and hash.
 //
 //	Before reload        fd00:10:1::10
 //	Validated edit       fd00:10:2::12
-//	After a write error  fd00:10:1::10
+//	After apply error    fd00:10:1::10
 func (s *Store) Restore(previous Snapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

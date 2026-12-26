@@ -213,43 +213,6 @@ func NewOwnedStaticReconciler(path string) (*OwnedStaticReconciler, error) {
 	return reconciler, nil
 }
 
-// ReconcileFamily installs desired static addresses and routes for family
-// before pruning obsolete journaled objects on connection.
-//
-// It converts settings.Routes and any configured default gateway into
-// OwnedRoute entries and delegates to ReconcileFamilyRoutes.
-//
-// Example:
-//
-//	Input:  IPv4 family on enwan0 with 192.0.2.10/24 and gateway 192.0.2.1
-//	Output: new address and route installed before stale ones are removed.
-func (r *OwnedStaticReconciler) ReconcileFamily(
-	ctx context.Context,
-	connection interfaceintent.Connection,
-	family string,
-	settings interfaceintent.Family,
-	ready OwnedLinkResult,
-) error {
-	routes := OwnedRoutesFromIntent(settings.Routes)
-	if settings.Gateway.IsValid() {
-		metric := uint32(0)
-		if settings.RouteMetric != nil {
-			metric = *settings.RouteMetric
-		}
-
-		routes = append(
-			routes,
-			OwnedRoute{
-				Destination: defaultPrefix(family),
-				Gateway:     settings.Gateway,
-				Metric:      metric,
-			},
-		)
-	}
-
-	return r.ReconcileFamilyRoutes(ctx, connection, family, settings, routes, ready)
-}
-
 // ReconcileFamilyRoutes installs assigned main-table routes and owned
 // addresses for family without explicit per-address lifetimes.
 //
@@ -681,14 +644,6 @@ func (r *OwnedStaticReconciler) forget(value ownedStaticObject) error {
 	}
 
 	return nil
-}
-
-func defaultPrefix(family string) netip.Prefix {
-	if family == familyIPv4 {
-		return netip.MustParsePrefix("0.0.0.0/0")
-	}
-
-	return netip.MustParsePrefix("::/0")
 }
 
 func normalizeOwnedRoutes(routes []OwnedRoute, family string) []OwnedRoute {

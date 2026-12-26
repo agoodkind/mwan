@@ -11,12 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// AddrSpec identifies an address in CIDR notation.
-type AddrSpec struct {
-	CIDR   string
-	Family string
-}
-
 // CurrentAddr is one address present on the interface, as observed via
 // netlink AddrList. Mirrored from netlink.Addr but exposed as our own
 // type so callers do not need to import vishvananda/netlink.

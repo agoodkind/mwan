@@ -159,19 +159,6 @@ func waitLinkLocalReady(
 	return waitLinkLocalFromEvents(ctx, log, iface, monitor.Events)
 }
 
-// WaitLinkLocalReady blocks until iface has a non-tentative, non-DAD-failed
-// IPv6 link-local unicast address, or until ctx is canceled.
-//
-// Readiness is driven by Monitor netlink address events rather than sleeps.
-//
-// Example:
-//
-//	Input:  interface enwan0 brought up while fe80::1 is still tentative
-//	Output: nil once Linux clears IFA_F_TENTATIVE and emits RTM_NEWADDR
-func WaitLinkLocalReady(ctx context.Context, log *slog.Logger, iface string) error {
-	return waitLinkLocalReady(ctx, log, iface, false)
-}
-
 // OpenWithLinkLocalRetry invokes open for iface and retries after link-local
 // readiness fires whenever open fails because the interface lacks a usable
 // IPv6 link-local address.

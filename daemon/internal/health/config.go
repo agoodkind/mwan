@@ -310,24 +310,6 @@ func New(cfg controller.ModuleConfig) (*Module, error) {
 	}, nil
 }
 
-// TierMembers returns provider keys and tiers in configuration order.
-//
-// Consumers use this slice to group WAN providers by failover tier without
-// copying full probe settings.
-//
-// Example:
-//
-//	Input:  Config with isp1 at tier 1 and webpass at tier 2
-//	Output: ordered slice pairing "isp1"->1 and "webpass"->2
-func (cfg Config) TierMembers() []netif.TierMember {
-	members := make([]netif.TierMember, 0, len(cfg.WANs))
-	for _, wan := range cfg.WANs {
-		members = append(members, netif.TierMember{Name: wan.Key(), Tier: wan.Tier})
-	}
-
-	return members
-}
-
 func applyDefaults(cfg *Config) {
 	if len(cfg.TargetsV4) == 0 {
 		cfg.TargetsV4 = defaultTargetsV4()

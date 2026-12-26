@@ -21,50 +21,6 @@ const (
 
 var errMultipleMatchingLinks = errors.New("connection matches multiple kernel links")
 
-// LinkIdentity is what the network manager matches a device by: the name it
-// carries now, its hardware address in lower-case colon form, and the driver
-// bound to its device. A link with no device, such as a bridge or a VLAN,
-// has an empty driver.
-type LinkIdentity struct {
-	Name            string
-	HardwareAddress string
-	Driver          string
-}
-
-// ListLinkIdentities enumerates every kernel network interface with its
-// name, lowercase hardware address, and bound sysfs driver name.
-//
-// Virtual links such as bridges and VLANs report an empty Driver string.
-// Returns a wrapped netlink error if LinkList fails.
-//
-// Example:
-//
-//	Input:  host with physical NIC enwan0 (igc) and loopback lo
-//	Output: LinkIdentity slice containing enwan0 MAC, index, and driver igc.
-func ListLinkIdentities(log *slog.Logger) ([]LinkIdentity, error) {
-	links, err := LinkList()
-	if err != nil {
-		log.Warn("link: LinkList failed", "err", err)
-
-		return nil, fmt.Errorf("LinkList: %w", err)
-	}
-
-	identities := make([]LinkIdentity, 0, len(links))
-	for _, link := range links {
-		attrs := link.Attrs()
-		identities = append(
-			identities,
-			LinkIdentity{
-				Name:            attrs.Name,
-				HardwareAddress: strings.ToLower(attrs.HardwareAddr.String()),
-				Driver:          linkDriver(attrs.Name),
-			},
-		)
-	}
-
-	return identities, nil
-}
-
 // linkDriver reads the driver bound to a link's device from sysfs. A link
 // whose device has no driver symlink, which is every virtual link, reports
 // an empty driver rather than an error, because that is the answer.
