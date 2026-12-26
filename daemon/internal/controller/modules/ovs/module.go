@@ -79,6 +79,8 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		ovsdbSocket:             "",
 		ovsdbClient:             databaseClient{Client: nil, shared: false, watcher: nil},
 		subscribeNeigh:          nil,
+		subscribeLink:           nil,
+		lookupLocalMAC:          lookupLinuxLocalMAC,
 		readTunnelNeighbors:     readOVSTunnelNeighbors,
 		readPreservedSwitch:     readOVSPreservedSwitch,
 		probeNeighbor:           netif.ProbeNeighbor,
@@ -134,17 +136,26 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		neighborStop:           nil,
 		neighborDone:           nil,
 		neighborProbes:         make(map[neighborProbeKey]*neighborProbeState),
-		workerCancel:           nil,
-		workerWake:             nil,
-		workerDone:             nil,
-		workerRunning:          false,
-		workerPending:          nil,
-		workerActive:           nil,
-		workerRetry:            nil,
-		workerRetryWait:        0,
-		workerRetryStop:        nil,
-		workerRetrySeq:         0,
-		lastResult:             nil,
+		linkMACTracker: linkMACTracker{
+			hasTargets: false,
+			watchAll:   false,
+			targets:    nil,
+			lastMAC:    nil,
+		},
+		linkCancel:      nil,
+		linkStop:        nil,
+		linkDone:        nil,
+		workerCancel:    nil,
+		workerWake:      nil,
+		workerDone:      nil,
+		workerRunning:   false,
+		workerPending:   nil,
+		workerActive:    nil,
+		workerRetry:     nil,
+		workerRetryWait: 0,
+		workerRetryStop: nil,
+		workerRetrySeq:  0,
+		lastResult:      nil,
 	}, nil
 }
 
@@ -327,6 +338,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 
 	m.stopWorker()
 	m.stopNeighborWatcher()
+	m.stopLinkWatcher()
 	m.closeModuleDatabase()
 	if m.trapReconciler != nil {
 		if closeErr := m.trapReconciler.Close(); closeErr != nil {
@@ -361,6 +373,12 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	}
 	m.neighborRefreshSeq = 0
 	m.lastNeighborRefreshSeq = 0
+	m.linkMACTracker = linkMACTracker{
+		hasTargets: false,
+		watchAll:   false,
+		targets:    nil,
+		lastMAC:    nil,
+	}
 	m.resetTunnelRefreshStateLocked()
 	m.Unlock()
 
@@ -714,7 +732,17 @@ func (m *module) buildReconcileRequest(
 	var leases map[string]resolvedConnectionLeases
 	if hasLeaseValues(settings.OpenFlow) {
 		leaseEvaluatedAt = time.Now()
-		leases = resolveLeaseSnapshot(snapshot.Connections, leaseEvaluatedAt)
+		m.Lock()
+		lookupLocalMAC := m.lookupLocalMAC
+		m.Unlock()
+
+		localMACConns := referencedLocalMACPlaceholders(settings.OpenFlow)
+		leases = resolveLeaseSnapshotWithLookup(
+			snapshot.Connections,
+			leaseEvaluatedAt,
+			localMACConns,
+			lookupLocalMAC,
+		)
 		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
 
@@ -730,6 +758,7 @@ func (m *module) buildReconcileRequest(
 	}
 
 	m.configureNeighborWatcher(ctx, settings, snapshot)
+	m.configureLinkWatcher(ctx, settings, snapshot, leases)
 	m.Lock()
 	neighborRefreshSeq := m.neighborRefreshSeq
 	m.Unlock()

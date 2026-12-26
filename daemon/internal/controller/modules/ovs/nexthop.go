@@ -177,7 +177,7 @@ func (v leaseValues) nextHopGateway(kind leaseKind, connectionID string) (netip.
 	case ipv6NextHopMAC:
 		familyState = connection.IPv6
 		wantIPv4 = false
-	case ipv4Lease, ipv6Delegation:
+	case ipv4Lease, ipv6Delegation, localMAC:
 		return netip.Addr{}, errLeaseOperand
 	default:
 		return netip.Addr{}, errLeaseOperand
@@ -435,7 +435,7 @@ func referencedNextHopPlaceholders(rules *ovsconfig.OpenFlowConfig) map[string]n
 				case ipv6NextHopMAC:
 					entry.ipv6 = true
 					needed[connectionID] = entry
-				case ipv4Lease, ipv6Delegation:
+				case ipv4Lease, ipv6Delegation, localMAC:
 				}
 			}
 
@@ -514,7 +514,11 @@ func (m *module) triggerMissingNeighborProbes(
 		return
 	}
 
-	values := leaseValues{connections: snapshot.Connections, now: now}
+	values := leaseValues{
+		connections:    snapshot.Connections,
+		now:            now,
+		lookupLocalMAC: nil,
+	}
 	var targets []neighborProbeTarget
 
 	m.Lock()

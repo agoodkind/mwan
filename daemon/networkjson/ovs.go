@@ -25,16 +25,19 @@ const (
 	ovsLeaseKindDHCPv6PD       = "dhcpv6-pd"
 	ovsLeaseKindIPv4NextHopMAC = "ipv4-next-hop-mac"
 	ovsLeaseKindIPv6NextHopMAC = "ipv6-next-hop-mac"
+	ovsLeaseKindLocalMAC       = "local-mac"
 )
 
 var (
-	errUnknownOVSWAN   = errors.New("unknown WAN connection")
-	errMissingOVSNPTv6 = errors.New(
+	errUnknownOVSWAN        = errors.New("unknown WAN connection")
+	errUnknownOVSConnection = errors.New("unknown interface connection")
+	errMissingOVSNPTv6      = errors.New(
 		"OpenFlow connection requires an NPTv6 translation mapping",
 	)
 	errInvalidOVSLeaseOperand = errors.New(
 		"expected ${dhcpv4:connection-id}, ${dhcpv6-pd:connection-id}, " +
-			"${ipv4-next-hop-mac:connection-id}, or ${ipv6-next-hop-mac:connection-id}",
+			"${ipv4-next-hop-mac:connection-id}, ${ipv6-next-hop-mac:connection-id}, " +
+			"or ${local-mac:connection-id}",
 	)
 	errUnknownOVSLeaseKind = errors.New("unknown runtime placeholder kind")
 	errOVSLeaseNotEnabled  = errors.New(
@@ -385,7 +388,8 @@ func validateOVSLeasePlaceholder(
 	case ovsLeaseKindDHCPv4,
 		ovsLeaseKindDHCPv6PD,
 		ovsLeaseKindIPv4NextHopMAC,
-		ovsLeaseKindIPv6NextHopMAC:
+		ovsLeaseKindIPv6NextHopMAC,
+		ovsLeaseKindLocalMAC:
 	default:
 		slog.Error(
 			"Unknown OpenFlow runtime placeholder kind",
@@ -396,6 +400,22 @@ func validateOVSLeasePlaceholder(
 		)
 
 		return fmt.Errorf("%w %q", errUnknownOVSLeaseKind, kind)
+	}
+
+	if kind == ovsLeaseKindLocalMAC {
+		if _, found := connections[connectionID]; !found {
+			slog.Error(
+				"Unknown OpenFlow local-mac placeholder connection",
+				"connection_id",
+				connectionID,
+				"err",
+				errUnknownOVSConnection,
+			)
+
+			return fmt.Errorf("%w %q", errUnknownOVSConnection, connectionID)
+		}
+
+		return nil
 	}
 
 	if _, isWAN := loaded.WAN[connectionID]; !isWAN {

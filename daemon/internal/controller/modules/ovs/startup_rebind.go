@@ -73,7 +73,11 @@ func hasPendingStartupPlaceholders(
 		return false
 	}
 
-	values := leaseValues{connections: snapshot.Connections, now: now}
+	values := leaseValues{
+		connections:    snapshot.Connections,
+		now:            now,
+		lookupLocalMAC: nil,
+	}
 
 	return flowsHavePendingPlaceholder(rules, values, snapshot, leases) ||
 		groupsHavePendingPlaceholder(rules, values, snapshot, leases)
@@ -239,6 +243,8 @@ func isPlaceholderPending(
 		return resolved.ipv4NHMAC.state == LiveValuePending
 	case ipv6NextHopMAC:
 		return resolved.ipv6NHMAC.state == LiveValuePending
+	case localMAC:
+		return resolved.localMAC.state == LiveValuePending
 	default:
 		return false
 	}

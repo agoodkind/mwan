@@ -83,6 +83,8 @@ type module struct {
 	ovsdbSocket             string
 	ovsdbClient             databaseClient
 	subscribeNeigh          subscribeNeighFunc
+	subscribeLink           subscribeLinkFunc
+	lookupLocalMAC          lookupLocalMACFunc
 	readTunnelNeighbors     func(context.Context, ovsconfig.Config) (map[netip.Addr]string, error)
 	readPreservedSwitch     func(context.Context, ovsconfig.Config) (bool, error)
 	probeNeighbor           func(context.Context, string, int, netip.Addr) error
@@ -133,6 +135,10 @@ type module struct {
 	neighborStop            chan struct{}
 	neighborDone            chan struct{}
 	neighborProbes          map[neighborProbeKey]*neighborProbeState
+	linkMACTracker          linkMACTracker
+	linkCancel              context.CancelFunc
+	linkStop                chan struct{}
+	linkDone                chan struct{}
 	workerCancel            context.CancelFunc
 	workerWake              chan struct{}
 	workerDone              chan struct{}
@@ -401,7 +407,15 @@ func (m *module) bindOpenFlowLeases(
 		evaluatedAt = time.Now()
 	}
 
-	values := leaseValues{connections: req.snapshot.Connections, now: evaluatedAt}
+	m.Lock()
+	lookupLocalMAC := m.lookupLocalMAC
+	m.Unlock()
+
+	values := leaseValues{
+		connections:    req.snapshot.Connections,
+		now:            evaluatedAt,
+		lookupLocalMAC: lookupLocalMAC,
+	}
 	rules, omitted, err := values.openFlow(ctx, *openFlow)
 	if err != nil {
 		return nil, nil, err
