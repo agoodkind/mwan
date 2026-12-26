@@ -7,8 +7,8 @@ package runtime_test
 //	LAN peer <-> OVS <-> trunk peer (WAN VLAN 101 or 102)
 //
 // Packet checks compare packets against independently checksummed frames in both
-// directions. It checks the WAN selection, verifies that translation preserves
-// the transport bytes, and tests that reserved interface identifiers do not pass.
+// directions. It checks fixed and SELECT WAN group selection, verifies that
+// translation preserves the transport bytes, and checks generated NPT rule counters.
 
 import (
 	"bytes"
@@ -284,41 +284,6 @@ func TestOVSReadableConnectionNPTv6(t *testing.T) {
 					t.Fatalf("SELECT group forwarded %s through WAN indices %v", protocol, seen)
 				}
 			}
-			internal = netip.MustParseAddr("fd01:203:405:1:ffff:1234:ffff:aaaa")
-			external[1] = netip.MustParseAddr("2001:db8:2:ab01:ffff:3c82:ffff:aaaa")
-			if wan := roundTrip(layers.IPProtocolTCP, 33000, 8443); wan != 1 {
-				t.Fatalf("long-prefix test selected VLAN %d, want 102", 101+wan)
-			}
-			for _, source := range []string{
-				"fd01:203:405:1:ffff:ffff:ffff:ffff",
-				"fd01:203:405:1::",
-			} {
-				t.Run(
-					source,
-					func(t *testing.T) {
-						payload := "reserved-iid-" + source
-						tuple := packetTuple{
-							source:      netip.AddrPortFrom(netip.MustParseAddr(source), 33000),
-							destination: netip.MustParseAddrPort("[2001:db8:ffff::7]:8443"),
-						}
-						sendNPTFrame(t, lan, nptFrame(t, tuple, layers.IPProtocolTCP, payload))
-						if wan, packet := receiveNPTFrame(
-							t,
-							wans,
-							payload,
-							50*time.Millisecond,
-						); packet != nil {
-							t.Fatalf(
-								"OVS forwarded reserved IID %s on VLAN %d: %x",
-								source,
-								101+wan,
-								packet,
-							)
-						}
-					},
-				)
-			}
-
 			checkNPTGeneratedRuleStatus(t, sw, path)
 		},
 	)

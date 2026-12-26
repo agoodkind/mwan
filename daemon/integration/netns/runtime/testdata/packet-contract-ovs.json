@@ -1,0 +1,224 @@
+{
+  "ietf-interfaces:interfaces": {
+    "interface": [
+      {
+        "name": "pc-lan",
+        "type": "iana-if-type:other"
+      },
+      {
+        "name": "pc-wan1",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "wan-48",
+        "goodkind-mwan-steering:wan": {
+          "name": "provider-48"
+        },
+        "ietf-ip:ipv6": {
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd01:203:405::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:1::/48"
+            }
+          }
+        }
+      },
+      {
+        "name": "pc-wan2",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "wan-56",
+        "goodkind-mwan-steering:wan": {
+          "name": "provider-56"
+        },
+        "ietf-ip:ipv6": {
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd01:203:406::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:2:ab00::/56"
+            }
+          }
+        }
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "routes": {
+        "internal-interface": ["pc-lan"]
+      },
+      "firewall": {
+        "management-interface": "pc-lan",
+        "management-service": [
+          { "protocol": "tcp", "port": 22 }
+        ]
+      }
+    },
+    "goodkind-mwan-steering:dataplane": "ovs",
+    "goodkind-mwan-steering:ovs": {
+      "database-socket": "/run/openvswitch/db.sock",
+      "startup-timeout-millis": 10000,
+      "status-poll-millis": 50,
+      "port-retry-max-millis": 300000,
+      "bridge": "br-pc",
+      "datapath-type": "netdev",
+      "port": [
+        { "name": "pc-lan", "type": "system" },
+        { "name": "pc-wan1", "type": "system" },
+        { "name": "pc-wan2", "type": "system" }
+      ],
+      "openflow": {
+        "update-timeout-millis": 2500,
+        "reconnect-max-millis": 1000,
+        "socket": "/run/openvswitch/br-pc.mgmt",
+        "flow": [
+          {
+            "name": "v6-out-48",
+            "table": 0,
+            "priority": 200,
+            "connection": "wan-48",
+            "match": {
+              "in-port": "pc-lan",
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:ff01::/48"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-wan1" }
+            ]
+          },
+          {
+            "name": "v6-out-56",
+            "table": 0,
+            "priority": 200,
+            "connection": "wan-56",
+            "match": {
+              "in-port": "pc-lan",
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:ff02::/48"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-wan2" }
+            ]
+          },
+          {
+            "name": "v6-in-48",
+            "table": 0,
+            "priority": 200,
+            "connection": "wan-48",
+            "match": {
+              "in-port": "pc-wan1",
+              "protocol": "ipv6"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-lan" }
+            ]
+          },
+          {
+            "name": "v6-in-56",
+            "table": 0,
+            "priority": 200,
+            "connection": "wan-56",
+            "match": {
+              "in-port": "pc-wan2",
+              "protocol": "ipv6"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-lan" }
+            ]
+          },
+          {
+            "name": "nat-v4-out",
+            "table": 0,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-lan",
+              "protocol": "ip"
+            },
+            "action": [
+              { "id": 1, "ct": { "zone": 41, "table": 1, "nat": {} } }
+            ]
+          },
+          {
+            "name": "nat-v4-in",
+            "table": 0,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-wan1",
+              "protocol": "ip"
+            },
+            "action": [
+              { "id": 1, "ct": { "zone": 41, "table": 1, "nat": {} } }
+            ]
+          },
+          {
+            "name": "nat-v4-create",
+            "table": 1,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-lan",
+              "protocol": "ip",
+              "ct-state": { "trk": true, "new": true }
+            },
+            "action": [
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 41,
+                  "nat": { "direction": "src", "address": "203.0.113.10" }
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "output": "pc-wan1" }
+            ]
+          },
+          {
+            "name": "nat-v4-established",
+            "table": 1,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-lan",
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-wan1" }
+            ]
+          },
+          {
+            "name": "nat-v4-reply",
+            "table": 1,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-wan1",
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true, "rpl": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-lan" }
+            ]
+          },
+          {
+            "name": "nat-v4-related",
+            "table": 1,
+            "priority": 100,
+            "match": {
+              "in-port": "pc-wan1",
+              "protocol": "ip",
+              "ct-state": { "trk": true, "rel": true, "rpl": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "output": "pc-lan" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

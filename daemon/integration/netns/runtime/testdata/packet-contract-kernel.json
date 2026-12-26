@@ -1,0 +1,120 @@
+{
+  "ietf-interfaces:interfaces": {
+    "interface": [
+      {
+        "name": "pc-lan",
+        "type": "iana-if-type:other"
+      },
+      {
+        "name": "pc-mgmt",
+        "type": "iana-if-type:other"
+      },
+      {
+        "name": "pc-wan1",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:owner": "external",
+        "goodkind-mwan-steering:connection-id": "wan-48",
+        "ietf-ip:ipv4": {
+          "address": [
+            { "ip": "203.0.113.10", "prefix-length": 30 }
+          ],
+          "goodkind-mwan-steering:gateway": "203.0.113.9",
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:napt44"
+          }
+        },
+        "ietf-ip:ipv6": {
+          "address": [
+            { "ip": "2001:db8:fe01::1", "prefix-length": 64 }
+          ],
+          "goodkind-mwan-steering:gateway": "2001:db8:fe01::2",
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd01:203:405::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:1::/48"
+            }
+          }
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "provider-48",
+          "table-id": 100,
+          "fw-mark": 1,
+          "fw-mark-prio": 100,
+          "from-prio": 55,
+          "health": { "enabled": false }
+        },
+        "goodkind-mwan-steering:steering": {
+          "tier": 0,
+          "weight": 1
+        }
+      },
+      {
+        "name": "pc-wan2",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:owner": "external",
+        "goodkind-mwan-steering:connection-id": "wan-56",
+        "ietf-ip:ipv6": {
+          "address": [
+            { "ip": "2001:db8:fe02::1", "prefix-length": 64 }
+          ],
+          "goodkind-mwan-steering:gateway": "2001:db8:fe02::2",
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd01:203:406::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:2:ab00::/56"
+            }
+          }
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "provider-56",
+          "table-id": 200,
+          "fw-mark": 2,
+          "fw-mark-prio": 200,
+          "from-prio": 56,
+          "health": { "enabled": false }
+        },
+        "goodkind-mwan-steering:steering": {
+          "tier": 0,
+          "weight": 1
+        }
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "hash-mode": "source",
+      "routes": {
+        "internal-interface": ["pc-lan"],
+        "internal-network-v4": ["192.0.2.0/24"]
+      },
+      "firewall": {
+        "management-interface": "pc-mgmt",
+        "management-service": [
+          { "protocol": "tcp", "port": 22 }
+        ]
+      },
+      "policy": [
+        {
+          "name": "wan48_v6",
+          "connection-id": "wan-48",
+          "destination-prefix": ["2001:db8:ff01::/48"]
+        },
+        {
+          "name": "wan56_v6",
+          "connection-id": "wan-56",
+          "destination-prefix": ["2001:db8:ff02::/48"]
+        },
+        {
+          "name": "wan48_v4",
+          "connection-id": "wan-48",
+          "destination-prefix": ["198.51.100.0/24"]
+        }
+      ],
+      "health": {
+        "probe-timeout": 500
+      }
+    }
+  }
+}
