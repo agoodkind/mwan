@@ -8,6 +8,7 @@ package networkjson_test
 // rejects the kernel BGP backup setting in OVS mode.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"os"
@@ -144,21 +145,74 @@ func writeDocument(t *testing.T, body string) string {
 }
 
 func ovsHostDocument(document string) string {
-	return strings.Replace(
-		document,
-		`"interface": [`,
-		`"goodkind-mwan-steering:dataplane": "ovs",
-	    "goodkind-mwan-steering:ovs": {
-	      "database-socket": "/run/openvswitch/db.sock",
-	      "startup-timeout-millis": 1000,
-	      "status-poll-millis": 50,
-	      "port-retry-max-millis": 300000,
-	      "bridge": "br-wan",
-	      "datapath-type": "system",
-	      "port": [{"name":"enwebpass0","type":"system"}]
-	    }, "interface": [`,
-		1,
-	)
+	var root map[string]any
+	if err := json.Unmarshal([]byte(document), &root); err != nil {
+		panic("ovsHostDocument: unmarshal: " + err.Error())
+	}
+
+	ifaces, _ := root["ietf-interfaces:interfaces"].(map[string]any)
+	ifaces["goodkind-mwan-steering:dataplane"] = "ovs"
+	ifaces["goodkind-mwan-steering:ovs"] = map[string]any{
+		"database-socket":        "/run/openvswitch/db.sock",
+		"startup-timeout-millis": 1000,
+		"status-poll-millis":     50,
+		"port-retry-max-millis":  300000,
+		"bridge":                 "br-wan",
+		"datapath-type":          "system",
+		"port": []map[string]any{
+			{"name": "enwebpass0", "type": "system"},
+		},
+	}
+
+	if group, ok := ifaces["goodkind-mwan-steering:steering-group"].(map[string]any); ok {
+		delete(group, "hash-mode")
+		delete(group, "reserved-tables")
+		delete(group, "policy")
+		if routes, ok := group["routes"].(map[string]any); ok {
+			delete(routes, "internal-network-v4")
+		}
+	}
+
+	if list, ok := ifaces["interface"].([]any); ok {
+		for _, raw := range list {
+			entry, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+
+			delete(entry, "goodkind-mwan-steering:steering")
+			if wan, ok := entry["goodkind-mwan-steering:wan"].(map[string]any); ok {
+				for _, field := range []string{
+					"table-id",
+					"fw-mark",
+					"fw-mark-prio",
+					"from-prio",
+					"forced-dscp",
+				} {
+					delete(wan, field)
+				}
+			}
+
+			if ipv4, ok := entry["ietf-ip:ipv4"].(map[string]any); ok {
+				delete(ipv4, "goodkind-mwan-steering:translation")
+			}
+
+			if ipv6, ok := entry["ietf-ip:ipv6"].(map[string]any); ok {
+				if tr, ok := ipv6["goodkind-mwan-steering:translation"].(map[string]any); ok {
+					if mode, _ := tr["mode"].(string); mode != "ietf-nat:nptv6" {
+						delete(ipv6, "goodkind-mwan-steering:translation")
+					}
+				}
+			}
+		}
+	}
+
+	out, err := json.Marshal(root)
+	if err != nil {
+		panic("ovsHostDocument: marshal: " + err.Error())
+	}
+
+	return string(out)
 }
 
 func TestOVSRejectsBGPBackupFor(t *testing.T) {
@@ -1170,19 +1224,17 @@ func TestLoadDerivesTheIPv4SourcePinFromTheStaticAddress(t *testing.T) {
 func TestLoadRejectsATypedV4Source(t *testing.T) {
 	t.Parallel()
 
-	// A separate v4-source setting could conflict with the link's static address.
+	// v4-source is operational state derived from the link's static address.
 	body := strings.Replace(
 		validDocument,
 		`"from-prio": 56,`,
 		`"from-prio": 56, "v4-source": "203.0.113.2",`,
 		1,
 	)
-	loaded, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
-	if err != nil {
-		t.Fatalf("Load failed the whole document over one provider's v4-source: %v", err)
+	_, err := networkload.Load(writeDocument(t, body), schemaDirForTest(t))
+	if err == nil || !strings.Contains(err.Error(), "v4-source") {
+		t.Fatalf("Load error = %v, want schema rejection of v4-source", err)
 	}
-
-	requireOneRejection(t, loaded, "enwebpass0", "webpass", "v4-source")
 }
 
 func TestLoadInfersExternalOwner(t *testing.T) {

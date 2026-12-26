@@ -22,21 +22,21 @@ import (
 )
 
 func ovsDocumentWithMetrics(metricsJSON string) string {
-	const anchor = `"port": [{"name":"enwebpass0","type":"system"}]`
+	const anchor = `"port":[{"name":"enwebpass0","type":"system"}]`
 	base := ovsHostDocument(validDocument)
 	if metricsJSON == "" {
 		return base
 	}
 
-	return strings.Replace(base, anchor, anchor+",\n      \"metrics\": "+metricsJSON, 1)
+	return strings.Replace(base, anchor, anchor+",\"metrics\":"+metricsJSON, 1)
 }
 
 func ovsDOCADocumentWithMetrics(metricsJSON string) string {
 	base := ovsDocumentWithMetrics(metricsJSON)
 	base = strings.Replace(
 		base,
-		`"datapath-type": "system"`,
-		`"datapath-type": "doca", "offload": "doca"`,
+		`"datapath-type":"system"`,
+		`"datapath-type":"doca","offload":"doca"`,
 		1,
 	)
 
