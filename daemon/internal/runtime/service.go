@@ -619,7 +619,9 @@ func bgpReloadSupported(current, next config.BGPSection) bool {
 
 // CardMetricsRunner manages the native OVS card metrics polling service.
 type CardMetricsRunner struct {
-	runner *cardMetricsRunner
+	mu         sync.RWMutex
+	metricsCfg config.MetricsSection
+	runner     *cardMetricsRunner
 }
 
 // CardMetricsService returns the native OVS card
@@ -644,7 +646,9 @@ type CardMetricsRunner struct {
 //     latest OVS config.
 //  3. On Stop, stops the polling goroutine.
 func CardMetricsService() *CardMetricsRunner {
-	return &CardMetricsRunner{runner: nil}
+	var svc CardMetricsRunner
+
+	return &svc
 }
 
 // Name returns the card-metrics service identifier.
@@ -677,12 +681,29 @@ func (s *CardMetricsRunner) CardMetricsConfigured() bool {
 //
 //	On startup with OVS metrics enabled, Start begins polling.
 func (s *CardMetricsRunner) Start(ctx context.Context, app *App) error {
+	var metricsCfg config.MetricsSection
+	if app != nil && app.cfg != nil {
+		metricsCfg = app.cfg.Metrics
+	}
+
+	s.mu.Lock()
+	s.metricsCfg = metricsCfg
+	s.mu.Unlock()
+
+	currentMetrics := func() config.MetricsSection {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		return s.metricsCfg
+	}
+
 	s.runner = newCardMetricsRunner(
 		app.logger,
 		app.daemonConfig.LiveState,
 		app.daemonConfig.Notifier,
 		app.bgpSpeaker(),
 		currentOVSConfig(app.store),
+		currentMetrics,
 	)
 	s.runner.Start(ctx)
 
@@ -709,7 +730,13 @@ func (*CardMetricsRunner) ValidateReload(context.Context, *App, ReloadUpdate) er
 // Example:
 //
 //	After SIGHUP reloads OVS config, ApplyReload queues a polling refresh.
-func (s *CardMetricsRunner) ApplyReload(ctx context.Context, _ *App, _ ReloadUpdate) {
+func (s *CardMetricsRunner) ApplyReload(ctx context.Context, _ *App, update ReloadUpdate) {
+	if update.Applied != nil {
+		s.mu.Lock()
+		s.metricsCfg = update.Applied.Metrics
+		s.mu.Unlock()
+	}
+
 	if s.runner != nil {
 		s.runner.RequestReload(ctx)
 	}
@@ -722,9 +749,9 @@ func (s *CardMetricsRunner) ApplyReload(ctx context.Context, _ *App, _ ReloadUpd
 // Example:
 //
 //	On daemon shutdown, Stop terminates card metrics polling.
-func (s *CardMetricsRunner) Stop(_ context.Context, _ *App) {
+func (s *CardMetricsRunner) Stop(ctx context.Context, _ *App) {
 	if s.runner != nil {
-		s.runner.Stop()
+		s.runner.Stop(ctx)
 	}
 }
 

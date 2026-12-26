@@ -4,13 +4,18 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/daemon/connectionid"
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/wanstate"
@@ -29,6 +34,7 @@ func TestCardMetricsRunnerConfigurationAndStopLifecycle(t *testing.T) {
 		nil,
 		nil,
 		func() *ovsconfig.Config { return currentCfg },
+		nil,
 	)
 
 	if runner.Name() != "card-metrics" {
@@ -66,8 +72,8 @@ func TestCardMetricsRunnerConfigurationAndStopLifecycle(t *testing.T) {
 	cancel()
 
 	runner.Start(ctx)
-	runner.Stop()
-	runner.Stop()
+	runner.Stop(context.Background())
+	runner.Stop(context.Background())
 
 	if readNil := currentOVSConfig(nil); readNil() != nil {
 		t.Fatal("currentOVSConfig(nil)() != nil, want nil")
@@ -186,5 +192,93 @@ func TestReadBGPCardMetricsCollectsAndSortsSessions(t *testing.T) {
 	if got.Peers[1].Address != "peer-b" || !got.Peers[1].Established ||
 		got.Peers[1].AdvertisedRoutes != 2 {
 		t.Fatalf("peer[1] = %+v, want peer-b established 2 routes", got.Peers[1])
+	}
+}
+
+func TestCardMetricsRunnerExportsOTLPWhenConfigured(t *testing.T) {
+	t.Parallel()
+
+	delivered := make(chan struct{}, 1)
+	var requestCount atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requestCount.Add(1)
+			select {
+			case delivered <- struct{}{}:
+			default:
+			}
+
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+	defer server.Close()
+
+	var metricsCfg ovsconfig.MetricsConfig
+	metricsCfg.IntervalMillis = 5000
+	var ovsCfg ovsconfig.Config
+	ovsCfg.Bridge = "br-otlp"
+	ovsCfg.Metrics = &metricsCfg
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := wanstate.New()
+
+	var otlpSection config.MetricsSection
+	otlpSection.OTLPEndpoint = server.URL
+	otlpSection.OTLPInsecure = true
+
+	runner := newCardMetricsRunner(
+		logger,
+		store,
+		nil,
+		nil,
+		func() *ovsconfig.Config { return &ovsCfg },
+		func() config.MetricsSection { return otlpSection },
+	)
+
+	runner.Start(context.Background())
+	defer runner.Stop(context.Background())
+
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OTLP POST request")
+	}
+
+	if requestCount.Load() < 1 {
+		t.Fatalf("OTLP request count = %d, want >= 1", requestCount.Load())
+	}
+
+	runner.Stop(context.Background())
+}
+
+func TestCardMetricsRunnerSkipsOTLPWhenEndpointEmpty(t *testing.T) {
+	t.Parallel()
+
+	var metricsCfg ovsconfig.MetricsConfig
+	metricsCfg.IntervalMillis = 5000
+	var ovsCfg ovsconfig.Config
+	ovsCfg.Bridge = "br-no-otlp"
+	ovsCfg.Metrics = &metricsCfg
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := wanstate.New()
+
+	runner := newCardMetricsRunner(
+		logger,
+		store,
+		nil,
+		nil,
+		func() *ovsconfig.Config { return &ovsCfg },
+		func() config.MetricsSection { return config.MetricsSection{} },
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	runner.Start(ctx)
+	runner.Stop(context.Background())
+
+	if runner.exporter != nil {
+		t.Fatal("exporter != nil with empty OTLP endpoint, want nil")
 	}
 }

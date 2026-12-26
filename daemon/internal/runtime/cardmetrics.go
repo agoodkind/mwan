@@ -14,9 +14,11 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/notify"
@@ -24,21 +26,25 @@ import (
 	"goodkind.io/mwan/daemon/networkload"
 )
 
+const otlpShutdownTimeout = 5 * time.Second
+
 type cardMetricsRunner struct {
-	mu            sync.Mutex
-	logger        *slog.Logger
-	liveState     *wanstate.Store
-	notifier      notify.Notifier
-	bgpSpeaker    *ibgp.Speaker
-	currentOVS    func() *ovsconfig.Config
-	cancel        context.CancelFunc
-	done          chan struct{}
-	reloadMu      sync.Mutex
-	reloadCancel  context.CancelFunc
-	reloadWake    chan struct{}
-	reloadDone    chan struct{}
-	reloadStopped bool
-	reloadPending bool
+	mu             sync.Mutex
+	logger         *slog.Logger
+	liveState      *wanstate.Store
+	notifier       notify.Notifier
+	bgpSpeaker     *ibgp.Speaker
+	currentOVS     func() *ovsconfig.Config
+	currentMetrics func() config.MetricsSection
+	exporter       *cardmetrics.OTLPExporter
+	cancel         context.CancelFunc
+	done           chan struct{}
+	reloadMu       sync.Mutex
+	reloadCancel   context.CancelFunc
+	reloadWake     chan struct{}
+	reloadDone     chan struct{}
+	reloadStopped  bool
+	reloadPending  bool
 }
 
 func newCardMetricsRunner(
@@ -47,6 +53,7 @@ func newCardMetricsRunner(
 	notifier notify.Notifier,
 	bgpSpeaker *ibgp.Speaker,
 	currentOVS func() *ovsconfig.Config,
+	currentMetrics func() config.MetricsSection,
 ) *cardMetricsRunner {
 	var runner cardMetricsRunner
 	runner.logger = logger
@@ -54,6 +61,7 @@ func newCardMetricsRunner(
 	runner.notifier = notifier
 	runner.bgpSpeaker = bgpSpeaker
 	runner.currentOVS = currentOVS
+	runner.currentMetrics = currentMetrics
 
 	return &runner
 }
@@ -101,7 +109,7 @@ func (r *cardMetricsRunner) RequestReload(ctx context.Context) {
 	r.reloadMu.Unlock()
 }
 
-func (r *cardMetricsRunner) Stop() {
+func (r *cardMetricsRunner) Stop(ctx context.Context) {
 	r.reloadMu.Lock()
 	r.reloadStopped = true
 	reloadCancel := r.reloadCancel
@@ -120,7 +128,7 @@ func (r *cardMetricsRunner) Stop() {
 		<-reloadDone
 	}
 
-	r.stopService()
+	r.stopService(ctx)
 }
 
 func (r *cardMetricsRunner) startReloadCoordinatorLocked(parent context.Context) {
@@ -182,7 +190,7 @@ func (r *cardMetricsRunner) takeReloadPending() bool {
 }
 
 func (r *cardMetricsRunner) restartService(ctx context.Context) {
-	r.stopService()
+	r.stopService(ctx)
 
 	if r.currentOVS == nil {
 		return
@@ -207,18 +215,28 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 		return readBGPCardMetrics(sampleCtx, r.bgpSpeaker, r.liveState)
 	}
 
+	exporter := r.initOTLPExporter(ctx)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
 	sink := func(snap cardmetrics.Snapshot) {
 		if r.liveState != nil {
 			copied := snap
 			r.liveState.SetCardMetrics(&copied)
 		}
+
+		if exporter != nil {
+			if err := exporter.Export(runCtx, snap); err != nil && r.logger != nil {
+				r.logger.WarnContext(runCtx, "daemon: export OTLP card metrics failed", "err", err)
+			}
+		}
 	}
 
 	service := cardmetrics.NewService(svcCfg, sink, r.notifier)
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
 
 	r.mu.Lock()
+	r.exporter = exporter
 	r.cancel = cancel
 	r.done = done
 	r.mu.Unlock()
@@ -237,12 +255,47 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	}()
 }
 
-func (r *cardMetricsRunner) stopService() {
+func (r *cardMetricsRunner) initOTLPExporter(ctx context.Context) *cardmetrics.OTLPExporter {
+	if r.currentMetrics == nil {
+		return nil
+	}
+
+	metricsCfg := r.currentMetrics()
+	if metricsCfg.OTLPEndpoint == "" {
+		return nil
+	}
+
+	var otlpCfg cardmetrics.OTLPConfig
+	otlpCfg.Endpoint = metricsCfg.OTLPEndpoint
+	otlpCfg.Insecure = metricsCfg.OTLPInsecure
+
+	exporter, err := cardmetrics.NewOTLPExporter(ctx, otlpCfg)
+	if err != nil {
+		if r.logger != nil {
+			r.logger.WarnContext(
+				ctx,
+				"daemon: initialize OTLP card-metrics exporter failed",
+				"endpoint",
+				metricsCfg.OTLPEndpoint,
+				"err",
+				err,
+			)
+		}
+
+		return nil
+	}
+
+	return exporter
+}
+
+func (r *cardMetricsRunner) stopService(ctx context.Context) {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
+	exporter := r.exporter
 	r.cancel = nil
 	r.done = nil
+	r.exporter = nil
 	r.mu.Unlock()
 
 	if cancel != nil {
@@ -251,6 +304,25 @@ func (r *cardMetricsRunner) stopService() {
 
 	if done != nil {
 		<-done
+	}
+
+	if exporter == nil {
+		return
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		otlpShutdownTimeout,
+	)
+	defer shutdownCancel()
+
+	if err := exporter.Shutdown(shutdownCtx); err != nil && r.logger != nil {
+		r.logger.WarnContext(
+			shutdownCtx,
+			"daemon: shutdown OTLP card-metrics exporter failed",
+			"err",
+			err,
+		)
 	}
 }
 

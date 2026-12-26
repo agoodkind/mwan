@@ -328,4 +328,33 @@ func TestLoadPathDefaultsEmptyAPITCPAddr(t *testing.T) {
 	if cfg.API.TCPAddr != "" {
 		t.Fatalf("api tcp_addr = %q, want empty", cfg.API.TCPAddr)
 	}
+
+	if cfg.Metrics.OTLPEndpoint != "" {
+		t.Fatalf("metrics otlp_endpoint = %q, want empty", cfg.Metrics.OTLPEndpoint)
+	}
+
+	if cfg.Metrics.OTLPInsecure {
+		t.Fatal("metrics otlp_insecure = true, want false")
+	}
+}
+
+func TestLoadMetricsOTLPConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configText := "[metrics]\notlp_endpoint = \"http://127.0.0.1:4318\"\notlp_insecure = true\n"
+	if err := os.WriteFile(configPath, []byte(configText), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := LoadPath(configPath)
+	if err != nil {
+		t.Fatalf("LoadPath: %v", err)
+	}
+
+	if cfg.Metrics.OTLPEndpoint != "http://127.0.0.1:4318" {
+		t.Fatalf("metrics otlp_endpoint = %q, want http://127.0.0.1:4318", cfg.Metrics.OTLPEndpoint)
+	}
+
+	if !cfg.Metrics.OTLPInsecure {
+		t.Fatal("metrics otlp_insecure = false, want true")
+	}
 }

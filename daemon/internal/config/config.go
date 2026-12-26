@@ -108,6 +108,14 @@ type APISection struct {
 	Debug      bool   `toml:"debug"`
 }
 
+// MetricsSection configures optional OTLP/HTTP export for host and card
+// telemetry snapshots under the [metrics] TOML table.
+// Leaving OTLPEndpoint empty disables OTLP export.
+type MetricsSection struct {
+	OTLPEndpoint string `toml:"otlp_endpoint"`
+	OTLPInsecure bool   `toml:"otlp_insecure"`
+}
+
 // Config is the single TOML configuration for the mwan daemon.
 // Default path: /etc/mwan/config.toml; override via --config or MWAN_CONFIG.
 type Config struct {
@@ -117,6 +125,7 @@ type Config struct {
 	API       APISection       `toml:"api"`
 	BGP       BGPSection       `toml:"bgp"`
 	Daemon    DaemonSection    `toml:"daemon"`
+	Metrics   MetricsSection   `toml:"metrics"`
 	Notify    NotifySection    `toml:"notify"`
 	Wanconfig WanconfigSection `toml:"wanconfig"`
 }
