@@ -6,7 +6,7 @@ package ovs
 //
 // Example:
 //
-//	Running bgp-return-routing sends 10.10.0.2 and fd00:10:1::2 traffic through
+//	Running bgp-return-routing sends 10.10.0.2 and fd00:10:0:1::2 traffic through
 //	BlueField-2 and verifies NAT44 and NPTv6 return delivery to MAC
 //	00:00:5e:00:53:11 learned over iBGP.
 
@@ -50,7 +50,7 @@ const (
 //
 // What it does:
 //  1. Configures a dynamic iBGP peer announcing
-//     10.10.0.0/24 and fd00:10:1::/64 without a
+//     10.10.0.0/24 and fd00:10:0:1::/64 without a
 //     static router MAC in network.json.
 //  2. Verifies NAT44 and NPTv6 outbound and
 //     return traffic with ${route-next-hop-mac}.
@@ -74,7 +74,7 @@ func BGPReturnRouting() runner.Test {
 			probeV4:       netip.MustParseAddr("10.10.0.2"),
 			translatedV4:  netip.MustParseAddr("203.0.113.10"),
 			ispV4:         netip.MustParseAddr("198.51.100.2"),
-			innerV6:       netip.MustParseAddr("fd00:10:1::2"),
+			innerV6:       netip.MustParseAddr("fd00:10:0:1::2"),
 			innerV6Prefix: netip.MustParseAddr("fd00:10::"),
 			outerV6Prefix: netip.MustParseAddr("2001:db8:10::"),
 			ispV6:         netip.MustParseAddr("2001:db8:20::2"),
@@ -104,7 +104,7 @@ func bgpReturnRoutingPorts() []runner.HostPort {
 			},
 			LoopbackAddrs: []netip.Prefix{
 				netip.MustParsePrefix("10.10.0.2/32"),
-				netip.MustParsePrefix("fd00:10:1::2/128"),
+				netip.MustParsePrefix("fd00:10:0:1::2/128"),
 			},
 			Routes: nil,
 		},

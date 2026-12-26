@@ -191,15 +191,27 @@
             ]
           },
           {
-            "name": "prefix-return",
+            "name": "prefix-return-npt",
             "table": 0,
             "priority": 200,
             "connection": "isp",
+            "match": {
+              "in-port": "p0",
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:10::/48"
+            },
+            "action": [
+              { "id": 1, "goto-table": 24 }
+            ]
+          },
+          {
+            "name": "prefix-return",
+            "table": 24,
+            "priority": 100,
             "for-each-route": {
               "family": "ipv6"
             },
             "match": {
-              "in-port": "p0",
               "protocol": "ipv6",
               "ipv6-dst": "${route-prefix}"
             },
