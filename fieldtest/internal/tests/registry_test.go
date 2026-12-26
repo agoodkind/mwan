@@ -14,8 +14,16 @@ import (
 type ovsFlowAction struct {
 	ID        int       `json:"id"`
 	StripVLAN *struct{} `json:"strip-vlan"`
-	GotoTable int       `json:"goto-table"`
-	Output    string    `json:"output"`
+	PushVLAN  *struct {
+		VLANID int `json:"vlan-id"`
+	} `json:"push-vlan"`
+	CT *struct {
+		Zone  int       `json:"zone"`
+		Table int       `json:"table"`
+		NAT   *struct{} `json:"nat"`
+	} `json:"ct"`
+	GotoTable int    `json:"goto-table"`
+	Output    string `json:"output"`
 }
 
 type ovsFlow struct {
@@ -33,6 +41,7 @@ type ovsFlow struct {
 		InPort   string `json:"in-port"`
 		VLANID   int    `json:"vlan-id"`
 		Protocol string `json:"protocol"`
+		IPv4Dst  string `json:"ipv4-dst"`
 		IPv6Dst  string `json:"ipv6-dst"`
 		CTMark   *int   `json:"ct-mark"`
 		CTState  *struct {
@@ -276,6 +285,186 @@ func TestDSCPVLANSteeringUsesDSCPAndVLAN(t *testing.T) {
 				"%s ct-state = %+v, want trk=true new=false est=true",
 				want.name,
 				flow.Match.CTState,
+			)
+		}
+	}
+
+	assertDSCPVLANSteeringReplyStreams(t, tc.Streams)
+	assertDSCPVLANSteeringReturnFlows(t, flows)
+}
+
+func assertDSCPVLANSteeringReplyStreams(t *testing.T, streams []runner.Stream) {
+	t.Helper()
+
+	byName := make(map[string]runner.Stream, len(streams))
+	for _, stream := range streams {
+		byName[stream.Name] = stream
+	}
+
+	for _, want := range []struct {
+		name    string
+		sendNS  string
+		recvNS  string
+		replyTo string
+		src     string
+		dst     string
+		expDst  string
+	}{
+		{
+			name:    "dscp10-ipv4-reply",
+			sendNS:  "isp-a",
+			recvNS:  "probe",
+			replyTo: "dscp10-ipv4-out",
+			src:     "198.51.100.2:42301",
+			dst:     "203.0.113.10:0",
+			expDst:  "10.0.0.2:41301",
+		},
+		{
+			name:    "vlan100-ipv4-reply",
+			sendNS:  "isp-b",
+			recvNS:  "probe-vlan100",
+			replyTo: "vlan100-ipv4-out",
+			src:     "198.51.102.2:42303",
+			dst:     "198.51.101.10:0",
+			expDst:  "10.100.0.2:41303",
+		},
+	} {
+		stream, ok := byName[want.name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing stream %q", want.name)
+		}
+
+		if stream.SendNS != want.sendNS || stream.RecvNS != want.recvNS ||
+			stream.ReplyTo != want.replyTo {
+			t.Fatalf(
+				"%s routing = (%q -> %q, replyTo=%q), want (%q -> %q, replyTo=%q)",
+				want.name,
+				stream.SendNS,
+				stream.RecvNS,
+				stream.ReplyTo,
+				want.sendNS,
+				want.recvNS,
+				want.replyTo,
+			)
+		}
+
+		if stream.Packet.Src.String() != want.src || stream.Packet.Dst.String() != want.dst ||
+			stream.Expected.Src.String() != want.src ||
+			stream.Expected.Dst.String() != want.expDst {
+			t.Fatalf(
+				"%s endpoints = (pkt %s->%s, exp %s->%s), want (pkt %s->%s, exp %s->%s)",
+				want.name,
+				stream.Packet.Src,
+				stream.Packet.Dst,
+				stream.Expected.Src,
+				stream.Expected.Dst,
+				want.src,
+				want.dst,
+				want.src,
+				want.expDst,
+			)
+		}
+	}
+}
+
+func assertDSCPVLANSteeringReturnFlows(t *testing.T, flows map[string]ovsFlow) {
+	t.Helper()
+
+	for _, name := range []string{"isp-a-icmp-in", "isp-b-icmp-in"} {
+		flow, ok := flows[name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing flow %q", name)
+		}
+
+		if flow.Table != 0 || flow.Priority != 300 {
+			t.Fatalf(
+				"%s metadata = table %d priority %d, want table 0 priority 300",
+				name,
+				flow.Table,
+				flow.Priority,
+			)
+		}
+	}
+
+	for _, want := range []struct {
+		name    string
+		vlanID  int
+		ipv4Dst string
+		ctZone  int
+	}{
+		{name: "isp-a-return-v4", vlanID: 101, ipv4Dst: "203.0.113.10", ctZone: 4},
+		{name: "isp-b-return-v4", vlanID: 102, ipv4Dst: "198.51.101.10", ctZone: 5},
+	} {
+		flow, ok := flows[want.name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing flow %q", want.name)
+		}
+
+		if flow.Table != 0 || flow.Priority != 200 || flow.Match.InPort != "p0" ||
+			flow.Match.VLANID != want.vlanID || flow.Match.Protocol != "ip" ||
+			flow.Match.IPv4Dst != want.ipv4Dst {
+			t.Fatalf(
+				"%s flow = %+v, want table=0 priority=200 p0 vlan=%d ipv4-dst=%q",
+				want.name,
+				flow,
+				want.vlanID,
+				want.ipv4Dst,
+			)
+		}
+
+		if len(flow.Action) != 2 || flow.Action[0].StripVLAN == nil ||
+			flow.Action[1].CT == nil || flow.Action[1].CT.Zone != want.ctZone ||
+			flow.Action[1].CT.Table != 23 || flow.Action[1].CT.NAT == nil {
+			t.Fatalf(
+				"%s actions = %+v, want strip-vlan then ct(zone=%d,table=23,nat)",
+				want.name,
+				flow.Action,
+				want.ctZone,
+			)
+		}
+	}
+
+	for _, want := range []struct {
+		name      string
+		ipv4Dst   string
+		pushVLAN  int
+		actionLen int
+	}{
+		{name: "return-dscp-est", ipv4Dst: "10.0.0.2/32", pushVLAN: 0, actionLen: 4},
+		{name: "return-vlan100-est", ipv4Dst: "10.100.0.2/32", pushVLAN: 100, actionLen: 5},
+	} {
+		flow, ok := flows[want.name]
+		if !ok {
+			t.Fatalf("dscp-vlan-steering missing flow %q", want.name)
+		}
+
+		if flow.Table != 23 || flow.Priority != 100 || flow.Match.Protocol != "ip" ||
+			flow.Match.IPv4Dst != want.ipv4Dst || flow.Match.CTState == nil ||
+			!flow.Match.CTState.Trk || !flow.Match.CTState.Est || flow.Match.CTState.New {
+			t.Fatalf(
+				"%s flow = %+v, want table=23 priority=100 ipv4-dst=%q trk+est",
+				want.name,
+				flow,
+				want.ipv4Dst,
+			)
+		}
+
+		if len(flow.Action) != want.actionLen || flow.Action[want.actionLen-1].Output != "p1" {
+			t.Fatalf(
+				"%s actions = %+v, want %d actions ending with output p1",
+				want.name,
+				flow.Action,
+				want.actionLen,
+			)
+		}
+
+		if want.pushVLAN > 0 &&
+			(flow.Action[3].PushVLAN == nil || flow.Action[3].PushVLAN.VLANID != want.pushVLAN) {
+			t.Fatalf(
+				"%s action[3] = %+v, want push-vlan %d",
+				want.name,
+				flow.Action[3],
+				want.pushVLAN,
 			)
 		}
 	}

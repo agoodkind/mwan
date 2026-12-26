@@ -12,6 +12,7 @@ package ovs
 import (
 	_ "embed"
 	"net/netip"
+	"slices"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
@@ -90,17 +91,15 @@ func DSCPVLANSteering() runner.Test {
 }
 
 func dscpVLANSteeringStreams() []runner.Stream {
+	return slices.Concat(dscp10SteeringStreams(), vlan100SteeringStreams())
+}
+
+func dscp10SteeringStreams() []runner.Stream {
 	dscpInnerV6 := netip.MustParseAddr("fd00:10::2")
 	dscpTranslatedV6 := translateNPTv648(
 		dscpInnerV6,
 		netip.MustParseAddr("fd00:10::"),
 		netip.MustParseAddr("2001:db8:10::"),
-	)
-	vlanInnerV6 := netip.MustParseAddr("fd00:100::2")
-	vlanTranslatedV6 := translateNPTv648(
-		vlanInnerV6,
-		netip.MustParseAddr("fd00:100::"),
-		netip.MustParseAddr("2001:db8:11::"),
 	)
 
 	return []runner.Stream{
@@ -123,6 +122,16 @@ func dscpVLANSteeringStreams() []runner.Stream {
 			RatePPS: defaultRatePPS,
 			ReplyTo: "",
 		},
+		udpStream(
+			"dscp10-ipv4-reply",
+			ispANamespace,
+			probeNamespace,
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), portDSCPISPAV4),
+			netip.AddrPortFrom(netip.MustParseAddr("203.0.113.10"), 0),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), portDSCPISPAV4),
+			netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), portDSCPProbeV4),
+			"dscp10-ipv4-out",
+		),
 		{
 			Name:   "dscp10-ipv6-out",
 			SendNS: probeNamespace,
@@ -142,44 +151,48 @@ func dscpVLANSteeringStreams() []runner.Stream {
 			RatePPS: defaultRatePPS,
 			ReplyTo: "",
 		},
-		{
-			Name:   "vlan100-ipv4-out",
-			SendNS: probeVLANNamespace,
-			RecvNS: ispBNamespace,
-			Packet: runner.Packet{
-				Src:  netip.AddrPortFrom(netip.MustParseAddr("10.100.0.2"), portVLANProbeV4),
-				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
-				TTL:  defaultSendTTL,
-				DSCP: 0,
-			},
-			Expected: runner.Packet{
-				Src:  netip.AddrPortFrom(netip.MustParseAddr("198.51.101.10"), 0),
-				Dst:  netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
-				TTL:  routedExpectTTL,
-				DSCP: 0,
-			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
-		},
-		{
-			Name:   "vlan100-ipv6-out",
-			SendNS: probeVLANNamespace,
-			RecvNS: ispBNamespace,
-			Packet: runner.Packet{
-				Src:  netip.AddrPortFrom(vlanInnerV6, portVLANProbeV6),
-				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
-				TTL:  defaultSendTTL,
-				DSCP: 0,
-			},
-			Expected: runner.Packet{
-				Src:  netip.AddrPortFrom(vlanTranslatedV6, portVLANProbeV6),
-				Dst:  netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
-				TTL:  routedExpectTTL,
-				DSCP: 0,
-			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
-		},
+	}
+}
+
+func vlan100SteeringStreams() []runner.Stream {
+	vlanInnerV6 := netip.MustParseAddr("fd00:100::2")
+	vlanTranslatedV6 := translateNPTv648(
+		vlanInnerV6,
+		netip.MustParseAddr("fd00:100::"),
+		netip.MustParseAddr("2001:db8:11::"),
+	)
+
+	return []runner.Stream{
+		udpStream(
+			"vlan100-ipv4-out",
+			probeVLANNamespace,
+			ispBNamespace,
+			netip.AddrPortFrom(netip.MustParseAddr("10.100.0.2"), portVLANProbeV4),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.101.10"), 0),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+			"",
+		),
+		udpStream(
+			"vlan100-ipv4-reply",
+			ispBNamespace,
+			probeVLANNamespace,
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.101.10"), 0),
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), portVLANISPBV4),
+			netip.AddrPortFrom(netip.MustParseAddr("10.100.0.2"), portVLANProbeV4),
+			"vlan100-ipv4-out",
+		),
+		udpStream(
+			"vlan100-ipv6-out",
+			probeVLANNamespace,
+			ispBNamespace,
+			netip.AddrPortFrom(vlanInnerV6, portVLANProbeV6),
+			netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
+			netip.AddrPortFrom(vlanTranslatedV6, portVLANProbeV6),
+			netip.AddrPortFrom(netip.MustParseAddr("2001:db8:21::2"), portVLANISPBV6),
+			"",
+		),
 	}
 }
 

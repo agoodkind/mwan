@@ -279,6 +279,36 @@
             ]
           },
           {
+            "name": "isp-a-return-v4",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 101,
+              "protocol": "ip",
+              "ipv4-dst": "203.0.113.10"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "ct": { "zone": 4, "table": 23, "nat": {} } }
+            ]
+          },
+          {
+            "name": "isp-b-return-v4",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 102,
+              "protocol": "ip",
+              "ipv4-dst": "198.51.101.10"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "ct": { "zone": 5, "table": 23, "nat": {} } }
+            ]
+          },
+          {
             "name": "isp-a-new",
             "table": 21,
             "priority": 100,
@@ -377,9 +407,42 @@
             ]
           },
           {
+            "name": "return-dscp-est",
+            "table": 23,
+            "priority": 100,
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "10.0.0.2/32",
+              "ct-state": { "trk": true, "est": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:13" },
+              { "id": 4, "output": "p1" }
+            ]
+          },
+          {
+            "name": "return-vlan100-est",
+            "table": 23,
+            "priority": 100,
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "10.100.0.2/32",
+              "ct-state": { "trk": true, "est": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:13" },
+              { "id": 4, "push-vlan": { "vlan-id": 100 } },
+              { "id": 5, "output": "p1" }
+            ]
+          },
+          {
             "name": "isp-a-icmp-in",
             "table": 0,
-            "priority": 100,
+            "priority": 300,
             "match": {
               "in-port": "p0",
               "vlan-id": 101,
@@ -393,7 +456,7 @@
           {
             "name": "isp-b-icmp-in",
             "table": 0,
-            "priority": 100,
+            "priority": 300,
             "match": {
               "in-port": "p0",
               "vlan-id": 102,
