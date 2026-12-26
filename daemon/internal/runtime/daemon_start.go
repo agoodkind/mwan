@@ -168,6 +168,7 @@ func runDaemon(
 		rejections:    nil,
 		signals:       reloadSignals,
 		reload:        nil,
+		sdNotify:      nil,
 		services:      flags.Manifest.Services,
 		cancelService: nil,
 	}
