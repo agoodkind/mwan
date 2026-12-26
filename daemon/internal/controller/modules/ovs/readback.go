@@ -58,17 +58,21 @@ type flowKey struct {
 }
 
 type installedGroup struct {
-	key     string
-	buckets map[uint32]bool
+	key        string
+	buckets    map[uint32]bool
+	bucketWire map[uint32][]byte
+	bucketPos  map[uint32]int
 }
 
 type installedEntries struct {
-	watch        *tableWatch
-	managedOnly  bool
-	dependencies map[uint32][]bucketProgram
-	references   [256]byte
-	flows        map[flowIdentity]flowContents
-	groups       map[uint32]installedGroup
+	watch          *tableWatch
+	managedOnly    bool
+	dependencies   map[uint32][]bucketProgram
+	references     [256]byte
+	flows          map[flowIdentity]flowContents
+	groups         map[uint32]installedGroup
+	omitted        []OmittedRule
+	preservedFlows map[flowIdentity]bool
 }
 
 func readGroups(
@@ -88,12 +92,19 @@ func readGroups(
 			groupID := binary.BigEndian.Uint32(record[4:8])
 			if groupID&groupMask == groupNamespace {
 				buckets := make(map[uint32]bool)
-				key, err := groupDescriptionKey(record, buckets)
+				bucketWire := make(map[uint32][]byte)
+				bucketPos := make(map[uint32]int)
+				key, err := groupDescriptionKey(record, buckets, bucketWire, bucketPos)
 				if err != nil {
 					return err
 				}
 
-				current[groupID] = installedGroup{key: key, buckets: buckets}
+				current[groupID] = installedGroup{
+					key:        key,
+					buckets:    buckets,
+					bucketWire: bucketWire,
+					bucketPos:  bucketPos,
+				}
 			} else if translations != nil {
 				return inspectGroupTables(record, translations, groupID)
 			}
@@ -131,7 +142,7 @@ func groupChanges(
 				return nil, err
 			}
 
-			key, err := groupDescriptionKey(wire, nil)
+			key, err := groupDescriptionKey(wire, nil, nil, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -156,7 +167,12 @@ func groupChanges(
 	return changes, nil
 }
 
-func groupDescriptionKey(record []byte, bucketIDs map[uint32]bool) (string, error) {
+func groupDescriptionKey(
+	record []byte,
+	bucketIDs map[uint32]bool,
+	bucketWire map[uint32][]byte,
+	bucketPos map[uint32]int,
+) (string, error) {
 	if len(record) < groupDescriptionLength || len(record) != int(binary.BigEndian.Uint16(record)) {
 		return "", errFlowDescription
 	}
@@ -170,7 +186,7 @@ func groupDescriptionKey(record []byte, bucketIDs map[uint32]bool) (string, erro
 	var removedTotal uint16
 
 	buckets := record[groupDescriptionLength:end]
-	for len(buckets) > 0 {
+	for pos := 0; len(buckets) > 0; pos++ {
 		if len(buckets) < bucketHeaderLength {
 			return "", errFlowDescription
 		}
@@ -181,8 +197,17 @@ func groupDescriptionKey(record []byte, bucketIDs map[uint32]bool) (string, erro
 			return "", errFlowDescription
 		}
 
+		bucketID := binary.BigEndian.Uint32(buckets[4:8])
 		if bucketIDs != nil {
-			bucketIDs[binary.BigEndian.Uint32(buckets[4:8])] = true
+			bucketIDs[bucketID] = true
+		}
+
+		if bucketWire != nil {
+			bucketWire[bucketID] = slices.Clone(buckets[:size])
+		}
+
+		if bucketPos != nil {
+			bucketPos[bucketID] = pos
 		}
 
 		start := len(key)
@@ -297,13 +322,96 @@ func rulesMatch(current map[flowIdentity]flowContents, wanted []*openflow15.Flow
 	return len(changes) == 0, nil
 }
 
+func decodeInstalledBucket(raw []byte) (openflow15.Bucket, []byte, error) {
+	var empty openflow15.Bucket
+
+	if len(raw) < bucketHeaderLength {
+		return empty, nil, errFlowDescription
+	}
+
+	size := int(binary.BigEndian.Uint16(raw))
+	actionsEnd := bucketHeaderLength + int(binary.BigEndian.Uint16(raw[2:]))
+	if actionsEnd > size || size > len(raw) {
+		return empty, nil, errFlowDescription
+	}
+
+	bucketID := binary.BigEndian.Uint32(raw[4:8])
+	bucket := openflow15.NewBucket(bucketID)
+	actionBytes := slices.Clone(raw[bucketHeaderLength:actionsEnd])
+
+	remainingActions := actionBytes
+	for len(remainingActions) > 0 {
+		if len(remainingActions) < instructionSize {
+			return empty, nil, errFlowDescription
+		}
+
+		actionLen := int(binary.BigEndian.Uint16(remainingActions[2:4]))
+		if actionLen < instructionSize || actionLen > len(remainingActions) ||
+			actionLen%wireAlignment != 0 {
+			return empty, nil, errFlowDescription
+		}
+
+		chunk := slices.Clone(remainingActions[:actionLen])
+		bucket.AddAction(wireAction{
+			Buffer: util.NewBuffer(chunk),
+			header: openflow15.ActionHeader{
+				Type:   binary.BigEndian.Uint16(chunk),
+				Length: binary.BigEndian.Uint16(chunk[2:4]),
+			},
+		})
+		remainingActions = remainingActions[actionLen:]
+	}
+
+	props := raw[actionsEnd:size]
+	for len(props) > 0 {
+		if len(props) < propertyHeaderLength {
+			return empty, nil, errFlowDescription
+		}
+
+		propSize := int(binary.BigEndian.Uint16(props[2:]))
+		padded := (propSize + wireAlignment - 1) &^ (wireAlignment - 1)
+		if propSize < propertyHeaderLength || padded > len(props) {
+			return empty, nil, errFlowDescription
+		}
+
+		if padded >= wireAlignment {
+			switch binary.BigEndian.Uint16(props) {
+			case openflow15.GBPT_WEIGHT:
+				bucket.AddProperty(
+					openflow15.NewGroupBucketPropWeight(binary.BigEndian.Uint16(props[4:])),
+				)
+			case openflow15.GBPT_WATCH_PORT:
+				bucket.AddProperty(
+					openflow15.NewGroupBucketPropWatchPort(binary.BigEndian.Uint32(props[4:])),
+				)
+			case openflow15.GBPT_WATCH_GROUP:
+				bucket.AddProperty(
+					openflow15.NewGroupBucketPropWatchGroup(binary.BigEndian.Uint32(props[4:])),
+				)
+			}
+		}
+
+		props = props[padded:]
+	}
+
+	return *bucket, actionBytes, nil
+}
+
 func flowChanges(
 	current map[flowIdentity]flowContents,
 	wanted []*openflow15.FlowMod,
 ) ([]*openflow15.FlowMod, error) {
+	return flowChangesWithPreserved(current, wanted, nil)
+}
+
+func flowChangesWithPreserved(
+	current map[flowIdentity]flowContents,
+	wanted []*openflow15.FlowMod,
+	preserved map[flowIdentity]bool,
+) ([]*openflow15.FlowMod, error) {
 	remaining := make(map[flowIdentity]flowContents, len(current))
 	for id, entry := range current {
-		if entry.cookie&mwanFlowMask == mwanFlowCookie {
+		if entry.cookie&mwanFlowMask == mwanFlowCookie && !preserved[id] {
 			remaining[id] = entry
 		}
 	}

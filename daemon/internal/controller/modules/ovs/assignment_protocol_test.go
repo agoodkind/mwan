@@ -62,9 +62,13 @@ func TestOpenFlowOmitsEntriesWithMissingLeases(t *testing.T) {
 		},
 	}
 	values := leaseValues{now: time.Unix(1_700_000_000, 0)}
-	got, err := values.openFlow(t.Context(), config)
+	got, omitted, err := values.openFlow(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if len(omitted) == 0 {
+		t.Fatal("omitted rules = empty, want omitted metadata for missing leases")
 	}
 
 	if len(got.Flows) != 1 || got.Flows[0].Name != "fixed" ||
@@ -145,7 +149,7 @@ func TestOpenFlowRejectsIndirectBucketLeasePlaceholders(t *testing.T) {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				_, err := test.values.openFlow(t.Context(), config)
+				_, _, err := test.values.openFlow(t.Context(), config)
 				if !errors.Is(err, errIndirectLeaseBucket) {
 					t.Fatalf("openFlow error = %v, want errIndirectLeaseBucket", err)
 				}
@@ -225,7 +229,7 @@ func TestOpenFlowExpandsColonAndSlashLeaseOperands(t *testing.T) {
 		},
 	}
 
-	got, err := values.openFlow(t.Context(), config)
+	got, _, err := values.openFlow(t.Context(), config)
 	if err != nil {
 		t.Fatalf("openFlow rejected structured lease operand: %v", err)
 	}
@@ -336,7 +340,7 @@ func TestOpenFlowBindsCurrentLeases(t *testing.T) {
 			},
 		},
 	}
-	got, err := values.openFlow(t.Context(), config)
+	got, _, err := values.openFlow(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,20 +409,21 @@ func TestResolveLeaseSnapshot(t *testing.T) {
 		now,
 	)
 
-	if _, exists := snapshot["empty"]; exists {
-		t.Fatalf("snapshot retained empty lease entry: %+v", snapshot["empty"])
+	if empty := snapshot["empty"]; empty.ipv4.state != LiveValuePending ||
+		empty.ipv6PD.state != LiveValuePending {
+		t.Fatalf("empty lease entry = %+v, want pending states", empty)
 	}
 
 	active := snapshot["active"]
-	if active.ipv4.status != leaseResolutionValid ||
+	if active.ipv4.state != LiveValueKnown ||
 		active.ipv4.prefix != netip.MustParsePrefix("192.0.2.23/32") ||
-		active.ipv6PD.status != leaseResolutionMissing {
+		active.ipv6PD.state != LiveValuePending {
 		t.Fatalf("active lease entry = %+v", active)
 	}
 
 	ambiguous := snapshot["ambiguous"]
-	if ambiguous.ipv6PD.status != leaseResolutionAmbiguous ||
-		ambiguous.ipv4.status != leaseResolutionMissing {
+	if !ambiguous.ipv6PD.ambiguous || ambiguous.ipv6PD.state != LiveValueWithdrawn ||
+		ambiguous.ipv4.state != LiveValuePending {
 		t.Fatalf("ambiguous lease entry = %+v", ambiguous)
 	}
 }

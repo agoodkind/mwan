@@ -47,30 +47,243 @@ func compileOpenFlow(
 	config *ovsconfig.OpenFlowConfig,
 	ports map[string]uint32,
 	health map[string]wanstate.MemberHealth,
-	installed installedEntries,
-) ([]*openflow15.FlowMod, []*openflow15.GroupMod, error) {
+	installed *installedEntries,
+) ([]*openflow15.FlowMod, []*openflow15.GroupMod, []OmittedRule, error) {
+	if installed == nil {
+		installed = new(installedEntries)
+	}
+
 	configured, err := compileFlows(ctx, config.Flows, ports)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	flows := activeFlows(config.Flows, configured, health, installed.flows)
 
 	groups, err := compileGroups(ctx, config.Groups, ports)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	allBuckets := allGroupBuckets(groups)
 	activeCfg := *config
 	activeCfg.Groups = filterActiveGroups(config.Groups, groups, health, installed.groups)
 
-	flows, err = compileNPT(&activeCfg, installed, configured, allBuckets, flows, groups)
+	preservedBuckets, effectiveOmitted, err := preservePendingEntries(installed, config.Groups)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return flows, groups, nil
+	flows, err = compileNPT(&activeCfg, *installed, configured, allBuckets, flows, groups)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	for groupIndex, buckets := range preservedBuckets {
+		for _, bucket := range buckets {
+			groups[groupIndex].AddBucket(bucket)
+		}
+
+		if pos := installed.groups[groups[groupIndex].GroupId].bucketPos; len(pos) > 0 {
+			orderBucketsByInstalledPos(groups[groupIndex].Buckets, pos)
+		}
+
+		if err := updateGroupWireSize(groups[groupIndex]); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	return flows, groups, effectiveOmitted, nil
+}
+
+func orderBucketsByInstalledPos(buckets []openflow15.Bucket, pos map[uint32]int) {
+	slices.SortStableFunc(
+		buckets,
+		func(left, right openflow15.Bucket) int {
+			leftPos, leftKnown := pos[left.BucketId]
+			rightPos, rightKnown := pos[right.BucketId]
+			if !leftKnown && !rightKnown {
+				return 0
+			}
+
+			if !leftKnown {
+				return 1
+			}
+
+			if !rightKnown {
+				return -1
+			}
+
+			return leftPos - rightPos
+		},
+	)
+}
+
+func preservePendingEntries(
+	installed *installedEntries,
+	configuredGroups []ovsconfig.Group,
+) (map[int][]openflow15.Bucket, []OmittedRule, error) {
+	if len(installed.omitted) == 0 {
+		return nil, nil, nil
+	}
+
+	if installed.preservedFlows == nil {
+		installed.preservedFlows = make(map[flowIdentity]bool)
+	}
+
+	groupIndexByID := make(map[uint32]int, len(configuredGroups))
+	for index, group := range configuredGroups {
+		groupIndexByID[group.ID] = index
+	}
+
+	var (
+		preservedBuckets map[int][]openflow15.Bucket
+		effectiveOmitted []OmittedRule
+		helperTables     []uint8
+	)
+
+	for _, omitted := range installed.omitted {
+		if omitted.State != LiveValuePending {
+			effectiveOmitted = append(effectiveOmitted, omitted)
+
+			continue
+		}
+
+		switch {
+		case omitted.isBucket:
+			groupIndex, decoded, actionData, kept, err := preservePendingBucket(
+				installed,
+				groupIndexByID,
+				omitted,
+			)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			if !kept {
+				effectiveOmitted = append(effectiveOmitted, omitted)
+
+				continue
+			}
+
+			if preservedBuckets == nil {
+				preservedBuckets = make(map[int][]openflow15.Bucket)
+			}
+
+			preservedBuckets[groupIndex] = append(preservedBuckets[groupIndex], decoded)
+			helperTables = appendReferencedTables(helperTables, actionData, true)
+		case !omitted.isMapping && omitted.flowCookie != 0:
+			var kept bool
+			helperTables, kept = preservePendingFlow(installed, omitted.flowCookie, helperTables)
+			if !kept {
+				effectiveOmitted = append(effectiveOmitted, omitted)
+			}
+		default:
+			effectiveOmitted = append(effectiveOmitted, omitted)
+		}
+	}
+
+	preserveHelperTables(installed, helperTables)
+
+	return preservedBuckets, effectiveOmitted, nil
+}
+
+func preservePendingBucket(
+	installed *installedEntries,
+	groupIndexByID map[uint32]int,
+	omitted OmittedRule,
+) (int, openflow15.Bucket, []byte, bool, error) {
+	var empty openflow15.Bucket
+
+	groupIndex, hasGroup := groupIndexByID[omitted.groupID]
+	if !hasGroup {
+		return 0, empty, nil, false, nil
+	}
+
+	managedID, idErr := managedGroupID(omitted.groupID)
+	if idErr != nil {
+		return 0, empty, nil, false, idErr
+	}
+
+	installedGrp, exists := installed.groups[managedID]
+	rawBucket, hasBucket := installedGrp.bucketWire[omitted.bucketID]
+	if !exists || !hasBucket {
+		return 0, empty, nil, false, nil
+	}
+
+	decoded, actionData, decodeErr := decodeInstalledBucket(rawBucket)
+	if decodeErr != nil {
+		return 0, empty, nil, false, decodeErr
+	}
+
+	return groupIndex, decoded, actionData, true, nil
+}
+
+func preservePendingFlow(
+	installed *installedEntries,
+	flowCookie uint64,
+	helperTables []uint8,
+) ([]uint8, bool) {
+	found := false
+
+	for flowID, entry := range installed.flows {
+		if entry.cookie != flowCookie {
+			continue
+		}
+
+		found = true
+		installed.preservedFlows[flowID] = true
+		installed.references[flowID.table] = 1
+		helperTables = appendReferencedTables(helperTables, []byte(entry.instructions), false)
+	}
+
+	return helperTables, found
+}
+
+func appendReferencedTables(tables []uint8, data []byte, bucket bool) []uint8 {
+	if len(data) == 0 {
+		return tables
+	}
+
+	var refs [256]byte
+	if _, err := inspectActions(data, bucket, &refs); err != nil {
+		return tables
+	}
+
+	for table, seen := range refs {
+		if seen != 0 {
+			tables = append(tables, uint8(table))
+		}
+	}
+
+	return tables
+}
+
+func preserveHelperTables(installed *installedEntries, queue []uint8) {
+	if len(queue) == 0 {
+		return
+	}
+
+	visited := make(map[uint8]bool, len(queue))
+	for len(queue) > 0 {
+		table := queue[0]
+		queue = queue[1:]
+		if visited[table] {
+			continue
+		}
+
+		visited[table] = true
+		installed.references[table] = 1
+
+		for id, entry := range installed.flows {
+			if id.table != table || entry.cookie != mwanFlowCookie {
+				continue
+			}
+
+			installed.preservedFlows[id] = true
+			queue = appendReferencedTables(queue, []byte(entry.instructions), false)
+		}
+	}
 }
 
 func allGroupBuckets(groups []*openflow15.GroupMod) [][]openflow15.Bucket {

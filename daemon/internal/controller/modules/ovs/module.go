@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"net/netip"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,6 +89,9 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		lastOVSTunnelMACs:       nil,
 		slowWait:                false,
 		slowWaitTimeout:         0,
+		startupTimeoutExceeded:  false,
+		startupTimeout:          0,
+		omittedRules:            nil,
 		routeConflicts:          nil,
 		bridge:                  "",
 		lastAlertKey:            "",
@@ -121,7 +126,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		neighborCancel:         nil,
 		neighborStop:           nil,
 		neighborDone:           nil,
-		neighborProbes:         make(map[neighborProbeKey]time.Time),
+		neighborProbes:         make(map[neighborProbeKey]*neighborProbeState),
 		workerCancel:           nil,
 		workerWake:             nil,
 		workerDone:             nil,
@@ -210,7 +215,7 @@ func (m *module) Reconfigure(ctx context.Context, settings controller.ModuleConf
 	m.load = load
 	m.clearPortBackoffLocked()
 	m.clearWorkerRetryLocked()
-	clear(m.neighborProbes)
+	m.clearAllNeighborProbesLocked()
 	if !m.hasApplied {
 		m.clearStartupRebindLocked()
 	}
@@ -320,7 +325,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.Lock()
 	m.clearPortBackoffLocked()
 	m.clearStartupRebindLocked()
-	clear(m.neighborProbes)
+	m.clearAllNeighborProbesLocked()
 	m.pendingSnapshot = nil
 	m.lastAppliedConfig = nil
 	m.lastAppliedOpenFlow = nil
@@ -329,6 +334,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.applyOutcome = ApplyOutcomeUnknown
 	m.slowWait = false
 	m.slowWaitTimeout = 0
+	m.omittedRules = nil
 	m.routeConflicts = nil
 	m.lastResult = nil
 	m.neighborTracker = neighborTracker{
@@ -369,6 +375,108 @@ func (m *module) OpenFlowApplied() (map[string]wanstate.MemberHealth, bool) {
 	return health, outcome.ForwardingActive()
 }
 
+// OmittedRules returns OpenFlow rules omitted during the last applied bundle
+// because required live values were unavailable on the switch.
+//
+// Callstack: readiness > OVS > [omitted rules]
+//
+// Called by:
+//
+//	Dataplane.EvaluateReadiness (dataplane/ovs/readiness.go)
+//
+// What it does:
+//  1. Returns a copy of omitted rule metadata from the last applied bundle so
+//     readiness can mark only affected connection address families not ready.
+//
+// Example:
+//
+//	Cold boot with IPv4 bound and IPv6 prefix missing returns one OmittedRule
+//	with Family "ipv6" and Reason "no delegated prefix".
+func (m *module) OmittedRules() []OmittedRule {
+	m.Lock()
+	defer m.Unlock()
+
+	if !m.hasApplied || len(m.omittedRules) == 0 {
+		return nil
+	}
+
+	return slices.Clone(m.omittedRules)
+}
+
+func formatOmittedRules(omitted []OmittedRule) string {
+	parts := make([]string, 0, len(omitted))
+	for _, entry := range omitted {
+		parts = append(
+			parts,
+			fmt.Sprintf(
+				"%s(connection=%s,family=%s,reason=%s,state=%s)",
+				entry.Rule,
+				entry.Connection,
+				entry.Family,
+				entry.Reason,
+				entry.State.String(),
+			),
+		)
+	}
+
+	return strings.Join(parts, "; ")
+}
+
+func (m *module) resolveAlertsForKeyLocked(ctx context.Context, key string) {
+	m.Env.Alerts.Resolve(ctx, "ovs_reconcile", key, "OVS configuration recovered")
+	m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
+	m.Env.Alerts.Resolve(ctx, ovsStartupPendingAlertKind, key, "OVS startup live values resolved")
+	m.Env.Alerts.Resolve(ctx, ovsOmittedRulesAlertKind, key, "OVS omitted rules resolved")
+	m.Env.Alerts.Resolve(
+		ctx,
+		ovsRouteConflictAlertKind,
+		key,
+		"OVS for-each-route OpenFlow conflicts resolved",
+	)
+}
+
+func (m *module) evaluatePendingAlertsLocked(ctx context.Context, key string, now time.Time) {
+	if m.startupTimeoutExceeded {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    ovsStartupPendingAlertKind,
+				Key:     key,
+				Message: "OVS startup live values still pending after startup timeout",
+				Fields:  []slog.Attr{slog.Duration("timeout", m.startupTimeout)},
+			},
+		)
+	} else {
+		m.Env.Alerts.Resolve(
+			ctx,
+			ovsStartupPendingAlertKind,
+			key,
+			"OVS startup live values resolved",
+		)
+	}
+
+	if len(m.omittedRules) > 0 {
+		m.Env.Alerts.Notify(
+			ctx,
+			notify.Event{
+				Now:     now,
+				Level:   slog.LevelWarn,
+				Kind:    ovsOmittedRulesAlertKind,
+				Key:     key,
+				Message: "OpenFlow rules omitted because required live values are unavailable",
+				Fields: []slog.Attr{
+					slog.Int("omitted_count", len(m.omittedRules)),
+					slog.String("omitted", formatOmittedRules(m.omittedRules)),
+				},
+			},
+		)
+	} else {
+		m.Env.Alerts.Resolve(ctx, ovsOmittedRulesAlertKind, key, "OVS omitted rules resolved")
+	}
+}
+
 func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Time) {
 	m.Lock()
 	defer m.Unlock()
@@ -378,19 +486,7 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	}
 
 	if m.lastAlertKey != "" && m.lastAlertKey != key {
-		m.Env.Alerts.Resolve(ctx, "ovs_reconcile", m.lastAlertKey, "OVS configuration recovered")
-		m.Env.Alerts.Resolve(
-			ctx,
-			ovsSlowAlertKind,
-			m.lastAlertKey,
-			"OVS configuration apply completed",
-		)
-		m.Env.Alerts.Resolve(
-			ctx,
-			ovsRouteConflictAlertKind,
-			m.lastAlertKey,
-			"OVS for-each-route OpenFlow conflicts resolved",
-		)
+		m.resolveAlertsForKeyLocked(ctx, m.lastAlertKey)
 	}
 
 	m.lastAlertKey = key
@@ -409,6 +505,8 @@ func (m *module) EvaluateAlerts(ctx context.Context, _ *slog.Logger, now time.Ti
 	} else {
 		m.Env.Alerts.Resolve(ctx, ovsSlowAlertKind, key, "OVS configuration apply completed")
 	}
+
+	m.evaluatePendingAlertsLocked(ctx, key, now)
 
 	if len(m.routeConflicts) > 0 {
 		m.Env.Alerts.Notify(
@@ -727,7 +825,7 @@ func (m *module) reconcileLoaded(ctx context.Context, settings ovsconfig.Config)
 			req.leases,
 			evaluatedAt,
 		)
-		if pending && !deadline.IsZero() && now.Before(deadline) {
+		if pending {
 			req.startupPending = true
 			req.startupDeadline = deadline
 		}

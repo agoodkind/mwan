@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
@@ -198,5 +200,67 @@ func TestSetConnectionsReplacesConfiguredIdentity(t *testing.T) {
 	added := connections["added"]
 	if added.ConfiguredName != "wan3" || added.Observation != "unknown" {
 		t.Fatalf("added connection after replacement = %+v", added)
+	}
+}
+
+func TestObservationListenerNotifiedOnNUDFailed(t *testing.T) {
+	t.Parallel()
+
+	store := New()
+	store.SetConnections([]interfaceintent.Connection{
+		{ID: "isp", Name: "wan0", Owner: interfaceintent.OwnerMWAN},
+	})
+
+	var notifications int
+	store.SetObservationListener(func() {
+		notifications++
+	})
+
+	store.RecordObservation(netif.Event{
+		Kind:         netif.EvResync,
+		ConnectionID: "isp",
+		Iface:        "wan0",
+		ActualIface:  "wan0",
+		IfIndex:      5,
+		ObservedAt:   time.Now(),
+		Snapshot: &netif.Snapshot{
+			ConnectionID: "isp",
+			Iface:        "wan0",
+			ActualIface:  "wan0",
+			IfIndex:      5,
+			LinkUp:       true,
+			ObservedAt:   time.Now(),
+		},
+	})
+	before := notifications
+
+	// Transition from absent to NUD_FAILED must notify observation listener.
+	store.RecordObservation(netif.Event{
+		Kind:                 netif.EvNeighUpdated,
+		ConnectionID:         "isp",
+		Iface:                "wan0",
+		Family:               "inet6",
+		NeighborIP:           "fe80::1",
+		NeighborHardwareAddr: "",
+		NeighborState:        netlink.NUD_FAILED,
+		ObservedAt:           time.Now(),
+	})
+	if notifications != before+1 {
+		t.Fatalf("notifications after absent->NUD_FAILED = %d, want %d", notifications, before+1)
+	}
+
+	// Transition from NUD_FAILED to NUD_REACHABLE must notify observation listener.
+	store.RecordObservation(netif.Event{
+		Kind:                 netif.EvNeighUpdated,
+		ConnectionID:         "isp",
+		Iface:                "wan0",
+		Family:               "inet6",
+		NeighborIP:           "fe80::1",
+		NeighborHardwareAddr: "00:00:5e:00:53:01",
+		NeighborState:        netlink.NUD_REACHABLE,
+		ObservedAt:           time.Now(),
+	})
+	if notifications != before+2 {
+		t.Fatalf("notifications after NUD_FAILED->REACHABLE = %d, want %d", notifications, before+2)
 	}
 }

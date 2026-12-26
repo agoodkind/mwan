@@ -66,9 +66,9 @@ func (o ApplyOutcome) String() string {
 	case ApplyOutcomeRestorePending:
 		return "restore-pending"
 	case ApplyOutcomeUnknown:
-		return "unknown"
+		return startupStateUnknown
 	default:
-		return "unknown"
+		return startupStateUnknown
 	}
 }
 
@@ -206,6 +206,8 @@ type setupContextState struct {
 	saveSnapshot    func(string, *portSnapshot)
 	clearSnapshot   func(string)
 	acquireDatabase func(context.Context, string) (databaseClient, error)
+	pendingOmitted  []OmittedRule
+	reportOmitted   func([]OmittedRule)
 }
 
 func openSetupDatabase(
@@ -321,6 +323,7 @@ func isTransientOVSError(err error) bool {
 	}
 
 	return isTimeoutOrSocketClose(err) ||
+		errors.Is(err, errStartupPreservationRead) ||
 		errors.Is(err, errMonitorDisconnected) ||
 		errors.Is(err, errOpenFlowBridge) ||
 		errors.Is(err, errSwitchRow) ||

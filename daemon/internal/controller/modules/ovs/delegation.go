@@ -6,6 +6,7 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -16,25 +17,37 @@ import (
 func (v leaseValues) resolveMappings(
 	ctx context.Context,
 	mappings map[string]config.NPTv6Translation,
-) map[string]config.NPTv6Translation {
+) (map[string]config.NPTv6Translation, map[string]OmittedRule) {
 	resolved := maps.Clone(mappings)
+	var omitted map[string]OmittedRule
+
 	for connectionID, mapping := range mappings {
 		if mapping.ExternalSource != config.PrefixDelegated {
 			continue
 		}
 
-		mapping.ExternalPrefix = v.externalPrefix(ctx, connectionID, mapping)
+		prefix, omitRule, ok := v.externalPrefix(ctx, connectionID, mapping)
+		mapping.ExternalPrefix = prefix
 		resolved[connectionID] = mapping
+		if !ok {
+			if omitted == nil {
+				omitted = make(map[string]OmittedRule)
+			}
+
+			omitted[connectionID] = omitRule
+		}
 	}
 
-	return resolved
+	return resolved, omitted
 }
 
 func (v leaseValues) externalPrefix(
 	ctx context.Context,
 	connectionID string,
 	mapping config.NPTv6Translation,
-) netip.Prefix {
+) (netip.Prefix, OmittedRule, bool) {
+	var zeroOmit OmittedRule
+
 	prefix, err := v.assignment(ipv6Delegation, connectionID)
 	if err != nil {
 		slog.WarnContext(
@@ -46,7 +59,25 @@ func (v leaseValues) externalPrefix(
 			err,
 		)
 
-		return netip.Prefix{}
+		state := v.classifyMissingLease(ipv6Delegation, connectionID)
+		reason := OmitReasonNoPrefix
+		if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok {
+			state = unavailable.state
+			reason = unavailable.omitReason
+		}
+
+		return netip.Prefix{}, OmittedRule{
+			Rule:       "nptv6:" + connectionID,
+			Connection: connectionID,
+			Family:     familyIPv6Name,
+			Reason:     reason,
+			State:      state,
+			flowCookie: 0,
+			groupID:    0,
+			bucketID:   0,
+			isBucket:   false,
+			isMapping:  true,
+		}, false
 	}
 
 	bits := mapping.InternalPrefix.Bits()
@@ -66,8 +97,19 @@ func (v leaseValues) externalPrefix(
 			bits,
 		)
 
-		return netip.Prefix{}
+		return netip.Prefix{}, OmittedRule{
+			Rule:       "nptv6:" + connectionID,
+			Connection: connectionID,
+			Family:     familyIPv6Name,
+			Reason:     OmitReasonPrefixTooSmall,
+			State:      LiveValueWithdrawn,
+			flowCookie: 0,
+			groupID:    0,
+			bucketID:   0,
+			isBucket:   false,
+			isMapping:  true,
+		}, false
 	}
 
-	return netip.PrefixFrom(prefix.Addr(), bits).Masked()
+	return netip.PrefixFrom(prefix.Addr(), bits).Masked(), zeroOmit, true
 }

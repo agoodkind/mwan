@@ -247,3 +247,156 @@ func TestOpenFlowReadinessFromApplyOutcome(t *testing.T) {
 		)
 	}
 }
+
+type fakeOmittedOpenFlowModule struct {
+	applied map[string]wanstate.MemberHealth
+	outcome ovsmodule.ApplyOutcome
+	omitted []ovsmodule.OmittedRule
+}
+
+func (fakeOmittedOpenFlowModule) Name() string {
+	return "ovs"
+}
+
+func (m *fakeOmittedOpenFlowModule) OpenFlowOutcome() (
+	map[string]wanstate.MemberHealth,
+	ovsmodule.ApplyOutcome,
+) {
+	return m.applied, m.outcome
+}
+
+func (m *fakeOmittedOpenFlowModule) OmittedRules() []ovsmodule.OmittedRule {
+	return m.omitted
+}
+
+func TestOpenFlowPerFamilyReadinessColdBootAndStaticISP(t *testing.T) {
+	t.Parallel()
+
+	store := wanstate.New()
+	connections := []interfaceintent.Connection{
+		{
+			ID:    "dhcp-isp",
+			Name:  "dhcp-isp",
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  new(interfaceintent.IPv4),
+			IPv6:  new(interfaceintent.IPv6),
+		},
+		{
+			ID:    "static-bgp-isp",
+			Name:  "static-bgp-isp",
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  new(interfaceintent.IPv4),
+			IPv6:  new(interfaceintent.IPv6),
+		},
+	}
+
+	store.SetConnections(connections)
+
+	for _, id := range []string{"dhcp-isp", "static-bgp-isp"} {
+		store.SetFirewallProtection(id, "ipv4", dataplane.FirewallReady)
+		store.SetFirewallProtection(id, "ipv6", dataplane.FirewallReady)
+	}
+
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"dhcp-isp": {
+			Verdict:   wanstate.HealthHealthy,
+			V4:        wanstate.ProbePass,
+			V4Verdict: wanstate.HealthHealthy,
+			V6:        wanstate.ProbePass,
+			V6Verdict: wanstate.HealthHealthy,
+		},
+		"static-bgp-isp": {
+			Verdict:   wanstate.HealthUnhealthy,
+			V4:        wanstate.ProbeFail,
+			V4Verdict: wanstate.HealthUnhealthy,
+			V6:        wanstate.ProbeFail,
+			V6Verdict: wanstate.HealthUnhealthy,
+		},
+	})
+
+	mod := &fakeOmittedOpenFlowModule{
+		applied: store.Snapshot().Health,
+		outcome: ovsmodule.ApplyOutcomeApplied,
+		omitted: []ovsmodule.OmittedRule{
+			{
+				Rule:       "ipv6-out",
+				Connection: "dhcp-isp",
+				Family:     "ipv6",
+				Reason:     ovsmodule.OmitReasonNoPrefix,
+				State:      ovsmodule.LiveValuePending,
+			},
+		},
+	}
+
+	dp := New(nil)
+	res := dp.EvaluateReadiness(dataplane.ReadinessInput{
+		Connections:   connections,
+		Snapshot:      store.Snapshot(),
+		InternalReady: forwarding.State{IPv4: true, IPv6: true},
+		ModuleFailed:  forwarding.State{},
+		Modules:       []dataplane.ModuleHandle{mod},
+	})
+
+	if !res.Aggregate.IPv4 || res.Aggregate.IPv6 {
+		t.Fatalf("Aggregate = %+v, want IPv4=true IPv6=false", res.Aggregate)
+	}
+
+	var dhcpProvider, staticProvider *dataplane.ProviderConnectionReadiness
+
+	for index := range res.Providers {
+		switch res.Providers[index].ConnectionID {
+		case "dhcp-isp":
+			dhcpProvider = &res.Providers[index]
+		case "static-bgp-isp":
+			staticProvider = &res.Providers[index]
+		}
+	}
+
+	if dhcpProvider == nil || staticProvider == nil {
+		t.Fatalf("missing providers in readiness result: %+v", res.Providers)
+	}
+
+	if !dhcpProvider.IPv4.Ready {
+		t.Fatalf("dhcp-isp IPv4 = %+v, want ready", dhcpProvider.IPv4)
+	}
+
+	if dhcpProvider.IPv6.Ready ||
+		dhcpProvider.IPv6.Verdict.State != wanstate.PathStarting ||
+		dhcpProvider.IPv6.Verdict.Reason != ovsmodule.OmitReasonNoPrefix {
+		t.Fatalf(
+			"dhcp-isp IPv6 = %+v, want starting with %q",
+			dhcpProvider.IPv6,
+			ovsmodule.OmitReasonNoPrefix,
+		)
+	}
+
+	// Static/BGP ISP down reports probe failed, distinct from missing lease.
+	if staticProvider.IPv4.Ready ||
+		staticProvider.IPv4.Verdict.Reason != "probe failed" {
+		t.Fatalf("static-bgp-isp IPv4 = %+v, want probe failed", staticProvider.IPv4)
+	}
+
+	// Static/BGP ISP healthy without any lease reports both families ready.
+	store.SetHealth(map[string]wanstate.MemberHealth{
+		"dhcp-isp": store.Snapshot().Health["dhcp-isp"],
+		"static-bgp-isp": {
+			Verdict:   wanstate.HealthHealthy,
+			V4:        wanstate.ProbePass,
+			V4Verdict: wanstate.HealthHealthy,
+			V6:        wanstate.ProbePass,
+			V6Verdict: wanstate.HealthHealthy,
+		},
+	})
+	mod.applied = store.Snapshot().Health
+
+	res = dp.EvaluateReadiness(dataplane.ReadinessInput{
+		Connections:   connections,
+		Snapshot:      store.Snapshot(),
+		InternalReady: forwarding.State{IPv4: true, IPv6: true},
+		ModuleFailed:  forwarding.State{},
+		Modules:       []dataplane.ModuleHandle{mod},
+	})
+	if !res.Aggregate.IPv4 || !res.Aggregate.IPv6 {
+		t.Fatalf("Aggregate with healthy static ISP = %+v, want both true", res.Aggregate)
+	}
+}

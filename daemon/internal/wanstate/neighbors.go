@@ -12,8 +12,12 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/vishvananda/netlink"
+
 	"goodkind.io/mwan/daemon/internal/netif"
 )
+
+const failedNeighborMarker = "failed"
 
 func appendOrReplaceNeighbor(
 	neighbors []netif.CurrentNeighbor,
@@ -81,11 +85,15 @@ func sameResolvedNeighbors(left []netif.CurrentNeighbor, right []netif.CurrentNe
 func resolvedNeighborMap(neighbors []netif.CurrentNeighbor) map[string]string {
 	resolved := make(map[string]string, len(neighbors))
 	for _, entry := range neighbors {
-		if entry.HardwareAddr == "" || !netif.IsResolvedNeighborState(entry.State) {
+		if entry.HardwareAddr != "" && netif.IsResolvedNeighborState(entry.State) {
+			resolved[entry.IP] = entry.HardwareAddr
+
 			continue
 		}
 
-		resolved[entry.IP] = entry.HardwareAddr
+		if entry.State&netlink.NUD_FAILED != 0 {
+			resolved[entry.IP] = failedNeighborMarker
+		}
 	}
 
 	return resolved

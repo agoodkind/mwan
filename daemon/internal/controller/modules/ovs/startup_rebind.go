@@ -12,6 +12,8 @@ package ovs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -21,6 +23,16 @@ import (
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
+)
+
+var errStartupPreservationRead = errors.New("OVS startup preservation check failed")
+
+type startupDeferDecision uint8
+
+const (
+	startupDeferProceed startupDeferDecision = iota
+	startupDeferWait
+	startupDeferReadFailed
 )
 
 const (
@@ -212,52 +224,21 @@ func textHasPendingPlaceholder(
 func isPlaceholderPending(
 	kind leaseKind,
 	connectionID string,
-	values leaseValues,
-	snapshot wanstate.Snapshot,
+	_ leaseValues,
+	_ wanstate.Snapshot,
 	leases map[string]resolvedConnectionLeases,
 ) bool {
-	conn, exists := snapshot.Connections[connectionID]
 	resolved := leases[connectionID]
 
 	switch kind {
 	case ipv4Lease:
-		if resolved.ipv4.status == leaseResolutionValid {
-			return false
-		}
-
-		return !exists || isPendingAcquisition(conn.IPv4.Acquisition)
+		return resolved.ipv4.state == LiveValuePending
 	case ipv6Delegation:
-		if resolved.ipv6PD.status == leaseResolutionValid {
-			return false
-		}
-
-		return !exists || isPendingAcquisition(conn.IPv6.Acquisition)
+		return resolved.ipv6PD.state == LiveValuePending
 	case ipv4NextHopMAC:
-		if resolved.ipv4NHMAC.status == leaseResolutionValid {
-			return false
-		}
-
-		if !exists || isPendingObservation(conn.Observation) ||
-			isPendingAcquisition(conn.IPv4.Acquisition) {
-			return true
-		}
-
-		gateway, err := values.nextHopGateway(ipv4NextHopMAC, connectionID)
-
-		return err == nil && gateway.IsValid()
+		return resolved.ipv4NHMAC.state == LiveValuePending
 	case ipv6NextHopMAC:
-		if resolved.ipv6NHMAC.status == leaseResolutionValid {
-			return false
-		}
-
-		if !exists || isPendingObservation(conn.Observation) ||
-			isPendingAcquisition(conn.IPv6.Acquisition) {
-			return true
-		}
-
-		gateway, err := values.nextHopGateway(ipv6NextHopMAC, connectionID)
-
-		return err == nil && gateway.IsValid()
+		return resolved.ipv6NHMAC.state == LiveValuePending
 	default:
 		return false
 	}
@@ -379,12 +360,16 @@ func (m *module) clearStartupRebindLocked() {
 	m.stopStartupRetryTimerLocked()
 	m.startupDeadline = time.Time{}
 	m.startupSetupRan = false
+	m.startupTimeoutExceeded = false
+	m.startupTimeout = 0
 }
 
 func (m *module) completeStartupRebindLocked() {
 	m.stopStartupRetryTimerLocked()
 	m.startupDeadline = time.Time{}
 	m.startupSetupRan = true
+	m.startupTimeoutExceeded = false
+	m.startupTimeout = 0
 }
 
 func (m *module) scheduleStartupRetryLocked(
@@ -441,17 +426,13 @@ func (m *module) onStartupRetryTimer(seq uint64) {
 	}
 }
 
-func (m *module) shouldDeferStartupApply(
+func (m *module) evaluateStartupDeferral(
 	ctx context.Context,
 	req reconcileRequest,
 	previouslyApplied bool,
-) bool {
-	if previouslyApplied || !req.startupPending || req.startupDeadline.IsZero() {
-		return false
-	}
-
-	if !time.Now().Before(req.startupDeadline) {
-		return false
+) (startupDeferDecision, error) {
+	if previouslyApplied || !req.startupPending {
+		return startupDeferProceed, nil
 	}
 
 	m.Lock()
@@ -464,28 +445,37 @@ func (m *module) shouldDeferStartupApply(
 
 	preserved, err := reader(ctx, req.settings)
 	if err != nil {
-		slog.DebugContext(
+		slog.WarnContext(
 			ctx,
-			"OVS startup preservation check failed; continuing normal setup",
+			"OVS startup preservation check failed; preserving switch rules",
 			"bridge",
 			req.settings.Bridge,
 			"err",
 			err,
 		)
 
-		return false
+		return startupDeferReadFailed, fmt.Errorf("%w: %w", errStartupPreservationRead, err)
 	}
 
-	if preserved {
-		slog.InfoContext(
-			ctx,
-			"Deferring partial OVS startup bundle while switch preserves managed rules",
-			"bridge",
-			req.settings.Bridge,
-			"deadline",
-			req.startupDeadline,
-		)
+	if !preserved {
+		return startupDeferProceed, nil
 	}
 
-	return preserved
+	if !req.startupDeadline.IsZero() && !time.Now().Before(req.startupDeadline) {
+		timeout := time.Duration(req.settings.TimeoutMillis) * time.Millisecond
+		m.recordStartupTimeout(ctx, req.settings.Bridge, timeout)
+
+		return startupDeferWait, nil
+	}
+
+	slog.InfoContext(
+		ctx,
+		"Deferring partial OVS startup bundle while switch preserves managed rules",
+		"bridge",
+		req.settings.Bridge,
+		"deadline",
+		req.startupDeadline,
+	)
+
+	return startupDeferWait, nil
 }

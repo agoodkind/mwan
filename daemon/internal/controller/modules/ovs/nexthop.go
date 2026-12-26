@@ -3,7 +3,8 @@ package ovs
 // Next-hop hardware address resolution maps a WAN connection's active default
 // gateway IP to its resolved kernel neighbor MAC on the connection's Linux
 // interface. When a link is up with a known gateway IP and lacks a resolved
-// kernel neighbor entry, the module triggers one rate-limited kernel probe.
+// kernel neighbor entry (including NUD_FAILED), the value is pending and the
+// module triggers an immediate kernel probe with bounded backoff.
 //
 // Example:
 //
@@ -37,8 +38,9 @@ var (
 )
 
 type resolvedMAC struct {
-	status leaseResolution
-	mac    string
+	state     LiveValueState
+	ambiguous bool
+	mac       string
 }
 
 type neighborProbeKey struct {
@@ -46,6 +48,13 @@ type neighborProbeKey struct {
 	kind         leaseKind
 	ifIndex      int
 	target       netip.Addr
+}
+
+type neighborProbeState struct {
+	lastProbe time.Time
+	wait      time.Duration
+	retryStop func()
+	retrySeq  uint64
 }
 
 type neighborProbeTarget struct {
@@ -58,18 +67,63 @@ type nextHopWant struct {
 	ipv6 bool
 }
 
+type gatewayResolution uint8
+
+const (
+	gatewayMissing gatewayResolution = iota
+	gatewayValid
+	gatewayAmbiguous
+)
+
+func (v leaseValues) classifyMissingNextHop(
+	kind leaseKind,
+	connectionID string,
+	hasGateway bool,
+) LiveValueState {
+	conn, exists := v.connections[connectionID]
+	if !exists {
+		return LiveValuePending
+	}
+
+	if conn.LinkState == "absent" {
+		return LiveValueWithdrawn
+	}
+
+	if hasGateway {
+		return LiveValuePending
+	}
+
+	familyState := conn.IPv4
+	if kind == ipv6NextHopMAC {
+		familyState = conn.IPv6
+	}
+
+	if isPendingObservation(conn.Observation) || isPendingAcquisition(familyState.Acquisition) {
+		return LiveValuePending
+	}
+
+	return LiveValueWithdrawn
+}
+
 func (v leaseValues) resolveMACState(kind leaseKind, connectionID string) resolvedMAC {
 	mac, err := v.nextHopMAC(kind, connectionID)
 	if err == nil {
-		return resolvedMAC{status: leaseResolutionValid, mac: mac}
+		return resolvedMAC{state: LiveValueKnown, ambiguous: false, mac: mac}
 	}
 
-	if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok &&
-		errors.Is(unavailable.reason, errNextHopAmbiguous) {
-		return resolvedMAC{status: leaseResolutionAmbiguous, mac: ""}
+	if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok {
+		return resolvedMAC{
+			state:     unavailable.state,
+			ambiguous: errors.Is(unavailable.reason, errNextHopAmbiguous),
+			mac:       "",
+		}
 	}
 
-	return resolvedMAC{status: leaseResolutionMissing, mac: ""}
+	return resolvedMAC{
+		state:     v.classifyMissingNextHop(kind, connectionID, false),
+		ambiguous: false,
+		mac:       "",
+	}
 }
 
 func (v leaseValues) nextHopMAC(kind leaseKind, connectionID string) (string, error) {
@@ -97,7 +151,14 @@ func (v leaseValues) nextHopMAC(kind leaseKind, connectionID string) (string, er
 		}
 	}
 
-	return "", unavailableLeaseError{reference: reference, reason: errNextHopMissing}
+	return "", unavailableLeaseError{
+		reference:  reference,
+		connection: connectionID,
+		family:     kind.family(),
+		state:      v.classifyMissingNextHop(kind, connectionID, true),
+		omitReason: OmitReasonNoNextHop,
+		reason:     errNextHopMissing,
+	}
 }
 
 func (v leaseValues) nextHopGateway(kind leaseKind, connectionID string) (netip.Addr, error) {
@@ -123,11 +184,15 @@ func (v leaseValues) nextHopGateway(kind leaseKind, connectionID string) (netip.
 	}
 
 	gateway, status := defaultGatewayFromAssignments(familyState.Assignments, wantIPv4, v.now)
-	if status != leaseResolutionMissing {
-		if status == leaseResolutionAmbiguous {
+	if status != gatewayMissing {
+		if status == gatewayAmbiguous {
 			return netip.Addr{}, unavailableLeaseError{
-				reference: reference,
-				reason:    errNextHopAmbiguous,
+				reference:  reference,
+				connection: connectionID,
+				family:     kind.family(),
+				state:      LiveValueWithdrawn,
+				omitReason: OmitReasonAmbiguous,
+				reason:     errNextHopAmbiguous,
 			}
 		}
 
@@ -135,11 +200,15 @@ func (v leaseValues) nextHopGateway(kind leaseKind, connectionID string) (netip.
 	}
 
 	gateway, status = defaultGatewayFromRoutes(familyState.Routes, wantIPv4)
-	if status != leaseResolutionMissing {
-		if status == leaseResolutionAmbiguous {
+	if status != gatewayMissing {
+		if status == gatewayAmbiguous {
 			return netip.Addr{}, unavailableLeaseError{
-				reference: reference,
-				reason:    errNextHopAmbiguous,
+				reference:  reference,
+				connection: connectionID,
+				family:     kind.family(),
+				state:      LiveValueWithdrawn,
+				omitReason: OmitReasonAmbiguous,
+				reason:     errNextHopAmbiguous,
 			}
 		}
 
@@ -150,14 +219,21 @@ func (v leaseValues) nextHopGateway(kind leaseKind, connectionID string) (netip.
 		return gateway, nil
 	}
 
-	return netip.Addr{}, unavailableLeaseError{reference: reference, reason: errNextHopMissing}
+	return netip.Addr{}, unavailableLeaseError{
+		reference:  reference,
+		connection: connectionID,
+		family:     kind.family(),
+		state:      v.classifyMissingNextHop(kind, connectionID, false),
+		omitReason: OmitReasonNoNextHop,
+		reason:     errNextHopMissing,
+	}
 }
 
 func defaultGatewayFromAssignments(
 	assignments []interfaceintent.Assignment,
 	wantIPv4 bool,
 	now time.Time,
-) (netip.Addr, leaseResolution) {
+) (netip.Addr, gatewayResolution) {
 	var (
 		bestMetric uint32
 		hasBest    bool
@@ -191,14 +267,14 @@ func defaultGatewayFromAssignments(
 	}
 
 	if !hasBest {
-		return netip.Addr{}, leaseResolutionMissing
+		return netip.Addr{}, gatewayMissing
 	}
 
 	if ambiguous {
-		return netip.Addr{}, leaseResolutionAmbiguous
+		return netip.Addr{}, gatewayAmbiguous
 	}
 
-	return bestAddr, leaseResolutionValid
+	return bestAddr, gatewayValid
 }
 
 func isDefaultGatewayAssignment(assignment interfaceintent.Assignment, now time.Time) bool {
@@ -232,7 +308,7 @@ func isDefaultGatewayAssignment(assignment interfaceintent.Assignment, now time.
 func defaultGatewayFromRoutes(
 	routes []netif.CurrentRoute,
 	wantIPv4 bool,
-) (netip.Addr, leaseResolution) {
+) (netip.Addr, gatewayResolution) {
 	var (
 		bestMetric int
 		hasBest    bool
@@ -263,14 +339,14 @@ func defaultGatewayFromRoutes(
 	}
 
 	if !hasBest {
-		return netip.Addr{}, leaseResolutionMissing
+		return netip.Addr{}, gatewayMissing
 	}
 
 	if ambiguous {
-		return netip.Addr{}, leaseResolutionAmbiguous
+		return netip.Addr{}, gatewayAmbiguous
 	}
 
-	return bestAddr, leaseResolutionValid
+	return bestAddr, gatewayValid
 }
 
 func isDefaultObservedRoute(route netif.CurrentRoute) bool {
@@ -381,6 +457,51 @@ func referencedNextHopPlaceholders(rules *ovsconfig.OpenFlowConfig) map[string]n
 	return needed
 }
 
+func neighborProbeBounds(
+	settings ovsconfig.Config,
+	reconcileInterval time.Duration,
+) (time.Duration, time.Duration) {
+	initial := time.Duration(settings.StatusPollMillis) * time.Millisecond
+	if initial <= 0 && settings.OpenFlow != nil {
+		initial = time.Duration(settings.OpenFlow.ReconnectMaxMillis) * time.Millisecond
+	}
+
+	maxWait := reconcileInterval
+	if maxWait <= 0 {
+		maxWait = time.Duration(settings.TimeoutMillis) * time.Millisecond
+	}
+
+	if initial <= 0 {
+		initial = maxWait
+	}
+
+	if maxWait <= 0 {
+		maxWait = initial
+	}
+
+	if initial > maxWait {
+		initial = maxWait
+	}
+
+	return initial, maxWait
+}
+
+func nextNeighborProbeWait(current, initial, maxWait time.Duration) time.Duration {
+	if initial <= 0 || maxWait <= 0 {
+		return 0
+	}
+
+	if current <= 0 {
+		return initial
+	}
+
+	if current >= maxWait || current > maxWait/portBackoffMultiplier {
+		return maxWait
+	}
+
+	return current * portBackoffMultiplier
+}
+
 func (m *module) triggerMissingNeighborProbes(
 	ctx context.Context,
 	settings ovsconfig.Config,
@@ -403,16 +524,20 @@ func (m *module) triggerMissingNeighborProbes(
 		interval = m.Env.ReconcileInterval
 	}
 
+	initial, maxWait := neighborProbeBounds(settings, interval)
+
 	for connectionID, want := range needed {
 		if want.ipv4 {
 			if target, needsProbe := m.planNeighborProbeLocked(
+				ctx,
 				values,
 				snapshot,
 				leases,
 				connectionID,
 				ipv4NextHopMAC,
 				now,
-				interval,
+				initial,
+				maxWait,
 			); needsProbe {
 				targets = append(targets, target)
 			}
@@ -420,13 +545,15 @@ func (m *module) triggerMissingNeighborProbes(
 
 		if want.ipv6 {
 			if target, needsProbe := m.planNeighborProbeLocked(
+				ctx,
 				values,
 				snapshot,
 				leases,
 				connectionID,
 				ipv6NextHopMAC,
 				now,
-				interval,
+				initial,
+				maxWait,
 			); needsProbe {
 				targets = append(targets, target)
 			}
@@ -458,13 +585,15 @@ func (m *module) triggerMissingNeighborProbes(
 }
 
 func (m *module) planNeighborProbeLocked(
+	ctx context.Context,
 	values leaseValues,
 	snapshot wanstate.Snapshot,
 	leases map[string]resolvedConnectionLeases,
 	connectionID string,
 	kind leaseKind,
 	now time.Time,
-	interval time.Duration,
+	initial time.Duration,
+	maxWait time.Duration,
 ) (neighborProbeTarget, bool) {
 	var zero neighborProbeTarget
 
@@ -473,13 +602,13 @@ func (m *module) planNeighborProbeLocked(
 		resolved = leases[connectionID].ipv6NHMAC
 	}
 
-	if resolved.status == leaseResolutionValid {
+	if resolved.state == LiveValueKnown {
 		m.clearNeighborProbeLocked(connectionID, kind)
 
 		return zero, false
 	}
 
-	if resolved.status == leaseResolutionAmbiguous {
+	if resolved.ambiguous {
 		return zero, false
 	}
 
@@ -500,23 +629,91 @@ func (m *module) planNeighborProbeLocked(
 		target:       gateway,
 	}
 	if m.neighborProbes == nil {
-		m.neighborProbes = make(map[neighborProbeKey]time.Time)
+		m.neighborProbes = make(map[neighborProbeKey]*neighborProbeState)
 	}
 
-	if last, exists := m.neighborProbes[key]; exists && interval > 0 && now.Sub(last) < interval {
+	state, exists := m.neighborProbes[key]
+	if exists && state.wait > 0 && now.Sub(state.lastProbe) < state.wait {
 		return zero, false
 	}
 
+	var prevWait time.Duration
+	if exists {
+		prevWait = state.wait
+	}
+
 	m.clearNeighborProbeLocked(connectionID, kind)
-	m.neighborProbes[key] = now
+
+	nextWait := nextNeighborProbeWait(prevWait, initial, maxWait)
+	nextState := &neighborProbeState{
+		lastProbe: now,
+		wait:      nextWait,
+		retryStop: nil,
+		retrySeq:  1,
+	}
+	if exists {
+		nextState.retrySeq = state.retrySeq + 1
+	}
+
+	m.neighborProbes[key] = nextState
+	m.scheduleNeighborProbeRetryLocked(ctx, key, nextState)
 
 	return neighborProbeTarget{key: key, ifaceName: conn.ActualName}, true
 }
 
+func (m *module) scheduleNeighborProbeRetryLocked(
+	ctx context.Context,
+	key neighborProbeKey,
+	state *neighborProbeState,
+) {
+	if state.wait <= 0 || m.Env == nil || m.Env.RequestReconcile == nil || ctx.Err() != nil {
+		return
+	}
+
+	seq := state.retrySeq
+	state.retryStop = m.scheduleRetryTimerLocked(
+		ctx,
+		state.wait,
+		"OVS next-hop neighbor probe timer panicked",
+		func() { m.onNeighborProbeRetryTimer(key, seq) },
+	)
+}
+
+func (m *module) onNeighborProbeRetryTimer(key neighborProbeKey, seq uint64) {
+	m.Lock()
+	state, exists := m.neighborProbes[key]
+	active := exists && state.retrySeq == seq
+	if active {
+		state.retryStop = nil
+	}
+
+	m.Unlock()
+
+	if active && m.Env != nil && m.Env.RequestReconcile != nil {
+		m.Env.RequestReconcile("retry next-hop neighbor probe")
+	}
+}
+
 func (m *module) clearNeighborProbeLocked(connectionID string, kind leaseKind) {
-	for existing := range m.neighborProbes {
+	for existing, state := range m.neighborProbes {
 		if existing.connectionID == connectionID && existing.kind == kind {
+			if state != nil && state.retryStop != nil {
+				state.retryStop()
+				state.retryStop = nil
+			}
+
 			delete(m.neighborProbes, existing)
 		}
+	}
+}
+
+func (m *module) clearAllNeighborProbesLocked() {
+	for existing, state := range m.neighborProbes {
+		if state != nil && state.retryStop != nil {
+			state.retryStop()
+			state.retryStop = nil
+		}
+
+		delete(m.neighborProbes, existing)
 	}
 }

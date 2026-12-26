@@ -294,7 +294,7 @@ func TestExpandForEachRouteBeforeDHCPBindingAndWithdrawal(t *testing.T) {
 		),
 	}
 
-	prepared, err := mod.prepareRequestSettings(t.Context(), reqWithRoute)
+	prepared, _, err := mod.prepareRequestSettings(t.Context(), reqWithRoute)
 	if err != nil {
 		t.Fatalf("prepareRequestSettings failed: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestExpandForEachRouteBeforeDHCPBindingAndWithdrawal(t *testing.T) {
 		t.Fatal("reconcileRequest.matches returned true after route withdrawal")
 	}
 
-	preparedAfterWithdraw, err := mod.prepareRequestSettings(t.Context(), reqWithoutRoute)
+	preparedAfterWithdraw, _, err := mod.prepareRequestSettings(t.Context(), reqWithoutRoute)
 	if err != nil {
 		t.Fatalf("prepareRequestSettings after withdraw failed: %v", err)
 	}
@@ -489,7 +489,7 @@ func TestDuplicateClaimConflictOmitsFlowsAndAlertsNotifyResolve(t *testing.T) {
 		settings: settings,
 		snapshot: testRouteSnapshot([]bgp.LearnedRoute{routeA, routeB}, nil),
 	}
-	prepared, err := mod.prepareRequestSettings(t.Context(), conflictReq)
+	prepared, _, err := mod.prepareRequestSettings(t.Context(), conflictReq)
 	if err != nil {
 		t.Fatalf("prepareRequestSettings with conflict failed: %v", err)
 	}
@@ -511,7 +511,7 @@ func TestDuplicateClaimConflictOmitsFlowsAndAlertsNotifyResolve(t *testing.T) {
 		settings: settings,
 		snapshot: testRouteSnapshot([]bgp.LearnedRoute{routeA}, nil),
 	}
-	preparedResolved, err := mod.prepareRequestSettings(t.Context(), resolvedReq)
+	preparedResolved, _, err := mod.prepareRequestSettings(t.Context(), resolvedReq)
 	if err != nil {
 		t.Fatalf("prepareRequestSettings after conflict cleared failed: %v", err)
 	}

@@ -184,8 +184,8 @@ func TestNextHopMACUnresolvedAndAmbiguous(t *testing.T) {
 	}
 
 	resolved := ambiguous.resolveMACState(ipv6NextHopMAC, testNextHopConnID)
-	if resolved.status != leaseResolutionAmbiguous {
-		t.Fatalf("ambiguous status = %d, want %d", resolved.status, leaseResolutionAmbiguous)
+	if !resolved.ambiguous || resolved.state != LiveValueWithdrawn {
+		t.Fatalf("ambiguous resolved = %+v, want ambiguous withdrawn", resolved)
 	}
 }
 
@@ -240,7 +240,7 @@ func TestTriggerMissingNeighborProbesRateLimitsAndResets(t *testing.T) {
 
 					return nil
 				},
-				neighborProbes: make(map[neighborProbeKey]time.Time),
+				neighborProbes: make(map[neighborProbeKey]*neighborProbeState),
 			}
 			mod.Env = &controller.Env{ReconcileInterval: testNextHopInterval}
 

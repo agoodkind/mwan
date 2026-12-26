@@ -446,12 +446,22 @@ func installOnSwitch(
 		return err
 	}
 
-	flows, groups, err := compileOpenFlow(ctx, config, numbers, health, installed)
+	if state := setupStateFromContext(ctx); state != nil && len(state.pendingOmitted) > 0 {
+		installed.omitted = state.pendingOmitted
+	}
+
+	flows, groups, effectiveOmitted, err := compileOpenFlow(
+		ctx,
+		config,
+		numbers,
+		health,
+		&installed,
+	)
 	if err != nil {
 		return err
 	}
 
-	flowDiff, err := flowChanges(installed.flows, flows)
+	flowDiff, err := flowChangesWithPreserved(installed.flows, flows, installed.preservedFlows)
 	if err != nil {
 		return err
 	}
@@ -465,6 +475,10 @@ func installOnSwitch(
 
 	changes, err := groupChanges(installed.groups, groups)
 	if err != nil || (same && len(changes) == 0 && len(refresh) == 0) {
+		if err == nil {
+			reportEffectiveOmitted(ctx, effectiveOmitted)
+		}
+
 		return err
 	}
 
@@ -490,5 +504,17 @@ func installOnSwitch(
 		flowDiff = refresh
 	}
 
-	return replaceEntries(ctx, conn, flowDiff, changes, ruleNames)
+	if err := replaceEntries(ctx, conn, flowDiff, changes, ruleNames); err != nil {
+		return err
+	}
+
+	reportEffectiveOmitted(ctx, effectiveOmitted)
+
+	return nil
+}
+
+func reportEffectiveOmitted(ctx context.Context, omitted []OmittedRule) {
+	if state := setupStateFromContext(ctx); state != nil && state.reportOmitted != nil {
+		state.reportOmitted(omitted)
+	}
 }

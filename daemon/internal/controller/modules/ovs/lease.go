@@ -1,10 +1,14 @@
 package ovs
 
-// Lease binding replaces DHCP operands before controller compiles OpenFlow rules.
-// If the assignment is missing or ambiguous, controller omits the affected flow
-// or group bucket.
+// Lease binding replaces DHCP and next-hop placeholders before OpenFlow
+// compilation. Each dynamic value resolves to known, pending, or withdrawn so
+// installed switch rules stay intact while a value is pending and are removed
+// only after a confirmed withdrawal.
 //
-//   ${dhcpv4:wan-a} -> 192.0.2.9
+// Example:
+//
+//	${dhcpv4:wan-a} -> 192.0.2.9 (known)
+//	acquiring lease -> omitted from desired set with state pending
 
 import (
 	"context"
@@ -20,6 +24,74 @@ import (
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
+
+// LiveValueState classifies whether a dynamic OVS rule value is resolved,
+// temporarily pending, or confirmed withdrawn.
+type LiveValueState uint8
+
+// Dynamic live-value states used for OpenFlow rule compilation.
+const (
+	// LiveValuePending means the value is not yet known or is temporarily
+	// unresolved without a confirmed withdrawal event.
+	LiveValuePending LiveValueState = iota
+	// LiveValueKnown means a valid, unexpired value is available to bind.
+	LiveValueKnown
+	// LiveValueWithdrawn means a confirmed event removed or invalidated the
+	// value, such as lease expiry, DHCP NAK, prefix withdrawal, or link loss.
+	LiveValueWithdrawn
+)
+
+// String returns a human-readable label for state.
+//
+// Callstack: logging > OVS > [live value label]
+//
+// Called by:
+//
+//	diagnostics, alerts, and unit tests
+//
+// What it does:
+//  1. Maps each LiveValueState to a short label.
+//
+// Example:
+//
+//	LiveValuePending.String() returns "pending".
+func (state LiveValueState) String() string {
+	switch state {
+	case LiveValuePending:
+		return "pending"
+	case LiveValueKnown:
+		return "known"
+	case LiveValueWithdrawn:
+		return "withdrawn"
+	default:
+		return startupStateUnknown
+	}
+}
+
+// Omission reasons reported when required live values are unavailable.
+const (
+	OmitReasonNoLease        = "no lease"
+	OmitReasonNoPrefix       = "no delegated prefix"
+	OmitReasonNoNextHop      = "no next-hop hardware address"
+	OmitReasonAmbiguous      = "ambiguous live value"
+	OmitReasonPrefixTooSmall = "delegated prefix too small"
+)
+
+// OmittedRule describes an OpenFlow flow, group bucket, or NPTv6 mapping that
+// could not be compiled because a required live value was unavailable.
+type OmittedRule struct {
+	Rule       string
+	Connection string
+	Family     string
+	Reason     string
+	State      LiveValueState
+
+	flowCookie uint64
+	groupID    uint32
+	bucketID   uint32
+	isBucket   bool
+	isMapping  bool
+}
 
 var (
 	errLeaseOperand        = errors.New("expected a complete runtime placeholder operand")
@@ -40,19 +112,15 @@ type leaseKind string
 const (
 	ipv4Lease      leaseKind = "dhcpv4"
 	ipv6Delegation leaseKind = "dhcpv6-pd"
-)
 
-type leaseResolution uint8
-
-const (
-	leaseResolutionMissing leaseResolution = iota
-	leaseResolutionValid
-	leaseResolutionAmbiguous
+	familyIPv4Name = "ipv4"
+	familyIPv6Name = "ipv6"
 )
 
 type resolvedLease struct {
-	status leaseResolution
-	prefix netip.Prefix
+	state     LiveValueState
+	ambiguous bool
+	prefix    netip.Prefix
 }
 
 type resolvedConnectionLeases struct {
@@ -62,18 +130,134 @@ type resolvedConnectionLeases struct {
 	ipv6NHMAC resolvedMAC
 }
 
-func (v leaseValues) resolveState(kind leaseKind, id string) resolvedLease {
-	prefix, err := v.assignment(kind, id)
+func (k leaseKind) family() string {
+	switch k {
+	case ipv4Lease, ipv4NextHopMAC:
+		return familyIPv4Name
+	case ipv6Delegation, ipv6NextHopMAC:
+		return familyIPv6Name
+	default:
+		return ""
+	}
+}
+
+func (k leaseKind) missingReason() string {
+	switch k {
+	case ipv4Lease:
+		return OmitReasonNoLease
+	case ipv6Delegation:
+		return OmitReasonNoPrefix
+	case ipv4NextHopMAC, ipv6NextHopMAC:
+		return OmitReasonNoNextHop
+	default:
+		return OmitReasonNoLease
+	}
+}
+
+type acquisitionState string
+
+const (
+	acquisitionExpired          acquisitionState = "expired"
+	acquisitionRecoveryRejected acquisitionState = "recovery-rejected"
+	acquisitionNAK              acquisitionState = "nak"
+	acquisitionRejected         acquisitionState = "rejected"
+	acquisitionWithdrawn        acquisitionState = "withdrawn"
+	acquisitionStatic           acquisitionState = "static"
+	acquisitionPartial          acquisitionState = "partial"
+	acquisitionBound            acquisitionState = "bound"
+)
+
+func isWithdrawnAcquisition(kind leaseKind, acquisition string, validity string) bool {
+	if validity == string(acquisitionExpired) || validity == "invalid" {
+		return true
+	}
+
+	switch acquisitionState(acquisition) {
+	case acquisitionExpired,
+		acquisitionRecoveryRejected,
+		acquisitionNAK,
+		acquisitionRejected,
+		acquisitionWithdrawn,
+		acquisitionStatic,
+		acquisitionBound:
+		return true
+	case acquisitionPartial:
+		return kind == ipv6Delegation
+	default:
+		return false
+	}
+}
+
+func hasExpiredOrInvalidAssignment(
+	assignments []interfaceintent.Assignment,
+	required interfaceintent.AssignmentKind,
+	now time.Time,
+) bool {
+	for _, assignment := range assignments {
+		if assignment.Kind != required {
+			continue
+		}
+
+		if !assignment.Valid {
+			return true
+		}
+
+		if deadline := assignment.ValidUntil; deadline != nil && !deadline.IsZero() &&
+			!now.Before(*deadline) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (v leaseValues) classifyMissingLease(kind leaseKind, id string) LiveValueState {
+	conn, exists := v.connections[id]
+	if !exists {
+		return LiveValuePending
+	}
+
+	if conn.LinkState == "absent" {
+		return LiveValueWithdrawn
+	}
+
+	familyState := conn.IPv4
+	required := interfaceintent.AssignmentDHCPv4
+	if kind == ipv6Delegation {
+		familyState = conn.IPv6
+		required = interfaceintent.AssignmentDHCPv6IAPD
+	}
+
+	if isWithdrawnAcquisition(kind, familyState.Acquisition, familyState.AssignmentValid) {
+		return LiveValueWithdrawn
+	}
+
+	if hasExpiredOrInvalidAssignment(familyState.Assignments, required, v.now) {
+		return LiveValueWithdrawn
+	}
+
+	return LiveValuePending
+}
+
+func (v leaseValues) resolveState(kind leaseKind, connectionID string) resolvedLease {
+	prefix, err := v.assignment(kind, connectionID)
 	if err == nil {
-		return resolvedLease{status: leaseResolutionValid, prefix: prefix}
+		return resolvedLease{state: LiveValueKnown, ambiguous: false, prefix: prefix}
 	}
 
-	if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok &&
-		errors.Is(unavailable.reason, errLeaseAmbiguous) {
-		return resolvedLease{status: leaseResolutionAmbiguous, prefix: netip.Prefix{}}
+	if unavailable, ok := errors.AsType[unavailableLeaseError](err); ok {
+		return resolvedLease{
+			state:     unavailable.state,
+			ambiguous: errors.Is(unavailable.reason, errLeaseAmbiguous),
+			prefix:    netip.Prefix{},
+		}
 	}
 
-	return resolvedLease{status: leaseResolutionMissing, prefix: netip.Prefix{}}
+	return resolvedLease{
+		state:     v.classifyMissingLease(kind, connectionID),
+		ambiguous: false,
+		prefix:    netip.Prefix{},
+	}
 }
 
 func resolveLeaseSnapshot(
@@ -81,31 +265,27 @@ func resolveLeaseSnapshot(
 	now time.Time,
 ) map[string]resolvedConnectionLeases {
 	values := leaseValues{connections: connections, now: now}
-	resolved := make(map[string]resolvedConnectionLeases)
+	resolved := make(map[string]resolvedConnectionLeases, len(connections))
 
 	for connectionID := range connections {
-		entry := resolvedConnectionLeases{
+		resolved[connectionID] = resolvedConnectionLeases{
 			ipv4:      values.resolveState(ipv4Lease, connectionID),
 			ipv6PD:    values.resolveState(ipv6Delegation, connectionID),
 			ipv4NHMAC: values.resolveMACState(ipv4NextHopMAC, connectionID),
 			ipv6NHMAC: values.resolveMACState(ipv6NextHopMAC, connectionID),
 		}
-		if entry.ipv4.status == leaseResolutionMissing &&
-			entry.ipv6PD.status == leaseResolutionMissing &&
-			entry.ipv4NHMAC.status == leaseResolutionMissing &&
-			entry.ipv6NHMAC.status == leaseResolutionMissing {
-			continue
-		}
-
-		resolved[connectionID] = entry
 	}
 
 	return resolved
 }
 
 type unavailableLeaseError struct {
-	reference string
-	reason    error
+	reference  string
+	connection string
+	family     string
+	state      LiveValueState
+	omitReason string
+	reason     error
 }
 
 func (e unavailableLeaseError) Error() string { return e.reference + ": " + e.reason.Error() }
@@ -138,9 +318,9 @@ func (v leaseValues) value(reference string) (string, error) {
 	}
 }
 
-func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error) {
-	reference := string(kind) + ":" + id
-	connection := v.connections[id]
+func (v leaseValues) assignment(kind leaseKind, connectionID string) (netip.Prefix, error) {
+	reference := string(kind) + ":" + connectionID
+	connection := v.connections[connectionID]
 	var assignments []interfaceintent.Assignment
 	var required interfaceintent.AssignmentKind
 	switch kind {
@@ -182,8 +362,12 @@ func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error)
 
 		if selected.IsValid() && selected != value {
 			return netip.Prefix{}, unavailableLeaseError{
-				reference: reference,
-				reason:    errLeaseAmbiguous,
+				reference:  reference,
+				connection: connectionID,
+				family:     kind.family(),
+				state:      LiveValueWithdrawn,
+				omitReason: OmitReasonAmbiguous,
+				reason:     errLeaseAmbiguous,
 			}
 		}
 
@@ -191,7 +375,14 @@ func (v leaseValues) assignment(kind leaseKind, id string) (netip.Prefix, error)
 	}
 
 	if !selected.IsValid() {
-		return netip.Prefix{}, unavailableLeaseError{reference: reference, reason: errLeaseMissing}
+		return netip.Prefix{}, unavailableLeaseError{
+			reference:  reference,
+			connection: connectionID,
+			family:     kind.family(),
+			state:      v.classifyMissingLease(kind, connectionID),
+			omitReason: kind.missingReason(),
+			reason:     errLeaseMissing,
+		}
 	}
 
 	return selected, nil
@@ -330,13 +521,43 @@ func (v leaseValues) bindValue(value string) (string, error) {
 	return v.value(ref)
 }
 
+func selectUnavailableError(
+	current *unavailableLeaseError,
+	candidate unavailableLeaseError,
+) *unavailableLeaseError {
+	if current == nil {
+		copied := candidate
+
+		return &copied
+	}
+
+	// Confirmed withdrawal always takes precedence over a pending value in the
+	// same rule so expired or NAKed leases remove rules even if a neighbor is
+	// also pending.
+	if current.state != LiveValueWithdrawn && candidate.state == LiveValueWithdrawn {
+		copied := candidate
+
+		return &copied
+	}
+
+	return current
+}
+
 func (v leaseValues) actions(source []ovsconfig.Action) ([]ovsconfig.Action, error) {
 	actions := ovsconfig.CloneActions(source)
+	var unavailable *unavailableLeaseError
+
 	err := visitActionPlaceholderStrings(
 		actions,
 		func(target *string) error {
 			bound, bindErr := v.bindValue(*target)
 			if bindErr != nil {
+				if missing, ok := errors.AsType[unavailableLeaseError](bindErr); ok {
+					unavailable = selectUnavailableError(unavailable, missing)
+
+					return nil
+				}
+
 				return bindErr
 			}
 
@@ -349,16 +570,28 @@ func (v leaseValues) actions(source []ovsconfig.Action) ([]ovsconfig.Action, err
 		return nil, err
 	}
 
+	if unavailable != nil {
+		return nil, *unavailable
+	}
+
 	return actions, nil
 }
 
 func (v leaseValues) bindFlow(flow *ovsconfig.Flow) error {
 	flow.Match = flow.Match.Copy()
+	var unavailable *unavailableLeaseError
+
 	if err := visitMatchPlaceholderStrings(
 		flow.Match,
 		func(target *string) error {
 			bound, bindErr := v.bindValue(*target)
 			if bindErr != nil {
+				if missing, ok := errors.AsType[unavailableLeaseError](bindErr); ok {
+					unavailable = selectUnavailableError(unavailable, missing)
+
+					return nil
+				}
+
 				return bindErr
 			}
 
@@ -371,25 +604,164 @@ func (v leaseValues) bindFlow(flow *ovsconfig.Flow) error {
 	}
 
 	actions, err := v.actions(flow.Actions)
+	if err != nil {
+		if missing, ok := errors.AsType[unavailableLeaseError](err); ok {
+			unavailable = selectUnavailableError(unavailable, missing)
+		} else {
+			return err
+		}
+	}
+
+	if unavailable != nil {
+		return *unavailable
+	}
+
 	flow.Actions = actions
 
-	return err
+	return nil
 }
 
-func (v leaseValues) openFlow(
+func omittedFromUnavailable(
+	rule string,
+	err error,
+	flowCookie uint64,
+	groupID uint32,
+	bucketID uint32,
+	isBucket bool,
+) OmittedRule {
+	if missing, ok := errors.AsType[unavailableLeaseError](err); ok {
+		return OmittedRule{
+			Rule:       rule,
+			Connection: missing.connection,
+			Family:     missing.family,
+			Reason:     missing.omitReason,
+			State:      missing.state,
+			flowCookie: flowCookie,
+			groupID:    groupID,
+			bucketID:   bucketID,
+			isBucket:   isBucket,
+			isMapping:  false,
+		}
+	}
+
+	return OmittedRule{
+		Rule:       rule,
+		Connection: "",
+		Family:     "",
+		Reason:     err.Error(),
+		State:      LiveValuePending,
+		flowCookie: flowCookie,
+		groupID:    groupID,
+		bucketID:   bucketID,
+		isBucket:   isBucket,
+		isMapping:  false,
+	}
+}
+
+func mergeMappingOmission(
+	entry OmittedRule,
+	connectionID string,
+	mappingOmitted map[string]OmittedRule,
+	covered map[string]bool,
+) OmittedRule {
+	if connectionID == "" {
+		return entry
+	}
+
+	mapOmit, hasMapOmit := mappingOmitted[connectionID]
+	if !hasMapOmit {
+		return entry
+	}
+
+	covered[connectionID] = true
+	if entry.State != LiveValueWithdrawn && mapOmit.State == LiveValueWithdrawn {
+		entry.State = LiveValueWithdrawn
+		entry.Connection = mapOmit.Connection
+		entry.Family = mapOmit.Family
+		entry.Reason = mapOmit.Reason
+	}
+
+	return entry
+}
+
+func pendingMappingOmission(
+	connectionID string,
+	mappingOmitted map[string]OmittedRule,
+	covered map[string]bool,
+) (OmittedRule, bool) {
+	var empty OmittedRule
+
+	if connectionID == "" {
+		return empty, false
+	}
+
+	mapOmit, hasMapOmit := mappingOmitted[connectionID]
+	if !hasMapOmit || mapOmit.State != LiveValuePending {
+		return empty, false
+	}
+
+	covered[connectionID] = true
+
+	return mapOmit, true
+}
+
+func (v leaseValues) bindOpenFlowFlows(
 	ctx context.Context,
-	cfg ovsconfig.OpenFlowConfig,
-) (ovsconfig.OpenFlowConfig, error) {
-	cfg.Mappings = v.resolveMappings(ctx, cfg.Mappings)
+	configured []ovsconfig.Flow,
+	mappingOmitted map[string]OmittedRule,
+	covered map[string]bool,
+) ([]ovsconfig.Flow, []OmittedRule, error) {
+	flows := make([]ovsconfig.Flow, 0, len(configured))
+	var omitted []OmittedRule
 
-	flows := make([]ovsconfig.Flow, 0, len(cfg.Flows))
-	for _, flow := range cfg.Flows {
-		if err := v.bindFlow(&flow); err != nil {
-			if errors.Is(err, errLeaseOperand) {
-				return cfg, fmt.Errorf("flow %q: %w", flow.Name, err)
-			}
+	for _, flow := range configured {
+		err := v.bindFlow(&flow)
+		if errors.Is(err, errLeaseOperand) {
+			return nil, nil, fmt.Errorf("flow %q: %w", flow.Name, err)
+		}
 
-			slog.WarnContext(ctx, "Omitting OpenFlow rule", "flow", flow.Name, "err", err)
+		if err != nil {
+			entry := omittedFromUnavailable(flow.Name, err, flow.Cookie(), 0, 0, false)
+			entry = mergeMappingOmission(entry, flow.Connection, mappingOmitted, covered)
+			omitted = append(omitted, entry)
+			slog.WarnContext(
+				ctx,
+				"Omitting OpenFlow rule",
+				"flow",
+				flow.Name,
+				"state",
+				entry.State.String(),
+				"err",
+				err,
+			)
+
+			continue
+		}
+
+		if mapOmit, ok := pendingMappingOmission(flow.Connection, mappingOmitted, covered); ok {
+			omitted = append(
+				omitted,
+				OmittedRule{
+					Rule:       flow.Name,
+					Connection: mapOmit.Connection,
+					Family:     mapOmit.Family,
+					Reason:     mapOmit.Reason,
+					State:      LiveValuePending,
+					flowCookie: flow.Cookie(),
+					groupID:    0,
+					bucketID:   0,
+					isBucket:   false,
+					isMapping:  false,
+				},
+			)
+			slog.WarnContext(
+				ctx,
+				"Omitting OpenFlow rule with pending delegated prefix",
+				"flow",
+				flow.Name,
+				"connection",
+				flow.Connection,
+			)
 
 			continue
 		}
@@ -397,49 +769,151 @@ func (v leaseValues) openFlow(
 		flows = append(flows, flow)
 	}
 
-	cfg.Flows = flows
+	return flows, omitted, nil
+}
 
-	cfg.Groups = slices.Clone(cfg.Groups)
-	for index, group := range cfg.Groups {
-		buckets := make([]ovsconfig.Bucket, 0, len(group.Buckets))
-		for _, bucket := range group.Buckets {
-			if group.Type == ovsconfig.GroupIndirect && hasLeasePlaceholder(bucket.Actions) {
-				return cfg, fmt.Errorf(
-					"group %d bucket %d: %w",
-					group.ID,
-					bucket.ID,
-					errIndirectLeaseBucket,
-				)
-			}
+func (v leaseValues) bindOpenFlowGroups(
+	ctx context.Context,
+	configured []ovsconfig.Group,
+	mappingOmitted map[string]OmittedRule,
+	covered map[string]bool,
+) ([]ovsconfig.Group, []OmittedRule, error) {
+	groups := slices.Clone(configured)
+	var omitted []OmittedRule
 
-			var err error
-			bucket.Actions, err = v.actions(bucket.Actions)
-			if err != nil {
-				if errors.Is(err, errLeaseOperand) {
-					return cfg, fmt.Errorf("group %d bucket %d: %w", group.ID, bucket.ID, err)
-				}
-
-				slog.WarnContext(
-					ctx,
-					"Omitting OpenFlow bucket",
-					"group",
-					group.ID,
-					"bucket",
-					bucket.ID,
-					"err",
-					err,
-				)
-
-				continue
-			}
-
-			buckets = append(buckets, bucket)
+	for index, group := range groups {
+		buckets, groupOmitted, err := v.bindGroupBuckets(ctx, group, mappingOmitted, covered)
+		if err != nil {
+			return nil, nil, err
 		}
 
-		cfg.Groups[index].Buckets = buckets
+		groups[index].Buckets = buckets
+		omitted = append(omitted, groupOmitted...)
 	}
 
-	return cfg, nil
+	return groups, omitted, nil
+}
+
+func (v leaseValues) bindGroupBuckets(
+	ctx context.Context,
+	group ovsconfig.Group,
+	mappingOmitted map[string]OmittedRule,
+	covered map[string]bool,
+) ([]ovsconfig.Bucket, []OmittedRule, error) {
+	buckets := make([]ovsconfig.Bucket, 0, len(group.Buckets))
+	var omitted []OmittedRule
+
+	for _, bucket := range group.Buckets {
+		if group.Type == ovsconfig.GroupIndirect && hasLeasePlaceholder(bucket.Actions) {
+			return nil, nil, fmt.Errorf(
+				"group %d bucket %d: %w",
+				group.ID,
+				bucket.ID,
+				errIndirectLeaseBucket,
+			)
+		}
+
+		boundActions, err := v.actions(bucket.Actions)
+		if errors.Is(err, errLeaseOperand) {
+			return nil, nil, fmt.Errorf("group %d bucket %d: %w", group.ID, bucket.ID, err)
+		}
+
+		if err != nil {
+			ruleLabel := fmt.Sprintf("group %d bucket %d", group.ID, bucket.ID)
+			entry := omittedFromUnavailable(ruleLabel, err, 0, group.ID, bucket.ID, true)
+			entry = mergeMappingOmission(entry, bucket.Connection, mappingOmitted, covered)
+			omitted = append(omitted, entry)
+			slog.WarnContext(
+				ctx,
+				"Omitting OpenFlow bucket",
+				"group",
+				group.ID,
+				"bucket",
+				bucket.ID,
+				"state",
+				entry.State.String(),
+				"err",
+				err,
+			)
+
+			continue
+		}
+
+		if mapOmit, ok := pendingMappingOmission(bucket.Connection, mappingOmitted, covered); ok {
+			omitted = append(
+				omitted,
+				OmittedRule{
+					Rule:       fmt.Sprintf("group %d bucket %d", group.ID, bucket.ID),
+					Connection: mapOmit.Connection,
+					Family:     mapOmit.Family,
+					Reason:     mapOmit.Reason,
+					State:      LiveValuePending,
+					flowCookie: 0,
+					groupID:    group.ID,
+					bucketID:   bucket.ID,
+					isBucket:   true,
+					isMapping:  false,
+				},
+			)
+			slog.WarnContext(
+				ctx,
+				"Omitting OpenFlow bucket with pending delegated prefix",
+				"group",
+				group.ID,
+				"bucket",
+				bucket.ID,
+				"connection",
+				bucket.Connection,
+			)
+
+			continue
+		}
+
+		bucket.Actions = boundActions
+		buckets = append(buckets, bucket)
+	}
+
+	return buckets, omitted, nil
+}
+
+func (v leaseValues) openFlow(
+	ctx context.Context,
+	cfg ovsconfig.OpenFlowConfig,
+) (ovsconfig.OpenFlowConfig, []OmittedRule, error) {
+	resolvedMappings, mappingOmitted := v.resolveMappings(ctx, cfg.Mappings)
+	cfg.Mappings = resolvedMappings
+	coveredMapping := make(map[string]bool)
+
+	flows, flowOmitted, err := v.bindOpenFlowFlows(ctx, cfg.Flows, mappingOmitted, coveredMapping)
+	if err != nil {
+		return cfg, nil, err
+	}
+
+	cfg.Flows = flows
+
+	groups, groupOmitted, err := v.bindOpenFlowGroups(
+		ctx,
+		cfg.Groups,
+		mappingOmitted,
+		coveredMapping,
+	)
+	if err != nil {
+		return cfg, nil, err
+	}
+
+	cfg.Groups = groups
+
+	omitted := make([]OmittedRule, 0, len(flowOmitted)+len(groupOmitted)+len(mappingOmitted))
+	omitted = append(omitted, flowOmitted...)
+	omitted = append(omitted, groupOmitted...)
+
+	for connectionID, mapOmit := range mappingOmitted {
+		if !coveredMapping[connectionID] {
+			omitted = append(omitted, mapOmit)
+		}
+	}
+
+	return cfg, omitted, nil
 }
 
 func hasLeasePlaceholder(actions []ovsconfig.Action) bool {
