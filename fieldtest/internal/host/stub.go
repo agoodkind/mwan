@@ -620,3 +620,37 @@ func (h *LinuxHost) RunWeightedLB(
 		Targets:         nil,
 	}, errLinuxOnly
 }
+
+// RunTCPChurn returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	connectionChurnAction (internal/tests/ovs/connection_churn.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty TCPChurnReport and
+//	errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) RunTCPChurn(
+	_ context.Context,
+	_ runner.TCPChurnSpec,
+) (runner.TCPChurnReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.TCPChurnReport{
+		Attempted:            0,
+		Succeeded:            0,
+		Failed:               0,
+		ObservedPeers:        0,
+		UniqueNATPorts:       0,
+		WrongSrcIP:           0,
+		PrivateSrcIPLeaks:    0,
+		ConcurrentCollisions: 0,
+		MaxConcurrentActive:  0,
+	}, errLinuxOnly
+}

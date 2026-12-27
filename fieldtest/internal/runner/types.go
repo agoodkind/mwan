@@ -290,6 +290,38 @@ type WeightedLBReport struct {
 	Targets         []WeightedLBTargetReport `json:"targets"`
 }
 
+// TCPChurnSpec configures a high-rate short-lived
+// TCP connection churn run from SendNS to Dst in
+// RecvNS, recording each connection's observed
+// peer (srcIP, srcPort) on the receiver side.
+type TCPChurnSpec struct {
+	SendNS        string
+	RecvNS        string
+	SrcIP         netip.Addr
+	Dst           netip.AddrPort
+	ExpectedSrcIP netip.Addr
+	Connections   int
+	Concurrency   int
+	DialTimeout   time.Duration
+	PayloadBytes  int
+}
+
+// TCPChurnReport records connection completion,
+// NAT source-IP verification, and concurrent
+// (srcIP, srcPort) collision counts for
+// RunTCPChurn.
+type TCPChurnReport struct {
+	Attempted            int `json:"attempted"`
+	Succeeded            int `json:"succeeded"`
+	Failed               int `json:"failed"`
+	ObservedPeers        int `json:"observed_peers"`
+	UniqueNATPorts       int `json:"unique_nat_ports"`
+	WrongSrcIP           int `json:"wrong_src_ip"`
+	PrivateSrcIPLeaks    int `json:"private_src_ip_leaks"`
+	ConcurrentCollisions int `json:"concurrent_collisions"`
+	MaxConcurrentActive  int `json:"max_concurrent_active"`
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -805,6 +837,7 @@ type HostTraffic interface {
 	SendAndVerifyFragmentedUDP(ctx context.Context, spec FragmentedUDPSpec) error
 	SendMultiTupleUDP(ctx context.Context, spec MultiTupleUDPSpec) error
 	RunWeightedLB(ctx context.Context, spec WeightedLBSpec) (WeightedLBReport, error)
+	RunTCPChurn(ctx context.Context, spec TCPChurnSpec) (TCPChurnReport, error)
 }
 
 // Host abstracts Linux load-host operations so
