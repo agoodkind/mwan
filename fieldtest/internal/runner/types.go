@@ -582,22 +582,37 @@ type ProviderStatus struct {
 	IPv6Eligible  bool   `json:"ipv6_eligible"`
 }
 
+// CardMetricsTimelinePoint records one periodic
+// 5-second BlueField-2 card metrics interval
+// captured while traffic runs.
+type CardMetricsTimelinePoint struct {
+	ElapsedSeconds   float64 `json:"elapsed_s"`
+	ChipSharePct     uint32  `json:"chip_share_pct"`
+	HWPPS            uint64  `json:"hw_pps"`
+	SWPPS            uint64  `json:"sw_pps"`
+	PMDProcessingPct float64 `json:"pmd_processing_pct"`
+	NonPMDCPUAvgPct  float64 `json:"non_pmd_cpu_avg_pct"`
+	RealWorkCPUPct   float64 `json:"real_work_cpu_pct"`
+	MemoryUsedPct    float64 `json:"memory_used_pct"`
+}
+
 // Result is the structured outcome of running
 // one Test at one MTU.
 type Result struct {
-	TestID            string              `json:"test_id"`
-	MTU               int                 `json:"mtu"`
-	Status            Status              `json:"status"`
-	Reason            string              `json:"reason,omitempty"`
-	Streams           []StreamReport      `json:"streams,omitempty"`
-	RouteRemoved      bool                `json:"route_removed"`
-	RouteRemovedAfter time.Duration       `json:"route_removed_after,omitempty"`
-	MetricsSamples    uint64              `json:"metrics_samples"`
-	HostCounters      []LinkDelta         `json:"host_counters,omitempty"`
-	CardMetrics       *CardMetricsReport  `json:"card_metrics,omitempty"`
-	Throughput        *ThroughputReport   `json:"throughput,omitempty"`
-	HostResources     *HostResourceReport `json:"host_resources,omitempty"`
-	CardResources     *CardResourceReport `json:"card_resources,omitempty"`
+	TestID              string                     `json:"test_id"`
+	MTU                 int                        `json:"mtu"`
+	Status              Status                     `json:"status"`
+	Reason              string                     `json:"reason,omitempty"`
+	Streams             []StreamReport             `json:"streams,omitempty"`
+	RouteRemoved        bool                       `json:"route_removed"`
+	RouteRemovedAfter   time.Duration              `json:"route_removed_after,omitempty"`
+	MetricsSamples      uint64                     `json:"metrics_samples"`
+	HostCounters        []LinkDelta                `json:"host_counters,omitempty"`
+	CardMetrics         *CardMetricsReport         `json:"card_metrics,omitempty"`
+	CardMetricsTimeline []CardMetricsTimelinePoint `json:"card_metrics_timeline,omitempty"`
+	Throughput          *ThroughputReport          `json:"throughput,omitempty"`
+	HostResources       *HostResourceReport        `json:"host_resources,omitempty"`
+	CardResources       *CardResourceReport        `json:"card_resources,omitempty"`
 }
 
 // HostRoute is one static route on the load host.
@@ -1005,19 +1020,20 @@ func Pass(
 	}
 
 	return Result{
-		TestID:            testID,
-		MTU:               mtu,
-		Status:            StatusPass,
-		Reason:            "",
-		Streams:           streams,
-		RouteRemoved:      false,
-		RouteRemovedAfter: 0,
-		MetricsSamples:    metricsSamples,
-		HostCounters:      counters,
-		CardMetrics:       nil,
-		Throughput:        nil,
-		HostResources:     nil,
-		CardResources:     nil,
+		TestID:              testID,
+		MTU:                 mtu,
+		Status:              StatusPass,
+		Reason:              "",
+		Streams:             streams,
+		RouteRemoved:        false,
+		RouteRemovedAfter:   0,
+		MetricsSamples:      metricsSamples,
+		HostCounters:        counters,
+		CardMetrics:         nil,
+		CardMetricsTimeline: nil,
+		Throughput:          nil,
+		HostResources:       nil,
+		CardResources:       nil,
 	}
 }
 
@@ -1052,19 +1068,20 @@ func Fail(
 	}
 
 	return Result{
-		TestID:            testID,
-		MTU:               mtu,
-		Status:            StatusFail,
-		Reason:            reason,
-		Streams:           streams,
-		RouteRemoved:      routeRemoved,
-		RouteRemovedAfter: 0,
-		MetricsSamples:    metricsSamples,
-		HostCounters:      counters,
-		CardMetrics:       nil,
-		Throughput:        nil,
-		HostResources:     nil,
-		CardResources:     nil,
+		TestID:              testID,
+		MTU:                 mtu,
+		Status:              StatusFail,
+		Reason:              reason,
+		Streams:             streams,
+		RouteRemoved:        routeRemoved,
+		RouteRemovedAfter:   0,
+		MetricsSamples:      metricsSamples,
+		HostCounters:        counters,
+		CardMetrics:         nil,
+		CardMetricsTimeline: nil,
+		Throughput:          nil,
+		HostResources:       nil,
+		CardResources:       nil,
 	}
 }
 
@@ -1091,18 +1108,19 @@ func NotMeasured(testID string, mtu int, reason string) Result {
 	}
 
 	return Result{
-		TestID:            testID,
-		MTU:               mtu,
-		Status:            StatusNotMeasured,
-		Reason:            reason,
-		Streams:           nil,
-		RouteRemoved:      false,
-		RouteRemovedAfter: 0,
-		MetricsSamples:    0,
-		HostCounters:      nil,
-		CardMetrics:       nil,
-		Throughput:        nil,
-		HostResources:     nil,
-		CardResources:     nil,
+		TestID:              testID,
+		MTU:                 mtu,
+		Status:              StatusNotMeasured,
+		Reason:              reason,
+		Streams:             nil,
+		RouteRemoved:        false,
+		RouteRemovedAfter:   0,
+		MetricsSamples:      0,
+		HostCounters:        nil,
+		CardMetrics:         nil,
+		CardMetricsTimeline: nil,
+		Throughput:          nil,
+		HostResources:       nil,
+		CardResources:       nil,
 	}
 }

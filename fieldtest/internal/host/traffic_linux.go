@@ -104,10 +104,14 @@ func (h *LinuxHost) RunStreams(
 	h.startReceivers(runID, streams, sockets, counts, recvDone, &recvWG)
 	close(ready)
 
+	startTime := time.Now()
 	var sendWG sync.WaitGroup
 	h.startSenders(ctx, runID, streams, mtu, sockets, counts, stop, &sendWG)
 
+	stopProgress := h.startStreamProgress(startTime, counts)
+
 	sendWG.Wait()
+	stopProgress()
 	drainTimer := time.NewTimer(drainWindow)
 	<-drainTimer.C
 	close(recvDone)
@@ -761,4 +765,42 @@ func (h *LinuxHost) randomRunID() (uint64, error) {
 	}
 
 	return binary.BigEndian.Uint64(raw[:]), nil
+}
+
+func (h *LinuxHost) startStreamProgress(
+	startTime time.Time,
+	counts []streamCounters,
+) func() {
+	if h.logger == nil {
+		return func() {}
+	}
+
+	return startProgressTicker(
+		progressLogInterval,
+		func() {
+			var totalSent uint64
+			var totalRecv uint64
+			var totalErr uint64
+
+			for idx := range counts {
+				totalSent += counts[idx].sent.Load()
+				totalRecv += counts[idx].received.Load()
+				totalErr += counts[idx].sendErrors.Load()
+			}
+
+			h.logger.Info(
+				"UDP stream progress",
+				"elapsed_s",
+				time.Since(startTime).Round(time.Millisecond).Seconds(),
+				"streams",
+				len(counts),
+				"sent",
+				totalSent,
+				"received",
+				totalRecv,
+				"send_errors",
+				totalErr,
+			)
+		},
+	)
 }

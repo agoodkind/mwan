@@ -591,11 +591,9 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
-	startResources, err := host.ResourceSnapshot()
+	startResources, err := readHostResourceSnapshot(host, testCase.ID, "start", logger)
 	if err != nil {
-		logger.Error("read start host resources failed", "test", testCase.ID, "err", err)
-
-		return NotMeasured(testCase.ID, mtu, fmt.Sprintf("read start host resources: %v", err))
+		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
 	mon, err := startMTUMonitor(ctx, testCase, host, gatewayClient, logger)
@@ -604,7 +602,7 @@ func runSingleMTU(
 	}
 	defer mon.stopWatch()
 
-	reports, throughput, origin, err := executeMTUTraffic(
+	reports, throughput, origin, cardTimeline, err := runMTUTrafficWithProgress(
 		ctx,
 		testCase,
 		mtu,
@@ -623,11 +621,9 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
-	endResources, err := host.ResourceSnapshot()
+	endResources, err := readHostResourceSnapshot(host, testCase.ID, "end", logger)
 	if err != nil {
-		logger.Error("read end host resources failed", "test", testCase.ID, "err", err)
-
-		return NotMeasured(testCase.ID, mtu, fmt.Sprintf("read end host resources: %v", err))
+		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
 
 	totalSamples, routeRemoved, routeRemovedAfter, cardMetrics, err := finishMTUMonitor(
@@ -657,6 +653,7 @@ func runSingleMTU(
 		cardMetrics,
 	)
 	res.HostResources = &hostResources
+	res.CardMetricsTimeline = cardTimeline
 
 	logger.Info("finished MTU run", "test", testCase.ID, "mtu", mtu, "status", res.Status)
 
@@ -1168,4 +1165,26 @@ func waitDuration(ctx context.Context, dur time.Duration) error {
 
 		return fmt.Errorf("settle wait canceled: %w", ctx.Err())
 	}
+}
+
+func readHostResourceSnapshot(
+	host Host,
+	testID string,
+	phase string,
+	logger *slog.Logger,
+) (HostResourceSnapshot, error) {
+	snapshot, err := host.ResourceSnapshot()
+	if err != nil {
+		logger.Error(
+			fmt.Sprintf("read %s host resources failed", phase),
+			"test",
+			testID,
+			"err",
+			err,
+		)
+
+		return HostResourceSnapshot{}, fmt.Errorf("read %s host resources: %w", phase, err)
+	}
+
+	return snapshot, nil
 }
