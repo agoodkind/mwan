@@ -231,6 +231,26 @@ func (forbiddenGateway) DumpFlows(context.Context, string) (string, error) {
 	return "", errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) SwapDaemonBinary(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) RollbackDaemonBinary(context.Context) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) CleanupDaemonBinary(context.Context) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) RebootCard(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) BootID(context.Context) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) CheckSystemdOrderingCycles(context.Context) error {
+	return errUnexpectedGatewayCall
+}
+
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
 	t.Parallel()
 

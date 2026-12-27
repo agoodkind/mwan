@@ -751,6 +751,18 @@ func (g *actionTestGateway) DumpFlows(context.Context, string) (string, error) {
 	return "", nil
 }
 
+func (g *actionTestGateway) SwapDaemonBinary(context.Context) error { return nil }
+
+func (g *actionTestGateway) RollbackDaemonBinary(context.Context) error { return nil }
+
+func (g *actionTestGateway) CleanupDaemonBinary(context.Context) error { return nil }
+
+func (g *actionTestGateway) RebootCard(context.Context) error { return nil }
+
+func (g *actionTestGateway) BootID(context.Context) (string, error) { return "boot-1", nil }
+
+func (g *actionTestGateway) CheckSystemdOrderingCycles(context.Context) error { return nil }
+
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
 	t.Parallel()
 
