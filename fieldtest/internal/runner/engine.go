@@ -231,6 +231,17 @@ func prepareSteps(
 		}
 	}
 
+	if testCase.DHCPv6Server != nil {
+		undo, err = host.StartDHCPv6Server(ctx, *testCase.DHCPv6Server)
+		addUndo(undo)
+
+		if err != nil {
+			logger.Error("start DHCPv6 server failed", "test", testCase.ID, "err", err)
+
+			return fmt.Errorf("start DHCPv6 server: %w", err)
+		}
+	}
+
 	undo, err = gatewayClient.InstallConfig(ctx, testCase.Gateway)
 	addUndo(undo)
 

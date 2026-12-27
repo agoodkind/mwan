@@ -210,6 +210,20 @@ type DHCPv4ServerSpec struct {
 	InitialDelay  time.Duration
 }
 
+// DHCPv6ServerSpec configures one minimal
+// RFC 8415 DHCPv6-PD server running inside a
+// load-host network namespace.
+type DHCPv6ServerSpec struct {
+	Namespace         string
+	Link              string
+	ServerDUID        []byte
+	DelegatedPrefix   netip.Prefix
+	T1                time.Duration
+	T2                time.Duration
+	PreferredLifetime time.Duration
+	ValidLifetime     time.Duration
+}
+
 // MultiTupleUDPSpec configures a multi-flow UDP
 // burst sent from SendNS across FlowCount
 // distinct source ports starting at BaseSrcPort.
@@ -686,11 +700,17 @@ type HostNetwork interface {
 	) (<-chan RouteEvent, error)
 }
 
-// HostDHCP abstracts the load-host DHCPv4
-// responder lifecycle and reply delay control.
+// HostDHCP abstracts the load-host DHCPv4 and
+// DHCPv6-PD responder lifecycles and runtime
+// controls.
 type HostDHCP interface {
 	StartDHCPv4Server(ctx context.Context, spec DHCPv4ServerSpec) (Undo, error)
 	SetDHCPv4Delay(delay time.Duration)
+	SetDHCPv4ClientIP(ip netip.Addr)
+	WaitDHCPv4ClientIP(ctx context.Context, ip netip.Addr) error
+	StartDHCPv6Server(ctx context.Context, spec DHCPv6ServerSpec) (Undo, error)
+	SetDHCPv6Prefix(prefix netip.Prefix)
+	WaitDHCPv6Prefix(ctx context.Context, prefix netip.Prefix) error
 }
 
 // HostTraffic abstracts load-host traffic
@@ -752,6 +772,7 @@ type Test struct {
 	Ports                    []HostPort
 	BIRDConfig               []byte
 	DHCPv4Server             *DHCPv4ServerSpec
+	DHCPv6Server             *DHCPv6ServerSpec
 	RequiredRoutes           []netip.Prefix
 	WatchNS                  string
 	WatchedRoute             netip.Prefix

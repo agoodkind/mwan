@@ -30,6 +30,7 @@ import (
 //   - ovs.Table0RefreshVLAN (ovs/table0_refresh.go)
 //   - ovs.Table0RefreshTunnel (ovs/table0_refresh.go)
 //   - ovs.SlowDHCPRestart (ovs/slow_dhcp_restart.go)
+//   - ovs.DHCPLeasePrefixChange (ovs/dhcp_lease_prefix_change.go)
 //   - ovs.BFDFrozenCard (ovs/bfd_frozen_card.go)
 //   - ovs.CardAlerts (ovs/card_alerts.go)
 //
@@ -61,6 +62,7 @@ func All() []runner.Test {
 		ovs.Table0RefreshVLAN(),
 		ovs.Table0RefreshTunnel(),
 		ovs.SlowDHCPRestart(),
+		ovs.DHCPLeasePrefixChange(),
 		ovs.BFDFrozenCard(),
 		ovs.CardAlerts(),
 	}
@@ -102,6 +104,7 @@ func Find(id string) (runner.Test, bool) {
 		Ports:                    nil,
 		BIRDConfig:               nil,
 		DHCPv4Server:             nil,
+		DHCPv6Server:             nil,
 		RequiredRoutes:           nil,
 		WatchNS:                  "",
 		WatchedRoute:             netip.Prefix{},

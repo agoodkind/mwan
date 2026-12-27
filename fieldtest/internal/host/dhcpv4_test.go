@@ -268,3 +268,49 @@ func TestDHCPv4ReplyDest(t *testing.T) {
 		t.Fatalf("unicast dest = %v, want %v", got, want)
 	}
 }
+
+func TestDHCPv4RenewMismatchReturnsNak(t *testing.T) {
+	t.Parallel()
+
+	spec := runner.DHCPv4ServerSpec{
+		Namespace:     "isp",
+		Link:          "nic1",
+		ServerIP:      netip.MustParseAddr("203.0.113.1"),
+		ClientIP:      netip.MustParseAddr("203.0.113.20"),
+		PrefixLen:     24,
+		RouterIP:      netip.MustParseAddr("203.0.113.1"),
+		LeaseDuration: 12 * time.Second,
+		InitialDelay:  0,
+	}
+	clientMAC := []byte{0x00, 0x00, 0x5e, 0x00, 0x53, 0x02}
+
+	raw := buildTestDHCPv4ClientPacket(0x55667788, clientMAC, host.DHCPv4MsgRequest, netip.Addr{})
+	copy(raw[12:16], netip.MustParseAddr("203.0.113.10").AsSlice())
+
+	req, err := host.ParseDHCPv4Request(raw)
+	if err != nil {
+		t.Fatalf("ParseDHCPv4Request failed: %v", err)
+	}
+
+	reply, shouldSend, err := host.BuildDHCPv4Reply(req, spec)
+	if err != nil {
+		t.Fatalf("BuildDHCPv4Reply failed: %v", err)
+	}
+
+	if !shouldSend {
+		t.Fatal("BuildDHCPv4Reply returned shouldSend = false, want true")
+	}
+
+	opts := parseReplyOptions(t, reply)
+	if got := opts[53]; len(got) != 1 || got[0] != host.DHCPv4MsgNak {
+		t.Fatalf("option 53 = %v, want [%d] (DHCPNAK)", got, host.DHCPv4MsgNak)
+	}
+
+	if got := opts[54]; !bytes.Equal(got, spec.ServerIP.AsSlice()) {
+		t.Fatalf("option 54 = %v, want %v", got, spec.ServerIP)
+	}
+
+	if !bytes.Equal(reply[16:20], []byte{0, 0, 0, 0}) {
+		t.Fatalf("NAK yiaddr = %v, want 0.0.0.0", net.IP(reply[16:20]))
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -56,6 +57,14 @@ var (
 type LinuxHost struct {
 	logger         *slog.Logger
 	dhcpDelayNanos atomic.Int64
+	dhcpv4Mu       sync.Mutex
+	dhcpv4Client   netip.Addr
+	dhcpv4Acked    netip.Addr
+	dhcpv4Notify   chan struct{}
+	dhcpv6Mu       sync.Mutex
+	dhcpv6Prefix   netip.Prefix
+	dhcpv6Replied  netip.Prefix
+	dhcpv6Notify   chan struct{}
 }
 
 // New constructs a LinuxHost for fieldtest.
@@ -76,6 +85,14 @@ func New(logger *slog.Logger) *LinuxHost {
 	return &LinuxHost{
 		logger:         logger,
 		dhcpDelayNanos: atomic.Int64{},
+		dhcpv4Mu:       sync.Mutex{},
+		dhcpv4Client:   netip.Addr{},
+		dhcpv4Acked:    netip.Addr{},
+		dhcpv4Notify:   make(chan struct{}),
+		dhcpv6Mu:       sync.Mutex{},
+		dhcpv6Prefix:   netip.Prefix{},
+		dhcpv6Replied:  netip.Prefix{},
+		dhcpv6Notify:   make(chan struct{}),
 	}
 }
 

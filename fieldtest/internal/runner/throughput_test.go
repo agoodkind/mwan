@@ -39,6 +39,25 @@ func (s *stubSpeedHost) StartDHCPv4Server(
 
 func (s *stubSpeedHost) SetDHCPv4Delay(time.Duration) {}
 
+func (s *stubSpeedHost) SetDHCPv4ClientIP(netip.Addr) {}
+
+func (s *stubSpeedHost) WaitDHCPv4ClientIP(context.Context, netip.Addr) error {
+	return errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) StartDHCPv6Server(
+	context.Context,
+	runner.DHCPv6ServerSpec,
+) (runner.Undo, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) SetDHCPv6Prefix(netip.Prefix) {}
+
+func (s *stubSpeedHost) WaitDHCPv6Prefix(context.Context, netip.Prefix) error {
+	return errUnexpectedGatewayCall
+}
+
 func (s *stubSpeedHost) WaitRoute(context.Context, string, netip.Prefix) error {
 	return errUnexpectedGatewayCall
 }

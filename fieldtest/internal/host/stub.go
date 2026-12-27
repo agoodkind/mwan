@@ -149,6 +149,105 @@ func (h *LinuxHost) SetDHCPv4Delay(_ time.Duration) {
 	h.logger.Error("unsupported platform", "err", errLinuxOnly)
 }
 
+// SetDHCPv4ClientIP logs errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Logs errLinuxOnly on non-Linux hosts.
+//
+// Example:
+//
+//	Logs that host operations require Linux.
+func (h *LinuxHost) SetDHCPv4ClientIP(_ netip.Addr) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+}
+
+// WaitDHCPv4ClientIP returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) WaitDHCPv4ClientIP(_ context.Context, _ netip.Addr) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// StartDHCPv6Server returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	prepareSteps (internal/runner/engine.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns nil and errLinuxOnly.
+func (h *LinuxHost) StartDHCPv6Server(
+	_ context.Context,
+	_ runner.DHCPv6ServerSpec,
+) (runner.Undo, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}
+
+// SetDHCPv6Prefix logs errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Logs errLinuxOnly on non-Linux hosts.
+//
+// Example:
+//
+//	Logs that host operations require Linux.
+func (h *LinuxHost) SetDHCPv6Prefix(_ netip.Prefix) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+}
+
+// WaitDHCPv6Prefix returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) WaitDHCPv6Prefix(_ context.Context, _ netip.Prefix) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
 // WaitRoute returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]

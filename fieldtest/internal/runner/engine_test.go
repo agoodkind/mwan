@@ -455,10 +455,13 @@ type actionTestHost struct {
 	dhcpStarted      atomic.Int32
 	dhcpStopped      atomic.Int32
 	dhcpLastDelay    atomic.Int64
+	dhcpv6Started    atomic.Int32
+	dhcpv6Stopped    atomic.Int32
 	multiTupleCalls  atomic.Int32
 	runStreamsCalled atomic.Int32
 	orderLog         *[]string
 	dhcpServerSpecs  []runner.DHCPv4ServerSpec
+	dhcpv6Specs      []runner.DHCPv6ServerSpec
 }
 
 func (h *actionTestHost) VerifyMgmtRoute(string, []string) error { return nil }
@@ -494,6 +497,34 @@ func (h *actionTestHost) StartDHCPv4Server(
 func (h *actionTestHost) SetDHCPv4Delay(delay time.Duration) {
 	h.dhcpLastDelay.Store(delay.Nanoseconds())
 }
+
+func (h *actionTestHost) SetDHCPv4ClientIP(netip.Addr) {}
+
+func (h *actionTestHost) WaitDHCPv4ClientIP(context.Context, netip.Addr) error { return nil }
+
+func (h *actionTestHost) StartDHCPv6Server(
+	_ context.Context,
+	spec runner.DHCPv6ServerSpec,
+) (runner.Undo, error) {
+	h.dhcpv6Started.Add(1)
+	h.dhcpv6Specs = append(h.dhcpv6Specs, spec)
+	if h.orderLog != nil {
+		*h.orderLog = append(*h.orderLog, "start-dhcpv6")
+	}
+
+	return func(context.Context) error {
+		h.dhcpv6Stopped.Add(1)
+		if h.orderLog != nil {
+			*h.orderLog = append(*h.orderLog, "stop-dhcpv6")
+		}
+
+		return nil
+	}, nil
+}
+
+func (h *actionTestHost) SetDHCPv6Prefix(netip.Prefix) {}
+
+func (h *actionTestHost) WaitDHCPv6Prefix(context.Context, netip.Prefix) error { return nil }
 
 func (h *actionTestHost) WaitRoute(context.Context, string, netip.Prefix) error { return nil }
 
@@ -809,6 +840,16 @@ func TestRunStartsAndUndoesDHCPv4ServerBeforeInstallConfig(t *testing.T) {
 			LeaseDuration: 5 * time.Minute,
 			InitialDelay:  0,
 		},
+		DHCPv6Server: &runner.DHCPv6ServerSpec{
+			Namespace:         "isp",
+			Link:              "nic1",
+			ServerDUID:        []byte{0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x5e, 0x00, 0x53, 0xff},
+			DelegatedPrefix:   netip.MustParsePrefix("2001:db8:10::/48"),
+			T1:                6 * time.Second,
+			T2:                10 * time.Second,
+			PreferredLifetime: 16 * time.Second,
+			ValidLifetime:     20 * time.Second,
+		},
 		WatchNS:      "probe",
 		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
 		MTUs:         []int{1500},
@@ -841,11 +882,26 @@ func TestRunStartsAndUndoesDHCPv4ServerBeforeInstallConfig(t *testing.T) {
 		)
 	}
 
+	if mockHost.dhcpv6Started.Load() != 1 || mockHost.dhcpv6Stopped.Load() != 1 {
+		t.Fatalf(
+			"DHCPv6 lifecycle = (started=%d stopped=%d), want (1, 1)",
+			mockHost.dhcpv6Started.Load(),
+			mockHost.dhcpv6Stopped.Load(),
+		)
+	}
+
 	if got := time.Duration(mockHost.dhcpLastDelay.Load()); got != 5*time.Second {
 		t.Fatalf("SetDHCPv4Delay = %s, want 5s", got)
 	}
 
-	wantOrder := []string{"start-dhcpv4", "install-config", "undo-config", "stop-dhcpv4"}
+	wantOrder := []string{
+		"start-dhcpv4",
+		"start-dhcpv6",
+		"install-config",
+		"undo-config",
+		"stop-dhcpv6",
+		"stop-dhcpv4",
+	}
 	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("lifecycle order = %v, want %v", order, wantOrder)
 	}
