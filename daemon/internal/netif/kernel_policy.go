@@ -20,6 +20,8 @@ import (
 const (
 	arpIgnoreIncomingInterface = "1"
 	sysctlLeafAcceptRA         = "accept_ra"
+	sysctlLeafAddrGenMode      = "addr_gen_mode"
+	addrGenModeEUI64           = "0"
 	kernelRestoreOrderLate     = 2
 )
 
@@ -296,6 +298,13 @@ func kernelPolicySettings(connection interfaceintent.Connection) []kernelPolicyS
 	if connection.IPv6 == nil {
 		return settings
 	}
+
+	// Ensure Linux generates an EUI-64 fe80:: link-local address before
+	// accept_ra, Router Solicitations, or DHCPv6 bind.
+	settings = append(
+		settings,
+		kernelPolicySetting{familyNameIPv6, sysctlLeafAddrGenMode, addrGenModeEUI64},
+	)
 
 	ipv6 := connection.IPv6
 	if ipv6.AcceptRA != nil && !*ipv6.AcceptRA {
