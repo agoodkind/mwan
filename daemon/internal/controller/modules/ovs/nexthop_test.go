@@ -307,3 +307,150 @@ func TestTriggerMissingNeighborProbesRateLimitsAndResets(t *testing.T) {
 		},
 	)
 }
+
+func TestNextHopMACRetainedAcrossTransientFailureAndStillProbes(t *testing.T) {
+	t.Parallel()
+
+	var probed []netip.Addr
+	mod := &module{
+		neighborProbes:       make(map[neighborProbeKey]*neighborProbeState),
+		lastKnownNextHopMACs: make(map[nextHopMACKey]cachedNextHopMAC),
+		probeNeighbor: func(_ context.Context, _ string, _ int, target netip.Addr) error {
+			probed = append(probed, target)
+
+			return nil
+		},
+	}
+	t.Cleanup(func() {
+		mod.Lock()
+		mod.clearAllNeighborProbesLocked()
+		mod.Unlock()
+	})
+
+	settings := ovsconfig.Config{
+		StatusPollMillis: 100,
+		OpenFlow: &ovsconfig.OpenFlowConfig{
+			Flows: []ovsconfig.Flow{
+				{
+					Name: "shared-known",
+					Actions: []ovsconfig.Action{
+						{ID: 1, SetEthDst: "${ipv4-next-hop-mac:isp}"},
+					},
+				},
+			},
+		},
+	}
+	now := time.Unix(1_700_000_000, 0)
+	const (
+		gw1  = "203.0.113.1"
+		gw2  = "203.0.113.2"
+		mac1 = "00:00:5e:00:53:aa"
+		mac2 = "00:00:5e:00:53:bb"
+	)
+
+	makeSnap := func(linkState, gateway string, neighbors []netif.CurrentNeighbor) wanstate.Snapshot {
+		return wanstate.Snapshot{
+			Connections: map[string]wanstate.ConnectionState{
+				testNextHopConnID: {
+					ActualName: "enp3s0f0s12",
+					IfIndex:    9,
+					LinkState:  linkState,
+					IPv4: wanstate.FamilyState{
+						ConfiguredGateway: netip.MustParseAddr(gateway),
+						Neighbors:         neighbors,
+					},
+				},
+			},
+		}
+	}
+
+	// Step 1: Startup with NUD_FAILED has no cached MAC yet and stays pending.
+	failedSnap := makeSnap("up", gw1, []netif.CurrentNeighbor{
+		{Family: familyIPv4Name, IP: gw1, State: netlink.NUD_FAILED},
+	})
+	fallbacks := mod.updateLastKnownNextHopMACs(failedSnap.Connections, now)
+	leases := resolveLeaseSnapshotWithFallbacks(failedSnap.Connections, now, nil, nil, fallbacks)
+	if leases[testNextHopConnID].ipv4NHMAC.state != LiveValuePending {
+		t.Fatalf("startup failed neighbor state = %v, want pending", leases[testNextHopConnID].ipv4NHMAC.state)
+	}
+
+	// Step 2: Neighbor resolves to mac1.
+	resolvedSnap := makeSnap("up", gw1, []netif.CurrentNeighbor{
+		{Family: familyIPv4Name, IP: gw1, HardwareAddr: mac1, State: netlink.NUD_REACHABLE},
+	})
+	fallbacks = mod.updateLastKnownNextHopMACs(resolvedSnap.Connections, now)
+	leases = resolveLeaseSnapshotWithFallbacks(resolvedSnap.Connections, now, nil, nil, fallbacks)
+	if leases[testNextHopConnID].ipv4NHMAC.state != LiveValueKnown ||
+		leases[testNextHopConnID].ipv4NHMAC.mac != mac1 {
+		t.Fatalf("resolved neighbor = %+v, want known %s", leases[testNextHopConnID].ipv4NHMAC, mac1)
+	}
+	mod.triggerMissingNeighborProbes(t.Context(), settings, resolvedSnap, leases, now)
+	if len(probed) != 0 {
+		t.Fatalf("resolved pass probes = %v, want empty", probed)
+	}
+
+	// Step 3: Transient NUD_FAILED retains mac1 while still probing the gateway.
+	fallbacks = mod.updateLastKnownNextHopMACs(failedSnap.Connections, now.Add(time.Second))
+	leases = resolveLeaseSnapshotWithFallbacks(
+		failedSnap.Connections,
+		now.Add(time.Second),
+		nil,
+		nil,
+		fallbacks,
+	)
+	if leases[testNextHopConnID].ipv4NHMAC.state != LiveValueKnown ||
+		leases[testNextHopConnID].ipv4NHMAC.mac != mac1 {
+		t.Fatalf("transient NUD_FAILED = %+v, want retained %s", leases[testNextHopConnID].ipv4NHMAC, mac1)
+	}
+	mod.triggerMissingNeighborProbes(t.Context(), settings, failedSnap, leases, now.Add(time.Second))
+	if len(probed) != 1 || probed[0] != netip.MustParseAddr(gw1) {
+		t.Fatalf("transient NUD_FAILED probes = %v, want [%s]", probed, gw1)
+	}
+
+	// Step 4: Neighbor resolves to mac2 and updates the cache.
+	updatedSnap := makeSnap("up", gw1, []netif.CurrentNeighbor{
+		{Family: familyIPv4Name, IP: gw1, HardwareAddr: mac2, State: netlink.NUD_REACHABLE},
+	})
+	fallbacks = mod.updateLastKnownNextHopMACs(updatedSnap.Connections, now.Add(2*time.Second))
+	leases = resolveLeaseSnapshotWithFallbacks(
+		updatedSnap.Connections,
+		now.Add(2*time.Second),
+		nil,
+		nil,
+		fallbacks,
+	)
+	if leases[testNextHopConnID].ipv4NHMAC.mac != mac2 {
+		t.Fatalf("updated neighbor MAC = %q, want %q", leases[testNextHopConnID].ipv4NHMAC.mac, mac2)
+	}
+
+	// Step 5: Gateway IP change clears the cached MAC.
+	changedGWSnap := makeSnap("up", gw2, []netif.CurrentNeighbor{
+		{Family: familyIPv4Name, IP: gw2, State: netlink.NUD_FAILED},
+	})
+	fallbacks = mod.updateLastKnownNextHopMACs(changedGWSnap.Connections, now.Add(3*time.Second))
+	leases = resolveLeaseSnapshotWithFallbacks(
+		changedGWSnap.Connections,
+		now.Add(3*time.Second),
+		nil,
+		nil,
+		fallbacks,
+	)
+	if leases[testNextHopConnID].ipv4NHMAC.state != LiveValuePending {
+		t.Fatalf("gateway change state = %v, want pending", leases[testNextHopConnID].ipv4NHMAC.state)
+	}
+
+	// Step 6: Link down clears the cached MAC.
+	mod.updateLastKnownNextHopMACs(resolvedSnap.Connections, now.Add(4*time.Second))
+	downSnap := makeSnap("down", gw1, nil)
+	fallbacks = mod.updateLastKnownNextHopMACs(downSnap.Connections, now.Add(5*time.Second))
+	leases = resolveLeaseSnapshotWithFallbacks(
+		downSnap.Connections,
+		now.Add(5*time.Second),
+		nil,
+		nil,
+		fallbacks,
+	)
+	if leases[testNextHopConnID].ipv4NHMAC.state != LiveValuePending {
+		t.Fatalf("link down state = %v, want pending", leases[testNextHopConnID].ipv4NHMAC.state)
+	}
+}

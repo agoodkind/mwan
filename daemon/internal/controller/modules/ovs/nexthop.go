@@ -3,8 +3,10 @@ package ovs
 // Next-hop hardware address resolution maps a WAN connection's active default
 // gateway IP to its resolved kernel neighbor MAC on the connection's Linux
 // interface. When a link is up with a known gateway IP and lacks a resolved
-// kernel neighbor entry (including NUD_FAILED), the value is pending and the
-// module triggers an immediate kernel probe with bounded backoff.
+// kernel neighbor entry (including NUD_FAILED), the module retains the last
+// resolved MAC for that gateway IP if one is cached, reports pending otherwise,
+// and triggers an immediate kernel probe with bounded backoff. The cache clears
+// when the link goes down, the gateway IP changes, or the module resets.
 //
 // Example:
 //
@@ -15,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"strings"
 	"time"
@@ -41,6 +44,16 @@ type resolvedMAC struct {
 	state     LiveValueState
 	ambiguous bool
 	mac       string
+}
+
+type nextHopMACKey struct {
+	connectionID string
+	kind         leaseKind
+}
+
+type cachedNextHopMAC struct {
+	gateway netip.Addr
+	mac     string
 }
 
 type neighborProbeKey struct {
@@ -148,6 +161,15 @@ func (v leaseValues) nextHopMAC(kind leaseKind, connectionID string) (string, er
 
 		if entry.HardwareAddr != "" && netif.IsResolvedNeighborState(entry.State) {
 			return entry.HardwareAddr, nil
+		}
+	}
+
+	if connection.LinkState == "up" && len(v.fallbackNextHopMACs) > 0 {
+		key := nextHopMACKey{connectionID: connectionID, kind: kind}
+		if cached, ok := v.fallbackNextHopMACs[key]; ok &&
+			cached.gateway == gateway &&
+			cached.mac != "" {
+			return cached.mac, nil
 		}
 	}
 
@@ -606,13 +628,13 @@ func (m *module) planNeighborProbeLocked(
 		resolved = leases[connectionID].ipv6NHMAC
 	}
 
-	if resolved.state == LiveValueKnown {
-		m.clearNeighborProbeLocked(connectionID, kind)
-
+	if resolved.ambiguous {
 		return zero, false
 	}
 
-	if resolved.ambiguous {
+	if _, liveErr := values.nextHopMAC(kind, connectionID); liveErr == nil {
+		m.clearNeighborProbeLocked(connectionID, kind)
+
 		return zero, false
 	}
 
@@ -720,4 +742,65 @@ func (m *module) clearAllNeighborProbesLocked() {
 
 		delete(m.neighborProbes, existing)
 	}
+
+	clear(m.lastKnownNextHopMACs)
+}
+
+func (m *module) updateLastKnownNextHopMACs(
+	connections map[string]wanstate.ConnectionState,
+	now time.Time,
+) map[nextHopMACKey]cachedNextHopMAC {
+	rawValues := leaseValues{
+		connections:         connections,
+		now:                 now,
+		lookupLocalMAC:      nil,
+		fallbackNextHopMACs: nil,
+	}
+	kinds := [2]leaseKind{ipv4NextHopMAC, ipv6NextHopMAC}
+
+	m.Lock()
+	defer m.Unlock()
+
+	if m.lastKnownNextHopMACs == nil {
+		m.lastKnownNextHopMACs = make(map[nextHopMACKey]cachedNextHopMAC)
+	}
+
+	for key := range m.lastKnownNextHopMACs {
+		if _, exists := connections[key.connectionID]; !exists {
+			delete(m.lastKnownNextHopMACs, key)
+		}
+	}
+
+	for connectionID, conn := range connections {
+		for _, kind := range kinds {
+			key := nextHopMACKey{connectionID: connectionID, kind: kind}
+			if conn.LinkState != "up" {
+				delete(m.lastKnownNextHopMACs, key)
+
+				continue
+			}
+
+			gateway, gwErr := rawValues.nextHopGateway(kind, connectionID)
+			if gwErr != nil || !gateway.IsValid() {
+				delete(m.lastKnownNextHopMACs, key)
+
+				continue
+			}
+
+			if mac, macErr := rawValues.nextHopMAC(kind, connectionID); macErr == nil && mac != "" {
+				m.lastKnownNextHopMACs[key] = cachedNextHopMAC{
+					gateway: gateway,
+					mac:     mac,
+				}
+
+				continue
+			}
+
+			if cached, exists := m.lastKnownNextHopMACs[key]; exists && cached.gateway != gateway {
+				delete(m.lastKnownNextHopMACs, key)
+			}
+		}
+	}
+
+	return maps.Clone(m.lastKnownNextHopMACs)
 }

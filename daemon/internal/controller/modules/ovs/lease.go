@@ -104,9 +104,10 @@ var (
 )
 
 type leaseValues struct {
-	connections    map[string]wanstate.ConnectionState
-	now            time.Time
-	lookupLocalMAC lookupLocalMACFunc
+	connections         map[string]wanstate.ConnectionState
+	now                 time.Time
+	lookupLocalMAC      lookupLocalMACFunc
+	fallbackNextHopMACs map[nextHopMACKey]cachedNextHopMAC
 }
 
 type leaseKind string
@@ -280,10 +281,27 @@ func resolveLeaseSnapshotWithLookup(
 	localMACConns map[string]struct{},
 	lookupLocalMAC lookupLocalMACFunc,
 ) map[string]resolvedConnectionLeases {
+	return resolveLeaseSnapshotWithFallbacks(
+		connections,
+		now,
+		localMACConns,
+		lookupLocalMAC,
+		nil,
+	)
+}
+
+func resolveLeaseSnapshotWithFallbacks(
+	connections map[string]wanstate.ConnectionState,
+	now time.Time,
+	localMACConns map[string]struct{},
+	lookupLocalMAC lookupLocalMACFunc,
+	fallbackNextHopMACs map[nextHopMACKey]cachedNextHopMAC,
+) map[string]resolvedConnectionLeases {
 	values := leaseValues{
-		connections:    connections,
-		now:            now,
-		lookupLocalMAC: lookupLocalMAC,
+		connections:         connections,
+		now:                 now,
+		lookupLocalMAC:      lookupLocalMAC,
+		fallbackNextHopMACs: fallbackNextHopMACs,
 	}
 	resolved := make(map[string]resolvedConnectionLeases, len(connections)+len(localMACConns))
 

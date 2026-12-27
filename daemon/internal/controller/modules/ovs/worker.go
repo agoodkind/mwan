@@ -26,24 +26,25 @@ import (
 var errWorkerPanic = errors.New("OVS worker panicked")
 
 type reconcileRequest struct {
-	settings           ovsconfig.Config
-	snapshot           wanstate.Snapshot
-	leaseEvaluatedAt   time.Time
-	leases             map[string]resolvedConnectionLeases
-	routeNextHopMACs   map[netip.Addr]string
-	startupPending     bool
-	startupDeadline    time.Time
-	neighborRefreshSeq uint64
-	monitor            *switchMonitor
-	monitorGen         uint64
-	watchRev           uint64
-	hasMonitor         bool
-	monitorConnected   bool
-	monitorLost        bool
-	skipPorts          bool
-	restoredPorts      []ovsconfig.Port
-	fallbackOpenFlow   *ovsconfig.OpenFlowConfig
-	fallbackReason     error
+	settings            ovsconfig.Config
+	snapshot            wanstate.Snapshot
+	leaseEvaluatedAt    time.Time
+	leases              map[string]resolvedConnectionLeases
+	fallbackNextHopMACs map[nextHopMACKey]cachedNextHopMAC
+	routeNextHopMACs    map[netip.Addr]string
+	startupPending      bool
+	startupDeadline     time.Time
+	neighborRefreshSeq  uint64
+	monitor             *switchMonitor
+	monitorGen          uint64
+	watchRev            uint64
+	hasMonitor          bool
+	monitorConnected    bool
+	monitorLost         bool
+	skipPorts           bool
+	restoredPorts       []ovsconfig.Port
+	fallbackOpenFlow    *ovsconfig.OpenFlowConfig
+	fallbackReason      error
 }
 
 type workerResult struct {

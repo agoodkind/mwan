@@ -133,6 +133,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		neighborStop:            nil,
 		neighborDone:            nil,
 		neighborProbes:          make(map[neighborProbeKey]*neighborProbeState),
+		lastKnownNextHopMACs:    make(map[nextHopMACKey]cachedNextHopMAC),
 		linkMACTracker:          newLinkMACTracker(),
 		linkCancel:              nil,
 		linkStop:                nil,
@@ -740,18 +741,21 @@ func (m *module) buildReconcileRequest(
 
 	var leaseEvaluatedAt time.Time
 	var leases map[string]resolvedConnectionLeases
+	var fallbackNextHopMACs map[nextHopMACKey]cachedNextHopMAC
 	if hasLeaseValues(settings.OpenFlow) {
 		leaseEvaluatedAt = time.Now()
+		fallbackNextHopMACs = m.updateLastKnownNextHopMACs(snapshot.Connections, leaseEvaluatedAt)
 		m.Lock()
 		lookupLocalMAC := m.lookupLocalMAC
 		m.Unlock()
 
 		localMACConns := referencedLocalMACPlaceholders(settings.OpenFlow)
-		leases = resolveLeaseSnapshotWithLookup(
+		leases = resolveLeaseSnapshotWithFallbacks(
 			snapshot.Connections,
 			leaseEvaluatedAt,
 			localMACConns,
 			lookupLocalMAC,
+			fallbackNextHopMACs,
 		)
 		m.triggerMissingNeighborProbes(ctx, settings, snapshot, leases, leaseEvaluatedAt)
 	}
@@ -774,24 +778,25 @@ func (m *module) buildReconcileRequest(
 	m.Unlock()
 
 	return reconcileRequest{
-		settings:           cloneOVSConfig(settings),
-		snapshot:           snapshot,
-		leaseEvaluatedAt:   leaseEvaluatedAt,
-		leases:             leases,
-		routeNextHopMACs:   routeNextHopMACs,
-		startupPending:     false,
-		startupDeadline:    time.Time{},
-		neighborRefreshSeq: neighborRefreshSeq,
-		monitor:            monitor,
-		monitorGen:         0,
-		watchRev:           0,
-		hasMonitor:         monitor != nil,
-		monitorConnected:   false,
-		monitorLost:        false,
-		skipPorts:          false,
-		restoredPorts:      nil,
-		fallbackOpenFlow:   nil,
-		fallbackReason:     nil,
+		settings:            cloneOVSConfig(settings),
+		snapshot:            snapshot,
+		leaseEvaluatedAt:    leaseEvaluatedAt,
+		leases:              leases,
+		fallbackNextHopMACs: fallbackNextHopMACs,
+		routeNextHopMACs:    routeNextHopMACs,
+		startupPending:      false,
+		startupDeadline:     time.Time{},
+		neighborRefreshSeq:  neighborRefreshSeq,
+		monitor:             monitor,
+		monitorGen:          0,
+		watchRev:            0,
+		hasMonitor:          monitor != nil,
+		monitorConnected:    false,
+		monitorLost:         false,
+		skipPorts:           false,
+		restoredPorts:       nil,
+		fallbackOpenFlow:    nil,
+		fallbackReason:      nil,
 	}
 }
 

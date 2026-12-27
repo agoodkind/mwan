@@ -136,6 +136,7 @@ type module struct {
 	neighborStop            chan struct{}
 	neighborDone            chan struct{}
 	neighborProbes          map[neighborProbeKey]*neighborProbeState
+	lastKnownNextHopMACs    map[nextHopMACKey]cachedNextHopMAC
 	linkMACTracker          linkMACTracker
 	linkCancel              context.CancelFunc
 	linkStop                chan struct{}
@@ -424,9 +425,10 @@ func (m *module) bindOpenFlowLeases(
 	m.Unlock()
 
 	values := leaseValues{
-		connections:    req.snapshot.Connections,
-		now:            evaluatedAt,
-		lookupLocalMAC: lookupLocalMAC,
+		connections:         req.snapshot.Connections,
+		now:                 evaluatedAt,
+		lookupLocalMAC:      lookupLocalMAC,
+		fallbackNextHopMACs: req.fallbackNextHopMACs,
 	}
 	rules, omitted, err := values.openFlow(ctx, *openFlow)
 	if err != nil {
