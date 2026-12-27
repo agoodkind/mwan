@@ -58,6 +58,7 @@ import (
 //   - ovs.LiveBinaryUpgrade (ovs/binary_upgrade.go)
 //   - ovs.UnhealthyISPRestart (ovs/unhealthy_restart.go)
 //   - ovs.FullCardReboot (ovs/reboot_card.go)
+//   - ovs.PMDCoreScaling (ovs/pmd_scaling.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -82,7 +83,8 @@ import (
 //	sustained-soak, bgp-prefix-withdrawal,
 //	bgp-community-removal, bfd-sigkill-crash,
 //	ovs-vswitchd-restart, live-binary-upgrade,
-//	unhealthy-isp-restart, and full-card-reboot.
+//	unhealthy-isp-restart, full-card-reboot, and
+//	pmd-core-scaling.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -119,6 +121,7 @@ func All() []runner.Test {
 		ovs.LiveBinaryUpgrade(),
 		ovs.UnhealthyISPRestart(),
 		ovs.FullCardReboot(),
+		ovs.PMDCoreScaling(),
 	}
 }
 

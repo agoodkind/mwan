@@ -176,6 +176,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"live-binary-upgrade",
 		"unhealthy-isp-restart",
 		"full-card-reboot",
+		"pmd-core-scaling",
 	}
 
 	all := tests.All()
@@ -1775,6 +1776,32 @@ func TestFullCardRebootConfiguresPreTrafficRebootAndPostWatch(t *testing.T) {
 	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
 		t.Fatalf(
 			"full-card-reboot streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+}
+
+func TestPMDCoreScalingConfiguresPreTrafficSweepAndRouteWatch(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("pmd-core-scaling")
+	if !ok {
+		t.Fatal("pmd-core-scaling not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"pmd-core-scaling Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"pmd-core-scaling streams=%d MTUs=%v, want 4 and [1500 1600]",
 			len(tc.Streams),
 			tc.MTUs,
 		)

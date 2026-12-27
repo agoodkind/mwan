@@ -887,15 +887,24 @@ type GatewayInspect interface {
 }
 
 // GatewaySystem abstracts gateway binary upgrade,
-// card reboot, and systemd boot-diagnostic SSH
-// operations.
+// card reboot, systemd boot-diagnostic, and OVS
+// PMD tuning SSH operations.
 type GatewaySystem interface {
+	GatewayOVSTuning
 	SwapDaemonBinary(ctx context.Context) error
 	RollbackDaemonBinary(ctx context.Context) error
 	CleanupDaemonBinary(ctx context.Context) error
 	RebootCard(ctx context.Context) error
 	BootID(ctx context.Context) (string, error)
 	CheckSystemdOrderingCycles(ctx context.Context) error
+}
+
+// GatewayOVSTuning abstracts Open vSwitch
+// other_config reads and Poll Mode Driver (PMD)
+// core-mask and RX-queue tuning over SSH.
+type GatewayOVSTuning interface {
+	GetOVSOtherConfig(ctx context.Context, key string) (string, error)
+	SetPMDCores(ctx context.Context, mask string, rxq int) error
 }
 
 // Gateway abstracts gateway gRPC and SSH

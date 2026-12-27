@@ -251,6 +251,14 @@ func (forbiddenGateway) CheckSystemdOrderingCycles(context.Context) error {
 	return errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) GetOVSOtherConfig(context.Context, string) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) SetPMDCores(context.Context, string, int) error {
+	return errUnexpectedGatewayCall
+}
+
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
 	t.Parallel()
 
