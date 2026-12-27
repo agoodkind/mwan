@@ -13,10 +13,22 @@ package ovs
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
+
+type fakeVSwitchdHost struct {
+	runner.Host
+	waitedRoutes []netip.Prefix
+}
+
+func (h *fakeVSwitchdHost) WaitRoute(_ context.Context, _ string, prefix netip.Prefix) error {
+	h.waitedRoutes = append(h.waitedRoutes, prefix)
+
+	return nil
+}
 
 type dumpFlowResult struct {
 	output string
@@ -79,9 +91,14 @@ func TestOVSVSwitchdRestartActionWaitsForReinstalledFlows(t *testing.T) {
 		},
 	}
 
+	host := &fakeVSwitchdHost{}
 	action := newOVSVSwitchdRestartAction(instantBGPFlowTiming(4))
-	if err := action(t.Context(), nil, gw); err != nil {
+	if err := action(t.Context(), host, gw); err != nil {
 		t.Fatalf("ovs-vswitchd restart action failed: %v", err)
+	}
+
+	if len(host.waitedRoutes) != 2 {
+		t.Fatalf("waited routes = %v, want 2 default routes", host.waitedRoutes)
 	}
 
 	if gw.restartOVSCount != 1 || gw.healthyCount != 1 {

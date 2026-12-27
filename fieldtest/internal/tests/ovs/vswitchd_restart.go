@@ -95,6 +95,7 @@ func VSwitchdRestart() runner.Test {
 		action: newOVSVSwitchdRestartAction(defaultBGPFlowTiming()),
 	})
 	testCase.ActionBeforeTraffic = true
+	testCase.WatchAfterAction = true
 
 	return testCase
 }
@@ -104,7 +105,7 @@ func newOVSVSwitchdRestartAction(
 ) func(ctx context.Context, host runner.Host, gw runner.Gateway) error {
 	return func(
 		ctx context.Context,
-		_ runner.Host,
+		host runner.Host,
 		gatewayClient runner.Gateway,
 	) error {
 		if err := gatewayClient.RestartOVS(ctx); err != nil {
@@ -127,6 +128,22 @@ func newOVSVSwitchdRestartAction(
 			slog.Error("wait healthy after ovs-vswitchd restart failed", "err", err)
 
 			return fmt.Errorf("wait healthy after ovs-vswitchd restart: %w", err)
+		}
+
+		if err := host.WaitRoute(
+			ctx,
+			probeNamespace,
+			netip.MustParsePrefix("0.0.0.0/0"),
+		); err != nil {
+			slog.Error("wait IPv4 default route after ovs-vswitchd restart failed", "err", err)
+
+			return fmt.Errorf("wait IPv4 default route after ovs-vswitchd restart: %w", err)
+		}
+
+		if err := host.WaitRoute(ctx, probeNamespace, netip.MustParsePrefix("::/0")); err != nil {
+			slog.Error("wait IPv6 default route after ovs-vswitchd restart failed", "err", err)
+
+			return fmt.Errorf("wait IPv6 default route after ovs-vswitchd restart: %w", err)
 		}
 
 		return nil
