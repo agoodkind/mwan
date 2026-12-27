@@ -166,10 +166,13 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 		paths[file.Path] = file.Mode
 	}
 
+	const nmSFConf = "/etc/NetworkManager/conf.d/41-mwan-sf.conf"
+
 	for _, wantPath := range []string{
 		"/etc/systemd/system/mwan-daemon.service",
 		"/etc/systemd/system/mwan-link-setup.service",
 		"/etc/sysctl.d/99-quiet-console.conf",
+		nmSFConf,
 	} {
 		if paths[wantPath] != "0644" {
 			t.Errorf("file %s has mode %q, want 0644", wantPath, paths[wantPath])
@@ -189,6 +192,18 @@ func TestRoleWANListsFilesUnitsAndModules(t *testing.T) {
 	}
 
 	for _, file := range role.Files {
+		if file.Path == nmSFConf {
+			if len(owners[file.Path]) != 0 {
+				t.Errorf(
+					"file %s is in the files of units %v, want zero",
+					file.Path,
+					owners[file.Path],
+				)
+			}
+
+			continue
+		}
+
 		if len(owners[file.Path]) != 1 {
 			t.Errorf(
 				"file %s is in the files of units %v, want exactly one",

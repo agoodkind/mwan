@@ -1,6 +1,6 @@
 # MWAN Host Provisioning
 
-This directory stores static systemd unit files, kernel sysctl settings, and sysrepo access control policy for an MWAN gateway host. `goodkind.io/mwan/install` embeds those files without external dependencies for OpenTofu providers and systemd integration tests.
+This directory stores static systemd unit files, kernel sysctl settings, NetworkManager drop-in files, and sysrepo access control policy for an MWAN gateway host. `goodkind.io/mwan/install` embeds those files without external dependencies for OpenTofu providers and systemd integration tests.
 
 ## Embedded assets
 
@@ -15,6 +15,7 @@ Embedded host assets:
 | `rousette.service` | `/etc/systemd/system/rousette.service` | Runs the Rousette RESTCONF server on `::1:10080`. |
 | `nghttpx-wanconfig.service` | `/etc/systemd/system/nghttpx-wanconfig.service` | Proxies external management HTTPS requests to `rousette.service`. |
 | `99-quiet-console.conf` | `/etc/sysctl.d/99-quiet-console.conf` | Limits kernel console printk rate and silences invalid conntrack logs. |
+| `41-mwan-sf.conf` | `/etc/NetworkManager/conf.d/41-mwan-sf.conf` | Prevents NetworkManager from managing `mlx5_core.sf` BlueField subfunctions owned by OVS and `mwan-daemon`. |
 | `nacm-anonymous.xml` | `/etc/sysrepo-nacm-anonymous.xml` | Grants anonymous read access and denies anonymous writes in `ietf-netconf-acm`. |
 
 ## Manual host provisioning
@@ -30,9 +31,9 @@ sudo install -m 0755 mwan-daemon /usr/local/bin/mwan-daemon
 sudo install -m 0755 mwan-cli /usr/local/bin/mwan-cli
 ```
 
-### 2. Install systemd units and sysctl configuration
+### 2. Install systemd units, sysctl configuration, and NetworkManager drop-in
 
-Copy the four systemd units into `/etc/systemd/system` and the sysctl drop-in into `/etc/sysctl.d`:
+Copy the four systemd units into `/etc/systemd/system`, the sysctl drop-in into `/etc/sysctl.d`, and the NetworkManager drop-in into `/etc/NetworkManager/conf.d`:
 
 ```sh
 sudo install -m 0644 \
@@ -43,9 +44,12 @@ sudo install -m 0644 \
   /etc/systemd/system/
 
 sudo install -m 0644 99-quiet-console.conf /etc/sysctl.d/99-quiet-console.conf
+sudo install -D -m 0644 41-mwan-sf.conf /etc/NetworkManager/conf.d/41-mwan-sf.conf
 sudo systemctl daemon-reload
 sudo systemctl restart systemd-sysctl.service
 ```
+
+If NetworkManager is active on the host, reload it with `sudo systemctl reload NetworkManager.service` so it stops managing `mlx5_core.sf` subfunctions.
 
 ### 3. Install YANG modules and import the NACM policy
 

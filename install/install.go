@@ -1,5 +1,6 @@
 // Package install embeds the static systemd units, sysctl configuration,
-// and sysrepo NACM policy used to provision an MWAN gateway host.
+// NetworkManager drop-ins, and sysrepo NACM policy used to provision an
+// MWAN gateway host.
 //
 // The package has zero external dependencies and compiles without cgo so
 // installers, OpenTofu providers, and systemd integration suites can import
@@ -17,7 +18,8 @@ import (
 )
 
 //go:embed mwan-daemon.service mwan-link-setup.service rousette.service
-//go:embed nghttpx-wanconfig.service 99-quiet-console.conf nacm-anonymous.xml
+//go:embed nghttpx-wanconfig.service 99-quiet-console.conf 41-mwan-sf.conf
+//go:embed nacm-anonymous.xml
 var unitFS embed.FS
 
 const (
@@ -32,6 +34,11 @@ const (
 	// SysctlDir is the host directory where provisioning writes kernel
 	// tuning files read by systemd-sysctl.service during boot.
 	SysctlDir = "/etc/sysctl.d"
+
+	// NetworkManagerConfDir is the host directory where provisioning writes
+	// NetworkManager drop-in files that exclude BlueField subfunctions from
+	// NetworkManager control.
+	NetworkManagerConfDir = "/etc/NetworkManager/conf.d"
 
 	// NACMPolicyPath is the host destination path for writing the
 	// anonymous RESTCONF access control XML file before sysrepo import.
@@ -171,6 +178,10 @@ func specs() map[Role]Spec {
 					Embedded: "99-quiet-console.conf",
 					Dest:     filepath.Join(SysctlDir, "99-quiet-console.conf"),
 				},
+				{
+					Embedded: "41-mwan-sf.conf",
+					Dest:     filepath.Join(NetworkManagerConfDir, "41-mwan-sf.conf"),
+				},
 			},
 			Enable: []string{
 				"mwan-daemon.service",
@@ -199,7 +210,8 @@ func specs() map[Role]Spec {
 //
 //	Input: role "wan".
 //	Output: Spec enabling mwan-daemon.service, mwan-link-setup.service,
-//	rousette.service, and nghttpx-wanconfig.service, plus 99-quiet-console.conf.
+//	rousette.service, and nghttpx-wanconfig.service, plus
+//	99-quiet-console.conf and 41-mwan-sf.conf.
 func For(role Role) (Spec, bool) {
 	spec, known := specs()[role]
 

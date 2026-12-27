@@ -55,6 +55,10 @@ func TestFor(t *testing.T) {
 			Embedded: "99-quiet-console.conf",
 			Dest:     filepath.Join(install.SysctlDir, "99-quiet-console.conf"),
 		},
+		{
+			Embedded: "41-mwan-sf.conf",
+			Dest:     filepath.Join(install.NetworkManagerConfDir, "41-mwan-sf.conf"),
+		},
 	}
 	if !slices.Equal(spec.Files, wantFiles) {
 		t.Fatalf("For(%q).Files = %+v, want %+v", install.RoleWAN, spec.Files, wantFiles)
@@ -92,6 +96,18 @@ func TestRead(t *testing.T) {
 		if len(bytes.TrimSpace(content)) == 0 {
 			t.Fatalf("Read(%q) returned empty content", file.Embedded)
 		}
+	}
+
+	nmConf, nmErr := install.Read("41-mwan-sf.conf")
+	if nmErr != nil {
+		t.Fatalf("Read(%q) returned unexpected error: %v", "41-mwan-sf.conf", nmErr)
+	}
+
+	if !strings.Contains(string(nmConf), "unmanaged-devices+=driver:mlx5_core.sf") {
+		t.Fatalf(
+			"41-mwan-sf.conf missing mlx5_core.sf unmanaged-devices directive: %q",
+			string(nmConf),
+		)
 	}
 
 	_, err := install.Read("does-not-exist.service")
@@ -213,6 +229,10 @@ func TestUnits(t *testing.T) {
 	wantSysctlFile := filepath.Join(install.SysctlDir, "99-quiet-console.conf")
 	if !slices.Equal(sysctlUnit.Files, []string{wantSysctlFile}) {
 		t.Fatalf("systemd-sysctl.service Files = %v, want [%q]", sysctlUnit.Files, wantSysctlFile)
+	}
+
+	if _, nmFound := byName["NetworkManager.service"]; nmFound {
+		t.Fatal("Units() unexpectedly included NetworkManager.service")
 	}
 }
 
