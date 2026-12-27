@@ -48,6 +48,7 @@ var (
 
 var (
 	dpFlowPacketsPattern   = regexp.MustCompile(`(?:^|, )packets:([0-9]+)`)
+	dpFlowPartialPattern   = regexp.MustCompile(`(?:^|, )partial_offload_packets:([0-9]+)`)
 	dpFlowOffloadedPattern = regexp.MustCompile(`(?:^|, )offloaded:(yes|partial|no)`)
 	ctZonePattern          = regexp.MustCompile(`(?:^|,)zone=([0-9]+)`)
 	coverageTotalPattern   = regexp.MustCompile(`\btotal:\s*([0-9]+)\b`)
@@ -391,7 +392,9 @@ func ApplyPMDThreadPercents(prev, curr []PMDThreadMetric) {
 //  1. Skips blank lines and known "flow-dump from ..." PMD headers.
 //  2. Rejects any line missing "actions:" or "packets:" with
 //     errOVSControlUnknownFormat.
-//  3. Classifies offloaded:yes flows as offloaded and all others as software.
+//  3. Classifies offloaded:yes flows without partial_offload_packets as
+//     offloaded; splits partial_offload_packets into SoftwarePackets because
+//     OVS-DOCA sends those packets to the Arm CPU PMD thread.
 //  4. Counts flows whose action is "drop" with packets > 0 as stuck drop flows.
 //
 // Example:
@@ -461,10 +464,21 @@ func ParseOVSDatapathFlows(dump string) (*OVSDatapathMetrics, error) {
 
 		out.FlowsTotal++
 
+		partialPackets, err := parsePartialOffloadPackets(beforeActions, line, packets)
+		if err != nil {
+			return nil, err
+		}
+
 		offloadMatch := dpFlowOffloadedPattern.FindStringSubmatch(beforeActions)
 		if offloadMatch != nil && offloadMatch[1] == "yes" {
-			out.FlowsOffloaded++
-			out.OffloadedPackets += packets
+			if partialPackets > 0 {
+				out.FlowsSoftware++
+				out.SoftwarePackets += partialPackets
+				out.OffloadedPackets += packets - partialPackets
+			} else {
+				out.FlowsOffloaded++
+				out.OffloadedPackets += packets
+			}
 		} else {
 			out.FlowsSoftware++
 			out.SoftwarePackets += packets
@@ -476,6 +490,33 @@ func ParseOVSDatapathFlows(dump string) (*OVSDatapathMetrics, error) {
 	}
 
 	return &out, nil
+}
+
+func parsePartialOffloadPackets(beforeActions, line string, totalPackets uint64) (uint64, error) {
+	match := dpFlowPartialPattern.FindStringSubmatch(beforeActions)
+	if match == nil {
+		return 0, nil
+	}
+
+	partialPackets, err := strconv.ParseUint(match[1], decimalBase, bitSize64)
+	if err != nil {
+		slog.Warn(
+			"cardmetrics: invalid partial_offload_packets count in OVS datapath flow",
+			"line",
+			line,
+			"err",
+			err,
+		)
+
+		return 0, fmt.Errorf(
+			"%w: invalid partial_offload_packets count in %q: %w",
+			errOVSControlUnknownFormat,
+			line,
+			err,
+		)
+	}
+
+	return min(partialPackets, totalPackets), nil
 }
 
 // ParseOVSCoverageCounter extracts the cumulative total for counterName from
