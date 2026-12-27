@@ -3,17 +3,18 @@
 package host
 
 // Link MAC rotation cycles the interface administratively down and up, which
-// causes Linux to flush non-kernel static routes on that interface and leaves
-// peer neighbor caches pointing at the previous MAC. These helpers snapshot
-// non-kernel routes before cycling the link, restore them after carrier
-// returns, and broadcast Gratuitous ARP announcements for each global IPv4
-// address on the link.
+// causes Linux to delete IPv6 addresses and flush non-kernel static routes on
+// that interface and leaves peer neighbor caches pointing at the previous MAC.
+// These helpers snapshot global IPv6 addresses and non-kernel routes before
+// cycling the link, restore them after carrier returns, and broadcast
+// Gratuitous ARP announcements for each global IPv4 address on the link.
 //
 // Example:
 //
-//	Rotating nic1's MAC in namespace isp saves 2001:db8:10::/48 via
-//	2001:db8:30::1, restores it after carrier returns, and broadcasts a
-//	Gratuitous ARP frame for 203.0.113.1 announcing the new MAC.
+//	Rotating nic1's MAC in namespace isp saves 2001:db8:30::ffff/64 and
+//	2001:db8:10::/48 via 2001:db8:30::1, restores both after carrier
+//	returns, and broadcasts a Gratuitous ARP frame for 203.0.113.1
+//	announcing the new MAC.
 
 import (
 	"encoding/binary"
@@ -36,6 +37,33 @@ const (
 	arpProtocolIPv4     = 0x0800
 	arpOperationRequest = 1
 )
+
+type linkMACSnapshot struct {
+	wasUp     bool
+	ipv6Addrs []netlink.Addr
+	routes    []netlink.Route
+}
+
+func (h *LinuxHost) listGlobalIPv6Addrs(link netlink.Link) ([]netlink.Addr, error) {
+	linkName := link.Attrs().Name
+	addrs, err := netlink.AddrList(link, netlink.FAMILY_V6)
+	if err != nil {
+		h.logger.Error("list IPv6 addresses before MAC update failed", "link", linkName, "err", err)
+
+		return nil, fmt.Errorf("list IPv6 addresses on %s: %w", linkName, err)
+	}
+
+	saved := make([]netlink.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		if addr.IP == nil || addr.IP.IsLinkLocalUnicast() || addr.IP.IsLinkLocalMulticast() {
+			continue
+		}
+
+		saved = append(saved, addr)
+	}
+
+	return saved, nil
+}
 
 func (h *LinuxHost) listNonKernelRoutes(link netlink.Link) ([]netlink.Route, error) {
 	linkName := link.Attrs().Name
@@ -61,27 +89,39 @@ func (h *LinuxHost) listNonKernelRoutes(link netlink.Link) ([]netlink.Route, err
 func (h *LinuxHost) applyLinkMAC(
 	linkName string,
 	parsedMAC net.HardwareAddr,
-) (bool, []netlink.Route, error) {
+) (linkMACSnapshot, error) {
+	emptySnapshot := linkMACSnapshot{
+		wasUp:     false,
+		ipv6Addrs: nil,
+		routes:    nil,
+	}
+
 	link, err := netlink.LinkByName(linkName)
 	if err != nil {
 		h.logger.Error("find link for MAC update failed", "link", linkName, "err", err)
 
-		return false, nil, fmt.Errorf("find link %s: %w", linkName, err)
+		return emptySnapshot, fmt.Errorf("find link %s: %w", linkName, err)
 	}
 
 	wasUp := link.Attrs().Flags&net.FlagUp != 0
+	var savedIPv6Addrs []netlink.Addr
 	var savedRoutes []netlink.Route
 
 	if wasUp {
+		savedIPv6Addrs, err = h.listGlobalIPv6Addrs(link)
+		if err != nil {
+			return emptySnapshot, err
+		}
+
 		savedRoutes, err = h.listNonKernelRoutes(link)
 		if err != nil {
-			return false, nil, err
+			return emptySnapshot, err
 		}
 
 		if err := netlink.LinkSetDown(link); err != nil {
 			h.logger.Error("bring link down for MAC update failed", "link", linkName, "err", err)
 
-			return false, nil, fmt.Errorf("bring down %s: %w", linkName, err)
+			return emptySnapshot, fmt.Errorf("bring down %s: %w", linkName, err)
 		}
 	}
 
@@ -96,58 +136,98 @@ func (h *LinuxHost) applyLinkMAC(
 			err,
 		)
 
-		return false, nil, fmt.Errorf("set MAC on %s: %w", linkName, err)
+		return emptySnapshot, fmt.Errorf("set MAC on %s: %w", linkName, err)
 	}
 
 	if wasUp {
 		if err := netlink.LinkSetUp(link); err != nil {
 			h.logger.Error("bring link up after MAC update failed", "link", linkName, "err", err)
 
-			return false, nil, fmt.Errorf("bring up %s: %w", linkName, err)
+			return emptySnapshot, fmt.Errorf("bring up %s: %w", linkName, err)
 		}
 	}
 
-	return wasUp, savedRoutes, nil
+	return linkMACSnapshot{
+		wasUp:     wasUp,
+		ipv6Addrs: savedIPv6Addrs,
+		routes:    savedRoutes,
+	}, nil
+}
+
+func (h *LinuxHost) restoreIPv6Addrs(link netlink.Link, savedAddrs []netlink.Addr) error {
+	linkName := link.Attrs().Name
+
+	for _, savedAddr := range savedAddrs {
+		restored := savedAddr
+		restored.Flags = (restored.Flags | unix.IFA_F_NODAD) &^ unix.IFA_F_TENTATIVE
+		if err := netlink.AddrReplace(link, &restored); err != nil {
+			h.logger.Error(
+				"restore IPv6 address after MAC update failed",
+				"link",
+				linkName,
+				"addr",
+				savedAddr.IPNet,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("restore IPv6 address %s on %s: %w", savedAddr.IPNet, linkName, err)
+		}
+	}
+
+	return nil
+}
+
+func (h *LinuxHost) restoreRoutes(linkName string, savedRoutes []netlink.Route) error {
+	for _, route := range savedRoutes {
+		if err := netlink.RouteReplace(&route); err != nil {
+			h.logger.Error(
+				"restore route after MAC update failed",
+				"link",
+				linkName,
+				"dst",
+				route.Dst,
+				"gw",
+				route.Gw,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf(
+				"restore route %v via %v on %s: %w",
+				route.Dst,
+				route.Gw,
+				linkName,
+				err,
+			)
+		}
+	}
+
+	return nil
 }
 
 func (h *LinuxHost) restoreRoutesAndAnnounceMAC(
 	nsName string,
 	linkName string,
 	mac net.HardwareAddr,
-	savedRoutes []netlink.Route,
+	snapshot linkMACSnapshot,
 ) error {
 	return h.inNS(
 		nsName,
 		func() error {
-			for _, route := range savedRoutes {
-				if err := netlink.RouteReplace(&route); err != nil {
-					h.logger.Error(
-						"restore route after MAC update failed",
-						"link",
-						linkName,
-						"dst",
-						route.Dst,
-						"gw",
-						route.Gw,
-						"err",
-						err,
-					)
-
-					return fmt.Errorf(
-						"restore route %v via %v on %s: %w",
-						route.Dst,
-						route.Gw,
-						linkName,
-						err,
-					)
-				}
-			}
-
 			link, err := netlink.LinkByName(linkName)
 			if err != nil {
-				h.logger.Error("find link for gratuitous ARP failed", "link", linkName, "err", err)
+				h.logger.Error("find link after MAC update failed", "link", linkName, "err", err)
 
-				return fmt.Errorf("find link %s for gratuitous ARP: %w", linkName, err)
+				return fmt.Errorf("find link %s after MAC update: %w", linkName, err)
+			}
+
+			if err := h.restoreIPv6Addrs(link, snapshot.ipv6Addrs); err != nil {
+				return err
+			}
+
+			if err := h.restoreRoutes(linkName, snapshot.routes); err != nil {
+				return err
 			}
 
 			return h.sendLinkGratuitousARP(link, mac)
