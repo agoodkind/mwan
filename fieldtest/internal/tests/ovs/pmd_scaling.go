@@ -279,6 +279,8 @@ func restorePMDBaseline(
 	gatewayClient runner.Gateway,
 	origMask string,
 ) {
+	slog.Info("restoring PMD baseline", "orig_mask", origMask, "rxq", pmdBaselineRXQ)
+
 	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pmdRestoreTimeout)
 	defer cancel()
 
@@ -310,7 +312,11 @@ func restorePMDBaseline(
 
 	if err := waitPMDRoutes(restoreCtx, host, pmdBaselineRXQ); err != nil {
 		slog.Error("wait routes during PMD baseline restore failed", "err", err)
+
+		return
 	}
+
+	slog.Info("restored PMD baseline", "orig_mask", origMask, "rxq", pmdBaselineRXQ)
 }
 
 func runPMDCorePoint(
@@ -320,9 +326,13 @@ func runPMDCorePoint(
 	gatewayClient runner.Gateway,
 	timing pmdScalingTiming,
 ) (pmdCoreMetrics, error) {
+	slog.Info("starting PMD core point", "cores", cfg.cores, "mask", cfg.mask, "rxq", cfg.rxq)
+
 	if err := applyAndConvergePMDCores(ctx, cfg, host, gatewayClient, timing); err != nil {
 		return pmdCoreMetrics{}, err
 	}
+
+	slog.Info("PMD core count converged", "cores", cfg.cores, "mask", cfg.mask)
 
 	churnCPS, err := runPMDChurnPhase(ctx, cfg, host, timing)
 	if err != nil {
@@ -375,6 +385,8 @@ func runPMDCorePoint(
 	if err := waitPMDRoutes(ctx, host, cfg.cores); err != nil {
 		return pmdCoreMetrics{}, err
 	}
+
+	slog.Info("finished PMD core point", "cores", cfg.cores, "mask", cfg.mask)
 
 	return metrics, nil
 }

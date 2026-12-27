@@ -95,10 +95,11 @@ func (g *fakeUnidirUDPGateway) WaitHealthy(context.Context) error {
 
 type fakeUnidirUDPHost struct {
 	runner.Host
-	echoSpecs       []runner.UDPEchoBurstSpec
-	echoReport      runner.UDPEchoBurstReport
-	throughputSpecs []runner.ThroughputSpec
-	waitRoutes      int
+	echoSpecs          []runner.UDPEchoBurstSpec
+	echoReport         runner.UDPEchoBurstReport
+	throughputSpecs    []runner.ThroughputSpec
+	throughputDeadline bool
+	waitRoutes         int
 }
 
 func (h *fakeUnidirUDPHost) RunUDPEchoBurst(
@@ -120,10 +121,11 @@ func (h *fakeUnidirUDPHost) RunUDPEchoBurst(
 }
 
 func (h *fakeUnidirUDPHost) RunThroughput(
-	_ context.Context,
+	ctx context.Context,
 	spec runner.ThroughputSpec,
 	_ int,
 ) (runner.ThroughputReport, error) {
+	_, h.throughputDeadline = ctx.Deadline()
 	h.throughputSpecs = append(h.throughputSpecs, spec)
 
 	return runner.ThroughputReport{
@@ -217,6 +219,10 @@ func TestUnidirUDPFreezeActionDetectsFreezeAndRestoresBaseline(t *testing.T) {
 		host.throughputSpecs[0].Bitrate != udpUncappedBit {
 		t.Fatalf("throughputSpecs = %+v, want 1 uncapped reverse UDP run", host.throughputSpecs)
 	}
+
+	if !host.throughputDeadline {
+		t.Fatal("RunThroughput context did not carry a bounded deadline")
+	}
 }
 
 func TestUnidirUDPFreezeActionRefutesWhenLogClean(t *testing.T) {
@@ -270,5 +276,18 @@ func TestUnidirUDPFreezeActionFailsOnEchoLoss(t *testing.T) {
 
 	if len(gw.setCalls) != 2 || gw.setCalls[1] != [2]string{ovsKeyUnidirUDPOffload, "false"} {
 		t.Fatalf("SetOVSOtherConfig calls = %v, want baseline restored to false", gw.setCalls)
+	}
+}
+
+func TestUnidirUDPOffloadFreezeUses120sGracefulRestart(t *testing.T) {
+	t.Parallel()
+
+	tc := UnidirUDPOffloadFreeze()
+	if !strings.Contains(string(tc.BIRDConfig), "graceful restart time 120;") {
+		t.Fatalf("BIRDConfig missing 120s graceful restart timer:\n%s", tc.BIRDConfig)
+	}
+
+	if !strings.Contains(string(tc.Gateway.ConfigTOML), "restart_time = 120") {
+		t.Fatalf("ConfigTOML missing 120s graceful restart timer:\n%s", tc.Gateway.ConfigTOML)
 	}
 }

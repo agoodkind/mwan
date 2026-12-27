@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 
 	"goodkind.io/mwan/fieldtest/internal/cli"
@@ -25,6 +26,7 @@ import (
 //  3. Exits the process with the returned code.
 func main() {
 	logger := cli.NewProcessLogger(os.Stderr)
+	slog.SetDefault(logger)
 	logger.Info("starting mwan-fieldtest")
 	os.Exit(runProcess(os.Args, os.Stdin, os.Stdout, os.Stderr, logger))
 }

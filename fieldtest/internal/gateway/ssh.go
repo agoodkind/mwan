@@ -300,6 +300,14 @@ func (c *Client) hostKeyAlgorithms(
 }
 
 func (s *remoteShell) run(stdin []byte, args ...string) ([]byte, error) {
+	return s.exec(stdin, false, args...)
+}
+
+func (s *remoteShell) runQuiet(stdin []byte, args ...string) ([]byte, error) {
+	return s.exec(stdin, true, args...)
+}
+
+func (s *remoteShell) exec(stdin []byte, quiet bool, args ...string) ([]byte, error) {
 	session, err := s.client.NewSession()
 	if err != nil {
 		s.logger.Error("open ssh session failed", "err", err)
@@ -322,6 +330,24 @@ func (s *remoteShell) run(stdin []byte, args ...string) ([]byte, error) {
 
 	command := strings.Join(args, " ")
 	if err := session.Run(command); err != nil {
+		if quiet {
+			if _, exited := errors.AsType[*ssh.ExitError](err); exited {
+				s.logger.Debug(
+					"ssh probe exited non-zero",
+					"addr",
+					s.addr,
+					"command",
+					command,
+					"stderr",
+					stderr.String(),
+					"err",
+					err,
+				)
+
+				return nil, fmt.Errorf("ssh %s (%s): %w", s.addr, stderr.String(), err)
+			}
+		}
+
 		s.logger.Error("ssh command failed", "addr", s.addr, "stderr", stderr.String(), "err", err)
 
 		return nil, fmt.Errorf("ssh %s (%s): %w", s.addr, stderr.String(), err)

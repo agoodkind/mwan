@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,12 @@ import (
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
+
+//go:embed configs/unidir_udp_freeze_config.toml
+var unidirUDPFreezeConfigTOML []byte
+
+//go:embed configs/unidir_udp_freeze_bird.conf
+var unidirUDPFreezeBIRDConf []byte
 
 const (
 	unidirUDPOffloadFreezeID  = "unidir-udp-offload-freeze"
@@ -37,6 +44,8 @@ const (
 	unidirUDPReplyTimeout     = 2 * time.Second
 	unidirUDPReversePort      = 5204
 	unidirUDPReverseDuration  = 15 * time.Second
+	unidirUDPReverseGrace     = 30 * time.Second
+	unidirUDPReverseTimeout   = unidirUDPReverseDuration + unidirUDPReverseGrace
 	unidirUDPLogTailLines     = 4000
 	unidirUDPRestoreTimeout   = 45 * time.Second
 	unidirUDPStreamProbeV4    = 46901
@@ -83,8 +92,8 @@ func UnidirUDPOffloadFreeze() runner.Test {
 		summary: "Reproduce or refute OVS-DOCA packet-core freeze with " +
 			"hw-offload-ct-unidir-udp-enabled=true under short UDP bursts",
 		networkJSON: speedNetworkJSON,
-		configTOML:  speedConfigTOML,
-		birdConf:    speedBIRDConf,
+		configTOML:  unidirUDPFreezeConfigTOML,
+		birdConf:    unidirUDPFreezeBIRDConf,
 		ports:       speedGatewayPorts(),
 		streams: dualStackSpec{
 			namePrefix:    "unidir-udp-post-",
@@ -232,6 +241,14 @@ func runUnidirUDPBurstAndVerifyLogs(
 	beforeCQE int,
 	beforeRCU int,
 ) error {
+	slog.Info(
+		"starting two-way UDP echo burst",
+		"duration",
+		unidirUDPBurstDuration,
+		"concurrency",
+		unidirUDPBurstConcurrency,
+	)
+
 	startTime := time.Now()
 
 	echoReport, err := host.RunUDPEchoBurst(ctx, unidirUDPEchoBurstSpec())
@@ -243,12 +260,45 @@ func runUnidirUDPBurstAndVerifyLogs(
 
 	echoDuration := time.Since(startTime)
 
-	reverseReport, err := host.RunThroughput(ctx, unidirUDPReverseSpec(), mtuStandard)
+	slog.Info(
+		"finished two-way UDP echo burst",
+		"echo_attempted",
+		echoReport.Attempted,
+		"echo_replied",
+		echoReport.Replied,
+		"echo_timed_out",
+		echoReport.TimedOut,
+		"echo_replies_per_sec",
+		echoReport.RepliesPerSec,
+		"echo_duration_ms",
+		echoDuration.Milliseconds(),
+	)
+
+	slog.Info(
+		"starting reverse IPv4 UDP stream",
+		"duration",
+		unidirUDPReverseDuration,
+		"timeout",
+		unidirUDPReverseTimeout,
+	)
+
+	reverseCtx, cancelReverse := context.WithTimeout(ctx, unidirUDPReverseTimeout)
+	defer cancelReverse()
+
+	reverseReport, err := host.RunThroughput(reverseCtx, unidirUDPReverseSpec(), mtuStandard)
 	if err != nil {
 		slog.Error("unbounded reverse IPv4 UDP under unidir offload failed", "err", err)
 
 		return fmt.Errorf("unbounded reverse IPv4 UDP: %w", err)
 	}
+
+	slog.Info(
+		"finished reverse IPv4 UDP stream",
+		"reverse_udp_mbps",
+		reverseReport.TotalMbps,
+		"reverse_udp_pps",
+		reverseReport.TotalPPS,
+	)
 
 	afterLog, err := gatewayClient.ReadOVSLogTail(ctx, unidirUDPLogTailLines)
 	if err != nil {
@@ -378,6 +428,8 @@ func restoreUnidirUDPBaseline(
 	gatewayClient runner.Gateway,
 	origValue string,
 ) {
+	slog.Info("restoring unidirectional UDP offload baseline", "orig", origValue)
+
 	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unidirUDPRestoreTimeout)
 	defer cancel()
 
@@ -413,7 +465,11 @@ func restoreUnidirUDPBaseline(
 
 	if err := waitPMDRoutes(restoreCtx, host, pmdBaselineRXQ); err != nil {
 		slog.Error("wait routes during baseline restore failed", "err", err)
+
+		return
 	}
+
+	slog.Info("restored unidirectional UDP offload baseline", "orig", origValue)
 }
 
 // normalizeDumpFlowsForAdd strips runtime statistics from ovs-ofctl dump-flows

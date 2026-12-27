@@ -116,6 +116,8 @@ func prepare(
 		}
 	}
 	cleanup := func() {
+		logger.Info("restoring test baseline", "test", testCase.ID)
+
 		for _, undo := range slices.Backward(undos) {
 			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 			if err := undo(undoCtx); err != nil {
@@ -124,6 +126,8 @@ func prepare(
 
 			cancel()
 		}
+
+		logger.Info("restored test baseline", "test", testCase.ID)
 	}
 
 	if err := prepareSteps(ctx, testCase, opts, host, gatewayClient, logger, addUndo); err != nil {
@@ -265,6 +269,8 @@ func prepareSteps(
 
 		return fmt.Errorf("wait gateway healthy: %w", err)
 	}
+
+	logger.Info("gateway config installed and healthy", "test", testCase.ID)
 
 	return nil
 }
@@ -511,6 +517,8 @@ func startMTUMonitor(
 		return nil, err
 	}
 
+	logger.Info("BGP routes ready", "test", testCase.ID, "routes", len(testCase.RequiredRoutes))
+
 	if shouldDeferRouteWatch(testCase) {
 		return mon, nil
 	}
@@ -566,6 +574,8 @@ func runSingleMTU(
 	gatewayClient Gateway,
 	logger *slog.Logger,
 ) Result {
+	logger.Info("starting MTU run", "test", testCase.ID, "mtu", mtu)
+
 	restoreMTUs, err := applyLinkMTUs(testCase.Ports, mtu, host, logger)
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
@@ -648,6 +658,8 @@ func runSingleMTU(
 	)
 	res.HostResources = &hostResources
 
+	logger.Info("finished MTU run", "test", testCase.ID, "mtu", mtu, "status", res.Status)
+
 	return res
 }
 
@@ -712,12 +724,16 @@ func executeMTUTraffic(
 	}
 
 	if len(testCase.Streams) == 0 && testCase.Action != nil {
+		logger.Info("starting test action", "test", testCase.ID)
+
 		origin := time.Now()
 		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
 			logger.Error("test action failed", "test", testCase.ID, "err", err)
 
 			return nil, nil, time.Time{}, fmt.Errorf("test action: %w", err)
 		}
+
+		logger.Info("finished test action", "test", testCase.ID)
 
 		return nil, nil, origin, nil
 	}
@@ -1011,12 +1027,16 @@ func runPreTrafficAction(
 		return time.Time{}, nil
 	}
 
+	logger.Info("starting test action", "test", testCase.ID)
+
 	preOrigin := time.Now()
 	if err := testCase.Action(ctx, host, gatewayClient); err != nil {
 		logger.Error("test action failed", "test", testCase.ID, "err", err)
 
 		return time.Time{}, fmt.Errorf("test action: %w", err)
 	}
+
+	logger.Info("finished test action", "test", testCase.ID)
 
 	if err := waitDuration(ctx, settle); err != nil {
 		return time.Time{}, err
@@ -1103,6 +1123,8 @@ func runTrafficAndAction(
 		}
 
 		if testCase.Action != nil {
+			logger.Info("starting test action", "test", testCase.ID)
+
 			origin = time.Now()
 			if err := testCase.Action(ctx, host, gatewayClient); err != nil {
 				logger.Error("test action failed", "test", testCase.ID, "err", err)
@@ -1111,6 +1133,8 @@ func runTrafficAndAction(
 
 				return nil, time.Time{}, fmt.Errorf("test action: %w", err)
 			}
+
+			logger.Info("finished test action", "test", testCase.ID)
 		}
 	}
 
