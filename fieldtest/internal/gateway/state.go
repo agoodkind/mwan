@@ -88,6 +88,27 @@ func (s *remoteShell) restartDaemon() error {
 	return err
 }
 
+func (s *remoteShell) killDaemon() error {
+	_, err := s.run(
+		nil,
+		"sudo",
+		"systemctl",
+		"kill",
+		"-s",
+		"SIGKILL",
+		"--kill-whom=main",
+		daemonUnit,
+	)
+
+	return err
+}
+
+func (s *remoteShell) restartOVS() error {
+	_, err := s.run(nil, "sudo", "systemctl", "restart", ovsVSwitchdUnit)
+
+	return err
+}
+
 func (s *remoteShell) freezeDaemon() error {
 	_, err := s.run(
 		nil,

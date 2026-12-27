@@ -211,9 +211,13 @@ func (forbiddenGateway) RestartDaemon(context.Context) error { return errUnexpec
 
 func (forbiddenGateway) StopDaemon(context.Context) error { return errUnexpectedGatewayCall }
 
+func (forbiddenGateway) KillDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
 func (forbiddenGateway) FreezeDaemon(context.Context) error { return errUnexpectedGatewayCall }
 
 func (forbiddenGateway) ThawDaemon(context.Context) error { return errUnexpectedGatewayCall }
+
+func (forbiddenGateway) RestartOVS(context.Context) error { return errUnexpectedGatewayCall }
 
 func (forbiddenGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return runner.BGPStatus{}, errUnexpectedGatewayCall

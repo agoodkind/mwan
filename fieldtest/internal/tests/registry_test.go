@@ -171,6 +171,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"sustained-soak",
 		"bgp-prefix-withdrawal",
 		"bgp-community-removal",
+		"bfd-sigkill-crash",
+		"ovs-vswitchd-restart",
 	}
 
 	all := tests.All()
@@ -1627,5 +1629,61 @@ func TestBGPCommunityRemovalConfiguresPinnedAndDefaultFlows(t *testing.T) {
 				want.family,
 			)
 		}
+	}
+}
+
+func TestBFDSigkillCrashConfiguresBFDActionAndDualStackStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("bfd-sigkill-crash")
+	if !ok {
+		t.Fatal("bfd-sigkill-crash not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
+		t.Fatalf(
+			"bfd-sigkill-crash Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/true",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if !strings.Contains(string(tc.BIRDConfig), "protocol bfd") {
+		t.Fatal("bfd-sigkill-crash BIRDConfig missing protocol bfd")
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"bfd-sigkill-crash streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+}
+
+func TestOVSVSwitchdRestartConfiguresActionAndDualStackStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("ovs-vswitchd-restart")
+	if !ok {
+		t.Fatal("ovs-vswitchd-restart not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
+		t.Fatalf(
+			"ovs-vswitchd-restart Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/true",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"ovs-vswitchd-restart streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
 	}
 }

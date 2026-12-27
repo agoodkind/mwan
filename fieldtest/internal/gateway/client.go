@@ -32,6 +32,7 @@ const (
 	networkJSONPath   = configDir + "/network.json"
 	configTOMLPath    = configDir + "/config.toml"
 	daemonUnit        = "mwan-daemon"
+	ovsVSwitchdUnit   = "ovs-vswitchd.service"
 	sshDialTimeout    = 30 * time.Second
 	sshSessionTimeout = 2 * time.Minute
 	healthTimeout     = 2 * time.Minute
@@ -398,6 +399,36 @@ func (c *Client) StopDaemon(ctx context.Context) error {
 	return shell.stopDaemon()
 }
 
+// KillDaemon sends SIGKILL to the main
+// mwan-daemon process over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC cannot terminate mwan-daemon abruptly.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newSigkillCrashAction (ovs/sigkill_crash.go)
+//
+// What it does:
+//  1. Runs sudo systemctl kill -s SIGKILL
+//     --kill-whom=main mwan-daemon over SSH.
+//
+// Example:
+//
+//	Returns nil once systemd delivers SIGKILL to
+//	the mwan-daemon main PID.
+func (c *Client) KillDaemon(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	return shell.killDaemon()
+}
+
 // FreezeDaemon sends SIGSTOP to the main
 // mwan-daemon process over non-interactive SSH.
 //
@@ -456,6 +487,36 @@ func (c *Client) ThawDaemon(ctx context.Context) error {
 	defer closeShell()
 
 	return shell.thawDaemon()
+}
+
+// RestartOVS runs systemctl restart
+// ovs-vswitchd.service over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC cannot restart ovs-vswitchd.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newOVSVSwitchdRestartAction (ovs/vswitchd_restart.go)
+//
+// What it does:
+//  1. Runs sudo systemctl restart
+//     ovs-vswitchd.service over SSH.
+//
+// Example:
+//
+//	Returns nil when systemd finishes restarting
+//	ovs-vswitchd.service.
+func (c *Client) RestartOVS(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	return shell.restartOVS()
 }
 
 // BGPStatus reads daemon-wide BGP announcement

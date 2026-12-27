@@ -53,6 +53,8 @@ import (
 //   - ovs.SustainedSoak (ovs/sustained_soak.go)
 //   - ovs.BGPPrefixWithdrawal (ovs/prefix_withdrawal.go)
 //   - ovs.BGPCommunityRemoval (ovs/remove_community.go)
+//   - ovs.BFDSigkillCrash (ovs/sigkill_crash.go)
+//   - ovs.VSwitchdRestart (ovs/vswitchd_restart.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -74,8 +76,9 @@ import (
 //	ipv6-nptv6-tcp-speed, ipv6-nptv6-udp-speed,
 //	ipv4-tcp-unidirectional-speed,
 //	ipv4-udp-unidirectional-speed,
-//	sustained-soak, bgp-prefix-withdrawal, and
-//	bgp-community-removal.
+//	sustained-soak, bgp-prefix-withdrawal,
+//	bgp-community-removal, bfd-sigkill-crash, and
+//	ovs-vswitchd-restart.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -107,6 +110,8 @@ func All() []runner.Test {
 		ovs.SustainedSoak(),
 		ovs.BGPPrefixWithdrawal(),
 		ovs.BGPCommunityRemoval(),
+		ovs.BFDSigkillCrash(),
+		ovs.VSwitchdRestart(),
 	}
 }
 

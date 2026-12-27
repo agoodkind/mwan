@@ -553,12 +553,20 @@ func TestDaemonControlRequiresSSHConfig(t *testing.T) {
 		t.Fatalf("StopDaemon() error = %v, want %v", err, errSSHHostMissing)
 	}
 
+	if err := client.KillDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("KillDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
+
 	if err := client.FreezeDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("FreezeDaemon() error = %v, want %v", err, errSSHHostMissing)
 	}
 
 	if err := client.ThawDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("ThawDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
+
+	if err := client.RestartOVS(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("RestartOVS() error = %v, want %v", err, errSSHHostMissing)
 	}
 }
 
