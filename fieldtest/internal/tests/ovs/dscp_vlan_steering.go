@@ -89,6 +89,7 @@ func DSCPVLANSteering() runner.Test {
 		Throughput:               nil,
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   nil,
+		ActionBeforeTraffic:      false,
 	}
 }
 

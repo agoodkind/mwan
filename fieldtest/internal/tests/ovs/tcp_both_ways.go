@@ -74,7 +74,8 @@ func TCPBothWays() runner.Test {
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 		},
-		Offload: defaultOffloadCheck(nil),
-		Action:  nil,
+		Offload:             defaultOffloadCheck(nil),
+		Action:              nil,
+		ActionBeforeTraffic: false,
 	}
 }

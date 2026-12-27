@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -32,7 +33,8 @@ const (
 	table0VXLANVNI           = 100
 	table0VXLANPort          = 4789
 	table0TunnelInitialMAC   = "00:00:5e:00:53:21"
-	table0TunnelRotatedMAC   = "00:00:5e:00:53:22"
+	table0TunnelRotatedMACA  = "00:00:5e:00:53:22"
+	table0TunnelRotatedMACB  = "00:00:5e:00:53:23"
 	table0HealthFlapDuration = 25 * time.Second
 	portT0VLANProbeV4        = 41701
 	portT0VLANISPAV4         = 42701
@@ -159,9 +161,10 @@ func Table0RefreshTunnel() runner.Test {
 			portProbeV6In: portT0TunnelProbeV6In,
 			portISPV6In:   portT0TunnelISPV6In,
 		},
-		action: table0RefreshTunnelAction,
+		action: newTable0RefreshTunnelAction(),
 	})
 	testCase.Offload.MinTable0RefreshDelta = 1
+	testCase.ActionBeforeTraffic = true
 
 	return testCase
 }
@@ -265,24 +268,37 @@ func table0RefreshVLANAction(
 	return nil
 }
 
-func table0RefreshTunnelAction(
+func newTable0RefreshTunnelAction() func(
 	ctx context.Context,
 	host runner.Host,
-	_ runner.Gateway,
+	gw runner.Gateway,
 ) error {
-	if err := host.SetLinkMAC(ctx, ispNamespace, linkISPNIC, table0TunnelRotatedMAC); err != nil {
-		slog.Error(
-			"rotate isp underlay MAC failed",
-			"link",
-			linkISPNIC,
-			"mac",
-			table0TunnelRotatedMAC,
-			"err",
-			err,
-		)
+	var rotation atomic.Uint64
 
-		return fmt.Errorf("rotate %s MAC to %s: %w", linkISPNIC, table0TunnelRotatedMAC, err)
+	return func(
+		ctx context.Context,
+		host runner.Host,
+		_ runner.Gateway,
+	) error {
+		nextMAC := table0TunnelRotatedMACA
+		if rotation.Add(1)%2 == 0 {
+			nextMAC = table0TunnelRotatedMACB
+		}
+
+		if err := host.SetLinkMAC(ctx, ispNamespace, linkISPNIC, nextMAC); err != nil {
+			slog.Error(
+				"rotate isp underlay MAC failed",
+				"link",
+				linkISPNIC,
+				"mac",
+				nextMAC,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("rotate %s MAC to %s: %w", linkISPNIC, nextMAC, err)
+		}
+
+		return nil
 	}
-
-	return nil
 }

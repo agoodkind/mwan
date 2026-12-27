@@ -44,6 +44,8 @@ const (
 	portICMPInInnerSrc   = 41512
 	portICMPInInnerDst   = 42512
 	icmpv6ReportedMTU    = 1280
+	icmpv6ProbeInnerV6   = "fd00:10::3"
+	icmpv6ProbeISPV6     = "2001:db8:20::3"
 	icmpv6ProbeTimeout   = 5 * time.Second
 	icmpv6FloodPPS       = 2000
 	icmpv6FloodDuration  = 2 * time.Second
@@ -83,7 +85,7 @@ func ICMPv6ErrorOffload() runner.Test {
 		networkJSON: icmpv6ErrorsNetworkJSON,
 		configTOML:  icmpv6ErrorsConfigTOML,
 		birdConf:    icmpv6ErrorsBIRDConf,
-		ports:       speedGatewayPorts(),
+		ports:       icmpv6ErrorsPorts(),
 		streams: dualStackSpec{
 			namePrefix:    "",
 			sendNS:        probeNamespace,
@@ -106,18 +108,38 @@ func ICMPv6ErrorOffload() runner.Test {
 	})
 }
 
+func icmpv6ErrorsPorts() []runner.HostPort {
+	ports := speedGatewayPorts()
+	for idx := range ports {
+		switch ports[idx].Namespace {
+		case probeNamespace:
+			ports[idx].LoopbackAddrs = append(
+				ports[idx].LoopbackAddrs,
+				netip.MustParsePrefix(icmpv6ProbeInnerV6+"/128"),
+			)
+		case ispNamespace:
+			ports[idx].LoopbackAddrs = append(
+				ports[idx].LoopbackAddrs,
+				netip.MustParsePrefix(icmpv6ProbeISPV6+"/128"),
+			)
+		}
+	}
+
+	return ports
+}
+
 func icmpv6ErrorsAction(
 	ctx context.Context,
 	host runner.Host,
 	_ runner.Gateway,
 ) error {
-	innerV6 := netip.MustParseAddr("fd00:10::2")
+	innerV6 := netip.MustParseAddr(icmpv6ProbeInnerV6)
 	translatedV6 := translateNPTv648(
 		innerV6,
 		netip.MustParseAddr("fd00:10::"),
 		netip.MustParseAddr("2001:db8:10::"),
 	)
-	ispV6 := netip.MustParseAddr("2001:db8:20::2")
+	ispV6 := netip.MustParseAddr(icmpv6ProbeISPV6)
 
 	outboundSpec := runner.ICMPv6ErrorSpec{
 		SendNS:             probeNamespace,

@@ -91,7 +91,8 @@ func CardAlerts() runner.Test {
 			MinTable0RefreshDelta: 0,
 			MaxTable0RefreshDelta: nil,
 		},
-		Action: cardAlertsAction,
+		Action:              cardAlertsAction,
+		ActionBeforeTraffic: false,
 	}
 }
 

@@ -761,6 +761,7 @@ type Test struct {
 	Throughput               *ThroughputSpec
 	Offload                  *OffloadCheck
 	Action                   func(ctx context.Context, host Host, gw Gateway) error
+	ActionBeforeTraffic      bool
 }
 
 // Pass builds a passing Result when evidence is

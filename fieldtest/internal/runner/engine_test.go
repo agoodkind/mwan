@@ -927,3 +927,78 @@ func TestRunActionOnlyExecutesWithoutStreams(t *testing.T) {
 		t.Fatalf("CardMetrics = %+v, want OffloadVerified=true", res.CardMetrics)
 	}
 }
+
+func TestRunActionBeforeTrafficExecutesBetweenMetricsAndStreams(t *testing.T) {
+	t.Parallel()
+
+	netJSON := []byte(`{"action-before-traffic":true}`)
+	sum := sha256.Sum256(netJSON)
+	var events []string
+
+	mockHost := &actionTestHost{
+		routeEvents: make(chan runner.RouteEvent, 1),
+	}
+	mockGW := &actionTestGateway{
+		networkHash: hex.EncodeToString(sum[:]),
+	}
+
+	actionCalledBeforeStreams := false
+	metricsBeforeAction := uint64(0)
+
+	testCase := runner.Test{
+		ID: "action-before-traffic",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: netJSON,
+		},
+		Ports:               []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+		WatchNS:             "probe",
+		WatchedRoute:        netip.MustParsePrefix("0.0.0.0/0"),
+		MTUs:                []int{1500},
+		Streams:             []runner.Stream{{Name: "ipv4-out"}},
+		ActionBeforeTraffic: true,
+		Action: func(_ context.Context, _ runner.Host, _ runner.Gateway) error {
+			metricsBeforeAction = mockGW.seq.Load()
+			actionCalledBeforeStreams = mockHost.runStreamsCalled.Load() == 0
+			events = append(events, "action")
+
+			return nil
+		},
+	}
+
+	results := runner.Run(
+		t.Context(),
+		testCase,
+		runner.RunOptions{Settle: time.Millisecond},
+		mockHost,
+		mockGW,
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 1 {
+		t.Fatalf("len(results) = %d, want 1", len(results))
+	}
+
+	res := results[0]
+	if res.Status != runner.StatusPass {
+		t.Fatalf("status = %q (%s), want pass", res.Status, res.Reason)
+	}
+
+	if len(events) != 1 || events[0] != "action" {
+		t.Fatalf("events = %v, want [action]", events)
+	}
+
+	if metricsBeforeAction < 2 {
+		t.Fatalf(
+			"CardMetrics calls before Action = %d, want >= 2 (before-metrics sampled)",
+			metricsBeforeAction,
+		)
+	}
+
+	if !actionCalledBeforeStreams {
+		t.Fatal("Action ran after RunStreams started; want Action before RunStreams")
+	}
+
+	if mockHost.runStreamsCalled.Load() != 1 {
+		t.Fatalf("RunStreams called %d times, want 1", mockHost.runStreamsCalled.Load())
+	}
+}

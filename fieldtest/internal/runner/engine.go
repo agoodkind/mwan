@@ -844,6 +844,20 @@ func runTrafficAndAction(
 		settle = defaultSettleDuration
 	}
 
+	var preOrigin time.Time
+	if testCase.Action != nil && testCase.ActionBeforeTraffic {
+		preOrigin = time.Now()
+		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
+			logger.Error("test action failed", "test", testCase.ID, "err", err)
+
+			return nil, time.Time{}, fmt.Errorf("test action: %w", err)
+		}
+
+		if err := waitDuration(ctx, settle); err != nil {
+			return nil, time.Time{}, err
+		}
+	}
+
 	ready := make(chan struct{})
 	stop := make(chan struct{})
 
@@ -877,23 +891,28 @@ func runTrafficAndAction(
 		return nil, time.Time{}, fmt.Errorf("wait for streams ready: %w", ctx.Err())
 	}
 
-	origin := time.Now()
-
-	if err := waitDuration(ctx, settle); err != nil {
-		close(stop)
-		<-done
-
-		return nil, time.Time{}, err
+	origin := preOrigin
+	if origin.IsZero() {
+		origin = time.Now()
 	}
 
-	if testCase.Action != nil {
-		origin = time.Now()
-		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
-			logger.Error("test action failed", "test", testCase.ID, "err", err)
+	if !testCase.ActionBeforeTraffic {
+		if err := waitDuration(ctx, settle); err != nil {
 			close(stop)
 			<-done
 
-			return nil, time.Time{}, fmt.Errorf("test action: %w", err)
+			return nil, time.Time{}, err
+		}
+
+		if testCase.Action != nil {
+			origin = time.Now()
+			if err := testCase.Action(ctx, host, gatewayClient); err != nil {
+				logger.Error("test action failed", "test", testCase.ID, "err", err)
+				close(stop)
+				<-done
+
+				return nil, time.Time{}, fmt.Errorf("test action: %w", err)
+			}
 		}
 	}
 

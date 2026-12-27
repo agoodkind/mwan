@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/netip"
 	"slices"
@@ -671,6 +672,29 @@ func TestICMPv6ErrorOffloadConfiguresPacketTrap(t *testing.T) {
 			t.Fatalf("ovs.port[%q].type = %q, want system", name, ports[name])
 		}
 	}
+
+	probeLoopback := netip.MustParsePrefix("fd00:10::3/128")
+	ispLoopback := netip.MustParsePrefix("2001:db8:20::3/128")
+	hasProbeLoopback := false
+	hasISPLoopback := false
+
+	for _, port := range tc.Ports {
+		if port.Namespace == "probe" && slices.Contains(port.LoopbackAddrs, probeLoopback) {
+			hasProbeLoopback = true
+		}
+
+		if port.Namespace == "isp" && slices.Contains(port.LoopbackAddrs, ispLoopback) {
+			hasISPLoopback = true
+		}
+	}
+
+	if !hasProbeLoopback || !hasISPLoopback {
+		t.Fatalf(
+			"icmpv6-error-offload dedicated PTB loopbacks = (probe=%t isp=%t), want both true",
+			hasProbeLoopback,
+			hasISPLoopback,
+		)
+	}
 }
 
 func TestIPFragmentationRegistersActionAndDualStackStreams(t *testing.T) {
@@ -724,6 +748,24 @@ func TestTable0RefreshTunnelConfiguresVXLANAndMinRefresh(t *testing.T) {
 
 	if tc.Action == nil {
 		t.Fatal("table0-refresh-tunnel missing Action")
+	}
+
+	if !tc.ActionBeforeTraffic {
+		t.Fatal("table0-refresh-tunnel must set ActionBeforeTraffic = true")
+	}
+
+	macHost := &recordingMACHost{}
+	if err := tc.Action(t.Context(), macHost, nil); err != nil {
+		t.Fatalf("first table0-refresh-tunnel Action failed: %v", err)
+	}
+
+	if err := tc.Action(t.Context(), macHost, nil); err != nil {
+		t.Fatalf("second table0-refresh-tunnel Action failed: %v", err)
+	}
+
+	wantMACs := []string{"00:00:5e:00:53:22", "00:00:5e:00:53:23"}
+	if !slices.Equal(macHost.macs, wantMACs) {
+		t.Fatalf("rotated MACs = %v, want %v", macHost.macs, wantMACs)
 	}
 
 	if tc.Offload == nil || tc.Offload.MinTable0RefreshDelta < 1 {
@@ -956,4 +998,20 @@ func TestCardAlertsConfiguresConntrackLimitAndAlert(t *testing.T) {
 		metrics.Alerts.ConntrackUtilizationPercent != 50 {
 		t.Fatalf("card-alerts ovs.metrics = %+v, want conntrack-limit=10 alert=50", metrics)
 	}
+}
+
+type recordingMACHost struct {
+	runner.Host
+	macs []string
+}
+
+func (h *recordingMACHost) SetLinkMAC(
+	_ context.Context,
+	_ string,
+	_ string,
+	mac string,
+) error {
+	h.macs = append(h.macs, mac)
+
+	return nil
 }
