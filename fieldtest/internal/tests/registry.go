@@ -40,6 +40,9 @@ import (
 //   - ovs.DHCPLeasePrefixChange (ovs/dhcp_lease_prefix_change.go)
 //   - ovs.BFDFrozenCard (ovs/bfd_frozen_card.go)
 //   - ovs.CardAlerts (ovs/card_alerts.go)
+//   - ovs.MultiISPWeightedLB (ovs/weighted_lb.go)
+//   - ovs.MultiISPFailover (ovs/isp_failover.go)
+//   - ovs.MultiISPFailback (ovs/isp_failover.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -52,8 +55,10 @@ import (
 //	bridge-ceiling, udp-both-ways, tcp-both-ways,
 //	icmpv6-error-offload, ip-fragmentation,
 //	table0-refresh-vlan, table0-refresh-tunnel,
-//	slow-dhcp-restart, bfd-frozen-card, and
-//	card-alerts.
+//	slow-dhcp-restart, dhcp-lease-prefix-change,
+//	bfd-frozen-card, card-alerts,
+//	multi-isp-weighted-lb, multi-isp-failover,
+//	and multi-isp-failback.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -72,6 +77,9 @@ func All() []runner.Test {
 		ovs.DHCPLeasePrefixChange(),
 		ovs.BFDFrozenCard(),
 		ovs.CardAlerts(),
+		ovs.MultiISPWeightedLB(),
+		ovs.MultiISPFailover(),
+		ovs.MultiISPFailback(),
 	}
 }
 

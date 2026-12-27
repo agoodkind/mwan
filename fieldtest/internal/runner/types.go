@@ -237,6 +237,59 @@ type MultiTupleUDPSpec struct {
 	Interval    time.Duration
 }
 
+// WeightedLBTarget identifies one ISP namespace
+// and the expected post-NAT source IP for flows
+// hashed onto that ISP.
+type WeightedLBTarget struct {
+	Namespace     string
+	ExpectedSrcIP netip.Addr
+}
+
+// WeightedLBSpec configures a multi-flow UDP
+// load-balancing check sent from SendNS across
+// FlowCount distinct 5-tuples and received across
+// Targets.
+type WeightedLBSpec struct {
+	SendNS         string
+	SrcIP          netip.Addr
+	DstIP          netip.Addr
+	BaseSrcPort    uint16
+	BaseDstPort    uint16
+	FlowCount      int
+	PacketsPerFlow int
+	RatePPSPerFlow int
+	PayloadBytes   int
+	SendTTL        int
+	ExpectedTTL    int
+	SendReply      bool
+	Targets        []WeightedLBTarget
+}
+
+// WeightedLBTargetReport records observed flow
+// and packet counts for one WeightedLBTarget.
+type WeightedLBTargetReport struct {
+	Namespace string `json:"namespace"`
+	Flows     int    `json:"flows"`
+	Packets   uint64 `json:"packets"`
+	WrongSrc  uint64 `json:"wrong_src"`
+	WrongDst  uint64 `json:"wrong_dst"`
+	WrongTTL  uint64 `json:"wrong_ttl"`
+}
+
+// WeightedLBReport records aggregate delivery
+// and per-target distribution for RunWeightedLB.
+type WeightedLBReport struct {
+	TotalSent       uint64                   `json:"total_sent"`
+	SendErrors      uint64                   `json:"send_errors"`
+	TotalReceived   uint64                   `json:"total_received"`
+	Lost            uint64                   `json:"lost"`
+	RepliesReceived uint64                   `json:"replies_received"`
+	WrongSrc        uint64                   `json:"wrong_src"`
+	WrongDst        uint64                   `json:"wrong_dst"`
+	WrongTTL        uint64                   `json:"wrong_ttl"`
+	Targets         []WeightedLBTargetReport `json:"targets"`
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -436,6 +489,19 @@ type BGPStatus struct {
 	Announcing     bool            `json:"announcing"`
 	AllEstablished bool            `json:"all_established"`
 	Peers          []BGPPeerStatus `json:"peers,omitempty"`
+}
+
+// ProviderStatus records one WAN provider's
+// health and eligibility state reported by
+// mwan-daemon GetStatus.
+type ProviderStatus struct {
+	Name          string `json:"name"`
+	InterfaceName string `json:"interface_name"`
+	LinkUp        bool   `json:"link_up"`
+	IPv4Healthy   bool   `json:"ipv4_healthy"`
+	IPv6Healthy   bool   `json:"ipv6_healthy"`
+	IPv4Eligible  bool   `json:"ipv4_eligible"`
+	IPv6Eligible  bool   `json:"ipv6_eligible"`
 }
 
 // Result is the structured outcome of running
@@ -738,6 +804,7 @@ type HostTraffic interface {
 	) error
 	SendAndVerifyFragmentedUDP(ctx context.Context, spec FragmentedUDPSpec) error
 	SendMultiTupleUDP(ctx context.Context, spec MultiTupleUDPSpec) error
+	RunWeightedLB(ctx context.Context, spec WeightedLBSpec) (WeightedLBReport, error)
 }
 
 // Host abstracts Linux load-host operations so
@@ -760,6 +827,7 @@ type Gateway interface {
 	FreezeDaemon(ctx context.Context) error
 	ThawDaemon(ctx context.Context) error
 	BGPStatus(ctx context.Context) (BGPStatus, error)
+	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
 }
 
 // Test declares one self-contained gateway

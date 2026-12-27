@@ -586,3 +586,37 @@ func (h *LinuxHost) SendMultiTupleUDP(
 
 	return errLinuxOnly
 }
+
+// RunWeightedLB returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	multiISPWeightedLBAction (internal/tests/ovs/multi_isp_weighted_lb.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty WeightedLBReport and
+//	errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) RunWeightedLB(
+	_ context.Context,
+	_ runner.WeightedLBSpec,
+) (runner.WeightedLBReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.WeightedLBReport{
+		TotalSent:       0,
+		SendErrors:      0,
+		TotalReceived:   0,
+		Lost:            0,
+		RepliesReceived: 0,
+		WrongSrc:        0,
+		WrongDst:        0,
+		WrongTTL:        0,
+		Targets:         nil,
+	}, errLinuxOnly
+}
