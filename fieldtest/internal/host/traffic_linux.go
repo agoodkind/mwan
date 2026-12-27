@@ -30,6 +30,8 @@ const (
 	maxUDPBufferBytes      = 65535
 	defaultFallbackRatePPS = 100
 	drainWindow            = 250 * time.Millisecond
+	networkUDP4            = "udp4"
+	networkUDP6            = "udp6"
 )
 
 var errNotUDPConn = errors.New("packet connection is not UDPConn")
@@ -311,9 +313,9 @@ func (h *LinuxHost) openOneSocket(
 	err := h.inNS(
 		nsName,
 		func() error {
-			network := "udp4"
+			network := networkUDP4
 			if bindAddr.Addr().Is6() {
-				network = "udp6"
+				network = networkUDP6
 			}
 
 			listenCfg := net.ListenConfig{

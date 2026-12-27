@@ -25,6 +25,8 @@ import (
 //   - ovs.BridgeCeiling (ovs/bridge_ceiling.go)
 //   - ovs.UDPBothWays (ovs/udp_both_ways.go)
 //   - ovs.TCPBothWays (ovs/tcp_both_ways.go)
+//   - ovs.ICMPv6ErrorOffload (ovs/icmpv6_errors.go)
+//   - ovs.IPFragmentation (ovs/fragmentation.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -34,8 +36,8 @@ import (
 //	The returned slice contains bf2-clean-restart,
 //	bgp-return-routing, bgp-community-pinning,
 //	dscp-vlan-steering, ipv4-1to1-dnat,
-//	bridge-ceiling, udp-both-ways, and
-//	tcp-both-ways.
+//	bridge-ceiling, udp-both-ways, tcp-both-ways,
+//	icmpv6-error-offload, and ip-fragmentation.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
@@ -46,6 +48,8 @@ func All() []runner.Test {
 		ovs.BridgeCeiling(),
 		ovs.UDPBothWays(),
 		ovs.TCPBothWays(),
+		ovs.ICMPv6ErrorOffload(),
+		ovs.IPFragmentation(),
 	}
 }
 

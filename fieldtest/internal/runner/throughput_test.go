@@ -99,6 +99,29 @@ func (s *stubSpeedHost) RunThroughput(
 	return s.throughput, nil
 }
 
+func (s *stubSpeedHost) SendAndVerifyICMPv6Error(
+	context.Context,
+	runner.ICMPv6ErrorSpec,
+) error {
+	return errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) SendICMPv6ErrorFlood(
+	context.Context,
+	runner.ICMPv6ErrorSpec,
+	int,
+	time.Duration,
+) error {
+	return errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) SendAndVerifyFragmentedUDP(
+	context.Context,
+	runner.FragmentedUDPSpec,
+) error {
+	return errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {

@@ -150,6 +150,43 @@ type ThroughputSpec struct {
 	DownloadLink    string        `json:"download_link"`
 }
 
+// ICMPv6ErrorSpec configures one ICMPv6 Packet
+// Too Big (Type 2) probe carrying a quoted
+// IPv6+UDP packet and its expected translated
+// outer and inner addresses.
+type ICMPv6ErrorSpec struct {
+	SendNS             string        `json:"send_ns"`
+	RecvNS             string        `json:"recv_ns"`
+	SrcIP              netip.Addr    `json:"src_ip"`
+	DstIP              netip.Addr    `json:"dst_ip"`
+	ExpectedSrcIP      netip.Addr    `json:"expected_src_ip"`
+	ExpectedDstIP      netip.Addr    `json:"expected_dst_ip"`
+	InnerSrcIP         netip.Addr    `json:"inner_src_ip"`
+	InnerDstIP         netip.Addr    `json:"inner_dst_ip"`
+	ExpectedInnerSrcIP netip.Addr    `json:"expected_inner_src_ip"`
+	ExpectedInnerDstIP netip.Addr    `json:"expected_inner_dst_ip"`
+	InnerSrcPort       uint16        `json:"inner_src_port"`
+	InnerDstPort       uint16        `json:"inner_dst_port"`
+	ReportedMTU        uint32        `json:"reported_mtu"`
+	Timeout            time.Duration `json:"timeout"`
+}
+
+// FragmentedUDPSpec configures one fragmented
+// UDP probe that clears DF so Linux fragments
+// each datagram and verifies reassembly in
+// RecvNS.
+type FragmentedUDPSpec struct {
+	SendNS       string         `json:"send_ns"`
+	RecvNS       string         `json:"recv_ns"`
+	Src          netip.AddrPort `json:"src"`
+	Dst          netip.AddrPort `json:"dst"`
+	ExpectedSrc  netip.AddrPort `json:"expected_src"`
+	ExpectedDst  netip.AddrPort `json:"expected_dst"`
+	PayloadBytes int            `json:"payload_bytes"`
+	Count        int            `json:"count"`
+	Timeout      time.Duration  `json:"timeout"`
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -529,6 +566,14 @@ type HostTraffic interface {
 		spec ThroughputSpec,
 		mtu int,
 	) (ThroughputReport, error)
+	SendAndVerifyICMPv6Error(ctx context.Context, spec ICMPv6ErrorSpec) error
+	SendICMPv6ErrorFlood(
+		ctx context.Context,
+		spec ICMPv6ErrorSpec,
+		pps int,
+		duration time.Duration,
+	) error
+	SendAndVerifyFragmentedUDP(ctx context.Context, spec FragmentedUDPSpec) error
 }
 
 // Host abstracts Linux load-host operations so
