@@ -775,32 +775,29 @@ func (h *LinuxHost) startStreamProgress(
 		return func() {}
 	}
 
-	return startProgressTicker(
-		progressLogInterval,
-		func() {
-			var totalSent uint64
-			var totalRecv uint64
-			var totalErr uint64
+	return startProgressTicker(func() {
+		var totalSent uint64
+		var totalRecv uint64
+		var totalErr uint64
 
-			for idx := range counts {
-				totalSent += counts[idx].sent.Load()
-				totalRecv += counts[idx].received.Load()
-				totalErr += counts[idx].sendErrors.Load()
-			}
+		for idx := range counts {
+			totalSent += counts[idx].sent.Load()
+			totalRecv += counts[idx].received.Load()
+			totalErr += counts[idx].sendErrors.Load()
+		}
 
-			h.logger.Info(
-				"UDP stream progress",
-				"elapsed_s",
-				time.Since(startTime).Round(time.Millisecond).Seconds(),
-				"streams",
-				len(counts),
-				"sent",
-				totalSent,
-				"received",
-				totalRecv,
-				"send_errors",
-				totalErr,
-			)
-		},
-	)
+		h.logger.Info(
+			"UDP stream progress",
+			"elapsed_s",
+			time.Since(startTime).Round(time.Millisecond).Seconds(),
+			"streams",
+			len(counts),
+			"sent",
+			totalSent,
+			"received",
+			totalRecv,
+			"send_errors",
+			totalErr,
+		)
+	})
 }

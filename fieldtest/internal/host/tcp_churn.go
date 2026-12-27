@@ -492,22 +492,19 @@ func startTCPChurnProgress(
 		return func() {}
 	}
 
-	return startProgressTicker(
-		progressLogInterval,
-		func() {
-			logger.Info(
-				"TCP churn progress",
-				"elapsed_s",
-				time.Since(startTime).Round(time.Millisecond).Seconds(),
-				"attempted",
-				attempted.Load(),
-				"succeeded",
-				succeeded.Load(),
-				"failed",
-				failed.Load(),
-				"target",
-				target,
-			)
-		},
-	)
+	return startProgressTicker(func() {
+		logger.Info(
+			"TCP churn progress",
+			"elapsed_s",
+			time.Since(startTime).Round(time.Millisecond).Seconds(),
+			"attempted",
+			attempted.Load(),
+			"succeeded",
+			succeeded.Load(),
+			"failed",
+			failed.Load(),
+			"target",
+			target,
+		)
+	})
 }
