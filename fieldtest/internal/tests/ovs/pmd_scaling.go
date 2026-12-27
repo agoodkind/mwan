@@ -4,16 +4,18 @@ package ovs
 // 2, 3, and 4 PMD cores on the 8-core Arm Cortex-A72 BlueField-2 card
 // (0x80, 0xc0, 0xe0, and 0xf0 with matching DPDK RX queues n_rxq=1..4). For
 // each core count it measures TCP connection churn, bounded bidirectional IPv4
-// UDP throughput, control-plane gRPC p99 latency under load, BGP route
-// stability, and per-core CPU headroom, then restores the original
-// pmd-cpu-mask and n_rxq=1 on exit.
+// UDP throughput, bounded multi-stream reverse IPv4 UDP CPU fallback
+// throughput, control-plane gRPC p99 latency and WAN provider health under
+// load, BGP route stability, and per-core CPU headroom, then restores the
+// original pmd-cpu-mask and n_rxq=1 on exit.
 //
 // Example:
 //
 //	Running pmd-core-scaling records the existing pmd-cpu-mask, tests 1..4
-//	PMD cores with 1,024 TCP churn connections and 15-second bidirectional
-//	UDP iperf3 per core count, logs per-core-count comparison metrics, and
-//	restores the original baseline mask before steady-state dual-stack streams.
+//	PMD cores with 1,024 TCP churn connections, 15-second bidirectional UDP
+//	iperf3, and 15-second 4-stream reverse UDP fallback iperf3 per core
+//	count, logs per-core-count comparison metrics, and restores the
+//	original baseline mask before steady-state dual-stack streams.
 
 import (
 	"context"
@@ -22,7 +24,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
-	"strconv"
 	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -49,6 +50,8 @@ const (
 	pmdChurnDstPort        = 48200
 	pmdUDPDuration         = 15 * time.Second
 	pmdUDPPort             = 5202
+	pmdFallbackUDPPort     = 5203
+	pmdFallbackUDPStreams  = 4
 	portPMDProbeV4         = 46801
 	portPMDISPV4           = 47801
 	portPMDProbeV6         = 46802
@@ -60,10 +63,11 @@ const (
 )
 
 var (
-	errPMDCoreCountMismatch    = errors.New("OVS PMD core count did not match requested mask")
 	errPMDCardResourcesMissing = errors.New("card metrics did not report card_resources")
-	errPMDControlPlaneProbe    = errors.New("control-plane gRPC probe failed under load")
 	errPMDUDPNoTraffic         = errors.New("PMD scaling UDP throughput phase recorded zero Mbps")
+	errPMDFallbackUDPNoTraffic = errors.New(
+		"PMD scaling reverse UDP fallback phase recorded zero Mbps",
+	)
 )
 
 type pmdCoreConfig struct {
@@ -73,18 +77,23 @@ type pmdCoreConfig struct {
 }
 
 type pmdCoreMetrics struct {
-	cores            int
-	mask             string
-	rxq              int
-	churnCPS         float64
-	udpMbps          float64
-	udpPPS           float64
-	pmdCoreCount     int
-	pmdProcessingPct float64
-	nonPMDCPUAvgPct  float64
-	realWorkCPUPct   float64
-	grpcP99Ms        float64
-	routeOK          bool
+	cores                int
+	mask                 string
+	rxq                  int
+	churnCPS             float64
+	udpMbps              float64
+	udpPPS               float64
+	fallbackMbps         float64
+	fallbackPPS          float64
+	fallbackChipSharePct uint32
+	fallbackSWPPS        uint64
+	fallbackPMDProcPct   float64
+	pmdCoreCount         int
+	pmdProcessingPct     float64
+	nonPMDCPUAvgPct      float64
+	realWorkCPUPct       float64
+	grpcP99Ms            float64
+	routeOK              bool
 }
 
 type pmdScalingTiming struct {
@@ -144,9 +153,11 @@ func pmdCoreConfigs() []pmdCoreConfig {
 //  2. Sweeps 1, 2, 3, and 4 OVS-DOCA PMD cores
 //     (0x80, 0xc0, 0xe0, 0xf0 with n_rxq 1..4),
 //     measuring TCP churn, bidirectional IPv4 UDP
-//     throughput, control-plane gRPC latency,
-//     CPU headroom, and BGP route stability, and
-//     restores the baseline mask in defer.
+//     throughput, multi-stream reverse IPv4 UDP
+//     CPU fallback throughput, control-plane gRPC
+//     latency, WAN provider health, CPU headroom,
+//     and BGP route stability, and restores the
+//     baseline mask in defer.
 //  3. Runs steady-state dual-stack UDP streams at
 //     MTU 1500 and 1600 to verify clean baseline
 //     recovery and >= 90% hardware offload.
@@ -160,7 +171,8 @@ func PMDCoreScaling() runner.Test {
 	testCase := newDualStackTest(dualStackTestSpec{
 		id: pmdCoreScalingID,
 		summary: "Benchmark 1, 2, 3, and 4 OVS-DOCA PMD cores for control-plane stability, " +
-			"TCP connection churn, UDP throughput, and non-PMD CPU headroom",
+			"TCP connection churn, UDP throughput, software fallback scaling, " +
+			"and non-PMD CPU headroom",
 		networkJSON: speedNetworkJSON,
 		configTOML:  speedConfigTOML,
 		birdConf:    speedBIRDConf,
@@ -186,7 +198,7 @@ func PMDCoreScaling() runner.Test {
 		action: newPMDCoreScalingAction(defaultPMDScalingTiming()),
 	})
 	testCase.ActionBeforeTraffic = true
-	testCase.WatchAfterAction = false
+	testCase.WatchAfterAction = true
 
 	return testCase
 }
@@ -206,7 +218,7 @@ func newPMDCoreScalingAction(
 			return fmt.Errorf("read original pmd-cpu-mask: %w", err)
 		}
 
-		defer restorePMDBaseline(ctx, gatewayClient, origMask)
+		defer restorePMDBaseline(ctx, host, gatewayClient, origMask)
 
 		for _, cfg := range pmdCoreConfigs() {
 			metrics, err := runPMDCorePoint(ctx, cfg, host, gatewayClient, timing)
@@ -236,6 +248,16 @@ func logPMDCoreMetrics(metrics pmdCoreMetrics) {
 		metrics.udpMbps,
 		"udp_pps",
 		metrics.udpPPS,
+		"fallback_mbps",
+		metrics.fallbackMbps,
+		"fallback_pps",
+		metrics.fallbackPPS,
+		"fallback_chip_share_pct",
+		metrics.fallbackChipSharePct,
+		"fallback_sw_pps",
+		metrics.fallbackSWPPS,
+		"fallback_pmd_processing_pct",
+		metrics.fallbackPMDProcPct,
 		"pmd_core_count",
 		metrics.pmdCoreCount,
 		"pmd_processing_pct",
@@ -253,6 +275,7 @@ func logPMDCoreMetrics(metrics pmdCoreMetrics) {
 
 func restorePMDBaseline(
 	ctx context.Context,
+	host runner.Host,
 	gatewayClient runner.Gateway,
 	origMask string,
 ) {
@@ -269,6 +292,24 @@ func restorePMDBaseline(
 			"err",
 			err,
 		)
+
+		return
+	}
+
+	if err := gatewayClient.RestartOVS(restoreCtx); err != nil {
+		slog.Error("restart ovs-vswitchd during PMD baseline restore failed", "err", err)
+
+		return
+	}
+
+	if err := gatewayClient.WaitHealthy(restoreCtx); err != nil {
+		slog.Error("wait healthy during PMD baseline restore failed", "err", err)
+
+		return
+	}
+
+	if err := waitPMDRoutes(restoreCtx, host, pmdBaselineRXQ); err != nil {
+		slog.Error("wait routes during PMD baseline restore failed", "err", err)
 	}
 }
 
@@ -279,23 +320,7 @@ func runPMDCorePoint(
 	gatewayClient runner.Gateway,
 	timing pmdScalingTiming,
 ) (pmdCoreMetrics, error) {
-	if err := gatewayClient.SetPMDCores(ctx, cfg.mask, cfg.rxq); err != nil {
-		slog.Error("set PMD cores failed", "cores", cfg.cores, "mask", cfg.mask, "err", err)
-
-		return pmdCoreMetrics{}, fmt.Errorf("set PMD cores (%d, %s): %w", cfg.cores, cfg.mask, err)
-	}
-
-	if err := gatewayClient.WaitHealthy(ctx); err != nil {
-		slog.Error("wait healthy after PMD change failed", "cores", cfg.cores, "err", err)
-
-		return pmdCoreMetrics{}, fmt.Errorf("wait healthy (%d PMD cores): %w", cfg.cores, err)
-	}
-
-	if err := waitPMDRoutes(ctx, host, cfg.cores); err != nil {
-		return pmdCoreMetrics{}, err
-	}
-
-	if _, err := waitPMDCoreCount(ctx, gatewayClient, cfg.cores, timing); err != nil {
+	if err := applyAndConvergePMDCores(ctx, cfg, host, gatewayClient, timing); err != nil {
 		return pmdCoreMetrics{}, err
 	}
 
@@ -304,12 +329,35 @@ func runPMDCorePoint(
 		return pmdCoreMetrics{}, err
 	}
 
-	udpReport, probeRes, err := runPMDUDPWithControlPlaneProbes(ctx, host, gatewayClient, timing)
+	bidirRes, err := runPMDThroughputWithProbes(
+		ctx,
+		"UDP throughput",
+		pmdUDPThroughputSpec(),
+		host,
+		gatewayClient,
+		timing,
+	)
 	if err != nil {
 		return pmdCoreMetrics{}, err
 	}
 
-	metrics, err := buildPMDCoreMetrics(cfg, churnCPS, udpReport, probeRes)
+	fallbackRes, err := runPMDThroughputWithProbes(
+		ctx,
+		"reverse UDP fallback",
+		pmdFallbackUDPThroughputSpec(),
+		host,
+		gatewayClient,
+		timing,
+	)
+	if err != nil {
+		return pmdCoreMetrics{}, err
+	}
+
+	if err := waitPMDRoutes(ctx, host, cfg.cores); err != nil {
+		return pmdCoreMetrics{}, err
+	}
+
+	metrics, err := buildPMDCoreMetrics(cfg, churnCPS, bidirRes, fallbackRes)
 	if err != nil {
 		return pmdCoreMetrics{}, err
 	}
@@ -331,13 +379,49 @@ func runPMDCorePoint(
 	return metrics, nil
 }
 
+func applyAndConvergePMDCores(
+	ctx context.Context,
+	cfg pmdCoreConfig,
+	host runner.Host,
+	gatewayClient runner.Gateway,
+	timing pmdScalingTiming,
+) error {
+	if err := gatewayClient.SetPMDCores(ctx, cfg.mask, cfg.rxq); err != nil {
+		slog.Error("set PMD cores failed", "cores", cfg.cores, "mask", cfg.mask, "err", err)
+
+		return fmt.Errorf("set PMD cores (%d, %s): %w", cfg.cores, cfg.mask, err)
+	}
+
+	if err := gatewayClient.RestartOVS(ctx); err != nil {
+		slog.Error("restart ovs-vswitchd after PMD change failed", "cores", cfg.cores, "err", err)
+
+		return fmt.Errorf("restart ovs-vswitchd (%d PMD cores): %w", cfg.cores, err)
+	}
+
+	if err := gatewayClient.WaitHealthy(ctx); err != nil {
+		slog.Error("wait healthy after PMD change failed", "cores", cfg.cores, "err", err)
+
+		return fmt.Errorf("wait healthy (%d PMD cores): %w", cfg.cores, err)
+	}
+
+	if err := waitPMDRoutes(ctx, host, cfg.cores); err != nil {
+		return err
+	}
+
+	if _, err := waitPMDCoreCount(ctx, gatewayClient, cfg.cores, timing); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 func buildPMDCoreMetrics(
 	cfg pmdCoreConfig,
 	churnCPS float64,
-	udpReport runner.ThroughputReport,
-	probeRes controlPlaneProbeResult,
+	bidir pmdPhaseResult,
+	fallback pmdPhaseResult,
 ) (pmdCoreMetrics, error) {
-	if udpReport.TotalMbps <= 0 {
+	if bidir.report.TotalMbps <= 0 {
 		slog.Error(
 			"PMD UDP phase recorded zero throughput",
 			"cores",
@@ -349,292 +433,91 @@ func buildPMDCoreMetrics(
 		return pmdCoreMetrics{}, fmt.Errorf("%w (%d PMD cores)", errPMDUDPNoTraffic, cfg.cores)
 	}
 
-	if probeRes.latest.CardResources == nil {
+	if fallback.report.TotalMbps <= 0 {
 		slog.Error(
-			"card_resources missing after PMD load",
+			"PMD reverse UDP fallback phase recorded zero throughput",
 			"cores",
 			cfg.cores,
 			"err",
-			errPMDCardResourcesMissing,
+			errPMDFallbackUDPNoTraffic,
 		)
 
 		return pmdCoreMetrics{}, fmt.Errorf(
 			"%w (%d PMD cores)",
-			errPMDCardResourcesMissing,
+			errPMDFallbackUDPNoTraffic,
 			cfg.cores,
 		)
 	}
 
-	resources := probeRes.latest.CardResources
-	if resources.PMDCoreCount != cfg.cores {
+	bidirRes, err := validatePMDCardResources(cfg.cores, bidir.probe.latest)
+	if err != nil {
+		return pmdCoreMetrics{}, err
+	}
+
+	fallbackRes, err := validatePMDCardResources(cfg.cores, fallback.probe.latest)
+	if err != nil {
+		return pmdCoreMetrics{}, err
+	}
+
+	latencies := append(slices.Clone(bidir.probe.latencies), fallback.probe.latencies...)
+
+	return pmdCoreMetrics{
+		cores:                cfg.cores,
+		mask:                 cfg.mask,
+		rxq:                  cfg.rxq,
+		churnCPS:             churnCPS,
+		udpMbps:              bidir.report.TotalMbps,
+		udpPPS:               bidir.report.TotalPPS,
+		fallbackMbps:         fallback.report.TotalMbps,
+		fallbackPPS:          fallback.report.TotalPPS,
+		fallbackChipSharePct: fallback.probe.latest.ChipSharePercent,
+		fallbackSWPPS:        fallback.probe.latest.SWPacketsPerSec,
+		fallbackPMDProcPct:   fallbackRes.PMDProcessingPercent,
+		pmdCoreCount:         bidirRes.PMDCoreCount,
+		pmdProcessingPct:     bidirRes.PMDProcessingPercent,
+		nonPMDCPUAvgPct:      bidirRes.NonPMDCPUAveragePercent,
+		realWorkCPUPct:       bidirRes.RealWorkCPUPercent,
+		grpcP99Ms:            percentile99Millis(latencies),
+		routeOK:              true,
+	}, nil
+}
+
+func validatePMDCardResources(
+	wantCores int,
+	sample runner.CardMetricsSample,
+) (*runner.CardResourceReport, error) {
+	if sample.CardResources == nil {
+		slog.Error(
+			"card_resources missing after PMD load",
+			"cores",
+			wantCores,
+			"err",
+			errPMDCardResourcesMissing,
+		)
+
+		return nil, fmt.Errorf("%w (%d PMD cores)", errPMDCardResourcesMissing, wantCores)
+	}
+
+	if sample.CardResources.PMDCoreCount != wantCores {
 		slog.Error(
 			"PMD core count drifted under load",
 			"want",
-			cfg.cores,
+			wantCores,
 			"got",
-			resources.PMDCoreCount,
+			sample.CardResources.PMDCoreCount,
 			"err",
 			errPMDCoreCountMismatch,
 		)
 
-		return pmdCoreMetrics{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w: got %d want %d",
 			errPMDCoreCountMismatch,
-			resources.PMDCoreCount,
-			cfg.cores,
+			sample.CardResources.PMDCoreCount,
+			wantCores,
 		)
 	}
 
-	return pmdCoreMetrics{
-		cores:            cfg.cores,
-		mask:             cfg.mask,
-		rxq:              cfg.rxq,
-		churnCPS:         churnCPS,
-		udpMbps:          udpReport.TotalMbps,
-		udpPPS:           udpReport.TotalPPS,
-		pmdCoreCount:     resources.PMDCoreCount,
-		pmdProcessingPct: resources.PMDProcessingPercent,
-		nonPMDCPUAvgPct:  resources.NonPMDCPUAveragePercent,
-		realWorkCPUPct:   resources.RealWorkCPUPercent,
-		grpcP99Ms:        percentile99Millis(probeRes.latencies),
-		routeOK:          true,
-	}, nil
-}
-
-func waitPMDRoutes(ctx context.Context, host runner.Host, cores int) error {
-	for _, prefix := range []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/0"),
-		netip.MustParsePrefix("::/0"),
-	} {
-		if err := host.WaitRoute(ctx, probeNamespace, prefix); err != nil {
-			slog.Error(
-				"wait route failed during PMD scaling",
-				"cores",
-				cores,
-				"prefix",
-				prefix,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("wait route %s (%d PMD cores): %w", prefix, cores, err)
-		}
-	}
-
-	return nil
-}
-
-func waitPMDCoreCount(
-	ctx context.Context,
-	gatewayClient runner.Gateway,
-	wantCores int,
-	timing pmdScalingTiming,
-) (runner.CardMetricsSample, error) {
-	pollCtx, cancel := context.WithTimeout(ctx, timing.convergeTimeout)
-	defer cancel()
-
-	var lastCount int
-	var lastErr error
-
-	for attempt := range timing.maxPolls {
-		sample, err := gatewayClient.CardMetrics(pollCtx)
-		if err == nil && sample.CardResources != nil {
-			lastCount = sample.CardResources.PMDCoreCount
-			if lastCount == wantCores {
-				return sample, nil
-			}
-		} else if err != nil {
-			lastErr = err
-		}
-
-		if attempt+1 < timing.maxPolls {
-			if err := timing.after(pollCtx, timing.pollInterval); err != nil {
-				break
-			}
-		}
-	}
-
-	slog.Error(
-		"PMD core count did not converge",
-		"want",
-		wantCores,
-		"last_count",
-		lastCount,
-		"last_err",
-		lastErr,
-		"err",
-		errPMDCoreCountMismatch,
-	)
-
-	return runner.CardMetricsSample{}, fmt.Errorf(
-		"%w: got %d want %d",
-		errPMDCoreCountMismatch,
-		lastCount,
-		wantCores,
-	)
-}
-
-func runPMDChurnPhase(
-	ctx context.Context,
-	cfg pmdCoreConfig,
-	host runner.Host,
-	timing pmdScalingTiming,
-) (float64, error) {
-	start := timing.now()
-	report, err := host.RunTCPChurn(ctx, pmdTCPChurnSpec())
-	if err != nil {
-		slog.Error("PMD TCP churn failed", "cores", cfg.cores, "err", err)
-
-		return 0, fmt.Errorf("TCP churn (%d PMD cores): %w", cfg.cores, err)
-	}
-
-	phaseLabel := "pmd-" + strconv.Itoa(cfg.cores) + "-cores"
-	if err := ValidateTCPChurnReport(
-		phaseLabel,
-		report,
-		pmdChurnConnections,
-		pmdChurnMinUniquePorts,
-	); err != nil {
-		return 0, err
-	}
-
-	return computeChurnCPS(report.Succeeded, timing.now().Sub(start)), nil
-}
-
-func runPMDUDPWithControlPlaneProbes(
-	ctx context.Context,
-	host runner.Host,
-	gatewayClient runner.Gateway,
-	timing pmdScalingTiming,
-) (runner.ThroughputReport, controlPlaneProbeResult, error) {
-	probeCtx, cancelProbe := context.WithCancel(ctx)
-	probeDone := make(chan controlPlaneProbeResult, 1)
-
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				slog.Error(
-					"control-plane probe panicked",
-					"panic",
-					rec,
-					"err",
-					errPMDControlPlaneProbe,
-				)
-
-				var panicked controlPlaneProbeResult
-				panicked.err = errPMDControlPlaneProbe
-				probeDone <- panicked
-			}
-		}()
-
-		probeDone <- runControlPlaneProbeLoop(probeCtx, gatewayClient, timing)
-	}()
-
-	udpReport, udpErr := host.RunThroughput(ctx, pmdUDPThroughputSpec(), mtuStandard)
-
-	cancelProbe()
-	probeRes := <-probeDone
-
-	if udpErr != nil {
-		slog.Error("PMD UDP throughput phase failed", "err", udpErr)
-
-		return runner.ThroughputReport{}, controlPlaneProbeResult{}, fmt.Errorf(
-			"UDP throughput: %w",
-			udpErr,
-		)
-	}
-
-	if probeRes.err != nil {
-		slog.Error("control-plane gRPC probe failed under load", "err", probeRes.err)
-
-		return runner.ThroughputReport{}, controlPlaneProbeResult{}, fmt.Errorf(
-			"%w: %w",
-			errPMDControlPlaneProbe,
-			probeRes.err,
-		)
-	}
-
-	if !probeRes.hasSample {
-		latencies, sample, err := measureControlPlaneOnce(ctx, gatewayClient, timing)
-		if err != nil {
-			slog.Error("control-plane gRPC probe failed", "err", err)
-
-			return runner.ThroughputReport{}, controlPlaneProbeResult{}, fmt.Errorf(
-				"%w: %w",
-				errPMDControlPlaneProbe,
-				err,
-			)
-		}
-
-		probeRes.latencies = append(probeRes.latencies, latencies...)
-		probeRes.latest = sample
-		probeRes.hasSample = true
-	}
-
-	return udpReport, probeRes, nil
-}
-
-func runControlPlaneProbeLoop(
-	ctx context.Context,
-	gatewayClient runner.Gateway,
-	timing pmdScalingTiming,
-) controlPlaneProbeResult {
-	var res controlPlaneProbeResult
-
-	for {
-		if ctx.Err() != nil {
-			return res
-		}
-
-		latencies, sample, err := measureControlPlaneOnce(ctx, gatewayClient, timing)
-		if err != nil {
-			if ctx.Err() != nil {
-				return res
-			}
-
-			res.err = err
-
-			return res
-		}
-
-		res.latencies = append(res.latencies, latencies...)
-		res.latest = sample
-		res.hasSample = true
-
-		if err := timing.after(ctx, timing.probeInterval); err != nil {
-			return res
-		}
-	}
-}
-
-func measureControlPlaneOnce(
-	ctx context.Context,
-	gatewayClient runner.Gateway,
-	timing pmdScalingTiming,
-) ([]time.Duration, runner.CardMetricsSample, error) {
-	metricsStart := timing.now()
-	sample, err := gatewayClient.CardMetrics(ctx)
-	metricsElapsed := max(timing.now().Sub(metricsStart), 0)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("card metrics probe failed", "err", err)
-		}
-
-		return nil, runner.CardMetricsSample{}, fmt.Errorf("card metrics probe: %w", err)
-	}
-
-	statusStart := timing.now()
-	if _, err := gatewayClient.ProviderStatuses(ctx); err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("provider statuses probe failed", "err", err)
-		}
-
-		return nil, runner.CardMetricsSample{}, fmt.Errorf("provider statuses probe: %w", err)
-	}
-
-	statusElapsed := max(timing.now().Sub(statusStart), 0)
-
-	return []time.Duration{metricsElapsed, statusElapsed}, sample, nil
+	return sample.CardResources, nil
 }
 
 func pmdTCPChurnSpec() runner.TCPChurnSpec {
@@ -670,24 +553,21 @@ func pmdUDPThroughputSpec() runner.ThroughputSpec {
 	}
 }
 
-func computeChurnCPS(succeeded int, elapsed time.Duration) float64 {
-	if succeeded <= 0 || elapsed <= 0 {
-		return 0
+func pmdFallbackUDPThroughputSpec() runner.ThroughputSpec {
+	return runner.ThroughputSpec{
+		Protocol:        protocolNameUDP,
+		Bidirectional:   false,
+		Reverse:         true,
+		ParallelStreams: pmdFallbackUDPStreams,
+		Duration:        pmdUDPDuration,
+		Bitrate:         udpUncappedBit,
+		ServerNS:        ispNamespace,
+		ServerBind:      speedServerIP,
+		ClientNS:        probeNamespace,
+		TargetAddr:      speedServerIP,
+		Port:            pmdFallbackUDPPort,
+		UploadLink:      linkProbeNIC,
+		DownloadLink:    linkISPNIC,
+		Phases:          nil,
 	}
-
-	return float64(succeeded) / elapsed.Seconds()
-}
-
-func percentile99Millis(durations []time.Duration) float64 {
-	if len(durations) == 0 {
-		return 0
-	}
-
-	sorted := slices.Clone(durations)
-	slices.Sort(sorted)
-
-	idx := (len(sorted)*p99Numerator + p99Denominator - 1) / p99Denominator
-	idx = min(max(idx-1, 0), len(sorted)-1)
-
-	return float64(sorted[idx]) / float64(time.Millisecond)
 }
