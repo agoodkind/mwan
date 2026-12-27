@@ -27,6 +27,10 @@ var errPacketTrapPartialPair = errors.New(
 	"packet trap veth pair has only one existing Linux interface",
 )
 
+type trapLink struct {
+	link netlink.Link
+}
+
 type packetTrapVethOps struct {
 	linkByName func(string) (netlink.Link, error)
 	linkAdd    func(netlink.Link) error
@@ -94,11 +98,11 @@ func ensurePacketTrapVethPair(
 	}
 
 	if egressExists && ingressExists {
-		if err := ensureTrapLinkUp(ctx, egressLink, ops.linkSetUp); err != nil {
+		if err := ensureTrapLinkUp(ctx, egressLink.link, ops.linkSetUp); err != nil {
 			return err
 		}
 
-		return ensureTrapLinkUp(ctx, ingressLink, ops.linkSetUp)
+		return ensureTrapLinkUp(ctx, ingressLink.link, ops.linkSetUp)
 	}
 
 	if egressExists != ingressExists {
@@ -229,26 +233,19 @@ func lookupTrapLink(
 	ctx context.Context,
 	name string,
 	linkByName func(string) (netlink.Link, error),
-) (netlink.Link, bool, error) {
+) (trapLink, bool, error) {
 	link, err := linkByName(name)
 	if err == nil {
-		return link, true, nil
+		return trapLink{link: link}, true, nil
 	}
 
 	if _, missing := errors.AsType[netlink.LinkNotFoundError](err); missing {
-		return nil, false, nil
+		return trapLink{}, false, nil
 	}
 
-	slog.ErrorContext(
-		ctx,
-		"Lookup packet trap interface failed",
-		"interface",
-		name,
-		"err",
-		err,
-	)
+	slog.ErrorContext(ctx, "Lookup packet trap interface failed", "interface", name, "err", err)
 
-	return nil, false, fmt.Errorf("lookup packet trap interface %q: %w", name, err)
+	return trapLink{}, false, fmt.Errorf("lookup packet trap interface %q: %w", name, err)
 }
 
 func ensureTrapLinkUp(
