@@ -349,64 +349,61 @@ func (h *LinuxHost) startThroughputProgress(
 	prevUpload := uploadBefore
 	prevDownload := downloadBefore
 
-	return startProgressTicker(
-		progressLogInterval,
-		func() {
-			now := time.Now()
+	return startProgressTicker(func() {
+		now := time.Now()
 
-			curUpload, err := h.LinkCounters(spec.ClientNS, spec.UploadLink)
-			if err != nil {
-				h.logger.Debug(
-					"throughput progress upload link counters failed",
-					"link",
-					spec.UploadLink,
-					"err",
-					err,
-				)
-
-				return
-			}
-
-			curDownload, err := h.LinkCounters(spec.ServerNS, spec.DownloadLink)
-			if err != nil {
-				h.logger.Debug(
-					"throughput progress download link counters failed",
-					"link",
-					spec.DownloadLink,
-					"err",
-					err,
-				)
-
-				return
-			}
-
-			tickSec := now.Sub(prevTime).Seconds()
-			uploadDelta := diffStats(prevUpload, curUpload)
-			downloadDelta := diffStats(prevDownload, curDownload)
-			prevUpload = curUpload
-			prevDownload = curDownload
-			prevTime = now
-
-			uploadMbps, downloadMbps := computeMbps(tickSec, uploadDelta, downloadDelta)
-			uploadPPS, downloadPPS := computePPS(tickSec, uploadDelta, downloadDelta)
-
-			h.logger.Info(
-				"throughput progress",
-				"protocol",
-				spec.Protocol,
-				"elapsed_s",
-				now.Sub(startTime).Round(time.Millisecond).Seconds(),
-				"upload_mbps",
-				uploadMbps,
-				"download_mbps",
-				downloadMbps,
-				"upload_pps",
-				uploadPPS,
-				"download_pps",
-				downloadPPS,
+		curUpload, err := h.LinkCounters(spec.ClientNS, spec.UploadLink)
+		if err != nil {
+			h.logger.Debug(
+				"throughput progress upload link counters failed",
+				"link",
+				spec.UploadLink,
+				"err",
+				err,
 			)
-		},
-	)
+
+			return
+		}
+
+		curDownload, err := h.LinkCounters(spec.ServerNS, spec.DownloadLink)
+		if err != nil {
+			h.logger.Debug(
+				"throughput progress download link counters failed",
+				"link",
+				spec.DownloadLink,
+				"err",
+				err,
+			)
+
+			return
+		}
+
+		tickSec := now.Sub(prevTime).Seconds()
+		uploadDelta := diffStats(prevUpload, curUpload)
+		downloadDelta := diffStats(prevDownload, curDownload)
+		prevUpload = curUpload
+		prevDownload = curDownload
+		prevTime = now
+
+		uploadMbps, downloadMbps := computeMbps(tickSec, uploadDelta, downloadDelta)
+		uploadPPS, downloadPPS := computePPS(tickSec, uploadDelta, downloadDelta)
+
+		h.logger.Info(
+			"throughput progress",
+			"protocol",
+			spec.Protocol,
+			"elapsed_s",
+			now.Sub(startTime).Round(time.Millisecond).Seconds(),
+			"upload_mbps",
+			uploadMbps,
+			"download_mbps",
+			downloadMbps,
+			"upload_pps",
+			uploadPPS,
+			"download_pps",
+			downloadPPS,
+		)
+	})
 }
 
 func computeMbps(

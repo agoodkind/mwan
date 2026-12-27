@@ -353,13 +353,13 @@ func executeOneUDPEcho(
 	return readBytes == len(sendBuf) && bytes.Equal(sendBuf, recvBuf[:readBytes])
 }
 
-func startProgressTicker(interval time.Duration, onTick func()) func() {
+func startProgressTicker(onTick func()) func() {
 	done := make(chan struct{})
 
 	var tickerWG sync.WaitGroup
 
 	tickerWG.Go(func() {
-		ticker := time.NewTicker(interval)
+		ticker := time.NewTicker(progressLogInterval)
 		defer ticker.Stop()
 
 		for {
@@ -389,29 +389,26 @@ func startUDPEchoProgress(
 		return func() {}
 	}
 
-	return startProgressTicker(
-		progressLogInterval,
-		func() {
-			elapsed := time.Since(startTime)
-			repliedCount := replied.Load()
-			repliesPerSec := 0.0
-			if elapsed > 0 {
-				repliesPerSec = float64(repliedCount) / elapsed.Seconds()
-			}
+	return startProgressTicker(func() {
+		elapsed := time.Since(startTime)
+		repliedCount := replied.Load()
+		repliesPerSec := 0.0
+		if elapsed > 0 {
+			repliesPerSec = float64(repliedCount) / elapsed.Seconds()
+		}
 
-			logger.Info(
-				"UDP echo burst progress",
-				"elapsed_s",
-				elapsed.Round(time.Millisecond).Seconds(),
-				"attempted",
-				attempted.Load(),
-				"replied",
-				repliedCount,
-				"timed_out",
-				timedOut.Load(),
-				"replies_per_sec",
-				repliesPerSec,
-			)
-		},
-	)
+		logger.Info(
+			"UDP echo burst progress",
+			"elapsed_s",
+			elapsed.Round(time.Millisecond).Seconds(),
+			"attempted",
+			attempted.Load(),
+			"replied",
+			repliedCount,
+			"timed_out",
+			timedOut.Load(),
+			"replies_per_sec",
+			repliesPerSec,
+		)
+	})
 }
