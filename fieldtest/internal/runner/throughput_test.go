@@ -32,6 +32,10 @@ func (s *stubSpeedHost) StartBIRD(context.Context, string, []byte) (runner.Undo,
 	return nil, errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) ReconfigureBIRD(context.Context, string, []byte) error {
+	return errUnexpectedGatewayCall
+}
+
 func (s *stubSpeedHost) StartDHCPv4Server(
 	context.Context,
 	runner.DHCPv4ServerSpec,
@@ -217,6 +221,10 @@ func (forbiddenGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 
 func (forbiddenGateway) ProviderStatuses(context.Context) ([]runner.ProviderStatus, error) {
 	return nil, errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) DumpFlows(context.Context, string) (string, error) {
+	return "", errUnexpectedGatewayCall
 }
 
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {

@@ -164,3 +164,7 @@ func (s *remoteShell) deleteBridge(name string) error {
 
 	return err
 }
+
+func (s *remoteShell) dumpFlows(bridge string) ([]byte, error) {
+	return s.run(nil, "sudo", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", bridge)
+}

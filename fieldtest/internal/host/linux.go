@@ -53,9 +53,16 @@ var (
 	errRouteWatcherStopped = errors.New("route watcher stopped before cancellation")
 )
 
+type birdInstance struct {
+	configPath  string
+	controlSock string
+}
+
 // LinuxHost implements runner.Host on Linux.
 type LinuxHost struct {
 	logger         *slog.Logger
+	birdMu         sync.Mutex
+	birdInstances  map[string]birdInstance
 	dhcpDelayNanos atomic.Int64
 	dhcpv4Mu       sync.Mutex
 	dhcpv4Client   netip.Addr
@@ -84,6 +91,8 @@ type LinuxHost struct {
 func New(logger *slog.Logger) *LinuxHost {
 	return &LinuxHost{
 		logger:         logger,
+		birdMu:         sync.Mutex{},
+		birdInstances:  make(map[string]birdInstance),
 		dhcpDelayNanos: atomic.Int64{},
 		dhcpv4Mu:       sync.Mutex{},
 		dhcpv4Client:   netip.Addr{},

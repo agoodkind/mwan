@@ -25,6 +25,7 @@ import (
 const (
 	loopbackLink     = "lo"
 	birdBinary       = "bird"
+	birdcBinary      = "birdc"
 	birdConfigMode   = 0o600
 	birdStopTimeout  = 5 * time.Second
 	linkUpTimeout    = 30 * time.Second
@@ -36,6 +37,10 @@ var (
 	errNamespaceExists = errors.New("network namespace already exists")
 	errLinkInUse       = errors.New("test port is in use")
 	errBIRDMissing     = errors.New("bird binary not found on this host; install the bird2 package")
+	errBIRDCMissing    = errors.New(
+		"birdc binary not found on this host; install the bird2 package",
+	)
+	errBIRDNotRunning = errors.New("bird instance is not running in namespace")
 )
 
 // SetupNetwork creates the test network
@@ -723,16 +728,10 @@ func (h *LinuxHost) StartBIRD(
 	// before cleanup restores the gateway.
 	birdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
+	controlSock := filepath.Join(dir, "bird.ctl")
+
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(
-		birdCtx,
-		binary,
-		"-f",
-		"-c",
-		configPath,
-		"-s",
-		filepath.Join(dir, "bird.ctl"),
-	)
+	cmd := exec.CommandContext(birdCtx, binary, "-f", "-c", configPath, "-s", controlSock)
 	cmd.Stderr = &stderr
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = birdStopTimeout
@@ -744,6 +743,13 @@ func (h *LinuxHost) StartBIRD(
 
 		return nil, errors.Join(fmt.Errorf("start bird: %w", err), os.RemoveAll(dir))
 	}
+
+	h.birdMu.Lock()
+	h.birdInstances[nsName] = birdInstance{
+		configPath:  configPath,
+		controlSock: controlSock,
+	}
+	h.birdMu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -761,6 +767,10 @@ func (h *LinuxHost) StartBIRD(
 	}()
 
 	return func(context.Context) error {
+		h.birdMu.Lock()
+		delete(h.birdInstances, nsName)
+		h.birdMu.Unlock()
+
 		cancel()
 		<-done
 
@@ -772,6 +782,79 @@ func (h *LinuxHost) StartBIRD(
 
 		return nil
 	}, nil
+}
+
+// ReconfigureBIRD updates the BIRD config file
+// for nsName and runs birdc configure against
+// its control socket without restarting BIRD.
+//
+// Callstack: cli > runner > tests > [host]
+//
+// Called by:
+//
+//	newBGPPrefixWithdrawalAction (internal/tests/ovs/prefix_withdrawal.go)
+//	newBGPCommunityRemovalAction (internal/tests/ovs/remove_community.go)
+//
+// What it does:
+//  1. Looks up the active BIRD config path and
+//     control socket for nsName.
+//  2. Writes config to the BIRD config path.
+//  3. Runs birdc -s <socket> configure so BIRD
+//     sends live BGP updates or withdrawals.
+//
+// Example:
+//
+//	Calling ReconfigureBIRD in namespace probe
+//	without 10.10.2.0/24 withdraws that prefix
+//	over the established iBGP session.
+func (h *LinuxHost) ReconfigureBIRD(
+	ctx context.Context,
+	nsName string,
+	config []byte,
+) error {
+	h.birdMu.Lock()
+	inst, ok := h.birdInstances[nsName]
+	h.birdMu.Unlock()
+
+	if !ok {
+		h.logger.Error("bird not running in namespace", "ns", nsName, "err", errBIRDNotRunning)
+
+		return fmt.Errorf("%w: %s", errBIRDNotRunning, nsName)
+	}
+
+	binary, err := exec.LookPath(birdcBinary)
+	if err != nil {
+		h.logger.Error("find birdc failed", "err", errBIRDCMissing)
+
+		return fmt.Errorf("%w: %w", errBIRDCMissing, err)
+	}
+
+	if err := os.WriteFile(inst.configPath, config, birdConfigMode); err != nil {
+		h.logger.Error("write updated bird config failed", "path", inst.configPath, "err", err)
+
+		return fmt.Errorf("write updated bird config: %w", err)
+	}
+
+	var output bytes.Buffer
+	cmd := exec.CommandContext(ctx, binary, "-s", inst.controlSock, "configure")
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+
+	if err := cmd.Run(); err != nil {
+		h.logger.Error(
+			"birdc configure failed",
+			"ns",
+			nsName,
+			"output",
+			output.String(),
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("birdc configure in %s (%s): %w", nsName, output.String(), err)
+	}
+
+	return nil
 }
 
 // WaitRoute polls the routing table of nsName

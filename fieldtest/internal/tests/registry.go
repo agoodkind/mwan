@@ -51,6 +51,8 @@ import (
 //   - ovs.IPv4TCPUnidirectionalSpeed (ovs/speed_benchmarks.go)
 //   - ovs.IPv4UDPUnidirectionalSpeed (ovs/speed_benchmarks.go)
 //   - ovs.SustainedSoak (ovs/sustained_soak.go)
+//   - ovs.BGPPrefixWithdrawal (ovs/prefix_withdrawal.go)
+//   - ovs.BGPCommunityRemoval (ovs/remove_community.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -71,8 +73,9 @@ import (
 //	connection-churn-nat-ports,
 //	ipv6-nptv6-tcp-speed, ipv6-nptv6-udp-speed,
 //	ipv4-tcp-unidirectional-speed,
-//	ipv4-udp-unidirectional-speed, and
-//	sustained-soak.
+//	ipv4-udp-unidirectional-speed,
+//	sustained-soak, bgp-prefix-withdrawal, and
+//	bgp-community-removal.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -102,6 +105,8 @@ func All() []runner.Test {
 		ovs.IPv4TCPUnidirectionalSpeed(),
 		ovs.IPv4UDPUnidirectionalSpeed(),
 		ovs.SustainedSoak(),
+		ovs.BGPPrefixWithdrawal(),
+		ovs.BGPCommunityRemoval(),
 	}
 }
 

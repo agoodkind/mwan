@@ -38,7 +38,10 @@ const (
 	healthPollPeriod  = 500 * time.Millisecond
 )
 
-var errMetricsUnavailable = errors.New("gateway card metrics unavailable")
+var (
+	errMetricsUnavailable = errors.New("gateway card metrics unavailable")
+	errBridgeNameEmpty    = errors.New("OVS bridge name is required")
+)
 
 // Client implements runner.Gateway over gRPC
 // and native Go SSH.
@@ -552,6 +555,49 @@ func (c *Client) ProviderStatuses(ctx context.Context) ([]runner.ProviderStatus,
 	}
 
 	return statuses, nil
+}
+
+// DumpFlows returns the OpenFlow 1.5 flow table
+// of bridge over non-interactive SSH.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC does not expose raw OpenFlow flow dumps.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	waitOpenFlowCondition (internal/tests/ovs/prefix_withdrawal.go)
+//
+// What it does:
+//  1. Rejects an empty bridge name.
+//  2. Runs sudo ovs-ofctl -O OpenFlow15
+//     dump-flows <bridge> over SSH and returns
+//     stdout.
+//
+// Example:
+//
+//	DumpFlows(ctx, "br-mwan") returns the active
+//	OpenFlow rules installed on br-mwan.
+func (c *Client) DumpFlows(ctx context.Context, bridge string) (string, error) {
+	if strings.TrimSpace(bridge) == "" {
+		c.logger.Error("dump flows bridge name empty", "err", errBridgeNameEmpty)
+
+		return "", errBridgeNameEmpty
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.dumpFlows(bridge)
+	if err != nil {
+		return "", err
+	}
+
+	return string(output), nil
 }
 
 func (c *Client) setExpectedWANs(wans []string) {
