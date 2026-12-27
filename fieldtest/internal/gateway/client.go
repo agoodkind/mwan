@@ -155,7 +155,7 @@ func (c *Client) LoadedNetworkHash(ctx context.Context) (string, error) {
 // Called by:
 //
 //	prepareSteps (internal/runner/engine.go)
-//	restartDaemonAction (bf2_clean_restart.go)
+//	restartDaemonAction (ovs/clean_restart.go)
 //
 // What it does:
 //  1. Polls GetForwardingStatus every 500ms up
@@ -346,7 +346,7 @@ func (c *Client) InstallConfig(
 //
 // Called by:
 //
-//	restartDaemonAction (bf2_clean_restart.go)
+//	restartDaemonAction (ovs/clean_restart.go)
 //
 // What it does:
 //  1. Runs sudo systemctl restart mwan-daemon

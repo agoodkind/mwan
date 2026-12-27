@@ -1,3 +1,10 @@
+// Package tests registers the concrete gateway
+// fieldtest scenarios and looks them up by ID.
+//
+// Example:
+//
+//	tests.All() returns bf2-clean-restart and
+//	all other registered OVS scenarios.
 package tests
 
 import (
@@ -17,7 +24,7 @@ import (
 //	newListCommand and newRunCommand (command_tree.go)
 //
 // Calls:
-//   - BF2CleanRestart (bf2_clean_restart.go)
+//   - ovs.CleanRestart (ovs/clean_restart.go)
 //   - ovs.BGPReturnRouting (ovs/return_routing.go)
 //   - ovs.BGPCommunityPinning (ovs/community_pinning.go)
 //   - ovs.DSCPVLANSteering (ovs/dscp_vlan_steering.go)
@@ -49,7 +56,7 @@ import (
 //	card-alerts.
 func All() []runner.Test {
 	return []runner.Test{
-		BF2CleanRestart(),
+		ovs.CleanRestart(),
 		ovs.BGPReturnRouting(),
 		ovs.BGPCommunityPinning(),
 		ovs.DSCPVLANSteering(),
