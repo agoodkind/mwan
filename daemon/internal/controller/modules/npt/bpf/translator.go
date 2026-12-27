@@ -38,6 +38,8 @@ const (
 	maxBitOffsetInByte   = 7
 	clsactMajorHandle    = 0xffff
 	attachmentDirections = 2
+	clsactQdiscType      = "clsact"
+	ingressQdiscType     = "ingress"
 )
 
 var (
@@ -359,8 +361,34 @@ func readFilter(link netlink.Link, direction Direction, program *ebpf.Program) e
 	return fmt.Errorf("interface %d %s: %w", link.Attrs().Index, direction, errAttachmentAbsent)
 }
 
+type qdiscOps struct {
+	list func(netlink.Link) ([]netlink.Qdisc, error)
+	del  func(netlink.Qdisc) error
+	add  func(netlink.Qdisc) error
+}
+
+func hasClsactQdisc(qdiscs []netlink.Qdisc) bool {
+	for _, qdisc := range qdiscs {
+		if qdisc.Type() == clsactQdiscType {
+			return true
+		}
+	}
+
+	return false
+}
+
 func ensureClsact(link netlink.Link) error {
-	qdiscs, err := netlink.QdiscList(link)
+	ops := qdiscOps{
+		list: netlink.QdiscList,
+		del:  netlink.QdiscDel,
+		add:  netlink.QdiscAdd,
+	}
+
+	return ensureClsactWith(link, ops)
+}
+
+func ensureClsactWith(link netlink.Link, ops qdiscOps) error {
+	qdiscs, err := ops.list(link)
 	if err != nil {
 		slog.Error(
 			"NPTv6 queue disciplines could not be read",
@@ -373,9 +401,25 @@ func ensureClsact(link netlink.Link) error {
 		return fmt.Errorf("list queue disciplines: %w", err)
 	}
 
+	if hasClsactQdisc(qdiscs) {
+		return nil
+	}
+
 	for _, qdisc := range qdiscs {
-		if qdisc.Type() == "clsact" {
-			return nil
+		if qdisc.Type() != ingressQdiscType {
+			continue
+		}
+
+		if err := ops.del(qdisc); err != nil && !errors.Is(err, unix.ENOENT) {
+			slog.Error(
+				"NPTv6 ingress queue discipline could not be removed",
+				"interface",
+				link.Attrs().Index,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("delete ingress queue discipline: %w", err)
 		}
 	}
 
@@ -384,7 +428,14 @@ func ensureClsact(link netlink.Link) error {
 		Handle:    netlink.MakeHandle(clsactMajorHandle, 0),
 		Parent:    netlink.HANDLE_CLSACT,
 	}
-	if err := netlink.QdiscAdd(&netlink.Clsact{QdiscAttrs: qdiscAttrs}); err != nil {
+	if err := ops.add(&netlink.Clsact{QdiscAttrs: qdiscAttrs}); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			current, listErr := ops.list(link)
+			if listErr == nil && hasClsactQdisc(current) {
+				return nil
+			}
+		}
+
 		slog.Error(
 			"NPTv6 queue discipline could not be added",
 			"interface",

@@ -860,14 +860,16 @@ func (h *LinuxHost) pollInNS(
 //
 // What it does:
 //  1. Parses mac with [net.ParseMAC].
-//  2. Switches into nsName, saves non-kernel
-//     routes on linkName if up, brings linkName
-//     down, applies the new MAC, and brings it
-//     back up.
+//  2. Switches into nsName, saves global IPv6
+//     addresses and non-kernel routes on
+//     linkName if up, brings linkName down,
+//     applies the new MAC, and brings it back
+//     up.
 //  3. Waits for linkName to report carrier up,
-//     restores saved routes, and broadcasts a
-//     Gratuitous ARP announcement for each
-//     global IPv4 address on linkName.
+//     restores saved IPv6 addresses and routes,
+//     and broadcasts a Gratuitous ARP
+//     announcement for each global IPv4 address
+//     on linkName.
 //
 // Example:
 //
@@ -891,13 +893,12 @@ func (h *LinuxHost) SetLinkMAC(
 		return fmt.Errorf("parse MAC %s: %w", mac, err)
 	}
 
-	wasUp := false
-	var savedRoutes []netlink.Route
+	var snapshot linkMACSnapshot
 	if err := h.inNS(
 		nsName,
 		func() error {
 			var applyErr error
-			wasUp, savedRoutes, applyErr = h.applyLinkMAC(linkName, parsedMAC)
+			snapshot, applyErr = h.applyLinkMAC(linkName, parsedMAC)
 
 			return applyErr
 		},
@@ -905,7 +906,7 @@ func (h *LinuxHost) SetLinkMAC(
 		return err
 	}
 
-	if !wasUp {
+	if !snapshot.wasUp {
 		return nil
 	}
 
@@ -927,7 +928,7 @@ func (h *LinuxHost) SetLinkMAC(
 		return err
 	}
 
-	return h.restoreRoutesAndAnnounceMAC(nsName, linkName, parsedMAC, savedRoutes)
+	return h.restoreRoutesAndAnnounceMAC(nsName, linkName, parsedMAC, snapshot)
 }
 
 // SetLoopbackAddr adds or removes addr on the
