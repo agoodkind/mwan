@@ -113,11 +113,18 @@ type fakeMultiISPGateway struct {
 func (g *fakeMultiISPGateway) ProviderStatuses(
 	context.Context,
 ) ([]runner.ProviderStatus, error) {
-	ispAHealthy := true
+	ispAV4Healthy := true
+	ispAV6Healthy := true
 
 	for _, op := range g.host.loopbackOps {
-		if op.ns == "isp-a" {
-			ispAHealthy = op.present
+		if op.ns != "isp-a" {
+			continue
+		}
+
+		if op.addr.Addr().Is4() {
+			ispAV4Healthy = op.present
+		} else {
+			ispAV6Healthy = op.present
 		}
 	}
 
@@ -125,8 +132,8 @@ func (g *fakeMultiISPGateway) ProviderStatuses(
 		{
 			Name:        "isp-a",
 			LinkUp:      true,
-			IPv4Healthy: ispAHealthy,
-			IPv6Healthy: ispAHealthy,
+			IPv4Healthy: ispAV4Healthy,
+			IPv6Healthy: ispAV6Healthy,
 		},
 		{
 			Name:        "isp-b",
@@ -180,5 +187,52 @@ func TestMultiISPFailbackActionFailsAndRestoresISPA(t *testing.T) {
 
 	if len(host.streamCalls) != 1 || len(host.streamCalls[0]) != 4 {
 		t.Fatalf("failback streamCalls = %+v, want 1 call with 4 isp-b streams", host.streamCalls)
+	}
+}
+
+func TestPerFamilyFailoverActionFailsEachFamilyIndependently(t *testing.T) {
+	t.Parallel()
+
+	tc := ovs.PerFamilyFailover()
+	host := &fakeMultiISPHost{}
+	gw := &fakeMultiISPGateway{host: host}
+
+	if err := tc.Action(t.Context(), host, gw); err != nil {
+		t.Fatalf("first per-family failover Action failed: %v", err)
+	}
+
+	if len(host.loopbackOps) != 3 {
+		t.Fatalf("first pass loopbackOps = %+v, want 3 ops", host.loopbackOps)
+	}
+
+	if !host.loopbackOps[0].addr.Addr().Is6() || host.loopbackOps[0].present {
+		t.Fatalf("op[0] = %+v, want IPv6 removal", host.loopbackOps[0])
+	}
+
+	if !host.loopbackOps[1].addr.Addr().Is6() || !host.loopbackOps[1].present {
+		t.Fatalf("op[1] = %+v, want IPv6 restore", host.loopbackOps[1])
+	}
+
+	if !host.loopbackOps[2].addr.Addr().Is4() || host.loopbackOps[2].present {
+		t.Fatalf("op[2] = %+v, want IPv4 removal", host.loopbackOps[2])
+	}
+
+	if len(host.streamCalls) != 2 || len(host.streamCalls[0]) != 4 ||
+		len(host.streamCalls[1]) != 4 {
+		t.Fatalf(
+			"first pass streamCalls = %+v, want 2 phase stream calls of 4 streams each",
+			host.streamCalls,
+		)
+	}
+
+	if err := tc.Action(t.Context(), host, gw); err != nil {
+		t.Fatalf("second per-family failover Action failed: %v", err)
+	}
+
+	if len(host.loopbackOps) != 8 || !host.loopbackOps[3].present || !host.loopbackOps[4].present {
+		t.Fatalf(
+			"second pass loopbackOps = %+v, want 2 restores before next MTU pass",
+			host.loopbackOps,
+		)
 	}
 }

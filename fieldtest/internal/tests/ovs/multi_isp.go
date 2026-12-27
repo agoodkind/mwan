@@ -118,26 +118,37 @@ func multiISPPorts() []runner.HostPort {
 	}
 }
 
+var (
+	ispAHealthTargetV4 = netip.MustParsePrefix("198.51.100.2/32")
+	ispAHealthTargetV6 = netip.MustParsePrefix("2001:db8:20::2/128")
+)
+
 func setISPAHealthTargets(ctx context.Context, host runner.Host, present bool) error {
-	targets := []netip.Prefix{
-		netip.MustParsePrefix("198.51.100.2/32"),
-		netip.MustParsePrefix("2001:db8:20::2/128"),
+	if err := setISPAFamilyHealthTarget(ctx, host, ispAHealthTargetV4, present); err != nil {
+		return err
 	}
 
-	for _, target := range targets {
-		if err := host.SetLoopbackAddr(ctx, ispANamespace, target, present); err != nil {
-			slog.Error(
-				"update isp-a health target failed",
-				"addr",
-				target,
-				"present",
-				present,
-				"err",
-				err,
-			)
+	return setISPAFamilyHealthTarget(ctx, host, ispAHealthTargetV6, present)
+}
 
-			return fmt.Errorf("set isp-a health target %s present=%t: %w", target, present, err)
-		}
+func setISPAFamilyHealthTarget(
+	ctx context.Context,
+	host runner.Host,
+	target netip.Prefix,
+	present bool,
+) error {
+	if err := host.SetLoopbackAddr(ctx, ispANamespace, target, present); err != nil {
+		slog.Error(
+			"update isp-a health target failed",
+			"addr",
+			target,
+			"present",
+			present,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("set isp-a health target %s present=%t: %w", target, present, err)
 	}
 
 	return nil
@@ -148,6 +159,15 @@ func waitProviderHealth(
 	gatewayClient runner.Gateway,
 	wantISPAHealthy bool,
 ) error {
+	return waitProviderFamilyHealth(ctx, gatewayClient, wantISPAHealthy, wantISPAHealthy)
+}
+
+func waitProviderFamilyHealth(
+	ctx context.Context,
+	gatewayClient runner.Gateway,
+	wantISPAV4Healthy bool,
+	wantISPAV6Healthy bool,
+) error {
 	waitCtx, cancel := context.WithTimeout(ctx, multiISPHealthTimeout)
 	defer cancel()
 
@@ -156,7 +176,11 @@ func waitProviderHealth(
 
 	for {
 		statuses, err := gatewayClient.ProviderStatuses(waitCtx)
-		if err == nil && providersMatchHealth(statuses, wantISPAHealthy) {
+		if err == nil && providersMatchFamilyHealth(
+			statuses,
+			wantISPAV4Healthy,
+			wantISPAV6Healthy,
+		) {
 			return nil
 		}
 
@@ -164,16 +188,19 @@ func waitProviderHealth(
 		case <-waitCtx.Done():
 			slog.Error(
 				"provider health did not converge",
-				"want_isp_a",
-				wantISPAHealthy,
+				"want_isp_a_v4",
+				wantISPAV4Healthy,
+				"want_isp_a_v6",
+				wantISPAV6Healthy,
 				"err",
 				waitCtx.Err(),
 			)
 
 			return fmt.Errorf(
-				"%w (isp-a=%t, isp-b=true): %w",
+				"%w (isp-a v4=%t v6=%t, isp-b=true): %w",
 				errProviderHealthTimeout,
-				wantISPAHealthy,
+				wantISPAV4Healthy,
+				wantISPAV6Healthy,
 				waitCtx.Err(),
 			)
 		case <-ticker.C:
@@ -181,9 +208,10 @@ func waitProviderHealth(
 	}
 }
 
-func providersMatchHealth(
+func providersMatchFamilyHealth(
 	statuses []runner.ProviderStatus,
-	wantISPAHealthy bool,
+	wantISPAV4Healthy bool,
+	wantISPAV6Healthy bool,
 ) bool {
 	var seenA, seenB bool
 	var okA, okB bool
@@ -192,11 +220,8 @@ func providersMatchHealth(
 		switch status.Name {
 		case ispANamespace:
 			seenA = true
-			if wantISPAHealthy {
-				okA = status.IPv4Healthy && status.IPv6Healthy
-			} else {
-				okA = !status.IPv4Healthy && !status.IPv6Healthy
-			}
+			okA = status.IPv4Healthy == wantISPAV4Healthy &&
+				status.IPv6Healthy == wantISPAV6Healthy
 		case ispBNamespace:
 			seenB = true
 			okB = status.IPv4Healthy && status.IPv6Healthy

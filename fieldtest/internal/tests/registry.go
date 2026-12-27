@@ -43,6 +43,8 @@ import (
 //   - ovs.MultiISPWeightedLB (ovs/weighted_lb.go)
 //   - ovs.MultiISPFailover (ovs/isp_failover.go)
 //   - ovs.MultiISPFailback (ovs/isp_failover.go)
+//   - ovs.PerFamilyFailover (ovs/per_family_failover.go)
+//   - ovs.InboundReturnPinning (ovs/inbound_return_pinning.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -58,7 +60,8 @@ import (
 //	slow-dhcp-restart, dhcp-lease-prefix-change,
 //	bfd-frozen-card, card-alerts,
 //	multi-isp-weighted-lb, multi-isp-failover,
-//	and multi-isp-failback.
+//	multi-isp-failback, per-family-failover,
+//	and inbound-return-pinning.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -80,6 +83,8 @@ func All() []runner.Test {
 		ovs.MultiISPWeightedLB(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
+		ovs.PerFamilyFailover(),
+		ovs.InboundReturnPinning(),
 	}
 }
 
