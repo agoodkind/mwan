@@ -115,5 +115,6 @@ func Find(id string) (runner.Test, bool) {
 		Offload:                  nil,
 		Action:                   nil,
 		ActionBeforeTraffic:      false,
+		WatchAfterAction:         false,
 	}, false
 }

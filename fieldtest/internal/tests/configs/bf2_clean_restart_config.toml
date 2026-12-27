@@ -6,8 +6,14 @@ enabled = true
 asn = 65000
 router_id = "10.0.0.1"
 next_hop_v6 = "fd00:10::1"
-dynamic_neighbors = ["10.0.0.0/24", "fd00:10::/64"]
-learned_route_iface = "enp3s0f1s0"
+
+[[bgp.neighbors]]
+address = "10.0.0.2"
+interface = "enp3s0f1s0"
+
+[[bgp.neighbors_v6]]
+address = "fd00:10::2"
+interface = "enp3s0f1s0"
 
 [bgp.announce]
 ipv4 = ["0.0.0.0/0"]

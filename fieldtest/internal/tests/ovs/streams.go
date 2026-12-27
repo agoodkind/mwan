@@ -94,6 +94,7 @@ func newDualStackTest(spec dualStackTestSpec) runner.Test {
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   spec.action,
 		ActionBeforeTraffic:      false,
+		WatchAfterAction:         false,
 	}
 }
 

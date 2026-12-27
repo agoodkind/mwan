@@ -78,5 +78,6 @@ func TCPBothWays() runner.Test {
 		Offload:             defaultOffloadCheck(nil),
 		Action:              nil,
 		ActionBeforeTraffic: false,
+		WatchAfterAction:    false,
 	}
 }

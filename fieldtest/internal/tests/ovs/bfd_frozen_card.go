@@ -91,6 +91,7 @@ func BFDFrozenCard() runner.Test {
 		Offload:                  nil,
 		Action:                   bfdFrozenCardAction,
 		ActionBeforeTraffic:      false,
+		WatchAfterAction:         false,
 	}
 }
 
