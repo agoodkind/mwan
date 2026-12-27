@@ -860,10 +860,14 @@ func (h *LinuxHost) pollInNS(
 //
 // What it does:
 //  1. Parses mac with [net.ParseMAC].
-//  2. Switches into nsName, brings linkName down
-//     if up, applies the new MAC, and brings it
+//  2. Switches into nsName, saves non-kernel
+//     routes on linkName if up, brings linkName
+//     down, applies the new MAC, and brings it
 //     back up.
-//  3. Waits for linkName to report carrier up.
+//  3. Waits for linkName to report carrier up,
+//     restores saved routes, and broadcasts a
+//     Gratuitous ARP announcement for each
+//     global IPv4 address on linkName.
 //
 // Example:
 //
@@ -888,52 +892,14 @@ func (h *LinuxHost) SetLinkMAC(
 	}
 
 	wasUp := false
+	var savedRoutes []netlink.Route
 	if err := h.inNS(
 		nsName,
 		func() error {
-			link, err := netlink.LinkByName(linkName)
-			if err != nil {
-				h.logger.Error("find link for MAC update failed", "link", linkName, "err", err)
+			var applyErr error
+			wasUp, savedRoutes, applyErr = h.applyLinkMAC(linkName, parsedMAC)
 
-				return fmt.Errorf("find link %s: %w", linkName, err)
-			}
-
-			wasUp = link.Attrs().Flags&net.FlagUp != 0
-			if wasUp {
-				if err := netlink.LinkSetDown(link); err != nil {
-					h.logger.Error(
-						"bring link down for MAC update failed",
-						"link",
-						linkName,
-						"err",
-						err,
-					)
-
-					return fmt.Errorf("bring down %s: %w", linkName, err)
-				}
-			}
-
-			if err := netlink.LinkSetHardwareAddr(link, parsedMAC); err != nil {
-				h.logger.Error("set link MAC failed", "link", linkName, "mac", mac, "err", err)
-
-				return fmt.Errorf("set MAC on %s: %w", linkName, err)
-			}
-
-			if wasUp {
-				if err := netlink.LinkSetUp(link); err != nil {
-					h.logger.Error(
-						"bring link up after MAC update failed",
-						"link",
-						linkName,
-						"err",
-						err,
-					)
-
-					return fmt.Errorf("bring up %s: %w", linkName, err)
-				}
-			}
-
-			return nil
+			return applyErr
 		},
 	); err != nil {
 		return err
@@ -943,7 +909,7 @@ func (h *LinuxHost) SetLinkMAC(
 		return nil
 	}
 
-	return h.waitLinkUp(
+	if err := h.waitLinkUp(
 		ctx,
 		runner.HostPort{
 			Namespace:     nsName,
@@ -957,7 +923,11 @@ func (h *LinuxHost) SetLinkMAC(
 			Routes:        nil,
 			Neighbors:     nil,
 		},
-	)
+	); err != nil {
+		return err
+	}
+
+	return h.restoreRoutesAndAnnounceMAC(nsName, linkName, parsedMAC, savedRoutes)
 }
 
 // SetLoopbackAddr adds or removes addr on the

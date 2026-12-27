@@ -168,6 +168,10 @@ func reconcileBridgeWithContext(
 		return fmt.Errorf("read OVS bridge %q: %w", config.Bridge, lookupErr)
 	}
 
+	if err := ensurePacketTrapVeths(ctx, config); err != nil {
+		return err
+	}
+
 	ports := append(
 		[]ovsconfig.Port{localPort(config.Bridge)},
 		config.Ports...,
