@@ -94,6 +94,20 @@ func runKernelPacketContract(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(
+		"/proc/sys/net/ipv6/conf/all/accept_dad",
+		[]byte("0"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		"/proc/sys/net/ipv6/conf/default/accept_dad",
+		[]byte("0"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
 	testenv.SetRuntimeLoopback(t)
 
 	mgmt := &netlink.Dummy{}
@@ -188,6 +202,7 @@ publish = false
 	testenv.WaitRuntimeTable(t, daemon, "ip", "mwan_nat", 10*time.Second)
 	testenv.WaitRuntimeTable(t, daemon, "inet", "mwan_mangle", 10*time.Second)
 	waitForKernelNPTFilters(t, daemon, []string{"pc-lan", "pc-wan1", "pc-wan2"}, 10*time.Second)
+	waitForKernelPolicyRoutes(t, daemon, 10*time.Second)
 
 	adapter := &kernelPacketAdapter{
 		daemon:    daemon,
@@ -372,6 +387,68 @@ func waitForKernelNPTFilters(
 		ifaces,
 		testenv.RuntimeLogTail(t, daemon, 40),
 	)
+}
+
+func waitForKernelPolicyRoutes(
+	t *testing.T,
+	daemon *testenv.RuntimeDaemon,
+	timeout time.Duration,
+) {
+	t.Helper()
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if hasKernelPolicyRule(netlink.FAMILY_V6, 1, 100) &&
+			hasKernelPolicyRule(netlink.FAMILY_V6, 2, 200) &&
+			hasKernelPolicyRule(netlink.FAMILY_V4, 1, 100) &&
+			hasKernelDefaultRoute(netlink.FAMILY_V6, 100) &&
+			hasKernelDefaultRoute(netlink.FAMILY_V6, 200) &&
+			hasKernelDefaultRoute(netlink.FAMILY_V4, 100) {
+			return
+		}
+		testenv.AssertRuntimeDaemonRunning(t, daemon)
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf(
+		"mwan-daemon did not install kernel policy rules and routes for tables 100 and 200:\n%s",
+		testenv.RuntimeLogTail(t, daemon, 40),
+	)
+}
+
+func hasKernelPolicyRule(family int, mark uint32, table int) bool {
+	rules, err := netlink.RuleList(family)
+	if err != nil {
+		return false
+	}
+	for _, rule := range rules {
+		if rule.Mark == mark && rule.Table == table {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasKernelDefaultRoute(family, table int) bool {
+	routes, err := netlink.RouteListFiltered(
+		family,
+		&netlink.Route{Table: table},
+		netlink.RT_FILTER_TABLE,
+	)
+	if err != nil {
+		return false
+	}
+	for _, route := range routes {
+		if route.Dst == nil {
+			return true
+		}
+		ones, _ := route.Dst.Mask.Size()
+		if ones == 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (a *kernelPacketAdapter) send(t *testing.T, side packetSide, l3Packet []byte) {
