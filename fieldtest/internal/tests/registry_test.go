@@ -169,6 +169,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ipv4-tcp-unidirectional-speed",
 		"ipv4-udp-unidirectional-speed",
 		"sustained-soak",
+		"bgp-prefix-withdrawal",
+		"bgp-community-removal",
 	}
 
 	all := tests.All()
@@ -1524,5 +1526,106 @@ func TestConnectionChurnNATPortsConfiguresFailoverAndStreams(t *testing.T) {
 
 	if !slices.Equal(tc.MTUs, []int{1500, 1600}) {
 		t.Fatalf("connection-churn-nat-ports MTUs = %v, want [1500 1600]", tc.MTUs)
+	}
+}
+
+func TestBGPPrefixWithdrawalConfiguresDynamicPrefixesAndAction(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("bgp-prefix-withdrawal")
+	if !ok {
+		t.Fatal("bgp-prefix-withdrawal not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"bgp-prefix-withdrawal Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	birdText := string(tc.BIRDConfig)
+
+	for _, want := range []string{
+		"10.10.0.0/24",
+		"10.10.2.0/24",
+		"fd00:10:0:1::/64",
+		"fd00:10:0:2::/64",
+	} {
+		if !strings.Contains(birdText, want) {
+			t.Fatalf("bgp-prefix-withdrawal BIRDConfig missing %q", want)
+		}
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"bgp-prefix-withdrawal streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+}
+
+func TestBGPCommunityRemovalConfiguresPinnedAndDefaultFlows(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("bgp-community-removal")
+	if !ok {
+		t.Fatal("bgp-community-removal not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"bgp-community-removal Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || tc.Streams[0].RecvNS != "isp-b" {
+		t.Fatalf(
+			"bgp-community-removal streams=%d first RecvNS=%q, want 4 and isp-b",
+			len(tc.Streams),
+			tc.Streams[0].RecvNS,
+		)
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal bgp-community-removal NetworkJSON: %v", err)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	for _, want := range []struct {
+		name     string
+		priority int
+		family   string
+	}{
+		{name: "pin-v4-isp-a", priority: 250, family: "ipv4"},
+		{name: "pin-v6-isp-a", priority: 250, family: "ipv6"},
+		{name: "default-v4-isp-b", priority: 150, family: "ipv4"},
+		{name: "default-v6-isp-b", priority: 150, family: "ipv6"},
+	} {
+		flow, exists := flows[want.name]
+		if !exists {
+			t.Fatalf("bgp-community-removal missing flow %q", want.name)
+		}
+
+		if flow.Table != 0 || flow.Priority != want.priority ||
+			flow.ForEachRoute == nil || flow.ForEachRoute.Family != want.family {
+			t.Fatalf(
+				"%s = table=%d priority=%d for-each-route=%+v, want table=0 priority=%d family=%q",
+				want.name,
+				flow.Table,
+				flow.Priority,
+				flow.ForEachRoute,
+				want.priority,
+				want.family,
+			)
+		}
 	}
 }

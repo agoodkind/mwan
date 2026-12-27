@@ -477,6 +477,10 @@ func (h *actionTestHost) StartBIRD(context.Context, string, []byte) (runner.Undo
 	return func(context.Context) error { return nil }, nil
 }
 
+func (h *actionTestHost) ReconfigureBIRD(context.Context, string, []byte) error {
+	return nil
+}
+
 func (h *actionTestHost) StartDHCPv4Server(
 	_ context.Context,
 	spec runner.DHCPv4ServerSpec,
@@ -737,6 +741,10 @@ func (g *actionTestGateway) BGPStatus(context.Context) (runner.BGPStatus, error)
 
 func (g *actionTestGateway) ProviderStatuses(context.Context) ([]runner.ProviderStatus, error) {
 	return nil, nil
+}
+
+func (g *actionTestGateway) DumpFlows(context.Context, string) (string, error) {
+	return "", nil
 }
 
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {

@@ -805,7 +805,6 @@ type RunOptions struct {
 type HostNetwork interface {
 	VerifyMgmtRoute(target string, forbiddenLinks []string) error
 	SetupNetwork(ctx context.Context, ports []HostPort) (Undo, error)
-	StartBIRD(ctx context.Context, nsName string, config []byte) (Undo, error)
 	WaitRoute(ctx context.Context, nsName string, prefix netip.Prefix) error
 	LinkSpeedMbps(nsName string, linkName string) (uint32, error)
 	SetMTU(nsName string, linkName string, mtu int) (int, error)
@@ -817,6 +816,13 @@ type HostNetwork interface {
 		nsName string,
 		prefix netip.Prefix,
 	) (<-chan RouteEvent, error)
+}
+
+// HostBIRD abstracts starting and live-reloading
+// the load-host BIRD routing daemon.
+type HostBIRD interface {
+	StartBIRD(ctx context.Context, nsName string, config []byte) (Undo, error)
+	ReconfigureBIRD(ctx context.Context, nsName string, config []byte) error
 }
 
 // HostDHCP abstracts the load-host DHCPv4 and
@@ -865,23 +871,31 @@ type HostTraffic interface {
 // the engine stays testable without root.
 type Host interface {
 	HostNetwork
+	HostBIRD
 	HostTraffic
 	HostDHCP
+}
+
+// GatewayInspect abstracts read-only gateway
+// state, status, metrics, and flow queries.
+type GatewayInspect interface {
+	LoadedNetworkHash(ctx context.Context) (string, error)
+	CardMetrics(ctx context.Context) (CardMetricsSample, error)
+	BGPStatus(ctx context.Context) (BGPStatus, error)
+	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
+	DumpFlows(ctx context.Context, bridge string) (string, error)
 }
 
 // Gateway abstracts gateway gRPC and SSH
 // operations for a fieldtest run.
 type Gateway interface {
+	GatewayInspect
 	InstallConfig(ctx context.Context, config GatewayConfig) (Undo, error)
-	LoadedNetworkHash(ctx context.Context) (string, error)
 	WaitHealthy(ctx context.Context) error
-	CardMetrics(ctx context.Context) (CardMetricsSample, error)
 	RestartDaemon(ctx context.Context) error
 	StopDaemon(ctx context.Context) error
 	FreezeDaemon(ctx context.Context) error
 	ThawDaemon(ctx context.Context) error
-	BGPStatus(ctx context.Context) (BGPStatus, error)
-	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
 }
 
 // Test declares one self-contained gateway

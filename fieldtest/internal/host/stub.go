@@ -108,6 +108,27 @@ func (h *LinuxHost) StartBIRD(_ context.Context, _ string, _ []byte) (runner.Und
 	return nil, errLinuxOnly
 }
 
+// ReconfigureBIRD returns errLinuxOnly.
+//
+// Callstack: cli > runner > tests > [host]
+//
+// Called by:
+//
+//	newBGPPrefixWithdrawalAction (internal/tests/ovs/prefix_withdrawal.go)
+//	newBGPCommunityRemovalAction (internal/tests/ovs/remove_community.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) ReconfigureBIRD(_ context.Context, _ string, _ []byte) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
 // StartDHCPv4Server returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]
