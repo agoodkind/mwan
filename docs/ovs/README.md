@@ -23,6 +23,8 @@ Required runtime components:
 
 To pin a fixed OpenFlow port number when creating a port, set `ofport-request` according to the [steering YANG schema](../../daemon/yangpub/schema/goodkind-mwan-steering.yang). Mwan rejects changing that number on an existing port.
 
+To match DPDK receive queues to the host `pmd-cpu-mask` setting (for example `n_rxq=2` with `pmd-cpu-mask=0xc0`), add an `options` entry with `name` set to `n_rxq` and `value` set to the queue count on each physical port in `network.json`. Host-level OVS settings (`max-idle`, `pmd-cpu-mask`, and `gpr-mode`) belong in one-time card setup in [BlueField-2 one-time host setup](bluefield-setup.md).
+
 When the configuration enables DOCA hardware offload, mwan verifies four host settings at startup using [multiport_linux.go](../../daemon/internal/controller/modules/ovs/multiport_linux.go) and OVSDB checks.
 
 Required DOCA offload settings:
