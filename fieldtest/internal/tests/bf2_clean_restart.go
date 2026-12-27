@@ -70,6 +70,7 @@ func BF2CleanRestart() runner.Test {
 		Ports:        bf2CleanRestartPorts(),
 		BIRDConfig:   bf2CleanRestartBIRDConf,
 		DHCPv4Server: nil,
+		DHCPv6Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

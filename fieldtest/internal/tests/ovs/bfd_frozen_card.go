@@ -77,6 +77,7 @@ func BFDFrozenCard() runner.Test {
 		Ports:        speedGatewayPorts(),
 		BIRDConfig:   bfdFrozenCardBIRDConf,
 		DHCPv4Server: nil,
+		DHCPv6Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

@@ -60,6 +60,7 @@ func BridgeCeiling() runner.Test {
 		Ports:                    bridgeCeilingPorts(),
 		BIRDConfig:               nil,
 		DHCPv4Server:             nil,
+		DHCPv6Server:             nil,
 		RequiredRoutes:           nil,
 		WatchNS:                  "",
 		WatchedRoute:             netip.Prefix{},

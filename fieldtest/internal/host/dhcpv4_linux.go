@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"syscall"
 	"time"
@@ -63,6 +64,100 @@ func (h *LinuxHost) SetDHCPv4Delay(delay time.Duration) {
 	h.dhcpDelayNanos.Store(delay.Nanoseconds())
 }
 
+// SetDHCPv4ClientIP updates the IPv4 address
+// offered by the running DHCPv4 responder.
+// Subsequent DHCPREQUEST renewals for a
+// different IP receive a DHCPNAK so the client
+// immediately re-acquires the new address.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Stores ip under dhcpv4Mu for subsequent
+//     DHCPOFFER, DHCPACK, and DHCPNAK decisions.
+//
+// Example:
+//
+//	SetDHCPv4ClientIP(203.0.113.20) rotates the
+//	offered lease from 203.0.113.10 to .20.
+func (h *LinuxHost) SetDHCPv4ClientIP(ip netip.Addr) {
+	h.dhcpv4Mu.Lock()
+	h.dhcpv4Client = ip
+	h.dhcpv4Mu.Unlock()
+}
+
+// WaitDHCPv4ClientIP blocks until the running
+// DHCPv4 responder sends a DHCPACK for ip or
+// ctx expires.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	dhcpLeasePrefixChangeAction (internal/tests/ovs/dhcp_lease_prefix_change.go)
+//
+// What it does:
+//  1. Checks the most recently ACKed address
+//     under dhcpv4Mu.
+//  2. Waits on dhcpv4Notify until an ACK for ip
+//     is sent or ctx is canceled.
+//
+// Example:
+//
+//	WaitDHCPv4ClientIP(ctx, 203.0.113.20) returns
+//	nil once mwan-daemon acquires 203.0.113.20.
+func (h *LinuxHost) WaitDHCPv4ClientIP(ctx context.Context, wantIP netip.Addr) error {
+	for {
+		h.dhcpv4Mu.Lock()
+		if h.dhcpv4Acked == wantIP {
+			h.dhcpv4Mu.Unlock()
+
+			return nil
+		}
+
+		notify := h.dhcpv4Notify
+		h.dhcpv4Mu.Unlock()
+
+		select {
+		case <-notify:
+		case <-ctx.Done():
+			h.logger.Error(
+				"timed out waiting for DHCPv4 ACK",
+				"want_ip",
+				wantIP.String(),
+				"err",
+				ctx.Err(),
+			)
+
+			return fmt.Errorf("wait DHCPv4 ACK for %s: %w", wantIP, ctx.Err())
+		}
+	}
+}
+
+func (h *LinuxHost) currentDHCPv4ClientIP(fallback netip.Addr) netip.Addr {
+	h.dhcpv4Mu.Lock()
+	ip := h.dhcpv4Client
+	h.dhcpv4Mu.Unlock()
+
+	if ip.Is4() {
+		return ip
+	}
+
+	return fallback
+}
+
+func (h *LinuxHost) recordDHCPv4Ack(ip netip.Addr) {
+	h.dhcpv4Mu.Lock()
+	h.dhcpv4Acked = ip
+	close(h.dhcpv4Notify)
+	h.dhcpv4Notify = make(chan struct{})
+	h.dhcpv4Mu.Unlock()
+}
+
 // StartDHCPv4Server starts a pure-Go RFC 2131
 // DHCPv4 responder listening on UDP port 67
 // inside spec.Namespace bound to spec.Link.
@@ -98,6 +193,10 @@ func (h *LinuxHost) StartDHCPv4Server(
 	}
 
 	h.SetDHCPv4Delay(spec.InitialDelay)
+	h.dhcpv4Mu.Lock()
+	h.dhcpv4Client = spec.ClientIP
+	h.dhcpv4Acked = netip.Addr{}
+	h.dhcpv4Mu.Unlock()
 
 	conn, err := h.listenDHCPv4(ctx, spec.Namespace, spec.Link)
 	if err != nil {
@@ -121,7 +220,17 @@ func (h *LinuxHost) StartDHCPv4Server(
 		h.serveDHCPv4(serverCtx, conn, spec, sem, &workers)
 	}()
 
-	undo := func(undoCtx context.Context) error {
+	return h.dhcpServerUndo("DHCPv4", cancel, conn, readDone, &workers), nil
+}
+
+func (h *LinuxHost) dhcpServerUndo(
+	label string,
+	cancel context.CancelFunc,
+	conn *net.UDPConn,
+	readDone <-chan struct{},
+	workers *sync.WaitGroup,
+) runner.Undo {
+	return func(undoCtx context.Context) error {
 		cancel()
 
 		closeErr := conn.Close()
@@ -132,7 +241,9 @@ func (h *LinuxHost) StartDHCPv4Server(
 			defer func() {
 				if rec := recover(); rec != nil {
 					h.logger.Error(
-						"DHCPv4 server shutdown waiter panicked",
+						"DHCP server shutdown waiter panicked",
+						"protocol",
+						label,
 						"panic",
 						rec,
 						"err",
@@ -148,12 +259,20 @@ func (h *LinuxHost) StartDHCPv4Server(
 		select {
 		case <-waitDone:
 		case <-undoCtx.Done():
-			h.logger.Error("timed out waiting for DHCPv4 server shutdown", "err", undoCtx.Err())
+			h.logger.Error(
+				"timed out waiting for DHCP server shutdown",
+				"protocol",
+				label,
+				"err",
+				undoCtx.Err(),
+			)
 
-			return errors.Join(closeErr, fmt.Errorf("stop DHCPv4 server: %w", undoCtx.Err()))
+			return errors.Join(closeErr, fmt.Errorf("stop %s server: %w", label, undoCtx.Err()))
 		case <-time.After(dhcpv4StopWaitPeriod):
 			h.logger.Error(
-				"DHCPv4 server shutdown exceeded wait limit",
+				"DHCP server shutdown exceeded wait limit",
+				"protocol",
+				label,
 				"timeout",
 				dhcpv4StopWaitPeriod,
 				"err",
@@ -162,13 +281,11 @@ func (h *LinuxHost) StartDHCPv4Server(
 		}
 
 		if closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
-			return fmt.Errorf("close DHCPv4 socket: %w", closeErr)
+			return fmt.Errorf("close %s socket: %w", label, closeErr)
 		}
 
 		return nil
 	}
-
-	return undo, nil
 }
 
 func (h *LinuxHost) listenDHCPv4(
@@ -320,7 +437,10 @@ func (h *LinuxHost) handleDHCPv4Packet(
 		return
 	}
 
-	reply, shouldSend, err := BuildDHCPv4Reply(req, spec)
+	effectiveSpec := spec
+	effectiveSpec.ClientIP = h.currentDHCPv4ClientIP(spec.ClientIP)
+
+	reply, shouldSend, err := BuildDHCPv4Reply(req, effectiveSpec)
 	if err != nil || !shouldSend {
 		return
 	}
@@ -342,16 +462,23 @@ func (h *LinuxHost) handleDHCPv4Packet(
 		Port: dhcpv4ClientPort,
 		Zone: "",
 	}
-	if _, err := conn.WriteToUDP(reply, dst); err != nil &&
-		ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
-		h.logger.Error(
-			"send DHCPv4 reply failed",
-			"link",
-			spec.Link,
-			"dst",
-			dst.String(),
-			"err",
-			err,
-		)
+	if _, err := conn.WriteToUDP(reply, dst); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+			h.logger.Error(
+				"send DHCPv4 reply failed",
+				"link",
+				spec.Link,
+				"dst",
+				dst.String(),
+				"err",
+				err,
+			)
+		}
+
+		return
+	}
+
+	if len(reply) > dhcpv4OffOpts+2 && reply[dhcpv4OffOpts+2] == DHCPv4MsgAck {
+		h.recordDHCPv4Ack(effectiveSpec.ClientIP)
 	}
 }

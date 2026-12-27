@@ -68,6 +68,8 @@ const (
 	DHCPv4MsgRequest uint8 = 3
 	// DHCPv4MsgAck is RFC 2131 message type 5 (DHCPACK).
 	DHCPv4MsgAck uint8 = 5
+	// DHCPv4MsgNak is RFC 2131 message type 6 (DHCPNAK).
+	DHCPv4MsgNak uint8 = 6
 )
 
 var (
@@ -90,15 +92,16 @@ func dhcpv4MagicCookie() [dhcpv4CookieLen]byte {
 // DHCPv4Request holds decoded fields from an
 // incoming RFC 2131 client message.
 type DHCPv4Request struct {
-	HType    uint8
-	HLen     uint8
-	XID      uint32
-	Flags    uint16
-	CIAddr   [dhcpv4OptIPv4Len]byte
-	GIAddr   [dhcpv4OptIPv4Len]byte
-	CHAddr   [dhcpv4MaxHLen]byte
-	MsgType  uint8
-	ServerID netip.Addr
+	HType       uint8
+	HLen        uint8
+	XID         uint32
+	Flags       uint16
+	CIAddr      [dhcpv4OptIPv4Len]byte
+	GIAddr      [dhcpv4OptIPv4Len]byte
+	CHAddr      [dhcpv4MaxHLen]byte
+	MsgType     uint8
+	ServerID    netip.Addr
+	RequestedIP netip.Addr
 }
 
 // ValidateDHCPv4ServerSpec checks that spec
@@ -218,18 +221,19 @@ func ParseDHCPv4Request(packet []byte) (DHCPv4Request, error) {
 	}
 
 	req := DHCPv4Request{
-		HType:    packet[dhcpv4OffHType],
-		HLen:     packet[dhcpv4OffHLen],
-		XID:      binary.BigEndian.Uint32(packet[dhcpv4OffXID : dhcpv4OffXID+4]),
-		Flags:    binary.BigEndian.Uint16(packet[dhcpv4OffFlags : dhcpv4OffFlags+2]),
-		CIAddr:   [dhcpv4OptIPv4Len]byte(packet[dhcpv4OffCIAddr : dhcpv4OffCIAddr+4]),
-		GIAddr:   [dhcpv4OptIPv4Len]byte(packet[dhcpv4OffGIAddr : dhcpv4OffGIAddr+4]),
-		CHAddr:   [dhcpv4MaxHLen]byte(packet[dhcpv4OffCHAddr : dhcpv4OffCHAddr+dhcpv4MaxHLen]),
-		MsgType:  0,
-		ServerID: netip.Addr{},
+		HType:       packet[dhcpv4OffHType],
+		HLen:        packet[dhcpv4OffHLen],
+		XID:         binary.BigEndian.Uint32(packet[dhcpv4OffXID : dhcpv4OffXID+4]),
+		Flags:       binary.BigEndian.Uint16(packet[dhcpv4OffFlags : dhcpv4OffFlags+2]),
+		CIAddr:      [dhcpv4OptIPv4Len]byte(packet[dhcpv4OffCIAddr : dhcpv4OffCIAddr+4]),
+		GIAddr:      [dhcpv4OptIPv4Len]byte(packet[dhcpv4OffGIAddr : dhcpv4OffGIAddr+4]),
+		CHAddr:      [dhcpv4MaxHLen]byte(packet[dhcpv4OffCHAddr : dhcpv4OffCHAddr+dhcpv4MaxHLen]),
+		MsgType:     0,
+		ServerID:    netip.Addr{},
+		RequestedIP: netip.Addr{},
 	}
 
-	msgType, serverID, err := parseDHCPv4Options(packet[dhcpv4OffOpts:])
+	msgType, serverID, reqIP, err := parseDHCPv4Options(packet[dhcpv4OffOpts:])
 	if err != nil {
 		return empty, err
 	}
@@ -240,13 +244,15 @@ func ParseDHCPv4Request(packet []byte) (DHCPv4Request, error) {
 
 	req.MsgType = msgType
 	req.ServerID = serverID
+	req.RequestedIP = reqIP
 
 	return req, nil
 }
 
-func parseDHCPv4Options(opts []byte) (uint8, netip.Addr, error) {
+func parseDHCPv4Options(opts []byte) (uint8, netip.Addr, netip.Addr, error) {
 	var msgType uint8
 	var serverID netip.Addr
+	var reqIP netip.Addr
 
 	idx := 0
 	for idx < len(opts) {
@@ -270,7 +276,7 @@ func parseDHCPv4Options(opts []byte) (uint8, netip.Addr, error) {
 				errDHCPv4TruncatedOption,
 			)
 
-			return 0, netip.Addr{}, fmt.Errorf(
+			return 0, netip.Addr{}, netip.Addr{}, fmt.Errorf(
 				"%w: option %d missing length",
 				errDHCPv4TruncatedOption,
 				code,
@@ -291,7 +297,7 @@ func parseDHCPv4Options(opts []byte) (uint8, netip.Addr, error) {
 				errDHCPv4TruncatedOption,
 			)
 
-			return 0, netip.Addr{}, fmt.Errorf(
+			return 0, netip.Addr{}, netip.Addr{}, fmt.Errorf(
 				"%w: option %d length %d exceeds packet",
 				errDHCPv4TruncatedOption,
 				code,
@@ -311,10 +317,14 @@ func parseDHCPv4Options(opts []byte) (uint8, netip.Addr, error) {
 			if optLen == dhcpv4OptIPv4Len {
 				serverID = netip.AddrFrom4([dhcpv4OptIPv4Len]byte(val))
 			}
+		case dhcpv4OptReqIP:
+			if optLen == dhcpv4OptIPv4Len {
+				reqIP = netip.AddrFrom4([dhcpv4OptIPv4Len]byte(val))
+			}
 		}
 	}
 
-	return msgType, serverID, nil
+	return msgType, serverID, reqIP, nil
 }
 
 // BuildDHCPv4Reply encodes a DHCPOFFER for
@@ -359,6 +369,10 @@ func BuildDHCPv4Reply(
 	case DHCPv4MsgRequest:
 		if req.ServerID.IsValid() && req.ServerID != spec.ServerIP {
 			return nil, false, nil
+		}
+
+		if dhcpv4RequestMismatchesClientIP(req, spec.ClientIP) {
+			return buildDHCPv4Nak(req, spec.ServerIP), true, nil
 		}
 
 		replyType = DHCPv4MsgAck
@@ -415,6 +429,56 @@ func BuildDHCPv4Reply(
 	}
 
 	return buf, true, nil
+}
+
+func dhcpv4RequestMismatchesClientIP(req DHCPv4Request, wantIP netip.Addr) bool {
+	zeroCI := [dhcpv4OptIPv4Len]byte{}
+	if req.CIAddr != zeroCI && netip.AddrFrom4(req.CIAddr) != wantIP {
+		return true
+	}
+
+	if req.RequestedIP.IsValid() && req.RequestedIP != wantIP {
+		return true
+	}
+
+	return false
+}
+
+func buildDHCPv4Nak(req DHCPv4Request, serverAddr netip.Addr) []byte {
+	htype := req.HType
+	if htype == 0 {
+		htype = dhcpv4DefaultHT
+	}
+
+	hlen := req.HLen
+	if hlen == 0 {
+		hlen = dhcpv4DefaultHLen
+	}
+
+	buf := make([]byte, dhcpv4MinFrameLen, dhcpv4MinReplyLen)
+	buf[dhcpv4OffOp] = dhcpv4BootReply
+	buf[dhcpv4OffHType] = htype
+	buf[dhcpv4OffHLen] = hlen
+	binary.BigEndian.PutUint32(buf[dhcpv4OffXID:dhcpv4OffXID+4], req.XID)
+	binary.BigEndian.PutUint16(buf[dhcpv4OffFlags:dhcpv4OffFlags+2], req.Flags)
+	copy(buf[dhcpv4OffGIAddr:dhcpv4OffGIAddr+4], req.GIAddr[:])
+	copy(buf[dhcpv4OffCHAddr:dhcpv4OffCHAddr+dhcpv4MaxHLen], req.CHAddr[:])
+
+	cookie := dhcpv4MagicCookie()
+	copy(buf[dhcpv4OffCookie:dhcpv4OffOpts], cookie[:])
+
+	serverIP := serverAddr.As4()
+	buf = append(buf, dhcpv4OptMsgType, dhcpv4OptByteLen, DHCPv4MsgNak)
+	buf = append(buf, dhcpv4OptServerID, dhcpv4OptIPv4Len)
+	buf = append(buf, serverIP[:]...)
+	buf = append(buf, dhcpv4OptEnd)
+
+	if len(buf) < dhcpv4MinReplyLen {
+		pad := make([]byte, dhcpv4MinReplyLen-len(buf))
+		buf = append(buf, pad...)
+	}
+
+	return buf
 }
 
 // DHCPv4ReplyDest chooses the destination IPv4

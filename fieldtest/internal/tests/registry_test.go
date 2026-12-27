@@ -98,6 +98,23 @@ type ovsDocument struct {
 				Enabled bool  `json:"enabled"`
 				DHCP    *bool `json:"goodkind-mwan-steering:dhcp"`
 			} `json:"ietf-ip:ipv4"`
+			IPv6 *struct {
+				Enabled      bool  `json:"enabled"`
+				DHCP         *bool `json:"goodkind-mwan-steering:dhcp"`
+				DHCPv6Client *struct {
+					DUID          string `json:"duid"`
+					PrefixIAID    uint32 `json:"prefix-iaid"`
+					RequestPrefix bool   `json:"request-prefix"`
+					WithoutRA     string `json:"without-ra"`
+				} `json:"goodkind-mwan-steering:dhcpv6-client"`
+				Translation *struct {
+					Mode  string `json:"mode"`
+					NPTv6 *struct {
+						InternalPrefix string `json:"internal-prefix"`
+						ExternalSource string `json:"external-source"`
+					} `json:"nptv6"`
+				} `json:"goodkind-mwan-steering:translation"`
+			} `json:"ietf-ip:ipv6"`
 		} `json:"interface"`
 	} `json:"ietf-interfaces:interfaces"`
 }
@@ -119,6 +136,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"table0-refresh-vlan",
 		"table0-refresh-tunnel",
 		"slow-dhcp-restart",
+		"dhcp-lease-prefix-change",
 		"bfd-frozen-card",
 		"card-alerts",
 	}
@@ -900,6 +918,103 @@ func TestSlowDHCPRestartConfiguresDHCPAndStartupTimeout(t *testing.T) {
 
 	if !foundISP {
 		t.Fatal("slow-dhcp-restart NetworkJSON missing interface enp3s0f0s12")
+	}
+}
+
+func TestDHCPLeasePrefixChangeConfiguresDualStackDHCPAndNPTv6(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("dhcp-lease-prefix-change")
+	if !ok {
+		t.Fatal("dhcp-lease-prefix-change not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic {
+		t.Fatalf(
+			"dhcp-lease-prefix-change Action=%v ActionBeforeTraffic=%t, want non-nil and true",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+		)
+	}
+
+	if tc.DHCPv4Server == nil ||
+		tc.DHCPv4Server.ClientIP != netip.MustParseAddr("203.0.113.10") ||
+		tc.DHCPv4Server.LeaseDuration != 12*time.Second {
+		t.Fatalf("dhcp-lease-prefix-change DHCPv4Server = %+v", tc.DHCPv4Server)
+	}
+
+	if tc.DHCPv6Server == nil ||
+		tc.DHCPv6Server.DelegatedPrefix != netip.MustParsePrefix("2001:db8:10::/48") ||
+		tc.DHCPv6Server.T1 != 6*time.Second {
+		t.Fatalf("dhcp-lease-prefix-change DHCPv6Server = %+v", tc.DHCPv6Server)
+	}
+
+	wantV6Routes := []netip.Prefix{
+		netip.MustParsePrefix("2001:db8:10::/48"),
+		netip.MustParsePrefix("2001:db8:11::/48"),
+	}
+	foundRoutes := 0
+
+	for _, port := range tc.Ports {
+		if port.Namespace == "isp" && port.Link == "nic1" {
+			for _, route := range port.Routes {
+				if slices.Contains(wantV6Routes, route.Dst) {
+					foundRoutes++
+				}
+			}
+		}
+	}
+
+	if foundRoutes != len(wantV6Routes) {
+		t.Fatalf("isp nic1 IPv6 prefix routes = %d, want %d", foundRoutes, len(wantV6Routes))
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal dhcp-lease-prefix-change NetworkJSON: %v", err)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	dhcpv6In, ok := flows["isp-dhcpv6-in"]
+	if !ok || dhcpv6In.Match.InPort != "p0" || dhcpv6In.Match.Protocol != "udp6" ||
+		dhcpv6In.Match.TPSrc != 547 || dhcpv6In.Match.TPDst != 546 {
+		t.Fatalf("isp-dhcpv6-in = %+v, want p0 udp6 547->546", dhcpv6In)
+	}
+
+	dhcpv6Out, ok := flows["isp-dhcpv6-out"]
+	if !ok || dhcpv6Out.Match.InPort != "en3f0pf0sf12" || dhcpv6Out.Match.Protocol != "udp6" ||
+		dhcpv6Out.Match.TPSrc != 546 || dhcpv6Out.Match.TPDst != 547 {
+		t.Fatalf("isp-dhcpv6-out = %+v, want en3f0pf0sf12 udp6 546->547", dhcpv6Out)
+	}
+
+	prefixRet, ok := flows["prefix-return"]
+	if !ok || prefixRet.Match.IPv6Dst != "${dhcpv6-pd:isp}" {
+		t.Fatalf("prefix-return = %+v, want ipv6-dst ${dhcpv6-pd:isp}", prefixRet)
+	}
+
+	foundISP := false
+
+	for _, iface := range doc.Interfaces.Interface {
+		if iface.Name != "enp3s0f0s12" {
+			continue
+		}
+
+		foundISP = true
+		if iface.IPv6 == nil || iface.IPv6.DHCP == nil || !*iface.IPv6.DHCP ||
+			iface.IPv6.DHCPv6Client == nil || !iface.IPv6.DHCPv6Client.RequestPrefix ||
+			iface.IPv6.DHCPv6Client.WithoutRA != "solicit" {
+			t.Fatalf("enp3s0f0s12 ipv6 DHCPv6 = %+v", iface.IPv6)
+		}
+
+		if iface.IPv6.Translation == nil || iface.IPv6.Translation.NPTv6 == nil ||
+			iface.IPv6.Translation.NPTv6.ExternalSource != "delegated" {
+			t.Fatalf("enp3s0f0s12 ipv6 translation = %+v", iface.IPv6.Translation)
+		}
+	}
+
+	if !foundISP {
+		t.Fatal("dhcp-lease-prefix-change NetworkJSON missing interface enp3s0f0s12")
 	}
 }
 
