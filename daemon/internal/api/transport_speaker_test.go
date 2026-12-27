@@ -336,6 +336,8 @@ func requestTransportConfigState(t *testing.T, ctx context.Context, network, add
 }
 
 func TestUnixListenerPreservesExistingPath(t *testing.T) {
+	t.Parallel()
+
 	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 	contents := []byte("existing file")
 	if err := os.WriteFile(socketPath, contents, 0o600); err != nil {
@@ -343,8 +345,9 @@ func TestUnixListenerPreservesExistingPath(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if _, _, err := listenUnix(t.Context(), logger, socketPath); err == nil {
-		t.Fatal("listenUnix accepted an existing file")
+	_, _, err := listenUnix(t.Context(), logger, socketPath)
+	if !errors.Is(err, errExistingPathNotSocket) {
+		t.Fatalf("listenUnix error = %v, want %v", err, errExistingPathNotSocket)
 	}
 
 	actual, err := os.ReadFile(socketPath)
@@ -355,6 +358,114 @@ func TestUnixListenerPreservesExistingPath(t *testing.T) {
 	if string(actual) != string(contents) {
 		t.Fatalf("existing path contents = %q", actual)
 	}
+}
+
+func TestUnixListenerRemovesStaleSocket(t *testing.T) {
+	t.Parallel()
+
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
+	var listenConfig net.ListenConfig
+	staleListener, err := listenConfig.Listen(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unixListener, ok := staleListener.(*net.UnixListener)
+	if !ok {
+		t.Fatalf("listener type = %T, want *net.UnixListener", staleListener)
+	}
+
+	unixListener.SetUnlinkOnClose(false)
+	if err := staleListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	staleInfo, err := os.Lstat(socketPath)
+	if err != nil || staleInfo.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("stale socket missing before startup: info=%v err=%v", staleInfo, err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	listener, closeListener, err := listenUnix(t.Context(), logger, socketPath)
+	if err != nil {
+		t.Fatalf("listenUnix over stale socket: %v", err)
+	}
+
+	t.Cleanup(closeListener)
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Fatalf("dial rebound socket: %v", err)
+	}
+
+	_ = conn.Close()
+
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("accept on rebound socket: %v", err)
+	}
+
+	_ = accepted.Close()
+
+	closeListener()
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rebound socket remained after cleanup: %v", err)
+	}
+}
+
+func TestUnixListenerRejectsActiveSocket(t *testing.T) {
+	t.Parallel()
+
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
+	var listenConfig net.ListenConfig
+	activeListener, err := listenConfig.Listen(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = activeListener.Close()
+	})
+
+	go func() {
+		for {
+			conn, acceptErr := activeListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			_ = conn.Close()
+		}
+	}()
+
+	beforeInfo, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_, _, err = listenUnix(t.Context(), logger, socketPath)
+	if !errors.Is(err, errUnixSocketInUse) {
+		t.Fatalf("listenUnix on active socket error = %v, want %v", err, errUnixSocketInUse)
+	}
+
+	afterInfo, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("active socket removed: %v", err)
+	}
+
+	if afterInfo.Mode()&os.ModeSocket == 0 || !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatalf("active socket inode changed after failed listenUnix")
+	}
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Fatalf("active socket stopped accepting connections: %v", err)
+	}
+
+	_ = conn.Close()
 }
 
 func TestUnixListenerPreservesReplacedPath(t *testing.T) {

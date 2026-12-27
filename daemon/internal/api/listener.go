@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"syscall"
+	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/config"
@@ -18,11 +20,16 @@ import (
 	"google.golang.org/grpc/reflection"
 )
 
-const maxListenerCount = 2
+const (
+	maxListenerCount       = 2
+	unixSocketProbeTimeout = 500 * time.Millisecond
+)
 
 var (
-	errGRPCServePanic = errors.New("grpc serve panic")
-	errNotUnixSocket  = errors.New("listener is not a Unix socket")
+	errGRPCServePanic        = errors.New("grpc serve panic")
+	errNotUnixSocket         = errors.New("listener is not a Unix socket")
+	errExistingPathNotSocket = errors.New("existing path is not a Unix socket")
+	errUnixSocketInUse       = errors.New("another process is listening on Unix socket")
 )
 
 // NewBGPSpeaker creates and starts the embedded
@@ -239,11 +246,90 @@ func waitForListeners(
 	}
 }
 
+// prepareUnixSocketPath checks path before binding a
+// Unix listener and removes stale sockets.
+//
+// Callstack: start > daemon > [api] > gRPC
+//
+// Called by:
+//
+//	listenUnix (listener.go)
+//
+// What it does:
+//  1. Returns nil when path does not exist so
+//     binding proceeds directly.
+//  2. Fails without deleting path when an
+//     existing entry is not a Unix socket.
+//  3. Probes an existing Unix socket with a short
+//     dial; fails when an active listener answers
+//     and removes path on ECONNREFUSED.
+//
+// Example:
+//
+//	After SIGKILL leaves /run/mwan-daemon.sock
+//	on disk, startup probes it, gets
+//	ECONNREFUSED, removes it, and binds again.
+func prepareUnixSocketPath(
+	ctx context.Context,
+	logger *slog.Logger,
+	path string,
+) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		logger.ErrorContext(ctx, "unix socket stat failed", "error", err, "socket_path", path)
+
+		return fmt.Errorf("unix listen %s: inspect existing path: %w", path, err)
+	}
+
+	if info.Mode()&os.ModeSocket == 0 {
+		wrappedErr := fmt.Errorf("unix listen %s: %w", path, errExistingPathNotSocket)
+		logger.ErrorContext(ctx, "unix listen failed", "error", wrappedErr, "socket_path", path)
+
+		return wrappedErr
+	}
+
+	dialer := net.Dialer{Timeout: unixSocketProbeTimeout}
+	conn, dialErr := dialer.DialContext(ctx, "unix", path)
+	if dialErr == nil {
+		_ = conn.Close()
+		wrappedErr := fmt.Errorf("unix listen %s: %w", path, errUnixSocketInUse)
+		logger.ErrorContext(ctx, "unix listen failed", "error", wrappedErr, "socket_path", path)
+
+		return wrappedErr
+	}
+
+	if !errors.Is(dialErr, syscall.ECONNREFUSED) {
+		wrappedErr := fmt.Errorf("unix listen %s: probe existing socket: %w", path, dialErr)
+		logger.ErrorContext(ctx, "unix listen failed", "error", wrappedErr, "socket_path", path)
+
+		return wrappedErr
+	}
+
+	if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		wrappedErr := fmt.Errorf("unix listen %s: remove stale socket: %w", path, removeErr)
+		logger.ErrorContext(ctx, "unix listen failed", "error", wrappedErr, "socket_path", path)
+
+		return wrappedErr
+	}
+
+	logger.WarnContext(ctx, "removed stale unix socket", "socket_path", path)
+
+	return nil
+}
+
 func listenUnix(
 	ctx context.Context,
 	logger *slog.Logger,
 	path string,
 ) (net.Listener, func(), error) {
+	if err := prepareUnixSocketPath(ctx, logger, path); err != nil {
+		return nil, nil, err
+	}
+
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "unix", path)
 	if err != nil {
