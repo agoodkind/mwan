@@ -33,6 +33,8 @@ func defaultOffloadCheck(allowAlerts []string) *runner.OffloadCheck {
 		MaxStuckDropFlows:     0,
 		AllowAlerts:           allowAlerts,
 		RequireAlerts:         nil,
+		MinTable0RefreshDelta: 0,
+		MaxTable0RefreshDelta: nil,
 	}
 }
 

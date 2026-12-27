@@ -85,6 +85,8 @@ func BF2CleanRestart() runner.Test {
 			MaxStuckDropFlows:     0,
 			AllowAlerts:           nil,
 			RequireAlerts:         nil,
+			MinTable0RefreshDelta: 0,
+			MaxTable0RefreshDelta: nil,
 		},
 		Action: restartDaemonAction,
 	}
@@ -197,6 +199,7 @@ func bf2CleanRestartPorts() []runner.HostPort {
 			Link:       "nic0",
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			// The OpenFlow return rules in network.json send
 			// packets to this address.
 			MAC: "00:00:5e:00:53:01",
@@ -215,6 +218,7 @@ func bf2CleanRestartPorts() []runner.HostPort {
 			Link:       "nic1",
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "",
 			// The ISP link prefix is outside 2001:db8:10::/48.
 			// Rule prefix-return sends all packets for that

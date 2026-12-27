@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
@@ -155,6 +156,7 @@ type Store struct {
 	learnedRoutes             []bgp.LearnedRoute
 	learnedRoutesListener     func()
 	cardMetrics               *cardmetrics.Snapshot
+	table0RefreshCount        atomic.Uint64
 	intendedRulesets          map[string]OwnedRuleset
 	observer                  Observer
 	observerGeneration        uint64
@@ -207,6 +209,7 @@ func New() *Store {
 		learnedRoutes:             nil,
 		learnedRoutesListener:     nil,
 		cardMetrics:               nil,
+		table0RefreshCount:        atomic.Uint64{},
 		intendedRulesets:          map[string]OwnedRuleset{},
 		observer:                  nil,
 		observerGeneration:        0,

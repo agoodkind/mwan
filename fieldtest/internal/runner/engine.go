@@ -680,6 +680,10 @@ func applyLinkMTUs(
 	}
 
 	for _, link := range links {
+		if link.Tunnel != nil {
+			continue
+		}
+
 		prev, err := host.SetMTU(link.Namespace, link.Link, mtu)
 		if err != nil {
 			logger.Error("set link MTU failed", "ns", link.Namespace, "link", link.Link, "err", err)
@@ -696,7 +700,7 @@ func applyLinkMTUs(
 
 func verifyLinkSpeeds(links []HostPort, host Host, logger *slog.Logger) error {
 	for _, link := range links {
-		if link.VLANID > 0 {
+		if link.VLANID > 0 || link.Tunnel != nil {
 			continue
 		}
 

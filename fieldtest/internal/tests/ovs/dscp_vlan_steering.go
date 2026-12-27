@@ -204,6 +204,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			Link:       linkProbeNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "00:00:5e:00:53:13",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("10.0.0.2/24"),
@@ -219,6 +220,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			Link:          linkISPNIC,
 			ParentLink:    "",
 			VLANID:        0,
+			Tunnel:        nil,
 			MAC:           "",
 			Addrs:         nil,
 			LoopbackAddrs: nil,
@@ -230,6 +232,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			Link:       "nic1.101",
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPA,
+			Tunnel:     nil,
 			MAC:        "",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("203.0.113.1/24"),
@@ -252,6 +255,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 			Link:       "nic1.102",
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPB,
+			Tunnel:     nil,
 			MAC:        "",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("198.51.101.1/24"),
@@ -278,6 +282,7 @@ func probeVLAN100Port() runner.HostPort {
 		Link:       "nic0.100",
 		ParentLink: linkProbeNIC,
 		VLANID:     vlanSteeringID,
+		Tunnel:     nil,
 		MAC:        "",
 		Addrs: []netip.Prefix{
 			netip.MustParsePrefix("10.100.0.2/24"),

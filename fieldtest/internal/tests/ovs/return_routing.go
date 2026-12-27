@@ -96,6 +96,7 @@ func bgpReturnRoutingPorts() []runner.HostPort {
 			Link:       linkProbeNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			// Dynamic router MAC learned via ARP/ND, not listed in network.json.
 			MAC: "00:00:5e:00:53:11",
 			Addrs: []netip.Prefix{
@@ -114,6 +115,7 @@ func bgpReturnRoutingPorts() []runner.HostPort {
 			Link:       linkISPNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("203.0.113.1/24"),

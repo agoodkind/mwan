@@ -30,6 +30,28 @@ func (s *Store) SetCardMetrics(snapshot *cardmetrics.Snapshot) {
 	s.mu.Unlock()
 }
 
+// RecordTable0Refresh increments the monotonic count of completed OpenFlow
+// table-0 tunnel neighbor refreshes.
+//
+// Example:
+//
+//	Input:  OVS worker completes a table-0 refresh after a tunnel peer MAC changes
+//	Output: Table0RefreshCount increases by 1
+func (s *Store) RecordTable0Refresh() {
+	s.table0RefreshCount.Add(1)
+}
+
+// Table0RefreshCount returns the monotonic count of completed OpenFlow
+// table-0 tunnel neighbor refreshes recorded since daemon start.
+//
+// Example:
+//
+//	Input:  two completed table-0 tunnel refreshes
+//	Output: returns 2
+func (s *Store) Table0RefreshCount() uint64 {
+	return s.table0RefreshCount.Load()
+}
+
 func cloneCardMetrics(snapshot *cardmetrics.Snapshot) *cardmetrics.Snapshot {
 	if snapshot == nil {
 		return nil

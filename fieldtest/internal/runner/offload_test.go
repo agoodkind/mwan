@@ -302,3 +302,123 @@ func TestEvaluateOffload(t *testing.T) {
 		)
 	}
 }
+
+func TestEvaluateOffloadTable0RefreshBounds(t *testing.T) {
+	t.Parallel()
+
+	streams := []runner.StreamReport{{Name: "ipv4-out", Sent: 100, Received: 100}}
+	zero := uint64(0)
+	maxTwo := uint64(2)
+
+	makeReport := func(before uint64, after uint64, measured bool) *runner.CardMetricsReport {
+		return &runner.CardMetricsReport{
+			Before: runner.CardMetricsSample{
+				SampleSequence:        10,
+				Table0RefreshCount:    before,
+				Table0RefreshMeasured: measured,
+			},
+			After: runner.CardMetricsSample{
+				SampleSequence:           12,
+				ChipSharePercent:         96,
+				ChipShareMeasured:        true,
+				DPFlowsTotal:             8,
+				DPFlowsOffloaded:         6,
+				DPFlowsOffloadedMeasured: true,
+				StuckDropFlows:           0,
+				StuckDropFlowsMeasured:   true,
+				Table0RefreshCount:       after,
+				Table0RefreshMeasured:    measured,
+			},
+		}
+	}
+
+	tests := []struct {
+		name           string
+		check          *runner.OffloadCheck
+		report         *runner.CardMetricsReport
+		wantStatus     runner.Status
+		wantReasonPart string
+	}{
+		{
+			name: "zero max allows zero delta",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxTable0RefreshDelta: &zero,
+			},
+			report:     makeReport(5, 5, true),
+			wantStatus: runner.StatusPass,
+		},
+		{
+			name: "zero max fails on positive delta",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxTable0RefreshDelta: &zero,
+			},
+			report:         makeReport(5, 6, true),
+			wantStatus:     runner.StatusFail,
+			wantReasonPart: "table0_refresh_delta = 1, exceeds maximum 0",
+		},
+		{
+			name: "min bound passes when met",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MinTable0RefreshDelta: 1,
+				MaxTable0RefreshDelta: &maxTwo,
+			},
+			report:     makeReport(3, 5, true),
+			wantStatus: runner.StatusPass,
+		},
+		{
+			name: "min bound fails when below",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MinTable0RefreshDelta: 1,
+			},
+			report:         makeReport(3, 3, true),
+			wantStatus:     runner.StatusFail,
+			wantReasonPart: "table0_refresh_delta = 0, below minimum 1",
+		},
+		{
+			name: "unmeasured table0_refresh_count returns not_measured",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxTable0RefreshDelta: &zero,
+			},
+			report:         makeReport(0, 0, false),
+			wantStatus:     runner.StatusNotMeasured,
+			wantReasonPart: "table0_refresh_count not measured",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got := runner.Evaluate(
+					runner.Test{ID: "table0-refresh-vlan", Offload: tc.check},
+					1500,
+					streams,
+					false,
+					0,
+					2,
+					nil,
+					tc.report,
+				)
+				if got.Status != tc.wantStatus {
+					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.wantStatus)
+				}
+
+				if tc.wantReasonPart != "" && !strings.Contains(got.Reason, tc.wantReasonPart) {
+					t.Fatalf("Reason = %q, want substring %q", got.Reason, tc.wantReasonPart)
+				}
+			},
+		)
+	}
+}

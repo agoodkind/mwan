@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/controller"
@@ -124,39 +125,48 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		startupRetryDeadline:    time.Time{},
 		startupRetrySeq:         0,
 		startupSetupRan:         false,
-		neighborTracker: neighborTracker{
-			hasTunnels: false,
-			watchAll:   false,
-			targets:    nil,
-			lastMAC:    nil,
-		},
-		neighborRefreshSeq:     0,
-		lastNeighborRefreshSeq: 0,
-		neighborCancel:         nil,
-		neighborStop:           nil,
-		neighborDone:           nil,
-		neighborProbes:         make(map[neighborProbeKey]*neighborProbeState),
-		linkMACTracker: linkMACTracker{
-			hasTargets: false,
-			watchAll:   false,
-			targets:    nil,
-			lastMAC:    nil,
-		},
-		linkCancel:      nil,
-		linkStop:        nil,
-		linkDone:        nil,
-		workerCancel:    nil,
-		workerWake:      nil,
-		workerDone:      nil,
-		workerRunning:   false,
-		workerPending:   nil,
-		workerActive:    nil,
-		workerRetry:     nil,
-		workerRetryWait: 0,
-		workerRetryStop: nil,
-		workerRetrySeq:  0,
-		lastResult:      nil,
+		neighborTracker:         newNeighborTracker(),
+		neighborRefreshSeq:      0,
+		lastNeighborRefreshSeq:  0,
+		table0RefreshCount:      atomic.Uint64{},
+		neighborCancel:          nil,
+		neighborStop:            nil,
+		neighborDone:            nil,
+		neighborProbes:          make(map[neighborProbeKey]*neighborProbeState),
+		linkMACTracker:          newLinkMACTracker(),
+		linkCancel:              nil,
+		linkStop:                nil,
+		linkDone:                nil,
+		workerCancel:            nil,
+		workerWake:              nil,
+		workerDone:              nil,
+		workerRunning:           false,
+		workerPending:           nil,
+		workerActive:            nil,
+		workerRetry:             nil,
+		workerRetryWait:         0,
+		workerRetryStop:         nil,
+		workerRetrySeq:          0,
+		lastResult:              nil,
 	}, nil
+}
+
+func newNeighborTracker() neighborTracker {
+	return neighborTracker{
+		hasTunnels: false,
+		watchAll:   false,
+		targets:    nil,
+		lastMAC:    nil,
+	}
+}
+
+func newLinkMACTracker() linkMACTracker {
+	return linkMACTracker{
+		hasTargets: false,
+		watchAll:   false,
+		targets:    nil,
+		lastMAC:    nil,
+	}
 }
 
 func init() {

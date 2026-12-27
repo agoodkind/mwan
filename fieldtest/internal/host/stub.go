@@ -168,6 +168,51 @@ func (h *LinuxHost) SetMTU(_ string, _ string, _ int) (int, error) {
 	return 0, errLinuxOnly
 }
 
+// SetLinkMAC returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	table0RefreshTunnelAction (internal/tests/ovs/table0_refresh.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SetLinkMAC(_ context.Context, _ string, _ string, _ string) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
+// SetLoopbackAddr returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	table0RefreshVLANAction (internal/tests/ovs/table0_refresh.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SetLoopbackAddr(
+	_ context.Context,
+	_ string,
+	_ netip.Prefix,
+	_ bool,
+) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
 // LinkCounters returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]

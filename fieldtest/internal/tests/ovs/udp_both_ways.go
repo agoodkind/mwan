@@ -100,6 +100,7 @@ func speedGatewayPorts() []runner.HostPort {
 			Link:       linkProbeNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        speedProbeMAC,
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("10.0.0.2/24"),
@@ -114,6 +115,7 @@ func speedGatewayPorts() []runner.HostPort {
 			Link:       linkISPNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("203.0.113.1/24"),

@@ -135,6 +135,7 @@ func ipv41to1DNATPorts() []runner.HostPort {
 			Link:       linkProbeNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "00:00:5e:00:53:14",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("10.0.0.2/24"),
@@ -151,6 +152,7 @@ func ipv41to1DNATPorts() []runner.HostPort {
 			Link:       linkISPNIC,
 			ParentLink: "",
 			VLANID:     0,
+			Tunnel:     nil,
 			MAC:        "",
 			Addrs: []netip.Prefix{
 				netip.MustParsePrefix("198.51.101.1/24"),

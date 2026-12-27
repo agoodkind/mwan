@@ -27,6 +27,8 @@ import (
 //   - ovs.TCPBothWays (ovs/tcp_both_ways.go)
 //   - ovs.ICMPv6ErrorOffload (ovs/icmpv6_errors.go)
 //   - ovs.IPFragmentation (ovs/fragmentation.go)
+//   - ovs.Table0RefreshVLAN (ovs/table0_refresh.go)
+//   - ovs.Table0RefreshTunnel (ovs/table0_refresh.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -37,7 +39,9 @@ import (
 //	bgp-return-routing, bgp-community-pinning,
 //	dscp-vlan-steering, ipv4-1to1-dnat,
 //	bridge-ceiling, udp-both-ways, tcp-both-ways,
-//	icmpv6-error-offload, and ip-fragmentation.
+//	icmpv6-error-offload, ip-fragmentation,
+//	table0-refresh-vlan, and
+//	table0-refresh-tunnel.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
@@ -50,6 +54,8 @@ func All() []runner.Test {
 		ovs.TCPBothWays(),
 		ovs.ICMPv6ErrorOffload(),
 		ovs.IPFragmentation(),
+		ovs.Table0RefreshVLAN(),
+		ovs.Table0RefreshTunnel(),
 	}
 }
 

@@ -424,6 +424,38 @@ func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, st
 		return StatusFail, report.FailureReason
 	}
 
+	if check.MinTable0RefreshDelta > 0 || check.MaxTable0RefreshDelta != nil {
+		if !after.Table0RefreshMeasured {
+			report.OffloadVerified = false
+			report.FailureReason = "table0_refresh_count not measured"
+
+			return StatusNotMeasured, report.FailureReason
+		}
+
+		if report.Table0RefreshDelta < check.MinTable0RefreshDelta {
+			report.OffloadVerified = false
+			report.FailureReason = fmt.Sprintf(
+				"table0_refresh_delta = %d, below minimum %d",
+				report.Table0RefreshDelta,
+				check.MinTable0RefreshDelta,
+			)
+
+			return StatusFail, report.FailureReason
+		}
+
+		if check.MaxTable0RefreshDelta != nil &&
+			report.Table0RefreshDelta > *check.MaxTable0RefreshDelta {
+			report.OffloadVerified = false
+			report.FailureReason = fmt.Sprintf(
+				"table0_refresh_delta = %d, exceeds maximum %d",
+				report.Table0RefreshDelta,
+				*check.MaxTable0RefreshDelta,
+			)
+
+			return StatusFail, report.FailureReason
+		}
+	}
+
 	report.OffloadVerified = true
 	report.FailureReason = ""
 
