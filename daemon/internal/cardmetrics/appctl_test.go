@@ -54,6 +54,46 @@ func TestParseOVSDatapathFlows(t *testing.T) {
 	}
 }
 
+func TestParseOVSDatapathFlowsPartialOffloadCountsAsSoftware(t *testing.T) {
+	t.Parallel()
+
+	dump := strings.Join(
+		[]string{
+			"flow-dump from pmd on cpu core: 7",
+			"ufid:1111, recirc_id(0),in_port(p0), partial_offload_packets:24397549, partial_offload_bytes:36352329454, packets:24397566, bytes:36352330991, used:0.000s, offloaded:yes, dp:doca, actions:ct(zone=4,nat),recirc(0x2)",
+			"ufid:2222, recirc_id(0),in_port(p1), partial_offload_packets:0, packets:1000, bytes:64000, used:0.001s, offloaded:yes, dp:doca, actions:p0",
+			"ufid:3333, recirc_id(0),in_port(p0), partial_offload_packets:500, packets:300, bytes:19200, used:0.002s, offloaded:yes, dp:doca, actions:p1",
+		},
+		"\n",
+	)
+
+	got, err := cardmetrics.ParseOVSDatapathFlows(dump)
+	if err != nil {
+		t.Fatalf("ParseOVSDatapathFlows returned error: %v", err)
+	}
+
+	// Flows with positive partial_offload_packets count as software flows.
+	// A flow with partial_offload_packets:0 counts as an offloaded flow.
+	if got.FlowsTotal != 3 || got.FlowsOffloaded != 1 || got.FlowsSoftware != 2 {
+		t.Fatalf("unexpected flow counts: %+v", got)
+	}
+
+	// OffloadedPackets = (24397566 - 24397549) + 1000 + (300 - 300) = 1017.
+	// SoftwarePackets = 24397549 + 0 + 300 = 24397849.
+	wantOffloaded := uint64(1017)
+	wantSoftware := uint64(24397849)
+
+	if got.OffloadedPackets != wantOffloaded || got.SoftwarePackets != wantSoftware {
+		t.Fatalf(
+			"OffloadedPackets=%d SoftwarePackets=%d, want %d and %d",
+			got.OffloadedPackets,
+			got.SoftwarePackets,
+			wantOffloaded,
+			wantSoftware,
+		)
+	}
+}
+
 func TestParseOVSDatapathFlowsRejectsUnknownFormat(t *testing.T) {
 	t.Parallel()
 
