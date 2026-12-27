@@ -459,7 +459,10 @@ type actionTestHost struct {
 	dhcpv6Stopped    atomic.Int32
 	multiTupleCalls  atomic.Int32
 	runStreamsCalled atomic.Int32
+	watchRouteCalled atomic.Int32
 	orderLog         *[]string
+	watchOrderLog    *[]string
+	onRunStreams     func()
 	dhcpServerSpecs  []runner.DHCPv4ServerSpec
 	dhcpv6Specs      []runner.DHCPv6ServerSpec
 }
@@ -526,7 +529,13 @@ func (h *actionTestHost) SetDHCPv6Prefix(netip.Prefix) {}
 
 func (h *actionTestHost) WaitDHCPv6Prefix(context.Context, netip.Prefix) error { return nil }
 
-func (h *actionTestHost) WaitRoute(context.Context, string, netip.Prefix) error { return nil }
+func (h *actionTestHost) WaitRoute(_ context.Context, _ string, prefix netip.Prefix) error {
+	if h.watchOrderLog != nil {
+		*h.watchOrderLog = append(*h.watchOrderLog, "wait-route:"+prefix.String())
+	}
+
+	return nil
+}
 
 func (h *actionTestHost) LinkSpeedMbps(string, string) (uint32, error) { return 25000, nil }
 
@@ -556,6 +565,11 @@ func (h *actionTestHost) WatchRoute(
 	_ string,
 	_ netip.Prefix,
 ) (<-chan runner.RouteEvent, error) {
+	h.watchRouteCalled.Add(1)
+	if h.watchOrderLog != nil {
+		*h.watchOrderLog = append(*h.watchOrderLog, "watch-route")
+	}
+
 	go func() {
 		<-ctx.Done()
 		close(h.routeEvents)
@@ -572,6 +586,14 @@ func (h *actionTestHost) RunStreams(
 	stop <-chan struct{},
 ) ([]runner.StreamReport, error) {
 	h.runStreamsCalled.Add(1)
+	if h.watchOrderLog != nil {
+		*h.watchOrderLog = append(*h.watchOrderLog, "run-streams")
+	}
+
+	if h.onRunStreams != nil {
+		h.onRunStreams()
+	}
+
 	close(ready)
 	<-stop
 
@@ -1057,4 +1079,141 @@ func TestRunActionBeforeTrafficExecutesBetweenMetricsAndStreams(t *testing.T) {
 	if mockHost.runStreamsCalled.Load() != 1 {
 		t.Fatalf("RunStreams called %d times, want 1", mockHost.runStreamsCalled.Load())
 	}
+}
+
+func TestRunWatchAfterActionDefersWatchUntilPostActionRoutes(t *testing.T) {
+	t.Parallel()
+
+	netJSON := []byte(`{"watch-after-action":true}`)
+	sum := sha256.Sum256(netJSON)
+	requiredRoutes := []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/0"),
+		netip.MustParsePrefix("::/0"),
+	}
+
+	t.Run(
+		"defers watch across action and passes",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var order []string
+			watchCallsDuringAction := int32(-1)
+
+			mockHost := &actionTestHost{
+				routeEvents:   make(chan runner.RouteEvent, 1),
+				watchOrderLog: &order,
+			}
+			mockGW := &actionTestGateway{
+				networkHash: hex.EncodeToString(sum[:]),
+			}
+
+			testCase := runner.Test{
+				ID:                  "watch-after-action-pass",
+				Gateway:             runner.GatewayConfig{NetworkJSON: netJSON},
+				Ports:               []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+				RequiredRoutes:      requiredRoutes,
+				WatchNS:             "probe",
+				WatchedRoute:        netip.MustParsePrefix("0.0.0.0/0"),
+				MTUs:                []int{1500},
+				Streams:             []runner.Stream{{Name: "ipv4-out"}},
+				ActionBeforeTraffic: true,
+				WatchAfterAction:    true,
+				Action: func(_ context.Context, _ runner.Host, _ runner.Gateway) error {
+					watchCallsDuringAction = mockHost.watchRouteCalled.Load()
+					order = append(order, "action")
+
+					return nil
+				},
+			}
+
+			results := runner.Run(
+				t.Context(),
+				testCase,
+				runner.RunOptions{Settle: time.Millisecond},
+				mockHost,
+				mockGW,
+				slog.New(slog.DiscardHandler),
+			)
+
+			if len(results) != 1 || results[0].Status != runner.StatusPass {
+				t.Fatalf("results = %+v, want single pass", results)
+			}
+
+			if watchCallsDuringAction != 0 {
+				t.Fatalf("WatchRoute calls during Action = %d, want 0", watchCallsDuringAction)
+			}
+
+			if mockHost.watchRouteCalled.Load() != 1 {
+				t.Fatalf("WatchRoute total calls = %d, want 1", mockHost.watchRouteCalled.Load())
+			}
+
+			wantOrder := []string{
+				"wait-route:0.0.0.0/0",
+				"wait-route:::/0",
+				"action",
+				"wait-route:0.0.0.0/0",
+				"wait-route:::/0",
+				"watch-route",
+				"run-streams",
+			}
+			if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
+				t.Fatalf("execution order = %v, want %v", order, wantOrder)
+			}
+		},
+	)
+
+	t.Run(
+		"route removal during traffic still fails",
+		func(t *testing.T) {
+			t.Parallel()
+
+			mockHost := &actionTestHost{
+				routeEvents: make(chan runner.RouteEvent, 1),
+			}
+			mockHost.onRunStreams = func() {
+				mockHost.routeEvents <- runner.RouteEvent{Removed: true}
+			}
+			mockGW := &actionTestGateway{
+				networkHash: hex.EncodeToString(sum[:]),
+			}
+
+			testCase := runner.Test{
+				ID:                  "watch-after-action-fail-during-traffic",
+				Gateway:             runner.GatewayConfig{NetworkJSON: netJSON},
+				Ports:               []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+				RequiredRoutes:      requiredRoutes,
+				WatchNS:             "probe",
+				WatchedRoute:        netip.MustParsePrefix("0.0.0.0/0"),
+				MTUs:                []int{1500},
+				Streams:             []runner.Stream{{Name: "ipv4-out"}},
+				ActionBeforeTraffic: true,
+				WatchAfterAction:    true,
+				Action: func(_ context.Context, _ runner.Host, _ runner.Gateway) error {
+					return nil
+				},
+			}
+
+			results := runner.Run(
+				t.Context(),
+				testCase,
+				runner.RunOptions{Settle: time.Millisecond},
+				mockHost,
+				mockGW,
+				slog.New(slog.DiscardHandler),
+			)
+
+			if len(results) != 1 {
+				t.Fatalf("len(results) = %d, want 1", len(results))
+			}
+
+			if results[0].Status != runner.StatusFail || !results[0].RouteRemoved {
+				t.Fatalf(
+					"result = (status=%q routeRemoved=%t reason=%q), want fail with RouteRemoved=true",
+					results[0].Status,
+					results[0].RouteRemoved,
+					results[0].Reason,
+				)
+			}
+		},
+	)
 }

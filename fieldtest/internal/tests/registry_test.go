@@ -929,11 +929,12 @@ func TestDHCPLeasePrefixChangeConfiguresDualStackDHCPAndNPTv6(t *testing.T) {
 		t.Fatal("dhcp-lease-prefix-change not registered")
 	}
 
-	if tc.Action == nil || !tc.ActionBeforeTraffic {
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
 		t.Fatalf(
-			"dhcp-lease-prefix-change Action=%v ActionBeforeTraffic=%t, want non-nil and true",
+			"dhcp-lease-prefix-change Action=%v ActionBeforeTraffic=%t WatchAfterAction=%t, want non-nil and true",
 			tc.Action != nil,
 			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
 		)
 	}
 

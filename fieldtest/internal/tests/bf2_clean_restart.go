@@ -92,6 +92,7 @@ func BF2CleanRestart() runner.Test {
 		},
 		Action:              restartDaemonAction,
 		ActionBeforeTraffic: false,
+		WatchAfterAction:    false,
 	}
 }
 

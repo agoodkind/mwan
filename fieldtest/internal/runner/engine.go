@@ -428,15 +428,67 @@ type mtuMonitor struct {
 	routeWatcher  *routeWatcher
 }
 
+func shouldDeferRouteWatch(testCase Test) bool {
+	return !testCase.SkipGateway &&
+		len(testCase.Streams) > 0 &&
+		testCase.Action != nil &&
+		testCase.ActionBeforeTraffic &&
+		testCase.WatchAfterAction
+}
+
+func waitRequiredRoutes(
+	ctx context.Context,
+	testCase Test,
+	host Host,
+	logger *slog.Logger,
+) error {
+	for _, route := range testCase.RequiredRoutes {
+		if err := host.WaitRoute(ctx, testCase.WatchNS, route); err != nil {
+			logger.Error("wait required route failed", "route", route, "err", err)
+
+			return fmt.Errorf("wait route %s: %w", route, err)
+		}
+	}
+
+	return nil
+}
+
+func (m *mtuMonitor) startRouteWatch(
+	ctx context.Context,
+	testCase Test,
+	host Host,
+	logger *slog.Logger,
+) error {
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	routeEvents, err := host.WatchRoute(watchCtx, testCase.WatchNS, testCase.WatchedRoute)
+	if err != nil {
+		cancelWatch()
+		logger.Error("watch route failed", "route", testCase.WatchedRoute, "err", err)
+
+		return fmt.Errorf("watch route %s: %w", testCase.WatchedRoute, err)
+	}
+
+	m.cancelWatch = cancelWatch
+	m.routeWatcher = startRouteWatcher(routeEvents)
+
+	return nil
+}
+
+func (m *mtuMonitor) stopWatch() {
+	if m != nil && m.cancelWatch != nil {
+		m.cancelWatch()
+	}
+}
+
 func startMTUMonitor(
 	ctx context.Context,
 	testCase Test,
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) (mtuMonitor, error) {
+) (*mtuMonitor, error) {
 	var emptySample CardMetricsSample
-	empty := mtuMonitor{
+	mon := &mtuMonitor{
 		preSamples:    0,
 		beforeMetrics: emptySample,
 		cancelWatch:   func() {},
@@ -444,41 +496,36 @@ func startMTUMonitor(
 	}
 
 	if testCase.SkipGateway {
-		return empty, nil
+		return mon, nil
 	}
 
 	preSamples, beforeMetrics, err := waitMetricsAdvance(ctx, gatewayClient, logger)
 	if err != nil {
-		return empty, err
+		return nil, err
 	}
 
-	for _, route := range testCase.RequiredRoutes {
-		if err := host.WaitRoute(ctx, testCase.WatchNS, route); err != nil {
-			return empty, fmt.Errorf("wait route %s: %w", route, err)
-		}
+	mon.preSamples = preSamples
+	mon.beforeMetrics = beforeMetrics
+
+	if err := waitRequiredRoutes(ctx, testCase, host, logger); err != nil {
+		return nil, err
 	}
 
-	watchCtx, cancelWatch := context.WithCancel(ctx)
-	routeEvents, err := host.WatchRoute(watchCtx, testCase.WatchNS, testCase.WatchedRoute)
-	if err != nil {
-		cancelWatch()
-		logger.Error("watch route failed", "route", testCase.WatchedRoute, "err", err)
-
-		return empty, fmt.Errorf("watch route %s: %w", testCase.WatchedRoute, err)
+	if shouldDeferRouteWatch(testCase) {
+		return mon, nil
 	}
 
-	return mtuMonitor{
-		preSamples:    preSamples,
-		beforeMetrics: beforeMetrics,
-		cancelWatch:   cancelWatch,
-		routeWatcher:  startRouteWatcher(routeEvents),
-	}, nil
+	if err := mon.startRouteWatch(ctx, testCase, host, logger); err != nil {
+		return nil, err
+	}
+
+	return mon, nil
 }
 
 func finishMTUMonitor(
 	ctx context.Context,
 	testCase Test,
-	mon mtuMonitor,
+	mon *mtuMonitor,
 	origin time.Time,
 	gatewayClient Gateway,
 	logger *slog.Logger,
@@ -492,7 +539,7 @@ func finishMTUMonitor(
 		return 0, false, 0, nil, err
 	}
 
-	mon.cancelWatch()
+	mon.stopWatch()
 	routeRemoved, removedAt, routeErr := mon.routeWatcher.wait()
 	if routeErr != nil {
 		logger.Error("route watcher stopped unexpectedly", "err", routeErr)
@@ -545,13 +592,14 @@ func runSingleMTU(
 	if err != nil {
 		return NotMeasured(testCase.ID, mtu, err.Error())
 	}
-	defer mon.cancelWatch()
+	defer mon.stopWatch()
 
 	reports, throughput, origin, err := executeMTUTraffic(
 		ctx,
 		testCase,
 		mtu,
 		opts.Settle,
+		mon,
 		host,
 		gatewayClient,
 		logger,
@@ -646,6 +694,7 @@ func executeMTUTraffic(
 	testCase Test,
 	mtu int,
 	settle time.Duration,
+	mon *mtuMonitor,
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
@@ -678,6 +727,7 @@ func executeMTUTraffic(
 		testCase,
 		mtu,
 		settle,
+		mon,
 		host,
 		gatewayClient,
 		logger,
@@ -842,11 +892,51 @@ func subU64(after uint64, before uint64) uint64 {
 	return after - before
 }
 
+func runPreTrafficAction(
+	ctx context.Context,
+	testCase Test,
+	settle time.Duration,
+	mon *mtuMonitor,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) (time.Time, error) {
+	if testCase.Action == nil || !testCase.ActionBeforeTraffic {
+		return time.Time{}, nil
+	}
+
+	preOrigin := time.Now()
+	if err := testCase.Action(ctx, host, gatewayClient); err != nil {
+		logger.Error("test action failed", "test", testCase.ID, "err", err)
+
+		return time.Time{}, fmt.Errorf("test action: %w", err)
+	}
+
+	if err := waitDuration(ctx, settle); err != nil {
+		return time.Time{}, err
+	}
+
+	if !shouldDeferRouteWatch(testCase) {
+		return preOrigin, nil
+	}
+
+	if err := waitRequiredRoutes(ctx, testCase, host, logger); err != nil {
+		return time.Time{}, err
+	}
+
+	if err := mon.startRouteWatch(ctx, testCase, host, logger); err != nil {
+		return time.Time{}, err
+	}
+
+	return preOrigin, nil
+}
+
 func runTrafficAndAction(
 	ctx context.Context,
 	testCase Test,
 	mtu int,
 	settle time.Duration,
+	mon *mtuMonitor,
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
@@ -855,18 +945,9 @@ func runTrafficAndAction(
 		settle = defaultSettleDuration
 	}
 
-	var preOrigin time.Time
-	if testCase.Action != nil && testCase.ActionBeforeTraffic {
-		preOrigin = time.Now()
-		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
-			logger.Error("test action failed", "test", testCase.ID, "err", err)
-
-			return nil, time.Time{}, fmt.Errorf("test action: %w", err)
-		}
-
-		if err := waitDuration(ctx, settle); err != nil {
-			return nil, time.Time{}, err
-		}
+	preOrigin, err := runPreTrafficAction(ctx, testCase, settle, mon, host, gatewayClient, logger)
+	if err != nil {
+		return nil, time.Time{}, err
 	}
 
 	ready := make(chan struct{})

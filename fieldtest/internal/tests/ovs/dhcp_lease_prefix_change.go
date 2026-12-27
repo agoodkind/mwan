@@ -128,6 +128,7 @@ func DHCPLeasePrefixChange() runner.Test {
 		action: newDHCPLeasePrefixChangeAction(),
 	})
 	testCase.ActionBeforeTraffic = true
+	testCase.WatchAfterAction = true
 	testCase.DHCPv4Server = &runner.DHCPv4ServerSpec{
 		Namespace:     ispNamespace,
 		Link:          linkISPNIC,

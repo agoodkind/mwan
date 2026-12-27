@@ -783,6 +783,7 @@ type Test struct {
 	Offload                  *OffloadCheck
 	Action                   func(ctx context.Context, host Host, gw Gateway) error
 	ActionBeforeTraffic      bool
+	WatchAfterAction         bool
 }
 
 // Pass builds a passing Result when evidence is
