@@ -240,12 +240,12 @@ func lookupTrapLink(
 	}
 
 	if _, missing := errors.AsType[netlink.LinkNotFoundError](err); missing {
-		return trapLink{}, false, nil
+		return trapLink{link: nil}, false, nil
 	}
 
 	slog.ErrorContext(ctx, "Lookup packet trap interface failed", "interface", name, "err", err)
 
-	return trapLink{}, false, fmt.Errorf("lookup packet trap interface %q: %w", name, err)
+	return trapLink{link: nil}, false, fmt.Errorf("lookup packet trap interface %q: %w", name, err)
 }
 
 func ensureTrapLinkUp(
