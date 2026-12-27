@@ -69,6 +69,19 @@ func NewProcessLogger(writer io.Writer) *slog.Logger {
 	)
 }
 
+func newJSONProcessLogger(writer io.Writer) *slog.Logger {
+	return slog.New(
+		slog.NewJSONHandler(
+			writer,
+			&slog.HandlerOptions{
+				AddSource:   false,
+				Level:       slog.LevelInfo,
+				ReplaceAttr: nil,
+			},
+		),
+	)
+}
+
 // RunProcess dispatches CLI process arguments
 // and returns the process exit status.
 //
@@ -175,6 +188,7 @@ func newRootCommandWithExecutor(
 ) *cobra.Command {
 	rawOutput := string(FormatText)
 	asJSON := false
+	runLogger := logger
 	presenter := newPresenter(FormatText, logger)
 
 	root := &cobra.Command{
@@ -193,6 +207,11 @@ func newRootCommandWithExecutor(
 				return err
 			}
 
+			if format == FormatJSON {
+				runLogger = newJSONProcessLogger(cmd.ErrOrStderr())
+				slog.SetDefault(runLogger)
+			}
+
 			presenter.setFormat(format)
 
 			return nil
@@ -208,7 +227,7 @@ func newRootCommandWithExecutor(
 	root.AddCommand(
 		newVersionCommand(presenter),
 		newListCommand(presenter),
-		newRunCommand(presenter, logger, executor),
+		newRunCommand(presenter, func() *slog.Logger { return runLogger }, executor),
 	)
 
 	return root
@@ -255,7 +274,7 @@ type runFlags struct {
 
 func newRunCommand(
 	presenter *Presenter,
-	logger *slog.Logger,
+	getLogger func() *slog.Logger,
 	executor testExecutor,
 ) *cobra.Command {
 	flags := runFlags{
@@ -273,7 +292,7 @@ func newRunCommand(
 		Short: "Run one gateway hardware test",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return executeRun(cmd, args[0], flags, presenter, logger, executor)
+			return executeRun(cmd, args[0], flags, presenter, getLogger(), executor)
 		},
 	}
 

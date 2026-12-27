@@ -173,7 +173,7 @@ func (s *remoteShell) writeFile(path string, data []byte) error {
 // without an error, while SSH failures return an
 // error.
 func (s *remoteShell) test(args ...string) (bool, error) {
-	_, err := s.run(nil, args...)
+	_, err := s.runQuiet(nil, args...)
 	if err == nil {
 		return true, nil
 	}

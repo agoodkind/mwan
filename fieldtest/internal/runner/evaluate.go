@@ -221,19 +221,20 @@ func buildEvaluatedPassResult(
 ) Result {
 	if actionOnly {
 		return Result{
-			TestID:            testID,
-			MTU:               mtu,
-			Status:            StatusPass,
-			Reason:            "",
-			Streams:           nil,
-			RouteRemoved:      routeRemoved,
-			RouteRemovedAfter: routeRemovedAfter,
-			MetricsSamples:    metricsSamples,
-			HostCounters:      counters,
-			CardMetrics:       cardMetrics,
-			Throughput:        nil,
-			HostResources:     nil,
-			CardResources:     cardResources,
+			TestID:              testID,
+			MTU:                 mtu,
+			Status:              StatusPass,
+			Reason:              "",
+			Streams:             nil,
+			RouteRemoved:        routeRemoved,
+			RouteRemovedAfter:   routeRemovedAfter,
+			MetricsSamples:      metricsSamples,
+			HostCounters:        counters,
+			CardMetrics:         cardMetrics,
+			CardMetricsTimeline: nil,
+			Throughput:          nil,
+			HostResources:       nil,
+			CardResources:       cardResources,
 		}
 	}
 
@@ -348,19 +349,20 @@ func EvaluateThroughput(
 	}
 
 	return Result{
-		TestID:            testCase.ID,
-		MTU:               mtu,
-		Status:            StatusPass,
-		Reason:            "",
-		Streams:           nil,
-		RouteRemoved:      false,
-		RouteRemovedAfter: 0,
-		MetricsSamples:    metricsSamples,
-		HostCounters:      counters,
-		CardMetrics:       reportCopy,
-		Throughput:        &tpCopy,
-		HostResources:     nil,
-		CardResources:     cardResCopy,
+		TestID:              testCase.ID,
+		MTU:                 mtu,
+		Status:              StatusPass,
+		Reason:              "",
+		Streams:             nil,
+		RouteRemoved:        false,
+		RouteRemovedAfter:   0,
+		MetricsSamples:      metricsSamples,
+		HostCounters:        counters,
+		CardMetrics:         reportCopy,
+		CardMetricsTimeline: nil,
+		Throughput:          &tpCopy,
+		HostResources:       nil,
+		CardResources:       cardResCopy,
 	}
 }
 

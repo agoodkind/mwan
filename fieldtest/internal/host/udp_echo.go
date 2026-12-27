@@ -30,6 +30,7 @@ const (
 	udpEchoPayloadBytes   = 8
 	udpEchoServerBufBytes = 64
 	udpEchoDefaultTimeout = 2 * time.Second
+	progressLogInterval   = 5 * time.Second
 )
 
 var (
@@ -209,13 +210,25 @@ func RunUDPEchoBurstWithTransport(
 		})
 	}
 
+	stopProgress := startUDPEchoProgress(logger, startTime, &attempted, &replied, &timedOut)
+
 	workerWG.Wait()
+	stopProgress()
 	stopServer()
 
 	if errPtr := firstWorkerErr.Load(); errPtr != nil {
 		return emptyUDPEchoBurstReport(), *errPtr
 	}
 
+	return buildUDPEchoBurstReport(startTime, &attempted, &replied, &timedOut), nil
+}
+
+func buildUDPEchoBurstReport(
+	startTime time.Time,
+	attempted *atomic.Uint64,
+	replied *atomic.Uint64,
+	timedOut *atomic.Uint64,
+) runner.UDPEchoBurstReport {
 	elapsed := time.Since(startTime)
 	repliedCount := replied.Load()
 	repliesPerSec := 0.0
@@ -228,7 +241,7 @@ func RunUDPEchoBurstWithTransport(
 		Replied:       repliedCount,
 		TimedOut:      timedOut.Load(),
 		RepliesPerSec: repliesPerSec,
-	}, nil
+	}
 }
 
 func startUDPEchoServer(serverConn net.PacketConn, logger *slog.Logger) func() {
@@ -338,4 +351,67 @@ func executeOneUDPEcho(
 	}
 
 	return readBytes == len(sendBuf) && bytes.Equal(sendBuf, recvBuf[:readBytes])
+}
+
+func startProgressTicker(interval time.Duration, onTick func()) func() {
+	done := make(chan struct{})
+
+	var tickerWG sync.WaitGroup
+
+	tickerWG.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				onTick()
+			}
+		}
+	})
+
+	return func() {
+		close(done)
+		tickerWG.Wait()
+	}
+}
+
+func startUDPEchoProgress(
+	logger *slog.Logger,
+	startTime time.Time,
+	attempted *atomic.Uint64,
+	replied *atomic.Uint64,
+	timedOut *atomic.Uint64,
+) func() {
+	if logger == nil {
+		return func() {}
+	}
+
+	return startProgressTicker(
+		progressLogInterval,
+		func() {
+			elapsed := time.Since(startTime)
+			repliedCount := replied.Load()
+			repliesPerSec := 0.0
+			if elapsed > 0 {
+				repliesPerSec = float64(repliedCount) / elapsed.Seconds()
+			}
+
+			logger.Info(
+				"UDP echo burst progress",
+				"elapsed_s",
+				elapsed.Round(time.Millisecond).Seconds(),
+				"attempted",
+				attempted.Load(),
+				"replied",
+				repliedCount,
+				"timed_out",
+				timedOut.Load(),
+				"replies_per_sec",
+				repliesPerSec,
+			)
+		},
+	)
 }

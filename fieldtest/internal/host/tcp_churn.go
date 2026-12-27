@@ -255,6 +255,7 @@ func RunTCPChurnWithTransport(
 	var succeeded atomic.Int64
 	var failed atomic.Int64
 
+	startTime := time.Now()
 	workerCount := min(spec.Concurrency, spec.Connections)
 	var workerWG sync.WaitGroup
 	var firstWorkerErr atomic.Pointer[error]
@@ -300,7 +301,17 @@ func RunTCPChurnWithTransport(
 		})
 	}
 
+	stopProgress := startTCPChurnProgress(
+		logger,
+		startTime,
+		spec.Connections,
+		&attempted,
+		&succeeded,
+		&failed,
+	)
+
 	workerWG.Wait()
+	stopProgress()
 	stopServer()
 
 	if errPtr := firstWorkerErr.Load(); errPtr != nil {
@@ -467,4 +478,36 @@ func tcpAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	}
 
 	return tcpAddr.AddrPort(), true
+}
+
+func startTCPChurnProgress(
+	logger *slog.Logger,
+	startTime time.Time,
+	target int,
+	attempted *atomic.Int64,
+	succeeded *atomic.Int64,
+	failed *atomic.Int64,
+) func() {
+	if logger == nil {
+		return func() {}
+	}
+
+	return startProgressTicker(
+		progressLogInterval,
+		func() {
+			logger.Info(
+				"TCP churn progress",
+				"elapsed_s",
+				time.Since(startTime).Round(time.Millisecond).Seconds(),
+				"attempted",
+				attempted.Load(),
+				"succeeded",
+				succeeded.Load(),
+				"failed",
+				failed.Load(),
+				"target",
+				target,
+			)
+		},
+	)
 }

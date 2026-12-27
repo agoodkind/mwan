@@ -201,7 +201,20 @@ func (g *fakePMDScalingGateway) ProviderStatuses(context.Context) ([]runner.Prov
 	g.mu.Unlock()
 
 	return []runner.ProviderStatus{
-		{Name: "isp", LinkUp: true, IPv4Healthy: ipv4Healthy, IPv6Healthy: true},
+		{
+			Name:          "enp3s0f1s0",
+			InterfaceName: "enp3s0f1s0",
+			LinkUp:        true,
+			IPv4Healthy:   false,
+			IPv6Healthy:   false,
+		},
+		{
+			Name:          "isp",
+			InterfaceName: "enp3s0f0s12",
+			LinkUp:        true,
+			IPv4Healthy:   ipv4Healthy,
+			IPv6Healthy:   true,
+		},
 	}, nil
 }
 
@@ -412,6 +425,27 @@ func TestPMDCoreScalingFailsAndRestoresWhenProviderLosesIPv4HealthUnderFallback(
 			"SetPMDCores calls after provider IPv4 health loss = %+v, want %+v",
 			gw.setCalls,
 			wantCalls,
+		)
+	}
+}
+
+func TestValidateProviderStatusesUnderLoadRequiresConfiguredWANProvider(t *testing.T) {
+	t.Parallel()
+
+	err := validateProviderStatusesUnderLoad([]runner.ProviderStatus{
+		{
+			Name:          "enp3s0f1s0",
+			InterfaceName: "enp3s0f1s0",
+			LinkUp:        true,
+			IPv4Healthy:   false,
+			IPv6Healthy:   false,
+		},
+	})
+	if !errors.Is(err, errPMDProviderUnhealthy) {
+		t.Fatalf(
+			"validateProviderStatusesUnderLoad missing isp = %v, want %v",
+			err,
+			errPMDProviderUnhealthy,
 		)
 	}
 }

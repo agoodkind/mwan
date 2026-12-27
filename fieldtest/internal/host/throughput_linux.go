@@ -31,6 +31,7 @@ const (
 	iperf3Binary       = "iperf3"
 	iperf3StopTimeout  = 5 * time.Second
 	iperf3ReadyTimeout = 10 * time.Second
+	bitsPerByte        = 8
 )
 
 var (
@@ -111,7 +112,9 @@ func (h *LinuxHost) RunThroughput(
 		return empty, err
 	}
 
+	stopProgress := h.startThroughputProgress(spec, uploadBefore, downloadBefore)
 	rawJSON, err := h.runIPerf3Client(ctx, spec)
+	stopProgress()
 	if err != nil {
 		return empty, err
 	}
@@ -330,4 +333,103 @@ func satSub(after uint64, before uint64) uint64 {
 	}
 
 	return after - before
+}
+
+func (h *LinuxHost) startThroughputProgress(
+	spec runner.ThroughputSpec,
+	uploadBefore runner.LinkStats,
+	downloadBefore runner.LinkStats,
+) func() {
+	if h.logger == nil {
+		return func() {}
+	}
+
+	startTime := time.Now()
+	prevTime := startTime
+	prevUpload := uploadBefore
+	prevDownload := downloadBefore
+
+	return startProgressTicker(
+		progressLogInterval,
+		func() {
+			now := time.Now()
+
+			curUpload, err := h.LinkCounters(spec.ClientNS, spec.UploadLink)
+			if err != nil {
+				h.logger.Debug(
+					"throughput progress upload link counters failed",
+					"link",
+					spec.UploadLink,
+					"err",
+					err,
+				)
+
+				return
+			}
+
+			curDownload, err := h.LinkCounters(spec.ServerNS, spec.DownloadLink)
+			if err != nil {
+				h.logger.Debug(
+					"throughput progress download link counters failed",
+					"link",
+					spec.DownloadLink,
+					"err",
+					err,
+				)
+
+				return
+			}
+
+			tickSec := now.Sub(prevTime).Seconds()
+			uploadDelta := diffStats(prevUpload, curUpload)
+			downloadDelta := diffStats(prevDownload, curDownload)
+			prevUpload = curUpload
+			prevDownload = curDownload
+			prevTime = now
+
+			uploadMbps, downloadMbps := computeMbps(tickSec, uploadDelta, downloadDelta)
+			uploadPPS, downloadPPS := computePPS(tickSec, uploadDelta, downloadDelta)
+
+			h.logger.Info(
+				"throughput progress",
+				"protocol",
+				spec.Protocol,
+				"elapsed_s",
+				now.Sub(startTime).Round(time.Millisecond).Seconds(),
+				"upload_mbps",
+				uploadMbps,
+				"download_mbps",
+				downloadMbps,
+				"upload_pps",
+				uploadPPS,
+				"download_pps",
+				downloadPPS,
+			)
+		},
+	)
+}
+
+func computeMbps(
+	duration float64,
+	uploadDelta runner.LinkStats,
+	downloadDelta runner.LinkStats,
+) (float64, float64) {
+	if duration <= 0 {
+		return 0, 0
+	}
+
+	uploadBytes := downloadDelta.RxBytes
+	if uploadBytes == 0 {
+		uploadBytes = uploadDelta.TxBytes
+	}
+
+	downloadBytes := uploadDelta.RxBytes
+	if downloadBytes == 0 {
+		downloadBytes = downloadDelta.TxBytes
+	}
+
+	uploadMbps := float64(uploadBytes) * bitsPerByte / (duration * bitsPerMegabit)
+	downloadMbps := float64(downloadBytes) * bitsPerByte / (duration * bitsPerMegabit)
+
+	return uploadMbps, downloadMbps
 }

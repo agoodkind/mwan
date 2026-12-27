@@ -26,6 +26,8 @@ import (
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
+const pmdWANProviderName = "isp"
+
 var (
 	errPMDCoreCountMismatch = errors.New("OVS PMD core count did not match requested mask")
 	errPMDControlPlaneProbe = errors.New("control-plane gRPC probe failed under load")
@@ -287,13 +289,11 @@ func measureControlPlaneOnce(
 }
 
 func validateProviderStatusesUnderLoad(statuses []runner.ProviderStatus) error {
-	if len(statuses) == 0 {
-		slog.Warn("provider statuses probe returned empty list", "err", errPMDProviderUnhealthy)
-
-		return fmt.Errorf("%w: no provider statuses reported", errPMDProviderUnhealthy)
-	}
-
 	for _, status := range statuses {
+		if status.Name != pmdWANProviderName {
+			continue
+		}
+
 		if !status.LinkUp || !status.IPv4Healthy || !status.IPv6Healthy {
 			slog.Warn(
 				"WAN provider unhealthy under PMD load",
@@ -318,9 +318,26 @@ func validateProviderStatusesUnderLoad(statuses []runner.ProviderStatus) error {
 				status.IPv6Healthy,
 			)
 		}
+
+		return nil
 	}
 
-	return nil
+	slog.Warn(
+		"configured WAN provider missing from provider statuses",
+		"provider",
+		pmdWANProviderName,
+		"reported_count",
+		len(statuses),
+		"err",
+		errPMDProviderUnhealthy,
+	)
+
+	return fmt.Errorf(
+		"%w: provider %s missing from %d reported statuses",
+		errPMDProviderUnhealthy,
+		pmdWANProviderName,
+		len(statuses),
+	)
 }
 
 func computeChurnCPS(succeeded int, elapsed time.Duration) float64 {
