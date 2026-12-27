@@ -723,6 +723,8 @@ func (g *actionTestGateway) StopDaemon(context.Context) error {
 	return nil
 }
 
+func (g *actionTestGateway) KillDaemon(context.Context) error { return nil }
+
 func (g *actionTestGateway) FreezeDaemon(context.Context) error {
 	g.frozen.Add(1)
 
@@ -734,6 +736,8 @@ func (g *actionTestGateway) ThawDaemon(context.Context) error {
 
 	return nil
 }
+
+func (g *actionTestGateway) RestartOVS(context.Context) error { return nil }
 
 func (g *actionTestGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return g.bgpStatusVal, nil

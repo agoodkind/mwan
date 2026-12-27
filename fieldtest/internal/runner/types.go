@@ -894,8 +894,10 @@ type Gateway interface {
 	WaitHealthy(ctx context.Context) error
 	RestartDaemon(ctx context.Context) error
 	StopDaemon(ctx context.Context) error
+	KillDaemon(ctx context.Context) error
 	FreezeDaemon(ctx context.Context) error
 	ThawDaemon(ctx context.Context) error
+	RestartOVS(ctx context.Context) error
 }
 
 // Test declares one self-contained gateway
