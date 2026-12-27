@@ -139,6 +139,13 @@ func (s *stubSpeedHost) SendAndVerifyFragmentedUDP(
 	return errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) SendMultiTupleUDP(
+	context.Context,
+	runner.MultiTupleUDPSpec,
+) error {
+	return errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {

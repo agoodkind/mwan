@@ -210,6 +210,19 @@ type DHCPv4ServerSpec struct {
 	InitialDelay  time.Duration
 }
 
+// MultiTupleUDPSpec configures a multi-flow UDP
+// burst sent from SendNS across FlowCount
+// distinct source ports starting at BaseSrcPort.
+type MultiTupleUDPSpec struct {
+	SendNS      string
+	SrcIP       netip.Addr
+	Dst         netip.AddrPort
+	BaseSrcPort uint16
+	FlowCount   int
+	Repeat      int
+	Interval    time.Duration
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -704,6 +717,7 @@ type HostTraffic interface {
 		duration time.Duration,
 	) error
 	SendAndVerifyFragmentedUDP(ctx context.Context, spec FragmentedUDPSpec) error
+	SendMultiTupleUDP(ctx context.Context, spec MultiTupleUDPSpec) error
 }
 
 // Host abstracts Linux load-host operations so

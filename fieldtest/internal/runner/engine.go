@@ -651,6 +651,17 @@ func executeMTUTraffic(
 		return nil, &throughput, origin, nil
 	}
 
+	if len(testCase.Streams) == 0 && testCase.Action != nil {
+		origin := time.Now()
+		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
+			logger.Error("test action failed", "test", testCase.ID, "err", err)
+
+			return nil, nil, time.Time{}, fmt.Errorf("test action: %w", err)
+		}
+
+		return nil, nil, origin, nil
+	}
+
 	reports, origin, err := runTrafficAndAction(
 		ctx,
 		testCase,

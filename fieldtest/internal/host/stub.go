@@ -464,3 +464,26 @@ func (h *LinuxHost) SendAndVerifyFragmentedUDP(
 
 	return errLinuxOnly
 }
+
+// SendMultiTupleUDP returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	cardAlertsAction (internal/tests/ovs/card_alerts.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) SendMultiTupleUDP(
+	_ context.Context,
+	_ runner.MultiTupleUDPSpec,
+) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}

@@ -30,6 +30,8 @@ import (
 //   - ovs.Table0RefreshVLAN (ovs/table0_refresh.go)
 //   - ovs.Table0RefreshTunnel (ovs/table0_refresh.go)
 //   - ovs.SlowDHCPRestart (ovs/slow_dhcp_restart.go)
+//   - ovs.BFDFrozenCard (ovs/bfd_frozen_card.go)
+//   - ovs.CardAlerts (ovs/card_alerts.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -42,7 +44,8 @@ import (
 //	bridge-ceiling, udp-both-ways, tcp-both-ways,
 //	icmpv6-error-offload, ip-fragmentation,
 //	table0-refresh-vlan, table0-refresh-tunnel,
-//	and slow-dhcp-restart.
+//	slow-dhcp-restart, bfd-frozen-card, and
+//	card-alerts.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
@@ -58,6 +61,8 @@ func All() []runner.Test {
 		ovs.Table0RefreshVLAN(),
 		ovs.Table0RefreshTunnel(),
 		ovs.SlowDHCPRestart(),
+		ovs.BFDFrozenCard(),
+		ovs.CardAlerts(),
 	}
 }
 
