@@ -44,6 +44,33 @@ for the required runtime settings.
    The database query must return `"false"`. The log line must report disabled
    unidirectional UDP offloading.
 
+   To protect ARP and BGP control-plane packets from software receive-queue
+   overflow during un-offloaded traffic floods, configure three additional
+   OVS-DOCA host settings:
+
+   - `other_config:max-idle=60000` extends hardware megaflow aging from 10
+     seconds to 60 seconds so offloaded ARP and NDP rules stay active on the
+     chip past Linux's 15-to-45-second neighbor refresh cycle.
+   - `other_config:pmd-cpu-mask=0xc0` assigns two Poll Mode Driver (PMD)
+     cores on the 8-core BlueField-2 card, leaving six Arm cores for Linux,
+     `mwan-daemon`, and BGP. Pair this mask with `n_rxq=2` in `network.json`
+     under `ovs.port[].options` on physical ports `p0` and `p1`.
+   - `other_config:gpr-mode=all-ports` with `per-core-meter-rate` enables
+     Guaranteed Packet Rate (GPR) metering on software-punted packets without
+     restarting `ovs-vswitchd`. When `per-port-meter-rate` is omitted,
+     OVS-DOCA computes the per-port cap automatically from
+     `per-core-meter-rate`, the active PMD core count, and the attached port
+     count.
+
+   ```sh
+   ovs-vsctl --no-wait set Open_vSwitch . \
+       other_config:max-idle=60000 \
+       other_config:pmd-cpu-mask=0xc0 \
+       other_config:gpr-mode=all-ports \
+       other_config:per-core-meter-rate=<rate-in-pps>
+   systemctl restart openvswitch-switch
+   ```
+
 3. Create a host boot script and systemd unit outside the mwan repository.
    Order the boot unit after `openibd.service` and `local-fs.target`. Order
    it before `ovs-vswitchd.service`. Include `systemd-udev-trigger.service`
