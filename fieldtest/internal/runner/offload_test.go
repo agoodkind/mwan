@@ -422,3 +422,91 @@ func TestEvaluateOffloadTable0RefreshBounds(t *testing.T) {
 		)
 	}
 }
+
+func TestEvaluateOffloadOOBDropBounds(t *testing.T) {
+	t.Parallel()
+
+	streams := []runner.StreamReport{{Name: "soak-ipv4-out", Sent: 100, Received: 100}}
+	zero := uint64(0)
+
+	makeReport := func(chipBefore, chipAfter, hairpinBefore, hairpinAfter uint64) *runner.CardMetricsReport {
+		return &runner.CardMetricsReport{
+			Before: runner.CardMetricsSample{
+				SampleSequence:       1,
+				ChipInternalOOBTotal: chipBefore,
+				HairpinOOBTotal:      hairpinBefore,
+			},
+			After: runner.CardMetricsSample{
+				SampleSequence:           5,
+				ChipSharePercent:         96,
+				ChipShareMeasured:        true,
+				DPFlowsTotal:             8,
+				DPFlowsOffloaded:         6,
+				DPFlowsOffloadedMeasured: true,
+				StuckDropFlows:           0,
+				StuckDropFlowsMeasured:   true,
+				ChipInternalOOBTotal:     chipAfter,
+				HairpinOOBTotal:          hairpinAfter,
+			},
+		}
+	}
+
+	check := &runner.OffloadCheck{
+		RequireOffloadedFlows:   true,
+		MinChipSharePercent:     90,
+		MaxChipInternalOOBDelta: &zero,
+		MaxHairpinOOBDelta:      &zero,
+	}
+
+	passRes := runner.Evaluate(
+		runner.Test{ID: "sustained-soak", Offload: check},
+		1500,
+		streams,
+		false,
+		0,
+		2,
+		nil,
+		makeReport(10, 10, 5, 5),
+	)
+	if passRes.Status != runner.StatusPass {
+		t.Fatalf("passRes.Status = %q (%s), want pass", passRes.Status, passRes.Reason)
+	}
+
+	chipFail := runner.Evaluate(
+		runner.Test{ID: "sustained-soak", Offload: check},
+		1500,
+		streams,
+		false,
+		0,
+		2,
+		nil,
+		makeReport(10, 12, 5, 5),
+	)
+	if chipFail.Status != runner.StatusFail ||
+		!strings.Contains(chipFail.Reason, "delta_chip_internal_oob = 2, exceeds maximum 0") {
+		t.Fatalf(
+			"chipFail = (%q, %q), want fail on delta_chip_internal_oob",
+			chipFail.Status,
+			chipFail.Reason,
+		)
+	}
+
+	hairpinFail := runner.Evaluate(
+		runner.Test{ID: "sustained-soak", Offload: check},
+		1500,
+		streams,
+		false,
+		0,
+		2,
+		nil,
+		makeReport(10, 10, 5, 6),
+	)
+	if hairpinFail.Status != runner.StatusFail ||
+		!strings.Contains(hairpinFail.Reason, "delta_hairpin_oob = 1, exceeds maximum 0") {
+		t.Fatalf(
+			"hairpinFail = (%q, %q), want fail on delta_hairpin_oob",
+			hairpinFail.Status,
+			hairpinFail.Reason,
+		)
+	}
+}

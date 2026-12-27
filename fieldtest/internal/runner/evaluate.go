@@ -469,6 +469,19 @@ func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, st
 		return StatusFail, report.FailureReason
 	}
 
+	if status, reason := evaluateOffloadDeltas(check, report); status != StatusPass {
+		return status, reason
+	}
+
+	report.OffloadVerified = true
+	report.FailureReason = ""
+
+	return StatusPass, ""
+}
+
+func evaluateOffloadDeltas(check *OffloadCheck, report *CardMetricsReport) (Status, string) {
+	after := report.After
+
 	if check.MinTable0RefreshDelta > 0 || check.MaxTable0RefreshDelta != nil {
 		if !after.Table0RefreshMeasured {
 			report.OffloadVerified = false
@@ -501,8 +514,29 @@ func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, st
 		}
 	}
 
-	report.OffloadVerified = true
-	report.FailureReason = ""
+	if check.MaxChipInternalOOBDelta != nil &&
+		report.DeltaChipInternalOOB > *check.MaxChipInternalOOBDelta {
+		report.OffloadVerified = false
+		report.FailureReason = fmt.Sprintf(
+			"delta_chip_internal_oob = %d, exceeds maximum %d",
+			report.DeltaChipInternalOOB,
+			*check.MaxChipInternalOOBDelta,
+		)
+
+		return StatusFail, report.FailureReason
+	}
+
+	if check.MaxHairpinOOBDelta != nil &&
+		report.DeltaHairpinOOB > *check.MaxHairpinOOBDelta {
+		report.OffloadVerified = false
+		report.FailureReason = fmt.Sprintf(
+			"delta_hairpin_oob = %d, exceeds maximum %d",
+			report.DeltaHairpinOOB,
+			*check.MaxHairpinOOBDelta,
+		)
+
+		return StatusFail, report.FailureReason
+	}
 
 	return StatusPass, ""
 }

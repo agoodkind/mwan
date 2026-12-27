@@ -141,22 +141,40 @@ type LinkStats struct {
 	RxDrops   uint64 `json:"rx_drops"`
 }
 
+// ThroughputPhase describes one directional
+// iperf3 phase inside a multi-phase
+// ThroughputSpec.
+type ThroughputPhase struct {
+	Name          string `json:"name"`
+	Bidirectional bool   `json:"bidirectional"`
+	Reverse       bool   `json:"reverse,omitempty"`
+}
+
+// ThroughputPhaseReport records the measured
+// ThroughputReport for one named phase.
+type ThroughputPhaseReport struct {
+	Name   string           `json:"name"`
+	Report ThroughputReport `json:"report"`
+}
+
 // ThroughputSpec configures one iperf3
 // throughput measurement across two load-host
 // network namespaces.
 type ThroughputSpec struct {
-	Protocol        string        `json:"protocol"`
-	Bidirectional   bool          `json:"bidirectional"`
-	ParallelStreams int           `json:"parallel_streams"`
-	Duration        time.Duration `json:"duration"`
-	Bitrate         string        `json:"bitrate,omitempty"`
-	ServerNS        string        `json:"server_ns"`
-	ServerBind      string        `json:"server_bind"`
-	ClientNS        string        `json:"client_ns"`
-	TargetAddr      string        `json:"target_addr"`
-	Port            int           `json:"port"`
-	UploadLink      string        `json:"upload_link"`
-	DownloadLink    string        `json:"download_link"`
+	Protocol        string            `json:"protocol"`
+	Bidirectional   bool              `json:"bidirectional"`
+	Reverse         bool              `json:"reverse,omitempty"`
+	ParallelStreams int               `json:"parallel_streams"`
+	Duration        time.Duration     `json:"duration"`
+	Bitrate         string            `json:"bitrate,omitempty"`
+	ServerNS        string            `json:"server_ns"`
+	ServerBind      string            `json:"server_bind"`
+	ClientNS        string            `json:"client_ns"`
+	TargetAddr      string            `json:"target_addr"`
+	Port            int               `json:"port"`
+	UploadLink      string            `json:"upload_link"`
+	DownloadLink    string            `json:"download_link"`
+	Phases          []ThroughputPhase `json:"phases,omitempty"`
 }
 
 // ICMPv6ErrorSpec configures one ICMPv6 Packet
@@ -326,17 +344,18 @@ type TCPChurnReport struct {
 // rates, and loss or retransmit counts from one
 // iperf3 run.
 type ThroughputReport struct {
-	Protocol          string  `json:"protocol"`
-	DurationSeconds   float64 `json:"duration_seconds"`
-	UploadMbps        float64 `json:"upload_mbps"`
-	DownloadMbps      float64 `json:"download_mbps"`
-	TotalMbps         float64 `json:"total_mbps"`
-	UploadPPS         float64 `json:"upload_pps"`
-	DownloadPPS       float64 `json:"download_pps"`
-	TotalPPS          float64 `json:"total_pps"`
-	UploadRetransmits uint64  `json:"upload_retransmits,omitempty"`
-	UDPLostPackets    uint64  `json:"udp_lost_packets,omitempty"`
-	UDPPackets        uint64  `json:"udp_packets,omitempty"`
+	Protocol          string                  `json:"protocol"`
+	DurationSeconds   float64                 `json:"duration_seconds"`
+	UploadMbps        float64                 `json:"upload_mbps"`
+	DownloadMbps      float64                 `json:"download_mbps"`
+	TotalMbps         float64                 `json:"total_mbps"`
+	UploadPPS         float64                 `json:"upload_pps"`
+	DownloadPPS       float64                 `json:"download_pps"`
+	TotalPPS          float64                 `json:"total_pps"`
+	UploadRetransmits uint64                  `json:"upload_retransmits,omitempty"`
+	UDPLostPackets    uint64                  `json:"udp_lost_packets,omitempty"`
+	UDPPackets        uint64                  `json:"udp_packets,omitempty"`
+	Phases            []ThroughputPhaseReport `json:"phases,omitempty"`
 }
 
 // LinkDelta records packet counter changes on
@@ -478,13 +497,15 @@ type CardMetricsSample struct {
 // criteria evaluated against the post-traffic
 // CardMetricsSample.
 type OffloadCheck struct {
-	RequireOffloadedFlows bool
-	MinChipSharePercent   uint32
-	MaxStuckDropFlows     uint32
-	AllowAlerts           []string
-	RequireAlerts         []string
-	MinTable0RefreshDelta uint64
-	MaxTable0RefreshDelta *uint64
+	RequireOffloadedFlows   bool
+	MinChipSharePercent     uint32
+	MaxStuckDropFlows       uint32
+	AllowAlerts             []string
+	RequireAlerts           []string
+	MinTable0RefreshDelta   uint64
+	MaxTable0RefreshDelta   *uint64
+	MaxChipInternalOOBDelta *uint64
+	MaxHairpinOOBDelta      *uint64
 }
 
 // CardMetricsReport pairs pre-traffic and

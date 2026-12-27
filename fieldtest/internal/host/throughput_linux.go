@@ -86,6 +86,7 @@ func (h *LinuxHost) RunThroughput(
 		UploadRetransmits: 0,
 		UDPLostPackets:    0,
 		UDPPackets:        0,
+		Phases:            nil,
 	}
 
 	if _, err := exec.LookPath(iperf3Binary); err != nil {

@@ -14,10 +14,12 @@ import (
 var errUnexpectedGatewayCall = errors.New("unexpected gateway or BIRD call during SkipGateway run")
 
 type stubSpeedHost struct {
-	counterCalls  int
-	resourceCalls int
-	mtuCalls      []int
-	throughput    runner.ThroughputReport
+	counterCalls    int
+	resourceCalls   int
+	mtuCalls        []int
+	throughput      runner.ThroughputReport
+	throughputCalls []runner.ThroughputSpec
+	phaseReports    []runner.ThroughputReport
 }
 
 func (s *stubSpeedHost) VerifyMgmtRoute(string, []string) error { return nil }
@@ -128,10 +130,16 @@ func (s *stubSpeedHost) RunStreams(
 }
 
 func (s *stubSpeedHost) RunThroughput(
-	context.Context,
-	runner.ThroughputSpec,
-	int,
+	_ context.Context,
+	spec runner.ThroughputSpec,
+	_ int,
 ) (runner.ThroughputReport, error) {
+	idx := len(s.throughputCalls)
+	s.throughputCalls = append(s.throughputCalls, spec)
+	if idx < len(s.phaseReports) {
+		return s.phaseReports[idx], nil
+	}
+
 	return s.throughput, nil
 }
 
@@ -418,5 +426,88 @@ func TestEvaluateThroughput(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestRunMultiPhaseThroughput(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		phaseReports: []runner.ThroughputReport{
+			{
+				Protocol:          "tcp",
+				DurationSeconds:   60.0,
+				UploadMbps:        21000.0,
+				TotalMbps:         21000.0,
+				UploadPPS:         1750000.0,
+				TotalPPS:          1750000.0,
+				UploadRetransmits: 2,
+			},
+			{
+				Protocol:        "tcp",
+				DurationSeconds: 60.0,
+				DownloadMbps:    22000.0,
+				TotalMbps:       22000.0,
+				DownloadPPS:     1830000.0,
+				TotalPPS:        1830000.0,
+			},
+		},
+	}
+
+	testCase := runner.Test{
+		ID:          "ipv4-tcp-unidirectional-speed",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp", Link: "nic1"},
+		},
+		MTUs: []int{1500},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:        "tcp",
+			ParallelStreams: 16,
+			Duration:        60 * time.Second,
+			ServerNS:        "isp",
+			ServerBind:      "198.51.100.2",
+			ClientNS:        "probe",
+			TargetAddr:      "198.51.100.2",
+			Port:            5201,
+			UploadLink:      "nic0",
+			DownloadLink:    "nic1",
+			Phases: []runner.ThroughputPhase{
+				{Name: "upload", Bidirectional: false, Reverse: false},
+				{Name: "download", Bidirectional: false, Reverse: true},
+			},
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 1 || results[0].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want 1 passing result", results)
+	}
+
+	if len(mockHost.throughputCalls) != 2 {
+		t.Fatalf("RunThroughput calls = %d, want 2", len(mockHost.throughputCalls))
+	}
+
+	if mockHost.throughputCalls[0].Reverse || !mockHost.throughputCalls[1].Reverse {
+		t.Fatalf(
+			"phase reverse flags = (%t, %t), want (false, true)",
+			mockHost.throughputCalls[0].Reverse,
+			mockHost.throughputCalls[1].Reverse,
+		)
+	}
+
+	tp := results[0].Throughput
+	if tp == nil || len(tp.Phases) != 2 || tp.UploadMbps != 21000.0 ||
+		tp.DownloadMbps != 22000.0 || tp.TotalMbps != 43000.0 || tp.DurationSeconds != 120.0 {
+		t.Fatalf("Throughput = %+v, want combined upload/download with 2 phases", tp)
 	}
 }
