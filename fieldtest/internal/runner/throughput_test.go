@@ -30,6 +30,15 @@ func (s *stubSpeedHost) StartBIRD(context.Context, string, []byte) (runner.Undo,
 	return nil, errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) StartDHCPv4Server(
+	context.Context,
+	runner.DHCPv4ServerSpec,
+) (runner.Undo, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
+func (s *stubSpeedHost) SetDHCPv4Delay(time.Duration) {}
+
 func (s *stubSpeedHost) WaitRoute(context.Context, string, netip.Prefix) error {
 	return errUnexpectedGatewayCall
 }

@@ -77,8 +77,9 @@ func newDualStackTest(spec dualStackTestSpec) runner.Test {
 			NetworkJSON: spec.networkJSON,
 			ConfigTOML:  spec.configTOML,
 		},
-		Ports:      spec.ports,
-		BIRDConfig: spec.birdConf,
+		Ports:        spec.ports,
+		BIRDConfig:   spec.birdConf,
+		DHCPv4Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

@@ -135,21 +135,13 @@ func prepare(
 	return cleanup, nil
 }
 
-func prepareSteps(
-	ctx context.Context,
-	testCase Test,
-	opts RunOptions,
-	host Host,
-	gatewayClient Gateway,
-	logger *slog.Logger,
-	addUndo func(Undo),
-) error {
+func validateTestCase(testCase Test, logger *slog.Logger) ([]string, error) {
 	forbidden := make([]string, 0, len(testCase.Ports))
 	for _, port := range testCase.Ports {
 		if err := ValidateHostPort(port); err != nil {
 			logger.Error("invalid host port", "test", testCase.ID, "link", port.Link, "err", err)
 
-			return fmt.Errorf("validate host port %s: %w", port.Link, err)
+			return nil, fmt.Errorf("validate host port %s: %w", port.Link, err)
 		}
 
 		physLink := port.Link
@@ -174,8 +166,25 @@ func prepareSteps(
 				err,
 			)
 
-			return fmt.Errorf("validate stream %s DSCP: %w", stream.Name, err)
+			return nil, fmt.Errorf("validate stream %s DSCP: %w", stream.Name, err)
 		}
+	}
+
+	return forbidden, nil
+}
+
+func prepareSteps(
+	ctx context.Context,
+	testCase Test,
+	opts RunOptions,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+	addUndo func(Undo),
+) error {
+	forbidden, err := validateTestCase(testCase, logger)
+	if err != nil {
+		return err
 	}
 
 	// Verify the management route before SetupNetwork
@@ -209,6 +218,17 @@ func prepareSteps(
 		logger.Error("start BIRD failed", "test", testCase.ID, "err", err)
 
 		return fmt.Errorf("start BIRD: %w", err)
+	}
+
+	if testCase.DHCPv4Server != nil {
+		undo, err = host.StartDHCPv4Server(ctx, *testCase.DHCPv4Server)
+		addUndo(undo)
+
+		if err != nil {
+			logger.Error("start DHCPv4 server failed", "test", testCase.ID, "err", err)
+
+			return fmt.Errorf("start DHCPv4 server: %w", err)
+		}
 	}
 
 	undo, err = gatewayClient.InstallConfig(ctx, testCase.Gateway)

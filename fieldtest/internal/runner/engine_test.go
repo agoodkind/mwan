@@ -451,7 +451,12 @@ func TestEvaluateExpectRouteRemovalWithin(t *testing.T) {
 }
 
 type actionTestHost struct {
-	routeEvents chan runner.RouteEvent
+	routeEvents     chan runner.RouteEvent
+	dhcpStarted     atomic.Int32
+	dhcpStopped     atomic.Int32
+	dhcpLastDelay   atomic.Int64
+	orderLog        *[]string
+	dhcpServerSpecs []runner.DHCPv4ServerSpec
 }
 
 func (h *actionTestHost) VerifyMgmtRoute(string, []string) error { return nil }
@@ -462,6 +467,30 @@ func (h *actionTestHost) SetupNetwork(context.Context, []runner.HostPort) (runne
 
 func (h *actionTestHost) StartBIRD(context.Context, string, []byte) (runner.Undo, error) {
 	return func(context.Context) error { return nil }, nil
+}
+
+func (h *actionTestHost) StartDHCPv4Server(
+	_ context.Context,
+	spec runner.DHCPv4ServerSpec,
+) (runner.Undo, error) {
+	h.dhcpStarted.Add(1)
+	h.dhcpServerSpecs = append(h.dhcpServerSpecs, spec)
+	if h.orderLog != nil {
+		*h.orderLog = append(*h.orderLog, "start-dhcpv4")
+	}
+
+	return func(context.Context) error {
+		h.dhcpStopped.Add(1)
+		if h.orderLog != nil {
+			*h.orderLog = append(*h.orderLog, "stop-dhcpv4")
+		}
+
+		return nil
+	}, nil
+}
+
+func (h *actionTestHost) SetDHCPv4Delay(delay time.Duration) {
+	h.dhcpLastDelay.Store(delay.Nanoseconds())
 }
 
 func (h *actionTestHost) WaitRoute(context.Context, string, netip.Prefix) error { return nil }
@@ -565,13 +594,24 @@ type actionTestGateway struct {
 	frozen       atomic.Int32
 	thawed       atomic.Int32
 	bgpStatusVal runner.BGPStatus
+	orderLog     *[]string
 }
 
 func (g *actionTestGateway) InstallConfig(
 	context.Context,
 	runner.GatewayConfig,
 ) (runner.Undo, error) {
-	return func(context.Context) error { return nil }, nil
+	if g.orderLog != nil {
+		*g.orderLog = append(*g.orderLog, "install-config")
+	}
+
+	return func(context.Context) error {
+		if g.orderLog != nil {
+			*g.orderLog = append(*g.orderLog, "undo-config")
+		}
+
+		return nil
+	}, nil
 }
 
 func (g *actionTestGateway) LoadedNetworkHash(context.Context) (string, error) {
@@ -720,5 +760,79 @@ func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
 
 	if res.CardMetrics == nil || res.CardMetrics.Table0RefreshDelta == 0 {
 		t.Fatalf("CardMetrics.Table0RefreshDelta = %+v, want > 0", res.CardMetrics)
+	}
+}
+
+func TestRunStartsAndUndoesDHCPv4ServerBeforeInstallConfig(t *testing.T) {
+	t.Parallel()
+
+	netJSON := []byte(`{"dhcp-test":true}`)
+	sum := sha256.Sum256(netJSON)
+	var order []string
+
+	mockHost := &actionTestHost{
+		routeEvents: make(chan runner.RouteEvent, 1),
+		orderLog:    &order,
+	}
+	mockGW := &actionTestGateway{
+		networkHash: hex.EncodeToString(sum[:]),
+		orderLog:    &order,
+	}
+
+	testCase := runner.Test{
+		ID: "slow-dhcp-order",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: netJSON,
+		},
+		Ports: []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+		DHCPv4Server: &runner.DHCPv4ServerSpec{
+			Namespace:     "isp",
+			Link:          "nic1",
+			ServerIP:      netip.MustParseAddr("203.0.113.1"),
+			ClientIP:      netip.MustParseAddr("203.0.113.10"),
+			PrefixLen:     24,
+			RouterIP:      netip.MustParseAddr("203.0.113.1"),
+			LeaseDuration: 5 * time.Minute,
+			InitialDelay:  0,
+		},
+		WatchNS:      "probe",
+		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
+		MTUs:         []int{1500},
+		Streams:      []runner.Stream{{Name: "ipv4-out"}},
+		Action: func(_ context.Context, host runner.Host, _ runner.Gateway) error {
+			host.SetDHCPv4Delay(5 * time.Second)
+
+			return nil
+		},
+	}
+
+	results := runner.Run(
+		t.Context(),
+		testCase,
+		runner.RunOptions{Settle: time.Millisecond},
+		mockHost,
+		mockGW,
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 1 || results[0].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want single pass", results)
+	}
+
+	if mockHost.dhcpStarted.Load() != 1 || mockHost.dhcpStopped.Load() != 1 {
+		t.Fatalf(
+			"DHCPv4 lifecycle = (started=%d stopped=%d), want (1, 1)",
+			mockHost.dhcpStarted.Load(),
+			mockHost.dhcpStopped.Load(),
+		)
+	}
+
+	if got := time.Duration(mockHost.dhcpLastDelay.Load()); got != 5*time.Second {
+		t.Fatalf("SetDHCPv4Delay = %s, want 5s", got)
+	}
+
+	wantOrder := []string{"start-dhcpv4", "install-config", "undo-config", "stop-dhcpv4"}
+	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("lifecycle order = %v, want %v", order, wantOrder)
 	}
 }

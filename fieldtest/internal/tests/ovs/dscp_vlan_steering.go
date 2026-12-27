@@ -74,8 +74,9 @@ func DSCPVLANSteering() runner.Test {
 			NetworkJSON: dscpVLANSteeringNetworkJSON,
 			ConfigTOML:  dscpVLANSteeringConfigTOML,
 		},
-		Ports:      dscpVLANSteeringPorts(),
-		BIRDConfig: dscpVLANSteeringBIRDConf,
+		Ports:        dscpVLANSteeringPorts(),
+		BIRDConfig:   dscpVLANSteeringBIRDConf,
+		DHCPv4Server: nil,
 		RequiredRoutes: []netip.Prefix{
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),

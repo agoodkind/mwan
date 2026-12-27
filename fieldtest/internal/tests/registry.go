@@ -29,6 +29,7 @@ import (
 //   - ovs.IPFragmentation (ovs/fragmentation.go)
 //   - ovs.Table0RefreshVLAN (ovs/table0_refresh.go)
 //   - ovs.Table0RefreshTunnel (ovs/table0_refresh.go)
+//   - ovs.SlowDHCPRestart (ovs/slow_dhcp_restart.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -40,8 +41,8 @@ import (
 //	dscp-vlan-steering, ipv4-1to1-dnat,
 //	bridge-ceiling, udp-both-ways, tcp-both-ways,
 //	icmpv6-error-offload, ip-fragmentation,
-//	table0-refresh-vlan, and
-//	table0-refresh-tunnel.
+//	table0-refresh-vlan, table0-refresh-tunnel,
+//	and slow-dhcp-restart.
 func All() []runner.Test {
 	return []runner.Test{
 		BF2CleanRestart(),
@@ -56,6 +57,7 @@ func All() []runner.Test {
 		ovs.IPFragmentation(),
 		ovs.Table0RefreshVLAN(),
 		ovs.Table0RefreshTunnel(),
+		ovs.SlowDHCPRestart(),
 	}
 }
 
@@ -94,6 +96,7 @@ func Find(id string) (runner.Test, bool) {
 		Gateway:                  runner.GatewayConfig{NetworkJSON: nil, ConfigTOML: nil},
 		Ports:                    nil,
 		BIRDConfig:               nil,
+		DHCPv4Server:             nil,
 		RequiredRoutes:           nil,
 		WatchNS:                  "",
 		WatchedRoute:             netip.Prefix{},
