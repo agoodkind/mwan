@@ -27,8 +27,11 @@ type ovsFlowAction struct {
 			Address   string `json:"address"`
 		} `json:"nat"`
 	} `json:"ct"`
-	GotoTable int    `json:"goto-table"`
-	Output    string `json:"output"`
+	GotoTable int `json:"goto-table"`
+	Resubmit  *struct {
+		Table int `json:"table"`
+	} `json:"resubmit"`
+	Output string `json:"output"`
 }
 
 type ovsFlow struct {
@@ -37,7 +40,8 @@ type ovsFlow struct {
 	Priority   int    `json:"priority"`
 	Connection string `json:"connection"`
 	Condition  *struct {
-		Family string `json:"family"`
+		Family            string `json:"family"`
+		HealthyConnection string `json:"healthy-connection"`
 	} `json:"condition"`
 	ForEachRoute *struct {
 		Family string `json:"family"`
@@ -1180,7 +1184,9 @@ func TestMultiISPWeightedLBConfiguresSelectGroups(t *testing.T) {
 		t.Fatalf("multi-isp-weighted-lb group count = %d, want 2", len(groups))
 	}
 
-	for _, grp := range groups {
+	wantTables := [2][2]int{{31, 32}, {41, 42}}
+
+	for groupIdx, grp := range groups {
 		if grp.Type != "select" {
 			t.Fatalf("group %d type = %q, want select", grp.ID, grp.Type)
 		}
@@ -1196,6 +1202,82 @@ func TestMultiISPWeightedLBConfiguresSelectGroups(t *testing.T) {
 				grp.ID,
 				grp.Bucket[0].Weight,
 				grp.Bucket[1].Weight,
+			)
+		}
+
+		for bucketIdx, bucket := range grp.Bucket {
+			if bucket.Connection != "" {
+				t.Fatalf(
+					"group %d bucket %d connection = %q, want empty",
+					grp.ID,
+					bucket.ID,
+					bucket.Connection,
+				)
+			}
+
+			if len(bucket.Action) != 1 || bucket.Action[0].Resubmit == nil ||
+				bucket.Action[0].Resubmit.Table != wantTables[groupIdx][bucketIdx] {
+				t.Fatalf(
+					"group %d bucket %d actions = %+v, want resubmit table %d",
+					grp.ID,
+					bucket.ID,
+					bucket.Action,
+					wantTables[groupIdx][bucketIdx],
+				)
+			}
+		}
+	}
+
+	assertMultiISPResubmitFlows(t, doc.Interfaces.OVS.OpenFlow.Flow, "lb")
+}
+
+func assertMultiISPResubmitFlows(t *testing.T, flowList []ovsFlow, prefix string) {
+	t.Helper()
+
+	flows := indexOVSFlows(flowList)
+
+	for _, want := range []struct {
+		name       string
+		table      int
+		family     string
+		healthy    string
+		connection string
+	}{
+		{name: prefix + "-v4-isp-a-new", table: 31, family: "ipv4", healthy: "isp-a"},
+		{name: prefix + "-v4-isp-b-new", table: 32, family: "ipv4", healthy: "isp-b"},
+		{
+			name:       prefix + "-v6-isp-a",
+			table:      41,
+			family:     "ipv6",
+			healthy:    "isp-a",
+			connection: "isp-a",
+		},
+		{
+			name:       prefix + "-v6-isp-b",
+			table:      42,
+			family:     "ipv6",
+			healthy:    "isp-b",
+			connection: "isp-b",
+		},
+	} {
+		flow, ok := flows[want.name]
+		if !ok {
+			t.Fatalf("missing resubmit target flow %q", want.name)
+		}
+
+		if flow.Table != want.table || flow.Connection != want.connection ||
+			flow.Condition == nil || flow.Condition.Family != want.family ||
+			flow.Condition.HealthyConnection != want.healthy {
+			t.Fatalf(
+				"%s = table=%d conn=%q cond=%+v, want table=%d conn=%q family=%q healthy=%q",
+				want.name,
+				flow.Table,
+				flow.Connection,
+				flow.Condition,
+				want.table,
+				want.connection,
+				want.family,
+				want.healthy,
 			)
 		}
 	}
@@ -1246,7 +1328,9 @@ func TestMultiISPFailoverAndFailbackConfigureHealthBuckets(t *testing.T) {
 			t.Fatalf("%s group count = %d, want 2", want.id, len(groups))
 		}
 
-		for _, grp := range groups {
+		wantTables := [2][2]int{{31, 32}, {41, 42}}
+
+		for groupIdx, grp := range groups {
 			if len(grp.Bucket) != 2 ||
 				grp.Bucket[0].Condition == nil ||
 				grp.Bucket[0].Condition.HealthyConnection != "isp-a" ||
@@ -1259,6 +1343,24 @@ func TestMultiISPFailoverAndFailbackConfigureHealthBuckets(t *testing.T) {
 					grp.Bucket,
 				)
 			}
+
+			for bucketIdx, bucket := range grp.Bucket {
+				if bucket.Connection != "" || len(bucket.Action) != 1 ||
+					bucket.Action[0].Resubmit == nil ||
+					bucket.Action[0].Resubmit.Table != wantTables[groupIdx][bucketIdx] {
+					t.Fatalf(
+						"%s group %d bucket %d = conn=%q actions=%+v, want resubmit table %d",
+						want.id,
+						grp.ID,
+						bucket.ID,
+						bucket.Connection,
+						bucket.Action,
+						wantTables[groupIdx][bucketIdx],
+					)
+				}
+			}
 		}
+
+		assertMultiISPResubmitFlows(t, doc.Interfaces.OVS.OpenFlow.Flow, "failover")
 	}
 }
