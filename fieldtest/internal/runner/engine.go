@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +24,7 @@ var (
 	errLoadedHashMismatch = errors.New("loaded network hash mismatch")
 	errZeroLinkSpeed      = errors.New("link speed is zero")
 	errStreamPanic        = errors.New("stream worker panicked")
+	errRouteWatcherPanic  = errors.New("route watcher panicked")
 	errMetricsStalled     = errors.New("card metrics sample sequence did not advance")
 )
 
@@ -324,11 +325,76 @@ func waitMetricsAdvance(
 	}
 }
 
+type routeWatcher struct {
+	mu        sync.Mutex
+	removed   bool
+	removedAt time.Time
+	err       error
+	done      chan struct{}
+}
+
+func startRouteWatcher(events <-chan RouteEvent) *routeWatcher {
+	watcher := &routeWatcher{
+		mu:        sync.Mutex{},
+		removed:   false,
+		removedAt: time.Time{},
+		err:       nil,
+		done:      make(chan struct{}),
+	}
+
+	go func() {
+		defer close(watcher.done)
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("route watcher panicked", "panic", rec, "err", errRouteWatcherPanic)
+			}
+		}()
+
+		for evt := range events {
+			if evt.Err != nil {
+				watcher.mu.Lock()
+				if watcher.err == nil {
+					watcher.err = evt.Err
+				}
+
+				watcher.mu.Unlock()
+
+				continue
+			}
+
+			if evt.Removed {
+				now := time.Now()
+				watcher.mu.Lock()
+				if !watcher.removed {
+					watcher.removed = true
+					watcher.removedAt = now
+				}
+
+				watcher.mu.Unlock()
+			}
+		}
+	}()
+
+	return watcher
+}
+
+func (w *routeWatcher) wait() (bool, time.Time, error) {
+	if w == nil {
+		return false, time.Time{}, nil
+	}
+
+	<-w.done
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.removed, w.removedAt, w.err
+}
+
 type mtuMonitor struct {
 	preSamples    uint64
 	beforeMetrics CardMetricsSample
 	cancelWatch   context.CancelFunc
-	routeEvents   <-chan RouteEvent
+	routeWatcher  *routeWatcher
 }
 
 func startMTUMonitor(
@@ -343,7 +409,7 @@ func startMTUMonitor(
 		preSamples:    0,
 		beforeMetrics: emptySample,
 		cancelWatch:   func() {},
-		routeEvents:   nil,
+		routeWatcher:  nil,
 	}
 
 	if testCase.SkipGateway {
@@ -374,7 +440,7 @@ func startMTUMonitor(
 		preSamples:    preSamples,
 		beforeMetrics: beforeMetrics,
 		cancelWatch:   cancelWatch,
-		routeEvents:   routeEvents,
+		routeWatcher:  startRouteWatcher(routeEvents),
 	}, nil
 }
 
@@ -382,57 +448,35 @@ func finishMTUMonitor(
 	ctx context.Context,
 	testCase Test,
 	mon mtuMonitor,
+	origin time.Time,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) (uint64, bool, *CardMetricsReport, error) {
+) (uint64, bool, time.Duration, *CardMetricsReport, error) {
 	if testCase.SkipGateway {
-		return 0, false, nil, nil
+		return 0, false, 0, nil, nil
 	}
 
 	postSamples, afterMetrics, err := waitMetricsAdvance(ctx, gatewayClient, logger)
 	if err != nil {
-		return 0, false, nil, err
+		return 0, false, 0, nil, err
 	}
 
 	mon.cancelWatch()
-	routeRemoved, routeErr := drainRouteEvents(mon.routeEvents)
+	routeRemoved, removedAt, routeErr := mon.routeWatcher.wait()
 	if routeErr != nil {
 		logger.Error("route watcher stopped unexpectedly", "err", routeErr)
 
-		return 0, false, nil, routeErr
+		return 0, false, 0, nil, routeErr
+	}
+
+	var routeRemovedAfter time.Duration
+	if routeRemoved && !removedAt.IsZero() && !origin.IsZero() {
+		routeRemovedAfter = max(removedAt.Sub(origin), 0)
 	}
 
 	cardMetrics := buildCardMetricsReport(mon.beforeMetrics, afterMetrics)
 
-	return mon.preSamples + postSamples, routeRemoved, cardMetrics, nil
-}
-
-func buildCardMetricsReport(
-	before CardMetricsSample,
-	after CardMetricsSample,
-) *CardMetricsReport {
-	offloadedDelta := subU64(after.OffloadedPackets, before.OffloadedPackets)
-	softwareDelta := subU64(after.SoftwarePackets, before.SoftwarePackets)
-
-	var offloadedPct float64
-	var softwarePct float64
-	if totalPkts := offloadedDelta + softwareDelta; totalPkts > 0 {
-		offloadedPct = (float64(offloadedDelta) * float64(percentScale)) / float64(totalPkts)
-		softwarePct = (float64(softwareDelta) * float64(percentScale)) / float64(totalPkts)
-	}
-
-	return &CardMetricsReport{
-		Before:                  before,
-		After:                   after,
-		DeltaChipInternalOOB:    subU64(after.ChipInternalOOBTotal, before.ChipInternalOOBTotal),
-		DeltaHairpinOOB:         subU64(after.HairpinOOBTotal, before.HairpinOOBTotal),
-		OffloadedPacketsDelta:   offloadedDelta,
-		SoftwarePacketsDelta:    softwareDelta,
-		OffloadedPacketsPercent: offloadedPct,
-		SoftwarePacketsPercent:  softwarePct,
-		OffloadVerified:         false,
-		FailureReason:           "",
-	}
+	return mon.preSamples + postSamples, routeRemoved, routeRemovedAfter, cardMetrics, nil
 }
 
 func runSingleMTU(
@@ -472,7 +516,7 @@ func runSingleMTU(
 	}
 	defer mon.cancelWatch()
 
-	reports, throughput, err := executeMTUTraffic(
+	reports, throughput, origin, err := executeMTUTraffic(
 		ctx,
 		testCase,
 		mtu,
@@ -497,10 +541,11 @@ func runSingleMTU(
 		return NotMeasured(testCase.ID, mtu, fmt.Sprintf("read end host resources: %v", err))
 	}
 
-	totalSamples, routeRemoved, cardMetrics, err := finishMTUMonitor(
+	totalSamples, routeRemoved, routeRemovedAfter, cardMetrics, err := finishMTUMonitor(
 		ctx,
 		testCase,
 		mon,
+		origin,
 		gatewayClient,
 		logger,
 	)
@@ -511,9 +556,35 @@ func runSingleMTU(
 	deltas := diffLinkCounters(testCase.Ports, startCounters, endCounters)
 	hostResources := ComputeHostResourceReport(startResources, endResources)
 
-	var res Result
+	res := buildMTUResult(
+		testCase,
+		mtu,
+		reports,
+		throughput,
+		routeRemoved,
+		routeRemovedAfter,
+		totalSamples,
+		deltas,
+		cardMetrics,
+	)
+	res.HostResources = &hostResources
+
+	return res
+}
+
+func buildMTUResult(
+	testCase Test,
+	mtu int,
+	reports []StreamReport,
+	throughput *ThroughputReport,
+	routeRemoved bool,
+	routeRemovedAfter time.Duration,
+	totalSamples uint64,
+	deltas []LinkDelta,
+	cardMetrics *CardMetricsReport,
+) Result {
 	if testCase.Throughput != nil {
-		res = EvaluateThroughput(
+		res := EvaluateThroughput(
 			testCase,
 			mtu,
 			throughput,
@@ -522,13 +593,21 @@ func runSingleMTU(
 			deltas,
 			cardMetrics,
 		)
-	} else {
-		res = Evaluate(testCase, mtu, reports, routeRemoved, totalSamples, deltas, cardMetrics)
+		res.RouteRemovedAfter = routeRemovedAfter
+
+		return res
 	}
 
-	res.HostResources = &hostResources
-
-	return res
+	return Evaluate(
+		testCase,
+		mtu,
+		reports,
+		routeRemoved,
+		routeRemovedAfter,
+		totalSamples,
+		deltas,
+		cardMetrics,
+	)
 }
 
 func executeMTUTraffic(
@@ -539,24 +618,33 @@ func executeMTUTraffic(
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) ([]StreamReport, *ThroughputReport, error) {
+) ([]StreamReport, *ThroughputReport, time.Time, error) {
 	if testCase.Throughput != nil {
+		origin := time.Now()
 		throughput, err := host.RunThroughput(ctx, *testCase.Throughput, mtu)
 		if err != nil {
 			logger.Error("run throughput failed", "test", testCase.ID, "err", err)
 
-			return nil, nil, fmt.Errorf("run throughput: %w", err)
+			return nil, nil, time.Time{}, fmt.Errorf("run throughput: %w", err)
 		}
 
-		return nil, &throughput, nil
+		return nil, &throughput, origin, nil
 	}
 
-	reports, err := runTrafficAndAction(ctx, testCase, mtu, settle, host, gatewayClient, logger)
+	reports, origin, err := runTrafficAndAction(
+		ctx,
+		testCase,
+		mtu,
+		settle,
+		host,
+		gatewayClient,
+		logger,
+	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, time.Time{}, err
 	}
 
-	return reports, nil, nil
+	return reports, nil, origin, nil
 }
 
 func applyLinkMTUs(
@@ -716,7 +804,7 @@ func runTrafficAndAction(
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) ([]StreamReport, error) {
+) ([]StreamReport, time.Time, error) {
 	if settle <= 0 {
 		settle = defaultSettleDuration
 	}
@@ -745,29 +833,32 @@ func runTrafficAndAction(
 	select {
 	case <-ready:
 	case outcome := <-done:
-		return nil, outcome.err
+		return nil, time.Time{}, outcome.err
 	case <-ctx.Done():
 		close(stop)
 		<-done
 		logger.Error("context canceled waiting for streams", "err", ctx.Err())
 
-		return nil, fmt.Errorf("wait for streams ready: %w", ctx.Err())
+		return nil, time.Time{}, fmt.Errorf("wait for streams ready: %w", ctx.Err())
 	}
+
+	origin := time.Now()
 
 	if err := waitDuration(ctx, settle); err != nil {
 		close(stop)
 		<-done
 
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	if testCase.Action != nil {
-		if err := testCase.Action(ctx, gatewayClient); err != nil {
+		origin = time.Now()
+		if err := testCase.Action(ctx, host, gatewayClient); err != nil {
 			logger.Error("test action failed", "test", testCase.ID, "err", err)
 			close(stop)
 			<-done
 
-			return nil, fmt.Errorf("test action: %w", err)
+			return nil, time.Time{}, fmt.Errorf("test action: %w", err)
 		}
 	}
 
@@ -775,7 +866,7 @@ func runTrafficAndAction(
 		close(stop)
 		<-done
 
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	close(stop)
@@ -783,10 +874,10 @@ func runTrafficAndAction(
 	if outcome.err != nil {
 		logger.Error("traffic streams failed", "test", testCase.ID, "err", outcome.err)
 
-		return nil, fmt.Errorf("run streams: %w", outcome.err)
+		return nil, time.Time{}, fmt.Errorf("run streams: %w", outcome.err)
 	}
 
-	return outcome.reports, nil
+	return outcome.reports, origin, nil
 }
 
 func waitDuration(ctx context.Context, dur time.Duration) error {
@@ -801,378 +892,4 @@ func waitDuration(ctx context.Context, dur time.Duration) error {
 
 		return fmt.Errorf("settle wait canceled: %w", ctx.Err())
 	}
-}
-
-func drainRouteEvents(events <-chan RouteEvent) (bool, error) {
-	removed := false
-
-	for evt := range events {
-		if evt.Err != nil {
-			return removed, evt.Err
-		}
-
-		if evt.Removed {
-			removed = true
-		}
-	}
-
-	return removed, nil
-}
-
-// Evaluate computes the final Result for one
-// MTU run from measured stream counts, route
-// events, card metric samples, and offload
-// verification criteria.
-//
-// Callstack: cli > [runner] > result
-//
-// Called by:
-//
-//	runSingleMTU (engine.go)
-//
-// Calls:
-//   - Pass, Fail, NotMeasured (types.go)
-//   - evaluateOffload (engine.go)
-//
-// What it does:
-//  1. Returns NotMeasured if streams are empty,
-//     any stream sent zero packets, or card
-//     metrics did not advance.
-//  2. Returns Fail if the watched route disappeared
-//     or any stream lost or mismatched packets.
-//  3. Evaluates testCase.Offload against
-//     cardMetrics when configured.
-//  4. Returns Pass when every check succeeds.
-//
-// Example:
-//
-//	Zero lost packets, matching headers, intact
-//	route, advancing card metrics, and verified
-//	offload yield pass.
-func Evaluate(
-	testCase Test,
-	mtu int,
-	reports []StreamReport,
-	routeRemoved bool,
-	metricsSamples uint64,
-	counters []LinkDelta,
-	cardMetrics *CardMetricsReport,
-) Result {
-	if len(reports) == 0 {
-		return NotMeasured(testCase.ID, mtu, "no stream reports collected")
-	}
-
-	if !testCase.SkipGateway && metricsSamples == 0 {
-		return NotMeasured(testCase.ID, mtu, "card metrics sample sequence did not advance")
-	}
-
-	for _, rep := range reports {
-		if rep.Sent == 0 {
-			return NotMeasured(
-				testCase.ID,
-				mtu,
-				fmt.Sprintf("stream %s sent zero packets", rep.Name),
-			)
-		}
-	}
-
-	reportCopy := cloneCardMetricsReport(cardMetrics)
-	cardResCopy := cardResourcesFromReport(reportCopy)
-
-	if routeRemoved {
-		res := Fail(
-			testCase.ID,
-			mtu,
-			"watched route disappeared during test",
-			reports,
-			true,
-			metricsSamples,
-			counters,
-		)
-		res.CardMetrics = reportCopy
-		res.CardResources = cardResCopy
-
-		return res
-	}
-
-	if reason := firstStreamFailure(reports); reason != "" {
-		res := Fail(testCase.ID, mtu, reason, reports, false, metricsSamples, counters)
-		res.CardMetrics = reportCopy
-		res.CardResources = cardResCopy
-
-		return res
-	}
-
-	if testCase.Offload != nil {
-		if reportCopy == nil {
-			return NotMeasured(
-				testCase.ID,
-				mtu,
-				"card metrics report unavailable for offload check",
-			)
-		}
-
-		status, reason := evaluateOffload(testCase.Offload, reportCopy)
-		switch status {
-		case StatusNotMeasured:
-			res := NotMeasured(testCase.ID, mtu, reason)
-			res.Streams = reports
-			res.MetricsSamples = metricsSamples
-			res.HostCounters = counters
-			res.CardMetrics = reportCopy
-			res.CardResources = cardResCopy
-
-			return res
-		case StatusFail:
-			res := Fail(testCase.ID, mtu, reason, reports, false, metricsSamples, counters)
-			res.CardMetrics = reportCopy
-			res.CardResources = cardResCopy
-
-			return res
-		case StatusPass:
-		}
-	}
-
-	res := Pass(testCase.ID, mtu, reports, metricsSamples, counters)
-	res.CardMetrics = reportCopy
-	res.CardResources = cardResCopy
-
-	return res
-}
-
-// EvaluateThroughput computes the final Result
-// for one throughput MTU run from measured
-// iperf3 rates, route events, card metrics, and
-// offload criteria.
-//
-// Callstack: cli > [runner] > result
-//
-// Called by:
-//
-//	runSingleMTU (engine.go)
-//
-// Calls:
-//   - Fail, NotMeasured (types.go)
-//   - evaluateOffload (engine.go)
-//
-// What it does:
-//  1. Returns NotMeasured if throughput is nil,
-//     DurationSeconds <= 0, TotalMbps <= 0, or
-//     card metrics did not advance when gateway
-//     checks are active.
-//  2. Returns Fail if the watched route
-//     disappeared during the run.
-//  3. Evaluates testCase.Offload against
-//     cardMetrics when configured.
-//  4. Returns StatusPass with the throughput
-//     report attached.
-//
-// Example:
-//
-//	A SkipGateway bridge-ceiling run measuring
-//	36900 Mbps returns StatusPass even with
-//	metricsSamples == 0.
-func EvaluateThroughput(
-	testCase Test,
-	mtu int,
-	throughput *ThroughputReport,
-	routeRemoved bool,
-	metricsSamples uint64,
-	counters []LinkDelta,
-	cardMetrics *CardMetricsReport,
-) Result {
-	if throughput == nil || throughput.DurationSeconds <= 0 || throughput.TotalMbps <= 0 {
-		return NotMeasured(testCase.ID, mtu, "no throughput measurements recorded")
-	}
-
-	if !testCase.SkipGateway && metricsSamples == 0 {
-		return NotMeasured(testCase.ID, mtu, "card metrics sample sequence did not advance")
-	}
-
-	tpCopy := *throughput
-	reportCopy := cloneCardMetricsReport(cardMetrics)
-	cardResCopy := cardResourcesFromReport(reportCopy)
-
-	if routeRemoved {
-		res := Fail(
-			testCase.ID,
-			mtu,
-			"watched route disappeared during test",
-			nil,
-			true,
-			metricsSamples,
-			counters,
-		)
-		res.CardMetrics = reportCopy
-		res.CardResources = cardResCopy
-		res.Throughput = &tpCopy
-
-		return res
-	}
-
-	if testCase.Offload != nil {
-		if reportCopy == nil {
-			return NotMeasured(
-				testCase.ID,
-				mtu,
-				"card metrics report unavailable for offload check",
-			)
-		}
-
-		status, reason := evaluateOffload(testCase.Offload, reportCopy)
-		switch status {
-		case StatusNotMeasured:
-			res := NotMeasured(testCase.ID, mtu, reason)
-			res.MetricsSamples = metricsSamples
-			res.HostCounters = counters
-			res.CardMetrics = reportCopy
-			res.CardResources = cardResCopy
-			res.Throughput = &tpCopy
-
-			return res
-		case StatusFail:
-			res := Fail(testCase.ID, mtu, reason, nil, false, metricsSamples, counters)
-			res.CardMetrics = reportCopy
-			res.CardResources = cardResCopy
-			res.Throughput = &tpCopy
-
-			return res
-		case StatusPass:
-		}
-	}
-
-	return Result{
-		TestID:         testCase.ID,
-		MTU:            mtu,
-		Status:         StatusPass,
-		Reason:         "",
-		Streams:        nil,
-		RouteRemoved:   false,
-		MetricsSamples: metricsSamples,
-		HostCounters:   counters,
-		CardMetrics:    reportCopy,
-		Throughput:     &tpCopy,
-		HostResources:  nil,
-		CardResources:  cardResCopy,
-	}
-}
-
-func cardResourcesFromReport(report *CardMetricsReport) *CardResourceReport {
-	if report == nil || report.After.CardResources == nil {
-		return nil
-	}
-
-	copied := *report.After.CardResources
-	copied.CPUCores = slices.Clone(report.After.CardResources.CPUCores)
-	copied.PMDThreads = slices.Clone(report.After.CardResources.PMDThreads)
-
-	return &copied
-}
-
-func cloneCardMetricsReport(cardMetrics *CardMetricsReport) *CardMetricsReport {
-	if cardMetrics == nil {
-		return nil
-	}
-
-	copied := buildCardMetricsReport(cardMetrics.Before, cardMetrics.After)
-	copied.OffloadVerified = cardMetrics.OffloadVerified
-	copied.FailureReason = cardMetrics.FailureReason
-
-	return copied
-}
-
-func firstStreamFailure(reports []StreamReport) string {
-	for _, rep := range reports {
-		if rep.SendErrors > 0 || rep.Lost > 0 || rep.WrongSrc > 0 ||
-			rep.WrongDst > 0 || rep.WrongTTL > 0 || rep.PortChanged > 0 {
-			return fmt.Sprintf(
-				"stream %s: send_err=%d lost=%d wrong_src=%d wrong_dst=%d wrong_ttl=%d port_chg=%d",
-				rep.Name,
-				rep.SendErrors,
-				rep.Lost,
-				rep.WrongSrc,
-				rep.WrongDst,
-				rep.WrongTTL,
-				rep.PortChanged,
-			)
-		}
-	}
-
-	return ""
-}
-
-func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, string) {
-	after := report.After
-
-	if check.RequireOffloadedFlows && !after.DPFlowsOffloadedMeasured {
-		report.OffloadVerified = false
-		report.FailureReason = "dp_flows_offloaded not measured"
-
-		return StatusNotMeasured, report.FailureReason
-	}
-
-	if check.MinChipSharePercent > 0 && !after.ChipShareMeasured {
-		report.OffloadVerified = false
-		report.FailureReason = "chip_share_percent not measured"
-
-		return StatusNotMeasured, report.FailureReason
-	}
-
-	if check.RequireOffloadedFlows && after.DPFlowsOffloaded == 0 {
-		report.OffloadVerified = false
-		report.FailureReason = fmt.Sprintf(
-			"offloaded datapath flows = 0 (total=%d software=%d)",
-			after.DPFlowsTotal,
-			after.DPFlowsSoftware,
-		)
-
-		return StatusFail, report.FailureReason
-	}
-
-	if check.MinChipSharePercent > 0 && after.ChipSharePercent < check.MinChipSharePercent {
-		report.OffloadVerified = false
-		report.FailureReason = fmt.Sprintf(
-			"chip_share_percent = %d, below minimum %d",
-			after.ChipSharePercent,
-			check.MinChipSharePercent,
-		)
-
-		return StatusFail, report.FailureReason
-	}
-
-	if after.StuckDropFlowsMeasured && after.StuckDropFlows > check.MaxStuckDropFlows {
-		report.OffloadVerified = false
-		report.FailureReason = fmt.Sprintf(
-			"stuck_drop_flows = %d, exceeds maximum %d",
-			after.StuckDropFlows,
-			check.MaxStuckDropFlows,
-		)
-
-		return StatusFail, report.FailureReason
-	}
-
-	unexpected := unexpectedAlerts(after.ActiveAlerts, check.AllowAlerts)
-	if len(unexpected) > 0 {
-		report.OffloadVerified = false
-		report.FailureReason = "unexpected active alerts: " + strings.Join(unexpected, ", ")
-
-		return StatusFail, report.FailureReason
-	}
-
-	report.OffloadVerified = true
-	report.FailureReason = ""
-
-	return StatusPass, ""
-}
-
-func unexpectedAlerts(active []string, allowed []string) []string {
-	var unexpected []string
-
-	for _, alert := range active {
-		if !slices.Contains(allowed, alert) {
-			unexpected = append(unexpected, alert)
-		}
-	}
-
-	return unexpected
 }

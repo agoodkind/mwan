@@ -21,7 +21,11 @@ type fakeDaemonClient struct {
 		*mwanv1.GetForwardingStatusResponse,
 		error,
 	)
-	healthFn func(context.Context, *mwanv1.GetHealthRequest) (*mwanv1.GetHealthResponse, error)
+	healthFn    func(context.Context, *mwanv1.GetHealthRequest) (*mwanv1.GetHealthResponse, error)
+	bgpStatusFn func(context.Context, *mwanv1.GetBGPStatusRequest) (
+		*mwanv1.GetBGPStatusResponse,
+		error,
+	)
 }
 
 func (f *fakeDaemonClient) GetForwardingStatus(
@@ -38,6 +42,14 @@ func (f *fakeDaemonClient) GetHealth(
 	_ ...grpc.CallOption,
 ) (*mwanv1.GetHealthResponse, error) {
 	return f.healthFn(ctx, req)
+}
+
+func (f *fakeDaemonClient) GetBGPStatus(
+	ctx context.Context,
+	req *mwanv1.GetBGPStatusRequest,
+	_ ...grpc.CallOption,
+) (*mwanv1.GetBGPStatusResponse, error) {
+	return f.bgpStatusFn(ctx, req)
 }
 
 func upForwarding(
@@ -434,5 +446,106 @@ func TestWaitHealthyWaitsForExpectedWANs(t *testing.T) {
 
 	if got := healthCalls.Load(); got != 3 {
 		t.Fatalf("GetHealth calls = %d, want 3", got)
+	}
+}
+
+func TestBGPStatus(t *testing.T) {
+	t.Parallel()
+
+	client := &Client{
+		rpc: &fakeDaemonClient{
+			bgpStatusFn: func(
+				context.Context,
+				*mwanv1.GetBGPStatusRequest,
+			) (*mwanv1.GetBGPStatusResponse, error) {
+				return &mwanv1.GetBGPStatusResponse{
+					Announcing:     true,
+					AllEstablished: false,
+					Peers: []*mwanv1.BGPPeerStatus{
+						{
+							Address:      "10.0.0.1",
+							Afi:          "ipv4",
+							SessionState: "ESTABLISHED",
+							Established:  true,
+						},
+						{
+							Address:      "fd00:10::1",
+							Afi:          "ipv6",
+							SessionState: "ACTIVE",
+							Established:  false,
+						},
+					},
+				}, nil
+			},
+		},
+		logger: slog.New(slog.DiscardHandler),
+	}
+
+	got, err := client.BGPStatus(t.Context())
+	if err != nil {
+		t.Fatalf("BGPStatus() unexpected error: %v", err)
+	}
+
+	if !got.Announcing || got.AllEstablished {
+		t.Fatalf(
+			"BGPStatus flags = (announcing=%t allEstablished=%t), want (true, false)",
+			got.Announcing,
+			got.AllEstablished,
+		)
+	}
+
+	if len(got.Peers) != 2 {
+		t.Fatalf("len(Peers) = %d, want 2", len(got.Peers))
+	}
+
+	if got.Peers[0].Address != "10.0.0.1" || got.Peers[0].AFI != "ipv4" ||
+		got.Peers[0].SessionState != "ESTABLISHED" || !got.Peers[0].Established {
+		t.Fatalf("Peers[0] = %+v, want established 10.0.0.1 ipv4", got.Peers[0])
+	}
+
+	if got.Peers[1].Address != "fd00:10::1" || got.Peers[1].AFI != "ipv6" ||
+		got.Peers[1].SessionState != "ACTIVE" || got.Peers[1].Established {
+		t.Fatalf("Peers[1] = %+v, want active fd00:10::1 ipv6", got.Peers[1])
+	}
+}
+
+func TestBGPStatusRPCError(t *testing.T) {
+	t.Parallel()
+
+	errRPC := errors.New("bgp rpc failed")
+	client := &Client{
+		rpc: &fakeDaemonClient{
+			bgpStatusFn: func(
+				context.Context,
+				*mwanv1.GetBGPStatusRequest,
+			) (*mwanv1.GetBGPStatusResponse, error) {
+				return nil, errRPC
+			},
+		},
+		logger: slog.New(slog.DiscardHandler),
+	}
+
+	if _, err := client.BGPStatus(t.Context()); !errors.Is(err, errRPC) {
+		t.Fatalf("BGPStatus() error = %v, want %v", err, errRPC)
+	}
+}
+
+func TestDaemonControlRequiresSSHConfig(t *testing.T) {
+	t.Parallel()
+
+	client := &Client{
+		logger: slog.New(slog.DiscardHandler),
+	}
+
+	if err := client.StopDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("StopDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
+
+	if err := client.FreezeDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("FreezeDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
+
+	if err := client.ThawDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("ThawDaemon() error = %v, want %v", err, errSSHHostMissing)
 	}
 }

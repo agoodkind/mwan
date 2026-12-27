@@ -88,6 +88,36 @@ func (s *remoteShell) restartDaemon() error {
 	return err
 }
 
+func (s *remoteShell) freezeDaemon() error {
+	_, err := s.run(
+		nil,
+		"sudo",
+		"systemctl",
+		"kill",
+		"-s",
+		"SIGSTOP",
+		"--kill-whom=main",
+		daemonUnit,
+	)
+
+	return err
+}
+
+func (s *remoteShell) thawDaemon() error {
+	_, err := s.run(
+		nil,
+		"sudo",
+		"systemctl",
+		"kill",
+		"-s",
+		"SIGCONT",
+		"--kill-whom=main",
+		daemonUnit,
+	)
+
+	return err
+}
+
 // readFile returns nil when path is absent and a
 // non-nil byte slice when path exists.
 func (s *remoteShell) readFile(path string) ([]byte, error) {

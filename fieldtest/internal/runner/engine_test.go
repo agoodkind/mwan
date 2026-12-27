@@ -1,8 +1,15 @@
 package runner_test
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"log/slog"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
@@ -99,6 +106,7 @@ func TestEvaluate(t *testing.T) {
 					1500,
 					tc.reports,
 					tc.routeRemoved,
+					0,
 					tc.samples,
 					nil,
 					nil,
@@ -262,5 +270,333 @@ func TestValidateHostPort(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestEvaluateExpectRouteRemovalWithin(t *testing.T) {
+	t.Parallel()
+
+	streams := []runner.StreamReport{{Name: "ipv4-out", Sent: 100, Received: 100}}
+	limit := 2 * time.Second
+
+	tests := []struct {
+		name              string
+		routeRemoved      bool
+		routeRemovedAfter time.Duration
+		wantStatus        runner.Status
+		wantReasonPart    string
+	}{
+		{
+			name:              "removed within limit passes",
+			routeRemoved:      true,
+			routeRemovedAfter: 500 * time.Millisecond,
+			wantStatus:        runner.StatusPass,
+		},
+		{
+			name:              "removed at exact limit passes",
+			routeRemoved:      true,
+			routeRemovedAfter: limit,
+			wantStatus:        runner.StatusPass,
+		},
+		{
+			name:              "not removed fails",
+			routeRemoved:      false,
+			routeRemovedAfter: 0,
+			wantStatus:        runner.StatusFail,
+			wantReasonPart:    "was not removed within 2s",
+		},
+		{
+			name:              "removed after limit fails",
+			routeRemoved:      true,
+			routeRemovedAfter: 3 * time.Second,
+			wantStatus:        runner.StatusFail,
+			wantReasonPart:    "exceeds limit 2s",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got := runner.Evaluate(
+					runner.Test{
+						ID:                       "bfd-freeze",
+						ExpectRouteRemovalWithin: limit,
+					},
+					1500,
+					streams,
+					tc.routeRemoved,
+					tc.routeRemovedAfter,
+					2,
+					nil,
+					nil,
+				)
+				if got.Status != tc.wantStatus {
+					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.wantStatus)
+				}
+
+				if got.RouteRemoved != tc.routeRemoved {
+					t.Fatalf("RouteRemoved = %t, want %t", got.RouteRemoved, tc.routeRemoved)
+				}
+
+				if got.RouteRemovedAfter != tc.routeRemovedAfter {
+					t.Fatalf(
+						"RouteRemovedAfter = %s, want %s",
+						got.RouteRemovedAfter,
+						tc.routeRemovedAfter,
+					)
+				}
+
+				if tc.wantReasonPart != "" && !strings.Contains(got.Reason, tc.wantReasonPart) {
+					t.Fatalf("Reason = %q, want substring %q", got.Reason, tc.wantReasonPart)
+				}
+			},
+		)
+	}
+}
+
+type actionTestHost struct {
+	routeEvents chan runner.RouteEvent
+}
+
+func (h *actionTestHost) VerifyMgmtRoute(string, []string) error { return nil }
+
+func (h *actionTestHost) SetupNetwork(context.Context, []runner.HostPort) (runner.Undo, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
+func (h *actionTestHost) StartBIRD(context.Context, string, []byte) (runner.Undo, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
+func (h *actionTestHost) WaitRoute(context.Context, string, netip.Prefix) error { return nil }
+
+func (h *actionTestHost) LinkSpeedMbps(string, string) (uint32, error) { return 25000, nil }
+
+func (h *actionTestHost) SetMTU(string, string, int) (int, error) { return 1500, nil }
+
+func (h *actionTestHost) LinkCounters(string, string) (runner.LinkStats, error) {
+	return runner.LinkStats{}, nil
+}
+
+func (h *actionTestHost) ResourceSnapshot() (runner.HostResourceSnapshot, error) {
+	return runner.HostResourceSnapshot{
+		TotalTicks:    100,
+		IdleTicks:     50,
+		MemTotalBytes: 1024 * 1024 * 1024,
+		MemUsedBytes:  256 * 1024 * 1024,
+	}, nil
+}
+
+func (h *actionTestHost) WatchRoute(
+	ctx context.Context,
+	_ string,
+	_ netip.Prefix,
+) (<-chan runner.RouteEvent, error) {
+	go func() {
+		<-ctx.Done()
+		close(h.routeEvents)
+	}()
+
+	return h.routeEvents, nil
+}
+
+func (h *actionTestHost) RunStreams(
+	_ context.Context,
+	streams []runner.Stream,
+	_ int,
+	ready chan<- struct{},
+	stop <-chan struct{},
+) ([]runner.StreamReport, error) {
+	close(ready)
+	<-stop
+
+	reports := make([]runner.StreamReport, 0, len(streams))
+	for _, stream := range streams {
+		reports = append(
+			reports,
+			runner.StreamReport{
+				Name:     stream.Name,
+				Sent:     100,
+				Received: 100,
+			},
+		)
+	}
+
+	return reports, nil
+}
+
+func (h *actionTestHost) RunThroughput(
+	context.Context,
+	runner.ThroughputSpec,
+	int,
+) (runner.ThroughputReport, error) {
+	return runner.ThroughputReport{}, nil
+}
+
+type actionTestGateway struct {
+	networkHash  string
+	seq          atomic.Uint64
+	stopped      atomic.Int32
+	frozen       atomic.Int32
+	thawed       atomic.Int32
+	bgpStatusVal runner.BGPStatus
+}
+
+func (g *actionTestGateway) InstallConfig(
+	context.Context,
+	runner.GatewayConfig,
+) (runner.Undo, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
+func (g *actionTestGateway) LoadedNetworkHash(context.Context) (string, error) {
+	return g.networkHash, nil
+}
+
+func (g *actionTestGateway) WaitHealthy(context.Context) error { return nil }
+
+func (g *actionTestGateway) CardMetrics(context.Context) (runner.CardMetricsSample, error) {
+	seq := g.seq.Add(1)
+
+	return runner.CardMetricsSample{
+		SampleSequence:        seq,
+		Table0RefreshCount:    seq * 2,
+		Table0RefreshMeasured: true,
+	}, nil
+}
+
+func (g *actionTestGateway) RestartDaemon(context.Context) error { return nil }
+
+func (g *actionTestGateway) StopDaemon(context.Context) error {
+	g.stopped.Add(1)
+
+	return nil
+}
+
+func (g *actionTestGateway) FreezeDaemon(context.Context) error {
+	g.frozen.Add(1)
+
+	return nil
+}
+
+func (g *actionTestGateway) ThawDaemon(context.Context) error {
+	g.thawed.Add(1)
+
+	return nil
+}
+
+func (g *actionTestGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
+	return g.bgpStatusVal, nil
+}
+
+func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
+	t.Parallel()
+
+	netJSON := []byte(`{"test":true}`)
+	sum := sha256.Sum256(netJSON)
+
+	mockHost := &actionTestHost{
+		routeEvents: make(chan runner.RouteEvent, 1),
+	}
+	mockGW := &actionTestGateway{
+		networkHash: hex.EncodeToString(sum[:]),
+		bgpStatusVal: runner.BGPStatus{
+			Announcing:     true,
+			AllEstablished: true,
+			Peers: []runner.BGPPeerStatus{
+				{Address: "10.0.0.1", AFI: "ipv4", SessionState: "ESTABLISHED", Established: true},
+			},
+		},
+	}
+
+	var gotHost runner.Host
+	var gotBGP runner.BGPStatus
+
+	testCase := runner.Test{
+		ID: "m31-action-primitive",
+		Gateway: runner.GatewayConfig{
+			NetworkJSON: netJSON,
+		},
+		Ports:                    []runner.HostPort{{Namespace: "probe", Link: "nic0"}},
+		WatchNS:                  "probe",
+		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
+		ExpectRouteRemovalWithin: 5 * time.Second,
+		MTUs:                     []int{1500},
+		Streams:                  []runner.Stream{{Name: "ipv4-out"}},
+		Action: func(ctx context.Context, host runner.Host, gw runner.Gateway) error {
+			gotHost = host
+			status, err := gw.BGPStatus(ctx)
+			if err != nil {
+				return err
+			}
+
+			gotBGP = status
+
+			if err := gw.FreezeDaemon(ctx); err != nil {
+				return err
+			}
+
+			mockHost.routeEvents <- runner.RouteEvent{Removed: true}
+
+			if err := gw.ThawDaemon(ctx); err != nil {
+				return err
+			}
+
+			return gw.StopDaemon(ctx)
+		},
+	}
+
+	results := runner.Run(
+		t.Context(),
+		testCase,
+		runner.RunOptions{Settle: time.Millisecond},
+		mockHost,
+		mockGW,
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 1 {
+		t.Fatalf("len(results) = %d, want 1", len(results))
+	}
+
+	res := results[0]
+	if res.Status != runner.StatusPass {
+		t.Fatalf("status = %q (%s), want pass", res.Status, res.Reason)
+	}
+
+	if gotHost != mockHost {
+		t.Fatal("Action did not receive the expected Host instance")
+	}
+
+	if !gotBGP.Announcing || !gotBGP.AllEstablished || len(gotBGP.Peers) != 1 {
+		t.Fatalf("BGPStatus = %+v, want announcing and 1 established peer", gotBGP)
+	}
+
+	if mockGW.frozen.Load() != 1 || mockGW.thawed.Load() != 1 || mockGW.stopped.Load() != 1 {
+		t.Fatalf(
+			"daemon control calls = (freeze=%d thaw=%d stop=%d), want (1, 1, 1)",
+			mockGW.frozen.Load(),
+			mockGW.thawed.Load(),
+			mockGW.stopped.Load(),
+		)
+	}
+
+	if !res.RouteRemoved {
+		t.Fatal("RouteRemoved = false, want true")
+	}
+
+	if res.RouteRemovedAfter > testCase.ExpectRouteRemovalWithin {
+		t.Fatalf(
+			"RouteRemovedAfter = %s, exceeds %s",
+			res.RouteRemovedAfter,
+			testCase.ExpectRouteRemovalWithin,
+		)
+	}
+
+	if res.CardMetrics == nil || res.CardMetrics.Table0RefreshDelta == 0 {
+		t.Fatalf("CardMetrics.Table0RefreshDelta = %+v, want > 0", res.CardMetrics)
 	}
 }

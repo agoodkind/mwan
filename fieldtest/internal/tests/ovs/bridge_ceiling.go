@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	bridgeCeilingID        = "bridge-ceiling"
+	bridgeCeilingID      = "bridge-ceiling"
+	bridgeCeilingSummary = "Measure uncapped bidirectional TCP ceiling " +
+		"across L2-bridged BlueField-2 with mwan-daemon stopped"
 	speedParallelTCP       = 16
 	speedDefaultDuration   = 10 * time.Second
 	speedIPerf3Port        = 5201
@@ -51,17 +53,18 @@ const (
 //	PPS across nic0 and nic1.
 func BridgeCeiling() runner.Test {
 	return runner.Test{
-		ID:             bridgeCeilingID,
-		Summary:        "Measure uncapped bidirectional TCP ceiling across L2-bridged BlueField-2 with mwan-daemon stopped",
-		SkipGateway:    true,
-		Gateway:        runner.GatewayConfig{NetworkJSON: nil, ConfigTOML: nil},
-		Ports:          bridgeCeilingPorts(),
-		BIRDConfig:     nil,
-		RequiredRoutes: nil,
-		WatchNS:        "",
-		WatchedRoute:   netip.Prefix{},
-		MTUs:           []int{1500, 1600},
-		Streams:        nil,
+		ID:                       bridgeCeilingID,
+		Summary:                  bridgeCeilingSummary,
+		SkipGateway:              true,
+		Gateway:                  runner.GatewayConfig{NetworkJSON: nil, ConfigTOML: nil},
+		Ports:                    bridgeCeilingPorts(),
+		BIRDConfig:               nil,
+		RequiredRoutes:           nil,
+		WatchNS:                  "",
+		WatchedRoute:             netip.Prefix{},
+		ExpectRouteRemovalWithin: 0,
+		MTUs:                     []int{1500, 1600},
+		Streams:                  nil,
 		Throughput: &runner.ThroughputSpec{
 			Protocol:        "tcp",
 			Bidirectional:   true,

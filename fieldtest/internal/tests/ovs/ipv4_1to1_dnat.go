@@ -70,13 +70,14 @@ func IPv41to1DNAT() runner.Test {
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),
 		},
-		WatchNS:      probeNamespace,
-		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
-		MTUs:         []int{1500, 1600},
-		Streams:      ipv41to1DNATStreams(),
-		Throughput:   nil,
-		Offload:      defaultOffloadCheck([]string{"ovs_route_conflict"}),
-		Action:       nil,
+		WatchNS:                  probeNamespace,
+		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
+		ExpectRouteRemovalWithin: 0,
+		MTUs:                     []int{1500, 1600},
+		Streams:                  ipv41to1DNATStreams(),
+		Throughput:               nil,
+		Offload:                  defaultOffloadCheck([]string{"ovs_route_conflict"}),
+		Action:                   nil,
 	}
 }
 

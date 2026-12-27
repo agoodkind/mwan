@@ -19,11 +19,13 @@ func TestEvaluateOffload(t *testing.T) {
 	}
 
 	goodBefore := runner.CardMetricsSample{
-		SampleSequence:       10,
-		ChipInternalOOBTotal: 100,
-		HairpinOOBTotal:      20,
-		OffloadedPackets:     1000,
-		SoftwarePackets:      100,
+		SampleSequence:        10,
+		ChipInternalOOBTotal:  100,
+		HairpinOOBTotal:       20,
+		OffloadedPackets:      1000,
+		SoftwarePackets:       100,
+		Table0RefreshCount:    5,
+		Table0RefreshMeasured: true,
 	}
 	goodAfter := runner.CardMetricsSample{
 		SampleSequence:           12,
@@ -39,6 +41,8 @@ func TestEvaluateOffload(t *testing.T) {
 		StuckDropFlowsMeasured:   true,
 		ChipInternalOOBTotal:     115,
 		HairpinOOBTotal:          23,
+		Table0RefreshCount:       9,
+		Table0RefreshMeasured:    true,
 	}
 
 	tests := []struct {
@@ -172,6 +176,63 @@ func TestEvaluateOffload(t *testing.T) {
 			wantStatus:   runner.StatusPass,
 			wantVerified: true,
 		},
+		{
+			name: "required alert present passes without AllowAlerts",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxStuckDropFlows:     0,
+				RequireAlerts:         []string{"ovs_route_conflict"},
+			},
+			report: &runner.CardMetricsReport{
+				Before: goodBefore,
+				After: func() runner.CardMetricsSample {
+					s := goodAfter
+					s.ActiveAlerts = []string{"ovs_route_conflict"}
+
+					return s
+				}(),
+			},
+			wantStatus:   runner.StatusPass,
+			wantVerified: true,
+		},
+		{
+			name: "missing required alert fails",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxStuckDropFlows:     0,
+				RequireAlerts:         []string{"ovs_route_conflict"},
+			},
+			report: &runner.CardMetricsReport{
+				Before: goodBefore,
+				After:  goodAfter,
+			},
+			wantStatus:     runner.StatusFail,
+			wantVerified:   false,
+			wantReasonPart: "missing required active alerts: ovs_route_conflict",
+		},
+		{
+			name: "required alert present with unexpected alert fails",
+			check: &runner.OffloadCheck{
+				RequireOffloadedFlows: true,
+				MinChipSharePercent:   90,
+				MaxStuckDropFlows:     0,
+				RequireAlerts:         []string{"ovs_route_conflict"},
+			},
+			report: &runner.CardMetricsReport{
+				Before: goodBefore,
+				After: func() runner.CardMetricsSample {
+					s := goodAfter
+					s.ActiveAlerts = []string{"ovs_route_conflict", "card_drop"}
+
+					return s
+				}(),
+			},
+			wantStatus:     runner.StatusFail,
+			wantVerified:   false,
+			wantReasonPart: "unexpected active alerts: card_drop",
+		},
 	}
 
 	for _, tc := range tests {
@@ -185,6 +246,7 @@ func TestEvaluateOffload(t *testing.T) {
 					1500,
 					streams,
 					false,
+					0,
 					2,
 					nil,
 					tc.report,
@@ -227,6 +289,10 @@ func TestEvaluateOffload(t *testing.T) {
 						got.CardMetrics.SoftwarePacketsDelta,
 						got.CardMetrics.SoftwarePacketsPercent,
 					)
+				}
+
+				if got.CardMetrics.Table0RefreshDelta != 4 {
+					t.Fatalf("Table0RefreshDelta = %d, want 4", got.CardMetrics.Table0RefreshDelta)
 				}
 
 				if tc.wantReasonPart != "" && !strings.Contains(got.Reason, tc.wantReasonPart) {

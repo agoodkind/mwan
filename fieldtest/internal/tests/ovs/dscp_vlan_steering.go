@@ -80,13 +80,14 @@ func DSCPVLANSteering() runner.Test {
 			netip.MustParsePrefix("0.0.0.0/0"),
 			netip.MustParsePrefix("::/0"),
 		},
-		WatchNS:      probeNamespace,
-		WatchedRoute: netip.MustParsePrefix("0.0.0.0/0"),
-		MTUs:         []int{1500, 1600},
-		Streams:      dscpVLANSteeringStreams(),
-		Throughput:   nil,
-		Offload:      defaultOffloadCheck(nil),
-		Action:       nil,
+		WatchNS:                  probeNamespace,
+		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
+		ExpectRouteRemovalWithin: 0,
+		MTUs:                     []int{1500, 1600},
+		Streams:                  dscpVLANSteeringStreams(),
+		Throughput:               nil,
+		Offload:                  defaultOffloadCheck(nil),
+		Action:                   nil,
 	}
 }
 
