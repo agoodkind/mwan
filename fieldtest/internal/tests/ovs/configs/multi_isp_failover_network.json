@@ -56,27 +56,7 @@
                   "healthy-connection": "isp-a"
                 },
                 "action": [
-                  {
-                    "id": 1,
-                    "ct": {
-                      "commit": true,
-                      "zone": 4,
-                      "nat": {
-                        "direction": "src",
-                        "address": "203.0.113.10",
-                        "port-min": 1024,
-                        "port-max": 65535
-                      },
-                      "exec": [
-                        { "id": 1, "set-field": { "ct-mark": { "value": 1 } } }
-                      ]
-                    }
-                  },
-                  { "id": 2, "dec-ttl": {} },
-                  { "id": 3, "set-eth-src": "00:00:5e:00:53:02" },
-                  { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-a}" },
-                  { "id": 5, "push-vlan": { "vlan-id": 101 } },
-                  { "id": 6, "output": "p0" }
+                  { "id": 1, "resubmit": { "table": 31 } }
                 ]
               },
               {
@@ -87,27 +67,7 @@
                   "unhealthy-connection": "isp-a"
                 },
                 "action": [
-                  {
-                    "id": 1,
-                    "ct": {
-                      "commit": true,
-                      "zone": 4,
-                      "nat": {
-                        "direction": "src",
-                        "address": "198.51.101.10",
-                        "port-min": 1024,
-                        "port-max": 65535
-                      },
-                      "exec": [
-                        { "id": 1, "set-field": { "ct-mark": { "value": 2 } } }
-                      ]
-                    }
-                  },
-                  { "id": 2, "dec-ttl": {} },
-                  { "id": 3, "set-eth-src": "00:00:5e:00:53:03" },
-                  { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-b}" },
-                  { "id": 5, "push-vlan": { "vlan-id": 102 } },
-                  { "id": 6, "output": "p0" }
+                  { "id": 1, "resubmit": { "table": 32 } }
                 ]
               }
             ]
@@ -119,33 +79,23 @@
               {
                 "id": 1,
                 "weight": 1,
-                "connection": "isp-a",
                 "condition": {
                   "family": "ipv6",
                   "healthy-connection": "isp-a"
                 },
                 "action": [
-                  { "id": 1, "dec-ttl": {} },
-                  { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
-                  { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-a}" },
-                  { "id": 4, "push-vlan": { "vlan-id": 101 } },
-                  { "id": 5, "output": "p0" }
+                  { "id": 1, "resubmit": { "table": 41 } }
                 ]
               },
               {
                 "id": 2,
                 "weight": 1,
-                "connection": "isp-b",
                 "condition": {
                   "family": "ipv6",
                   "unhealthy-connection": "isp-a"
                 },
                 "action": [
-                  { "id": 1, "dec-ttl": {} },
-                  { "id": 2, "set-eth-src": "00:00:5e:00:53:03" },
-                  { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-b}" },
-                  { "id": 4, "push-vlan": { "vlan-id": 102 } },
-                  { "id": 5, "output": "p0" }
+                  { "id": 1, "resubmit": { "table": 42 } }
                 ]
               }
             ]
@@ -503,6 +453,116 @@
               { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
               { "id": 3, "set-eth-dst": "00:00:5e:00:53:15" },
               { "id": 4, "output": "p1" }
+            ]
+          },
+          {
+            "name": "failover-v4-isp-a-new",
+            "table": 31,
+            "priority": 100,
+            "condition": {
+              "family": "ipv4",
+              "healthy-connection": "isp-a"
+            },
+            "match": {
+              "protocol": "ip"
+            },
+            "action": [
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 4,
+                  "nat": {
+                    "direction": "src",
+                    "address": "203.0.113.10",
+                    "port-min": 1024,
+                    "port-max": 65535
+                  },
+                  "exec": [
+                    { "id": 1, "set-field": { "ct-mark": { "value": 1 } } }
+                  ]
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-a}" },
+              { "id": 5, "push-vlan": { "vlan-id": 101 } },
+              { "id": 6, "output": "p0" }
+            ]
+          },
+          {
+            "name": "failover-v4-isp-b-new",
+            "table": 32,
+            "priority": 100,
+            "condition": {
+              "family": "ipv4",
+              "healthy-connection": "isp-b"
+            },
+            "match": {
+              "protocol": "ip"
+            },
+            "action": [
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 4,
+                  "nat": {
+                    "direction": "src",
+                    "address": "198.51.101.10",
+                    "port-min": 1024,
+                    "port-max": 65535
+                  },
+                  "exec": [
+                    { "id": 1, "set-field": { "ct-mark": { "value": 2 } } }
+                  ]
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-b}" },
+              { "id": 5, "push-vlan": { "vlan-id": 102 } },
+              { "id": 6, "output": "p0" }
+            ]
+          },
+          {
+            "name": "failover-v6-isp-a",
+            "table": 41,
+            "priority": 100,
+            "connection": "isp-a",
+            "condition": {
+              "family": "ipv6",
+              "healthy-connection": "isp-a"
+            },
+            "match": {
+              "protocol": "ipv6"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-a}" },
+              { "id": 4, "push-vlan": { "vlan-id": 101 } },
+              { "id": 5, "output": "p0" }
+            ]
+          },
+          {
+            "name": "failover-v6-isp-b",
+            "table": 42,
+            "priority": 100,
+            "connection": "isp-b",
+            "condition": {
+              "family": "ipv6",
+              "healthy-connection": "isp-b"
+            },
+            "match": {
+              "protocol": "ipv6"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-b}" },
+              { "id": 4, "push-vlan": { "vlan-id": 102 } },
+              { "id": 5, "output": "p0" }
             ]
           }
         ]
