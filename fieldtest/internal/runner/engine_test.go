@@ -659,6 +659,13 @@ func (h *actionTestHost) RunWeightedLB(
 	return runner.WeightedLBReport{}, nil
 }
 
+func (h *actionTestHost) RunTCPChurn(
+	context.Context,
+	runner.TCPChurnSpec,
+) (runner.TCPChurnReport, error) {
+	return runner.TCPChurnReport{}, nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64

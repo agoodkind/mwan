@@ -163,6 +163,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"multi-isp-failback",
 		"per-family-failover",
 		"inbound-return-pinning",
+		"connection-churn-nat-ports",
 	}
 
 	all := tests.All()
@@ -1488,5 +1489,35 @@ func TestInboundReturnPinningConfiguresCTMarkAndDualStackStreams(t *testing.T) {
 			flow.Action[0].StripVLAN == nil || flow.Action[1].GotoTable != want.gotoT {
 			t.Fatalf("%s = %+v, want strip-vlan then goto-table %d", want.name, flow, want.gotoT)
 		}
+	}
+}
+
+func TestConnectionChurnNATPortsConfiguresFailoverAndStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("connection-churn-nat-ports")
+	if !ok {
+		t.Fatal("connection-churn-nat-ports not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"connection-churn-nat-ports Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || tc.Streams[0].RecvNS != "isp-b" {
+		t.Fatalf(
+			"connection-churn-nat-ports streams = %d first RecvNS=%q, want 4 and isp-b",
+			len(tc.Streams),
+			tc.Streams[0].RecvNS,
+		)
+	}
+
+	if !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf("connection-churn-nat-ports MTUs = %v, want [1500 1600]", tc.MTUs)
 	}
 }

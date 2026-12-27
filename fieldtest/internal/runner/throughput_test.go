@@ -172,6 +172,13 @@ func (s *stubSpeedHost) RunWeightedLB(
 	return runner.WeightedLBReport{}, errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) RunTCPChurn(
+	context.Context,
+	runner.TCPChurnSpec,
+) (runner.TCPChurnReport, error) {
+	return runner.TCPChurnReport{}, errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {

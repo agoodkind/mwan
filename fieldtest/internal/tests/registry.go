@@ -45,6 +45,7 @@ import (
 //   - ovs.MultiISPFailback (ovs/isp_failover.go)
 //   - ovs.PerFamilyFailover (ovs/per_family_failover.go)
 //   - ovs.InboundReturnPinning (ovs/inbound_return_pinning.go)
+//   - ovs.ConnectionChurnNATPorts (ovs/connection_churn.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -61,7 +62,8 @@ import (
 //	bfd-frozen-card, card-alerts,
 //	multi-isp-weighted-lb, multi-isp-failover,
 //	multi-isp-failback, per-family-failover,
-//	and inbound-return-pinning.
+//	inbound-return-pinning, and
+//	connection-churn-nat-ports.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -85,6 +87,7 @@ func All() []runner.Test {
 		ovs.MultiISPFailback(),
 		ovs.PerFamilyFailover(),
 		ovs.InboundReturnPinning(),
+		ovs.ConnectionChurnNATPorts(),
 	}
 }
 
