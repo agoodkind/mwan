@@ -161,6 +161,8 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"multi-isp-weighted-lb",
 		"multi-isp-failover",
 		"multi-isp-failback",
+		"per-family-failover",
+		"inbound-return-pinning",
 	}
 
 	all := tests.All()
@@ -1362,5 +1364,129 @@ func TestMultiISPFailoverAndFailbackConfigureHealthBuckets(t *testing.T) {
 		}
 
 		assertMultiISPResubmitFlows(t, doc.Interfaces.OVS.OpenFlow.Flow, "failover")
+	}
+}
+
+func TestPerFamilyFailoverConfiguresIndependentFamilyStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("per-family-failover")
+	if !ok {
+		t.Fatal("per-family-failover not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"per-family-failover Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 {
+		t.Fatalf("per-family-failover streams = %d, want 4", len(tc.Streams))
+	}
+
+	if tc.Streams[0].RecvNS != "isp-b" || tc.Streams[2].RecvNS != "isp-a" {
+		t.Fatalf(
+			"per-family-failover Phase 3 targets = (v4=%q, v6=%q), want (isp-b, isp-a)",
+			tc.Streams[0].RecvNS,
+			tc.Streams[2].RecvNS,
+		)
+	}
+}
+
+func TestInboundReturnPinningConfiguresCTMarkAndDualStackStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("inbound-return-pinning")
+	if !ok {
+		t.Fatal("inbound-return-pinning not registered")
+	}
+
+	if tc.Action != nil {
+		t.Fatal("inbound-return-pinning must not require a runtime Action")
+	}
+
+	if len(tc.Streams) != 8 {
+		t.Fatalf("inbound-return-pinning streams = %d, want 8", len(tc.Streams))
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal inbound-return-pinning NetworkJSON: %v", err)
+	}
+
+	flows := indexOVSFlows(doc.Interfaces.OVS.OpenFlow.Flow)
+
+	for _, name := range []string{
+		"isp-a-arp-in",
+		"isp-b-arp-in",
+		"isp-a-icmp-in",
+		"isp-b-icmp-in",
+		"isp-a-icmp6-in",
+		"isp-b-icmp6-in",
+	} {
+		flow, exists := flows[name]
+		if !exists || flow.Table != 0 || flow.Priority != 300 {
+			t.Fatalf("%s = %+v, want table=0 priority=300", name, flow)
+		}
+	}
+
+	for _, want := range []struct {
+		name   string
+		table  int
+		prio   int
+		ctMark int
+	}{
+		{name: "outbound-v4-isp-b-est", table: 20, prio: 200, ctMark: 2},
+		{name: "outbound-v4-isp-a-est", table: 20, prio: 100, ctMark: 1},
+		{name: "outbound-v6-isp-b-est", table: 21, prio: 200, ctMark: 2},
+		{name: "outbound-v6-isp-a-est", table: 21, prio: 100, ctMark: 1},
+	} {
+		flow, exists := flows[want.name]
+		if !exists {
+			t.Fatalf("inbound-return-pinning missing flow %q", want.name)
+		}
+
+		if flow.Table != want.table || flow.Priority != want.prio ||
+			flow.Match.CTMark == nil || *flow.Match.CTMark != want.ctMark ||
+			flow.Match.CTState == nil || !flow.Match.CTState.Trk || !flow.Match.CTState.Est {
+			t.Fatalf(
+				"%s = table=%d prio=%d ct-mark=%v ct-state=%+v",
+				want.name,
+				flow.Table,
+				flow.Priority,
+				flow.Match.CTMark,
+				flow.Match.CTState,
+			)
+		}
+	}
+
+	for _, name := range []string{"outbound-v4-new", "outbound-v6-new"} {
+		flow, exists := flows[name]
+		if !exists {
+			t.Fatalf("inbound-return-pinning missing flow %q", name)
+		}
+
+		if flow.Match.CTMark != nil {
+			t.Fatalf("%s must omit ct-mark filter on new flows", name)
+		}
+	}
+
+	for _, want := range []struct {
+		name  string
+		table int
+		gotoT int
+	}{
+		{name: "isp-a-return-v6-npt", table: 0, gotoT: 24},
+		{name: "isp-b-return-v6-npt", table: 0, gotoT: 26},
+	} {
+		flow, exists := flows[want.name]
+		if !exists || flow.Table != want.table || len(flow.Action) != 2 ||
+			flow.Action[0].StripVLAN == nil || flow.Action[1].GotoTable != want.gotoT {
+			t.Fatalf("%s = %+v, want strip-vlan then goto-table %d", want.name, flow, want.gotoT)
+		}
 	}
 }
