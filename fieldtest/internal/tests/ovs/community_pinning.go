@@ -30,6 +30,8 @@ const (
 	ispParentNamespace    = "isp-parent"
 	ispANamespace         = "isp-a"
 	ispBNamespace         = "isp-b"
+	linkISPA              = "nic1.101"
+	linkISPB              = "nic1.102"
 	vlanISPA              = 101
 	vlanISPB              = 102
 	portPinProbeV4        = 41201
@@ -128,7 +130,7 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 		},
 		{
 			Namespace:  ispANamespace,
-			Link:       "nic1.101",
+			Link:       linkISPA,
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPA,
 			Tunnel:     nil,
@@ -151,7 +153,7 @@ func bgpCommunityPinningPorts() []runner.HostPort {
 		},
 		{
 			Namespace:  ispBNamespace,
-			Link:       "nic1.102",
+			Link:       linkISPB,
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPB,
 			Tunnel:     nil,

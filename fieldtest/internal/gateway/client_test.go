@@ -26,6 +26,10 @@ type fakeDaemonClient struct {
 		*mwanv1.GetBGPStatusResponse,
 		error,
 	)
+	statusFn func(context.Context, *mwanv1.GetStatusRequest) (
+		*mwanv1.GetStatusResponse,
+		error,
+	)
 }
 
 func (f *fakeDaemonClient) GetForwardingStatus(
@@ -50,6 +54,14 @@ func (f *fakeDaemonClient) GetBGPStatus(
 	_ ...grpc.CallOption,
 ) (*mwanv1.GetBGPStatusResponse, error) {
 	return f.bgpStatusFn(ctx, req)
+}
+
+func (f *fakeDaemonClient) GetStatus(
+	ctx context.Context,
+	req *mwanv1.GetStatusRequest,
+	_ ...grpc.CallOption,
+) (*mwanv1.GetStatusResponse, error) {
+	return f.statusFn(ctx, req)
 }
 
 func upForwarding(
@@ -547,5 +559,59 @@ func TestDaemonControlRequiresSSHConfig(t *testing.T) {
 
 	if err := client.ThawDaemon(t.Context()); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("ThawDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
+}
+
+func TestProviderStatuses(t *testing.T) {
+	t.Parallel()
+
+	client := &Client{
+		rpc: &fakeDaemonClient{
+			statusFn: func(
+				context.Context,
+				*mwanv1.GetStatusRequest,
+			) (*mwanv1.GetStatusResponse, error) {
+				return &mwanv1.GetStatusResponse{
+					Providers: []*mwanv1.ProviderStatus{
+						{
+							Name:          "isp-a",
+							InterfaceName: "enp3s0f0s12",
+							LinkUp:        true,
+							Ipv4Healthy:   false,
+							Ipv6Healthy:   false,
+							Ipv4Eligible:  false,
+							Ipv6Eligible:  false,
+						},
+						{
+							Name:          "isp-b",
+							InterfaceName: "enp3s0f0s13",
+							LinkUp:        true,
+							Ipv4Healthy:   true,
+							Ipv6Healthy:   true,
+							Ipv4Eligible:  true,
+							Ipv6Eligible:  true,
+						},
+					},
+				}, nil
+			},
+		},
+		logger: slog.New(slog.DiscardHandler),
+	}
+
+	got, err := client.ProviderStatuses(t.Context())
+	if err != nil {
+		t.Fatalf("ProviderStatuses() unexpected error: %v", err)
+	}
+
+	if len(got) != 2 {
+		t.Fatalf("len(ProviderStatuses) = %d, want 2", len(got))
+	}
+
+	if got[0].Name != "isp-a" || got[0].IPv4Healthy || got[0].IPv6Healthy {
+		t.Fatalf("providers[0] = %+v, want unhealthy isp-a", got[0])
+	}
+
+	if got[1].Name != "isp-b" || !got[1].IPv4Healthy || !got[1].IPv6Healthy {
+		t.Fatalf("providers[1] = %+v, want healthy isp-b", got[1])
 	}
 }

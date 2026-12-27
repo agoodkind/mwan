@@ -165,6 +165,13 @@ func (s *stubSpeedHost) SendMultiTupleUDP(
 	return errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) RunWeightedLB(
+	context.Context,
+	runner.WeightedLBSpec,
+) (runner.WeightedLBReport, error) {
+	return runner.WeightedLBReport{}, errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {
@@ -191,6 +198,10 @@ func (forbiddenGateway) ThawDaemon(context.Context) error { return errUnexpected
 
 func (forbiddenGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return runner.BGPStatus{}, errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) ProviderStatuses(context.Context) ([]runner.ProviderStatus, error) {
+	return nil, errUnexpectedGatewayCall
 }
 
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {

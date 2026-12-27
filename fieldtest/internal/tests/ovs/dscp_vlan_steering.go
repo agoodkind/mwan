@@ -233,7 +233,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 		},
 		{
 			Namespace:  ispANamespace,
-			Link:       "nic1.101",
+			Link:       linkISPA,
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPA,
 			Tunnel:     nil,
@@ -256,7 +256,7 @@ func dscpVLANSteeringPorts() []runner.HostPort {
 		},
 		{
 			Namespace:  ispBNamespace,
-			Link:       "nic1.102",
+			Link:       linkISPB,
 			ParentLink: linkISPNIC,
 			VLANID:     vlanISPB,
 			Tunnel:     nil,

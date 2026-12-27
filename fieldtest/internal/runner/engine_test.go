@@ -652,6 +652,13 @@ func (h *actionTestHost) SendMultiTupleUDP(
 	return nil
 }
 
+func (h *actionTestHost) RunWeightedLB(
+	context.Context,
+	runner.WeightedLBSpec,
+) (runner.WeightedLBReport, error) {
+	return runner.WeightedLBReport{}, nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64
@@ -719,6 +726,10 @@ func (g *actionTestGateway) ThawDaemon(context.Context) error {
 
 func (g *actionTestGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return g.bgpStatusVal, nil
+}
+
+func (g *actionTestGateway) ProviderStatuses(context.Context) ([]runner.ProviderStatus, error) {
+	return nil, nil
 }
 
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {

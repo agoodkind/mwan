@@ -507,6 +507,53 @@ func (c *Client) BGPStatus(ctx context.Context) (runner.BGPStatus, error) {
 	}, nil
 }
 
+// ProviderStatuses reads per-WAN health and
+// eligibility states from GetStatus over gRPC.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	waitProviderHealth (internal/tests/ovs/multi_isp_common.go)
+//
+// What it does:
+//  1. Calls GetStatus over gRPC.
+//  2. Copies each provider's name, interface,
+//     link state, and IPv4/IPv6 health flags.
+//
+// Example:
+//
+//	Returns ProviderStatus entries for isp-a and
+//	isp-b reporting IPv4Healthy and IPv6Healthy.
+func (c *Client) ProviderStatuses(ctx context.Context) ([]runner.ProviderStatus, error) {
+	resp, err := c.rpc.GetStatus(ctx, &mwanv1.GetStatusRequest{})
+	if err != nil {
+		c.logger.Error("GetStatus RPC failed", "err", err)
+
+		return nil, fmt.Errorf("GetStatus: %w", err)
+	}
+
+	protoProviders := resp.GetProviders()
+	statuses := make([]runner.ProviderStatus, 0, len(protoProviders))
+
+	for _, provider := range protoProviders {
+		statuses = append(
+			statuses,
+			runner.ProviderStatus{
+				Name:          provider.GetName(),
+				InterfaceName: provider.GetInterfaceName(),
+				LinkUp:        provider.GetLinkUp(),
+				IPv4Healthy:   provider.GetIpv4Healthy(),
+				IPv6Healthy:   provider.GetIpv6Healthy(),
+				IPv4Eligible:  provider.GetIpv4Eligible(),
+				IPv6Eligible:  provider.GetIpv6Eligible(),
+			},
+		)
+	}
+
+	return statuses, nil
+}
+
 func (c *Client) setExpectedWANs(wans []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

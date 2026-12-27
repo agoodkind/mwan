@@ -89,6 +89,21 @@ type ovsDocument struct {
 				} `json:"port"`
 			} `json:"packet-trap"`
 			OpenFlow struct {
+				Group []struct {
+					ID     uint32 `json:"id"`
+					Type   string `json:"type"`
+					Bucket []struct {
+						ID         uint32 `json:"id"`
+						Weight     *int   `json:"weight"`
+						Connection string `json:"connection"`
+						Condition  *struct {
+							Family              string `json:"family"`
+							HealthyConnection   string `json:"healthy-connection"`
+							UnhealthyConnection string `json:"unhealthy-connection"`
+						} `json:"condition"`
+						Action []ovsFlowAction `json:"action"`
+					} `json:"bucket"`
+				} `json:"group"`
 				Flow []ovsFlow `json:"flow"`
 			} `json:"openflow"`
 		} `json:"goodkind-mwan-steering:ovs"`
@@ -139,6 +154,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"dhcp-lease-prefix-change",
 		"bfd-frozen-card",
 		"card-alerts",
+		"multi-isp-weighted-lb",
+		"multi-isp-failover",
+		"multi-isp-failback",
 	}
 
 	all := tests.All()
@@ -1130,4 +1148,117 @@ func (h *recordingMACHost) SetLinkMAC(
 	h.macs = append(h.macs, mac)
 
 	return nil
+}
+
+func TestMultiISPWeightedLBConfiguresSelectGroups(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("multi-isp-weighted-lb")
+	if !ok {
+		t.Fatal("multi-isp-weighted-lb not registered")
+	}
+
+	if tc.Action == nil {
+		t.Fatal("multi-isp-weighted-lb missing Action")
+	}
+
+	if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows ||
+		tc.Offload.MinChipSharePercent != 90 {
+		t.Fatalf(
+			"multi-isp-weighted-lb Offload = %+v, want RequireOffloadedFlows and >= 90%%",
+			tc.Offload,
+		)
+	}
+
+	var doc ovsDocument
+	if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+		t.Fatalf("unmarshal multi-isp-weighted-lb NetworkJSON: %v", err)
+	}
+
+	groups := doc.Interfaces.OVS.OpenFlow.Group
+	if len(groups) != 2 {
+		t.Fatalf("multi-isp-weighted-lb group count = %d, want 2", len(groups))
+	}
+
+	for _, grp := range groups {
+		if grp.Type != "select" {
+			t.Fatalf("group %d type = %q, want select", grp.ID, grp.Type)
+		}
+
+		if len(grp.Bucket) != 2 {
+			t.Fatalf("group %d bucket count = %d, want 2", grp.ID, len(grp.Bucket))
+		}
+
+		if grp.Bucket[0].Weight == nil || *grp.Bucket[0].Weight != 2 ||
+			grp.Bucket[1].Weight == nil || *grp.Bucket[1].Weight != 1 {
+			t.Fatalf(
+				"group %d weights = (%v, %v), want (2, 1)",
+				grp.ID,
+				grp.Bucket[0].Weight,
+				grp.Bucket[1].Weight,
+			)
+		}
+	}
+}
+
+func TestMultiISPFailoverAndFailbackConfigureHealthBuckets(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []struct {
+		id     string
+		recvNS string
+	}{
+		{id: "multi-isp-failover", recvNS: "isp-b"},
+		{id: "multi-isp-failback", recvNS: "isp-a"},
+	} {
+		tc, ok := tests.Find(want.id)
+		if !ok {
+			t.Fatalf("%s not registered", want.id)
+		}
+
+		if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+			t.Fatalf(
+				"%s Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+				want.id,
+				tc.Action != nil,
+				tc.ActionBeforeTraffic,
+				tc.WatchAfterAction,
+			)
+		}
+
+		if len(tc.Streams) != 4 || tc.Streams[0].RecvNS != want.recvNS {
+			t.Fatalf(
+				"%s streams = %d first RecvNS=%q, want 4 and %q",
+				want.id,
+				len(tc.Streams),
+				tc.Streams[0].RecvNS,
+				want.recvNS,
+			)
+		}
+
+		var doc ovsDocument
+		if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
+			t.Fatalf("unmarshal %s NetworkJSON: %v", want.id, err)
+		}
+
+		groups := doc.Interfaces.OVS.OpenFlow.Group
+		if len(groups) != 2 {
+			t.Fatalf("%s group count = %d, want 2", want.id, len(groups))
+		}
+
+		for _, grp := range groups {
+			if len(grp.Bucket) != 2 ||
+				grp.Bucket[0].Condition == nil ||
+				grp.Bucket[0].Condition.HealthyConnection != "isp-a" ||
+				grp.Bucket[1].Condition == nil ||
+				grp.Bucket[1].Condition.UnhealthyConnection != "isp-a" {
+				t.Fatalf(
+					"%s group %d buckets = %+v, want healthy/unhealthy isp-a",
+					want.id,
+					grp.ID,
+					grp.Bucket,
+				)
+			}
+		}
+	}
 }
