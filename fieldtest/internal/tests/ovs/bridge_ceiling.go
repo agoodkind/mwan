@@ -70,6 +70,7 @@ func BridgeCeiling() runner.Test {
 		Throughput: &runner.ThroughputSpec{
 			Protocol:        "tcp",
 			Bidirectional:   true,
+			Reverse:         false,
 			ParallelStreams: speedParallelTCP,
 			Duration:        speedDefaultDuration,
 			Bitrate:         "",
@@ -80,6 +81,7 @@ func BridgeCeiling() runner.Test {
 			Port:            speedIPerf3Port,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
+			Phases:          nil,
 		},
 		Offload:             nil,
 		Action:              nil,

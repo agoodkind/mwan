@@ -69,6 +69,34 @@ func TestBuildIPerf3ClientArgs(t *testing.T) {
 	if !slices.Equal(udpArgs, wantUDP) {
 		t.Fatalf("UDP args = %v, want %v", udpArgs, wantUDP)
 	}
+
+	revSpec := runner.ThroughputSpec{
+		Protocol:        "tcp",
+		Bidirectional:   false,
+		Reverse:         true,
+		ParallelStreams: 16,
+		Duration:        60 * time.Second,
+		TargetAddr:      "2001:db8:20::2",
+		Port:            5201,
+	}
+
+	revArgs := host.BuildIPerf3ClientArgs(revSpec)
+	wantRev := []string{
+		"-c",
+		"2001:db8:20::2",
+		"-p",
+		"5201",
+		"-t",
+		"60",
+		"-P",
+		"16",
+		"-R",
+		"--json",
+	}
+
+	if !slices.Equal(revArgs, wantRev) {
+		t.Fatalf("reverse args = %v, want %v", revArgs, wantRev)
+	}
 }
 
 func TestBuildIPerf3ServerArgs(t *testing.T) {
@@ -203,6 +231,47 @@ func TestParseIPerf3JSONErrorPayload(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "Connection refused") {
 		t.Fatalf("err = %v, want Connection refused error", err)
+	}
+}
+
+func TestParseIPerf3JSONReverseDownload(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(
+		`{
+		"end": {
+			"sum_sent": {
+				"seconds": 60.0,
+				"bytes": 135000000000,
+				"bits_per_second": 18000000000.0,
+				"retransmits": 3
+			},
+			"sum_received": {
+				"seconds": 60.0,
+				"bytes": 135000000000,
+				"bits_per_second": 18000000000.0
+			}
+		}
+	}`,
+	)
+
+	spec := runner.ThroughputSpec{Protocol: "tcp", Bidirectional: false, Reverse: true}
+	uploadDelta := runner.LinkStats{TxPackets: 120000, RxPackets: 90000000}
+	downloadDelta := runner.LinkStats{TxPackets: 90000000, RxPackets: 120000}
+
+	got, err := host.ParseIPerf3JSON(raw, spec, uploadDelta, downloadDelta)
+	if err != nil {
+		t.Fatalf("ParseIPerf3JSON unexpected error: %v", err)
+	}
+
+	assertFloatNear(t, "DurationSeconds", got.DurationSeconds, 60.0)
+	assertFloatNear(t, "UploadMbps", got.UploadMbps, 0.0)
+	assertFloatNear(t, "DownloadMbps", got.DownloadMbps, 18000.0)
+	assertFloatNear(t, "TotalMbps", got.TotalMbps, 18000.0)
+	assertFloatNear(t, "DownloadPPS", got.DownloadPPS, 1500000.0)
+
+	if got.UploadRetransmits != 0 {
+		t.Fatalf("UploadRetransmits = %d, want 0 for reverse download", got.UploadRetransmits)
 	}
 }
 

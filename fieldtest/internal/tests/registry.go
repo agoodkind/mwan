@@ -46,6 +46,11 @@ import (
 //   - ovs.PerFamilyFailover (ovs/per_family_failover.go)
 //   - ovs.InboundReturnPinning (ovs/inbound_return_pinning.go)
 //   - ovs.ConnectionChurnNATPorts (ovs/connection_churn.go)
+//   - ovs.IPv6NPTv6TCPSpeed (ovs/speed_benchmarks.go)
+//   - ovs.IPv6NPTv6UDPSpeed (ovs/speed_benchmarks.go)
+//   - ovs.IPv4TCPUnidirectionalSpeed (ovs/speed_benchmarks.go)
+//   - ovs.IPv4UDPUnidirectionalSpeed (ovs/speed_benchmarks.go)
+//   - ovs.SustainedSoak (ovs/sustained_soak.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -62,8 +67,12 @@ import (
 //	bfd-frozen-card, card-alerts,
 //	multi-isp-weighted-lb, multi-isp-failover,
 //	multi-isp-failback, per-family-failover,
-//	inbound-return-pinning, and
-//	connection-churn-nat-ports.
+//	inbound-return-pinning,
+//	connection-churn-nat-ports,
+//	ipv6-nptv6-tcp-speed, ipv6-nptv6-udp-speed,
+//	ipv4-tcp-unidirectional-speed,
+//	ipv4-udp-unidirectional-speed, and
+//	sustained-soak.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -88,6 +97,11 @@ func All() []runner.Test {
 		ovs.PerFamilyFailover(),
 		ovs.InboundReturnPinning(),
 		ovs.ConnectionChurnNATPorts(),
+		ovs.IPv6NPTv6TCPSpeed(),
+		ovs.IPv6NPTv6UDPSpeed(),
+		ovs.IPv4TCPUnidirectionalSpeed(),
+		ovs.IPv4UDPUnidirectionalSpeed(),
+		ovs.SustainedSoak(),
 	}
 }
 

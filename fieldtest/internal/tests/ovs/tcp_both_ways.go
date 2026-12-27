@@ -64,6 +64,7 @@ func TCPBothWays() runner.Test {
 		Throughput: &runner.ThroughputSpec{
 			Protocol:        "tcp",
 			Bidirectional:   true,
+			Reverse:         false,
 			ParallelStreams: speedParallelTCP,
 			Duration:        speedDefaultDuration,
 			Bitrate:         "",
@@ -74,6 +75,7 @@ func TCPBothWays() runner.Test {
 			Port:            speedIPerf3Port,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
+			Phases:          nil,
 		},
 		Offload:             defaultOffloadCheck(nil),
 		Action:              nil,

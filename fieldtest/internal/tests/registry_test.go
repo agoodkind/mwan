@@ -164,6 +164,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"per-family-failover",
 		"inbound-return-pinning",
 		"connection-churn-nat-ports",
+		"ipv6-nptv6-tcp-speed",
+		"ipv6-nptv6-udp-speed",
+		"ipv4-tcp-unidirectional-speed",
+		"ipv4-udp-unidirectional-speed",
+		"sustained-soak",
 	}
 
 	all := tests.All()

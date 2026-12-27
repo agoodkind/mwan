@@ -28,13 +28,15 @@ const (
 
 func defaultOffloadCheck(allowAlerts []string) *runner.OffloadCheck {
 	return &runner.OffloadCheck{
-		RequireOffloadedFlows: true,
-		MinChipSharePercent:   defaultMinChipSharePercent,
-		MaxStuckDropFlows:     0,
-		AllowAlerts:           allowAlerts,
-		RequireAlerts:         nil,
-		MinTable0RefreshDelta: 0,
-		MaxTable0RefreshDelta: nil,
+		RequireOffloadedFlows:   true,
+		MinChipSharePercent:     defaultMinChipSharePercent,
+		MaxStuckDropFlows:       0,
+		AllowAlerts:             allowAlerts,
+		RequireAlerts:           nil,
+		MinTable0RefreshDelta:   0,
+		MaxTable0RefreshDelta:   nil,
+		MaxChipInternalOOBDelta: nil,
+		MaxHairpinOOBDelta:      nil,
 	}
 }
 

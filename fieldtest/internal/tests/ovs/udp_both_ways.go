@@ -79,6 +79,7 @@ func UDPBothWays() runner.Test {
 		Throughput: &runner.ThroughputSpec{
 			Protocol:        "udp",
 			Bidirectional:   true,
+			Reverse:         false,
 			ParallelStreams: 0,
 			Duration:        speedDefaultDuration,
 			Bitrate:         udpUncappedBit,
@@ -89,6 +90,7 @@ func UDPBothWays() runner.Test {
 			Port:            speedIPerf3Port,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
+			Phases:          nil,
 		},
 		Offload:             defaultOffloadCheck(nil),
 		Action:              nil,

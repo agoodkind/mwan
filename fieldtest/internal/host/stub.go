@@ -490,6 +490,7 @@ func (h *LinuxHost) RunThroughput(
 		UploadRetransmits: 0,
 		UDPLostPackets:    0,
 		UDPPackets:        0,
+		Phases:            nil,
 	}, errLinuxOnly
 }
 

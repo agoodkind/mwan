@@ -383,6 +383,24 @@ func writeThroughput(
 		return fmt.Errorf("write throughput summary: %w", err)
 	}
 
+	for _, phase := range report.Phases {
+		if _, err := fmt.Fprintf(
+			out,
+			"    phase=%s upload=%.2f Mbps (%.0f pps) download=%.2f Mbps (%.0f pps) total=%.2f Mbps (%.0f pps)\n",
+			phase.Name,
+			phase.Report.UploadMbps,
+			phase.Report.UploadPPS,
+			phase.Report.DownloadMbps,
+			phase.Report.DownloadPPS,
+			phase.Report.TotalMbps,
+			phase.Report.TotalPPS,
+		); err != nil {
+			logger.Error("write throughput phase failed", "err", err)
+
+			return fmt.Errorf("write throughput phase: %w", err)
+		}
+	}
+
 	return nil
 }
 

@@ -124,6 +124,8 @@ func BuildIPerf3ClientArgs(spec runner.ThroughputSpec) []string {
 
 	if spec.Bidirectional {
 		args = append(args, "--bidir")
+	} else if spec.Reverse {
+		args = append(args, "-R")
 	}
 
 	if spec.Protocol == protocolUDP {
@@ -182,6 +184,7 @@ func ParseIPerf3JSON(
 		UploadRetransmits: 0,
 		UDPLostPackets:    0,
 		UDPPackets:        0,
+		Phases:            nil,
 	}
 
 	var parsed iperf3Output
@@ -197,12 +200,20 @@ func ParseIPerf3JSON(
 		return empty, fmt.Errorf("%w: %s", errIPerf3JSONError, parsed.Error)
 	}
 
-	uploadSum := pickSummary(parsed.End.SumReceived, parsed.End.Sum, parsed.End.SumSent)
-	downloadSum := pickSummary(
-		parsed.End.SumReceivedBidirReverse,
-		parsed.End.SumBidirReverse,
-		parsed.End.SumSentBidirReverse,
-	)
+	var uploadSum *iperf3Sum
+
+	var downloadSum *iperf3Sum
+
+	if spec.Reverse && !spec.Bidirectional {
+		downloadSum = pickSummary(parsed.End.SumReceived, parsed.End.Sum, parsed.End.SumSent)
+	} else {
+		uploadSum = pickSummary(parsed.End.SumReceived, parsed.End.Sum, parsed.End.SumSent)
+		downloadSum = pickSummary(
+			parsed.End.SumReceivedBidirReverse,
+			parsed.End.SumBidirReverse,
+			parsed.End.SumSentBidirReverse,
+		)
+	}
 
 	if uploadSum == nil && downloadSum == nil {
 		slog.Error("iperf3 JSON missing summary", "err", errIPerf3NoSummary)
@@ -215,7 +226,7 @@ func ParseIPerf3JSON(
 	downloadMbps := summaryMbps(downloadSum)
 
 	var retransmits uint64
-	if parsed.End.SumSent != nil {
+	if !spec.Reverse && parsed.End.SumSent != nil {
 		retransmits = parsed.End.SumSent.Retransmits
 	}
 
@@ -234,6 +245,7 @@ func ParseIPerf3JSON(
 		UploadRetransmits: retransmits,
 		UDPLostPackets:    udpLost,
 		UDPPackets:        udpTotal,
+		Phases:            nil,
 	}, nil
 }
 
