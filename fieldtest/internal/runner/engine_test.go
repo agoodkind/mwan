@@ -763,6 +763,12 @@ func (g *actionTestGateway) BootID(context.Context) (string, error) { return "bo
 
 func (g *actionTestGateway) CheckSystemdOrderingCycles(context.Context) error { return nil }
 
+func (g *actionTestGateway) GetOVSOtherConfig(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error { return nil }
+
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
 	t.Parallel()
 
