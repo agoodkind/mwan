@@ -886,10 +886,23 @@ type GatewayInspect interface {
 	DumpFlows(ctx context.Context, bridge string) (string, error)
 }
 
+// GatewaySystem abstracts gateway binary upgrade,
+// card reboot, and systemd boot-diagnostic SSH
+// operations.
+type GatewaySystem interface {
+	SwapDaemonBinary(ctx context.Context) error
+	RollbackDaemonBinary(ctx context.Context) error
+	CleanupDaemonBinary(ctx context.Context) error
+	RebootCard(ctx context.Context) error
+	BootID(ctx context.Context) (string, error)
+	CheckSystemdOrderingCycles(ctx context.Context) error
+}
+
 // Gateway abstracts gateway gRPC and SSH
 // operations for a fieldtest run.
 type Gateway interface {
 	GatewayInspect
+	GatewaySystem
 	InstallConfig(ctx context.Context, config GatewayConfig) (Undo, error)
 	WaitHealthy(ctx context.Context) error
 	RestartDaemon(ctx context.Context) error

@@ -173,6 +173,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"bgp-community-removal",
 		"bfd-sigkill-crash",
 		"ovs-vswitchd-restart",
+		"live-binary-upgrade",
+		"unhealthy-isp-restart",
+		"full-card-reboot",
 	}
 
 	all := tests.All()
@@ -1682,6 +1685,96 @@ func TestOVSVSwitchdRestartConfiguresActionAndDualStackStreams(t *testing.T) {
 	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
 		t.Fatalf(
 			"ovs-vswitchd-restart streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+}
+
+func TestLiveBinaryUpgradeConfiguresActionDuringStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("live-binary-upgrade")
+	if !ok {
+		t.Fatal("live-binary-upgrade not registered")
+	}
+
+	if tc.Action == nil || tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"live-binary-upgrade Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/false/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if strings.Contains(string(tc.Gateway.ConfigTOML), "dynamic_neighbors") {
+		t.Fatal("live-binary-upgrade ConfigTOML must use static BGP neighbors for graceful restart")
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"live-binary-upgrade streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+}
+
+func TestUnhealthyISPRestartConfiguresStaticBGPAndBackupStreams(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("unhealthy-isp-restart")
+	if !ok {
+		t.Fatal("unhealthy-isp-restart not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"unhealthy-isp-restart Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if strings.Contains(string(tc.Gateway.ConfigTOML), "dynamic_neighbors") {
+		t.Fatal(
+			"unhealthy-isp-restart ConfigTOML must use static BGP neighbors for graceful restart",
+		)
+	}
+
+	if len(tc.Streams) != 4 || tc.Streams[0].RecvNS != "isp-b" ||
+		!slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"unhealthy-isp-restart streams=%d first RecvNS=%q MTUs=%v, want 4, isp-b, [1500 1600]",
+			len(tc.Streams),
+			tc.Streams[0].RecvNS,
+			tc.MTUs,
+		)
+	}
+}
+
+func TestFullCardRebootConfiguresPreTrafficRebootAndPostWatch(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("full-card-reboot")
+	if !ok {
+		t.Fatal("full-card-reboot not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
+		t.Fatalf(
+			"full-card-reboot Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/true",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"full-card-reboot streams=%d MTUs=%v, want 4 and [1500 1600]",
 			len(tc.Streams),
 			tc.MTUs,
 		)

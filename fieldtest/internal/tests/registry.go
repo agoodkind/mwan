@@ -55,6 +55,9 @@ import (
 //   - ovs.BGPCommunityRemoval (ovs/remove_community.go)
 //   - ovs.BFDSigkillCrash (ovs/sigkill_crash.go)
 //   - ovs.VSwitchdRestart (ovs/vswitchd_restart.go)
+//   - ovs.LiveBinaryUpgrade (ovs/binary_upgrade.go)
+//   - ovs.UnhealthyISPRestart (ovs/unhealthy_restart.go)
+//   - ovs.FullCardReboot (ovs/reboot_card.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -77,8 +80,9 @@ import (
 //	ipv4-tcp-unidirectional-speed,
 //	ipv4-udp-unidirectional-speed,
 //	sustained-soak, bgp-prefix-withdrawal,
-//	bgp-community-removal, bfd-sigkill-crash, and
-//	ovs-vswitchd-restart.
+//	bgp-community-removal, bfd-sigkill-crash,
+//	ovs-vswitchd-restart, live-binary-upgrade,
+//	unhealthy-isp-restart, and full-card-reboot.
 func All() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
@@ -112,6 +116,9 @@ func All() []runner.Test {
 		ovs.BGPCommunityRemoval(),
 		ovs.BFDSigkillCrash(),
 		ovs.VSwitchdRestart(),
+		ovs.LiveBinaryUpgrade(),
+		ovs.UnhealthyISPRestart(),
+		ovs.FullCardReboot(),
 	}
 }
 
