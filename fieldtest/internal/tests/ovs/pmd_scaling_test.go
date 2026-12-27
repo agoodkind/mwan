@@ -1,14 +1,16 @@
 package ovs
 
 // Unit tests for pmd-core-scaling (MWAN-778) verify that all four PMD core
-// configurations (0x80/n_rxq=1, 0xc0/n_rxq=2, 0xe0/n_rxq=3, 0xf0/n_rxq=4) are
-// applied in order and that the original pmd-cpu-mask (both empty/unset and
-// pre-set) is always restored in defer, including after mid-sweep errors.
+// configurations (0x80/n_rxq=1, 0xc0/n_rxq=2, 0xe0/n_rxq=3, 0xf0/n_rxq=4) run
+// TCP churn, bidirectional UDP, and 4-stream reverse UDP CPU fallback in
+// sequence, fail cleanly when WAN provider IPv4 health drops under fallback
+// load, and always restore the original pmd-cpu-mask and n_rxq=1 in defer.
 //
 // Example:
 //
 //	Running go test ./internal/tests/ovs verifies the sweep applies 0x80,
-//	0xc0, 0xe0, 0xf0 in sequence and finishes with a final SetPMDCores("", 1)
+//	0xc0, 0xe0, 0xf0 in sequence with 8 iperf3 phases (4 bidirectional and
+//	4 reverse fallback) and finishes with a final SetPMDCores("", 1)
 //	restore call when pmd-cpu-mask was initially unset.
 
 import (
@@ -30,16 +32,18 @@ type pmdSetCall struct {
 
 type fakePMDScalingHost struct {
 	runner.Host
-	mu          sync.Mutex
-	waited      []netip.Prefix
-	churnCalls  int
-	udpCalls    int
-	failUDPAt   int
-	udpErr      error
-	churnErr    error
-	udpMbps     float64
-	udpPPS      float64
-	churnReport runner.TCPChurnReport
+	mu              sync.Mutex
+	waited          []netip.Prefix
+	churnCalls      int
+	udpCalls        int
+	udpSpecs        []runner.ThroughputSpec
+	failUDPAt       int
+	udpErr          error
+	churnErr        error
+	udpMbps         float64
+	udpPPS          float64
+	churnReport     runner.TCPChurnReport
+	onBidirComplete func(callNum int)
 }
 
 func (h *fakePMDScalingHost) WaitRoute(
@@ -75,14 +79,20 @@ func (h *fakePMDScalingHost) RunThroughput(
 	h.mu.Lock()
 	h.udpCalls++
 	callNum := h.udpCalls
+	h.udpSpecs = append(h.udpSpecs, spec)
 	failAt := h.failUDPAt
 	err := h.udpErr
 	mbps := h.udpMbps
 	pps := h.udpPPS
+	onBidir := h.onBidirComplete
 	h.mu.Unlock()
 
 	if failAt > 0 && callNum == failAt {
 		return runner.ThroughputReport{}, err
+	}
+
+	if !spec.Reverse && onBidir != nil {
+		onBidir(callNum)
 	}
 
 	return runner.ThroughputReport{
@@ -95,16 +105,32 @@ func (h *fakePMDScalingHost) RunThroughput(
 
 type fakePMDScalingGateway struct {
 	runner.Gateway
-	mu           sync.Mutex
-	origMask     string
-	getKey       string
-	setCalls     []pmdSetCall
-	currentCores int
-	healthyCalls int
-	metricsCalls int
-	statusCalls  int
-	failSetAt    int
-	setErr       error
+	mu            sync.Mutex
+	origMask      string
+	getKey        string
+	setCalls      []pmdSetCall
+	restartCalls  int
+	currentCores  int
+	healthyCalls  int
+	metricsCalls  int
+	statusCalls   int
+	failSetAt     int
+	setErr        error
+	ipv4Unhealthy bool
+}
+
+func (g *fakePMDScalingGateway) setIPv4Unhealthy(unhealthy bool) {
+	g.mu.Lock()
+	g.ipv4Unhealthy = unhealthy
+	g.mu.Unlock()
+}
+
+func (g *fakePMDScalingGateway) RestartOVS(context.Context) error {
+	g.mu.Lock()
+	g.restartCalls++
+	g.mu.Unlock()
+
+	return nil
 }
 
 func (g *fakePMDScalingGateway) GetOVSOtherConfig(_ context.Context, key string) (string, error) {
@@ -156,7 +182,9 @@ func (g *fakePMDScalingGateway) CardMetrics(context.Context) (runner.CardMetrics
 	g.mu.Unlock()
 
 	return runner.CardMetricsSample{
-		SampleSequence: 1,
+		SampleSequence:   1,
+		ChipSharePercent: 5,
+		SWPacketsPerSec:  125000,
 		CardResources: &runner.CardResourceReport{
 			PMDCoreCount:            cores,
 			PMDProcessingPercent:    42.5,
@@ -169,10 +197,11 @@ func (g *fakePMDScalingGateway) CardMetrics(context.Context) (runner.CardMetrics
 func (g *fakePMDScalingGateway) ProviderStatuses(context.Context) ([]runner.ProviderStatus, error) {
 	g.mu.Lock()
 	g.statusCalls++
+	ipv4Healthy := !g.ipv4Unhealthy
 	g.mu.Unlock()
 
 	return []runner.ProviderStatus{
-		{Name: "isp", LinkUp: true, IPv4Healthy: true, IPv6Healthy: true},
+		{Name: "isp", LinkUp: true, IPv4Healthy: ipv4Healthy, IPv6Healthy: true},
 	}, nil
 }
 
@@ -253,8 +282,33 @@ func TestPMDCoreScalingSweepsAllFourMasksAndRestoresEmptyBaseline(t *testing.T) 
 		t.Fatalf("SetPMDCores calls = %+v, want %+v", gw.setCalls, wantCalls)
 	}
 
-	if host.churnCalls != 4 || host.udpCalls != 4 {
-		t.Fatalf("host calls = (churn=%d udp=%d), want (4, 4)", host.churnCalls, host.udpCalls)
+	if host.churnCalls != 4 || host.udpCalls != 8 {
+		t.Fatalf("host calls = (churn=%d udp=%d), want (4, 8)", host.churnCalls, host.udpCalls)
+	}
+
+	for coreIdx := range 4 {
+		bidir := host.udpSpecs[coreIdx*2]
+		if bidir.Protocol != protocolNameUDP || !bidir.Bidirectional || bidir.Reverse ||
+			bidir.Port != pmdUDPPort {
+			t.Fatalf(
+				"core point %d bidir spec = %+v, want bidirectional UDP on port %d",
+				coreIdx+1,
+				bidir,
+				pmdUDPPort,
+			)
+		}
+
+		fallback := host.udpSpecs[coreIdx*2+1]
+		if fallback.Protocol != protocolNameUDP || fallback.Bidirectional || !fallback.Reverse ||
+			fallback.ParallelStreams != pmdFallbackUDPStreams ||
+			fallback.Port != pmdFallbackUDPPort {
+			t.Fatalf(
+				"core point %d fallback spec = %+v, want reverse 4-stream UDP on port %d",
+				coreIdx+1,
+				fallback,
+				pmdFallbackUDPPort,
+			)
+		}
 	}
 }
 
@@ -266,7 +320,7 @@ func TestPMDCoreScalingRestoresPresetMaskOnMidSweepError(t *testing.T) {
 		udpMbps:     4200.0,
 		udpPPS:      350000.0,
 		churnReport: validPMDChurnReport(),
-		failUDPAt:   3,
+		failUDPAt:   5,
 		udpErr:      errUDPBoom,
 	}
 	gw := &fakePMDScalingGateway{
@@ -319,6 +373,43 @@ func TestPMDCoreScalingRestoresEmptyMaskWhenSetPMDFailsMidSweep(t *testing.T) {
 	if !slices.Equal(gw.setCalls, wantCalls) {
 		t.Fatalf(
 			"SetPMDCores calls after SetPMDCores failure = %+v, want %+v",
+			gw.setCalls,
+			wantCalls,
+		)
+	}
+}
+
+func TestPMDCoreScalingFailsAndRestoresWhenProviderLosesIPv4HealthUnderFallback(t *testing.T) {
+	t.Parallel()
+
+	gw := &fakePMDScalingGateway{
+		origMask: "0x80",
+	}
+	host := &fakePMDScalingHost{
+		udpMbps:     4200.0,
+		udpPPS:      350000.0,
+		churnReport: validPMDChurnReport(),
+		onBidirComplete: func(callNum int) {
+			if callNum == 3 {
+				gw.setIPv4Unhealthy(true)
+			}
+		},
+	}
+
+	action := newPMDCoreScalingAction(instantPMDScalingTiming())
+	err := action(t.Context(), host, gw)
+	if !errors.Is(err, errPMDProviderUnhealthy) {
+		t.Fatalf("pmd-core-scaling error = %v, want %v", err, errPMDProviderUnhealthy)
+	}
+
+	wantCalls := []pmdSetCall{
+		{mask: "0x80", rxq: 1},
+		{mask: "0xc0", rxq: 2},
+		{mask: "0x80", rxq: 1},
+	}
+	if !slices.Equal(gw.setCalls, wantCalls) {
+		t.Fatalf(
+			"SetPMDCores calls after provider IPv4 health loss = %+v, want %+v",
 			gw.setCalls,
 			wantCalls,
 		)

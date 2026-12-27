@@ -1791,9 +1791,9 @@ func TestPMDCoreScalingConfiguresPreTrafficSweepAndRouteWatch(t *testing.T) {
 		t.Fatal("pmd-core-scaling not registered")
 	}
 
-	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
 		t.Fatalf(
-			"pmd-core-scaling Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			"pmd-core-scaling Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/true",
 			tc.Action != nil,
 			tc.ActionBeforeTraffic,
 			tc.WatchAfterAction,
