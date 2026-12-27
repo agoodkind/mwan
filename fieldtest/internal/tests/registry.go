@@ -59,6 +59,7 @@ import (
 //   - ovs.UnhealthyISPRestart (ovs/unhealthy_restart.go)
 //   - ovs.FullCardReboot (ovs/reboot_card.go)
 //   - ovs.PMDCoreScaling (ovs/pmd_scaling.go)
+//   - ovs.UnidirUDPOffloadFreeze (ovs/unidir_udp_freeze.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -122,6 +123,7 @@ func All() []runner.Test {
 		ovs.UnhealthyISPRestart(),
 		ovs.FullCardReboot(),
 		ovs.PMDCoreScaling(),
+		ovs.UnidirUDPOffloadFreeze(),
 	}
 }
 

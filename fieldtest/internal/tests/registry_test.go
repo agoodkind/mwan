@@ -177,6 +177,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"unhealthy-isp-restart",
 		"full-card-reboot",
 		"pmd-core-scaling",
+		"unidir-udp-offload-freeze",
 	}
 
 	all := tests.All()
@@ -1804,6 +1805,24 @@ func TestPMDCoreScalingConfiguresPreTrafficSweepAndRouteWatch(t *testing.T) {
 			"pmd-core-scaling streams=%d MTUs=%v, want 4 and [1500 1600]",
 			len(tc.Streams),
 			tc.MTUs,
+		)
+	}
+}
+
+func TestUnidirUDPOffloadFreezeRegistered(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("unidir-udp-offload-freeze")
+	if !ok {
+		t.Fatal("unidir-udp-offload-freeze not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || !tc.WatchAfterAction {
+		t.Fatalf(
+			"unidir-udp-offload-freeze Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/true",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
 		)
 	}
 }

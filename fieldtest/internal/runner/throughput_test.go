@@ -177,6 +177,13 @@ func (s *stubSpeedHost) SendMultiTupleUDP(
 	return errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) RunUDPEchoBurst(
+	context.Context,
+	runner.UDPEchoBurstSpec,
+) (runner.UDPEchoBurstReport, error) {
+	return runner.UDPEchoBurstReport{}, errUnexpectedGatewayCall
+}
+
 func (s *stubSpeedHost) RunWeightedLB(
 	context.Context,
 	runner.WeightedLBSpec,
@@ -257,6 +264,18 @@ func (forbiddenGateway) GetOVSOtherConfig(context.Context, string) (string, erro
 
 func (forbiddenGateway) SetPMDCores(context.Context, string, int) error {
 	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) SetOVSOtherConfig(context.Context, string, string) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) RestoreOVSFlows(context.Context, string, []string) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) ReadOVSLogTail(context.Context, int) (string, error) {
+	return "", errUnexpectedGatewayCall
 }
 
 func TestRunSkipGatewayBridgeCeiling(t *testing.T) {
