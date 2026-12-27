@@ -23,11 +23,18 @@ const (
 	ovsPMDCPUMaskKey = "pmd-cpu-mask"
 	ovsDPDKPortWAN   = "p0"
 	ovsDPDKPortLAN   = "p1"
+	ovsVSwitchdLog   = "/var/log/openvswitch/ovs-vswitchd.log"
 	minPMDRXQueues   = 1
+	minOVSLogLines   = 1
+	maxOVSLogLines   = 20000
 )
 
 var (
 	errOVSOtherConfigKeyInvalid = errors.New("OVS other_config key contains invalid characters")
+	errOVSOtherConfigValInvalid = errors.New("OVS other_config value contains invalid characters")
+	errOVSBridgeInvalid         = errors.New("OVS bridge name contains invalid characters")
+	errOVSFlowsEmpty            = errors.New("OVS flow list is empty")
+	errOVSLogLinesInvalid       = errors.New("OVS log line count out of range")
 	errPMDMaskInvalid           = errors.New("PMD CPU mask must be empty or a hexadecimal value")
 	errPMDRXQueuesInvalid       = errors.New("PMD RX queue count must be at least 1")
 )
@@ -81,6 +88,137 @@ func (c *Client) GetOVSOtherConfig(ctx context.Context, key string) (string, err
 	}
 
 	return parseOVSConfigValue(string(output)), nil
+}
+
+// SetOVSOtherConfig sets or removes one key in Open_vSwitch other_config over
+// SSH. Passing an empty value removes the key from other_config.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newUnidirUDPFreezeAction (ovs/unidir_udp_freeze.go)
+//
+// Example:
+//
+//	SetOVSOtherConfig(ctx, "hw-offload-ct-unidir-udp-enabled", "true") enables
+//	unidirectional UDP offload before restarting ovs-vswitchd.
+func (c *Client) SetOVSOtherConfig(ctx context.Context, key, value string) error {
+	if err := c.validateOVSConfigKey(key); err != nil {
+		return err
+	}
+
+	if err := c.validateOVSConfigValue(value); err != nil {
+		return err
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	if value == "" {
+		_, err = shell.run(
+			nil,
+			"sudo",
+			"ovs-vsctl",
+			ovsTimeoutFlag,
+			ovsNoWaitFlag,
+			"--if-exists",
+			"remove",
+			"Open_vSwitch",
+			".",
+			"other_config",
+			key,
+		)
+
+		return err
+	}
+
+	_, err = shell.run(
+		nil,
+		"sudo",
+		"ovs-vsctl",
+		ovsTimeoutFlag,
+		ovsNoWaitFlag,
+		"set",
+		"Open_vSwitch",
+		".",
+		"other_config:"+key+"="+value,
+	)
+
+	return err
+}
+
+// RestoreOVSFlows installs OpenFlow rules on bridge with flowLines using
+// ovs-ofctl add-flows over SSH stdin.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newUnidirUDPFreezeAction (ovs/unidir_udp_freeze.go)
+//
+// Example:
+//
+//	RestoreOVSFlows(ctx, "br-mwan", savedFlows) reinstalls OpenFlow rules after
+//	an ovs-vswitchd restart while mwan-daemon is stopped.
+func (c *Client) RestoreOVSFlows(ctx context.Context, bridge string, flowLines []string) error {
+	if err := c.validateOVSBridgeName(bridge); err != nil {
+		return err
+	}
+
+	if len(flowLines) == 0 {
+		c.logger.Error("restore OVS flows called with empty flow list", "err", errOVSFlowsEmpty)
+
+		return errOVSFlowsEmpty
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	payload := []byte(strings.Join(flowLines, "\n") + "\n")
+	_, err = shell.run(payload, "sudo", "ovs-ofctl", "-O", "OpenFlow15", "add-flows", bridge, "-")
+
+	return err
+}
+
+// ReadOVSLogTail reads the last lines from
+// /var/log/openvswitch/ovs-vswitchd.log on the gateway over SSH.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newUnidirUDPFreezeAction (ovs/unidir_udp_freeze.go)
+//
+// Example:
+//
+//	ReadOVSLogTail(ctx, 2000) returns the last 2,000 log lines for CQE ERR and
+//	ovs_rcu blocked inspection.
+func (c *Client) ReadOVSLogTail(ctx context.Context, lines int) (string, error) {
+	if lines < minOVSLogLines || lines > maxOVSLogLines {
+		c.logger.Error("invalid OVS log line count", "lines", lines, "err", errOVSLogLinesInvalid)
+
+		return "", fmt.Errorf("%w: %d", errOVSLogLinesInvalid, lines)
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.run(nil, "sudo", "tail", "-n", strconv.Itoa(lines), ovsVSwitchdLog)
+	if err != nil {
+		return "", err
+	}
+
+	return string(output), nil
 }
 
 // SetPMDCores updates OVS other_config:pmd-cpu-mask
@@ -203,6 +341,50 @@ func (c *Client) validateOVSConfigKey(key string) error {
 			)
 
 			return fmt.Errorf("%w: %q", errOVSOtherConfigKeyInvalid, key)
+		}
+	}
+
+	return nil
+}
+
+func (c *Client) validateOVSConfigValue(value string) error {
+	for idx := range len(value) {
+		ch := value[idx]
+		isLower := ch >= 'a' && ch <= 'z'
+		isUpper := ch >= 'A' && ch <= 'Z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isLower && !isUpper && !isDigit && ch != '-' && ch != '_' && ch != '.' {
+			c.logger.Error(
+				"invalid OVS other_config value",
+				"value",
+				value,
+				"err",
+				errOVSOtherConfigValInvalid,
+			)
+
+			return fmt.Errorf("%w: %q", errOVSOtherConfigValInvalid, value)
+		}
+	}
+
+	return nil
+}
+
+func (c *Client) validateOVSBridgeName(bridge string) error {
+	if bridge == "" {
+		c.logger.Error("empty OVS bridge name", "err", errOVSBridgeInvalid)
+
+		return errOVSBridgeInvalid
+	}
+
+	for idx := range len(bridge) {
+		ch := bridge[idx]
+		isLower := ch >= 'a' && ch <= 'z'
+		isUpper := ch >= 'A' && ch <= 'Z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isLower && !isUpper && !isDigit && ch != '-' && ch != '_' {
+			c.logger.Error("invalid OVS bridge name", "bridge", bridge, "err", errOVSBridgeInvalid)
+
+			return fmt.Errorf("%w: %q", errOVSBridgeInvalid, bridge)
 		}
 	}
 

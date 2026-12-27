@@ -609,6 +609,35 @@ func (h *LinuxHost) SendMultiTupleUDP(
 	return errLinuxOnly
 }
 
+// RunUDPEchoBurst returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	runUnidirUDPBurstAndVerifyLogs (internal/tests/ovs/unidir_udp_freeze.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty UDPEchoBurstReport and
+//	errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) RunUDPEchoBurst(
+	_ context.Context,
+	_ runner.UDPEchoBurstSpec,
+) (runner.UDPEchoBurstReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.UDPEchoBurstReport{
+		Attempted:     0,
+		Replied:       0,
+		TimedOut:      0,
+		RepliesPerSec: 0,
+	}, errLinuxOnly
+}
+
 // RunWeightedLB returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]

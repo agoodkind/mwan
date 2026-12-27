@@ -656,6 +656,13 @@ func (h *actionTestHost) SendMultiTupleUDP(
 	return nil
 }
 
+func (h *actionTestHost) RunUDPEchoBurst(
+	context.Context,
+	runner.UDPEchoBurstSpec,
+) (runner.UDPEchoBurstReport, error) {
+	return runner.UDPEchoBurstReport{}, nil
+}
+
 func (h *actionTestHost) RunWeightedLB(
 	context.Context,
 	runner.WeightedLBSpec,
@@ -767,7 +774,16 @@ func (g *actionTestGateway) GetOVSOtherConfig(context.Context, string) (string, 
 	return "", nil
 }
 
-func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error { return nil }
+func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error          { return nil }
+func (g *actionTestGateway) SetOVSOtherConfig(context.Context, string, string) error { return nil }
+func (g *actionTestGateway) RestoreOVSFlows(context.Context, string, []string) error { return nil }
+
+func (g *actionTestGateway) ReadOVSLogTail(
+	context.Context,
+	int,
+) (string, error) {
+	return "", nil
+}
 
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
 	t.Parallel()

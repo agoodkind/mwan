@@ -255,6 +255,31 @@ type MultiTupleUDPSpec struct {
 	Interval    time.Duration
 }
 
+// UDPEchoBurstSpec configures an uncapped two-way
+// UDP echo burst from SendNS to Dst in RecvNS for
+// Duration using Concurrency workers cycling
+// through source ports BaseSrcPort..MaxSrcPort.
+type UDPEchoBurstSpec struct {
+	SendNS       string
+	RecvNS       string
+	SrcIP        netip.Addr
+	Dst          netip.AddrPort
+	BaseSrcPort  uint16
+	MaxSrcPort   uint16
+	Duration     time.Duration
+	Concurrency  int
+	ReplyTimeout time.Duration
+}
+
+// UDPEchoBurstReport records exchange counts,
+// timeouts, and reply rate for RunUDPEchoBurst.
+type UDPEchoBurstReport struct {
+	Attempted     uint64  `json:"attempted"`
+	Replied       uint64  `json:"replied"`
+	TimedOut      uint64  `json:"timed_out"`
+	RepliesPerSec float64 `json:"replies_per_sec"`
+}
+
 // WeightedLBTarget identifies one ISP namespace
 // and the expected post-NAT source IP for flows
 // hashed onto that ISP.
@@ -863,6 +888,7 @@ type HostTraffic interface {
 	) error
 	SendAndVerifyFragmentedUDP(ctx context.Context, spec FragmentedUDPSpec) error
 	SendMultiTupleUDP(ctx context.Context, spec MultiTupleUDPSpec) error
+	RunUDPEchoBurst(ctx context.Context, spec UDPEchoBurstSpec) (UDPEchoBurstReport, error)
 	RunWeightedLB(ctx context.Context, spec WeightedLBSpec) (WeightedLBReport, error)
 	RunTCPChurn(ctx context.Context, spec TCPChurnSpec) (TCPChurnReport, error)
 }
@@ -904,7 +930,10 @@ type GatewaySystem interface {
 // core-mask and RX-queue tuning over SSH.
 type GatewayOVSTuning interface {
 	GetOVSOtherConfig(ctx context.Context, key string) (string, error)
+	SetOVSOtherConfig(ctx context.Context, key, value string) error
 	SetPMDCores(ctx context.Context, mask string, rxq int) error
+	RestoreOVSFlows(ctx context.Context, bridge string, flowLines []string) error
+	ReadOVSLogTail(ctx context.Context, lines int) (string, error)
 }
 
 // Gateway abstracts gateway gRPC and SSH
