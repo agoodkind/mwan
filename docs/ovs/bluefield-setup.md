@@ -122,10 +122,17 @@ for the required runtime settings.
    Parameter `esw_multiport` must report `value true`. Field `HugePages_Total`
    must be nonzero.
 
-4. Prevent `systemd-networkd` from claiming Sub-Function interfaces that mwan
-   manages. Stock BlueField file `/usr/lib/systemd/network/05-mlnx-dp.network`
-   matches Sub-Function interfaces. That default unit starts a DHCPv6 client
-   that binds UDP port `546` and blocks the mwan DHCPv6 client.
+4. Prevent `systemd-networkd` and `NetworkManager` from claiming Sub-Function
+   interfaces that mwan manages. Stock BlueField file
+   `/usr/lib/systemd/network/05-mlnx-dp.network` matches Sub-Function
+   interfaces. That default unit starts a DHCPv6 client that binds UDP port
+   `546` and blocks the mwan DHCPv6 client.
+
+   Stock BlueField file `/etc/NetworkManager/conf.d/40-mlnx.conf` ignores
+   `driver:mlx5_core` and misses Sub-Function ports reporting driver
+   `mlx5_core.sf`. NetworkManager claims those ports at boot and sets
+   `addr_gen_mode` to `1`. That setting stops Linux from creating a `fe80::`
+   link-local IPv6 address on the port.
 
    Create `/etc/systemd/network/00-mwan-unmanaged.network` with `Unmanaged=yes`
    in the `[Link]` section. Scope the `[Match]` section to the Sub-Function
@@ -142,15 +149,25 @@ for the required runtime settings.
    Unmanaged=yes
    ```
 
-   Reload `systemd-networkd` and check each managed Sub-Function interface:
+   Create `/etc/NetworkManager/conf.d/41-mwan-sf.conf` so NetworkManager leaves
+   all Mellanox Sub-Function ports unmanaged:
+
+   ```ini
+   [keyfile]
+   unmanaged-devices+=driver:mlx5_core.sf
+   ```
+
+   Reload both services and check each managed Sub-Function interface:
 
    ```sh
    networkctl reload
+   nmcli general reload
    networkctl status enp3s0f0s12
+   nmcli device status
    ```
 
-   Command `networkctl status` must report `unmanaged` in the `State` line for
-   each matched interface.
+   Command `networkctl status` must report `unmanaged` in the `State` line and
+   `nmcli device status` must report `unmanaged` for each Sub-Function port.
 
 5. Install the required host packages on the card before installing
    `mwan-daemon`. Install `sysrepo` and `rousette` first. Install `nghttpx` as
