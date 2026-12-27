@@ -79,6 +79,7 @@ func IPv41to1DNAT() runner.Test {
 		Throughput:               nil,
 		Offload:                  defaultOffloadCheck([]string{"ovs_route_conflict"}),
 		Action:                   nil,
+		ActionBeforeTraffic:      false,
 	}
 }
 

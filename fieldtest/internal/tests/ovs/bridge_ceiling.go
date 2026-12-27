@@ -80,8 +80,9 @@ func BridgeCeiling() runner.Test {
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 		},
-		Offload: nil,
-		Action:  nil,
+		Offload:             nil,
+		Action:              nil,
+		ActionBeforeTraffic: false,
 	}
 }
 

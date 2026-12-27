@@ -89,7 +89,8 @@ func BF2CleanRestart() runner.Test {
 			MinTable0RefreshDelta: 0,
 			MaxTable0RefreshDelta: nil,
 		},
-		Action: restartDaemonAction,
+		Action:              restartDaemonAction,
+		ActionBeforeTraffic: false,
 	}
 }
 

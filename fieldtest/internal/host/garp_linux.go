@@ -6,15 +6,16 @@ package host
 // causes Linux to delete IPv6 addresses and flush non-kernel static routes on
 // that interface and leaves peer neighbor caches pointing at the previous MAC.
 // These helpers snapshot global IPv6 addresses and non-kernel routes before
-// cycling the link, restore them after carrier returns, and broadcast
-// Gratuitous ARP announcements for each global IPv4 address on the link.
+// cycling the link, restore them after carrier returns, broadcast Gratuitous
+// ARP announcements for each global IPv4 address on the link, and send
+// unsolicited ICMPv6 Neighbor Advertisements for each global IPv6 address.
 //
 // Example:
 //
 //	Rotating nic1's MAC in namespace isp saves 2001:db8:30::ffff/64 and
 //	2001:db8:10::/48 via 2001:db8:30::1, restores both after carrier
-//	returns, and broadcasts a Gratuitous ARP frame for 203.0.113.1
-//	announcing the new MAC.
+//	returns, broadcasts a Gratuitous ARP frame for 203.0.113.1, and sends an
+//	unsolicited ICMPv6 Neighbor Advertisement for 2001:db8:30::ffff.
 
 import (
 	"encoding/binary"
@@ -230,7 +231,11 @@ func (h *LinuxHost) restoreRoutesAndAnnounceMAC(
 				return err
 			}
 
-			return h.sendLinkGratuitousARP(link, mac)
+			if err := h.sendLinkGratuitousARP(link, mac); err != nil {
+				return err
+			}
+
+			return h.sendLinkUnsolicitedNA(link, mac)
 		},
 	)
 }
@@ -325,4 +330,85 @@ func buildGratuitousARPFrame(mac net.HardwareAddr, ipv4 net.IP) []byte {
 	copy(frame[38:42], ipv4)
 
 	return frame
+}
+
+func (h *LinuxHost) sendLinkUnsolicitedNA(link netlink.Link, mac net.HardwareAddr) error {
+	linkName := link.Attrs().Name
+	addrs, err := h.listGlobalIPv6Addrs(link)
+	if err != nil {
+		return err
+	}
+
+	globalIPv6 := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		if addr.IP == nil || addr.IP.To4() != nil || !addr.IP.IsGlobalUnicast() {
+			continue
+		}
+
+		globalIPv6 = append(globalIPv6, addr.IP)
+	}
+
+	if len(globalIPv6) == 0 {
+		return nil
+	}
+
+	protocol := bits.ReverseBytes16(etherTypeIPv6)
+	socketFD, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, int(protocol))
+	if err != nil {
+		h.logger.Error(
+			"open AF_PACKET socket for unsolicited NA failed",
+			"link",
+			linkName,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("open AF_PACKET socket for unsolicited NA on %s: %w", linkName, err)
+	}
+
+	defer func() { _ = unix.Close(socketFD) }()
+
+	sockAddr := &unix.SockaddrLinklayer{
+		Protocol: protocol,
+		Ifindex:  link.Attrs().Index,
+		Halen:    ethernetAddrLen,
+		Addr:     [8]byte{0x33, 0x33, 0x00, 0x00, 0x00, 0x01},
+	}
+
+	for _, ipv6 := range globalIPv6 {
+		frame, buildErr := BuildUnsolicitedNAFrame(mac, ipv6)
+		if buildErr != nil {
+			h.logger.Error(
+				"build unsolicited NA failed",
+				"link",
+				linkName,
+				"ip",
+				ipv6.String(),
+				"mac",
+				mac.String(),
+				"err",
+				buildErr,
+			)
+
+			return fmt.Errorf("build unsolicited NA for %s on %s: %w", ipv6, linkName, buildErr)
+		}
+
+		if err := unix.Sendto(socketFD, frame, 0, sockAddr); err != nil {
+			h.logger.Error(
+				"send unsolicited NA failed",
+				"link",
+				linkName,
+				"ip",
+				ipv6.String(),
+				"mac",
+				mac.String(),
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("send unsolicited NA for %s on %s: %w", ipv6, linkName, err)
+		}
+	}
+
+	return nil
 }

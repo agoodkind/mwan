@@ -111,5 +111,6 @@ func Find(id string) (runner.Test, bool) {
 		Throughput:               nil,
 		Offload:                  nil,
 		Action:                   nil,
+		ActionBeforeTraffic:      false,
 	}, false
 }
