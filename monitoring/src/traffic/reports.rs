@@ -1,5 +1,8 @@
-//! Per-WAN top talker and top destination traffic report aggregation.
+//! Per-WAN top talker, top destination, and verification coverage aggregation.
 
+use super::coverage::Span;
+use super::coverage::WanBucket;
+use super::coverage::merge_spans;
 use super::history;
 use super::history::ScanItem;
 use crate::platform::ClientBinding;
@@ -34,11 +37,51 @@ pub struct ClientSummary {
     pub top_destinations: Vec<DestinationTotal>,
 }
 
-/// Ranked top talkers and completeness status for a single WAN over a report window.
+/// Totals of the stored intervals that one rejection reason removed from a report window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedTotals {
+    pub duration_ns: i64,
+    /// Bytes that the WAN interface counted in these intervals.
+    pub wan_rx_bytes: u64,
+    pub wan_tx_bytes: u64,
+    /// Bytes that connection tracking attributed to clients before the rejection.
+    pub client_rx_bytes: u64,
+    pub client_tx_bytes: u64,
+}
+
+/// Measured coverage of one WAN's client attribution over a report window.
+///
+/// Sampled time is the time with stored intervals. Verified time is the sampled time
+/// in which the client byte counts passed the check against the WAN interface counters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub window_ns: i64,
+    pub sampled_ns: i64,
+    pub verified_ns: i64,
+    /// Bytes that the WAN interface counted in the sampled time.
+    pub wan_rx_bytes: u64,
+    pub wan_tx_bytes: u64,
+    /// Bytes of all clients in the verified time, including clients below the top ranks.
+    pub verified_rx_bytes: u64,
+    pub verified_tx_bytes: u64,
+    /// Rejected intervals by reason.
+    pub rejected: BTreeMap<String, RejectedTotals>,
+    /// True when the report could not read part of the stored traffic history.
+    pub history_unreadable: bool,
+}
+
+impl Coverage {
+    /// Return the part of the window without stored intervals.
+    pub fn unsampled_ns(&self) -> i64 {
+        self.window_ns.saturating_sub(self.sampled_ns).max(0)
+    }
+}
+
+/// Ranked top talkers and measured coverage for a single WAN over a report window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WanTopTalkers {
     pub wan: String,
-    pub complete: bool,
+    pub coverage: Coverage,
     pub clients: Vec<ClientSummary>,
 }
 
@@ -51,18 +94,53 @@ struct ClientAccumulator {
     destinations: BTreeMap<IpAddr, (u64, u64)>,
 }
 
+#[derive(Default)]
 struct WanAccumulator {
-    complete: bool,
+    measured: Coverage,
+    sampled: Vec<Span>,
+    verified: Vec<Span>,
     clients: BTreeMap<IpAddr, ClientAccumulator>,
 }
 
-impl Default for WanAccumulator {
-    fn default() -> Self {
-        Self {
-            complete: true,
-            clients: BTreeMap::new(),
-        }
+fn span_ns(span: &Span) -> i64 {
+    (span.end - span.start)
+        .num_nanoseconds()
+        .unwrap_or(i64::MAX)
+}
+
+fn merged_ns(mut spans: Vec<Span>) -> i64 {
+    merge_spans(&mut spans);
+    spans
+        .iter()
+        .fold(0_i64, |total, span| total.saturating_add(span_ns(span)))
+}
+
+fn clip(spans: &[Span], start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<Span> {
+    spans
+        .iter()
+        .filter_map(|span| {
+            let clipped = Span {
+                start: span.start.max(start),
+                end: span.end.min(end),
+            };
+            (clipped.start < clipped.end).then_some(clipped)
+        })
+        .collect()
+}
+
+/// Return the rejection reason and the client byte totals of a bucket that a report
+/// must leave out of the rankings.
+fn rejection_of(bucket: &WanBucket, max_link_mbps: u64) -> Option<(String, u64, u64)> {
+    if let Some(record) = &bucket.rejection {
+        return Some((
+            record.reason.clone(),
+            record.client_rx_bytes,
+            record.client_tx_bytes,
+        ));
     }
+    let reason = bucket.check_reason(max_link_mbps)?;
+    let (client_rx, client_tx) = bucket.attributed_totals();
+    Some((reason.describe().to_owned(), client_rx, client_tx))
 }
 
 fn find_binding(identity: &ClientIdentitySnapshot, client_ip: IpAddr) -> Option<&ClientBinding> {
@@ -88,21 +166,45 @@ pub fn per_wan_top_talkers(
     top_n: usize,
 ) -> BTreeMap<String, WanTopTalkers> {
     let mut wans: BTreeMap<String, WanAccumulator> = BTreeMap::new();
-    let mut had_gap = false;
+    let mut history_unreadable = false;
     let max_link_mbps = store.max_link_mbps();
+    let window_ns = (end - start).num_nanoseconds().unwrap_or(i64::MAX).max(0);
 
     let scan_result = store.scan_range(start, end, &mut |item| {
         match item {
-            ScanItem::Gap(_) => {
-                had_gap = true;
-            }
+            // The window has no stored intervals for the time that a collector stop lost.
+            ScanItem::Gap(_) => {}
             ScanItem::Bucket(stored, identity) => {
                 let wan_acc = wans.entry(stored.bucket.wan.clone()).or_default();
-                if !stored.bucket.complete || !stored.bucket.check(max_link_mbps) {
-                    wan_acc.complete = false;
+                let spans = clip(&stored.bucket.coverage, start, end);
+                let measured = &mut wan_acc.measured;
+                measured.wan_rx_bytes =
+                    measured.wan_rx_bytes.saturating_add(stored.bucket.rx_bytes);
+                measured.wan_tx_bytes =
+                    measured.wan_tx_bytes.saturating_add(stored.bucket.tx_bytes);
+                wan_acc.sampled.extend_from_slice(&spans);
+
+                if let Some((reason, client_rx, client_tx)) =
+                    rejection_of(&stored.bucket, max_link_mbps)
+                {
+                    let totals = measured.rejected.entry(reason).or_default();
+                    totals.duration_ns = spans.iter().fold(totals.duration_ns, |total, span| {
+                        total.saturating_add(span_ns(span))
+                    });
+                    totals.wan_rx_bytes =
+                        totals.wan_rx_bytes.saturating_add(stored.bucket.rx_bytes);
+                    totals.wan_tx_bytes =
+                        totals.wan_tx_bytes.saturating_add(stored.bucket.tx_bytes);
+                    totals.client_rx_bytes = totals.client_rx_bytes.saturating_add(client_rx);
+                    totals.client_tx_bytes = totals.client_tx_bytes.saturating_add(client_tx);
                     return Ok(());
                 }
+                wan_acc.verified.extend(spans);
                 for flow in &stored.bucket.flows {
+                    measured.verified_rx_bytes =
+                        measured.verified_rx_bytes.saturating_add(flow.rx_bytes);
+                    measured.verified_tx_bytes =
+                        measured.verified_tx_bytes.saturating_add(flow.tx_bytes);
                     let client = wan_acc.clients.entry(flow.client_ip).or_default();
                     if let Some(binding) =
                         identity.and_then(|snap| find_binding(snap, flow.client_ip))
@@ -130,11 +232,16 @@ pub fn per_wan_top_talkers(
 
     if let Err(err) = scan_result {
         eprintln!("Failed to scan traffic history for top talkers: {err:#}");
-        had_gap = true;
+        history_unreadable = true;
     }
 
     let mut report = BTreeMap::new();
     for (wan, acc) in wans {
+        let mut coverage = acc.measured;
+        coverage.window_ns = window_ns;
+        coverage.sampled_ns = merged_ns(acc.sampled);
+        coverage.verified_ns = merged_ns(acc.verified);
+        coverage.history_unreadable = history_unreadable;
         let mut clients: Vec<ClientSummary> = acc
             .clients
             .into_iter()
@@ -175,7 +282,7 @@ pub fn per_wan_top_talkers(
             wan.clone(),
             WanTopTalkers {
                 wan,
-                complete: acc.complete && !had_gap,
+                coverage,
                 clients,
             },
         );
@@ -189,6 +296,7 @@ mod tests {
     use crate::traffic::ATTRIBUTION_SOURCE;
     use crate::traffic::FlowDelta;
     use crate::traffic::Time;
+    use crate::traffic::coverage::CLIENTS_EXCEED_WAN;
     use crate::traffic::coverage::Span;
     use crate::traffic::coverage::WanBucket;
     use anyhow::Context;
@@ -270,6 +378,7 @@ mod tests {
                 check_coverage: vec![span],
                 rx_limit: 90_000,
                 tx_limit: 40_000,
+                rejection: None,
             },
         );
         // WAN 2: incomplete bucket (interface bytes retained, flows uncorroborated).
@@ -279,13 +388,20 @@ mod tests {
             complete: true,
             rx_bytes: 500_000,
             tx_bytes: 200_000,
-            flows: vec![],
+            flows: vec![FlowDelta {
+                client_ip: client_a,
+                destination_ip: dest_small,
+                protocol: 6,
+                rx_bytes: 900_000,
+                tx_bytes: 100_000,
+            }],
             coverage: vec![span],
             check_coverage: vec![span],
             rx_limit: 500_000,
             tx_limit: 200_000,
+            rejection: None,
         };
-        wan2_bucket.mark_incomplete();
+        wan2_bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
         wans.insert("wan2".to_owned(), wan2_bucket);
 
         store.record_interval(base, base + Duration::seconds(5), &identity, wans)?;
@@ -294,8 +410,16 @@ mod tests {
         let report = per_wan_top_talkers(&store, base, base + Duration::hours(1), 5);
         assert_eq!(report.len(), 2);
 
+        let five_seconds_ns = 5_000_000_000;
         let wan1 = report.get("wan1").context("missing wan1 report")?;
-        assert!(wan1.complete);
+        assert!(wan1.coverage.rejected.is_empty());
+        assert_eq!(wan1.coverage.unsampled_ns(), 719 * five_seconds_ns);
+        assert_eq!(wan1.coverage.window_ns, 720 * five_seconds_ns);
+        assert_eq!(wan1.coverage.sampled_ns, five_seconds_ns);
+        assert_eq!(wan1.coverage.verified_ns, five_seconds_ns);
+        assert_eq!(wan1.coverage.wan_rx_bytes, 90_000);
+        assert_eq!(wan1.coverage.verified_rx_bytes, 90_000);
+        assert_eq!(wan1.coverage.verified_tx_bytes, 40_000);
         assert_eq!(wan1.clients.len(), 2);
         // client_b total = 105_000 > client_a total = 25_000
         assert_eq!(wan1.clients[0].ip, client_b);
@@ -314,8 +438,20 @@ mod tests {
         assert_eq!(wan1.clients[1].tx_bytes, 5_000);
 
         let wan2 = report.get("wan2").context("missing wan2 report")?;
-        assert!(!wan2.complete);
         assert!(wan2.clients.is_empty());
+        assert_eq!(wan2.coverage.sampled_ns, five_seconds_ns);
+        assert_eq!(wan2.coverage.verified_ns, 0);
+        assert_eq!(wan2.coverage.wan_rx_bytes, 500_000);
+        assert_eq!(
+            wan2.coverage.rejected.get(CLIENTS_EXCEED_WAN),
+            Some(&RejectedTotals {
+                duration_ns: five_seconds_ns,
+                wan_rx_bytes: 500_000,
+                wan_tx_bytes: 200_000,
+                client_rx_bytes: 900_000,
+                client_tx_bytes: 100_000,
+            })
+        );
         Ok(())
     }
 }

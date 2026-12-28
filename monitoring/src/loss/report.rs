@@ -14,6 +14,7 @@ use crate::mail;
 use crate::platform::DaemonSnapshot;
 use crate::platform::ForwardingState;
 use crate::traffic::reports::ClientSummary;
+use crate::traffic::reports::Coverage;
 use crate::traffic::reports::WanTopTalkers;
 use anyhow::Context;
 use anyhow::Result;
@@ -30,6 +31,11 @@ const KIB: f64 = 1024.0;
 const MIB: f64 = 1024.0 * 1024.0;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 const TIB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+/// Smallest share of a report window, in percent, that the top talkers table must miss
+/// before the report states its coverage.
+const COVERAGE_NOTE_PERCENT: i64 = 1;
 
 /// Rendered email subject, structured content blocks, and attached file paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,15 +479,114 @@ fn append_top_talkers(
     }
 }
 
+/// Return true when the report must state the coverage of the top talkers table.
+///
+/// Each start of the traffic collector loses a few seconds of samples. The report states
+/// the coverage only when the table misses at least `COVERAGE_NOTE_PERCENT` of the window.
+fn coverage_is_partial(coverage: &Coverage) -> bool {
+    let missing_ns = coverage.window_ns.saturating_sub(coverage.verified_ns);
+    let threshold_ns = (coverage.window_ns / 100)
+        .saturating_mul(COVERAGE_NOTE_PERCENT)
+        .max(1);
+    coverage.history_unreadable || missing_ns >= threshold_ns
+}
+
+fn count_units(count: i64, unit: &str) -> String {
+    if count == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{count} {unit}s")
+    }
+}
+
+fn format_duration_ns(duration_ns: i64) -> String {
+    let seconds = duration_ns.max(0).saturating_add(NANOS_PER_SECOND / 2) / NANOS_PER_SECOND;
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(count_units(hours, "hour"));
+    }
+    if minutes > 0 {
+        parts.push(count_units(minutes, "minute"));
+    }
+    if hours == 0 && (rest > 0 || minutes == 0) {
+        parts.push(count_units(rest, "second"));
+    }
+    parts.join(" ")
+}
+
+/// Build the table that splits one WAN's report window into verified, rejected, and
+/// unsampled time.
+fn coverage_table(wan: &str, coverage: &Coverage) -> mail::Block {
+    let mut rejected: Vec<_> = coverage.rejected.iter().collect();
+    rejected.sort_by(|(a_reason, a), (b_reason, b)| {
+        b.duration_ns
+            .cmp(&a.duration_ns)
+            .then_with(|| a_reason.cmp(b_reason))
+    });
+    let (rejected_rx, rejected_tx) = rejected.iter().fold((0_u64, 0_u64), |(rx, tx), row| {
+        (
+            rx.saturating_add(row.1.wan_rx_bytes),
+            tx.saturating_add(row.1.wan_tx_bytes),
+        )
+    });
+
+    let mut rows = vec![vec![
+        "Verified".to_owned(),
+        format_duration_ns(coverage.verified_ns),
+        format_bytes(coverage.wan_rx_bytes.saturating_sub(rejected_rx)),
+        format_bytes(coverage.wan_tx_bytes.saturating_sub(rejected_tx)),
+        format_bytes(coverage.verified_rx_bytes),
+        format_bytes(coverage.verified_tx_bytes),
+    ]];
+    for (reason, totals) in rejected {
+        rows.push(vec![
+            format!("Rejected: {reason}"),
+            format_duration_ns(totals.duration_ns),
+            format_bytes(totals.wan_rx_bytes),
+            format_bytes(totals.wan_tx_bytes),
+            format_bytes(totals.client_rx_bytes),
+            format_bytes(totals.client_tx_bytes),
+        ]);
+    }
+    if coverage.unsampled_ns() >= NANOS_PER_SECOND {
+        let mut row = vec![
+            "Not sampled".to_owned(),
+            format_duration_ns(coverage.unsampled_ns()),
+        ];
+        row.resize(6, String::new());
+        rows.push(row);
+    }
+    mail::Block::table(
+        &format!("Top talkers coverage: {wan}"),
+        &[
+            "Traffic",
+            "Time",
+            "WAN download",
+            "WAN upload",
+            "Client download",
+            "Client upload",
+        ],
+        rows,
+    )
+}
+
 fn append_wan_top_talkers(blocks: &mut Vec<mail::Block>, talkers: &WanTopTalkers) {
-    if !talkers.complete {
-        blocks.push(mail::Block::text(&format!(
-            "Top talkers attribution for {} is incomplete because of hardware offload or missing traffic intervals. Partial or missing client totals do not represent zero usage.",
+    let partial = coverage_is_partial(&talkers.coverage);
+    if partial {
+        let mut note = format!(
+            "This table shows which part of the last {} the top talkers for {} cover.",
+            format_duration_ns(talkers.coverage.window_ns),
             talkers.wan
-        )));
+        );
+        if talkers.coverage.history_unreadable {
+            note.push_str(" The report could not read part of the stored traffic history.");
+        }
+        blocks.push(mail::Block::text(&note));
+        blocks.push(coverage_table(&talkers.wan, &talkers.coverage));
     }
     if talkers.clients.is_empty() {
-        if talkers.complete {
+        if !partial {
             blocks.push(mail::Block::text(&format!(
                 "Top talkers for {}: no attributed client traffic recorded in this window.",
                 talkers.wan
@@ -490,10 +595,10 @@ fn append_wan_top_talkers(blocks: &mut Vec<mail::Block>, talkers: &WanTopTalkers
         return;
     }
 
-    let caption = if talkers.complete {
-        format!("Top talkers: {}", talkers.wan)
+    let caption = if partial {
+        format!("Top talkers: {} (verified intervals only)", talkers.wan)
     } else {
-        format!("Top talkers: {} (incomplete attribution)", talkers.wan)
+        format!("Top talkers: {}", talkers.wan)
     };
     let rows = talkers.clients.iter().map(format_client_row).collect();
     blocks.push(mail::Block::table(
@@ -749,6 +854,7 @@ mod tests {
     use crate::platform::OvsRuleSnapshot;
     use crate::platform::OvsSnapshot;
     use crate::traffic::reports::DestinationTotal;
+    use crate::traffic::reports::RejectedTotals;
     use chrono::Duration;
     use std::net::IpAddr;
     use std::net::Ipv4Addr;
@@ -947,11 +1053,12 @@ mod tests {
         )?;
 
         let mut top_talkers = BTreeMap::new();
+        let coverage = Coverage::default();
         top_talkers.insert(
             "wan-primary".to_owned(),
             WanTopTalkers {
                 wan: "wan-primary".to_owned(),
-                complete: true,
+                coverage,
                 clients: vec![ClientSummary {
                     ip: IpAddr::V4(Ipv4Addr::new(192, 168, 10, 42)),
                     mac: "aa:bb:cc:dd:ee:42".to_owned(),
@@ -967,11 +1074,30 @@ mod tests {
                 }],
             },
         );
+        let mut rejected = BTreeMap::new();
+        rejected.insert(
+            "client bytes exceed WAN interface bytes".to_owned(),
+            RejectedTotals {
+                duration_ns: 120 * NANOS_PER_SECOND,
+                wan_rx_bytes: 500_000,
+                wan_tx_bytes: 200_000,
+                client_rx_bytes: 900_000,
+                client_tx_bytes: 100_000,
+            },
+        );
+        let coverage = Coverage {
+            window_ns: 300 * NANOS_PER_SECOND,
+            sampled_ns: 180 * NANOS_PER_SECOND,
+            verified_ns: 60 * NANOS_PER_SECOND,
+            wan_rx_bytes: 2 * 1_048_576,
+            rejected,
+            ..Coverage::default()
+        };
         top_talkers.insert(
             "wan-backup".to_owned(),
             WanTopTalkers {
                 wan: "wan-backup".to_owned(),
-                complete: false,
+                coverage,
                 clients: Vec::new(),
             },
         );
@@ -1010,7 +1136,17 @@ mod tests {
         assert!(body_text.contains("mwan-offload.png"));
         assert!(body_text.contains("Top talkers: wan-primary"));
         assert!(body_text.contains("workstation (192.168.10.42)"));
-        assert!(body_text.contains("attribution for wan-backup is incomplete"));
+        assert!(
+            body_text
+                .contains("which part of the last 5 minutes the top talkers for wan-backup cover.")
+        );
+        assert!(body_text.contains("Top talkers coverage: wan-backup"));
+        assert!(body_text.contains("1 minute"));
+        assert!(body_text.contains("1.5 MiB"));
+        assert!(body_text.contains("Rejected: client bytes exceed WAN interface bytes"));
+        assert!(body_text.contains("878.9 KiB"));
+        assert!(body_text.contains("Not sampled"));
+        assert!(!body_text.contains("hardware offload"));
         assert!(body_text.contains("MWAN gateway telemetry"));
         assert!(body_text.contains("BGP announcing"));
         assert!(body_text.contains("2/2 established"));
@@ -1118,11 +1254,12 @@ mod tests {
         )?;
 
         let mut top_talkers = BTreeMap::new();
+        let coverage = Coverage::default();
         top_talkers.insert(
             "sonic".to_owned(),
             WanTopTalkers {
                 wan: "sonic".to_owned(),
-                complete: true,
+                coverage,
                 clients: vec![ClientSummary {
                     ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
                     mac: "11:22:33:44:55:66".to_owned(),
