@@ -26,6 +26,7 @@ grpc = [
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dns-lookup = "4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 libc = "0.2"
@@ -33,6 +34,7 @@ monitoring-ffi = { path = "ffi" }
 nix = { version = "0.32", features = ["net", "poll", "socket", "time", "uio"] }
 pnet_packet = { version = "0.35", default-features = false }
 prost = { version = "0.13", optional = true }
+rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }

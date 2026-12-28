@@ -1,8 +1,12 @@
 //! Platform-agnostic multi-WAN conntrack traffic accounting and counter corroboration.
 
 pub mod accounting;
+pub mod collector;
 pub mod coverage;
+pub mod history;
 pub mod netfilter;
+pub mod reports;
+pub mod restart;
 
 use crate::platform::ClientIdentitySnapshot;
 use crate::platform::ProviderInfo;
