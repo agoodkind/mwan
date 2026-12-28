@@ -195,7 +195,7 @@ impl RingBuffer {
         let core_avgs = core_sums
             .into_iter()
             .zip(core_counts)
-            .map(|(sum, core_count)| (core_count > 0).then(|| sum / core_count as f64))
+            .map(|(sum, core_count)| (core_count > 0).then_some(sum / core_count as f64))
             .collect();
         (
             Some(overall_sum / count as f64),
