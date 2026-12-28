@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -24,8 +25,11 @@ import (
 )
 
 const (
-	liveBinaryUpgradeID         = "live-binary-upgrade"
-	binaryUpgradeCleanupTimeout = 30 * time.Second
+	liveBinaryUpgradeID          = "live-binary-upgrade"
+	binaryUpgradeCleanupTimeout  = 30 * time.Second
+	binaryUpgradeBGPPollInterval = 500 * time.Millisecond
+	binaryUpgradeBGPWaitTimeout  = 45 * time.Second
+	binaryUpgradeBGPMaxAttempts  = 90
 
 	portBinaryUpgradeProbeV4 = 46801
 	portBinaryUpgradeISPV4   = 47801
@@ -34,6 +38,28 @@ const (
 	portBinaryUpgradeProbeIn = 46803
 	portBinaryUpgradeISPIn   = 47803
 )
+
+var errBinaryUpgradeBGPTimeout = errors.New(
+	"BGP sessions did not re-establish after daemon restart",
+)
+
+type binaryUpgradeTiming struct {
+	cleanupTimeout  time.Duration
+	bgpPollInterval time.Duration
+	bgpWaitTimeout  time.Duration
+	bgpMaxAttempts  int
+	after           func(ctx context.Context, dur time.Duration) error
+}
+
+func defaultBinaryUpgradeTiming() binaryUpgradeTiming {
+	return binaryUpgradeTiming{
+		cleanupTimeout:  binaryUpgradeCleanupTimeout,
+		bgpPollInterval: binaryUpgradeBGPPollInterval,
+		bgpWaitTimeout:  binaryUpgradeBGPWaitTimeout,
+		bgpMaxAttempts:  binaryUpgradeBGPMaxAttempts,
+		after:           sleepWithContext,
+	}
+}
 
 // LiveBinaryUpgrade returns the
 // live-binary-upgrade scenario definition
@@ -95,12 +121,12 @@ func LiveBinaryUpgrade() runner.Test {
 			portProbeV6In: portBinaryUpgradeProbeIn,
 			portISPV6In:   portBinaryUpgradeISPIn,
 		},
-		action: newLiveBinaryUpgradeAction(binaryUpgradeCleanupTimeout),
+		action: newLiveBinaryUpgradeAction(defaultBinaryUpgradeTiming()),
 	})
 }
 
 func newLiveBinaryUpgradeAction(
-	cleanupTimeout time.Duration,
+	timing binaryUpgradeTiming,
 ) func(ctx context.Context, host runner.Host, gw runner.Gateway) error {
 	return func(
 		ctx context.Context,
@@ -115,7 +141,10 @@ func newLiveBinaryUpgradeAction(
 				return
 			}
 
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			cleanupCtx, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx),
+				timing.cleanupTimeout,
+			)
 			defer cancel()
 
 			if err := gatewayClient.CleanupDaemonBinary(cleanupCtx); err != nil {
@@ -145,7 +174,7 @@ func newLiveBinaryUpgradeAction(
 
 		restartNeeded = true
 
-		if err := restartAndWaitHealthy(ctx, gatewayClient, "upgrade"); err != nil {
+		if err := restartAndWaitHealthy(ctx, gatewayClient, "upgrade", timing); err != nil {
 			return err
 		}
 
@@ -155,7 +184,7 @@ func newLiveBinaryUpgradeAction(
 			return fmt.Errorf("rollback mwan-daemon binary: %w", err)
 		}
 
-		if err := restartAndWaitHealthy(ctx, gatewayClient, "rollback"); err != nil {
+		if err := restartAndWaitHealthy(ctx, gatewayClient, "rollback", timing); err != nil {
 			return err
 		}
 
@@ -170,6 +199,7 @@ func restartAndWaitHealthy(
 	ctx context.Context,
 	gatewayClient runner.Gateway,
 	phase string,
+	timing binaryUpgradeTiming,
 ) error {
 	if err := gatewayClient.RestartDaemon(ctx); err != nil {
 		slog.Error("restart mwan-daemon failed", "phase", phase, "err", err)
@@ -183,5 +213,54 @@ func restartAndWaitHealthy(
 		return fmt.Errorf("wait healthy after %s: %w", phase, err)
 	}
 
-	return nil
+	return waitBGPEstablished(ctx, gatewayClient, phase, timing)
+}
+
+func waitBGPEstablished(
+	ctx context.Context,
+	gatewayClient runner.Gateway,
+	phase string,
+	timing binaryUpgradeTiming,
+) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timing.bgpWaitTimeout)
+	defer cancel()
+
+	var lastErr error
+
+	for attempt := range timing.bgpMaxAttempts {
+		status, err := gatewayClient.BGPStatus(waitCtx)
+		if err == nil && status.Announcing && status.AllEstablished && len(status.Peers) > 0 {
+			return nil
+		}
+
+		if err != nil {
+			lastErr = err
+		}
+
+		if attempt+1 == timing.bgpMaxAttempts {
+			break
+		}
+
+		if err := timing.after(waitCtx, timing.bgpPollInterval); err != nil {
+			slog.Error("BGP establishment wait canceled", "phase", phase, "err", err)
+
+			return fmt.Errorf("%w after %s: %w", errBinaryUpgradeBGPTimeout, phase, err)
+		}
+	}
+
+	slog.Error(
+		"BGP sessions did not re-establish after daemon restart",
+		"phase",
+		phase,
+		"last_err",
+		lastErr,
+		"err",
+		errBinaryUpgradeBGPTimeout,
+	)
+
+	if lastErr != nil {
+		return fmt.Errorf("%w after %s: %w", errBinaryUpgradeBGPTimeout, phase, lastErr)
+	}
+
+	return fmt.Errorf("%w after %s", errBinaryUpgradeBGPTimeout, phase)
 }

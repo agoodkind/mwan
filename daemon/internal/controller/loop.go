@@ -774,10 +774,17 @@ func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 		return
 	}
 
+	// Sample pending flags before taking the readiness snapshot so a concurrent
+	// OVS apply or startup health probe completion cannot clear pending after
+	// EvaluateReadiness already observed the pre-completion state.
+	basePending := c.ovsInitialApplyPending() || c.healthStartupProbePending()
+	applyPending := c.ovsApplyPending()
+
 	var state forwarding.State
+	var starting forwarding.State
 	if c.cfg.LiveState != nil {
 		snapshot := c.cfg.LiveState.Snapshot()
-		state = c.evaluateAndPublishReadiness(
+		state, starting = c.evaluateAndPublishReadiness(
 			snapshot,
 			snapshot.RoutingGeneration != routingGeneration,
 			routingFailure,
@@ -791,10 +798,14 @@ func (c *Controller) reconcileAll(ctx context.Context, log *slog.Logger) {
 		}
 	}
 
-	pending := c.ovsInitialApplyPending() || c.healthStartupProbePending()
+	current := c.ForwardingStatus()
+	pendingIPv4 := basePending ||
+		((applyPending || starting.IPv4) && current.IPv4 == forwarding.StatusUnknown)
+	pendingIPv6 := basePending ||
+		((applyPending || starting.IPv6) && current.IPv6 == forwarding.StatusUnknown)
 	status := forwarding.FamilyStatus{
-		IPv4: familyForwardingStatus(state.IPv4, failed.IPv4, pending),
-		IPv6: familyForwardingStatus(state.IPv6, failed.IPv6, pending),
+		IPv4: familyForwardingStatus(state.IPv4, failed.IPv4, pendingIPv4),
+		IPv6: familyForwardingStatus(state.IPv6, failed.IPv6, pendingIPv6),
 	}
 	c.setForwardingStatus(status)
 }

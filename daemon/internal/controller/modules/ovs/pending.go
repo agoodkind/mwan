@@ -37,3 +37,28 @@ func (m *module) InitialApplyPending() bool {
 
 	return true
 }
+
+// ApplyPending reports whether the OVS worker is currently executing or has a
+// queued configuration apply without a recorded OpenFlow disconnect.
+//
+// The controller queries this status during startup reconciliation so an
+// in-flight OVS apply keeps an address family undetermined instead of
+// publishing down before the worker commits new health verdicts.
+//
+// Example:
+//
+//	worker running or request queued -> true
+//	worker idle or monitor lost      -> false
+func (m *module) ApplyPending() bool {
+	m.Lock()
+	defer m.Unlock()
+
+	if m.monitor != nil {
+		_, _, monitorLost, _, _ := m.monitor.status()
+		if monitorLost {
+			return false
+		}
+	}
+
+	return m.workerRunning || m.workerPending != nil
+}

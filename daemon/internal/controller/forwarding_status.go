@@ -15,6 +15,10 @@ type initialApplyPendingReporter interface {
 	InitialApplyPending() bool
 }
 
+type applyPendingReporter interface {
+	ApplyPending() bool
+}
+
 type startupProbePendingReporter interface {
 	StartupProbePending() bool
 }
@@ -27,6 +31,16 @@ func isInitialApplyPending(module Module) bool {
 
 func (c *Controller) ovsInitialApplyPending() bool {
 	return slices.ContainsFunc(c.modules, isInitialApplyPending)
+}
+
+func isApplyPending(module Module) bool {
+	reporter, ok := module.(applyPendingReporter)
+
+	return ok && reporter.ApplyPending()
+}
+
+func (c *Controller) ovsApplyPending() bool {
+	return slices.ContainsFunc(c.modules, isApplyPending)
 }
 
 func (c *Controller) healthStartupProbePending() bool {
