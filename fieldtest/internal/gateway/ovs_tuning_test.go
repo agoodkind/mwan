@@ -83,4 +83,27 @@ func TestOVSTuningValidation(t *testing.T) {
 	if err := client.SetPMDCores(t.Context(), "", 1); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("SetPMDCores(clear) error = %v, want %v", err, errSSHHostMissing)
 	}
+
+	if _, err := client.DumpGroups(t.Context(), ""); !errors.Is(err, errOVSBridgeInvalid) {
+		t.Fatalf("DumpGroups(empty) error = %v, want %v", err, errOVSBridgeInvalid)
+	}
+
+	if _, err := client.DumpGroups(t.Context(), "br-mwan"); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("DumpGroups(valid) error = %v, want %v", err, errSSHHostMissing)
+	}
+
+	if err := client.RestoreOVSGroups(t.Context(), "br-mwan", nil); !errors.Is(
+		err,
+		errOVSGroupsEmpty,
+	) {
+		t.Fatalf("RestoreOVSGroups(empty) error = %v, want %v", err, errOVSGroupsEmpty)
+	}
+
+	if err := client.RestoreOVSGroups(
+		t.Context(),
+		"br-mwan",
+		[]string{"group_id=1,type=select,bucket=weight:2,actions=resubmit(,31)"},
+	); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("RestoreOVSGroups(valid) error = %v, want %v", err, errSSHHostMissing)
+	}
 }

@@ -262,6 +262,7 @@ type MultiTupleUDPSpec struct {
 type UDPEchoBurstSpec struct {
 	SendNS       string
 	RecvNS       string
+	ExtraRecvNS  []string
 	SrcIP        netip.Addr
 	Dst          netip.AddrPort
 	BaseSrcPort  uint16
@@ -925,6 +926,7 @@ type GatewayInspect interface {
 	BGPStatus(ctx context.Context) (BGPStatus, error)
 	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
 	DumpFlows(ctx context.Context, bridge string) (string, error)
+	DumpGroups(ctx context.Context, bridge string) (string, error)
 }
 
 // GatewaySystem abstracts gateway binary upgrade,
@@ -947,6 +949,7 @@ type GatewayOVSTuning interface {
 	GetOVSOtherConfig(ctx context.Context, key string) (string, error)
 	SetOVSOtherConfig(ctx context.Context, key, value string) error
 	SetPMDCores(ctx context.Context, mask string, rxq int) error
+	RestoreOVSGroups(ctx context.Context, bridge string, groupLines []string) error
 	RestoreOVSFlows(ctx context.Context, bridge string, flowLines []string) error
 	ReadOVSLogTail(ctx context.Context, lines int) (string, error)
 }

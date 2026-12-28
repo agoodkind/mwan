@@ -60,6 +60,7 @@ import (
 //   - ovs.FullCardReboot (ovs/reboot_card.go)
 //   - ovs.PMDCoreScaling (ovs/pmd_scaling.go)
 //   - ovs.UnidirUDPOffloadFreeze (ovs/unidir_udp_freeze.go)
+//   - ovs.M14UnidirUDPEcho6CoreVXLAN (ovs/m14_unidir_udp_freeze.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -124,6 +125,7 @@ func All() []runner.Test {
 		ovs.FullCardReboot(),
 		ovs.PMDCoreScaling(),
 		ovs.UnidirUDPOffloadFreeze(),
+		ovs.M14UnidirUDPEcho6CoreVXLAN(),
 	}
 }
 
