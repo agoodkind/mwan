@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod config;
+pub mod loss;
+pub mod net;
 pub mod platform;
 
 #[cfg(feature = "grpc")]
