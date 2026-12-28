@@ -1,0 +1,27 @@
+[package]
+name = "monitoring-ffi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+libloading = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+needless_collect = "deny"
+redundant_clone = "deny"
+redundant_closure_for_method_calls = "deny"
+trivially_copy_pass_by_ref = "deny"
+uninlined_format_args = "deny"

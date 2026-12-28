@@ -1,0 +1,48 @@
+x-builder-common: &builder-common
+  working_dir: /src/monitoring
+  init: true
+  environment:
+    CARGO_HOME: /usr/local/cargo
+    GIT_CONFIG_COUNT: "1"
+    GIT_CONFIG_KEY_0: safe.directory
+    GIT_CONFIG_VALUE_0: /src
+  volumes:
+    - type: bind
+      source: ..
+      target: /src
+      bind:
+        create_host_path: false
+    - cargo-registry:/usr/local/cargo/registry
+    - cargo-git:/usr/local/cargo/git
+
+x-builder-glibc: &builder-glibc
+  <<: *builder-common
+  environment:
+    CARGO_HOME: /usr/local/cargo
+    GIT_CONFIG_COUNT: "1"
+    GIT_CONFIG_KEY_0: safe.directory
+    GIT_CONFIG_VALUE_0: /src
+    RUSTUP_TOOLCHAIN: "1.101.0"
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: glibc
+
+services:
+  builder:
+    <<: *builder-glibc
+
+  test-netns:
+    <<: *builder-glibc
+    privileged: true
+
+  builder-musl:
+    <<: *builder-common
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: musl
+
+volumes:
+  cargo-registry:
+  cargo-git:
