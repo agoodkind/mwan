@@ -145,17 +145,21 @@ type LinkStats struct {
 // iperf3 phase inside a multi-phase
 // ThroughputSpec.
 type ThroughputPhase struct {
-	Name          string `json:"name"`
-	Bidirectional bool   `json:"bidirectional"`
-	Reverse       bool   `json:"reverse,omitempty"`
-	Port          int    `json:"port,omitempty"`
+	Name            string `json:"name"`
+	Bidirectional   bool   `json:"bidirectional"`
+	Reverse         bool   `json:"reverse,omitempty"`
+	Port            int    `json:"port,omitempty"`
+	PayloadBytes    int    `json:"payload_bytes,omitempty"`
+	PayloadMTUMinus int    `json:"payload_mtu_minus,omitempty"`
 }
 
 // ThroughputPhaseReport records the measured
 // ThroughputReport for one named phase.
 type ThroughputPhaseReport struct {
-	Name   string           `json:"name"`
-	Report ThroughputReport `json:"report"`
+	Name          string           `json:"name"`
+	Bidirectional bool             `json:"bidirectional,omitempty"`
+	PayloadBytes  int              `json:"payload_bytes,omitempty"`
+	Report        ThroughputReport `json:"report"`
 }
 
 // ThroughputSpec configures one iperf3
@@ -218,6 +222,42 @@ func ResolveThroughputPort(
 	}
 
 	return basePort
+}
+
+// ResolveThroughputPayloadBytes returns the iperf3
+// payload length in bytes for one phase and MTU.
+//
+// Callstack: cli > [runner] > host
+//
+// Called by:
+//
+//	runThroughputPhase (throughput.go)
+//
+// What it does:
+//  1. Uses phase.PayloadBytes when positive.
+//  2. Subtracts phase.PayloadMTUMinus from mtu
+//     when PayloadMTUMinus is positive and smaller
+//     than mtu.
+//  3. Falls back to spec.PayloadBytes otherwise.
+//
+// Example:
+//
+//	A phase with PayloadMTUMinus 28 returns 1472
+//	at MTU 1500 and 1572 at MTU 1600.
+func ResolveThroughputPayloadBytes(
+	spec ThroughputSpec,
+	phase ThroughputPhase,
+	mtu int,
+) int {
+	if phase.PayloadBytes > 0 {
+		return phase.PayloadBytes
+	}
+
+	if phase.PayloadMTUMinus > 0 && mtu > phase.PayloadMTUMinus {
+		return mtu - phase.PayloadMTUMinus
+	}
+
+	return spec.PayloadBytes
 }
 
 // ICMPv6ErrorSpec configures one ICMPv6 Packet

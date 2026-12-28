@@ -127,22 +127,28 @@ func MultiISPDegradedSpeed() runner.Test {
 func degradedSpeedPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
 		{
-			Name:          phaseNameUpload,
-			Bidirectional: false,
-			Reverse:       false,
-			Port:          degradedSpeedUploadPort,
+			Name:            phaseNameUpload,
+			Bidirectional:   false,
+			Reverse:         false,
+			Port:            degradedSpeedUploadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameDownload,
-			Bidirectional: false,
-			Reverse:       true,
-			Port:          degradedSpeedDownloadPort,
+			Name:            phaseNameDownload,
+			Bidirectional:   false,
+			Reverse:         true,
+			Port:            degradedSpeedDownloadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameBidirectional,
-			Bidirectional: true,
-			Reverse:       false,
-			Port:          degradedSpeedBidirPort,
+			Name:            phaseNameBidirectional,
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            degradedSpeedBidirPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 	}
 }

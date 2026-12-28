@@ -300,15 +300,50 @@ func newSpeedBenchmarkTest(
 
 func fullDirectionPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
-		{Name: phaseNameUpload, Bidirectional: false, Reverse: false, Port: 0},
-		{Name: phaseNameDownload, Bidirectional: false, Reverse: true, Port: 0},
-		{Name: phaseNameBidirectional, Bidirectional: true, Reverse: false, Port: 0},
+		{
+			Name:            phaseNameUpload,
+			Bidirectional:   false,
+			Reverse:         false,
+			Port:            0,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+		},
+		{
+			Name:            phaseNameDownload,
+			Bidirectional:   false,
+			Reverse:         true,
+			Port:            0,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+		},
+		{
+			Name:            phaseNameBidirectional,
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            0,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+		},
 	}
 }
 
 func unidirectionalPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
-		{Name: phaseNameUpload, Bidirectional: false, Reverse: false, Port: 0},
-		{Name: phaseNameDownload, Bidirectional: false, Reverse: true, Port: 0},
+		{
+			Name:            phaseNameUpload,
+			Bidirectional:   false,
+			Reverse:         false,
+			Port:            0,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+		},
+		{
+			Name:            phaseNameDownload,
+			Bidirectional:   false,
+			Reverse:         true,
+			Port:            0,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+		},
 	}
 }

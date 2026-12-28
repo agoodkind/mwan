@@ -53,6 +53,7 @@ import (
 //   - ovs.IPv6NPTv6UDPSpeed (ovs/speed_benchmarks.go)
 //   - ovs.IPv4TCPUnidirectionalSpeed (ovs/speed_benchmarks.go)
 //   - ovs.IPv4UDPUnidirectionalSpeed (ovs/speed_benchmarks.go)
+//   - ovs.PacketSizeMixSpeed (ovs/packet_size_mix_speed.go)
 //   - ovs.SustainedSoak (ovs/sustained_soak.go)
 //   - ovs.BGPPrefixWithdrawal (ovs/prefix_withdrawal.go)
 //   - ovs.BGPCommunityRemoval (ovs/remove_community.go)
@@ -126,6 +127,7 @@ func All() []runner.Test {
 		ovs.IPv6NPTv6UDPSpeed(),
 		ovs.IPv4TCPUnidirectionalSpeed(),
 		ovs.IPv4UDPUnidirectionalSpeed(),
+		ovs.PacketSizeMixSpeed(),
 		ovs.SustainedSoak(),
 		ovs.BGPPrefixWithdrawal(),
 		ovs.BGPCommunityRemoval(),

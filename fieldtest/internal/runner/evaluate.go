@@ -469,7 +469,7 @@ func firstThroughputPhaseFailure(phases []ThroughputPhaseReport) string {
 			)
 		}
 
-		if phase.Name == "bidirectional" &&
+		if (phase.Bidirectional || phase.Name == "bidirectional") &&
 			(rep.UploadMbps <= 0 || rep.DownloadMbps <= 0 ||
 				rep.UploadPPS <= 0 || rep.DownloadPPS <= 0) {
 			return fmt.Sprintf(
