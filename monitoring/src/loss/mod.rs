@@ -1,10 +1,14 @@
 //! Multi-WAN active ICMP and DNS loss monitoring, host sampling, RRD storage, and usage history.
 
+pub mod graph;
 pub mod history;
 pub mod incident;
 pub mod probe;
 pub mod rrd;
 pub mod usage;
+
+pub use graph::ChartRange;
+pub use graph::RenderedChart;
 
 pub use history::InterfaceCounters;
 pub use history::RingBuffer;
