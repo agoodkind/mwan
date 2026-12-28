@@ -68,6 +68,7 @@ func TCPBothWays() runner.Test {
 			ParallelStreams: speedParallelTCP,
 			Duration:        speedDefaultDuration,
 			Bitrate:         "",
+			PayloadBytes:    0,
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIP,
 			ClientNS:        probeNamespace,

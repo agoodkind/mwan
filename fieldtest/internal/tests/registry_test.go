@@ -177,6 +177,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"unhealthy-isp-restart",
 		"full-card-reboot",
 		"pmd-core-scaling",
+		"pmd-scaling-5-6-cores",
 		"unidir-udp-offload-freeze",
 		"m14-unidir-udp-echo-6core-vxlan",
 		"shared-ipv4-nat-port-exhaustion",

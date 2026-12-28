@@ -136,6 +136,10 @@ func BuildIPerf3ClientArgs(spec runner.ThroughputSpec) []string {
 		args = append(args, "-b", spec.Bitrate)
 	}
 
+	if spec.PayloadBytes > 0 {
+		args = append(args, "-l", strconv.Itoa(spec.PayloadBytes))
+	}
+
 	args = append(args, "--json")
 
 	return args
