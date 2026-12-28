@@ -323,13 +323,7 @@ func readOVSPreservedSwitch(ctx context.Context, settings ovsconfig.Config) (boo
 				return readErr
 			}
 
-			for _, entry := range flows {
-				if entry.cookie&mwanFlowMask == mwanFlowCookie {
-					preserved = true
-
-					break
-				}
-			}
+			preserved = switchPreservesManagedConfig(flows, settings.OpenFlow)
 
 			return nil
 		},
@@ -339,6 +333,62 @@ func readOVSPreservedSwitch(ctx context.Context, settings ovsconfig.Config) (boo
 	}
 
 	return preserved, nil
+}
+
+func switchPreservesManagedConfig(
+	flows map[flowIdentity]flowContents,
+	openFlow *ovsconfig.OpenFlowConfig,
+) bool {
+	installedCookies := make(map[uint64]struct{}, len(flows))
+	for _, entry := range flows {
+		if entry.cookie&mwanFlowMask == mwanFlowCookie {
+			installedCookies[entry.cookie] = struct{}{}
+		}
+	}
+
+	if len(installedCookies) == 0 {
+		return false
+	}
+
+	if openFlow == nil {
+		return true
+	}
+
+	for _, flow := range openFlow.Flows {
+		if flow.Condition != nil || flow.ForEachRoute != nil || flow.Connection != "" {
+			continue
+		}
+
+		if flowHasAnyPlaceholder(flow) {
+			continue
+		}
+
+		if _, ok := installedCookies[flow.Cookie()]; !ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+func flowHasAnyPlaceholder(flow ovsconfig.Flow) bool {
+	found := false
+	check := func(text *string) error {
+		if text != nil && strings.Contains(*text, "${") {
+			found = true
+		}
+
+		return nil
+	}
+
+	_ = visitMatchPlaceholderStrings(flow.Match, check)
+	if found {
+		return true
+	}
+
+	_ = visitActionPlaceholderStrings(flow.Actions, check)
+
+	return found
 }
 
 func (m *module) anchorStartupDeadlineLocked(
