@@ -366,6 +366,51 @@ type TCPChurnReport struct {
 	MaxConcurrentActive  int `json:"max_concurrent_active"`
 }
 
+// ColdTCPTarget identifies one ISP namespace and
+// the expected translated source IP for cold TCP
+// sessions hashed onto that ISP.
+type ColdTCPTarget struct {
+	Namespace     string
+	ExpectedSrcIP netip.Addr
+}
+
+// ColdTCPSpec configures a multi-ISP cold TCP
+// session batch from SendNS to Dst across
+// Targets, verifying full TCP handshake, payload
+// echo, and clean close without split-ISP resets.
+type ColdTCPSpec struct {
+	SendNS       string
+	SrcIP        netip.Addr
+	Dst          netip.AddrPort
+	BaseSrcPort  uint16
+	Sessions     int
+	Concurrency  int
+	DialTimeout  time.Duration
+	PayloadBytes int
+	Targets      []ColdTCPTarget
+}
+
+// ColdTCPTargetReport records observed sessions
+// and source-IP checks for one ColdTCPTarget.
+type ColdTCPTargetReport struct {
+	Namespace  string `json:"namespace"`
+	Accepted   int    `json:"accepted"`
+	Completed  int    `json:"completed"`
+	WrongSrcIP int    `json:"wrong_src_ip"`
+}
+
+// ColdTCPReport records connection completion,
+// TCP reset counts, and per-ISP distribution for
+// RunColdTCP.
+type ColdTCPReport struct {
+	Attempted   int                   `json:"attempted"`
+	Succeeded   int                   `json:"succeeded"`
+	Failed      int                   `json:"failed"`
+	ResetErrors int                   `json:"reset_errors"`
+	WrongSrcIP  int                   `json:"wrong_src_ip"`
+	Targets     []ColdTCPTargetReport `json:"targets"`
+}
+
 // ThroughputReport records measured Mbps, packet
 // rates, and loss or retransmit counts from one
 // iperf3 run.
@@ -909,12 +954,19 @@ type HostTraffic interface {
 	RunTCPChurn(ctx context.Context, spec TCPChurnSpec) (TCPChurnReport, error)
 }
 
+// HostColdTCP abstracts multi-ISP cold TCP
+// session execution on the load host.
+type HostColdTCP interface {
+	RunColdTCP(ctx context.Context, spec ColdTCPSpec) (ColdTCPReport, error)
+}
+
 // Host abstracts Linux load-host operations so
 // the engine stays testable without root.
 type Host interface {
 	HostNetwork
 	HostBIRD
 	HostTraffic
+	HostColdTCP
 	HostDHCP
 }
 
@@ -952,6 +1004,8 @@ type GatewayOVSTuning interface {
 	RestoreOVSGroups(ctx context.Context, bridge string, groupLines []string) error
 	RestoreOVSFlows(ctx context.Context, bridge string, flowLines []string) error
 	ReadOVSLogTail(ctx context.Context, lines int) (string, error)
+	FlushDatapathFlows(ctx context.Context) error
+	DumpDatapathFlows(ctx context.Context) (string, error)
 }
 
 // Gateway abstracts gateway gRPC and SSH

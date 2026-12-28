@@ -677,6 +677,13 @@ func (h *actionTestHost) RunTCPChurn(
 	return runner.TCPChurnReport{}, nil
 }
 
+func (h *actionTestHost) RunColdTCP(
+	context.Context,
+	runner.ColdTCPSpec,
+) (runner.ColdTCPReport, error) {
+	return runner.ColdTCPReport{}, nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64
@@ -787,6 +794,14 @@ func (g *actionTestGateway) ReadOVSLogTail(
 	context.Context,
 	int,
 ) (string, error) {
+	return "", nil
+}
+
+func (g *actionTestGateway) FlushDatapathFlows(context.Context) error {
+	return nil
+}
+
+func (g *actionTestGateway) DumpDatapathFlows(context.Context) (string, error) {
 	return "", nil
 }
 

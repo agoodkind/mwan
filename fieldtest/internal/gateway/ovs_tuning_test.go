@@ -106,4 +106,12 @@ func TestOVSTuningValidation(t *testing.T) {
 	); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("RestoreOVSGroups(valid) error = %v, want %v", err, errSSHHostMissing)
 	}
+
+	if err := client.FlushDatapathFlows(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("FlushDatapathFlows() error = %v, want %v", err, errSSHHostMissing)
+	}
+
+	if _, err := client.DumpDatapathFlows(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("DumpDatapathFlows() error = %v, want %v", err, errSSHHostMissing)
+	}
 }
