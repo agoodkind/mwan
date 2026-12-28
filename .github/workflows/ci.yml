@@ -230,9 +230,10 @@ jobs:
       - name: Run monitoring unit tests
         run: make -C monitoring test
       - name: Run monitoring network namespace tests
+        working-directory: monitoring
         run: |
-          cargo test --manifest-path monitoring/Cargo.toml --workspace --no-run
-          sudo -E env "PATH=$PATH" unshare --net make -C monitoring test-netns
+          cargo test --workspace --no-run
+          sudo -E env "PATH=$PATH" unshare --net make test-netns
       - name: Build monitoring glibc release binary
         run: make -C monitoring build-glibc
       - name: Show sccache statistics
