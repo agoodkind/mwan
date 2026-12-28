@@ -242,8 +242,20 @@ pub(crate) struct RawNetlinkTables {
 }
 
 /// Read raw interface addresses and neighbor rows for the given internal interfaces.
-///
-/// Task 5 wires this helper to live Netlink queries in `net.rs`.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_raw_netlink_tables(interfaces: &[String]) -> Result<RawNetlinkTables> {
+    let mut tables = RawNetlinkTables::default();
+    for iface in interfaces {
+        for net in crate::net::iface_addrs(iface)? {
+            tables.addresses.push((net.addr(), net.prefix_len()));
+        }
+        tables.neighbors.extend(crate::net::iface_neighbors(iface)?);
+    }
+    Ok(tables)
+}
+
+/// Read raw interface addresses and neighbor rows for the given internal interfaces.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn read_raw_netlink_tables(_interfaces: &[String]) -> Result<RawNetlinkTables> {
     Ok(RawNetlinkTables::default())
 }

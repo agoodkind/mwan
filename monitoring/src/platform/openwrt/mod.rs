@@ -460,8 +460,7 @@ malformed line with too few fields
     #[test]
     fn dnsmasq_identity_handles_missing_lease_file() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let source =
-            DnsmasqIdentitySource::new(dir.path().join("missing.leases"), vec!["eth1".to_owned()]);
+        let source = DnsmasqIdentitySource::new(dir.path().join("missing.leases"), Vec::new());
         let snapshot = source.read(Utc::now())?;
         assert!(snapshot.bindings.is_empty());
         Ok(())
