@@ -215,6 +215,7 @@ mod tests {
             health_cpu_max: "10000 50000".to_owned(),
             report_cpu_max: "5000 50000".to_owned(),
             address_cpu_max: "5000 50000".to_owned(),
+            traffic_cpu_max: "12000 50000".to_owned(),
         }
     }
 
@@ -271,7 +272,7 @@ mod tests {
 
         manager.join(Subgroup::Traffic, &limits)?;
         let traffic = service_dir.join("traffic");
-        assert_eq!(fs::read_to_string(traffic.join("cpu.max"))?, "10000 50000");
+        assert_eq!(fs::read_to_string(traffic.join("cpu.max"))?, "12000 50000");
         assert!(!traffic.join("memory.max").exists());
 
         manager.limit_thread("public-ip", &limits.address_cpu_max)?;

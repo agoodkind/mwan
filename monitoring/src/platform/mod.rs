@@ -322,7 +322,7 @@ pub(crate) fn subgroup_limits(subgroup: Subgroup, limits: &LimitsConfig) -> (&st
     match subgroup {
         Subgroup::LossWatch => (&limits.health_cpu_max, Some(limits.health_bytes())),
         Subgroup::Reports => (&limits.report_cpu_max, Some(limits.report_bytes())),
-        Subgroup::Traffic => (&limits.health_cpu_max, None),
+        Subgroup::Traffic => (&limits.traffic_cpu_max, None),
     }
 }
 
