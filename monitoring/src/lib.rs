@@ -4,6 +4,7 @@ pub mod config;
 pub mod loss;
 pub mod net;
 pub mod platform;
+pub mod traffic;
 
 #[cfg(feature = "grpc")]
 #[allow(clippy::all, dead_code)]

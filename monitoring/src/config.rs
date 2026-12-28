@@ -168,6 +168,7 @@ pub struct LimitsConfig {
     pub health_cpu_max: String,
     pub report_cpu_max: String,
     pub address_cpu_max: String,
+    pub traffic_cpu_max: String,
 }
 
 impl LimitsConfig {
@@ -440,6 +441,7 @@ impl Config {
         validate_cpu_max("limits.health_cpu_max", &self.limits.health_cpu_max)?;
         validate_cpu_max("limits.report_cpu_max", &self.limits.report_cpu_max)?;
         validate_cpu_max("limits.address_cpu_max", &self.limits.address_cpu_max)?;
+        validate_cpu_max("limits.traffic_cpu_max", &self.limits.traffic_cpu_max)?;
         Ok(())
     }
 }
@@ -519,6 +521,7 @@ report_mib = 48
 health_cpu_max = "10000 50000"
 report_cpu_max = "5000 50000"
 address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
 "#;
 
     const OPENWRT_FIXTURE: &str = r#"
@@ -577,6 +580,7 @@ report_mib = 48
 health_cpu_max = "10000 50000"
 report_cpu_max = "5000 50000"
 address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
 "#;
 
     #[cfg(feature = "grpc")]
@@ -652,8 +656,17 @@ address_cpu_max = "5000 50000"
         let zero_rate = OPENWRT_FIXTURE.replace("max_link_mbps = 1000", "max_link_mbps = 0");
         assert!(Config::parse_str(&zero_rate).is_err());
 
-        let zero_cpu = OPENWRT_FIXTURE.replace("10000 50000", "0 50000");
+        let zero_cpu = OPENWRT_FIXTURE.replace(
+            "health_cpu_max = \"10000 50000\"",
+            "health_cpu_max = \"0 50000\"",
+        );
         assert!(Config::parse_str(&zero_cpu).is_err());
+
+        let zero_traffic_cpu = OPENWRT_FIXTURE.replace(
+            "traffic_cpu_max = \"10000 50000\"",
+            "traffic_cpu_max = \"0 50000\"",
+        );
+        assert!(Config::parse_str(&zero_traffic_cpu).is_err());
     }
 
     #[cfg(feature = "grpc")]
