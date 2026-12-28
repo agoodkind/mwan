@@ -22,15 +22,16 @@ for the required runtime settings.
 
    Both current and next-boot values must report `PRE_ALLOCATION(1)`.
 
-2. Configure OVS-DOCA settings with `ovs-vsctl`. Set `doca-init` and
-   `hw-offload` to `true`. Set `hw-offload-ct-unidir-udp-enabled` to `false`.
-   Restart the `openvswitch-switch` service to apply those settings.
+2. Configure OVS-DOCA settings with `ovs-vsctl`. Set `doca-init`, `hw-offload`,
+   and `hw-offload-ct-unidir-udp-enabled` to `true` on DOCA 3.6.0 or newer so
+   one-way reverse IPv4 UDP downloads offload to hardware. Restart the
+   `openvswitch-switch` service to apply those settings.
 
    ```sh
    ovs-vsctl --no-wait set Open_vSwitch . \
        other_config:doca-init=true \
        other_config:hw-offload=true \
-       other_config:hw-offload-ct-unidir-udp-enabled=false
+       other_config:hw-offload-ct-unidir-udp-enabled=true
    systemctl restart openvswitch-switch
    ```
 
@@ -41,7 +42,7 @@ for the required runtime settings.
    grep 'Conntrack unidirectional UDP offloading is' /var/log/openvswitch/ovs-vswitchd.log | tail -n 1
    ```
 
-   The database query must return `"false"`. The log line must report disabled
+   The database query must return `"true"`. The log line must report enabled
    unidirectional UDP offloading.
 
    To protect ARP and BGP control-plane packets from software receive-queue
@@ -254,7 +255,7 @@ for the required runtime settings.
    ```
 
    The journal search must return zero matches for ordering cycles. Parameter
-   `esw_multiport` must report `true`. Settings `doca-init` and `hw-offload`
-   must report `"true"`. Setting `hw-offload-ct-unidir-udp-enabled` must
-   report `"false"`. All four enabled systemd services must report `active`.
-   Command `ovs-ofctl` must list the installed OpenFlow rules.
+   `esw_multiport` must report `true`. Settings `doca-init`, `hw-offload`, and
+   `hw-offload-ct-unidir-udp-enabled` must report `"true"`. All four enabled
+   systemd services must report `active`. Command `ovs-ofctl` must list the
+   installed OpenFlow rules.
