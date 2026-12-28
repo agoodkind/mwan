@@ -1,0 +1,30 @@
+[Unit]
+Description=MWAN multi-WAN monitoring agent
+Documentation=https://github.com/agoodkind/mwan
+After=mwan-daemon.service
+Wants=mwan-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mwan-monitoring watch
+Restart=always
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mwan-monitoring
+Delegate=yes
+OOMScoreAdjust=1000
+StateDirectory=mwan-monitoring
+RuntimeDirectory=mwan-monitoring
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+# SystemdCgroupManager writes memory and CPU limits inside the delegated cgroup subtree.
+ProtectControlGroups=false
+
+[Install]
+WantedBy=multi-user.target
