@@ -179,3 +179,110 @@ jobs:
       go_version_file: provider/go.mod
       job_layout: single
       cgo: true
+
+  monitoring:
+    name: monitoring (glibc)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: '0'
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: '0'
+      SCCACHE_DIR: ${{ runner.temp }}/sccache
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            clang \
+            iproute2 \
+            librrd-dev \
+            lld \
+            pkg-config \
+            protobuf-compiler \
+            sccache
+      - name: Install Rust toolchain
+        working-directory: monitoring
+        run: rustc --version
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: monitoring-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('monitoring/Cargo.lock') }}
+          restore-keys: |
+            monitoring-cargo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache sccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: monitoring-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            monitoring-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('monitoring/Cargo.lock') }}-
+            monitoring-sccache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Lint monitoring workspace
+        run: make -C monitoring lint
+      - name: Run monitoring unit tests
+        run: make -C monitoring test
+      - name: Run monitoring network namespace tests
+        run: sudo -E env "PATH=$PATH" make -C monitoring test-netns
+      - name: Build monitoring glibc release binary
+        run: make -C monitoring build-glibc
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+
+  monitoring-musl:
+    name: monitoring (arm64 musl)
+    runs-on: ubuntu-24.04-arm
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: '0'
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: '0'
+      SCCACHE_DIR: ${{ runner.temp }}/sccache
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            lld \
+            musl-dev \
+            musl-tools \
+            sccache
+      - name: Install Rust toolchain and musl unwind shim
+        working-directory: monitoring
+        run: |
+          rustc --version
+          sysroot="$(rustc --print sysroot)"
+          sudo ln -sf "${sysroot}/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/libunwind.a" /usr/lib/aarch64-linux-musl/libgcc_s.a
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: monitoring-musl-cargo-${{ hashFiles('monitoring/Cargo.lock') }}
+          restore-keys: |
+            monitoring-musl-cargo-
+      - name: Cache sccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: monitoring-musl-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            monitoring-musl-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-
+            monitoring-musl-sccache-
+      - name: Build monitoring musl release binary
+        run: make -C monitoring build-musl
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats

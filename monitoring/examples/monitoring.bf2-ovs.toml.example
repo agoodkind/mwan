@@ -1,0 +1,61 @@
+# Example mwan-monitoring configuration for BlueField-2 with OVS-DOCA.
+
+[platform]
+cgroup_mode = "systemd"
+identity_mode = "netlink"
+
+[source]
+mode = "mwan-daemon"
+socket_path = "/run/mwan-daemon.sock"
+poll_interval_secs = 5
+
+[storage]
+state_dir = "/var/lib/mwan-monitoring"
+runtime_dir = "/run/mwan-monitoring"
+rrd_dir = "/var/lib/mwan-monitoring/rrd"
+
+[probe]
+dns_name = "one.one.one.one"
+interval_ms = 1000
+timeout_ms = 800
+slow_ms = 250
+
+[[probe.targets]]
+label = "cloudflare"
+kind = "external"
+v4 = "1.1.1.1"
+v6 = "2606:4700:4700::1111"
+
+[[probe.targets]]
+label = "opendns"
+kind = "external"
+v4 = "208.67.222.222"
+v6 = "2620:119:35::35"
+
+[traffic]
+enabled = true
+internal_interfaces = ["pf0hpf"]
+max_link_mbps = 10000
+offload_delay_secs = 30
+
+[alerts]
+boot_grace_secs = 120
+window_mins = 5
+recover_secs = 60
+daily_summary_hour = 8
+timezone = "America/Los_Angeles"
+
+[mail]
+sendmail_path = "/usr/local/bin/sendmail"
+api_key_file = "/etc/mwan/smtp2go.key"
+recipients_file = "/etc/mwan/recipients.txt"
+caller = "mwan-monitoring"
+
+[limits]
+monitor_mib = 128
+health_mib = 32
+report_mib = 48
+health_cpu_max = "10000 50000"
+report_cpu_max = "5000 50000"
+address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
