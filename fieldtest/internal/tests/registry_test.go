@@ -182,6 +182,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"m14-unidir-udp-echo-6core-vxlan",
 		"shared-ipv4-nat-port-exhaustion",
 		"cold-tcp-dp-hash-vs-sym-l4",
+		"physical-wire-egress-tx-phy",
 	}
 
 	all := tests.All()

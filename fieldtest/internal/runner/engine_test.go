@@ -769,6 +769,13 @@ func (g *actionTestGateway) DumpGroups(context.Context, string) (string, error) 
 	return "", nil
 }
 
+func (g *actionTestGateway) PortPhyCounters(
+	context.Context,
+	[]string,
+) (map[string]runner.PortPhyCounters, error) {
+	return map[string]runner.PortPhyCounters{}, nil
+}
+
 func (g *actionTestGateway) SwapDaemonBinary(context.Context) error { return nil }
 
 func (g *actionTestGateway) RollbackDaemonBinary(context.Context) error { return nil }
