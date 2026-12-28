@@ -21,7 +21,9 @@ grpc = [
 ]
 
 [dependencies]
+anyhow = "1"
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+monitoring-ffi = { path = "ffi" }
 prost = { version = "0.13", optional = true }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"], optional = true }
 tonic = { version = "0.13", optional = true }

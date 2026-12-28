@@ -9,7 +9,20 @@ fn print_version() {
 
 fn print_help() {
     println!("mwan-monitoring {REVISION}");
-    println!("Usage: mwan-monitoring [--help | --version]");
+    println!("Usage: mwan-monitoring [--help | --version | --check-libraries]");
+}
+
+fn check_libraries() -> ExitCode {
+    match monitoring_ffi::librrd::Rrd::open() {
+        Ok(rrd) => {
+            println!("librrd: {}", rrd.abi_name());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("library check failed: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -19,6 +32,7 @@ fn main() -> ExitCode {
             print_version();
             ExitCode::SUCCESS
         }
+        Some("--check-libraries") => check_libraries(),
         Some("--help" | "-h") | None => {
             print_help();
             ExitCode::SUCCESS
