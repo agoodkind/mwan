@@ -1,15 +1,12 @@
 .DEFAULT_GOAL := help
 
-UNAME_S := $(shell uname -s)
-COMPOSE := docker compose -f compose.build.yaml
-BINARY  := mwan-monitoring
-DIST    := dist
-
+BINARY       := mwan-monitoring
+DIST         := dist
 CLIPPY_FLAGS := --all-targets -- -D warnings
 
-# Run directly on Linux hosts; delegate to the Linux Compose stage on macOS.
-run-in = $(if $(filter Linux,$(UNAME_S)),,$(COMPOSE) run --build --rm $(1))
-
+ifneq ($(shell uname -s),Linux)
+include docker.mk
+endif
 include glibc.mk
 include musl.mk
 

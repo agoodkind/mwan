@@ -1,4 +1,3 @@
-RUN_MUSL    := $(call run-in,builder-musl)
 MUSL_TARGET := aarch64-unknown-linux-musl
 MUSL_INTERP := /lib/ld-musl-aarch64.so.1
 MUSL_BIN    := target/$(MUSL_TARGET)/release/$(BINARY)

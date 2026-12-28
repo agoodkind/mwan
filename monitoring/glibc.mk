@@ -1,6 +1,3 @@
-RUN_GLIBC := $(call run-in,builder)
-RUN_NETNS := $(call run-in,test-netns)
-
 .PHONY: build-glibc test test-netns lint-glibc fmt release-glibc
 
 build-glibc:
