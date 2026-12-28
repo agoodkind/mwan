@@ -1,13 +1,5 @@
-UNAME_S ?= $(shell uname -s)
-COMPOSE ?= docker compose -f compose.build.yaml
-
-ifeq ($(UNAME_S),Linux)
-RUN_GLIBC :=
-RUN_NETNS :=
-else
-RUN_GLIBC := $(COMPOSE) run --build --rm builder
-RUN_NETNS := $(COMPOSE) run --build --rm test-netns
-endif
+RUN_GLIBC := $(call run-in,builder)
+RUN_NETNS := $(call run-in,test-netns)
 
 .PHONY: build-glibc test test-netns lint-glibc fmt release-glibc
 
@@ -15,17 +7,22 @@ build-glibc:
 	$(RUN_GLIBC) cargo build --release
 
 test:
-	$(RUN_GLIBC) sh -ec 'cargo test --workspace && cargo test --no-default-features'
+	$(RUN_GLIBC) sh -ec '\
+		cargo test --workspace && \
+		cargo test --no-default-features'
 
 test-netns:
 	$(RUN_NETNS) cargo test --workspace -- --ignored
 
 lint-glibc:
-	$(RUN_GLIBC) sh -ec 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo clippy --no-default-features --all-targets -- -D warnings'
+	$(RUN_GLIBC) sh -ec '\
+		cargo fmt --all -- --check && \
+		cargo clippy --workspace $(CLIPPY_FLAGS) && \
+		cargo clippy --no-default-features $(CLIPPY_FLAGS)'
 
 fmt:
 	$(RUN_GLIBC) cargo fmt --all
 
 release-glibc: build-glibc
-	mkdir -p dist
-	install -m 755 target/release/mwan-monitoring dist/mwan-monitoring
+	mkdir -p $(DIST)
+	install -m 755 target/release/$(BINARY) $(DIST)/$(BINARY)
