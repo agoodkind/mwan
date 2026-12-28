@@ -10,6 +10,8 @@ use anyhow::ensure;
 use chrono::DateTime;
 use chrono::Duration;
 use chrono::Utc;
+use serde::Deserialize;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
@@ -94,7 +96,7 @@ pub struct RenderedChart {
 }
 
 /// Inclusive UTC Unix timestamp range `[start, end]` for a chart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartRange {
     pub start: i64,
     pub end: i64,
