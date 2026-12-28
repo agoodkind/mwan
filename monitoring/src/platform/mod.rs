@@ -1,6 +1,8 @@
 //! Platform trait boundaries and shared data models for `mwan-monitoring`.
 
 pub mod debian;
+#[cfg(feature = "grpc")]
+pub mod mwan;
 pub mod openwrt;
 
 use crate::config::LimitsConfig;
