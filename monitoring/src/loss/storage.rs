@@ -1,5 +1,7 @@
 //! Atomic file writes, bounded incident diagnostic storage, and `.zip` bundler.
 
+use crate::loss::incident::IncidentNotice;
+use crate::loss::incident::IncidentNoticeKind;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
@@ -17,6 +19,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
+
+/// Filename inside `StorageConfig.state_dir` storing the newest notice of an open incident.
+const OPEN_INCIDENT_FILENAME: &str = "open-incident.json";
 
 /// Subdirectory under `StorageConfig.state_dir` holding per-incident diagnostic bundles.
 const INCIDENTS_SUBDIR: &str = "loss-incidents";
@@ -61,6 +66,34 @@ pub(crate) fn atomic_write_with(
         .map_err(|err| err.error)
         .with_context(|| format!("persist {}", path.display()))?;
     Ok(())
+}
+
+/// Store the newest notice of an open incident in `state_dir` for the next monitor process.
+///
+/// A `Recovered` notice deletes the stored notice because the incident is closed.
+pub fn store_incident_notice(state_dir: &Path, notice: &IncidentNotice) -> Result<()> {
+    let path = state_dir.join(OPEN_INCIDENT_FILENAME);
+    if notice.kind == IncidentNoticeKind::Recovered {
+        return match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).with_context(|| format!("remove {}", path.display())),
+        };
+    }
+    let bytes = serde_json::to_vec_pretty(notice).context("serialize open incident")?;
+    atomic_write(&path, &bytes)
+}
+
+/// Load the notice of the incident that was open when the previous monitor process stopped.
+pub fn load_open_incident(state_dir: &Path) -> Result<Option<IncidentNotice>> {
+    let path = state_dir.join(OPEN_INCIDENT_FILENAME);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .with_context(|| format!("parse open incident {}", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("read open incident {}", path.display())),
+    }
 }
 
 /// List strictly timestamp-named incident directories under `incidents_dir` sorted oldest-first.

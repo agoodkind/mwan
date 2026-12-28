@@ -125,6 +125,49 @@ impl IncidentTracker {
         self
     }
 
+    /// Restore the open incident that `notice` reported before the monitor process stopped.
+    ///
+    /// The monitor did not probe between the stop and `started_at`. Each restored WAN and fault
+    /// therefore waits `recover_secs` of measured minutes after `started_at` before it recovers.
+    pub fn resume(mut self, notice: &IncidentNotice) -> Self {
+        let resumed_at = self.started_at;
+        let wans = notice
+            .affected_wans
+            .iter()
+            .map(|detail| {
+                (
+                    detail.wan.clone(),
+                    ActiveWanState {
+                        reasons: detail.reasons.iter().cloned().collect(),
+                        affected_since: detail.affected_since,
+                        last_bad: resumed_at,
+                        last_unmeasured: Some(resumed_at),
+                        recovered_at: detail.recovered_at,
+                    },
+                )
+            })
+            .collect();
+        let faults = notice
+            .gateway_faults
+            .iter()
+            .map(|fault| {
+                (
+                    fault.clone(),
+                    ActiveFaultState {
+                        last_bad: resumed_at,
+                        recovered_at: None,
+                    },
+                )
+            })
+            .collect();
+        self.open = Some(OpenIncident {
+            wans,
+            faults,
+            last_unmeasured: Some(resumed_at),
+        });
+        self
+    }
+
     /// Return `true` while an incident is currently open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
@@ -649,6 +692,7 @@ fn build_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loss::storage;
     use crate::platform::BgpSnapshot;
     use crate::platform::CardMetricsSnapshot;
     use crate::platform::ForwardingSnapshot;
@@ -835,6 +879,66 @@ mod tests {
         assert!(rec_notice.affected_wans[0].recovered_at.is_some());
         assert!(rec_notice.comparison_wans.is_empty());
         assert!(!tracker.is_open());
+    }
+
+    #[test]
+    fn test_restart_keeps_open_incident_until_recovery() -> anyhow::Result<()> {
+        let start = epoch(1_700_000_000);
+        let mut tracker = IncidentTracker::new(test_alerts_config(), start);
+        let drops = BTreeMap::new();
+        let state = tempfile::tempdir()?;
+
+        let mut opened = None;
+        for (step, lost) in [(360, 3), (420, 6), (480, 12)] {
+            let t = start.timestamp() + step;
+            let min = minute_with(
+                t,
+                vec![(
+                    target_key("sonic", "quad9", false),
+                    measured_stats(60 - lost, lost),
+                )],
+            );
+            opened = tracker.evaluate_minute(epoch(t), &min, &drops, None);
+        }
+        let Some(notice) = opened else {
+            panic!("expected Opened notice after 3 consecutive loss minutes");
+        };
+        storage::store_incident_notice(state.path(), &notice)?;
+
+        // A new monitor process starts and loads the stored notice.
+        let restart = epoch(start.timestamp() + 540);
+        let Some(stored) = storage::load_open_incident(state.path())? else {
+            panic!("expected the stored notice of the open incident");
+        };
+        let mut resumed = IncidentTracker::new(test_alerts_config(), restart).resume(&stored);
+        assert!(resumed.is_open());
+
+        // Clean minutes recover the incident 900 s after the restart and not earlier.
+        let mut recovered = None;
+        for step in (360..=1500).step_by(60) {
+            let t = restart.timestamp() + step;
+            let min = minute_with(
+                t,
+                vec![(target_key("sonic", "quad9", false), measured_stats(60, 0))],
+            );
+            if let Some(event) = resumed.evaluate_minute(epoch(t), &min, &drops, None) {
+                recovered = Some((step, event));
+                break;
+            }
+        }
+        let Some((step, rec_notice)) = recovered else {
+            panic!("expected Recovered notice after the restart");
+        };
+        assert_eq!(step, 900);
+        assert_eq!(rec_notice.kind, IncidentNoticeKind::Recovered);
+        assert_eq!(
+            rec_notice.affected_wans[0].affected_since,
+            notice.affected_wans[0].affected_since
+        );
+
+        storage::store_incident_notice(state.path(), &rec_notice)?;
+        assert_eq!(storage::load_open_incident(state.path())?, None);
+        Ok(())
     }
 
     #[test]
