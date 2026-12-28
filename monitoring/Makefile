@@ -1,48 +1,30 @@
 .DEFAULT_GOAL := help
 
 UNAME_S := $(shell uname -s)
-MUSL_TARGET := aarch64-unknown-linux-musl
-
-ifeq ($(UNAME_S),Linux)
-RUN :=
-RUN_NETNS :=
-else
 COMPOSE := docker compose -f compose.build.yaml
-RUN := $(COMPOSE) run --build --rm builder
-RUN_NETNS := $(COMPOSE) run --build --rm test-netns
-endif
 
-.PHONY: help build build-musl test test-netns lint fmt release
+include Makefile.glibc
+include Makefile.musl
+
+.PHONY: help build test test-netns lint fmt release
 
 help:
 	@echo "Targets:"
-	@echo "  build       Build release binary (default features)"
-	@echo "  build-musl  Build static musl release binary without grpc"
-	@echo "  test        Run workspace tests with and without default features"
-	@echo "  test-netns  Run privileged network namespace tests"
-	@echo "  lint        Run rustfmt check and clippy with and without default features"
-	@echo "  fmt         Format all Rust sources"
-	@echo "  release     Build release and musl binaries into dist/"
+	@echo "  build          Build glibc release binary (default features)"
+	@echo "  build-glibc    Build glibc release binary (default features)"
+	@echo "  build-musl     Build dynamic musl release binary without grpc"
+	@echo "  test           Run workspace tests with and without default features"
+	@echo "  test-netns     Run privileged network namespace tests"
+	@echo "  lint           Run rustfmt and clippy for glibc and musl"
+	@echo "  lint-glibc     Run rustfmt check and glibc clippy"
+	@echo "  lint-musl      Run musl clippy without default features"
+	@echo "  fmt            Format all Rust sources"
+	@echo "  release        Build glibc and musl release binaries into dist/"
+	@echo "  release-glibc  Install glibc release binary into dist/"
+	@echo "  release-musl   Install musl release binary into dist/"
 
-build:
-	$(RUN) cargo build --release
+build: build-glibc
 
-build-musl:
-	$(RUN) cargo build --release --no-default-features --target $(MUSL_TARGET)
+lint: lint-glibc lint-musl
 
-test:
-	$(RUN) sh -ec 'cargo test --workspace && cargo test --no-default-features'
-
-test-netns:
-	$(RUN_NETNS) cargo test --workspace -- --ignored
-
-lint:
-	$(RUN) sh -ec 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo clippy --no-default-features --all-targets -- -D warnings'
-
-fmt:
-	$(RUN) cargo fmt --all
-
-release: build build-musl
-	mkdir -p dist
-	install -m 755 target/release/mwan-monitoring dist/mwan-monitoring
-	install -m 755 target/$(MUSL_TARGET)/release/mwan-monitoring dist/mwan-monitoring-$(MUSL_TARGET)
+release: release-glibc release-musl

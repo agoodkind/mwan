@@ -1,0 +1,27 @@
+UNAME_S ?= $(shell uname -s)
+COMPOSE ?= docker compose -f compose.build.yaml
+
+MUSL_TARGET := aarch64-unknown-linux-musl
+MUSL_INTERP := /lib/ld-musl-aarch64.so.1
+MUSL_LIB_DIR := /usr/lib/aarch64-linux-musl
+MUSL_ENV := \
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=ld.lld \
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static -C link-self-contained=no -C linker-flavor=ld.lld -L native=$(MUSL_LIB_DIR) -C link-arg=$(MUSL_LIB_DIR)/Scrt1.o -C link-arg=$(MUSL_LIB_DIR)/crti.o -C link-arg=$(MUSL_LIB_DIR)/crtn.o -C link-arg=--dynamic-linker=$(MUSL_INTERP)"
+
+ifeq ($(UNAME_S),Linux)
+RUN_MUSL :=
+else
+RUN_MUSL := $(COMPOSE) run --build --rm builder-musl
+endif
+
+.PHONY: build-musl lint-musl release-musl
+
+build-musl:
+	$(RUN_MUSL) sh -ec 'env $(MUSL_ENV) cargo build --release --no-default-features --target $(MUSL_TARGET) && readelf -l target/$(MUSL_TARGET)/release/mwan-monitoring | grep -F "interpreter: $(MUSL_INTERP)"'
+
+lint-musl:
+	$(RUN_MUSL) env $(MUSL_ENV) cargo clippy --no-default-features --target $(MUSL_TARGET) --all-targets -- -D warnings
+
+release-musl: build-musl
+	mkdir -p dist
+	install -m 755 target/$(MUSL_TARGET)/release/mwan-monitoring dist/mwan-monitoring-$(MUSL_TARGET)
