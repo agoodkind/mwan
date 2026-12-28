@@ -77,7 +77,7 @@ func TestEvaluateOffload(t *testing.T) {
 			wantReasonPart: "dp_flows_offloaded not measured",
 		},
 		{
-			name:  "unmeasured chip_share_percent",
+			name:  "quiet trailing tick with sufficient packet delta passes",
 			check: baseCheck,
 			report: &runner.CardMetricsReport{
 				Before: goodBefore,
@@ -88,9 +88,8 @@ func TestEvaluateOffload(t *testing.T) {
 					return s
 				}(),
 			},
-			wantStatus:     runner.StatusNotMeasured,
-			wantVerified:   false,
-			wantReasonPart: "chip_share_percent not measured",
+			wantStatus:   runner.StatusPass,
+			wantVerified: true,
 		},
 		{
 			name:  "zero offloaded flows fails",
@@ -507,6 +506,108 @@ func TestEvaluateOffloadOOBDropBounds(t *testing.T) {
 			"hairpinFail = (%q, %q), want fail on delta_hairpin_oob",
 			hairpinFail.Status,
 			hairpinFail.Reason,
+		)
+	}
+}
+
+func TestEvaluateOffloadQuietTrailingTick(t *testing.T) {
+	t.Parallel()
+
+	streams := []runner.StreamReport{{Name: "ipv4-out", Sent: 100, Received: 100}}
+	check := &runner.OffloadCheck{
+		RequireOffloadedFlows: true,
+		MinChipSharePercent:   90,
+		MaxStuckDropFlows:     0,
+	}
+
+	makeReport := func(offloadBefore, swBefore, offloadAfter, swAfter uint64) *runner.CardMetricsReport {
+		return &runner.CardMetricsReport{
+			Before: runner.CardMetricsSample{
+				SampleSequence:   10,
+				OffloadedPackets: offloadBefore,
+				SoftwarePackets:  swBefore,
+			},
+			After: runner.CardMetricsSample{
+				SampleSequence:           12,
+				ChipSharePercent:         0,
+				ChipShareMeasured:        false,
+				DPFlowsTotal:             8,
+				DPFlowsOffloaded:         6,
+				DPFlowsOffloadedMeasured: true,
+				DPFlowsSoftware:          2,
+				OffloadedPackets:         offloadAfter,
+				SoftwarePackets:          swAfter,
+				StuckDropFlows:           0,
+				StuckDropFlowsMeasured:   true,
+			},
+		}
+	}
+
+	tests := []struct {
+		name           string
+		report         *runner.CardMetricsReport
+		wantStatus     runner.Status
+		wantVerified   bool
+		wantReasonPart string
+	}{
+		{
+			name:         "quiet trailing tick with >= 90% offloaded packet delta passes",
+			report:       makeReport(1000, 100, 10500, 600),
+			wantStatus:   runner.StatusPass,
+			wantVerified: true,
+		},
+		{
+			name:           "quiet trailing tick with < 90% offloaded packet delta fails",
+			report:         makeReport(1000, 100, 9000, 2100),
+			wantStatus:     runner.StatusFail,
+			wantVerified:   false,
+			wantReasonPart: "offloaded_packets_percent = 80.0, below minimum 90",
+		},
+		{
+			name:           "quiet trailing tick with zero total packet deltas returns not_measured",
+			report:         makeReport(1000, 100, 1000, 100),
+			wantStatus:     runner.StatusNotMeasured,
+			wantVerified:   false,
+			wantReasonPart: "chip_share_percent not measured",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				got := runner.Evaluate(
+					runner.Test{ID: "ipv4-1to1-dnat", Offload: check},
+					1500,
+					streams,
+					false,
+					0,
+					2,
+					nil,
+					tc.report,
+				)
+				if got.Status != tc.wantStatus {
+					t.Fatalf("status = %q (%s), want %q", got.Status, got.Reason, tc.wantStatus)
+				}
+
+				if got.CardMetrics == nil {
+					t.Fatal("CardMetrics = nil, want non-nil report")
+				}
+
+				if got.CardMetrics.OffloadVerified != tc.wantVerified {
+					t.Fatalf(
+						"OffloadVerified = %t, want %t",
+						got.CardMetrics.OffloadVerified,
+						tc.wantVerified,
+					)
+				}
+
+				if tc.wantReasonPart != "" && !strings.Contains(got.Reason, tc.wantReasonPart) {
+					t.Fatalf("Reason = %q, want substring %q", got.Reason, tc.wantReasonPart)
+				}
+			},
 		)
 	}
 }

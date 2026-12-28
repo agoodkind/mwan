@@ -119,8 +119,21 @@ func parseCardMetricsResponse(
 	resp *mwanv1.GetCardMetricsResponse,
 	logger *slog.Logger,
 ) (runner.CardMetricsSample, error) {
+	return parseCardMetricsResponseWithQuiet(resp, logger, false)
+}
+
+func parseCardMetricsResponseWithQuiet(
+	resp *mwanv1.GetCardMetricsResponse,
+	logger *slog.Logger,
+	quiet bool,
+) (runner.CardMetricsSample, error) {
 	if resp == nil || !resp.GetConfigured() || !resp.GetAvailable() {
-		logger.Error(
+		logFn := logger.Error
+		if quiet {
+			logFn = logger.Debug
+		}
+
+		logFn(
 			"card metrics unavailable",
 			"configured",
 			resp.GetConfigured(),

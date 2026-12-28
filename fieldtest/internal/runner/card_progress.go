@@ -25,6 +25,48 @@ const (
 	cardProgressCallTimeout = 3 * time.Second
 )
 
+type quietCardMetricsContextKey struct{}
+
+// WithQuietCardMetrics marks ctx for best-effort background card metrics
+// polling so gateway RPC failures during intentional daemon stops log at
+// Debug instead of Error.
+//
+// Example:
+//
+//	A context returned by WithQuietCardMetrics causes IsQuietCardMetrics to
+//	return true during periodic 5-second card metrics polling.
+func WithQuietCardMetrics(ctx context.Context) context.Context {
+	return context.WithValue(ctx, quietCardMetricsContextKey{}, true)
+}
+
+// IsQuietCardMetrics reports whether ctx was tagged by WithQuietCardMetrics.
+//
+// Example:
+//
+//	Returns true for a background polling context and false for a standard
+//	request context.
+func IsQuietCardMetrics(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+
+	quiet, ok := ctx.Value(quietCardMetricsContextKey{}).(bool)
+
+	return ok && quiet
+}
+
+type cardProgressTracker struct {
+	testID        string
+	mtu           int
+	startTime     time.Time
+	prevTime      time.Time
+	prev          CardMetricsSample
+	unavailable   bool
+	gatewayClient Gateway
+	logger        *slog.Logger
+	timeline      []CardMetricsTimelinePoint
+}
+
 func runMTUTrafficWithProgress(
 	ctx context.Context,
 	testCase Test,
@@ -75,36 +117,29 @@ func startCardMetricsProgress(
 	done := make(chan struct{})
 
 	var progressWG sync.WaitGroup
-	var timeline []CardMetricsTimelinePoint
+	startTime := time.Now()
+	tracker := &cardProgressTracker{
+		testID:        testCase.ID,
+		mtu:           mtu,
+		startTime:     startTime,
+		prevTime:      startTime,
+		prev:          initial,
+		unavailable:   false,
+		gatewayClient: gatewayClient,
+		logger:        logger,
+		timeline:      nil,
+	}
 
 	progressWG.Go(func() {
 		ticker := time.NewTicker(cardProgressLogInterval)
 		defer ticker.Stop()
-
-		startTime := time.Now()
-		prevTime := startTime
-		prev := initial
 
 		for {
 			select {
 			case <-done:
 				return
 			case <-ticker.C:
-				point, nextSample, nextTime := sampleCardMetricsTick(
-					progressCtx,
-					testCase.ID,
-					mtu,
-					startTime,
-					prevTime,
-					prev,
-					gatewayClient,
-					logger,
-				)
-				if point != nil {
-					prev = nextSample
-					prevTime = nextTime
-					timeline = append(timeline, *point)
-				}
+				tracker.sample(progressCtx)
 			}
 		}
 	})
@@ -114,33 +149,51 @@ func startCardMetricsProgress(
 		close(done)
 		progressWG.Wait()
 
-		return timeline
+		return tracker.timeline
 	}
 }
 
-func sampleCardMetricsTick(
-	ctx context.Context,
-	testID string,
-	mtu int,
-	startTime time.Time,
-	prevTime time.Time,
-	prev CardMetricsSample,
-	gatewayClient Gateway,
-	logger *slog.Logger,
-) (*CardMetricsTimelinePoint, CardMetricsSample, time.Time) {
-	sampleCtx, cancelSample := context.WithTimeout(ctx, cardProgressCallTimeout)
-	cur, err := gatewayClient.CardMetrics(sampleCtx)
+func (t *cardProgressTracker) sample(ctx context.Context) {
+	sampleCtx, cancelSample := context.WithTimeout(
+		WithQuietCardMetrics(ctx),
+		cardProgressCallTimeout,
+	)
+	cur, err := t.gatewayClient.CardMetrics(sampleCtx)
 	cancelSample()
 
 	if err != nil {
-		logger.Debug("card metrics progress sample failed", "test", testID, "mtu", mtu, "err", err)
+		if ctx.Err() == nil && !t.unavailable {
+			t.unavailable = true
+			t.logger.Info(
+				"card metrics polling paused while mwan-daemon is unavailable",
+				"test",
+				t.testID,
+				"mtu",
+				t.mtu,
+			)
+		}
 
-		return nil, prev, prevTime
+		t.logger.Debug(
+			"card metrics progress sample failed",
+			"test",
+			t.testID,
+			"mtu",
+			t.mtu,
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	if t.unavailable {
+		t.unavailable = false
+		t.logger.Info("card metrics polling resumed", "test", t.testID, "mtu", t.mtu)
 	}
 
 	now := time.Now()
-	tickSec := now.Sub(prevTime).Seconds()
-	delta := buildCardMetricsReport(prev, cur)
+	tickSec := now.Sub(t.prevTime).Seconds()
+	delta := buildCardMetricsReport(t.prev, cur)
 
 	var hwPPS uint64
 	var swPPS uint64
@@ -154,7 +207,7 @@ func sampleCardMetricsTick(
 	)
 
 	point := CardMetricsTimelinePoint{
-		ElapsedSeconds:   now.Sub(startTime).Round(time.Millisecond).Seconds(),
+		ElapsedSeconds:   now.Sub(t.startTime).Round(time.Millisecond).Seconds(),
 		ChipSharePct:     roundedPercentUint32(delta.OffloadedPacketsPercent),
 		HWPPS:            hwPPS,
 		SWPPS:            swPPS,
@@ -164,12 +217,12 @@ func sampleCardMetricsTick(
 		MemoryUsedPct:    memoryUsedPct,
 	}
 
-	logger.Info(
+	t.logger.Info(
 		"card metrics progress",
 		"test",
-		testID,
+		t.testID,
 		"mtu",
-		mtu,
+		t.mtu,
 		"elapsed_s",
 		point.ElapsedSeconds,
 		"chip_share_pct",
@@ -188,7 +241,9 @@ func sampleCardMetricsTick(
 		point.MemoryUsedPct,
 	)
 
-	return &point, cur, now
+	t.prev = cur
+	t.prevTime = now
+	t.timeline = append(t.timeline, point)
 }
 
 func cardResourceProgressFields(

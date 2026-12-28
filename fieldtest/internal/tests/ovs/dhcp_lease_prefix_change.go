@@ -412,8 +412,13 @@ func sleepWithContext(ctx context.Context, dur time.Duration) error {
 	case <-timer.C:
 		return nil
 	case <-ctx.Done():
-		slog.Error("wait canceled", "err", ctx.Err())
+		err := ctx.Err()
+		if errors.Is(err, context.Canceled) {
+			slog.Debug("wait canceled", "err", err)
+		} else {
+			slog.Error("wait canceled", "err", err)
+		}
 
-		return fmt.Errorf("wait canceled: %w", ctx.Err())
+		return fmt.Errorf("wait canceled: %w", err)
 	}
 }

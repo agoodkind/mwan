@@ -242,11 +242,21 @@ func (c *Client) WaitHealthy(ctx context.Context) error {
 //	SampleSequence 42 and ChipShareMeasured true
 //	when card metrics are active.
 func (c *Client) CardMetrics(ctx context.Context) (runner.CardMetricsSample, error) {
+	quiet := runner.IsQuietCardMetrics(ctx)
+
 	resp, err := c.rpc.GetCardMetrics(ctx, &mwanv1.GetCardMetricsRequest{})
 	if err != nil {
-		c.logger.Error("GetCardMetrics RPC failed", "err", err)
+		if quiet {
+			c.logger.Debug("GetCardMetrics RPC failed", "err", err)
+		} else {
+			c.logger.Error("GetCardMetrics RPC failed", "err", err)
+		}
 
 		return runner.CardMetricsSample{}, fmt.Errorf("GetCardMetrics: %w", err)
+	}
+
+	if quiet {
+		return parseCardMetricsResponseWithQuiet(resp, c.logger, true)
 	}
 
 	return parseCardMetricsResponse(resp, c.logger)

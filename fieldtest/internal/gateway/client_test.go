@@ -1,16 +1,19 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 
+	"goodkind.io/mwan/fieldtest/internal/runner"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
@@ -28,6 +31,10 @@ type fakeDaemonClient struct {
 	)
 	statusFn func(context.Context, *mwanv1.GetStatusRequest) (
 		*mwanv1.GetStatusResponse,
+		error,
+	)
+	cardMetricsFn func(context.Context, *mwanv1.GetCardMetricsRequest) (
+		*mwanv1.GetCardMetricsResponse,
 		error,
 	)
 }
@@ -62,6 +69,14 @@ func (f *fakeDaemonClient) GetStatus(
 	_ ...grpc.CallOption,
 ) (*mwanv1.GetStatusResponse, error) {
 	return f.statusFn(ctx, req)
+}
+
+func (f *fakeDaemonClient) GetCardMetrics(
+	ctx context.Context,
+	req *mwanv1.GetCardMetricsRequest,
+	_ ...grpc.CallOption,
+) (*mwanv1.GetCardMetricsResponse, error) {
+	return f.cardMetricsFn(ctx, req)
 }
 
 func upForwarding(
@@ -621,5 +636,61 @@ func TestProviderStatuses(t *testing.T) {
 
 	if got[1].Name != "isp-b" || !got[1].IPv4Healthy || !got[1].IPv6Healthy {
 		t.Fatalf("providers[1] = %+v, want healthy isp-b", got[1])
+	}
+}
+
+func TestCardMetricsQuietContextSuppressesErrorLog(t *testing.T) {
+	t.Parallel()
+
+	errRPC := errors.New("connection refused")
+
+	var quietBuf bytes.Buffer
+	quietClient := &Client{
+		rpc: &fakeDaemonClient{
+			cardMetricsFn: func(
+				context.Context,
+				*mwanv1.GetCardMetricsRequest,
+			) (*mwanv1.GetCardMetricsResponse, error) {
+				return nil, errRPC
+			},
+		},
+		logger: slog.New(
+			slog.NewTextHandler(&quietBuf, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		),
+	}
+
+	if _, err := quietClient.CardMetrics(runner.WithQuietCardMetrics(t.Context())); !errors.Is(
+		err,
+		errRPC,
+	) {
+		t.Fatalf("quiet CardMetrics() error = %v, want %v", err, errRPC)
+	}
+
+	quietLogs := quietBuf.String()
+	if strings.Contains(quietLogs, "level=ERROR") || !strings.Contains(quietLogs, "level=DEBUG") {
+		t.Fatalf("quiet CardMetrics() logs = %q, want DEBUG without ERROR", quietLogs)
+	}
+
+	var requiredBuf bytes.Buffer
+	requiredClient := &Client{
+		rpc: &fakeDaemonClient{
+			cardMetricsFn: func(
+				context.Context,
+				*mwanv1.GetCardMetricsRequest,
+			) (*mwanv1.GetCardMetricsResponse, error) {
+				return nil, errRPC
+			},
+		},
+		logger: slog.New(
+			slog.NewTextHandler(&requiredBuf, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		),
+	}
+
+	if _, err := requiredClient.CardMetrics(t.Context()); !errors.Is(err, errRPC) {
+		t.Fatalf("required CardMetrics() error = %v, want %v", err, errRPC)
+	}
+
+	if !strings.Contains(requiredBuf.String(), "level=ERROR") {
+		t.Fatalf("required CardMetrics() logs = %q, want ERROR", requiredBuf.String())
 	}
 }
