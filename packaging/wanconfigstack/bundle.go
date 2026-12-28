@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"goodkind.io/mwan/daemon/stackspec"
+	"goodkind.io/mwan/packaging/stackspec"
 )
 
 // manifestName is the bundle member that lists every package it carries.

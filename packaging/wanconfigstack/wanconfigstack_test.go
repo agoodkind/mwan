@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -695,7 +698,22 @@ func TestExportVerifiedPreservesBundleBytes(t *testing.T) {
 	t.Parallel()
 	b := testBuilder(t)
 	source := filepath.Join(t.TempDir(), "wanconfig-stack_linux_amd64.tar.gz")
-	writeTestBundle(t, source, "debs/example.deb")
+	writeManifestBundle(
+		t,
+		source,
+		[]testBundlePackage{
+			{
+				name:    "mwan-wanconfig-rousette",
+				member:  "debs/mwan-wanconfig-rousette_1.0_amd64.deb",
+				payload: []byte("rousette"),
+			},
+			{
+				name:    "libfmt10",
+				member:  "debs/libfmt10_10.1_amd64.deb",
+				payload: []byte("libfmt"),
+			},
+		},
+	)
 	if err := b.exportVerified(context.Background(), source); err != nil {
 		t.Fatal(err)
 	}
@@ -729,7 +747,100 @@ func TestExportVerifiedPreservesBundleBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(entries) != 1 {
-		t.Fatalf("export retained temporary files: %v", entries)
+	if len(entries) != 2 {
+		t.Fatalf("export entries = %d, want 2 (bundle and stack-debs): %v", len(entries), entries)
+	}
+
+	debEntries, err := os.ReadDir(filepath.Join(b.outDir, stackDebsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(debEntries) != 1 || debEntries[0].Name() != "mwan-wanconfig-rousette_1.0_amd64.deb" {
+		t.Fatalf(
+			"stack-debs entries = %v, want only custom mwan-wanconfig-rousette deb",
+			debEntries,
+		)
+	}
+}
+
+type testBundlePackage struct {
+	name    string
+	member  string
+	payload []byte
+	sha256  string
+}
+
+func writeManifestBundle(t *testing.T, path string, pkgs []testBundlePackage) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	b := testBuilder(t)
+
+	var manifestBuf strings.Builder
+	manifestBuf.WriteString("# package version architecture sha256 file\n")
+
+	for _, pkg := range pkgs {
+		digest := pkg.sha256
+		if digest == "" {
+			sum := sha256.Sum256(pkg.payload)
+			digest = hex.EncodeToString(sum[:])
+		}
+
+		fmt.Fprintf(&manifestBuf, "%s 1.0 amd64 %s %s\n", pkg.name, digest, pkg.member)
+	}
+
+	if err := b.writeMember(
+		context.Background(),
+		tw,
+		manifestName,
+		[]byte(manifestBuf.String()),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pkg := range pkgs {
+		if err := b.writeMember(context.Background(), tw, pkg.member, pkg.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportVerifiedRejectsManifestDigestMismatch(t *testing.T) {
+	t.Parallel()
+	b := testBuilder(t)
+	source := filepath.Join(t.TempDir(), "wanconfig-stack_linux_amd64.tar.gz")
+	writeManifestBundle(
+		t,
+		source,
+		[]testBundlePackage{
+			{
+				name:    "mwan-wanconfig-rousette",
+				member:  "debs/mwan-wanconfig-rousette_1.0_amd64.deb",
+				payload: []byte("corrupted"),
+				sha256:  strings.Repeat("0", 64),
+			},
+		},
+	)
+
+	if err := b.exportVerified(context.Background(), source); !errors.Is(err, errManifestDigest) {
+		t.Fatalf("exportVerified error = %v, want %v", err, errManifestDigest)
 	}
 }

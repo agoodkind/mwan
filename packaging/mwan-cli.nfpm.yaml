@@ -1,0 +1,17 @@
+# This file defines nfpm Debian package metadata that agoodkind/mwan uses to package mwan-cli for apt.goodkind.io.
+name: mwan-cli
+arch: ${DEB_ARCH}
+platform: linux
+version: ${RELEASE_TAG}
+version_schema: none
+section: net
+priority: optional
+maintainer: Alexander Goodkind <alex@goodkind.io>
+homepage: https://github.com/agoodkind/mwan
+description: CLI for querying and controlling mwan-daemon
+contents:
+  - src: dist/cli/mwan-cli_linux_${DEB_ARCH}/mwan-cli
+    dst: /usr/bin/mwan-cli
+    expand: true
+    file_info:
+      mode: 0755
