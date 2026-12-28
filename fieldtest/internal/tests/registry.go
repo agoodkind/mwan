@@ -55,6 +55,7 @@ import (
 //   - ovs.IPv4UDPUnidirectionalSpeed (ovs/speed_benchmarks.go)
 //   - ovs.PacketSizeMixSpeed (ovs/packet_size_mix_speed.go)
 //   - ovs.SustainedSoak (ovs/sustained_soak.go)
+//   - ovs.SustainedSoakMidrunOutage (ovs/soak_midrun_outage.go)
 //   - ovs.BGPPrefixWithdrawal (ovs/prefix_withdrawal.go)
 //   - ovs.BGPCommunityRemoval (ovs/remove_community.go)
 //   - ovs.BFDSigkillCrash (ovs/sigkill_crash.go)
@@ -129,6 +130,7 @@ func All() []runner.Test {
 		ovs.IPv4UDPUnidirectionalSpeed(),
 		ovs.PacketSizeMixSpeed(),
 		ovs.SustainedSoak(),
+		ovs.SustainedSoakMidrunOutage(),
 		ovs.BGPPrefixWithdrawal(),
 		ovs.BGPCommunityRemoval(),
 		ovs.BFDSigkillCrash(),

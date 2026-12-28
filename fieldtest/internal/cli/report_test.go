@@ -82,6 +82,7 @@ func TestWriteResultsIncludesCardMetrics(t *testing.T) {
 		"dp_flows_offloaded=6/8",
 		"offloaded_pkts=9500 sw_cpu_pkts=500 offload_pkt_pct=95.0% sw_cpu_pkt_pct=5.0%",
 		"stuck_drop_flows=0",
+		"delta_chip_internal_oob=4",
 		"active_alerts=ovs_route_conflict",
 		"host_resources: cpu=31.2% mem=5120/32768 MiB",
 		"card_resources: real_work_cpu=12.0% busy_loop_cpu=10.5% non_pmd_cpu=8.5% pmd_work=15.0% pmd_busy_loop=85.0% raw_cpu_avg=22.5% raw_cpu_max=41.0% ct_clean=5.5% mem=3072/16384MiB temp=53.0C",
