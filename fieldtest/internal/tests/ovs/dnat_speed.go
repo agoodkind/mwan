@@ -119,22 +119,28 @@ func IPv41to1DNATSpeed() runner.Test {
 func dnatSpeedPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
 		{
-			Name:          phaseNameUpload,
-			Bidirectional: false,
-			Reverse:       false,
-			Port:          dnatSpeedUploadPort,
+			Name:            phaseNameUpload,
+			Bidirectional:   false,
+			Reverse:         false,
+			Port:            dnatSpeedUploadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameDownload,
-			Bidirectional: false,
-			Reverse:       true,
-			Port:          dnatSpeedDownloadPort,
+			Name:            phaseNameDownload,
+			Bidirectional:   false,
+			Reverse:         true,
+			Port:            dnatSpeedDownloadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameBidirectional,
-			Bidirectional: true,
-			Reverse:       false,
-			Port:          dnatSpeedBidirPort,
+			Name:            phaseNameBidirectional,
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            dnatSpeedBidirPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 	}
 }

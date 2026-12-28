@@ -161,22 +161,28 @@ func vxlanSpeedPorts() []runner.HostPort {
 func vxlanSpeedPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
 		{
-			Name:          phaseNameUpload,
-			Bidirectional: false,
-			Reverse:       false,
-			Port:          vxlanSpeedUploadPort,
+			Name:            phaseNameUpload,
+			Bidirectional:   false,
+			Reverse:         false,
+			Port:            vxlanSpeedUploadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameDownload,
-			Bidirectional: false,
-			Reverse:       true,
-			Port:          vxlanSpeedDownloadPort,
+			Name:            phaseNameDownload,
+			Bidirectional:   false,
+			Reverse:         true,
+			Port:            vxlanSpeedDownloadPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 		{
-			Name:          phaseNameBidirectional,
-			Bidirectional: true,
-			Reverse:       false,
-			Port:          vxlanSpeedBidirPort,
+			Name:            phaseNameBidirectional,
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            vxlanSpeedBidirPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
 		},
 	}
 }

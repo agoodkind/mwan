@@ -171,6 +171,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ipv6-nptv6-udp-speed",
 		"ipv4-tcp-unidirectional-speed",
 		"ipv4-udp-unidirectional-speed",
+		"packet-size-mix-speed",
 		"sustained-soak",
 		"bgp-prefix-withdrawal",
 		"bgp-community-removal",

@@ -778,3 +778,87 @@ func TestRunVXLANTunnelMTUAdjustment(t *testing.T) {
 		}
 	}
 }
+
+func TestRunMultiPhasePayloadResolutionAcrossMTUs(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		throughput: runner.ThroughputReport{
+			Protocol:        "udp",
+			DurationSeconds: 30.0,
+			UploadMbps:      5000.0,
+			DownloadMbps:    4900.0,
+			TotalMbps:       9900.0,
+			UploadPPS:       1000000.0,
+			DownloadPPS:     980000.0,
+			TotalPPS:        1980000.0,
+		},
+	}
+
+	testCase := runner.Test{
+		ID:          "packet-size-mix-speed",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp", Link: "nic1"},
+		},
+		MTUs: []int{1500, 1600},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:      "udp",
+			Bidirectional: true,
+			Duration:      30 * time.Second,
+			Bitrate:       "0",
+			ServerNS:      "isp",
+			ServerBind:    "198.51.100.2",
+			ClientNS:      "probe",
+			TargetAddr:    "198.51.100.2",
+			Port:          5341,
+			MTUPortStride: 10,
+			UploadLink:    "nic0",
+			DownloadLink:  "nic1",
+			Phases: []runner.ThroughputPhase{
+				{Name: "64b", Bidirectional: true, Port: 5341, PayloadBytes: 22},
+				{Name: "imix", Bidirectional: true, Port: 5342, PayloadBytes: 576},
+				{Name: "full", Bidirectional: true, Port: 5343, PayloadMTUMinus: 28},
+			},
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 2 || results[0].Status != runner.StatusPass ||
+		results[1].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want 2 passing results", results)
+	}
+
+	wantPayloads := []int{22, 576, 1472, 22, 576, 1572}
+	if len(mockHost.throughputCalls) != len(wantPayloads) {
+		t.Fatalf(
+			"RunThroughput calls = %d, want %d",
+			len(mockHost.throughputCalls),
+			len(wantPayloads),
+		)
+	}
+
+	for idx, wantPayload := range wantPayloads {
+		got := mockHost.throughputCalls[idx]
+		if got.PayloadBytes != wantPayload {
+			t.Fatalf("call[%d].PayloadBytes = %d, want %d", idx, got.PayloadBytes, wantPayload)
+		}
+	}
+
+	if got := results[0].Throughput.Phases[2]; !got.Bidirectional || got.PayloadBytes != 1472 {
+		t.Fatalf("MTU 1500 full phase report = %+v, want Bidirectional=true PayloadBytes=1472", got)
+	}
+
+	if got := results[1].Throughput.Phases[2]; !got.Bidirectional || got.PayloadBytes != 1572 {
+		t.Fatalf("MTU 1600 full phase report = %+v, want Bidirectional=true PayloadBytes=1572", got)
+	}
+}

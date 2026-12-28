@@ -29,7 +29,14 @@ func runThroughputSpec(
 	if len(spec.Phases) == 0 {
 		spec.Port = ResolveThroughputPort(
 			spec,
-			ThroughputPhase{Name: "", Bidirectional: false, Reverse: false, Port: 0},
+			ThroughputPhase{
+				Name:            "",
+				Bidirectional:   false,
+				Reverse:         false,
+				Port:            0,
+				PayloadBytes:    0,
+				PayloadMTUMinus: 0,
+			},
 			mtuIdx,
 		)
 
@@ -69,6 +76,7 @@ func runThroughputPhase(
 	phaseSpec.Bidirectional = phase.Bidirectional
 	phaseSpec.Reverse = phase.Reverse
 	phaseSpec.Port = ResolveThroughputPort(spec, phase, mtuIdx)
+	phaseSpec.PayloadBytes = ResolveThroughputPayloadBytes(spec, phase, mtu)
 	phaseSpec.Phases = nil
 
 	logger.Info(
@@ -81,6 +89,8 @@ func runThroughputPhase(
 		mtu,
 		"port",
 		phaseSpec.Port,
+		"payload_bytes",
+		phaseSpec.PayloadBytes,
 	)
 
 	rep, err := host.RunThroughput(ctx, phaseSpec, mtu)
@@ -93,6 +103,8 @@ func runThroughputPhase(
 			mtu,
 			"port",
 			phaseSpec.Port,
+			"payload_bytes",
+			phaseSpec.PayloadBytes,
 			"err",
 			err,
 		)
@@ -110,6 +122,8 @@ func runThroughputPhase(
 		mtu,
 		"port",
 		phaseSpec.Port,
+		"payload_bytes",
+		phaseSpec.PayloadBytes,
 		"upload_mbps",
 		rep.UploadMbps,
 		"download_mbps",
@@ -125,8 +139,10 @@ func runThroughputPhase(
 	)
 
 	return ThroughputPhaseReport{
-		Name:   phase.Name,
-		Report: rep,
+		Name:          phase.Name,
+		Bidirectional: phase.Bidirectional,
+		PayloadBytes:  phaseSpec.PayloadBytes,
+		Report:        rep,
 	}, nil
 }
 
