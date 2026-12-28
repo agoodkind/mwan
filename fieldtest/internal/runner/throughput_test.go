@@ -13,10 +13,15 @@ import (
 
 var errUnexpectedGatewayCall = errors.New("unexpected gateway or BIRD call during SkipGateway run")
 
+type mtuCall struct {
+	link string
+	mtu  int
+}
+
 type stubSpeedHost struct {
 	counterCalls    int
 	resourceCalls   int
-	mtuCalls        []int
+	mtuCalls        []mtuCall
 	throughput      runner.ThroughputReport
 	throughputCalls []runner.ThroughputSpec
 	phaseReports    []runner.ThroughputReport
@@ -70,8 +75,11 @@ func (s *stubSpeedHost) WaitRoute(context.Context, string, netip.Prefix) error {
 
 func (s *stubSpeedHost) LinkSpeedMbps(string, string) (uint32, error) { return 25000, nil }
 
-func (s *stubSpeedHost) SetMTU(_ string, _ string, mtu int) (int, error) {
-	s.mtuCalls = append(s.mtuCalls, mtu)
+func (s *stubSpeedHost) SetMTU(_ string, link string, mtu int) (int, error) {
+	s.mtuCalls = append(s.mtuCalls, mtuCall{link: link, mtu: mtu})
+	if link == "vxlan0" {
+		return 1450, nil
+	}
 
 	return 1500, nil
 }
@@ -677,6 +685,96 @@ func TestRunMultiMTUDistinctPhasePorts(t *testing.T) {
 
 		if got.ClientBind != "10.30.0.10" {
 			t.Fatalf("call[%d].ClientBind = %q, want 10.30.0.10", idx, got.ClientBind)
+		}
+	}
+}
+
+func TestRunVXLANTunnelMTUAdjustment(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		throughput: runner.ThroughputReport{
+			Protocol:        "tcp",
+			DurationSeconds: 60.0,
+			UploadMbps:      18000.0,
+			DownloadMbps:    18000.0,
+			TotalMbps:       36000.0,
+			UploadPPS:       1500000.0,
+			DownloadPPS:     1500000.0,
+			TotalPPS:        3000000.0,
+		},
+	}
+
+	testCase := runner.Test{
+		ID:          "single-isp-vxlan-speed",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp", Link: "nic1"},
+			{
+				Namespace:  "isp",
+				Link:       "vxlan0",
+				ParentLink: "nic1",
+				Tunnel: &runner.HostTunnel{
+					Type:   "vxlan",
+					VNI:    100,
+					Local:  netip.MustParseAddr("203.0.113.1"),
+					Remote: netip.MustParseAddr("203.0.113.10"),
+					Port:   4789,
+				},
+			},
+		},
+		MTUs: []int{1500, 1600},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:        "tcp",
+			ParallelStreams: 16,
+			Duration:        60 * time.Second,
+			ServerNS:        "isp",
+			ServerBind:      "198.51.100.2",
+			ClientNS:        "probe",
+			TargetAddr:      "198.51.100.2",
+			Port:            5321,
+			MTUPortStride:   10,
+			UploadLink:      "nic0",
+			DownloadLink:    "nic1",
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 2 || results[0].Status != runner.StatusPass ||
+		results[1].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want 2 passing results", results)
+	}
+
+	wantMTUs := []mtuCall{
+		{link: "nic0", mtu: 1500},
+		{link: "nic1", mtu: 1500},
+		{link: "vxlan0", mtu: 1450},
+		{link: "nic1", mtu: 1500},
+		{link: "nic0", mtu: 1500},
+		{link: "vxlan0", mtu: 1450},
+		{link: "nic0", mtu: 1600},
+		{link: "nic1", mtu: 1600},
+		{link: "vxlan0", mtu: 1550},
+		{link: "vxlan0", mtu: 1450},
+		{link: "nic1", mtu: 1500},
+		{link: "nic0", mtu: 1500},
+	}
+	if len(mockHost.mtuCalls) != len(wantMTUs) {
+		t.Fatalf("SetMTU calls = %+v, want %+v", mockHost.mtuCalls, wantMTUs)
+	}
+
+	for idx, want := range wantMTUs {
+		if mockHost.mtuCalls[idx] != want {
+			t.Fatalf("SetMTU[%d] = %+v, want %+v", idx, mockHost.mtuCalls[idx], want)
 		}
 	}
 }

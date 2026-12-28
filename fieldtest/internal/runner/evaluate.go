@@ -292,6 +292,16 @@ func EvaluateThroughput(
 		return NotMeasured(testCase.ID, mtu, "no throughput measurements recorded")
 	}
 
+	for _, phase := range throughput.Phases {
+		if phase.Report.TotalMbps <= 0 || phase.Report.TotalPPS <= 0 {
+			return NotMeasured(
+				testCase.ID,
+				mtu,
+				fmt.Sprintf("phase %s recorded zero throughput", phase.Name),
+			)
+		}
+	}
+
 	if !testCase.SkipGateway && metricsSamples == 0 {
 		return NotMeasured(testCase.ID, mtu, "card metrics sample sequence did not advance")
 	}

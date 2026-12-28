@@ -109,7 +109,7 @@ func m14UnidirUDPFreezePorts() []runner.HostPort {
 			ParentLink: linkISPB,
 			VLANID:     0,
 			Tunnel: &runner.HostTunnel{
-				Type:   "vxlan",
+				Type:   tunnelTypeVXLAN,
 				VNI:    table0VXLANVNI,
 				Local:  netip.MustParseAddr("198.51.101.1"),
 				Remote: netip.MustParseAddr("198.51.101.10"),
