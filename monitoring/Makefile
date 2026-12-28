@@ -10,10 +10,10 @@ CLIPPY_FLAGS := --all-targets -- -D warnings
 # Run directly on Linux hosts; delegate to the Linux Compose stage on macOS.
 run-in = $(if $(filter Linux,$(UNAME_S)),,$(COMPOSE) run --build --rm $(1))
 
-include Makefile.glibc
-include Makefile.musl
+include glibc.mk
+include musl.mk
 
-.PHONY: help build test test-netns lint fmt release
+.PHONY: help build lint release
 
 help:
 	@echo "Targets:"

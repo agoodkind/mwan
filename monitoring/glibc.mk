@@ -7,18 +7,16 @@ build-glibc:
 	$(RUN_GLIBC) cargo build --release
 
 test:
-	$(RUN_GLIBC) sh -ec '\
-		cargo test --workspace && \
-		cargo test --no-default-features'
+	$(RUN_GLIBC) cargo test --workspace
+	$(RUN_GLIBC) cargo test --no-default-features
 
 test-netns:
 	$(RUN_NETNS) cargo test --workspace -- --ignored
 
 lint-glibc:
-	$(RUN_GLIBC) sh -ec '\
-		cargo fmt --all -- --check && \
-		cargo clippy --workspace $(CLIPPY_FLAGS) && \
-		cargo clippy --no-default-features $(CLIPPY_FLAGS)'
+	$(RUN_GLIBC) cargo fmt --all -- --check
+	$(RUN_GLIBC) cargo clippy --workspace $(CLIPPY_FLAGS)
+	$(RUN_GLIBC) cargo clippy --no-default-features $(CLIPPY_FLAGS)
 
 fmt:
 	$(RUN_GLIBC) cargo fmt --all
