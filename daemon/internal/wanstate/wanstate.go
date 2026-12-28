@@ -58,6 +58,8 @@ type MemberHealth struct {
 	V6                  ProbeResult
 	V4Verdict           Health
 	V6Verdict           Health
+	V4Configured        bool
+	V6Configured        bool
 }
 
 // MemberRouting is what the routing module decided for one member on
