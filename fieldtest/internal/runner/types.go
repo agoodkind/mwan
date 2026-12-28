@@ -1009,6 +1009,7 @@ type GatewaySystem interface {
 // core-mask and RX-queue tuning over SSH.
 type GatewayOVSTuning interface {
 	GetOVSOtherConfig(ctx context.Context, key string) (string, error)
+	GetOVSInterfaceOption(ctx context.Context, iface, key string) (string, error)
 	SetOVSOtherConfig(ctx context.Context, key, value string) error
 	SetPMDCores(ctx context.Context, mask string, rxq int) error
 	RestoreOVSGroups(ctx context.Context, bridge string, groupLines []string) error

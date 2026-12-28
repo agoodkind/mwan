@@ -33,6 +33,7 @@ var (
 	errOVSOtherConfigKeyInvalid = errors.New("OVS other_config key contains invalid characters")
 	errOVSOtherConfigValInvalid = errors.New("OVS other_config value contains invalid characters")
 	errOVSBridgeInvalid         = errors.New("OVS bridge name contains invalid characters")
+	errOVSInterfaceInvalid      = errors.New("OVS interface name contains invalid characters")
 	errOVSFlowsEmpty            = errors.New("OVS flow list is empty")
 	errOVSGroupsEmpty           = errors.New("OVS group list is empty")
 	errOVSLogLinesInvalid       = errors.New("OVS log line count out of range")
@@ -83,6 +84,56 @@ func (c *Client) GetOVSOtherConfig(ctx context.Context, key string) (string, err
 		"Open_vSwitch",
 		".",
 		"other_config:"+key,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	return parseOVSConfigValue(string(output)), nil
+}
+
+// GetOVSInterfaceOption reads one key from an OVS Interface options map over
+// SSH. It returns an empty string when the interface or key is unset.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	verifyCPIsolationSettings (ovs/cp_isolation_gpr.go)
+//
+// Example:
+//
+//	GetOVSInterfaceOption(ctx, "p0", "n_rxq") returns "2" when options:n_rxq=2
+//	is set on DPDK port p0.
+func (c *Client) GetOVSInterfaceOption(
+	ctx context.Context,
+	iface string,
+	key string,
+) (string, error) {
+	if err := c.validateOVSInterfaceName(iface); err != nil {
+		return "", err
+	}
+
+	if err := c.validateOVSConfigKey(key); err != nil {
+		return "", err
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.run(
+		nil,
+		"sudo",
+		"ovs-vsctl",
+		ovsTimeoutFlag,
+		"--if-exists",
+		"get",
+		"Interface",
+		iface,
+		"options:"+key,
 	)
 	if err != nil {
 		return "", err
@@ -511,6 +562,34 @@ func (c *Client) validateOVSBridgeName(bridge string) error {
 			c.logger.Error("invalid OVS bridge name", "bridge", bridge, "err", errOVSBridgeInvalid)
 
 			return fmt.Errorf("%w: %q", errOVSBridgeInvalid, bridge)
+		}
+	}
+
+	return nil
+}
+
+func (c *Client) validateOVSInterfaceName(iface string) error {
+	if iface == "" {
+		c.logger.Error("empty OVS interface name", "err", errOVSInterfaceInvalid)
+
+		return errOVSInterfaceInvalid
+	}
+
+	for idx := range len(iface) {
+		ch := iface[idx]
+		isLower := ch >= 'a' && ch <= 'z'
+		isUpper := ch >= 'A' && ch <= 'Z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isLower && !isUpper && !isDigit && ch != '-' && ch != '_' && ch != '.' {
+			c.logger.Error(
+				"invalid OVS interface name",
+				"iface",
+				iface,
+				"err",
+				errOVSInterfaceInvalid,
+			)
+
+			return fmt.Errorf("%w: %q", errOVSInterfaceInvalid, iface)
 		}
 	}
 

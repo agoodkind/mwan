@@ -280,6 +280,10 @@ func (forbiddenGateway) GetOVSOtherConfig(context.Context, string) (string, erro
 	return "", errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) GetOVSInterfaceOption(context.Context, string, string) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
 func (forbiddenGateway) SetPMDCores(context.Context, string, int) error {
 	return errUnexpectedGatewayCall
 }

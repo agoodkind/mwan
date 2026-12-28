@@ -183,6 +183,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"shared-ipv4-nat-port-exhaustion",
 		"cold-tcp-dp-hash-vs-sym-l4",
 		"physical-wire-egress-tx-phy",
+		"ovs-control-plane-isolation-max-idle-gpr",
 	}
 
 	all := tests.All()
@@ -1895,5 +1896,39 @@ func TestColdTCPDPHashVsSymL4Registered(t *testing.T) {
 
 	if strings.Contains(string(tc.Gateway.NetworkJSON), "selection-method") {
 		t.Fatal("cold-tcp-dp-hash-vs-sym-l4 network.json must omit selection-method for sym_l4")
+	}
+}
+
+func TestOVSControlPlaneIsolationMaxIdleGPRRegistered(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("ovs-control-plane-isolation-max-idle-gpr")
+	if !ok {
+		t.Fatal("ovs-control-plane-isolation-max-idle-gpr not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"ovs-control-plane-isolation-max-idle-gpr Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"ovs-control-plane-isolation-max-idle-gpr streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+
+	if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows ||
+		tc.Offload.MinChipSharePercent < 90 {
+		t.Fatalf(
+			"ovs-control-plane-isolation-max-idle-gpr Offload = %+v, want RequireOffloadedFlows=true MinChipSharePercent>=90",
+			tc.Offload,
+		)
 	}
 }

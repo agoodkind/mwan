@@ -76,6 +76,38 @@ func TestOVSTuningValidation(t *testing.T) {
 		t.Fatalf("GetOVSOtherConfig(valid) error = %v, want %v", err, errSSHHostMissing)
 	}
 
+	if _, err := client.GetOVSInterfaceOption(t.Context(), "", "n_rxq"); !errors.Is(
+		err,
+		errOVSInterfaceInvalid,
+	) {
+		t.Fatalf("GetOVSInterfaceOption(empty) error = %v, want %v", err, errOVSInterfaceInvalid)
+	}
+
+	if _, err := client.GetOVSInterfaceOption(t.Context(), "p0;rm", "n_rxq"); !errors.Is(
+		err,
+		errOVSInterfaceInvalid,
+	) {
+		t.Fatalf("GetOVSInterfaceOption(bad) error = %v, want %v", err, errOVSInterfaceInvalid)
+	}
+
+	if _, err := client.GetOVSInterfaceOption(t.Context(), "p0", "n_rxq;rm"); !errors.Is(
+		err,
+		errOVSOtherConfigKeyInvalid,
+	) {
+		t.Fatalf(
+			"GetOVSInterfaceOption(bad key) error = %v, want %v",
+			err,
+			errOVSOtherConfigKeyInvalid,
+		)
+	}
+
+	if _, err := client.GetOVSInterfaceOption(t.Context(), "p0", "n_rxq"); !errors.Is(
+		err,
+		errSSHHostMissing,
+	) {
+		t.Fatalf("GetOVSInterfaceOption(valid) error = %v, want %v", err, errSSHHostMissing)
+	}
+
 	if err := client.SetPMDCores(t.Context(), "0xc0", 2); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("SetPMDCores(valid) error = %v, want %v", err, errSSHHostMissing)
 	}

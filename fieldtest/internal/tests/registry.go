@@ -65,6 +65,7 @@ import (
 //   - ovs.SharedIPv4NATPortExhaustion (ovs/nat_port_exhaustion.go)
 //   - ovs.ColdTCPDPHashVsSymL4 (ovs/cold_tcp_dp_hash.go)
 //   - ovs.PhysicalWireEgressTxPhy (ovs/physical_wire_egress.go)
+//   - ovs.ControlPlaneIsolationMaxIdleGPR (ovs/cp_isolation_gpr.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -134,6 +135,7 @@ func All() []runner.Test {
 		ovs.SharedIPv4NATPortExhaustion(),
 		ovs.ColdTCPDPHashVsSymL4(),
 		ovs.PhysicalWireEgressTxPhy(),
+		ovs.ControlPlaneIsolationMaxIdleGPR(),
 	}
 }
 

@@ -792,6 +792,14 @@ func (g *actionTestGateway) GetOVSOtherConfig(context.Context, string) (string, 
 	return "", nil
 }
 
+func (g *actionTestGateway) GetOVSInterfaceOption(
+	context.Context,
+	string,
+	string,
+) (string, error) {
+	return "", nil
+}
+
 func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error           { return nil }
 func (g *actionTestGateway) SetOVSOtherConfig(context.Context, string, string) error  { return nil }
 func (g *actionTestGateway) RestoreOVSGroups(context.Context, string, []string) error { return nil }
