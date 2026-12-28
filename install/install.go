@@ -17,15 +17,20 @@ import (
 	"strings"
 )
 
-//go:embed mwan-daemon.service mwan-link-setup.service rousette.service
-//go:embed nghttpx-wanconfig.service 99-quiet-console.conf 41-mwan-sf.conf
-//go:embed nacm-anonymous.xml
+//go:embed mwan-daemon.service mwan-link-setup.service mwan-monitoring.service
+//go:embed rousette.service nghttpx-wanconfig.service
+//go:embed 99-quiet-console.conf 41-mwan-sf.conf nacm-anonymous.xml
 var unitFS embed.FS
 
 const (
 	// BinaryPath is the host filesystem path where the unified gateway
 	// daemon binary is installed and invoked by embedded systemd units.
 	BinaryPath = "/usr/local/bin/mwan-daemon"
+
+	// MonitoringBinaryPath is the host filesystem path where the
+	// multi-WAN monitoring agent binary is installed and invoked by
+	// mwan-monitoring.service.
+	MonitoringBinaryPath = "/usr/local/bin/mwan-monitoring"
 
 	// SystemdUnitDir is the host directory where provisioning writes
 	// systemd unit files so they take precedence over packaged units.
@@ -172,6 +177,7 @@ func specs() map[Role]Spec {
 			Files: []File{
 				unitFile("mwan-daemon.service"),
 				unitFile("mwan-link-setup.service"),
+				unitFile("mwan-monitoring.service"),
 				unitFile("rousette.service"),
 				unitFile("nghttpx-wanconfig.service"),
 				{
@@ -186,6 +192,7 @@ func specs() map[Role]Spec {
 			Enable: []string{
 				"mwan-daemon.service",
 				"mwan-link-setup.service",
+				"mwan-monitoring.service",
 				"rousette.service",
 				"nghttpx-wanconfig.service",
 			},
@@ -210,8 +217,9 @@ func specs() map[Role]Spec {
 //
 //	Input: role "wan".
 //	Output: Spec enabling mwan-daemon.service, mwan-link-setup.service,
-//	rousette.service, and nghttpx-wanconfig.service, plus
-//	99-quiet-console.conf and 41-mwan-sf.conf.
+//	mwan-monitoring.service, rousette.service, and
+//	nghttpx-wanconfig.service, plus 99-quiet-console.conf and
+//	41-mwan-sf.conf.
 func For(role Role) (Spec, bool) {
 	spec, known := specs()[role]
 

@@ -1,0 +1,36 @@
+name: Publish monitoring release artifact
+description: Attest a monitoring archive and upload the archive and its provenance bundle.
+inputs:
+  id:
+    description: Unique target identifier, such as linux_amd64_glibc.
+    required: true
+  archive:
+    description: Archive filename inside monitoring/dist/.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: attest
+      name: Attest monitoring archive
+      uses: actions/attest@v4
+      with:
+        subject-path: monitoring/dist/${{ inputs.archive }}
+
+    - name: Stage archive and attestation bundle
+      shell: bash
+      env:
+        ARCHIVE: ${{ inputs.archive }}
+        BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        OUT_DIR: ${{ runner.temp }}/release-monitoring-${{ inputs.id }}
+      run: |
+        mkdir -p "$OUT_DIR"
+        cp "monitoring/dist/$ARCHIVE" "$OUT_DIR/"
+        cp "$BUNDLE" "$OUT_DIR/$ARCHIVE.sigstore.json"
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-monitoring-${{ inputs.id }}
+        path: ${{ runner.temp }}/release-monitoring-${{ inputs.id }}
+        if-no-files-found: error

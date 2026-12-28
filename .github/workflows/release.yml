@@ -89,3 +89,11 @@ jobs:
           -f event_type=release-published
           -f "client_payload[repository]=${GITHUB_REPOSITORY}"
           -f "client_payload[tag]=${RELEASE_TAG}"
+
+  monitoring:
+    name: monitoring
+    uses: ./.github/workflows/release.monitoring.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write

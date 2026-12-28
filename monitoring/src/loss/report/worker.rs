@@ -24,6 +24,7 @@ use std::fs;
 use std::io;
 use std::io::Read;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
@@ -134,14 +135,17 @@ pub fn run_with_io(
     Ok(())
 }
 
-/// Spawn a `--report-worker <task>` child process, deliver `payload` on stdin, and parse its status.
-pub fn spawn_task<T: Serialize>(task: &str, payload: &T) -> Result<()> {
+/// Build the `--report-worker <task>` child command, forwarding `--config` when specified.
+pub fn build_worker_command(task: &str, config_path: Option<&Path>) -> Result<Command> {
     // Re-exec the running binary image even if deployment replaced the path on disk.
     #[cfg(target_os = "linux")]
     let mut command = Command::new("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
     let mut command = Command::new(std::env::current_exe().context("resolve current executable")?);
 
+    if let Some(path) = config_path {
+        command.arg("--config").arg(path);
+    }
     command
         .args(["--report-worker", task])
         .stdin(Stdio::piped())
@@ -149,6 +153,13 @@ pub fn spawn_task<T: Serialize>(task: &str, payload: &T) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     monitoring_ffi::system::signal_on_parent_exit(&mut command, libc::SIGKILL);
+
+    Ok(command)
+}
+
+/// Spawn a `--report-worker <task>` child process, deliver `payload` on stdin, and parse its status.
+pub fn spawn_task<T: Serialize>(task: &str, config_path: Option<&Path>, payload: &T) -> Result<()> {
+    let mut command = build_worker_command(task, config_path)?;
 
     let mut child = command.spawn().context("spawn report worker")?;
     let stdin = child
@@ -285,7 +296,6 @@ mod tests {
     use chrono::DateTime;
     use chrono::Utc;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
     use std::sync::Mutex;
 
     struct RecordingCgroup {

@@ -37,6 +37,8 @@ For OVS forwarding, read [Open vSwitch](ovs/README.md), the
 
 ## Operations
 
+Read the [monitoring guide](monitoring.md) for the `mwan-monitoring` agent
+architecture and platform deployment profiles.
 Read the [packet diagnosis guide](ops/dataplane.md) for dataplane inspection
 and traffic checks. Read the [failover and graceful restart guide](ops/failover.md)
 for BGP route control and failover procedures.

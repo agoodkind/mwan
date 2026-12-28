@@ -676,4 +676,37 @@ traffic_cpu_max = "10000 50000"
         let err = Config::parse_str(&no_endpoint).unwrap_err();
         assert!(format!("{err:#}").contains("socket_path or source.tcp_addr"));
     }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn parse_bf2_ovs_example_config() -> Result<()> {
+        let raw = include_str!("../examples/monitoring.bf2-ovs.toml.example");
+        let cfg = Config::parse_str(raw)?;
+        assert_eq!(cfg.platform.cgroup_mode, CgroupMode::Systemd);
+        assert_eq!(cfg.platform.identity_mode, IdentityMode::Netlink);
+        assert_eq!(cfg.source.mode, SourceMode::MwanDaemon);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_debian_example_config() -> Result<()> {
+        let raw = include_str!("../examples/monitoring.debian.toml.example");
+        let cfg = Config::parse_str(raw)?;
+        assert_eq!(cfg.platform.cgroup_mode, CgroupMode::Systemd);
+        assert_eq!(cfg.platform.identity_mode, IdentityMode::Netlink);
+        assert_eq!(cfg.source.mode, SourceMode::Static);
+        assert_eq!(cfg.source.wans.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_openwrt_berylax_example_config() -> Result<()> {
+        let raw = include_str!("../examples/monitoring.openwrt-berylax.toml.example");
+        let cfg = Config::parse_str(raw)?;
+        assert_eq!(cfg.platform.cgroup_mode, CgroupMode::Procd);
+        assert_eq!(cfg.platform.identity_mode, IdentityMode::Dnsmasq);
+        assert_eq!(cfg.source.mode, SourceMode::Static);
+        assert_eq!(cfg.source.wans.len(), 1);
+        Ok(())
+    }
 }

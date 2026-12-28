@@ -1,0 +1,59 @@
+# Example mwan-monitoring configuration for OpenWrt (BerylAX).
+
+[platform]
+cgroup_mode = "procd"
+identity_mode = "dnsmasq"
+
+[source]
+mode = "static"
+poll_interval_secs = 5
+
+[[source.wans]]
+name = "sonic"
+interface = "eth0"
+
+[storage]
+state_dir = "/etc/berylax"
+runtime_dir = "/tmp/berylax"
+rrd_dir = "/etc/berylax/rrd"
+
+[probe]
+dns_name = "dns.quad9.net"
+interval_ms = 1000
+timeout_ms = 900
+slow_ms = 200
+
+[[probe.targets]]
+label = "opendns"
+kind = "external"
+v4 = "208.67.222.222"
+v6 = "2620:119:35::35"
+
+[traffic]
+enabled = true
+internal_interfaces = ["eth1"]
+max_link_mbps = 1000
+offload_delay_secs = 15
+dhcp_leases_path = "/tmp/dhcp.leases"
+
+[alerts]
+boot_grace_secs = 90
+window_mins = 5
+recover_secs = 45
+daily_summary_hour = 7
+timezone = "America/Los_Angeles"
+
+[mail]
+sendmail_path = "/usr/local/bin/sendmail"
+api_key_file = "/etc/berylax/smtp2go.key"
+recipients_file = "/etc/berylax/recipients"
+caller = "berylax"
+
+[limits]
+monitor_mib = 96
+health_mib = 32
+report_mib = 48
+health_cpu_max = "10000 50000"
+report_cpu_max = "5000 50000"
+address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"

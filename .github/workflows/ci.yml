@@ -179,3 +179,7 @@ jobs:
       go_version_file: provider/go.mod
       job_layout: single
       cgo: true
+
+  monitoring:
+    name: monitoring
+    uses: ./.github/workflows/test.monitoring.yml

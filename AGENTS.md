@@ -1,6 +1,6 @@
 # Engineering standards for mwan
 
-Read [README.md](README.md) for the Go module list, binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture.
+Read [README.md](README.md) for the module list, binary usage, build commands, and test commands. Read [docs/architecture.md](docs/architecture.md) for the module layout and runtime architecture. Read [monitoring/AGENTS.md](monitoring/AGENTS.md) for Rust and FFI rules in the `monitoring/` workspace.
 
 All examples in this document are fictional guiding examples. Use them to guide structure and behavior rather than copying their names or code literally.
 
@@ -347,7 +347,7 @@ func (Store) TaskOrder(base []string) []string
 
 ## Keep builds, Docker, CI, and Make simple
 
-Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, `make -C provider ...`, and `make -C fieldtest ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
+Invoke module builds, quality checks, and tests through per-module Make targets (`make -C proto ...`, `make -C install ...`, `make -C cli ...`, `make -C daemon ...`, `make -C provider ...`, `make -C fieldtest ...`, and `make -C monitoring ...`) instead of running `docker compose` commands directly. On macOS (Darwin), `make -C daemon <target>` starts a Linux builder container so Darwin hosts can compile and test Linux-only `libyang` and `libsysrepo` bindings.
 
 Keep Dockerfiles, Compose files, and CI workflows declarative rather than scripting build or test logic inside them. Keep Makefiles clean and limited to short entry points, and avoid shell-script wrappers or long inline `sh -c` commands.
 

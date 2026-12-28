@@ -12,6 +12,7 @@
 | [install/](install/) | Static systemd units, sysctl settings, and sysrepo access policy |
 | [provider/](provider/) | OpenTofu provider for host provisioning and gateway configuration |
 | [fieldtest/](fieldtest/) | `mwan-fieldtest` binary for hardware and integration tests |
+| [monitoring/](monitoring/) | Rust `mwan-monitoring` agent for multi-WAN probing, RRD history, traffic accounting, and reports |
 
 ## Where to start reading
 
@@ -32,9 +33,11 @@ make -C daemon build
 make -C daemon test
 make -C cli build
 make -C cli test
+make -C monitoring build
+make -C monitoring test
 ```
 
-Run `make -C daemon help` to list every daemon target, or run `make -C <module> test` for `proto`, `install`, `provider`, or `fieldtest`.
+Run `make -C daemon help` or `make -C monitoring help` to list every target, or run `make -C <module> test` for `proto`, `install`, `provider`, or `fieldtest`.
 
 ## Operator CLI
 

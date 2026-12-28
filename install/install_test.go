@@ -44,6 +44,10 @@ func TestFor(t *testing.T) {
 			Dest:     filepath.Join(install.SystemdUnitDir, "mwan-link-setup.service"),
 		},
 		{
+			Embedded: "mwan-monitoring.service",
+			Dest:     filepath.Join(install.SystemdUnitDir, "mwan-monitoring.service"),
+		},
+		{
 			Embedded: "rousette.service",
 			Dest:     filepath.Join(install.SystemdUnitDir, "rousette.service"),
 		},
@@ -67,6 +71,7 @@ func TestFor(t *testing.T) {
 	wantEnable := []string{
 		"mwan-daemon.service",
 		"mwan-link-setup.service",
+		"mwan-monitoring.service",
 		"rousette.service",
 		"nghttpx-wanconfig.service",
 	}
@@ -221,6 +226,29 @@ func TestUnits(t *testing.T) {
 		}
 	}
 
+	monitoringUnit, found := byName["mwan-monitoring.service"]
+	if !found {
+		t.Fatal("Units() missing mwan-monitoring.service")
+	}
+
+	if !monitoringUnit.Enabled || !monitoringUnit.Active {
+		t.Fatalf(
+			"unit %q has Enabled=%v Active=%v, want Enabled=true Active=true",
+			"mwan-monitoring.service",
+			monitoringUnit.Enabled,
+			monitoringUnit.Active,
+		)
+	}
+
+	wantMonitoringFile := filepath.Join(install.SystemdUnitDir, "mwan-monitoring.service")
+	if !slices.Equal(monitoringUnit.Files, []string{wantMonitoringFile}) {
+		t.Fatalf(
+			"mwan-monitoring.service Files = %v, want [%q]",
+			monitoringUnit.Files,
+			wantMonitoringFile,
+		)
+	}
+
 	sysctlUnit, found := byName["systemd-sysctl.service"]
 	if !found {
 		t.Fatal("Units() missing systemd-sysctl.service")
@@ -236,6 +264,33 @@ func TestUnits(t *testing.T) {
 	}
 }
 
+func TestMonitoringServiceUnit(t *testing.T) {
+	t.Parallel()
+
+	content, err := install.Read("mwan-monitoring.service")
+	if err != nil {
+		t.Fatalf("Read(%q) returned unexpected error: %v", "mwan-monitoring.service", err)
+	}
+
+	text := string(content)
+	wantExecStart := "ExecStart=" + install.MonitoringBinaryPath + " watch"
+	if got := findExecStart(text); got != wantExecStart {
+		t.Fatalf("mwan-monitoring.service ExecStart = %q, want %q", got, wantExecStart)
+	}
+
+	for _, directive := range []string{
+		"After=mwan-daemon.service",
+		"Delegate=yes",
+		"OOMScoreAdjust=1000",
+		"StateDirectory=mwan-monitoring",
+		"RuntimeDirectory=mwan-monitoring",
+	} {
+		if !hasUnitLine(text, directive) {
+			t.Fatalf("mwan-monitoring.service missing directive %q", directive)
+		}
+	}
+}
+
 func findExecStart(unitContent string) string {
 	for line := range strings.SplitSeq(unitContent, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -245,4 +300,14 @@ func findExecStart(unitContent string) string {
 	}
 
 	return ""
+}
+
+func hasUnitLine(unitContent, want string) bool {
+	for line := range strings.SplitSeq(unitContent, "\n") {
+		if strings.TrimSpace(line) == want {
+			return true
+		}
+	}
+
+	return false
 }
