@@ -600,3 +600,79 @@ func TestRunMultiPhaseThroughput(t *testing.T) {
 		t.Fatalf("Throughput = %+v, want combined upload/download with 2 phases", tp)
 	}
 }
+
+func TestRunMultiMTUDistinctPhasePorts(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		throughput: runner.ThroughputReport{
+			Protocol:        "tcp",
+			DurationSeconds: 60.0,
+			UploadMbps:      18000.0,
+			DownloadMbps:    18000.0,
+			TotalMbps:       36000.0,
+			UploadPPS:       1500000.0,
+			DownloadPPS:     1500000.0,
+			TotalPPS:        3000000.0,
+		},
+	}
+
+	testCase := runner.Test{
+		ID:          "ipv4-1to1-dnat-speed",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp-b", Link: "nic1"},
+		},
+		MTUs: []int{1500, 1600},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:        "tcp",
+			ParallelStreams: 16,
+			Duration:        60 * time.Second,
+			ServerNS:        "isp-b",
+			ServerBind:      "198.51.100.2",
+			ClientNS:        "probe",
+			ClientBind:      "10.30.0.10",
+			TargetAddr:      "198.51.100.2",
+			Port:            5301,
+			MTUPortStride:   10,
+			UploadLink:      "nic0",
+			DownloadLink:    "nic1",
+			Phases: []runner.ThroughputPhase{
+				{Name: "upload", Bidirectional: false, Reverse: false, Port: 5301},
+				{Name: "download", Bidirectional: false, Reverse: true, Port: 5302},
+				{Name: "bidirectional", Bidirectional: true, Reverse: false, Port: 5303},
+			},
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 2 || results[0].Status != runner.StatusPass ||
+		results[1].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want 2 passing results", results)
+	}
+
+	wantPorts := []int{5301, 5302, 5303, 5311, 5312, 5313}
+	if len(mockHost.throughputCalls) != len(wantPorts) {
+		t.Fatalf("RunThroughput calls = %d, want %d", len(mockHost.throughputCalls), len(wantPorts))
+	}
+
+	for idx, wantPort := range wantPorts {
+		got := mockHost.throughputCalls[idx]
+		if got.Port != wantPort {
+			t.Fatalf("call[%d].Port = %d, want %d", idx, got.Port, wantPort)
+		}
+
+		if got.ClientBind != "10.30.0.10" {
+			t.Fatalf("call[%d].ClientBind = %q, want 10.30.0.10", idx, got.ClientBind)
+		}
+	}
+}

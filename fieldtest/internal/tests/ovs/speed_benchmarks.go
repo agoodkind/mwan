@@ -83,8 +83,10 @@ func IPv6NPTv6TCPSpeed() runner.Test {
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIPv6,
 			ClientNS:        probeNamespace,
+			ClientBind:      "",
 			TargetAddr:      speedServerIPv6,
 			Port:            speedIPerf3Port,
+			MTUPortStride:   0,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 			Phases:          fullDirectionPhases(),
@@ -136,8 +138,10 @@ func IPv6NPTv6UDPSpeed() runner.Test {
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIPv6,
 			ClientNS:        probeNamespace,
+			ClientBind:      "",
 			TargetAddr:      speedServerIPv6,
 			Port:            speedIPerf3Port,
+			MTUPortStride:   0,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 			Phases:          fullDirectionPhases(),
@@ -190,8 +194,10 @@ func IPv4TCPUnidirectionalSpeed() runner.Test {
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIP,
 			ClientNS:        probeNamespace,
+			ClientBind:      "",
 			TargetAddr:      speedServerIP,
 			Port:            speedIPerf3Port,
+			MTUPortStride:   0,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 			Phases:          unidirectionalPhases(),
@@ -244,8 +250,10 @@ func IPv4UDPUnidirectionalSpeed() runner.Test {
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIP,
 			ClientNS:        probeNamespace,
+			ClientBind:      "",
 			TargetAddr:      speedServerIP,
 			Port:            speedIPerf3Port,
+			MTUPortStride:   0,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
 			Phases:          unidirectionalPhases(),
@@ -291,15 +299,15 @@ func newSpeedBenchmarkTest(
 
 func fullDirectionPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
-		{Name: phaseNameUpload, Bidirectional: false, Reverse: false},
-		{Name: phaseNameDownload, Bidirectional: false, Reverse: true},
-		{Name: phaseNameBidirectional, Bidirectional: true, Reverse: false},
+		{Name: phaseNameUpload, Bidirectional: false, Reverse: false, Port: 0},
+		{Name: phaseNameDownload, Bidirectional: false, Reverse: true, Port: 0},
+		{Name: phaseNameBidirectional, Bidirectional: true, Reverse: false, Port: 0},
 	}
 }
 
 func unidirectionalPhases() []runner.ThroughputPhase {
 	return []runner.ThroughputPhase{
-		{Name: phaseNameUpload, Bidirectional: false, Reverse: false},
-		{Name: phaseNameDownload, Bidirectional: false, Reverse: true},
+		{Name: phaseNameUpload, Bidirectional: false, Reverse: false, Port: 0},
+		{Name: phaseNameDownload, Bidirectional: false, Reverse: true, Port: 0},
 	}
 }
