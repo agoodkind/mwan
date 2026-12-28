@@ -341,12 +341,12 @@ func TestSingleISPVXLANSpeedEvaluation(t *testing.T) {
 			wantStatus:   runner.StatusFail,
 		},
 		{
-			name:         "not measured when a phase reports zero Mbps and PPS",
+			name:         "fails when a phase reports zero Mbps and PPS",
 			phases:       zeroPhase(),
 			chipShare:    96,
 			stuckDrops:   0,
 			routeRemoved: false,
-			wantStatus:   runner.StatusNotMeasured,
+			wantStatus:   runner.StatusFail,
 		},
 	}
 
