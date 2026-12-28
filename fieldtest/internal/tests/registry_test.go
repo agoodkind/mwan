@@ -180,6 +180,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"unidir-udp-offload-freeze",
 		"m14-unidir-udp-echo-6core-vxlan",
 		"shared-ipv4-nat-port-exhaustion",
+		"cold-tcp-dp-hash-vs-sym-l4",
 	}
 
 	all := tests.All()
@@ -1867,5 +1868,30 @@ func TestSharedIPv4NATPortExhaustionRegistered(t *testing.T) {
 		t.Fatal(
 			"shared-ipv4-nat-port-exhaustion NetworkJSON must configure bounded NAT44 ports 40000..40063",
 		)
+	}
+}
+
+func TestColdTCPDPHashVsSymL4Registered(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("cold-tcp-dp-hash-vs-sym-l4")
+	if !ok {
+		t.Fatal("cold-tcp-dp-hash-vs-sym-l4 not registered")
+	}
+
+	if tc.Action == nil || tc.Offload == nil {
+		t.Fatalf(
+			"cold-tcp-dp-hash-vs-sym-l4 Action=%t Offload=%t, want true/true",
+			tc.Action != nil,
+			tc.Offload != nil,
+		)
+	}
+
+	if !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf("cold-tcp-dp-hash-vs-sym-l4 MTUs = %v, want [1500 1600]", tc.MTUs)
+	}
+
+	if strings.Contains(string(tc.Gateway.NetworkJSON), "selection-method") {
+		t.Fatal("cold-tcp-dp-hash-vs-sym-l4 network.json must omit selection-method for sym_l4")
 	}
 }

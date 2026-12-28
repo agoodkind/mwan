@@ -290,6 +290,63 @@ func (c *Client) ReadOVSLogTail(ctx context.Context, lines int) (string, error) 
 	return string(output), nil
 }
 
+// FlushDatapathFlows evicts all active OVS datapath
+// flows (both dp:doca and dp:ovs) via ovs-appctl
+// dpctl/del-flows over SSH so subsequent sessions
+// start with a cold datapath cache.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newColdTCPDPHashAction (ovs/cold_tcp_dp_hash.go)
+//
+// Example:
+//
+//	FlushDatapathFlows(ctx) clears cached select-group
+//	and translation entries before opening a cold TCP
+//	session.
+func (c *Client) FlushDatapathFlows(ctx context.Context) error {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	_, err = shell.run(nil, "sudo", "ovs-appctl", "dpctl/del-flows")
+
+	return err
+}
+
+// DumpDatapathFlows returns the active OVS datapath
+// flow table with offload metadata via ovs-appctl
+// dpctl/dump-flows -m over SSH.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newColdTCPDPHashAction (ovs/cold_tcp_dp_hash.go)
+//
+// Example:
+//
+//	DumpDatapathFlows(ctx) returns flow lines showing
+//	offloaded:yes, dp:doca, and actions:hash(sym_l4(0)).
+func (c *Client) DumpDatapathFlows(ctx context.Context) (string, error) {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.run(nil, "sudo", "ovs-appctl", "dpctl/dump-flows", "-m")
+	if err != nil {
+		return "", err
+	}
+
+	return string(output), nil
+}
+
 // SetPMDCores updates OVS other_config:pmd-cpu-mask
 // and sets options:n_rxq on DPDK ports p0 and p1
 // over SSH. Passing an empty mask removes

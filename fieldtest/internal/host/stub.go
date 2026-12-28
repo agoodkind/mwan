@@ -705,3 +705,34 @@ func (h *LinuxHost) RunTCPChurn(
 		MaxConcurrentActive:  0,
 	}, errLinuxOnly
 }
+
+// RunColdTCP returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	newColdTCPDPHashAction (internal/tests/ovs/cold_tcp_dp_hash.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns an empty ColdTCPReport and errLinuxOnly on
+//	non-Linux hosts.
+func (h *LinuxHost) RunColdTCP(
+	_ context.Context,
+	_ runner.ColdTCPSpec,
+) (runner.ColdTCPReport, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return runner.ColdTCPReport{
+		Attempted:   0,
+		Succeeded:   0,
+		Failed:      0,
+		ResetErrors: 0,
+		WrongSrcIP:  0,
+		Targets:     nil,
+	}, errLinuxOnly
+}

@@ -198,6 +198,13 @@ func (s *stubSpeedHost) RunTCPChurn(
 	return runner.TCPChurnReport{}, errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) RunColdTCP(
+	context.Context,
+	runner.ColdTCPSpec,
+) (runner.ColdTCPReport, error) {
+	return runner.ColdTCPReport{}, errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {
@@ -276,6 +283,14 @@ func (forbiddenGateway) SetOVSOtherConfig(context.Context, string, string) error
 
 func (forbiddenGateway) RestoreOVSGroups(context.Context, string, []string) error {
 	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) FlushDatapathFlows(context.Context) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) DumpDatapathFlows(context.Context) (string, error) {
+	return "", errUnexpectedGatewayCall
 }
 
 func (forbiddenGateway) RestoreOVSFlows(context.Context, string, []string) error {
