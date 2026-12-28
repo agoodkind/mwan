@@ -447,8 +447,20 @@ func waitRequiredRoutes(
 	ctx context.Context,
 	testCase Test,
 	host Host,
+	gatewayClient Gateway,
 	logger *slog.Logger,
 ) error {
+	if !testCase.SkipGateway && len(testCase.RequiredRoutes) > 0 {
+		if err := waitBGPEstablished(
+			ctx,
+			testCase.RequiredRoutes,
+			gatewayClient,
+			logger,
+		); err != nil {
+			return err
+		}
+	}
+
 	for _, route := range testCase.RequiredRoutes {
 		if err := host.WaitRoute(ctx, testCase.WatchNS, route); err != nil {
 			logger.Error("wait required route failed", "route", route, "err", err)
@@ -506,6 +518,12 @@ func startMTUMonitor(
 		return mon, nil
 	}
 
+	if err := gatewayClient.FlushDatapathFlows(ctx); err != nil {
+		logger.Error("flush stale datapath flows failed", "test", testCase.ID, "err", err)
+
+		return nil, fmt.Errorf("flush stale datapath flows: %w", err)
+	}
+
 	preSamples, beforeMetrics, err := waitMetricsAdvance(ctx, gatewayClient, logger)
 	if err != nil {
 		return nil, err
@@ -514,7 +532,7 @@ func startMTUMonitor(
 	mon.preSamples = preSamples
 	mon.beforeMetrics = beforeMetrics
 
-	if err := waitRequiredRoutes(ctx, testCase, host, logger); err != nil {
+	if err := waitRequiredRoutes(ctx, testCase, host, gatewayClient, logger); err != nil {
 		return nil, err
 	}
 
@@ -536,6 +554,7 @@ func finishMTUMonitor(
 	testCase Test,
 	mon *mtuMonitor,
 	origin time.Time,
+	intermediateSamples []CardMetricsSample,
 	gatewayClient Gateway,
 	logger *slog.Logger,
 ) (uint64, bool, time.Duration, *CardMetricsReport, error) {
@@ -561,7 +580,11 @@ func finishMTUMonitor(
 		routeRemovedAfter = max(removedAt.Sub(origin), 0)
 	}
 
-	cardMetrics := buildCardMetricsReport(mon.beforeMetrics, afterMetrics)
+	cardMetrics := buildCardMetricsReportFromSamples(
+		mon.beforeMetrics,
+		intermediateSamples,
+		afterMetrics,
+	)
 
 	return mon.preSamples + postSamples, routeRemoved, routeRemovedAfter, cardMetrics, nil
 }
@@ -608,7 +631,7 @@ func runSingleMTU(
 		defer runActionCleanup(ctx, testCase, host, gatewayClient, logger)
 	}
 
-	reports, throughput, origin, cardTimeline, err := runMTUTrafficWithProgress(
+	reports, throughput, origin, cardTimeline, cardSamples, err := runMTUTrafficWithProgress(
 		ctx,
 		testCase,
 		mtu,
@@ -638,6 +661,7 @@ func runSingleMTU(
 		testCase,
 		mon,
 		origin,
+		cardSamples,
 		gatewayClient,
 		logger,
 	)
@@ -1040,7 +1064,7 @@ func runPreTrafficAction(
 		return preOrigin, nil
 	}
 
-	if err := waitRequiredRoutes(ctx, testCase, host, logger); err != nil {
+	if err := waitRequiredRoutes(ctx, testCase, host, gatewayClient, logger); err != nil {
 		return time.Time{}, err
 	}
 

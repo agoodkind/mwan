@@ -20,8 +20,33 @@ func buildCardMetricsReport(
 	before CardMetricsSample,
 	after CardMetricsSample,
 ) *CardMetricsReport {
-	offloadedDelta := subU64(after.OffloadedPackets, before.OffloadedPackets)
-	softwareDelta := subU64(after.SoftwarePackets, before.SoftwarePackets)
+	return buildCardMetricsReportFromSamples(before, nil, after)
+}
+
+// buildCardMetricsReportFromSamples computes
+// packet deltas across before, intermediate, and
+// after card metrics snapshots. Summing positive
+// per-interval deltas prevents stale OVS datapath
+// flow evictions from clamping the run delta to
+// zero when after is smaller than before.
+func buildCardMetricsReportFromSamples(
+	before CardMetricsSample,
+	intermediate []CardMetricsSample,
+	after CardMetricsSample,
+) *CardMetricsReport {
+	var offloadedDelta uint64
+	var softwareDelta uint64
+
+	prev := before
+
+	for _, sample := range intermediate {
+		offloadedDelta += subU64(sample.OffloadedPackets, prev.OffloadedPackets)
+		softwareDelta += subU64(sample.SoftwarePackets, prev.SoftwarePackets)
+		prev = sample
+	}
+
+	offloadedDelta += subU64(after.OffloadedPackets, prev.OffloadedPackets)
+	softwareDelta += subU64(after.SoftwarePackets, prev.SoftwarePackets)
 
 	var offloadedPct float64
 	var softwarePct float64
@@ -395,6 +420,17 @@ func cloneCardMetricsReport(cardMetrics *CardMetricsReport) *CardMetricsReport {
 	}
 
 	copied := buildCardMetricsReport(cardMetrics.Before, cardMetrics.After)
+	if cardMetrics.OffloadedPacketsDelta > 0 || cardMetrics.SoftwarePacketsDelta > 0 {
+		copied.OffloadedPacketsDelta = cardMetrics.OffloadedPacketsDelta
+		copied.SoftwarePacketsDelta = cardMetrics.SoftwarePacketsDelta
+		if totalPkts := copied.OffloadedPacketsDelta + copied.SoftwarePacketsDelta; totalPkts > 0 {
+			copied.OffloadedPacketsPercent = (float64(copied.OffloadedPacketsDelta) *
+				float64(percentScale)) / float64(totalPkts)
+			copied.SoftwarePacketsPercent = (float64(copied.SoftwarePacketsDelta) *
+				float64(percentScale)) / float64(totalPkts)
+		}
+	}
+
 	copied.OffloadVerified = cardMetrics.OffloadVerified
 	copied.FailureReason = cardMetrics.FailureReason
 

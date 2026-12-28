@@ -65,6 +65,7 @@ type cardProgressTracker struct {
 	gatewayClient Gateway
 	logger        *slog.Logger
 	timeline      []CardMetricsTimelinePoint
+	samples       []CardMetricsSample
 }
 
 func runMTUTrafficWithProgress(
@@ -77,7 +78,14 @@ func runMTUTrafficWithProgress(
 	host Host,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) ([]StreamReport, *ThroughputReport, time.Time, []CardMetricsTimelinePoint, error) {
+) (
+	[]StreamReport,
+	*ThroughputReport,
+	time.Time,
+	[]CardMetricsTimelinePoint,
+	[]CardMetricsSample,
+	error,
+) {
 	stopCardProgress := startCardMetricsProgress(
 		ctx,
 		testCase,
@@ -98,9 +106,9 @@ func runMTUTrafficWithProgress(
 		gatewayClient,
 		logger,
 	)
-	cardTimeline := stopCardProgress()
+	cardTimeline, cardSamples := stopCardProgress()
 
-	return reports, throughput, origin, cardTimeline, err
+	return reports, throughput, origin, cardTimeline, cardSamples, err
 }
 
 func startCardMetricsProgress(
@@ -110,9 +118,9 @@ func startCardMetricsProgress(
 	initial CardMetricsSample,
 	gatewayClient Gateway,
 	logger *slog.Logger,
-) func() []CardMetricsTimelinePoint {
+) func() ([]CardMetricsTimelinePoint, []CardMetricsSample) {
 	if testCase.SkipGateway || gatewayClient == nil || logger == nil {
-		return func() []CardMetricsTimelinePoint { return nil }
+		return func() ([]CardMetricsTimelinePoint, []CardMetricsSample) { return nil, nil }
 	}
 
 	progressCtx, cancelProgress := context.WithCancel(ctx)
@@ -130,6 +138,7 @@ func startCardMetricsProgress(
 		gatewayClient: gatewayClient,
 		logger:        logger,
 		timeline:      nil,
+		samples:       nil,
 	}
 
 	progressWG.Go(func() {
@@ -146,12 +155,12 @@ func startCardMetricsProgress(
 		}
 	})
 
-	return func() []CardMetricsTimelinePoint {
+	return func() ([]CardMetricsTimelinePoint, []CardMetricsSample) {
 		cancelProgress()
 		close(done)
 		progressWG.Wait()
 
-		return tracker.timeline
+		return tracker.timeline, tracker.samples
 	}
 }
 
@@ -246,6 +255,7 @@ func (t *cardProgressTracker) sample(ctx context.Context) {
 	t.prev = cur
 	t.prevTime = now
 	t.timeline = append(t.timeline, point)
+	t.samples = append(t.samples, cur)
 }
 
 func cardResourceProgressFields(
