@@ -59,6 +59,7 @@ import (
 //   - ovs.UnhealthyISPRestart (ovs/unhealthy_restart.go)
 //   - ovs.FullCardReboot (ovs/reboot_card.go)
 //   - ovs.PMDCoreScaling (ovs/pmd_scaling.go)
+//   - ovs.PMDScaling56Cores (ovs/m13_pmd_scaling.go)
 //   - ovs.UnidirUDPOffloadFreeze (ovs/unidir_udp_freeze.go)
 //   - ovs.M14UnidirUDPEcho6CoreVXLAN (ovs/m14_unidir_udp_freeze.go)
 //   - ovs.SharedIPv4NATPortExhaustion (ovs/nat_port_exhaustion.go)
@@ -126,6 +127,7 @@ func All() []runner.Test {
 		ovs.UnhealthyISPRestart(),
 		ovs.FullCardReboot(),
 		ovs.PMDCoreScaling(),
+		ovs.PMDScaling56Cores(),
 		ovs.UnidirUDPOffloadFreeze(),
 		ovs.M14UnidirUDPEcho6CoreVXLAN(),
 		ovs.SharedIPv4NATPortExhaustion(),

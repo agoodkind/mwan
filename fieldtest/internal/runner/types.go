@@ -167,6 +167,7 @@ type ThroughputSpec struct {
 	ParallelStreams int               `json:"parallel_streams"`
 	Duration        time.Duration     `json:"duration"`
 	Bitrate         string            `json:"bitrate,omitempty"`
+	PayloadBytes    int               `json:"payload_bytes,omitempty"`
 	ServerNS        string            `json:"server_ns"`
 	ServerBind      string            `json:"server_bind"`
 	ClientNS        string            `json:"client_ns"`

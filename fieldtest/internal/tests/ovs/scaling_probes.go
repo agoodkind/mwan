@@ -147,6 +147,26 @@ func runPMDThroughputWithProbes(
 	gatewayClient runner.Gateway,
 	timing pmdScalingTiming,
 ) (pmdPhaseResult, error) {
+	return runPMDThroughputWithProbesMTU(
+		ctx,
+		phaseName,
+		spec,
+		mtuStandard,
+		host,
+		gatewayClient,
+		timing,
+	)
+}
+
+func runPMDThroughputWithProbesMTU(
+	ctx context.Context,
+	phaseName string,
+	spec runner.ThroughputSpec,
+	mtu int,
+	host runner.Host,
+	gatewayClient runner.Gateway,
+	timing pmdScalingTiming,
+) (pmdPhaseResult, error) {
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	probeDone := make(chan controlPlaneProbeResult, 1)
 
@@ -172,7 +192,7 @@ func runPMDThroughputWithProbes(
 		probeDone <- runControlPlaneProbeLoop(probeCtx, gatewayClient, timing)
 	}()
 
-	udpReport, udpErr := host.RunThroughput(ctx, spec, mtuStandard)
+	udpReport, udpErr := host.RunThroughput(ctx, spec, mtu)
 
 	cancelProbe()
 	probeRes := <-probeDone

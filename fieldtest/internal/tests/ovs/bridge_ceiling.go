@@ -74,6 +74,7 @@ func BridgeCeiling() runner.Test {
 			ParallelStreams: speedParallelTCP,
 			Duration:        speedDefaultDuration,
 			Bitrate:         "",
+			PayloadBytes:    0,
 			ServerNS:        ispNamespace,
 			ServerBind:      bridgeCeilingServerIP,
 			ClientNS:        probeNamespace,

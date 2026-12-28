@@ -83,6 +83,7 @@ func UDPBothWays() runner.Test {
 			ParallelStreams: 0,
 			Duration:        speedDefaultDuration,
 			Bitrate:         udpUncappedBit,
+			PayloadBytes:    0,
 			ServerNS:        ispNamespace,
 			ServerBind:      speedServerIP,
 			ClientNS:        probeNamespace,

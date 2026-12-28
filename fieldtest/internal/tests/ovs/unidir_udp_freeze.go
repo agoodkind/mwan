@@ -424,6 +424,7 @@ func unidirUDPReverseSpec() runner.ThroughputSpec {
 		ParallelStreams: 0,
 		Duration:        unidirUDPReverseDuration,
 		Bitrate:         udpUncappedBit,
+		PayloadBytes:    0,
 		ServerNS:        ispNamespace,
 		ServerBind:      speedServerIP,
 		ClientNS:        probeNamespace,

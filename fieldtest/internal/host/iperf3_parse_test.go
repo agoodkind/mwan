@@ -97,6 +97,37 @@ func TestBuildIPerf3ClientArgs(t *testing.T) {
 	if !slices.Equal(revArgs, wantRev) {
 		t.Fatalf("reverse args = %v, want %v", revArgs, wantRev)
 	}
+
+	sizedUDPSpec := runner.ThroughputSpec{
+		Protocol:      "udp",
+		Bidirectional: true,
+		Duration:      15 * time.Second,
+		Bitrate:       "0",
+		PayloadBytes:  576,
+		TargetAddr:    "198.51.100.2",
+		Port:          5211,
+	}
+
+	sizedUDPArgs := host.BuildIPerf3ClientArgs(sizedUDPSpec)
+	wantSizedUDP := []string{
+		"-c",
+		"198.51.100.2",
+		"-p",
+		"5211",
+		"-t",
+		"15",
+		"--bidir",
+		"-u",
+		"-b",
+		"0",
+		"-l",
+		"576",
+		"--json",
+	}
+
+	if !slices.Equal(sizedUDPArgs, wantSizedUDP) {
+		t.Fatalf("sized UDP args = %v, want %v", sizedUDPArgs, wantSizedUDP)
+	}
 }
 
 func TestBuildIPerf3ServerArgs(t *testing.T) {
