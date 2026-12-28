@@ -1,5 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod config;
+pub mod platform;
+
 #[cfg(feature = "grpc")]
 #[allow(clippy::all, dead_code)]
 pub mod proto {
