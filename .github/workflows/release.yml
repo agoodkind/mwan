@@ -69,7 +69,7 @@ jobs:
           path: debs
           merge-multiple: true
       - name: Upload Debian packages to GitHub Release
-        run: gh release upload "${RELEASE_TAG}" debs/*.deb --clobber
+        run: gh release upload "${RELEASE_TAG}" debs/*.deb --repo "${GITHUB_REPOSITORY}" --clobber
       - name: Create apt dispatch token
         id: apt-token
         if: vars.APT_DISPATCH_APP_ID != ''
