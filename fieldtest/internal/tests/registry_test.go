@@ -178,6 +178,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"full-card-reboot",
 		"pmd-core-scaling",
 		"unidir-udp-offload-freeze",
+		"m14-unidir-udp-echo-6core-vxlan",
 	}
 
 	all := tests.All()

@@ -172,7 +172,7 @@ func TestUnidirUDPFreezeActionDetectsFreezeAndRestoresBaseline(t *testing.T) {
 		origValue:       "false",
 		dumpFlowsOutput: " cookie=0x1, duration=5s, table=0, n_packets=1, priority=200,ip,in_port=p1 actions=output:p0\n",
 		logReplies: []string{
-			"Conntrack unidirectional UDP offloading is disabled\n",
+			"Conntrack unidirectional UDP offloading is enabled\n",
 			"Conntrack unidirectional UDP offloading is enabled\n",
 			"Conntrack unidirectional UDP offloading is enabled\novs_rcu: blocked 16000 ms waiting for pmd\n",
 		},
@@ -232,9 +232,9 @@ func TestUnidirUDPFreezeActionRefutesWhenLogClean(t *testing.T) {
 		origValue:       "false",
 		dumpFlowsOutput: " cookie=0x1, duration=5s, table=0, n_packets=1, priority=200,ip,in_port=p1 actions=output:p0\n",
 		logReplies: []string{
-			"Conntrack unidirectional UDP offloading is disabled\n",
-			"Conntrack unidirectional UDP offloading is enabled\n",
-			"Conntrack unidirectional UDP offloading is enabled\n",
+			"Conntrack unidirectional UDP offloading is enabled\novs_rcu: blocked 1000 ms during startup\n",
+			"Conntrack unidirectional UDP offloading is enabled\novs_rcu: blocked 1000 ms during startup\n",
+			"Conntrack unidirectional UDP offloading is enabled\novs_rcu: blocked 1000 ms during startup\n",
 		},
 	}
 	host := &fakeUnidirUDPHost{}
@@ -255,7 +255,7 @@ func TestUnidirUDPFreezeActionFailsOnEchoLoss(t *testing.T) {
 		origValue:       "false",
 		dumpFlowsOutput: " cookie=0x1, duration=5s, table=0, n_packets=1, priority=200,ip,in_port=p1 actions=output:p0\n",
 		logReplies: []string{
-			"Conntrack unidirectional UDP offloading is disabled\n",
+			"Conntrack unidirectional UDP offloading is enabled\n",
 			"Conntrack unidirectional UDP offloading is enabled\n",
 			"Conntrack unidirectional UDP offloading is enabled\n",
 		},

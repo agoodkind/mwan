@@ -238,6 +238,10 @@ func (forbiddenGateway) DumpFlows(context.Context, string) (string, error) {
 	return "", errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) DumpGroups(context.Context, string) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
 func (forbiddenGateway) SwapDaemonBinary(context.Context) error { return errUnexpectedGatewayCall }
 
 func (forbiddenGateway) RollbackDaemonBinary(context.Context) error {
@@ -267,6 +271,10 @@ func (forbiddenGateway) SetPMDCores(context.Context, string, int) error {
 }
 
 func (forbiddenGateway) SetOVSOtherConfig(context.Context, string, string) error {
+	return errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) RestoreOVSGroups(context.Context, string, []string) error {
 	return errUnexpectedGatewayCall
 }
 

@@ -46,6 +46,12 @@ func TestValidateUDPEchoBurstSpec(t *testing.T) {
 		{name: "empty send ns", mutate: func(s *runner.UDPEchoBurstSpec) { s.SendNS = "" }},
 		{name: "empty recv ns", mutate: func(s *runner.UDPEchoBurstSpec) { s.RecvNS = "" }},
 		{
+			name: "empty extra recv ns",
+			mutate: func(s *runner.UDPEchoBurstSpec) {
+				s.ExtraRecvNS = []string{"isp-b", ""}
+			},
+		},
+		{
 			name: "zero dst port",
 			mutate: func(s *runner.UDPEchoBurstSpec) {
 				s.Dst = netip.MustParseAddrPort("198.51.100.2:0")
@@ -124,10 +130,10 @@ func TestRunUDPEchoBurstLoopback(t *testing.T) {
 		return listenCfg.ListenPacket(ctx, "udp4", "127.0.0.1:0")
 	}
 
-	report, err := RunUDPEchoBurstWithTransport(
+	report, err := RunUDPEchoBurstWithTransports(
 		t.Context(),
 		spec,
-		serverConn,
+		[]net.PacketConn{serverConn},
 		func(action func() error) error { return action() },
 		openClientFn,
 		udpAddr,
@@ -198,10 +204,10 @@ func TestRunUDPEchoBurstCountsTimeouts(t *testing.T) {
 		return &timeoutPacketConn{readErr: os.ErrDeadlineExceeded}, nil
 	}
 
-	report, err := RunUDPEchoBurstWithTransport(
+	report, err := RunUDPEchoBurstWithTransports(
 		ctx,
 		spec,
-		serverConn,
+		[]net.PacketConn{serverConn},
 		func(action func() error) error { return action() },
 		openClientFn,
 		dstAddr,
@@ -213,5 +219,60 @@ func TestRunUDPEchoBurstCountsTimeouts(t *testing.T) {
 
 	if report.Attempted != 1 || report.Replied != 0 || report.TimedOut != 1 {
 		t.Fatalf("report = %+v, want Attempted=1 Replied=0 TimedOut=1", report)
+	}
+}
+
+func TestRunUDPEchoBurstWithMultipleResponders(t *testing.T) {
+	t.Parallel()
+
+	var listenCfg net.ListenConfig
+	serverA, err := listenCfg.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback UDP A failed: %v", err)
+	}
+
+	serverB, err := listenCfg.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		_ = serverA.Close()
+		t.Fatalf("listen loopback UDP B failed: %v", err)
+	}
+
+	udpAddrA, ok := serverA.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("serverA addr %v is not UDPAddr", serverA.LocalAddr())
+	}
+
+	spec := runner.UDPEchoBurstSpec{
+		SendNS:       "probe",
+		RecvNS:       "isp-a",
+		ExtraRecvNS:  []string{"isp-b"},
+		SrcIP:        netip.MustParseAddr("127.0.0.1"),
+		Dst:          udpAddrA.AddrPort(),
+		BaseSrcPort:  30000,
+		MaxSrcPort:   39999,
+		Duration:     20 * time.Millisecond,
+		Concurrency:  4,
+		ReplyTimeout: 2 * time.Second,
+	}
+
+	openClientFn := func(ctx context.Context, _ uint16) (net.PacketConn, error) {
+		return listenCfg.ListenPacket(ctx, "udp4", "127.0.0.1:0")
+	}
+
+	report, err := RunUDPEchoBurstWithTransports(
+		t.Context(),
+		spec,
+		[]net.PacketConn{serverA, serverB},
+		func(action func() error) error { return action() },
+		openClientFn,
+		udpAddrA,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("RunUDPEchoBurstWithTransports failed: %v", err)
+	}
+
+	if report.Attempted == 0 || report.Replied != report.Attempted || report.TimedOut != 0 {
+		t.Fatalf("report = %+v, want Attempted > 0, Replied == Attempted, TimedOut == 0", report)
 	}
 }

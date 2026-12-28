@@ -138,7 +138,7 @@ func newUnidirUDPFreezeAction() func(
 			return fmt.Errorf("read original %s: %w", ovsKeyUnidirUDPOffload, err)
 		}
 
-		flowLines, beforeCQE, beforeRCU, err := captureUnidirUDPBaseline(ctx, gatewayClient)
+		flowLines, err := dumpNormalizedOVSFlows(ctx, gatewayClient)
 		if err != nil {
 			return err
 		}
@@ -149,19 +149,24 @@ func newUnidirUDPFreezeAction() func(
 			return err
 		}
 
+		beforeCQE, beforeRCU, err := readOVSFreezeLogBaseline(ctx, gatewayClient)
+		if err != nil {
+			return err
+		}
+
 		return runUnidirUDPBurstAndVerifyLogs(ctx, host, gatewayClient, beforeCQE, beforeRCU)
 	}
 }
 
-func captureUnidirUDPBaseline(
+func dumpNormalizedOVSFlows(
 	ctx context.Context,
 	gatewayClient runner.Gateway,
-) ([]string, int, int, error) {
+) ([]string, error) {
 	rawFlows, err := gatewayClient.DumpFlows(ctx, ovsBridgeNameMWAN)
 	if err != nil {
 		slog.Error("dump OpenFlow rules failed", "bridge", ovsBridgeNameMWAN, "err", err)
 
-		return nil, 0, 0, fmt.Errorf("dump OpenFlow rules from %s: %w", ovsBridgeNameMWAN, err)
+		return nil, fmt.Errorf("dump OpenFlow rules from %s: %w", ovsBridgeNameMWAN, err)
 	}
 
 	flowLines := normalizeDumpFlowsForAdd(rawFlows)
@@ -174,19 +179,26 @@ func captureUnidirUDPBaseline(
 			errUnidirUDPNoFlows,
 		)
 
-		return nil, 0, 0, errUnidirUDPNoFlows
+		return nil, errUnidirUDPNoFlows
 	}
 
+	return flowLines, nil
+}
+
+func readOVSFreezeLogBaseline(
+	ctx context.Context,
+	gatewayClient runner.Gateway,
+) (int, int, error) {
 	beforeLog, err := gatewayClient.ReadOVSLogTail(ctx, unidirUDPLogTailLines)
 	if err != nil {
 		slog.Error("read baseline ovs-vswitchd.log failed", "err", err)
 
-		return nil, 0, 0, fmt.Errorf("read baseline ovs-vswitchd.log: %w", err)
+		return 0, 0, fmt.Errorf("read baseline ovs-vswitchd.log: %w", err)
 	}
 
 	beforeCQE, beforeRCU := countOVSFreezeMarkers(beforeLog)
 
-	return flowLines, beforeCQE, beforeRCU, nil
+	return beforeCQE, beforeRCU, nil
 }
 
 func enableUnidirUDPOffloadAndRestoreFlows(
@@ -393,6 +405,7 @@ func unidirUDPEchoBurstSpec() runner.UDPEchoBurstSpec {
 	return runner.UDPEchoBurstSpec{
 		SendNS:       probeNamespace,
 		RecvNS:       ispNamespace,
+		ExtraRecvNS:  nil,
 		SrcIP:        netip.MustParseAddr("10.0.0.2"),
 		Dst:          dst,
 		BaseSrcPort:  unidirUDPBurstBasePort,

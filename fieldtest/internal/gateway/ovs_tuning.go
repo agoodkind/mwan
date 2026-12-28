@@ -34,6 +34,7 @@ var (
 	errOVSOtherConfigValInvalid = errors.New("OVS other_config value contains invalid characters")
 	errOVSBridgeInvalid         = errors.New("OVS bridge name contains invalid characters")
 	errOVSFlowsEmpty            = errors.New("OVS flow list is empty")
+	errOVSGroupsEmpty           = errors.New("OVS group list is empty")
 	errOVSLogLinesInvalid       = errors.New("OVS log line count out of range")
 	errPMDMaskInvalid           = errors.New("PMD CPU mask must be empty or a hexadecimal value")
 	errPMDRXQueuesInvalid       = errors.New("PMD RX queue count must be at least 1")
@@ -147,6 +148,74 @@ func (c *Client) SetOVSOtherConfig(ctx context.Context, key, value string) error
 		".",
 		"other_config:"+key+"="+value,
 	)
+
+	return err
+}
+
+// DumpGroups returns the OpenFlow 1.5 group table of bridge over
+// non-interactive SSH.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newM14UnidirUDPFreezeAction (ovs/m14_unidir_udp_freeze.go)
+//
+// Example:
+//
+//	DumpGroups(ctx, "br-mwan") returns the active OpenFlow select groups
+//	installed on br-mwan.
+func (c *Client) DumpGroups(ctx context.Context, bridge string) (string, error) {
+	if err := c.validateOVSBridgeName(bridge); err != nil {
+		return "", err
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.run(nil, "sudo", "ovs-ofctl", "-O", "OpenFlow15", "dump-groups", bridge)
+	if err != nil {
+		return "", err
+	}
+
+	return string(output), nil
+}
+
+// RestoreOVSGroups installs OpenFlow groups on bridge with groupLines using
+// ovs-ofctl add-groups over SSH stdin.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newM14UnidirUDPFreezeAction (ovs/m14_unidir_udp_freeze.go)
+//
+// Example:
+//
+//	RestoreOVSGroups(ctx, "br-mwan", savedGroups) reinstalls OpenFlow select
+//	groups before restoring flows after an ovs-vswitchd restart.
+func (c *Client) RestoreOVSGroups(ctx context.Context, bridge string, groupLines []string) error {
+	if err := c.validateOVSBridgeName(bridge); err != nil {
+		return err
+	}
+
+	if len(groupLines) == 0 {
+		c.logger.Error("restore OVS groups called with empty group list", "err", errOVSGroupsEmpty)
+
+		return errOVSGroupsEmpty
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	payload := []byte(strings.Join(groupLines, "\n") + "\n")
+	_, err = shell.run(payload, "sudo", "ovs-ofctl", "-O", "OpenFlow15", "add-groups", bridge, "-")
 
 	return err
 }

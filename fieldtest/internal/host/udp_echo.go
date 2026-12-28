@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,6 +71,10 @@ func ValidateUDPEchoBurstSpec(spec runner.UDPEchoBurstSpec) error {
 		return errUDPEchoSpecInvalid
 	}
 
+	if slices.Contains(spec.ExtraRecvNS, "") {
+		return errUDPEchoSpecInvalid
+	}
+
 	if !spec.SrcIP.IsValid() || !spec.Dst.IsValid() || spec.Dst.Port() == 0 {
 		return errUDPEchoSpecInvalid
 	}
@@ -103,10 +108,11 @@ func emptyUDPEchoBurstReport() runner.UDPEchoBurstReport {
 	}
 }
 
-// RunUDPEchoBurstWithTransport runs the UDP echo
-// responder on serverConn and drives uncapped
-// two-way UDP exchanges for spec.Duration across
-// spec.Concurrency workers inside runInSendNS.
+// RunUDPEchoBurstWithTransports runs UDP echo
+// responders on every connection in serverConns
+// and drives uncapped two-way UDP exchanges for
+// spec.Duration across spec.Concurrency workers
+// inside runInSendNS.
 //
 // Callstack: cli > runner > [host]
 //
@@ -115,26 +121,15 @@ func emptyUDPEchoBurstReport() runner.UDPEchoBurstReport {
 //	LinuxHost.RunUDPEchoBurst (udp_echo_linux.go)
 //	TestRunUDPEchoBurstLoopback (udp_echo_test.go)
 //
-// What it does:
-//  1. Validates spec and starts the UDP echo
-//     responder goroutine on serverConn.
-//  2. Spawns spec.Concurrency workers inside
-//     runInSendNS that cycle source ports
-//     BaseSrcPort..MaxSrcPort until spec.Duration
-//     elapses, closing each socket immediately.
-//  3. Closes serverConn after all workers finish
-//     and returns Attempted, Replied, TimedOut,
-//     and RepliesPerSec.
-//
 // Example:
 //
-//	Running 8 workers for 20ms over loopback
-//	returns Replied > 0, TimedOut == 0, and a
-//	positive RepliesPerSec.
-func RunUDPEchoBurstWithTransport(
+//	Passing one listener in isp-a and one in isp-b
+//	lets every packet hashed by an OVS select
+//	group receive its echo reply.
+func RunUDPEchoBurstWithTransports(
 	ctx context.Context,
 	spec runner.UDPEchoBurstSpec,
-	serverConn net.PacketConn,
+	serverConns []net.PacketConn,
 	runInSendNS func(action func() error) error,
 	openClientFn func(ctx context.Context, srcPort uint16) (net.PacketConn, error),
 	dstAddr net.Addr,
@@ -153,7 +148,11 @@ func RunUDPEchoBurstWithTransport(
 		replyTimeout = udpEchoDefaultTimeout
 	}
 
-	stopServer := startUDPEchoServer(serverConn, logger)
+	stopServers := make([]func(), 0, len(serverConns))
+	for _, conn := range serverConns {
+		stopServers = append(stopServers, startUDPEchoServer(conn, logger))
+	}
+
 	portRange := uint64(spec.MaxSrcPort) - uint64(spec.BaseSrcPort) + 1
 
 	var nextSeq atomic.Uint64
@@ -214,7 +213,10 @@ func RunUDPEchoBurstWithTransport(
 
 	workerWG.Wait()
 	stopProgress()
-	stopServer()
+
+	for _, stopServer := range stopServers {
+		stopServer()
+	}
 
 	if errPtr := firstWorkerErr.Load(); errPtr != nil {
 		return emptyUDPEchoBurstReport(), *errPtr

@@ -758,6 +758,10 @@ func (g *actionTestGateway) DumpFlows(context.Context, string) (string, error) {
 	return "", nil
 }
 
+func (g *actionTestGateway) DumpGroups(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (g *actionTestGateway) SwapDaemonBinary(context.Context) error { return nil }
 
 func (g *actionTestGateway) RollbackDaemonBinary(context.Context) error { return nil }
@@ -774,9 +778,10 @@ func (g *actionTestGateway) GetOVSOtherConfig(context.Context, string) (string, 
 	return "", nil
 }
 
-func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error          { return nil }
-func (g *actionTestGateway) SetOVSOtherConfig(context.Context, string, string) error { return nil }
-func (g *actionTestGateway) RestoreOVSFlows(context.Context, string, []string) error { return nil }
+func (g *actionTestGateway) SetPMDCores(context.Context, string, int) error           { return nil }
+func (g *actionTestGateway) SetOVSOtherConfig(context.Context, string, string) error  { return nil }
+func (g *actionTestGateway) RestoreOVSGroups(context.Context, string, []string) error { return nil }
+func (g *actionTestGateway) RestoreOVSFlows(context.Context, string, []string) error  { return nil }
 
 func (g *actionTestGateway) ReadOVSLogTail(
 	context.Context,

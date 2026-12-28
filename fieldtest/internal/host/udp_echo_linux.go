@@ -60,9 +60,22 @@ func (h *LinuxHost) RunUDPEchoBurst(
 		network = networkUDP6
 	}
 
-	serverConn, err := h.listenUDPInNS(ctx, spec.RecvNS, network, spec.Dst.String())
-	if err != nil {
-		return emptyUDPEchoBurstReport(), err
+	recvNamespaces := make([]string, 0, 1+len(spec.ExtraRecvNS))
+	recvNamespaces = append(recvNamespaces, spec.RecvNS)
+	recvNamespaces = append(recvNamespaces, spec.ExtraRecvNS...)
+
+	serverConns := make([]net.PacketConn, 0, len(recvNamespaces))
+	for _, recvNS := range recvNamespaces {
+		serverConn, err := h.listenUDPInNS(ctx, recvNS, network, spec.Dst.String())
+		if err != nil {
+			for _, openConn := range serverConns {
+				_ = openConn.Close()
+			}
+
+			return emptyUDPEchoBurstReport(), err
+		}
+
+		serverConns = append(serverConns, serverConn)
 	}
 
 	runInSendNS := func(action func() error) error {
@@ -88,10 +101,10 @@ func (h *LinuxHost) RunUDPEchoBurst(
 
 	dstAddr := net.UDPAddrFromAddrPort(spec.Dst)
 
-	return RunUDPEchoBurstWithTransport(
+	return RunUDPEchoBurstWithTransports(
 		ctx,
 		spec,
-		serverConn,
+		serverConns,
 		runInSendNS,
 		openClientFn,
 		dstAddr,
