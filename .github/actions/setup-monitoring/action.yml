@@ -1,0 +1,83 @@
+name: Setup monitoring toolchain
+description: Install monitoring system dependencies, Rust toolchain, and compilation caches.
+inputs:
+  flavor:
+    description: Target libc flavor, glibc or musl.
+    required: true
+  cache-prefix:
+    description: Prefix for Cargo and sccache cache keys.
+    required: true
+  thinlto-cache:
+    description: Cache the ThinLTO directory for release builds.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Install glibc build dependencies
+      if: inputs.flavor == 'glibc'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          binutils \
+          clang \
+          iproute2 \
+          librrd-dev \
+          lld \
+          pkg-config \
+          protobuf-compiler \
+          sccache
+
+    - name: Install musl build dependencies
+      if: inputs.flavor == 'musl'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          binutils \
+          lld \
+          musl-dev \
+          musl-tools \
+          sccache
+
+    - name: Verify pinned Rust toolchain
+      shell: bash
+      working-directory: monitoring
+      run: rustc --version
+
+    - name: Link musl unwind shim
+      if: inputs.flavor == 'musl'
+      shell: bash
+      working-directory: monitoring
+      run: sudo ln -sf "$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/libunwind.a" /usr/lib/aarch64-linux-musl/libgcc_s.a
+
+    - name: Cache Cargo registry
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ inputs.cache-prefix }}-cargo-${{ hashFiles('monitoring/Cargo.lock') }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-cargo-
+
+    - name: Cache sccache
+      uses: actions/cache@v6
+      with:
+        path: /tmp/mwan-sccache
+        key: ${{ inputs.cache-prefix }}-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-
+          ${{ inputs.cache-prefix }}-sccache-
+
+    - name: Cache ThinLTO
+      if: inputs.thinlto-cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: /tmp/mwan-thinlto-cache
+        key: ${{ inputs.cache-prefix }}-thinlto-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-thinlto-${{ hashFiles('monitoring/Cargo.lock') }}-
+          ${{ inputs.cache-prefix }}-thinlto-

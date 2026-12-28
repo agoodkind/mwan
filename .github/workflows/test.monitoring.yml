@@ -1,0 +1,59 @@
+name: Test monitoring
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: '0'
+  SCCACHE_CACHE_SIZE: 2G
+  SCCACHE_IDLE_TIMEOUT: '0'
+  SCCACHE_DIR: /tmp/mwan-sccache
+
+jobs:
+  glibc:
+    name: glibc
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-monitoring
+        with:
+          flavor: glibc
+          cache-prefix: monitoring-ci-glibc-${{ runner.arch }}
+      - name: Lint monitoring workspace
+        run: make -C monitoring lint-glibc
+      - name: Run monitoring unit tests
+        run: make -C monitoring test
+      - name: Prebuild network namespace tests
+        working-directory: monitoring
+        run: cargo test --workspace --no-run
+      - name: Run monitoring network namespace tests
+        working-directory: monitoring
+        run: sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" unshare --net make test-netns
+      - name: Build monitoring glibc release binary
+        run: make -C monitoring build-glibc
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+
+  musl:
+    name: arm64 musl
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-monitoring
+        with:
+          flavor: musl
+          cache-prefix: monitoring-ci-musl-arm64
+      - name: Lint monitoring musl target
+        run: make -C monitoring lint-musl
+      - name: Build monitoring musl release binary
+        run: make -C monitoring build-musl
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
