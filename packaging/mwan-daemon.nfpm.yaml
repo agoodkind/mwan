@@ -1,0 +1,17 @@
+# This file defines nfpm Debian package metadata that agoodkind/mwan uses to package mwan-daemon for apt.goodkind.io.
+name: mwan-daemon
+arch: ${DEB_ARCH}
+platform: linux
+version: ${RELEASE_TAG}
+version_schema: none
+section: net
+priority: optional
+maintainer: Alexander Goodkind <alex@goodkind.io>
+homepage: https://github.com/agoodkind/mwan
+description: Multi-WAN gateway daemon
+contents:
+  - src: dist/daemon/mwan-daemon_linux_${DEB_ARCH}/mwan-daemon
+    dst: /usr/bin/mwan-daemon
+    expand: true
+    file_info:
+      mode: 0755

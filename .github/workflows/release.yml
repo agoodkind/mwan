@@ -16,3 +16,76 @@ jobs:
     with:
       modules: '[{"working_directory":"daemon","cgo":true,"apt_packages":"libpcre2-dev"},{"working_directory":"cli","cgo":false},{"working_directory":"provider","cgo":true,"apt_packages":"cmake pkg-config"}]'
       binary: mwan-daemon mwan-cli terraform-provider-mwan
+  deb:
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      DEB_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-cli-linux-${{ matrix.arch }}
+          path: dist/cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-daemon-linux-${{ matrix.arch }}
+          path: dist/daemon
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Build mwan-cli and mwan-daemon Debian packages
+        run: |
+          mkdir -p dist/debs
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-cli.nfpm.yaml --packager deb --target dist/debs
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-daemon.nfpm.yaml --packager deb --target dist/debs
+      - name: Copy custom wanconfig-stack Debian packages
+        run: cp dist/daemon/stack-debs/*.deb dist/debs/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/debs/*.deb
+          if-no-files-found: error
+  publish-deb:
+    needs:
+      - release
+      - deb
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          path: debs
+          merge-multiple: true
+      - name: Upload Debian packages to GitHub Release
+        run: gh release upload "${RELEASE_TAG}" debs/*.deb --clobber
+      - name: Create apt dispatch token
+        id: apt-token
+        if: vars.APT_DISPATCH_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.APT_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.APT_DISPATCH_PRIVATE_KEY }}
+          owner: agoodkind
+          repositories: apt
+          permission-contents: write
+      - name: Dispatch apt.goodkind.io rebuild
+        if: vars.APT_DISPATCH_APP_ID != ''
+        env:
+          GH_TOKEN: ${{ steps.apt-token.outputs.token }}
+        run: >-
+          gh api repos/agoodkind/apt/dispatches
+          -f event_type=release-published
+          -f "client_payload[repository]=${GITHUB_REPOSITORY}"
+          -f "client_payload[tag]=${RELEASE_TAG}"

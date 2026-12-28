@@ -7,6 +7,8 @@ Run make in a module directory.
   Run make -C proto generate to lint and generate protobuf code.
   install/ contains the goodkind.io/mwan/install module.
   Run make -C install build to run quality checks.
+  packaging/ contains the goodkind.io/mwan/packaging module.
+  Run make -C packaging build to compile the wanconfigstack tool.
   cli/ contains the goodkind.io/mwan/cli module.
   Run make -C cli build to compile the mwan-cli program.
   daemon/ contains the goodkind.io/mwan/daemon module.
