@@ -44,6 +44,7 @@ import (
 //   - ovs.MultiISPWeightedLB (ovs/weighted_lb.go)
 //   - ovs.MultiISPFailover (ovs/isp_failover.go)
 //   - ovs.MultiISPFailback (ovs/isp_failover.go)
+//   - ovs.MultiISPDegradedSpeed (ovs/degraded_speed.go)
 //   - ovs.PerFamilyFailover (ovs/per_family_failover.go)
 //   - ovs.InboundReturnPinning (ovs/inbound_return_pinning.go)
 //   - ovs.ConnectionChurnNATPorts (ovs/connection_churn.go)
@@ -115,6 +116,7 @@ func All() []runner.Test {
 		ovs.MultiISPWeightedLB(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
+		ovs.MultiISPDegradedSpeed(),
 		ovs.PerFamilyFailover(),
 		ovs.InboundReturnPinning(),
 		ovs.ConnectionChurnNATPorts(),
@@ -188,6 +190,7 @@ func Find(id string) (runner.Test, bool) {
 		Offload:                  nil,
 		Action:                   nil,
 		ActionBeforeTraffic:      false,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}, false
 }

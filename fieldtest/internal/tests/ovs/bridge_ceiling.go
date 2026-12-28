@@ -89,6 +89,7 @@ func BridgeCeiling() runner.Test {
 		Offload:             nil,
 		Action:              nil,
 		ActionBeforeTraffic: false,
+		ActionCleanup:       nil,
 		WatchAfterAction:    false,
 	}
 }

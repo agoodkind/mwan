@@ -111,6 +111,7 @@ func IPv41to1DNATSpeed() runner.Test {
 		Offload:             defaultOffloadCheck(nil),
 		Action:              nil,
 		ActionBeforeTraffic: false,
+		ActionCleanup:       nil,
 		WatchAfterAction:    false,
 	}
 }

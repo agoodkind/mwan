@@ -293,6 +293,7 @@ func newSpeedBenchmarkTest(
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   nil,
 		ActionBeforeTraffic:      false,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }

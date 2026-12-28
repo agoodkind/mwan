@@ -1097,6 +1097,7 @@ type Test struct {
 	Offload                  *OffloadCheck
 	Action                   func(ctx context.Context, host Host, gw Gateway) error
 	ActionBeforeTraffic      bool
+	ActionCleanup            func(ctx context.Context, host Host, gw Gateway) error
 	WatchAfterAction         bool
 }
 

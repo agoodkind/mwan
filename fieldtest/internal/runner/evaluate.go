@@ -300,21 +300,32 @@ func EvaluateThroughput(
 	reportCopy := cloneCardMetricsReport(cardMetrics)
 	cardResCopy := cardResourcesFromReport(reportCopy)
 
+	if reason := firstThroughputPhaseFailure(throughput.Phases); reason != "" {
+		return throughputFailResult(
+			testCase.ID,
+			mtu,
+			reason,
+			routeRemoved,
+			metricsSamples,
+			counters,
+			reportCopy,
+			cardResCopy,
+			&tpCopy,
+		)
+	}
+
 	if routeRemoved {
-		res := Fail(
+		return throughputFailResult(
 			testCase.ID,
 			mtu,
 			"watched route disappeared during test",
-			nil,
 			true,
 			metricsSamples,
 			counters,
+			reportCopy,
+			cardResCopy,
+			&tpCopy,
 		)
-		res.CardMetrics = reportCopy
-		res.CardResources = cardResCopy
-		res.Throughput = &tpCopy
-
-		return res
 	}
 
 	if testCase.Offload != nil {
@@ -388,6 +399,55 @@ func cloneCardMetricsReport(cardMetrics *CardMetricsReport) *CardMetricsReport {
 	copied.FailureReason = cardMetrics.FailureReason
 
 	return copied
+}
+
+func throughputFailResult(
+	testID string,
+	mtu int,
+	reason string,
+	routeRemoved bool,
+	metricsSamples uint64,
+	counters []LinkDelta,
+	cardMetrics *CardMetricsReport,
+	cardResources *CardResourceReport,
+	throughput *ThroughputReport,
+) Result {
+	res := Fail(testID, mtu, reason, nil, routeRemoved, metricsSamples, counters)
+	res.CardMetrics = cardMetrics
+	res.CardResources = cardResources
+	res.Throughput = throughput
+
+	return res
+}
+
+func firstThroughputPhaseFailure(phases []ThroughputPhaseReport) string {
+	for _, phase := range phases {
+		rep := phase.Report
+		if rep.DurationSeconds <= 0 || rep.TotalMbps <= 0 || rep.TotalPPS <= 0 {
+			return fmt.Sprintf(
+				"phase %s recorded zero throughput (duration=%.2fs mbps=%.2f pps=%.2f)",
+				phase.Name,
+				rep.DurationSeconds,
+				rep.TotalMbps,
+				rep.TotalPPS,
+			)
+		}
+
+		if phase.Name == "bidirectional" &&
+			(rep.UploadMbps <= 0 || rep.DownloadMbps <= 0 ||
+				rep.UploadPPS <= 0 || rep.DownloadPPS <= 0) {
+			return fmt.Sprintf(
+				"phase %s missing directional throughput (up=%.2f Mbps/%.2f PPS down=%.2f Mbps/%.2f PPS)",
+				phase.Name,
+				rep.UploadMbps,
+				rep.UploadPPS,
+				rep.DownloadMbps,
+				rep.DownloadPPS,
+			)
+		}
+	}
+
+	return ""
 }
 
 func firstStreamFailure(reports []StreamReport) string {
