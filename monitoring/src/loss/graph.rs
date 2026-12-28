@@ -1086,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn render_single_wan_two_core_berylax_fixture() -> Result<()> {
+    fn render_single_wan_two_core_openwrt_fixture() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = rrd::Store::open(&dir.path().join("rrd"))?;
         let base = 1_700_000_040i64;

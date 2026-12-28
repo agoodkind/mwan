@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn rrd_roundtrip_single_wan_two_core_berylax() -> Result<()> {
+    fn rrd_roundtrip_single_wan_two_core_openwrt() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let base = 1_700_000_040i64;

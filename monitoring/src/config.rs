@@ -538,9 +538,9 @@ name = "sonic"
 interface = "eth0"
 
 [storage]
-state_dir = "/etc/berylax"
-runtime_dir = "/tmp/berylax"
-rrd_dir = "/etc/berylax/rrd"
+state_dir = "/etc/mwan-monitoring"
+runtime_dir = "/tmp/mwan-monitoring"
+rrd_dir = "/etc/mwan-monitoring/rrd"
 
 [probe]
 dns_name = "dns.quad9.net"
@@ -569,9 +569,9 @@ timezone = "America/Los_Angeles"
 
 [mail]
 sendmail_path = "/usr/local/bin/sendmail"
-api_key_file = "/etc/berylax/smtp2go.key"
-recipients_file = "/etc/berylax/recipients"
-caller = "berylax"
+api_key_file = "/etc/mwan-monitoring/smtp2go.key"
+recipients_file = "/etc/mwan-monitoring/recipients"
+caller = "openwrt"
 
 [limits]
 monitor_mib = 96
@@ -700,8 +700,8 @@ traffic_cpu_max = "10000 50000"
     }
 
     #[test]
-    fn parse_openwrt_berylax_example_config() -> Result<()> {
-        let raw = include_str!("../examples/monitoring.openwrt-berylax.toml.example");
+    fn parse_openwrt_example_config() -> Result<()> {
+        let raw = include_str!("../examples/monitoring.openwrt.toml.example");
         let cfg = Config::parse_str(raw)?;
         assert_eq!(cfg.platform.cgroup_mode, CgroupMode::Procd);
         assert_eq!(cfg.platform.identity_mode, IdentityMode::Dnsmasq);
