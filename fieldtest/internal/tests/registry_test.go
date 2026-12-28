@@ -162,6 +162,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"multi-isp-weighted-lb",
 		"multi-isp-failover",
 		"multi-isp-failback",
+		"multi-isp-degraded-speed",
 		"per-family-failover",
 		"inbound-return-pinning",
 		"connection-churn-nat-ports",

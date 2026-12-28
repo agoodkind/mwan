@@ -104,6 +104,7 @@ func PhysicalWireEgressTxPhy() runner.Test {
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   newPhysicalWireEgressAction(sleepWithContext),
 		ActionBeforeTraffic:      false,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }

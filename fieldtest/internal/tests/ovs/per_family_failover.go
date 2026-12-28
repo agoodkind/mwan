@@ -108,6 +108,7 @@ func PerFamilyFailover() runner.Test {
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   newPerFamilyFailoverAction(),
 		ActionBeforeTraffic:      true,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }

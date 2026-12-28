@@ -603,6 +603,10 @@ func runSingleMTU(
 	}
 	defer mon.stopWatch()
 
+	if testCase.ActionCleanup != nil {
+		defer runActionCleanup(ctx, testCase, host, gatewayClient, logger)
+	}
+
 	reports, throughput, origin, cardTimeline, err := runMTUTrafficWithProgress(
 		ctx,
 		testCase,
@@ -712,15 +716,17 @@ func executeMTUTraffic(
 	logger *slog.Logger,
 ) ([]StreamReport, *ThroughputReport, time.Time, error) {
 	if testCase.Throughput != nil {
-		origin := time.Now()
-		throughput, err := runThroughputSpec(ctx, *testCase.Throughput, mtu, mtuIdx, host, logger)
-		if err != nil {
-			logger.Error("run throughput failed", "test", testCase.ID, "err", err)
-
-			return nil, nil, time.Time{}, fmt.Errorf("run throughput: %w", err)
-		}
-
-		return nil, &throughput, origin, nil
+		return runThroughputWithPreAction(
+			ctx,
+			testCase,
+			mtu,
+			mtuIdx,
+			settle,
+			mon,
+			host,
+			gatewayClient,
+			logger,
+		)
 	}
 
 	if len(testCase.Streams) == 0 && testCase.Action != nil {
@@ -906,6 +912,67 @@ func subU64(after uint64, before uint64) uint64 {
 	}
 
 	return after - before
+}
+
+func runThroughputWithPreAction(
+	ctx context.Context,
+	testCase Test,
+	mtu int,
+	mtuIdx int,
+	settle time.Duration,
+	mon *mtuMonitor,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) ([]StreamReport, *ThroughputReport, time.Time, error) {
+	if testCase.Action != nil && testCase.ActionBeforeTraffic {
+		if settle <= 0 {
+			settle = defaultSettleDuration
+		}
+
+		if _, err := runPreTrafficAction(
+			ctx,
+			testCase,
+			settle,
+			mon,
+			host,
+			gatewayClient,
+			logger,
+		); err != nil {
+			return nil, nil, time.Time{}, err
+		}
+	}
+
+	origin := time.Now()
+	throughput, err := runThroughputSpec(ctx, *testCase.Throughput, mtu, mtuIdx, host, logger)
+	if err != nil {
+		logger.Error("run throughput failed", "test", testCase.ID, "err", err)
+
+		return nil, nil, time.Time{}, fmt.Errorf("run throughput: %w", err)
+	}
+
+	return nil, &throughput, origin, nil
+}
+
+func runActionCleanup(
+	ctx context.Context,
+	testCase Test,
+	host Host,
+	gatewayClient Gateway,
+	logger *slog.Logger,
+) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+	defer cancel()
+
+	logger.Info("starting test action cleanup", "test", testCase.ID)
+
+	if err := testCase.ActionCleanup(cleanupCtx, host, gatewayClient); err != nil {
+		logger.Error("test action cleanup failed", "test", testCase.ID, "err", err)
+
+		return
+	}
+
+	logger.Info("finished test action cleanup", "test", testCase.ID)
 }
 
 func runPreTrafficAction(

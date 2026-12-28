@@ -96,6 +96,7 @@ func CardAlerts() runner.Test {
 		},
 		Action:              cardAlertsAction,
 		ActionBeforeTraffic: false,
+		ActionCleanup:       nil,
 		WatchAfterAction:    false,
 	}
 }

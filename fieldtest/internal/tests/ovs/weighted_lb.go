@@ -102,6 +102,7 @@ func MultiISPWeightedLB() runner.Test {
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   multiISPWeightedLBAction,
 		ActionBeforeTraffic:      false,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }

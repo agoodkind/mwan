@@ -107,6 +107,7 @@ func ColdTCPDPHashVsSymL4() runner.Test {
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   newColdTCPDPHashAction(),
 		ActionBeforeTraffic:      false,
+		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }
