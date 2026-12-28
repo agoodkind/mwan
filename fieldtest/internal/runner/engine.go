@@ -18,6 +18,7 @@ const (
 	hashWaitTimeout       = 30 * time.Second
 	metricsWaitTimeout    = 15 * time.Second
 	pollInterval          = 250 * time.Millisecond
+	vxlanHeaderOverhead   = 50
 )
 
 var (
@@ -770,43 +771,75 @@ func applyLinkMTUs(
 	type savedMTU struct {
 		target HostPort
 		prev   int
+		setTo  int
 	}
 
 	saved := make([]savedMTU, 0, len(links))
-	restore := func() {
-		for _, item := range slices.Backward(saved) {
-			if _, err := host.SetMTU(
+	restoreItem := func(item savedMTU) {
+		if _, err := host.SetMTU(item.target.Namespace, item.target.Link, item.prev); err != nil {
+			logger.Error(
+				"restore link MTU failed",
+				"ns",
 				item.target.Namespace,
+				"link",
 				item.target.Link,
-				item.prev,
-			); err != nil {
-				logger.Error(
-					"restore link MTU failed",
-					"ns",
-					item.target.Namespace,
-					"link",
-					item.target.Link,
-					"err",
-					err,
-				)
+				"err",
+				err,
+			)
+		}
+	}
+	restore := func() {
+		// Lower tunnel MTUs before lowering parent MTUs, then restore parent
+		// MTUs before raising tunnel MTUs so Linux never rejects a tunnel MTU
+		// that exceeds its underlay link MTU.
+		for _, item := range slices.Backward(saved) {
+			if item.target.Tunnel != nil && item.prev < item.setTo {
+				restoreItem(item)
+			}
+		}
+
+		for _, item := range slices.Backward(saved) {
+			if item.target.Tunnel == nil {
+				restoreItem(item)
+			}
+		}
+
+		for _, item := range slices.Backward(saved) {
+			if item.target.Tunnel != nil && item.prev >= item.setTo {
+				restoreItem(item)
 			}
 		}
 	}
 
 	for _, link := range links {
+		targetMTU := mtu
 		if link.Tunnel != nil {
-			continue
+			if link.Tunnel.Type != "vxlan" || mtu <= vxlanHeaderOverhead {
+				continue
+			}
+
+			targetMTU = mtu - vxlanHeaderOverhead
 		}
 
-		prev, err := host.SetMTU(link.Namespace, link.Link, mtu)
+		prev, err := host.SetMTU(link.Namespace, link.Link, targetMTU)
 		if err != nil {
-			logger.Error("set link MTU failed", "ns", link.Namespace, "link", link.Link, "err", err)
+			logger.Error(
+				"set link MTU failed",
+				"ns",
+				link.Namespace,
+				"link",
+				link.Link,
+				"mtu",
+				targetMTU,
+				"err",
+				err,
+			)
 			restore()
 
 			return nil, fmt.Errorf("set MTU on %s/%s: %w", link.Namespace, link.Link, err)
 		}
 
-		saved = append(saved, savedMTU{target: link, prev: prev})
+		saved = append(saved, savedMTU{target: link, prev: prev, setTo: targetMTU})
 	}
 
 	return restore, nil

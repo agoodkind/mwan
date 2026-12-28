@@ -148,6 +148,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"dscp-vlan-steering",
 		"ipv4-1to1-dnat",
 		"ipv4-1to1-dnat-speed",
+		"single-isp-vxlan-speed",
 		"bridge-ceiling",
 		"udp-both-ways",
 		"tcp-both-ways",

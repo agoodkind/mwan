@@ -29,6 +29,7 @@ var table0RefreshTunnelNetworkJSON []byte
 const (
 	table0RefreshVLANID      = "table0-refresh-vlan"
 	table0RefreshTunnelID    = "table0-refresh-tunnel"
+	tunnelTypeVXLAN          = "vxlan"
 	table0VXLANLink          = "vxlan0"
 	table0VXLANVNI           = 100
 	table0VXLANPort          = 4789
@@ -218,7 +219,7 @@ func table0RefreshTunnelPorts() []runner.HostPort {
 			ParentLink: linkISPNIC,
 			VLANID:     0,
 			Tunnel: &runner.HostTunnel{
-				Type:   "vxlan",
+				Type:   tunnelTypeVXLAN,
 				VNI:    table0VXLANVNI,
 				Local:  netip.MustParseAddr("203.0.113.1"),
 				Remote: netip.MustParseAddr("203.0.113.10"),
