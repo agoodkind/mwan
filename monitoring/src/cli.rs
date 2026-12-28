@@ -27,6 +27,7 @@ use crate::loss::report::worker;
 use crate::loss::report::worker::DailyRequest;
 use crate::loss::report::worker::IncidentRequest;
 use crate::loss::report::worker::RecordRequest;
+use crate::loss::storage;
 use crate::mail;
 use crate::platform::CgroupManager;
 use crate::platform::ClientIdentitySource;
@@ -812,6 +813,11 @@ fn run_watch_loop(
     let mut prober = MultiWanProber::new(cfg.probe.clone())?;
     let mut incident_tracker =
         IncidentTracker::new(cfg.alerts.clone(), started_at).with_slow_ms(cfg.probe.slow_ms);
+    // A restart must not drop an open incident, because its "opened" report then never
+    // receives a "recovered" report.
+    if let Some(notice) = storage::load_open_incident(&cfg.storage.state_dir)? {
+        incident_tracker = incident_tracker.resume(&notice);
+    }
     let mut usage_store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
     let mut pending_queue = PendingQueue::open(&cfg.storage.state_dir)?;
 
@@ -946,12 +952,20 @@ fn run_watch_loop(
             let wan_names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
             let core_count = detect_core_count(Some(&ring));
 
-            if let Some(notice) = incident_tracker.evaluate_minute(
+            let notice = incident_tracker.evaluate_minute(
                 flush_now,
                 &minute,
                 &wan_drops,
                 latest_daemon.as_ref(),
-            ) && !wan_names.is_empty()
+            );
+            if let Some(notice) = &notice
+                && let Err(err) = storage::store_incident_notice(&cfg.storage.state_dir, notice)
+            {
+                probe_status.errors = probe_status.errors.saturating_add(1);
+                eprintln!("failed to store open incident state: {err:#}");
+            }
+            if let Some(notice) = notice
+                && !wan_names.is_empty()
             {
                 let end_epoch = flush_now.timestamp();
                 let start_epoch = end_epoch - INCIDENT_WINDOW_SECS;
