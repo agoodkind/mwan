@@ -1,0 +1,19 @@
+# This file defines nfpm Debian package metadata that agoodkind/mwan uses to package mwan-monitoring for apt.goodkind.io.
+name: mwan-monitoring
+arch: ${DEB_ARCH}
+platform: linux
+version: ${RELEASE_TAG}
+version_schema: none
+section: net
+priority: optional
+maintainer: Alexander Goodkind <alex@goodkind.io>
+homepage: https://github.com/agoodkind/mwan
+description: Multi-WAN network monitoring agent
+depends:
+  - librrd8
+contents:
+  - src: dist/monitoring/mwan-monitoring_linux_${DEB_ARCH}/mwan-monitoring
+    dst: /usr/bin/mwan-monitoring
+    expand: true
+    file_info:
+      mode: 0755

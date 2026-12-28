@@ -17,7 +17,9 @@ jobs:
       modules: '[{"working_directory":"daemon","cgo":true,"apt_packages":"libpcre2-dev"},{"working_directory":"cli","cgo":false},{"working_directory":"provider","cgo":true,"apt_packages":"cmake pkg-config"}]'
       binary: mwan-daemon mwan-cli terraform-provider-mwan
   deb:
-    needs: release
+    needs:
+      - release
+      - monitoring
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -37,14 +39,23 @@ jobs:
         with:
           name: build-daemon-linux-${{ matrix.arch }}
           path: dist/daemon
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-monitoring-linux_${{ matrix.arch }}_glibc
+          path: dist/monitoring-archive
+      - name: Extract mwan-monitoring binary
+        run: |
+          mkdir -p "dist/monitoring/mwan-monitoring_linux_${DEB_ARCH}"
+          tar -xzf "dist/monitoring-archive/mwan-monitoring_linux_${DEB_ARCH}_glibc.tar.gz" -C "dist/monitoring/mwan-monitoring_linux_${DEB_ARCH}"
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - name: Build mwan-cli and mwan-daemon Debian packages
+      - name: Build mwan-cli, mwan-daemon, and mwan-monitoring Debian packages
         run: |
           mkdir -p dist/debs
           go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-cli.nfpm.yaml --packager deb --target dist/debs
           go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-daemon.nfpm.yaml --packager deb --target dist/debs
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-monitoring.nfpm.yaml --packager deb --target dist/debs
       - name: Copy custom wanconfig-stack Debian packages
         run: cp dist/daemon/stack-debs/*.deb dist/debs/
       - uses: actions/upload-artifact@v7
