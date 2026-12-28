@@ -1,0 +1,51 @@
+[package]
+name = "mwan-monitoring"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["ffi"]
+default-members = [".", "ffi"]
+exclude = ["target"]
+
+[features]
+default = ["grpc"]
+grpc = [
+    "dep:hyper-util",
+    "dep:prost",
+    "dep:tokio",
+    "dep:tonic",
+    "dep:tonic-build",
+    "dep:tower",
+]
+
+[dependencies]
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+prost = { version = "0.13", optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"], optional = true }
+tonic = { version = "0.13", optional = true }
+tower = { version = "0.5", optional = true }
+
+[build-dependencies]
+tonic-build = { version = "0.13", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+needless_collect = "deny"
+redundant_clone = "deny"
+redundant_closure_for_method_calls = "deny"
+trivially_copy_pass_by_ref = "deny"
+uninlined_format_args = "deny"
