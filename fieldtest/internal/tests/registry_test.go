@@ -158,6 +158,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"table0-refresh-tunnel",
 		"slow-dhcp-restart",
 		"dhcp-lease-prefix-change",
+		"ct-flush-active-tcp-lease-change",
 		"bfd-frozen-card",
 		"card-alerts",
 		"multi-isp-weighted-lb",
