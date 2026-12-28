@@ -84,7 +84,7 @@ jobs:
         run: |
           mkdir -p "$STAGE" monitoring/dist
           install -m 755 "$MUSL_BIN" "$STAGE/mwan-monitoring"
-          install -m 644 monitoring/examples/monitoring.openwrt-berylax.toml.example "$STAGE/"
+          install -m 644 monitoring/examples/monitoring.openwrt.toml.example "$STAGE/"
           tar -C "$STAGE" -czf "monitoring/dist/$ARCHIVE" .
       - uses: ./.github/actions/publish-monitoring-artifact
         with:

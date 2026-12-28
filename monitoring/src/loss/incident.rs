@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
-/// Minimum ticks required for a minute bucket to be considered complete (matches BerylAX `FULL`).
+/// Minimum ticks required for a minute bucket to be considered complete.
 pub const MIN_FULL_TICKS: u32 = 54;
 
 /// Number of consecutive minutes required for the progressive provider-loss opening rule.

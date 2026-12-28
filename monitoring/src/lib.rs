@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+pub mod cli;
 pub mod config;
 pub mod loss;
 pub mod mail;

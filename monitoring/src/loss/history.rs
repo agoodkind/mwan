@@ -572,7 +572,7 @@ cpu7 1010 0 260 8830 0 0 0 0 0 0
 ";
 
     #[test]
-    fn parse_proc_stat_two_core_berylax() -> Result<()> {
+    fn parse_proc_stat_two_core_openwrt() -> Result<()> {
         let first = parse_proc_stat(STAT_2_CORE_A)?;
         let second = parse_proc_stat(STAT_2_CORE_B)?;
         assert_eq!(first.cores.len(), 2);

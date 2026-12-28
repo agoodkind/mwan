@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn e2e_single_wan_berylax_daily_and_incident_reports_omit_mwan_and_comparison() -> Result<()> {
+    fn e2e_single_wan_openwrt_daily_and_incident_reports_omit_mwan_and_comparison() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = rrd::Store::open(&dir.path().join("rrd"))?;
         let base = 1_700_000_040i64;
@@ -1141,8 +1141,8 @@ mod tests {
         };
         let (mail_cfg, capture_path) = write_stub_sendmail(dir.path())?;
 
-        // 1. Daily summary report on 1-WAN BerylAX.
-        let daily_dir = dir.path().join("daily-berylax");
+        // 1. Daily summary report on 1-WAN OpenWrt.
+        let daily_dir = dir.path().join("daily-openwrt");
         let input = ReportInput {
             wans: &wans,
             rrd: &store,
@@ -1174,8 +1174,8 @@ mod tests {
         assert!(daily_text.contains("Top talkers: sonic"));
         assert!(daily_text.contains("laptop (192.168.1.20)"));
 
-        // 2. Incident report on 1-WAN BerylAX (comparison_wans empty, daemon None).
-        let incident_dir = dir.path().join("incident-berylax");
+        // 2. Incident report on 1-WAN OpenWrt (comparison_wans empty, daemon None).
+        let incident_dir = dir.path().join("incident-openwrt");
         let incident_input = ReportInput {
             work_dir: &incident_dir,
             ..input

@@ -1,4 +1,4 @@
-# OpenWrt/BerylAX loads librrd.so.0 via dlopen at runtime, so the musl binary
+# OpenWrt loads librrd.so.0 via dlopen at runtime, so the musl binary
 # must link dynamically against /lib/ld-musl-aarch64.so.1 instead of using
 # Rust's default static musl CRT.
 [target.aarch64-unknown-linux-musl]

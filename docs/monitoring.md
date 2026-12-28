@@ -1,6 +1,6 @@
 # Monitoring agent
 
-`mwan-monitoring` is a Rust monitoring agent that probes WAN links, records host and interface counters in RRD files, tracks per-client traffic from Linux conntrack, and delivers incident and daily summary emails. One shared engine runs on Debian gateways with `mwan-daemon`, on standalone Debian or Ubuntu Linux hosts, and on OpenWrt routers without gRPC.
+`mwan-monitoring` is a Rust monitoring agent that probes WAN links, records host and interface counters in RRD files, tracks per-client traffic from Linux conntrack, and delivers incident and daily summary emails. One shared engine runs on Debian gateways with `mwan-daemon`, on standalone Debian or Ubuntu Linux hosts, and on OpenWrt routers without gRPC. The package also exposes `mwan_monitoring` as a reusable Rust library crate, which downstream binaries can depend on with `--no-default-features` to omit gRPC dependencies.
 
 ## Shared engine and platform traits
 
@@ -93,13 +93,13 @@ max_link_mbps = 1000
 offload_delay_secs = 30
 ```
 
-## OpenWrt and BerylAX
+## OpenWrt
 
-OpenWrt routers such as BerylAX run the `aarch64-unknown-linux-musl` binary built with `--no-default-features`. Disabling the default `grpc` feature removes `tonic`, `prost`, and `tokio` from the binary. Release builds link dynamically against `/lib/ld-musl-aarch64.so.1` (`-C target-feature=-crt-static`) so `libloading` can open `librrd.so.0` at runtime.
+OpenWrt routers run the `aarch64-unknown-linux-musl` binary built with `--no-default-features`. Disabling the default `grpc` feature removes `tonic`, `prost`, and `tokio` from the binary. Release builds link dynamically against `/lib/ld-musl-aarch64.so.1` (`-C target-feature=-crt-static`) so `libloading` can open `librrd.so.0` at runtime.
 
 OpenWrt hosts use `cgroup_mode = "procd"` to write cgroup v2 limits inside the `procd` service hierarchy and `identity_mode = "dnsmasq"` to read client hostnames and MAC bindings from `/tmp/dhcp.leases`. Configuring a single `[[source.wans]]` entry produces single-WAN daily and incident reports without multi-WAN comparison sections or daemon telemetry panels.
 
-Complete example: [monitoring.openwrt-berylax.toml.example](../monitoring/examples/monitoring.openwrt-berylax.toml.example).
+Complete example: [monitoring.openwrt.toml.example](../monitoring/examples/monitoring.openwrt.toml.example).
 
 ```toml
 [platform]

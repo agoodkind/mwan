@@ -311,9 +311,9 @@ mod tests {
     #[test]
     fn procd_cgroup_confine_join_and_limit_thread() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let membership = "0::/services/berylax-loss/instance1\n";
+        let membership = "0::/services/mwan-monitoring/instance1\n";
         let manager = ProcdCgroupManager::with_root(root.path().to_path_buf(), membership);
-        let service_dir = root.path().join("services/berylax-loss");
+        let service_dir = root.path().join("services/mwan-monitoring");
         let limits = sample_limits();
 
         manager.confine(limits.monitor_bytes())?;

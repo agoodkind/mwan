@@ -1,0 +1,1782 @@
+use crate::config::CgroupMode;
+use crate::config::Config;
+use crate::config::IdentityMode;
+use crate::config::ProbeConfig;
+use crate::config::ProbeTargetKind;
+use crate::config::SourceMode;
+use crate::install_signal_handlers;
+use crate::loss::ChartRange;
+use crate::loss::DeliveryGate;
+use crate::loss::DnsSample;
+use crate::loss::HostSample;
+use crate::loss::IncidentTracker;
+use crate::loss::MinuteStats;
+use crate::loss::MultiWanProber;
+use crate::loss::PendingQueue;
+use crate::loss::PendingReport;
+use crate::loss::ReportInput;
+use crate::loss::RingBuffer;
+use crate::loss::RrdStore;
+use crate::loss::Sampler;
+use crate::loss::TargetStats;
+use crate::loss::UsageStore;
+use crate::loss::WanSample;
+use crate::loss::build_daily_report;
+use crate::loss::build_incident_report;
+use crate::loss::report::worker;
+use crate::loss::report::worker::DailyRequest;
+use crate::loss::report::worker::IncidentRequest;
+use crate::loss::report::worker::RecordRequest;
+use crate::mail;
+use crate::platform::CgroupManager;
+use crate::platform::ClientIdentitySource;
+use crate::platform::DaemonSnapshot;
+use crate::platform::NoopCgroupManager;
+use crate::platform::ProviderInfo;
+use crate::platform::Subgroup;
+use crate::platform::TelemetrySource;
+use crate::platform::WanSource;
+use crate::platform::debian::NetlinkIdentitySource;
+use crate::platform::debian::SystemdCgroupManager;
+#[cfg(feature = "grpc")]
+use crate::platform::mwan::DEFAULT_RPC_TIMEOUT;
+#[cfg(feature = "grpc")]
+use crate::platform::mwan::Endpoint;
+#[cfg(feature = "grpc")]
+use crate::platform::mwan::MwanDaemonSource;
+#[cfg(feature = "grpc")]
+use crate::platform::mwan::telemetry::MwanTelemetry;
+use crate::platform::openwrt::DnsmasqIdentitySource;
+use crate::platform::openwrt::ProcdCgroupManager;
+use crate::platform::openwrt::StaticWanSource;
+use crate::request_shutdown;
+use crate::running;
+use crate::traffic;
+use crate::traffic::reports::WanTopTalkers;
+use crate::traffic::restart::WorkerStatus;
+use crate::traffic::restart::read_worker_status;
+use crate::traffic::restart::write_worker_status;
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use anyhow::ensure;
+use chrono::DateTime;
+use chrono::Duration as ChronoDuration;
+use chrono::NaiveDate;
+use chrono::Utc;
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::kill_process;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+const REVISION: &str = env!("MONITORING_REVISION");
+const USAGE_FILENAME: &str = "usage.json";
+const PENDING_DIR_NAME: &str = "pending";
+const DAILY_WINDOW_SECS: i64 = 24 * 3600;
+const INCIDENT_WINDOW_SECS: i64 = 6 * 3600;
+const TOP_TALKERS_LIMIT: usize = 10;
+const TRAFFIC_CRASH_BACKOFF_SECS: u64 = 30;
+const CHILD_STOP_WAIT_TICKS: usize = 50;
+
+const COMMANDS: &[(&str, &str)] = &[
+    (
+        "watch",
+        "Run continuous multi-WAN probing, host sampling, reporting, and traffic supervision.",
+    ),
+    (
+        "summary-email [ADDRESS]",
+        "Render and send a summary from saved RRD, usage, and traffic data.",
+    ),
+    (
+        "diagnostic-report",
+        "Print current host, WAN, worker, and telemetry diagnostics.",
+    ),
+    (
+        "traffic watch",
+        "Run the supervised multi-WAN conntrack traffic collector.",
+    ),
+    (
+        "traffic restart",
+        "Restart the traffic collector via pidfd while ping monitoring continues.",
+    ),
+    (
+        "usage",
+        "Print per-WAN hourly, daily, and monthly usage totals.",
+    ),
+    (
+        "--report-worker TASK",
+        "Internal isolated report worker (record, daily, incident).",
+    ),
+    (
+        "--check-libraries",
+        "Verify runtime shared library bindings such as librrd.",
+    ),
+    ("--version", "Print the mwan-monitoring revision."),
+    ("--help", "Print command usage."),
+];
+
+/// Concrete platform backends constructed once at startup from validated `Config`.
+pub struct Backends {
+    pub cgroup: Box<dyn CgroupManager>,
+    pub wan_source: Box<dyn WanSource>,
+    pub telemetry: Option<Box<dyn TelemetrySource>>,
+    pub identity: Box<dyn ClientIdentitySource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommandAction {
+    Version,
+    Help { prefix: Vec<String> },
+    CheckLibraries,
+    Watch,
+    SummaryEmail { address: Option<String> },
+    DiagnosticReport,
+    TrafficWatch,
+    TrafficRestart,
+    Usage,
+    ReportWorker { task: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedCli {
+    config_path: Option<PathBuf>,
+    action: CommandAction,
+}
+
+fn parse_args(raw_args: &[String]) -> Result<ParsedCli> {
+    let mut config_path: Option<PathBuf> = None;
+    let mut rest: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut index = 0;
+
+    while index < raw_args.len() {
+        let arg = &raw_args[index];
+        if arg == "--config" {
+            let value = raw_args
+                .get(index + 1)
+                .context("missing path after --config")?;
+            ensure!(!value.trim().is_empty(), "--config path must not be empty");
+            config_path = Some(PathBuf::from(value));
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            ensure!(!value.trim().is_empty(), "--config path must not be empty");
+            config_path = Some(PathBuf::from(value));
+            index += 1;
+        } else {
+            rest.push(arg.clone());
+            index += 1;
+        }
+    }
+
+    if let Some(help_pos) = rest.iter().position(|arg| arg == "--help" || arg == "-h") {
+        return Ok(ParsedCli {
+            config_path,
+            action: CommandAction::Help {
+                prefix: rest[..help_pos].to_vec(),
+            },
+        });
+    }
+
+    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let action = match refs.as_slice() {
+        [] => CommandAction::Help { prefix: Vec::new() },
+        ["help", tail @ ..] => CommandAction::Help {
+            prefix: tail.iter().map(|part| (*part).to_owned()).collect(),
+        },
+        ["--version" | "-V"] => CommandAction::Version,
+        ["--check-libraries"] => CommandAction::CheckLibraries,
+        ["watch"] => CommandAction::Watch,
+        ["summary-email"] => CommandAction::SummaryEmail { address: None },
+        ["summary-email", address] => {
+            ensure!(
+                !address.trim().is_empty(),
+                "summary-email address must not be empty"
+            );
+            CommandAction::SummaryEmail {
+                address: Some((*address).to_owned()),
+            }
+        }
+        ["diagnostic-report"] => CommandAction::DiagnosticReport,
+        ["traffic"] => CommandAction::Help {
+            prefix: vec!["traffic".to_owned()],
+        },
+        ["traffic", "watch"] => CommandAction::TrafficWatch,
+        ["traffic", "restart"] => CommandAction::TrafficRestart,
+        ["usage"] => CommandAction::Usage,
+        ["--report-worker"] => bail!("missing task after --report-worker"),
+        ["--report-worker", task] => CommandAction::ReportWorker {
+            task: (*task).to_owned(),
+        },
+        _ => bail!(
+            "unknown command \"{}\". Run mwan-monitoring --help",
+            rest.join(" ")
+        ),
+    };
+
+    Ok(ParsedCli {
+        config_path,
+        action,
+    })
+}
+
+fn format_help(prefix: &[String]) -> Result<String> {
+    let filter = prefix.join(" ");
+    let mut lines = Vec::new();
+    if filter.is_empty() {
+        lines.push(format!("mwan-monitoring {REVISION}"));
+        lines.push("Usage: mwan-monitoring [--config PATH] <command>".to_owned());
+        lines.push(String::new());
+    }
+    let mut matched = 0usize;
+    for &(usage, detail) in COMMANDS {
+        if filter.is_empty()
+            || usage == filter
+            || usage
+                .strip_prefix(&filter)
+                .is_some_and(|tail| tail.starts_with(' '))
+        {
+            lines.push(format!("  mwan-monitoring {usage:<26} {detail}"));
+            matched += 1;
+        }
+    }
+    ensure!(
+        matched > 0,
+        "unknown command \"{filter}\". Run mwan-monitoring --help"
+    );
+    Ok(lines.join("\n"))
+}
+
+fn load_config(config_path: Option<&Path>) -> Result<Config> {
+    match config_path {
+        Some(path) => Config::load(path),
+        None => Config::load_default(),
+    }
+}
+
+fn build_cgroup_manager(cfg: &Config) -> Result<Box<dyn CgroupManager>> {
+    match cfg.platform.cgroup_mode {
+        CgroupMode::Systemd => Ok(Box::new(SystemdCgroupManager::new()?)),
+        CgroupMode::Procd => Ok(Box::new(ProcdCgroupManager::new()?)),
+        CgroupMode::None => Ok(Box::new(NoopCgroupManager)),
+    }
+}
+
+pub fn build_backends(cfg: &Config) -> Result<Backends> {
+    let cgroup = build_cgroup_manager(cfg)?;
+
+    let (wan_source, telemetry): (Box<dyn WanSource>, Option<Box<dyn TelemetrySource>>) = match cfg
+        .source
+        .mode
+    {
+        SourceMode::Static => (
+            Box::new(StaticWanSource::new(cfg.source.wans.clone())),
+            None,
+        ),
+        SourceMode::MwanDaemon => {
+            #[cfg(feature = "grpc")]
+            {
+                let endpoint = Endpoint::from_source_config(&cfg.source)?;
+                let wan = MwanDaemonSource::new(endpoint.clone(), DEFAULT_RPC_TIMEOUT)?;
+                let telem = MwanTelemetry::new(endpoint, DEFAULT_RPC_TIMEOUT)?;
+                (Box::new(wan), Some(Box::new(telem)))
+            }
+            #[cfg(not(feature = "grpc"))]
+            {
+                bail!(
+                    "source.mode = \"mwan-daemon\" requires building mwan-monitoring with the grpc feature"
+                );
+            }
+        }
+    };
+
+    let identity: Box<dyn ClientIdentitySource> = match cfg.platform.identity_mode {
+        IdentityMode::Netlink => Box::new(NetlinkIdentitySource::new(
+            cfg.traffic.internal_interfaces.clone(),
+        )),
+        IdentityMode::Dnsmasq => {
+            let leases_path = cfg.traffic.dhcp_leases_path.clone().context(
+                "platform.identity_mode = \"dnsmasq\" requires traffic.dhcp_leases_path",
+            )?;
+            Box::new(DnsmasqIdentitySource::new(
+                leases_path,
+                cfg.traffic.internal_interfaces.clone(),
+            ))
+        }
+    };
+
+    Ok(Backends {
+        cgroup,
+        wan_source,
+        telemetry,
+        identity,
+    })
+}
+
+pub fn check_libraries() -> Result<String> {
+    let rrd = monitoring_ffi::librrd::Rrd::open()?;
+    Ok(format!("librrd: {}", rrd.abi_name()))
+}
+
+fn build_traffic_watch_command(config_path: Option<&Path>) -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = Command::new(env::current_exe().context("resolve current executable")?);
+
+    if let Some(path) = config_path {
+        cmd.arg("--config").arg(path);
+    }
+    cmd.args(["traffic", "watch"]);
+
+    #[cfg(target_os = "linux")]
+    monitoring_ffi::system::signal_on_parent_exit(&mut cmd, libc::SIGTERM);
+
+    Ok(cmd)
+}
+
+fn stop_child_gracefully(child: &mut std::process::Child) -> Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let raw_pid = i32::try_from(child.id()).context("child PID exceeds i32")?;
+    if let Some(pid) = Pid::from_raw(raw_pid) {
+        let _ = kill_process(pid, Signal::TERM);
+    }
+    for _ in 0..CHILD_STOP_WAIT_TICKS {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(())
+}
+
+fn supervise_traffic_child(config_path: Option<PathBuf>) -> Result<()> {
+    'supervise: while running() {
+        let mut cmd = build_traffic_watch_command(config_path.as_deref())?;
+        let mut child = cmd.spawn().context("start traffic collector child")?;
+
+        while running() {
+            if let Some(status) = child.try_wait()? {
+                // A clean exit (such as `traffic restart`) must respawn immediately
+                // before the 30-second conntrack counter checkpoint expires.
+                if status.success() {
+                    continue 'supervise;
+                }
+                eprintln!("traffic collector exited with {status}");
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+
+        if !running() {
+            stop_child_gracefully(&mut child)?;
+            return Ok(());
+        }
+
+        for _ in 0..TRAFFIC_CRASH_BACKOFF_SECS {
+            if !running() {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Ok(())
+}
+
+fn read_boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|raw| raw.trim().to_owned())
+        .unwrap_or_else(|_| "unknown".to_owned())
+}
+
+fn detect_core_count(ring: Option<&RingBuffer>) -> usize {
+    if let Some(latest) = ring.and_then(RingBuffer::latest)
+        && !latest.core_cpu_pct.is_empty()
+    {
+        return latest.core_cpu_pct.len();
+    }
+    if let Ok(raw) = fs::read_to_string("/proc/stat")
+        && let Ok(stat) = crate::loss::history::parse_proc_stat(&raw)
+        && !stat.cores.is_empty()
+    {
+        return stat.cores.len();
+    }
+    thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+}
+
+fn load_top_talkers(
+    cfg: &Config,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> BTreeMap<String, WanTopTalkers> {
+    if !cfg.traffic.enabled {
+        return BTreeMap::new();
+    }
+    match traffic::history::Store::open(
+        &cfg.storage.state_dir,
+        &cfg.storage.runtime_dir,
+        cfg.traffic.max_link_mbps,
+    ) {
+        Ok(store) => traffic::reports::per_wan_top_talkers(&store, start, end, TOP_TALKERS_LIMIT),
+        Err(err) => {
+            eprintln!("top talkers unavailable: {err:#}");
+            BTreeMap::new()
+        }
+    }
+}
+
+fn build_record_request(
+    minute: &MinuteStats,
+    providers: &[ProviderInfo],
+    probe_cfg: &ProbeConfig,
+    ring: &RingBuffer,
+    daemon: Option<&DaemonSnapshot>,
+) -> (RecordRequest, BTreeMap<String, (u64, u64)>) {
+    let minute_start = minute.minute;
+    let minute_end = minute_start + ChronoDuration::seconds(60);
+
+    let gateway_labels: BTreeSet<&str> = probe_cfg
+        .targets
+        .iter()
+        .filter(|target| target.kind == ProbeTargetKind::Gateway)
+        .map(|target| target.label.as_str())
+        .collect();
+    let external_labels: BTreeSet<&str> = probe_cfg
+        .targets
+        .iter()
+        .filter(|target| target.kind == ProbeTargetKind::External)
+        .map(|target| target.label.as_str())
+        .collect();
+
+    let mut wans = BTreeMap::new();
+    let mut wan_drops = BTreeMap::new();
+
+    for provider in providers {
+        let mut gw4 = TargetStats::default();
+        let mut gw6 = TargetStats::default();
+        let mut ext4 = TargetStats::default();
+        let mut ext6 = TargetStats::default();
+
+        for (key, &stats) in &minute.targets {
+            if key.internal || key.wan != provider.name {
+                continue;
+            }
+            if gateway_labels.contains(key.label.as_str()) {
+                if key.v6 {
+                    gw6.merge(stats);
+                } else {
+                    gw4.merge(stats);
+                }
+            } else if external_labels.contains(key.label.as_str()) {
+                if key.v6 {
+                    ext6.merge(stats);
+                } else {
+                    ext4.merge(stats);
+                }
+            }
+        }
+
+        let iface_delta = ring.interface_delta(&provider.interface_name, minute_start, minute_end);
+        let (rx_bps, tx_bps, drops) = match iface_delta {
+            Some(delta) => {
+                let total_drops = delta.total_drops();
+                let total_packets = delta.rx_packets.saturating_add(delta.tx_packets);
+                wan_drops.insert(provider.name.clone(), (total_drops, total_packets));
+                (
+                    Some((delta.rx_bytes as f64) * 8.0 / 60.0),
+                    Some((delta.tx_bytes as f64) * 8.0 / 60.0),
+                    Some(total_drops as f64),
+                )
+            }
+            None => (None, None, None),
+        };
+
+        wans.insert(
+            provider.name.clone(),
+            WanSample {
+                rx_bps,
+                tx_bps,
+                gw4_loss: gw4.loss_percent(),
+                gw6_loss: gw6.loss_percent(),
+                ext4_loss: ext4.loss_percent(),
+                ext6_loss: ext6.loss_percent(),
+                gw4_rtt: gw4.avg_rtt_us().map(|us| us / 1000.0),
+                gw6_rtt: gw6.avg_rtt_us().map(|us| us / 1000.0),
+                ext4_rtt: ext4.avg_rtt_us().map(|us| us / 1000.0),
+                ext6_rtt: ext6.avg_rtt_us().map(|us| us / 1000.0),
+                drops,
+            },
+        );
+    }
+
+    let (overall_cpu, core_cpu, mem_used) = ring.minute_averages(minute_end);
+    let host = if core_cpu.is_empty() {
+        None
+    } else {
+        Some(HostSample {
+            overall_cpu,
+            core_cpu,
+            mem_used,
+        })
+    };
+
+    let dns_fail_pct = (minute.dns.attempts > 0)
+        .then(|| 100.0 * f64::from(minute.dns.failures) / f64::from(minute.dns.attempts));
+    let dns = Some(DnsSample {
+        fail_pct: dns_fail_pct,
+        udp_drops: Some(minute.dns.udp_drops as f64),
+        send_errors: Some(minute.dns.send_errors as f64),
+    });
+
+    let req = RecordRequest {
+        timestamp: minute_end.timestamp(),
+        wans,
+        host,
+        dns,
+        daemon: daemon.cloned(),
+    };
+    (req, wan_drops)
+}
+
+fn enqueue_prepared_report(
+    queue: &mut PendingQueue,
+    state_dir: &Path,
+    id: &str,
+    now: DateTime<Utc>,
+    to_override: Option<String>,
+    prepared: crate::loss::PreparedEmail,
+) -> Result<()> {
+    let pending_dir = state_dir.join(PENDING_DIR_NAME).join(id);
+    fs::create_dir_all(&pending_dir)
+        .with_context(|| format!("create pending report dir {}", pending_dir.display()))?;
+
+    let mut persisted_files = Vec::with_capacity(prepared.files.len());
+    for file in &prepared.files {
+        if let Some(name) = file.file_name() {
+            let dest = pending_dir.join(name);
+            if file != &dest {
+                fs::copy(file, &dest).with_context(|| {
+                    format!(
+                        "persist attachment {} -> {}",
+                        file.display(),
+                        dest.display()
+                    )
+                })?;
+            }
+            persisted_files.push(dest);
+        }
+    }
+
+    queue.enqueue(PendingReport {
+        id: id.to_owned(),
+        created_at: now,
+        subject: prepared.subject,
+        to_override,
+        blocks: prepared.blocks,
+        files: persisted_files,
+        attempts: 0,
+        next_retry_at: now,
+    })
+}
+
+fn drain_pending_queue(
+    cfg: &Config,
+    queue: &mut PendingQueue,
+    now: DateTime<Utc>,
+    gate: DeliveryGate,
+) {
+    let due_ids: Vec<String> = queue
+        .due_reports(now, gate)
+        .into_iter()
+        .map(|report| report.id.clone())
+        .collect();
+    for id in due_ids {
+        let Some(report) = queue.reports().iter().find(|r| r.id == id).cloned() else {
+            continue;
+        };
+        match mail::send(
+            &cfg.mail,
+            report.to_override.as_deref(),
+            &report.subject,
+            &report.blocks,
+            &report.files,
+        ) {
+            Ok(()) => {
+                if let Err(err) = queue.mark_succeeded(&id) {
+                    eprintln!("failed to clear delivered report {id}: {err:#}");
+                }
+                let pending_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
+                let _ = fs::remove_dir_all(pending_dir);
+            }
+            Err(err) => {
+                eprintln!("pending report {id} delivery failed: {err:#}");
+                if let Err(mark_err) = queue.mark_failed(&id, now) {
+                    eprintln!("failed to record retry backoff for {id}: {mark_err:#}");
+                }
+            }
+        }
+    }
+}
+
+fn deliver_or_queue_incident(
+    cfg: &Config,
+    config_path: Option<&Path>,
+    queue: &mut PendingQueue,
+    gate: DeliveryGate,
+    req: &IncidentRequest,
+    now: DateTime<Utc>,
+) {
+    if gate.can_deliver() {
+        match worker::spawn_task("incident", config_path, req) {
+            Ok(()) => return,
+            Err(err) => {
+                eprintln!("incident report worker failed; queueing for retry: {err:#}");
+            }
+        }
+    }
+
+    let id = format!("incident-{}", now.timestamp());
+    let work_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
+    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
+    let prepared = (|| -> Result<crate::loss::PreparedEmail> {
+        let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
+        let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+        let input = ReportInput {
+            wans: &req.wans,
+            rrd: &rrd,
+            usage: &usage,
+            top_talkers: &req.top_talkers,
+            daemon: req.daemon.as_ref(),
+            core_count: req.core_count,
+            range: req.range,
+            work_dir: &work_dir,
+        };
+        build_incident_report(&req.notice, &input)
+    })();
+
+    match prepared {
+        Ok(email) => {
+            if let Err(err) = enqueue_prepared_report(
+                queue,
+                &cfg.storage.state_dir,
+                &id,
+                now,
+                req.to_override.clone(),
+                email,
+            ) {
+                eprintln!("failed to enqueue incident report {id}: {err:#}");
+            }
+        }
+        Err(err) => {
+            eprintln!("failed to build queued incident report {id}: {err:#}");
+        }
+    }
+}
+
+fn deliver_or_queue_daily(
+    cfg: &Config,
+    config_path: Option<&Path>,
+    queue: &mut PendingQueue,
+    gate: DeliveryGate,
+    req: &DailyRequest,
+    now: DateTime<Utc>,
+) {
+    if gate.can_deliver() {
+        match worker::spawn_task("daily", config_path, req) {
+            Ok(()) => return,
+            Err(err) => {
+                eprintln!("daily report worker failed; queueing for retry: {err:#}");
+            }
+        }
+    }
+
+    let id = format!("daily-{}", now.format("%Y%m%d"));
+    let work_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
+    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
+    let prepared = (|| -> Result<crate::loss::PreparedEmail> {
+        let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
+        let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+        let input = ReportInput {
+            wans: &req.wans,
+            rrd: &rrd,
+            usage: &usage,
+            top_talkers: &req.top_talkers,
+            daemon: req.daemon.as_ref(),
+            core_count: req.core_count,
+            range: req.range,
+            work_dir: &work_dir,
+        };
+        build_daily_report(&input)
+    })();
+
+    match prepared {
+        Ok(email) => {
+            if let Err(err) = enqueue_prepared_report(
+                queue,
+                &cfg.storage.state_dir,
+                &id,
+                now,
+                req.to_override.clone(),
+                email,
+            ) {
+                eprintln!("failed to enqueue daily report {id}: {err:#}");
+            }
+        }
+        Err(err) => {
+            eprintln!("failed to build queued daily report {id}: {err:#}");
+        }
+    }
+}
+
+fn daily_summary_due(
+    now: DateTime<Utc>,
+    timezone: &str,
+    daily_summary_hour: u8,
+    last_daily_date: Option<NaiveDate>,
+) -> Option<NaiveDate> {
+    let (local_date, local_hour) = crate::loss::usage::local_date_and_hour(now, timezone).ok()?;
+    if local_hour == daily_summary_hour && last_daily_date != Some(local_date) {
+        Some(local_date)
+    } else {
+        None
+    }
+}
+
+pub fn run_watch(cfg: &Config, config_path: Option<&Path>, mut backends: Backends) -> Result<()> {
+    backends.cgroup.confine(cfg.limits.monitor_bytes())?;
+    backends.cgroup.join(Subgroup::LossWatch, &cfg.limits)?;
+
+    let mut probe_status = WorkerStatus {
+        pid: std::process::id(),
+        revision: REVISION.to_owned(),
+        iterations: 0,
+        errors: 0,
+    };
+    write_worker_status(&cfg.storage.runtime_dir, "probe", &probe_status)?;
+
+    let traffic_supervisor = if cfg.traffic.enabled {
+        let cfg_path_owned = config_path.map(Path::to_path_buf);
+        let handle = thread::Builder::new()
+            .name("traffic-supervisor".to_owned())
+            .spawn(move || {
+                let result = supervise_traffic_child(cfg_path_owned);
+                if result.is_err() {
+                    request_shutdown();
+                }
+                result
+            })
+            .context("spawn traffic supervisor thread")?;
+        Some(handle)
+    } else {
+        None
+    };
+
+    let watch_result = run_watch_loop(cfg, config_path, &mut backends, &mut probe_status);
+    request_shutdown();
+
+    if let Some(handle) = traffic_supervisor {
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("traffic supervisor thread panicked"))??;
+    }
+
+    watch_result
+}
+
+fn run_watch_loop(
+    cfg: &Config,
+    config_path: Option<&Path>,
+    backends: &mut Backends,
+    probe_status: &mut WorkerStatus,
+) -> Result<()> {
+    let started_at = Utc::now();
+    let boot_id = read_boot_id();
+    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
+
+    let mut sampler = Sampler::new();
+    let mut ring = RingBuffer::default();
+    let mut prober = MultiWanProber::new(cfg.probe.clone())?;
+    let mut incident_tracker =
+        IncidentTracker::new(cfg.alerts.clone(), started_at).with_slow_ms(cfg.probe.slow_ms);
+    let mut usage_store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let mut pending_queue = PendingQueue::open(&cfg.storage.state_dir)?;
+
+    let mut providers = match backends.wan_source.providers() {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!("initial WAN provider poll failed: {err:#}");
+            Vec::new()
+        }
+    };
+    prober.update_providers(providers.clone());
+
+    let mut latest_daemon: Option<DaemonSnapshot> = None;
+    let poll_interval = Duration::from_secs(cfg.source.poll_interval_secs);
+    let tick_interval = Duration::from_millis(cfg.probe.interval_ms);
+    let mut next_source_poll = Instant::now();
+    let mut last_daily_date: Option<NaiveDate> = None;
+
+    while running() {
+        let tick_start = Instant::now();
+        let now = Utc::now();
+
+        if tick_start >= next_source_poll {
+            match backends.wan_source.providers() {
+                Ok(updated) => {
+                    if updated != providers {
+                        providers = updated;
+                        prober.update_providers(providers.clone());
+                    }
+                }
+                Err(err) => {
+                    probe_status.errors = probe_status.errors.saturating_add(1);
+                    eprintln!("WAN provider poll failed: {err:#}");
+                }
+            }
+
+            if let Some(telemetry) = &mut backends.telemetry {
+                match telemetry.poll_telemetry() {
+                    Ok(Some(snapshot)) => latest_daemon = Some(snapshot),
+                    Ok(None) => {}
+                    Err(err) => {
+                        probe_status.errors = probe_status.errors.saturating_add(1);
+                        eprintln!("telemetry poll failed: {err:#}");
+                    }
+                }
+            }
+
+            next_source_poll = tick_start + poll_interval;
+        }
+
+        let monitored_ifaces: Vec<String> = providers
+            .iter()
+            .map(|provider| provider.interface_name.clone())
+            .collect();
+        match sampler.sample(now, &monitored_ifaces) {
+            Ok(sample) => ring.push(sample),
+            Err(err) => {
+                probe_status.errors = probe_status.errors.saturating_add(1);
+                eprintln!("host sampler failed: {err:#}");
+            }
+        }
+
+        if let Err(err) = prober.dispatch_tick(now) {
+            probe_status.errors = probe_status.errors.saturating_add(1);
+            eprintln!("probe dispatch failed: {err:#}");
+        }
+
+        let tick_deadline = tick_start + tick_interval;
+        while running() {
+            let remaining = tick_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let slice = remaining.min(Duration::from_millis(100));
+            if let Err(err) = prober.poll(slice) {
+                probe_status.errors = probe_status.errors.saturating_add(1);
+                eprintln!("probe poll failed: {err:#}");
+                break;
+            }
+        }
+
+        probe_status.iterations = probe_status.iterations.saturating_add(1);
+        if let Err(err) = write_worker_status(&cfg.storage.runtime_dir, "probe", probe_status) {
+            eprintln!("failed to publish probe worker status: {err:#}");
+        }
+
+        let flush_now = Utc::now();
+        let completed = prober.flush_completed_minutes(flush_now);
+        for minute in completed {
+            let (record_req, wan_drops) = build_record_request(
+                &minute,
+                &providers,
+                &cfg.probe,
+                &ring,
+                latest_daemon.as_ref(),
+            );
+
+            if let Err(err) = worker::spawn_task("record", config_path, &record_req) {
+                probe_status.errors = probe_status.errors.saturating_add(1);
+                eprintln!("report worker record failed: {err:#}");
+            }
+
+            if let Some(latest_sample) = ring.latest() {
+                let mut usage_changed = false;
+                for provider in &providers {
+                    if let Some(counters) = latest_sample.interfaces.get(&provider.interface_name) {
+                        match usage_store.record(
+                            &provider.name,
+                            &provider.interface_name,
+                            &boot_id,
+                            flush_now,
+                            counters.rx_bytes,
+                            counters.tx_bytes,
+                        ) {
+                            Ok(_) => usage_changed = true,
+                            Err(err) => {
+                                eprintln!("usage record failed for {}: {err:#}", provider.name)
+                            }
+                        }
+                    }
+                }
+                if usage_changed && let Err(err) = usage_store.save(&usage_path) {
+                    eprintln!("failed to save usage store: {err:#}");
+                }
+            }
+
+            let gate = DeliveryGate::from_minute_with_config(&minute, &cfg.probe);
+            if let Err(err) = pending_queue.reset_backoff_on_recovery(flush_now, gate) {
+                eprintln!("failed to update pending queue delivery gate: {err:#}");
+            }
+
+            let wan_names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
+            let core_count = detect_core_count(Some(&ring));
+
+            if let Some(notice) = incident_tracker.evaluate_minute(
+                flush_now,
+                &minute,
+                &wan_drops,
+                latest_daemon.as_ref(),
+            ) && !wan_names.is_empty()
+            {
+                let end_epoch = flush_now.timestamp();
+                let start_epoch = end_epoch - INCIDENT_WINDOW_SECS;
+                let top_talkers = load_top_talkers(
+                    cfg,
+                    flush_now - ChronoDuration::seconds(INCIDENT_WINDOW_SECS),
+                    flush_now,
+                );
+                let incident_req = IncidentRequest {
+                    notice,
+                    wans: wan_names.clone(),
+                    range: ChartRange {
+                        start: start_epoch,
+                        end: end_epoch,
+                    },
+                    core_count,
+                    top_talkers,
+                    daemon: latest_daemon.clone(),
+                    usage_path: Some(usage_path.clone()),
+                    to_override: None,
+                };
+                deliver_or_queue_incident(
+                    cfg,
+                    config_path,
+                    &mut pending_queue,
+                    gate,
+                    &incident_req,
+                    flush_now,
+                );
+            }
+
+            if let Some(today) = daily_summary_due(
+                flush_now,
+                &cfg.alerts.timezone,
+                cfg.alerts.daily_summary_hour,
+                last_daily_date,
+            ) && !wan_names.is_empty()
+            {
+                last_daily_date = Some(today);
+                let end_epoch = flush_now.timestamp();
+                let start_epoch = end_epoch - DAILY_WINDOW_SECS;
+                let top_talkers = load_top_talkers(
+                    cfg,
+                    flush_now - ChronoDuration::seconds(DAILY_WINDOW_SECS),
+                    flush_now,
+                );
+                let daily_req = DailyRequest {
+                    wans: wan_names,
+                    range: ChartRange {
+                        start: start_epoch,
+                        end: end_epoch,
+                    },
+                    core_count,
+                    top_talkers,
+                    daemon: latest_daemon.clone(),
+                    usage_path: Some(usage_path.clone()),
+                    to_override: None,
+                };
+                deliver_or_queue_daily(
+                    cfg,
+                    config_path,
+                    &mut pending_queue,
+                    gate,
+                    &daily_req,
+                    flush_now,
+                );
+            }
+
+            drain_pending_queue(cfg, &mut pending_queue, flush_now, gate);
+        }
+    }
+
+    Ok(())
+}
+
+pub fn run_summary_email(
+    cfg: &Config,
+    mut backends: Backends,
+    address: Option<&str>,
+) -> Result<()> {
+    let now = Utc::now();
+    let end_epoch = now.timestamp();
+    let start_epoch = end_epoch - DAILY_WINDOW_SECS;
+    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
+
+    let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
+    let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+
+    let mut wans: Vec<String> = match backends.wan_source.providers() {
+        Ok(providers) if !providers.is_empty() => providers
+            .into_iter()
+            .map(|provider| provider.name)
+            .collect(),
+        _ => usage.wans.keys().cloned().collect(),
+    };
+    if wans.is_empty() {
+        wans = cfg.source.wans.iter().map(|wan| wan.name.clone()).collect();
+    }
+    ensure!(
+        !wans.is_empty(),
+        "no WAN providers available for summary-email"
+    );
+
+    let daemon = match &mut backends.telemetry {
+        Some(telemetry) => telemetry.poll_telemetry().ok().flatten(),
+        None => None,
+    };
+    let top_talkers = load_top_talkers(cfg, now - ChronoDuration::seconds(DAILY_WINDOW_SECS), now);
+    let core_count = detect_core_count(None);
+
+    fs::create_dir_all(&cfg.storage.runtime_dir)
+        .with_context(|| format!("create runtime dir {}", cfg.storage.runtime_dir.display()))?;
+    let work = tempfile::Builder::new()
+        .prefix("mwan-summary-")
+        .tempdir_in(&cfg.storage.runtime_dir)?;
+
+    let input = ReportInput {
+        wans: &wans,
+        rrd: &rrd,
+        usage: &usage,
+        top_talkers: &top_talkers,
+        daemon: daemon.as_ref(),
+        core_count,
+        range: ChartRange {
+            start: start_epoch,
+            end: end_epoch,
+        },
+        work_dir: work.path(),
+    };
+    let email = build_daily_report(&input)?;
+    mail::send(
+        &cfg.mail,
+        address,
+        &email.subject,
+        &email.blocks,
+        &email.files,
+    )
+}
+
+pub fn run_diagnostic_report(cfg: &Config, mut backends: Backends) -> Result<()> {
+    let now = Utc::now();
+    println!("mwan-monitoring diagnostics ({REVISION})");
+    println!("Timestamp: {}", now.format("%Y-%m-%d %H:%M:%S UTC"));
+    println!("Source mode: {:?}", cfg.source.mode);
+    println!(
+        "Platform: cgroup={:?}, identity={:?}",
+        cfg.platform.cgroup_mode, cfg.platform.identity_mode
+    );
+
+    let providers = match backends.wan_source.providers() {
+        Ok(list) => {
+            println!("WAN providers ({}):", list.len());
+            for provider in &list {
+                println!(
+                    "  {} ({}): link_up={} v4_healthy={} v6_healthy={}",
+                    provider.name,
+                    provider.interface_name,
+                    provider.link_up,
+                    provider.ipv4_healthy,
+                    provider.ipv6_healthy
+                );
+            }
+            list
+        }
+        Err(err) => {
+            println!("WAN providers: unavailable ({err:#})");
+            Vec::new()
+        }
+    };
+
+    for name in ["probe", "traffic"] {
+        match read_worker_status(&cfg.storage.runtime_dir, name) {
+            Ok(Some(status)) => println!(
+                "Worker {name}: pid={} revision={} iterations={} errors={}",
+                status.pid, status.revision, status.iterations, status.errors
+            ),
+            Ok(None) => println!("Worker {name}: not running"),
+            Err(err) => println!("Worker {name}: unreadable ({err:#})"),
+        }
+    }
+
+    let ifaces: Vec<String> = providers.iter().map(|p| p.interface_name.clone()).collect();
+    let mut sampler = Sampler::new();
+    match sampler.sample(now, &ifaces) {
+        Ok(sample) => {
+            println!(
+                "Host: cores={} mem_used={:.1}% load_1m={:.2} softnet_drops={} conntrack={}",
+                sample.core_cpu_pct.len(),
+                sample.mem_used_pct,
+                sample.load_1m,
+                sample.softnet_drops,
+                sample.conntrack_count
+            );
+        }
+        Err(err) => println!("Host sampler: unavailable ({err:#})"),
+    }
+
+    if let Some(telemetry) = &mut backends.telemetry {
+        match telemetry.poll_telemetry() {
+            Ok(Some(snapshot)) => {
+                println!(
+                    "Daemon telemetry: role={} dataplane={} forwarding_v4={:?} forwarding_v6={:?}",
+                    snapshot.role,
+                    snapshot.dataplane,
+                    snapshot.forwarding.ipv4,
+                    snapshot.forwarding.ipv6
+                );
+                if let Some(bgp) = &snapshot.bgp {
+                    println!(
+                        "  BGP: announcing={} all_established={} peers={}",
+                        bgp.announcing,
+                        bgp.all_established,
+                        bgp.peers.len()
+                    );
+                }
+                if let Some(card) = &snapshot.card_metrics {
+                    println!(
+                        "  Card: bridge={} available={} offloaded={}/{} chip_share={}% alerts={}",
+                        card.bridge,
+                        card.available,
+                        card.dp_flows_offloaded,
+                        card.dp_flows_total,
+                        card.chip_share_percent,
+                        card.active_alerts.len()
+                    );
+                }
+            }
+            Ok(None) => println!("Daemon telemetry: none"),
+            Err(err) => println!("Daemon telemetry: unavailable ({err:#})"),
+        }
+    }
+
+    Ok(())
+}
+
+pub fn run_traffic_watch(cfg: &Config, mut backends: Backends) -> Result<()> {
+    backends.cgroup.join(Subgroup::Traffic, &cfg.limits)?;
+    let wans = backends.wan_source.providers()?;
+    traffic::collector::watch(cfg, &wans, backends.identity.as_ref())
+}
+
+pub fn run_traffic_restart(cfg: &Config) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        traffic::restart::restart_collector(&cfg.storage.runtime_dir)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cfg;
+        bail!("traffic restart requires Linux")
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const TIB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    let val = bytes as f64;
+    if val >= TIB {
+        format!("{:.2} TiB", val / TIB)
+    } else if val >= GIB {
+        format!("{:.2} GiB", val / GIB)
+    } else if val >= MIB {
+        format!("{:.1} MiB", val / MIB)
+    } else if val >= KIB {
+        format!("{:.1} KiB", val / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn run_usage(cfg: &Config) -> Result<()> {
+    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
+    let store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let now = Utc::now();
+
+    if store.wans.is_empty() {
+        println!("No usage history recorded.");
+        return Ok(());
+    }
+
+    for (wan, entry) in &store.wans {
+        println!("WAN {wan} (interface: {}):", entry.interface);
+        if let Some(summary) = store.summary(wan, now)? {
+            println!(
+                "  Last 24h:      {} down / {} up",
+                format_bytes(summary.last_24h_rx),
+                format_bytes(summary.last_24h_tx)
+            );
+            println!(
+                "  Last 7d:       {} down / {} up",
+                format_bytes(summary.last_7d_rx),
+                format_bytes(summary.last_7d_tx)
+            );
+            println!(
+                "  Last 30d:      {} down / {} up",
+                format_bytes(summary.last_30d_rx),
+                format_bytes(summary.last_30d_tx)
+            );
+            println!(
+                "  Month to date: {} down / {} up",
+                format_bytes(summary.month_to_date_rx),
+                format_bytes(summary.month_to_date_tx)
+            );
+        }
+        println!(
+            "  Buckets: {} hourly, {} daily, {} monthly",
+            entry.hours.len(),
+            entry.days.len(),
+            entry.months.len()
+        );
+    }
+
+    Ok(())
+}
+
+pub fn run(raw_args: &[String]) -> Result<()> {
+    let parsed = parse_args(raw_args)?;
+    match parsed.action {
+        CommandAction::Version => {
+            println!("mwan-monitoring {REVISION}");
+            Ok(())
+        }
+        CommandAction::Help { prefix } => {
+            println!("{}", format_help(&prefix)?);
+            Ok(())
+        }
+        CommandAction::CheckLibraries => {
+            println!("{}", check_libraries()?);
+            Ok(())
+        }
+        CommandAction::Watch => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            let backends = build_backends(&cfg)?;
+            run_watch(&cfg, parsed.config_path.as_deref(), backends)
+        }
+        CommandAction::SummaryEmail { address } => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            let backends = build_backends(&cfg)?;
+            run_summary_email(&cfg, backends, address.as_deref())
+        }
+        CommandAction::DiagnosticReport => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            let backends = build_backends(&cfg)?;
+            run_diagnostic_report(&cfg, backends)
+        }
+        CommandAction::TrafficWatch => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            let backends = build_backends(&cfg)?;
+            run_traffic_watch(&cfg, backends)
+        }
+        CommandAction::TrafficRestart => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            run_traffic_restart(&cfg)
+        }
+        CommandAction::Usage => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            run_usage(&cfg)
+        }
+        CommandAction::ReportWorker { task } => {
+            let cfg = load_config(parsed.config_path.as_deref())?;
+            let cgroup = build_cgroup_manager(&cfg)?;
+            worker::run(&task, &cfg, cgroup.as_ref())
+        }
+    }
+}
+
+pub fn main() -> ExitCode {
+    if let Err(err) = install_signal_handlers() {
+        eprintln!("mwan-monitoring: failed to install signal handlers: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("mwan-monitoring: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    const PROFILE_MWAN_SYSTEMD: &str = r#"
+[platform]
+cgroup_mode = "systemd"
+identity_mode = "netlink"
+
+[source]
+mode = "mwan-daemon"
+socket_path = "/run/mwan/daemon.sock"
+poll_interval_secs = 5
+
+[storage]
+state_dir = "/var/lib/mwan-monitoring"
+runtime_dir = "/run/mwan-monitoring"
+rrd_dir = "/var/lib/mwan-monitoring/rrd"
+
+[probe]
+dns_name = "one.one.one.one"
+interval_ms = 1000
+timeout_ms = 800
+slow_ms = 250
+
+[[probe.targets]]
+label = "cloudflare"
+kind = "external"
+v4 = "1.1.1.1"
+v6 = "2606:4700:4700::1111"
+
+[traffic]
+enabled = true
+internal_interfaces = ["lan0", "vlan10"]
+max_link_mbps = 10000
+offload_delay_secs = 30
+
+[alerts]
+boot_grace_secs = 120
+window_mins = 5
+recover_secs = 60
+daily_summary_hour = 8
+timezone = "America/Los_Angeles"
+
+[mail]
+sendmail_path = "/usr/local/bin/sendmail"
+api_key_file = "/etc/mwan/smtp2go.key"
+recipients_file = "/etc/mwan/recipients.txt"
+caller = "mwan-monitoring"
+
+[limits]
+monitor_mib = 128
+health_mib = 32
+report_mib = 48
+health_cpu_max = "10000 50000"
+report_cpu_max = "5000 50000"
+address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
+"#;
+
+    const PROFILE_STATIC_SYSTEMD: &str = r#"
+[platform]
+cgroup_mode = "systemd"
+identity_mode = "netlink"
+
+[source]
+mode = "static"
+poll_interval_secs = 5
+
+[[source.wans]]
+name = "sonic"
+interface = "eth0"
+
+[[source.wans]]
+name = "backup"
+interface = "eth2"
+
+[storage]
+state_dir = "/var/lib/mwan-monitoring"
+runtime_dir = "/run/mwan-monitoring"
+rrd_dir = "/var/lib/mwan-monitoring/rrd"
+
+[probe]
+dns_name = "dns.quad9.net"
+interval_ms = 1000
+timeout_ms = 800
+slow_ms = 200
+
+[[probe.targets]]
+label = "quad9"
+kind = "external"
+v4 = "9.9.9.9"
+
+[traffic]
+enabled = true
+internal_interfaces = ["eth1"]
+max_link_mbps = 1000
+offload_delay_secs = 15
+
+[alerts]
+boot_grace_secs = 120
+window_mins = 5
+recover_secs = 60
+daily_summary_hour = 8
+timezone = "UTC"
+
+[mail]
+sendmail_path = "/usr/local/bin/sendmail"
+api_key_file = "/etc/mwan/smtp2go.key"
+recipients_file = "/etc/mwan/recipients.txt"
+caller = "mwan-monitoring"
+
+[limits]
+monitor_mib = 128
+health_mib = 32
+report_mib = 48
+health_cpu_max = "10000 50000"
+report_cpu_max = "5000 50000"
+address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
+"#;
+
+    const PROFILE_STATIC_PROCD_DNSMASQ: &str = r#"
+[platform]
+cgroup_mode = "procd"
+identity_mode = "dnsmasq"
+
+[source]
+mode = "static"
+poll_interval_secs = 5
+
+[[source.wans]]
+name = "sonic"
+interface = "eth0"
+
+[storage]
+state_dir = "/etc/mwan-monitoring"
+runtime_dir = "/tmp/mwan-monitoring"
+rrd_dir = "/etc/mwan-monitoring/rrd"
+
+[probe]
+dns_name = "dns.quad9.net"
+interval_ms = 1000
+timeout_ms = 900
+slow_ms = 200
+
+[[probe.targets]]
+label = "opendns"
+kind = "external"
+v4 = "208.67.222.222"
+
+[traffic]
+enabled = true
+internal_interfaces = ["eth1"]
+max_link_mbps = 1000
+offload_delay_secs = 15
+dhcp_leases_path = "/tmp/dhcp.leases"
+
+[alerts]
+boot_grace_secs = 90
+window_mins = 5
+recover_secs = 45
+daily_summary_hour = 7
+timezone = "America/Los_Angeles"
+
+[mail]
+sendmail_path = "/usr/local/bin/sendmail"
+api_key_file = "/etc/mwan-monitoring/smtp2go.key"
+recipients_file = "/etc/mwan-monitoring/recipients"
+caller = "openwrt"
+
+[limits]
+monitor_mib = 96
+health_mib = 32
+report_mib = 48
+health_cpu_max = "10000 50000"
+report_cpu_max = "5000 50000"
+address_cpu_max = "5000 50000"
+traffic_cpu_max = "10000 50000"
+"#;
+
+    #[test]
+    fn cli_parses_version_help_flags_and_subcommands() -> Result<()> {
+        assert_eq!(
+            parse_args(&args(&["--version"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Version,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["-V"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Version,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--help"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Help { prefix: Vec::new() },
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["-h"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Help { prefix: Vec::new() },
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&[]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Help { prefix: Vec::new() },
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--check-libraries"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::CheckLibraries,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--config", "/tmp/a.toml", "watch"]))?,
+            ParsedCli {
+                config_path: Some(PathBuf::from("/tmp/a.toml")),
+                action: CommandAction::Watch,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--config=/tmp/b.toml", "summary-email", "a@b.com"]))?,
+            ParsedCli {
+                config_path: Some(PathBuf::from("/tmp/b.toml")),
+                action: CommandAction::SummaryEmail {
+                    address: Some("a@b.com".to_owned()),
+                },
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["summary-email"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::SummaryEmail { address: None },
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["diagnostic-report"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::DiagnosticReport,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["traffic", "watch"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::TrafficWatch,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["traffic", "restart"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::TrafficRestart,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["usage"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::Usage,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "--config",
+                "/etc/x.toml",
+                "--report-worker",
+                "daily"
+            ]))?,
+            ParsedCli {
+                config_path: Some(PathBuf::from("/etc/x.toml")),
+                action: CommandAction::ReportWorker {
+                    task: "daily".to_owned(),
+                },
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cli_rejects_unknown_commands_and_missing_flag_values() {
+        assert!(parse_args(&args(&["unknown"])).is_err());
+        assert!(parse_args(&args(&["traffic", "bogus"])).is_err());
+        assert!(parse_args(&args(&["--config"])).is_err());
+        assert!(parse_args(&args(&["--config="])).is_err());
+        assert!(parse_args(&args(&["--report-worker"])).is_err());
+    }
+
+    #[test]
+    fn cli_dispatch_handles_version_help_check_libraries_and_missing_config() -> Result<()> {
+        run(&args(&["--version"]))?;
+        run(&args(&["--help"]))?;
+        run(&args(&["traffic", "--help"]))?;
+        run(&args(&["--check-libraries"]))?;
+        assert!(run(&args(&["bogus-command"])).is_err());
+
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("does-not-exist.toml");
+        let missing_str = missing.to_string_lossy().into_owned();
+        let err = run(&args(&["--config", &missing_str, "usage"]));
+        assert!(err.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn child_commands_forward_config_flag_when_specified() -> Result<()> {
+        let cfg_path = Path::new("/etc/mwan/custom.toml");
+
+        let traffic_with = build_traffic_watch_command(Some(cfg_path))?;
+        let traffic_args: Vec<&str> = traffic_with
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .collect();
+        assert_eq!(
+            traffic_args,
+            vec!["--config", "/etc/mwan/custom.toml", "traffic", "watch"]
+        );
+
+        let traffic_without = build_traffic_watch_command(None)?;
+        let traffic_args_no_cfg: Vec<&str> = traffic_without
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .collect();
+        assert_eq!(traffic_args_no_cfg, vec!["traffic", "watch"]);
+
+        let worker_with = worker::build_worker_command("record", Some(cfg_path))?;
+        let worker_args: Vec<&str> = worker_with
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .collect();
+        assert_eq!(
+            worker_args,
+            vec![
+                "--config",
+                "/etc/mwan/custom.toml",
+                "--report-worker",
+                "record"
+            ]
+        );
+
+        let worker_without = worker::build_worker_command("daily", None)?;
+        let worker_args_no_cfg: Vec<&str> = worker_without
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .collect();
+        assert_eq!(worker_args_no_cfg, vec!["--report-worker", "daily"]);
+        Ok(())
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn build_backends_wires_mwan_systemd_profile() -> Result<()> {
+        let cfg = Config::parse_str(PROFILE_MWAN_SYSTEMD)?;
+        let backends = build_backends(&cfg)?;
+        assert!(backends.telemetry.is_some());
+        Ok(())
+    }
+
+    #[cfg(not(feature = "grpc"))]
+    #[test]
+    fn mwan_systemd_profile_requires_grpc_feature() {
+        assert!(Config::parse_str(PROFILE_MWAN_SYSTEMD).is_err());
+    }
+
+    #[test]
+    fn build_backends_wires_static_systemd_profile() -> Result<()> {
+        let cfg = Config::parse_str(PROFILE_STATIC_SYSTEMD)?;
+        let mut backends = build_backends(&cfg)?;
+        assert!(backends.telemetry.is_none());
+        let providers = backends.wan_source.providers()?;
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].name, "sonic");
+        assert_eq!(providers[0].interface_name, "eth0");
+        assert_eq!(providers[1].name, "backup");
+        assert_eq!(providers[1].interface_name, "eth2");
+        Ok(())
+    }
+
+    #[test]
+    fn build_backends_wires_static_procd_dnsmasq_profile() -> Result<()> {
+        let cfg = Config::parse_str(PROFILE_STATIC_PROCD_DNSMASQ)?;
+        let mut backends = build_backends(&cfg)?;
+        assert!(backends.telemetry.is_none());
+        let providers = backends.wan_source.providers()?;
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name, "sonic");
+        assert_eq!(providers[0].interface_name, "eth0");
+        Ok(())
+    }
+
+    #[test]
+    fn daily_summary_trigger_follows_pacific_dst_local_hour() -> Result<()> {
+        let tz = "America/Los_Angeles";
+        let target_hour = 8u8;
+
+        // Winter (PST = UTC-8): 08:00 PST is 16:00 UTC.
+        let pst_before: DateTime<Utc> = "2026-01-15T15:59:00Z".parse()?;
+        let pst_at: DateTime<Utc> = "2026-01-15T16:00:00Z".parse()?;
+        let pst_later: DateTime<Utc> = "2026-01-15T16:30:00Z".parse()?;
+        let jan15 = NaiveDate::from_ymd_opt(2026, 1, 15).context("valid date")?;
+
+        assert_eq!(daily_summary_due(pst_before, tz, target_hour, None), None);
+        assert_eq!(
+            daily_summary_due(pst_at, tz, target_hour, None),
+            Some(jan15)
+        );
+        assert_eq!(
+            daily_summary_due(pst_later, tz, target_hour, Some(jan15)),
+            None
+        );
+
+        // Summer (PDT = UTC-7): 08:00 PDT is 15:00 UTC, not 16:00 UTC.
+        let pdt_before: DateTime<Utc> = "2026-06-15T14:59:00Z".parse()?;
+        let pdt_at: DateTime<Utc> = "2026-06-15T15:00:00Z".parse()?;
+        let pdt_after: DateTime<Utc> = "2026-06-15T16:00:00Z".parse()?;
+        let jun15 = NaiveDate::from_ymd_opt(2026, 6, 15).context("valid date")?;
+
+        assert_eq!(daily_summary_due(pdt_before, tz, target_hour, None), None);
+        assert_eq!(
+            daily_summary_due(pdt_at, tz, target_hour, None),
+            Some(jun15)
+        );
+        assert_eq!(daily_summary_due(pdt_after, tz, target_hour, None), None);
+        Ok(())
+    }
+}
