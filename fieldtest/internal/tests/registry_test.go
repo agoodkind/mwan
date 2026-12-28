@@ -179,6 +179,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"pmd-core-scaling",
 		"unidir-udp-offload-freeze",
 		"m14-unidir-udp-echo-6core-vxlan",
+		"shared-ipv4-nat-port-exhaustion",
 	}
 
 	all := tests.All()
@@ -1824,6 +1825,47 @@ func TestUnidirUDPOffloadFreezeRegistered(t *testing.T) {
 			tc.Action != nil,
 			tc.ActionBeforeTraffic,
 			tc.WatchAfterAction,
+		)
+	}
+}
+
+func TestSharedIPv4NATPortExhaustionRegistered(t *testing.T) {
+	t.Parallel()
+
+	tc, ok := tests.Find("shared-ipv4-nat-port-exhaustion")
+	if !ok {
+		t.Fatal("shared-ipv4-nat-port-exhaustion not registered")
+	}
+
+	if tc.Action == nil || !tc.ActionBeforeTraffic || tc.WatchAfterAction {
+		t.Fatalf(
+			"shared-ipv4-nat-port-exhaustion Action=%t ActionBeforeTraffic=%t WatchAfterAction=%t, want true/true/false",
+			tc.Action != nil,
+			tc.ActionBeforeTraffic,
+			tc.WatchAfterAction,
+		)
+	}
+
+	if len(tc.Streams) != 4 || !slices.Equal(tc.MTUs, []int{1500, 1600}) {
+		t.Fatalf(
+			"shared-ipv4-nat-port-exhaustion streams=%d MTUs=%v, want 4 and [1500 1600]",
+			len(tc.Streams),
+			tc.MTUs,
+		)
+	}
+
+	if tc.Offload == nil || !tc.Offload.RequireOffloadedFlows ||
+		tc.Offload.MinChipSharePercent < 90 {
+		t.Fatalf(
+			"shared-ipv4-nat-port-exhaustion Offload = %+v, want RequireOffloadedFlows=true MinChipSharePercent>=90",
+			tc.Offload,
+		)
+	}
+
+	if !strings.Contains(string(tc.Gateway.NetworkJSON), `"port-min": 40000`) ||
+		!strings.Contains(string(tc.Gateway.NetworkJSON), `"port-max": 40063`) {
+		t.Fatal(
+			"shared-ipv4-nat-port-exhaustion NetworkJSON must configure bounded NAT44 ports 40000..40063",
 		)
 	}
 }
