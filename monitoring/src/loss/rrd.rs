@@ -6,6 +6,8 @@ use anyhow::Result;
 use anyhow::ensure;
 use monitoring_ffi::librrd::Matrix;
 use monitoring_ffi::librrd::Rrd;
+use serde::Deserialize;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -58,7 +60,7 @@ pub struct Series {
 }
 
 /// One-minute metrics written to `wan-<sanitized-name>.rrd`.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WanSample {
     pub rx_bps: Option<f64>,
     pub tx_bps: Option<f64>,
@@ -74,7 +76,7 @@ pub struct WanSample {
 }
 
 /// One-minute dynamic-core host metrics written to `host-cpu.rrd`.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostSample {
     pub overall_cpu: Option<f64>,
     pub core_cpu: Vec<Option<f64>>,
@@ -82,7 +84,7 @@ pub struct HostSample {
 }
 
 /// One-minute DNS metrics written to `dns.rrd`.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DnsSample {
     pub fail_pct: Option<f64>,
     pub udp_drops: Option<f64>,
@@ -90,7 +92,7 @@ pub struct DnsSample {
 }
 
 /// One-minute gateway daemon metrics written to `mwan-daemon.rrd`.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DaemonSample {
     pub dp_flows_offloaded: Option<f64>,
     pub dp_flows_software: Option<f64>,

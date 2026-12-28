@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod config;
 pub mod loss;
+pub mod mail;
 pub mod net;
 pub mod platform;
 pub mod traffic;
