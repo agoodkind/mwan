@@ -11,9 +11,10 @@ func (c *Controller) evaluateAndPublishReadiness(
 	routingChanged bool,
 	routingFailure error,
 	failed forwarding.State,
-) forwarding.State {
+) (forwarding.State, forwarding.State) {
 	if c.cfg.Dataplane == nil {
-		return forwarding.State{IPv4: false, IPv6: false}
+		return forwarding.State{IPv4: false, IPv6: false},
+			forwarding.State{IPv4: false, IPv6: false}
 	}
 
 	handles := make([]dataplane.ModuleHandle, len(c.modules))
@@ -35,6 +36,8 @@ func (c *Controller) evaluateAndPublishReadiness(
 		Modules:        handles,
 	})
 
+	var starting forwarding.State
+
 	for _, provider := range result.Providers {
 		if provider.HasIPv4 {
 			c.cfg.LiveState.SetFamilyReadiness(
@@ -43,6 +46,9 @@ func (c *Controller) evaluateAndPublishReadiness(
 				readinessVerdict(provider.IPv4.Ready),
 				provider.IPv4.Verdict,
 			)
+			if provider.IPv4.Verdict.State == wanstate.PathStarting {
+				starting.IPv4 = true
+			}
 		}
 
 		if provider.HasIPv6 {
@@ -52,6 +58,9 @@ func (c *Controller) evaluateAndPublishReadiness(
 				readinessVerdict(provider.IPv6.Ready),
 				provider.IPv6.Verdict,
 			)
+			if provider.IPv6.Verdict.State == wanstate.PathStarting {
+				starting.IPv6 = true
+			}
 		}
 	}
 
@@ -73,7 +82,7 @@ func (c *Controller) evaluateAndPublishReadiness(
 		}
 	}
 
-	return result.Aggregate
+	return result.Aggregate, starting
 }
 
 func readinessVerdict(ready bool) string {

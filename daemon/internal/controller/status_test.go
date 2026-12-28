@@ -160,6 +160,7 @@ func TestNullNotifierIsInactive(t *testing.T) {
 type fakePendingOVSModule struct {
 	BaseModule
 	pending      bool
+	applyPending bool
 	applied      bool
 	reconcileErr error
 }
@@ -182,12 +183,17 @@ func (m *fakePendingOVSModule) InitialApplyPending() bool {
 	return m.pending
 }
 
+func (m *fakePendingOVSModule) ApplyPending() bool {
+	return m.applyPending
+}
+
 func discardTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 type fakePendingDataplane struct {
-	mod *fakePendingOVSModule
+	mod      *fakePendingOVSModule
+	starting bool
 }
 
 func (fakePendingDataplane) Name() string {
@@ -202,8 +208,26 @@ func (d fakePendingDataplane) EvaluateReadiness(
 	input dataplane.ReadinessInput,
 ) dataplane.ReadinessResult {
 	ready := d.mod.applied && !input.ModuleFailed.IPv4 && !input.ModuleFailed.IPv6
+	var providers []dataplane.ProviderConnectionReadiness
+	if d.starting && !ready {
+		verdict := wanstate.PathVerdict{
+			State:      wanstate.PathStarting,
+			Dependency: "forwarding-probe",
+			Reason:     "probe pending",
+		}
+		providers = []dataplane.ProviderConnectionReadiness{
+			{
+				ConnectionID: "isp-a",
+				HasIPv4:      true,
+				IPv4:         dataplane.ProviderFamilyReadiness{Ready: false, Verdict: verdict},
+				HasIPv6:      true,
+				IPv6:         dataplane.ProviderFamilyReadiness{Ready: false, Verdict: verdict},
+			},
+		}
+	}
 
 	return dataplane.ReadinessResult{
+		Providers: providers,
 		Aggregate: forwarding.State{IPv4: ready, IPv6: ready},
 	}
 }
@@ -292,6 +316,160 @@ func TestControllerOVSInitialApplyPendingKeepsUnknown(t *testing.T) {
 	}
 	if !slices.Equal(observed, wantObserved) {
 		t.Fatalf("OnForwardingStatus sequence = %+v, want %+v", observed, wantObserved)
+	}
+}
+
+func TestControllerOVSApplyPendingKeepsUnknownOnlyDuringStartup(t *testing.T) {
+	t.Parallel()
+
+	connections := []interfaceintent.Connection{
+		{
+			ID:    "isp-a",
+			Name:  "wan0",
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  &interfaceintent.IPv4{},
+			IPv6:  &interfaceintent.IPv6{},
+		},
+	}
+	store := wanstate.New()
+	store.SetConnections(connections)
+	store.SetFirewallProtection("isp-a", "ipv4", dataplane.FirewallReady)
+	store.SetFirewallProtection("isp-a", "ipv6", dataplane.FirewallReady)
+
+	ovsMod := &fakePendingOVSModule{
+		BaseModule:   NewBaseModule("ovs"),
+		pending:      false,
+		applyPending: true,
+		applied:      false,
+		reconcileErr: nil,
+	}
+	var observed []forwarding.FamilyStatus
+	ctrl := &Controller{
+		cfg: Config{
+			Role:        roleWAN,
+			Connections: connections,
+			LiveState:   store,
+			Dataplane:   fakePendingDataplane{mod: ovsMod},
+			OnForwardingStatus: func(status forwarding.FamilyStatus) {
+				observed = append(observed, status)
+			},
+		},
+		log:     discardTestLogger(),
+		role:    roleWAN,
+		modules: []Module{ovsMod},
+		env:     &Env{},
+		forwardingStatus: forwarding.FamilyStatus{
+			IPv4: forwarding.StatusUnknown,
+			IPv6: forwarding.StatusUnknown,
+		},
+	}
+
+	ctx := t.Context()
+
+	// Startup: InitialApplyPending is false, ApplyPending is true, current status
+	// is StatusUnknown, and readiness is still false -> keep StatusUnknown.
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got := ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusUnknown || got.IPv6 != forwarding.StatusUnknown {
+		t.Fatalf("status while startup OVS apply pending = %+v, want unknown", got)
+	}
+
+	// Worker completes and readiness becomes true -> transition to StatusUp.
+	ovsMod.applyPending = false
+	ovsMod.applied = true
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got = ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusUp || got.IPv6 != forwarding.StatusUp {
+		t.Fatalf("status after startup OVS apply succeeded = %+v, want up", got)
+	}
+
+	// Runtime: all ISPs fail while a new OVS worker apply is in flight ->
+	// transition immediately from StatusUp to StatusDown.
+	ovsMod.applied = false
+	ovsMod.applyPending = true
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got = ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusDown || got.IPv6 != forwarding.StatusDown {
+		t.Fatalf("status during runtime failure with apply pending = %+v, want down", got)
+	}
+
+	wantObserved := []forwarding.FamilyStatus{
+		{IPv4: forwarding.StatusUnknown, IPv6: forwarding.StatusUnknown},
+		{IPv4: forwarding.StatusUp, IPv6: forwarding.StatusUp},
+		{IPv4: forwarding.StatusDown, IPv6: forwarding.StatusDown},
+	}
+	if !slices.Equal(observed, wantObserved) {
+		t.Fatalf("OnForwardingStatus sequence = %+v, want %+v", observed, wantObserved)
+	}
+}
+
+func TestControllerProviderStartingKeepsUnknownDuringStartup(t *testing.T) {
+	t.Parallel()
+
+	connections := []interfaceintent.Connection{
+		{
+			ID:    "isp-a",
+			Name:  "wan0",
+			Roles: interfaceintent.RoleProvider,
+			IPv4:  &interfaceintent.IPv4{},
+			IPv6:  &interfaceintent.IPv6{},
+		},
+	}
+	store := wanstate.New()
+	store.SetConnections(connections)
+	store.SetFirewallProtection("isp-a", "ipv4", dataplane.FirewallReady)
+	store.SetFirewallProtection("isp-a", "ipv6", dataplane.FirewallReady)
+
+	ovsMod := &fakePendingOVSModule{
+		BaseModule:   NewBaseModule("ovs"),
+		pending:      false,
+		applyPending: false,
+		applied:      false,
+		reconcileErr: nil,
+	}
+	dp := &fakePendingDataplane{mod: ovsMod, starting: true}
+	ctrl := &Controller{
+		cfg: Config{
+			Role:        roleWAN,
+			Connections: connections,
+			LiveState:   store,
+			Dataplane:   dp,
+		},
+		log:     discardTestLogger(),
+		role:    roleWAN,
+		modules: []Module{ovsMod},
+		env:     &Env{},
+		forwardingStatus: forwarding.FamilyStatus{
+			IPv4: forwarding.StatusUnknown,
+			IPv6: forwarding.StatusUnknown,
+		},
+	}
+
+	ctx := t.Context()
+
+	// Startup: initial guards are false while provider verdict is PathStarting.
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got := ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusUnknown || got.IPv6 != forwarding.StatusUnknown {
+		t.Fatalf("status while provider PathStarting = %+v, want unknown", got)
+	}
+
+	// Probe finishes and provider becomes ready -> transition to StatusUp.
+	dp.starting = false
+	ovsMod.applied = true
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got = ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusUp || got.IPv6 != forwarding.StatusUp {
+		t.Fatalf("status after provider ready = %+v, want up", got)
+	}
+
+	// Runtime: provider fails -> transition immediately to StatusDown even if starting were set.
+	ovsMod.applied = false
+	dp.starting = true
+	ctrl.reconcileAll(ctx, ctrl.log)
+	got = ctrl.ForwardingStatus()
+	if got.IPv4 != forwarding.StatusDown || got.IPv6 != forwarding.StatusDown {
+		t.Fatalf("status after runtime failure = %+v, want down", got)
 	}
 }
 
