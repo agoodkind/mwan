@@ -33,7 +33,8 @@ import (
 var (
 	errLoader            = errors.New("OVS requires a network document loader")
 	errReconcileInterval = errors.New("OVS requires a positive daemon reconcile interval")
-	errApplyPending      = errors.New("OVS configuration apply in progress")
+	errApplyPendingBase  = errors.New("OVS configuration apply in progress")
+	errApplyPending      = &noForwardingImpactError{err: errApplyPendingBase}
 )
 
 type noForwardingImpactError struct {

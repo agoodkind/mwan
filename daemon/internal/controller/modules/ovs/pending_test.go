@@ -10,7 +10,16 @@ package ovs
 //	returns true while workerRunning is set or workerPending is non-nil, and
 //	returns false when the worker is idle or monitorLost is recorded.
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
+
+func TestErrApplyPendingHasZeroForwardingImpact(t *testing.T) {
+	t.Parallel()
+
+	assertZeroForwardingImpact(t, fmt.Errorf("reconcile OVS: %w", errApplyPending))
+}
 
 func TestApplyPendingReflectsWorkerAndMonitorState(t *testing.T) {
 	t.Parallel()
