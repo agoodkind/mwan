@@ -188,7 +188,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IDLE_TIMEOUT: '0'
-      SCCACHE_DIR: ${{ runner.temp }}/sccache
+      SCCACHE_DIR: /tmp/mwan-sccache
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v7
@@ -220,7 +220,7 @@ jobs:
       - name: Cache sccache
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/sccache
+          path: /tmp/mwan-sccache
           key: monitoring-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             monitoring-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('monitoring/Cargo.lock') }}-
@@ -245,7 +245,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IDLE_TIMEOUT: '0'
-      SCCACHE_DIR: ${{ runner.temp }}/sccache
+      SCCACHE_DIR: /tmp/mwan-sccache
     steps:
       - uses: actions/checkout@v7
       - name: Install system dependencies
@@ -276,7 +276,7 @@ jobs:
       - name: Cache sccache
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/sccache
+          path: /tmp/mwan-sccache
           key: monitoring-musl-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             monitoring-musl-sccache-${{ hashFiles('monitoring/Cargo.lock') }}-

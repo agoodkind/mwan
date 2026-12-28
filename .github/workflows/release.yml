@@ -124,8 +124,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IDLE_TIMEOUT: '0'
-      SCCACHE_DIR: ${{ runner.temp }}/sccache
-      THINLTO_CACHE_DIR: ${{ runner.temp }}/thinlto-cache
+      SCCACHE_DIR: /tmp/mwan-sccache
+      THINLTO_CACHE_DIR: /tmp/mwan-thinlto-cache
       CARGO_PROFILE_RELEASE_DEBUG: none
       CARGO_PROFILE_RELEASE_LTO: thin
     steps:
@@ -167,8 +167,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ${{ runner.temp }}/sccache
-            ${{ runner.temp }}/thinlto-cache
+            /tmp/mwan-sccache
+            /tmp/mwan-thinlto-cache
           key: monitoring-release-compile-${{ matrix.id }}-${{ hashFiles('monitoring/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             monitoring-release-compile-${{ matrix.id }}-${{ hashFiles('monitoring/Cargo.lock') }}-
