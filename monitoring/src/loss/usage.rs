@@ -113,9 +113,16 @@ impl Calendar {
     }
 
     fn local_date(self, utc: DateTime<Utc>) -> NaiveDate {
+        self.local_date_and_hour(utc).0
+    }
+
+    fn local_date_and_hour(self, utc: DateTime<Utc>) -> (NaiveDate, u8) {
         match self {
-            Self::Utc => utc.date_naive(),
-            Self::Fixed(offset) => utc.with_timezone(&offset).date_naive(),
+            Self::Utc => (utc.date_naive(), u8::try_from(utc.hour()).unwrap_or(0)),
+            Self::Fixed(offset) => {
+                let dt = utc.with_timezone(&offset);
+                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
+            }
             Self::UsDst {
                 std_offset_secs,
                 dst_offset_secs,
@@ -125,9 +132,13 @@ impl Calendar {
                 } else {
                     std_offset_secs
                 };
-                (utc + Duration::seconds(i64::from(secs))).date_naive()
+                let dt = utc + Duration::seconds(i64::from(secs));
+                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
             }
-            Self::System => utc.with_timezone(&chrono::Local).date_naive(),
+            Self::System => {
+                let dt = utc.with_timezone(&chrono::Local);
+                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
+            }
         }
     }
 
@@ -210,6 +221,12 @@ fn nth_weekday_of_month(year: i32, month: u32, target: Weekday, nth: u32) -> Opt
     let offset = (7 + target.num_days_from_sunday() - first.weekday().num_days_from_sunday()) % 7;
     let day = 1 + offset + (nth.checked_sub(1)?) * 7;
     NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// Return the local `(date, hour)` for `utc` in the configured `timezone`.
+pub fn local_date_and_hour(utc: DateTime<Utc>, timezone: &str) -> Result<(NaiveDate, u8)> {
+    let calendar = Calendar::parse(timezone)?;
+    Ok(calendar.local_date_and_hour(utc))
 }
 
 /// Persistent multi-WAN usage store keyed by stable WAN provider name.
