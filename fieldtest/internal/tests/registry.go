@@ -61,6 +61,7 @@ import (
 //   - ovs.PMDCoreScaling (ovs/pmd_scaling.go)
 //   - ovs.UnidirUDPOffloadFreeze (ovs/unidir_udp_freeze.go)
 //   - ovs.M14UnidirUDPEcho6CoreVXLAN (ovs/m14_unidir_udp_freeze.go)
+//   - ovs.SharedIPv4NATPortExhaustion (ovs/nat_port_exhaustion.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -126,6 +127,7 @@ func All() []runner.Test {
 		ovs.PMDCoreScaling(),
 		ovs.UnidirUDPOffloadFreeze(),
 		ovs.M14UnidirUDPEcho6CoreVXLAN(),
+		ovs.SharedIPv4NATPortExhaustion(),
 	}
 }
 
