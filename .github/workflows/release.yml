@@ -1,3 +1,4 @@
+# This workflow composes go-makefile release stages so MWAN Debian packages publish atomically inside each immutable GitHub Release before dispatching agoodkind/apt.
 name: Release
 
 on:
@@ -5,21 +6,106 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  release:
-    uses: agoodkind/go-makefile/.github/workflows/_release_modules.yml@main
+  tag:
+    uses: agoodkind/go-makefile/.github/workflows/_tag.yml@main
     permissions:
-      contents: write
+      contents: read
+    secrets: inherit
+    with:
+      working_directory: daemon
+
+  compile-daemon:
+    needs: tag
+    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      working_directory: daemon
+      cgo: true
+      apt_packages: libpcre2-dev
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: linux/amd64 linux/arm64
+
+  compile-cli:
+    needs: tag
+    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      working_directory: cli
+      cgo: false
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: darwin/arm64 linux/amd64 linux/arm64
+
+  compile-provider:
+    needs: tag
+    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      working_directory: provider
+      cgo: true
+      apt_packages: cmake pkg-config
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: darwin/arm64 linux/amd64 linux/arm64
+
+  package-daemon:
+    needs: [tag, compile-daemon]
+    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    permissions:
+      contents: read
       id-token: write
       attestations: write
     secrets: inherit
     with:
-      modules: '[{"working_directory":"daemon","cgo":true,"apt_packages":"libpcre2-dev"},{"working_directory":"cli","cgo":false},{"working_directory":"provider","cgo":true,"apt_packages":"cmake pkg-config"}]'
-      binary: mwan-daemon mwan-cli terraform-provider-mwan
+      working_directory: daemon
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: linux/amd64 linux/arm64
+
+  package-cli:
+    needs: [tag, compile-cli]
+    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: cli
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: darwin/arm64 linux/amd64 linux/arm64
+
+  package-provider:
+    needs: [tag, compile-provider]
+    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: provider
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: darwin/arm64 linux/amd64 linux/arm64
+
+  monitoring:
+    name: monitoring
+    uses: ./.github/workflows/release.monitoring.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
   deb:
-    needs:
-      - release
-      - monitoring
+    needs: [tag, compile-cli, compile-daemon, monitoring]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -27,7 +113,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
       DEB_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
@@ -63,27 +149,34 @@ jobs:
           name: deb-${{ matrix.arch }}
           path: dist/debs/*.deb
           if-no-files-found: error
-  publish-deb:
-    needs:
-      - release
-      - deb
-    runs-on: ubuntu-latest
+
+  publish:
+    needs: [tag, package-daemon, package-cli, package-provider, monitoring, deb]
+    uses: agoodkind/go-makefile/.github/workflows/_publish.yml@main
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      working_directory: daemon
+      release_tag: ${{ needs.tag.outputs.tag }}
+      artifact_pattern: release-*
+      additional_artifacts: |
+        deb-amd64
+        deb-arm64
+
+  dispatch-apt:
+    needs: [tag, publish]
+    if: vars.APT_DISPATCH_APP_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
-      GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: deb-*
-          path: debs
-          merge-multiple: true
-      - name: Upload Debian packages to GitHub Release
-        run: gh release upload "${RELEASE_TAG}" debs/*.deb --repo "${GITHUB_REPOSITORY}" --clobber
       - name: Create apt dispatch token
         id: apt-token
-        if: vars.APT_DISPATCH_APP_ID != ''
         uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ vars.APT_DISPATCH_APP_ID }}
@@ -92,7 +185,6 @@ jobs:
           repositories: apt
           permission-contents: write
       - name: Dispatch apt.goodkind.io rebuild
-        if: vars.APT_DISPATCH_APP_ID != ''
         env:
           GH_TOKEN: ${{ steps.apt-token.outputs.token }}
         run: >-
@@ -100,11 +192,3 @@ jobs:
           -f event_type=release-published
           -f "client_payload[repository]=${GITHUB_REPOSITORY}"
           -f "client_payload[tag]=${RELEASE_TAG}"
-
-  monitoring:
-    name: monitoring
-    uses: ./.github/workflows/release.monitoring.yml
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
