@@ -48,7 +48,7 @@ tokio-stream = { version = "0.1", features = ["net"], optional = true }
 toml = "0.8"
 tonic = { version = "0.13", optional = true }
 tower = { version = "0.5", optional = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 tonic-build = { version = "0.13", optional = true }
