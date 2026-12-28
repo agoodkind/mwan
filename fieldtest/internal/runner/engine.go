@@ -813,23 +813,27 @@ func applyLinkMTUs(
 		}
 	}
 	restore := func() {
-		// Lower tunnel MTUs before lowering parent MTUs, then restore parent
-		// MTUs before raising tunnel MTUs so Linux never rejects a tunnel MTU
-		// that exceeds its underlay link MTU.
+		// Lower child (tunnel and VLAN) MTUs before lowering parent MTUs, then
+		// restore parent MTUs before raising child MTUs so Linux never rejects
+		// a child link MTU that exceeds its parent link MTU.
+		isChild := func(port HostPort) bool {
+			return port.Tunnel != nil || port.VLANID > 0
+		}
+
 		for _, item := range slices.Backward(saved) {
-			if item.target.Tunnel != nil && item.prev < item.setTo {
+			if isChild(item.target) && item.prev < item.setTo {
 				restoreItem(item)
 			}
 		}
 
 		for _, item := range slices.Backward(saved) {
-			if item.target.Tunnel == nil {
+			if !isChild(item.target) {
 				restoreItem(item)
 			}
 		}
 
 		for _, item := range slices.Backward(saved) {
-			if item.target.Tunnel != nil && item.prev >= item.setTo {
+			if isChild(item.target) && item.prev >= item.setTo {
 				restoreItem(item)
 			}
 		}

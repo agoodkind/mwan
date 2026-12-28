@@ -173,6 +173,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ipv4-udp-unidirectional-speed",
 		"packet-size-mix-speed",
 		"sustained-soak",
+		"sustained-soak-midrun-outage",
 		"bgp-prefix-withdrawal",
 		"bgp-community-removal",
 		"bfd-sigkill-crash",

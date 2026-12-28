@@ -316,7 +316,8 @@ func writeCardMetrics(
 
 	const format = "  card_metrics: offload_verified=%t chip_share_percent=%s " +
 		"dp_flows_offloaded=%s/%d offloaded_pkts=%d sw_cpu_pkts=%d " +
-		"offload_pkt_pct=%.1f%% sw_cpu_pkt_pct=%.1f%% stuck_drop_flows=%s active_alerts=%s\n"
+		"offload_pkt_pct=%.1f%% sw_cpu_pkt_pct=%.1f%% stuck_drop_flows=%s " +
+		"delta_chip_internal_oob=%d active_alerts=%s\n"
 
 	if _, err := fmt.Fprintf(
 		out,
@@ -330,6 +331,7 @@ func writeCardMetrics(
 		report.OffloadedPacketsPercent,
 		report.SoftwarePacketsPercent,
 		stuckDrops,
+		report.DeltaChipInternalOOB,
 		alerts,
 	); err != nil {
 		logger.Error("write card metrics line failed", "err", err)
