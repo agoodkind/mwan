@@ -420,7 +420,8 @@ func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, st
 		return StatusNotMeasured, report.FailureReason
 	}
 
-	if check.MinChipSharePercent > 0 && !after.ChipShareMeasured {
+	if check.MinChipSharePercent > 0 && !after.ChipShareMeasured &&
+		report.OffloadedPacketsDelta+report.SoftwarePacketsDelta == 0 {
 		report.OffloadVerified = false
 		report.FailureReason = "chip_share_percent not measured"
 
@@ -438,15 +439,28 @@ func evaluateOffload(check *OffloadCheck, report *CardMetricsReport) (Status, st
 		return StatusFail, report.FailureReason
 	}
 
-	if check.MinChipSharePercent > 0 && after.ChipSharePercent < check.MinChipSharePercent {
-		report.OffloadVerified = false
-		report.FailureReason = fmt.Sprintf(
-			"chip_share_percent = %d, below minimum %d",
-			after.ChipSharePercent,
-			check.MinChipSharePercent,
-		)
+	if check.MinChipSharePercent > 0 {
+		if after.ChipShareMeasured {
+			if after.ChipSharePercent < check.MinChipSharePercent {
+				report.OffloadVerified = false
+				report.FailureReason = fmt.Sprintf(
+					"chip_share_percent = %d, below minimum %d",
+					after.ChipSharePercent,
+					check.MinChipSharePercent,
+				)
 
-		return StatusFail, report.FailureReason
+				return StatusFail, report.FailureReason
+			}
+		} else if report.OffloadedPacketsPercent < float64(check.MinChipSharePercent) {
+			report.OffloadVerified = false
+			report.FailureReason = fmt.Sprintf(
+				"offloaded_packets_percent = %.1f, below minimum %d",
+				report.OffloadedPacketsPercent,
+				check.MinChipSharePercent,
+			)
+
+			return StatusFail, report.FailureReason
+		}
 	}
 
 	if after.StuckDropFlowsMeasured && after.StuckDropFlows > check.MaxStuckDropFlows {
