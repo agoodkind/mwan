@@ -334,6 +334,19 @@ func (g *fakeDegradedSpeedGateway) LoadedNetworkHash(context.Context) (string, e
 
 func (g *fakeDegradedSpeedGateway) WaitHealthy(context.Context) error { return nil }
 
+func (g *fakeDegradedSpeedGateway) FlushDatapathFlows(context.Context) error { return nil }
+
+func (g *fakeDegradedSpeedGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
+	return runner.BGPStatus{
+		Announcing:     true,
+		AllEstablished: true,
+		Peers: []runner.BGPPeerStatus{
+			{Address: "10.0.0.2", AFI: "ipv4", SessionState: "ESTABLISHED", Established: true},
+			{Address: "fd00:10::2", AFI: "ipv6", SessionState: "ESTABLISHED", Established: true},
+		},
+	}, nil
+}
+
 func (g *fakeDegradedSpeedGateway) CardMetrics(
 	context.Context,
 ) (runner.CardMetricsSample, error) {

@@ -1204,6 +1204,24 @@ func TestRunWatchAfterActionDefersWatchUntilPostActionRoutes(t *testing.T) {
 			}
 			mockGW := &actionTestGateway{
 				networkHash: hex.EncodeToString(sum[:]),
+				bgpStatusVal: runner.BGPStatus{
+					Announcing:     true,
+					AllEstablished: true,
+					Peers: []runner.BGPPeerStatus{
+						{
+							Address:      "10.0.0.2",
+							AFI:          "ipv4",
+							SessionState: "ESTABLISHED",
+							Established:  true,
+						},
+						{
+							Address:      "fd00:10::2",
+							AFI:          "ipv6",
+							SessionState: "ESTABLISHED",
+							Established:  true,
+						},
+					},
+				},
 			}
 
 			testCase := runner.Test{
@@ -1274,6 +1292,24 @@ func TestRunWatchAfterActionDefersWatchUntilPostActionRoutes(t *testing.T) {
 			}
 			mockGW := &actionTestGateway{
 				networkHash: hex.EncodeToString(sum[:]),
+				bgpStatusVal: runner.BGPStatus{
+					Announcing:     true,
+					AllEstablished: true,
+					Peers: []runner.BGPPeerStatus{
+						{
+							Address:      "10.0.0.2",
+							AFI:          "ipv4",
+							SessionState: "ESTABLISHED",
+							Established:  true,
+						},
+						{
+							Address:      "fd00:10::2",
+							AFI:          "ipv6",
+							SessionState: "ESTABLISHED",
+							Established:  true,
+						},
+					},
+				},
 			}
 
 			testCase := runner.Test{
