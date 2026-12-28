@@ -74,14 +74,14 @@ func Run(
 	defer cleanup()
 
 	results := make([]Result, 0, len(mtus))
-	for _, mtu := range mtus {
+	for mtuIdx, mtu := range mtus {
 		if ctx.Err() != nil {
 			results = append(results, NotMeasured(testCase.ID, mtu, "canceled before start"))
 
 			break
 		}
 
-		res := runSingleMTU(ctx, testCase, mtu, opts, host, gatewayClient, logger)
+		res := runSingleMTU(ctx, testCase, mtu, mtuIdx, opts, host, gatewayClient, logger)
 		results = append(results, res)
 	}
 
@@ -569,6 +569,7 @@ func runSingleMTU(
 	ctx context.Context,
 	testCase Test,
 	mtu int,
+	mtuIdx int,
 	opts RunOptions,
 	host Host,
 	gatewayClient Gateway,
@@ -606,6 +607,7 @@ func runSingleMTU(
 		ctx,
 		testCase,
 		mtu,
+		mtuIdx,
 		opts.Settle,
 		mon,
 		host,
@@ -702,6 +704,7 @@ func executeMTUTraffic(
 	ctx context.Context,
 	testCase Test,
 	mtu int,
+	mtuIdx int,
 	settle time.Duration,
 	mon *mtuMonitor,
 	host Host,
@@ -710,7 +713,7 @@ func executeMTUTraffic(
 ) ([]StreamReport, *ThroughputReport, time.Time, error) {
 	if testCase.Throughput != nil {
 		origin := time.Now()
-		throughput, err := runThroughputSpec(ctx, *testCase.Throughput, mtu, host, logger)
+		throughput, err := runThroughputSpec(ctx, *testCase.Throughput, mtu, mtuIdx, host, logger)
 		if err != nil {
 			logger.Error("run throughput failed", "test", testCase.ID, "err", err)
 
@@ -750,112 +753,6 @@ func executeMTUTraffic(
 	}
 
 	return reports, nil, origin, nil
-}
-
-func runThroughputSpec(
-	ctx context.Context,
-	spec ThroughputSpec,
-	mtu int,
-	host Host,
-	logger *slog.Logger,
-) (ThroughputReport, error) {
-	if len(spec.Phases) == 0 {
-		rep, err := host.RunThroughput(ctx, spec, mtu)
-		if err != nil {
-			logger.Error("single-phase throughput failed", "protocol", spec.Protocol, "err", err)
-
-			return ThroughputReport{}, fmt.Errorf("single-phase throughput: %w", err)
-		}
-
-		return rep, nil
-	}
-
-	phaseReports := make([]ThroughputPhaseReport, 0, len(spec.Phases))
-	for _, phase := range spec.Phases {
-		phaseSpec := spec
-		phaseSpec.Bidirectional = phase.Bidirectional
-		phaseSpec.Reverse = phase.Reverse
-		phaseSpec.Phases = nil
-
-		rep, err := host.RunThroughput(ctx, phaseSpec, mtu)
-		if err != nil {
-			logger.Error("throughput phase failed", "phase", phase.Name, "err", err)
-
-			return ThroughputReport{}, fmt.Errorf("phase %s: %w", phase.Name, err)
-		}
-
-		phaseReports = append(
-			phaseReports,
-			ThroughputPhaseReport{
-				Name:   phase.Name,
-				Report: rep,
-			},
-		)
-	}
-
-	return aggregateThroughputPhases(spec.Protocol, phaseReports), nil
-}
-
-func aggregateThroughputPhases(
-	protocol string,
-	phases []ThroughputPhaseReport,
-) ThroughputReport {
-	summary := ThroughputReport{
-		Protocol:          protocol,
-		DurationSeconds:   0,
-		UploadMbps:        0,
-		DownloadMbps:      0,
-		TotalMbps:         0,
-		UploadPPS:         0,
-		DownloadPPS:       0,
-		TotalPPS:          0,
-		UploadRetransmits: 0,
-		UDPLostPackets:    0,
-		UDPPackets:        0,
-		Phases:            phases,
-	}
-
-	var bidir *ThroughputReport
-
-	for idx := range phases {
-		rep := &phases[idx].Report
-		summary.DurationSeconds += rep.DurationSeconds
-		summary.UploadRetransmits += rep.UploadRetransmits
-		summary.UDPLostPackets += rep.UDPLostPackets
-		summary.UDPPackets += rep.UDPPackets
-
-		if rep.UploadMbps > 0 && rep.DownloadMbps > 0 {
-			bidir = rep
-
-			continue
-		}
-
-		if rep.UploadMbps > 0 {
-			summary.UploadMbps = rep.UploadMbps
-			summary.UploadPPS = rep.UploadPPS
-		}
-
-		if rep.DownloadMbps > 0 {
-			summary.DownloadMbps = rep.DownloadMbps
-			summary.DownloadPPS = rep.DownloadPPS
-		}
-	}
-
-	if bidir != nil {
-		summary.UploadMbps = bidir.UploadMbps
-		summary.DownloadMbps = bidir.DownloadMbps
-		summary.TotalMbps = bidir.TotalMbps
-		summary.UploadPPS = bidir.UploadPPS
-		summary.DownloadPPS = bidir.DownloadPPS
-		summary.TotalPPS = bidir.TotalPPS
-
-		return summary
-	}
-
-	summary.TotalMbps = summary.UploadMbps + summary.DownloadMbps
-	summary.TotalPPS = summary.UploadPPS + summary.DownloadPPS
-
-	return summary
 }
 
 func applyLinkMTUs(

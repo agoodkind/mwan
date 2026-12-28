@@ -118,6 +118,10 @@ func BuildIPerf3ClientArgs(spec runner.ThroughputSpec) []string {
 		strconv.Itoa(durationSec),
 	}
 
+	if spec.ClientBind != "" {
+		args = append(args, "-B", spec.ClientBind)
+	}
+
 	if spec.ParallelStreams > 0 {
 		args = append(args, "-P", strconv.Itoa(spec.ParallelStreams))
 	}

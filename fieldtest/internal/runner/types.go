@@ -148,6 +148,7 @@ type ThroughputPhase struct {
 	Name          string `json:"name"`
 	Bidirectional bool   `json:"bidirectional"`
 	Reverse       bool   `json:"reverse,omitempty"`
+	Port          int    `json:"port,omitempty"`
 }
 
 // ThroughputPhaseReport records the measured
@@ -171,11 +172,52 @@ type ThroughputSpec struct {
 	ServerNS        string            `json:"server_ns"`
 	ServerBind      string            `json:"server_bind"`
 	ClientNS        string            `json:"client_ns"`
+	ClientBind      string            `json:"client_bind,omitempty"`
 	TargetAddr      string            `json:"target_addr"`
 	Port            int               `json:"port"`
+	MTUPortStride   int               `json:"mtu_port_stride,omitempty"`
 	UploadLink      string            `json:"upload_link"`
 	DownloadLink    string            `json:"download_link"`
 	Phases          []ThroughputPhase `json:"phases,omitempty"`
+}
+
+// ResolveThroughputPort returns the iperf3 TCP or
+// UDP port for one phase and MTU pass index.
+//
+// Callstack: cli > [runner] > host
+//
+// Called by:
+//
+//	runThroughputSpec (engine.go)
+//
+// What it does:
+//  1. Uses phase.Port when positive, otherwise
+//     falls back to spec.Port.
+//  2. Adds mtuIdx multiplied by spec.MTUPortStride
+//     when both values are positive so each MTU
+//     pass uses distinct ports without TIME_WAIT
+//     collisions.
+//
+// Example:
+//
+//	A phase port of 5301 with MTUPortStride 10
+//	returns 5301 for mtuIdx 0 and 5311 for
+//	mtuIdx 1.
+func ResolveThroughputPort(
+	spec ThroughputSpec,
+	phase ThroughputPhase,
+	mtuIdx int,
+) int {
+	basePort := spec.Port
+	if phase.Port > 0 {
+		basePort = phase.Port
+	}
+
+	if spec.MTUPortStride > 0 && mtuIdx > 0 {
+		return basePort + (mtuIdx * spec.MTUPortStride)
+	}
+
+	return basePort
 }
 
 // ICMPv6ErrorSpec configures one ICMPv6 Packet

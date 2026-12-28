@@ -29,6 +29,7 @@ import (
 //   - ovs.BGPCommunityPinning (ovs/community_pinning.go)
 //   - ovs.DSCPVLANSteering (ovs/dscp_vlan_steering.go)
 //   - ovs.IPv41to1DNAT (ovs/ipv4_1to1_dnat.go)
+//   - ovs.IPv41to1DNATSpeed (ovs/dnat_speed.go)
 //   - ovs.BridgeCeiling (ovs/bridge_ceiling.go)
 //   - ovs.UDPBothWays (ovs/udp_both_ways.go)
 //   - ovs.TCPBothWays (ovs/tcp_both_ways.go)
@@ -98,6 +99,7 @@ func All() []runner.Test {
 		ovs.BGPCommunityPinning(),
 		ovs.DSCPVLANSteering(),
 		ovs.IPv41to1DNAT(),
+		ovs.IPv41to1DNATSpeed(),
 		ovs.BridgeCeiling(),
 		ovs.UDPBothWays(),
 		ovs.TCPBothWays(),

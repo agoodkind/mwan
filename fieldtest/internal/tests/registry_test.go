@@ -147,6 +147,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"bgp-community-pinning",
 		"dscp-vlan-steering",
 		"ipv4-1to1-dnat",
+		"ipv4-1to1-dnat-speed",
 		"bridge-ceiling",
 		"udp-both-ways",
 		"tcp-both-ways",

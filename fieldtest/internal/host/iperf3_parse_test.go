@@ -128,6 +128,34 @@ func TestBuildIPerf3ClientArgs(t *testing.T) {
 	if !slices.Equal(sizedUDPArgs, wantSizedUDP) {
 		t.Fatalf("sized UDP args = %v, want %v", sizedUDPArgs, wantSizedUDP)
 	}
+
+	boundSpec := runner.ThroughputSpec{
+		Protocol:        "tcp",
+		ParallelStreams: 16,
+		Duration:        60 * time.Second,
+		ClientBind:      "10.30.0.10",
+		TargetAddr:      "198.51.100.2",
+		Port:            5301,
+	}
+
+	boundArgs := host.BuildIPerf3ClientArgs(boundSpec)
+	wantBound := []string{
+		"-c",
+		"198.51.100.2",
+		"-p",
+		"5301",
+		"-t",
+		"60",
+		"-B",
+		"10.30.0.10",
+		"-P",
+		"16",
+		"--json",
+	}
+
+	if !slices.Equal(boundArgs, wantBound) {
+		t.Fatalf("client-bound args = %v, want %v", boundArgs, wantBound)
+	}
 }
 
 func TestBuildIPerf3ServerArgs(t *testing.T) {
