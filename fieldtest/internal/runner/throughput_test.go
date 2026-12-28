@@ -249,6 +249,13 @@ func (forbiddenGateway) DumpGroups(context.Context, string) (string, error) {
 	return "", errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) PortPhyCounters(
+	context.Context,
+	[]string,
+) (map[string]runner.PortPhyCounters, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
 func (forbiddenGateway) SwapDaemonBinary(context.Context) error { return errUnexpectedGatewayCall }
 
 func (forbiddenGateway) RollbackDaemonBinary(context.Context) error {

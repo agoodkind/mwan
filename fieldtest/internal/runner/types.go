@@ -971,6 +971,14 @@ type Host interface {
 	HostDHCP
 }
 
+// PortPhyCounters stores physical-wire packet
+// counters read from ethtool -S on one gateway
+// network port.
+type PortPhyCounters struct {
+	RxPacketsPhy uint64 `json:"rx_packets_phy"`
+	TxPacketsPhy uint64 `json:"tx_packets_phy"`
+}
+
 // GatewayInspect abstracts read-only gateway
 // state, status, metrics, and flow queries.
 type GatewayInspect interface {
@@ -980,6 +988,7 @@ type GatewayInspect interface {
 	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
 	DumpFlows(ctx context.Context, bridge string) (string, error)
 	DumpGroups(ctx context.Context, bridge string) (string, error)
+	PortPhyCounters(ctx context.Context, ports []string) (map[string]PortPhyCounters, error)
 }
 
 // GatewaySystem abstracts gateway binary upgrade,

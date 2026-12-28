@@ -64,6 +64,7 @@ import (
 //   - ovs.M14UnidirUDPEcho6CoreVXLAN (ovs/m14_unidir_udp_freeze.go)
 //   - ovs.SharedIPv4NATPortExhaustion (ovs/nat_port_exhaustion.go)
 //   - ovs.ColdTCPDPHashVsSymL4 (ovs/cold_tcp_dp_hash.go)
+//   - ovs.PhysicalWireEgressTxPhy (ovs/physical_wire_egress.go)
 //
 // What it does:
 //  1. Builds and returns all registered tests.
@@ -132,6 +133,7 @@ func All() []runner.Test {
 		ovs.M14UnidirUDPEcho6CoreVXLAN(),
 		ovs.SharedIPv4NATPortExhaustion(),
 		ovs.ColdTCPDPHashVsSymL4(),
+		ovs.PhysicalWireEgressTxPhy(),
 	}
 }
 
