@@ -170,6 +170,9 @@ func TestProbeNeighborResolvesViaNetlinkNTFUse(t *testing.T) {
 		if parseErr != nil {
 			t.Fatalf("ParseAddr(%s): %v", cidr, parseErr)
 		}
+		if addr.IP.To4() == nil {
+			addr.Flags = unix.IFA_F_NODAD
+		}
 		if addErr := netlink.AddrAdd(link, addr); addErr != nil {
 			t.Fatalf("AddrAdd(%s): %v", cidr, addErr)
 		}
