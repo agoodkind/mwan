@@ -29,8 +29,10 @@ const (
 )
 
 var (
-	errSwitchRow      = errors.New("initialize OVS with one Open_vSwitch row")
-	errDatapath       = errors.New("check that ovs-vswitchd is running and supports this datapath")
+	errSwitchRow = errors.New("initialize OVS with one Open_vSwitch row")
+	errDatapath  = errors.New(
+		"check that ovs-vswitchd is running and supports this datapath",
+	)
 	errDOCASettings   = errors.New("OVS-DOCA setting is required")
 	errBridgeOwner    = errors.New("existing OVS bridge lacks mwan ownership")
 	errBridgeSettings = errors.New(
