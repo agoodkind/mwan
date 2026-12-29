@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -164,6 +165,15 @@ func TestProbeNeighborResolvesViaNetlinkNTFUse(t *testing.T) {
 		t.Fatalf("LinkSetNsFd probe-b: %v", err)
 	}
 
+	disableDAD := func(name string) {
+		t.Helper()
+		path := "/proc/sys/net/ipv6/conf/" + name + "/accept_dad"
+		if writeErr := os.WriteFile(path, []byte("0\n"), 0o600); writeErr != nil {
+			t.Fatalf("disable DAD on %s: %v", name, writeErr)
+		}
+	}
+	disableDAD("probe-a")
+
 	addAddr := func(link netlink.Link, cidr string) {
 		t.Helper()
 		addr, parseErr := netlink.ParseAddr(cidr)
@@ -178,8 +188,6 @@ func TestProbeNeighborResolvesViaNetlinkNTFUse(t *testing.T) {
 		}
 	}
 
-	addAddr(linkA, "192.0.2.1/24")
-	addAddr(linkA, "2001:db8:99::1/64")
 	if err := netlink.LinkSetUp(linkA); err != nil {
 		t.Fatalf("LinkSetUp probe-a: %v", err)
 	}
@@ -192,16 +200,19 @@ func TestProbeNeighborResolvesViaNetlinkNTFUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LinkByName probe-b in peerNS: %v", err)
 	}
+	disableDAD("probe-b")
 
-	addAddr(peerLink, "192.0.2.2/24")
-	addAddr(peerLink, "2001:db8:99::2/64")
 	if err := netlink.LinkSetUp(peerLink); err != nil {
 		t.Fatalf("LinkSetUp probe-b: %v", err)
 	}
+	addAddr(peerLink, "192.0.2.2/24")
+	addAddr(peerLink, "2001:db8:99::2/64")
 
 	if err := netns.Set(hostNS); err != nil {
 		t.Fatalf("netns.Set(hostNS) restore: %v", err)
 	}
+	addAddr(linkA, "192.0.2.1/24")
+	addAddr(linkA, "2001:db8:99::1/64")
 
 	for _, tc := range []struct {
 		name   string
@@ -235,6 +246,24 @@ func TestProbeNeighborResolvesViaNetlinkNTFUse(t *testing.T) {
 
 				waitResolved := func() {
 					t.Helper()
+					checkCurrent := func() bool {
+						current, listErr := NeighList(linkA.Attrs().Index, tc.family)
+						if listErr != nil {
+							return false
+						}
+						for _, entry := range current {
+							if !entry.IP.Equal(net.IP(tc.target.AsSlice())) {
+								continue
+							}
+							if ResolvedNeighborMAC(entry.HardwareAddr, entry.State) == peerMAC {
+								return true
+							}
+						}
+						return false
+					}
+					if checkCurrent() {
+						return
+					}
 					for {
 						select {
 						case <-ctx.Done():
