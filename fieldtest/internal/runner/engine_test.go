@@ -762,6 +762,10 @@ func (g *actionTestGateway) ThawDaemon(context.Context) error {
 
 func (g *actionTestGateway) RestartOVS(context.Context) error { return nil }
 
+func (g *actionTestGateway) CheckNetwork(context.Context, []byte) (string, error) {
+	return "", nil
+}
+
 func (g *actionTestGateway) ReloadDaemon(context.Context, *runner.GatewayConfig) error {
 	return nil
 }

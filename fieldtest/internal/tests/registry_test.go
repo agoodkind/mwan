@@ -168,6 +168,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"multi-isp-weighted-lb",
 		"ovs-group-all",
 		"ovs-group-indirect",
+		"ovs-group-indirect-reject-dhcp",
 		"multi-isp-failover",
 		"multi-isp-failback",
 		"multi-isp-failback-cohorts",

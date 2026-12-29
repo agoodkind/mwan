@@ -31,6 +31,8 @@ const (
 	configDir         = "/etc/mwan"
 	networkJSONPath   = configDir + "/network.json"
 	configTOMLPath    = configDir + "/config.toml"
+	daemonBinPath     = "/usr/local/bin/mwan-daemon"
+	yangSchemaDir     = "/usr/local/share/wanconfig/yang"
 	daemonUnit        = "mwan-daemon"
 	ovsVSwitchdUnit   = "ovs-vswitchd.service"
 	sshDialTimeout    = 30 * time.Second
@@ -378,6 +380,44 @@ func (c *Client) RestartDaemon(ctx context.Context) error {
 	defer closeShell()
 
 	return shell.restartDaemon()
+}
+
+// CheckNetwork validates networkJSON against the
+// installed YANG schema by running mwan-daemon
+// check-network over non-interactive SSH on a
+// temporary file and removing that file before
+// returning.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC does not expose offline check-network
+// validation.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	verifyIndirectRejectDHCPAction (ovs/indirect_reject_dhcp.go)
+//
+// What it does:
+//  1. Writes networkJSON to a temporary file on
+//     the gateway.
+//  2. Runs mwan-daemon check-network against
+//     the installed YANG schema directory and
+//     removes the temporary file afterward.
+//
+// Example:
+//
+//	Passing an indirect group bucket with
+//	${dhcpv4:isp} returns a non-nil error with
+//	the rejection reason in its text.
+func (c *Client) CheckNetwork(ctx context.Context, networkJSON []byte) (string, error) {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	return shell.checkNetwork(networkJSON)
 }
 
 // ReloadDaemon optionally writes updated config
