@@ -202,15 +202,17 @@ func (e *portRollbackFailedError) Unwrap() []error {
 type setupStateKey struct{}
 
 type setupContextState struct {
-	skipPorts       bool
-	loadSnapshot    func(string) *portSnapshot
-	saveSnapshot    func(string, *portSnapshot)
-	clearSnapshot   func(string)
-	acquireDatabase func(context.Context, string) (databaseClient, error)
-	pendingOmitted  []OmittedRule
-	reportOmitted   func([]OmittedRule)
-	pendingCTFlush  []ctNATBinding
-	reconcileTraps  func(context.Context, []packettrap.Trap) error
+	skipPorts          bool
+	loadSnapshot       func(string) *portSnapshot
+	saveSnapshot       func(string, *portSnapshot)
+	clearSnapshot      func(string)
+	acquireDatabase    func(context.Context, string) (databaseClient, error)
+	pendingOmitted     []OmittedRule
+	reportOmitted      func([]OmittedRule)
+	pendingCTFlush     []ctNATBinding
+	previousDesiredNAT []ctNATBinding
+	reportDesiredNAT   func([]ctNATBinding)
+	reconcileTraps     func(context.Context, []packettrap.Trap) error
 }
 
 func openSetupDatabase(

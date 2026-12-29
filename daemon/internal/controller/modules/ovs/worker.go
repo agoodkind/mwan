@@ -150,6 +150,13 @@ func (m *module) getPendingCTFlush() []ctNATBinding {
 	return slices.Clone(m.pendingCTFlush)
 }
 
+func (m *module) getLastDesiredNAT() []ctNATBinding {
+	m.Lock()
+	defer m.Unlock()
+
+	return slices.Clone(m.lastDesiredNAT)
+}
+
 func (m *module) loadPendingSnapshot(bridge string) *portSnapshot {
 	m.Lock()
 	defer m.Unlock()
@@ -690,6 +697,10 @@ func (m *module) finishSkipPortsRequestLocked(
 			copied := req
 			m.lastAppliedOpenFlow = &copied
 			m.omittedRules = slices.Clone(outcome.omitted)
+			if outcome.hasDesiredNAT {
+				m.lastDesiredNAT = slices.Clone(outcome.desiredNAT)
+			}
+
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		} else {
 			m.applyOutcome = ApplyOutcomeUnknown
@@ -715,6 +726,10 @@ func (m *module) finishSkipPortsRequestLocked(
 			copied := req
 			m.lastAppliedOpenFlow = &copied
 			m.omittedRules = slices.Clone(outcome.omitted)
+			if outcome.hasDesiredNAT {
+				m.lastDesiredNAT = slices.Clone(outcome.desiredNAT)
+			}
+
 			m.recordAppliedTunnelStateLocked(req, outcome)
 		}
 
@@ -840,6 +855,10 @@ func (m *module) recordAppliedOutcomeLocked(
 		copied := req
 		m.lastAppliedOpenFlow = &copied
 		m.omittedRules = slices.Clone(outcome.omitted)
+		if outcome.hasDesiredNAT {
+			m.lastDesiredNAT = slices.Clone(outcome.desiredNAT)
+		}
+
 		m.recordAppliedTunnelStateLocked(req, outcome)
 
 		return

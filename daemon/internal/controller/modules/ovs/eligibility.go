@@ -53,6 +53,15 @@ func compileOpenFlow(
 	return compileOpenFlowWithTraps(ctx, config, ports, health, installed, nil)
 }
 
+type compiledOpenFlow struct {
+	flows            []*openflow15.FlowMod
+	groups           []*openflow15.GroupMod
+	configuredFlows  []*openflow15.FlowMod
+	allBuckets       [][]openflow15.Bucket
+	preservedBuckets map[int][]openflow15.Bucket
+	effectiveOmitted []OmittedRule
+}
+
 func compileOpenFlowWithTraps(
 	ctx context.Context,
 	config *ovsconfig.OpenFlowConfig,
@@ -61,20 +70,37 @@ func compileOpenFlowWithTraps(
 	installed *installedEntries,
 	traps []packettrap.Trap,
 ) ([]*openflow15.FlowMod, []*openflow15.GroupMod, []OmittedRule, error) {
+	compiled, err := compileOpenFlowForSwitch(ctx, config, ports, health, installed, traps)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return compiled.flows, compiled.groups, compiled.effectiveOmitted, nil
+}
+
+func compileOpenFlowForSwitch(
+	ctx context.Context,
+	config *ovsconfig.OpenFlowConfig,
+	ports map[string]uint32,
+	health map[string]wanstate.MemberHealth,
+	installed *installedEntries,
+	traps []packettrap.Trap,
+) (compiledOpenFlow, error) {
+	var empty compiledOpenFlow
 	if installed == nil {
 		installed = new(installedEntries)
 	}
 
 	configured, err := compileFlows(ctx, config.Flows, ports)
 	if err != nil {
-		return nil, nil, nil, err
+		return empty, err
 	}
 
 	flows := activeFlows(config.Flows, configured, health, installed.flows)
 
 	groups, err := compileGroups(ctx, config.Groups, ports)
 	if err != nil {
-		return nil, nil, nil, err
+		return empty, err
 	}
 
 	allBuckets := allGroupBuckets(groups)
@@ -83,7 +109,7 @@ func compileOpenFlowWithTraps(
 
 	preservedBuckets, effectiveOmitted, err := preservePendingEntries(installed, config.Groups)
 	if err != nil {
-		return nil, nil, nil, err
+		return empty, err
 	}
 
 	flows, err = compileNPT(
@@ -97,7 +123,7 @@ func compileOpenFlowWithTraps(
 		ports,
 	)
 	if err != nil {
-		return nil, nil, nil, err
+		return empty, err
 	}
 
 	for groupIndex, buckets := range preservedBuckets {
@@ -110,11 +136,18 @@ func compileOpenFlowWithTraps(
 		}
 
 		if err := updateGroupWireSize(groups[groupIndex]); err != nil {
-			return nil, nil, nil, err
+			return empty, err
 		}
 	}
 
-	return flows, groups, effectiveOmitted, nil
+	return compiledOpenFlow{
+		flows:            flows,
+		groups:           groups,
+		configuredFlows:  configured,
+		allBuckets:       allBuckets,
+		preservedBuckets: preservedBuckets,
+		effectiveOmitted: effectiveOmitted,
+	}, nil
 }
 
 func orderBucketsByInstalledPos(buckets []openflow15.Bucket, pos map[uint32]int) {
