@@ -1000,7 +1000,8 @@ mod tests {
     }
 
     fn decode_png(path: &Path) -> Result<DecodedPng> {
-        let mut reader = png::Decoder::new(File::open(path)?).read_info()?;
+        let mut reader =
+            png::Decoder::new(std::io::BufReader::new(File::open(path)?)).read_info()?;
         let info = reader.info();
         let width = info.width;
         let height = info.height;
@@ -1012,7 +1013,12 @@ mod tests {
             .find(|chunk| chunk.keyword == "Description")
             .context("missing iTXt Description chunk")?
             .get_text()?;
-        let mut pixels = vec![0u8; reader.output_buffer_size()];
+        let mut pixels = vec![
+            0u8;
+            reader
+                .output_buffer_size()
+                .context("PNG output buffer size overflow")?
+        ];
         reader.next_frame(&mut pixels)?;
         Ok(DecodedPng {
             width,

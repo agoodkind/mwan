@@ -23,6 +23,54 @@ use std::path::PathBuf;
 /// Filename inside `StorageConfig.state_dir` storing the newest notice of an open incident.
 const OPEN_INCIDENT_FILENAME: &str = "open-incident.json";
 
+/// Filename inside `StorageConfig.state_dir` storing daily summary schedule and boot history.
+const DAILY_STATE_FILENAME: &str = "daily-state.json";
+
+/// Persisted daily summary schedule and recent router boot timestamps.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DailyScheduleState {
+    pub last_daily_date: Option<chrono::NaiveDate>,
+    pub next_summary_epoch: i64,
+    pub boot_id: String,
+    pub restarts: Vec<i64>,
+}
+
+impl DailyScheduleState {
+    /// Record the current boot ID and retain restarts from the last 48 hours.
+    pub fn record_boot(&mut self, boot_id: &str, at: i64) {
+        if !boot_id.is_empty() && self.boot_id != boot_id {
+            self.boot_id = boot_id.to_owned();
+            if self.restarts.last().copied() != Some(at) {
+                self.restarts.push(at);
+            }
+        }
+        self.restarts.retain(|&ts| ts > at - 2 * 86_400);
+        if self.restarts.len() > 256 {
+            let drop_count = self.restarts.len() - 256;
+            self.restarts.drain(..drop_count);
+        }
+    }
+}
+
+/// Load persisted daily summary schedule state from `state_dir`.
+pub fn load_daily_state(state_dir: &Path) -> Result<DailyScheduleState> {
+    let path = state_dir.join(DAILY_STATE_FILENAME);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse daily state {}", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DailyScheduleState::default()),
+        Err(err) => Err(err).with_context(|| format!("read daily state {}", path.display())),
+    }
+}
+
+/// Persist daily summary schedule state atomically into `state_dir`.
+pub fn store_daily_state(state_dir: &Path, state: &DailyScheduleState) -> Result<()> {
+    let path = state_dir.join(DAILY_STATE_FILENAME);
+    let bytes = serde_json::to_vec_pretty(state).context("serialize daily state")?;
+    atomic_write(&path, &bytes)
+}
+
 /// Subdirectory under `StorageConfig.state_dir` holding per-incident diagnostic bundles.
 const INCIDENTS_SUBDIR: &str = "loss-incidents";
 

@@ -375,6 +375,10 @@ mod tests {
                 state_dir,
                 runtime_dir,
                 rrd_dir,
+                journal_dir: None,
+                traffic_dir: None,
+                work_dir: None,
+                checkpoint_interval_secs: 900,
             },
             probe: ProbeConfig {
                 targets: vec![ProbeTargetConfig {
@@ -418,6 +422,7 @@ mod tests {
                 address_cpu_max: "5000 50000".to_owned(),
                 traffic_cpu_max: "10000 50000".to_owned(),
             },
+            daily_report: crate::config::DailyReportConfig::default(),
         };
         Ok((cfg, capture_path))
     }

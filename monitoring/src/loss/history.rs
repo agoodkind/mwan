@@ -58,8 +58,28 @@ pub struct SystemSample {
     pub at: DateTime<Utc>,
     pub overall_cpu_pct: f64,
     pub core_cpu_pct: Vec<f64>,
+    #[serde(default)]
+    pub cpu_user_pct: f64,
+    #[serde(default)]
+    pub cpu_nice_pct: f64,
+    #[serde(default)]
+    pub cpu_system_pct: f64,
+    #[serde(default)]
+    pub cpu_interrupt_pct: f64,
+    #[serde(default)]
+    pub threads: Option<u64>,
     pub mem_used_pct: f64,
     pub mem_available_bytes: u64,
+    #[serde(default)]
+    pub mem_active_pct: Option<f64>,
+    #[serde(default)]
+    pub mem_inactive_pct: Option<f64>,
+    #[serde(default)]
+    pub mem_free_pct: Option<f64>,
+    #[serde(default)]
+    pub mem_cached_pct: Option<f64>,
+    #[serde(default)]
+    pub mem_unreclaimable_pct: Option<f64>,
     pub load_1m: f64,
     pub interfaces: BTreeMap<String, InterfaceCounters>,
     pub softnet_drops: u64,
@@ -203,6 +223,71 @@ impl RingBuffer {
             Some(mem_sum / count as f64),
         )
     }
+
+    /// Compute mean detailed CPU breakdown, thread count, and memory breakdown over `(end - 60s, end]`.
+    pub fn minute_system_averages(&self, end: DateTime<Utc>) -> Option<crate::loss::rrd::SystemSample> {
+        let start = end - Duration::seconds(60);
+        let mut count: u64 = 0;
+        let (mut user, mut nice, mut system, mut interrupt) = (0.0, 0.0, 0.0, 0.0);
+        let (mut threads_sum, mut threads_count) = (0.0, 0u64);
+        let (mut active_sum, mut active_n) = (0.0, 0u64);
+        let (mut inactive_sum, mut inactive_n) = (0.0, 0u64);
+        let (mut free_sum, mut free_n) = (0.0, 0u64);
+        let (mut cached_sum, mut cached_n) = (0.0, 0u64);
+        let (mut unrecl_sum, mut unrecl_n) = (0.0, 0u64);
+
+        for sample in self
+            .samples
+            .iter()
+            .filter(|sample| sample.at > start && sample.at <= end)
+        {
+            count += 1;
+            user += sample.cpu_user_pct;
+            nice += sample.cpu_nice_pct;
+            system += sample.cpu_system_pct;
+            interrupt += sample.cpu_interrupt_pct;
+            if let Some(t) = sample.threads {
+                threads_sum += t as f64;
+                threads_count += 1;
+            }
+            if let Some(v) = sample.mem_active_pct {
+                active_sum += v;
+                active_n += 1;
+            }
+            if let Some(v) = sample.mem_inactive_pct {
+                inactive_sum += v;
+                inactive_n += 1;
+            }
+            if let Some(v) = sample.mem_free_pct {
+                free_sum += v;
+                free_n += 1;
+            }
+            if let Some(v) = sample.mem_cached_pct {
+                cached_sum += v;
+                cached_n += 1;
+            }
+            if let Some(v) = sample.mem_unreclaimable_pct {
+                unrecl_sum += v;
+                unrecl_n += 1;
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let avg = |sum: f64, n: u64| (n > 0).then(|| sum / n as f64);
+        Some(crate::loss::rrd::SystemSample {
+            user: Some(user / count as f64),
+            nice: Some(nice / count as f64),
+            system: Some(system / count as f64),
+            interrupt: Some(interrupt / count as f64),
+            threads: avg(threads_sum, threads_count),
+            mem_active: avg(active_sum, active_n),
+            mem_inactive: avg(inactive_sum, inactive_n),
+            mem_free: avg(free_sum, free_n),
+            mem_cached: avg(cached_sum, cached_n),
+            mem_unreclaimable: avg(unrecl_sum, unrecl_n),
+        })
+    }
 }
 
 /// Cumulative CPU tick counters parsed from one line of `/proc/stat`.
@@ -210,6 +295,10 @@ impl RingBuffer {
 pub struct CpuTicks {
     pub total: u64,
     pub idle: u64,
+    pub user: u64,
+    pub nice: u64,
+    pub system: u64,
+    pub interrupt: u64,
 }
 
 impl CpuTicks {
@@ -219,6 +308,23 @@ impl CpuTicks {
         let delta_idle = self.idle.checked_sub(previous.idle)?;
         let active = delta_total.checked_sub(delta_idle)?;
         (delta_total > 0).then(|| (100.0 * active as f64 / delta_total as f64).clamp(0.0, 100.0))
+    }
+
+    /// Compute `(user, nice, system, interrupt)` percentages between `previous` and `self`.
+    pub fn breakdown_pct(self, previous: Self) -> Option<(f64, f64, f64, f64)> {
+        let delta_total = self.total.checked_sub(previous.total)?;
+        if delta_total == 0 {
+            return None;
+        }
+        let pct = |curr: u64, prev: u64| {
+            (100.0 * curr.saturating_sub(prev) as f64 / delta_total as f64).clamp(0.0, 100.0)
+        };
+        Some((
+            pct(self.user, previous.user),
+            pct(self.nice, previous.nice),
+            pct(self.system, previous.system),
+            pct(self.interrupt, previous.interrupt),
+        ))
     }
 }
 
@@ -267,9 +373,17 @@ impl Sampler {
         let stat_path = self.proc_root.join("stat");
         let stat = parse_proc_stat(self.read_file(&stat_path)?)?;
 
-        let (overall_cpu_pct, core_cpu_pct) = match &self.prev_stat {
+        let (
+            overall_cpu_pct,
+            core_cpu_pct,
+            (cpu_user_pct, cpu_nice_pct, cpu_system_pct, cpu_interrupt_pct),
+        ) = match &self.prev_stat {
             Some(prev) => {
                 let overall = stat.overall.busy_pct(prev.overall).unwrap_or(0.0);
+                let breakdown = stat
+                    .overall
+                    .breakdown_pct(prev.overall)
+                    .unwrap_or((0.0, 0.0, 0.0, 0.0));
                 let cores = stat
                     .cores
                     .iter()
@@ -281,18 +395,17 @@ impl Sampler {
                             .unwrap_or(0.0)
                     })
                     .collect();
-                (overall, cores)
+                (overall, cores, breakdown)
             }
-            None => (0.0, vec![0.0; stat.cores.len()]),
+            None => (0.0, vec![0.0; stat.cores.len()], (0.0, 0.0, 0.0, 0.0)),
         };
         self.prev_stat = Some(stat);
 
         let meminfo_path = self.proc_root.join("meminfo");
-        let (mem_used_pct, mem_available_bytes) =
-            parse_proc_meminfo(self.read_file(&meminfo_path)?)?;
+        let mem = parse_proc_meminfo_detailed(self.read_file(&meminfo_path)?)?;
 
         let loadavg_path = self.proc_root.join("loadavg");
-        let load_1m = parse_proc_loadavg(self.read_file(&loadavg_path)?)?;
+        let (load_1m, threads) = parse_proc_loadavg_with_threads(self.read_file(&loadavg_path)?)?;
 
         let net_dev_path = self.proc_root.join("net/dev");
         let interfaces = parse_proc_net_dev(self.read_file(&net_dev_path)?, monitored_interfaces)?;
@@ -313,8 +426,18 @@ impl Sampler {
             at,
             overall_cpu_pct,
             core_cpu_pct,
-            mem_used_pct,
-            mem_available_bytes,
+            cpu_user_pct,
+            cpu_nice_pct,
+            cpu_system_pct,
+            cpu_interrupt_pct,
+            threads,
+            mem_used_pct: mem.used_pct,
+            mem_available_bytes: mem.available_bytes,
+            mem_active_pct: mem.active_pct,
+            mem_inactive_pct: mem.inactive_pct,
+            mem_free_pct: mem.free_pct,
+            mem_cached_pct: mem.cached_pct,
+            mem_unreclaimable_pct: mem.unreclaimable_pct,
             load_1m,
             interfaces,
             softnet_drops,
@@ -401,6 +524,10 @@ pub fn parse_proc_stat(data: &str) -> Result<ProcStatSnapshot> {
 fn parse_cpu_ticks<'a>(fields: impl Iterator<Item = &'a str>) -> Result<CpuTicks> {
     let mut total: u64 = 0;
     let mut idle: u64 = 0;
+    let mut user: u64 = 0;
+    let mut nice: u64 = 0;
+    let mut system: u64 = 0;
+    let mut interrupt: u64 = 0;
     let mut count: usize = 0;
 
     for (index, token) in fields.enumerate() {
@@ -408,18 +535,45 @@ fn parse_cpu_ticks<'a>(fields: impl Iterator<Item = &'a str>) -> Result<CpuTicks
             .parse()
             .with_context(|| format!("invalid CPU tick value \"{token}\""))?;
         total = total.saturating_add(value);
-        if index == 3 {
-            idle = value;
+        match index {
+            0 => user = value,
+            1 => nice = value,
+            2 => system = value,
+            3 => idle = value,
+            5 | 6 => interrupt = interrupt.saturating_add(value),
+            _ => {}
         }
         count += 1;
     }
 
     ensure!(count >= 4, "short CPU tick row in /proc/stat");
-    Ok(CpuTicks { total, idle })
+    Ok(CpuTicks {
+        total,
+        idle,
+        user,
+        nice,
+        system,
+        interrupt,
+    })
+}
+
+struct MeminfoBreakdown {
+    used_pct: f64,
+    available_bytes: u64,
+    active_pct: Option<f64>,
+    inactive_pct: Option<f64>,
+    free_pct: Option<f64>,
+    cached_pct: Option<f64>,
+    unreclaimable_pct: Option<f64>,
 }
 
 /// Parse `MemTotal` and `MemAvailable` from `/proc/meminfo`, returning `(used_pct, avail_bytes)`.
 pub fn parse_proc_meminfo(data: &str) -> Result<(f64, u64)> {
+    let parsed = parse_proc_meminfo_detailed(data)?;
+    Ok((parsed.used_pct, parsed.available_bytes))
+}
+
+fn parse_proc_meminfo_detailed(data: &str) -> Result<MeminfoBreakdown> {
     let total_kb = parse_meminfo_kb(data, "MemTotal:")?;
     let avail_kb = parse_meminfo_kb(data, "MemAvailable:")?;
     ensure!(
@@ -428,7 +582,20 @@ pub fn parse_proc_meminfo(data: &str) -> Result<(f64, u64)> {
     );
     let used_pct = 100.0 * (total_kb - avail_kb) as f64 / total_kb as f64;
     let avail_bytes = avail_kb.saturating_mul(1024);
-    Ok((used_pct, avail_bytes))
+    let pct = |field: &str| {
+        parse_meminfo_kb(data, field)
+            .ok()
+            .map(|kb| (100.0 * kb as f64 / total_kb as f64).clamp(0.0, 100.0))
+    };
+    Ok(MeminfoBreakdown {
+        used_pct,
+        available_bytes: avail_bytes,
+        active_pct: pct("Active:"),
+        inactive_pct: pct("Inactive:"),
+        free_pct: pct("MemFree:"),
+        cached_pct: pct("Cached:"),
+        unreclaimable_pct: pct("SUnreclaim:"),
+    })
 }
 
 fn parse_meminfo_kb(data: &str, field: &str) -> Result<u64> {
@@ -444,11 +611,22 @@ fn parse_meminfo_kb(data: &str, field: &str) -> Result<u64> {
 
 /// Parse the 1-minute load average from `/proc/loadavg`.
 pub fn parse_proc_loadavg(data: &str) -> Result<f64> {
-    data.split_ascii_whitespace()
+    Ok(parse_proc_loadavg_with_threads(data)?.0)
+}
+
+/// Parse the 1-minute load average and optional total thread count from `/proc/loadavg`.
+pub fn parse_proc_loadavg_with_threads(data: &str) -> Result<(f64, Option<u64>)> {
+    let mut parts = data.split_ascii_whitespace();
+    let load_1m = parts
         .next()
         .context("missing 1-minute load in /proc/loadavg")?
         .parse()
-        .context("invalid 1-minute load in /proc/loadavg")
+        .context("invalid 1-minute load in /proc/loadavg")?;
+    let threads = parts
+        .nth(2)
+        .and_then(|token| token.split_once('/'))
+        .and_then(|(_, total)| total.parse::<u64>().ok());
+    Ok((load_1m, threads))
 }
 
 /// Parse `/proc/net/dev` counters for every interface in `monitored` (or all if `monitored` is empty).

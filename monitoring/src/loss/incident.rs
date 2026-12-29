@@ -733,6 +733,7 @@ mod tests {
             slow: 0,
             rtt_sum_us: u64::from(received) * 10_000,
             rtt_max_us: if received > 0 { 10_000 } else { 0 },
+            ..TargetStats::default()
         }
     }
 
@@ -746,6 +747,7 @@ mod tests {
             slow: 0,
             rtt_sum_us: 0,
             rtt_max_us: 0,
+            ..TargetStats::default()
         }
     }
 

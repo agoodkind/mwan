@@ -30,6 +30,8 @@ pub struct Config {
     pub alerts: AlertsConfig,
     pub mail: MailConfig,
     pub limits: LimitsConfig,
+    #[serde(default)]
+    pub daily_report: DailyReportConfig,
 }
 
 /// Platform backend selectors for cgroup confinement and client identity resolution.
@@ -93,6 +95,127 @@ pub struct StorageConfig {
     pub state_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub rrd_dir: PathBuf,
+    /// Optional directory for rotating minute journals (`loss-minute-*.jsonl`).
+    /// Defaults to `state_dir` when omitted.
+    #[serde(default)]
+    pub journal_dir: Option<PathBuf>,
+    /// Optional directory for traffic history (`traffic-raw.hours/`).
+    /// Defaults to `state_dir` when omitted.
+    #[serde(default)]
+    pub traffic_dir: Option<PathBuf>,
+    /// Optional directory for temporary report PNGs and staging files.
+    /// Defaults to `runtime_dir` when omitted.
+    #[serde(default)]
+    pub work_dir: Option<PathBuf>,
+    /// Minimum seconds between persistent state checkpoints when not writing directly on every minute.
+    #[serde(default = "default_checkpoint_interval_secs")]
+    pub checkpoint_interval_secs: u64,
+}
+
+const fn default_checkpoint_interval_secs() -> u64 {
+    900
+}
+
+impl StorageConfig {
+    /// Return the directory for rotating minute journals.
+    pub fn journal_dir(&self) -> &Path {
+        self.journal_dir.as_deref().unwrap_or(&self.state_dir)
+    }
+
+    /// Return the directory for traffic attribution history.
+    pub fn traffic_dir(&self) -> &Path {
+        self.traffic_dir.as_deref().unwrap_or(&self.state_dir)
+    }
+
+    /// Return the directory for temporary report PNGs and work files.
+    pub fn work_dir(&self) -> &Path {
+        self.work_dir.as_deref().unwrap_or(&self.runtime_dir)
+    }
+}
+
+/// Selectable, composable sections for the daily summary email.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DailySection {
+    PingStrip,
+    IncidentSummary,
+    MonitoringGaps,
+    CpuThreads,
+    MemoryBreakdown,
+    DataUsageChart,
+    DataUsageTable,
+    WanThroughput,
+    LatencyChart,
+    PacketLossChart,
+    CpuRamChart,
+    DeviceTrafficChart,
+    TopTalkers,
+    TopDestinations,
+    MinuteSummary,
+    RouterCounters,
+    MwanOffload,
+    MwanTelemetry,
+}
+
+/// Table layout for the daily data usage summary block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageTableStyle {
+    /// One row per WAN with columns for 24h, 7d, 30d, and month-to-date.
+    #[default]
+    PerWan,
+    /// One row per time period (`Last 24 hours`, `Last 7 days`, `Last 30 days`, `Month to date`).
+    PerPeriod,
+}
+
+/// Declarative composition and labeling options for the daily summary email.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DailyReportConfig {
+    /// Optional host label prefixed to host-level chart titles (for example, `BerylAX`).
+    #[serde(default)]
+    pub host_label: Option<String>,
+    /// Optional subject prefix before the formatted date (for example, `berylax daily network summary`).
+    #[serde(default)]
+    pub subject_prefix: Option<String>,
+    /// Table layout for the data usage summary section.
+    #[serde(default)]
+    pub usage_table_style: UsageTableStyle,
+    /// Ordered list of generic sections included in the daily summary email.
+    #[serde(default = "default_daily_sections")]
+    pub sections: Vec<DailySection>,
+}
+
+/// Default upgraded daily summary section order for standalone `mwan-monitoring` hosts.
+pub fn default_daily_sections() -> Vec<DailySection> {
+    vec![
+        DailySection::PingStrip,
+        DailySection::IncidentSummary,
+        DailySection::MonitoringGaps,
+        DailySection::CpuThreads,
+        DailySection::MemoryBreakdown,
+        DailySection::DataUsageChart,
+        DailySection::DataUsageTable,
+        DailySection::WanThroughput,
+        DailySection::DeviceTrafficChart,
+        DailySection::TopTalkers,
+        DailySection::TopDestinations,
+        DailySection::MinuteSummary,
+        DailySection::RouterCounters,
+        DailySection::MwanOffload,
+        DailySection::MwanTelemetry,
+    ]
+}
+
+impl Default for DailyReportConfig {
+    fn default() -> Self {
+        Self {
+            host_label: None,
+            subject_prefix: None,
+            usage_table_style: UsageTableStyle::PerWan,
+            sections: default_daily_sections(),
+        }
+    }
 }
 
 /// Active latency and reachability probe configuration.
@@ -328,7 +451,7 @@ impl Config {
                 None => false,
             };
             ensure!(
-                has_v4 || has_v6,
+                has_v4 || has_v6 || target.kind == ProbeTargetKind::Gateway,
                 "probe.targets[{index}] must configure v4, v6, or both"
             );
         }
