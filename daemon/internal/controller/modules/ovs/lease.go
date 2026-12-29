@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -825,6 +826,7 @@ func (v leaseValues) bindOpenFlowFlows(
 func (v leaseValues) bindOpenFlowGroups(
 	ctx context.Context,
 	configured []ovsconfig.Group,
+	configuredMappings map[string]config.NPTv6Translation,
 	mappingOmitted map[string]OmittedRule,
 	covered map[string]bool,
 ) ([]ovsconfig.Group, []OmittedRule, error) {
@@ -832,7 +834,13 @@ func (v leaseValues) bindOpenFlowGroups(
 	var omitted []OmittedRule
 
 	for index, group := range groups {
-		buckets, groupOmitted, err := v.bindGroupBuckets(ctx, group, mappingOmitted, covered)
+		buckets, groupOmitted, err := v.bindGroupBuckets(
+			ctx,
+			group,
+			configuredMappings,
+			mappingOmitted,
+			covered,
+		)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -847,6 +855,7 @@ func (v leaseValues) bindOpenFlowGroups(
 func (v leaseValues) bindGroupBuckets(
 	ctx context.Context,
 	group ovsconfig.Group,
+	configuredMappings map[string]config.NPTv6Translation,
 	mappingOmitted map[string]OmittedRule,
 	covered map[string]bool,
 ) ([]ovsconfig.Bucket, []OmittedRule, error) {
@@ -854,7 +863,9 @@ func (v leaseValues) bindGroupBuckets(
 	var omitted []OmittedRule
 
 	for _, bucket := range group.Buckets {
-		if group.Type == ovsconfig.GroupIndirect && hasLeasePlaceholder(bucket.Actions) {
+		if group.Type == ovsconfig.GroupIndirect &&
+			(hasLeasePlaceholder(bucket.Actions) ||
+				isDelegatedConnection(bucket.Connection, configuredMappings)) {
 			return nil, nil, fmt.Errorf(
 				"group %d bucket %d: %w",
 				group.ID,
@@ -930,7 +941,8 @@ func (v leaseValues) openFlow(
 	ctx context.Context,
 	cfg ovsconfig.OpenFlowConfig,
 ) (ovsconfig.OpenFlowConfig, []OmittedRule, error) {
-	resolvedMappings, mappingOmitted := v.resolveMappings(ctx, cfg.Mappings)
+	configuredMappings := cfg.Mappings
+	resolvedMappings, mappingOmitted := v.resolveMappings(ctx, configuredMappings)
 	cfg.Mappings = resolvedMappings
 	coveredMapping := make(map[string]bool)
 
@@ -944,6 +956,7 @@ func (v leaseValues) openFlow(
 	groups, groupOmitted, err := v.bindOpenFlowGroups(
 		ctx,
 		cfg.Groups,
+		configuredMappings,
 		mappingOmitted,
 		coveredMapping,
 	)
@@ -978,4 +991,17 @@ func hasLeasePlaceholder(actions []ovsconfig.Action) bool {
 	)
 
 	return found
+}
+
+func isDelegatedConnection(
+	connectionID string,
+	mappings map[string]config.NPTv6Translation,
+) bool {
+	if connectionID == "" {
+		return false
+	}
+
+	mapping, ok := mappings[connectionID]
+
+	return ok && mapping.ExternalSource == config.PrefixDelegated
 }

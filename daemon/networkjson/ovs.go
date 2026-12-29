@@ -506,10 +506,9 @@ func validateOVSGroupBucket(
 		return err
 	}
 
-	if group.Type == ovsconfig.GroupIndirect && slices.ContainsFunc(
-		bucket.Actions,
-		actionUsesRuntimePlaceholder,
-	) {
+	if group.Type == ovsconfig.GroupIndirect &&
+		(slices.ContainsFunc(bucket.Actions, actionUsesRuntimePlaceholder) ||
+			hasDelegatedNPTv6Mapping(loaded, bucket.Connection)) {
 		slog.Error(
 			"Invalid OpenFlow bucket action",
 			"group",
@@ -524,6 +523,16 @@ func validateOVSGroupBucket(
 	}
 
 	return nil
+}
+
+func hasDelegatedNPTv6Mapping(loaded *Config, connectionID string) bool {
+	if connectionID == "" || loaded.OVS == nil || loaded.OVS.OpenFlow == nil {
+		return false
+	}
+
+	mapping, ok := loaded.OVS.OpenFlow.Mappings[connectionID]
+
+	return ok && mapping.ExternalSource == config.PrefixDelegated
 }
 
 func checkOVSCondition(loaded *Config, condition *ovsconfig.Condition) error {
