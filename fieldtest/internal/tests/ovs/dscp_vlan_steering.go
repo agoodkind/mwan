@@ -125,8 +125,9 @@ func dscp10SteeringStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 		udpStream(
 			"dscp10-ipv4-reply",
@@ -154,8 +155,9 @@ func dscp10SteeringStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 	}
 }

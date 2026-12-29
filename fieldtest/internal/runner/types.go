@@ -99,13 +99,14 @@ func DSCPToTrafficClass(dscp uint8) (int, error) {
 // Stream defines one numbered UDP flow sent from
 // SendNS and verified in RecvNS.
 type Stream struct {
-	Name     string `json:"name"`
-	SendNS   string `json:"send_ns"`
-	RecvNS   string `json:"recv_ns"`
-	Packet   Packet `json:"packet"`
-	Expected Packet `json:"expected"`
-	RatePPS  int    `json:"rate_pps"`
-	ReplyTo  string `json:"reply_to,omitempty"`
+	Name            string `json:"name"`
+	SendNS          string `json:"send_ns"`
+	RecvNS          string `json:"recv_ns"`
+	Packet          Packet `json:"packet"`
+	Expected        Packet `json:"expected"`
+	RatePPS         int    `json:"rate_pps"`
+	ReplyTo         string `json:"reply_to,omitempty"`
+	PayloadMTUMinus int    `json:"payload_mtu_minus,omitempty"`
 }
 
 // StreamReport records observed packet counts

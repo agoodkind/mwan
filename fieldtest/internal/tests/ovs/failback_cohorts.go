@@ -188,8 +188,9 @@ func failbackCohortsPostRecoveryStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 		{
 			Name:   "failback-static-1to1-in",
@@ -207,8 +208,9 @@ func failbackCohortsPostRecoveryStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 	}
 }

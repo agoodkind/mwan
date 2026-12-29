@@ -370,10 +370,30 @@ func verifyISPPortForwardTCP(
 	publicV4 netip.Addr,
 	baseSrcPort uint16,
 ) error {
+	return verifyISPPortForwardTCPMappings(
+		ctx,
+		host,
+		ispNS,
+		"pf-"+ispLabel,
+		publicV4,
+		baseSrcPort,
+		portForwardTCPMappings(),
+	)
+}
+
+func verifyISPPortForwardTCPMappings(
+	ctx context.Context,
+	host runner.Host,
+	ispNS string,
+	labelPrefix string,
+	publicV4 netip.Addr,
+	baseSrcPort uint16,
+	mappings []portForwardMapping,
+) error {
 	remoteV4 := netip.MustParseAddr(pfRemoteClient)
 
-	for idx, rule := range portForwardTCPMappings() {
-		label := fmt.Sprintf("pf-%s-%s", ispLabel, rule.name)
+	for idx, rule := range mappings {
+		label := fmt.Sprintf("%s-%s", labelPrefix, rule.name)
 		handle, err := host.OpenActiveTCP(
 			ctx,
 			runner.ActiveTCPSpec{
@@ -405,10 +425,10 @@ func verifyISPPortForwardTCP(
 
 	slog.Info(
 		"verified inbound TCP port forwards with return-path pinning",
-		"isp",
-		ispLabel,
+		"label_prefix",
+		labelPrefix,
 		"ports",
-		len(portForwardTCPMappings()),
+		len(mappings),
 	)
 
 	return nil
