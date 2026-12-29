@@ -21,13 +21,14 @@ import (
 const (
 	// RFC 2131 section 4.1 starts DHCPv4 retransmission backoff at 4 seconds,
 	// doubles with +-1 second randomization, and caps at 64 seconds.
-	defaultDHCPInitialBackoff  = 4 * time.Second
-	defaultDHCPMaxBackoff      = 64 * time.Second
-	dhcpBackoffJitter          = time.Second
-	dhcpJitterSpanFactor       = 2
-	defaultDHCPDiscoverTimeout = 10 * time.Second
-	defaultDHCPRequestTimeout  = 10 * time.Second
-	defaultDHCPRenewTimeout    = 10 * time.Second
+	defaultDHCPInitialBackoff    = 4 * time.Second
+	defaultDHCPMaxBackoff        = 64 * time.Second
+	dhcpBackoffJitter            = time.Second
+	dhcpJitterSpanFactor         = 2
+	defaultDHCPDiscoverTimeout   = 10 * time.Second
+	defaultDHCPRetransmitTimeout = time.Second
+	defaultDHCPRequestTimeout    = 10 * time.Second
+	defaultDHCPRenewTimeout      = 10 * time.Second
 )
 
 func normalizeDHCPConfig(cfg DHCPConfig) DHCPConfig {
@@ -41,6 +42,10 @@ func normalizeDHCPConfig(cfg DHCPConfig) DHCPConfig {
 
 	if cfg.DiscoverTimeout == 0 {
 		cfg.DiscoverTimeout = defaultDHCPDiscoverTimeout
+	}
+
+	if cfg.RetransmitTimeout == 0 {
+		cfg.RetransmitTimeout = defaultDHCPRetransmitTimeout
 	}
 
 	if cfg.RequestTimeout == 0 {
@@ -83,6 +88,19 @@ func normalizeDHCPConfig(cfg DHCPConfig) DHCPConfig {
 	}
 
 	return cfg
+}
+
+func (c *DHCPClient) retransmitTimeout(attemptTimeout time.Duration) time.Duration {
+	retransmit := c.cfg.RetransmitTimeout
+	if retransmit <= 0 {
+		retransmit = defaultDHCPRetransmitTimeout
+	}
+
+	if attemptTimeout > 0 && attemptTimeout < retransmit {
+		return attemptTimeout
+	}
+
+	return retransmit
 }
 
 func (*DHCPClient) newTimer(delay time.Duration) *time.Timer {

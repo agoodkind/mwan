@@ -30,6 +30,7 @@ type DHCPConfig struct {
 	InitialBackoff     time.Duration // InitialBackoff sets the delay before the first acquisition retry.
 	MaxBackoff         time.Duration // MaxBackoff limits delays between acquisition retries.
 	DiscoverTimeout    time.Duration // DiscoverTimeout limits each DISCOVER attempt.
+	RetransmitTimeout  time.Duration // RetransmitTimeout sets the initial retry wait.
 	RequestTimeout     time.Duration // RequestTimeout limits each REQUEST attempt.
 	RenewTimeout       time.Duration // RenewTimeout limits each RENEW attempt.
 	MinimumRenewalWait time.Duration // MinimumRenewalWait limits how often silent renewal attempts repeat.
@@ -633,7 +634,8 @@ func (c *DHCPClient) refreshExpiryOrigin(ctx context.Context) {
 func (c *DHCPClient) restartAttempt(ctx context.Context, cached LeaseInfo) (*dhcpLease, error) {
 	client, err := c.openClient(
 		nil,
-		nclient4.WithTimeout(c.cfg.RequestTimeout),
+		nclient4.WithTimeout(c.retransmitTimeout(c.cfg.RequestTimeout)),
+		nclient4.WithRetry(-1),
 		nclient4.WithLogger(newSlogDHCPLogger(c.log)),
 	)
 	if err != nil {
@@ -742,7 +744,8 @@ func (c *DHCPClient) acquire(ctx context.Context) (*dhcpLease, error) {
 
 	client, err := c.openClient(
 		nil,
-		nclient4.WithTimeout(c.cfg.DiscoverTimeout),
+		nclient4.WithTimeout(c.retransmitTimeout(c.cfg.DiscoverTimeout)),
+		nclient4.WithRetry(-1),
 		nclient4.WithLogger(newSlogDHCPLogger(c.log)),
 	)
 	if err != nil {
