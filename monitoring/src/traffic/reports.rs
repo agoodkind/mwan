@@ -192,26 +192,58 @@ fn reverse_dns(ip: IpAddr) -> Option<String> {
 #[cfg(feature = "http-enrichment")]
 mod http_enrich {
     use super::*;
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
     use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::BufReader;
     use std::io::Read;
+    use std::path::Path;
+    use std::sync::Arc;
     use std::sync::LazyLock;
     use std::sync::Mutex;
-    use std::sync::Once;
+    use std::sync::OnceLock;
+    use ureq::tls::Certificate;
+    use ureq::tls::RootCerts;
+    use ureq::tls::TlsConfig;
 
+    const CA_BUNDLE_PATH: &str = "/etc/ssl/certs/ca-certificates.crt";
     const MAX_CACHE_ENTRIES: usize = 512;
     const CACHE_TTL: StdDuration = StdDuration::from_secs(86_400);
     const VENDOR_LIMIT_BYTES: u64 = 256;
     const ASN_LIMIT_BYTES: u64 = 16_384;
     const REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(3);
+    const DEFAULT_ENRICH_BUDGET: StdDuration = StdDuration::from_secs(10);
 
-    static CRYPTO_INIT: Once = Once::new();
-
-    fn ensure_crypto_provider() {
-        CRYPTO_INIT.call_once(|| {
-            #[allow(deprecated)]
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        });
+    fn build_agent() -> Option<ureq::Agent> {
+        let bundle = File::open(Path::new(CA_BUNDLE_PATH)).ok()?;
+        let mut roots = Vec::new();
+        for cert in CertificateDer::pem_reader_iter(BufReader::new(bundle)) {
+            if let Ok(der) = cert {
+                roots.push(Certificate::from_der(&der).to_owned());
+            }
+        }
+        if roots.is_empty() {
+            return None;
+        }
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::Specific(Arc::new(roots)))
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let config = ureq::Agent::config_builder()
+            .https_only(true)
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_connect(Some(REQUEST_TIMEOUT))
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .tls_config(tls)
+            .build();
+        Some(config.into())
     }
+
+    static AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
 
     #[derive(Clone, Hash, Eq, PartialEq)]
     enum CacheKey {
@@ -247,11 +279,7 @@ mod http_enrich {
     static CACHE: LazyLock<Mutex<EnrichCache>> = LazyLock::new(Mutex::default);
 
     fn http_get_limited(url: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        ensure_crypto_provider();
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(REQUEST_TIMEOUT))
-            .build();
-        let agent: ureq::Agent = config.into();
+        let agent = AGENT.get_or_init(build_agent).as_ref()?;
         let mut response = agent.get(url).call().ok()?;
         let mut out = Vec::new();
         response
@@ -264,23 +292,29 @@ mod http_enrich {
     }
 
     /// Cached, deadline-bounded HTTP enricher for MAC vendors and destination ASN/network names.
-    #[derive(Debug, Clone)]
+    #[derive(Debug)]
     pub struct HttpEnricher {
-        deadline: Instant,
+        budget: StdDuration,
+        deadline: OnceLock<Instant>,
     }
 
     impl Default for HttpEnricher {
         fn default() -> Self {
-            Self::with_deadline(StdDuration::from_secs(5))
+            Self::with_deadline(DEFAULT_ENRICH_BUDGET)
         }
     }
 
     impl HttpEnricher {
-        /// Create an enricher that stops issuing network requests after `budget`.
+        /// Create an enricher that starts its `budget` deadline on the first lookup.
         pub fn with_deadline(budget: StdDuration) -> Self {
             Self {
-                deadline: Instant::now() + budget,
+                budget,
+                deadline: OnceLock::new(),
             }
+        }
+
+        fn deadline(&self) -> Instant {
+            *self.deadline.get_or_init(|| Instant::now() + self.budget)
         }
     }
 
@@ -300,7 +334,8 @@ mod http_enrich {
             {
                 return vendor;
             }
-            if Instant::now() >= self.deadline {
+            let deadline = self.deadline();
+            if Instant::now() >= deadline {
                 return "Unknown".to_owned();
             }
             let wait_until = CACHE
@@ -313,7 +348,7 @@ mod http_enrich {
                 })
                 .unwrap_or(now);
             if wait_until > Instant::now() {
-                if wait_until >= self.deadline {
+                if wait_until >= deadline {
                     return "Unknown".to_owned();
                 }
                 std::thread::sleep(wait_until.saturating_duration_since(Instant::now()));
@@ -333,7 +368,7 @@ mod http_enrich {
         }
 
         fn enrich_local_hostname(&self, ip: IpAddr) -> Option<String> {
-            if Instant::now() >= self.deadline {
+            if Instant::now() >= self.deadline() {
                 return None;
             }
             reverse_dns(ip)
@@ -347,7 +382,8 @@ mod http_enrich {
             {
                 return cached;
             }
-            if Instant::now() >= self.deadline {
+            let deadline = self.deadline();
+            if Instant::now() >= deadline {
                 return ("Unknown".to_owned(), "Unknown".to_owned());
             }
             let ptr = reverse_dns(ip).unwrap_or_else(|| "Unknown".to_owned());
@@ -355,7 +391,7 @@ mod http_enrich {
                 IpAddr::V4(v4) => v4.is_private(),
                 IpAddr::V6(v6) => v6.is_unique_local(),
             };
-            let org = if is_private || Instant::now() >= self.deadline {
+            let org = if is_private || Instant::now() >= deadline {
                 "Unknown".to_owned()
             } else {
                 http_get_limited(
