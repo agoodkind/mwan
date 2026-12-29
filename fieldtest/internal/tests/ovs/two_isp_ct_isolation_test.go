@@ -53,6 +53,7 @@ func fakeCTFlushIsoTiming() ctFlushIsoTiming {
 	return ctFlushIsoTiming{
 		reconcileSettle: time.Second,
 		waitTimeout:     10 * time.Second,
+		pollInterval:    time.Millisecond,
 		wait:            func(context.Context, time.Duration) error { return nil },
 	}
 }
@@ -173,5 +174,30 @@ func TestCTFlushTwoISPIsolationFailsWhenISPBDrops(t *testing.T) {
 	err := tc.Action(t.Context(), host, gw)
 	if !errors.Is(err, errCTFlushIsoISPBDropped) {
 		t.Fatalf("Action() error = %v, want %v", err, errCTFlushIsoISPBDropped)
+	}
+}
+
+func TestWaitZone4SNATFlowPollsUntilInstalled(t *testing.T) {
+	t.Parallel()
+
+	gw := &fakeCTFlushGateway{
+		flowDumps: []string{
+			"actions=ct(commit,zone=4,nat(src=203.0.113.10:1024-65535))",
+			"actions=ct(commit,zone=30,nat(src=203.0.113.10:1024-65535))",
+			"actions=ct(commit,zone=4,nat(src=203.0.113.20:1024-65535))",
+		},
+	}
+
+	if err := waitZone4SNATFlow(
+		t.Context(),
+		gw,
+		netip.MustParseAddr("203.0.113.20"),
+		fakeCTFlushIsoTiming(),
+	); err != nil {
+		t.Fatalf("waitZone4SNATFlow() unexpected error: %v", err)
+	}
+
+	if gw.flowIdx != 3 {
+		t.Fatalf("DumpFlows calls = %d, want 3", gw.flowIdx)
 	}
 }

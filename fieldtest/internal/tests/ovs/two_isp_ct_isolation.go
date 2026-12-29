@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -42,23 +43,28 @@ const (
 	ctFlushIsoISPADstPort   = 48800
 	ctFlushIsoISPBDstPort   = 48801
 	ctFlushIsoPostDstPort   = 48810
-	ctFlushIsoISPABaseSrc   = 51000
-	ctFlushIsoISPBBaseSrc   = 51100
+	ctFlushIsoISPABaseSrc   = 23000
+	ctFlushIsoISPBBaseSrc   = 23100
 	ctFlushIsoStreamISPASrc = 48890
 	ctFlushIsoStreamISPADst = 48891
 	ctFlushIsoStreamISPBSrc = 48892
 	ctFlushIsoStreamISPBDst = 48893
+	ctFlushFlowPollInterval = 250 * time.Millisecond
 )
 
 var (
 	errCTFlushIsoISPBSurvived = errors.New("stale isp-a TCP connection survived NXT_CT_FLUSH")
 	errCTFlushIsoISPBDropped  = errors.New("active isp-b TCP connection dropped during isp-a flush")
 	errCTFlushIsoPostFailed   = errors.New("post-rotation isp-a TCP churn did not complete cleanly")
+	errCTFlushFlowTimeout     = errors.New(
+		"OVS OpenFlow zone 4 SNAT rule did not install rotated IPv4 address",
+	)
 )
 
 type ctFlushIsoTiming struct {
 	reconcileSettle time.Duration
 	waitTimeout     time.Duration
+	pollInterval    time.Duration
 	wait            func(ctx context.Context, dur time.Duration) error
 }
 
@@ -86,6 +92,7 @@ func defaultCTFlushIsoTiming() ctFlushIsoTiming {
 	return ctFlushIsoTiming{
 		reconcileSettle: leaseChangeReconcileSettle,
 		waitTimeout:     leaseChangeWaitTimeout,
+		pollInterval:    ctFlushFlowPollInterval,
 		wait:            sleepWithContext,
 	}
 }
@@ -364,7 +371,44 @@ func rotateAndWaitIPv4Only(
 		return fmt.Errorf("wait for gateway health after isp-a lease change: %w", err)
 	}
 
-	return timing.wait(ctx, timing.reconcileSettle)
+	return waitZone4SNATFlow(waitCtx, gatewayClient, wantIP, timing)
+}
+
+func waitZone4SNATFlow(
+	ctx context.Context,
+	gatewayClient runner.Gateway,
+	wantIP netip.Addr,
+	timing ctFlushIsoTiming,
+) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timing.waitTimeout)
+	defer cancel()
+
+	wantToken := fmt.Sprintf("zone=4,nat(src=%s", wantIP)
+	pollInterval := timing.pollInterval
+	if pollInterval <= 0 {
+		pollInterval = ctFlushFlowPollInterval
+	}
+
+	for {
+		flows, err := gatewayClient.DumpFlows(waitCtx, ovsBridgeNameMWAN)
+		if err == nil && strings.Contains(flows, wantToken) {
+			return timing.wait(ctx, timing.reconcileSettle)
+		}
+
+		if waitErr := timing.wait(waitCtx, pollInterval); waitErr != nil {
+			slog.Error(
+				"timed out waiting for OVS zone 4 SNAT rule update",
+				"want_ip",
+				wantIP,
+				"dump_err",
+				err,
+				"err",
+				errCTFlushFlowTimeout,
+			)
+
+			return fmt.Errorf("%w (%s): %w", errCTFlushFlowTimeout, wantIP, waitErr)
+		}
+	}
 }
 
 func openAndVerifyISPTCP(

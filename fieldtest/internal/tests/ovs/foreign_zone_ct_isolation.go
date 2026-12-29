@@ -30,8 +30,8 @@ const (
 	foreignZoneISPADstPort   = 48900
 	foreignZonePeerDstPort   = 48901
 	foreignZonePostDstPort   = 48910
-	foreignZoneISPABaseSrc   = 51500
-	foreignZonePeerBaseSrc   = 51600
+	foreignZoneISPABaseSrc   = 23500
+	foreignZonePeerBaseSrc   = 23600
 	foreignZoneStreamISPASrc = 48990
 	foreignZoneStreamISPADst = 48991
 	foreignZoneStreamPeerSrc = 48992
