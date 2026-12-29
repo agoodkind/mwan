@@ -89,6 +89,7 @@ type OmittedRule struct {
 	State      LiveValueState
 
 	flowCookie uint64
+	flowTable  uint8
 	groupID    uint32
 	bucketID   uint32
 	isBucket   bool
@@ -688,6 +689,7 @@ func omittedFromUnavailable(
 			Reason:     missing.omitReason,
 			State:      missing.state,
 			flowCookie: flowCookie,
+			flowTable:  0,
 			groupID:    groupID,
 			bucketID:   bucketID,
 			isBucket:   isBucket,
@@ -702,6 +704,7 @@ func omittedFromUnavailable(
 		Reason:     err.Error(),
 		State:      LiveValuePending,
 		flowCookie: flowCookie,
+		flowTable:  0,
 		groupID:    groupID,
 		bucketID:   bucketID,
 		isBucket:   isBucket,
@@ -773,6 +776,7 @@ func (v leaseValues) bindOpenFlowFlows(
 
 		if err != nil {
 			entry := omittedFromUnavailable(flow.Name, err, flow.Cookie(), 0, 0, false)
+			entry.flowTable = flow.Table
 			entry = mergeMappingOmission(entry, flow.Connection, mappingOmitted, covered)
 			omitted = append(omitted, entry)
 			slog.WarnContext(
@@ -799,6 +803,7 @@ func (v leaseValues) bindOpenFlowFlows(
 					Reason:     mapOmit.Reason,
 					State:      LiveValuePending,
 					flowCookie: flow.Cookie(),
+					flowTable:  flow.Table,
 					groupID:    0,
 					bucketID:   0,
 					isBucket:   false,
@@ -910,6 +915,7 @@ func (v leaseValues) bindGroupBuckets(
 					Reason:     mapOmit.Reason,
 					State:      LiveValuePending,
 					flowCookie: 0,
+					flowTable:  0,
 					groupID:    group.ID,
 					bucketID:   bucket.ID,
 					isBucket:   true,
