@@ -2,19 +2,30 @@
 
 pub mod worker;
 
+use crate::config::Config;
+use crate::config::DailySection;
+use crate::config::ProbeTargetKind;
+use crate::config::UsageTableStyle;
 use crate::loss::graph;
 use crate::loss::graph::ChartRange;
+use crate::loss::graph::DeviceTrafficSeries;
+use crate::loss::graph::PingStripRow;
 use crate::loss::graph::RenderedChart;
 use crate::loss::incident::GatewayFault;
 use crate::loss::incident::IncidentNotice;
 use crate::loss::incident::IncidentNoticeKind;
+use crate::loss::journal::DailyJournalSummary;
+use crate::loss::journal::JournalPathKey;
 use crate::loss::rrd;
+use crate::loss::usage;
 use crate::loss::usage::UsageStore;
 use crate::mail;
 use crate::platform::DaemonSnapshot;
 use crate::platform::ForwardingState;
 use crate::traffic::reports::ClientSummary;
 use crate::traffic::reports::Coverage;
+use crate::traffic::reports::DeviceSummary;
+use crate::traffic::reports::WanDeviceTraffic;
 use crate::traffic::reports::WanTopTalkers;
 use anyhow::Context;
 use anyhow::Result;
@@ -55,6 +66,696 @@ pub struct ReportInput<'a> {
     pub core_count: usize,
     pub range: ChartRange,
     pub work_dir: &'a Path,
+}
+
+/// Full context passed to composable daily summary section builders and `ReportHooks`.
+pub struct DailyReportContext<'a> {
+    pub config: &'a Config,
+    pub wans: &'a [String],
+    pub wan_interfaces: &'a BTreeMap<String, String>,
+    pub rrd: &'a rrd::Store,
+    pub usage: &'a UsageStore,
+    pub journal: &'a DailyJournalSummary,
+    pub top_talkers: &'a BTreeMap<String, WanTopTalkers>,
+    pub device_traffic: &'a BTreeMap<String, WanDeviceTraffic>,
+    pub restarts: &'a [i64],
+    pub daemon: Option<&'a DaemonSnapshot>,
+    pub core_count: usize,
+    pub range: ChartRange,
+    pub work_dir: &'a Path,
+}
+
+/// Extension hooks allowing embedded callers to customize or extend daily summary emails.
+pub trait ReportHooks {
+    /// Optionally replace the entire daily report composition with a custom builder.
+    fn compose_daily(&self, _ctx: &DailyReportContext<'_>) -> Option<Result<PreparedEmail>> {
+        None
+    }
+
+    /// Optionally append host-specific blocks after the configured `daily_report.sections`.
+    fn extra_daily_blocks(&self, _ctx: &DailyReportContext<'_>) -> Result<Vec<mail::Block>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Default empty `ReportHooks` implementation used by standalone `mwan-monitoring`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultReportHooks;
+
+impl ReportHooks for DefaultReportHooks {}
+
+/// Format the daily summary subject using `daily_report.subject_prefix` and `alerts.timezone`.
+pub fn daily_subject(ctx: &DailyReportContext<'_>) -> String {
+    let end_utc = utc_from_epoch(ctx.range.end);
+    let tz = &ctx.config.alerts.timezone;
+    let zone = usage::local_zone_abbrev(end_utc, tz).unwrap_or("UTC");
+    let local_date = usage::local_datetime(end_utc, tz)
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|_| end_utc.format("%Y-%m-%d").to_string());
+    if let Some(prefix) = ctx
+        .config
+        .daily_report
+        .subject_prefix
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        format!("{prefix} {local_date}")
+    } else {
+        format!("Daily network summary ({local_date} {zone})")
+    }
+}
+
+/// Build the local-timezone daily summary heading text block.
+pub fn daily_header_block(ctx: &DailyReportContext<'_>) -> mail::Block {
+    let end_utc = utc_from_epoch(ctx.range.end);
+    let tz = &ctx.config.alerts.timezone;
+    let zone = usage::local_zone_abbrev(end_utc, tz).unwrap_or("UTC");
+    let end_local = usage::local_datetime(end_utc, tz)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|_| end_utc.format("%Y-%m-%d %H:%M").to_string());
+    if ctx.wans.len() == 1 {
+        mail::Block::text(&format!("DAILY SUMMARY\nThrough {end_local} {zone}"))
+    } else {
+        mail::Block::text(&format!(
+            "DAILY SUMMARY\nThrough {end_local} {zone}\nMonitored WANs: {}",
+            ctx.wans.join(", ")
+        ))
+    }
+}
+
+fn format_comma_u64(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn host_prefix<'a>(ctx: &DailyReportContext<'a>) -> &'a str {
+    ctx.config
+        .daily_report
+        .host_label
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Host")
+}
+
+/// Render per-WAN ping latency and packet loss strip charts from the minute journal.
+///
+/// Falls back gracefully if the journal has not yet recorded ping paths.
+pub fn append_ping_strip_section(
+    ctx: &DailyReportContext<'_>,
+    blocks: &mut Vec<mail::Block>,
+    files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if ctx.journal.paths.is_empty() {
+        return Ok(());
+    }
+    let tz = &ctx.config.alerts.timezone;
+    let mut target_order: Vec<(String, bool)> = Vec::new();
+    for target in &ctx.config.probe.targets {
+        if target.kind == ProbeTargetKind::Gateway {
+            target_order.push((target.label.clone(), false));
+        }
+    }
+    for target in &ctx.config.probe.targets {
+        if target.kind == ProbeTargetKind::External {
+            target_order.push((target.label.clone(), false));
+        }
+    }
+    for target in &ctx.config.probe.targets {
+        if target.kind == ProbeTargetKind::Internal {
+            target_order.push((target.label.clone(), true));
+        }
+    }
+
+    let multi_wan = ctx.wans.len() > 1;
+    for (wan_idx, wan) in ctx.wans.iter().enumerate() {
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for (label, internal) in &target_order {
+            if *internal && wan_idx > 0 {
+                continue;
+            }
+            for v6 in [false, true] {
+                let lookup_wan = if *internal { "" } else { wan.as_str() };
+                let key = JournalPathKey {
+                    wan: lookup_wan.to_owned(),
+                    label: label.clone(),
+                    v6,
+                    internal: *internal,
+                };
+                if let Some(&totals) = ctx.journal.paths.get(&key) {
+                    let points = ctx.journal.series.get(&key).cloned().unwrap_or_default();
+                    rows.push(PingStripRow {
+                        label: key.display_label(),
+                        internal: key.internal,
+                        totals,
+                        points,
+                    });
+                    seen.insert(key);
+                }
+            }
+        }
+
+        for (key, &totals) in &ctx.journal.paths {
+            if seen.contains(key) {
+                continue;
+            }
+            let belongs = if key.internal {
+                wan_idx == 0
+            } else {
+                key.wan == *wan
+            };
+            if belongs {
+                let points = ctx.journal.series.get(key).cloned().unwrap_or_default();
+                rows.push(PingStripRow {
+                    label: key.display_label(),
+                    internal: key.internal,
+                    totals,
+                    points,
+                });
+            }
+        }
+
+        if rows.is_empty() {
+            continue;
+        }
+        let title = if multi_wan {
+            format!("Ping latency and packet loss: {wan}")
+        } else {
+            "Ping latency and packet loss".to_owned()
+        };
+        let filename = if multi_wan {
+            format!("ping-strip-{wan_idx}.png")
+        } else {
+            "loss.png".to_owned()
+        };
+        let dns_slice = if wan_idx == 0 {
+            ctx.journal.dns_drops.as_slice()
+        } else {
+            &[]
+        };
+        let chart = graph::render_ping_strip(
+            &title,
+            &rows,
+            dns_slice,
+            ctx.range,
+            tz,
+            &ctx.work_dir.join(filename),
+        )?;
+        push_chart(blocks, files, chart)?;
+    }
+    Ok(())
+}
+
+/// Build the `Incident summary` table from minute journal totals.
+pub fn incident_summary_block(journal: &DailyJournalSummary) -> mail::Block {
+    mail::Block::table(
+        "Incident summary",
+        &["Incidents", "Affected", "Longest incident"],
+        vec![vec![
+            journal.incidents.to_string(),
+            format!("{} min", journal.affected),
+            format!("{} min", journal.longest_incident_minutes),
+        ]],
+    )
+}
+
+/// Build the `Monitoring gaps` table when any probe path had unsent probes or probe errors.
+pub fn monitoring_gaps_block(journal: &DailyJournalSummary) -> Option<mail::Block> {
+    let rows: Vec<Vec<String>> = journal
+        .paths
+        .iter()
+        .filter(|(_, stats)| stats.not_sent > 0 || stats.probe_failed > 0)
+        .map(|(key, stats)| {
+            let label = key
+                .display_label()
+                .replace("ISP gateway", "ISP default gateway");
+            vec![
+                label,
+                format_comma_u64(u64::from(stats.measured)),
+                stats.not_sent.to_string(),
+                stats.probe_failed.to_string(),
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    Some(mail::Block::table(
+        "Monitoring gaps",
+        &["Path", "Measured", "Unsent", "Probe errors"],
+        rows,
+    ))
+}
+
+/// Build the minute coverage, DNS failure, and router restart summary text block.
+pub fn minute_summary_block(ctx: &DailyReportContext<'_>) -> Option<mail::Block> {
+    if ctx.journal.minutes == 0 && ctx.restarts.is_empty() {
+        return None;
+    }
+    let tz = &ctx.config.alerts.timezone;
+    let mut note = format!(
+        "{} recorded minutes, {} partial minutes, {} minutes with loss.",
+        ctx.journal.minutes, ctx.journal.partial, ctx.journal.loss_minutes
+    );
+    if ctx.journal.dns_failures > 0 {
+        note.push_str(&format!(
+            "\nFailed DNS lookups: {}",
+            ctx.journal.dns_failures
+        ));
+    }
+    let expected_minutes = ((ctx.range.end - ctx.range.start).max(0) / 60) as u32;
+    let missing = expected_minutes.saturating_sub(ctx.journal.minutes);
+    if missing > 0 {
+        note.push_str(&format!(
+            "\nMinutes without verified measurements: {missing}"
+        ));
+    }
+    for &boot in ctx
+        .restarts
+        .iter()
+        .filter(|&&at| at > ctx.range.start && at <= ctx.range.end)
+    {
+        let utc = utc_from_epoch(boot);
+        let zone = usage::local_zone_abbrev(utc, tz).unwrap_or("UTC");
+        let stamp = usage::local_datetime(utc, tz)
+            .map(|dt| dt.format("%F %T").to_string())
+            .unwrap_or_else(|_| utc.format("%F %T").to_string());
+        note.push_str(&format!("\nRouter restart: {stamp} {zone}"));
+    }
+    Some(mail::Block::text(&note))
+}
+
+/// Build the `Router counters` table from minute journal totals.
+pub fn router_counters_block(journal: &DailyJournalSummary) -> mail::Block {
+    mail::Block::table(
+        "Router counters",
+        &["Counter", "Count"],
+        vec![
+            vec![
+                "Interface drops, monitored ports".to_owned(),
+                journal.counters.interface_drops.to_string(),
+            ],
+            vec![
+                "UDP receive drops (DNS queries)".to_owned(),
+                journal.counters.dns_udp_drops.to_string(),
+            ],
+            vec![
+                "UDP send failures".to_owned(),
+                journal.counters.udp_send_errors.to_string(),
+            ],
+        ],
+    )
+}
+
+/// Build the data usage table in either `PerPeriod` or `PerWan` style.
+pub fn build_usage_table_for_style(ctx: &DailyReportContext<'_>) -> Result<Option<mail::Block>> {
+    let end_dt = utc_from_epoch(ctx.range.end);
+    if ctx.config.daily_report.usage_table_style == UsageTableStyle::PerPeriod
+        && ctx.wans.len() == 1
+    {
+        let wan = &ctx.wans[0];
+        let Some(summary) = ctx.usage.summary(wan, end_dt)? else {
+            return Ok(None);
+        };
+        let iface = ctx
+            .wan_interfaces
+            .get(wan)
+            .map(String::as_str)
+            .unwrap_or(wan.as_str());
+        let cal = usage::calendar_label(&ctx.config.alerts.timezone).unwrap_or("UTC");
+        let rows = vec![
+            vec![
+                "Last 24 hours".to_owned(),
+                format_bytes(summary.last_24h_rx),
+                format_bytes(summary.last_24h_tx),
+            ],
+            vec![
+                "Last 7 days".to_owned(),
+                format_bytes(summary.last_7d_rx),
+                format_bytes(summary.last_7d_tx),
+            ],
+            vec![
+                "Last 30 days".to_owned(),
+                format_bytes(summary.last_30d_rx),
+                format_bytes(summary.last_30d_tx),
+            ],
+            vec![
+                "Month to date".to_owned(),
+                format_bytes(summary.month_to_date_rx),
+                format_bytes(summary.month_to_date_tx),
+            ],
+        ];
+        return Ok(Some(mail::Block::table(
+            &format!("Usage on {iface} ({cal})"),
+            &["Period", "Down", "Up"],
+            rows,
+        )));
+    }
+    build_usage_table(ctx.usage, ctx.wans, end_dt)
+}
+
+/// Render bidirectional per-device traffic charts for each WAN with device traffic data.
+pub fn append_device_traffic_charts(
+    ctx: &DailyReportContext<'_>,
+    blocks: &mut Vec<mail::Block>,
+    files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let tz = &ctx.config.alerts.timezone;
+    let host = host_prefix(ctx);
+    let multi_wan = ctx.wans.len() > 1;
+    for (idx, wan) in ctx.wans.iter().enumerate() {
+        let Some(traffic) = ctx.device_traffic.get(wan) else {
+            continue;
+        };
+        if traffic.devices.is_empty() && traffic.total_down_mbps.iter().all(Option::is_none) {
+            continue;
+        }
+        let mut series = Vec::with_capacity(traffic.devices.len() + 2);
+        for dev in &traffic.devices {
+            let label = if dev.hostname.is_empty() {
+                dev.key.clone()
+            } else {
+                dev.hostname.clone()
+            };
+            series.push(DeviceTrafficSeries {
+                label,
+                down_mbps: dev.down_mbps.clone(),
+                up_mbps: dev.up_mbps.clone(),
+            });
+        }
+        series.push(DeviceTrafficSeries {
+            label: "Other".to_owned(),
+            down_mbps: traffic.other_down_mbps.clone(),
+            up_mbps: traffic.other_up_mbps.clone(),
+        });
+        series.push(DeviceTrafficSeries {
+            label: "Total".to_owned(),
+            down_mbps: traffic.total_down_mbps.clone(),
+            up_mbps: traffic.total_up_mbps.clone(),
+        });
+        let title = if multi_wan {
+            format!("{host} traffic by device: {wan} (down + / up -)")
+        } else {
+            format!("{host} traffic by device (down + / up -)")
+        };
+        let filename = if multi_wan {
+            format!("talkers-{idx}.png")
+        } else {
+            "talkers.png".to_owned()
+        };
+        let chart = graph::render_device_traffic(
+            &title,
+            &series,
+            ctx.range,
+            tz,
+            &ctx.work_dir.join(filename),
+        )?;
+        push_chart(blocks, files, chart)?;
+        blocks.push(mail::Block::text(
+            "Legend rates combine download and upload.",
+        ));
+    }
+    Ok(())
+}
+
+fn format_device_name(dev: &DeviceSummary) -> String {
+    if dev.hostname.is_empty() {
+        dev.key.clone()
+    } else {
+        format!("{} ({})", dev.hostname, dev.key)
+    }
+}
+
+/// Append MAC-grouped `Top talkers, last 24 hours` tables (falling back to `top_talkers` if empty).
+pub fn append_device_top_talkers_section(
+    ctx: &DailyReportContext<'_>,
+    blocks: &mut Vec<mail::Block>,
+) {
+    if ctx.device_traffic.is_empty() {
+        append_top_talkers(blocks, ctx.wans, ctx.top_talkers);
+        return;
+    }
+    let multi_wan = ctx.wans.len() > 1;
+    for wan in ctx.wans {
+        let Some(traffic) = ctx.device_traffic.get(wan) else {
+            continue;
+        };
+        let partial = coverage_is_partial(&traffic.coverage);
+        if partial {
+            let mut note = format!(
+                "This table shows which part of the last {} the top talkers for {} cover.",
+                format_duration_ns(traffic.coverage.window_ns),
+                traffic.wan
+            );
+            if traffic.coverage.history_unreadable {
+                note.push_str(" The report could not read part of the stored traffic history.");
+            }
+            blocks.push(mail::Block::text(&note));
+            blocks.push(coverage_table(&traffic.wan, &traffic.coverage));
+        }
+        if traffic.devices.is_empty() {
+            continue;
+        }
+        let caption = if multi_wan {
+            format!("Top talkers, last 24 hours: {wan}")
+        } else {
+            "Top talkers, last 24 hours".to_owned()
+        };
+        let rows = traffic
+            .devices
+            .iter()
+            .map(|dev| {
+                let addresses = dev
+                    .addresses
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                vec![
+                    format_device_name(dev),
+                    addresses,
+                    dev.mac_vendor.clone(),
+                    format_bytes(dev.rx_bytes),
+                    format_bytes(dev.tx_bytes),
+                ]
+            })
+            .collect();
+        blocks.push(mail::Block::table(
+            &caption,
+            &["Device", "Addresses", "MAC vendor", "Down", "Up"],
+            rows,
+        ));
+    }
+}
+
+/// Append separate `Top destinations by device` tables for each WAN with device traffic data.
+pub fn append_device_top_destinations_section(
+    ctx: &DailyReportContext<'_>,
+    blocks: &mut Vec<mail::Block>,
+) {
+    let multi_wan = ctx.wans.len() > 1;
+    for wan in ctx.wans {
+        let Some(traffic) = ctx.device_traffic.get(wan) else {
+            continue;
+        };
+        let mut rows = Vec::new();
+        for dev in &traffic.devices {
+            let name = format_device_name(dev);
+            for dest in &dev.top_destinations {
+                rows.push(vec![
+                    name.clone(),
+                    dest.address.to_string(),
+                    dest.reverse_dns.clone(),
+                    dest.network.clone(),
+                    format_bytes(dest.rx_bytes),
+                    format_bytes(dest.tx_bytes),
+                ]);
+            }
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let caption = if multi_wan {
+            format!("Top destinations by device: {wan}")
+        } else {
+            "Top destinations by device".to_owned()
+        };
+        blocks.push(mail::Block::table(
+            &caption,
+            &[
+                "Device",
+                "Destination",
+                "Reverse DNS",
+                "Network",
+                "Down",
+                "Up",
+            ],
+            rows,
+        ));
+    }
+}
+
+/// Build a composable daily summary email driven by `ctx.config.daily_report.sections` and `hooks`.
+pub fn build_daily_report_with_hooks(
+    ctx: &DailyReportContext<'_>,
+    hooks: &dyn ReportHooks,
+) -> Result<PreparedEmail> {
+    ensure!(!ctx.wans.is_empty(), "report requires at least one WAN");
+    ensure!(
+        ctx.range.end >= ctx.range.start,
+        "report chart range end must not precede start"
+    );
+    fs::create_dir_all(ctx.work_dir)
+        .with_context(|| format!("create report work dir {}", ctx.work_dir.display()))?;
+
+    if let Some(custom) = hooks.compose_daily(ctx) {
+        return custom;
+    }
+
+    let tz = &ctx.config.alerts.timezone;
+    let host = host_prefix(ctx);
+    let no_incidents = BTreeSet::new();
+    let mut blocks = vec![daily_header_block(ctx)];
+    let mut files = Vec::new();
+
+    for section in &ctx.config.daily_report.sections {
+        match section {
+            DailySection::PingStrip => {
+                append_ping_strip_section(ctx, &mut blocks, &mut files)?;
+            }
+            DailySection::IncidentSummary => {
+                blocks.push(incident_summary_block(ctx.journal));
+            }
+            DailySection::MonitoringGaps => {
+                if let Some(table) = monitoring_gaps_block(ctx.journal) {
+                    blocks.push(table);
+                }
+            }
+            DailySection::CpuThreads => {
+                let chart = graph::render_cpu_threads(
+                    ctx.rrd,
+                    ctx.core_count,
+                    ctx.range,
+                    &format!("{host} CPU and threads"),
+                    tz,
+                    &ctx.work_dir.join("cpu.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::MemoryBreakdown => {
+                let chart = graph::render_memory_breakdown(
+                    ctx.rrd,
+                    ctx.range,
+                    &format!("{host} memory"),
+                    tz,
+                    &ctx.work_dir.join("memory.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::DataUsageChart => {
+                let chart = graph::render_usage_in_tz(
+                    ctx.usage,
+                    ctx.wans,
+                    tz,
+                    &ctx.work_dir.join("usage.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::DataUsageTable => {
+                if let Some(table) = build_usage_table_for_style(ctx)? {
+                    blocks.push(table);
+                }
+            }
+            DailySection::WanThroughput => {
+                let chart = graph::render_speed_in_tz(
+                    ctx.rrd,
+                    ctx.wans,
+                    ctx.range,
+                    &no_incidents,
+                    tz,
+                    &ctx.work_dir.join("speed.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::LatencyChart => {
+                let chart = graph::render_latency(
+                    ctx.rrd,
+                    ctx.wans,
+                    ctx.range,
+                    &no_incidents,
+                    &ctx.work_dir.join("latency.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::PacketLossChart => {
+                let chart = graph::render_packet_loss(
+                    ctx.rrd,
+                    ctx.wans,
+                    ctx.range,
+                    &no_incidents,
+                    &ctx.work_dir.join("loss-rrd.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::CpuRamChart => {
+                let chart = graph::render_cpu_ram(
+                    ctx.rrd,
+                    ctx.core_count,
+                    ctx.range,
+                    &ctx.work_dir.join("cpu-ram.png"),
+                )?;
+                push_chart(&mut blocks, &mut files, chart)?;
+            }
+            DailySection::DeviceTrafficChart => {
+                append_device_traffic_charts(ctx, &mut blocks, &mut files)?;
+            }
+            DailySection::TopTalkers => {
+                append_device_top_talkers_section(ctx, &mut blocks);
+            }
+            DailySection::TopDestinations => {
+                append_device_top_destinations_section(ctx, &mut blocks);
+            }
+            DailySection::MinuteSummary => {
+                if let Some(block) = minute_summary_block(ctx) {
+                    blocks.push(block);
+                }
+            }
+            DailySection::RouterCounters => {
+                blocks.push(router_counters_block(ctx.journal));
+            }
+            DailySection::MwanOffload => {
+                if let Some(chart) = graph::render_mwan_offload_in_tz(
+                    ctx.rrd,
+                    ctx.range,
+                    tz,
+                    &ctx.work_dir.join("mwan-offload.png"),
+                )? {
+                    push_chart(&mut blocks, &mut files, chart)?;
+                }
+            }
+            DailySection::MwanTelemetry => {
+                if let Some(snapshot) = ctx.daemon {
+                    blocks.push(build_mwan_telemetry_table(snapshot));
+                }
+            }
+        }
+    }
+
+    blocks.extend(hooks.extra_daily_blocks(ctx)?);
+
+    Ok(PreparedEmail {
+        subject: daily_subject(ctx),
+        blocks,
+        files,
+    })
 }
 
 /// Build the daily summary email with usage, throughput, latency, loss, CPU/RAM,
@@ -1346,6 +2047,72 @@ mod tests {
         assert!(!inc_text.contains("<hr"));
         assert!(!inc_text.contains("MWAN gateway telemetry"));
         assert!(!inc_text.contains("mwan-offload.png"));
+        Ok(())
+    }
+
+    #[test]
+    fn composable_journal_blocks_and_pacific_schedule_match_expected_format() -> Result<()> {
+        use crate::loss::journal::RouterCounters;
+        use crate::loss::probe::TargetStats;
+        let mut journal = DailyJournalSummary {
+            minutes: 1437,
+            partial: 9,
+            affected: 51,
+            loss_minutes: 22,
+            incidents: 1,
+            longest_incident_minutes: 5,
+            dns_failures: 0,
+            counters: RouterCounters {
+                interface_drops: 4373,
+                dns_udp_drops: 0,
+                udp_send_errors: 0,
+            },
+            ..DailyJournalSummary::default()
+        };
+        journal.paths.insert(
+            JournalPathKey {
+                wan: "sonic".to_owned(),
+                label: "Cisco".to_owned(),
+                v6: false,
+                internal: false,
+            },
+            TargetStats {
+                sent: 85_986,
+                measured: 85_984,
+                received: 85_982,
+                lost: 2,
+                not_sent: 2,
+                probe_failed: 0,
+                ..TargetStats::default()
+            },
+        );
+        let inc_json = serde_json::to_string(&incident_summary_block(&journal))?;
+        assert!(inc_json.contains("Incident summary"));
+        assert!(inc_json.contains("51 min"));
+        assert!(inc_json.contains("5 min"));
+
+        let gaps = monitoring_gaps_block(&journal).context("expected monitoring gaps table")?;
+        let gaps_json = serde_json::to_string(&gaps)?;
+        assert!(gaps_json.contains("Monitoring gaps"));
+        assert!(gaps_json.contains("Cisco IPv4"));
+        assert!(gaps_json.contains("85,984"));
+
+        let counters_json = serde_json::to_string(&router_counters_block(&journal))?;
+        assert!(counters_json.contains("Interface drops, monitored ports"));
+        assert!(counters_json.contains("4373"));
+
+        // Pacific DST transitions: spring-forward day is 23h, fall-back day is 25h.
+        for (iso, expected_hours) in [
+            ("2026-03-08T04:00:00Z", 23),
+            ("2026-11-01T03:00:00Z", 25),
+            ("2026-12-01T04:00:00Z", 24),
+        ] {
+            let at = iso.parse::<DateTime<Utc>>()?.timestamp();
+            let next = usage::next_summary_epoch(at, "America/Los_Angeles", 20)?;
+            assert_eq!(next - at, expected_hours * 3600);
+            let dt = DateTime::from_timestamp(next, 0).context("valid ts")?;
+            assert_eq!(usage::local_date_and_hour(dt, "America/Los_Angeles")?.1, 20);
+        }
         Ok(())
     }
 }

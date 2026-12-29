@@ -12,6 +12,7 @@ exclude = ["target"]
 
 [features]
 default = ["grpc"]
+http-enrichment = ["dep:rustls", "dep:ureq"]
 grpc = [
     "dep:hyper-util",
     "dep:prost",
@@ -38,6 +39,7 @@ pnet_packet = { version = "0.35", default-features = false }
 png = "0.18"
 prost = { version = "0.13", optional = true }
 rustix = { version = "1", features = ["process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = { version = "0.4", default-features = false }
@@ -48,6 +50,7 @@ tokio-stream = { version = "0.1", features = ["net"], optional = true }
 toml = "0.8"
 tonic = { version = "0.13", optional = true }
 tower = { version = "0.5", optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"], optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]

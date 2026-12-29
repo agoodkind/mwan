@@ -1,17 +1,22 @@
 //! Isolated `--report-worker <task>` child protocol executed inside `Subgroup::Reports`.
 
+use super::DailyReportContext;
+use super::DefaultReportHooks;
+use super::ReportHooks;
 use super::ReportInput;
-use super::build_daily_report;
+use super::build_daily_report_with_hooks;
 use super::build_incident_report;
 use crate::config::Config;
 use crate::loss::graph::ChartRange;
 use crate::loss::incident::IncidentNotice;
+use crate::loss::journal;
 use crate::loss::rrd;
 use crate::loss::usage::UsageStore;
 use crate::mail;
 use crate::platform::CgroupManager;
 use crate::platform::DaemonSnapshot;
 use crate::platform::Subgroup;
+use crate::traffic::reports::WanDeviceTraffic;
 use crate::traffic::reports::WanTopTalkers;
 use anyhow::Context;
 use anyhow::Result;
@@ -44,19 +49,27 @@ pub struct RecordRequest {
     #[serde(default)]
     pub host: Option<rrd::HostSample>,
     #[serde(default)]
+    pub system: Option<rrd::SystemSample>,
+    #[serde(default)]
     pub dns: Option<rrd::DnsSample>,
     #[serde(default)]
     pub daemon: Option<DaemonSnapshot>,
 }
 
 /// JSON request payload for `--report-worker daily`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DailyRequest {
     pub wans: Vec<String>,
+    #[serde(default)]
+    pub wan_interfaces: BTreeMap<String, String>,
     pub range: ChartRange,
     pub core_count: usize,
     #[serde(default)]
     pub top_talkers: BTreeMap<String, WanTopTalkers>,
+    #[serde(default)]
+    pub device_traffic: BTreeMap<String, WanDeviceTraffic>,
+    #[serde(default)]
+    pub restarts: Vec<i64>,
     #[serde(default)]
     pub daemon: Option<DaemonSnapshot>,
     #[serde(default)]
@@ -94,7 +107,28 @@ pub enum WorkerStatus {
 ///
 /// Joins `Subgroup::Reports` before reading stdin or touching RRD/report state.
 pub fn run(task: &str, cfg: &Config, cgroup: &dyn CgroupManager) -> Result<()> {
-    run_with_io(task, cfg, cgroup, io::stdin().lock(), io::stdout().lock())
+    run_with_hooks(task, cfg, cgroup, &DefaultReportHooks)
+}
+
+/// Run the `--report-worker <task>` child entrypoint with custom `ReportHooks`.
+pub fn run_with_hooks(
+    task: &str,
+    cfg: &Config,
+    cgroup: &dyn CgroupManager,
+    hooks: &dyn ReportHooks,
+) -> Result<()> {
+    // Lower CPU scheduling priority for RRD writes and report rendering so active probing
+    // keeps normal priority under load.
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::setpriority_process(None, 10);
+    run_with_io_and_hooks(
+        task,
+        cfg,
+        cgroup,
+        hooks,
+        io::stdin().lock(),
+        io::stdout().lock(),
+    )
 }
 
 /// Execute a report worker task against explicit `reader` and `writer` streams.
@@ -102,6 +136,18 @@ pub fn run_with_io(
     task: &str,
     cfg: &Config,
     cgroup: &dyn CgroupManager,
+    reader: impl Read,
+    writer: impl Write,
+) -> Result<()> {
+    run_with_io_and_hooks(task, cfg, cgroup, &DefaultReportHooks, reader, writer)
+}
+
+/// Execute a report worker task against explicit `reader` and `writer` streams with custom hooks.
+pub fn run_with_io_and_hooks(
+    task: &str,
+    cfg: &Config,
+    cgroup: &dyn CgroupManager,
+    hooks: &dyn ReportHooks,
     reader: impl Read,
     mut writer: impl Write,
 ) -> Result<()> {
@@ -121,7 +167,7 @@ pub fn run_with_io(
             message: format!("report worker request exceeds {MAX_REQUEST_BYTES} byte limit"),
         }
     } else {
-        match execute(task, cfg, &input) {
+        match execute(task, cfg, hooks, &input) {
             Ok(()) => WorkerStatus::Ok,
             Err(err) => WorkerStatus::Error {
                 message: format!("{err:#}"),
@@ -186,7 +232,7 @@ pub fn spawn_task<T: Serialize>(task: &str, config_path: Option<&Path>, payload:
     }
 }
 
-fn execute(task: &str, cfg: &Config, input: &[u8]) -> Result<()> {
+fn execute(task: &str, cfg: &Config, hooks: &dyn ReportHooks, input: &[u8]) -> Result<()> {
     match task {
         "record" => {
             let req: RecordRequest =
@@ -197,6 +243,9 @@ fn execute(task: &str, cfg: &Config, input: &[u8]) -> Result<()> {
             }
             if let Some(host) = &req.host {
                 store.record_host(req.timestamp, host)?;
+            }
+            if let Some(system) = &req.system {
+                store.record_system(req.timestamp, system)?;
             }
             if let Some(dns) = &req.dns {
                 store.record_dns(req.timestamp, dns)?;
@@ -212,23 +261,30 @@ fn execute(task: &str, cfg: &Config, input: &[u8]) -> Result<()> {
                 .usage_path
                 .unwrap_or_else(|| cfg.storage.state_dir.join(USAGE_FILENAME));
             let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
-            fs::create_dir_all(&cfg.storage.runtime_dir).with_context(|| {
-                format!("create runtime dir {}", cfg.storage.runtime_dir.display())
-            })?;
+            let journal_summary =
+                journal::aggregate(cfg.storage.journal_dir(), req.range.start, req.range.end)?;
+            let work_root = cfg.storage.work_dir();
+            fs::create_dir_all(work_root)
+                .with_context(|| format!("create report work root {}", work_root.display()))?;
             let work = tempfile::Builder::new()
                 .prefix("mwan-report-")
-                .tempdir_in(&cfg.storage.runtime_dir)?;
-            let report_input = ReportInput {
+                .tempdir_in(work_root)?;
+            let ctx = DailyReportContext {
+                config: cfg,
                 wans: &req.wans,
+                wan_interfaces: &req.wan_interfaces,
                 rrd: &store,
                 usage: &usage,
+                journal: &journal_summary,
                 top_talkers: &req.top_talkers,
+                device_traffic: &req.device_traffic,
+                restarts: &req.restarts,
                 daemon: req.daemon.as_ref(),
                 core_count: req.core_count,
                 range: req.range,
                 work_dir: work.path(),
             };
-            let email = build_daily_report(&report_input)?;
+            let email = build_daily_report_with_hooks(&ctx, hooks)?;
             mail::send(
                 &cfg.mail,
                 req.to_override.as_deref(),
@@ -375,6 +431,10 @@ mod tests {
                 state_dir,
                 runtime_dir,
                 rrd_dir,
+                journal_dir: None,
+                traffic_dir: None,
+                work_dir: None,
+                checkpoint_interval_secs: 900,
             },
             probe: ProbeConfig {
                 targets: vec![ProbeTargetConfig {
@@ -418,6 +478,7 @@ mod tests {
                 address_cpu_max: "5000 50000".to_owned(),
                 traffic_cpu_max: "10000 50000".to_owned(),
             },
+            daily_report: crate::config::DailyReportConfig::default(),
         };
         Ok((cfg, capture_path))
     }
@@ -453,6 +514,7 @@ mod tests {
                     core_cpu: vec![Some(24.0), Some(32.0)],
                     mem_used: Some(50.0),
                 }),
+                system: None,
                 dns: Some(rrd::DnsSample {
                     fail_pct: Some(0.0),
                     udp_drops: Some(0.0),
@@ -475,12 +537,15 @@ mod tests {
         // 2. Daily task renders charts and invokes send-email.
         let daily_req = DailyRequest {
             wans: vec!["sonic".to_owned()],
+            wan_interfaces: BTreeMap::new(),
             range: ChartRange {
                 start: base,
                 end: base + 180,
             },
             core_count: 2,
             top_talkers: BTreeMap::new(),
+            device_traffic: BTreeMap::new(),
+            restarts: Vec::new(),
             daemon: None,
             usage_path: None,
             to_override: None,

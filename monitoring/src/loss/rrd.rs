@@ -52,6 +52,19 @@ const DAEMON_DS_SPECS: &[(&str, &str, &str)] = &[
     ("bgp_established", "0", "U"),
 ];
 
+const SYSTEM_DS_SPECS: &[(&str, &str, &str)] = &[
+    ("user", "0", "100"),
+    ("nice", "0", "100"),
+    ("system", "0", "100"),
+    ("interrupt", "0", "100"),
+    ("threads", "0", "U"),
+    ("mem_active", "0", "100"),
+    ("mem_inactive", "0", "100"),
+    ("mem_free", "0", "100"),
+    ("mem_cached", "0", "100"),
+    ("mem_unreclaimable", "0", "100"),
+];
+
 /// Time-aligned RRD series with ABI-normalized UTC timestamps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Series {
@@ -81,6 +94,21 @@ pub struct HostSample {
     pub overall_cpu: Option<f64>,
     pub core_cpu: Vec<Option<f64>>,
     pub mem_used: Option<f64>,
+}
+
+/// One-minute detailed host CPU, thread, and memory breakdown written to `host-system.rrd`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SystemSample {
+    pub user: Option<f64>,
+    pub nice: Option<f64>,
+    pub system: Option<f64>,
+    pub interrupt: Option<f64>,
+    pub threads: Option<f64>,
+    pub mem_active: Option<f64>,
+    pub mem_inactive: Option<f64>,
+    pub mem_free: Option<f64>,
+    pub mem_cached: Option<f64>,
+    pub mem_unreclaimable: Option<f64>,
 }
 
 /// One-minute DNS metrics written to `dns.rrd`.
@@ -163,6 +191,11 @@ impl Store {
     /// Return the path for the host CPU and memory archive `host-cpu.rrd`.
     pub fn host_path(&self) -> PathBuf {
         self.dir.join("host-cpu.rrd")
+    }
+
+    /// Return the path for the detailed host CPU, thread, and memory breakdown `host-system.rrd`.
+    pub fn system_path(&self) -> PathBuf {
+        self.dir.join("host-system.rrd")
     }
 
     /// Return the path for the DNS archive `dns.rrd`.
@@ -254,6 +287,26 @@ impl Store {
         self.update_or_create(&path, ts, &specs, &template, &values)
     }
 
+    /// Record one minute of detailed host CPU, thread, and memory breakdown into `host-system.rrd`.
+    pub fn record_system(&self, ts: i64, sample: &SystemSample) -> Result<()> {
+        let path = self.system_path();
+        let specs = build_specs(SYSTEM_DS_SPECS);
+        let template = join_ds_names(SYSTEM_DS_SPECS);
+        let values = [
+            sample.user,
+            sample.nice,
+            sample.system,
+            sample.interrupt,
+            sample.threads,
+            sample.mem_active,
+            sample.mem_inactive,
+            sample.mem_free,
+            sample.mem_cached,
+            sample.mem_unreclaimable,
+        ];
+        self.update_or_create(&path, ts, &specs, &template, &values)
+    }
+
     /// Fetch time-series data for a per-WAN archive over `[start, end]`.
     pub fn fetch_wan(
         &self,
@@ -276,6 +329,21 @@ impl Store {
         step: u64,
     ) -> Result<BTreeMap<String, Series>> {
         self.fetch_file(&self.host_path(), cf, start, end, step)
+    }
+
+    /// Fetch time-series data for `host-system.rrd`, returning `Ok(None)` if it does not exist.
+    pub fn fetch_system(
+        &self,
+        cf: &str,
+        start: i64,
+        end: i64,
+        step: u64,
+    ) -> Result<Option<BTreeMap<String, Series>>> {
+        let path = self.system_path();
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(self.fetch_file(&path, cf, start, end, step)?))
     }
 
     /// Fetch time-series data for `dns.rrd` over `[start, end]`.

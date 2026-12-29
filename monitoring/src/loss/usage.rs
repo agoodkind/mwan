@@ -116,30 +116,102 @@ impl Calendar {
         self.local_date_and_hour(utc).0
     }
 
-    fn local_date_and_hour(self, utc: DateTime<Utc>) -> (NaiveDate, u8) {
+    fn offset_secs(self, utc: DateTime<Utc>) -> i32 {
         match self {
-            Self::Utc => (utc.date_naive(), u8::try_from(utc.hour()).unwrap_or(0)),
-            Self::Fixed(offset) => {
-                let dt = utc.with_timezone(&offset);
-                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
-            }
+            Self::Utc => 0,
+            Self::Fixed(offset) => offset.local_minus_utc(),
             Self::UsDst {
                 std_offset_secs,
                 dst_offset_secs,
             } => {
-                let secs = if is_us_dst(utc, std_offset_secs, dst_offset_secs) {
+                if is_us_dst(utc, std_offset_secs, dst_offset_secs) {
                     dst_offset_secs
                 } else {
                     std_offset_secs
-                };
-                let dt = utc + Duration::seconds(i64::from(secs));
-                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
+                }
             }
-            Self::System => {
-                let dt = utc.with_timezone(&chrono::Local);
-                (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
-            }
+            Self::System => utc.with_timezone(&chrono::Local).offset().local_minus_utc(),
         }
+    }
+
+    fn local_datetime(self, utc: DateTime<Utc>) -> DateTime<FixedOffset> {
+        let secs = self.offset_secs(utc);
+        let offset = FixedOffset::east_opt(secs).unwrap_or_else(|| {
+            FixedOffset::east_opt(0).unwrap_or_else(|| unreachable!("UTC offset 0 is valid"))
+        });
+        utc.with_timezone(&offset)
+    }
+
+    fn zone_abbrev(self, utc: DateTime<Utc>) -> &'static str {
+        match self {
+            Self::Utc => "UTC",
+            Self::UsDst {
+                std_offset_secs,
+                dst_offset_secs,
+            } => {
+                let dst = is_us_dst(utc, std_offset_secs, dst_offset_secs);
+                match std_offset_secs {
+                    -28_800 => {
+                        if dst {
+                            "PDT"
+                        } else {
+                            "PST"
+                        }
+                    }
+                    -25_200 => {
+                        if dst {
+                            "MDT"
+                        } else {
+                            "MST"
+                        }
+                    }
+                    -21_600 => {
+                        if dst {
+                            "CDT"
+                        } else {
+                            "CST"
+                        }
+                    }
+                    -18_000 => {
+                        if dst {
+                            "EDT"
+                        } else {
+                            "EST"
+                        }
+                    }
+                    _ => "LOCAL",
+                }
+            }
+            Self::Fixed(_) | Self::System => "LOCAL",
+        }
+    }
+
+    fn calendar_label(self) -> &'static str {
+        match self {
+            Self::Utc => "UTC",
+            Self::UsDst {
+                std_offset_secs: -28_800,
+                ..
+            } => "Pacific",
+            Self::UsDst {
+                std_offset_secs: -25_200,
+                ..
+            } => "Mountain",
+            Self::UsDst {
+                std_offset_secs: -21_600,
+                ..
+            } => "Central",
+            Self::UsDst {
+                std_offset_secs: -18_000,
+                ..
+            } => "Eastern",
+            Self::UsDst { .. } | Self::Fixed(_) | Self::System => "local time",
+        }
+    }
+
+    fn local_date_and_hour(self, utc: DateTime<Utc>) -> (NaiveDate, u8) {
+        let dt = self.local_datetime(utc);
+        (dt.date_naive(), u8::try_from(dt.hour()).unwrap_or(0))
     }
 
     fn midnight_utc(self, date: NaiveDate) -> DateTime<Utc> {
@@ -227,6 +299,51 @@ fn nth_weekday_of_month(year: i32, month: u32, target: Weekday, nth: u32) -> Opt
 pub fn local_date_and_hour(utc: DateTime<Utc>, timezone: &str) -> Result<(NaiveDate, u8)> {
     let calendar = Calendar::parse(timezone)?;
     Ok(calendar.local_date_and_hour(utc))
+}
+
+/// Convert `utc` to a `DateTime<FixedOffset>` in the configured `timezone`.
+pub fn local_datetime(utc: DateTime<Utc>, timezone: &str) -> Result<DateTime<FixedOffset>> {
+    let calendar = Calendar::parse(timezone)?;
+    Ok(calendar.local_datetime(utc))
+}
+
+/// Return a short zone abbreviation (for example `PST`, `PDT`, or `UTC`) at `utc`.
+pub fn local_zone_abbrev(utc: DateTime<Utc>, timezone: &str) -> Result<&'static str> {
+    let calendar = Calendar::parse(timezone)?;
+    Ok(calendar.zone_abbrev(utc))
+}
+
+/// Return a human-readable calendar label (for example `Pacific` or `UTC`).
+pub fn calendar_label(timezone: &str) -> Result<&'static str> {
+    let calendar = Calendar::parse(timezone)?;
+    Ok(calendar.calendar_label())
+}
+
+/// Return the next UTC epoch strictly after `now_epoch` where the local hour equals `target_hour`.
+pub fn next_summary_epoch(now_epoch: i64, timezone: &str, target_hour: u8) -> Result<i64> {
+    let calendar = Calendar::parse(timezone)?;
+    let mut next = (now_epoch.div_euclid(3600) + 1) * 3600;
+    for _ in 0..48 {
+        let dt = DateTime::from_timestamp(next, 0).context("invalid summary timestamp")?;
+        if calendar.local_date_and_hour(dt).1 == target_hour {
+            return Ok(next);
+        }
+        next += 3600;
+    }
+    bail!("could not locate local hour {target_hour} in timezone {timezone}")
+}
+
+/// Return the most recent UTC epoch at or before `now_epoch` where the local hour equals `target_hour`.
+pub fn last_summary_epoch(now_epoch: i64, timezone: &str, target_hour: u8) -> Result<i64> {
+    let mut latest = next_summary_epoch(now_epoch - 26 * 3600, timezone, target_hour)?;
+    while let Ok(next) = next_summary_epoch(latest, timezone, target_hour) {
+        if next <= now_epoch {
+            latest = next;
+        } else {
+            break;
+        }
+    }
+    Ok(latest)
 }
 
 /// Persistent multi-WAN usage store keyed by stable WAN provider name.

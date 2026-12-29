@@ -48,6 +48,7 @@ pub enum ProbeKind {
 pub enum Outcome {
     Reply { rtt: Duration },
     Lost,
+    NotSent,
     Unmeasured,
 }
 
@@ -63,14 +64,18 @@ pub struct TargetKey {
 
 /// Per-target probe statistics accumulated over a single UTC minute.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TargetStats {
     pub sent: u32,
     pub measured: u32,
     pub received: u32,
     pub lost: u32,
     pub unmeasured: u32,
+    pub not_sent: u32,
+    pub probe_failed: u32,
     pub slow: u32,
     pub rtt_sum_us: u64,
+    pub rtt_min_us: u64,
     pub rtt_max_us: u64,
 }
 
@@ -87,27 +92,47 @@ impl TargetStats {
                 }
                 let rtt_us = rtt.as_micros().min(u128::from(u64::MAX)) as u64;
                 self.rtt_sum_us = self.rtt_sum_us.saturating_add(rtt_us);
+                self.rtt_min_us = if self.received == 1 {
+                    rtt_us
+                } else {
+                    self.rtt_min_us.min(rtt_us)
+                };
                 self.rtt_max_us = self.rtt_max_us.max(rtt_us);
             }
             Outcome::Lost => {
                 self.measured = self.measured.saturating_add(1);
                 self.lost = self.lost.saturating_add(1);
             }
+            Outcome::NotSent => {
+                self.unmeasured = self.unmeasured.saturating_add(1);
+                self.not_sent = self.not_sent.saturating_add(1);
+            }
             Outcome::Unmeasured => {
                 self.unmeasured = self.unmeasured.saturating_add(1);
+                self.probe_failed = self.probe_failed.saturating_add(1);
             }
         }
     }
 
     /// Merge another `TargetStats` bucket into `self`.
     pub fn merge(&mut self, other: Self) {
+        let had_replies = self.received > 0;
         self.sent = self.sent.saturating_add(other.sent);
         self.measured = self.measured.saturating_add(other.measured);
         self.received = self.received.saturating_add(other.received);
         self.lost = self.lost.saturating_add(other.lost);
         self.unmeasured = self.unmeasured.saturating_add(other.unmeasured);
+        self.not_sent = self.not_sent.saturating_add(other.not_sent);
+        self.probe_failed = self.probe_failed.saturating_add(other.probe_failed);
         self.slow = self.slow.saturating_add(other.slow);
         self.rtt_sum_us = self.rtt_sum_us.saturating_add(other.rtt_sum_us);
+        if other.received > 0 {
+            self.rtt_min_us = if had_replies {
+                self.rtt_min_us.min(other.rtt_min_us)
+            } else {
+                other.rtt_min_us
+            };
+        }
         self.rtt_max_us = self.rtt_max_us.max(other.rtt_max_us);
     }
 
@@ -119,6 +144,16 @@ impl TargetStats {
     /// Mean round-trip latency in microseconds over received replies.
     pub fn avg_rtt_us(&self) -> Option<f64> {
         (self.received > 0).then(|| self.rtt_sum_us as f64 / f64::from(self.received))
+    }
+
+    /// Minimum round-trip latency in milliseconds over received replies.
+    pub fn min_rtt_ms(&self) -> Option<f64> {
+        (self.received > 0).then_some(self.rtt_min_us as f64 / 1000.0)
+    }
+
+    /// Maximum round-trip latency in milliseconds over received replies.
+    pub fn max_rtt_ms(&self) -> Option<f64> {
+        (self.received > 0).then_some(self.rtt_max_us as f64 / 1000.0)
     }
 }
 
@@ -575,7 +610,7 @@ impl MultiWanProber {
                             match outcome {
                                 Outcome::Reply { .. } => stream.misses = 0,
                                 Outcome::Lost => stream.misses = stream.misses.saturating_add(1),
-                                Outcome::Unmeasured => {}
+                                Outcome::NotSent | Outcome::Unmeasured => {}
                             }
                             if let Some(bucket) = self.minutes.get_mut(&minute_epoch) {
                                 bucket.record_probe(key.clone(), outcome, slow);
@@ -697,7 +732,7 @@ impl MultiWanProber {
                     }
                     Err(_) => {
                         if let Some(bucket) = self.minutes.get_mut(&minute_epoch) {
-                            bucket.record_probe(item.key, Outcome::Unmeasured, slow);
+                            bucket.record_probe(item.key, Outcome::NotSent, slow);
                         }
                         return;
                     }
@@ -708,7 +743,7 @@ impl MultiWanProber {
         if self.streams[index].send(minute_epoch).is_err() {
             self.streams[index].active = false;
             if let Some(bucket) = self.minutes.get_mut(&minute_epoch) {
-                bucket.record_probe(item.key, Outcome::Unmeasured, slow);
+                bucket.record_probe(item.key, Outcome::NotSent, slow);
             }
         }
     }
