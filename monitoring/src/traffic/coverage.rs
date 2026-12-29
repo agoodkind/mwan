@@ -57,6 +57,36 @@ pub enum Rejection {
     Rate,
 }
 
+impl Rejection {
+    /// Return the report text for a bucket that fails this check when a report reads it.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Incomplete => UNRECORDED_REJECTION,
+            Self::Coverage => "counter check does not cover the interval",
+            Self::Limits => CLIENTS_EXCEED_WAN,
+            Self::Rate => "byte counts exceed the link rate",
+        }
+    }
+}
+
+/// Rejection text for a stored bucket that predates recorded rejection reasons.
+pub const UNRECORDED_REJECTION: &str = "reason not recorded";
+
+/// Rejection text when connection tracking attributes more bytes than the WAN interface counted.
+pub const CLIENTS_EXCEED_WAN: &str = "client bytes exceed WAN interface bytes";
+
+/// Measured evidence for one interval that failed verification.
+///
+/// `mark_incomplete` discards the flow list of a rejected bucket. This record keeps the
+/// client byte totals of those flows. A report compares them with the interface counters
+/// in `rx_bytes` and `tx_bytes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectionRecord {
+    pub reason: String,
+    pub client_rx_bytes: u64,
+    pub client_tx_bytes: u64,
+}
+
 /// Per-WAN attributed traffic bucket for one corroborated or incomplete interval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WanBucket {
@@ -74,12 +104,24 @@ pub struct WanBucket {
     pub rx_limit: u64,
     #[serde(default)]
     pub tx_limit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<RejectionRecord>,
 }
 
 impl WanBucket {
-    /// Mark this WAN bucket as incomplete and discard its uncorroborated flow pairs
-    /// without clearing interface-level `rx_bytes` and `tx_bytes` counters.
-    pub fn mark_incomplete(&mut self) {
+    /// Mark this WAN bucket as incomplete for `reason` and discard its uncorroborated flow
+    /// pairs without clearing interface-level `rx_bytes` and `tx_bytes` counters.
+    ///
+    /// The first reason and the client byte totals at that moment stay in `rejection`.
+    pub fn mark_incomplete(&mut self, reason: &str) {
+        if self.rejection.is_none() {
+            let (client_rx_bytes, client_tx_bytes) = self.attributed_totals();
+            self.rejection = Some(RejectionRecord {
+                reason: reason.to_owned(),
+                client_rx_bytes,
+                client_tx_bytes,
+            });
+        }
         self.complete = false;
         self.flows.clear();
         self.check_coverage.clear();
@@ -175,6 +217,7 @@ mod tests {
             check_coverage: vec![span],
             rx_limit: bytes,
             tx_limit: 0,
+            rejection: None,
         }
     }
 
@@ -198,10 +241,19 @@ mod tests {
         let mut bucket = sample_bucket(5, 50_000);
         assert!(bucket.check(1_000));
 
-        bucket.mark_incomplete();
+        bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
+        bucket.mark_incomplete("a later reason");
         assert!(!bucket.complete);
         assert!(bucket.flows.is_empty());
         assert_eq!(bucket.rx_bytes, 50_000);
+        assert_eq!(
+            bucket.rejection,
+            Some(RejectionRecord {
+                reason: CLIENTS_EXCEED_WAN.to_owned(),
+                client_rx_bytes: 50_000,
+                client_tx_bytes: 0,
+            })
+        );
         assert_eq!(bucket.check_reason(1_000), Some(Rejection::Incomplete));
         assert!(!bucket.check(1_000));
     }

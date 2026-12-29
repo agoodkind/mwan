@@ -3,6 +3,7 @@
 use super::FlowDelta;
 use super::Time;
 use super::coverage::Span;
+use super::coverage::UNRECORDED_REJECTION;
 use super::coverage::WanBucket;
 use super::coverage::merge_spans;
 use crate::platform::ClientIdentitySnapshot;
@@ -109,6 +110,15 @@ impl StoredBucket {
     }
 
     fn absorb(&mut self, other: Self) -> Result<()> {
+        let other_reason = other
+            .bucket
+            .rejection
+            .as_ref()
+            .map(|record| record.reason.clone());
+        let other_clients = other.bucket.rejection.as_ref().map_or_else(
+            || other.bucket.attributed_totals(),
+            |record| (record.client_rx_bytes, record.client_tx_bytes),
+        );
         self.bucket.rx_bytes = self
             .bucket
             .rx_bytes
@@ -164,7 +174,20 @@ impl StoredBucket {
                 )
                 .collect();
         } else {
-            self.bucket.mark_incomplete();
+            // The merged record keeps the first reason and the client totals of both sides,
+            // like the interface counters above.
+            self.bucket
+                .mark_incomplete(other_reason.as_deref().unwrap_or(UNRECORDED_REJECTION));
+            if let Some(record) = &mut self.bucket.rejection {
+                record.client_rx_bytes = record
+                    .client_rx_bytes
+                    .checked_add(other_clients.0)
+                    .context("overflow in rejected client RX bytes")?;
+                record.client_tx_bytes = record
+                    .client_tx_bytes
+                    .checked_add(other_clients.1)
+                    .context("overflow in rejected client TX bytes")?;
+            }
         }
         Ok(())
     }
@@ -437,6 +460,11 @@ impl Store {
                 item.bucket.wan.clone(),
                 item.bucket.complete,
                 item.bucket.attribution_source.clone(),
+                // Keep rejected time separate for each reason.
+                item.bucket
+                    .rejection
+                    .as_ref()
+                    .map(|record| record.reason.clone()),
             );
             if let Some(&idx) = indices.get(&key) {
                 self.buckets[remaining + idx].absorb(item)?;
@@ -739,6 +767,7 @@ mod tests {
                 check_coverage: vec![span],
                 rx_limit: 50_000,
                 tx_limit: 12_000,
+                rejection: None,
             },
         );
         store.record_interval(base, base + Duration::seconds(5), &identity, wans)?;

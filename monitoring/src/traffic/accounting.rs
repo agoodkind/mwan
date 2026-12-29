@@ -5,6 +5,7 @@ use super::FlowDelta;
 use super::Pair;
 use super::Time;
 use super::client_direction;
+use super::coverage::CLIENTS_EXCEED_WAN;
 use super::coverage::Span;
 use super::coverage::WanBucket;
 use super::coverage::byte_limit;
@@ -28,6 +29,15 @@ const MAX_FLOWS: usize = 65_536;
 const MAX_PENDING: usize = 65_536;
 const MAX_REORDERED: usize = 2048;
 const MAX_CLOSED: usize = 16_384;
+
+/// Rejection text when the collector did not read counters for the WAN's own interface.
+const MISSING_UPLINK_COUNTERS: &str = "WAN interface counters are missing";
+
+/// Rejection text when the interval does not end after it starts.
+const EMPTY_INTERVAL: &str = "interval has no duration";
+
+/// Rejection text when the WAN interface counted more bytes than the link rate permits.
+const UPLINK_EXCEEDS_LINK_RATE: &str = "WAN interface bytes exceed the link rate";
 
 /// Single conntrack flow observation parsed from netfilter messages.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -710,18 +720,24 @@ impl MultiWanAccounting {
                 check_coverage: vec![span],
                 rx_limit: wan_rx,
                 tx_limit: wan_tx,
+                rejection: None,
             };
 
-            let valid_uplink = uplink.is_some_and(|entry| entry.iface == wan.iface)
-                && interval_end > interval_start
-                && wan_rx <= max_interval_bytes
-                && wan_tx <= max_interval_bytes;
+            let uplink_rejection = if !uplink.is_some_and(|entry| entry.iface == wan.iface) {
+                Some(MISSING_UPLINK_COUNTERS)
+            } else if interval_end <= interval_start {
+                Some(EMPTY_INTERVAL)
+            } else if wan_rx > max_interval_bytes || wan_tx > max_interval_bytes {
+                Some(UPLINK_EXCEEDS_LINK_RATE)
+            } else {
+                None
+            };
 
-            if pending.rejection.is_some() || !valid_uplink {
+            if let Some(reason) = pending.rejection.or(uplink_rejection) {
                 if let Some(entry) = self.unmatched.get_mut(&wan.name) {
                     entry.clear();
                 }
-                bucket.mark_incomplete();
+                bucket.mark_incomplete(reason);
                 buckets.insert(wan.name.clone(), bucket);
                 continue;
             }
@@ -737,12 +753,12 @@ impl MultiWanAccounting {
                 Ok([rx_limit, tx_limit]) => {
                     bucket.rx_limit = rx_limit;
                     bucket.tx_limit = tx_limit;
-                    if !bucket.check(self.max_link_mbps) {
-                        bucket.mark_incomplete();
+                    if let Some(rejection) = bucket.check_reason(self.max_link_mbps) {
+                        bucket.mark_incomplete(rejection.describe());
                     }
                 }
                 Err(_) => {
-                    bucket.mark_incomplete();
+                    bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
                 }
             }
             buckets.insert(wan.name.clone(), bucket);
@@ -924,6 +940,11 @@ mod tests {
         assert!(b2.flows.is_empty());
         assert_eq!(b2.rx_bytes, 5_000);
         assert_eq!(b2.tx_bytes, 4_000);
+        let rejection = b2.rejection.as_ref().context("missing wan2 rejection")?;
+        assert_eq!(rejection.reason, CLIENTS_EXCEED_WAN);
+        assert_eq!(rejection.client_rx_bytes, 50_000);
+        assert_eq!(rejection.client_tx_bytes, 4_000);
+        assert!(b1.rejection.is_none());
         Ok(())
     }
 
