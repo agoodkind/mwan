@@ -127,8 +127,9 @@ func udpStream(
 			TTL:  routedExpectTTL,
 			DSCP: 0,
 		},
-		RatePPS: defaultRatePPS,
-		ReplyTo: replyTo,
+		RatePPS:         defaultRatePPS,
+		ReplyTo:         replyTo,
+		PayloadMTUMinus: 0,
 	}
 }
 

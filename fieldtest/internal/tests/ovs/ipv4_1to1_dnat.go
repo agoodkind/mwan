@@ -108,8 +108,9 @@ func ipv41to1DNATStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 		{
 			Name:   "dnat-1to1-in",
@@ -127,8 +128,9 @@ func ipv41to1DNATStreams() []runner.Stream {
 				TTL:  routedExpectTTL,
 				DSCP: 0,
 			},
-			RatePPS: defaultRatePPS,
-			ReplyTo: "",
+			RatePPS:         defaultRatePPS,
+			ReplyTo:         "",
+			PayloadMTUMinus: 0,
 		},
 	}
 }

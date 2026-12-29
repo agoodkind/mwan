@@ -528,7 +528,7 @@ func sendStreamLoop(
 		rate = defaultFallbackRatePPS
 	}
 
-	payloadSize := payloadBytesForMTU(mtu, stream.Packet.Dst.Addr().Is6())
+	payloadSize := streamPayloadBytes(stream, mtu)
 	buf := make([]byte, payloadSize)
 	binary.BigEndian.PutUint64(buf[0:8], runID)
 	binary.BigEndian.PutUint32(buf[8:12], streamID)
@@ -736,6 +736,19 @@ func payloadBytesForMTU(mtu int, isV6 bool) int {
 	}
 
 	return size
+}
+
+func streamPayloadBytes(stream runner.Stream, mtu int) int {
+	if stream.PayloadMTUMinus > 0 {
+		size := mtu - stream.PayloadMTUMinus
+		if size < packetHeaderBytes {
+			return packetHeaderBytes
+		}
+
+		return size
+	}
+
+	return payloadBytesForMTU(mtu, stream.Packet.Dst.Addr().Is6())
 }
 
 func findReplySocket(
