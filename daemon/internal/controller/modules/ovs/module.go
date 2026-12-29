@@ -99,6 +99,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		omittedRules:            nil,
 		routeConflicts:          nil,
 		pendingCTFlush:          nil,
+		lastDesiredNAT:          nil,
 		ctFlushErr:              nil,
 		trapReconciler:          packettrap.NewReconciler(),
 		trapErr:                 nil,
@@ -372,6 +373,7 @@ func (m *module) Shutdown(ctx context.Context, _ *slog.Logger) error {
 	m.omittedRules = nil
 	m.routeConflicts = nil
 	m.pendingCTFlush = nil
+	m.lastDesiredNAT = nil
 	m.ctFlushErr = nil
 	m.trapErr = nil
 	m.activeTraps = nil

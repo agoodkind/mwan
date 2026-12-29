@@ -278,6 +278,194 @@ func TestExtractAndCollectCTNATWithPreservedPendingFlow(t *testing.T) {
 	}
 }
 
+func TestHealthFlapPreservesNATBindingsWithoutCTFlush(t *testing.T) {
+	t.Parallel()
+
+	numbers := map[string]uint32{"p0": 1}
+	zone4 := uint16(4)
+	zone5 := uint16(5)
+	table1 := uint8(1)
+
+	makeConfig := func(snatAddr string) *ovsconfig.OpenFlowConfig {
+		return &ovsconfig.OpenFlowConfig{
+			Flows: []ovsconfig.Flow{
+				{
+					Name:     "isp-a-v4-commit",
+					Table:    31,
+					Priority: 100,
+					Condition: &ovsconfig.Condition{
+						Family:            ovsconfig.ConditionFamilyIPv4,
+						HealthyConnection: "isp-a",
+					},
+					Match: &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
+					Actions: []ovsconfig.Action{
+						{
+							ID: 1,
+							CT: &ovsconfig.CTAction{
+								Commit: true,
+								Zone:   &zone4,
+								NAT: &ovsconfig.CTNAT{
+									Direction: natDirectionSrc,
+									Address:   snatAddr,
+								},
+							},
+						},
+						{ID: 2, Output: "p0"},
+					},
+				},
+			},
+			Groups: []ovsconfig.Group{
+				{
+					ID:   1,
+					Type: ovsconfig.GroupSelect,
+					Buckets: []ovsconfig.Bucket{
+						{
+							ID: 1,
+							Condition: &ovsconfig.Condition{
+								Family:            ovsconfig.ConditionFamilyIPv4,
+								HealthyConnection: "isp-a",
+							},
+							Actions: []ovsconfig.Action{
+								{
+									ID: 1,
+									CT: &ovsconfig.CTAction{
+										Commit: true,
+										Table:  &table1,
+										Zone:   &zone5,
+										NAT: &ovsconfig.CTNAT{
+											Direction: natDirectionDst,
+											Address:   "10.0.0.5",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	healthy := map[string]wanstate.MemberHealth{
+		"isp-a": {V4Verdict: wanstate.HealthHealthy, Verdict: wanstate.HealthHealthy},
+	}
+	unhealthy := map[string]wanstate.MemberHealth{
+		"isp-a": {V4Verdict: wanstate.HealthUnhealthy, Verdict: wanstate.HealthUnhealthy},
+	}
+
+	cfgInitial := makeConfig("203.0.113.10")
+	compiledHealthy, err := compileOpenFlowForSwitch(
+		t.Context(),
+		cfgInitial,
+		numbers,
+		healthy,
+		&installedEntries{},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("compileOpenFlowForSwitch healthy: %v", err)
+	}
+
+	if len(compiledHealthy.flows) != 1 || len(compiledHealthy.groups[0].Buckets) != 1 {
+		t.Fatalf(
+			"healthy compiled flows=%d buckets=%d, want 1/1",
+			len(compiledHealthy.flows),
+			len(compiledHealthy.groups[0].Buckets),
+		)
+	}
+
+	installedFlow := compiledHealthy.flows[0]
+	flowKey, err := ruleKey(
+		installedFlow.Cookie,
+		installedFlow.TableId,
+		installedFlow.Priority,
+		installedFlow.Match,
+		installedFlow.Instructions,
+	)
+	if err != nil {
+		t.Fatalf("ruleKey: %v", err)
+	}
+
+	installed := installedEntries{
+		flows: map[flowIdentity]flowContents{
+			flowKey.identity: flowKey.contents,
+		},
+	}
+
+	// 1. WAN health flap to unhealthy with unchanged NAT address must not flush.
+	compiledUnhealthy, err := compileOpenFlowForSwitch(
+		t.Context(),
+		cfgInitial,
+		numbers,
+		unhealthy,
+		&installed,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("compileOpenFlowForSwitch unhealthy: %v", err)
+	}
+
+	if len(compiledUnhealthy.flows) != 0 || len(compiledUnhealthy.groups[0].Buckets) != 0 {
+		t.Fatalf(
+			"unhealthy active flows=%d buckets=%d, want 0/0",
+			len(compiledUnhealthy.flows),
+			len(compiledUnhealthy.groups[0].Buckets),
+		)
+	}
+
+	staleOnFlap, desiredUnhealthy, err := computeStaleCTNAT(
+		t.Context(),
+		installed,
+		compiledUnhealthy,
+	)
+	if err != nil {
+		t.Fatalf("computeStaleCTNAT on health flap: %v", err)
+	}
+
+	if len(staleOnFlap) != 0 {
+		t.Fatalf("health flap marked unchanged NAT addresses stale: %+v", staleOnFlap)
+	}
+
+	// 2. Lease change while still unhealthy (rule absent from switch) must still flush old IP.
+	cfgRotated := makeConfig("203.0.113.20")
+	compiledRotated, err := compileOpenFlowForSwitch(
+		t.Context(),
+		cfgRotated,
+		numbers,
+		unhealthy,
+		&installedEntries{},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("compileOpenFlowForSwitch rotated while unhealthy: %v", err)
+	}
+
+	rotatedCtx := withSetupState(
+		t.Context(),
+		&setupContextState{previousDesiredNAT: desiredUnhealthy},
+	)
+	staleOnRotate, _, err := computeStaleCTNAT(
+		rotatedCtx,
+		installedEntries{},
+		compiledRotated,
+	)
+	if err != nil {
+		t.Fatalf("computeStaleCTNAT on unhealthy lease rotation: %v", err)
+	}
+
+	wantStale := []ctNATBinding{
+		{
+			zone:    4,
+			isSNAT:  true,
+			addrMin: netip.MustParseAddr("203.0.113.10"),
+			addrMax: netip.MustParseAddr("203.0.113.10"),
+		},
+	}
+	if !slices.Equal(staleOnRotate, wantStale) {
+		t.Fatalf("stale on unhealthy lease rotation = %+v, want %+v", staleOnRotate, wantStale)
+	}
+}
+
 func TestEncodeCTFlushProducesValidOpenFlow15Frames(t *testing.T) {
 	cases := []struct {
 		name     string

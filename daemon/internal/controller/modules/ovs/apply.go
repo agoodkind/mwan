@@ -101,6 +101,7 @@ type module struct {
 	omittedRules            []OmittedRule
 	routeConflicts          []routeConflict
 	pendingCTFlush          []ctNATBinding
+	lastDesiredNAT          []ctNATBinding
 	ctFlushErr              error
 	trapReconciler          *packettrap.Reconciler
 	trapErr                 error
@@ -524,6 +525,8 @@ type applyOutcome struct {
 	hasTunnelMACs      bool
 	tunnelMACs         map[netip.Addr]string
 	omitted            []OmittedRule
+	desiredNAT         []ctNATBinding
+	hasDesiredNAT      bool
 }
 
 func (p refreshPlan) outcome(err error, slowFired bool, omitted []OmittedRule) applyOutcome {
@@ -537,6 +540,8 @@ func (p refreshPlan) outcome(err error, slowFired bool, omitted []OmittedRule) a
 		hasTunnelMACs:      p.hasTunnelMACs,
 		tunnelMACs:         p.tunnelMACs,
 		omitted:            omitted,
+		desiredNAT:         nil,
+		hasDesiredNAT:      false,
 	}
 }
 
@@ -618,6 +623,8 @@ func failedApplyOutcome(err error, slowFired bool) applyOutcome {
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,
 		omitted:            nil,
+		desiredNAT:         nil,
+		hasDesiredNAT:      false,
 	}
 }
 
@@ -632,6 +639,8 @@ func deferredApplyOutcome(until time.Time) applyOutcome {
 		hasTunnelMACs:      false,
 		tunnelMACs:         nil,
 		omitted:            nil,
+		desiredNAT:         nil,
+		hasDesiredNAT:      false,
 	}
 }
 
@@ -662,15 +671,17 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 	plan := m.evaluateTable0Refresh(ctx, req)
 
 	setupState := &setupContextState{
-		skipPorts:       req.skipPorts,
-		loadSnapshot:    m.loadPendingSnapshot,
-		saveSnapshot:    m.savePendingSnapshot,
-		clearSnapshot:   m.clearPendingSnapshot,
-		acquireDatabase: m.acquireDatabase,
-		pendingOmitted:  nil,
-		reportOmitted:   nil,
-		pendingCTFlush:  m.getPendingCTFlush(),
-		reconcileTraps:  m.reconcilePacketTraps,
+		skipPorts:          req.skipPorts,
+		loadSnapshot:       m.loadPendingSnapshot,
+		saveSnapshot:       m.savePendingSnapshot,
+		clearSnapshot:      m.clearPendingSnapshot,
+		acquireDatabase:    m.acquireDatabase,
+		pendingOmitted:     nil,
+		reportOmitted:      nil,
+		pendingCTFlush:     m.getPendingCTFlush(),
+		previousDesiredNAT: m.getLastDesiredNAT(),
+		reportDesiredNAT:   nil,
+		reconcileTraps:     m.reconcilePacketTraps,
 	}
 	setupCtx := withSetupState(ctx, setupState)
 	appliedHealth := maps.Clone(req.snapshot.Health)
@@ -704,6 +715,26 @@ func (m *module) applyRequest(ctx context.Context, req reconcileRequest) applyOu
 	)
 }
 
+type monitorApplyReport struct {
+	boundOmitted       []OmittedRule
+	effectiveOmitted   []OmittedRule
+	reportedOmitted    bool
+	desiredNAT         []ctNATBinding
+	reportedDesiredNAT bool
+}
+
+func (r *monitorApplyReport) bind(setupState *setupContextState) {
+	setupState.pendingOmitted = r.boundOmitted
+	setupState.reportOmitted = func(omitted []OmittedRule) {
+		r.effectiveOmitted = omitted
+		r.reportedOmitted = true
+	}
+	setupState.reportDesiredNAT = func(nat []ctNATBinding) {
+		r.desiredNAT = slices.Clone(nat)
+		r.reportedDesiredNAT = true
+	}
+}
+
 func (m *module) applyWithMonitor(
 	setupCtx context.Context,
 	setupState *setupContextState,
@@ -734,16 +765,14 @@ func (m *module) applyWithMonitor(
 		return failedApplyOutcome(err, false)
 	}
 
-	var (
-		effectiveOmitted []OmittedRule
-		reportedOmitted  bool
-	)
-
-	setupState.pendingOmitted = boundOmitted
-	setupState.reportOmitted = func(omitted []OmittedRule) {
-		effectiveOmitted = omitted
-		reportedOmitted = true
+	report := monitorApplyReport{
+		boundOmitted:       boundOmitted,
+		effectiveOmitted:   nil,
+		reportedOmitted:    false,
+		desiredNAT:         nil,
+		reportedDesiredNAT: false,
 	}
+	report.bind(setupState)
 
 	if watch != nil || monitor.target.bfd {
 		err = setupWithAlert(
@@ -764,9 +793,7 @@ func (m *module) applyWithMonitor(
 			generation,
 			appliedHealth,
 			true,
-			boundOmitted,
-			effectiveOmitted,
-			reportedOmitted,
+			report,
 			previouslyApplied,
 			plan,
 			slowFired.Load(),
@@ -795,9 +822,7 @@ func (m *module) applyWithMonitor(
 		generation,
 		appliedHealth,
 		err == nil,
-		boundOmitted,
-		effectiveOmitted,
-		reportedOmitted,
+		report,
 		previouslyApplied,
 		plan,
 		slowFired.Load(),
@@ -810,9 +835,7 @@ func (m *module) finishMonitorOutcome(
 	generation uint64,
 	appliedHealth map[string]wanstate.MemberHealth,
 	applied bool,
-	boundOmitted []OmittedRule,
-	effectiveOmitted []OmittedRule,
-	reportedOmitted bool,
+	report monitorApplyReport,
 	previouslyApplied bool,
 	plan refreshPlan,
 	slowFired bool,
@@ -820,16 +843,24 @@ func (m *module) finishMonitorOutcome(
 ) applyOutcome {
 	monitor.finish(generation, appliedHealth, applied)
 
-	finalOmitted := effectiveOmitted
-	if !reportedOmitted {
+	finalOmitted := report.effectiveOmitted
+	if !report.reportedOmitted {
 		m.Lock()
 		previouslyOmitted := slices.Clone(m.omittedRules)
 		m.Unlock()
 
-		finalOmitted = fallbackOmittedRules(boundOmitted, previouslyApplied, previouslyOmitted)
+		finalOmitted = fallbackOmittedRules(
+			report.boundOmitted,
+			previouslyApplied,
+			previouslyOmitted,
+		)
 	}
 
-	return plan.outcome(err, slowFired, finalOmitted)
+	outcome := plan.outcome(err, slowFired, finalOmitted)
+	outcome.desiredNAT = report.desiredNAT
+	outcome.hasDesiredNAT = report.reportedDesiredNAT
+
+	return outcome
 }
 
 func fallbackOmittedRules(

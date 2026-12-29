@@ -340,6 +340,70 @@ func collectDesiredCTNAT(
 	groups []*openflow15.GroupMod,
 	installed installedEntries,
 ) ([]ctNATBinding, error) {
+	buckets := make([][]openflow15.Bucket, len(groups))
+	for idx, group := range groups {
+		buckets[idx] = group.Buckets
+	}
+
+	return collectCTNATFromFlowsAndBuckets(flows, buckets, nil, installed)
+}
+
+func collectConfiguredCTNAT(
+	compiled compiledOpenFlow,
+	installed installedEntries,
+) ([]ctNATBinding, error) {
+	return collectCTNATFromFlowsAndBuckets(
+		compiled.configuredFlows,
+		compiled.allBuckets,
+		compiled.preservedBuckets,
+		installed,
+	)
+}
+
+func collectCTNATFromFlowsAndBuckets(
+	flows []*openflow15.FlowMod,
+	bucketGroups [][]openflow15.Bucket,
+	preservedBuckets map[int][]openflow15.Bucket,
+	installed installedEntries,
+) ([]ctNATBinding, error) {
+	var bindings []ctNATBinding
+
+	flowNAT, err := collectFlowCTNAT(flows)
+	if err != nil {
+		return nil, err
+	}
+
+	bindings = append(bindings, flowNAT...)
+
+	preservedNAT, err := collectPreservedFlowCTNAT(installed)
+	if err != nil {
+		return nil, err
+	}
+
+	bindings = append(bindings, preservedNAT...)
+
+	for _, buckets := range bucketGroups {
+		bucketNAT, err := collectBucketsCTNAT(buckets)
+		if err != nil {
+			return nil, err
+		}
+
+		bindings = append(bindings, bucketNAT...)
+	}
+
+	for _, buckets := range preservedBuckets {
+		bucketNAT, err := collectBucketsCTNAT(buckets)
+		if err != nil {
+			return nil, err
+		}
+
+		bindings = append(bindings, bucketNAT...)
+	}
+
+	return bindings, nil
+}
+
+func collectFlowCTNAT(flows []*openflow15.FlowMod) ([]ctNATBinding, error) {
 	var bindings []ctNATBinding
 
 	for _, flow := range flows {
@@ -362,6 +426,12 @@ func collectDesiredCTNAT(
 		bindings = append(bindings, extracted...)
 	}
 
+	return bindings, nil
+}
+
+func collectPreservedFlowCTNAT(installed installedEntries) ([]ctNATBinding, error) {
+	var bindings []ctNATBinding
+
 	for id, keep := range installed.preservedFlows {
 		if !keep {
 			continue
@@ -380,26 +450,30 @@ func collectDesiredCTNAT(
 		bindings = append(bindings, extracted...)
 	}
 
-	for _, group := range groups {
-		for _, bucket := range group.Buckets {
-			var buf bytes.Buffer
+	return bindings, nil
+}
 
-			for _, action := range bucket.Actions {
-				encoded, err := marshalComparison(action)
-				if err != nil {
-					return nil, err
-				}
+func collectBucketsCTNAT(buckets []openflow15.Bucket) ([]ctNATBinding, error) {
+	var bindings []ctNATBinding
 
-				buf.Write(encoded)
-			}
+	for _, bucket := range buckets {
+		var buf bytes.Buffer
 
-			extracted, err := extractCTNAT(buf.Bytes(), true)
+		for _, action := range bucket.Actions {
+			encoded, err := marshalComparison(action)
 			if err != nil {
 				return nil, err
 			}
 
-			bindings = append(bindings, extracted...)
+			buf.Write(encoded)
 		}
+
+		extracted, err := extractCTNAT(buf.Bytes(), true)
+		if err != nil {
+			return nil, err
+		}
+
+		bindings = append(bindings, extracted...)
 	}
 
 	return bindings, nil
@@ -494,6 +568,8 @@ func flushStaleCTEntries(
 
 		return &ctFlushError{stale: slices.Clone(stale), err: joined}
 	}
+
+	slog.InfoContext(ctx, "OVS conntrack flush completed", "stale_count", len(stale))
 
 	return nil
 }

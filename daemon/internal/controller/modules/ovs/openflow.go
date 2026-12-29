@@ -502,24 +502,21 @@ func installOnSwitch(
 		return err
 	}
 
-	flows, groups, effectiveOmitted, err := compileOpenFlowWithTraps(
-		ctx,
-		config,
-		numbers,
-		health,
-		&installed,
-		traps,
-	)
+	compiled, err := compileOpenFlowForSwitch(ctx, config, numbers, health, &installed, traps)
 	if err != nil {
 		return err
 	}
+
+	flows := compiled.flows
+	groups := compiled.groups
+	effectiveOmitted := compiled.effectiveOmitted
 
 	flowDiff, err := flowChangesWithPreserved(installed.flows, flows, installed.preservedFlows)
 	if err != nil {
 		return err
 	}
 
-	staleNAT, err := computeStaleCTNAT(ctx, installed, flows, groups)
+	staleNAT, desiredNAT, err := computeStaleCTNAT(ctx, installed, compiled)
 	if err != nil {
 		return err
 	}
@@ -542,6 +539,7 @@ func installOnSwitch(
 		}
 
 		reportEffectiveOmitted(ctx, effectiveOmitted)
+		reportDesiredNAT(ctx, desiredNAT)
 
 		return flushStaleCTEntries(ctx, conn, staleNAT)
 	}
@@ -572,7 +570,7 @@ func installOnSwitch(
 		return err
 	}
 
-	return finishSwitchInstall(ctx, conn, staleMeters, effectiveOmitted, staleNAT)
+	return finishSwitchInstall(ctx, conn, staleMeters, effectiveOmitted, desiredNAT, staleNAT)
 }
 
 func finishSwitchInstall(
@@ -580,6 +578,7 @@ func finishSwitchInstall(
 	conn net.Conn,
 	staleMeters []uint32,
 	effectiveOmitted []OmittedRule,
+	desiredNAT []ctNATBinding,
 	staleNAT []ctNATBinding,
 ) error {
 	if err := deleteStaleTrapMeters(ctx, conn, staleMeters); err != nil {
@@ -587,6 +586,7 @@ func finishSwitchInstall(
 	}
 
 	reportEffectiveOmitted(ctx, effectiveOmitted)
+	reportDesiredNAT(ctx, desiredNAT)
 
 	// Commit the bundle before flushing conntrack so old rules cannot recreate
 	// stale entries. A daemon crash in the narrow window between bundle commit
@@ -599,28 +599,39 @@ func finishSwitchInstall(
 func computeStaleCTNAT(
 	ctx context.Context,
 	installed installedEntries,
-	flows []*openflow15.FlowMod,
-	groups []*openflow15.GroupMod,
-) ([]ctNATBinding, error) {
+	compiled compiledOpenFlow,
+) ([]ctNATBinding, []ctNATBinding, error) {
 	installedNAT, err := collectInstalledCTNAT(installed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if state := setupStateFromContext(ctx); state != nil && len(state.pendingCTFlush) > 0 {
-		installedNAT = append(installedNAT, state.pendingCTFlush...)
+	if state := setupStateFromContext(ctx); state != nil {
+		if len(state.pendingCTFlush) > 0 {
+			installedNAT = append(installedNAT, state.pendingCTFlush...)
+		}
+
+		if len(state.previousDesiredNAT) > 0 {
+			installedNAT = append(installedNAT, state.previousDesiredNAT...)
+		}
 	}
 
-	desiredNAT, err := collectDesiredCTNAT(flows, groups, installed)
+	desiredNAT, err := collectConfiguredCTNAT(compiled, installed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return staleCTNATBindings(installedNAT, desiredNAT), nil
+	return staleCTNATBindings(installedNAT, desiredNAT), desiredNAT, nil
 }
 
 func reportEffectiveOmitted(ctx context.Context, omitted []OmittedRule) {
 	if state := setupStateFromContext(ctx); state != nil && state.reportOmitted != nil {
 		state.reportOmitted(omitted)
+	}
+}
+
+func reportDesiredNAT(ctx context.Context, desired []ctNATBinding) {
+	if state := setupStateFromContext(ctx); state != nil && state.reportDesiredNAT != nil {
+		state.reportDesiredNAT(desired)
 	}
 }
