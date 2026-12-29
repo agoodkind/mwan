@@ -162,6 +162,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ct-flush-two-isp-isolation",
 		"ct-flush-foreign-zone-isolation",
 		"ct-flush-no-op-on-renewal-or-flap",
+		"ct-flush-offline-change-on-startup",
 		"bfd-frozen-card",
 		"card-alerts",
 		"multi-isp-weighted-lb",
