@@ -62,6 +62,26 @@ type ctFlushIsoTiming struct {
 	wait            func(ctx context.Context, dur time.Duration) error
 }
 
+type ctIsolationSpec struct {
+	id            string
+	summary       string
+	networkJSON   []byte
+	ports         []runner.HostPort
+	streamPrefix  string
+	peerPublicIP  netip.Addr
+	peerLabel     string
+	peerDropErr   error
+	ispADstPort   uint16
+	peerDstPort   uint16
+	postDstPort   uint16
+	ispABaseSrc   uint16
+	peerBaseSrc   uint16
+	streamISPASrc uint16
+	streamISPADst uint16
+	streamPeerSrc uint16
+	streamPeerDst uint16
+}
+
 func defaultCTFlushIsoTiming() ctFlushIsoTiming {
 	return ctFlushIsoTiming{
 		reconcileSettle: leaseChangeReconcileSettle,
@@ -112,16 +132,41 @@ func CTFlushTwoISPIsolation() runner.Test {
 }
 
 func newCTFlushTwoISPIsolation(timing ctFlushIsoTiming) runner.Test {
+	return newCTFlushIsolationTest(
+		ctIsolationSpec{
+			id: ctFlushTwoISPIsolationID,
+			summary: "Verify NXT_CT_FLUSH on isp-a DHCPv4 lease change flushes isp-a TCP " +
+				"connections while keeping isp-b TCP connections intact in the same zone",
+			networkJSON:   ctFlushTwoISPIsolationNetworkJSON,
+			ports:         multiISPPorts(),
+			streamPrefix:  "ct-iso-",
+			peerPublicIP:  netip.MustParseAddr("198.51.101.10"),
+			peerLabel:     "isp-b",
+			peerDropErr:   errCTFlushIsoISPBDropped,
+			ispADstPort:   ctFlushIsoISPADstPort,
+			peerDstPort:   ctFlushIsoISPBDstPort,
+			postDstPort:   ctFlushIsoPostDstPort,
+			ispABaseSrc:   ctFlushIsoISPABaseSrc,
+			peerBaseSrc:   ctFlushIsoISPBBaseSrc,
+			streamISPASrc: ctFlushIsoStreamISPASrc,
+			streamISPADst: ctFlushIsoStreamISPADst,
+			streamPeerSrc: ctFlushIsoStreamISPBSrc,
+			streamPeerDst: ctFlushIsoStreamISPBDst,
+		},
+		timing,
+	)
+}
+
+func newCTFlushIsolationTest(spec ctIsolationSpec, timing ctFlushIsoTiming) runner.Test {
 	return runner.Test{
-		ID: ctFlushTwoISPIsolationID,
-		Summary: "Verify NXT_CT_FLUSH on isp-a DHCPv4 lease change flushes isp-a TCP " +
-			"connections while keeping isp-b TCP connections intact in the same zone",
+		ID:          spec.id,
+		Summary:     spec.summary,
 		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
-			NetworkJSON: ctFlushTwoISPIsolationNetworkJSON,
+			NetworkJSON: spec.networkJSON,
 			ConfigTOML:  dscpVLANSteeringConfigTOML,
 		},
-		Ports:      multiISPPorts(),
+		Ports:      spec.ports,
 		BIRDConfig: dscpVLANSteeringBIRDConf,
 		DHCPv4Server: &runner.DHCPv4ServerSpec{
 			Namespace:     ispANamespace,
@@ -142,75 +187,76 @@ func newCTFlushTwoISPIsolation(timing ctFlushIsoTiming) runner.Test {
 		WatchedRoute:             netip.MustParsePrefix("0.0.0.0/0"),
 		ExpectRouteRemovalWithin: 0,
 		MTUs:                     []int{mtuStandard, mtuJumbo},
-		Streams:                  ctFlushTwoISPIsolationStreams(),
+		Streams:                  ctFlushIsolationStreams(spec),
 		Throughput:               nil,
 		Offload:                  defaultOffloadCheck(nil),
-		Action:                   newCTFlushTwoISPIsolationAction(timing),
+		Action:                   newCTFlushIsolationAction(spec, timing),
 		ActionBeforeTraffic:      true,
 		ActionCleanup:            nil,
 		WatchAfterAction:         false,
 	}
 }
 
-func ctFlushTwoISPIsolationStreams() []runner.Stream {
+func ctFlushIsolationStreams(spec ctIsolationSpec) []runner.Stream {
 	probeV4 := netip.MustParseAddr("10.0.0.2")
 	ispAPub := netip.MustParseAddr("203.0.113.20")
-	ispBPub := netip.MustParseAddr("198.51.101.10")
 	ispATarget := netip.MustParseAddr("198.51.100.2")
 	ispBTarget := netip.MustParseAddr("198.51.102.2")
+	ispAOutName := spec.streamPrefix + "isp-a-out"
+	peerOutName := spec.streamPrefix + "peer-out"
 
 	return []runner.Stream{
 		udpStream(
-			"ct-iso-isp-a-out",
+			ispAOutName,
 			probeNamespace,
 			ispANamespace,
-			netip.AddrPortFrom(probeV4, ctFlushIsoStreamISPASrc),
-			netip.AddrPortFrom(ispATarget, ctFlushIsoStreamISPADst),
+			netip.AddrPortFrom(probeV4, spec.streamISPASrc),
+			netip.AddrPortFrom(ispATarget, spec.streamISPADst),
 			netip.AddrPortFrom(ispAPub, 0),
-			netip.AddrPortFrom(ispATarget, ctFlushIsoStreamISPADst),
+			netip.AddrPortFrom(ispATarget, spec.streamISPADst),
 			"",
 		),
 		udpStream(
-			"ct-iso-isp-a-reply",
+			spec.streamPrefix+"isp-a-reply",
 			ispANamespace,
 			probeNamespace,
-			netip.AddrPortFrom(ispATarget, ctFlushIsoStreamISPADst),
+			netip.AddrPortFrom(ispATarget, spec.streamISPADst),
 			netip.AddrPortFrom(ispAPub, 0),
-			netip.AddrPortFrom(ispATarget, ctFlushIsoStreamISPADst),
-			netip.AddrPortFrom(probeV4, ctFlushIsoStreamISPASrc),
-			"ct-iso-isp-a-out",
+			netip.AddrPortFrom(ispATarget, spec.streamISPADst),
+			netip.AddrPortFrom(probeV4, spec.streamISPASrc),
+			ispAOutName,
 		),
 		udpStream(
-			"ct-iso-isp-b-out",
+			peerOutName,
 			probeNamespace,
 			ispBNamespace,
-			netip.AddrPortFrom(probeV4, ctFlushIsoStreamISPBSrc),
-			netip.AddrPortFrom(ispBTarget, ctFlushIsoStreamISPBDst),
-			netip.AddrPortFrom(ispBPub, 0),
-			netip.AddrPortFrom(ispBTarget, ctFlushIsoStreamISPBDst),
+			netip.AddrPortFrom(probeV4, spec.streamPeerSrc),
+			netip.AddrPortFrom(ispBTarget, spec.streamPeerDst),
+			netip.AddrPortFrom(spec.peerPublicIP, 0),
+			netip.AddrPortFrom(ispBTarget, spec.streamPeerDst),
 			"",
 		),
 		udpStream(
-			"ct-iso-isp-b-reply",
+			spec.streamPrefix+"peer-reply",
 			ispBNamespace,
 			probeNamespace,
-			netip.AddrPortFrom(ispBTarget, ctFlushIsoStreamISPBDst),
-			netip.AddrPortFrom(ispBPub, 0),
-			netip.AddrPortFrom(ispBTarget, ctFlushIsoStreamISPBDst),
-			netip.AddrPortFrom(probeV4, ctFlushIsoStreamISPBSrc),
-			"ct-iso-isp-b-out",
+			netip.AddrPortFrom(ispBTarget, spec.streamPeerDst),
+			netip.AddrPortFrom(spec.peerPublicIP, 0),
+			netip.AddrPortFrom(ispBTarget, spec.streamPeerDst),
+			netip.AddrPortFrom(probeV4, spec.streamPeerSrc),
+			peerOutName,
 		),
 	}
 }
 
-func newCTFlushTwoISPIsolationAction(
+func newCTFlushIsolationAction(
+	spec ctIsolationSpec,
 	timing ctFlushIsoTiming,
 ) func(ctx context.Context, host runner.Host, gw runner.Gateway) error {
 	var pass uint16
 
 	initialIP := netip.MustParseAddr("203.0.113.10")
 	rotatedIP := netip.MustParseAddr("203.0.113.20")
-	ispBPubIP := netip.MustParseAddr("198.51.101.10")
 
 	return func(
 		ctx context.Context,
@@ -242,11 +288,8 @@ func newCTFlushTwoISPIsolationAction(
 			host,
 			"pre-rotation-isp-a",
 			ispANamespace,
-			netip.AddrPortFrom(
-				netip.MustParseAddr("198.51.100.2"),
-				ctFlushIsoISPADstPort+portOffset,
-			),
-			ctFlushIsoISPABaseSrc+srcOffset,
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), spec.ispADstPort+portOffset),
+			spec.ispABaseSrc+srcOffset,
 			initialIP,
 		)
 		if err != nil {
@@ -255,23 +298,20 @@ func newCTFlushTwoISPIsolationAction(
 
 		defer func() { _ = ispAPool.Close() }()
 
-		ispBPool, err := openAndVerifyISPTCP(
+		peerPool, err := openAndVerifyISPTCP(
 			ctx,
 			host,
-			"pre-rotation-isp-b",
+			"pre-rotation-"+spec.peerLabel,
 			ispBNamespace,
-			netip.AddrPortFrom(
-				netip.MustParseAddr("198.51.102.2"),
-				ctFlushIsoISPBDstPort+portOffset,
-			),
-			ctFlushIsoISPBBaseSrc+srcOffset,
-			ispBPubIP,
+			netip.AddrPortFrom(netip.MustParseAddr("198.51.102.2"), spec.peerDstPort+portOffset),
+			spec.peerBaseSrc+srcOffset,
+			spec.peerPublicIP,
 		)
 		if err != nil {
 			return err
 		}
 
-		defer func() { _ = ispBPool.Close() }()
+		defer func() { _ = peerPool.Close() }()
 
 		if err := rotateAndWaitIPv4Only(ctx, host, gatewayClient, rotatedIP, timing); err != nil {
 			slog.Error("rotate isp-a lease failed", "want_ip", rotatedIP, "err", err)
@@ -283,14 +323,20 @@ func newCTFlushTwoISPIsolationAction(
 			return err
 		}
 
-		if err := verifyISPBIntact(ctx, ispBPool, ispBPubIP); err != nil {
+		if err := verifyPeerIntact(
+			ctx,
+			peerPool,
+			spec.peerLabel,
+			spec.peerPublicIP,
+			spec.peerDropErr,
+		); err != nil {
 			return err
 		}
 
 		_ = ispAPool.Close()
-		_ = ispBPool.Close()
+		_ = peerPool.Close()
 
-		return verifyPostRotationISPATCP(ctx, host, rotatedIP, ctFlushIsoPostDstPort+portOffset)
+		return verifyPostRotationISPATCP(ctx, host, rotatedIP, spec.postDstPort+portOffset)
 	}
 }
 
@@ -392,18 +438,32 @@ func verifyISPAFlushed(ctx context.Context, pool *runner.ActiveTCPHandle) error 
 	return nil
 }
 
-func verifyISPBIntact(
+func verifyPeerIntact(
 	ctx context.Context,
 	pool *runner.ActiveTCPHandle,
+	label string,
 	wantSrcIP netip.Addr,
+	dropErr error,
 ) error {
-	if err := verifyHandleEcho(ctx, "post-flush-isp-b", pool, wantSrcIP); err != nil {
-		slog.Error("active isp-b TCP connection dropped during isp-a flush", "err", err)
+	if err := verifyHandleEcho(ctx, "post-flush-"+label, pool, wantSrcIP); err != nil {
+		slog.Error(
+			"active peer TCP connection dropped during isp-a flush",
+			"peer",
+			label,
+			"err",
+			err,
+		)
 
-		return fmt.Errorf("%w: %w", errCTFlushIsoISPBDropped, err)
+		return fmt.Errorf("%w: %w", dropErr, err)
 	}
 
-	slog.Info("verified isp-b TCP connections stayed intact after isp-a flush", "src_ip", wantSrcIP)
+	slog.Info(
+		"verified peer TCP connections stayed intact after isp-a flush",
+		"peer",
+		label,
+		"src_ip",
+		wantSrcIP,
+	)
 
 	return nil
 }

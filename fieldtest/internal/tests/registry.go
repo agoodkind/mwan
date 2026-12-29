@@ -117,6 +117,7 @@ func All() []runner.Test {
 		ovs.DHCPLeasePrefixChange(),
 		ovs.CTFlushActiveTCPLeaseChange(),
 		ovs.CTFlushTwoISPIsolation(),
+		ovs.CTFlushForeignZoneIsolation(),
 		ovs.BFDFrozenCard(),
 		ovs.CardAlerts(),
 		ovs.MultiISPWeightedLB(),
