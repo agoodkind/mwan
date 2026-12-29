@@ -252,6 +252,10 @@ func (forbiddenGateway) ThawDaemon(context.Context) error { return errUnexpected
 
 func (forbiddenGateway) RestartOVS(context.Context) error { return errUnexpectedGatewayCall }
 
+func (forbiddenGateway) CheckNetwork(context.Context, []byte) (string, error) {
+	return "", errors.New("unexpected CheckNetwork call")
+}
+
 func (forbiddenGateway) ReloadDaemon(context.Context, *runner.GatewayConfig) error {
 	return errUnexpectedGatewayCall
 }

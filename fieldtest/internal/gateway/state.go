@@ -149,6 +149,29 @@ func (s *remoteShell) reloadDaemon(config *runner.GatewayConfig) error {
 	return nil
 }
 
+func (s *remoteShell) checkNetwork(networkJSON []byte) (string, error) {
+	rawPath, err := s.run(nil, "mktemp", "/tmp/mwan-check-XXXXXX.json")
+	if err != nil {
+		return "", err
+	}
+
+	tmpPath := strings.TrimSpace(string(rawPath))
+	defer func() {
+		_, _ = s.runQuiet(nil, "rm", "-f", tmpPath)
+	}()
+
+	if _, err := s.run(networkJSON, "tee", tmpPath); err != nil {
+		return "", err
+	}
+
+	out, err := s.runQuiet(nil, daemonBinPath, "check-network", tmpPath, yangSchemaDir)
+	if err != nil {
+		return string(out), err
+	}
+
+	return string(out), nil
+}
+
 func (s *remoteShell) writeReloadConfig(config *runner.GatewayConfig) error {
 	if config == nil {
 		return nil

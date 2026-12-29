@@ -587,6 +587,13 @@ func TestDaemonControlRequiresSSHConfig(t *testing.T) {
 	if err := client.ReloadDaemon(t.Context(), nil); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("ReloadDaemon() error = %v, want %v", err, errSSHHostMissing)
 	}
+
+	if _, err := client.CheckNetwork(t.Context(), []byte("{}")); !errors.Is(
+		err,
+		errSSHHostMissing,
+	) {
+		t.Fatalf("CheckNetwork() error = %v, want %v", err, errSSHHostMissing)
+	}
 }
 
 func TestProviderStatuses(t *testing.T) {

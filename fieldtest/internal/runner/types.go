@@ -1122,6 +1122,7 @@ type GatewayInspect interface {
 // PMD tuning SSH operations.
 type GatewaySystem interface {
 	GatewayOVSTuning
+	CheckNetwork(ctx context.Context, networkJSON []byte) (string, error)
 	ReloadDaemon(ctx context.Context, config *GatewayConfig) error
 	SwapDaemonBinary(ctx context.Context) error
 	RollbackDaemonBinary(ctx context.Context) error
