@@ -8,6 +8,7 @@ package ovs
 // watch-group properties.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -257,6 +258,61 @@ func TestSelectGroupWithWatchPortAndWatchGroup(t *testing.T) {
 			// Re-running Setup must be idempotent.
 			if err := Setup(t.Context(), settings, nil); err != nil {
 				t.Fatalf("idempotent Setup: %v", err)
+			}
+		},
+	)
+}
+
+func TestRenamedFlowUpdatesCookieAndPreservesSwitch(t *testing.T) {
+	ovstest.Run(
+		t,
+		func(t *testing.T, ovs *ovstest.Switch) {
+			settings := reconciliationBridge(t, ovs, "br-rename")
+			settings.Ports = []ovsconfig.Port{
+				{Name: "p-a", Type: "internal"},
+			}
+			oldRule := ovsconfig.Flow{
+				Name:     "isp-host-out",
+				Table:    0,
+				Priority: 100,
+				Match:    &ovsconfig.Match{InPort: "p-a"},
+				Actions:  []ovsconfig.Action{{ID: 1, Output: "LOCAL"}},
+			}
+			settings.OpenFlow.Flows = []ovsconfig.Flow{oldRule}
+
+			if err := Setup(t.Context(), settings, nil); err != nil {
+				t.Fatalf("initial Setup: %v", err)
+			}
+
+			newRule := ovsconfig.Flow{
+				Name:     "isp-a-host-out",
+				Table:    0,
+				Priority: 100,
+				Match:    &ovsconfig.Match{InPort: "p-a"},
+				Actions: []ovsconfig.Action{
+					{ID: 1, PushVLAN: &ovsconfig.PushVLAN{VLANID: 101}},
+					{ID: 2, Output: "LOCAL"},
+				},
+			}
+			settings.OpenFlow.Flows = []ovsconfig.Flow{newRule}
+
+			if err := Setup(t.Context(), settings, nil); err != nil {
+				t.Fatalf("renamed rule Setup: %v", err)
+			}
+
+			dumped := runReconciliationOFCTL(t, settings, "dump-flows")
+			wantCookie := fmt.Sprintf("cookie=%#x", newRule.Cookie())
+			if !strings.Contains(dumped, wantCookie) {
+				t.Fatalf("dump-flows missing new cookie %s:\n%s", wantCookie, dumped)
+			}
+
+			preserved, err := ReadPreservedSwitch(t.Context(), settings)
+			if err != nil {
+				t.Fatalf("ReadPreservedSwitch: %v", err)
+			}
+
+			if !preserved {
+				t.Fatalf("ReadPreservedSwitch = false after rule rename; dump-flows:\n%s", dumped)
 			}
 		},
 	)

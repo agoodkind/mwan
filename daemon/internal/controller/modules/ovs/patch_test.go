@@ -431,3 +431,69 @@ func TestSelectGroupCompilesWatchPortAndWatchGroup(t *testing.T) {
 		t.Fatal("unexpected watch error")
 	}
 }
+
+func TestFlowChangesUsesAddWhenCookieChanges(t *testing.T) {
+	t.Parallel()
+
+	numbers := map[string]uint32{"wan0": 1, "sf0": 9}
+	before := ovsconfig.Flow{
+		Name:     "isp-host-out",
+		Table:    0,
+		Priority: 100,
+		Match:    &ovsconfig.Match{InPort: "sf0"},
+		Actions:  []ovsconfig.Action{{ID: 1, Output: "wan0"}},
+	}
+	after := ovsconfig.Flow{
+		Name:     "isp-a-host-out",
+		Table:    0,
+		Priority: 100,
+		Match:    &ovsconfig.Match{InPort: "sf0"},
+		Actions: []ovsconfig.Action{
+			{ID: 1, PushVLAN: &ovsconfig.PushVLAN{VLANID: 101}},
+			{ID: 2, Output: "wan0"},
+		},
+	}
+
+	installedFlows, err := compileFlows(t.Context(), []ovsconfig.Flow{before}, numbers)
+	if err != nil {
+		t.Fatalf("compileFlows(before): %v", err)
+	}
+
+	desiredFlows, err := compileFlows(t.Context(), []ovsconfig.Flow{after}, numbers)
+	if err != nil {
+		t.Fatalf("compileFlows(after): %v", err)
+	}
+
+	key, err := ruleKey(
+		installedFlows[0].Cookie,
+		installedFlows[0].TableId,
+		installedFlows[0].Priority,
+		installedFlows[0].Match,
+		installedFlows[0].Instructions,
+	)
+	if err != nil {
+		t.Fatalf("ruleKey: %v", err)
+	}
+
+	current := map[flowIdentity]flowContents{key.identity: key.contents}
+	changes, err := flowChanges(current, desiredFlows)
+	if err != nil {
+		t.Fatalf("flowChanges: %v", err)
+	}
+
+	if len(changes) != 1 {
+		t.Fatalf("len(changes) = %d, want 1", len(changes))
+	}
+
+	if changes[0].Command != openflow15.FC_ADD {
+		t.Fatalf(
+			"renamed flow command = %d, want FC_ADD (%d)",
+			changes[0].Command,
+			openflow15.FC_ADD,
+		)
+	}
+
+	if changes[0].Cookie != after.Cookie() {
+		t.Fatalf("renamed flow cookie = %#x, want %#x", changes[0].Cookie, after.Cookie())
+	}
+}
