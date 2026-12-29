@@ -109,8 +109,8 @@ pub struct WanBucket {
 }
 
 impl WanBucket {
-    /// Mark this WAN bucket as incomplete for `reason` and discard its uncorroborated flow
-    /// pairs without clearing interface-level `rx_bytes` and `tx_bytes` counters.
+    /// Mark this WAN bucket as incomplete for `reason` while retaining both interface-level
+    /// `rx_bytes` and `tx_bytes` counters and the raw `flows` list for inspection.
     ///
     /// The first reason and the client byte totals at that moment stay in `rejection`.
     pub fn mark_incomplete(&mut self, reason: &str) {
@@ -123,7 +123,6 @@ impl WanBucket {
             });
         }
         self.complete = false;
-        self.flows.clear();
         self.check_coverage.clear();
     }
 
@@ -240,14 +239,15 @@ mod tests {
     }
 
     #[test]
-    fn mark_incomplete_clears_flows_but_preserves_interface_counters() {
+    fn mark_incomplete_preserves_flows_and_interface_counters() {
         let mut bucket = sample_bucket(5, 50_000);
         assert!(bucket.check(1_000));
 
         bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
         bucket.mark_incomplete("a later reason");
         assert!(!bucket.complete);
-        assert!(bucket.flows.is_empty());
+        assert_eq!(bucket.flows.len(), 1);
+        assert_eq!(bucket.attributed_totals(), (50_000, 0));
         assert_eq!(bucket.rx_bytes, 50_000);
         assert_eq!(
             bucket.rejection,

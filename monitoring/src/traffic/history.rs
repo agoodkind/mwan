@@ -146,34 +146,7 @@ impl StoredBucket {
             .extend(other.bucket.check_coverage);
         merge_spans(&mut self.bucket.check_coverage);
 
-        if self.bucket.complete && other.bucket.complete {
-            let mut merged: BTreeMap<(IpAddr, IpAddr, u8), (u64, u64)> = BTreeMap::new();
-            for flow in self.bucket.flows.drain(..).chain(other.bucket.flows) {
-                let entry = merged
-                    .entry((flow.client_ip, flow.destination_ip, flow.protocol))
-                    .or_insert((0, 0));
-                entry.0 = entry
-                    .0
-                    .checked_add(flow.rx_bytes)
-                    .context("overflow in merged flow RX bytes")?;
-                entry.1 = entry
-                    .1
-                    .checked_add(flow.tx_bytes)
-                    .context("overflow in merged flow TX bytes")?;
-            }
-            self.bucket.flows = merged
-                .into_iter()
-                .map(
-                    |((client_ip, destination_ip, protocol), (rx_bytes, tx_bytes))| FlowDelta {
-                        client_ip,
-                        destination_ip,
-                        protocol,
-                        rx_bytes,
-                        tx_bytes,
-                    },
-                )
-                .collect();
-        } else {
+        if !(self.bucket.complete && other.bucket.complete) {
             // The merged record keeps the first reason and the client totals of both sides,
             // like the interface counters above.
             self.bucket
@@ -189,6 +162,32 @@ impl StoredBucket {
                     .context("overflow in rejected client TX bytes")?;
             }
         }
+        let mut merged: BTreeMap<(IpAddr, IpAddr, u8), (u64, u64)> = BTreeMap::new();
+        for flow in self.bucket.flows.drain(..).chain(other.bucket.flows) {
+            let entry = merged
+                .entry((flow.client_ip, flow.destination_ip, flow.protocol))
+                .or_insert((0, 0));
+            entry.0 = entry
+                .0
+                .checked_add(flow.rx_bytes)
+                .context("overflow in merged flow RX bytes")?;
+            entry.1 = entry
+                .1
+                .checked_add(flow.tx_bytes)
+                .context("overflow in merged flow TX bytes")?;
+        }
+        self.bucket.flows = merged
+            .into_iter()
+            .map(
+                |((client_ip, destination_ip, protocol), (rx_bytes, tx_bytes))| FlowDelta {
+                    client_ip,
+                    destination_ip,
+                    protocol,
+                    rx_bytes,
+                    tx_bytes,
+                },
+            )
+            .collect();
         Ok(())
     }
 }
@@ -801,6 +800,75 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(seen, vec![("wan1".to_owned(), 50_000, 12_000, Some(1))]);
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_buckets_merge_and_preserve_flows_across_flush() -> Result<()> {
+        use crate::traffic::coverage::CLIENTS_EXCEED_WAN;
+        use crate::traffic::coverage::RejectionRecord;
+
+        let root = tempfile::tempdir()?;
+        let state_dir = root.path().join("state");
+        let runtime_dir = root.path().join("run");
+
+        let base = Time::from_timestamp(1_735_300_800, 0).context("base timestamp")?;
+        let identity = sample_identity(base)?;
+        let mut store = Store::open(&state_dir, &runtime_dir, 1_000)?;
+
+        for offset in [0_i64, 5_i64] {
+            let start = base + Duration::seconds(offset);
+            let end = start + Duration::seconds(5);
+            let span = Span { start, end };
+            let mut bucket = WanBucket {
+                wan: "wan1".to_owned(),
+                attribution_source: ATTRIBUTION_SOURCE.to_owned(),
+                complete: true,
+                rx_bytes: 100_000,
+                tx_bytes: 10_000,
+                flows: vec![FlowDelta {
+                    client_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                    destination_ip: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                    protocol: 6,
+                    rx_bytes: 150_000,
+                    tx_bytes: 10_000,
+                }],
+                coverage: vec![span],
+                check_coverage: vec![span],
+                rx_limit: 100_000,
+                tx_limit: 10_000,
+                rejection: None,
+            };
+            bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
+            let mut wans = BTreeMap::new();
+            wans.insert("wan1".to_owned(), bucket);
+            store.record_interval(start, end, &identity, wans)?;
+        }
+
+        store.flush_minutes(base + Duration::seconds(65), false, true)?;
+        let reloaded = Store::open(&state_dir, &root.path().join("run-reloaded"), 1_000)?;
+        let mut buckets = Vec::new();
+        reloaded.scan_range(base, base + Duration::hours(1), &mut |item| {
+            if let ScanItem::Bucket(stored, _) = item {
+                buckets.push(stored.bucket.clone());
+            }
+            Ok(())
+        })?;
+        assert_eq!(buckets.len(), 1);
+        let merged = &buckets[0];
+        assert!(!merged.complete);
+        assert_eq!(merged.rx_bytes, 200_000);
+        assert_eq!(merged.tx_bytes, 20_000);
+        assert_eq!(merged.flows.len(), 1);
+        assert_eq!(merged.attributed_totals(), (300_000, 20_000));
+        assert_eq!(
+            merged.rejection,
+            Some(RejectionRecord {
+                reason: CLIENTS_EXCEED_WAN.to_owned(),
+                client_rx_bytes: 300_000,
+                client_tx_bytes: 20_000,
+            })
+        );
         Ok(())
     }
 }

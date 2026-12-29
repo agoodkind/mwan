@@ -132,6 +132,7 @@ pub struct TrafficConfig {
     pub enabled: bool,
     #[serde(default)]
     pub internal_interfaces: Vec<String>,
+    pub sample_interval_secs: u64,
     pub max_link_mbps: u64,
     pub offload_delay_secs: u64,
     pub dhcp_leases_path: Option<PathBuf>,
@@ -352,6 +353,10 @@ impl Config {
 
     fn validate_traffic(&self) -> Result<()> {
         ensure!(
+            (1..=60).contains(&self.traffic.sample_interval_secs),
+            "traffic.sample_interval_secs must be between 1 and 60"
+        );
+        ensure!(
             self.traffic.max_link_mbps > 0,
             "traffic.max_link_mbps must be greater than zero"
         );
@@ -498,6 +503,7 @@ v6 = "2606:4700:4700::1111"
 [traffic]
 enabled = true
 internal_interfaces = ["lan0", "vlan10"]
+sample_interval_secs = 5
 max_link_mbps = 10000
 offload_delay_secs = 30
 
@@ -556,6 +562,7 @@ v4 = "208.67.222.222"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 15
 dhcp_leases_path = "/tmp/dhcp.leases"
@@ -655,6 +662,34 @@ traffic_cpu_max = "10000 50000"
 
         let zero_rate = OPENWRT_FIXTURE.replace("max_link_mbps = 1000", "max_link_mbps = 0");
         assert!(Config::parse_str(&zero_rate).is_err());
+
+        let zero_sample =
+            OPENWRT_FIXTURE.replace("sample_interval_secs = 5", "sample_interval_secs = 0");
+        assert!(Config::parse_str(&zero_sample).is_err());
+
+        let long_sample =
+            OPENWRT_FIXTURE.replace("sample_interval_secs = 5", "sample_interval_secs = 61");
+        assert!(Config::parse_str(&long_sample).is_err());
+
+        let min_sample =
+            OPENWRT_FIXTURE.replace("sample_interval_secs = 5", "sample_interval_secs = 1");
+        assert_eq!(
+            Config::parse_str(&min_sample)
+                .unwrap()
+                .traffic
+                .sample_interval_secs,
+            1
+        );
+
+        let max_sample =
+            OPENWRT_FIXTURE.replace("sample_interval_secs = 5", "sample_interval_secs = 60");
+        assert_eq!(
+            Config::parse_str(&max_sample)
+                .unwrap()
+                .traffic
+                .sample_interval_secs,
+            60
+        );
 
         let zero_cpu = OPENWRT_FIXTURE.replace(
             "health_cpu_max = \"10000 50000\"",

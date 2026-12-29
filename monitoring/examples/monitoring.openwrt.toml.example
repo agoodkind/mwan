@@ -32,6 +32,7 @@ v6 = "2620:119:35::35"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 15
 dhcp_leases_path = "/tmp/dhcp.leases"

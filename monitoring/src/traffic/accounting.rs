@@ -221,13 +221,46 @@ impl Unmatched {
         self.entries.clear();
     }
 
+    /// Drop allowances older than `offload_delay` relative to `now` (or in the future).
+    pub fn prune(&mut self, now: Time, offload_delay: Duration) {
+        self.entries
+            .retain(|&(at, _)| at <= now && now - at <= offload_delay);
+    }
+
+    /// Return the summed `[rx, tx]` bytes across all retained entries.
+    pub fn totals(&self) -> [u128; 2] {
+        [0, 1].map(|side| {
+            self.entries
+                .iter()
+                .map(|(_, bytes)| u128::from(bytes[side]))
+                .sum::<u128>()
+        })
+    }
+
+    /// Consume `needed` `[rx, tx]` bytes from the oldest retained entries first.
+    pub fn consume_oldest(&mut self, mut needed: [u64; 2]) {
+        for (_, bytes) in &mut self.entries {
+            for side in [0, 1] {
+                let used = needed[side].min(bytes[side]);
+                bytes[side] -= used;
+                needed[side] -= used;
+            }
+        }
+        while self
+            .entries
+            .front()
+            .is_some_and(|(_, bytes)| *bytes == [0, 0])
+        {
+            self.entries.pop_front();
+        }
+    }
+
     /// Keep the `wan` `[rx, tx]` bytes of a rejected interval as allowance.
     ///
     /// A rejected interval does not credit a client with any of its bytes. Connection
     /// tracking can still report hardware-forwarded bytes of that interval later.
     pub fn keep_rejected(&mut self, now: Time, wan: [u64; 2], offload_delay: Duration) {
-        self.entries
-            .retain(|&(at, _)| at <= now && now - at <= offload_delay);
+        self.prune(now, offload_delay);
         self.entries.push_back((now, wan));
     }
 
@@ -243,37 +276,66 @@ impl Unmatched {
         wan: [u64; 2],
         offload_delay: Duration,
     ) -> std::result::Result<[u64; 2], [u128; 2]> {
-        self.entries
-            .retain(|&(at, _)| at <= now && now - at <= offload_delay);
-        let mut late = [0, 1].map(|side| client_totals[side].saturating_sub(wan[side]));
-        let recent = [0, 1].map(|side| {
-            self.entries
-                .iter()
-                .map(|(_, bytes)| u128::from(bytes[side]))
-                .sum::<u128>()
-        });
+        self.prune(now, offload_delay);
+        let recent = self.totals();
+        // Consume the oldest WAN bytes first so steady transfers longer than
+        // `offload_delay` keep fresh WAN bytes available for their final late updates.
+        self.entries.push_back((now, wan));
         let explained = [0, 1]
             .into_iter()
-            .all(|side| u128::from(late[side]) <= recent[side]);
-        if explained {
-            for (_, bytes) in &mut self.entries {
-                for side in [0, 1] {
-                    let used = late[side].min(bytes[side]);
-                    bytes[side] -= used;
-                    late[side] -= used;
-                }
+            .all(|side| u128::from(client_totals[side]) <= recent[side] + u128::from(wan[side]));
+        if !explained {
+            // Do not bank WAN bytes already exceeded by client totals on a failed reading,
+            // or a sustained double-count could pass every other interval.
+            if let Some((_, back)) = self.entries.back_mut() {
+                *back = [0, 1].map(|side| wan[side].saturating_sub(client_totals[side]));
             }
+            return Err(recent);
         }
-        self.entries.push_back((
-            now,
-            [0, 1].map(|side| wan[side].saturating_sub(client_totals[side])),
-        ));
-        if explained {
-            Ok([0, 1].map(|side| wan[side].max(client_totals[side])))
-        } else {
-            Err(recent)
-        }
+        self.consume_oldest(client_totals);
+        Ok([0, 1].map(|side| wan[side].max(client_totals[side])))
     }
+}
+
+/// Raw per-WAN observation buffered until `offload_delay` has elapsed after `end`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingWanSample {
+    pub wan: String,
+    pub wan_rx: u64,
+    pub wan_tx: u64,
+    pub wan_remaining: [u64; 2],
+    pub flows: Vec<FlowDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_rejection: Option<String>,
+    #[serde(default)]
+    pub uplink_invalid: bool,
+}
+
+/// One raw collection interval buffered in the collector awaiting delayed reconciliation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSample {
+    pub start: Time,
+    pub end: Time,
+    pub identity: ClientIdentitySnapshot,
+    pub wans: BTreeMap<String, PendingWanSample>,
+}
+
+/// One reconciled collection interval ready to record into `history::Store`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedInterval {
+    pub start: Time,
+    pub end: Time,
+    pub identity: ClientIdentitySnapshot,
+    pub buckets: BTreeMap<String, WanBucket>,
+}
+
+fn flow_totals(flows: &[FlowDelta]) -> [u64; 2] {
+    flows.iter().fold([0u64, 0u64], |[rx, tx], flow| {
+        [
+            rx.saturating_add(flow.rx_bytes),
+            tx.saturating_add(flow.tx_bytes),
+        ]
+    })
 }
 
 /// Return the time in which a connection's counter increase must fit the link rate.
@@ -303,7 +365,8 @@ struct Previous {
     bytes: [u64; 2],
     packets: [u64; 2],
     metadata: (u32, u32, u8, u16, u16),
-    at: Time,
+    seen_at: Time,
+    counter_at: Time,
     tainted: bool,
 }
 
@@ -414,6 +477,7 @@ pub struct MultiWanAccounting {
     prior_closed: HashSet<FlowKey>,
     pending: Pending,
     unmatched: HashMap<String, Unmatched>,
+    pending_samples: VecDeque<PendingSample>,
 }
 
 impl MultiWanAccounting {
@@ -429,6 +493,7 @@ impl MultiWanAccounting {
             prior_closed: HashSet::new(),
             pending: Pending::default(),
             unmatched: HashMap::new(),
+            pending_samples: VecDeque::new(),
         }
     }
 
@@ -461,7 +526,7 @@ impl MultiWanAccounting {
                     self.pending
                         .reject("missing conntrack generation identifier");
                 }
-                old.at = at;
+                old.seen_at = at;
                 return;
             }
             Self::update(
@@ -531,7 +596,8 @@ impl MultiWanAccounting {
                     bytes: [0; 2],
                     packets: [0; 2],
                     metadata: flow.metadata(),
-                    at,
+                    seen_at: at,
+                    counter_at: at,
                     tainted: false,
                 })
             }
@@ -554,8 +620,8 @@ impl MultiWanAccounting {
         max_link_mbps: u64,
         counter_delay: Duration,
     ) {
-        let start = old.at;
-        old.at = at;
+        let start = old.counter_at;
+        old.seen_at = at;
         if flow.id == 0 {
             pending.reject("missing conntrack generation identifier");
         }
@@ -600,13 +666,19 @@ impl MultiWanAccounting {
             pending.reject("implausible conntrack byte or packet increments");
             tainted = true;
         }
+        let counter_at = if flow.baseline || delta != [0, 0] || count != [0, 0] {
+            at
+        } else {
+            start
+        };
         *old = Previous {
             reply: [flow.pair.reply_source, flow.pair.reply_destination],
             baseline: flow.baseline,
             bytes,
             packets,
             metadata,
-            at,
+            seen_at: at,
+            counter_at,
             tainted,
         };
     }
@@ -615,7 +687,7 @@ impl MultiWanAccounting {
     pub fn finish_dump(&mut self, start: Time, at: Time) -> Pending {
         let mut data = self.finish(at);
         for (&key, state) in &self.previous {
-            if state.at >= start && state.at <= at && !state.tainted && key.id != 0 {
+            if state.seen_at >= start && state.seen_at <= at && !state.tainted && key.id != 0 {
                 data.connections.push(CounterSnapshot {
                     key,
                     reply: state.reply,
@@ -644,12 +716,12 @@ impl MultiWanAccounting {
         {
             self.oldest = None;
             self.previous.retain(|_, state| {
-                if at - state.at > Duration::minutes(10) {
+                if at - state.seen_at > Duration::minutes(10) {
                     self.pending.reject("missing conntrack destruction event");
                     return false;
                 }
-                if self.oldest.is_none_or(|oldest| state.at < oldest) {
-                    self.oldest = Some(state.at);
+                if self.oldest.is_none_or(|oldest| state.seen_at < oldest) {
+                    self.oldest = Some(state.seen_at);
                 }
                 true
             });
@@ -697,14 +769,24 @@ impl MultiWanAccounting {
         self.unmatched = saved;
     }
 
-    /// Attribute flows in `pending` across `wans` and corroborate each WAN independently
-    /// against its `/proc/net/dev` interval delta in `uplink_deltas`.
-    ///
-    /// When one WAN fails corroboration (for example, OVS hardware offload mismatch or
-    /// counter reset), only that WAN's `WanBucket` is marked `complete = false` with its
-    /// flow list cleared; its interface `rx_bytes` and `tx_bytes` are preserved and other
-    /// WANs remain unaffected.
-    pub fn corroborate(
+    /// Export buffered unsettled samples for restart checkpoint persistence.
+    pub fn export_pending_samples(&self) -> Vec<PendingSample> {
+        self.pending_samples.iter().cloned().collect()
+    }
+
+    /// Restore buffered unsettled samples after a restart.
+    pub fn restore_pending_samples(&mut self, saved: Vec<PendingSample>) {
+        self.pending_samples = saved.into_iter().collect();
+    }
+
+    /// Return the start timestamp of the oldest still-buffered sample, if any.
+    pub fn oldest_pending_start(&self) -> Option<Time> {
+        self.pending_samples.front().map(|sample| sample.start)
+    }
+
+    /// Attribute flows in `pending` across `wans`, apply collection-time uplink integrity
+    /// checks, and append the raw interval to the delayed reconciliation buffer.
+    pub fn enqueue_sample(
         &mut self,
         pending: &Pending,
         identity: &ClientIdentitySnapshot,
@@ -712,7 +794,7 @@ impl MultiWanAccounting {
         uplink_deltas: &HashMap<String, WanUplink>,
         interval_start: Time,
         interval_end: Time,
-    ) -> BTreeMap<String, WanBucket> {
+    ) {
         let mut flows_by_wan: HashMap<String, Vec<FlowDelta>> = HashMap::new();
         for (&(pair, mark), &bytes) in &pending.pairs {
             let Some((client_ip, destination_ip, reverse)) = client_direction(identity, &pair)
@@ -736,35 +818,16 @@ impl MultiWanAccounting {
                 });
         }
 
-        let span = Span {
-            start: interval_start,
-            end: interval_end,
-        };
         let elapsed_ms = (interval_end - interval_start).num_milliseconds().max(0) as u64;
         let max_interval_bytes = byte_limit(elapsed_ms, self.max_link_mbps);
 
-        let mut buckets = BTreeMap::new();
+        let mut wan_samples = BTreeMap::new();
         for wan in wans {
             let uplink = uplink_deltas.get(&wan.name);
             let (wan_rx, wan_tx) = match uplink {
                 Some(entry) if entry.iface == wan.iface => (entry.rx_bytes, entry.tx_bytes),
                 _ => (0, 0),
             };
-            let wan_flows = flows_by_wan.remove(&wan.name).unwrap_or_default();
-            let mut bucket = WanBucket {
-                wan: wan.name.clone(),
-                attribution_source: ATTRIBUTION_SOURCE.to_owned(),
-                complete: true,
-                rx_bytes: wan_rx,
-                tx_bytes: wan_tx,
-                flows: wan_flows,
-                coverage: vec![span],
-                check_coverage: vec![span],
-                rx_limit: wan_rx,
-                tx_limit: wan_tx,
-                rejection: None,
-            };
-
             let uplink_rejection = if !uplink.is_some_and(|entry| entry.iface == wan.iface) {
                 Some(MISSING_UPLINK_COUNTERS)
             } else if interval_end <= interval_start {
@@ -774,41 +837,197 @@ impl MultiWanAccounting {
             } else {
                 None
             };
+            let hard_rejection = pending
+                .rejection
+                .or(uplink_rejection)
+                .map(ToOwned::to_owned);
+            let wan_flows = flows_by_wan.remove(&wan.name).unwrap_or_default();
+            wan_samples.insert(
+                wan.name.clone(),
+                PendingWanSample {
+                    wan: wan.name.clone(),
+                    wan_rx,
+                    wan_tx,
+                    wan_remaining: [wan_rx, wan_tx],
+                    flows: wan_flows,
+                    hard_rejection,
+                    uplink_invalid: uplink_rejection.is_some(),
+                },
+            );
+        }
 
-            if let Some(reason) = pending.rejection.or(uplink_rejection) {
-                let unmatched = self.unmatched.entry(wan.name.clone()).or_default();
-                if uplink_rejection.is_some() {
+        self.pending_samples.push_back(PendingSample {
+            start: interval_start,
+            end: interval_end,
+            identity: identity.clone(),
+            wans: wan_samples,
+        });
+    }
+
+    /// Reconcile and drain every buffered sample with an end time at least `offload_delay`
+    /// before `now`, and cap queue length under clock jumps.
+    pub fn drain_ready(&mut self, now: Time) -> Vec<SealedInterval> {
+        let max_buffered = (self.offload_delay.num_seconds().max(1) as usize).saturating_add(64);
+        let mut sealed = Vec::new();
+        while self.pending_samples.front().is_some_and(|sample| {
+            now - sample.end >= self.offload_delay || self.pending_samples.len() > max_buffered
+        }) {
+            if let Some(interval) = self.reconcile_front() {
+                sealed.push(interval);
+            }
+        }
+        sealed
+    }
+
+    /// Reconcile and drain all buffered samples immediately in chronological order.
+    pub fn seal_all(&mut self) -> Vec<SealedInterval> {
+        let mut sealed = Vec::new();
+        while let Some(interval) = self.reconcile_front() {
+            sealed.push(interval);
+        }
+        sealed
+    }
+
+    /// Reconcile the oldest buffered sample against prior unmatched WAN bytes and
+    /// lookahead WAN surplus within `offload_delay`.
+    ///
+    /// When one WAN fails corroboration (for example, OVS hardware offload mismatch or
+    /// counter reset), only that WAN's `WanBucket` is marked `complete = false`; its
+    /// interface `rx_bytes` and `tx_bytes` and raw `flows` stay intact and other
+    /// WANs remain unaffected.
+    fn reconcile_front(&mut self) -> Option<SealedInterval> {
+        let sample = self.pending_samples.pop_front()?;
+        let span = Span {
+            start: sample.start,
+            end: sample.end,
+        };
+
+        let mut buckets = BTreeMap::new();
+        for (wan_name, wan_sample) in sample.wans {
+            let mut bucket = WanBucket {
+                wan: wan_sample.wan,
+                attribution_source: ATTRIBUTION_SOURCE.to_owned(),
+                complete: true,
+                rx_bytes: wan_sample.wan_rx,
+                tx_bytes: wan_sample.wan_tx,
+                flows: wan_sample.flows,
+                coverage: vec![span],
+                check_coverage: vec![span],
+                rx_limit: wan_sample.wan_rx,
+                tx_limit: wan_sample.wan_tx,
+                rejection: None,
+            };
+
+            let unmatched = self.unmatched.entry(wan_name.clone()).or_default();
+            if let Some(reason) = wan_sample.hard_rejection {
+                if wan_sample.uplink_invalid {
                     unmatched.clear();
                 } else {
-                    unmatched.keep_rejected(interval_end, [wan_rx, wan_tx], self.offload_delay);
+                    unmatched.keep_rejected(
+                        sample.end,
+                        wan_sample.wan_remaining,
+                        self.offload_delay,
+                    );
                 }
-                bucket.mark_incomplete(reason);
-                buckets.insert(wan.name.clone(), bucket);
+                bucket.mark_incomplete(&reason);
+                buckets.insert(wan_name, bucket);
                 continue;
             }
 
             let (client_rx, client_tx) = bucket.attributed_totals();
-            let unmatched = self.unmatched.entry(wan.name.clone()).or_default();
-            match unmatched.validate(
-                [client_rx, client_tx],
-                interval_end,
-                [wan_rx, wan_tx],
-                self.offload_delay,
-            ) {
-                Ok([rx_limit, tx_limit]) => {
-                    bucket.rx_limit = rx_limit;
-                    bucket.tx_limit = tx_limit;
+            let client_totals = [client_rx, client_tx];
+            unmatched.prune(sample.end, self.offload_delay);
+            unmatched
+                .entries
+                .push_back((sample.end, wan_sample.wan_remaining));
+            let available = unmatched.totals();
+            let shortfall =
+                [0, 1].map(|side| u128::from(client_totals[side]).saturating_sub(available[side]));
+
+            if shortfall == [0, 0] {
+                unmatched.consume_oldest(client_totals);
+                bucket.rx_limit = wan_sample.wan_rx.max(client_rx);
+                bucket.tx_limit = wan_sample.wan_tx.max(client_tx);
+                if let Some(rejection) = bucket.check_reason(self.max_link_mbps) {
+                    bucket.mark_incomplete(rejection.describe());
+                }
+            } else {
+                let mut lookahead_surplus = [0u128; 2];
+                for future in &self.pending_samples {
+                    if future.end < sample.end || future.end - sample.end > self.offload_delay {
+                        break;
+                    }
+                    let Some(future_wan) = future.wans.get(&wan_name) else {
+                        continue;
+                    };
+                    if future_wan.uplink_invalid {
+                        break;
+                    }
+                    if future_wan.hard_rejection.is_some() {
+                        continue;
+                    }
+                    let future_client = flow_totals(&future_wan.flows);
+                    for side in [0, 1] {
+                        lookahead_surplus[side] += u128::from(
+                            future_wan.wan_remaining[side].saturating_sub(future_client[side]),
+                        );
+                    }
+                }
+                if shortfall[0] <= lookahead_surplus[0] && shortfall[1] <= lookahead_surplus[1] {
+                    let from_unmatched = [0, 1].map(|side| {
+                        client_totals[side].min(u64::try_from(available[side]).unwrap_or(u64::MAX))
+                    });
+                    unmatched.consume_oldest(from_unmatched);
+                    let mut borrow = [shortfall[0] as u64, shortfall[1] as u64];
+                    for future in &mut self.pending_samples {
+                        if borrow == [0, 0]
+                            || future.end < sample.end
+                            || future.end - sample.end > self.offload_delay
+                        {
+                            break;
+                        }
+                        let Some(future_wan) = future.wans.get_mut(&wan_name) else {
+                            continue;
+                        };
+                        if future_wan.uplink_invalid {
+                            break;
+                        }
+                        if future_wan.hard_rejection.is_some() {
+                            continue;
+                        }
+                        let future_client = flow_totals(&future_wan.flows);
+                        for side in [0, 1] {
+                            let surplus =
+                                future_wan.wan_remaining[side].saturating_sub(future_client[side]);
+                            let used = borrow[side].min(surplus);
+                            future_wan.wan_remaining[side] -= used;
+                            borrow[side] -= used;
+                        }
+                    }
+                    bucket.rx_limit = wan_sample.wan_rx.max(client_rx);
+                    bucket.tx_limit = wan_sample.wan_tx.max(client_tx);
                     if let Some(rejection) = bucket.check_reason(self.max_link_mbps) {
                         bucket.mark_incomplete(rejection.describe());
                     }
-                }
-                Err(_) => {
+                } else {
+                    // Do not bank WAN bytes already exceeded by client totals on a failed
+                    // reading, or a sustained double-count could pass every other interval.
+                    if let Some((_, back)) = unmatched.entries.back_mut() {
+                        *back = [0, 1].map(|side| {
+                            wan_sample.wan_remaining[side].saturating_sub(client_totals[side])
+                        });
+                    }
                     bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
                 }
             }
-            buckets.insert(wan.name.clone(), bucket);
+            buckets.insert(wan_name, bucket);
         }
-        buckets
+        Some(SealedInterval {
+            start: sample.start,
+            end: sample.end,
+            identity: sample.identity,
+            buckets,
+        })
     }
 }
 
@@ -857,6 +1076,7 @@ mod tests {
         TrafficConfig {
             enabled: true,
             internal_interfaces: vec!["lan0".to_owned()],
+            sample_interval_secs: 5,
             max_link_mbps,
             offload_delay_secs,
             dhcp_leases_path: None,
@@ -966,7 +1186,11 @@ mod tests {
             },
         );
 
-        let buckets = accounting.corroborate(&pending, &identity, &wans, &uplinks, t0, t1);
+        accounting.enqueue_sample(&pending, &identity, &wans, &uplinks, t0, t1);
+        assert!(accounting.drain_ready(t1).is_empty());
+        let sealed = accounting.drain_ready(t1 + Duration::seconds(30));
+        assert_eq!(sealed.len(), 1);
+        let buckets = &sealed[0].buckets;
         let b1 = buckets.get("wan1").context("missing wan1 bucket")?;
         let b2 = buckets.get("wan2").context("missing wan2 bucket")?;
 
@@ -978,11 +1202,12 @@ mod tests {
         assert_eq!(b1.flows[0].rx_bytes, 10_000);
         assert_eq!(b1.flows[0].tx_bytes, 2_000);
 
-        // WAN 2 is marked incomplete and its uncorroborated flows are cleared,
-        // while its interface usage counters remain intact and WAN 1 is unaffected.
+        // WAN 2 fails verification while keeping both interface counters and raw flows,
+        // and WAN 1 stays unaffected.
         assert!(!b2.complete);
         assert!(!b2.check(cfg.max_link_mbps));
-        assert!(b2.flows.is_empty());
+        assert_eq!(b2.flows.len(), 1);
+        assert_eq!(b2.attributed_totals(), (50_000, 4_000));
         assert_eq!(b2.rx_bytes, 5_000);
         assert_eq!(b2.tx_bytes, 4_000);
         let rejection = b2.rejection.as_ref().context("missing wan2 rejection")?;
@@ -1027,20 +1252,20 @@ mod tests {
                 tx_bytes: 53_998,
             },
         );
-        let buckets1 = before.corroborate(&pending1, &identity, &wans, &uplinks1, t0, t1);
-        let b1 = buckets1.get("wan1").context("missing wan1")?;
-        assert!(b1.complete);
-        assert_eq!(b1.attributed_totals(), (1_855_769, 53_998));
+        before.enqueue_sample(&pending1, &identity, &wans, &uplinks1, t0, t1);
 
-        // Export active counters and rolling unmatched allowance before restart.
+        // Export active counters, unmatched allowance, and unsettled samples before restart.
         let saved_counters = before.export_active_counters();
         let saved_unmatched = before.export_unmatched();
+        let saved_pending = before.export_pending_samples();
         assert_eq!(saved_counters.len(), 1);
+        assert_eq!(saved_pending.len(), 1);
 
         // Interval 2 after restart: first baseline dump sees 2_427_409 down, 69_754 up.
         // The gap delta is 571_640 down, 15_756 up.
         let mut after = MultiWanAccounting::new(&cfg);
         after.restore_unmatched(saved_unmatched);
+        after.restore_pending_samples(saved_pending);
         let t2 = t1 + Duration::seconds(3);
         let current = make_nat_flow(42, client_ip, remote, wan_ip, 69_754, 2_427_409, 1_590);
         after.observe(current, t2, true);
@@ -1057,10 +1282,7 @@ mod tests {
                 tx_bytes: 15_756,
             },
         );
-        let buckets2 = after.corroborate(&pending2, &identity, &wans, &uplinks2, t1, t2);
-        let b2 = buckets2.get("wan1").context("missing wan1")?;
-        assert!(b2.complete);
-        assert_eq!(b2.attributed_totals(), (571_640, 15_756));
+        after.enqueue_sample(&pending2, &identity, &wans, &uplinks2, t1, t2);
 
         // Interval 3 after restart: flow grows to 8_721_031 down, 242_418 up.
         // Delta is 6_293_622 down, 172_664 up.
@@ -1079,16 +1301,20 @@ mod tests {
                 tx_bytes: 172_664,
             },
         );
-        let buckets3 = after.corroborate(&pending3, &identity, &wans, &uplinks3, t2, t3);
-        let b3 = buckets3.get("wan1").context("missing wan1")?;
-        assert!(b3.complete);
-        assert_eq!(b3.attributed_totals(), (6_293_622, 172_664));
+        after.enqueue_sample(&pending3, &identity, &wans, &uplinks3, t2, t3);
+
+        let sealed = after.seal_all();
+        assert_eq!(sealed.len(), 3);
+        let mut total_rx = 0;
+        let mut total_tx = 0;
+        for interval in &sealed {
+            let bucket = interval.buckets.get("wan1").context("missing wan1")?;
+            assert!(bucket.complete);
+            total_rx += bucket.attributed_totals().0;
+            total_tx += bucket.attributed_totals().1;
+        }
 
         // Total across all three intervals matches cumulative kernel counter exactly.
-        let total_rx =
-            b1.attributed_totals().0 + b2.attributed_totals().0 + b3.attributed_totals().0;
-        let total_tx =
-            b1.attributed_totals().1 + b2.attributed_totals().1 + b3.attributed_totals().1;
         assert_eq!((total_rx, total_tx), (8_721_031, 242_418));
         Ok(())
     }
@@ -1154,14 +1380,236 @@ mod tests {
                     tx_bytes: 0,
                 },
             );
-            let buckets = accounting.corroborate(&pending, &identity, &wans, &uplinks, start, end);
-            let bucket = buckets.get("wan1").context("missing wan1 bucket")?;
+            accounting.enqueue_sample(&pending, &identity, &wans, &uplinks, start, end);
+        }
+        let sealed = accounting.seal_all();
+        assert_eq!(sealed.len(), steps.len());
+        for (index, interval) in sealed.iter().enumerate() {
+            let bucket = interval
+                .buckets
+                .get("wan1")
+                .context("missing wan1 bucket")?;
             assert_eq!(bucket.rejection, None, "reading {index}");
             assert!(bucket.check(cfg.max_link_mbps), "reading {index}");
             verified_rx += bucket.attributed_totals().0;
         }
         assert_eq!(rejections, [None, None, None, None]);
         assert_eq!(verified_rx, 1_842_000_000);
+        Ok(())
+    }
+
+    #[test]
+    fn late_report_after_a_long_steady_transfer_stays_explained() {
+        let delay = Duration::seconds(30);
+        let reading = Duration::seconds(5);
+        let megabytes = 100_000_000;
+        let mut unmatched = Unmatched::default();
+        let mut now = Time::default();
+
+        // The interface counts 100 MB in each of 12 readings. Connection tracking
+        // reports each 100 MB one reading later, and the transfer lasts 60 seconds.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([0, 0], now, [megabytes, 0], delay)
+                .is_ok()
+        );
+        for _ in 0..11 {
+            now += reading;
+            assert!(
+                unmatched
+                    .validate([megabytes, 0], now, [megabytes, 0], delay)
+                    .is_ok()
+            );
+        }
+
+        // The last report arrives after the interface stopped counting.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([megabytes, 0], now, [0, 0], delay)
+                .is_ok()
+        );
+
+        // Client bytes without any WAN bytes still fail.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([megabytes, 0], now, [0, 0], delay)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unchanged_hardware_counters_across_multiple_dumps_preserve_elapsed_window() -> Result<()> {
+        let identity = test_identity()?;
+        let wan_ip = Ipv4Addr::new(198, 51, 100, 10);
+        let client_ip = Ipv4Addr::new(10, 230, 0, 17);
+        let remote = Ipv4Addr::new(1, 1, 1, 1);
+        let cfg = traffic_config(1_000, 30);
+        let mut accounting = MultiWanAccounting::new(&cfg);
+        let t0 = Time::default();
+
+        // Open flow at t=5s with 1,500 bytes.
+        let mut opened = make_nat_flow(77, client_ip, remote, wan_ip, 0, 1_500, 1);
+        opened.original_packets = 0;
+        opened.new = true;
+        accounting.observe(opened.clone(), t0 + Duration::seconds(5), false);
+        let _ = accounting.finish_dump(t0, t0 + Duration::seconds(5));
+
+        // Eight dumps (40 seconds) pass with unchanged counters while hardware batches stats.
+        for step in 2..=9 {
+            let at = t0 + Duration::seconds(5 * step);
+            let mut unchanged = opened.clone();
+            unchanged.new = false;
+            accounting.observe(unchanged, at, false);
+            let pending = accounting.finish_dump(at - Duration::seconds(5), at);
+            assert_eq!(pending.rejection, None, "unchanged step {step}");
+        }
+
+        // At t=50s (45 seconds after last counter change), hardware flushes 5.0 GB (45s at ~890 Mbps).
+        // A 5s elapsed window + 30s offload_delay + 1s skew allows only 4.5 GB and would reject this.
+        // Preserving counter_at gives 45s + 30s + 1s = 76s (9.5 GB limit) and accepts it.
+        let burst_at = t0 + Duration::seconds(50);
+        let mut burst = make_nat_flow(77, client_ip, remote, wan_ip, 0, 5_000_001_500, 3_500_001);
+        burst.original_packets = 0;
+        accounting.observe(burst, burst_at, false);
+        let pending = accounting.finish_dump(burst_at - Duration::seconds(5), burst_at);
+        assert_eq!(pending.rejection, None);
+        let total_rx: u64 = pending.pairs.values().map(|bytes| bytes[1]).sum();
+        assert_eq!(total_rx, 5_000_000_000);
+        let _ = identity;
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_direction_wan_lag_reconciles_from_lookahead_surplus() -> Result<()> {
+        let identity = test_identity()?;
+        let wan_ip = Ipv4Addr::new(198, 51, 100, 10);
+        let client_ip = Ipv4Addr::new(10, 230, 0, 17);
+        let remote = Ipv4Addr::new(1, 1, 1, 1);
+        let wans = vec![WanContext {
+            name: "wan1".to_owned(),
+            iface: "eth0".to_owned(),
+            addresses: vec![IpAddr::V4(wan_ip)],
+            delegated_prefix: None,
+            fwmark: None,
+        }];
+        let cfg = traffic_config(1_000, 30);
+        let mut accounting = MultiWanAccounting::new(&cfg);
+        let t0 = Time::default();
+        let t1 = t0 + Duration::seconds(5);
+        let t2 = t1 + Duration::seconds(5);
+
+        // Reading 1: conntrack reports 100 MB before WAN interface counter catches up.
+        let mut f1 = make_nat_flow(31, client_ip, remote, wan_ip, 0, 100_000_000, 70_000);
+        f1.original_packets = 0;
+        f1.new = true;
+        accounting.observe(f1.clone(), t1, false);
+        let p1 = accounting.finish_dump(t0, t1);
+        let mut u1 = HashMap::new();
+        u1.insert(
+            "wan1".to_owned(),
+            WanUplink {
+                iface: "eth0".to_owned(),
+                rx_bytes: 0,
+                tx_bytes: 0,
+            },
+        );
+        accounting.enqueue_sample(&p1, &identity, &wans, &u1, t0, t1);
+        assert!(accounting.drain_ready(t1).is_empty());
+
+        // Reading 2: WAN interface reports the 100 MB while conntrack is unchanged.
+        let mut f2 = f1;
+        f2.new = false;
+        accounting.observe(f2, t2, false);
+        let p2 = accounting.finish_dump(t1, t2);
+        let mut u2 = HashMap::new();
+        u2.insert(
+            "wan1".to_owned(),
+            WanUplink {
+                iface: "eth0".to_owned(),
+                rx_bytes: 100_000_000,
+                tx_bytes: 0,
+            },
+        );
+        accounting.enqueue_sample(&p2, &identity, &wans, &u2, t1, t2);
+
+        let sealed = accounting.drain_ready(t2 + Duration::seconds(30));
+        assert_eq!(sealed.len(), 2);
+        for (index, interval) in sealed.iter().enumerate() {
+            let bucket = interval.buckets.get("wan1").context("missing wan1")?;
+            assert!(bucket.complete, "reading {index} should reconcile");
+            assert_eq!(bucket.rejection, None, "reading {index}");
+        }
+        assert_eq!(
+            sealed[0].buckets["wan1"].attributed_totals(),
+            (100_000_000, 0)
+        );
+        assert_eq!(sealed[1].buckets["wan1"].attributed_totals(), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn sustained_double_counting_fails_immediately_despite_lookahead() -> Result<()> {
+        let identity = test_identity()?;
+        let wan_ip = Ipv4Addr::new(198, 51, 100, 10);
+        let client_ip = Ipv4Addr::new(10, 230, 0, 17);
+        let remote = Ipv4Addr::new(1, 1, 1, 1);
+        let wans = vec![WanContext {
+            name: "wan1".to_owned(),
+            iface: "eth0".to_owned(),
+            addresses: vec![IpAddr::V4(wan_ip)],
+            delegated_prefix: None,
+            fwmark: None,
+        }];
+        let cfg = traffic_config(1_000, 30);
+        let mut accounting = MultiWanAccounting::new(&cfg);
+        let t0 = Time::default();
+
+        // Each reading reports 200 MB client download against only 100 MB on WAN.
+        // Future readings have zero surplus, so lookahead cannot mask the double count.
+        for step in 0..4_i64 {
+            let start = t0 + Duration::seconds(5 * step);
+            let end = start + Duration::seconds(5);
+            let mut flow = make_nat_flow(
+                88,
+                client_ip,
+                remote,
+                wan_ip,
+                0,
+                200_000_000 * (step as u64 + 1),
+                140_000 * (step as u64 + 1),
+            );
+            flow.original_packets = 0;
+            flow.new = step == 0;
+            accounting.observe(flow, end, false);
+            let pending = accounting.finish_dump(start, end);
+            let mut uplinks = HashMap::new();
+            uplinks.insert(
+                "wan1".to_owned(),
+                WanUplink {
+                    iface: "eth0".to_owned(),
+                    rx_bytes: 100_000_000,
+                    tx_bytes: 0,
+                },
+            );
+            accounting.enqueue_sample(&pending, &identity, &wans, &uplinks, start, end);
+        }
+
+        let sealed = accounting.seal_all();
+        assert_eq!(sealed.len(), 4);
+        for (index, interval) in sealed.iter().enumerate() {
+            let bucket = interval.buckets.get("wan1").context("missing wan1")?;
+            assert!(!bucket.complete, "reading {index} must fail");
+            assert_eq!(
+                bucket.rejection.as_ref().map(|r| r.reason.as_str()),
+                Some(CLIENTS_EXCEED_WAN),
+                "reading {index}"
+            );
+            assert_eq!(bucket.flows.len(), 1, "reading {index} preserves raw flows");
+            assert_eq!(bucket.attributed_totals(), (200_000_000, 0));
+        }
         Ok(())
     }
 }

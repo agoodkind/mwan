@@ -391,6 +391,7 @@ mod tests {
             traffic: TrafficConfig {
                 enabled: false,
                 internal_interfaces: Vec::new(),
+                sample_interval_secs: 5,
                 max_link_mbps: 1000,
                 offload_delay_secs: 15,
                 dhcp_leases_path: None,
