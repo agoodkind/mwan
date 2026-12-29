@@ -1126,8 +1126,8 @@ fn run_watch_loop(
                 let start_epoch = end_epoch - DAILY_WINDOW_SECS;
                 let end_dt = DateTime::from_timestamp(end_epoch, 0).unwrap_or(flush_now);
                 let start_dt = end_dt - ChronoDuration::seconds(DAILY_WINDOW_SECS);
-                let top_talkers = load_top_talkers(cfg, start_dt, end_dt);
                 let device_traffic = load_device_traffic(cfg, start_dt, end_dt);
+                let top_talkers = BTreeMap::new();
                 daily_state.next_summary_epoch = crate::loss::usage::next_summary_epoch(
                     end_epoch,
                     &cfg.alerts.timezone,
@@ -1244,8 +1244,8 @@ pub fn run_summary_email_with_hooks(
         None => None,
     };
     let start_dt = now - ChronoDuration::seconds(DAILY_WINDOW_SECS);
-    let top_talkers = load_top_talkers(cfg, start_dt, now);
     let device_traffic = load_device_traffic(cfg, start_dt, now);
+    let top_talkers = BTreeMap::new();
     let core_count = detect_core_count(None);
 
     let work_root = cfg.storage.work_dir();
