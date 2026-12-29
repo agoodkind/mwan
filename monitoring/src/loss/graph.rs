@@ -1561,7 +1561,7 @@ mod tests {
         assert!(!out.join("offload.png").try_exists()?);
 
         for (chart, expected_unit, expected_label) in [
-            (&usage_chart, "GiB", "sonic"),
+            (&usage_chart, "GiB", "Downloaded"),
             (&speed_chart, "Mbps", "sonic"),
             (&latency_chart, "ms", "sonic"),
             (&loss_chart, "%", "sonic"),
