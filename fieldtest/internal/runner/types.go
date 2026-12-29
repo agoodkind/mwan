@@ -1002,6 +1002,7 @@ type HostDHCP interface {
 	SetDHCPv4Delay(delay time.Duration)
 	SetDHCPv4ClientIP(ip netip.Addr)
 	WaitDHCPv4ClientIP(ctx context.Context, ip netip.Addr) error
+	WaitDHCPv4Renewal(ctx context.Context, ip netip.Addr) error
 	StartDHCPv6Server(ctx context.Context, spec DHCPv6ServerSpec) (Undo, error)
 	SetDHCPv6Prefix(prefix netip.Prefix)
 	WaitDHCPv6Prefix(ctx context.Context, prefix netip.Prefix) error
@@ -1111,6 +1112,7 @@ type GatewayInspect interface {
 	ProviderStatuses(ctx context.Context) ([]ProviderStatus, error)
 	DumpFlows(ctx context.Context, bridge string) (string, error)
 	DumpGroups(ctx context.Context, bridge string) (string, error)
+	DumpConntrack(ctx context.Context) (string, error)
 	PortPhyCounters(ctx context.Context, ports []string) (map[string]PortPhyCounters, error)
 }
 
@@ -1119,6 +1121,7 @@ type GatewayInspect interface {
 // PMD tuning SSH operations.
 type GatewaySystem interface {
 	GatewayOVSTuning
+	ReloadDaemon(ctx context.Context, config *GatewayConfig) error
 	SwapDaemonBinary(ctx context.Context) error
 	RollbackDaemonBinary(ctx context.Context) error
 	CleanupDaemonBinary(ctx context.Context) error

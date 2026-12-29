@@ -509,6 +509,8 @@ func (h *actionTestHost) SetDHCPv4ClientIP(netip.Addr) {}
 
 func (h *actionTestHost) WaitDHCPv4ClientIP(context.Context, netip.Addr) error { return nil }
 
+func (h *actionTestHost) WaitDHCPv4Renewal(context.Context, netip.Addr) error { return nil }
+
 func (h *actionTestHost) StartDHCPv6Server(
 	_ context.Context,
 	spec runner.DHCPv6ServerSpec,
@@ -760,6 +762,10 @@ func (g *actionTestGateway) ThawDaemon(context.Context) error {
 
 func (g *actionTestGateway) RestartOVS(context.Context) error { return nil }
 
+func (g *actionTestGateway) ReloadDaemon(context.Context, *runner.GatewayConfig) error {
+	return nil
+}
+
 func (g *actionTestGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return g.bgpStatusVal, nil
 }
@@ -773,6 +779,10 @@ func (g *actionTestGateway) DumpFlows(context.Context, string) (string, error) {
 }
 
 func (g *actionTestGateway) DumpGroups(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func (g *actionTestGateway) DumpConntrack(context.Context) (string, error) {
 	return "", nil
 }
 

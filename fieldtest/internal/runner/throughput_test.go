@@ -56,6 +56,10 @@ func (s *stubSpeedHost) WaitDHCPv4ClientIP(context.Context, netip.Addr) error {
 	return errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) WaitDHCPv4Renewal(context.Context, netip.Addr) error {
+	return errUnexpectedGatewayCall
+}
+
 func (s *stubSpeedHost) StartDHCPv6Server(
 	context.Context,
 	runner.DHCPv6ServerSpec,
@@ -248,6 +252,10 @@ func (forbiddenGateway) ThawDaemon(context.Context) error { return errUnexpected
 
 func (forbiddenGateway) RestartOVS(context.Context) error { return errUnexpectedGatewayCall }
 
+func (forbiddenGateway) ReloadDaemon(context.Context, *runner.GatewayConfig) error {
+	return errUnexpectedGatewayCall
+}
+
 func (forbiddenGateway) BGPStatus(context.Context) (runner.BGPStatus, error) {
 	return runner.BGPStatus{}, errUnexpectedGatewayCall
 }
@@ -261,6 +269,10 @@ func (forbiddenGateway) DumpFlows(context.Context, string) (string, error) {
 }
 
 func (forbiddenGateway) DumpGroups(context.Context, string) (string, error) {
+	return "", errUnexpectedGatewayCall
+}
+
+func (forbiddenGateway) DumpConntrack(context.Context) (string, error) {
 	return "", errUnexpectedGatewayCall
 }
 

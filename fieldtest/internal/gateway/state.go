@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
@@ -11,6 +13,8 @@ import (
 var errDaemonMissing = errors.New(
 	"mwan-daemon systemd unit is missing on the gateway; install mwan-daemon first",
 )
+
+var errDaemonPIDChanged = errors.New("mwan-daemon MainPID changed or cleared during SIGHUP reload")
 
 // gatewayState records the gateway config files
 // and service state before an install. A nil byte
@@ -86,6 +90,81 @@ func (s *remoteShell) restartDaemon() error {
 	_, err := s.run(nil, "sudo", "systemctl", "restart", daemonUnit)
 
 	return err
+}
+
+func (s *remoteShell) daemonMainPID() (string, error) {
+	out, err := s.run(nil, "sudo", "systemctl", "show", "-p", "MainPID", "--value", daemonUnit)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (s *remoteShell) reloadDaemon(config *runner.GatewayConfig) error {
+	beforePID, err := s.daemonMainPID()
+	if err != nil {
+		return err
+	}
+
+	if beforePID == "" || beforePID == "0" {
+		s.logger.Error(
+			"mwan-daemon not running before reload",
+			"pid",
+			beforePID,
+			"err",
+			errDaemonPIDChanged,
+		)
+
+		return fmt.Errorf("%w: before=%q", errDaemonPIDChanged, beforePID)
+	}
+
+	if err := s.writeReloadConfig(config); err != nil {
+		return err
+	}
+
+	if _, err := s.run(nil, "sudo", "systemctl", "reload", daemonUnit); err != nil {
+		return err
+	}
+
+	afterPID, err := s.daemonMainPID()
+	if err != nil {
+		return err
+	}
+
+	if afterPID != beforePID {
+		s.logger.Error(
+			"mwan-daemon MainPID changed across SIGHUP reload",
+			"before_pid",
+			beforePID,
+			"after_pid",
+			afterPID,
+			"err",
+			errDaemonPIDChanged,
+		)
+
+		return fmt.Errorf("%w: before=%s after=%s", errDaemonPIDChanged, beforePID, afterPID)
+	}
+
+	return nil
+}
+
+func (s *remoteShell) writeReloadConfig(config *runner.GatewayConfig) error {
+	if config == nil {
+		return nil
+	}
+
+	if len(config.NetworkJSON) > 0 {
+		if err := s.writeFile(networkJSONPath, config.NetworkJSON); err != nil {
+			return err
+		}
+	}
+
+	if len(config.ConfigTOML) > 0 {
+		return s.writeFile(configTOMLPath, config.ConfigTOML)
+	}
+
+	return nil
 }
 
 func (s *remoteShell) killDaemon() error {

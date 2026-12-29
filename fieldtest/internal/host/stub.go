@@ -208,6 +208,26 @@ func (h *LinuxHost) WaitDHCPv4ClientIP(_ context.Context, _ netip.Addr) error {
 	return errLinuxOnly
 }
 
+// WaitDHCPv4Renewal returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	newCTFlushNoOpAction (internal/tests/ovs/noop_ct_flush.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly.
+//
+// Example:
+//
+//	Returns errLinuxOnly on non-Linux hosts.
+func (h *LinuxHost) WaitDHCPv4Renewal(_ context.Context, _ netip.Addr) error {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return errLinuxOnly
+}
+
 // StartDHCPv6Server returns errLinuxOnly.
 //
 // Callstack: cli > runner > [host]

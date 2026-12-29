@@ -124,6 +124,10 @@ func TestOVSTuningValidation(t *testing.T) {
 		t.Fatalf("DumpGroups(valid) error = %v, want %v", err, errSSHHostMissing)
 	}
 
+	if _, err := client.DumpConntrack(t.Context()); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("DumpConntrack() error = %v, want %v", err, errSSHHostMissing)
+	}
+
 	if err := client.RestoreOVSGroups(t.Context(), "br-mwan", nil); !errors.Is(
 		err,
 		errOVSGroupsEmpty,

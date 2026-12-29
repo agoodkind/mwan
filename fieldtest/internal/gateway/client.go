@@ -380,6 +380,68 @@ func (c *Client) RestartDaemon(ctx context.Context) error {
 	return shell.restartDaemon()
 }
 
+// ReloadDaemon optionally writes updated config
+// files on the gateway and runs systemctl reload
+// mwan-daemon over non-interactive SSH, verifying
+// that the daemon MainPID does not change.
+//
+// Exception: fieldtest uses SSH here because
+// gRPC does not expose config-file replacement
+// or SIGHUP reload signaling.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newCTFlushNoOpAction (ovs/noop_ct_flush.go)
+//
+// What it does:
+//  1. Parses WAN interfaces when config provides
+//     replacement NetworkJSON bytes.
+//  2. Writes any non-empty NetworkJSON or
+//     ConfigTOML bytes and executes sudo
+//     systemctl reload mwan-daemon on one SSH
+//     session while checking MainPID stability.
+//
+// Example:
+//
+//	Passing a comment-only ConfigTOML update
+//	sends SIGHUP to mwan-daemon and verifies the
+//	same PID remains active after READY=1.
+func (c *Client) ReloadDaemon(
+	ctx context.Context,
+	config *runner.GatewayConfig,
+) error {
+	var wans []string
+
+	if config != nil && len(config.NetworkJSON) > 0 {
+		var err error
+
+		wans, err = extractWANInterfaces(config.NetworkJSON)
+		if err != nil {
+			c.logger.Error("extract WAN interfaces for reload failed", "err", err)
+
+			return err
+		}
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	if err := shell.reloadDaemon(config); err != nil {
+		return err
+	}
+
+	if len(wans) > 0 {
+		c.setExpectedWANs(wans)
+	}
+
+	return nil
+}
+
 // StopDaemon runs systemctl stop mwan-daemon
 // over non-interactive SSH.
 //
