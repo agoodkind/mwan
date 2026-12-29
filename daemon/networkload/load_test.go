@@ -352,6 +352,95 @@ func TestLoadReturnsPathQualifiedErrors(t *testing.T) {
 	}
 }
 
+func TestOVSIndirectBucketRejectsDelegatedNPTv6Connection(t *testing.T) {
+	const (
+		context = "OpenFlow group 1 bucket 7: an indirect group bucket cannot " +
+			"reference runtime placeholders"
+		guidance = "Put runtime-dependent actions on referring flows"
+	)
+
+	base := replaceOnce(
+		t,
+		readFile(t, "testdata/ovs-health.json"),
+		`"id": 7, "condition": {"family": "any", "healthy-connection": "uplink-a"}`,
+		`"id": 7, "connection": "uplink-a"`,
+	)
+	base = replaceOnce(
+		t,
+		base,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",`,
+		`"goodkind-mwan-steering:connection-id": "uplink-a",
+      "goodkind-mwan-steering:link": {"match": {"driver": "virtio_net"}},
+      "ietf-ip:ipv6": {
+        "goodkind-mwan-steering:dhcp": true,
+        "goodkind-mwan-steering:delegation": {
+          "hint": "::/56",
+          "duid-type": "link-layer-time",
+          "duid": "00:01:2a:5b:3c:4d:02:00:5e:00:53:01",
+          "without-ra": "solicit"
+        },
+        "goodkind-mwan-steering:translation": {
+          "mode": "ietf-nat:nptv6",
+          "nptv6": {
+            "internal-prefix": "fd00:10::/48",
+            "external-source": "delegated"
+          }
+        }
+      },`,
+	)
+	base = replaceOnce(
+		t,
+		base,
+		`"priority": 100,`,
+		`"priority": 100, "match": {"protocol": "ipv6"},`,
+	)
+
+	for _, test := range []struct {
+		name      string
+		groupType string
+		reject    bool
+	}{
+		{"indirect delegated NPTv6 bucket", "indirect", true},
+		{"select delegated NPTv6 bucket", "select", false},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				document := replaceOnce(t, base, `"type": "select"`, `"type": "`+test.groupType+`"`)
+				_, loadErr := networkload.LoadOVS(writeDocument(t, document), "../yangpub/schema")
+				_, decodeErr := networkjson.Decode(document)
+
+				for _, result := range []struct {
+					entryPoint string
+					err        error
+				}{
+					{"LoadOVS", loadErr},
+					{"Decode", decodeErr},
+				} {
+					if !test.reject {
+						if result.err != nil {
+							t.Errorf("%s rejected the document: %v", result.entryPoint, result.err)
+						}
+
+						continue
+					}
+
+					if result.err == nil || !strings.Contains(result.err.Error(), context) ||
+						!strings.Contains(result.err.Error(), guidance) {
+						t.Errorf(
+							"%s error = %v, want %q and %q",
+							result.entryPoint,
+							result.err,
+							context,
+							guidance,
+						)
+					}
+				}
+			},
+		)
+	}
+}
+
 func TestStoreRetainsValidatedSnapshotOnReloadFailure(t *testing.T) {
 	original := readFile(t, networkMinPath)
 	path := writeDocument(t, original)

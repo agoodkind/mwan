@@ -20,6 +20,7 @@ import (
 	"github.com/vishvananda/netlink/nl"
 
 	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 )
@@ -122,7 +123,7 @@ func TestOpenFlowRejectsIndirectBucketLeasePlaceholders(t *testing.T) {
 	}
 	withoutLeases := leaseValues{now: now}
 
-	config := ovsconfig.OpenFlowConfig{
+	openFlowCfg := ovsconfig.OpenFlowConfig{
 		Groups: []ovsconfig.Group{
 			{
 				ID:   1,
@@ -149,7 +150,49 @@ func TestOpenFlowRejectsIndirectBucketLeasePlaceholders(t *testing.T) {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				_, _, err := test.values.openFlow(t.Context(), config)
+				_, _, err := test.values.openFlow(t.Context(), openFlowCfg)
+				if !errors.Is(err, errIndirectLeaseBucket) {
+					t.Fatalf("openFlow error = %v, want errIndirectLeaseBucket", err)
+				}
+			},
+		)
+	}
+
+	delegatedConfig := ovsconfig.OpenFlowConfig{
+		Mappings: map[string]config.NPTv6Translation{
+			"uplink-a": {
+				InternalPrefix: netip.MustParsePrefix("fd00:10::/48"),
+				ExternalSource: config.PrefixDelegated,
+			},
+		},
+		Groups: []ovsconfig.Group{
+			{
+				ID:   1,
+				Type: ovsconfig.GroupIndirect,
+				Buckets: []ovsconfig.Bucket{
+					{
+						ID:         7,
+						Connection: "uplink-a",
+						Actions: []ovsconfig.Action{
+							{ID: 1, Output: "wan0"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	for _, test := range []struct {
+		name   string
+		values leaseValues
+	}{
+		{"delegated connection missing lease", withoutLeases},
+		{"delegated connection present lease", withLeases},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				_, _, err := test.values.openFlow(t.Context(), delegatedConfig)
 				if !errors.Is(err, errIndirectLeaseBucket) {
 					t.Fatalf("openFlow error = %v, want errIndirectLeaseBucket", err)
 				}
