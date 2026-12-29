@@ -801,3 +801,112 @@ func buildInstalledFromCompiled(
 
 	return installed
 }
+
+func TestPreservePendingFlowDoesNotKeepDifferentTable(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(testNextHopBaseEpoch, 0)
+	ports := map[string]uint32{"wan0": 1, "lan0": 2}
+	initialCfg := ovsconfig.OpenFlowConfig{
+		Flows: []ovsconfig.Flow{
+			{
+				Name:     "shared-new",
+				Table:    20,
+				Priority: 100,
+				Match:    &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
+				Actions: []ovsconfig.Action{
+					{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "203.0.113.10"}},
+					{ID: 2, Output: "wan0"},
+				},
+			},
+		},
+	}
+
+	initialFlows, initialGroups, _, err := compileOpenFlow(
+		t.Context(),
+		&initialCfg,
+		ports,
+		nil,
+		&installedEntries{},
+	)
+	if err != nil {
+		t.Fatalf("initial compileOpenFlow: %v", err)
+	}
+
+	installed := buildInstalledFromCompiled(t, initialFlows, initialGroups)
+
+	movedCfg := ovsconfig.OpenFlowConfig{
+		Flows: []ovsconfig.Flow{
+			{
+				Name:     "shared-new",
+				Table:    21,
+				Priority: 100,
+				Match:    &ovsconfig.Match{InPort: "lan0", Protocol: ovsconfig.ProtocolIP},
+				Actions: []ovsconfig.Action{
+					{ID: 1, SetField: &ovsconfig.SetField{IPv4Src: "${dhcpv4:isp}"}},
+					{ID: 2, Output: "wan0"},
+				},
+			},
+		},
+	}
+
+	acquiring := leaseValues{
+		now: now,
+		connections: map[string]wanstate.ConnectionState{
+			"isp": {
+				ID:        "isp",
+				LinkState: "up",
+				IPv4: wanstate.FamilyState{
+					Acquisition:     "acquiring",
+					AssignmentValid: "pending",
+				},
+			},
+		},
+	}
+
+	bound, omitted, err := acquiring.openFlow(t.Context(), movedCfg)
+	if err != nil {
+		t.Fatalf("acquiring.openFlow: %v", err)
+	}
+
+	if len(omitted) != 1 || omitted[0].State != LiveValuePending {
+		t.Fatalf("omitted = %+v, want one LiveValuePending rule", omitted)
+	}
+
+	installed.omitted = omitted
+	installed.preservedFlows = make(map[flowIdentity]bool)
+
+	nextFlows, _, effectiveOmitted, err := compileOpenFlow(
+		t.Context(),
+		&bound,
+		ports,
+		nil,
+		&installed,
+	)
+	if err != nil {
+		t.Fatalf("compileOpenFlow: %v", err)
+	}
+
+	if len(installed.preservedFlows) != 0 {
+		t.Fatalf(
+			"preservedFlows = %+v, want empty when flow moved from table 20 to table 21",
+			installed.preservedFlows,
+		)
+	}
+
+	if len(effectiveOmitted) != 1 || effectiveOmitted[0].Rule != "shared-new" {
+		t.Fatalf(
+			"effectiveOmitted = %+v, want shared-new kept omitted across table move",
+			effectiveOmitted,
+		)
+	}
+
+	diff, err := flowChangesWithPreserved(installed.flows, nextFlows, installed.preservedFlows)
+	if err != nil {
+		t.Fatalf("flowChangesWithPreserved: %v", err)
+	}
+
+	if len(diff) != 1 || diff[0].Command != openflow15.FC_DELETE_STRICT || diff[0].TableId != 20 {
+		t.Fatalf("flow diff = %+v, want strict delete of stale table-20 flow", diff)
+	}
+}

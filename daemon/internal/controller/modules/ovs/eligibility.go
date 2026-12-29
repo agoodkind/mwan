@@ -228,7 +228,12 @@ func preservePendingEntries(
 			helperTables = appendReferencedTables(helperTables, actionData, true)
 		case !omitted.isMapping && omitted.flowCookie != 0:
 			var kept bool
-			helperTables, kept = preservePendingFlow(installed, omitted.flowCookie, helperTables)
+			helperTables, kept = preservePendingFlow(
+				installed,
+				omitted.flowCookie,
+				omitted.flowTable,
+				helperTables,
+			)
 			if !kept {
 				effectiveOmitted = append(effectiveOmitted, omitted)
 			}
@@ -276,12 +281,13 @@ func preservePendingBucket(
 func preservePendingFlow(
 	installed *installedEntries,
 	flowCookie uint64,
+	flowTable uint8,
 	helperTables []uint8,
 ) ([]uint8, bool) {
 	found := false
 
 	for flowID, entry := range installed.flows {
-		if entry.cookie != flowCookie {
+		if entry.cookie != flowCookie || flowID.table != flowTable {
 			continue
 		}
 

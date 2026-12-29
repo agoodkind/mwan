@@ -686,6 +686,7 @@ func (module *Module) currentDHCPClient(
 			InitialBackoff:     0,
 			MaxBackoff:         0,
 			DiscoverTimeout:    0,
+			RetransmitTimeout:  0,
 			RequestTimeout:     0,
 			RenewTimeout:       0,
 			MinimumRenewalWait: 0,
