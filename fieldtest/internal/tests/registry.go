@@ -121,6 +121,7 @@ func All() []runner.Test {
 		ovs.MultiISPWeightedLB(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
+		ovs.MultiISPFailbackCohorts(),
 		ovs.MultiISPDegradedSpeed(),
 		ovs.PerFamilyFailover(),
 		ovs.InboundReturnPinning(),
