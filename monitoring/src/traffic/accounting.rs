@@ -221,6 +221,16 @@ impl Unmatched {
         self.entries.clear();
     }
 
+    /// Keep the `wan` `[rx, tx]` bytes of a rejected interval as allowance.
+    ///
+    /// A rejected interval does not credit a client with any of its bytes. Connection
+    /// tracking can still report hardware-forwarded bytes of that interval later.
+    pub fn keep_rejected(&mut self, now: Time, wan: [u64; 2], offload_delay: Duration) {
+        self.entries
+            .retain(|&(at, _)| at <= now && now - at <= offload_delay);
+        self.entries.push_back((now, wan));
+    }
+
     /// Validate attributed `client_totals` `[rx, tx]` against interval `wan` `[rx, tx]`
     /// and rolling `offload_delay` allowance.
     ///
@@ -263,6 +273,19 @@ impl Unmatched {
         } else {
             Err(recent)
         }
+    }
+}
+
+/// Return the time in which a connection's counter increase must fit the link rate.
+///
+/// The kernel adds the bytes of a hardware-forwarded connection to connection tracking
+/// in steps. One reading can therefore contain traffic that the hardware forwarded up to
+/// `counter_delay` before the previous reading.
+fn rate_window(elapsed: Duration, counter_delay: Duration) -> Duration {
+    if elapsed < Duration::zero() {
+        elapsed
+    } else {
+        elapsed + counter_delay
     }
 }
 
@@ -441,7 +464,14 @@ impl MultiWanAccounting {
                 old.at = at;
                 return;
             }
-            Self::update(&mut self.pending, old, flow, at, self.max_link_mbps);
+            Self::update(
+                &mut self.pending,
+                old,
+                flow,
+                at,
+                self.max_link_mbps,
+                self.offload_delay,
+            );
             return;
         }
         if flow.new {
@@ -506,7 +536,14 @@ impl MultiWanAccounting {
                 })
             }
         };
-        Self::update(&mut self.pending, old, flow, at, self.max_link_mbps);
+        Self::update(
+            &mut self.pending,
+            old,
+            flow,
+            at,
+            self.max_link_mbps,
+            self.offload_delay,
+        );
     }
 
     fn update(
@@ -515,6 +552,7 @@ impl MultiWanAccounting {
         mut flow: Flow,
         at: Time,
         max_link_mbps: u64,
+        counter_delay: Duration,
     ) {
         let start = old.at;
         old.at = at;
@@ -553,7 +591,7 @@ impl MultiWanAccounting {
             delta = [0, 0];
             count = [0, 0];
         }
-        let elapsed = at - start;
+        let elapsed = rate_window(at - start, counter_delay);
         if plausible(delta[0], count[0], elapsed, max_link_mbps)
             && plausible(delta[1], count[1], elapsed, max_link_mbps)
         {
@@ -642,7 +680,11 @@ impl MultiWanAccounting {
         saved: Vec<CounterSnapshot>,
         elapsed: Duration,
     ) -> Result<bool> {
-        pending.recover(saved, elapsed, self.max_link_mbps)
+        pending.recover(
+            saved,
+            rate_window(elapsed, self.offload_delay),
+            self.max_link_mbps,
+        )
     }
 
     /// Export per-WAN rolling `Unmatched` allowances for restart persistence.
@@ -734,8 +776,11 @@ impl MultiWanAccounting {
             };
 
             if let Some(reason) = pending.rejection.or(uplink_rejection) {
-                if let Some(entry) = self.unmatched.get_mut(&wan.name) {
-                    entry.clear();
+                let unmatched = self.unmatched.entry(wan.name.clone()).or_default();
+                if uplink_rejection.is_some() {
+                    unmatched.clear();
+                } else {
+                    unmatched.keep_rejected(interval_end, [wan_rx, wan_tx], self.offload_delay);
                 }
                 bucket.mark_incomplete(reason);
                 buckets.insert(wan.name.clone(), bucket);
@@ -1061,5 +1106,62 @@ mod tests {
         // Packet size sanity bounds still apply regardless of link speed.
         assert!(!plausible(19, 1, elapsed, 10_000));
         assert!(!plausible(65_536, 1, elapsed, 10_000));
+    }
+
+    #[test]
+    fn late_hardware_counter_steps_at_line_rate_stay_verified() -> Result<()> {
+        let identity = test_identity()?;
+        let wan_ip = Ipv4Addr::new(198, 51, 100, 10);
+        let client_ip = Ipv4Addr::new(10, 230, 0, 17);
+        let remote = Ipv4Addr::new(1, 1, 1, 1);
+        let wans = vec![WanContext {
+            name: "wan1".to_owned(),
+            iface: "eth0".to_owned(),
+            addresses: vec![IpAddr::V4(wan_ip)],
+            delegated_prefix: None,
+            fwmark: None,
+        }];
+        let cfg = traffic_config(1_000, 30);
+        let mut accounting = MultiWanAccounting::new(&cfg);
+        let t0 = Time::default();
+
+        // The interface counts 614 MB in every 5-second reading (982 Mbit/s). Connection
+        // tracking reports the same download in late steps: 368 MB, then 860 MB, then 614 MB.
+        let wan_bytes = 614_000_000;
+        let steps = [
+            (1_500, 1),
+            (368_000_000, 245_334),
+            (1_228_000_000, 818_667),
+            (1_842_000_000, 1_228_000),
+        ];
+        let mut rejections = Vec::new();
+        let mut verified_rx = 0;
+        for (index, (downloaded, packets)) in steps.into_iter().enumerate() {
+            let start = t0 + Duration::seconds(5 * index as i64);
+            let end = start + Duration::seconds(5);
+            let mut flow = make_nat_flow(10, client_ip, remote, wan_ip, 0, downloaded, packets);
+            flow.original_packets = 0;
+            flow.new = index == 0;
+            accounting.observe(flow, end, false);
+            let pending = accounting.finish_dump(start, end);
+            rejections.push(pending.rejection);
+            let mut uplinks = HashMap::new();
+            uplinks.insert(
+                "wan1".to_owned(),
+                WanUplink {
+                    iface: "eth0".to_owned(),
+                    rx_bytes: wan_bytes,
+                    tx_bytes: 0,
+                },
+            );
+            let buckets = accounting.corroborate(&pending, &identity, &wans, &uplinks, start, end);
+            let bucket = buckets.get("wan1").context("missing wan1 bucket")?;
+            assert_eq!(bucket.rejection, None, "reading {index}");
+            assert!(bucket.check(cfg.max_link_mbps), "reading {index}");
+            verified_rx += bucket.attributed_totals().0;
+        }
+        assert_eq!(rejections, [None, None, None, None]);
+        assert_eq!(verified_rx, 1_842_000_000);
+        Ok(())
     }
 }

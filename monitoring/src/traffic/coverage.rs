@@ -176,8 +176,11 @@ impl WanBucket {
         if nanos < 0 {
             return Some(Rejection::Coverage);
         }
+        // Only the interface counters must fit the link rate of this interval. Connection
+        // tracking can report hardware-forwarded bytes after the interval that forwarded
+        // them, and `rx_limit` and `tx_limit` already bound those late client bytes.
         let limit = byte_limit(nanos as u64 / 1_000_000, max_link_mbps);
-        if flow_rx > limit || flow_tx > limit || self.rx_bytes > limit || self.tx_bytes > limit {
+        if self.rx_bytes > limit || self.tx_bytes > limit {
             return Some(Rejection::Rate);
         }
         None
