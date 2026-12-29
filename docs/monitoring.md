@@ -57,6 +57,7 @@ poll_interval_secs = 5
 [traffic]
 enabled = true
 internal_interfaces = ["pf0hpf"]
+sample_interval_secs = 5
 max_link_mbps = 10000
 offload_delay_secs = 30
 ```
@@ -89,6 +90,7 @@ interface = "eth2"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 30
 ```
@@ -117,6 +119,7 @@ interface = "eth0"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 15
 dhcp_leases_path = "/tmp/dhcp.leases"

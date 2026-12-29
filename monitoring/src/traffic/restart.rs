@@ -2,6 +2,7 @@
 
 use super::Time;
 use super::accounting::CounterSnapshot;
+use super::accounting::PendingSample;
 use super::accounting::Unmatched;
 use super::accounting::WanUplink;
 use super::history;
@@ -110,6 +111,8 @@ pub struct CheckpointState {
     pub wans: BTreeMap<String, WanCheckpoint>,
     #[serde(default)]
     pub connections: Vec<CounterSnapshot>,
+    #[serde(default)]
+    pub pending_samples: Vec<PendingSample>,
 }
 
 /// Validated restart checkpoint returned when `boot_id` and `offload_delay_secs` checks pass.
@@ -117,8 +120,10 @@ pub struct CheckpointState {
 pub struct RestoredCheckpoint {
     pub saved_at: Time,
     pub elapsed_secs: u64,
+    pub expired: bool,
     pub wans: BTreeMap<String, WanCheckpoint>,
     pub connections: Vec<CounterSnapshot>,
+    pub pending_samples: Vec<PendingSample>,
 }
 
 /// Atomic checkpoint manager for `<runtime_dir>/traffic-unmatched.json`.
@@ -171,13 +176,15 @@ impl Checkpoint {
         }
     }
 
-    /// Atomically save per-WAN unmatched windows and active connection counters.
+    /// Atomically save per-WAN unmatched windows, active connection counters, and
+    /// unsettled pending samples.
     pub fn save(
         &self,
         monotonic_now_secs: u64,
         saved_at: Time,
         wans: BTreeMap<String, WanCheckpoint>,
         connections: Vec<CounterSnapshot>,
+        pending_samples: Vec<PendingSample>,
     ) -> Result<()> {
         let state = CheckpointState {
             boot_id: self.boot_id.clone(),
@@ -185,6 +192,7 @@ impl Checkpoint {
             saved_at,
             wans,
             connections,
+            pending_samples,
         };
         history::atomic_write(&self.path, |file| {
             let mut out = BufWriter::new(file);
@@ -228,20 +236,32 @@ impl Checkpoint {
             self.clear()?;
             return Ok(None);
         };
-        if elapsed_secs > self.offload_delay_secs {
-            self.clear()?;
-            return Ok(None);
-        }
         let wans: BTreeMap<String, WanCheckpoint> = saved
             .wans
             .into_iter()
             .filter(|(wan_name, entry)| current_ifindices.get(wan_name) == Some(&entry.ifindex))
             .collect();
+        if elapsed_secs > self.offload_delay_secs {
+            self.clear()?;
+            if saved.pending_samples.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(RestoredCheckpoint {
+                saved_at: saved.saved_at,
+                elapsed_secs,
+                expired: true,
+                wans,
+                connections: Vec::new(),
+                pending_samples: saved.pending_samples,
+            }));
+        }
         Ok(Some(RestoredCheckpoint {
             saved_at: saved.saved_at,
             elapsed_secs,
+            expired: false,
             wans,
             connections: saved.connections,
+            pending_samples: saved.pending_samples,
         }))
     }
 }
@@ -320,7 +340,10 @@ pub fn restart_collector(runtime_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ClientIdentitySnapshot;
+    use crate::traffic::FlowDelta;
     use crate::traffic::accounting::FlowKey;
+    use crate::traffic::accounting::PendingWanSample;
     use std::collections::VecDeque;
     use std::net::IpAddr;
     use std::net::Ipv4Addr;
@@ -366,6 +389,39 @@ mod tests {
         wans
     }
 
+    fn sample_pending(at: Time) -> PendingSample {
+        let mut wans = BTreeMap::new();
+        wans.insert(
+            "wan1".to_owned(),
+            PendingWanSample {
+                wan: "wan1".to_owned(),
+                wan_rx: 50_000,
+                wan_tx: 10_000,
+                wan_remaining: [50_000, 10_000],
+                flows: vec![FlowDelta {
+                    client_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                    destination_ip: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                    protocol: 6,
+                    rx_bytes: 50_000,
+                    tx_bytes: 10_000,
+                }],
+                hard_rejection: None,
+                uplink_invalid: false,
+            },
+        );
+        PendingSample {
+            start: at - chrono::Duration::seconds(5),
+            end: at,
+            identity: ClientIdentitySnapshot {
+                at,
+                prefixes: Vec::new(),
+                router: Vec::new(),
+                bindings: Vec::new(),
+            },
+            wans,
+        }
+    }
+
     #[test]
     fn checkpoint_round_trip_within_offload_delay_restores_unmatched_and_counters() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -373,8 +429,15 @@ mod tests {
         let checkpoint = Checkpoint::open_with_boot_id(dir.path(), "boot-a".to_owned(), 30)?;
         let wans = sample_wans(saved_at);
         let counters = vec![sample_counter(42)];
+        let pending = vec![sample_pending(saved_at)];
 
-        checkpoint.save(1_000, saved_at, wans.clone(), counters.clone())?;
+        checkpoint.save(
+            1_000,
+            saved_at,
+            wans.clone(),
+            counters.clone(),
+            pending.clone(),
+        )?;
 
         let mut ifindices = HashMap::new();
         ifindices.insert("wan1".to_owned(), 2);
@@ -383,9 +446,11 @@ mod tests {
             .load(1_025, &ifindices)?
             .context("expected valid checkpoint within 30s")?;
         assert_eq!(restored.elapsed_secs, 25);
+        assert!(!restored.expired);
         assert_eq!(restored.saved_at, saved_at);
         assert_eq!(restored.wans, wans);
         assert_eq!(restored.connections, counters);
+        assert_eq!(restored.pending_samples, pending);
         Ok(())
     }
 
@@ -404,6 +469,7 @@ mod tests {
                 saved_at,
                 sample_wans(saved_at),
                 vec![sample_counter(1)],
+                Vec::new(),
             )?;
             assert!(checkpoint.load(1_031, &ifindices)?.is_none());
             assert!(!dir.path().join(CHECKPOINT_FILENAME).exists());
@@ -417,6 +483,7 @@ mod tests {
                 saved_at,
                 sample_wans(saved_at),
                 vec![sample_counter(2)],
+                vec![sample_pending(saved_at)],
             )?;
         }
         {
@@ -424,6 +491,37 @@ mod tests {
             assert!(reader.load(1_005, &ifindices)?.is_none());
             assert!(!dir.path().join(CHECKPOINT_FILENAME).exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn expired_same_boot_checkpoint_returns_pending_samples_for_sealing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let saved_at = Time::from_timestamp(1_735_300_800, 0).context("saved timestamp")?;
+        let checkpoint = Checkpoint::open_with_boot_id(dir.path(), "boot-a".to_owned(), 30)?;
+        let wans = sample_wans(saved_at);
+        let pending = vec![sample_pending(saved_at)];
+
+        checkpoint.save(
+            1_000,
+            saved_at,
+            wans.clone(),
+            vec![sample_counter(7)],
+            pending.clone(),
+        )?;
+
+        let mut ifindices = HashMap::new();
+        ifindices.insert("wan1".to_owned(), 2);
+
+        let restored = checkpoint
+            .load(1_120, &ifindices)?
+            .context("expected expired same-boot pending samples")?;
+        assert!(restored.expired);
+        assert_eq!(restored.elapsed_secs, 120);
+        assert!(restored.connections.is_empty());
+        assert_eq!(restored.wans, wans);
+        assert_eq!(restored.pending_samples, pending);
+        assert!(!dir.path().join(CHECKPOINT_FILENAME).exists());
         Ok(())
     }
 

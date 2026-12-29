@@ -402,10 +402,22 @@ mod tests {
             rejection: None,
         };
         wan2_bucket.mark_incomplete(CLIENTS_EXCEED_WAN);
+        assert_eq!(wan2_bucket.flows.len(), 1);
         wans.insert("wan2".to_owned(), wan2_bucket);
 
         store.record_interval(base, base + Duration::seconds(5), &identity, wans)?;
         store.flush_minutes(base + Duration::seconds(65), false, true)?;
+
+        let mut wan2_stored_flows = 0usize;
+        store.scan_range(base, base + Duration::hours(1), &mut |item| {
+            if let ScanItem::Bucket(stored, _) = item
+                && stored.bucket.wan == "wan2"
+            {
+                wan2_stored_flows += stored.bucket.flows.len();
+            }
+            Ok(())
+        })?;
+        assert_eq!(wan2_stored_flows, 1);
 
         let report = per_wan_top_talkers(&store, base, base + Duration::hours(1), 5);
         assert_eq!(report.len(), 2);

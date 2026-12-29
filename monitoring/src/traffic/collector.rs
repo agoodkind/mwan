@@ -98,6 +98,8 @@ pub fn watch(
     let mut last_archive = Instant::now();
     let mut first_archive = !raw_archive_path(&cfg.storage.state_dir).try_exists()?;
     let mut dirty = false;
+    let mut last_flush_until = None;
+    let sample_wait = Wait::from_secs(cfg.traffic.sample_interval_secs);
     let mut attempts = 0u32;
 
     while crate::running() {
@@ -107,13 +109,28 @@ pub fn watch(
             let mut accounting = MultiWanAccounting::new(&cfg.traffic);
             let (mut wan_contexts, mut ifindices) = build_wan_contexts(wans);
             let mut restored = checkpoint.load(monotonic_secs()?, &ifindices)?;
-            if let Some(saved) = &restored {
+            if let Some(mut saved) = restored.take() {
                 let unmatched_map: HashMap<String, super::accounting::Unmatched> = saved
                     .wans
                     .iter()
                     .map(|(wan, entry)| (wan.clone(), entry.unmatched.clone()))
                     .collect();
                 accounting.restore_unmatched(unmatched_map);
+                accounting.restore_pending_samples(std::mem::take(&mut saved.pending_samples));
+                if saved.expired {
+                    for sealed in accounting.seal_all() {
+                        store.record_interval(
+                            sealed.start,
+                            sealed.end,
+                            &sealed.identity,
+                            sealed.buckets,
+                        )?;
+                        dirty = true;
+                    }
+                    accounting.restore_unmatched(HashMap::new());
+                } else {
+                    restored = Some(saved);
+                }
             }
 
             let mut current_identity = identity.read(Utc::now())?;
@@ -162,7 +179,7 @@ pub fn watch(
                 }
 
                 let uplink_deltas = compute_uplink_deltas(interval_prev_uplinks, &end_uplinks);
-                let wan_buckets = accounting.corroborate(
+                accounting.enqueue_sample(
                     &pending,
                     &current_identity,
                     &wan_contexts,
@@ -170,9 +187,19 @@ pub fn watch(
                     interval_start,
                     end_time,
                 );
-                store.record_interval(interval_start, end_time, &current_identity, wan_buckets)?;
+                for sealed in accounting.drain_ready(end_time) {
+                    store.record_interval(
+                        sealed.start,
+                        sealed.end,
+                        &sealed.identity,
+                        sealed.buckets,
+                    )?;
+                }
 
-                if pending.rejection.is_none() {
+                let pending_samples = accounting.export_pending_samples();
+                if pending.rejection.is_none()
+                    || (!pending_samples.is_empty() && !(first && !recovered))
+                {
                     let unmatched_export = accounting.export_unmatched();
                     let mut wan_checkpoints = BTreeMap::new();
                     for (wan, uplink) in &end_uplinks {
@@ -190,11 +217,17 @@ pub fn watch(
                             );
                         }
                     }
+                    let connections = if pending.rejection.is_none() {
+                        pending.connections
+                    } else {
+                        Vec::new()
+                    };
                     checkpoint.save(
                         monotonic_secs()?,
                         end_time,
                         wan_checkpoints,
-                        pending.connections,
+                        connections,
+                        pending_samples,
                     )?;
                 } else {
                     checkpoint.clear()?;
@@ -208,12 +241,18 @@ pub fn watch(
                 status.iterations += 1;
                 write_worker_status(&cfg.storage.runtime_dir, "traffic", &status)?;
 
+                let watermark = end_time - accounting.offload_delay();
+                let flush_until = accounting
+                    .oldest_pending_start()
+                    .map_or(watermark, |oldest| oldest.min(watermark));
+                last_flush_until = Some(flush_until);
+
                 let now_inst = Instant::now();
                 let scheduled_archive =
                     now_inst.duration_since(last_archive) >= Wait::from_secs(900);
                 if scheduled_archive || now_inst.duration_since(last_flush) >= Wait::from_secs(60) {
                     let persist_archive = first_archive || scheduled_archive;
-                    store.flush_minutes(end_time, false, persist_archive)?;
+                    store.flush_minutes(flush_until, false, persist_archive)?;
                     last_flush = now_inst;
                     if persist_archive {
                         last_archive = now_inst;
@@ -230,12 +269,9 @@ pub fn watch(
                     next_identity_refresh = Instant::now() + Wait::from_secs(60);
                 }
 
-                kernel.read(
-                    false,
-                    started + Wait::from_secs(5),
-                    crate::running,
-                    |flow| accounting.observe(flow, Utc::now(), false),
-                )?;
+                kernel.read(false, started + sample_wait, crate::running, |flow| {
+                    accounting.observe(flow, Utc::now(), false)
+                })?;
             }
             Ok(())
         })();
@@ -261,7 +297,10 @@ pub fn watch(
     }
 
     if dirty {
-        store.flush_minutes(Utc::now(), true, true)?;
+        let shutdown_until = last_flush_until.unwrap_or_else(|| {
+            Utc::now() - chrono::Duration::seconds(cfg.traffic.offload_delay_secs as i64)
+        });
+        store.flush_minutes(shutdown_until, false, true)?;
     }
     Ok(())
 }

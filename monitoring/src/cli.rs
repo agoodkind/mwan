@@ -1388,6 +1388,7 @@ v6 = "2606:4700:4700::1111"
 [traffic]
 enabled = true
 internal_interfaces = ["lan0", "vlan10"]
+sample_interval_secs = 5
 max_link_mbps = 10000
 offload_delay_secs = 30
 
@@ -1450,6 +1451,7 @@ v4 = "9.9.9.9"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 15
 
@@ -1508,6 +1510,7 @@ v4 = "208.67.222.222"
 [traffic]
 enabled = true
 internal_interfaces = ["eth1"]
+sample_interval_secs = 5
 max_link_mbps = 1000
 offload_delay_secs = 15
 dhcp_leases_path = "/tmp/dhcp.leases"
