@@ -820,3 +820,71 @@ func TestStartupRebindImmediateApplyOnSwitchLossPortEditAndUnhealthy(t *testing.
 		},
 	)
 }
+
+func TestSwitchPreservesManagedConfigChecksStaticFlows(t *testing.T) {
+	t.Parallel()
+
+	arpFlow := ovsconfig.Flow{
+		Name:     "isp-arp-in",
+		Priority: 100,
+		Actions:  []ovsconfig.Action{{ID: 1, Output: "en3f0pf0sf12"}},
+	}
+	dhcpFlow := ovsconfig.Flow{
+		Name:     "isp-dhcpv4-in",
+		Priority: 100,
+		Actions:  []ovsconfig.Action{{ID: 1, Output: "en3f0pf0sf12"}},
+	}
+	dynamicFlow := ovsconfig.Flow{
+		Name:     "shared-new",
+		Priority: 100,
+		Actions:  []ovsconfig.Action{{ID: 1, SetEthDst: "${ipv4-next-hop-mac:isp}"}},
+	}
+
+	openFlow := &ovsconfig.OpenFlowConfig{
+		Flows: []ovsconfig.Flow{arpFlow, dhcpFlow, dynamicFlow},
+	}
+
+	t.Run(
+		"same config with all static flows installed preserves switch",
+		func(t *testing.T) {
+			t.Parallel()
+
+			installed := map[flowIdentity]flowContents{
+				{table: 0, priority: 100, match: "arp"}:  {cookie: arpFlow.Cookie()},
+				{table: 0, priority: 100, match: "dhcp"}: {cookie: dhcpFlow.Cookie()},
+			}
+			if !switchPreservesManagedConfig(installed, openFlow) {
+				t.Fatal(
+					"switchPreservesManagedConfig() = false, want true when all static flows exist",
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"static-to-DHCP switch missing new static DHCP flow does not defer",
+		func(t *testing.T) {
+			t.Parallel()
+
+			installed := map[flowIdentity]flowContents{
+				{table: 0, priority: 100, match: "arp"}: {cookie: arpFlow.Cookie()},
+			}
+			if switchPreservesManagedConfig(installed, openFlow) {
+				t.Fatal(
+					"switchPreservesManagedConfig() = true, want false when static DHCP flow is missing",
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"empty switch does not defer",
+		func(t *testing.T) {
+			t.Parallel()
+
+			if switchPreservesManagedConfig(nil, openFlow) {
+				t.Fatal("switchPreservesManagedConfig(nil) = true, want false")
+			}
+		},
+	)
+}
