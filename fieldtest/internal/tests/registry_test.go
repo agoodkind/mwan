@@ -167,6 +167,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"card-alerts",
 		"multi-isp-weighted-lb",
 		"ovs-group-all",
+		"ovs-group-indirect",
 		"multi-isp-failover",
 		"multi-isp-failback",
 		"multi-isp-failback-cohorts",
