@@ -6,6 +6,8 @@ use crate::config::ProbeTargetKind;
 use crate::config::SourceMode;
 use crate::install_signal_handlers;
 use crate::loss::ChartRange;
+use crate::loss::DailyReportContext;
+use crate::loss::DefaultReportHooks;
 use crate::loss::DeliveryGate;
 use crate::loss::DnsSample;
 use crate::loss::HostSample;
@@ -14,6 +16,7 @@ use crate::loss::MinuteStats;
 use crate::loss::MultiWanProber;
 use crate::loss::PendingQueue;
 use crate::loss::PendingReport;
+use crate::loss::ReportHooks;
 use crate::loss::ReportInput;
 use crate::loss::RingBuffer;
 use crate::loss::RrdStore;
@@ -21,8 +24,10 @@ use crate::loss::Sampler;
 use crate::loss::TargetStats;
 use crate::loss::UsageStore;
 use crate::loss::WanSample;
-use crate::loss::build_daily_report;
+use crate::loss::build_daily_report_with_hooks;
 use crate::loss::build_incident_report;
+use crate::loss::journal;
+use crate::loss::journal::RouterCounters;
 use crate::loss::report::worker;
 use crate::loss::report::worker::DailyRequest;
 use crate::loss::report::worker::IncidentRequest;
@@ -428,13 +433,43 @@ fn load_top_talkers(
         return BTreeMap::new();
     }
     match traffic::history::Store::open(
-        &cfg.storage.state_dir,
+        cfg.storage.traffic_dir(),
         &cfg.storage.runtime_dir,
         cfg.traffic.max_link_mbps,
     ) {
         Ok(store) => traffic::reports::per_wan_top_talkers(&store, start, end, TOP_TALKERS_LIMIT),
         Err(err) => {
             eprintln!("top talkers unavailable: {err:#}");
+            BTreeMap::new()
+        }
+    }
+}
+
+fn load_device_traffic(
+    cfg: &Config,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> BTreeMap<String, traffic::reports::WanDeviceTraffic> {
+    if !cfg.traffic.enabled {
+        return BTreeMap::new();
+    }
+    match traffic::history::Store::open(
+        cfg.storage.traffic_dir(),
+        &cfg.storage.runtime_dir,
+        cfg.traffic.max_link_mbps,
+    ) {
+        Ok(store) => {
+            let enricher = traffic::reports::default_enricher();
+            traffic::reports::per_wan_device_traffic(
+                &store,
+                start,
+                end,
+                TOP_TALKERS_LIMIT,
+                enricher.as_ref(),
+            )
+        }
+        Err(err) => {
+            eprintln!("device traffic unavailable: {err:#}");
             BTreeMap::new()
         }
     }
@@ -542,11 +577,13 @@ fn build_record_request(
         udp_drops: Some(minute.dns.udp_drops as f64),
         send_errors: Some(minute.dns.send_errors as f64),
     });
+    let system = ring.minute_system_averages(minute_end);
 
     let req = RecordRequest {
         timestamp: minute_end.timestamp(),
         wans,
         host,
+        system,
         dns,
         daemon: daemon.cloned(),
     };
@@ -695,6 +732,7 @@ fn deliver_or_queue_daily(
     gate: DeliveryGate,
     req: &DailyRequest,
     now: DateTime<Utc>,
+    hooks: &dyn ReportHooks,
 ) {
     if gate.can_deliver() {
         match worker::spawn_task("daily", config_path, req) {
@@ -711,17 +749,24 @@ fn deliver_or_queue_daily(
     let prepared = (|| -> Result<crate::loss::PreparedEmail> {
         let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
         let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
-        let input = ReportInput {
+        let journal_summary =
+            journal::aggregate(cfg.storage.journal_dir(), req.range.start, req.range.end)?;
+        let ctx = DailyReportContext {
+            config: cfg,
             wans: &req.wans,
+            wan_interfaces: &req.wan_interfaces,
             rrd: &rrd,
             usage: &usage,
+            journal: &journal_summary,
             top_talkers: &req.top_talkers,
+            device_traffic: &req.device_traffic,
+            restarts: &req.restarts,
             daemon: req.daemon.as_ref(),
             core_count: req.core_count,
             range: req.range,
             work_dir: &work_dir,
         };
-        build_daily_report(&input)
+        build_daily_report_with_hooks(&ctx, hooks)
     })();
 
     match prepared {
@@ -757,7 +802,17 @@ fn daily_summary_due(
     }
 }
 
-pub fn run_watch(cfg: &Config, config_path: Option<&Path>, mut backends: Backends) -> Result<()> {
+pub fn run_watch(cfg: &Config, config_path: Option<&Path>, backends: Backends) -> Result<()> {
+    run_watch_with_hooks(cfg, config_path, backends, &DefaultReportHooks)
+}
+
+/// Run the monitoring watch loop with custom `ReportHooks` for daily summary composition.
+pub fn run_watch_with_hooks(
+    cfg: &Config,
+    config_path: Option<&Path>,
+    mut backends: Backends,
+    hooks: &dyn ReportHooks,
+) -> Result<()> {
     backends.cgroup.confine(cfg.limits.monitor_bytes())?;
     backends.cgroup.join(Subgroup::LossWatch, &cfg.limits)?;
 
@@ -786,7 +841,7 @@ pub fn run_watch(cfg: &Config, config_path: Option<&Path>, mut backends: Backend
         None
     };
 
-    let watch_result = run_watch_loop(cfg, config_path, &mut backends, &mut probe_status);
+    let watch_result = run_watch_loop(cfg, config_path, &mut backends, &mut probe_status, hooks);
     request_shutdown();
 
     if let Some(handle) = traffic_supervisor {
@@ -803,6 +858,7 @@ fn run_watch_loop(
     config_path: Option<&Path>,
     backends: &mut Backends,
     probe_status: &mut WorkerStatus,
+    hooks: &dyn ReportHooks,
 ) -> Result<()> {
     let started_at = Utc::now();
     let boot_id = read_boot_id();
@@ -819,6 +875,11 @@ fn run_watch_loop(
         incident_tracker = incident_tracker.resume(&notice);
     }
     let mut usage_store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let mut daily_state = storage::load_daily_state(&cfg.storage.state_dir)?;
+    daily_state.record_boot(&boot_id, started_at.timestamp());
+    if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
+        eprintln!("failed to save initial daily state: {err:#}");
+    }
     let mut pending_queue = PendingQueue::open(&cfg.storage.state_dir)?;
 
     let mut providers = match backends.wan_source.providers() {
@@ -834,7 +895,11 @@ fn run_watch_loop(
     let poll_interval = Duration::from_secs(cfg.source.poll_interval_secs);
     let tick_interval = Duration::from_millis(cfg.probe.interval_ms);
     let mut next_source_poll = Instant::now();
-    let mut last_daily_date: Option<NaiveDate> = None;
+    let mut last_daily_date: Option<NaiveDate> = daily_state.last_daily_date;
+    let mut last_checkpoint = Instant::now();
+    let checkpoint_interval = Duration::from_secs(cfg.storage.checkpoint_interval_secs.max(60));
+    let mut usage_dirty = false;
+    let mut incident_started_at: Option<i64> = None;
 
     while running() {
         let tick_start = Instant::now();
@@ -939,8 +1004,8 @@ fn run_watch_loop(
                         }
                     }
                 }
-                if usage_changed && let Err(err) = usage_store.save(&usage_path) {
-                    eprintln!("failed to save usage store: {err:#}");
+                if usage_changed {
+                    usage_dirty = true;
                 }
             }
 
@@ -950,6 +1015,10 @@ fn run_watch_loop(
             }
 
             let wan_names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
+            let wan_interfaces: BTreeMap<String, String> = providers
+                .iter()
+                .map(|p| (p.name.clone(), p.interface_name.clone()))
+                .collect();
             let core_count = detect_core_count(Some(&ring));
 
             let notice = incident_tracker.evaluate_minute(
@@ -958,6 +1027,43 @@ fn run_watch_loop(
                 &wan_drops,
                 latest_daemon.as_ref(),
             );
+            let incident_opened = notice
+                .as_ref()
+                .is_some_and(|n| n.kind == crate::loss::IncidentNoticeKind::Opened);
+            if incident_opened {
+                incident_started_at = Some(flush_now.timestamp());
+            }
+            let incident_duration_mins = incident_started_at
+                .map(|start| (flush_now.timestamp() - start).max(0) / 60)
+                .unwrap_or(0);
+            if notice
+                .as_ref()
+                .is_some_and(|n| n.kind == crate::loss::IncidentNoticeKind::Recovered)
+            {
+                incident_started_at = None;
+            }
+
+            let total_iface_drops: u64 = wan_drops
+                .values()
+                .fold(0u64, |sum, (drops, _)| sum.saturating_add(*drops));
+            let router_counters = RouterCounters {
+                interface_drops: total_iface_drops,
+                dns_udp_drops: minute.dns.udp_drops,
+                udp_send_errors: minute.dns.send_errors,
+            };
+            if let Err(err) = journal::record_minute(
+                cfg.storage.journal_dir(),
+                &minute,
+                router_counters,
+                incident_opened,
+                incident_duration_mins,
+            ) {
+                probe_status.errors = probe_status.errors.saturating_add(1);
+                eprintln!("failed to append minute journal: {err:#}");
+            }
+
+            let mut reported = false;
+            let mut urgent_flush = false;
             if let Some(notice) = &notice
                 && let Err(err) = storage::store_incident_notice(&cfg.storage.state_dir, notice)
             {
@@ -967,6 +1073,8 @@ fn run_watch_loop(
             if let Some(notice) = notice
                 && !wan_names.is_empty()
             {
+                reported = true;
+                urgent_flush = true;
                 let end_epoch = flush_now.timestamp();
                 let start_epoch = end_epoch - INCIDENT_WINDOW_SECS;
                 let top_talkers = load_top_talkers(
@@ -997,29 +1105,47 @@ fn run_watch_loop(
                 );
             }
 
-            if let Some(today) = daily_summary_due(
-                flush_now,
-                &cfg.alerts.timezone,
-                cfg.alerts.daily_summary_hour,
-                last_daily_date,
-            ) && !wan_names.is_empty()
+            // Draw at most one report per minute to keep peak memory within report_mib.
+            if !reported
+                && let Some(today) = daily_summary_due(
+                    flush_now,
+                    &cfg.alerts.timezone,
+                    cfg.alerts.daily_summary_hour,
+                    last_daily_date,
+                )
+                && !wan_names.is_empty()
             {
                 last_daily_date = Some(today);
-                let end_epoch = flush_now.timestamp();
+                daily_state.last_daily_date = Some(today);
+                let end_epoch = crate::loss::usage::last_summary_epoch(
+                    flush_now.timestamp(),
+                    &cfg.alerts.timezone,
+                    cfg.alerts.daily_summary_hour,
+                )
+                .unwrap_or_else(|_| flush_now.timestamp());
                 let start_epoch = end_epoch - DAILY_WINDOW_SECS;
-                let top_talkers = load_top_talkers(
-                    cfg,
-                    flush_now - ChronoDuration::seconds(DAILY_WINDOW_SECS),
-                    flush_now,
-                );
+                let end_dt = DateTime::from_timestamp(end_epoch, 0).unwrap_or(flush_now);
+                let start_dt = end_dt - ChronoDuration::seconds(DAILY_WINDOW_SECS);
+                let top_talkers = load_top_talkers(cfg, start_dt, end_dt);
+                let device_traffic = load_device_traffic(cfg, start_dt, end_dt);
+                daily_state.next_summary_epoch = crate::loss::usage::next_summary_epoch(
+                    end_epoch,
+                    &cfg.alerts.timezone,
+                    cfg.alerts.daily_summary_hour,
+                )
+                .unwrap_or(end_epoch + DAILY_WINDOW_SECS);
+                urgent_flush = true;
                 let daily_req = DailyRequest {
                     wans: wan_names,
+                    wan_interfaces,
                     range: ChartRange {
                         start: start_epoch,
                         end: end_epoch,
                     },
                     core_count,
                     top_talkers,
+                    device_traffic,
+                    restarts: daily_state.restarts.clone(),
                     daemon: latest_daemon.clone(),
                     usage_path: Some(usage_path.clone()),
                     to_override: None,
@@ -1031,20 +1157,48 @@ fn run_watch_loop(
                     gate,
                     &daily_req,
                     flush_now,
+                    hooks,
                 );
+            }
+
+            if urgent_flush || last_checkpoint.elapsed() >= checkpoint_interval {
+                if usage_dirty {
+                    if let Err(err) = usage_store.save(&usage_path) {
+                        eprintln!("failed to save usage store: {err:#}");
+                    } else {
+                        usage_dirty = false;
+                    }
+                }
+                if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
+                    eprintln!("failed to save daily state: {err:#}");
+                }
+                last_checkpoint = Instant::now();
             }
 
             drain_pending_queue(cfg, &mut pending_queue, flush_now, gate);
         }
     }
 
+    if usage_dirty && let Err(err) = usage_store.save(&usage_path) {
+        eprintln!("failed to flush usage store on shutdown: {err:#}");
+    }
+    if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
+        eprintln!("failed to flush daily state on shutdown: {err:#}");
+    }
+
     Ok(())
 }
 
-pub fn run_summary_email(
+pub fn run_summary_email(cfg: &Config, backends: Backends, address: Option<&str>) -> Result<()> {
+    run_summary_email_with_hooks(cfg, backends, address, &DefaultReportHooks)
+}
+
+/// Render and send a daily summary email immediately with custom `ReportHooks`.
+pub fn run_summary_email_with_hooks(
     cfg: &Config,
     mut backends: Backends,
     address: Option<&str>,
+    hooks: &dyn ReportHooks,
 ) -> Result<()> {
     let now = Utc::now();
     let end_epoch = now.timestamp();
@@ -1053,16 +1207,32 @@ pub fn run_summary_email(
 
     let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
     let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let daily_state = storage::load_daily_state(&cfg.storage.state_dir)?;
+    let journal_summary = journal::aggregate(cfg.storage.journal_dir(), start_epoch, end_epoch)?;
 
+    let mut wan_interfaces: BTreeMap<String, String> = BTreeMap::new();
     let mut wans: Vec<String> = match backends.wan_source.providers() {
         Ok(providers) if !providers.is_empty() => providers
             .into_iter()
-            .map(|provider| provider.name)
+            .map(|provider| {
+                wan_interfaces.insert(provider.name.clone(), provider.interface_name);
+                provider.name
+            })
             .collect(),
         _ => usage.wans.keys().cloned().collect(),
     };
     if wans.is_empty() {
-        wans = cfg.source.wans.iter().map(|wan| wan.name.clone()).collect();
+        wans = cfg
+            .source
+            .wans
+            .iter()
+            .map(|wan| {
+                if let Some(iface) = &wan.interface {
+                    wan_interfaces.insert(wan.name.clone(), iface.clone());
+                }
+                wan.name.clone()
+            })
+            .collect();
     }
     ensure!(
         !wans.is_empty(),
@@ -1073,20 +1243,28 @@ pub fn run_summary_email(
         Some(telemetry) => telemetry.poll_telemetry().ok().flatten(),
         None => None,
     };
-    let top_talkers = load_top_talkers(cfg, now - ChronoDuration::seconds(DAILY_WINDOW_SECS), now);
+    let start_dt = now - ChronoDuration::seconds(DAILY_WINDOW_SECS);
+    let top_talkers = load_top_talkers(cfg, start_dt, now);
+    let device_traffic = load_device_traffic(cfg, start_dt, now);
     let core_count = detect_core_count(None);
 
-    fs::create_dir_all(&cfg.storage.runtime_dir)
-        .with_context(|| format!("create runtime dir {}", cfg.storage.runtime_dir.display()))?;
+    let work_root = cfg.storage.work_dir();
+    fs::create_dir_all(work_root)
+        .with_context(|| format!("create report work root {}", work_root.display()))?;
     let work = tempfile::Builder::new()
         .prefix("mwan-summary-")
-        .tempdir_in(&cfg.storage.runtime_dir)?;
+        .tempdir_in(work_root)?;
 
-    let input = ReportInput {
+    let ctx = DailyReportContext {
+        config: cfg,
         wans: &wans,
+        wan_interfaces: &wan_interfaces,
         rrd: &rrd,
         usage: &usage,
+        journal: &journal_summary,
         top_talkers: &top_talkers,
+        device_traffic: &device_traffic,
+        restarts: &daily_state.restarts,
         daemon: daemon.as_ref(),
         core_count,
         range: ChartRange {
@@ -1095,7 +1273,7 @@ pub fn run_summary_email(
         },
         work_dir: work.path(),
     };
-    let email = build_daily_report(&input)?;
+    let email = build_daily_report_with_hooks(&ctx, hooks)?;
     mail::send(
         &cfg.mail,
         address,

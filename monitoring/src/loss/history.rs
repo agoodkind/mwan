@@ -225,7 +225,10 @@ impl RingBuffer {
     }
 
     /// Compute mean detailed CPU breakdown, thread count, and memory breakdown over `(end - 60s, end]`.
-    pub fn minute_system_averages(&self, end: DateTime<Utc>) -> Option<crate::loss::rrd::SystemSample> {
+    pub fn minute_system_averages(
+        &self,
+        end: DateTime<Utc>,
+    ) -> Option<crate::loss::rrd::SystemSample> {
         let start = end - Duration::seconds(60);
         let mut count: u64 = 0;
         let (mut user, mut nice, mut system, mut interrupt) = (0.0, 0.0, 0.0, 0.0);
@@ -274,7 +277,7 @@ impl RingBuffer {
         if count == 0 {
             return None;
         }
-        let avg = |sum: f64, n: u64| (n > 0).then(|| sum / n as f64);
+        let avg = |sum: f64, n: u64| (n > 0).then_some(sum / n as f64);
         Some(crate::loss::rrd::SystemSample {
             user: Some(user / count as f64),
             nice: Some(nice / count as f64),

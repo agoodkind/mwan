@@ -148,12 +148,12 @@ impl TargetStats {
 
     /// Minimum round-trip latency in milliseconds over received replies.
     pub fn min_rtt_ms(&self) -> Option<f64> {
-        (self.received > 0).then(|| self.rtt_min_us as f64 / 1000.0)
+        (self.received > 0).then_some(self.rtt_min_us as f64 / 1000.0)
     }
 
     /// Maximum round-trip latency in milliseconds over received replies.
     pub fn max_rtt_ms(&self) -> Option<f64> {
-        (self.received > 0).then(|| self.rtt_max_us as f64 / 1000.0)
+        (self.received > 0).then_some(self.rtt_max_us as f64 / 1000.0)
     }
 }
 

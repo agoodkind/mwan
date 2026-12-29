@@ -1124,16 +1124,24 @@ pub fn render_cpu_threads(
     }
 
     let (ts, vals) = take_series(&host, "overall_cpu");
-    chart
-        .rows
-        .push(Trace::new("Overall CPU".to_owned(), Unit::Percent, 8, ts, vals));
+    chart.rows.push(Trace::new(
+        "Overall CPU".to_owned(),
+        Unit::Percent,
+        8,
+        ts,
+        vals,
+    ));
     for core in 0..core_count {
         let ds = format!("cpu{core}");
         let (ts, vals) = take_series(&host, &ds);
         let color = EXTRA_COLOR + (core as u8 % EXTRA_COLORS.len() as u8);
-        chart
-            .rows
-            .push(Trace::new(format!("CPU{core}"), Unit::Percent, color, ts, vals));
+        chart.rows.push(Trace::new(
+            format!("CPU{core}"),
+            Unit::Percent,
+            color,
+            ts,
+            vals,
+        ));
     }
 
     chart.draw(out_path)
@@ -1248,9 +1256,8 @@ pub fn render_device_traffic(
             - (((v - floor) / (ceiling - floor)).clamp(0.0, 1.0) * (BOTTOM - TOP) as f64) as usize
     };
     let span = (range.end - range.start).max(1);
-    let scale_x = |t: i64| {
-        left + ((t - range.start).clamp(0, span) * (right - left) as i64 / span) as usize
-    };
+    let scale_x =
+        |t: i64| left + ((t - range.start).clamp(0, span) * (right - left) as i64 / span) as usize;
 
     for (v, label) in labels {
         let y = scale_y(v);
@@ -1292,7 +1299,13 @@ pub fn render_device_traffic(
                     (None, None) => None,
                 })
                 .collect();
-            Trace::new(row.label.clone(), Unit::BitRate, color, Vec::new(), combined)
+            Trace::new(
+                row.label.clone(),
+                Unit::BitRate,
+                color,
+                Vec::new(),
+                combined,
+            )
         })
         .collect();
 
@@ -1822,9 +1835,17 @@ mod tests {
         assert_eq!(rendered.width, 3000);
         let decoded = decode_png(&path)?;
         assert_eq!(decoded.color_type, png::ColorType::Indexed);
-        assert!(decoded.description.contains("Ping latency and packet loss (PST)"));
+        assert!(
+            decoded
+                .description
+                .contains("Ping latency and packet loss (PST)")
+        );
         assert!(decoded.description.contains("Quad9 IPv4 2.00% 2 of 100"));
-        assert!(decoded.description.contains("Internet loss 2.00% (2 of 100)"));
+        assert!(
+            decoded
+                .description
+                .contains("Internet loss 2.00% (2 of 100)")
+        );
         assert!(decoded.description.contains("DNS drops 0"));
         Ok(())
     }

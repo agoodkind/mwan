@@ -122,7 +122,13 @@ pub fn render_ping_strip(
         .step_by(TICK_SECONDS)
         .chain([range.end])
     {
-        let stamp = format_tick_in_tz(at, timezone, false, at == range.start || at == range.end, span);
+        let stamp = format_tick_in_tz(
+            at,
+            timezone,
+            false,
+            at == range.start || at == range.end,
+            span,
+        );
         let x = x_at(at);
         canvas.line((x, FIRST), (x, bottom), GRID_COLOR, 3);
         for (line, value) in stamp.lines().enumerate() {

@@ -290,7 +290,9 @@ pub fn aggregate(dir: &Path, start: i64, end: i64) -> Result<DailyJournalSummary
             };
             summary.counters.add(counters);
             summary.dns_drops.push((rec.end, counters.dns_udp_drops));
-            summary.incidents = summary.incidents.saturating_add(u32::from(rec.incident_opened));
+            summary.incidents = summary
+                .incidents
+                .saturating_add(u32::from(rec.incident_opened));
             summary.longest_incident_minutes = summary
                 .longest_incident_minutes
                 .max(rec.incident_duration_mins);
@@ -310,13 +312,17 @@ pub fn aggregate(dir: &Path, start: i64, end: i64) -> Result<DailyJournalSummary
                     internal,
                 };
                 summary.paths.entry(key.clone()).or_default().merge(stats);
-                summary.series.entry(key).or_default().push(MinutePingPoint {
-                    end: rec.end,
-                    min_ms: stats.min_rtt_ms(),
-                    avg_ms: stats.avg_rtt_us().map(|us| us / 1000.0),
-                    max_ms: stats.max_rtt_ms(),
-                    had_loss: stats.lost > 0,
-                });
+                summary
+                    .series
+                    .entry(key)
+                    .or_default()
+                    .push(MinutePingPoint {
+                        end: rec.end,
+                        min_ms: stats.min_rtt_ms(),
+                        avg_ms: stats.avg_rtt_us().map(|us| us / 1000.0),
+                        max_ms: stats.max_rtt_ms(),
+                        had_loss: stats.lost > 0,
+                    });
             }
             if any_loss {
                 summary.loss_minutes = summary.loss_minutes.saturating_add(1);
@@ -416,7 +422,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("capped.jsonl");
         for i in 0..20 {
-            append_capped(&file, &format!("{{\"seq\":{i},\"pad\":\"0123456789\"}}"), 120)?;
+            append_capped(
+                &file,
+                &format!("{{\"seq\":{i},\"pad\":\"0123456789\"}}"),
+                120,
+            )?;
         }
         let len = fs::metadata(&file)?.len();
         assert!(len <= 120);

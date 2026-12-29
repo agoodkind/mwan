@@ -89,14 +89,14 @@ pub fn watch(
 
     let checkpoint = Checkpoint::open(&cfg.storage.runtime_dir, cfg.traffic.offload_delay_secs)?;
     let mut store = Store::open(
-        &cfg.storage.state_dir,
+        cfg.storage.traffic_dir(),
         &cfg.storage.runtime_dir,
         cfg.traffic.max_link_mbps,
     )?;
 
     let mut last_flush = Instant::now();
     let mut last_archive = Instant::now();
-    let mut first_archive = !raw_archive_path(&cfg.storage.state_dir).try_exists()?;
+    let mut first_archive = !raw_archive_path(cfg.storage.traffic_dir()).try_exists()?;
     let mut dirty = false;
     let mut last_flush_until = None;
     let sample_wait = Wait::from_secs(cfg.traffic.sample_interval_secs);

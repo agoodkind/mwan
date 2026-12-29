@@ -173,10 +173,9 @@ impl TrafficEnricher for DnsOnlyEnricher {
 
 fn is_valid_mac(mac: &str) -> bool {
     mac.len() == 17
-        && mac
-            .split(':')
-            .enumerate()
-            .all(|(idx, part)| idx < 6 && part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        && mac.split(':').enumerate().all(|(idx, part)| {
+            idx < 6 && part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit())
+        })
         && mac.split(':').count() == 6
 }
 
@@ -209,6 +208,7 @@ mod http_enrich {
 
     fn ensure_crypto_provider() {
         CRYPTO_INIT.call_once(|| {
+            #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
         });
     }
@@ -306,10 +306,10 @@ mod http_enrich {
             let wait_until = CACHE
                 .lock()
                 .ok()
-                .and_then(|mut c| {
+                .map(|mut c| {
                     let target = c.next_vendor_at.unwrap_or(now).max(now);
                     c.next_vendor_at = Some(target + StdDuration::from_secs(1));
-                    Some(target)
+                    target
                 })
                 .unwrap_or(now);
             if wait_until > Instant::now() {
@@ -689,13 +689,14 @@ pub fn per_wan_device_traffic(
 
     let scan1 = store.scan_range(start, end, &mut |item| {
         if let ScanItem::Bucket(stored, identity) = item {
-            let wan_acc = pass1.entry(stored.bucket.wan.clone()).or_insert_with(|| {
-                DevicePass1Wan {
-                    total_slots: vec![None; slot_count],
-                    verified_slots: vec![false; slot_count],
-                    ..DevicePass1Wan::default()
-                }
-            });
+            let wan_acc =
+                pass1
+                    .entry(stored.bucket.wan.clone())
+                    .or_insert_with(|| DevicePass1Wan {
+                        total_slots: vec![None; slot_count],
+                        verified_slots: vec![false; slot_count],
+                        ..DevicePass1Wan::default()
+                    });
             let spans = clip(&stored.bucket.coverage, start, end);
             let measured = &mut wan_acc.measured;
             measured.wan_rx_bytes = measured.wan_rx_bytes.saturating_add(stored.bucket.rx_bytes);
@@ -760,8 +761,9 @@ pub fn per_wan_device_traffic(
         }
     }
 
+    type DestinationRankMap = BTreeMap<(String, DeviceKey), Vec<(IpAddr, (u64, u64))>>;
     // Bounded-memory passes over destination pairs for ONLY the top devices per WAN.
-    let mut destinations: BTreeMap<(String, DeviceKey), Vec<(IpAddr, (u64, u64))>> = BTreeMap::new();
+    let mut destinations: DestinationRankMap = BTreeMap::new();
     if !winners.is_empty() {
         let mut after: Option<(String, DeviceKey, IpAddr)> = None;
         loop {
@@ -804,7 +806,9 @@ pub fn per_wan_device_traffic(
                         continue;
                     }
                     if batch.len() == DESTINATION_BATCH_LIMIT
-                        && batch.last_key_value().is_some_and(|(last, _)| &dest_key > last)
+                        && batch
+                            .last_key_value()
+                            .is_some_and(|(last, _)| &dest_key > last)
                     {
                         more = true;
                         continue;
@@ -870,10 +874,16 @@ pub fn per_wan_device_traffic(
                 .then_with(|| a_key.cmp(b_key))
         });
 
-        let mut other_down: Vec<Option<u64>> =
-            acc.total_slots.iter().map(|s| s.map(|(rx, _)| rx)).collect();
-        let mut other_up: Vec<Option<u64>> =
-            acc.total_slots.iter().map(|s| s.map(|(_, tx)| tx)).collect();
+        let mut other_down: Vec<Option<u64>> = acc
+            .total_slots
+            .iter()
+            .map(|s| s.map(|(rx, _)| rx))
+            .collect();
+        let mut other_up: Vec<Option<u64>> = acc
+            .total_slots
+            .iter()
+            .map(|s| s.map(|(_, tx)| tx))
+            .collect();
 
         let mut devices = Vec::with_capacity(wan_winners.len());
         let mut seen_dest_ips: BTreeSet<IpAddr> = BTreeSet::new();
