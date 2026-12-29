@@ -383,6 +383,7 @@ func openAndVerifyISPTCP(
 			RecvNS:      recvNS,
 			SrcIP:       netip.MustParseAddr("10.0.0.2"),
 			Dst:         dst,
+			ListenAddr:  netip.AddrPort{},
 			BaseSrcPort: baseSrcPort,
 			Connections: ctFlushIsoConns,
 			DialTimeout: ctFlushIsoDialTimeout,

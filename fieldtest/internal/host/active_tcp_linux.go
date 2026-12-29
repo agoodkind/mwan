@@ -48,7 +48,12 @@ func (h *LinuxHost) OpenActiveTCP(
 		network = networkTCP6
 	}
 
-	listener, err := h.listenTCPInNS(ctx, spec.RecvNS, network, spec.Dst.String())
+	listenAddr := spec.Dst
+	if spec.ListenAddr.IsValid() {
+		listenAddr = spec.ListenAddr
+	}
+
+	listener, err := h.listenTCPInNS(ctx, spec.RecvNS, network, listenAddr.String())
 	if err != nil {
 		return nil, err
 	}

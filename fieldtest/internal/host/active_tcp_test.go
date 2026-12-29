@@ -26,6 +26,7 @@ func TestOpenActiveTCPWithTransportEchoAndClose(t *testing.T) {
 		RecvNS:      "isp",
 		SrcIP:       netip.MustParseAddr("127.0.0.1"),
 		Dst:         dst,
+		ListenAddr:  netip.AddrPort{},
 		BaseSrcPort: 0,
 		Connections: 4,
 		DialTimeout: 2 * time.Second,

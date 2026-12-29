@@ -1052,6 +1052,7 @@ type ActiveTCPSpec struct {
 	RecvNS      string
 	SrcIP       netip.Addr
 	Dst         netip.AddrPort
+	ListenAddr  netip.AddrPort
 	BaseSrcPort uint16
 	Connections int
 	DialTimeout time.Duration

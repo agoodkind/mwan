@@ -127,6 +127,7 @@ func All() []runner.Test {
 		ovs.MultiISPDegradedSpeed(),
 		ovs.PerFamilyFailover(),
 		ovs.InboundReturnPinning(),
+		ovs.MultiISPPortForwarding(),
 		ovs.ConnectionChurnNATPorts(),
 		ovs.IPv6NPTv6TCPSpeed(),
 		ovs.IPv6NPTv6UDPSpeed(),
