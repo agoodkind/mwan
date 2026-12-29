@@ -159,6 +159,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"slow-dhcp-restart",
 		"dhcp-lease-prefix-change",
 		"ct-flush-active-tcp-lease-change",
+		"ct-flush-two-isp-isolation",
 		"bfd-frozen-card",
 		"card-alerts",
 		"multi-isp-weighted-lb",
