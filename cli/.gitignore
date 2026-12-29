@@ -3,3 +3,8 @@ dist/
 go.work
 go.work.sum
 /mwan-cli
+!.golangci-lint-baseline.txt
+!.gocyclo-baseline.txt
+!.deadcode-baseline.txt
+!.staticcheck-extra-baseline.txt
+!.go-mk-applied-notices
