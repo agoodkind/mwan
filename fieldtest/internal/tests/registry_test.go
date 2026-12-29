@@ -170,6 +170,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"multi-isp-degraded-speed",
 		"per-family-failover",
 		"inbound-return-pinning",
+		"multi-isp-port-forwarding",
 		"connection-churn-nat-ports",
 		"ipv6-nptv6-tcp-speed",
 		"ipv6-nptv6-udp-speed",

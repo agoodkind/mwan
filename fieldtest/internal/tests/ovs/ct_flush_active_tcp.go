@@ -186,6 +186,7 @@ func openAndVerifyPreRotationTCP(
 		RecvNS:      ispNamespace,
 		SrcIP:       netip.MustParseAddr("10.0.0.2"),
 		Dst:         netip.AddrPortFrom(netip.MustParseAddr("198.51.100.2"), dstPort),
+		ListenAddr:  netip.AddrPort{},
 		BaseSrcPort: baseSrcPort,
 		Connections: ctFlushActiveConns,
 		DialTimeout: ctFlushDialTimeout,
