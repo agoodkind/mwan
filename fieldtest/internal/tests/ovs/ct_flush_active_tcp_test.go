@@ -72,9 +72,23 @@ func (h *fakeCTFlushHost) RunTCPChurn(
 
 type fakeCTFlushGateway struct {
 	runner.Gateway
+
+	flowDumps []string
+	flowIdx   int
 }
 
 func (g *fakeCTFlushGateway) WaitHealthy(context.Context) error { return nil }
+
+func (g *fakeCTFlushGateway) DumpFlows(context.Context, string) (string, error) {
+	if len(g.flowDumps) == 0 {
+		return "actions=ct(commit,zone=4,nat(src=203.0.113.20:1024-65535))", nil
+	}
+
+	idx := min(g.flowIdx, len(g.flowDumps)-1)
+	g.flowIdx++
+
+	return g.flowDumps[idx], nil
+}
 
 func repeatAddr(addr netip.Addr, count int) []netip.Addr {
 	addrs := make([]netip.Addr, count)

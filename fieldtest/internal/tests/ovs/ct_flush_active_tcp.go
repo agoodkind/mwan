@@ -34,7 +34,7 @@ const (
 	ctFlushEchoTimeout       = 2 * time.Second
 	ctFlushPostPayloadBytes  = 1024
 	ctFlushActiveDstPort     = 48500
-	ctFlushActiveBaseSrcPort = 49500
+	ctFlushActiveBaseSrcPort = 22500
 	ctFlushPostDstPort       = 48520
 	ctFlushPassPortStride    = 10
 	ctFlushPassSrcStride     = 100
@@ -127,7 +127,12 @@ func newCTFlushActiveTCPAction() func(
 				return fmt.Errorf("reset lease before active TCP check: %w", err)
 			}
 
-			if err := sleepWithContext(ctx, leaseChangeReconcileSettle); err != nil {
+			if err := waitZone4SNATFlow(
+				ctx,
+				gatewayClient,
+				initialIP,
+				defaultCTFlushIsoTiming(),
+			); err != nil {
 				return err
 			}
 		}
@@ -160,7 +165,12 @@ func newCTFlushActiveTCPAction() func(
 			return fmt.Errorf("rotate lease to %s: %w", rotatedIP, err)
 		}
 
-		if err := sleepWithContext(ctx, leaseChangeReconcileSettle); err != nil {
+		if err := waitZone4SNATFlow(
+			ctx,
+			gatewayClient,
+			rotatedIP,
+			defaultCTFlushIsoTiming(),
+		); err != nil {
 			return err
 		}
 
