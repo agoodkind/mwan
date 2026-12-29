@@ -398,6 +398,35 @@ func (c *Client) DumpDatapathFlows(ctx context.Context) (string, error) {
 	return string(output), nil
 }
 
+// DumpConntrack returns the active OVS userspace
+// connection-tracking table via ovs-appctl
+// dpctl/dump-conntrack over SSH.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	newCTFlushNoOpAction (ovs/noop_ct_flush.go)
+//
+// Example:
+//
+//	DumpConntrack(ctx) returns tcp conntrack lines
+//	showing orig, reply, zone, and mark fields.
+func (c *Client) DumpConntrack(ctx context.Context) (string, error) {
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeShell()
+
+	output, err := shell.run(nil, "sudo", "ovs-appctl", "dpctl/dump-conntrack")
+	if err != nil {
+		return "", err
+	}
+
+	return string(output), nil
+}
+
 // SetPMDCores updates OVS other_config:pmd-cpu-mask
 // and sets options:n_rxq on DPDK ports p0 and p1
 // over SSH. Passing an empty mask removes

@@ -138,6 +138,60 @@ func (h *LinuxHost) WaitDHCPv4ClientIP(ctx context.Context, wantIP netip.Addr) e
 	}
 }
 
+// WaitDHCPv4Renewal blocks until the running
+// DHCPv4 responder sends a new DHCPACK for
+// wantIP after this call begins, confirming an
+// RFC 2131 renewal exchange completed.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	newCTFlushNoOpAction (internal/tests/ovs/noop_ct_flush.go)
+//
+// What it does:
+//  1. Snapshots the current DHCPACK sequence
+//     counter under dhcpv4Mu.
+//  2. Waits on dhcpv4Notify until a subsequent
+//     DHCPACK matches wantIP or ctx expires.
+//
+// Example:
+//
+//	WaitDHCPv4Renewal(ctx, 203.0.113.10) returns
+//	nil once mwan-daemon completes its next T1
+//	renewal keeping 203.0.113.10.
+func (h *LinuxHost) WaitDHCPv4Renewal(ctx context.Context, wantIP netip.Addr) error {
+	h.dhcpv4Mu.Lock()
+	startCount := h.dhcpv4AckCount
+	h.dhcpv4Mu.Unlock()
+
+	for {
+		h.dhcpv4Mu.Lock()
+		if h.dhcpv4AckCount > startCount && h.dhcpv4Acked == wantIP {
+			h.dhcpv4Mu.Unlock()
+
+			return nil
+		}
+
+		notify := h.dhcpv4Notify
+		h.dhcpv4Mu.Unlock()
+
+		select {
+		case <-notify:
+		case <-ctx.Done():
+			h.logger.Error(
+				"timed out waiting for DHCPv4 renewal ACK",
+				"want_ip",
+				wantIP.String(),
+				"err",
+				ctx.Err(),
+			)
+
+			return fmt.Errorf("wait DHCPv4 renewal ACK for %s: %w", wantIP, ctx.Err())
+		}
+	}
+}
+
 func (h *LinuxHost) currentDHCPv4ClientIP(fallback netip.Addr) netip.Addr {
 	h.dhcpv4Mu.Lock()
 	ip := h.dhcpv4Client
@@ -153,6 +207,7 @@ func (h *LinuxHost) currentDHCPv4ClientIP(fallback netip.Addr) netip.Addr {
 func (h *LinuxHost) recordDHCPv4Ack(ip netip.Addr) {
 	h.dhcpv4Mu.Lock()
 	h.dhcpv4Acked = ip
+	h.dhcpv4AckCount++
 	close(h.dhcpv4Notify)
 	h.dhcpv4Notify = make(chan struct{})
 	h.dhcpv4Mu.Unlock()
@@ -196,6 +251,7 @@ func (h *LinuxHost) StartDHCPv4Server(
 	h.dhcpv4Mu.Lock()
 	h.dhcpv4Client = spec.ClientIP
 	h.dhcpv4Acked = netip.Addr{}
+	h.dhcpv4AckCount = 0
 	h.dhcpv4Mu.Unlock()
 
 	conn, err := h.listenDHCPv4(ctx, spec.Namespace, spec.Link)

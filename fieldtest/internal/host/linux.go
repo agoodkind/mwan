@@ -67,6 +67,7 @@ type LinuxHost struct {
 	dhcpv4Mu       sync.Mutex
 	dhcpv4Client   netip.Addr
 	dhcpv4Acked    netip.Addr
+	dhcpv4AckCount uint64
 	dhcpv4Notify   chan struct{}
 	dhcpv6Mu       sync.Mutex
 	dhcpv6Prefix   netip.Prefix
@@ -97,6 +98,7 @@ func New(logger *slog.Logger) *LinuxHost {
 		dhcpv4Mu:       sync.Mutex{},
 		dhcpv4Client:   netip.Addr{},
 		dhcpv4Acked:    netip.Addr{},
+		dhcpv4AckCount: 0,
 		dhcpv4Notify:   make(chan struct{}),
 		dhcpv6Mu:       sync.Mutex{},
 		dhcpv6Prefix:   netip.Prefix{},

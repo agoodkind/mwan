@@ -118,6 +118,7 @@ func All() []runner.Test {
 		ovs.CTFlushActiveTCPLeaseChange(),
 		ovs.CTFlushTwoISPIsolation(),
 		ovs.CTFlushForeignZoneIsolation(),
+		ovs.CTFlushNoOpOnRenewalOrFlap(),
 		ovs.BFDFrozenCard(),
 		ovs.CardAlerts(),
 		ovs.MultiISPWeightedLB(),

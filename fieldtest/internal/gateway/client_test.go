@@ -583,6 +583,10 @@ func TestDaemonControlRequiresSSHConfig(t *testing.T) {
 	if err := client.RestartOVS(t.Context()); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("RestartOVS() error = %v, want %v", err, errSSHHostMissing)
 	}
+
+	if err := client.ReloadDaemon(t.Context(), nil); !errors.Is(err, errSSHHostMissing) {
+		t.Fatalf("ReloadDaemon() error = %v, want %v", err, errSSHHostMissing)
+	}
 }
 
 func TestProviderStatuses(t *testing.T) {
