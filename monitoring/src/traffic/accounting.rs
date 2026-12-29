@@ -245,34 +245,32 @@ impl Unmatched {
     ) -> std::result::Result<[u64; 2], [u128; 2]> {
         self.entries
             .retain(|&(at, _)| at <= now && now - at <= offload_delay);
-        let mut late = [0, 1].map(|side| client_totals[side].saturating_sub(wan[side]));
         let recent = [0, 1].map(|side| {
             self.entries
                 .iter()
                 .map(|(_, bytes)| u128::from(bytes[side]))
                 .sum::<u128>()
         });
+        // Client bytes use the oldest WAN bytes first. Connection tracking reports
+        // hardware-forwarded bytes after the interface counted them. During a steady
+        // transfer the newest WAN bytes therefore stay unmatched until the next report,
+        // and they are still present when the last late report of the transfer arrives.
+        self.entries.push_back((now, wan));
         let explained = [0, 1]
             .into_iter()
-            .all(|side| u128::from(late[side]) <= recent[side]);
-        if explained {
-            for (_, bytes) in &mut self.entries {
-                for side in [0, 1] {
-                    let used = late[side].min(bytes[side]);
-                    bytes[side] -= used;
-                    late[side] -= used;
-                }
+            .all(|side| u128::from(client_totals[side]) <= recent[side] + u128::from(wan[side]));
+        if !explained {
+            return Err(recent);
+        }
+        let mut needed = client_totals;
+        for (_, bytes) in &mut self.entries {
+            for side in [0, 1] {
+                let used = needed[side].min(bytes[side]);
+                bytes[side] -= used;
+                needed[side] -= used;
             }
         }
-        self.entries.push_back((
-            now,
-            [0, 1].map(|side| wan[side].saturating_sub(client_totals[side])),
-        ));
-        if explained {
-            Ok([0, 1].map(|side| wan[side].max(client_totals[side])))
-        } else {
-            Err(recent)
-        }
+        Ok([0, 1].map(|side| wan[side].max(client_totals[side])))
     }
 }
 
@@ -1106,6 +1104,48 @@ mod tests {
         // Packet size sanity bounds still apply regardless of link speed.
         assert!(!plausible(19, 1, elapsed, 10_000));
         assert!(!plausible(65_536, 1, elapsed, 10_000));
+    }
+
+    #[test]
+    fn late_report_after_a_long_steady_transfer_stays_explained() {
+        let delay = Duration::seconds(30);
+        let reading = Duration::seconds(5);
+        let megabytes = 100_000_000;
+        let mut unmatched = Unmatched::default();
+        let mut now = Time::default();
+
+        // The interface counts 100 MB in each of 12 readings. Connection tracking
+        // reports each 100 MB one reading later, and the transfer lasts 60 seconds.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([0, 0], now, [megabytes, 0], delay)
+                .is_ok()
+        );
+        for _ in 0..11 {
+            now += reading;
+            assert!(
+                unmatched
+                    .validate([megabytes, 0], now, [megabytes, 0], delay)
+                    .is_ok()
+            );
+        }
+
+        // The last report arrives after the interface stopped counting.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([megabytes, 0], now, [0, 0], delay)
+                .is_ok()
+        );
+
+        // Client bytes without any WAN bytes still fail.
+        now += reading;
+        assert!(
+            unmatched
+                .validate([megabytes, 0], now, [0, 0], delay)
+                .is_err()
+        );
     }
 
     #[test]
