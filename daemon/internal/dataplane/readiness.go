@@ -171,11 +171,28 @@ func (family familyEvaluation) dependencies(
 //	A healthy member with IPv4 ProbePass and IPv6 ProbeFail returns
 //	(ProbePassed, ProbeFailed).
 func MemberProbeStates(health wanstate.MemberHealth, known bool) (ipv4, ipv6 ProbeState) {
+	explicitConfig := health.V4Configured || health.V6Configured
 	v4Probed := familyWasProbed(health.V4, health.V4Verdict)
 	v6Probed := familyWasProbed(health.V6, health.V6Verdict)
 
-	return familyProbeState(known, health.Verdict, health.V4, health.V4Verdict, v6Probed),
-		familyProbeState(known, health.Verdict, health.V6, health.V6Verdict, v4Probed)
+	return familyProbeState(
+			known,
+			explicitConfig,
+			health.V4Configured,
+			health.Verdict,
+			health.V4,
+			health.V4Verdict,
+			v6Probed,
+		),
+		familyProbeState(
+			known,
+			explicitConfig,
+			health.V6Configured,
+			health.Verdict,
+			health.V6,
+			health.V6Verdict,
+			v4Probed,
+		)
 }
 
 func familyWasProbed(result wanstate.ProbeResult, verdict wanstate.Health) bool {
@@ -188,6 +205,8 @@ func familyWasProbed(result wanstate.ProbeResult, verdict wanstate.Health) bool 
 
 func familyProbeState(
 	probed bool,
+	explicitConfig bool,
+	configured bool,
 	member wanstate.Health,
 	result wanstate.ProbeResult,
 	family wanstate.Health,
@@ -197,12 +216,20 @@ func familyProbeState(
 		return ProbeNotConfigured
 	}
 
+	if explicitConfig && !configured {
+		return ProbeNotConfigured
+	}
+
 	switch family {
 	case wanstate.HealthHealthy:
 		return ProbePassed
 	case wanstate.HealthUnhealthy:
 		return ProbeFailed
 	case wanstate.HealthUnknown, "":
+	}
+
+	if explicitConfig {
+		return ProbePending
 	}
 
 	if result == wanstate.ProbePass || result == wanstate.ProbeFail {

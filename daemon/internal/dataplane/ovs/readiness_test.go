@@ -448,3 +448,43 @@ func TestUntestedFamilyProbeStateDoesNotInheritOtherFamily(t *testing.T) {
 		t.Fatalf("v4 down v6 up: got (%v, %v), want (ProbeFailed, ProbePassed)", probeV4, probeV6)
 	}
 }
+
+func TestMemberProbeStatesRespectsExplicitFamilyConfiguration(t *testing.T) {
+	t.Parallel()
+
+	delayedV4 := wanstate.MemberHealth{
+		Verdict:      wanstate.HealthHealthy,
+		V4:           wanstate.ProbeNone,
+		V4Verdict:    wanstate.HealthUnknown,
+		V6:           wanstate.ProbePass,
+		V6Verdict:    wanstate.HealthHealthy,
+		V4Configured: true,
+		V6Configured: true,
+	}
+	probeV4, probeV6 := dataplane.MemberProbeStates(delayedV4, true)
+	if probeV4 != dataplane.ProbePending || probeV6 != dataplane.ProbePassed {
+		t.Fatalf(
+			"delayed IPv4 with explicit config: got (%v, %v), want (ProbePending, ProbePassed)",
+			probeV4,
+			probeV6,
+		)
+	}
+
+	v6OnlyConfigured := wanstate.MemberHealth{
+		Verdict:      wanstate.HealthHealthy,
+		V4:           wanstate.ProbeNone,
+		V4Verdict:    wanstate.HealthUnknown,
+		V6:           wanstate.ProbePass,
+		V6Verdict:    wanstate.HealthHealthy,
+		V4Configured: false,
+		V6Configured: true,
+	}
+	probeV4, probeV6 = dataplane.MemberProbeStates(v6OnlyConfigured, true)
+	if probeV4 != dataplane.ProbeNotConfigured || probeV6 != dataplane.ProbePassed {
+		t.Fatalf(
+			"v6-only explicit config: got (%v, %v), want (ProbeNotConfigured, ProbePassed)",
+			probeV4,
+			probeV6,
+		)
+	}
+}

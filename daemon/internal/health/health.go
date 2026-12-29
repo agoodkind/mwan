@@ -978,6 +978,7 @@ func (m *Module) publishLiveState(
 	members := make(map[string]wanstate.MemberHealth, len(cfg.WANs))
 	for _, wan := range cfg.WANs {
 		status := statuses[wan.Key()]
+		hasHTTP := len(wan.httpURLs(cfg)) > 0
 		member := wanstate.MemberHealth{
 			Verdict:             verdictOf(status.State),
 			ConsecutiveFailures: 0,
@@ -986,6 +987,8 @@ func (m *Module) publishLiveState(
 			V6:                  wanstate.ProbeNone,
 			V4Verdict:           verdictOf(m.families[wan.Key()].v4.State),
 			V6Verdict:           verdictOf(m.families[wan.Key()].v6.State),
+			V4Configured:        len(wan.targetsV4(cfg)) > 0 || hasHTTP,
+			V6Configured:        len(wan.targetsV6(cfg)) > 0 || hasHTTP,
 		}
 		if status.FailCount > 0 && status.FailCount <= math.MaxUint32 {
 			member.ConsecutiveFailures = uint32(status.FailCount)
