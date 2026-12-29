@@ -1043,6 +1043,45 @@ type HostColdTCP interface {
 	RunColdTCP(ctx context.Context, spec ColdTCPSpec) (ColdTCPReport, error)
 }
 
+// ActiveTCPSpec configures a pool of long-lived
+// TCP echo connections kept open across a
+// gateway transition such as DHCP lease rotation
+// or ISP failover and failback.
+type ActiveTCPSpec struct {
+	SendNS      string
+	RecvNS      string
+	SrcIP       netip.Addr
+	Dst         netip.AddrPort
+	BaseSrcPort uint16
+	Connections int
+	DialTimeout time.Duration
+	IOTimeout   time.Duration
+}
+
+// ActiveTCPReport records one echo probe pass
+// across every open connection in an
+// ActiveTCPPool.
+type ActiveTCPReport struct {
+	Total          int
+	Succeeded      int
+	Failed         int
+	ObservedSrcIPs []netip.Addr
+}
+
+// ActiveTCPHandle manages long-lived TCP echo
+// connections opened by HostActiveTCP.
+type ActiveTCPHandle struct {
+	ProbeEcho func(ctx context.Context) (ActiveTCPReport, error)
+	Close     func() error
+}
+
+// HostActiveTCP abstracts opening long-lived TCP
+// echo connections that stay open across a
+// gateway transition.
+type HostActiveTCP interface {
+	OpenActiveTCP(ctx context.Context, spec ActiveTCPSpec) (*ActiveTCPHandle, error)
+}
+
 // Host abstracts Linux load-host operations so
 // the engine stays testable without root.
 type Host interface {
@@ -1050,6 +1089,7 @@ type Host interface {
 	HostBIRD
 	HostTraffic
 	HostColdTCP
+	HostActiveTCP
 	HostDHCP
 }
 

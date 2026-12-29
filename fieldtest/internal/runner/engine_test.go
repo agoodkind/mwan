@@ -684,6 +684,13 @@ func (h *actionTestHost) RunColdTCP(
 	return runner.ColdTCPReport{}, nil
 }
 
+func (h *actionTestHost) OpenActiveTCP(
+	context.Context,
+	runner.ActiveTCPSpec,
+) (*runner.ActiveTCPHandle, error) {
+	return nil, nil
+}
+
 type actionTestGateway struct {
 	networkHash  string
 	seq          atomic.Uint64

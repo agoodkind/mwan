@@ -100,15 +100,29 @@ func dhcpv6ISPServerDUID() []byte {
 //	"dhcp-lease-prefix-change" and exercises live
 //	NAT44 and NPTv6 rebinding at MTU 1500 and 1600.
 func DHCPLeasePrefixChange() runner.Test {
+	return newLeaseRotationTest(
+		dhcpLeasePrefixChangeID,
+		"Rotate live IPv4 DHCP lease and IPv6 DHCPv6-PD prefix and verify NAT44/NPTv6 offload",
+		"rotated-",
+		newDHCPLeasePrefixChangeAction(),
+	)
+}
+
+func newLeaseRotationTest(
+	testID string,
+	summary string,
+	streamPrefix string,
+	action func(ctx context.Context, host runner.Host, gw runner.Gateway) error,
+) runner.Test {
 	testCase := newDualStackTest(dualStackTestSpec{
-		id:          dhcpLeasePrefixChangeID,
-		summary:     "Rotate live IPv4 DHCP lease and IPv6 DHCPv6-PD prefix and verify NAT44/NPTv6 offload",
+		id:          testID,
+		summary:     summary,
 		networkJSON: dhcpLeasePrefixChangeNetworkJSON,
 		configTOML:  slowDHCPRestartConfigTOML,
 		birdConf:    speedBIRDConf,
 		ports:       dhcpLeasePrefixChangePorts(),
 		streams: dualStackSpec{
-			namePrefix:    "rotated-",
+			namePrefix:    streamPrefix,
 			sendNS:        probeNamespace,
 			recvNS:        ispNamespace,
 			probeV4:       netip.MustParseAddr("10.0.0.2"),
@@ -125,7 +139,7 @@ func DHCPLeasePrefixChange() runner.Test {
 			portProbeV6In: portLeaseP2ProbeV6In,
 			portISPV6In:   portLeaseP2ISPV6In,
 		},
-		action: newDHCPLeasePrefixChangeAction(),
+		action: action,
 	})
 	testCase.ActionBeforeTraffic = true
 	testCase.WatchAfterAction = true

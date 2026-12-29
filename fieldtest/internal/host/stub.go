@@ -736,3 +736,26 @@ func (h *LinuxHost) RunColdTCP(
 		Targets:     nil,
 	}, errLinuxOnly
 }
+
+// OpenActiveTCP returns errLinuxOnly.
+//
+// Callstack: cli > runner > [host]
+//
+// Called by:
+//
+//	newCTFlushActiveTCPAction (internal/tests/ovs/ct_flush_active_tcp.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly on non-Linux hosts.
+//
+// Example:
+//
+//	Returns nil and errLinuxOnly on macOS.
+func (h *LinuxHost) OpenActiveTCP(
+	_ context.Context,
+	_ runner.ActiveTCPSpec,
+) (*runner.ActiveTCPHandle, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return nil, errLinuxOnly
+}

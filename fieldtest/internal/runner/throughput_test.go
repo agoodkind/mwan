@@ -213,6 +213,13 @@ func (s *stubSpeedHost) RunColdTCP(
 	return runner.ColdTCPReport{}, errUnexpectedGatewayCall
 }
 
+func (s *stubSpeedHost) OpenActiveTCP(
+	context.Context,
+	runner.ActiveTCPSpec,
+) (*runner.ActiveTCPHandle, error) {
+	return nil, errUnexpectedGatewayCall
+}
+
 type forbiddenGateway struct{}
 
 func (forbiddenGateway) InstallConfig(context.Context, runner.GatewayConfig) (runner.Undo, error) {
