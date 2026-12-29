@@ -511,9 +511,9 @@ pub fn append_device_top_talkers_section(
         let partial = coverage_is_partial(&traffic.coverage);
         if partial {
             let mut note = format!(
-                "This table shows which part of the last {} the top talkers for {} cover.",
-                format_duration_ns(traffic.coverage.window_ns),
-                traffic.wan
+                "Top talkers for {} include only verified intervals from the last {}. The table below separates verified, rejected, and unsampled time.",
+                traffic.wan,
+                format_duration_ns(traffic.coverage.window_ns)
             );
             if traffic.coverage.history_unreadable {
                 note.push_str(" The report could not read part of the stored traffic history.");
@@ -1276,9 +1276,9 @@ fn append_wan_top_talkers(blocks: &mut Vec<mail::Block>, talkers: &WanTopTalkers
     let partial = coverage_is_partial(&talkers.coverage);
     if partial {
         let mut note = format!(
-            "This table shows which part of the last {} the top talkers for {} cover.",
-            format_duration_ns(talkers.coverage.window_ns),
-            talkers.wan
+            "Top talkers for {} include only verified intervals from the last {}. The table below separates verified, rejected, and unsampled time.",
+            talkers.wan,
+            format_duration_ns(talkers.coverage.window_ns)
         );
         if talkers.coverage.history_unreadable {
             note.push_str(" The report could not read part of the stored traffic history.");
@@ -1837,10 +1837,9 @@ mod tests {
         assert!(body_text.contains("mwan-offload.png"));
         assert!(body_text.contains("Top talkers: wan-primary"));
         assert!(body_text.contains("workstation (192.168.10.42)"));
-        assert!(
-            body_text
-                .contains("which part of the last 5 minutes the top talkers for wan-backup cover.")
-        );
+        assert!(body_text.contains(
+            "Top talkers for wan-backup include only verified intervals from the last 5 minutes."
+        ));
         assert!(body_text.contains("Top talkers coverage: wan-backup"));
         assert!(body_text.contains("1 minute"));
         assert!(body_text.contains("1.5 MiB"));
