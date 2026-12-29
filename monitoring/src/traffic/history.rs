@@ -655,12 +655,33 @@ impl Store {
             let mut reader = BufReader::new(file.take(size));
             let mut identities: HashMap<Time, ClientIdentitySnapshot> = HashMap::new();
             'members: while !reader.fill_buf()?.is_empty() {
-                let member = MemberDecoder::new(&mut reader).take(MEMBER_MAX_BYTES);
-                let lines =
-                    serde_json::Deserializer::from_reader(member).into_iter::<JournalLine>();
-                for line in lines {
-                    let line = match line {
-                        Ok(line) => line,
+                // Buffer decompressed bytes before JSON parsing; serde_json::from_reader on an
+                // unbuffered GzDecoder reads one byte at a time across tens of MiB of JSON.
+                let member = BufReader::with_capacity(
+                    64 * 1024,
+                    MemberDecoder::new(&mut reader).take(MEMBER_MAX_BYTES),
+                );
+                let mut member = member;
+                let mut raw = String::new();
+                loop {
+                    raw.clear();
+                    match member.read_line(&mut raw) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(err) => {
+                            eprintln!(
+                                "{}: ignoring trailing incomplete traffic journal record: {err}",
+                                path.display()
+                            );
+                            break 'members;
+                        }
+                    }
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let line: JournalLine = match serde_json::from_str(trimmed) {
+                        Ok(parsed) => parsed,
                         Err(err) => {
                             eprintln!(
                                 "{}: ignoring trailing incomplete traffic journal record: {err}",
