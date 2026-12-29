@@ -123,6 +123,7 @@ func All() []runner.Test {
 		ovs.BFDFrozenCard(),
 		ovs.CardAlerts(),
 		ovs.MultiISPWeightedLB(),
+		ovs.GroupAll(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
 		ovs.MultiISPFailbackCohorts(),
