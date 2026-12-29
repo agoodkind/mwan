@@ -398,6 +398,59 @@ func (c *Client) DumpDatapathFlows(ctx context.Context) (string, error) {
 	return string(output), nil
 }
 
+// SetOVSPortState sets the OpenFlow port administrative state of port on bridge
+// to up or down using ovs-ofctl -O OpenFlow15 mod-port over SSH.
+//
+// Callstack: cli > runner > tests > [gateway]
+//
+// Called by:
+//
+//	runSelectWatchPhases (ovs/watch_port_group.go)
+//
+// Example:
+//
+//	SetOVSPortState(ctx, "br-mwan", "en3f0pf0sf12", false) sets PORT_DOWN on
+//	en3f0pf0sf12 so OpenFlow watch_port and watch_group buckets mark it down.
+func (c *Client) SetOVSPortState(
+	ctx context.Context,
+	bridge string,
+	port string,
+	linkUp bool,
+) error {
+	if err := c.validateOVSBridgeName(bridge); err != nil {
+		return err
+	}
+
+	if err := c.validateOVSInterfaceName(port); err != nil {
+		return err
+	}
+
+	shell, closeShell, err := c.openShell(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeShell()
+
+	action := "down"
+	if linkUp {
+		action = "up"
+	}
+
+	_, err = shell.run(
+		nil,
+		"sudo",
+		"ovs-ofctl",
+		"-O",
+		"OpenFlow15",
+		"mod-port",
+		bridge,
+		port,
+		action,
+	)
+
+	return err
+}
+
 // DumpConntrack returns the active OVS userspace
 // connection-tracking table via ovs-appctl
 // dpctl/dump-conntrack over SSH.

@@ -127,6 +127,7 @@ func All() []runner.Test {
 		ovs.GroupIndirect(),
 		ovs.GroupIndirectRejectDHCP(),
 		ovs.SelectSelectionMethod(),
+		ovs.SelectWatchPortGroup(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
 		ovs.MultiISPFailbackCohorts(),

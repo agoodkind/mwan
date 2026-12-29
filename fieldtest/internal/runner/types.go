@@ -1145,6 +1145,7 @@ type GatewayOVSTuning interface {
 	ReadOVSLogTail(ctx context.Context, lines int) (string, error)
 	FlushDatapathFlows(ctx context.Context) error
 	DumpDatapathFlows(ctx context.Context) (string, error)
+	SetOVSPortState(ctx context.Context, bridge string, port string, linkUp bool) error
 }
 
 // Gateway abstracts gateway gRPC and SSH

@@ -150,4 +150,25 @@ func TestOVSTuningValidation(t *testing.T) {
 	if _, err := client.DumpDatapathFlows(t.Context()); !errors.Is(err, errSSHHostMissing) {
 		t.Fatalf("DumpDatapathFlows() error = %v, want %v", err, errSSHHostMissing)
 	}
+
+	if err := client.SetOVSPortState(t.Context(), "", "en3f0pf0sf12", false); !errors.Is(
+		err,
+		errOVSBridgeInvalid,
+	) {
+		t.Fatalf("SetOVSPortState(empty bridge) error = %v, want %v", err, errOVSBridgeInvalid)
+	}
+
+	if err := client.SetOVSPortState(t.Context(), "br-mwan", "bad;port", false); !errors.Is(
+		err,
+		errOVSInterfaceInvalid,
+	) {
+		t.Fatalf("SetOVSPortState(bad port) error = %v, want %v", err, errOVSInterfaceInvalid)
+	}
+
+	if err := client.SetOVSPortState(t.Context(), "br-mwan", "en3f0pf0sf12", true); !errors.Is(
+		err,
+		errSSHHostMissing,
+	) {
+		t.Fatalf("SetOVSPortState(valid) error = %v, want %v", err, errSSHHostMissing)
+	}
 }
