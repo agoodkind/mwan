@@ -166,6 +166,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"bfd-frozen-card",
 		"card-alerts",
 		"multi-isp-weighted-lb",
+		"ovs-group-all",
 		"multi-isp-failover",
 		"multi-isp-failback",
 		"multi-isp-failback-cohorts",
