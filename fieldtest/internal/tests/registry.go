@@ -124,6 +124,7 @@ func All() []runner.Test {
 		ovs.CardAlerts(),
 		ovs.MultiISPWeightedLB(),
 		ovs.GroupAll(),
+		ovs.GroupIndirect(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
 		ovs.MultiISPFailbackCohorts(),
