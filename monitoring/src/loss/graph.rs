@@ -1,8 +1,13 @@
 //! Pure-Rust indexed PNG graph renderer for single-WAN and multi-WAN monitoring charts.
 
+pub mod strip;
 mod text;
 
+pub use strip::PingStripRow;
+pub use strip::render_ping_strip;
+
 use super::rrd;
+use super::usage;
 use super::usage::UsageStore;
 use anyhow::Context;
 use anyhow::Result;
@@ -107,24 +112,31 @@ enum Unit {
     Percent,
     Latency,
     Mbps,
+    BitRate,
     Usage,
     Flows,
     Celsius,
+    Threads,
 }
 
 impl Unit {
     fn right_axis(self) -> bool {
-        matches!(self, Self::Celsius)
+        matches!(self, Self::Celsius | Self::Threads)
     }
 
     fn format(self, n: f64, axis: bool) -> String {
+        if self == Self::BitRate {
+            return format_bitrate(n, axis);
+        }
         let (suffix, precision) = match self {
             Self::Mbps => (" Mbps", if n.abs() < 10.0 { 2 } else { 1 }),
+            Self::BitRate => unreachable!(),
             Self::Percent => ("%", 2),
             Self::Latency => (" ms", 1),
             Self::Usage => (" GiB", 1),
             Self::Flows => (" flows", 0),
             Self::Celsius => (" °C", 1),
+            Self::Threads => ("", if axis { 0 } else { 2 }),
         };
         if axis {
             let formatted = format!("{n:.2}");
@@ -135,6 +147,27 @@ impl Unit {
         } else {
             format!("{n:.precision$}{suffix}")
         }
+    }
+}
+
+fn format_bitrate(mbps: f64, axis: bool) -> String {
+    let abs = mbps.abs();
+    if axis {
+        if abs < 0.001 {
+            return "0 bps".to_owned();
+        }
+        if abs >= 1.0 {
+            let s = format!("{abs:.1}");
+            return format!("{} Mbps", s.trim_end_matches(".0"));
+        }
+        return format!("{:.0} kbps", abs * 1000.0);
+    }
+    if abs >= 1.0 {
+        format!("{abs:.1} Mbps")
+    } else if abs >= 0.001 {
+        format!("{:.1} kbps", abs * 1000.0)
+    } else {
+        format!("{:.0} bps", abs * 1_000_000.0)
     }
 }
 
@@ -322,15 +355,27 @@ impl Canvas {
     }
 }
 
-fn format_utc(at: i64, fmt: &str) -> String {
-    DateTime::from_timestamp(at, 0)
-        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
-        .format(fmt)
-        .to_string()
+pub(super) fn format_in_tz(at: i64, timezone: &str, fmt: &str) -> String {
+    let utc = DateTime::from_timestamp(at, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    match usage::local_datetime(utc, timezone) {
+        Ok(local) => local.format(fmt).to_string(),
+        Err(_) => utc.format(fmt).to_string(),
+    }
 }
 
-fn format_tick(at: i64, usage: bool, endpoint: bool, span: i64) -> String {
-    let fmt = if usage {
+pub(super) fn zone_label(at: i64, timezone: &str) -> &'static str {
+    let utc = DateTime::from_timestamp(at, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    usage::local_zone_abbrev(utc, timezone).unwrap_or("UTC")
+}
+
+pub(super) fn format_tick_in_tz(
+    at: i64,
+    timezone: &str,
+    usage_axis: bool,
+    endpoint: bool,
+    span: i64,
+) -> String {
+    let fmt = if usage_axis {
         if endpoint || (86_400..604_800).contains(&span) {
             "%b%-d\n%H:%M"
         } else if span < 86_400 {
@@ -345,16 +390,19 @@ fn format_tick(at: i64, usage: bool, endpoint: bool, span: i64) -> String {
     } else {
         "%H:%M"
     };
-    format_utc(at, fmt)
+    format_in_tz(at, timezone, fmt)
 }
 
-fn ticks(start: i64, end: i64, usage: bool) -> Vec<(i64, String)> {
+fn ticks(start: i64, end: i64, timezone: &str, usage_axis: bool) -> Vec<(i64, String)> {
     let span = (end - start).max(0);
     if span == 0 {
-        return vec![(start, format_tick(start, usage, true, 0))];
+        return vec![(
+            start,
+            format_tick_in_tz(start, timezone, usage_axis, true, 0),
+        )];
     }
     let mut values = vec![start];
-    if usage {
+    if usage_axis {
         let parts = if span >= 604_800 { 6 } else { 5 };
         for i in 1..parts {
             let mut t = start + span * i / parts;
@@ -387,7 +435,12 @@ fn ticks(start: i64, end: i64, usage: bool) -> Vec<(i64, String)> {
     values.push(end);
     values
         .into_iter()
-        .map(|t| (t, format_tick(t, usage, t == start || t == end, span)))
+        .map(|t| {
+            (
+                t,
+                format_tick_in_tz(t, timezone, usage_axis, t == start || t == end, span),
+            )
+        })
         .collect()
 }
 
@@ -396,6 +449,7 @@ struct Chart<'a> {
     unit: Unit,
     start: i64,
     end: i64,
+    timezone: &'a str,
     rows: Vec<Trace>,
 }
 
@@ -406,8 +460,14 @@ impl<'a> Chart<'a> {
             unit,
             start: range.start,
             end: range.end,
+            timezone: "UTC",
             rows: Vec::new(),
         }
+    }
+
+    fn with_timezone(mut self, timezone: &'a str) -> Self {
+        self.timezone = timezone;
+        self
     }
 
     fn draw(&self, path: &Path) -> Result<RenderedChart> {
@@ -432,7 +492,8 @@ impl<'a> Chart<'a> {
         let secondary = right_axis.map(|row| (row.unit, (maximum(&row.values) * 1.2).max(1.0)));
         let height = 4 * (24 + 240 + 6 + self.rows.len() * 12 + 8);
         let mut canvas = Canvas::new(WIDTH, height);
-        let mut alt = format!("{} (UTC)", self.title);
+        let zone = zone_label(self.end, self.timezone);
+        let mut alt = format!("{} ({zone})", self.title);
         let title_font = Text::new(9.0)?;
         let axis_font = Text::new(8.0)?;
         let legend_font = Text::new(7.0)?;
@@ -487,7 +548,7 @@ impl<'a> Chart<'a> {
                 legend_font.draw(&mut canvas, right + 27, y, &label);
             }
         }
-        for (t, label) in ticks(self.start, self.end, usage) {
+        for (t, label) in ticks(self.start, self.end, self.timezone, usage) {
             let x = scale_x(t);
             canvas.line((x, TOP), (x, BOTTOM), 2, 2);
             canvas.line((x, BOTTOM), (x, BOTTOM + 30), 1, 2);
@@ -603,6 +664,16 @@ fn wan_trace_stroke(wan: &str, incident_wans: &BTreeSet<String>) -> usize {
 
 /// Render 30-day cumulative daily download and upload GiB per WAN.
 pub fn render_usage(usage: &UsageStore, wans: &[String], out_path: &Path) -> Result<RenderedChart> {
+    render_usage_in_tz(usage, wans, "UTC", out_path)
+}
+
+/// Render 30-day cumulative daily download and upload GiB per WAN in `timezone`.
+pub fn render_usage_in_tz(
+    usage: &UsageStore,
+    wans: &[String],
+    timezone: &str,
+    out_path: &Path,
+) -> Result<RenderedChart> {
     ensure!(!wans.is_empty(), "usage chart requires at least one WAN");
 
     let latest = wans
@@ -633,7 +704,12 @@ pub fn render_usage(usage: &UsageStore, wans: &[String], out_path: &Path) -> Res
         },
     };
 
-    let mut chart = Chart::new("30-day cumulative data usage", Unit::Usage, range);
+    let title = if wans.len() == 1 {
+        "Data usage"
+    } else {
+        "30-day cumulative data usage"
+    };
+    let mut chart = Chart::new(title, Unit::Usage, range).with_timezone(timezone);
     let mut color_index = 0usize;
 
     for wan in wans {
@@ -672,15 +748,20 @@ pub fn render_usage(usage: &UsageStore, wans: &[String], out_path: &Path) -> Res
         let up_color = series_color(color_index);
         color_index += 1;
 
+        let (down_label, up_label) = if wans.len() == 1 {
+            ("Downloaded".to_owned(), "Uploaded".to_owned())
+        } else {
+            (format!("{wan} Download"), format!("{wan} Upload"))
+        };
         chart.rows.push(Trace::new(
-            format!("{wan} Download"),
+            down_label,
             Unit::Usage,
             down_color,
             timestamps.clone(),
             down_values,
         ));
         chart.rows.push(Trace::new(
-            format!("{wan} Upload"),
+            up_label,
             Unit::Usage,
             up_color,
             timestamps.clone(),
@@ -699,10 +780,22 @@ pub fn render_speed(
     incident_wans: &BTreeSet<String>,
     out_path: &Path,
 ) -> Result<RenderedChart> {
+    render_speed_in_tz(rrd, wans, range, incident_wans, "UTC", out_path)
+}
+
+/// Render overlaid download and upload throughput in Mbps in `timezone`.
+pub fn render_speed_in_tz(
+    rrd: &rrd::Store,
+    wans: &[String],
+    range: ChartRange,
+    incident_wans: &BTreeSet<String>,
+    timezone: &str,
+    out_path: &Path,
+) -> Result<RenderedChart> {
     ensure!(!wans.is_empty(), "speed chart requires at least one WAN");
     ensure!(range.end >= range.start, "invalid speed chart range");
 
-    let mut chart = Chart::new("WAN throughput", Unit::Mbps, range);
+    let mut chart = Chart::new("WAN throughput", Unit::Mbps, range).with_timezone(timezone);
     let mut color_index = 0usize;
 
     for wan in wans {
@@ -946,13 +1039,24 @@ pub fn render_mwan_offload(
     range: ChartRange,
     out_path: &Path,
 ) -> Result<Option<RenderedChart>> {
+    render_mwan_offload_in_tz(rrd, range, "UTC", out_path)
+}
+
+/// Render MWAN hardware offload flows and temperature in the specified `timezone`.
+pub fn render_mwan_offload_in_tz(
+    rrd: &rrd::Store,
+    range: ChartRange,
+    timezone: &str,
+    out_path: &Path,
+) -> Result<Option<RenderedChart>> {
     ensure!(range.end >= range.start, "invalid offload chart range");
 
     let Some(fetched) = rrd.fetch_daemon("AVERAGE", range.start, range.end, rrd::STEP_SECS)? else {
         return Ok(None);
     };
 
-    let mut chart = Chart::new("MWAN offload and temperature", Unit::Flows, range);
+    let mut chart =
+        Chart::new("MWAN offload and temperature", Unit::Flows, range).with_timezone(timezone);
 
     for (idx, (ds_name, label, unit)) in [
         ("dp_flows_offloaded", "Offloaded flows", Unit::Flows),
@@ -976,6 +1080,283 @@ pub fn render_mwan_offload(
     }
 
     Ok(Some(chart.draw(out_path)?))
+}
+
+/// Render detailed CPU breakdown (`User`, `Nice`, `System`, `Interrupt`), `Threads` on the right
+/// axis, `Overall CPU`, and per-core `CPU0..CPUN` in `timezone`.
+pub fn render_cpu_threads(
+    rrd: &rrd::Store,
+    core_count: usize,
+    range: ChartRange,
+    title: &str,
+    timezone: &str,
+    out_path: &Path,
+) -> Result<RenderedChart> {
+    ensure!(range.end >= range.start, "invalid CPU/threads chart range");
+    let host = if rrd.host_path().try_exists()? {
+        Some(rrd.fetch_host("AVERAGE", range.start, range.end, rrd::STEP_SECS)?)
+    } else {
+        None
+    };
+    let system = rrd.fetch_system("AVERAGE", range.start, range.end, rrd::STEP_SECS)?;
+    let mut chart = Chart::new(title, Unit::Percent, range).with_timezone(timezone);
+
+    let take_series = |map: &Option<BTreeMap<String, rrd::Series>>, name: &str| {
+        map.as_ref().and_then(|m| m.get(name)).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |s| (s.timestamps.clone(), s.values.clone()),
+        )
+    };
+
+    if system.is_some() {
+        for (ds, label, color, unit) in [
+            ("user", "User", 5u8, Unit::Percent),
+            ("nice", "Nice", 4, Unit::Percent),
+            ("system", "System", 3, Unit::Percent),
+            ("interrupt", "Interrupt", 6, Unit::Percent),
+            ("threads", "Threads (right)", 7, Unit::Threads),
+        ] {
+            let (ts, vals) = take_series(&system, ds);
+            chart
+                .rows
+                .push(Trace::new(label.to_owned(), unit, color, ts, vals));
+        }
+    }
+
+    let (ts, vals) = take_series(&host, "overall_cpu");
+    chart
+        .rows
+        .push(Trace::new("Overall CPU".to_owned(), Unit::Percent, 8, ts, vals));
+    for core in 0..core_count {
+        let ds = format!("cpu{core}");
+        let (ts, vals) = take_series(&host, &ds);
+        let color = EXTRA_COLOR + (core as u8 % EXTRA_COLORS.len() as u8);
+        chart
+            .rows
+            .push(Trace::new(format!("CPU{core}"), Unit::Percent, color, ts, vals));
+    }
+
+    chart.draw(out_path)
+}
+
+/// Render detailed memory breakdown (`Active`, `Inactive`, `Free`, `Cached`, `Unreclaimable slab`)
+/// alongside overall `RAM` used percent in `timezone`.
+pub fn render_memory_breakdown(
+    rrd: &rrd::Store,
+    range: ChartRange,
+    title: &str,
+    timezone: &str,
+    out_path: &Path,
+) -> Result<RenderedChart> {
+    ensure!(range.end >= range.start, "invalid memory chart range");
+    let host = if rrd.host_path().try_exists()? {
+        Some(rrd.fetch_host("AVERAGE", range.start, range.end, rrd::STEP_SECS)?)
+    } else {
+        None
+    };
+    let system = rrd.fetch_system("AVERAGE", range.start, range.end, rrd::STEP_SECS)?;
+    let mut chart = Chart::new(title, Unit::Percent, range).with_timezone(timezone);
+
+    let take_series = |map: &Option<BTreeMap<String, rrd::Series>>, name: &str| {
+        map.as_ref().and_then(|m| m.get(name)).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |s| (s.timestamps.clone(), s.values.clone()),
+        )
+    };
+
+    if system.is_some() {
+        for (ds, label, color) in [
+            ("mem_active", "Active", 5u8),
+            ("mem_inactive", "Inactive", 4),
+            ("mem_free", "Free", 6),
+            ("mem_cached", "Cached", 3),
+            ("mem_unreclaimable", "Unreclaimable slab", 7),
+        ] {
+            let (ts, vals) = take_series(&system, ds);
+            chart
+                .rows
+                .push(Trace::new(label.to_owned(), Unit::Percent, color, ts, vals));
+        }
+    }
+    let (ts, vals) = take_series(&host, "mem_used");
+    chart
+        .rows
+        .push(Trace::new("RAM".to_owned(), Unit::Percent, 8, ts, vals));
+
+    chart.draw(out_path)
+}
+
+/// One device's bidirectional download and upload rate series (in Mbps) for `render_device_traffic`.
+#[derive(Debug, Clone)]
+pub struct DeviceTrafficSeries {
+    pub label: String,
+    pub down_mbps: Vec<Option<f64>>,
+    pub up_mbps: Vec<Option<f64>>,
+}
+
+/// Render a bidirectional per-device traffic chart (`down + / up -`) in `timezone`.
+///
+/// Each entry in `series` is plotted above zero for download and below zero for upload, while
+/// the legend displays combined download plus upload min/max/avg rates.
+pub fn render_device_traffic(
+    title: &str,
+    series: &[DeviceTrafficSeries],
+    range: ChartRange,
+    timezone: &str,
+    out_path: &Path,
+) -> Result<RenderedChart> {
+    ensure!(
+        range.end > range.start && !series.is_empty() && series.len() <= MAX_TRACES,
+        "invalid device traffic chart inputs"
+    );
+    let max_down = series
+        .iter()
+        .flat_map(|row| row.down_mbps.iter().flatten().copied())
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max);
+    let max_up = series
+        .iter()
+        .flat_map(|row| row.up_mbps.iter().flatten().copied())
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max);
+    let ceiling = (max_down * 1.15).max(1.0);
+    let floor = -(max_up * 1.15).max(ceiling * 0.05);
+
+    let height = 4 * (24 + 240 + 6 + series.len() * 12 + 8);
+    let mut canvas = Canvas::new(WIDTH, height);
+    let zone = zone_label(range.end, timezone);
+    let mut alt = format!("{title} ({zone})");
+    let title_font = Text::new(9.0)?;
+    let axis_font = Text::new(8.0)?;
+    let legend_font = Text::new(7.0)?;
+    title_font.centered(&mut canvas, WIDTH / 2, 48, &alt);
+
+    let y_values: Vec<f64> = axis_ticks(0.0, ceiling);
+    let labels: Vec<(f64, String)> = y_values
+        .into_iter()
+        .map(|v| (v, Unit::BitRate.format(v, true)))
+        .collect();
+    let left = 78
+        + labels
+            .iter()
+            .map(|(_, label)| axis_font.width(label))
+            .max()
+            .unwrap_or(0);
+    let right = WIDTH - 86;
+    let scale_y = |v: f64| {
+        BOTTOM
+            - (((v - floor) / (ceiling - floor)).clamp(0.0, 1.0) * (BOTTOM - TOP) as f64) as usize
+    };
+    let span = (range.end - range.start).max(1);
+    let scale_x = |t: i64| {
+        left + ((t - range.start).clamp(0, span) * (right - left) as i64 / span) as usize
+    };
+
+    for (v, label) in labels {
+        let y = scale_y(v);
+        axis_font.draw(&mut canvas, left - 44 - axis_font.width(&label), y, &label);
+        canvas.line((left, y), (right, y), 2, 2);
+        canvas.line((left - 30, y), (left, y), 1, 2);
+    }
+    let zero_y = scale_y(0.0);
+    canvas.line((left, zero_y), (right, zero_y), 10, 4);
+
+    for (t, label) in ticks(range.start, range.end, timezone, false) {
+        let x = scale_x(t);
+        canvas.line((x, TOP), (x, BOTTOM), 2, 2);
+        canvas.line((x, BOTTOM), (x, BOTTOM + 30), 1, 2);
+        for (row_idx, line_text) in label.lines().enumerate() {
+            axis_font.centered(&mut canvas, x, BOTTOM + 58 + row_idx * 47, line_text);
+        }
+    }
+    canvas.line((left, TOP), (left, BOTTOM), 1, 3);
+    canvas.line((left, BOTTOM), (right, BOTTOM), 1, 3);
+
+    let combined_traces: Vec<Trace> = series
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let color = match row.label.as_str() {
+                "Other" => 9,
+                "Total" => 10,
+                _ => [5u8, 6, 3, 4, 8][idx % 5],
+            };
+            let combined: Vec<Option<f64>> = row
+                .down_mbps
+                .iter()
+                .zip(row.up_mbps.iter())
+                .map(|(d, u)| match (d, u) {
+                    (Some(dv), Some(uv)) => Some(dv + uv),
+                    (Some(dv), None) => Some(*dv),
+                    (None, Some(uv)) => Some(*uv),
+                    (None, None) => None,
+                })
+                .collect();
+            Trace::new(row.label.clone(), Unit::BitRate, color, Vec::new(), combined)
+        })
+        .collect();
+
+    let stats: Vec<_> = combined_traces.iter().map(Trace::cells).collect();
+    let widths: [usize; 3] = std::array::from_fn(|i| {
+        stats
+            .iter()
+            .map(|cells| legend_font.width(&cells[i]))
+            .max()
+            .unwrap_or(0)
+    });
+    let label_width = combined_traces
+        .iter()
+        .map(|trace| legend_font.width(&trace.label))
+        .max()
+        .unwrap_or(0);
+    let available = WIDTH.saturating_sub(128 + 3 * 48 + 24 + widths.iter().sum::<usize>());
+    let first = 128 + label_width.min(available) + 48;
+    let second = first + widths[0] + 48;
+    let third = second + widths[1] + 48;
+
+    for (idx, (row, trace)) in series.iter().zip(&combined_traces).enumerate() {
+        let stroke = if row.label == "Total" { 8 } else { 5 };
+        for (values, sign) in [(&row.down_mbps, 1.0), (&row.up_mbps, -1.0)] {
+            let count = values.len().max(1);
+            let mut prev = None;
+            for (i, val) in values.iter().enumerate() {
+                let Some(v) = val else {
+                    prev = None;
+                    continue;
+                };
+                if !v.is_finite() {
+                    prev = None;
+                    continue;
+                }
+                let x = left + (right - left) * (i + 1) / count;
+                let y = scale_y(sign * *v);
+                canvas.line(prev.unwrap_or((x, y)), (x, y), trace.color, stroke);
+                prev = Some((x, y));
+            }
+        }
+        let cells = &stats[idx];
+        let y = 4 * (24 + 240 + 6 + idx * 12 + 6);
+        canvas.line((40, y - 5), (104, y - 5), trace.color, 11);
+        let fitted = legend_font.fit(&trace.label, available);
+        legend_font.draw(&mut canvas, 128, y, &fitted);
+        for (x, cell) in [first, second, third].into_iter().zip(cells) {
+            legend_font.draw(&mut canvas, x, y, cell);
+        }
+        alt.push_str(&format!("; {} {}", trace.label, cells.join("   ").trim()));
+    }
+
+    let highest = combined_traces
+        .iter()
+        .map(|row| row.color)
+        .max()
+        .unwrap_or(0);
+    canvas.save(out_path, &alt, highest)?;
+    Ok(RenderedChart {
+        path: out_path.to_path_buf(),
+        width: u32::try_from(WIDTH).context("chart width exceeds u32")?,
+        height: u32::try_from(height).context("chart height exceeds u32")?,
+        alt,
+    })
 }
 
 #[cfg(test)]
@@ -1376,5 +1757,113 @@ mod tests {
         assert_eq!(&rows[3][..2], &[0, 0]);
         assert_eq!(&rows[4][..3], &[3, 3, 0]);
         assert_eq!(&rows[4][WIDTH - 4..], &[0, 2, 2, 0]);
+    }
+
+    #[test]
+    fn ping_strip_renders_pacific_labels_loss_and_dns_drops() -> Result<()> {
+        use crate::loss::journal::MinutePingPoint;
+        use crate::loss::probe::TargetStats;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("ping-strip.png");
+        let start = 1_766_808_000_i64; // 2025-12-26 20:00 PST
+        let end = start + 86_400;
+        let rows = vec![
+            PingStripRow {
+                label: "Quad9 IPv4".to_owned(),
+                internal: false,
+                totals: TargetStats {
+                    sent: 100,
+                    measured: 100,
+                    received: 98,
+                    lost: 2,
+                    rtt_sum_us: 98 * 3_400,
+                    rtt_min_us: 2_000,
+                    rtt_max_us: 12_000,
+                    ..TargetStats::default()
+                },
+                points: vec![MinutePingPoint {
+                    end: start + 60,
+                    min_ms: Some(2.0),
+                    avg_ms: Some(3.4),
+                    max_ms: Some(12.0),
+                    had_loss: true,
+                }],
+            },
+            PingStripRow {
+                label: "Internal ping (LAN) IPv4".to_owned(),
+                internal: true,
+                totals: TargetStats {
+                    sent: 100,
+                    measured: 100,
+                    received: 100,
+                    lost: 0,
+                    rtt_sum_us: 100 * 300,
+                    rtt_min_us: 200,
+                    rtt_max_us: 500,
+                    ..TargetStats::default()
+                },
+                points: vec![MinutePingPoint {
+                    end: start + 60,
+                    min_ms: Some(0.2),
+                    avg_ms: Some(0.3),
+                    max_ms: Some(0.5),
+                    had_loss: false,
+                }],
+            },
+        ];
+        let rendered = render_ping_strip(
+            "Ping latency and packet loss",
+            &rows,
+            &[(start + 60, 0)],
+            ChartRange { start, end },
+            "America/Los_Angeles",
+            &path,
+        )?;
+        assert_eq!(rendered.width, 3000);
+        let decoded = decode_png(&path)?;
+        assert_eq!(decoded.color_type, png::ColorType::Indexed);
+        assert!(decoded.description.contains("Ping latency and packet loss (PST)"));
+        assert!(decoded.description.contains("Quad9 IPv4 2.00% 2 of 100"));
+        assert!(decoded.description.contains("Internet loss 2.00% (2 of 100)"));
+        assert!(decoded.description.contains("DNS drops 0"));
+        Ok(())
+    }
+
+    #[test]
+    fn device_traffic_chart_renders_bidirectional_series() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("talkers.png");
+        let start = 1_766_808_000_i64;
+        let end = start + 86_400;
+        let series = vec![
+            DeviceTrafficSeries {
+                label: "LivingRmAppleTV".to_owned(),
+                down_mbps: vec![Some(10.0), Some(45.0), Some(12.0)],
+                up_mbps: vec![Some(0.5), Some(1.0), Some(0.2)],
+            },
+            DeviceTrafficSeries {
+                label: "Total".to_owned(),
+                down_mbps: vec![Some(15.0), Some(60.0), Some(18.0)],
+                up_mbps: vec![Some(1.0), Some(2.0), Some(0.5)],
+            },
+        ];
+        let rendered = render_device_traffic(
+            "BerylAX traffic by device (down + / up -)",
+            &series,
+            ChartRange { start, end },
+            "America/Los_Angeles",
+            &path,
+        )?;
+        assert_eq!(rendered.width, 2000);
+        let decoded = decode_png(&path)?;
+        assert_eq!(decoded.color_type, png::ColorType::Indexed);
+        assert!(
+            decoded
+                .description
+                .contains("BerylAX traffic by device (down + / up -) (PST)")
+        );
+        assert!(decoded.description.contains("LivingRmAppleTV"));
+        assert!(decoded.description.contains("Total"));
+        Ok(())
     }
 }
