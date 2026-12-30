@@ -129,6 +129,7 @@ func All() []runner.Test {
 		ovs.SelectSelectionMethod(),
 		ovs.SelectWatchPortGroup(),
 		ovs.FastFailoverWatchGroup(),
+		ovs.ConditionUnhealthyConnection(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
 		ovs.MultiISPFailbackCohorts(),
