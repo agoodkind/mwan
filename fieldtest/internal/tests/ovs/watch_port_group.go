@@ -181,12 +181,12 @@ func verifySelectWatchPortGroupPass(
 		return err
 	}
 
-	if err := runSelectWatchWhileStopped(
+	if err := runWatchWhileStopped(
 		ctx,
-		host,
 		gatewayClient,
-		srcOffset,
-		dstOffset,
+		func(phaseCtx context.Context) error {
+			return runSelectWatchPhases(phaseCtx, host, gatewayClient, srcOffset, dstOffset)
+		},
 	); err != nil {
 		return err
 	}
@@ -200,12 +200,10 @@ func verifySelectWatchPortGroupPass(
 	return nil
 }
 
-func runSelectWatchWhileStopped(
+func runWatchWhileStopped(
 	ctx context.Context,
-	host runner.Host,
 	gatewayClient runner.Gateway,
-	srcOffset uint16,
-	dstOffset uint16,
+	runPhases func(context.Context) error,
 ) error {
 	if err := gatewayClient.StopDaemon(ctx); err != nil {
 		slog.Error("stop mwan-daemon before watch-port failover failed", "err", err)
@@ -228,7 +226,7 @@ func runSelectWatchWhileStopped(
 		restoreSelectWatchBaseline(restoreCtx, gatewayClient)
 	}()
 
-	if err := runSelectWatchPhases(ctx, host, gatewayClient, srcOffset, dstOffset); err != nil {
+	if err := runPhases(ctx); err != nil {
 		return err
 	}
 
@@ -664,25 +662,45 @@ func checkInvalidSelectWatchRejected(
 		return err
 	}
 
+	return verifyInvalidWatchVariantsRejected(
+		ctx,
+		gatewayClient,
+		variants,
+		errSelectWatchCheckAccepted,
+		"watch-port/watch-group",
+	)
+}
+
+func verifyInvalidWatchVariantsRejected(
+	ctx context.Context,
+	gatewayClient runner.Gateway,
+	variants []invalidIndirectVariant,
+	acceptedErr error,
+	kind string,
+) error {
 	for _, variant := range variants {
 		out, checkErr := gatewayClient.CheckNetwork(ctx, variant.payload)
 		if checkErr == nil {
 			slog.Error(
-				"mwan-daemon check-network accepted invalid watch-port/watch-group config",
+				"mwan-daemon check-network accepted invalid config",
+				"kind",
+				kind,
 				"variant",
 				variant.name,
 				"output",
 				out,
 				"err",
-				errSelectWatchCheckAccepted,
+				acceptedErr,
 			)
 
-			return fmt.Errorf("%w: %s", errSelectWatchCheckAccepted, variant.name)
+			return fmt.Errorf("%w: %s", acceptedErr, variant.name)
 		}
 	}
 
 	slog.Info(
-		"verified check-network rejected invalid watch-port/watch-group configs",
+		"verified check-network rejected invalid configs",
+		"kind",
+		kind,
 		"variants_rejected",
 		len(variants),
 	)
