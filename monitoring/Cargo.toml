@@ -38,7 +38,7 @@ monitoring-ffi = { path = "ffi" }
 nix = { version = "0.32", features = ["net", "poll", "socket", "time", "uio"] }
 pnet_packet = { version = "0.35", default-features = false }
 png = "0.18"
-prost = { version = "0.13", optional = true }
+prost = { version = "0.14", optional = true }
 rustix = { version = "1", features = ["fs", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"] }
