@@ -335,6 +335,10 @@ func (forbiddenGateway) DumpDatapathFlows(context.Context) (string, error) {
 	return "", errUnexpectedGatewayCall
 }
 
+func (forbiddenGateway) SetOVSPortState(context.Context, string, string, bool) error {
+	return errUnexpectedGatewayCall
+}
+
 func (forbiddenGateway) RestoreOVSFlows(context.Context, string, []string) error {
 	return errUnexpectedGatewayCall
 }

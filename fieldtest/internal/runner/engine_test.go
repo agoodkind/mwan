@@ -841,6 +841,10 @@ func (g *actionTestGateway) DumpDatapathFlows(context.Context) (string, error) {
 	return "", nil
 }
 
+func (g *actionTestGateway) SetOVSPortState(context.Context, string, string, bool) error {
+	return nil
+}
+
 func TestRunActionReceivesHostAndRecordsRouteRemovalTiming(t *testing.T) {
 	t.Parallel()
 

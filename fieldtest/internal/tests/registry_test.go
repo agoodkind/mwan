@@ -170,6 +170,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-group-indirect",
 		"ovs-group-indirect-reject-dhcp",
 		"ovs-select-selection-method",
+		"ovs-select-watch-port-group",
 		"multi-isp-failover",
 		"multi-isp-failback",
 		"multi-isp-failback-cohorts",
