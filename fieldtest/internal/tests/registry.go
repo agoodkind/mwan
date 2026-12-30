@@ -132,6 +132,7 @@ func All() []runner.Test {
 		ovs.ConditionUnhealthyConnection(),
 		ovs.ConditionFamilyAny(),
 		ovs.CTForceAndNATRange(),
+		ovs.CTNATFlags(),
 		ovs.MultiISPFailover(),
 		ovs.MultiISPFailback(),
 		ovs.MultiISPFailbackCohorts(),
