@@ -48,7 +48,7 @@ socket2 = { version = "0.6", features = ["all"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-stream = { version = "0.1", features = ["net"], optional = true }
-toml = "0.8"
+toml = "0.9"
 tonic = { version = "0.13", optional = true }
 tower = { version = "0.5", optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"], optional = true }
