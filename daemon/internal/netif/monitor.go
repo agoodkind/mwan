@@ -361,6 +361,7 @@ func (m *Monitor) emit(ctx context.Context, event Event) {
 	case m.Events <- event:
 	case <-ctx.Done():
 	default:
+		m.markStaleLocked("event queue overflow")
 		m.log.WarnContext(
 			ctx,
 			"monitor: Events channel full; requesting snapshot",
@@ -369,7 +370,6 @@ func (m *Monitor) emit(ctx context.Context, event Event) {
 			"iface",
 			event.Iface,
 		)
-		m.markStaleLocked("event queue overflow")
 	}
 }
 
