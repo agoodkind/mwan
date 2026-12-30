@@ -1,5 +1,24 @@
 package ovs
 
+// OVSDB BFD session management drives active link
+// liveness on configured switch ports. Under NVIDIA
+// OVS-DOCA 3.6.0038 with esw_multiport, physical
+// port p0 keeps reporting live inside OVS after a
+// Linux admin-down command (MWAN-885, MWAN-690).
+// Failover therefore uses active ISP health checks
+// and BFD sessions rather than OVS port link state
+// alone.
+//
+// Track fixing the NVIDIA multiport port-state
+// defect under MWAN-885 and MWAN-887.
+//
+// Example:
+//
+//	Configuring WAN port p0 with min-tx 300 ms and
+//	mult 3 writes bfd={"enable":"true",
+//	"min_tx":"300","min_rx":"300","mult":"3"} and
+//	tags external_ids["mwan-bfd"] in OVSDB.
+
 import (
 	"context"
 	"errors"

@@ -1,15 +1,24 @@
 package ovs
 
-// A separate OpenFlow connection detects switch restarts while the daemon
-// waits for events. A new connection requests an update. Reinstalling
-// rules after a daemon restart also restores forwarding after NVIDIA DOCA
-// offload crashes, such as an IPv6 tracking table overflow. Only a
-// successful update on the same connection generation establishes
-// forwarding readiness.
+// A separate OpenFlow connection detects switch
+// restarts while the daemon waits for events. A new
+// connection increments the generation and triggers
+// full rule reinstallation. Reinstalling rules also
+// restores forwarding after NVIDIA DOCA offload
+// crashes, including an IPv6 tracking table
+// overflow above 2,550 active destinations
+// (MWAN-884, MWAN-690). Only a successful update on
+// the current generation marks forwarding ready.
+//
+// Keep switch-restart recovery permanently. Track
+// fixing the NVIDIA IPv6 tracking table limit under
+// MWAN-884 and MWAN-887.
 //
 // Example:
 //
-//	ovs-vswitchd restarts -> generation increments and triggers rule reapply
+//	When ovs-vswitchd restarts after a crash, the
+//	monitor reconnects, increments the generation,
+//	and requests a full br-mwan rule reapply.
 
 import (
 	"context"

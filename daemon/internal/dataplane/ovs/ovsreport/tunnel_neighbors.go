@@ -1,14 +1,23 @@
 package ovsreport
 
-// ReadTunnelNeighbors queries ovs-vswitchd for its internal tunnel neighbor
-// cache over the control socket. Hardware-offloaded DOCA ports do not rely on
-// Linux kernel netlink neighbor events, and OVS exposes its tunnel neighbor
-// table only through the control socket tnl/neigh/show command.
+// ReadTunnelNeighbors queries ovs-vswitchd for its
+// internal tunnel neighbor cache over the Unix
+// control socket. Hardware-offloaded DOCA ports do
+// not emit Linux kernel netlink neighbor updates,
+// and OVS exposes tunnel neighbors only through
+// tnl/neigh/show. Polling this cache detects peer
+// MAC changes needed to clear stuck NVIDIA OVS-DOCA
+// tunnel drop rules (MWAN-883, MWAN-690).
+//
+// Remove the table-0 refresh caller after NVIDIA
+// fixes tunnel neighbor revalidation in OVS-DOCA or
+// an in-repo patch ships (MWAN-887).
 //
 // Example:
 //
-//	tnl/neigh/show reports 192.0.2.1 with MAC 02:00:00:00:00:99 on br-underlay
-//	-> ReadTunnelNeighbors returns {192.0.2.1: "02:00:00:00:00:99"}
+//	When tnl/neigh/show reports 192.0.2.1 with MAC
+//	02:00:00:00:00:99 on br-underlay, this package
+//	returns {192.0.2.1: "02:00:00:00:00:99"}.
 
 import (
 	"context"
