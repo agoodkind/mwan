@@ -446,10 +446,19 @@ func flowChangesWithPreserved(
 			)
 
 			change := *flow
-			change.Command = openflow15.FC_MODIFY_STRICT
-			change.CookieMask = 0
-			change.OutPort = openflow15.P_ANY
-			change.OutGroup = openflow15.OFPG_ANY
+			if installed.cookie != key.contents.cookie {
+				// OpenFlow 1.5 OFPFC_MODIFY_STRICT preserves the existing flow
+				// cookie. Send OFPFC_ADD inside the atomic bundle so a renamed
+				// rule with the same table, priority, and match receives its
+				// new rule cookie.
+				change.Command = openflow15.FC_ADD
+			} else {
+				change.Command = openflow15.FC_MODIFY_STRICT
+				change.CookieMask = 0
+				change.OutPort = openflow15.P_ANY
+				change.OutGroup = openflow15.OFPG_ANY
+			}
+
 			changes = append(changes, &change)
 
 			continue
