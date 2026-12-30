@@ -13,6 +13,8 @@ use crate::loss::journal;
 use crate::loss::rrd;
 use crate::loss::usage::UsageStore;
 use crate::mail;
+use crate::otlp;
+use crate::otlp::OtlpMinuteBatch;
 use crate::platform::CgroupManager;
 use crate::platform::DaemonSnapshot;
 use crate::platform::Subgroup;
@@ -54,6 +56,8 @@ pub struct RecordRequest {
     pub dns: Option<rrd::DnsSample>,
     #[serde(default)]
     pub daemon: Option<DaemonSnapshot>,
+    #[serde(default)]
+    pub otlp: Option<OtlpMinuteBatch>,
 }
 
 /// JSON request payload for `--report-worker daily`.
@@ -251,6 +255,11 @@ fn execute(task: &str, cfg: &Config, hooks: &dyn ReportHooks, input: &[u8]) -> R
                 store.record_dns(req.timestamp, dns)?;
             }
             store.record_daemon(req.timestamp, req.daemon.as_ref())?;
+            if let Some(batch) = &req.otlp
+                && let Err(err) = otlp::export_minute(&cfg.metrics, batch)
+            {
+                eprintln!("OTLP metrics export failed: {err:#}");
+            }
             Ok(())
         }
         "daily" => {
@@ -479,6 +488,7 @@ mod tests {
                 traffic_cpu_max: "10000 50000".to_owned(),
             },
             daily_report: crate::config::DailyReportConfig::default(),
+            metrics: crate::config::MetricsConfig::default(),
         };
         Ok((cfg, capture_path))
     }
@@ -521,6 +531,7 @@ mod tests {
                     send_errors: Some(0.0),
                 }),
                 daemon: None,
+                otlp: None,
             };
             let payload = serde_json::to_vec(&req)?;
             let mut out = Vec::new();

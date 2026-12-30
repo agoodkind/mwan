@@ -13,6 +13,7 @@ exclude = ["target"]
 [features]
 default = ["grpc"]
 http-enrichment = ["dep:rustls", "dep:ureq"]
+otlp = ["dep:rustls", "dep:ureq"]
 grpc = [
     "dep:hyper-util",
     "dep:prost",
@@ -38,7 +39,7 @@ nix = { version = "0.32", features = ["net", "poll", "socket", "time", "uio"] }
 pnet_packet = { version = "0.35", default-features = false }
 png = "0.18"
 prost = { version = "0.13", optional = true }
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

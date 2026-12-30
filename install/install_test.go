@@ -48,6 +48,14 @@ func TestFor(t *testing.T) {
 			Dest:     filepath.Join(install.SystemdUnitDir, "mwan-monitoring.service"),
 		},
 		{
+			Embedded: "mwan-monitoring-summary.service",
+			Dest:     filepath.Join(install.SystemdUnitDir, "mwan-monitoring-summary.service"),
+		},
+		{
+			Embedded: "mwan-monitoring-summary.timer",
+			Dest:     filepath.Join(install.SystemdUnitDir, "mwan-monitoring-summary.timer"),
+		},
+		{
 			Embedded: "rousette.service",
 			Dest:     filepath.Join(install.SystemdUnitDir, "rousette.service"),
 		},
@@ -72,6 +80,7 @@ func TestFor(t *testing.T) {
 		"mwan-daemon.service",
 		"mwan-link-setup.service",
 		"mwan-monitoring.service",
+		"mwan-monitoring-summary.timer",
 		"rousette.service",
 		"nghttpx-wanconfig.service",
 	}
@@ -249,6 +258,32 @@ func TestUnits(t *testing.T) {
 		)
 	}
 
+	timerUnit, found := byName["mwan-monitoring-summary.timer"]
+	if !found {
+		t.Fatal("Units() missing mwan-monitoring-summary.timer")
+	}
+
+	if !timerUnit.Enabled || !timerUnit.Active {
+		t.Fatalf(
+			"unit %q has Enabled=%v Active=%v, want Enabled=true Active=true",
+			"mwan-monitoring-summary.timer",
+			timerUnit.Enabled,
+			timerUnit.Active,
+		)
+	}
+
+	wantTimerFiles := []string{
+		filepath.Join(install.SystemdUnitDir, "mwan-monitoring-summary.service"),
+		filepath.Join(install.SystemdUnitDir, "mwan-monitoring-summary.timer"),
+	}
+	if !slices.Equal(timerUnit.Files, wantTimerFiles) {
+		t.Fatalf(
+			"mwan-monitoring-summary.timer Files = %v, want %v",
+			timerUnit.Files,
+			wantTimerFiles,
+		)
+	}
+
 	sysctlUnit, found := byName["systemd-sysctl.service"]
 	if !found {
 		t.Fatal("Units() missing systemd-sysctl.service")
@@ -287,6 +322,50 @@ func TestMonitoringServiceUnit(t *testing.T) {
 	} {
 		if !hasUnitLine(text, directive) {
 			t.Fatalf("mwan-monitoring.service missing directive %q", directive)
+		}
+	}
+}
+
+func TestMonitoringSummaryTimerUnits(t *testing.T) {
+	t.Parallel()
+
+	serviceBytes, err := install.Read("mwan-monitoring-summary.service")
+	if err != nil {
+		t.Fatalf("Read(mwan-monitoring-summary.service) failed: %v", err)
+	}
+
+	serviceText := string(serviceBytes)
+	wantExec := "ExecStart=" + install.MonitoringBinaryPath + " summary-email --align-hour --queue-on-failure"
+	if got := findExecStart(serviceText); got != wantExec {
+		t.Fatalf("mwan-monitoring-summary.service ExecStart = %q, want %q", got, wantExec)
+	}
+
+	for _, directive := range []string{
+		"Type=oneshot",
+		"Nice=10",
+		"MemoryMax=48M",
+		"CPUQuota=10%",
+	} {
+		if !hasUnitLine(serviceText, directive) {
+			t.Fatalf("mwan-monitoring-summary.service missing directive %q", directive)
+		}
+	}
+
+	timerBytes, err := install.Read("mwan-monitoring-summary.timer")
+	if err != nil {
+		t.Fatalf("Read(mwan-monitoring-summary.timer) failed: %v", err)
+	}
+
+	timerText := string(timerBytes)
+
+	for _, directive := range []string{
+		"OnCalendar=*-*-* 20:00:00 America/Los_Angeles",
+		"Persistent=true",
+		"Unit=mwan-monitoring-summary.service",
+		"WantedBy=timers.target",
+	} {
+		if !hasUnitLine(timerText, directive) {
+			t.Fatalf("mwan-monitoring-summary.timer missing directive %q", directive)
 		}
 	}
 }

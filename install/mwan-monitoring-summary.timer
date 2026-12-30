@@ -1,0 +1,11 @@
+[Unit]
+Description=MWAN daily monitoring summary email timer
+Documentation=https://github.com/agoodkind/mwan
+
+[Timer]
+OnCalendar=*-*-* 20:00:00 America/Los_Angeles
+Persistent=true
+Unit=mwan-monitoring-summary.service
+
+[Install]
+WantedBy=timers.target

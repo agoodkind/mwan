@@ -32,6 +32,8 @@ pub struct Config {
     pub limits: LimitsConfig,
     #[serde(default)]
     pub daily_report: DailyReportConfig,
+    #[serde(default)]
+    pub metrics: MetricsConfig,
 }
 
 /// Platform backend selectors for cgroup confinement and client identity resolution.
@@ -261,6 +263,34 @@ pub struct TrafficConfig {
     pub dhcp_leases_path: Option<PathBuf>,
 }
 
+/// Optional OTLP/HTTP metrics export configuration matching `mwan-daemon`'s `[metrics]` table.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// OTLP/HTTP base endpoint (for example `http://127.0.0.1:4318`). Empty or omitted disables export.
+    #[serde(default)]
+    pub otlp_endpoint: Option<String>,
+    /// Allow plaintext `http://` OTLP endpoints when true.
+    #[serde(default)]
+    pub otlp_insecure: bool,
+    /// Optional `service.name` resource attribute (defaults to `"mwan-monitoring"`).
+    #[serde(default)]
+    pub service_name: Option<String>,
+    /// Emit verified per-device traffic byte metrics to OTLP when true.
+    #[serde(default)]
+    pub export_device_traffic: bool,
+}
+
+impl MetricsConfig {
+    /// Return the trimmed OTLP endpoint when export is enabled.
+    pub fn active_otlp_endpoint(&self) -> Option<&str> {
+        self.otlp_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
 /// Outage detection and daily summary schedule settings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -268,8 +298,13 @@ pub struct AlertsConfig {
     pub boot_grace_secs: u64,
     pub window_mins: usize,
     pub recover_secs: u64,
+    #[serde(default = "default_daily_summary_hour")]
     pub daily_summary_hour: u8,
     pub timezone: String,
+}
+
+const fn default_daily_summary_hour() -> u8 {
+    20
 }
 
 /// Mail delivery tool and credential file paths.

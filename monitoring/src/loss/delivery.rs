@@ -14,8 +14,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
+use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -27,6 +29,9 @@ const MAX_BACKOFF_SECS: i64 = 900;
 
 /// Filename inside `state_dir` storing the serialized pending report queue.
 const QUEUE_FILENAME: &str = "pending-reports.json";
+
+/// Advisory lock file guarding cross-process access to `pending-reports.json`.
+const QUEUE_LOCK_FILENAME: &str = "pending-reports.lock";
 
 /// Connectivity snapshot deciding whether outbound mail can leave the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +159,34 @@ impl PendingQueue {
             }
         };
         Ok(Self { path, state })
+    }
+
+    /// Execute `operation` against a freshly loaded `PendingQueue` while holding an exclusive
+    /// advisory `flock` on `pending-reports.lock` inside `state_dir`.
+    pub fn with_lock<T>(
+        state_dir: &Path,
+        operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state_dir)
+            .with_context(|| format!("create queue state dir {}", state_dir.display()))?;
+        let lock_path = state_dir.join(QUEUE_LOCK_FILENAME);
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .with_context(|| format!("open queue lock {}", lock_path.display()))?;
+        rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::LockExclusive)
+            .with_context(|| format!("lock queue {}", lock_path.display()))?;
+        let mut queue = Self::open(state_dir)?;
+        let result = operation(&mut queue);
+        let _ = rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::Unlock);
+        result
     }
 
     /// Compute the exponential backoff delay in seconds for a failed attempt count.

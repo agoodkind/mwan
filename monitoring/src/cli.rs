@@ -1,7 +1,6 @@
 use crate::config::CgroupMode;
 use crate::config::Config;
 use crate::config::IdentityMode;
-use crate::config::ProbeConfig;
 use crate::config::ProbeTargetKind;
 use crate::config::SourceMode;
 use crate::install_signal_handlers;
@@ -29,11 +28,12 @@ use crate::loss::build_incident_report;
 use crate::loss::journal;
 use crate::loss::journal::RouterCounters;
 use crate::loss::report::worker;
-use crate::loss::report::worker::DailyRequest;
 use crate::loss::report::worker::IncidentRequest;
 use crate::loss::report::worker::RecordRequest;
 use crate::loss::storage;
 use crate::mail;
+use crate::otlp::OtlpMinuteBatch;
+use crate::otlp::OtlpProbeMetric;
 use crate::platform::CgroupManager;
 use crate::platform::ClientIdentitySource;
 use crate::platform::DaemonSnapshot;
@@ -68,7 +68,6 @@ use anyhow::bail;
 use anyhow::ensure;
 use chrono::DateTime;
 use chrono::Duration as ChronoDuration;
-use chrono::NaiveDate;
 use chrono::Utc;
 use rustix::process::Pid;
 use rustix::process::Signal;
@@ -100,8 +99,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "Run continuous multi-WAN probing, host sampling, reporting, and traffic supervision.",
     ),
     (
-        "summary-email [ADDRESS]",
-        "Render and send a summary from saved RRD, usage, and traffic data.",
+        "summary-email [FLAGS] [ADDRESS]",
+        "Render and send a summary (--window DUR, --align-hour, --queue-on-failure).",
     ),
     (
         "diagnostic-report",
@@ -139,18 +138,114 @@ pub struct Backends {
     pub identity: Box<dyn ClientIdentitySource>,
 }
 
+/// Options controlling on-demand or externally scheduled `summary-email` execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryEmailOptions {
+    pub window_secs: i64,
+    pub align_hour: bool,
+    pub queue_on_failure: bool,
+}
+
+impl Default for SummaryEmailOptions {
+    fn default() -> Self {
+        Self {
+            window_secs: DAILY_WINDOW_SECS,
+            align_hour: false,
+            queue_on_failure: false,
+        }
+    }
+}
+
+/// Parse a positive duration string (`30m`, `12h`, `24h`, `7d`) into seconds.
+pub fn parse_window_secs(spec: &str) -> Result<i64> {
+    let trimmed = spec.trim();
+    ensure!(!trimmed.is_empty(), "window duration must not be empty");
+    let (digits, mult) = if let Some(v) = trimmed.strip_suffix('d') {
+        (v, 86_400_i64)
+    } else if let Some(v) = trimmed.strip_suffix('h') {
+        (v, 3600_i64)
+    } else if let Some(v) = trimmed.strip_suffix('m') {
+        (v, 60_i64)
+    } else if let Some(v) = trimmed.strip_suffix('s') {
+        (v, 1_i64)
+    } else {
+        bail!("invalid window duration \"{spec}\" (use e.g. 24h, 7d, 30m)");
+    };
+    let count: i64 = digits
+        .parse()
+        .with_context(|| format!("invalid window duration \"{spec}\""))?;
+    ensure!(count > 0, "window duration must be greater than zero");
+    count
+        .checked_mul(mult)
+        .context("window duration overflows i64")
+}
+
+/// Parse `summary-email` flags (`--window`, `--align-hour`, `--queue-on-failure`) and optional address.
+pub fn parse_summary_email_args(args: &[String]) -> Result<(Option<String>, SummaryEmailOptions)> {
+    let mut options = SummaryEmailOptions::default();
+    let mut address: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--align-hour" => {
+                options.align_hour = true;
+                idx += 1;
+            }
+            "--queue-on-failure" => {
+                options.queue_on_failure = true;
+                idx += 1;
+            }
+            "--window" => {
+                let value = args
+                    .get(idx + 1)
+                    .context("missing duration value after --window")?;
+                options.window_secs = parse_window_secs(value)?;
+                idx += 2;
+            }
+            arg if arg.starts_with("--window=") => {
+                let value = arg.trim_start_matches("--window=");
+                options.window_secs = parse_window_secs(value)?;
+                idx += 1;
+            }
+            arg if arg.starts_with('-') => {
+                bail!("unknown summary-email flag \"{arg}\"");
+            }
+            value => {
+                ensure!(
+                    !value.trim().is_empty(),
+                    "summary-email address must not be empty"
+                );
+                ensure!(
+                    address.is_none(),
+                    "unexpected extra argument \"{value}\" for summary-email"
+                );
+                address = Some(value.to_owned());
+                idx += 1;
+            }
+        }
+    }
+    Ok((address, options))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CommandAction {
     Version,
-    Help { prefix: Vec<String> },
+    Help {
+        prefix: Vec<String>,
+    },
     CheckLibraries,
     Watch,
-    SummaryEmail { address: Option<String> },
+    SummaryEmail {
+        address: Option<String>,
+        options: SummaryEmailOptions,
+    },
     DiagnosticReport,
     TrafficWatch,
     TrafficRestart,
     Usage,
-    ReportWorker { task: String },
+    ReportWorker {
+        task: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,15 +296,10 @@ fn parse_args(raw_args: &[String]) -> Result<ParsedCli> {
         ["--version" | "-V"] => CommandAction::Version,
         ["--check-libraries"] => CommandAction::CheckLibraries,
         ["watch"] => CommandAction::Watch,
-        ["summary-email"] => CommandAction::SummaryEmail { address: None },
-        ["summary-email", address] => {
-            ensure!(
-                !address.trim().is_empty(),
-                "summary-email address must not be empty"
-            );
-            CommandAction::SummaryEmail {
-                address: Some((*address).to_owned()),
-            }
+        ["summary-email", tail @ ..] => {
+            let owned: Vec<String> = tail.iter().map(|s| (*s).to_owned()).collect();
+            let (address, options) = parse_summary_email_args(&owned)?;
+            CommandAction::SummaryEmail { address, options }
         }
         ["diagnostic-report"] => CommandAction::DiagnosticReport,
         ["traffic"] => CommandAction::Help {
@@ -478,20 +568,22 @@ fn load_device_traffic(
 fn build_record_request(
     minute: &MinuteStats,
     providers: &[ProviderInfo],
-    probe_cfg: &ProbeConfig,
+    cfg: &Config,
     ring: &RingBuffer,
     daemon: Option<&DaemonSnapshot>,
 ) -> (RecordRequest, BTreeMap<String, (u64, u64)>) {
     let minute_start = minute.minute;
     let minute_end = minute_start + ChronoDuration::seconds(60);
 
-    let gateway_labels: BTreeSet<&str> = probe_cfg
+    let gateway_labels: BTreeSet<&str> = cfg
+        .probe
         .targets
         .iter()
         .filter(|target| target.kind == ProbeTargetKind::Gateway)
         .map(|target| target.label.as_str())
         .collect();
-    let external_labels: BTreeSet<&str> = probe_cfg
+    let external_labels: BTreeSet<&str> = cfg
+        .probe
         .targets
         .iter()
         .filter(|target| target.kind == ProbeTargetKind::External)
@@ -578,6 +670,47 @@ fn build_record_request(
         send_errors: Some(minute.dns.send_errors as f64),
     });
     let system = ring.minute_system_averages(minute_end);
+    let otlp = if cfg.metrics.active_otlp_endpoint().is_some() {
+        let probes = minute
+            .targets
+            .iter()
+            .filter(|(k, _)| k.kind == crate::loss::ProbeKind::Fresh)
+            .map(|(k, s)| OtlpProbeMetric {
+                wan: k.wan.clone(),
+                target: k.label.clone(),
+                ip_family: if k.v6 { "ipv6" } else { "ipv4" }.to_owned(),
+                internal: k.internal,
+                loss_ratio: s.loss_percent().map(|pct| pct / 100.0),
+                rtt_avg_ms: s.avg_rtt_us().map(|us| us / 1000.0),
+                rtt_min_ms: s.min_rtt_ms(),
+                rtt_max_ms: s.max_rtt_ms(),
+                sent: s.sent,
+                lost: s.lost,
+                not_sent: s.not_sent,
+                failed: s.probe_failed,
+            })
+            .collect();
+        let latest = ring.latest();
+        let hostname = fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        Some(OtlpMinuteBatch {
+            timestamp_secs: minute_end.timestamp(),
+            hostname,
+            probes,
+            wans: wans.clone(),
+            host: host.clone(),
+            system,
+            dns,
+            dns_attempts: minute.dns.attempts,
+            dns_failures: minute.dns.failures,
+            conntrack_count: latest.map(|s| s.conntrack_count),
+            softnet_drops: latest.map(|s| s.softnet_drops),
+            device_traffic: Vec::new(),
+        })
+    } else {
+        None
+    };
 
     let req = RecordRequest {
         timestamp: minute_end.timestamp(),
@@ -586,6 +719,7 @@ fn build_record_request(
         system,
         dns,
         daemon: daemon.cloned(),
+        otlp,
     };
     (req, wan_drops)
 }
@@ -631,21 +765,28 @@ fn enqueue_prepared_report(
     })
 }
 
-fn drain_pending_queue(
-    cfg: &Config,
-    queue: &mut PendingQueue,
-    now: DateTime<Utc>,
-    gate: DeliveryGate,
-) {
-    let due_ids: Vec<String> = queue
-        .due_reports(now, gate)
-        .into_iter()
-        .map(|report| report.id.clone())
-        .collect();
-    for id in due_ids {
-        let Some(report) = queue.reports().iter().find(|r| r.id == id).cloned() else {
-            continue;
-        };
+fn drain_pending_queue(cfg: &Config, now: DateTime<Utc>, gate: DeliveryGate) {
+    let due_reports = match PendingQueue::with_lock(&cfg.storage.state_dir, |queue| {
+        if let Err(err) = queue.reset_backoff_on_recovery(now, gate) {
+            eprintln!("failed to update pending queue delivery gate: {err:#}");
+        }
+        Ok(queue
+            .due_reports(now, gate)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>())
+    }) {
+        Ok(reports) => reports,
+        Err(err) => {
+            eprintln!("failed to read pending queue: {err:#}");
+            return;
+        }
+    };
+
+    for report in due_reports {
+        let id = report.id.clone();
+        // Release the queue lock before network delivery so external summary-email
+        // invocations can enqueue without waiting on SMTP timeouts.
         match mail::send(
             &cfg.mail,
             report.to_override.as_deref(),
@@ -654,7 +795,9 @@ fn drain_pending_queue(
             &report.files,
         ) {
             Ok(()) => {
-                if let Err(err) = queue.mark_succeeded(&id) {
+                if let Err(err) = PendingQueue::with_lock(&cfg.storage.state_dir, |queue| {
+                    queue.mark_succeeded(&id)
+                }) {
                     eprintln!("failed to clear delivered report {id}: {err:#}");
                 }
                 let pending_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
@@ -662,7 +805,9 @@ fn drain_pending_queue(
             }
             Err(err) => {
                 eprintln!("pending report {id} delivery failed: {err:#}");
-                if let Err(mark_err) = queue.mark_failed(&id, now) {
+                if let Err(mark_err) = PendingQueue::with_lock(&cfg.storage.state_dir, |queue| {
+                    queue.mark_failed(&id, now)
+                }) {
                     eprintln!("failed to record retry backoff for {id}: {mark_err:#}");
                 }
             }
@@ -673,7 +818,6 @@ fn drain_pending_queue(
 fn deliver_or_queue_incident(
     cfg: &Config,
     config_path: Option<&Path>,
-    queue: &mut PendingQueue,
     gate: DeliveryGate,
     req: &IncidentRequest,
     now: DateTime<Utc>,
@@ -708,97 +852,22 @@ fn deliver_or_queue_incident(
 
     match prepared {
         Ok(email) => {
-            if let Err(err) = enqueue_prepared_report(
-                queue,
-                &cfg.storage.state_dir,
-                &id,
-                now,
-                req.to_override.clone(),
-                email,
-            ) {
+            if let Err(err) = PendingQueue::with_lock(&cfg.storage.state_dir, |queue| {
+                enqueue_prepared_report(
+                    queue,
+                    &cfg.storage.state_dir,
+                    &id,
+                    now,
+                    req.to_override.clone(),
+                    email,
+                )
+            }) {
                 eprintln!("failed to enqueue incident report {id}: {err:#}");
             }
         }
         Err(err) => {
             eprintln!("failed to build queued incident report {id}: {err:#}");
         }
-    }
-}
-
-fn deliver_or_queue_daily(
-    cfg: &Config,
-    config_path: Option<&Path>,
-    queue: &mut PendingQueue,
-    gate: DeliveryGate,
-    req: &DailyRequest,
-    now: DateTime<Utc>,
-    hooks: &dyn ReportHooks,
-) {
-    if gate.can_deliver() {
-        match worker::spawn_task("daily", config_path, req) {
-            Ok(()) => return,
-            Err(err) => {
-                eprintln!("daily report worker failed; queueing for retry: {err:#}");
-            }
-        }
-    }
-
-    let id = format!("daily-{}", now.format("%Y%m%d"));
-    let work_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
-    let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
-    let prepared = (|| -> Result<crate::loss::PreparedEmail> {
-        let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
-        let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
-        let journal_summary =
-            journal::aggregate(cfg.storage.journal_dir(), req.range.start, req.range.end)?;
-        let ctx = DailyReportContext {
-            config: cfg,
-            wans: &req.wans,
-            wan_interfaces: &req.wan_interfaces,
-            rrd: &rrd,
-            usage: &usage,
-            journal: &journal_summary,
-            top_talkers: &req.top_talkers,
-            device_traffic: &req.device_traffic,
-            restarts: &req.restarts,
-            daemon: req.daemon.as_ref(),
-            core_count: req.core_count,
-            range: req.range,
-            work_dir: &work_dir,
-        };
-        build_daily_report_with_hooks(&ctx, hooks)
-    })();
-
-    match prepared {
-        Ok(email) => {
-            if let Err(err) = enqueue_prepared_report(
-                queue,
-                &cfg.storage.state_dir,
-                &id,
-                now,
-                req.to_override.clone(),
-                email,
-            ) {
-                eprintln!("failed to enqueue daily report {id}: {err:#}");
-            }
-        }
-        Err(err) => {
-            eprintln!("failed to build queued daily report {id}: {err:#}");
-        }
-    }
-}
-
-fn daily_summary_due(
-    now: DateTime<Utc>,
-    timezone: &str,
-    daily_summary_hour: u8,
-    last_daily_date: Option<NaiveDate>,
-) -> Option<NaiveDate> {
-    let (local_date, local_hour) = crate::loss::usage::local_date_and_hour(now, timezone).ok()?;
-    if local_hour == daily_summary_hour && last_daily_date != Some(local_date) {
-        Some(local_date)
-    } else {
-        None
     }
 }
 
@@ -811,7 +880,7 @@ pub fn run_watch_with_hooks(
     cfg: &Config,
     config_path: Option<&Path>,
     mut backends: Backends,
-    hooks: &dyn ReportHooks,
+    _hooks: &dyn ReportHooks,
 ) -> Result<()> {
     backends.cgroup.confine(cfg.limits.monitor_bytes())?;
     backends.cgroup.join(Subgroup::LossWatch, &cfg.limits)?;
@@ -841,7 +910,7 @@ pub fn run_watch_with_hooks(
         None
     };
 
-    let watch_result = run_watch_loop(cfg, config_path, &mut backends, &mut probe_status, hooks);
+    let watch_result = run_watch_loop(cfg, config_path, &mut backends, &mut probe_status);
     request_shutdown();
 
     if let Some(handle) = traffic_supervisor {
@@ -858,7 +927,6 @@ fn run_watch_loop(
     config_path: Option<&Path>,
     backends: &mut Backends,
     probe_status: &mut WorkerStatus,
-    hooks: &dyn ReportHooks,
 ) -> Result<()> {
     let started_at = Utc::now();
     let boot_id = read_boot_id();
@@ -880,7 +948,6 @@ fn run_watch_loop(
     if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
         eprintln!("failed to save initial daily state: {err:#}");
     }
-    let mut pending_queue = PendingQueue::open(&cfg.storage.state_dir)?;
 
     let mut providers = match backends.wan_source.providers() {
         Ok(list) => list,
@@ -895,7 +962,6 @@ fn run_watch_loop(
     let poll_interval = Duration::from_secs(cfg.source.poll_interval_secs);
     let tick_interval = Duration::from_millis(cfg.probe.interval_ms);
     let mut next_source_poll = Instant::now();
-    let mut last_daily_date: Option<NaiveDate> = daily_state.last_daily_date;
     let mut last_checkpoint = Instant::now();
     let checkpoint_interval = Duration::from_secs(cfg.storage.checkpoint_interval_secs.max(60));
     let mut usage_dirty = false;
@@ -972,13 +1038,8 @@ fn run_watch_loop(
         let flush_now = Utc::now();
         let completed = prober.flush_completed_minutes(flush_now);
         for minute in completed {
-            let (record_req, wan_drops) = build_record_request(
-                &minute,
-                &providers,
-                &cfg.probe,
-                &ring,
-                latest_daemon.as_ref(),
-            );
+            let (record_req, wan_drops) =
+                build_record_request(&minute, &providers, cfg, &ring, latest_daemon.as_ref());
 
             if let Err(err) = worker::spawn_task("record", config_path, &record_req) {
                 probe_status.errors = probe_status.errors.saturating_add(1);
@@ -1010,15 +1071,8 @@ fn run_watch_loop(
             }
 
             let gate = DeliveryGate::from_minute_with_config(&minute, &cfg.probe);
-            if let Err(err) = pending_queue.reset_backoff_on_recovery(flush_now, gate) {
-                eprintln!("failed to update pending queue delivery gate: {err:#}");
-            }
 
             let wan_names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
-            let wan_interfaces: BTreeMap<String, String> = providers
-                .iter()
-                .map(|p| (p.name.clone(), p.interface_name.clone()))
-                .collect();
             let core_count = detect_core_count(Some(&ring));
 
             let notice = incident_tracker.evaluate_minute(
@@ -1062,7 +1116,6 @@ fn run_watch_loop(
                 eprintln!("failed to append minute journal: {err:#}");
             }
 
-            let mut reported = false;
             let mut urgent_flush = false;
             if let Some(notice) = &notice
                 && let Err(err) = storage::store_incident_notice(&cfg.storage.state_dir, notice)
@@ -1073,7 +1126,6 @@ fn run_watch_loop(
             if let Some(notice) = notice
                 && !wan_names.is_empty()
             {
-                reported = true;
                 urgent_flush = true;
                 let end_epoch = flush_now.timestamp();
                 let start_epoch = end_epoch - INCIDENT_WINDOW_SECS;
@@ -1084,81 +1136,18 @@ fn run_watch_loop(
                 );
                 let incident_req = IncidentRequest {
                     notice,
-                    wans: wan_names.clone(),
-                    range: ChartRange {
-                        start: start_epoch,
-                        end: end_epoch,
-                    },
-                    core_count,
-                    top_talkers,
-                    daemon: latest_daemon.clone(),
-                    usage_path: Some(usage_path.clone()),
-                    to_override: None,
-                };
-                deliver_or_queue_incident(
-                    cfg,
-                    config_path,
-                    &mut pending_queue,
-                    gate,
-                    &incident_req,
-                    flush_now,
-                );
-            }
-
-            // Draw at most one report per minute to keep peak memory within report_mib.
-            if !reported
-                && let Some(today) = daily_summary_due(
-                    flush_now,
-                    &cfg.alerts.timezone,
-                    cfg.alerts.daily_summary_hour,
-                    last_daily_date,
-                )
-                && !wan_names.is_empty()
-            {
-                last_daily_date = Some(today);
-                daily_state.last_daily_date = Some(today);
-                let end_epoch = crate::loss::usage::last_summary_epoch(
-                    flush_now.timestamp(),
-                    &cfg.alerts.timezone,
-                    cfg.alerts.daily_summary_hour,
-                )
-                .unwrap_or_else(|_| flush_now.timestamp());
-                let start_epoch = end_epoch - DAILY_WINDOW_SECS;
-                let end_dt = DateTime::from_timestamp(end_epoch, 0).unwrap_or(flush_now);
-                let start_dt = end_dt - ChronoDuration::seconds(DAILY_WINDOW_SECS);
-                let device_traffic = load_device_traffic(cfg, start_dt, end_dt);
-                let top_talkers = BTreeMap::new();
-                daily_state.next_summary_epoch = crate::loss::usage::next_summary_epoch(
-                    end_epoch,
-                    &cfg.alerts.timezone,
-                    cfg.alerts.daily_summary_hour,
-                )
-                .unwrap_or(end_epoch + DAILY_WINDOW_SECS);
-                urgent_flush = true;
-                let daily_req = DailyRequest {
                     wans: wan_names,
-                    wan_interfaces,
                     range: ChartRange {
                         start: start_epoch,
                         end: end_epoch,
                     },
                     core_count,
                     top_talkers,
-                    device_traffic,
-                    restarts: daily_state.restarts.clone(),
                     daemon: latest_daemon.clone(),
                     usage_path: Some(usage_path.clone()),
                     to_override: None,
                 };
-                deliver_or_queue_daily(
-                    cfg,
-                    config_path,
-                    &mut pending_queue,
-                    gate,
-                    &daily_req,
-                    flush_now,
-                    hooks,
-                );
+                deliver_or_queue_incident(cfg, config_path, gate, &incident_req, flush_now);
             }
 
             if urgent_flush || last_checkpoint.elapsed() >= checkpoint_interval {
@@ -1175,7 +1164,7 @@ fn run_watch_loop(
                 last_checkpoint = Instant::now();
             }
 
-            drain_pending_queue(cfg, &mut pending_queue, flush_now, gate);
+            drain_pending_queue(cfg, flush_now, gate);
         }
     }
 
@@ -1190,19 +1179,51 @@ fn run_watch_loop(
 }
 
 pub fn run_summary_email(cfg: &Config, backends: Backends, address: Option<&str>) -> Result<()> {
-    run_summary_email_with_hooks(cfg, backends, address, &DefaultReportHooks)
+    run_summary_email_with_options(
+        cfg,
+        backends,
+        address,
+        SummaryEmailOptions::default(),
+        &DefaultReportHooks,
+    )
 }
 
 /// Render and send a daily summary email immediately with custom `ReportHooks`.
 pub fn run_summary_email_with_hooks(
     cfg: &Config,
-    mut backends: Backends,
+    backends: Backends,
     address: Option<&str>,
     hooks: &dyn ReportHooks,
 ) -> Result<()> {
+    run_summary_email_with_options(
+        cfg,
+        backends,
+        address,
+        SummaryEmailOptions::default(),
+        hooks,
+    )
+}
+
+/// Render and send a summary email with explicit window, alignment, queue fallback, and hooks.
+pub fn run_summary_email_with_options(
+    cfg: &Config,
+    mut backends: Backends,
+    address: Option<&str>,
+    options: SummaryEmailOptions,
+    hooks: &dyn ReportHooks,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::setpriority_process(None, 10);
+    let _ = backends.cgroup.join(Subgroup::Reports, &cfg.limits);
+
     let now = Utc::now();
-    let end_epoch = now.timestamp();
-    let start_epoch = end_epoch - DAILY_WINDOW_SECS;
+    let raw_end = now.timestamp();
+    let end_epoch = if options.align_hour {
+        raw_end - raw_end.rem_euclid(3600)
+    } else {
+        raw_end
+    };
+    let start_epoch = end_epoch - options.window_secs;
     let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
 
     let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
@@ -1243,8 +1264,9 @@ pub fn run_summary_email_with_hooks(
         Some(telemetry) => telemetry.poll_telemetry().ok().flatten(),
         None => None,
     };
-    let start_dt = now - ChronoDuration::seconds(DAILY_WINDOW_SECS);
-    let device_traffic = load_device_traffic(cfg, start_dt, now);
+    let end_dt = DateTime::from_timestamp(end_epoch, 0).unwrap_or(now);
+    let start_dt = DateTime::from_timestamp(start_epoch, 0).unwrap_or(now);
+    let device_traffic = load_device_traffic(cfg, start_dt, end_dt);
     let top_talkers = BTreeMap::new();
     let core_count = detect_core_count(None);
 
@@ -1274,13 +1296,32 @@ pub fn run_summary_email_with_hooks(
         work_dir: work.path(),
     };
     let email = build_daily_report_with_hooks(&ctx, hooks)?;
-    mail::send(
+    match mail::send(
         &cfg.mail,
         address,
         &email.subject,
         &email.blocks,
         &email.files,
-    )
+    ) {
+        Ok(()) => Ok(()),
+        Err(err) if options.queue_on_failure => {
+            eprintln!("summary-email delivery failed; queueing for retry: {err:#}");
+            let id = format!("summary-{}", now.timestamp());
+            PendingQueue::with_lock(&cfg.storage.state_dir, |queue| {
+                enqueue_prepared_report(
+                    queue,
+                    &cfg.storage.state_dir,
+                    &id,
+                    now,
+                    address.map(str::to_owned),
+                    email,
+                )
+            })
+            .context("enqueue failed summary-email for retry")?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn run_diagnostic_report(cfg: &Config, mut backends: Backends) -> Result<()> {
@@ -1481,10 +1522,16 @@ pub fn run(raw_args: &[String]) -> Result<()> {
             let backends = build_backends(&cfg)?;
             run_watch(&cfg, parsed.config_path.as_deref(), backends)
         }
-        CommandAction::SummaryEmail { address } => {
+        CommandAction::SummaryEmail { address, options } => {
             let cfg = load_config(parsed.config_path.as_deref())?;
             let backends = build_backends(&cfg)?;
-            run_summary_email(&cfg, backends, address.as_deref())
+            run_summary_email_with_options(
+                &cfg,
+                backends,
+                address.as_deref(),
+                options,
+                &DefaultReportHooks,
+            )
         }
         CommandAction::DiagnosticReport => {
             let cfg = load_config(parsed.config_path.as_deref())?;
@@ -1773,6 +1820,7 @@ traffic_cpu_max = "10000 50000"
                 config_path: Some(PathBuf::from("/tmp/b.toml")),
                 action: CommandAction::SummaryEmail {
                     address: Some("a@b.com".to_owned()),
+                    options: SummaryEmailOptions::default(),
                 },
             }
         );
@@ -1780,7 +1828,10 @@ traffic_cpu_max = "10000 50000"
             parse_args(&args(&["summary-email"]))?,
             ParsedCli {
                 config_path: None,
-                action: CommandAction::SummaryEmail { address: None },
+                action: CommandAction::SummaryEmail {
+                    address: None,
+                    options: SummaryEmailOptions::default(),
+                },
             }
         );
         assert_eq!(
@@ -1940,38 +1991,56 @@ traffic_cpu_max = "10000 50000"
     }
 
     #[test]
-    fn daily_summary_trigger_follows_pacific_dst_local_hour() -> Result<()> {
-        let tz = "America/Los_Angeles";
-        let target_hour = 8u8;
+    fn summary_email_parses_window_align_queue_and_address() -> Result<()> {
+        assert_eq!(parse_window_secs("30m")?, 1800);
+        assert_eq!(parse_window_secs("12h")?, 12 * 3600);
+        assert_eq!(parse_window_secs("24h")?, 24 * 3600);
+        assert_eq!(parse_window_secs("7d")?, 7 * 86_400);
+        assert!(parse_window_secs("0h").is_err());
+        assert!(parse_window_secs("-5m").is_err());
+        assert!(parse_window_secs("24").is_err());
+        assert!(parse_window_secs("").is_err());
 
-        // Winter (PST = UTC-8): 08:00 PST is 16:00 UTC.
-        let pst_before: DateTime<Utc> = "2026-01-15T15:59:00Z".parse()?;
-        let pst_at: DateTime<Utc> = "2026-01-15T16:00:00Z".parse()?;
-        let pst_later: DateTime<Utc> = "2026-01-15T16:30:00Z".parse()?;
-        let jan15 = NaiveDate::from_ymd_opt(2026, 1, 15).context("valid date")?;
-
-        assert_eq!(daily_summary_due(pst_before, tz, target_hour, None), None);
         assert_eq!(
-            daily_summary_due(pst_at, tz, target_hour, None),
-            Some(jan15)
-        );
-        assert_eq!(
-            daily_summary_due(pst_later, tz, target_hour, Some(jan15)),
-            None
+            parse_args(&args(&[
+                "summary-email",
+                "--window",
+                "7d",
+                "--align-hour",
+                "--queue-on-failure",
+                "ops@example.com",
+            ]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::SummaryEmail {
+                    address: Some("ops@example.com".to_owned()),
+                    options: SummaryEmailOptions {
+                        window_secs: 7 * 86_400,
+                        align_hour: true,
+                        queue_on_failure: true,
+                    },
+                },
+            }
         );
 
-        // Summer (PDT = UTC-7): 08:00 PDT is 15:00 UTC, not 16:00 UTC.
-        let pdt_before: DateTime<Utc> = "2026-06-15T14:59:00Z".parse()?;
-        let pdt_at: DateTime<Utc> = "2026-06-15T15:00:00Z".parse()?;
-        let pdt_after: DateTime<Utc> = "2026-06-15T16:00:00Z".parse()?;
-        let jun15 = NaiveDate::from_ymd_opt(2026, 6, 15).context("valid date")?;
-
-        assert_eq!(daily_summary_due(pdt_before, tz, target_hour, None), None);
         assert_eq!(
-            daily_summary_due(pdt_at, tz, target_hour, None),
-            Some(jun15)
+            parse_args(&args(&["summary-email", "--window=12h"]))?,
+            ParsedCli {
+                config_path: None,
+                action: CommandAction::SummaryEmail {
+                    address: None,
+                    options: SummaryEmailOptions {
+                        window_secs: 12 * 3600,
+                        align_hour: false,
+                        queue_on_failure: false,
+                    },
+                },
+            }
         );
-        assert_eq!(daily_summary_due(pdt_after, tz, target_hour, None), None);
+
+        assert!(parse_args(&args(&["summary-email", "--window"])).is_err());
+        assert!(parse_args(&args(&["summary-email", "--bogus"])).is_err());
+        assert!(parse_args(&args(&["summary-email", "a@b.com", "c@d.com"])).is_err());
         Ok(())
     }
 }

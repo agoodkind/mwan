@@ -9,6 +9,7 @@ pub mod config;
 pub mod loss;
 pub mod mail;
 pub mod net;
+pub mod otlp;
 pub mod platform;
 pub mod traffic;
 

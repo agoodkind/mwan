@@ -18,6 +18,7 @@ import (
 )
 
 //go:embed mwan-daemon.service mwan-link-setup.service mwan-monitoring.service
+//go:embed mwan-monitoring-summary.service mwan-monitoring-summary.timer
 //go:embed rousette.service nghttpx-wanconfig.service
 //go:embed 99-quiet-console.conf 41-mwan-sf.conf nacm-anonymous.xml
 var unitFS embed.FS
@@ -59,6 +60,7 @@ const (
 
 	nacmPolicyName    = "nacm-anonymous.xml"
 	unitSuffix        = ".service"
+	timerSuffix       = ".timer"
 	dropInDirSuffix   = ".d"
 	instanceSeparator = "@"
 	oneshotType       = "Type=oneshot"
@@ -178,6 +180,8 @@ func specs() map[Role]Spec {
 				unitFile("mwan-daemon.service"),
 				unitFile("mwan-link-setup.service"),
 				unitFile("mwan-monitoring.service"),
+				unitFile("mwan-monitoring-summary.service"),
+				unitFile("mwan-monitoring-summary.timer"),
 				unitFile("rousette.service"),
 				unitFile("nghttpx-wanconfig.service"),
 				{
@@ -193,6 +197,7 @@ func specs() map[Role]Spec {
 				"mwan-daemon.service",
 				"mwan-link-setup.service",
 				"mwan-monitoring.service",
+				"mwan-monitoring-summary.timer",
 				"rousette.service",
 				"nghttpx-wanconfig.service",
 			},
@@ -359,6 +364,10 @@ func (s Spec) unitFor(name string) (Unit, error) {
 		names = append(names, before+instanceSeparator+unitSuffix)
 	}
 
+	if stem, found := strings.CutSuffix(name, timerSuffix); found {
+		names = append(names, stem+unitSuffix)
+	}
+
 	unit := Unit{
 		Name:    name,
 		Enabled: true,
@@ -378,7 +387,7 @@ func (s Spec) unitFor(name string) (Unit, error) {
 			}
 
 			unit.Files = append(unit.Files, file.Dest)
-			if !isUnitFile {
+			if !isUnitFile || candidate != name {
 				continue
 			}
 
