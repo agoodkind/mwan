@@ -173,6 +173,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-select-watch-port-group",
 		"ovs-fast-failover-watch-group",
 		"ovs-condition-unhealthy-connection",
+		"ovs-condition-family-any",
 		"multi-isp-failover",
 		"multi-isp-failback",
 		"multi-isp-failback-cohorts",
