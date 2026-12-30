@@ -1,0 +1,22 @@
+[Unit]
+Description=MWAN daily monitoring summary email
+Documentation=https://github.com/agoodkind/mwan
+After=network-online.target mwan-monitoring.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mwan-monitoring summary-email --align-hour --queue-on-failure
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mwan-monitoring-summary
+Nice=10
+MemoryMax=48M
+CPUQuota=10%
+OOMScoreAdjust=1000
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ReadWritePaths=/var/lib/mwan-monitoring /run/mwan-monitoring /tmp
