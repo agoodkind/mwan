@@ -23,7 +23,10 @@ import (
 	"goodkind.io/mwan/daemon/internal/bfd"
 )
 
-const defaultGracefulRestartTime = 30
+const (
+	configPathEnv              = "MWAN_CONFIG"
+	defaultGracefulRestartTime = 30
+)
 
 var (
 	errMissingLearnedRouteIface = errors.New(
@@ -210,7 +213,7 @@ func defaultConfigBase() Config {
 //	loads and validates /etc/mwan/config.toml.
 func LoadPath(path string) (*Config, error) {
 	if path == "" {
-		path = os.Getenv("MWAN_CONFIG")
+		path = os.Getenv(configPathEnv)
 		if path == "" {
 			path = "/etc/mwan/config.toml"
 		}

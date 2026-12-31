@@ -127,6 +127,11 @@ import (
 	"unsafe"
 )
 
+const (
+	sysrepoGroupName    = "sysrepo"
+	sysrepoTestModeName = "SR_ENV_RUN_TESTS"
+)
+
 // ErrClosed means the publisher was already closed. Every entry point
 // rejects a closed publisher rather than passing a freed connection back
 // into sysrepo.
@@ -208,11 +213,6 @@ func New(log *slog.Logger) (*Client, error) {
 		subscriptions: nil,
 	}, nil
 }
-
-const (
-	sysrepoGroupName    = "sysrepo"
-	sysrepoTestModeName = "SR_ENV_RUN_TESTS"
-)
 
 var (
 	errSysrepoGroupMissing = errors.New(
