@@ -63,17 +63,33 @@ COPY daemon/pkgconfig.awk /tmp/pkgconfig.awk
 RUN awk -f /tmp/pkgconfig.awk /opt/mwan/cgo/lib/pkgconfig/libyang.pc > /tmp/libyang.pc \
     && mv /tmp/libyang.pc /opt/mwan/cgo/lib/pkgconfig/libyang.pc
 
+FROM go-toolchain AS ovspatch-builder
+# Compile ovspatch first. The ovs-parser stage uses this binary to verify
+# patches/manifest.json digests and git tree hashes before configure runs.
+WORKDIR /src/packaging
+COPY packaging/go.mod packaging/go.sum ./
+COPY packaging/cmd/ovspatch ./cmd/ovspatch
+COPY packaging/ovspatch ./ovspatch
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -o /usr/local/bin/ovspatch ./cmd/ovspatch
+
 FROM go-toolchain AS ovs-parser
 # This package contains C source code, and _all means the package is the same
 # for every CPU type. Docker compiles that source for the CPU of the build machine.
 # I do not know why NVIDIA arranges the repository by CPU type or why the card folder leaves the source package out. ¯\_(ツ)_/¯
-ARG OVS_SOURCE_URL=https://linux.mellanox.com/public/repo/doca/3.6.0/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.0038-1_all.deb
-ARG OVS_SOURCE_SHA256=95e26382c6fa21e7a63121297d268afac14eb79becbaba81be33ac55d60bae51
+ARG OVS_SOURCE_URL=https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb
+ARG OVS_SOURCE_SHA256=fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd
 ADD --checksum=sha256:${OVS_SOURCE_SHA256} ${OVS_SOURCE_URL} /tmp/ovs-source.deb
+COPY --from=ovspatch-builder /usr/local/bin/ovspatch /usr/local/bin/ovspatch
+COPY patches /src/patches
 WORKDIR /usr/src/openvswitch
 
 RUN dpkg-deb -x /tmp/ovs-source.deb /tmp/ovs-source
 RUN tar -xzf /tmp/ovs-source/usr/src/openvswitch/openvswitch.tar.gz --strip-components=1
+# Omit -prepare-debian because ovs-parser compiles only static
+# libopenvswitch.a for Go cgo OpenFlow parsing rather than Debian packages.
+RUN /usr/local/bin/ovspatch apply -manifest /src/patches/manifest.json -source doca-openvswitch -dir /usr/src/openvswitch -archive /tmp/ovs-source.deb
 RUN ./configure --disable-introspect --disable-ssl --disable-shared --enable-static
 RUN make -j"$(nproc)"
 RUN strip --strip-debug lib/.libs/libopenvswitch.a

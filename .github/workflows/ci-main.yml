@@ -31,3 +31,7 @@ jobs:
   monitoring:
     name: monitoring
     uses: ./.github/workflows/_monitoring-ci.yml
+
+  ovs-doca-patches:
+    name: ovs-doca-patches
+    uses: ./.github/workflows/test.ovs-patches.yml
