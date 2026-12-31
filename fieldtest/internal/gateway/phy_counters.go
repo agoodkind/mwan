@@ -70,16 +70,20 @@ func (c *Client) PortPhyCounters(
 	}
 	defer closeShell()
 
+	return shell.portPhyCounters(ports)
+}
+
+func (s *remoteShell) portPhyCounters(ports []string) (map[string]runner.PortPhyCounters, error) {
 	result := make(map[string]runner.PortPhyCounters, len(ports))
 	for _, port := range ports {
-		output, err := shell.run(nil, "sudo", "ethtool", "-S", port)
+		output, err := s.run(nil, "sudo", "ethtool", "-S", port)
 		if err != nil {
 			return nil, fmt.Errorf("ethtool -S %s: %w", port, err)
 		}
 
 		counters, err := parseEthtoolPhyCounters(string(output))
 		if err != nil {
-			c.logger.Error("parse ethtool physical counters failed", "port", port, "err", err)
+			s.logger.Error("parse ethtool physical counters failed", "port", port, "err", err)
 
 			return nil, fmt.Errorf("parse ethtool -S %s: %w", port, err)
 		}
