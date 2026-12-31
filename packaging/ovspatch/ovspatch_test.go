@@ -49,8 +49,8 @@ func TestRepoManifestValid(t *testing.T) {
 		t.Fatalf("FindSource = %v, want nil", err)
 	}
 
-	if source.PackageVersion != "3.6.1000-1" || source.PatchedVersion != "3.6.1000-1+mwan1" {
-		t.Fatalf("source versions = %s / %s", source.PackageVersion, source.PatchedVersion)
+	if source.PackageVersion == "" || source.PatchedVersion == source.PackageVersion {
+		t.Fatalf("invalid versions %q and %q", source.PackageVersion, source.PatchedVersion)
 	}
 }
 

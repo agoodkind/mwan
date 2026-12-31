@@ -1,0 +1,44 @@
+Subject: [PATCH] ofproto: revalidate drops after tunnel neighbor resolution (MWAN-883)
+
+When a tunnel peer has not answered ARP or ND, the cached drop needs
+the same neighbor dependency as a successful lookup. Record it before
+the lookup so the next neighbor update triggers retranslation.
+
+diff --git a/ofproto/ofproto-dpif-xlate.c b/ofproto/ofproto-dpif-xlate.c
+index a58c77c..eb06181 100644
+--- a/ofproto/ofproto-dpif-xlate.c
++++ b/ofproto/ofproto-dpif-xlate.c
+@@ -4044,6 +4044,17 @@ native_tunnel_output(struct xlate_ctx *ctx, const struct xport *xport,
+         s_ip = in6_addr_get_mapped_ipv4(&s_ip6);
+     }
+ 
++    /* A cached drop depends on the neighbor too.  Revalidate it when
++     * ARP or ND learns the address after a miss (MWAN-883). */
++    if (ctx->xin->xcache) {
++        struct xc_entry *entry;
++
++        entry = xlate_cache_add_entry(ctx->xin->xcache, XC_TNL_NEIGH);
++        ovs_strlcpy(entry->tnl_neigh_cache.br_name, out_dev->xbridge->name,
++                    sizeof entry->tnl_neigh_cache.br_name);
++        entry->tnl_neigh_cache.d_ipv6 = d_ip6;
++    }
++
+     err = tnl_neigh_lookup(out_dev->xbridge->name, &d_ip6, &dmac);
+     if (err) {
+         struct in6_addr nh_s_ip6 = in6addr_any;
+@@ -4074,15 +4085,6 @@ native_tunnel_output(struct xlate_ctx *ctx, const struct xport *xport,
+         return err;
+     }
+ 
+-    if (ctx->xin->xcache) {
+-        struct xc_entry *entry;
+-
+-        entry = xlate_cache_add_entry(ctx->xin->xcache, XC_TNL_NEIGH);
+-        ovs_strlcpy(entry->tnl_neigh_cache.br_name, out_dev->xbridge->name,
+-                    sizeof entry->tnl_neigh_cache.br_name);
+-        entry->tnl_neigh_cache.d_ipv6 = d_ip6;
+-    }
+-
+     xlate_report(ctx, OFT_DETAIL, "tunneling from "ETH_ADDR_FMT" %s"
+                  " to "ETH_ADDR_FMT" %s",
+                  ETH_ADDR_ARGS(smac), ipv6_string_mapped(buf_sip6, &s_ip6),
