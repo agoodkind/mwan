@@ -550,6 +550,37 @@ func (m *module) resetTunnelRefreshStateLocked() {
 	m.lastOVSTunnelMACs = nil
 }
 
+// evaluateTable0Refresh decides whether a reconcile
+// pass must touch one table-0 rule to evict stale
+// OVS-DOCA tunnel drop flows (MWAN-883, MWAN-690).
+//
+// Callstack: controller > [ovs] > apply
+//
+// Called by:
+//
+//	apply (apply.go)
+//
+// Calls:
+//   - configuredNeighborTargets (apply.go)
+//   - readTunnelNeighbors (ovsreport)
+//
+// What it does:
+//  1. Skips polling when tunnel ports are absent.
+//  2. Compares current tnl/neigh/show MAC addresses
+//     against the last applied map and flags a
+//     table-0 refresh when a tunnel peer's MAC
+//     changes after neighbor resolution.
+//
+// Remove this table-0 refresh workaround after
+// NVIDIA fixes tunnel neighbor revalidation in
+// OVS-DOCA or an in-repo patch ships (MWAN-887).
+//
+// Example:
+//
+//	When VXLAN peer 192.0.2.1 resolves to MAC
+//	02:00:00:00:00:99 after an initial miss,
+//	evaluateTable0Refresh sets refreshTable0=true
+//	so OVS-DOCA evicts its cached drop flow.
 func (m *module) evaluateTable0Refresh(
 	ctx context.Context,
 	req reconcileRequest,
