@@ -1,0 +1,19 @@
+name: Test OVS-DOCA patches
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packaging/go.mod
+      - name: Verify OVS-DOCA manifest, Dockerfiles, and patch application
+        run: make -C packaging verify-ovs-patches

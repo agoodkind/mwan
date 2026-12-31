@@ -13,6 +13,15 @@
   "automergeStrategy": "squash",
   "platformAutomerge": true,
   "ignoreUnstable": true,
+  "customDatasources": {
+    "nvidia-doca": {
+      "defaultRegistryUrlTemplate": "https://linux.mellanox.com/public/repo/doca/",
+      "format": "html",
+      "transformTemplates": [
+        "{\"releases\": $map(releases[version ~> /^[0-9]+\\.[0-9]+\\.[0-9]+\\/$/], function($r) { {\"version\": $replace($r.version, \"/\", \"\")} })}"
+      ]
+    }
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -169,6 +178,21 @@
       "depNameTemplate": "rust-lang/rust",
       "datasourceTemplate": "github-releases",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^patches/manifest\\.json$/",
+        "/^packaging/Dockerfile\\.ovs-doca$/",
+        "/^daemon/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "\"doca_version\"\\s*:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "https://linux\\.mellanox\\.com/public/repo/doca/(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)/"
+      ],
+      "depNameTemplate": "nvidia-doca",
+      "datasourceTemplate": "custom.nvidia-doca",
+      "versioningTemplate": "semver"
     }
   ],
   "platformCommit": "enabled",
@@ -227,6 +251,12 @@
         "digest"
       ],
       "automerge": true
+    },
+    {
+      "groupName": "nvidia-doca",
+      "matchDepNames": [
+        "nvidia-doca"
+      ]
     }
   ]
 }
