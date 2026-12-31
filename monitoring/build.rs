@@ -33,7 +33,7 @@ fn monitoring_revision() -> String {
 fn compile_protos() -> BuildResult<()> {
     if env::var_os("CARGO_FEATURE_GRPC").is_some() {
         println!("cargo::rerun-if-changed=../proto/mwan/v1/mwan.proto");
-        tonic_build::configure()
+        tonic_prost_build::configure()
             .build_server(true)
             .compile_protos(&["../proto/mwan/v1/mwan.proto"], &["../proto"])?;
     }
