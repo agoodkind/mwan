@@ -133,6 +133,7 @@ func All() []runner.Test {
 		ovs.SelectSelectionMethod(),
 		ovs.SelectWatchPortGroup(),
 		ovs.FastFailoverWatchGroup(),
+		ovs.FastFailoverWatchPort(),
 		ovs.ConditionUnhealthyConnection(),
 		ovs.ConditionFamilyAny(),
 		ovs.CTForceAndNATRange(),
