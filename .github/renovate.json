@@ -195,6 +195,24 @@
       ]
     },
     {
+      "groupName": "rust-tonic-prost",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchFileNames": [
+        "monitoring/Cargo.toml"
+      ],
+      "matchPackageNames": [
+        "prost",
+        "prost-build",
+        "prost-types",
+        "tonic",
+        "tonic-build",
+        "tonic-prost",
+        "tonic-prost-build"
+      ]
+    },
+    {
       "matchUpdateTypes": [
         "major"
       ],
