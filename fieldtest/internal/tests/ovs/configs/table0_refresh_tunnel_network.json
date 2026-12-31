@@ -50,6 +50,19 @@
         "socket": "/run/openvswitch/br-mwan.mgmt",
         "flow": [
           {
+            "name": "tunnel-peer-arp",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "p1",
+              "protocol": "arp",
+              "arp-tpa": "198.51.103.1"
+            },
+            "action": [
+              { "id": 1, "output": "vxlan0" }
+            ]
+          },
+          {
             "name": "host-0",
             "table": 0,
             "priority": 0,
@@ -271,22 +284,6 @@
             "match": {
               "protocol": "ip",
               "ct-state": { "trk": true, "est": true },
-              "ct-mark": 1
-            },
-            "action": [
-              { "id": 1, "dec-ttl": {} },
-              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
-              { "id": 3, "set-eth-dst": "${ipv4-next-hop-mac:isp}" },
-              { "id": 4, "output": "p0" }
-            ]
-          },
-          {
-            "name": "shared-retransmit",
-            "table": 21,
-            "priority": 100,
-            "match": {
-              "protocol": "ip",
-              "ct-state": { "trk": true, "new": true },
               "ct-mark": 1
             },
             "action": [
