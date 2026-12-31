@@ -1,0 +1,32 @@
+# Each pull request runs independently. A new commit cancels its previous run.
+name: CI
+
+on:
+  pull_request:
+
+concurrency:
+  group: ci-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: Modules
+    uses: ./.github/workflows/_go-modules-ci.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  daemon:
+    name: daemon
+    uses: ./.github/workflows/_daemon-ci.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  monitoring:
+    name: monitoring
+    uses: ./.github/workflows/_monitoring-ci.yml

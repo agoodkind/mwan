@@ -1,0 +1,33 @@
+# When two merges overlap, the second waits for the first run to finish.
+name: CI (main)
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-main
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: Modules
+    uses: ./.github/workflows/_go-modules-ci.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  daemon:
+    name: daemon
+    uses: ./.github/workflows/_daemon-ci.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  monitoring:
+    name: monitoring
+    uses: ./.github/workflows/_monitoring-ci.yml
