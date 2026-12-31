@@ -381,35 +381,28 @@ func (h *startupRebindHarness) convergeApply(t *testing.T, label string) ovsconf
 		hasApplied bool
 	)
 
-	if err := h.mod.Reconcile(t.Context(), h.logger); err != nil &&
-		!errors.Is(err, errApplyPending) {
-		t.Fatalf("%s initial reconcile error: %v", label, err)
+	drainApplied := func() {
+		for len(h.appliedConfigs) > 0 {
+			applied = <-h.appliedConfigs
+			hasApplied = true
+		}
 	}
 
 	for range startupTestMaxConverge {
-		select {
-		case cfg := <-h.appliedConfigs:
-			applied = cfg
-			hasApplied = true
-		default:
-		}
-
-		receiveChannel(t, h.requests, label+" event")
-
-		select {
-		case cfg := <-h.appliedConfigs:
-			applied = cfg
-			hasApplied = true
-		default:
-		}
-
 		err := h.mod.Reconcile(t.Context(), h.logger)
-		if err == nil && hasApplied {
-			return applied
-		}
-
 		if err != nil && !errors.Is(err, errApplyPending) {
 			t.Fatalf("%s reconcile error: %v", label, err)
+		}
+
+		synctest.Wait()
+		drainApplied()
+
+		for len(h.requests) > 0 {
+			<-h.requests
+		}
+
+		if err == nil && hasApplied && h.mod.workerIdle() {
+			return applied
 		}
 	}
 
