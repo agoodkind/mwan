@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "name": "doca-openvswitch",
+      "doca_version": "3.6.1",
+      "package_version": "3.6.1000-1",
+      "patched_version": "3.6.1000-1+mwan1",
+      "archive_url": "https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb",
+      "archive_sha256": "fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd",
+      "base_tree": "37b141aaa8fa978e43e31545d449cf99cadf9cd0",
+      "expected_tree": "34b62102f50111312b36b632b8d085c4b38178ce",
+      "patches": [
+        {
+          "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
+          "ticket": "MWAN-886",
+          "sha256": "8bdb6415cc4e0867683545b6b78c2c64dab41d61ba29d696dbdd9a2f09818227",
+          "expected_tree": "34b62102f50111312b36b632b8d085c4b38178ce"
+        }
+      ]
+    }
+  ],
+  "protections": [
+    {
+      "feature": "Persistent NAT across ovs-vswitchd restart and random NAT port offset",
+      "source": "doca-openvswitch",
+      "ticket": "MWAN-886",
+      "selectors": [
+        "mwan-fieldtest:ovs-ct-nat-flags"
+      ]
+    }
+  ]
+}

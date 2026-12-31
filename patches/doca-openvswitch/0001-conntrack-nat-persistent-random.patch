@@ -1,0 +1,80 @@
+Subject: [PATCH 1/1] conntrack: honor NAT_PERSISTENT and NAT_RANGE_RANDOM flags (MWAN-886)
+
+NVIDIA OVS-DOCA 3.6.1000-1 defines NAT_PERSISTENT and NAT_RANGE_RANDOM in
+lib/conntrack.h and sets nat_flags in lib/dpif-doca.c, while lib/conntrack.c
+never reads nat_info->nat_flags and lib/dpif-netdev.c skips both attributes.
+Backport upstream Open vSwitch 3.4.0 nat_flags handling so persistent NAT
+uses hash basis 0 across ovs-vswitchd restarts and random NAT selects a
+random port offset.
+
+diff --git a/lib/conntrack.c b/lib/conntrack.c
+index 3717f58..b451a10 100644
+--- a/lib/conntrack.c
++++ b/lib/conntrack.c
+@@ -278,7 +278,9 @@ conntrack_init(void)
+     /* This value can be used during init (e.g. timeout_policy_init()),
+      * set it first to ensure it is available.
+      */
+-    ct->hash_basis = random_uint32();
++    do {
++        ct->hash_basis = random_uint32();
++    } while (ct->hash_basis == 0);
+ 
+     ovs_rwlock_init(&ct->resources_lock);
+     ovs_rwlock_wrlock(&ct->resources_lock);
+@@ -2951,22 +2953,31 @@ nat_get_unique_tuple(struct conntrack *ct, struct conn *conn,
+     uint16_t min_dport, max_dport, curr_dport;
+     uint16_t min_sport, max_sport, curr_sport;
+     union ct_addr min_addr, max_addr, addr;
+-    uint32_t hash;
++    uint32_t hash, basis, port_off;
+ 
+     memset(&min_addr, 0, sizeof min_addr);
+     memset(&max_addr, 0, sizeof max_addr);
+     memset(&addr, 0, sizeof addr);
+ 
+-    hash = nat_range_hash(fwd_key, ct->hash_basis, nat_info);
++    basis = (nat_info->nat_flags & NAT_PERSISTENT) ? 0 : ct->hash_basis;
++    hash = nat_range_hash(fwd_key, basis, nat_info);
+     min_addr = nat_info->min_addr;
+     max_addr = nat_info->max_addr;
+ 
+     find_addr(fwd_key, &min_addr, &max_addr, &addr, hash,
+               (fwd_key->dl_type == htons(ETH_TYPE_IP)), nat_info);
+ 
+-    set_sport_range(nat_info, fwd_key, hash, &curr_sport,
++    if (nat_info->nat_flags & NAT_RANGE_RANDOM) {
++        port_off = random_uint32();
++    } else if (basis == 0) {
++        port_off = nat_range_hash(fwd_key, ct->hash_basis, nat_info);
++    } else {
++        port_off = hash;
++    }
++
++    set_sport_range(nat_info, fwd_key, port_off, &curr_sport,
+                     &min_sport, &max_sport);
+-    set_dport_range(nat_info, fwd_key, hash, &curr_dport,
++    set_dport_range(nat_info, fwd_key, port_off, &curr_dport,
+                     &min_dport, &max_dport);
+ 
+     if (pat_proto) {
+diff --git a/lib/dpif-netdev.c b/lib/dpif-netdev.c
+index 57977e5..5bb779e 100644
+--- a/lib/dpif-netdev.c
++++ b/lib/dpif-netdev.c
+@@ -9481,9 +9481,13 @@ dp_execute_cb(void *aux_, struct dp_packet_batch *packets_,
+                             nl_attr_get_u16(b_nest);
+                         proto_num_max_specified = true;
+                         break;
+-                    case OVS_NAT_ATTR_PERSISTENT:
+-                    case OVS_NAT_ATTR_PROTO_HASH:
+                     case OVS_NAT_ATTR_PROTO_RANDOM:
++                        nat_action_info.nat_flags |= NAT_RANGE_RANDOM;
++                        break;
++                    case OVS_NAT_ATTR_PERSISTENT:
++                        nat_action_info.nat_flags |= NAT_PERSISTENT;
++                        break;
++                    case OVS_NAT_ATTR_PROTO_HASH:
+                         break;
+                     case OVS_NAT_ATTR_UNSPEC:
+                     case __OVS_NAT_ATTR_MAX:
