@@ -144,10 +144,10 @@ func TestCTFlushNoOpSpec(t *testing.T) {
 
 	if !tc.ActionBeforeTraffic || tc.WatchAfterAction || tc.ActionCleanup == nil {
 		t.Fatalf(
-			"flags = (before=%t watchAfter=%t cleanup=%v), want true/false/non-nil",
+			"flags = (before=%t watchAfter=%t hasCleanup=%t), want true/false/true",
 			tc.ActionBeforeTraffic,
 			tc.WatchAfterAction,
-			tc.ActionCleanup,
+			tc.ActionCleanup != nil,
 		)
 	}
 }
