@@ -1,11 +1,22 @@
 package netif
 
+// Link settings helpers apply hardware addresses, MTU,
+// and administrative link state to owned interfaces.
+// Linux clears IFF_UP on VLAN children when the parent
+// goes administratively down and rejects raising the
+// child with ENETDOWN until the parent returns.
+//
+//	wan-under down -> enwan0 stays OwnedLinkReady
+//	wan-under up   -> reconciler raises enwan0
+
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"strings"
+	"syscall"
 
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/daemon/interfaceintent"
@@ -63,6 +74,7 @@ func applyLinkSettings(
 	ctx context.Context,
 	pass *ownedLinkPass,
 	link netlink.Link,
+	parent netlink.Link,
 	connection interfaceintent.Connection,
 	result OwnedLinkResult,
 ) error {
@@ -83,13 +95,14 @@ func applyLinkSettings(
 		}
 	}
 
-	return applyLinkEnabled(ctx, pass, link, connection, result)
+	return applyLinkEnabled(ctx, pass, link, parent, connection, result)
 }
 
 func applyLinkEnabled(
 	ctx context.Context,
 	pass *ownedLinkPass,
 	link netlink.Link,
+	parent netlink.Link,
 	connection interfaceintent.Connection,
 	result OwnedLinkResult,
 ) error {
@@ -99,8 +112,16 @@ func applyLinkEnabled(
 	}
 
 	if desired {
+		if vlanParentDown(connection, parent) {
+			return nil
+		}
+
 		prepareLink(ctx, pass, connection, result)
 		if err := netlink.LinkSetUp(link); err != nil {
+			if vlanParentWentDown(connection, parent, err) {
+				return nil
+			}
+
 			slog.Warn("link enable failed", "link", link.Attrs().Name, "err", err)
 
 			return fmt.Errorf("raise link %s: %w", link.Attrs().Name, err)
@@ -116,6 +137,37 @@ func applyLinkEnabled(
 	}
 
 	return nil
+}
+
+// vlanParentDown reports whether an owned VLAN cannot go
+// administratively up yet because its parent is down.
+func vlanParentDown(
+	connection interfaceintent.Connection,
+	parent netlink.Link,
+) bool {
+	return connection.Link != nil &&
+		connection.Link.Kind == interfaceintent.KindVLAN &&
+		parent != nil &&
+		parent.Attrs().Flags&net.FlagUp == 0
+}
+
+// vlanParentWentDown handles the race where a VLAN parent
+// drops administratively between link lookup and LinkSetUp.
+func vlanParentWentDown(
+	connection interfaceintent.Connection,
+	parent netlink.Link,
+	err error,
+) bool {
+	if !errors.Is(err, syscall.ENETDOWN) ||
+		connection.Link == nil ||
+		connection.Link.Kind != interfaceintent.KindVLAN ||
+		parent == nil {
+		return false
+	}
+
+	parentNow, lookupErr := netlink.LinkByIndex(parent.Attrs().Index)
+
+	return lookupErr == nil && parentNow.Attrs().Flags&net.FlagUp == 0
 }
 
 // prepareLink runs while the link is still down. The kernel sends Router

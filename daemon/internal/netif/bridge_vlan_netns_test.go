@@ -1235,3 +1235,110 @@ func TestOwnedLinksCreateRestartAndRemove(t *testing.T) {
 		t.Fatal("tagged replacement membership record was forgotten")
 	}
 }
+
+func TestOwnedVLANStaysReadyWhileParentIsDown(t *testing.T) {
+	const childEnv = "MWAN_OWNED_VLAN_PARENT_DOWN_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		if os.Geteuid() != 0 {
+			t.Skip("network namespace requires root")
+		}
+		child := exec.Command(os.Args[0], "-test.run=^TestOwnedVLANStaysReadyWhileParentIsDown$")
+		child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
+		child.Env = append(os.Environ(), childEnv+"=1")
+		if output, err := child.CombinedOutput(); err != nil {
+			t.Fatalf("isolated vlan parent-down test: %v: %s", err, output)
+		}
+		return
+	}
+	if err := netlink.LinkAdd(&netlink.Dummy{
+		LinkAttrs: netlink.LinkAttrs{Name: "vlan-parent"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := netlink.LinkByName("vlan-parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(parent); err != nil {
+		t.Fatal(err)
+	}
+	parentConn := interfaceintent.Connection{
+		ID:    "vlan-parent",
+		Name:  "vlan-parent",
+		Owner: interfaceintent.OwnerExternal,
+	}
+	enabled := true
+	vlanConn := interfaceintent.Connection{
+		ID:      "vlan-down-child",
+		Name:    "enwan-down",
+		Enabled: &enabled,
+		Owner:   interfaceintent.OwnerMWAN,
+		Link: &interfaceintent.Link{
+			Kind: interfaceintent.KindVLAN,
+			VLAN: &interfaceintent.VLAN{Parent: "vlan-parent", ID: 101},
+		},
+	}
+	reconciler, err := NewOwnedLinkReconciler(filepath.Join(t.TempDir(), "links.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conns := []interfaceintent.Connection{parentConn, vlanConn}
+	results, err := reconciler.Reconcile(t.Context(), log, conns, nil)
+	if err != nil || len(results) != 1 || results[0].Status != OwnedLinkReady {
+		t.Fatalf("initial reconcile failed: results=%+v err=%v", results, err)
+	}
+	initialIndex := results[0].IfIndex
+	vlanLink, err := netlink.LinkByName(vlanConn.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vlanLink.Attrs().Flags&net.FlagUp == 0 {
+		t.Fatalf("initial VLAN link is not up: flags=%v", vlanLink.Attrs().Flags)
+	}
+	if err := netlink.LinkSetDown(parent); err != nil {
+		t.Fatal(err)
+	}
+	results, err = reconciler.Reconcile(t.Context(), log, conns, nil)
+	if err != nil || len(results) != 1 || results[0].Status != OwnedLinkReady {
+		t.Fatalf("reconcile while parent is down failed: results=%+v err=%v", results, err)
+	}
+	if results[0].IfIndex != initialIndex {
+		t.Fatalf(
+			"VLAN index changed while parent was down: got %d want %d",
+			results[0].IfIndex,
+			initialIndex,
+		)
+	}
+	vlanLink, err = netlink.LinkByName(vlanConn.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vlanLink.Attrs().Flags&net.FlagUp != 0 {
+		t.Fatalf("VLAN link stayed up while parent was down: flags=%v", vlanLink.Attrs().Flags)
+	}
+	if err := netlink.LinkSetUp(parent); err != nil {
+		t.Fatal(err)
+	}
+	results, err = reconciler.Reconcile(t.Context(), log, conns, nil)
+	if err != nil || len(results) != 1 || results[0].Status != OwnedLinkReady {
+		t.Fatalf("reconcile after parent returned failed: results=%+v err=%v", results, err)
+	}
+	if results[0].IfIndex != initialIndex {
+		t.Fatalf(
+			"VLAN index changed after parent returned: got %d want %d",
+			results[0].IfIndex,
+			initialIndex,
+		)
+	}
+	vlanLink, err = netlink.LinkByName(vlanConn.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vlanLink.Attrs().Flags&net.FlagUp == 0 {
+		t.Fatalf(
+			"VLAN link did not return up after parent returned: flags=%v",
+			vlanLink.Attrs().Flags,
+		)
+	}
+}
