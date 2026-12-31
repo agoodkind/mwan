@@ -397,7 +397,7 @@ func (r *OwnedLinkReconciler) reconcileOne(
 		return result
 	}
 
-	if err := applyLinkSettings(ctx, pass, link, connection, result); err != nil {
+	if err := applyLinkSettings(ctx, pass, link, parent.link, connection, result); err != nil {
 		result.Status, result.Err, result.Operation = OwnedLinkFailed, err, ownedOpConfigure
 		resolved[connID] = result
 
