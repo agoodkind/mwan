@@ -1,0 +1,129 @@
+# Both CI workflows check each module on Linux.
+# Protobuf generation, the cgo provider, and pure-Go modules run in separate jobs.
+name: Modules CI
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  proto:
+    name: Proto
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proto/go.mod
+          cache-dependency-path: |
+            proto/go.mod
+            proto/go.sum
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - name: Install protobuf toolchain
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.76.0
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+      - name: Generate protobuf bindings
+        run: make -C proto generate
+      - name: Check generated protobuf bindings
+        run: git diff --exit-code proto/
+      - name: Run build checks
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: proto
+          gate: build-check
+      - name: Run unit tests
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: proto
+          gate: test
+          test-flags: -count=1
+
+  provider:
+    name: Provider
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: provider/go.mod
+          cache-dependency-path: |
+            provider/go.mod
+            provider/go.sum
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - name: Cache provider native libraries
+        uses: actions/cache@v6
+        with:
+          path: provider/.make/cgo
+          key: provider-yang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/yang.mk', 'build/wanconfig.env') }}
+      - name: Run build checks
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: provider
+          gate: build-check
+      - name: Run unit tests
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: provider
+          gate: test
+          test-flags: -count=1
+      - name: Build binary
+        run: make -C provider build
+
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Install
+            dir: install
+          - name: Packaging
+            dir: packaging
+          - name: CLI
+            dir: cli
+          - name: Fieldtest
+            dir: fieldtest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ matrix.dir }}/go.mod
+          cache-dependency-path: |
+            ${{ matrix.dir }}/go.mod
+            ${{ matrix.dir }}/go.sum
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - name: Run build checks
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: ${{ matrix.dir }}
+          gate: build-check
+      - name: Run unit tests
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        with:
+          working-directory: ${{ matrix.dir }}
+          gate: test
+          test-flags: -count=1
+      - name: Build module
+        run: make -C ${{ matrix.dir }} build

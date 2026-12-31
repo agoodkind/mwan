@@ -1,3 +1,4 @@
+# Monitoring checks both Linux builds, including the arm64 musl binary.
 name: Test monitoring
 
 on:
