@@ -1186,6 +1186,35 @@ type Test struct {
 	ActionBeforeTraffic      bool
 	ActionCleanup            func(ctx context.Context, host Host, gw Gateway) error
 	WatchAfterAction         bool
+	prepareMTU               func(context.Context, Gateway, GatewayConfig, int) error
+}
+
+// WithMTUSetup returns a copy of the test with
+// gateway setup for each requested MTU.
+//
+// Callstack: scenario > [WithMTUSetup] > Run
+//
+// Called by:
+//
+//	IPv6CTCeiling (tracked_destinations.go)
+//
+// What it does:
+//
+//	Run completes setup before it samples counters
+//	and checks the required routes. A setup error
+//	prevents measurement for that MTU.
+//
+// Example:
+//
+//	Changing both card ports to MTU 1500 can
+//	interrupt the default route. Run waits for
+//	the route before it starts watching for loss.
+func (test Test) WithMTUSetup(
+	setup func(context.Context, Gateway, GatewayConfig, int) error,
+) Test {
+	test.prepareMTU = setup
+
+	return test
 }
 
 // Pass builds a passing Result when evidence is
