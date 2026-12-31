@@ -293,22 +293,6 @@
             ]
           },
           {
-            "name": "shared-retransmit",
-            "table": 21,
-            "priority": 100,
-            "match": {
-              "protocol": "ip",
-              "ct-state": { "trk": true, "new": true },
-              "ct-mark": 1
-            },
-            "action": [
-              { "id": 1, "dec-ttl": {} },
-              { "id": 2, "set-eth-src": "00:00:5e:00:53:32" },
-              { "id": 3, "set-eth-dst": "00:00:5e:00:53:31" },
-              { "id": 4, "output": "vxlan0" }
-            ]
-          },
-          {
             "name": "shared-return-est",
             "table": 23,
             "priority": 100,
