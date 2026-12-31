@@ -156,6 +156,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ip-fragmentation",
 		"table0-refresh-vlan",
 		"table0-refresh-tunnel",
+		"ovs-tunnel-neighbor-recovery",
 		"slow-dhcp-restart",
 		"dhcp-lease-prefix-change",
 		"ct-flush-active-tcp-lease-change",

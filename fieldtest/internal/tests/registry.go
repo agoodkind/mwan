@@ -38,6 +38,7 @@ import (
 //   - ovs.IPFragmentation (ovs/fragmentation.go)
 //   - ovs.Table0RefreshVLAN (ovs/table0_refresh.go)
 //   - ovs.Table0RefreshTunnel (ovs/table0_refresh.go)
+//   - ovs.TunnelNeighborRecovery (ovs/tunnel_neighbor.go)
 //   - ovs.SlowDHCPRestart (ovs/slow_dhcp_restart.go)
 //   - ovs.DHCPLeasePrefixChange (ovs/dhcp_lease_prefix_change.go)
 //   - ovs.BFDFrozenCard (ovs/bfd_frozen_card.go)
@@ -113,6 +114,7 @@ func All() []runner.Test {
 		ovs.IPFragmentation(),
 		ovs.Table0RefreshVLAN(),
 		ovs.Table0RefreshTunnel(),
+		ovs.TunnelNeighborRecovery(),
 		ovs.SlowDHCPRestart(),
 		ovs.DHCPLeasePrefixChange(),
 		ovs.CTFlushActiveTCPLeaseChange(),
