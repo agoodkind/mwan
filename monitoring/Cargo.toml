@@ -20,7 +20,8 @@ grpc = [
     "dep:tokio",
     "dep:tokio-stream",
     "dep:tonic",
-    "dep:tonic-build",
+    "dep:tonic-prost",
+    "dep:tonic-prost-build",
     "dep:tower",
 ]
 
@@ -49,13 +50,14 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-stream = { version = "0.1", features = ["net"], optional = true }
 toml = "0.9"
-tonic = { version = "0.13", optional = true }
+tonic = { version = "0.14", optional = true }
+tonic-prost = { version = "0.14", optional = true }
 tower = { version = "0.5", optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"], optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
-tonic-build = { version = "0.13", optional = true }
+tonic-prost-build = { version = "0.14", optional = true }
 
 [profile.release]
 opt-level = 3
