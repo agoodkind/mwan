@@ -150,6 +150,7 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ipv4-1to1-dnat-speed",
 		"single-isp-vxlan-speed",
 		"bridge-ceiling",
+		"hw-rule-and-prefix-pipe-ceiling",
 		"udp-both-ways",
 		"tcp-both-ways",
 		"icmpv6-error-offload",

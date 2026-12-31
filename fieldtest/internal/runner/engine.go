@@ -82,6 +82,15 @@ func Run(
 			break
 		}
 
+		if setup := testCase.prepareMTU; setup != nil {
+			if err := setup(ctx, gatewayClient, testCase.Gateway, mtu); err != nil {
+				logger.Error("MTU setup failed", "test", testCase.ID, "mtu", mtu, "err", err)
+				results = append(results, NotMeasured(testCase.ID, mtu, err.Error()))
+
+				continue
+			}
+		}
+
 		res := runSingleMTU(ctx, testCase, mtu, mtuIdx, opts, host, gatewayClient, logger)
 		results = append(results, res)
 	}

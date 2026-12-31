@@ -32,6 +32,7 @@ import (
 //   - ovs.IPv41to1DNATSpeed (ovs/dnat_speed.go)
 //   - ovs.SingleISPVXLANSpeed (ovs/vxlan_speed.go)
 //   - ovs.BridgeCeiling (ovs/bridge_ceiling.go)
+//   - ovs.IPv6CTCeiling (ovs/tracked_destinations.go)
 //   - ovs.UDPBothWays (ovs/udp_both_ways.go)
 //   - ovs.TCPBothWays (ovs/tcp_both_ways.go)
 //   - ovs.ICMPv6ErrorOffload (ovs/icmpv6_errors.go)
@@ -108,6 +109,7 @@ func All() []runner.Test {
 		ovs.IPv41to1DNATSpeed(),
 		ovs.SingleISPVXLANSpeed(),
 		ovs.BridgeCeiling(),
+		ovs.IPv6CTCeiling(),
 		ovs.UDPBothWays(),
 		ovs.TCPBothWays(),
 		ovs.ICMPv6ErrorOffload(),
