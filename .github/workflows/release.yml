@@ -1,4 +1,4 @@
-# This workflow composes go-makefile release stages so MWAN Debian packages publish atomically inside each immutable GitHub Release before dispatching agoodkind/apt.
+# This workflow compiles native binaries per platform, packages and attests all artifacts on one runner, publishes an immutable GitHub Release, and dispatches agoodkind/apt.
 name: Release
 
 on:
@@ -10,148 +10,246 @@ concurrency:
   group: release
   queue: max
 
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: '0'
+  SCCACHE_CACHE_SIZE: 2G
+  SCCACHE_IDLE_TIMEOUT: '0'
+  SCCACHE_DIR: /tmp/mwan-sccache
+  CARGO_PROFILE_RELEASE_DEBUG: none
+  CARGO_PROFILE_RELEASE_LTO: thin
+
 jobs:
-  tag:
+  version:
+    name: Version
     uses: agoodkind/go-makefile/.github/workflows/_tag.yml@main
     permissions:
       contents: read
     secrets: inherit
     with:
-      working_directory: daemon
-
-  compile-daemon:
-    needs: tag
-    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
-    permissions:
-      contents: read
-    secrets: inherit
-    with:
-      working_directory: daemon
-      cgo: true
-      apt_packages: libpcre2-dev
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: linux/amd64 linux/arm64
-
-  compile-cli:
-    needs: tag
-    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
-    permissions:
-      contents: read
-    secrets: inherit
-    with:
       working_directory: cli
-      cgo: false
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: darwin/arm64 linux/amd64 linux/arm64
+      platforms: darwin/arm64
 
-  compile-provider:
-    needs: tag
-    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
-    permissions:
-      contents: read
-    secrets: inherit
-    with:
-      working_directory: provider
-      cgo: true
-      apt_packages: cmake pkg-config
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: darwin/arm64 linux/amd64 linux/arm64
-
-  package-daemon:
-    needs: [tag, compile-daemon]
-    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
-    with:
-      working_directory: daemon
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: linux/amd64 linux/arm64
-
-  package-cli:
-    needs: [tag, compile-cli]
-    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
-    with:
-      working_directory: cli
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: darwin/arm64 linux/amd64 linux/arm64
-
-  package-provider:
-    needs: [tag, compile-provider]
-    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
-    with:
-      working_directory: provider
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: darwin/arm64 linux/amd64 linux/arm64
-
-  monitoring:
-    name: monitoring
-    uses: ./.github/workflows/release.monitoring.yml
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-
-  deb:
-    needs: [tag, compile-cli, compile-daemon, monitoring]
+  build-linux-amd64:
+    name: Build / Linux (amd64)
+    needs: version
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
-      DEB_ARCH: ${{ matrix.arch }}
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
         with:
-          name: build-cli-linux-${{ matrix.arch }}
-          path: dist/cli
-      - uses: actions/download-artifact@v8
+          fetch-depth: 0
+      - name: Build Linux amd64 release binaries
+        uses: ./.github/actions/build-linux-release
         with:
-          name: build-daemon-linux-${{ matrix.arch }}
-          path: dist/daemon
-      - uses: actions/download-artifact@v8
+          arch: amd64
+          release-tag: ${{ needs.version.outputs.tag }}
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+
+  build-linux-arm64:
+    name: Build / Linux (arm64)
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
+    steps:
+      - uses: actions/checkout@v7
         with:
-          name: release-monitoring-linux_${{ matrix.arch }}_glibc
-          path: dist/monitoring-archive
-      - name: Extract mwan-monitoring binary
-        run: |
-          mkdir -p "dist/monitoring/mwan-monitoring_linux_${DEB_ARCH}"
-          tar -xzf "dist/monitoring-archive/mwan-monitoring_linux_${DEB_ARCH}_glibc.tar.gz" -C "dist/monitoring/mwan-monitoring_linux_${DEB_ARCH}"
-      - uses: actions/setup-go@v7
+          fetch-depth: 0
+      - name: Build Linux arm64 release binaries
+        uses: ./.github/actions/build-linux-release
         with:
-          go-version: stable
-      - name: Build mwan-cli, mwan-daemon, and mwan-monitoring Debian packages
-        run: |
-          mkdir -p dist/debs
-          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-cli.nfpm.yaml --packager deb --target dist/debs
-          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-daemon.nfpm.yaml --packager deb --target dist/debs
-          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-monitoring.nfpm.yaml --packager deb --target dist/debs
-      - name: Copy custom wanconfig-stack Debian packages
-        run: cp dist/daemon/stack-debs/*.deb dist/debs/
-      - uses: actions/upload-artifact@v7
+          arch: arm64
+          release-tag: ${{ needs.version.outputs.tag }}
+      - uses: ./.github/actions/setup-monitoring
         with:
-          name: deb-${{ matrix.arch }}
-          path: dist/debs/*.deb
+          flavor: musl
+          cache-prefix: monitoring-release-linux_arm64_musl
+      - name: Build monitoring musl release binary
+        env:
+          RUSTFLAGS: ''
+        run: make -C monitoring build-musl
+      - name: Smoke test monitoring musl binary
+        run: monitoring/target/aarch64-unknown-linux-musl/release/mwan-monitoring --version
+      - name: Upload monitoring musl binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-monitoring-linux-arm64-musl
+          path: monitoring/target/aarch64-unknown-linux-musl/release/mwan-monitoring
           if-no-files-found: error
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+
+  build-darwin-arm64:
+    name: Build / macOS (${{ matrix.goarch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.version.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Trust workspace for git in container
+        run: git config --global --add safe.directory '*'
+      - name: Build CLI
+        uses: agoodkind/go-makefile/.github/actions/compile-go@main
+        with:
+          working-directory: cli
+          goos: darwin
+          goarch: ${{ matrix.goarch }}
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-cli-darwin-${{ matrix.goarch }}
+      - name: Set up macOS CGO cross-compilation toolchain
+        uses: agoodkind/go-makefile/.github/actions/setup-cgo-darwin@main
+        with:
+          working-directory: provider
+          goarch: ${{ matrix.goarch }}
+          container: ${{ matrix.container }}
+          cc: ${{ matrix.cc }}
+          cxx: ${{ matrix.cxx }}
+      - name: Build Terraform provider
+        uses: agoodkind/go-makefile/.github/actions/compile-cgo@main
+        with:
+          working-directory: provider
+          goos: darwin
+          goarch: ${{ matrix.goarch }}
+          toolchain-id: ${{ matrix.container }}
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-provider-darwin-${{ matrix.goarch }}
+
+  package:
+    name: Package
+    needs: [version, build-linux-amd64, build-linux-arm64, build-darwin-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Set up anchore/quill
+        uses: agoodkind/go-makefile/.github/actions/setup-quill@main
+        with:
+          working-directory: cli
+      - name: Package daemon
+        uses: agoodkind/go-makefile/.github/actions/package-module@main
+        with:
+          working-directory: daemon
+          platforms: linux/amd64 linux/arm64
+          release-tag: ${{ needs.version.outputs.tag }}
+          download-artifact-pattern: build-daemon-*
+          artifact-name: release-daemon
+      - name: Package CLI
+        uses: agoodkind/go-makefile/.github/actions/package-module@main
+        with:
+          working-directory: cli
+          platforms: darwin/arm64 linux/amd64 linux/arm64
+          release-tag: ${{ needs.version.outputs.tag }}
+          download-artifact-pattern: build-cli-*
+          artifact-name: release-cli
+          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Package Terraform provider
+        uses: agoodkind/go-makefile/.github/actions/package-module@main
+        with:
+          working-directory: provider
+          platforms: darwin/arm64 linux/amd64 linux/arm64
+          release-tag: ${{ needs.version.outputs.tag }}
+          download-artifact-pattern: build-provider-*
+          artifact-name: release-provider
+          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Download monitoring amd64 glibc binary
+        uses: actions/download-artifact@v8
+        with:
+          name: build-monitoring-linux-amd64-glibc
+          path: dist/monitoring/mwan-monitoring_linux_amd64
+      - name: Download monitoring arm64 glibc binary
+        uses: actions/download-artifact@v8
+        with:
+          name: build-monitoring-linux-arm64-glibc
+          path: dist/monitoring/mwan-monitoring_linux_arm64
+      - name: Download monitoring arm64 musl binary
+        uses: actions/download-artifact@v8
+        with:
+          name: build-monitoring-linux-arm64-musl
+          path: dist/monitoring/mwan-monitoring_linux_arm64_musl
+      - name: Package monitoring amd64 glibc
+        uses: ./.github/actions/package-monitoring-archive
+        with:
+          id: linux_amd64_glibc
+          binary-path: dist/monitoring/mwan-monitoring_linux_amd64/mwan-monitoring
+          archive: mwan-monitoring_linux_amd64_glibc.tar.gz
+          extra-files: install/mwan-monitoring.service monitoring/examples/*.toml.example
+      - name: Package monitoring arm64 glibc
+        uses: ./.github/actions/package-monitoring-archive
+        with:
+          id: linux_arm64_glibc
+          binary-path: dist/monitoring/mwan-monitoring_linux_arm64/mwan-monitoring
+          archive: mwan-monitoring_linux_arm64_glibc.tar.gz
+          extra-files: install/mwan-monitoring.service monitoring/examples/*.toml.example
+      - name: Package monitoring arm64 musl
+        uses: ./.github/actions/package-monitoring-archive
+        with:
+          id: linux_arm64_musl
+          binary-path: dist/monitoring/mwan-monitoring_linux_arm64_musl/mwan-monitoring
+          archive: mwan-monitoring_linux_arm64_musl.tar.gz
+          extra-files: monitoring/examples/monitoring.openwrt.toml.example
+      - name: Generate monitoring SHA256SUMS
+        working-directory: monitoring/dist
+        run: sha256sum mwan-monitoring_*.tar.gz | tee SHA256SUMS
+      - id: attest-monitoring-sums
+        name: Attest monitoring SHA256SUMS
+        uses: actions/attest@v4
+        with:
+          subject-path: monitoring/dist/SHA256SUMS
+      - name: Upload monitoring checksums
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-monitoring-checksums
+          path: |
+            monitoring/dist/SHA256SUMS
+            ${{ steps.attest-monitoring-sums.outputs.bundle-path }}
+          if-no-files-found: error
+      - name: Build amd64 Debian packages
+        uses: ./.github/actions/build-debs
+        with:
+          arch: amd64
+          release-tag: ${{ needs.version.outputs.tag }}
+      - name: Build arm64 Debian packages
+        uses: ./.github/actions/build-debs
+        with:
+          arch: arm64
+          release-tag: ${{ needs.version.outputs.tag }}
 
   publish:
-    needs: [tag, package-daemon, package-cli, package-provider, monitoring, deb]
+    name: GitHub
+    needs: [version, package]
     uses: agoodkind/go-makefile/.github/workflows/_publish.yml@main
     permissions:
       contents: write
@@ -160,20 +258,21 @@ jobs:
     secrets: inherit
     with:
       working_directory: daemon
-      release_tag: ${{ needs.tag.outputs.tag }}
+      release_tag: ${{ needs.version.outputs.tag }}
       artifact_pattern: release-*
       additional_artifacts: |
         deb-amd64
         deb-arm64
 
   dispatch-apt:
-    needs: [tag, publish]
+    name: APT / Dispatch
+    needs: [version, publish]
     if: vars.APT_DISPATCH_APP_ID != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Create apt dispatch token
         id: apt-token

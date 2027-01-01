@@ -4,8 +4,8 @@ inputs:
   arch:
     description: Native daemon architecture, amd64 or arm64.
     required: true
-  service:
-    description: Compose service to export.
+  services:
+    description: Newline-separated Compose services to export.
     default: build
 
 runs:
@@ -16,22 +16,24 @@ runs:
       with:
         driver: docker-container
 
-    - name: Resolve the daemon builder target
+    - name: Resolve daemon builder targets
       shell: bash
       working-directory: daemon
       env:
-        SERVICE: ${{ inputs.service }}
-      run: |
-        docker compose build --print build "$SERVICE" > "$RUNNER_TEMP/daemon-builder.json"
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+        SERVICES: ${{ inputs.services }}
+      run: xargs docker compose build --print -- <<< "${SERVICES}" > "${RUNNER_TEMP}/daemon-builder.json"
 
     - name: Export daemon build layers
       uses: docker/bake-action@v7
       with:
         source: .
         files: ${{ runner.temp }}/daemon-builder.json
-        targets: ${{ inputs.service }}
+        targets: ${{ inputs.services }}
         builder: ${{ steps.buildx.outputs.name }}
         set: |
-          ${{ inputs.service }}.cache-from=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
-          ${{ inputs.service }}.output=type=cacheonly
-          ${{ inputs.service }}.cache-to=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }},mode=max
+          *.cache-from=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+          *.output=type=cacheonly
+          *.cache-to=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }},mode=max

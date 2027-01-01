@@ -1,0 +1,186 @@
+# Both CI workflows run Go, daemon, and monitoring test suites on Linux.
+name: CI Tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pure-go:
+    name: Pure Go and OVS-DOCA
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - id: setup-go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: |
+            proto/go.mod
+            proto/go.sum
+            install/go.mod
+            cli/go.mod
+            cli/go.sum
+            fieldtest/go.mod
+            fieldtest/go.sum
+            packaging/go.mod
+            packaging/go.sum
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - name: Set up protobuf toolchain
+        uses: ./.github/actions/setup-proto-tools
+      - name: Generate protobuf bindings
+        run: make -C proto generate
+      - name: Check generated protobuf bindings
+        run: git diff --exit-code proto/
+      - name: Check proto
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: proto
+      - name: Check install
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: install
+      - name: Check CLI
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: cli
+      - name: Check fieldtest
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: fieldtest
+      - name: Check packaging
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: packaging
+      - name: Verify OVS-DOCA patches
+        run: make -C packaging verify-ovs-patches
+
+  provider:
+    name: Terraform provider
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: provider/go.mod
+          cache-dependency-path: |
+            provider/go.mod
+            provider/go.sum
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - name: Cache provider native libraries
+        uses: actions/cache@v6
+        with:
+          path: provider/.make/cgo
+          key: provider-yang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/yang.mk', 'build/wanconfig.env') }}
+      - name: Check provider
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: provider
+
+  daemon-unit:
+    name: Daemon unit, YANG, firewall
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+      COMPOSE_FILE: compose.build.yaml:compose.amd64.yaml:compose.test-cache.yaml
+      RELEASE_PLATFORMS: linux/amd64
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/daemon-builder-quality
+        with:
+          arch: amd64
+      - name: Run daemon quality checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: docker compose -f compose.build.yaml -f compose.amd64.yaml -f compose.test-cache.yaml -f compose.ci.yaml run --pull never --rm check
+      - name: Validate YANG model and instance documents
+        run: docker compose run --pull never --rm check-yang
+      - name: Run daemon unit tests
+        run: docker compose run --pull never --rm test
+      - name: Run firewall acceptance tests
+        run: docker compose run --pull never --rm firewall
+
+  daemon-integration:
+    name: Daemon netns, protocol, systemd
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+      COMPOSE_FILE: compose.build.yaml:compose.amd64.yaml:compose.test-cache.yaml
+      RELEASE_PLATFORMS: linux/amd64
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/daemon-builder
+        with:
+          arch: amd64
+          service: netns
+      - uses: ./.github/actions/daemon-builder
+        with:
+          arch: amd64
+          service: systemd
+      - name: Set runner socket buffer for nftables batch test
+        run: sudo sysctl -w net.core.rmem_default=212992
+      - name: Run protocol acceptance tests
+        env:
+          WANCONFIG_DOCKER_CPUS: '4'
+        run: docker compose run --pull never --rm protocol-namespace
+      - name: Run network namespace tests as root
+        run: docker compose run --pull never --rm netns
+      - name: Start systemd container
+        run: docker compose up --no-build --pull never --wait systemd
+      - name: Run systemd acceptance tests
+        run: docker compose exec -T systemd go test -count=1 -timeout=20m -tags systemd ./integration/systemd
+      - name: Stop systemd container
+        if: always()
+        run: docker compose down --remove-orphans
+
+  monitoring:
+    name: Monitoring
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: '0'
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: '0'
+      SCCACHE_DIR: /tmp/mwan-sccache
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-monitoring
+        with:
+          flavor: glibc
+          cache-prefix: monitoring-ci-glibc-${{ runner.arch }}
+      - name: Lint monitoring workspace
+        run: make -C monitoring lint-glibc
+      - name: Run monitoring unit tests
+        run: make -C monitoring test
+      - name: Prebuild network namespace tests
+        working-directory: monitoring
+        run: cargo test --workspace --no-run
+      - name: Run monitoring network namespace tests
+        working-directory: monitoring
+        run: sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" unshare --net make test-netns
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
