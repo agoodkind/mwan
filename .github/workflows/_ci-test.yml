@@ -36,8 +36,6 @@ jobs:
       - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
       - name: Set up protobuf toolchain
         uses: ./.github/actions/setup-proto-tools
-        with:
-          go-version: ${{ steps.setup-go.outputs.go-version }}
       - name: Generate protobuf bindings
         run: make -C proto generate
       - name: Check generated protobuf bindings

@@ -1,10 +1,7 @@
 name: Set up protobuf toolchain
-description: Restore or install pinned buf, protoc-gen-go, and protoc-gen-go-grpc binaries.
+description: Install pinned buf, protoc-gen-go, and protoc-gen-go-grpc binaries onto PATH.
 
 inputs:
-  go-version:
-    description: Resolved Go version for cache keying.
-    required: true
   buf-version:
     description: Pinned buf version.
     default: 'v1.76.0'
@@ -18,19 +15,24 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Cache protobuf toolchain
-      uses: actions/cache@v6
-      with:
-        path: |
-          ~/go/bin/buf
-          ~/go/bin/protoc-gen-go
-          ~/go/bin/protoc-gen-go-grpc
-        key: mwan-proto-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-version }}-${{ inputs.buf-version }}-${{ inputs.protoc-gen-go-version }}-${{ inputs.protoc-gen-go-grpc-version }}
+    - name: Add Go bin to PATH
+      shell: bash
+      run: echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
 
-    - name: Install missing protobuf tools
+    - name: Install buf
       shell: bash
       env:
         BUF_VERSION: ${{ inputs.buf-version }}
+      run: go install "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}"
+
+    - name: Install protoc-gen-go
+      shell: bash
+      env:
         PROTOC_GEN_GO_VERSION: ${{ inputs.protoc-gen-go-version }}
+      run: go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"
+
+    - name: Install protoc-gen-go-grpc
+      shell: bash
+      env:
         PROTOC_GEN_GO_GRPC_VERSION: ${{ inputs.protoc-gen-go-grpc-version }}
-      run: bash "${GITHUB_ACTION_PATH}/install.sh"
+      run: go install "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}"

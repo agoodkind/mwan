@@ -5,7 +5,7 @@ inputs:
     description: Native daemon architecture, amd64 or arm64.
     required: true
   services:
-    description: Space-separated Compose services to export.
+    description: Newline-separated Compose services to export.
     default: build
 
 runs:
@@ -24,7 +24,7 @@ runs:
         COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml
         RELEASE_PLATFORMS: linux/${{ inputs.arch }}
         SERVICES: ${{ inputs.services }}
-      run: bash "${GITHUB_ACTION_PATH}/resolve.sh"
+      run: xargs docker compose build --print -- <<< "${SERVICES}" > "${RUNNER_TEMP}/daemon-builder.json"
 
     - name: Export daemon build layers
       uses: docker/bake-action@v7

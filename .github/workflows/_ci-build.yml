@@ -28,7 +28,10 @@ jobs:
         uses: ./.github/actions/daemon-builder-export
         with:
           arch: amd64
-          services: build netns systemd
+          services: |
+            build
+            netns
+            systemd
       - name: Build daemon release binaries
         uses: ./.github/actions/daemon-release-build
         with:
@@ -46,7 +49,6 @@ jobs:
       - name: Build monitoring glibc release binary
         run: make -C monitoring build-glibc
       - name: Show sccache statistics
-        if: always()
         run: sccache --show-stats
 
   linux-arm64:
@@ -78,5 +80,4 @@ jobs:
       - name: Build monitoring musl release binary
         run: make -C monitoring build-musl
       - name: Show sccache statistics
-        if: always()
         run: sccache --show-stats

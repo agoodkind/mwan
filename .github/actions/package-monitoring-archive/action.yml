@@ -18,14 +18,32 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Stage and archive monitoring release
+    - name: Create monitoring staging directories
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+      run: mkdir -p "${STAGE}" monitoring/dist
+
+    - name: Install mwan-monitoring binary into stage
       shell: bash
       env:
         STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
         BINARY_PATH: ${{ inputs.binary-path }}
-        ARCHIVE: ${{ inputs.archive }}
+      run: install -m 755 "${BINARY_PATH}" "${STAGE}/mwan-monitoring"
+
+    - name: Install monitoring extra files into stage
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
         EXTRA_FILES: ${{ inputs.extra-files }}
-      run: bash "${GITHUB_ACTION_PATH}/archive.sh"
+      run: install -m 644 ${EXTRA_FILES} "${STAGE}/"
+
+    - name: Create monitoring release tarball
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+        ARCHIVE: ${{ inputs.archive }}
+      run: tar -C "${STAGE}" -czf "monitoring/dist/${ARCHIVE}" .
 
     - uses: ./.github/actions/publish-monitoring-artifact
       with:
