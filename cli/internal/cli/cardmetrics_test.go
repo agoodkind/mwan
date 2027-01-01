@@ -287,3 +287,37 @@ func TestCardMetricsCommandPropagatesRPCError(t *testing.T) {
 		t.Fatalf("error = %q, want get card metrics context", err.Error())
 	}
 }
+
+func TestCardMetricsCommandRendersDashForUnmeasuredFields(t *testing.T) {
+	t.Parallel()
+
+	var resp mwanv1.GetCardMetricsResponse
+	resp.Configured = true
+	resp.Available = true
+	resp.Bridge = "br-mwan"
+	resp.IntervalMillis = 1000
+	resp.Summary = &mwanv1.CardMetricsSummary{
+		DpFlowsTotal:     10,
+		DpFlowsOffloaded: 0,
+		StuckDropFlows:   0,
+	}
+	resp.SnapshotJson = `{"summary":{"dp_flows_total":{"status":"measured","value":10},"dp_flows_offloaded":{"status":"not_measured"},"stuck_drop_flows":{"status":"measured","value":0}}}`
+
+	run := startCardMetricsCLIHarness(t, &resp, nil)
+	out, err := run(context.Background(), "card-metrics")
+	if err != nil {
+		t.Fatalf("card-metrics error = %v", err)
+	}
+
+	if !strings.Contains(out, "Datapath Flows Total") || !strings.Contains(out, "10") {
+		t.Fatalf("expected measured total 10:\n%s", out)
+	}
+
+	if !strings.Contains(out, "Datapath Flows Offloaded     -") {
+		t.Fatalf("expected dash for not_measured offloaded flows:\n%s", out)
+	}
+
+	if !strings.Contains(out, "Stuck Drop Flows             0") {
+		t.Fatalf("expected 0 for measured zero stuck drop flows:\n%s", out)
+	}
+}
