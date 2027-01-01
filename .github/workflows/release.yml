@@ -34,6 +34,13 @@ jobs:
       working_directory: cli
       platforms: darwin/arm64
 
+  ovs-doca-deb:
+    name: ovs-doca-deb
+    needs: version
+    uses: ./.github/workflows/_release-ovs-doca.yml
+    permissions:
+      contents: read
+
   build-linux-amd64:
     name: Build / Linux (amd64)
     needs: version
@@ -249,7 +256,7 @@ jobs:
 
   publish:
     name: GitHub
-    needs: [version, package]
+    needs: [version, package, ovs-doca-deb]
     uses: agoodkind/go-makefile/.github/workflows/_publish.yml@main
     permissions:
       contents: write
@@ -263,6 +270,7 @@ jobs:
       additional_artifacts: |
         deb-amd64
         deb-arm64
+        deb-ovs-doca-arm64
 
   dispatch-apt:
     name: APT / Dispatch
