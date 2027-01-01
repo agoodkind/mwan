@@ -112,11 +112,12 @@ type APISection struct {
 }
 
 // MetricsSection configures optional OTLP/HTTP export for host and card
-// telemetry snapshots under the [metrics] TOML table.
-// Leaving OTLPEndpoint empty disables OTLP export.
+// telemetry snapshots and optional Prometheus HTTP scraping under the
+// [metrics] TOML table. Leaving a field empty disables that exporter.
 type MetricsSection struct {
-	OTLPEndpoint string `toml:"otlp_endpoint"`
-	OTLPInsecure bool   `toml:"otlp_insecure"`
+	OTLPEndpoint     string `toml:"otlp_endpoint"`
+	OTLPInsecure     bool   `toml:"otlp_insecure"`
+	PrometheusListen string `toml:"prometheus_listen"`
 }
 
 // Config is the single TOML configuration for the mwan daemon.

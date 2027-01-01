@@ -55,6 +55,11 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2027-01-02 {
+    description
+      "Add optional doca-telemetry-endpoint under ovs/metrics for HTTP switch telemetry scraping.";
+  }
+
   revision 2027-01-01 {
     description
       "Allow ${local-mac:<connection-id>} placeholder on OVS MAC values.";
@@ -2460,6 +2465,10 @@ module goodkind-mwan-steering {
         leaf dpdk-telemetry-socket {
           type string { pattern '/.+'; }
           description "Optional absolute path to the DPDK telemetry v2 Unix socket.";
+        }
+        leaf doca-telemetry-endpoint {
+          type inet:uri;
+          description "Optional HTTP endpoint URL for scraping OVS-DOCA doca-telemetry Prometheus metrics.";
         }
         leaf hwmon-temp-path {
           type string { pattern '/.+'; }

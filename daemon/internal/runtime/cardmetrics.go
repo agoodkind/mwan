@@ -11,6 +11,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -208,6 +209,10 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	clonedCfg := cloneOVSConfigForMetrics(ovsCfg)
 	var svcCfg cardmetrics.ServiceConfig
 	svcCfg.OVS = clonedCfg
+	svcCfg.Host = cardmetrics.HostSourceFunc(cardmetrics.CollectHost)
+	svcCfg.OVSDB = cardmetrics.OVSDBSourceFunc(cardmetrics.CollectOVSDB)
+	svcCfg.OpenFlow = cardmetrics.OpenFlowSourceFunc(cardmetrics.CollectOpenFlow)
+	svcCfg.SwitchTelemetry = cardmetrics.SwitchTelemetrySourceFunc(collectLegacySwitchTelemetry)
 	svcCfg.ReadRuntime = func() *cardmetrics.RuntimeMetrics {
 		return readRuntimeCardMetrics(clonedCfg, r.liveState)
 	}
@@ -489,4 +494,55 @@ func clampUint32Len(count int) uint32 {
 	}
 
 	return uint32(count)
+}
+
+func collectLegacySwitchTelemetry(
+	ctx context.Context,
+	req cardmetrics.SwitchTelemetryRequest,
+) (*cardmetrics.SwitchTelemetrySample, error) {
+	ctlSocket := req.ControlSocketOverride
+	if ctlSocket == "" {
+		hasSocket := req.OVS.Socket != "" ||
+			(req.OVS.OpenFlow != nil && req.OVS.OpenFlow.Socket != "")
+		if !hasSocket {
+			return nil, nil
+		}
+
+		resolved, err := cardmetrics.ResolveOVSControlSocket(ctx, req.OVS)
+		if err != nil {
+			slog.WarnContext(ctx, "daemon: resolve OVS control socket failed", "err", err)
+
+			return nil, fmt.Errorf("resolve OVS control socket: %w", err)
+		}
+
+		ctlSocket = resolved
+	}
+
+	dpSample, err := cardmetrics.CollectOVSDatapath(ctx, ctlSocket)
+	if err != nil {
+		slog.WarnContext(ctx, "daemon: collect OVS datapath failed", "err", err)
+
+		return nil, fmt.Errorf("collect OVS datapath: %w", err)
+	}
+
+	ctSample, err := cardmetrics.CollectOVSConntrack(
+		ctx,
+		ctlSocket,
+		req.ConntrackLimit,
+		req.NATPortLimit,
+	)
+	if err != nil {
+		slog.WarnContext(ctx, "daemon: collect OVS conntrack failed", "err", err)
+
+		return nil, fmt.Errorf("collect OVS conntrack: %w", err)
+	}
+
+	pmdThreads, _ := cardmetrics.CollectOVSPMDStats(ctx, ctlSocket)
+
+	return &cardmetrics.SwitchTelemetrySample{
+		Datapath:   dpSample,
+		Conntrack:  ctSample,
+		PMDThreads: pmdThreads,
+		Warnings:   nil,
+	}, nil
 }
