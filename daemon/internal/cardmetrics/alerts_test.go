@@ -8,7 +8,7 @@ package cardmetrics_test
 //
 // Example:
 //
-//	Input:  raw dpctl/dump-flows and dpctl/dump-conntrack replies over Unix socket
+//	Input:  switch flow totals and active connection counts over a Unix socket
 //	Output: alerts fire on real breaches, persist during collector failure, and
 //	        clear only after a real successful measurement returns below threshold
 
@@ -50,9 +50,9 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	}
 
 	var mu sync.Mutex
-	flowReply := "ufid:1, recirc_id(0), packets:100, bytes:6400, used:0.1s, offloaded:yes, dp:tc, actions:2\n" +
-		"ufid:2, recirc_id(0), packets:100, bytes:6400, used:0.1s, offloaded:no, dp:ovs, actions:3\n"
-	ctReply := "udp,orig=(src=2001:db8:1::1,dst=2001:db8:2::1,sport=1000,dport=53),reply=(src=2001:db8:2::1,dst=2001:db8:1::1,sport=53,dport=1000),zone=1\n"
+	flowReply := "netdev@ovs-netdev:\n  flows: 2\n"
+	ctReply := "1"
+	software := uint64(100)
 	socketPath := startFakeOVSControlServer(
 		t,
 		func(method string, _ []string) (string, string) {
@@ -60,11 +60,11 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 			defer mu.Unlock()
 
 			switch method {
-			case "dpctl/dump-flows":
+			case "dpctl/show":
 				return flowReply, ""
-			case "coverage/show":
-				return "Event coverage, avg rate over last: 5 seconds:\nrev_flow_table 0.0/sec 0.0/sec 0.0/sec total: 1\n", ""
-			case "dpctl/dump-conntrack":
+			case "coverage/read-counter":
+				return "1", ""
+			case "dpctl/ct-get-nconns":
 				return ctReply, ""
 			default:
 				return "", "unknown method"
@@ -84,7 +84,7 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 		var snap cardmetrics.Snapshot
 		snap.CollectedAt = at
 		snap.Ports = []cardmetrics.PortMetrics{
-			{Name: "p0", RXPacketsPhy: portRX, RXDiscardsPhy: portDrops},
+			{Name: "p0", HasPhysicalRX: true, RXPacketsPhy: portRX, RXDiscardsPhy: portDrops},
 		}
 
 		outcomes := make(map[string]string)
@@ -96,6 +96,9 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 		} else {
 			outcomes["ovs_datapath"] = ""
 			ovsMetrics.Datapath = dp
+			ovsMetrics.PMDThreads = []cardmetrics.PMDThreadMetric{
+				{CoreID: 6, PacketsReceived: software},
+			}
 		}
 
 		snap.OVS = ovsMetrics
@@ -136,18 +139,28 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	}
 
 	// Step 2: breaching sample (+250 SW pkts over 1s = 250 pps, 25% of 1000 port RX pkts,
-	// +10 drops, 2 conntrack IPv6 destinations = 50% of limit 4).
+	// +10 drops, 2 tracked connections = 50% of limit 4).
 	mu.Lock()
-	flowReply = "ufid:1, recirc_id(0), packets:850, bytes:54400, used:0.1s, offloaded:yes, dp:tc, actions:2\n" +
-		"ufid:2, recirc_id(0), packets:350, bytes:22400, used:0.1s, offloaded:no, dp:ovs, actions:3\n"
-	ctReply = "udp,orig=(src=2001:db8:1::1,dst=2001:db8:2::1,sport=1000,dport=53),reply=(src=2001:db8:2::1,dst=2001:db8:1::1,sport=53,dport=1000),zone=1\n" +
-		"udp,orig=(src=2001:db8:1::2,dst=2001:db8:2::2,sport=1001,dport=53),reply=(src=2001:db8:2::2,dst=2001:db8:1::2,sport=53,dport=1001),zone=1\n"
+	software = 350
+	ctReply = "2"
 	mu.Unlock()
 
 	s2 := collectStep(&s1, 2000, 10, t0.Add(time.Second))
+	if s2.Summary.ConntrackIPv6Destinations.IsMeasured() ||
+		s2.Summary.DPFlowsOffloaded.IsMeasured() ||
+		s2.Summary.StuckDropFlows.IsMeasured() {
+		t.Fatal("aggregate counts cannot establish individual flow or address detail")
+	}
+
+	if s2.OVS.Datapath.EstimatedOffloadedPackets != 750 {
+		t.Fatalf(
+			"estimated hardware packets = %d, want 750",
+			s2.OVS.Datapath.EstimatedOffloadedPackets,
+		)
+	}
+
 	wantBreach := []string{
 		"card-drops",
-		"conntrack-ipv6-destinations",
 		"conntrack-utilization",
 		"software-fallback-percent",
 		"software-fallback-pps",
@@ -165,10 +178,9 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	mu.Unlock()
 
 	s3 := collectStep(&s2, 3000, 10, t0.Add(2*time.Second))
-	// card-drops recovered to 0 because ports were still measured, while all 4
+	// card-drops recovered to 0 because ports were still measured, while all 3
 	// OVS/conntrack alerts MUST stay active because their collectors failed!
 	wantDuringFirstFailure := []string{
-		"conntrack-ipv6-destinations",
 		"conntrack-utilization",
 		"software-fallback-percent",
 		"software-fallback-pps",
@@ -185,7 +197,6 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	wantRepeatedFailure := []string{
 		"collector-failure-conntrack",
 		"collector-failure-ovs_datapath",
-		"conntrack-ipv6-destinations",
 		"conntrack-utilization",
 		"software-fallback-percent",
 		"software-fallback-pps",
@@ -203,9 +214,9 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	// conntrack alerts); Step 6 computes interval SW rates below threshold and
 	// clears software-fallback alerts too.
 	mu.Lock()
-	flowReply = "ufid:1, recirc_id(0), packets:1850, bytes:118400, used:0.1s, offloaded:yes, dp:tc, actions:2\n" +
-		"ufid:2, recirc_id(0), packets:360, bytes:23040, used:0.1s, offloaded:no, dp:ovs, actions:3\n"
-	ctReply = "udp,orig=(src=2001:db8:1::1,dst=2001:db8:2::1,sport=1000,dport=53),reply=(src=2001:db8:2::1,dst=2001:db8:1::1,sport=53,dport=1000),zone=1\n"
+	flowReply = "netdev@ovs-netdev:\n  flows: 2\n"
+	software = 360
+	ctReply = "0"
 	mu.Unlock()
 
 	s5 := collectStep(&s4, 5000, 10, t0.Add(4*time.Second))
@@ -220,8 +231,7 @@ func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing
 	}
 
 	mu.Lock()
-	flowReply = "ufid:1, recirc_id(0), packets:2840, bytes:181760, used:0.1s, offloaded:yes, dp:tc, actions:2\n" +
-		"ufid:2, recirc_id(0), packets:370, bytes:23680, used:0.1s, offloaded:no, dp:ovs, actions:3\n"
+	software = 370
 	mu.Unlock()
 
 	s6 := collectStep(&s5, 6000, 10, t0.Add(5*time.Second))

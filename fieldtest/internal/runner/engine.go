@@ -558,6 +558,12 @@ func startMTUMonitor(
 	return mon, nil
 }
 
+// A test that requires proof of hardware forwarding needs one inspection
+// after traffic. Periodic samples report totals without listing each flow.
+type offloadInspector interface {
+	InspectOffload(ctx context.Context, sample *CardMetricsSample) error
+}
+
 func finishMTUMonitor(
 	ctx context.Context,
 	testCase Test,
@@ -574,6 +580,16 @@ func finishMTUMonitor(
 	postSamples, afterMetrics, err := waitMetricsAdvance(ctx, gatewayClient, logger)
 	if err != nil {
 		return 0, false, 0, nil, err
+	}
+
+	inspector, canInspect := gatewayClient.(offloadInspector)
+	if canInspect && testCase.Offload != nil && testCase.Offload.RequireOffloadedFlows &&
+		!afterMetrics.DPFlowsOffloadedMeasured {
+		if err := inspector.InspectOffload(ctx, &afterMetrics); err != nil {
+			logger.Error("Inspect hardware forwarding after traffic", "err", err)
+
+			return 0, false, 0, nil, fmt.Errorf("inspect hardware forwarding: %w", err)
+		}
 	}
 
 	mon.stopWatch()

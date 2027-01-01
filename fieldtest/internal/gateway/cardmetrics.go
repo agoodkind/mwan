@@ -73,8 +73,10 @@ type cardMetricsOVSJSON struct {
 }
 
 type cardMetricsDatapathJSON struct {
-	SoftwarePackets  uint64 `json:"software_packets"`
-	OffloadedPackets uint64 `json:"offloaded_packets"`
+	SoftwarePackets           uint64 `json:"software_packets"`
+	OffloadedPackets          uint64 `json:"offloaded_packets"`
+	AggregateOnly             bool   `json:"aggregate_only"`
+	EstimatedOffloadedPackets uint64 `json:"estimated_offloaded_packets"`
 }
 
 type cardMetricsPMDThreadJSON struct {
@@ -204,6 +206,10 @@ func applySnapshotJSON(
 	if snap.OVS != nil {
 		if snap.OVS.Datapath != nil {
 			sample.OffloadedPackets = snap.OVS.Datapath.OffloadedPackets
+			if snap.OVS.Datapath.AggregateOnly {
+				sample.OffloadedPackets = snap.OVS.Datapath.EstimatedOffloadedPackets
+			}
+
 			sample.SoftwarePackets = snap.OVS.Datapath.SoftwarePackets
 		}
 

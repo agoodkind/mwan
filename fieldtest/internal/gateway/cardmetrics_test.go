@@ -7,8 +7,50 @@ import (
 	"slices"
 	"testing"
 
+	"goodkind.io/mwan/fieldtest/internal/runner"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
+
+func TestApplyFlowEvidence(t *testing.T) {
+	t.Parallel()
+
+	const first = "ufid:a, packets:5, offloaded:yes, dp:doca, actions:p0\n"
+	const dump = "flow-dump from pmd on cpu core: 7\n" + first +
+		"ufid:b, partial_offload_packets:3, packets:4, offloaded:yes, actions:p1\n" +
+		"ufid:c, partial_offload_packets:0, packets:4, offloaded:yes, actions:p1\n" +
+		"ufid:d, packets:13, actions:drop, dp-extra-info:miniflow_bits(3,1)\n" +
+		"ufid:e, packets:0, actions:drop\n"
+
+	sample := runner.CardMetricsSample{SoftwarePackets: 15, OffloadedPackets: 38}
+	if err := applyFlowEvidence(&sample, dump); err != nil {
+		t.Fatal(err)
+	}
+
+	if !sample.DPFlowsOffloadedMeasured || !sample.StuckDropFlowsMeasured ||
+		sample.DPFlowsTotal != 5 || sample.DPFlowsOffloaded != 2 ||
+		sample.DPFlowsSoftware != 3 || sample.StuckDropFlows != 1 {
+		t.Fatalf("incorrect flow counts: %+v", sample)
+	}
+
+	if sample.SoftwarePackets != 15 || sample.OffloadedPackets != 38 {
+		t.Fatal("inspection replaced interval packet counters")
+	}
+
+	for _, raw := range []string{
+		"",
+		"flow-dump from pmd on cpu core: 6\n",
+		first + "ufid:b, packets:5",
+		first + "ufid:b, actions:p1",
+		first + "ufid:b, partial_offload_packets:?, packets:5, offloaded:yes, actions:p1",
+	} {
+		var missing runner.CardMetricsSample
+		err := applyFlowEvidence(&missing, raw)
+		if !errors.Is(err, errDatapathEvidence) || missing.DPFlowsOffloadedMeasured ||
+			missing.StuckDropFlowsMeasured {
+			t.Fatalf("accepted incomplete evidence %q: %+v, %v", raw, missing, err)
+		}
+	}
+}
 
 func TestParseCardMetricsResponseMeasuredSnapshotJSON(t *testing.T) {
 	t.Parallel()

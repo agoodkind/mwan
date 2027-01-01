@@ -204,6 +204,60 @@ func TestCardMetricsCommandTextAndJSON(t *testing.T) {
 	}
 }
 
+func TestCardMetricsCommandMissingCounters(t *testing.T) {
+	t.Parallel()
+
+	resp := sampleCardMetricsResponse(false)
+	resp.Summary.DpFlowsOffloaded = 0
+	resp.Summary.DpFlowsSoftware = 0
+	resp.SnapshotJson = `{"summary":{
+		"dp_flows_offloaded":{"status":"not_measured"},
+		"dp_flows_software":{"status":"measured","value":0},
+		"stuck_drop_flows":{"status":"not_configured"}
+	}}`
+	run := startCardMetricsCLIHarness(t, resp, nil)
+
+	for _, format := range []string{"text", "csv", "tsv"} {
+		out, err := run(t.Context(), "card-metrics", "--output", format)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		normalized := strings.Join(strings.Fields(strings.ReplaceAll(out, ",", " ")), " ")
+
+		for _, want := range []string{
+			"Datapath Flows Offloaded -",
+			"Datapath Flows Software 0",
+			"Stuck Drop Flows -",
+			"Conntrack Total 2048",
+		} {
+			if !strings.Contains(normalized, want) {
+				t.Errorf("%s output missing %q:\n%s", format, want, out)
+			}
+		}
+	}
+}
+
+func TestCardMetricsCommandMalformedSnapshot(t *testing.T) {
+	t.Parallel()
+
+	resp := sampleCardMetricsResponse(false)
+	resp.SnapshotJson = `{"summary":`
+	run := startCardMetricsCLIHarness(t, resp, nil)
+	if out, err := run(t.Context(), "card-metrics"); err == nil || out != "" {
+		t.Fatalf("malformed snapshot produced %q, error %v", out, err)
+	}
+
+	out, err := run(t.Context(), "card-metrics", "--json")
+	var payload struct {
+		Snapshot string `json:"snapshotJson"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &payload) != nil ||
+		payload.Snapshot != resp.SnapshotJson {
+		t.Fatalf("JSON output changed the original snapshot: %q, error %v", out, err)
+	}
+}
+
 func TestCardMetricsCommandOptionalTemperatureAndEmptyAlerts(t *testing.T) {
 	t.Parallel()
 

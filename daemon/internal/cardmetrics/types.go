@@ -159,6 +159,7 @@ type Summary struct {
 // PortMetrics combines kernel ethtool, OVSDB, and OpenFlow counters for one
 // physical, representor, tunnel, or local Sub-Function network interface.
 type PortMetrics struct {
+	HasPhysicalRX        bool              `json:"-"`
 	Name                 string            `json:"name"`
 	Kind                 string            `json:"kind"`
 	PCIAddress           string            `json:"pci_address,omitempty"`
@@ -248,17 +249,29 @@ type DPDKHeapMetric struct {
 	AllocBytes uint64 `json:"alloc_bytes"`
 }
 
+// OffloadStats counts hardware entries and tracked connections separately.
+// A single connection can require several hardware entries.
+type OffloadStats struct {
+	Inserted       uint64 `json:"inserted"`
+	Pending        uint64 `json:"pending"`
+	Bidirectional  uint64 `json:"bidirectional"`
+	Unidirectional uint64 `json:"unidirectional"`
+}
+
 // OVSDatapathMetrics records OVS datapath flow counts, software vs offloaded
 // packet sums, stuck drop flows, and revalidator flow-table churn counters
 // read from the ovs-vswitchd control socket.
 type OVSDatapathMetrics struct {
-	FlowsTotal       uint64  `json:"flows_total"`
-	FlowsOffloaded   uint64  `json:"flows_offloaded"`
-	FlowsSoftware    uint64  `json:"flows_software"`
-	SoftwarePackets  uint64  `json:"software_packets"`
-	OffloadedPackets uint64  `json:"offloaded_packets"`
-	StuckDropFlows   uint32  `json:"stuck_drop_flows"`
-	RevFlowTable     *uint64 `json:"rev_flow_table,omitempty"`
+	AggregateOnly             bool          `json:"aggregate_only,omitempty"`
+	Offload                   *OffloadStats `json:"offload,omitempty"`
+	EstimatedOffloadedPackets uint64        `json:"estimated_offloaded_packets,omitempty"`
+	FlowsTotal                uint64        `json:"flows_total"`
+	FlowsOffloaded            uint64        `json:"flows_offloaded,omitempty"`
+	FlowsSoftware             uint64        `json:"flows_software,omitempty"`
+	SoftwarePackets           uint64        `json:"software_packets"`
+	OffloadedPackets          uint64        `json:"offloaded_packets,omitempty"`
+	StuckDropFlows            uint32        `json:"stuck_drop_flows,omitempty"`
+	RevFlowTable              *uint64       `json:"rev_flow_table,omitempty"`
 }
 
 // PMDThreadMetric records per-core DPDK/DOCA poll-mode driver (PMD) packet
@@ -280,10 +293,11 @@ type OVSSwitchMetrics struct {
 	OtherConfig          map[string]string   `json:"other_config,omitempty"`
 	Groups               []GroupMetric       `json:"groups,omitempty"`
 	Tables               []TableFlowMetric   `json:"tables,omitempty"`
+	TableTotalsOnly      bool                `json:"table_totals_only,omitempty"`
 	OpenFlowCollected    bool                `json:"openflow_collected,omitempty"`
-	LearnedTable6Entries uint64              `json:"learned_table6_entries"`
-	TotalFlowPackets     uint64              `json:"total_flow_packets"`
-	TotalFlowBytes       uint64              `json:"total_flow_bytes"`
+	LearnedTable6Entries uint64              `json:"learned_table6_entries,omitempty"`
+	TotalFlowPackets     uint64              `json:"total_flow_packets,omitempty"`
+	TotalFlowBytes       uint64              `json:"total_flow_bytes,omitempty"`
 	Datapath             *OVSDatapathMetrics `json:"datapath,omitempty"`
 	PMDThreads           []PMDThreadMetric   `json:"pmd_threads,omitempty"`
 	CTCleanCPUTicks      uint64              `json:"ct_clean_cpu_ticks"`
@@ -307,22 +321,21 @@ type GroupBucketCounter struct {
 	ByteCount   uint64 `json:"byte_count"`
 }
 
-// TableFlowMetric reports OpenFlow rule counts and packet totals per table.
+// TableFlowMetric reports active rule counts per OpenFlow table.
 type TableFlowMetric struct {
-	TableID     uint8  `json:"table_id"`
-	FlowCount   uint64 `json:"flow_count"`
-	PacketCount uint64 `json:"packet_count"`
-	ByteCount   uint64 `json:"byte_count"`
+	TableID   uint8  `json:"table_id"`
+	FlowCount uint64 `json:"flow_count"`
 }
 
 // ConntrackMetrics records Linux netfilter connection tracking totals per
 // address family, zone, distinct IPv6 destination, and NAT port pool usage.
 type ConntrackMetrics struct {
+	AggregateOnly     bool                  `json:"aggregate_only,omitempty"`
 	Total             uint64                `json:"total"`
-	IPv4Count         uint64                `json:"ipv4_count"`
-	IPv6Count         uint64                `json:"ipv6_count"`
-	IPv6Destinations  uint32                `json:"ipv6_destinations"`
-	UniqueNATPorts    uint32                `json:"unique_nat_ports"`
+	IPv4Count         uint64                `json:"ipv4_count,omitempty"`
+	IPv6Count         uint64                `json:"ipv6_count,omitempty"`
+	IPv6Destinations  uint32                `json:"ipv6_destinations,omitempty"`
+	UniqueNATPorts    uint32                `json:"unique_nat_ports,omitempty"`
 	NATPortLimit      *uint32               `json:"nat_port_limit,omitempty"`
 	ConfiguredLimit   *uint32               `json:"configured_limit,omitempty"`
 	Zones             []ConntrackZoneMetric `json:"zones,omitempty"`
@@ -590,7 +603,7 @@ func applyOVSSummary(out *Summary, curr, prev *Snapshot, elapsed time.Duration) 
 		return
 	}
 
-	if curr.OVS.OpenFlowCollected {
+	if curr.OVS.OpenFlowCollected && !curr.OVS.TableTotalsOnly {
 		out.LearnedTable6Entries = Measured(curr.OVS.LearnedTable6Entries)
 	}
 
@@ -600,9 +613,11 @@ func applyOVSSummary(out *Summary, curr, prev *Snapshot, elapsed time.Duration) 
 	}
 
 	out.DPFlowsTotal = Measured(datapath.FlowsTotal)
-	out.DPFlowsOffloaded = Measured(datapath.FlowsOffloaded)
-	out.DPFlowsSoftware = Measured(datapath.FlowsSoftware)
-	out.StuckDropFlows = Measured(datapath.StuckDropFlows)
+	if !datapath.AggregateOnly {
+		out.DPFlowsOffloaded = Measured(datapath.FlowsOffloaded)
+		out.DPFlowsSoftware = Measured(datapath.FlowsSoftware)
+		out.StuckDropFlows = Measured(datapath.StuckDropFlows)
+	}
 
 	if prev == nil || prev.OVS == nil || prev.OVS.Datapath == nil || elapsed <= 0 {
 		return
@@ -611,22 +626,7 @@ func applyOVSSummary(out *Summary, curr, prev *Snapshot, elapsed time.Duration) 
 	prevDatapath := prev.OVS.Datapath
 	seconds := elapsed.Seconds()
 
-	swDelta := ComputeDelta(prevDatapath.SoftwarePackets, datapath.SoftwarePackets)
-	out.SWPacketsPerSec = Measured(uint64(float64(swDelta) / seconds))
-
-	if portPktsDelta, portsMeasured := computeIntervalPortRXPackets(prev, curr); portsMeasured {
-		switch {
-		case portPktsDelta > 0:
-			swPct := min((swDelta*percentScale)/portPktsDelta, percentScale)
-			out.SoftwareFallbackPercentVal = Measured(uint8(swPct))
-			out.ChipSharePercent = Measured(uint8(percentScale - swPct))
-		case swDelta == 0:
-			out.SoftwareFallbackPercentVal = Measured(uint8(0))
-		default:
-			out.SoftwareFallbackPercentVal = Measured(uint8(percentScale))
-			out.ChipSharePercent = Measured(uint8(0))
-		}
-	}
+	applyPacketRates(out, curr, prev, seconds)
 
 	if datapath.RevFlowTable != nil && prevDatapath.RevFlowTable != nil {
 		revDelta := ComputeDelta(*prevDatapath.RevFlowTable, *datapath.RevFlowTable)
@@ -640,7 +640,9 @@ func applyConntrackSummary(out *Summary, curr *Snapshot) {
 	}
 
 	out.ConntrackTotal = Measured(curr.Conntrack.Total)
-	out.ConntrackIPv6Destinations = Measured(curr.Conntrack.IPv6Destinations)
+	if !curr.Conntrack.AggregateOnly || curr.Conntrack.Total == 0 {
+		out.ConntrackIPv6Destinations = Measured(curr.Conntrack.IPv6Destinations)
+	}
 
 	if curr.Conntrack.ConfiguredLimit == nil || *curr.Conntrack.ConfiguredLimit == 0 {
 		out.ConntrackUtilizationPct = NotConfigured[uint8]()

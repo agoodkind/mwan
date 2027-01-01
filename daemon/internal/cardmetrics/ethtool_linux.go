@@ -220,6 +220,7 @@ func readPortEthtool(sock int, target HostPortTarget) (PortMetrics, uint64, bool
 	names, values, err := ioctlEthtoolStats(sock, target.Name)
 	if err == nil {
 		parsed := ParseEthtoolStats(names, values)
+		port.HasPhysicalRX = parsed.HasPhysicalRX
 		port.RXPacketsPhy = parsed.RXPacketsPhy
 		port.TXPacketsPhy = parsed.TXPacketsPhy
 		port.RXBytesPhy = parsed.RXBytesPhy

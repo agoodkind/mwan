@@ -1,13 +1,8 @@
 package cardmetrics
 
-// Bounded OVS control-socket reader queries ovs-vswitchd over its Unix JSON-RPC
-// socket for datapath flow statistics, coverage counters, and OVS conntrack
-// entries without invoking external commands.
-//
-// Example:
-//
-//	Input:  ovs-vswitchd control socket /run/openvswitch/ovs-vswitchd.412.ctl
-//	Output: OVSDatapathMetrics and ConntrackMetrics parsed from bounded replies
+// Reading every flow can occupy the main thread of ovs-vswitchd for
+// several seconds. Periodic samples use switch totals instead. For
+// example, dpctl/ct-get-nconns returns a single connection count.
 
 import (
 	"context"
@@ -17,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,7 +26,6 @@ const (
 	maxOVSControlResponseBytes = 16 << 20
 	ovsControlRequestID        = 1
 	revFlowTableCounterName    = "rev_flow_table"
-	uint16Bits                 = 16
 )
 
 var (
@@ -46,14 +39,7 @@ var (
 	errOVSControlUnknownFormat = errors.New("unknown ovs-vswitchd control socket output format")
 )
 
-var (
-	dpFlowPacketsPattern   = regexp.MustCompile(`(?:^|, )packets:([0-9]+)`)
-	dpFlowPartialPattern   = regexp.MustCompile(`(?:^|, )partial_offload_packets:([0-9]+)`)
-	dpFlowOffloadedPattern = regexp.MustCompile(`(?:^|, )offloaded:(yes|partial|no)`)
-	ctZonePattern          = regexp.MustCompile(`(?:^|,)zone=([0-9]+)`)
-	coverageTotalPattern   = regexp.MustCompile(`\btotal:\s*([0-9]+)\b`)
-	pmdThreadHeaderPattern = regexp.MustCompile(`^pmd thread numa_id ([0-9]+) core_id ([0-9]+):$`)
-)
+var pmdThreadHeaderPattern = regexp.MustCompile(`^pmd thread numa_id ([0-9]+) core_id ([0-9]+):$`)
 
 // ResolveOVSControlSocket resolves the ovs-vswitchd appctl Unix socket path
 // from ovs-vswitchd.pid beside the configured OpenFlow or OVSDB socket.
@@ -114,95 +100,164 @@ func ResolveOVSControlSocket(ctx context.Context, settings *ovsconfig.Config) (s
 	return filepath.Join(dir, fmt.Sprintf("ovs-vswitchd.%d.ctl", pid)), nil
 }
 
-// CollectOVSDatapath queries ovs-vswitchd over socket for datapath flow counts,
-// software vs offloaded packets, stuck drop flows, and rev_flow_table totals.
+// CollectOVSDatapath keeps hardware entries separate from datapath flows.
 //
-// Callstack: cardmetrics > Service > [datapath stats]
-//
-// Called by:
-//
-//	collectSwitchAndConntrack (service.go)
-//
-// Calls:
-//   - callOVSControl (control_socket.go)
-//   - ParseOVSDatapathFlows (control_socket.go)
-//   - ParseOVSCoverageCounter (control_socket.go)
-//
-// What it does:
-//  1. Queries dpctl/dump-flows with "-m" to obtain per-flow offload and packet
-//     counters.
-//  2. Queries coverage/show for the rev_flow_table counter.
-//  3. Returns a clear error if either response exceeds limits or has an
-//     unknown output format.
+// A hardware entry can represent part of a flow.
 //
 // Example:
 //
-//	On a BlueField card with 400 offloaded flows and 5 software flows, returns
-//	OVSDatapathMetrics with FlowsTotal 405, FlowsOffloaded 400, FlowsSoftware 5.
+//	A switch can report two datapath flows and 53 hardware entries.
 func CollectOVSDatapath(ctx context.Context, socket string) (*OVSDatapathMetrics, error) {
-	flowDump, err := callOVSControl(ctx, socket, "dpctl/dump-flows", []string{"-m"})
+	show, err := callOVSControl(ctx, socket, "dpctl/show", nil)
 	if err != nil {
 		return nil, err
 	}
 
-	metrics, err := ParseOVSDatapathFlows(flowDump)
+	var metrics OVSDatapathMetrics
+	metrics.AggregateOnly = true
+	if err := readTotals(show, map[string]*uint64{"flows": &metrics.FlowsTotal}); err != nil {
+		return nil, err
+	}
+
+	if strings.HasPrefix(strings.TrimSpace(show), "doca@") {
+		metrics.Offload, err = collectOffloadStats(ctx, socket)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	revisions, err := readControlCount(
+		ctx,
+		socket,
+		"coverage/read-counter",
+		[]string{revFlowTableCounterName},
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	covDump, covErr := callOVSControl(ctx, socket, "coverage/show", nil)
-	if covErr != nil {
-		slog.WarnContext(ctx, "cardmetrics: read OVS coverage/show failed", "err", covErr)
+	metrics.RevFlowTable = &revisions
 
-		return metrics, nil
-	}
-
-	revCount, found, parseErr := ParseOVSCoverageCounter(covDump, revFlowTableCounterName)
-	if parseErr != nil {
-		return nil, parseErr
-	}
-
-	if found {
-		metrics.RevFlowTable = new(revCount)
-	}
-
-	return metrics, nil
+	return &metrics, nil
 }
 
-// CollectOVSConntrack queries ovs-vswitchd over socket for active OVS
-// datapath conntrack entries and aggregates them into ConntrackMetrics.
+func collectOffloadStats(ctx context.Context, socket string) (*OffloadStats, error) {
+	stats, err := callOVSControl(ctx, socket, "dpctl/offload-stats-show", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	// Each queue repeats its own counts below the switch totals.
+	var offload OffloadStats
+	err = readTotals(
+		stats,
+		map[string]*uint64{
+			"Total Inserted offloads":      &offload.Inserted,
+			"Total Enqueued offloads":      &offload.Pending,
+			"Total CT bi-dir Connections":  &offload.Bidirectional,
+			"Total CT uni-dir Connections": &offload.Unidirectional,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &offload, nil
+}
+
+// CollectOVSConntrack reads the current number of tracked connections.
 //
-// Callstack: cardmetrics > Service > [OVS conntrack]
-//
-// Called by:
-//
-//	collectSwitchAndConntrack (service.go)
-//
-// Calls:
-//   - callOVSControl (control_socket.go)
-//   - ParseOVSConntrack (control_socket.go)
-//
-// What it does:
-//  1. Queries dpctl/dump-conntrack with bounded response size and deadline.
-//  2. Parses each tuple and aggregates counts, zones, IPv6 destinations, and
-//     NAT port pool usage.
+// OVS reports one total across all zones and address families.
 //
 // Example:
 //
-//	With 1200 OVS conntrack entries in zones 1 and 2, returns ConntrackMetrics
-//	with Total 1200 and per-zone counts.
+//	With 100 connections in each of two zones, OVS reports 200.
 func CollectOVSConntrack(
 	ctx context.Context,
 	socket string,
 	configuredLimit *uint32,
 	natPortLimit *uint32,
 ) (*ConntrackMetrics, error) {
-	dump, err := callOVSControl(ctx, socket, "dpctl/dump-conntrack", nil)
+	count, err := readControlCount(ctx, socket, "dpctl/ct-get-nconns", nil)
 	if err != nil {
 		return nil, err
 	}
 
-	return ParseOVSConntrack(dump, configuredLimit, natPortLimit)
+	var metrics ConntrackMetrics
+	metrics.AggregateOnly = true
+	metrics.Total = count
+	metrics.ConfiguredLimit = configuredLimit
+	metrics.NATPortLimit = natPortLimit
+
+	return &metrics, nil
+}
+
+func readControlCount(
+	ctx context.Context,
+	socket string,
+	method string,
+	params []string,
+) (uint64, error) {
+	raw, err := callOVSControl(ctx, socket, method, params)
+	if err != nil {
+		return 0, err
+	}
+
+	return parseCount(method, raw)
+}
+
+func parseCount(name, raw string) (uint64, error) {
+	value, err := strconv.ParseUint(strings.TrimSpace(raw), decimalBase, bitSize64)
+	if err != nil {
+		slog.Warn("Invalid OVS counter", "counter", name, "err", err)
+
+		return 0, fmt.Errorf("%w: %s: %w", errOVSControlUnknownFormat, name, err)
+	}
+
+	return value, nil
+}
+
+// Require each requested total exactly once. For example, a second
+// datapath makes the flows row ambiguous.
+func readTotals(raw string, counters map[string]*uint64) error {
+	for line := range strings.Lines(raw) {
+		label, number, _ := strings.Cut(line, ":")
+		name := strings.Join(strings.Fields(label), " ")
+		dest, wanted := counters[name]
+		if !wanted {
+			continue
+		}
+
+		if dest == nil {
+			slog.Warn(
+				"Duplicate switch counter",
+				"counter",
+				name,
+				"err",
+				errOVSControlUnknownFormat,
+			)
+
+			return fmt.Errorf("%w: duplicate %s", errOVSControlUnknownFormat, name)
+		}
+
+		value, err := parseCount(name, number)
+		if err != nil {
+			return err
+		}
+
+		*dest = value
+		counters[name] = nil
+	}
+
+	for name, dest := range counters {
+		if dest != nil {
+			slog.Warn("Missing switch counter", "counter", name, "err", errOVSControlUnknownFormat)
+
+			return fmt.Errorf("%w: missing %s", errOVSControlUnknownFormat, name)
+		}
+	}
+
+	return nil
 }
 
 // CollectOVSPMDStats queries ovs-vswitchd over socket for DPDK/DOCA PMD thread
@@ -232,7 +287,7 @@ func CollectOVSPMDStats(ctx context.Context, socket string) ([]PMDThreadMetric, 
 		return nil, err
 	}
 
-	return ParseOVSPMDStats(dump), nil
+	return ParseOVSPMDStats(dump)
 }
 
 type pmdStatKey string
@@ -261,9 +316,10 @@ const (
 //
 //	"pmd thread numa_id 0 core_id 7:" with "idle cycles: 100 (100.00%)"
 //	returns one PMDThreadMetric with CoreID 7 and IdleCycles 100.
-func ParseOVSPMDStats(dump string) []PMDThreadMetric {
+func ParseOVSPMDStats(dump string) ([]PMDThreadMetric, error) {
 	var threads []PMDThreadMetric
 	currentIdx := -1
+	packetCounts := make(map[int]bool)
 
 	for rawLine := range strings.Lines(dump) {
 		trimmed := strings.TrimSpace(rawLine)
@@ -274,11 +330,24 @@ func ParseOVSPMDStats(dump string) []PMDThreadMetric {
 		if match := pmdThreadHeaderPattern.FindStringSubmatch(trimmed); match != nil {
 			numaID, errN := strconv.Atoi(match[1])
 			coreID, errC := strconv.Atoi(match[2])
-			if errN != nil || errC != nil {
-				currentIdx = -1
+			_, exists := packetCounts[coreID]
+			if errN != nil || errC != nil || exists {
+				slog.Warn(
+					"Invalid PMD header",
+					"header",
+					trimmed,
+					"err",
+					errOVSControlUnknownFormat,
+				)
 
-				continue
+				return nil, fmt.Errorf(
+					"%w: invalid PMD header %q",
+					errOVSControlUnknownFormat,
+					trimmed,
+				)
 			}
+
+			packetCounts[coreID] = false
 
 			var metric PMDThreadMetric
 			metric.NUMAID = numaID
@@ -300,32 +369,83 @@ func ParseOVSPMDStats(dump string) []PMDThreadMetric {
 			continue
 		}
 
-		key, rest, found := strings.Cut(trimmed, ":")
-		if !found {
-			continue
-		}
-
-		fields := strings.Fields(rest)
-		if len(fields) == 0 {
-			continue
-		}
-
-		val, err := strconv.ParseUint(fields[0], decimalBase, bitSize64)
-		if err != nil {
-			continue
-		}
-
-		switch pmdStatKey(strings.TrimSpace(key)) {
-		case pmdStatPacketsReceived:
-			threads[currentIdx].PacketsReceived = val
-		case pmdStatIdleCycles:
-			threads[currentIdx].IdleCycles = val
-		case pmdStatProcessingCycles:
-			threads[currentIdx].ProcessingCycles = val
+		if err := parsePMDLine(&threads[currentIdx], packetCounts, trimmed); err != nil {
+			return nil, err
 		}
 	}
 
-	return threads
+	for core, measured := range packetCounts {
+		if !measured {
+			slog.Warn("Missing PMD packet count", "core", core, "err", errOVSControlUnknownFormat)
+
+			return nil, fmt.Errorf(
+				"%w: missing packet count for core %d",
+				errOVSControlUnknownFormat,
+				core,
+			)
+		}
+	}
+
+	return threads, nil
+}
+
+func parsePMDLine(thread *PMDThreadMetric, packetCounts map[int]bool, line string) error {
+	key, rest, found := strings.Cut(line, ":")
+	if !found {
+		return nil
+	}
+
+	stat := pmdStatKey(strings.TrimSpace(key))
+	if stat == pmdStatPacketsReceived {
+		if packetCounts[thread.CoreID] {
+			slog.Warn(
+				"Duplicate PMD packet count",
+				"core",
+				thread.CoreID,
+				"err",
+				errOVSControlUnknownFormat,
+			)
+
+			return fmt.Errorf(
+				"%w: duplicate packet count for core %d",
+				errOVSControlUnknownFormat,
+				thread.CoreID,
+			)
+		}
+
+		count, err := parseCount(key, rest)
+		if err != nil {
+			return err
+		}
+
+		thread.PacketsReceived = count
+		packetCounts[thread.CoreID] = true
+
+		return nil
+	}
+
+	if stat != pmdStatIdleCycles && stat != pmdStatProcessingCycles {
+		return nil
+	}
+
+	// Cycle counts may include a percentage after the integer.
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return fmt.Errorf("%w: missing %s", errOVSControlUnknownFormat, key)
+	}
+
+	cycles, err := parseCount(key, fields[0])
+	if err != nil {
+		return err
+	}
+
+	if stat == pmdStatIdleCycles {
+		thread.IdleCycles = cycles
+	} else {
+		thread.ProcessingCycles = cycles
+	}
+
+	return nil
 }
 
 // ApplyPMDThreadPercents populates ProcessingPercent and IdlePollPercent on
@@ -377,401 +497,6 @@ func ApplyPMDThreadPercents(prev, curr []PMDThreadMetric) {
 		curr[idx].ProcessingPercent = (float64(procCycles) * float64(percentScale)) / float64(total)
 		curr[idx].IdlePollPercent = (float64(idleCycles) * float64(percentScale)) / float64(total)
 	}
-}
-
-// ParseOVSDatapathFlows parses ovs-vswitchd dpctl/dump-flows -m text into
-// flow counts, software vs offloaded packet sums, and stuck drop flow counts.
-//
-// Callstack: cardmetrics > control_socket > [parse datapath flows]
-//
-// Called by:
-//
-//	CollectOVSDatapath (control_socket.go)
-//
-// What it does:
-//  1. Skips blank lines and known "flow-dump from ..." PMD headers.
-//  2. Rejects any line missing "actions:" or "packets:" with
-//     errOVSControlUnknownFormat.
-//  3. Classifies offloaded:yes flows without partial_offload_packets as
-//     offloaded; splits partial_offload_packets into SoftwarePackets because
-//     OVS-DOCA sends those packets to the Arm CPU PMD thread.
-//  4. Counts flows whose action is "drop" with packets > 0 as stuck drop flows.
-//
-// Example:
-//
-//	A line with "packets:100, offloaded:yes, dp:tc, actions:2" increments
-//	FlowsOffloaded by 1 and OffloadedPackets by 100.
-func ParseOVSDatapathFlows(dump string) (*OVSDatapathMetrics, error) {
-	var out OVSDatapathMetrics
-
-	for rawLine := range strings.Lines(dump) {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "flow-dump from ") {
-			continue
-		}
-
-		beforeActions, afterActions, hasActions := strings.Cut(line, "actions:")
-		if !hasActions {
-			slog.Warn(
-				"cardmetrics: unknown OVS datapath flow format",
-				"line",
-				line,
-				"err",
-				errOVSControlUnknownFormat,
-			)
-
-			return nil, fmt.Errorf(
-				"%w: missing actions in datapath flow %q",
-				errOVSControlUnknownFormat,
-				line,
-			)
-		}
-
-		pktMatch := dpFlowPacketsPattern.FindStringSubmatch(beforeActions)
-		if pktMatch == nil {
-			slog.Warn(
-				"cardmetrics: missing packets in OVS datapath flow",
-				"line",
-				line,
-				"err",
-				errOVSControlUnknownFormat,
-			)
-
-			return nil, fmt.Errorf(
-				"%w: missing packets in datapath flow %q",
-				errOVSControlUnknownFormat,
-				line,
-			)
-		}
-
-		packets, err := strconv.ParseUint(pktMatch[1], decimalBase, bitSize64)
-		if err != nil {
-			slog.Warn(
-				"cardmetrics: invalid packet count in OVS datapath flow",
-				"line",
-				line,
-				"err",
-				err,
-			)
-
-			return nil, fmt.Errorf(
-				"%w: invalid packet count in %q: %w",
-				errOVSControlUnknownFormat,
-				line,
-				err,
-			)
-		}
-
-		out.FlowsTotal++
-
-		partialPackets, err := parsePartialOffloadPackets(beforeActions, line, packets)
-		if err != nil {
-			return nil, err
-		}
-
-		offloadMatch := dpFlowOffloadedPattern.FindStringSubmatch(beforeActions)
-		if offloadMatch != nil && offloadMatch[1] == "yes" {
-			if partialPackets > 0 {
-				out.FlowsSoftware++
-				out.SoftwarePackets += partialPackets
-				out.OffloadedPackets += packets - partialPackets
-			} else {
-				out.FlowsOffloaded++
-				out.OffloadedPackets += packets
-			}
-		} else {
-			out.FlowsSoftware++
-			out.SoftwarePackets += packets
-		}
-
-		if strings.TrimSpace(afterActions) == "drop" && packets > 0 {
-			out.StuckDropFlows++
-		}
-	}
-
-	return &out, nil
-}
-
-func parsePartialOffloadPackets(beforeActions, line string, totalPackets uint64) (uint64, error) {
-	match := dpFlowPartialPattern.FindStringSubmatch(beforeActions)
-	if match == nil {
-		return 0, nil
-	}
-
-	partialPackets, err := strconv.ParseUint(match[1], decimalBase, bitSize64)
-	if err != nil {
-		slog.Warn(
-			"cardmetrics: invalid partial_offload_packets count in OVS datapath flow",
-			"line",
-			line,
-			"err",
-			err,
-		)
-
-		return 0, fmt.Errorf(
-			"%w: invalid partial_offload_packets count in %q: %w",
-			errOVSControlUnknownFormat,
-			line,
-			err,
-		)
-	}
-
-	return min(partialPackets, totalPackets), nil
-}
-
-// ParseOVSCoverageCounter extracts the cumulative total for counterName from
-// ovs-vswitchd coverage/show output.
-//
-// Callstack: cardmetrics > control_socket > [parse coverage]
-//
-// Called by:
-//
-//	CollectOVSDatapath (control_socket.go)
-//
-// What it does:
-//  1. Validates that non-empty output contains recognizable coverage/show
-//     headers or counter lines.
-//  2. Returns the parsed uint64 total when counterName is present.
-//
-// Example:
-//
-//	Input "rev_flow_table 0.0/sec 0.000/sec 0.0000/sec total: 42" returns 42, true, nil.
-func ParseOVSCoverageCounter(dump string, counterName string) (uint64, bool, error) {
-	var sawRecognizedLine bool
-
-	for rawLine := range strings.Lines(dump) {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-
-		if strings.HasPrefix(line, "Event coverage") || strings.HasPrefix(line, "NAME ") {
-			sawRecognizedLine = true
-
-			continue
-		}
-
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-
-		totalMatch := coverageTotalPattern.FindStringSubmatch(line)
-		if totalMatch == nil {
-			continue
-		}
-
-		sawRecognizedLine = true
-		if fields[0] != counterName {
-			continue
-		}
-
-		total, err := strconv.ParseUint(totalMatch[1], decimalBase, bitSize64)
-		if err != nil {
-			slog.Warn("cardmetrics: invalid coverage total", "counter", counterName, "err", err)
-
-			return 0, false, fmt.Errorf(
-				"%w: invalid coverage total for %s: %w",
-				errOVSControlUnknownFormat,
-				counterName,
-				err,
-			)
-		}
-
-		return total, true, nil
-	}
-
-	if strings.TrimSpace(dump) != "" && !sawRecognizedLine {
-		slog.Warn(
-			"cardmetrics: unrecognized OVS coverage/show output",
-			"err",
-			errOVSControlUnknownFormat,
-		)
-
-		return 0, false, fmt.Errorf(
-			"%w: unrecognized coverage/show output",
-			errOVSControlUnknownFormat,
-		)
-	}
-
-	return 0, false, nil
-}
-
-// ParseOVSConntrack parses ovs-vswitchd dpctl/dump-conntrack output into
-// ConntrackMetrics using the shared tuple aggregator.
-//
-// Callstack: cardmetrics > control_socket > [parse OVS conntrack]
-//
-// Called by:
-//
-//	CollectOVSConntrack (control_socket.go)
-//
-// Calls:
-//   - AggregateConntrackTuples (flows.go)
-//
-// What it does:
-//  1. Rejects any non-empty line lacking orig=(...) and reply=(...) blocks
-//     with errOVSControlUnknownFormat.
-//  2. Extracts zone, orig src/dst, and reply dst/dport into ConntrackTuple.
-//  3. Aggregates totals, zones, IPv6 destinations, and NAT ports.
-//
-// Example:
-//
-//	Parsing two TCP lines in zone 1 returns ConntrackMetrics with Total 2.
-func ParseOVSConntrack(
-	dump string,
-	configuredLimit *uint32,
-	natPortLimit *uint32,
-) (*ConntrackMetrics, error) {
-	var tuples []ConntrackTuple
-
-	for rawLine := range strings.Lines(dump) {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-
-		tuple, err := unmarshalOVSConntrackLine(line)
-		if err != nil {
-			slog.Warn("cardmetrics: unknown OVS conntrack line", "line", line, "err", err)
-
-			return nil, err
-		}
-
-		tuples = append(tuples, tuple)
-	}
-
-	return AggregateConntrackTuples(tuples, configuredLimit, natPortLimit), nil
-}
-
-func unmarshalOVSConntrackLine(line string) (ConntrackTuple, error) {
-	var tuple ConntrackTuple
-
-	origBody, hasOrig := extractParenBlock(line, "orig=(")
-	if !hasOrig {
-		slog.Warn("cardmetrics: missing orig tuple in OVS conntrack", "line", line)
-
-		return tuple, fmt.Errorf("%w: missing orig tuple in %q", errOVSControlUnknownFormat, line)
-	}
-
-	replyBody, hasReply := extractParenBlock(line, "reply=(")
-	if !hasReply {
-		slog.Warn("cardmetrics: missing reply tuple in OVS conntrack", "line", line)
-
-		return tuple, fmt.Errorf("%w: missing reply tuple in %q", errOVSControlUnknownFormat, line)
-	}
-
-	origFields := parseKVFields(origBody)
-	replyFields := parseKVFields(replyBody)
-
-	origSrc, err := netip.ParseAddr(origFields["src"])
-	if err != nil {
-		slog.Warn("cardmetrics: invalid orig src in OVS conntrack", "line", line, "err", err)
-
-		return tuple, fmt.Errorf(
-			"%w: invalid orig src in %q: %w",
-			errOVSControlUnknownFormat,
-			line,
-			err,
-		)
-	}
-
-	origDst, err := netip.ParseAddr(origFields["dst"])
-	if err != nil {
-		slog.Warn("cardmetrics: invalid orig dst in OVS conntrack", "line", line, "err", err)
-
-		return tuple, fmt.Errorf(
-			"%w: invalid orig dst in %q: %w",
-			errOVSControlUnknownFormat,
-			line,
-			err,
-		)
-	}
-
-	replyDst, err := netip.ParseAddr(replyFields["dst"])
-	if err != nil {
-		slog.Warn("cardmetrics: invalid reply dst in OVS conntrack", "line", line, "err", err)
-
-		return tuple, fmt.Errorf(
-			"%w: invalid reply dst in %q: %w",
-			errOVSControlUnknownFormat,
-			line,
-			err,
-		)
-	}
-
-	if rawPort, hasPort := replyFields["dport"]; hasPort && rawPort != "" {
-		parsedPort, portErr := strconv.ParseUint(rawPort, decimalBase, uint16Bits)
-		if portErr != nil {
-			slog.Warn(
-				"cardmetrics: invalid reply dport in OVS conntrack",
-				"line",
-				line,
-				"err",
-				portErr,
-			)
-
-			return tuple, fmt.Errorf(
-				"%w: invalid reply dport in %q: %w",
-				errOVSControlUnknownFormat,
-				line,
-				portErr,
-			)
-		}
-
-		tuple.ReplyDstPort = uint16(parsedPort)
-	}
-
-	if zoneMatch := ctZonePattern.FindStringSubmatch(line); zoneMatch != nil {
-		parsedZone, zoneErr := strconv.ParseUint(zoneMatch[1], decimalBase, uint16Bits)
-		if zoneErr != nil {
-			slog.Warn("cardmetrics: invalid zone in OVS conntrack", "line", line, "err", zoneErr)
-
-			return tuple, fmt.Errorf(
-				"%w: invalid zone in %q: %w",
-				errOVSControlUnknownFormat,
-				line,
-				zoneErr,
-			)
-		}
-
-		tuple.Zone = uint16(parsedZone)
-	}
-
-	tuple.OrigSrc = origSrc
-	tuple.OrigDst = origDst
-	tuple.ReplyDst = replyDst
-
-	return tuple, nil
-}
-
-func extractParenBlock(line, prefix string) (string, bool) {
-	_, rest, found := strings.Cut(line, prefix)
-	if !found {
-		return "", false
-	}
-
-	body, _, closed := strings.Cut(rest, ")")
-	if !closed {
-		return "", false
-	}
-
-	return body, true
-}
-
-func parseKVFields(body string) map[string]string {
-	fields := make(map[string]string)
-
-	for part := range strings.SplitSeq(body, ",") {
-		key, value, hasSep := strings.Cut(strings.TrimSpace(part), "=")
-		if !hasSep {
-			continue
-		}
-
-		fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
-	}
-
-	return fields
 }
 
 func callOVSControl(

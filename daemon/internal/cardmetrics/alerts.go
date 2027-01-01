@@ -82,6 +82,13 @@ func (t *CollectorFailureTracker) Evaluate(
 
 	var active []string
 
+	// A skipped poll cannot clear an alert or count as another failure.
+	for name, failures := range t.failures {
+		if _, attempted := outcomes[name]; !attempted && failures >= t.threshold {
+			active = append(active, alertKeyCollectorPrefix+name)
+		}
+	}
+
 	names := make([]string, 0, len(outcomes))
 	for name := range outcomes {
 		names = append(names, name)
@@ -106,6 +113,8 @@ func (t *CollectorFailureTracker) Evaluate(
 			active = append(active, key)
 		}
 	}
+
+	slices.Sort(active)
 
 	return active
 }

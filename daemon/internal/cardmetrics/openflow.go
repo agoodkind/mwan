@@ -1,13 +1,7 @@
 package cardmetrics
 
-// Read-only OpenFlow 1.5 multipart queries collect port LIVE flags, per-group
-// bucket counters and empty-group checks, and per-table flow and packet totals
-// (including learned table-6 entries) over the bridge management Unix socket.
-//
-// Example:
-//
-//	Input:  OpenFlow socket /run/openvswitch/br-wan.mgmt with 2 ports and 1 select group
-//	Output: OpenFlowSample with port LIVE states, group bucket counters, and table totals
+// Poll one record per OpenFlow table, port and group. A bridge with
+// 100,000 learned rules in table 6 still returns one count for that table.
 
 import (
 	"context"
@@ -24,26 +18,13 @@ import (
 	"antrea.io/libOpenflow/common"
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
-
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 const (
-	ofHeaderSize           = 8
-	ofMultipartHeaderSize  = 16
-	ofFlowDescMinSize      = 24
-	ofFlowDescTableOffset  = 4
-	ofFlowDescIdleOffset   = 8
-	ofFlowDescHardOffset   = 10
-	ofFlowDescCookieOffset = 16
-	ofFlowCookieMask       = uint64(0xffffffff00000000)
-	ofMatchHeaderSize      = 4
-	ofStatsHeaderSize      = 4
-	ofOXSHeaderSize        = 4
-	ofOXSUint64Len         = 8
-	ofWireAlign            = 8
-	ofPortDescMinSize      = 40
-	ofGroupStatsMinSize    = 40
+	ofHeaderSize          = 8
+	ofMultipartHeaderSize = 16
+	ofPortDescMinSize     = 40
+	ofGroupStatsMinSize   = 40
 )
 
 var (
@@ -59,20 +40,16 @@ type OpenFlowPortState struct {
 	Live   bool
 }
 
-// OpenFlowSample holds decoded port LIVE flags, group bucket stats, and
-// per-table flow and packet totals from one OpenFlow 1.5 readback pass.
+// OpenFlowSample reports live ports, group counters and active rules per table.
 type OpenFlowSample struct {
-	Ports                map[string]OpenFlowPortState
-	Groups               []GroupMetric
-	Tables               []TableFlowMetric
-	LearnedTable6Entries uint64
-	TotalFlowPackets     uint64
-	TotalFlowBytes       uint64
+	Ports  map[string]OpenFlowPortState
+	Groups []GroupMetric
+	Tables []TableFlowMetric
 }
 
 // CollectOpenFlow dials the local OpenFlow 1.5 Unix management socket,
 // verifies bridgeDPID when non-empty, and reads PortDesc, GroupStats, and
-// FlowStats multipart replies.
+// TableStats multipart replies.
 //
 // Example:
 //
@@ -134,22 +111,15 @@ func CollectOpenFlow(ctx context.Context, socket, bridgeDPID string) (*OpenFlowS
 
 	sample.Groups = groups
 
-	flowReq := openflow15.NewFlowStatsRequest()
-	flowReq.TableId = openflow15.OFPTT_ALL
-	flowBody, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_FlowDesc, flowReq)
+	body, err := queryOFMultipart(ctx, conn, openflow15.MultipartType_TableStats, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	tables, learned, totalPkts, totalBytes, err := DecodeOpenFlowFlowDesc(flowBody)
+	sample.Tables, err = DecodeTableStats(body)
 	if err != nil {
 		return nil, err
 	}
-
-	sample.Tables = tables
-	sample.LearnedTable6Entries = learned
-	sample.TotalFlowPackets = totalPkts
-	sample.TotalFlowBytes = totalBytes
 
 	return &sample, nil
 }
@@ -277,166 +247,41 @@ func DecodeOpenFlowGroupStats(body []byte) ([]GroupMetric, error) {
 	return groups, nil
 }
 
-// DecodeOpenFlowFlowDesc parses concatenated OpenFlow 1.5 ofp_flow_desc
-// records into sorted per-table rule and packet totals plus mwan-owned
-// learned rule counts matched by ovsconfig.FlowCookiePrefix across all tables.
+// DecodeTableStats reads active rule counts from OpenFlow table statistics.
+//
+// A table can include rules from multiple controllers. Its total cannot
+// identify individual rules or their owners.
 //
 // Example:
 //
-//	Input:  binary ofp_flow_desc records across arbitrary tables with mwan cookies
-//	Output: per-table TableFlowMetric slice, learned count, total packets, total bytes
-func DecodeOpenFlowFlowDesc(body []byte) ([]TableFlowMetric, uint64, uint64, uint64, error) {
-	byTable := make(map[uint8]*TableFlowMetric)
-	var learnedEntries uint64
-	var totalPackets uint64
-	var totalBytes uint64
+//	A table with two static rules and one learned rule reports three.
+func DecodeTableStats(body []byte) ([]TableFlowMetric, error) {
+	entry := openflow15.NewTableStats()
+	size := int(entry.Len())
+	if len(body) == 0 || len(body)%size != 0 {
+		return nil, errOFMultipart
+	}
+
+	var tables []TableFlowMetric
 
 	for len(body) > 0 {
-		if len(body) < ofFlowDescMinSize {
-			slog.Warn("cardmetrics: truncated OpenFlow flow desc", "err", errOFMultipart)
+		if err := entry.UnmarshalBinary(body[:size]); err != nil {
+			slog.Warn("Invalid OpenFlow table statistics", "err", err)
 
-			return nil, 0, 0, 0, fmt.Errorf("%w: truncated flow desc", errOFMultipart)
+			return nil, fmt.Errorf("decode table statistics: %w", err)
 		}
 
-		size := int(binary.BigEndian.Uint16(body[0:2]))
-		if size < ofFlowDescMinSize || size > len(body) {
-			slog.Warn(
-				"cardmetrics: invalid OpenFlow flow desc size",
-				"size",
-				size,
-				"err",
-				errOFMultipart,
+		if entry.ActiveCount != 0 {
+			tables = append(
+				tables,
+				TableFlowMetric{TableID: entry.TableId, FlowCount: uint64(entry.ActiveCount)},
 			)
-
-			return nil, 0, 0, 0, fmt.Errorf("%w: invalid flow desc length %d", errOFMultipart, size)
-		}
-
-		record := body[:size]
-		tableID := record[ofFlowDescTableOffset]
-		idleTimeout := binary.BigEndian.Uint16(
-			record[ofFlowDescIdleOffset : ofFlowDescIdleOffset+2],
-		)
-		hardTimeout := binary.BigEndian.Uint16(
-			record[ofFlowDescHardOffset : ofFlowDescHardOffset+2],
-		)
-		cookie := binary.BigEndian.Uint64(record[ofFlowDescCookieOffset : ofFlowDescCookieOffset+8])
-
-		pkts, bytes, err := parseFlowStatsOXS(record[ofFlowDescMinSize:])
-		if err != nil {
-			return nil, 0, 0, 0, err
-		}
-
-		entry, exists := byTable[tableID]
-		if !exists {
-			var metric TableFlowMetric
-			metric.TableID = tableID
-			entry = &metric
-			byTable[tableID] = entry
-		}
-
-		entry.FlowCount++
-		entry.PacketCount += pkts
-		entry.ByteCount += bytes
-		totalPackets += pkts
-		totalBytes += bytes
-
-		if isMWANLearnedFlow(cookie, idleTimeout, hardTimeout) {
-			learnedEntries++
 		}
 
 		body = body[size:]
 	}
 
-	tables := make([]TableFlowMetric, 0, len(byTable))
-
-	for _, entry := range byTable {
-		tables = append(tables, *entry)
-	}
-
-	compareTable := func(left, right TableFlowMetric) int {
-		return int(left.TableID) - int(right.TableID)
-	}
-	slices.SortFunc(tables, compareTable)
-
-	return tables, learnedEntries, totalPackets, totalBytes, nil
-}
-
-func isMWANLearnedFlow(cookie uint64, idleTimeout, hardTimeout uint16) bool {
-	if cookie&ofFlowCookieMask != ovsconfig.FlowCookiePrefix {
-		return false
-	}
-
-	return cookie == ovsconfig.FlowCookiePrefix || idleTimeout > 0 || hardTimeout > 0
-}
-
-func parseFlowStatsOXS(afterHeader []byte) (uint64, uint64, error) {
-	if len(afterHeader) < ofMatchHeaderSize {
-		slog.Warn("cardmetrics: truncated OpenFlow match block", "err", errOFMultipart)
-
-		return 0, 0, fmt.Errorf("%w: truncated match block", errOFMultipart)
-	}
-
-	matchLen := int(binary.BigEndian.Uint16(afterHeader[2:4]))
-	matchAligned := alignWire8(matchLen)
-	if matchLen < ofMatchHeaderSize || matchAligned > len(afterHeader) {
-		slog.Warn(
-			"cardmetrics: invalid OpenFlow match length",
-			"length",
-			matchLen,
-			"err",
-			errOFMultipart,
-		)
-
-		return 0, 0, fmt.Errorf("%w: invalid match length %d", errOFMultipart, matchLen)
-	}
-
-	statsBlock := afterHeader[matchAligned:]
-	if len(statsBlock) < ofStatsHeaderSize {
-		return 0, 0, nil
-	}
-
-	statsLen := int(binary.BigEndian.Uint16(statsBlock[2:4]))
-	if statsLen < ofStatsHeaderSize || statsLen > len(statsBlock) {
-		slog.Warn(
-			"cardmetrics: invalid OpenFlow stats length",
-			"length",
-			statsLen,
-			"err",
-			errOFMultipart,
-		)
-
-		return 0, 0, fmt.Errorf("%w: invalid stats length %d", errOFMultipart, statsLen)
-	}
-
-	var packets, bytes uint64
-	cursor := statsBlock[ofStatsHeaderSize:statsLen]
-
-	for len(cursor) >= ofOXSHeaderSize {
-		class := binary.BigEndian.Uint16(cursor[0:2])
-		field := cursor[2] >> 1
-		fieldLen := int(cursor[3])
-		if ofOXSHeaderSize+fieldLen > len(cursor) {
-			break
-		}
-
-		payload := cursor[ofOXSHeaderSize : ofOXSHeaderSize+fieldLen]
-		if class == openflow15.XSC_OPENFLOW_BASIC && fieldLen == ofOXSUint64Len {
-			switch field {
-			case openflow15.XST_OFB_PACKET_COUNT:
-				packets = binary.BigEndian.Uint64(payload)
-			case openflow15.XST_OFB_BYTE_COUNT:
-				bytes = binary.BigEndian.Uint64(payload)
-			}
-		}
-
-		cursor = cursor[ofOXSHeaderSize+fieldLen:]
-	}
-
-	return packets, bytes, nil
-}
-
-func alignWire8(length int) int {
-	return (length + ofWireAlign - 1) &^ (ofWireAlign - 1)
+	return tables, nil
 }
 
 func handshakeOpenFlow(ctx context.Context, conn net.Conn, bridgeDPID string) error {

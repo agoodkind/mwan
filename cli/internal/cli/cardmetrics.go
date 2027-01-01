@@ -11,6 +11,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,7 +29,10 @@ type cardMetricRow struct {
 }
 
 type cardMetricsResult struct {
-	resp *mwanv1.GetCardMetricsResponse
+	resp    *mwanv1.GetCardMetricsResponse
+	Summary map[string]struct {
+		Status string `json:"status"`
+	} `json:"summary"`
 }
 
 // newCardMetricsCommand builds the card-metrics subcommand that calls
@@ -47,7 +51,18 @@ func newCardMetricsCommand(opts Options, flags *globalFlags) *cobra.Command {
 					return fmt.Errorf("get card metrics: %w", err)
 				}
 
-				return flags.presentResult(cmd.OutOrStdout(), cardMetricsResult{resp: resp})
+				result := cardMetricsResult{resp: resp, Summary: nil}
+				// A scalar zero can also mean the daemon could not read a counter.
+				// Only the snapshot distinguishes those cases.
+				if raw := resp.GetSnapshotJson(); raw != "" && flags.resolvedFormat != FormatJSON {
+					if err := json.Unmarshal([]byte(raw), &result); err != nil {
+						slog.Error("Decode card metric statuses", "err", err)
+
+						return fmt.Errorf("decode card metric statuses: %w", err)
+					}
+				}
+
+				return flags.presentResult(cmd.OutOrStdout(), result)
 			}
 
 			return withClient(cmd, opts, flags, flags.timeout, call)
@@ -93,8 +108,8 @@ func (r cardMetricsResult) WriteText(writer io.Writer) error {
 		return err
 	}
 
-	if summary := resp.GetSummary(); summary != nil {
-		if err := writeCardMetricsSummary(writer, summary); err != nil {
+	if resp.GetSummary() != nil {
+		if err := writeCardMetricsSummary(writer, r.summaryRows()); err != nil {
 			return err
 		}
 	}
@@ -109,14 +124,14 @@ func (r cardMetricsResult) jsonPayload() jsonPayload {
 	}
 }
 
-func writeCardMetricsSummary(writer io.Writer, summary *mwanv1.CardMetricsSummary) error {
+func writeCardMetricsSummary(writer io.Writer, rows []cardMetricRow) error {
 	table := tabwriter.NewWriter(writer, tabMinWidth, tabWidth, tabPadding, tabPadChar, tabFlags)
 
 	if err := writeText(table, "METRIC\tVALUE\n"); err != nil {
 		return err
 	}
 
-	for _, row := range cardMetricsSummaryRows(summary) {
+	for _, row := range rows {
 		if err := writeText(table, fmt.Sprintf("%s\t%s\n", row.label, row.value)); err != nil {
 			return err
 		}
@@ -125,30 +140,63 @@ func writeCardMetricsSummary(writer io.Writer, summary *mwanv1.CardMetricsSummar
 	return flushTable(table)
 }
 
-func cardMetricsSummaryRows(summary *mwanv1.CardMetricsSummary) []cardMetricRow {
-	uintRow := func(label string, value uint64) cardMetricRow {
-		return cardMetricRow{label: label, value: strconv.FormatUint(value, 10)}
+func (r cardMetricsResult) summaryRows() []cardMetricRow {
+	summary := r.resp.GetSummary()
+	row := func(key, label, value string) cardMetricRow {
+		status := r.Summary[key].Status
+		if status != "" && status != "measured" {
+			value = "-"
+		}
+
+		return cardMetricRow{label: label, value: value}
+	}
+	uintRow := func(key, label string, value uint64) cardMetricRow {
+		return row(key, label, strconv.FormatUint(value, 10))
 	}
 
 	return []cardMetricRow{
-		uintRow("Chip Internal OOB Total", summary.GetChipInternalOobTotal()),
-		uintRow("Chip Internal OOB / s", summary.GetChipInternalOobPerSec()),
-		uintRow("Hairpin OOB Total", summary.GetHairpinOobTotal()),
-		uintRow("Datapath Flows Total", summary.GetDpFlowsTotal()),
-		uintRow("Datapath Flows Offloaded", summary.GetDpFlowsOffloaded()),
-		uintRow("Datapath Flows Software", summary.GetDpFlowsSoftware()),
-		uintRow("Software Packets / s", summary.GetSwPacketsPerSec()),
-		uintRow("Chip Share %", uint64(summary.GetChipSharePercent())),
-		uintRow("Stuck Drop Flows", uint64(summary.GetStuckDropFlows())),
-		uintRow("Conntrack Total", summary.GetConntrackTotal()),
-		uintRow("Conntrack IPv6 Destinations", uint64(summary.GetConntrackIpv6Destinations())),
-		uintRow("Learned Table 6 Entries", summary.GetLearnedTable6Entries()),
-		uintRow("Rev Flow Table / s", summary.GetRevFlowTablePerSec()),
-		uintRow("Table 0 Refreshes / min", summary.GetTable0RefreshesPerMin()),
-		uintRow("OVS PID", uint64(summary.GetOvsPid())),
-		uintRow("OVS Restarts", summary.GetOvsRestarts()),
-		uintRow("OVS Uptime Seconds", summary.GetOvsUptimeSeconds()),
-		{label: "Temperature (mC)", value: formatOptionalInt32(summary.TemperatureMillicelsius)},
+		uintRow(
+			"chip_internal_oob_total",
+			"Chip Internal OOB Total",
+			summary.GetChipInternalOobTotal(),
+		),
+		uintRow(
+			"chip_internal_oob_per_sec",
+			"Chip Internal OOB / s",
+			summary.GetChipInternalOobPerSec(),
+		),
+		uintRow("hairpin_oob_total", "Hairpin OOB Total", summary.GetHairpinOobTotal()),
+		uintRow("dp_flows_total", "Datapath Flows Total", summary.GetDpFlowsTotal()),
+		uintRow("dp_flows_offloaded", "Datapath Flows Offloaded", summary.GetDpFlowsOffloaded()),
+		uintRow("dp_flows_software", "Datapath Flows Software", summary.GetDpFlowsSoftware()),
+		uintRow("sw_packets_per_sec", "Software Packets / s", summary.GetSwPacketsPerSec()),
+		uintRow("chip_share_percent", "Chip Share %", uint64(summary.GetChipSharePercent())),
+		uintRow("stuck_drop_flows", "Stuck Drop Flows", uint64(summary.GetStuckDropFlows())),
+		uintRow("conntrack_total", "Conntrack Total", summary.GetConntrackTotal()),
+		uintRow(
+			"conntrack_ipv6_destinations",
+			"Conntrack IPv6 Destinations",
+			uint64(summary.GetConntrackIpv6Destinations()),
+		),
+		uintRow(
+			"learned_table6_entries",
+			"Learned Table 6 Entries",
+			summary.GetLearnedTable6Entries(),
+		),
+		uintRow("rev_flow_table_per_sec", "Rev Flow Table / s", summary.GetRevFlowTablePerSec()),
+		uintRow(
+			"table0_refreshes_per_min",
+			"Table 0 Refreshes / min",
+			summary.GetTable0RefreshesPerMin(),
+		),
+		uintRow("ovs_pid", "OVS PID", uint64(summary.GetOvsPid())),
+		uintRow("ovs_restarts", "OVS Restarts", summary.GetOvsRestarts()),
+		uintRow("ovs_uptime_seconds", "OVS Uptime Seconds", summary.GetOvsUptimeSeconds()),
+		row(
+			"temperature_millicelsius",
+			"Temperature (mC)",
+			formatOptionalInt32(summary.TemperatureMillicelsius),
+		),
 	}
 }
 

@@ -40,6 +40,7 @@ type Service struct {
 	sink     SnapshotSink
 	alerts   notify.Notifier
 	tracker  *CollectorFailureTracker
+	retries  map[string]collectorRetry
 	prev     *Snapshot
 	sequence uint64
 }
@@ -57,6 +58,7 @@ func NewService(cfg ServiceConfig, sink SnapshotSink, notifier notify.Notifier) 
 	service.sink = sink
 	service.alerts = notifier
 	service.tracker = NewCollectorFailureTracker(cfg.CollectorFailureThreshold)
+	service.retries = make(map[string]collectorRetry)
 
 	return &service
 }
@@ -130,33 +132,35 @@ func (s *Service) SampleOnce(ctx context.Context, collectedAt time.Time) Snapsho
 	snap.IntervalMillis = metricsCfg.IntervalMillis
 
 	timeout := time.Duration(metricsCfg.IntervalMillis) * time.Millisecond
-	sampleCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	hostCfg := buildHostCollectorConfig(cfg.OVS, metricsCfg)
-	hostSample := CollectHost(sampleCtx, hostCfg)
+	hostCtx, cancelHost := context.WithTimeout(ctx, timeout)
+	hostSample := CollectHost(hostCtx, hostCfg)
+	cancelHost()
 	snap.Ports = hostSample.Ports
 	snap.Chips = hostSample.Chips
 	snap.DPDK = hostSample.DPDK
 	snap.Host = hostSample.Host
 	snap.Warnings = append(snap.Warnings, hostSample.Warnings...)
 
-	outcomes := collectSwitchAndConntrack(sampleCtx, cfg.OVS, metricsCfg, cfg.ControlSocket, &snap)
+	poll := switchPoll{snap: &snap, retries: s.retries, outcomes: make(map[string]string)}
+	poll.collectSwitchAndConntrack(ctx, cfg.OVS, cfg.ControlSocket)
 
 	if cfg.ReadRuntime != nil {
 		snap.Runtime = cfg.ReadRuntime()
 	}
 
-	if cfg.ReadBGP != nil {
-		snap.BGP = cfg.ReadBGP(sampleCtx)
+	if cfg.ReadBGP != nil && ctx.Err() == nil {
+		bgpCtx, cancelBGP := context.WithTimeout(ctx, timeout)
+		snap.BGP = cfg.ReadBGP(bgpCtx)
+		cancelBGP()
 	}
 
 	finalizeSnapshot(
-		sampleCtx,
+		ctx,
 		s.alerts,
 		metricsCfg.Alerts,
 		s.tracker,
-		outcomes,
+		poll.outcomes,
 		prev,
 		&snap,
 		collectedAt,
@@ -174,80 +178,65 @@ func (s *Service) SampleOnce(ctx context.Context, collectedAt time.Time) Snapsho
 	return snap
 }
 
-func collectSwitchAndConntrack(
+func (poll switchPoll) collectSwitchAndConntrack(
 	ctx context.Context,
 	ovsCfg *ovsconfig.Config,
-	metricsCfg *ovsconfig.MetricsConfig,
 	controlSocketOverride string,
-	snap *Snapshot,
-) map[string]string {
-	outcomes := make(map[string]string)
-
+) {
+	snap := poll.snap
 	var ovsMetrics OVSSwitchMetrics
 	ovsMetrics.Bridge = ovsCfg.Bridge
 
 	var datapathID string
 	if ovsCfg.Socket != "" {
-		ovsdbSample, ovsdbErr := CollectOVSDB(ctx, ovsCfg.Socket, ovsCfg.Bridge)
-		if ovsdbErr != nil {
-			recordCollectorError(snap, outcomes, "ovsdb", ovsdbErr)
-		} else {
-			outcomes["ovsdb"] = ""
-			if ovsdbSample != nil {
-				datapathID = ovsdbSample.DatapathID
-				ovsMetrics.OtherConfig = ovsdbSample.OtherConfig
-				mergeOVSDBIntoPorts(ovsdbSample, &snap.Ports)
-			}
+		database := collect(
+			ctx,
+			poll,
+			"ovsdb",
+			func(ctx context.Context) (*OVSDBSample, error) {
+				return CollectOVSDB(ctx, ovsCfg.Socket, ovsCfg.Bridge)
+			},
+		)
+		if database != nil {
+			datapathID = database.DatapathID
+			ovsMetrics.OtherConfig = database.OtherConfig
+			mergeOVSDBIntoPorts(database, &snap.Ports)
 		}
 	}
 
 	if ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "" {
-		ofSample, ofErr := CollectOpenFlow(ctx, ovsCfg.OpenFlow.Socket, datapathID)
-		if ofErr != nil {
-			recordCollectorError(snap, outcomes, "openflow", ofErr)
-		} else {
-			outcomes["openflow"] = ""
-			if ofSample != nil {
-				ovsMetrics.OpenFlowCollected = true
-				ovsMetrics.Groups = ofSample.Groups
-				ovsMetrics.Tables = ofSample.Tables
-				ovsMetrics.LearnedTable6Entries = ofSample.LearnedTable6Entries
-				ovsMetrics.TotalFlowPackets = ofSample.TotalFlowPackets
-				ovsMetrics.TotalFlowBytes = ofSample.TotalFlowBytes
-				mergeOpenFlowIntoPorts(ofSample, &snap.Ports)
-			}
+		openFlow := collect(
+			ctx,
+			poll,
+			"openflow",
+			func(ctx context.Context) (*OpenFlowSample, error) {
+				return CollectOpenFlow(ctx, ovsCfg.OpenFlow.Socket, datapathID)
+			},
+		)
+		if openFlow != nil {
+			ovsMetrics.OpenFlowCollected = true
+			ovsMetrics.TableTotalsOnly = true
+			ovsMetrics.Groups = openFlow.Groups
+			ovsMetrics.Tables = openFlow.Tables
+			mergeOpenFlowIntoPorts(openFlow, &snap.Ports)
 		}
 	}
 
-	collectOVSControlData(
-		ctx,
-		ovsCfg,
-		metricsCfg,
-		controlSocketOverride,
-		&ovsMetrics,
-		snap,
-		outcomes,
-	)
+	poll.collectOVSControlData(ctx, ovsCfg, controlSocketOverride, &ovsMetrics)
 
 	if snap.Host != nil {
 		ovsMetrics.CTCleanCPUTicks = snap.Host.CTCleanCPUTicks
 	}
 
 	snap.OVS = &ovsMetrics
-
-	return outcomes
 }
 
-func collectOVSControlData(
+func (poll switchPoll) collectOVSControlData(
 	ctx context.Context,
 	ovsCfg *ovsconfig.Config,
-	metricsCfg *ovsconfig.MetricsConfig,
-	controlSocketOverride string,
+	ctlSocket string,
 	ovsMetrics *OVSSwitchMetrics,
-	snap *Snapshot,
-	outcomes map[string]string,
 ) {
-	ctlSocket := controlSocketOverride
 	if ctlSocket == "" {
 		hasSocket := ovsCfg.Socket != "" || (ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "")
 		if !hasSocket {
@@ -256,8 +245,8 @@ func collectOVSControlData(
 
 		resolved, err := ResolveOVSControlSocket(ctx, ovsCfg)
 		if err != nil {
-			recordCollectorError(snap, outcomes, "ovs_datapath", err)
-			recordCollectorError(snap, outcomes, "conntrack", err)
+			recordCollectorError(poll.snap, poll.outcomes, "ovs_datapath", err)
+			recordCollectorError(poll.snap, poll.outcomes, "conntrack", err)
 
 			return
 		}
@@ -265,31 +254,46 @@ func collectOVSControlData(
 		ctlSocket = resolved
 	}
 
-	dpSample, dpErr := CollectOVSDatapath(ctx, ctlSocket)
-	if dpErr != nil {
-		recordCollectorError(snap, outcomes, "ovs_datapath", dpErr)
-	} else {
-		outcomes["ovs_datapath"] = ""
-		ovsMetrics.Datapath = dpSample
-	}
-
-	ctSample, ctErr := CollectOVSConntrack(
+	ovsMetrics.Datapath = collect(
 		ctx,
-		ctlSocket,
-		metricsCfg.ConntrackLimit,
-		metricsCfg.NATPortLimit,
+		poll,
+		"ovs_datapath",
+		func(ctx context.Context) (*OVSDatapathMetrics, error) {
+			return CollectOVSDatapath(ctx, ctlSocket)
+		},
 	)
-	if ctErr != nil {
-		recordCollectorError(snap, outcomes, "conntrack", ctErr)
-	} else {
-		outcomes["conntrack"] = ""
-		snap.Conntrack = ctSample
+
+	poll.snap.Conntrack = collect(
+		ctx,
+		poll,
+		"conntrack",
+		func(ctx context.Context) (*ConntrackMetrics, error) {
+			return CollectOVSConntrack(
+				ctx,
+				ctlSocket,
+				ovsCfg.Metrics.ConntrackLimit,
+				ovsCfg.Metrics.NATPortLimit,
+			)
+		},
+	)
+
+	if poll.snap.Conntrack != nil && poll.snap.Conntrack.AggregateOnly &&
+		poll.snap.Conntrack.Total > 0 && ovsCfg.Metrics.Alerts != nil &&
+		ovsCfg.Metrics.Alerts.ConntrackIPv6DestinationsMax != nil {
+		poll.snap.Warnings = append(
+			poll.snap.Warnings,
+			"OVS connection totals cannot measure the distinct IPv6 destination threshold",
+		)
 	}
 
-	if pmdThreads, pmdErr := CollectOVSPMDStats(ctx, ctlSocket); pmdErr == nil &&
-		len(pmdThreads) > 0 {
-		ovsMetrics.PMDThreads = pmdThreads
-	}
+	ovsMetrics.PMDThreads = collect(
+		ctx,
+		poll,
+		"pmd",
+		func(ctx context.Context) ([]PMDThreadMetric, error) {
+			return CollectOVSPMDStats(ctx, ctlSocket)
+		},
+	)
 }
 
 func recordCollectorError(snap *Snapshot, outcomes map[string]string, name string, err error) {

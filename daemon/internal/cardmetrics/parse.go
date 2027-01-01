@@ -46,6 +46,7 @@ var pciAddressPattern = regexp.MustCompile(
 // EthtoolStatCounters holds structured NIC and chip-wide counters extracted
 // from an ethtool -S name/value table.
 type EthtoolStatCounters struct {
+	HasPhysicalRX        bool
 	RXPacketsPhy         uint64
 	TXPacketsPhy         uint64
 	RXBytesPhy           uint64
@@ -95,6 +96,7 @@ func ParseEthtoolStats(names []string, values []uint64) EthtoolStatCounters {
 		applyEthtoolStat(&out, &fallback, strings.TrimSpace(names[i]), values[i])
 	}
 
+	out.HasPhysicalRX = fallback.hasRXPhy
 	if !fallback.hasRXPhy {
 		out.RXPacketsPhy = fallback.rxSoft
 	}
