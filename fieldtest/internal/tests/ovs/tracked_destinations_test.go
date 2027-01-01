@@ -12,18 +12,48 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
 type ctLab struct {
 	runner.DestinationHost
-	pid      int
-	active   int
-	peak     int
-	control  bool
-	fault    string
-	released []uint16
+	pid       int
+	active    int
+	limit     int
+	measured  []int
+	confirmed bool
+	peak      int
+	control   bool
+	fault     string
+	released  []uint16
+	reads     uint64
+}
+
+func (lab *ctLab) metrics(context.Context) (runner.CardMetricsSample, error) {
+	if lab.active != 0 || lab.control {
+		return runner.CardMetricsSample{}, errors.New("read metrics before removing connections")
+	}
+
+	lab.reads++
+	sample := runner.CardMetricsSample{SampleSequence: lab.reads, DPFlowsOffloadedMeasured: true}
+	switch lab.reads {
+	case 2:
+		sample.SampleSequence = 1
+	case 3:
+		sample.DPFlowsOffloadedMeasured = false
+	case 4:
+		sample.ActiveAlerts = []string{ctCollectorAlert}
+	case 5:
+		sample.ActiveAlerts = []string{dpCollectorAlert}
+	}
+
+	if lab.fault == "collector" {
+		sample.DPFlowsOffloadedMeasured = false
+	}
+
+	return sample, nil
 }
 
 func (lab *ctLab) VSwitchdPID() (int, error) { return lab.pid, nil }
@@ -39,6 +69,36 @@ func (lab *ctLab) EchoDestinations(_ context.Context, stream runner.Stream, _, c
 	lab.peak = max(lab.peak, count)
 
 	return nil
+}
+
+func (lab *ctLab) Counts() (runner.CTCounts, error) {
+	active := lab.active
+	if lab.control {
+		active++
+	}
+
+	counts := runner.CTCounts{Active: active, Both: min(active, lab.limit)}
+	if active <= ipv6CTBaseline {
+		return counts, nil
+	}
+
+	lab.measured = append(lab.measured, active)
+	switch lab.fault {
+	case "missing":
+		counts.Active--
+	case "delayed":
+		if len(lab.measured) == 1 {
+			counts.Both--
+		}
+	case "unstable":
+		if active == lab.limit && lab.confirmed {
+			counts.Both--
+		}
+
+		lab.confirmed = lab.confirmed || active == lab.limit
+	}
+
+	return counts, nil
 }
 
 func (lab *ctLab) Dump() (string, error) {
@@ -106,41 +166,72 @@ func TestIPv6CTCeiling(t *testing.T) {
 		want  error
 		peak  int
 	}{
-		{"healthy", nil, 4096},
+		{"healthy", nil, 8192},
+		{"collector", context.DeadlineExceeded, 8192},
+		{"missing", errCTObservation, 8192},
+		{"unstable", errCTUnstable, 8192},
+		{"delayed", nil, 8192},
 		{"duplicate", errCTObservation, 2554},
 		{"partial", errCTObservation, 2554},
-		{"residual", errCTObservation, 4096},
-		{"restart", errCTRestart, 4096},
+		{"residual", errCTObservation, 8192},
+		{"restart", errCTRestart, 8192},
 		{"preexisting", errCTDirty, 0},
 	} {
 		t.Run(
 			tc.fault,
 			func(t *testing.T) {
-				lab := &ctLab{pid: 1234, fault: tc.fault}
-				wantRelease := []uint16{1, 4}
+				lab := &ctLab{pid: 1234, fault: tc.fault, limit: 5167}
 				if tc.fault == "preexisting" {
 					lab.active = 1
-					wantRelease = nil
 				}
 
 				session := runner.ConntrackSession{
 					VSwitchdPID: lab.VSwitchdPID,
 					Dump:        lab.Dump,
+					Counts:      lab.Counts,
 					ReleaseUDP:  lab.ReleaseUDP,
 				}
-				test := ctRun{session: session, sender: lab, pid: lab.pid, mtu: 1500}
-				err := test.exercise(t.Context())
-				if !errors.Is(err, tc.want) || lab.peak != tc.peak ||
-					!slices.Equal(lab.released, wantRelease) {
-					t.Fatalf(
-						"error=%v peak=%d released=%v, want %v %d %v",
-						err,
-						lab.peak,
-						lab.released,
-						tc.want,
-						tc.peak,
-						wantRelease,
-					)
+				test := ctRun{
+					session: session,
+					sender:  lab,
+					pid:     lab.pid,
+					mtu:     1500,
+					metrics: lab.metrics,
+				}
+				var err error
+				synctest.Test(
+					t,
+					func(t *testing.T) {
+						err = test.exercise(t.Context())
+					},
+				)
+				if !errors.Is(err, tc.want) || lab.peak != tc.peak {
+					t.Fatalf("error=%v peak=%d, want %v %d", err, lab.peak, tc.want, tc.peak)
+				}
+
+				if tc.fault == "preexisting" {
+					if len(lab.released) != 0 {
+						t.Fatal("removed an existing connection")
+					}
+
+					return
+				}
+
+				if !slices.Contains(lab.released, 1) || !slices.Contains(lab.released, 4) ||
+					lab.control {
+					t.Fatalf("missing cleanup: %v", lab.released)
+				}
+
+				if tc.want == nil {
+					if lab.reads < 6 {
+						t.Fatal("completed before both collectors recovered")
+					}
+
+					last := len(lab.measured)
+					want := []int{lab.limit, lab.limit + 1, lab.limit + 1}
+					if last < len(want) || !slices.Equal(lab.measured[last-len(want):], want) {
+						t.Fatalf("boundary observations = %v, want suffix %v", lab.measured, want)
+					}
 				}
 			},
 		)

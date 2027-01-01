@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,15 +22,18 @@ import (
 var ipv6CTNetwork []byte
 
 const (
-	ipv4ControlZone  = 4
-	ipv6CTOffloadKey = "hw-offload-ct-ipv6-enabled"
-	ipv6CTID         = "hw-rule-and-prefix-pipe-ceiling"
-	ipv6CTSource     = "2001:db8:10::2"
-	ipv6CTFirst      = "2001:db8:20::1000"
-	ipv6CTMaximum    = 4096
-	ipv6CTSourcePort = 48840
-	ipv6CTDestPort   = 48841
-	ipv6CTTimeout    = 90 * time.Second
+	ipv4ControlZone    = 4
+	ipv6CTOffloadKey   = "hw-offload-ct-ipv6-enabled"
+	ipv6CTID           = "hw-rule-and-prefix-pipe-ceiling"
+	ipv6CTSource       = "2001:db8:10::2"
+	ipv6CTFirst        = "2001:db8:20::1000"
+	ipv6CTBaseline     = 4096
+	ipv6CTNetworkBlock = "2001:db8:20::/64"
+	ipv6CTSourcePort   = 48840
+	ipv6CTDestPort     = 48841
+	ipv6CTTimeout      = 30 * time.Minute
+	ctCollectorAlert   = "collector-failure-conntrack"
+	dpCollectorAlert   = "collector-failure-ovs_datapath"
 )
 
 var (
@@ -51,19 +55,10 @@ var (
 func IPv6CTCeiling() runner.Test {
 	ports := speedGatewayPorts()
 	ports[0].LoopbackAddrs = []netip.Prefix{netip.MustParsePrefix(ipv6CTSource + "/128")}
-	addr := netip.MustParseAddr(ipv6CTFirst)
-
-	for range ipv6CTMaximum {
-		ports[1].LoopbackAddrs = append(
-			ports[1].LoopbackAddrs,
-			netip.PrefixFrom(addr, addr.BitLen()),
-		)
-		addr = addr.Next()
-	}
 
 	return runner.Test{
 		ID:          ipv6CTID,
-		Summary:     "Verify two-way hardware offload and release for 4,096 tracked IPv6 destinations",
+		Summary:     "Measure the two-way IPv6 hardware offload limit and verify connection cleanup",
 		SkipGateway: false,
 		Gateway: runner.GatewayConfig{
 			NetworkJSON: ipv6CTNetwork,
@@ -145,7 +140,7 @@ func runIPv6CT(ctx context.Context, host runner.Host, gateway runner.Gateway) er
 	defer cancel()
 
 	// The SSH session has its own deadline so cancellation can still release entries.
-	session, err := observer.OpenConntrackSession(context.WithoutCancel(ctx))
+	session, err := observer.OpenConntrackSession(ctx)
 	if err != nil {
 		slog.Error("Failed to open connection tracking session", "err", err)
 
@@ -163,9 +158,42 @@ func runIPv6CT(ctx context.Context, host runner.Host, gateway runner.Gateway) er
 		return err
 	}
 
-	test := ctRun{session: session, sender: sender, mtu: mtu, pid: pid}
+	test := ctRun{
+		session: session,
+		sender:  sender,
+		mtu:     mtu,
+		pid:     pid,
+		metrics: gateway.CardMetrics,
+	}
 
-	return test.exercise(ctx)
+	undo, err := sender.PrepareDestinations(
+		ctx,
+		ispNamespace,
+		netip.MustParsePrefix(ipv6CTNetworkBlock),
+	)
+	if err != nil {
+		slog.Error("Prepare IPv6 destinations failed", "err", err)
+
+		return fmt.Errorf("prepare IPv6 destinations: %w", err)
+	}
+
+	var result error
+
+	func() {
+		defer func() {
+			cleanup, finish := context.WithTimeout(
+				context.WithoutCancel(ctx),
+				selectWatchRestoreTimeout,
+			)
+			defer finish()
+
+			result = errors.Join(result, undo(cleanup))
+		}()
+
+		result = test.exercise(ctx)
+	}()
+
+	return result
 }
 
 func checkHostMTU(sender runner.DestinationHost) (int, error) {
@@ -202,6 +230,7 @@ type ctRun struct {
 	sender  runner.DestinationHost
 	mtu     int
 	pid     int
+	metrics func(context.Context) (runner.CardMetricsSample, error)
 }
 
 type ctTraffic struct {
@@ -250,6 +279,10 @@ func (test ctRun) exercise(ctx context.Context) error {
 		}
 	}
 
+	if _, err := test.observePopulation(ctx, 0); err != nil {
+		return err
+	}
+
 	func() {
 		defer func() {
 			err = errors.Join(err, test.checkProcess())
@@ -285,6 +318,10 @@ func (test ctRun) runTraffic(ctx context.Context, pressure, control ctTraffic) e
 		return loadErr
 	}
 
+	if err := test.waitForCollectors(ctx); err != nil {
+		return err
+	}
+
 	if err := test.verify(ctx, control, 1); err != nil {
 		slog.Error("IPv4 control failed after IPv6 release", "err", err)
 
@@ -294,19 +331,70 @@ func (test ctRun) runTraffic(ctx context.Context, pressure, control ctTraffic) e
 	return nil
 }
 
-func (test ctRun) load(ctx context.Context, pressure, control ctTraffic) error {
-	for _, count := range []int{1, 2048, 2553, 2554, 2555, ipv6CTMaximum} {
-		if err := test.verify(ctx, pressure, count); err != nil {
-			slog.Error("IPv6 probe failed", "count", count, "err", err)
+// A large flush can delay switch monitoring.
+// A new sample can still lack flow counts, so
+// check both collectors before the IPv4 probe.
+func (test ctRun) waitForCollectors(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, selectWatchRestoreTimeout)
+	defer cancel()
 
-			return fmt.Errorf("IPv6 pressure at %d destinations: %w", count, err)
+	var baseline uint64
+
+	for first := true; ; first = false {
+		sample, err := test.metrics(ctx)
+		if err != nil {
+			slog.Error("Read card metrics after IPv6 cleanup failed", "err", err)
+
+			return fmt.Errorf("read card metrics after IPv6 cleanup: %w", err)
+		}
+
+		if first {
+			baseline = sample.SampleSequence
+		}
+
+		if sample.SampleSequence > baseline && sample.DPFlowsOffloadedMeasured &&
+			!slices.Contains(sample.ActiveAlerts, ctCollectorAlert) &&
+			!slices.Contains(sample.ActiveAlerts, dpCollectorAlert) {
+			return nil
+		}
+
+		if err := sleepWithContext(ctx, ctFlushFlowPollInterval); err != nil {
+			slog.Error("Card metrics did not recover", "alerts", sample.ActiveAlerts, "err", err)
+
+			return fmt.Errorf("card metrics after IPv6 cleanup: %w", err)
 		}
 	}
-
-	return test.verify(ctx, control, 1)
 }
 
 func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) error {
+	offloaded, err := test.measure(ctx, traffic, count)
+	if err != nil {
+		return err
+	}
+
+	if offloaded != count {
+		slog.Error(
+			"Incomplete offload",
+			"count",
+			count,
+			"offloaded",
+			offloaded,
+			"err",
+			errCTObservation,
+		)
+
+		return fmt.Errorf(
+			"%w: expected %d offloaded, observed %d",
+			errCTObservation,
+			count,
+			offloaded,
+		)
+	}
+
+	return nil
+}
+
+func (test ctRun) measure(ctx context.Context, traffic ctTraffic, count int) (int, error) {
 	if traffic.stream.Packet.Dst.Addr().Is6() {
 		slog.Info(
 			"Starting tracked IPv6 UDP requests from p1 to p0 and replies from p0 to p1",
@@ -319,18 +407,13 @@ func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) erro
 		)
 	}
 
-	// Exercise both the initial lookup and the established connection.
-	for range 3 {
-		if err := test.sender.EchoDestinations(ctx, traffic.stream, test.mtu, count); err != nil {
-			slog.Error("UDP probe failed", "count", count, "err", err)
-
-			return fmt.Errorf("probe %d UDP destinations: %w", count, err)
-		}
+	if err := test.sendProbes(ctx, traffic, count); err != nil {
+		return 0, err
 	}
 
 	dump, err := test.dumpConnections()
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	entries := traffic.entries(dump)
@@ -338,7 +421,14 @@ func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) erro
 	offloaded := 0
 
 	for range count {
-		if entries[dest.String()] {
+		active, found := entries[dest.String()]
+		if !found {
+			slog.Error("Missing tracked destination", "address", dest, "err", errCTObservation)
+
+			return 0, fmt.Errorf("%w: missing destination %s", errCTObservation, dest)
+		}
+
+		if active {
 			offloaded++
 		}
 
@@ -358,7 +448,7 @@ func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) erro
 		"expected",
 		count,
 	)
-	if len(entries) != count || offloaded != count {
+	if len(entries) != count {
 		slog.Error(
 			"Unexpected UDP connection counts",
 			"zone",
@@ -371,7 +461,7 @@ func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) erro
 			errCTObservation,
 		)
 
-		return fmt.Errorf(
+		return 0, fmt.Errorf(
 			"%w: zone=%d active=%d offloaded_both=%d expected=%d",
 			errCTObservation,
 			traffic.zone,
@@ -381,7 +471,7 @@ func (test ctRun) verify(ctx context.Context, traffic ctTraffic, count int) erro
 		)
 	}
 
-	return test.checkProcess()
+	return offloaded, test.checkProcess()
 }
 
 func (traffic ctTraffic) entries(dump string) map[string]bool {
@@ -407,12 +497,33 @@ func (traffic ctTraffic) entries(dump string) map[string]bool {
 	return entries
 }
 
-func (test ctRun) release(traffic ctTraffic) error {
+func (test ctRun) sendProbes(ctx context.Context, traffic ctTraffic, count int) error {
+	// Exercise both the initial lookup and the established connection.
+	for range 3 {
+		if err := test.sender.EchoDestinations(ctx, traffic.stream, test.mtu, count); err != nil {
+			slog.Error("UDP probe failed", "count", count, "err", err)
+
+			return fmt.Errorf("probe %d UDP destinations: %w", count, err)
+		}
+	}
+
+	return nil
+}
+
+func (test ctRun) flush(traffic ctTraffic) error {
 	packet := traffic.stream.Packet
 	if err := test.session.ReleaseUDP(traffic.zone, packet.Src, packet.Dst.Port()); err != nil {
 		slog.Error("Failed to release UDP connections", "zone", traffic.zone, "err", err)
 
 		return fmt.Errorf("release UDP connections in zone %d: %w", traffic.zone, err)
+	}
+
+	return nil
+}
+
+func (test ctRun) release(traffic ctTraffic) error {
+	if err := test.flush(traffic); err != nil {
+		return err
 	}
 
 	dump, err := test.dumpConnections()

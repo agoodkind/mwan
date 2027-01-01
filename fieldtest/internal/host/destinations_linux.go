@@ -17,16 +17,97 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
 
-const destinationTimeout = 2 * time.Second
+const (
+	destinationTimeout = 2 * time.Second
+	// One window fits inside both UDP receive queues at full MTU.
+	// Each packet identifies its address even if OVS reorders a batch.
+	destinationWindow = 4
+)
 
 var errUnexpectedDatagram = errors.New("unexpected UDP datagram")
 
-// EchoDestinations verifies both directions for each address before advancing.
+var errDestinationRange = errors.New(
+	"expected a local IPv6 destination range inside a test namespace",
+)
+
+// PrepareDestinations delivers a range of IPv6 addresses to one socket.
+//
+// A local route avoids allocating one loopback address per connection.
+// RouteAdd preserves existing routes. Cleanup removes only this test's route.
+//
+// Example:
+//
+//	The ISP can answer 2001:db8:20::1000 and 2001:db8:20::1001 with one route.
+func (h *LinuxHost) PrepareDestinations(
+	ctx context.Context,
+	namespace string,
+	prefix netip.Prefix,
+) (runner.Undo, error) {
+	if err := ctx.Err(); err != nil {
+		slog.Error("Prepare destination route canceled", "err", err)
+
+		return nil, fmt.Errorf("prepare destination route: %w", err)
+	}
+
+	if namespace == "" || !prefix.IsValid() || !prefix.Addr().Is6() ||
+		!prefix.Addr().IsGlobalUnicast() ||
+		prefix != prefix.Masked() {
+		return nil, errDestinationRange
+	}
+
+	var route netlink.Route
+	err := h.inNS(
+		namespace,
+		func() error {
+			loopback, err := netlink.LinkByName(loopbackLink)
+			if err != nil {
+				slog.Error("Find test loopback failed", "namespace", namespace, "err", err)
+
+				return fmt.Errorf("find test loopback: %w", err)
+			}
+
+			route.LinkIndex = loopback.Attrs().Index
+			route.Dst = ipNet(prefix)
+			route.Table = unix.RT_TABLE_LOCAL
+			route.Type = unix.RTN_LOCAL
+			route.Protocol = unix.RTPROT_STATIC
+			if err := netlink.RouteAdd(&route); err != nil {
+				slog.Error("Add test destination route failed", "prefix", prefix, "err", err)
+
+				return fmt.Errorf("add local route for %s: %w", prefix, err)
+			}
+
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return func(context.Context) error {
+		return h.inNS(
+			namespace,
+			func() error {
+				if err := netlink.RouteDel(&route); err != nil {
+					slog.Error("Remove test destination route failed", "prefix", prefix, "err", err)
+
+					return fmt.Errorf("remove local route for %s: %w", prefix, err)
+				}
+
+				return nil
+			},
+		)
+	}, nil
+}
+
+// EchoDestinations verifies full-size datagrams in both directions.
 //
 // The client uses one UDP source port for all destinations. The server replies
 // from the address that received each request.
@@ -41,6 +122,10 @@ func (h *LinuxHost) EchoDestinations(
 	mtu int,
 	count int,
 ) error {
+	if count <= 0 {
+		return errUnexpectedDatagram
+	}
+
 	client, err := h.openOneSocket(ctx, stream.SendNS, stream.Packet.Src, stream.Packet.TTL, 0)
 	if err != nil {
 		return err
@@ -63,10 +148,23 @@ func (h *LinuxHost) EchoDestinations(
 	}
 	defer server.conn.Close()
 
-	data := make([]byte, payloadBytesForMTU(mtu, client.isV6))
-	buffer := make([]byte, mtu)
+	if server.isV6 {
+		if err := allowDestinationSource(server.conn); err != nil {
+			return err
+		}
+	}
 
-	for index := range count {
+	batch := destinationBatch{
+		client:    client,
+		server:    server,
+		stream:    stream,
+		addresses: [destinationWindow]netip.AddrPort{},
+		payload:   make([]byte, payloadBytesForMTU(mtu, client.isV6)),
+		buffer:    make([]byte, mtu),
+	}
+
+	total := uint64(count)
+	for start := uint64(0); start < total; start += destinationWindow {
 		if err := ctx.Err(); err != nil {
 			slog.Error("UDP probe canceled", "destination", destination, "err", err)
 
@@ -77,57 +175,183 @@ func (h *LinuxHost) EchoDestinations(
 			return err
 		}
 
-		binary.BigEndian.PutUint64(data, uint64(index))
-		if _, err := client.conn.WriteTo(data, net.UDPAddrFromAddrPort(destination)); err != nil {
-			slog.Error("Failed to send UDP request", "destination", destination, "err", err)
-
-			return fmt.Errorf("send request to %s: %w", destination, err)
+		width := min(total-start, destinationWindow)
+		for i := range width {
+			batch.addresses[i] = destination
+			destination = netip.AddrPortFrom(destination.Addr().Next(), destination.Port())
 		}
 
-		peer, err := h.readDestination(
-			server,
-			data,
-			buffer,
-			stream.Expected.Src,
-			destination.Addr(),
-			stream.Expected.TTL,
-		)
-		if err != nil {
-			slog.Error("Failed to receive UDP request", "destination", destination, "err", err)
+		if err := h.exchangeWindow(&batch, start, width); err != nil {
+			slog.Error(
+				"Destination exchange failed",
+				"first",
+				batch.addresses[0],
+				"count",
+				width,
+				"err",
+				err,
+			)
 
-			return fmt.Errorf("receive request at %s: %w", destination, err)
+			return fmt.Errorf("probe %d destinations from %s: %w", width, batch.addresses[0], err)
 		}
-
-		if server.isV6 {
-			control := &ipv6.ControlMessage{Src: destination.Addr().AsSlice()}
-			_, err = server.p6.WriteTo(data, control, net.UDPAddrFromAddrPort(peer))
-		} else {
-			_, err = server.conn.WriteTo(data, net.UDPAddrFromAddrPort(peer))
-		}
-
-		if err != nil {
-			slog.Error("Failed to send UDP reply", "destination", destination, "err", err)
-
-			return fmt.Errorf("send reply from %s: %w", destination, err)
-		}
-
-		if _, err := h.readDestination(
-			client,
-			data,
-			buffer,
-			destination,
-			stream.Packet.Src.Addr(),
-			stream.Expected.TTL,
-		); err != nil {
-			slog.Error("Failed to receive UDP reply", "destination", destination, "err", err)
-
-			return fmt.Errorf("receive reply from %s: %w", destination, err)
-		}
-
-		destination = netip.AddrPortFrom(destination.Addr().Next(), destination.Port())
 	}
 
 	return nil
+}
+
+// The kernel accepts incoming packets for a local route. FREEBIND also
+// permits a reply with a source address that lacks a separate interface entry.
+func allowDestinationSource(conn net.PacketConn) error {
+	udp, ok := conn.(*net.UDPConn)
+	if !ok {
+		return errNotUDPConn
+	}
+
+	raw, err := udp.SyscallConn()
+	if err != nil {
+		slog.Error("Open IPv6 socket control failed", "err", err)
+
+		return fmt.Errorf("get IPv6 socket: %w", err)
+	}
+
+	var optionErr error
+	err = raw.Control(func(fd uintptr) {
+		optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_FREEBIND, 1)
+	})
+	if err = errors.Join(err, optionErr); err != nil {
+		slog.Error("Enable IPv6 free bind failed", "err", err)
+
+		return fmt.Errorf("set IPV6_FREEBIND: %w", err)
+	}
+
+	return nil
+}
+
+type destinationBatch struct {
+	client, server  *streamSocket
+	stream          runner.Stream
+	addresses       [destinationWindow]netip.AddrPort
+	payload, buffer []byte
+}
+
+func (h *LinuxHost) exchangeWindow(batch *destinationBatch, start, count uint64) error {
+	for offset := range count {
+		binary.BigEndian.PutUint64(batch.payload, start+offset)
+		if _, err := batch.client.conn.WriteTo(
+			batch.payload,
+			net.UDPAddrFromAddrPort(batch.addresses[offset]),
+		); err != nil {
+			slog.Error(
+				"Failed to send UDP request",
+				"destination",
+				batch.addresses[offset],
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("send request to %s: %w", batch.addresses[offset], err)
+		}
+	}
+
+	if err := h.receiveWindow(batch, batch.server, start, count); err != nil {
+		return err
+	}
+
+	return h.receiveWindow(batch, batch.client, start, count)
+}
+
+func (h *LinuxHost) receiveWindow(
+	batch *destinationBatch,
+	sock *streamSocket,
+	start uint64,
+	count uint64,
+) error {
+	var seen [destinationWindow]bool
+
+	for range count {
+		size, from, dest, ttl, err := h.readWithMeta(sock, batch.buffer)
+		if err != nil {
+			return err
+		}
+
+		if !batch.accept(sock, start, seen[:count], size, from, dest, ttl) {
+			slog.Error(
+				"Unexpected UDP datagram",
+				"from",
+				from,
+				"destination",
+				dest,
+				"hops",
+				ttl,
+				"size",
+				size,
+				"err",
+				errUnexpectedDatagram,
+			)
+
+			return errUnexpectedDatagram
+		}
+
+		if sock == batch.client {
+			continue
+		}
+
+		peer := net.UDPAddrFromAddrPort(from)
+		if sock.isV6 {
+			control := &ipv6.ControlMessage{Src: dest.AsSlice()}
+			_, err = sock.p6.WriteTo(batch.payload, control, peer)
+		} else {
+			_, err = sock.conn.WriteTo(batch.payload, peer)
+		}
+
+		if err != nil {
+			slog.Error("Failed to send UDP reply", "destination", dest, "err", err)
+
+			return fmt.Errorf("send reply from %s: %w", dest, err)
+		}
+	}
+
+	return nil
+}
+
+// A reordered reply still identifies its destination by sequence.
+// A duplicate cannot stand in for a missing reply.
+func (batch *destinationBatch) accept(
+	sock *streamSocket,
+	start uint64,
+	seen []bool,
+	size int,
+	from netip.AddrPort,
+	dest netip.Addr,
+	ttl int,
+) bool {
+	if size != len(batch.payload) || ttl != batch.stream.Expected.TTL {
+		return false
+	}
+
+	sequence := binary.BigEndian.Uint64(batch.buffer[:size])
+	offset := sequence - start
+	if offset >= uint64(len(seen)) || seen[offset] {
+		return false
+	}
+
+	destination := batch.addresses[offset]
+	expectedSource := batch.stream.Expected.Src
+	expectedDestination := destination.Addr()
+	if sock == batch.client {
+		expectedSource = destination
+		expectedDestination = batch.stream.Packet.Src.Addr()
+	}
+
+	binary.BigEndian.PutUint64(batch.payload, sequence)
+	if !matchSrc(from, expectedSource) || dest != expectedDestination ||
+		!bytes.Equal(batch.buffer[:size], batch.payload) {
+		return false
+	}
+
+	seen[offset] = true
+
+	return true
 }
 
 func setEchoDeadlines(client, server *streamSocket) error {
@@ -145,46 +369,4 @@ func setEchoDeadlines(client, server *streamSocket) error {
 	}
 
 	return nil
-}
-
-func (h *LinuxHost) readDestination(
-	sock *streamSocket,
-	data []byte,
-	buffer []byte,
-	source netip.AddrPort,
-	dest netip.Addr,
-	ttl int,
-) (netip.AddrPort, error) {
-	size, from, receivedDest, hops, err := h.readWithMeta(sock, buffer)
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-
-	if !matchSrc(from, source) || receivedDest != dest || hops != ttl ||
-		!bytes.Equal(buffer[:size], data) {
-		slog.Error(
-			"Unexpected UDP datagram",
-			"from",
-			from,
-			"destination",
-			receivedDest,
-			"hops",
-			hops,
-			"size",
-			size,
-			"err",
-			errUnexpectedDatagram,
-		)
-
-		return netip.AddrPort{}, fmt.Errorf(
-			"%w: source=%s destination=%s ttl=%d bytes=%d",
-			errUnexpectedDatagram,
-			from,
-			receivedDest,
-			hops,
-			size,
-		)
-	}
-
-	return from, nil
 }
