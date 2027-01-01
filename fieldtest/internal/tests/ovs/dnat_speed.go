@@ -125,6 +125,7 @@ func dnatSpeedPhases() []runner.ThroughputPhase {
 			Port:            dnatSpeedUploadPort,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -133,6 +134,7 @@ func dnatSpeedPhases() []runner.ThroughputPhase {
 			Port:            dnatSpeedDownloadPort,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameBidirectional,
@@ -141,6 +143,7 @@ func dnatSpeedPhases() []runner.ThroughputPhase {
 			Port:            dnatSpeedBidirPort,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 	}
 }

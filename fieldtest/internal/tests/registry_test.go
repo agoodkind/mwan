@@ -210,6 +210,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"cold-tcp-dp-hash-vs-sym-l4",
 		"physical-wire-egress-tx-phy",
 		"ovs-control-plane-isolation-max-idle-gpr",
+		"ovs-mixed-nat64-siit",
+		"ovs-mixed-nat64-dynamic-pool",
+		"ovs-mixed-nat64-stateful-bib",
 	}
 
 	all := tests.All()

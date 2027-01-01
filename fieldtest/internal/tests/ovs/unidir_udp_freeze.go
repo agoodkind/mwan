@@ -408,6 +408,7 @@ func unidirUDPEchoBurstSpec() runner.UDPEchoBurstSpec {
 		ExtraRecvNS:  nil,
 		SrcIP:        netip.MustParseAddr("10.0.0.2"),
 		Dst:          dst,
+		ListenAddr:   netip.AddrPort{},
 		BaseSrcPort:  unidirUDPBurstBasePort,
 		MaxSrcPort:   unidirUDPBurstMaxPort,
 		Duration:     unidirUDPBurstDuration,

@@ -1,0 +1,918 @@
+{
+  "ietf-interfaces:interfaces": {
+    "goodkind-mwan-steering:dataplane": "ovs",
+    "goodkind-mwan-steering:ovs": {
+      "bridge": "br-mwan",
+      "database-socket": "/run/openvswitch/db.sock",
+      "datapath-type": "doca",
+      "offload": "doca",
+      "metrics": {
+        "interval-millis": 1000
+      },
+      "port": [
+        {
+          "name": "p0",
+          "type": "doca",
+          "mtu": 1600,
+          "ofport-request": 1
+        },
+        {
+          "name": "p1",
+          "type": "doca",
+          "mtu": 1600,
+          "ofport-request": 2
+        },
+        {
+          "name": "en3f1pf1sf0",
+          "type": "doca",
+          "mtu": 1600,
+          "ofport-request": 4
+        },
+        {
+          "name": "en3f0pf0sf12",
+          "type": "doca",
+          "mtu": 1600,
+          "ofport-request": 9
+        },
+        {
+          "name": "en3f0pf0sf13",
+          "type": "doca",
+          "mtu": 1600,
+          "ofport-request": 10
+        },
+        {
+          "name": "vxlan0",
+          "type": "vxlan",
+          "ofport-request": 11,
+          "options": [
+            { "name": "local_ip", "value": "10.0.0.1" },
+            { "name": "remote_ip", "value": "10.0.0.2" },
+            { "name": "key", "value": "100" },
+            { "name": "dst_port", "value": "4789" }
+          ]
+        }
+      ],
+      "openflow": {
+        "socket": "/run/openvswitch/br-mwan.mgmt",
+        "group": [
+          {
+            "id": 1,
+            "type": "select",
+            "bucket": [
+              {
+                "id": 1,
+                "weight": 2,
+                "condition": {
+                  "family": "ipv4",
+                  "healthy-connection": "isp-a"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 31 } }
+                ]
+              },
+              {
+                "id": 2,
+                "weight": 1,
+                "condition": {
+                  "family": "ipv4",
+                  "healthy-connection": "isp-b"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 32 } }
+                ]
+              }
+            ]
+          },
+          {
+            "id": 2,
+            "type": "select",
+            "bucket": [
+              {
+                "id": 1,
+                "weight": 2,
+                "condition": {
+                  "family": "ipv6",
+                  "healthy-connection": "isp-a"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 41 } }
+                ]
+              },
+              {
+                "id": 2,
+                "weight": 1,
+                "condition": {
+                  "family": "ipv6",
+                  "healthy-connection": "isp-b"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 42 } }
+                ]
+              }
+            ]
+          },
+          {
+            "id": 3,
+            "type": "select",
+            "bucket": [
+              {
+                "id": 1,
+                "weight": 2,
+                "condition": {
+                  "family": "ipv4",
+                  "healthy-connection": "isp-a"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 51 } }
+                ]
+              },
+              {
+                "id": 2,
+                "weight": 1,
+                "condition": {
+                  "family": "ipv4",
+                  "healthy-connection": "isp-b"
+                },
+                "action": [
+                  { "id": 1, "resubmit": { "table": 52 } }
+                ]
+              }
+            ]
+          }
+        ],
+        "flow": [
+          {
+            "name": "host-0",
+            "table": 0,
+            "priority": 0,
+            "match": { "in-port": "p1" },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "host-1",
+            "table": 0,
+            "priority": 0,
+            "match": { "in-port": "en3f1pf1sf0" },
+            "action": [{ "id": 1, "output": "p1" }]
+          },
+          {
+            "name": "lan-vxlan-in",
+            "table": 0,
+            "priority": 310,
+            "match": {
+              "in-port": "p1",
+              "protocol": "udp",
+              "ipv4-dst": "10.0.0.1/32",
+              "tp-dst": 4789
+            },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "lan-host-v4",
+            "table": 0,
+            "priority": 300,
+            "match": {
+              "in-port": "p1",
+              "protocol": "ip",
+              "ipv4-dst": "10.0.0.1/32"
+            },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "lan-host-v6",
+            "table": 0,
+            "priority": 300,
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "fd00:10::1/128"
+            },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "lan-link-local",
+            "table": 0,
+            "priority": 300,
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "fe80::/10"
+            },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "lan-multicast",
+            "table": 0,
+            "priority": 300,
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "ff00::/8"
+            },
+            "action": [{ "id": 1, "output": "en3f1pf1sf0" }]
+          },
+          {
+            "name": "isp-a-host-out",
+            "table": 0,
+            "priority": 100,
+            "match": { "in-port": "en3f0pf0sf12" },
+            "action": [
+              { "id": 1, "push-vlan": { "vlan-id": 101 } },
+              { "id": 2, "output": "p0" }
+            ]
+          },
+          {
+            "name": "isp-b-host-out",
+            "table": 0,
+            "priority": 100,
+            "match": { "in-port": "en3f0pf0sf13" },
+            "action": [
+              { "id": 1, "push-vlan": { "vlan-id": 102 } },
+              { "id": 2, "output": "p0" }
+            ]
+          },
+          {
+            "name": "isp-a-arp-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 101, "protocol": "arp" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
+            ]
+          },
+          {
+            "name": "isp-b-arp-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 102, "protocol": "arp" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf13" }
+            ]
+          },
+          {
+            "name": "isp-a-icmp-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 101, "protocol": "icmp" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
+            ]
+          },
+          {
+            "name": "isp-b-icmp-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 102, "protocol": "icmp" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf13" }
+            ]
+          },
+          {
+            "name": "isp-a-icmp6-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 101, "protocol": "icmp6" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf12" }
+            ]
+          },
+          {
+            "name": "isp-b-icmp6-in",
+            "table": 0,
+            "priority": 300,
+            "match": { "in-port": "p0", "vlan-id": 102, "protocol": "icmp6" },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "output": "en3f0pf0sf13" }
+            ]
+          },
+          {
+            "name": "outbound-nat64-bib",
+            "table": 0,
+            "priority": 250,
+            "match": {
+              "in-port": "p1",
+              "protocol": "ipv6",
+              "ipv6-dst": "64:ff9b::/96"
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 50 } }]
+          },
+          {
+            "name": "outbound-nat64-bib-vxlan",
+            "table": 0,
+            "priority": 250,
+            "match": {
+              "in-port": "vxlan0",
+              "tunnel-id": "100",
+              "protocol": "ipv6",
+              "ipv6-src": "fd00:10:0:1::/64",
+              "ipv6-dst": "64:ff9b::/96"
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 50 } }]
+          },
+          {
+            "name": "outbound-v4",
+            "table": 0,
+            "priority": 200,
+            "match": { "in-port": "p1", "protocol": "ip" },
+            "action": [{ "id": 1, "ct": { "zone": 4, "table": 20, "nat": {} } }]
+          },
+          {
+            "name": "outbound-v4-vxlan",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "vxlan0",
+              "tunnel-id": "100",
+              "protocol": "ip",
+              "ipv4-src": "10.10.0.0/24"
+            },
+            "action": [{ "id": 1, "ct": { "zone": 4, "table": 20, "nat": {} } }]
+          },
+          {
+            "name": "outbound-v6",
+            "table": 0,
+            "priority": 200,
+            "match": { "in-port": "p1", "protocol": "ipv6" },
+            "action": [{ "id": 1, "group": 2 }]
+          },
+          {
+            "name": "outbound-v6-vxlan",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "vxlan0",
+              "tunnel-id": "100",
+              "protocol": "ipv6",
+              "ipv6-src": "fd00:10:0:1::/64"
+            },
+            "action": [{ "id": 1, "group": 2 }]
+          },
+          {
+            "name": "isp-a-return-nat64-bib",
+            "table": 0,
+            "priority": 250,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 101,
+              "protocol": "ip",
+              "ipv4-dst": "203.0.113.11/32"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              {
+                "id": 2,
+                "nat64": {
+                  "mode": "bib",
+                  "direction": "4to6",
+                  "zone": 11,
+                  "prefix": "64:ff9b::/96"
+                }
+              },
+              { "id": 3, "resubmit": { "table": 24 } }
+            ]
+          },
+          {
+            "name": "isp-b-return-nat64-bib",
+            "table": 0,
+            "priority": 250,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 102,
+              "protocol": "ip",
+              "ipv4-dst": "198.51.101.11/32"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              {
+                "id": 2,
+                "nat64": {
+                  "mode": "bib",
+                  "direction": "4to6",
+                  "zone": 12,
+                  "prefix": "64:ff9b::/96"
+                }
+              },
+              { "id": 3, "resubmit": { "table": 24 } }
+            ]
+          },
+          {
+            "name": "isp-a-return-v4",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 101,
+              "protocol": "ip",
+              "ipv4-dst": "203.0.113.10"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "ct": { "zone": 4, "table": 23, "nat": {} } }
+            ]
+          },
+          {
+            "name": "isp-b-return-v4",
+            "table": 0,
+            "priority": 200,
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 102,
+              "protocol": "ip",
+              "ipv4-dst": "198.51.101.10"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "ct": { "zone": 4, "table": 23, "nat": {} } }
+            ]
+          },
+          {
+            "name": "isp-a-return-v6-npt",
+            "table": 0,
+            "priority": 200,
+            "connection": "isp-a",
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 101,
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:10::/48"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "goto-table": 24 }
+            ]
+          },
+          {
+            "name": "isp-b-return-v6-npt",
+            "table": 0,
+            "priority": 200,
+            "connection": "isp-b",
+            "match": {
+              "in-port": "p0",
+              "vlan-id": 102,
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:11::/48"
+            },
+            "action": [
+              { "id": 1, "strip-vlan": {} },
+              { "id": 2, "goto-table": 24 }
+            ]
+          },
+          {
+            "name": "lb-v4-pin-isp-a-new",
+            "table": 20,
+            "priority": 200,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-a" },
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "198.51.100.2/32",
+              "ct-state": { "trk": true, "est": false }
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 31 } }]
+          },
+          {
+            "name": "lb-v4-pin-isp-b-new",
+            "table": 20,
+            "priority": 200,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-b" },
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "198.51.102.2/32",
+              "ct-state": { "trk": true, "est": false }
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 32 } }]
+          },
+          {
+            "name": "lb-v4-new",
+            "table": 20,
+            "priority": 100,
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": false }
+            },
+            "action": [{ "id": 1, "group": 1 }]
+          },
+          {
+            "name": "lb-v4-isp-a-est",
+            "table": 20,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-a" },
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true },
+              "ct-mark": 1
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 3, "set-eth-dst": "${ipv4-next-hop-mac:isp-a}" },
+              { "id": 4, "push-vlan": { "vlan-id": 101 } },
+              { "id": 5, "output": "p0" }
+            ]
+          },
+          {
+            "name": "lb-v4-isp-b-est",
+            "table": 20,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-b" },
+            "match": {
+              "protocol": "ip",
+              "ct-state": { "trk": true, "est": true },
+              "ct-mark": 2
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 3, "set-eth-dst": "${ipv4-next-hop-mac:isp-b}" },
+              { "id": 4, "push-vlan": { "vlan-id": 102 } },
+              { "id": 5, "output": "p0" }
+            ]
+          },
+          {
+            "name": "return-v4-bgp",
+            "table": 23,
+            "priority": 150,
+            "for-each-route": { "family": "ipv4" },
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "${route-prefix}",
+              "ct-state": { "trk": true, "est": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:32" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:31" },
+              { "id": 4, "output": "vxlan0" }
+            ]
+          },
+          {
+            "name": "return-v4-est",
+            "table": 23,
+            "priority": 100,
+            "match": {
+              "protocol": "ip",
+              "ipv4-dst": "10.0.0.2/32",
+              "ct-state": { "trk": true, "est": true }
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:15" },
+              { "id": 4, "output": "p1" }
+            ]
+          },
+          {
+            "name": "return-v6-bgp",
+            "table": 24,
+            "priority": 150,
+            "for-each-route": { "family": "ipv6" },
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "${route-prefix}"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:32" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:31" },
+              { "id": 4, "output": "vxlan0" }
+            ]
+          },
+          {
+            "name": "return-v6",
+            "table": 24,
+            "priority": 100,
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "fd00:10::/64"
+            },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
+              { "id": 3, "set-eth-dst": "00:00:5e:00:53:15" },
+              { "id": 4, "output": "p1" }
+            ]
+          },
+          {
+            "name": "lb-v4-isp-a-new",
+            "table": 31,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-a" },
+            "match": { "protocol": "ip" },
+            "action": [
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 4,
+                  "nat": {
+                    "direction": "src",
+                    "address": "203.0.113.10",
+                    "port-min": 1024,
+                    "port-max": 65535
+                  },
+                  "exec": [
+                    { "id": 1, "set-field": { "ct-mark": { "value": 1 } } }
+                  ]
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-a}" },
+              { "id": 5, "push-vlan": { "vlan-id": 101 } },
+              { "id": 6, "output": "p0" }
+            ]
+          },
+          {
+            "name": "lb-v4-isp-b-new",
+            "table": 32,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-b" },
+            "match": { "protocol": "ip" },
+            "action": [
+              {
+                "id": 1,
+                "ct": {
+                  "commit": true,
+                  "zone": 4,
+                  "nat": {
+                    "direction": "src",
+                    "address": "198.51.101.10",
+                    "port-min": 1024,
+                    "port-max": 65535
+                  },
+                  "exec": [
+                    { "id": 1, "set-field": { "ct-mark": { "value": 2 } } }
+                  ]
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-b}" },
+              { "id": 5, "push-vlan": { "vlan-id": 102 } },
+              { "id": 6, "output": "p0" }
+            ]
+          },
+          {
+            "name": "lb-v6-isp-a",
+            "table": 41,
+            "priority": 100,
+            "connection": "isp-a",
+            "condition": { "family": "ipv6", "healthy-connection": "isp-a" },
+            "match": { "protocol": "ipv6" },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-a}" },
+              { "id": 4, "push-vlan": { "vlan-id": 101 } },
+              { "id": 5, "output": "p0" }
+            ]
+          },
+          {
+            "name": "lb-v6-isp-b",
+            "table": 42,
+            "priority": 100,
+            "connection": "isp-b",
+            "condition": { "family": "ipv6", "healthy-connection": "isp-b" },
+            "match": { "protocol": "ipv6" },
+            "action": [
+              { "id": 1, "dec-ttl": {} },
+              { "id": 2, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 3, "set-eth-dst": "${ipv6-next-hop-mac:isp-b}" },
+              { "id": 4, "push-vlan": { "vlan-id": 102 } },
+              { "id": 5, "output": "p0" }
+            ]
+          },
+          {
+            "name": "nat64-bib-pin-isp-a",
+            "table": 50,
+            "priority": 200,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-a" },
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "64:ff9b::c633:6402/128"
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 51 } }]
+          },
+          {
+            "name": "nat64-bib-pin-isp-b",
+            "table": 50,
+            "priority": 200,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-b" },
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "64:ff9b::c633:6602/128"
+            },
+            "action": [{ "id": 1, "resubmit": { "table": 52 } }]
+          },
+          {
+            "name": "nat64-bib-lb",
+            "table": 50,
+            "priority": 100,
+            "match": {
+              "protocol": "ipv6"
+            },
+            "action": [{ "id": 1, "group": 3 }]
+          },
+          {
+            "name": "nat64-bib-isp-a",
+            "table": 51,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-a" },
+            "match": { "protocol": "ipv6" },
+            "action": [
+              {
+                "id": 1,
+                "nat64": {
+                  "mode": "bib",
+                  "direction": "6to4",
+                  "zone": 11,
+                  "prefix": "64:ff9b::/96",
+                  "pool-start": "203.0.113.11",
+                  "pool-end": "203.0.113.11",
+                  "port-min": 40000,
+                  "port-max": 49999
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:02" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-a}" },
+              { "id": 5, "push-vlan": { "vlan-id": 101 } },
+              { "id": 6, "output": "p0" }
+            ]
+          },
+          {
+            "name": "nat64-bib-isp-b",
+            "table": 52,
+            "priority": 100,
+            "condition": { "family": "ipv4", "healthy-connection": "isp-b" },
+            "match": { "protocol": "ipv6" },
+            "action": [
+              {
+                "id": 1,
+                "nat64": {
+                  "mode": "bib",
+                  "direction": "6to4",
+                  "zone": 12,
+                  "prefix": "64:ff9b::/96",
+                  "pool-start": "198.51.101.11",
+                  "pool-end": "198.51.101.11",
+                  "port-min": 40000,
+                  "port-max": 49999
+                }
+              },
+              { "id": 2, "dec-ttl": {} },
+              { "id": 3, "set-eth-src": "00:00:5e:00:53:03" },
+              { "id": 4, "set-eth-dst": "${ipv4-next-hop-mac:isp-b}" },
+              { "id": 5, "push-vlan": { "vlan-id": 102 } },
+              { "id": 6, "output": "p0" }
+            ]
+          }
+        ]
+      }
+    },
+    "goodkind-mwan-steering:steering-group": {
+      "firewall": {
+        "management-interface": "oob_net0",
+        "management-service": [
+          { "protocol": "tcp", "port": 22 },
+          { "protocol": "tcp", "port": 50051 }
+        ]
+      },
+      "health": {
+        "probe-timeout": 1000
+      },
+      "routes": {
+        "internal-interface": [
+          "enp3s0f1s0"
+        ]
+      }
+    },
+    "interface": [
+      {
+        "name": "oob_net0",
+        "type": "iana-if-type:other"
+      },
+      {
+        "name": "enp3s0f1s0",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "enp3s0f1s0",
+        "goodkind-mwan-steering:owner": "mwan",
+        "goodkind-mwan-steering:link": {
+          "hardware-address": "00:00:5e:00:53:04",
+          "mtu": 1600
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "address": [
+            { "ip": "10.0.0.1", "prefix-length": 24 }
+          ]
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "address": [
+            { "ip": "fd00:10::1", "prefix-length": 64 }
+          ]
+        }
+      },
+      {
+        "name": "enp3s0f0s12",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "isp-a",
+        "goodkind-mwan-steering:owner": "mwan",
+        "goodkind-mwan-steering:link": {
+          "hardware-address": "00:00:5e:00:53:02",
+          "mtu": 1600
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "isp-a",
+          "health": {
+            "enabled": true,
+            "check-interval": 2,
+            "ping-count": 1,
+            "success-threshold": 1,
+            "failure-threshold": 2,
+            "recovery-threshold": 2,
+            "targets-v4": ["198.51.100.2"],
+            "targets-v6": ["2001:db8:20::2"],
+            "required-interfaces": ["enp3s0f0s12"]
+          }
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "address": [
+            { "ip": "203.0.113.10", "prefix-length": 24 },
+            { "ip": "203.0.113.11", "prefix-length": 24 }
+          ],
+          "goodkind-mwan-steering:gateway": "203.0.113.1",
+          "goodkind-mwan-steering:route-metric": 2048
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "address": [{ "ip": "2001:db8:30::1", "prefix-length": 64 }],
+          "goodkind-mwan-steering:gateway": "2001:db8:30::ffff",
+          "goodkind-mwan-steering:route-metric": 2048,
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd00:10::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:10::/48"
+            }
+          }
+        }
+      },
+      {
+        "name": "enp3s0f0s13",
+        "type": "iana-if-type:other",
+        "goodkind-mwan-steering:connection-id": "isp-b",
+        "goodkind-mwan-steering:owner": "mwan",
+        "goodkind-mwan-steering:link": {
+          "hardware-address": "00:00:5e:00:53:03",
+          "mtu": 1600
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "isp-b",
+          "health": {
+            "enabled": true,
+            "check-interval": 2,
+            "ping-count": 1,
+            "success-threshold": 1,
+            "failure-threshold": 2,
+            "recovery-threshold": 2,
+            "targets-v4": ["198.51.102.2"],
+            "targets-v6": ["2001:db8:21::2"],
+            "required-interfaces": ["enp3s0f0s13"]
+          }
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "address": [
+            { "ip": "198.51.101.10", "prefix-length": 24 },
+            { "ip": "198.51.101.11", "prefix-length": 24 }
+          ],
+          "goodkind-mwan-steering:gateway": "198.51.101.1",
+          "goodkind-mwan-steering:route-metric": 2049
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "address": [{ "ip": "2001:db8:31::1", "prefix-length": 64 }],
+          "goodkind-mwan-steering:gateway": "2001:db8:31::ffff",
+          "goodkind-mwan-steering:route-metric": 2049,
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd00:10::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:11::/48"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -43,9 +43,9 @@ func (h *LinuxHost) OpenActiveTCP(
 		return nil, err
 	}
 
-	network := networkTCP4
+	dialNetwork := networkTCP4
 	if spec.Dst.Addr().Is6() {
-		network = networkTCP6
+		dialNetwork = networkTCP6
 	}
 
 	listenAddr := spec.Dst
@@ -53,7 +53,12 @@ func (h *LinuxHost) OpenActiveTCP(
 		listenAddr = spec.ListenAddr
 	}
 
-	listener, err := h.listenTCPInNS(ctx, spec.RecvNS, network, listenAddr.String())
+	listenNetwork := networkTCP4
+	if listenAddr.Addr().Is6() {
+		listenNetwork = networkTCP6
+	}
+
+	listener, err := h.listenTCPInNS(ctx, spec.RecvNS, listenNetwork, listenAddr.String())
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +77,7 @@ func (h *LinuxHost) OpenActiveTCP(
 			LocalAddr: &net.TCPAddr{IP: spec.SrcIP.AsSlice(), Port: int(srcPort), Zone: ""},
 		}
 
-		return dialer.DialContext(dialCtx, network, spec.Dst.String())
+		return dialer.DialContext(dialCtx, dialNetwork, spec.Dst.String())
 	}
 
 	return OpenActiveTCPWithTransport(ctx, spec, listener, runInSendNS, dialFn, h.logger)

@@ -144,14 +144,18 @@ type LinkStats struct {
 
 // ThroughputPhase describes one directional
 // iperf3 phase inside a multi-phase
-// ThroughputSpec.
+// ThroughputSpec. When Spec is non-nil, its
+// protocol, endpoints, and link settings
+// override the parent ThroughputSpec for that
+// phase.
 type ThroughputPhase struct {
-	Name            string `json:"name"`
-	Bidirectional   bool   `json:"bidirectional"`
-	Reverse         bool   `json:"reverse,omitempty"`
-	Port            int    `json:"port,omitempty"`
-	PayloadBytes    int    `json:"payload_bytes,omitempty"`
-	PayloadMTUMinus int    `json:"payload_mtu_minus,omitempty"`
+	Name            string          `json:"name"`
+	Bidirectional   bool            `json:"bidirectional"`
+	Reverse         bool            `json:"reverse,omitempty"`
+	Port            int             `json:"port,omitempty"`
+	PayloadBytes    int             `json:"payload_bytes,omitempty"`
+	PayloadMTUMinus int             `json:"payload_mtu_minus,omitempty"`
+	Spec            *ThroughputSpec `json:"spec,omitempty"`
 }
 
 // ThroughputPhaseReport records the measured
@@ -349,6 +353,7 @@ type UDPEchoBurstSpec struct {
 	ExtraRecvNS  []string
 	SrcIP        netip.Addr
 	Dst          netip.AddrPort
+	ListenAddr   netip.AddrPort
 	BaseSrcPort  uint16
 	MaxSrcPort   uint16
 	Duration     time.Duration
@@ -466,6 +471,7 @@ type ColdTCPSpec struct {
 	SendNS       string
 	SrcIP        netip.Addr
 	Dst          netip.AddrPort
+	ListenAddr   netip.AddrPort
 	BaseSrcPort  uint16
 	Sessions     int
 	Concurrency  int

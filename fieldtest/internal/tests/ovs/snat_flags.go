@@ -497,6 +497,7 @@ func verifyHashUDPBurst(
 				netip.MustParseAddr(speedServerIP),
 				natFlagsHashUDPPort,
 			),
+			ListenAddr:   netip.AddrPort{},
 			BaseSrcPort:  baseSrc,
 			MaxSrcPort:   maxSrc,
 			Duration:     natFlagsUDPDuration,

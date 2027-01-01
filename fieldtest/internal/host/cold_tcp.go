@@ -91,9 +91,18 @@ func ValidateColdTCPSpec(spec runner.ColdTCPSpec) error {
 		return errColdTCPSpecInvalid
 	}
 
+	expectedIs4 := spec.SrcIP.Is4()
+	if spec.ListenAddr.IsValid() {
+		if spec.ListenAddr.Port() == 0 {
+			return errColdTCPSpecInvalid
+		}
+
+		expectedIs4 = spec.ListenAddr.Addr().Is4()
+	}
+
 	for _, target := range spec.Targets {
 		if target.Namespace == "" || !target.ExpectedSrcIP.IsValid() ||
-			target.ExpectedSrcIP.Is4() != spec.SrcIP.Is4() {
+			target.ExpectedSrcIP.Is4() != expectedIs4 {
 			return errColdTCPSpecInvalid
 		}
 	}

@@ -307,6 +307,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			Port:            0,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -315,6 +316,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			Port:            0,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameBidirectional,
@@ -323,6 +325,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			Port:            0,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 	}
 }
@@ -336,6 +339,7 @@ func unidirectionalPhases() []runner.ThroughputPhase {
 			Port:            0,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -344,6 +348,7 @@ func unidirectionalPhases() []runner.ThroughputPhase {
 			Port:            0,
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 	}
 }

@@ -15,6 +15,7 @@ package host
 import (
 	"context"
 	"net"
+	"net/netip"
 	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
@@ -45,12 +46,27 @@ func (h *LinuxHost) RunColdTCP(
 		return emptyColdTCPReport(), err
 	}
 
-	network := networkTCP4
+	dialNetwork := networkTCP4
 	if spec.Dst.Addr().Is6() {
-		network = networkTCP6
+		dialNetwork = networkTCP6
 	}
 
-	targetListeners, closeListeners, err := h.listenColdTCPTargets(ctx, network, spec)
+	listenAddr := spec.Dst
+	if spec.ListenAddr.IsValid() {
+		listenAddr = spec.ListenAddr
+	}
+
+	listenNetwork := networkTCP4
+	if listenAddr.Addr().Is6() {
+		listenNetwork = networkTCP6
+	}
+
+	targetListeners, closeListeners, err := h.listenColdTCPTargets(
+		ctx,
+		listenNetwork,
+		listenAddr,
+		spec,
+	)
 	if err != nil {
 		return emptyColdTCPReport(), err
 	}
@@ -70,7 +86,7 @@ func (h *LinuxHost) RunColdTCP(
 			LocalAddr: &net.TCPAddr{IP: spec.SrcIP.AsSlice(), Port: int(srcPort), Zone: ""},
 		}
 
-		return dialer.DialContext(dialCtx, network, spec.Dst.String())
+		return dialer.DialContext(dialCtx, dialNetwork, spec.Dst.String())
 	}
 
 	return RunColdTCPWithTransport(ctx, spec, targetListeners, runInSendNS, dialFn, h.logger)
@@ -79,6 +95,7 @@ func (h *LinuxHost) RunColdTCP(
 func (h *LinuxHost) listenColdTCPTargets(
 	ctx context.Context,
 	network string,
+	listenAddr netip.AddrPort,
 	spec runner.ColdTCPSpec,
 ) ([]ColdTCPTargetListener, func(), error) {
 	listeners := make([]ColdTCPTargetListener, 0, len(spec.Targets))
@@ -89,7 +106,7 @@ func (h *LinuxHost) listenColdTCPTargets(
 	}
 
 	for _, target := range spec.Targets {
-		listener, err := h.listenTCPInNS(ctx, target.Namespace, network, spec.Dst.String())
+		listener, err := h.listenTCPInNS(ctx, target.Namespace, network, listenAddr.String())
 		if err != nil {
 			closeAll()
 

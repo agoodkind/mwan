@@ -83,6 +83,10 @@ func ValidateUDPEchoBurstSpec(spec runner.UDPEchoBurstSpec) error {
 		return errUDPEchoSpecInvalid
 	}
 
+	if spec.ListenAddr.IsValid() && spec.ListenAddr.Port() == 0 {
+		return errUDPEchoSpecInvalid
+	}
+
 	if spec.BaseSrcPort == 0 || spec.MaxSrcPort < spec.BaseSrcPort {
 		return errUDPEchoSpecInvalid
 	}
