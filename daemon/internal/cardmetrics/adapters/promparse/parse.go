@@ -27,33 +27,35 @@ import (
 )
 
 const (
-	metricDatapathNFlows               = "ovs_vswitchd_datapath_n_flows"
-	metricDatapathNOffloadedFlows      = "ovs_vswitchd_datapath_n_offloaded_flows"
-	metricDatapathPacketsTotal         = "ovs_vswitchd_datapath_packets_total"
-	metricDatapathOffloadedPktsTotal   = "ovs_vswitchd_datapath_offloaded_packets_total"
-	metricHWOffloadInserted            = "ovs_vswitchd_datapath_hw_offload_n_inserted"
-	metricHWOffloadEnqueued            = "ovs_vswitchd_datapath_hw_offload_n_enqueued"
-	metricHWOffloadCTBidir             = "ovs_vswitchd_datapath_hw_offload_n_ct_bidir"
-	metricHWOffloadCTUnidir            = "ovs_vswitchd_datapath_hw_offload_n_ct_unidir"
-	metricRevalidatorFlowsOffloaded    = "ovs_vswitchd_datapath_revalidator_flows_offloaded"
-	metricRevalidatorFlowsSoftware     = "ovs_vswitchd_datapath_revalidator_flows_software"
-	metricRevalidatorStuckDropFlows    = "ovs_vswitchd_datapath_revalidator_stuck_drop_flows"
-	metricRevalidatorSweepCountTotal   = "ovs_vswitchd_datapath_revalidator_sweep_count_total"
-	metricDatapathNConnections         = "ovs_vswitchd_datapath_n_connections"
-	metricDatapathNConnectionsIPv4     = "ovs_vswitchd_datapath_n_connections_ipv4"
-	metricDatapathNConnectionsIPv6     = "ovs_vswitchd_datapath_n_connections_ipv6"
-	metricDatapathNConnectionsIPv6Dest = "ovs_vswitchd_datapath_n_connections_ipv6_destinations"
-	metricDatapathNNATUniquePorts      = "ovs_vswitchd_datapath_n_nat_unique_ports"
-	metricCTZoneConnectionsIPv4        = "ovs_vswitchd_datapath_ct_zone_connections_ipv4"
-	metricCTZoneConnectionsIPv6        = "ovs_vswitchd_datapath_ct_zone_connections_ipv6"
-	metricCTNATUniquePorts             = "ovs_vswitchd_datapath_ct_nat_unique_ports"
-	metricCoverage                     = "ovs_vswitchd_coverage"
-	metricPollThreadsPacketsTotal      = "ovs_vswitchd_poll_threads_packets_total"
-	metricPollThreadsBusyCycles        = "ovs_vswitchd_poll_threads_busy_cycles"
-	metricPollThreadsIdleCycles        = "ovs_vswitchd_poll_threads_idle_cycles"
-	revFlowTableCounterName            = "rev_flow_table"
-	decimalBase                        = 10
-	bitSize16                          = 16
+	metricDatapathNFlows                      = "ovs_vswitchd_datapath_n_flows"
+	metricDatapathNOffloadedFlows             = "ovs_vswitchd_datapath_n_offloaded_flows"
+	metricDatapathPacketsTotal                = "ovs_vswitchd_datapath_packets_total"
+	metricDatapathOffloadedPktsTotal          = "ovs_vswitchd_datapath_offloaded_packets_total"
+	metricHWOffloadInserted                   = "ovs_vswitchd_datapath_hw_offload_n_inserted"
+	metricHWOffloadEnqueued                   = "ovs_vswitchd_datapath_hw_offload_n_enqueued"
+	metricHWOffloadCTBidir                    = "ovs_vswitchd_datapath_hw_offload_n_ct_bidir"
+	metricHWOffloadCTUnidir                   = "ovs_vswitchd_datapath_hw_offload_n_ct_unidir"
+	metricRevalidatorFlowsOffloaded           = "ovs_vswitchd_datapath_revalidator_flows_offloaded"
+	metricRevalidatorFlowsSoftware            = "ovs_vswitchd_datapath_revalidator_flows_software"
+	metricRevalidatorStuckDropFlows           = "ovs_vswitchd_datapath_revalidator_stuck_drop_flows"
+	metricRevalidatorSweepCountTotal          = "ovs_vswitchd_datapath_revalidator_sweep_count_total"
+	metricDatapathNConnections                = "ovs_vswitchd_datapath_n_connections"
+	metricDatapathNConnectionsIPv4            = "ovs_vswitchd_datapath_n_connections_ipv4"
+	metricDatapathNConnectionsIPv6            = "ovs_vswitchd_datapath_n_connections_ipv6"
+	metricDatapathNConnectionsIPv6Dest        = "ovs_vswitchd_datapath_n_connections_ipv6_destinations"
+	metricDatapathNNATUniquePorts             = "ovs_vswitchd_datapath_n_nat_unique_ports"
+	metricCTZoneConnectionsIPv4               = "ovs_vswitchd_datapath_ct_zone_connections_ipv4"
+	metricCTZoneConnectionsIPv6               = "ovs_vswitchd_datapath_ct_zone_connections_ipv6"
+	metricCTNATUniquePorts                    = "ovs_vswitchd_datapath_ct_nat_unique_ports"
+	metricCoverage                            = "ovs_vswitchd_coverage"
+	metricPollThreadsPacketsTotal             = "ovs_vswitchd_poll_threads_packets_total"
+	metricPollThreadsBusyCycles               = "ovs_vswitchd_poll_threads_busy_cycles"
+	metricPollThreadsIdleCycles               = "ovs_vswitchd_poll_threads_idle_cycles"
+	revFlowTableCounterName                   = "rev_flow_table"
+	decimalBase                               = 10
+	bitSize16                                 = 16
+	uint64FloatOverflowExp                    = 64
+	maxPlausibleDatapathPackets        uint64 = 1 << 63
 )
 
 // Parse decodes Prometheus text exposition from reader into a
@@ -87,7 +89,7 @@ func Parse(
 		return nil, fmt.Errorf("parse OVS Prometheus metrics: %w", err)
 	}
 
-	dp := parseDatapath(families)
+	dp, warnings := parseDatapath(families)
 	ct := parseConntrack(families, conntrackLimit, natPortLimit)
 	pmds := parsePMDThreads(families)
 
@@ -95,17 +97,20 @@ func Parse(
 		Datapath:   dp,
 		Conntrack:  ct,
 		PMDThreads: pmds,
-		Warnings:   nil,
+		Warnings:   warnings,
 	}, nil
 }
 
-func parseDatapath(families map[string]*dto.MetricFamily) *cardmetrics.OVSDatapathMetrics {
+func parseDatapath(
+	families map[string]*dto.MetricFamily,
+) (*cardmetrics.OVSDatapathMetrics, []string) {
 	flowsTotal, hasFlows := sumMetricFamily(families[metricDatapathNFlows])
 	if !hasFlows {
-		return nil
+		return nil, nil
 	}
 
 	var out cardmetrics.OVSDatapathMetrics
+	var warnings []string
 	out.FlowsTotal = flowsTotal
 
 	if offload := parseOffloadStats(families); offload != nil {
@@ -137,11 +142,31 @@ func parseDatapath(families map[string]*dto.MetricFamily) *cardmetrics.OVSDatapa
 	totalPkts, hasTotalPkts := sumMetricFamily(families[metricDatapathPacketsTotal])
 	offloadedPkts, hasOffloadedPkts := sumMetricFamily(families[metricDatapathOffloadedPktsTotal])
 	if hasTotalPkts && hasOffloadedPkts {
-		out.OffloadedPackets = offloadedPkts
-		out.SoftwarePackets = cardmetrics.ComputeDelta(offloadedPkts, totalPkts)
+		if totalPkts >= maxPlausibleDatapathPackets ||
+			offloadedPkts >= maxPlausibleDatapathPackets {
+			slog.Warn(
+				"cardmetrics: datapath packet counter saturated",
+				"total_packets",
+				totalPkts,
+				"offloaded_packets",
+				offloadedPkts,
+			)
+			warnings = append(
+				warnings,
+				fmt.Sprintf(
+					"datapath packet counter saturated (total=%d offloaded=%d); "+
+						"omitting packet offload breakdown",
+					totalPkts,
+					offloadedPkts,
+				),
+			)
+		} else {
+			out.OffloadedPackets = offloadedPkts
+			out.SoftwarePackets = cardmetrics.ComputeDelta(offloadedPkts, totalPkts)
+		}
 	}
 
-	return &out
+	return &out, warnings
 }
 
 func parseOffloadStats(families map[string]*dto.MetricFamily) *cardmetrics.OffloadStats {
@@ -458,6 +483,10 @@ func metricUint64(metric *dto.Metric) uint64 {
 	val := metricFloat64(metric)
 	if val <= 0 || math.IsNaN(val) || math.IsInf(val, 0) {
 		return 0
+	}
+
+	if val >= math.Ldexp(1, uint64FloatOverflowExp) {
+		return math.MaxUint64
 	}
 
 	return uint64(val)

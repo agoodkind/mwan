@@ -9,6 +9,7 @@ package promparse_test
 //	Output: SwitchTelemetrySample with AggregateOnly false and exact zone/NAT counts
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -126,5 +127,71 @@ func TestParseUnpatchedOVSDOCAMarksAggregateOnly(t *testing.T) {
 
 	if sample.Conntrack == nil || !sample.Conntrack.AggregateOnly || sample.Conntrack.Total != 5 {
 		t.Fatalf("expected AggregateOnly conntrack with 5 conns, got %+v", sample.Conntrack)
+	}
+}
+
+func TestParseRejectsSaturatedDatapathPacketCounters(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Join(
+		[]string{
+			`ovs_vswitchd_datapath_n_flows{datapath="doca@ovs-doca"} 176`,
+			`ovs_vswitchd_datapath_packets_total{datapath="doca@ovs-doca"} 18446744073709549568`,
+			`ovs_vswitchd_datapath_offloaded_packets_total{datapath="doca@ovs-doca"} 18446744073709549568`,
+			`ovs_vswitchd_datapath_revalidator_flows_offloaded{name="doca@ovs-doca"} 172`,
+			`ovs_vswitchd_datapath_revalidator_flows_software{name="doca@ovs-doca"} 4`,
+			`ovs_vswitchd_datapath_revalidator_stuck_drop_flows{name="doca@ovs-doca"} 0`,
+			`ovs_vswitchd_datapath_revalidator_sweep_count_total{name="doca@ovs-doca"} 12`,
+			"",
+		},
+		"\n",
+	)
+
+	sample, err := promparse.Parse(strings.NewReader(raw), nil, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if sample.Datapath == nil {
+		t.Fatal("expected non-nil datapath")
+	}
+
+	if sample.Datapath.OffloadedPackets != 0 || sample.Datapath.SoftwarePackets != 0 {
+		t.Fatalf(
+			"expected saturated packet counters omitted, got offloaded=%d software=%d",
+			sample.Datapath.OffloadedPackets,
+			sample.Datapath.SoftwarePackets,
+		)
+	}
+
+	if sample.Datapath.FlowsOffloaded != 172 || sample.Datapath.FlowsSoftware != 4 {
+		t.Fatalf("unexpected flow counts: %+v", sample.Datapath)
+	}
+
+	if len(sample.Warnings) != 1 ||
+		!strings.Contains(sample.Warnings[0], "datapath packet counter saturated") {
+		t.Fatalf("expected saturation warning, got %v", sample.Warnings)
+	}
+}
+
+func TestParseClampsFloat64OverflowCounter(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Join(
+		[]string{
+			`ovs_vswitchd_datapath_n_flows{datapath="doca@ovs-doca"} 1`,
+			`ovs_vswitchd_poll_threads_packets_total{core="6",datapath="doca@ovs-doca",numa="0"} 1.8446744073709552e+19`,
+			"",
+		},
+		"\n",
+	)
+
+	sample, err := promparse.Parse(strings.NewReader(raw), nil, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(sample.PMDThreads) != 1 || sample.PMDThreads[0].PacketsReceived != math.MaxUint64 {
+		t.Fatalf("expected clamped MaxUint64, got %+v", sample.PMDThreads)
 	}
 }
