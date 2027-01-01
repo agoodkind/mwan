@@ -229,6 +229,138 @@ func TestSetupCompilesAllTypedMatchesAndActions(t *testing.T) {
 			},
 			Actions: []ovsconfig.Action{{ID: 1, Drop: &ovsconfig.Presence{}}},
 		},
+		{
+			Name:     "nat64-siit-6to4",
+			Table:    6,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIPv6,
+				IPv6Dst:  "64:ff9b::/96",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:       ovsconfig.NAT64ModeSIIT,
+						Direction:  ovsconfig.NAT64Dir6To4,
+						Prefix:     "64:ff9b::/96",
+						SourceIPv4: "10.240.65.2",
+					},
+				},
+				{ID: 2, Output: "wan0"},
+			},
+		},
+		{
+			Name:     "nat64-siit-4to6",
+			Table:    6,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  "10.240.65.2/32",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:            ovsconfig.NAT64ModeSIIT,
+						Direction:       ovsconfig.NAT64Dir4To6,
+						Prefix:          "64:ff9b::/96",
+						DestinationIPv6: "fd00:10::2",
+					},
+				},
+				{ID: 2, Output: "lan0"},
+			},
+		},
+		{
+			Name:     "nat64-pool-6to4",
+			Table:    7,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIPv6,
+				IPv6Dst:  "64:ff9b::/96",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:      ovsconfig.NAT64ModePool,
+						Direction: ovsconfig.NAT64Dir6To4,
+						Prefix:    "64:ff9b::/96",
+						Zone:      new(uint16(10)),
+						PoolStart: "10.240.65.1",
+						PoolEnd:   "10.240.65.254",
+					},
+				},
+				{ID: 2, Output: "wan0"},
+			},
+		},
+		{
+			Name:     "nat64-pool-4to6",
+			Table:    7,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  "10.240.65.0/24",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:      ovsconfig.NAT64ModePool,
+						Direction: ovsconfig.NAT64Dir4To6,
+						Prefix:    "64:ff9b::/96",
+						Zone:      new(uint16(10)),
+					},
+				},
+				{ID: 2, Output: "lan0"},
+			},
+		},
+		{
+			Name:     "nat64-bib-6to4",
+			Table:    8,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIPv6,
+				IPv6Dst:  "64:ff9b::/96",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:      ovsconfig.NAT64ModeBIB,
+						Direction: ovsconfig.NAT64Dir6To4,
+						Prefix:    "64:ff9b::/96",
+						Zone:      new(uint16(11)),
+						PoolStart: "203.0.113.10",
+						PoolEnd:   "203.0.113.10",
+						PortMin:   new(uint16(40000)),
+						PortMax:   new(uint16(49999)),
+					},
+				},
+				{ID: 2, Output: "wan0"},
+			},
+		},
+		{
+			Name:     "nat64-bib-4to6",
+			Table:    8,
+			Priority: 100,
+			Match: &ovsconfig.Match{
+				Protocol: ovsconfig.ProtocolIP,
+				IPv4Dst:  "203.0.113.10/32",
+			},
+			Actions: []ovsconfig.Action{
+				{
+					ID: 1,
+					NAT64: &ovsconfig.NAT64Action{
+						Mode:      ovsconfig.NAT64ModeBIB,
+						Direction: ovsconfig.NAT64Dir4To6,
+						Prefix:    "64:ff9b::/96",
+						Zone:      new(uint16(11)),
+					},
+				},
+				{ID: 2, Output: "lan0"},
+			},
+		},
 	}
 
 	err := ovs.Setup(t.Context(), testOVSConfig(t, flows), nil)
@@ -348,6 +480,45 @@ func TestSetupRejectsInvalidTypedMatchesAndActions(t *testing.T) {
 				Name:     "unknown-port",
 				Priority: 100,
 				Actions:  []ovsconfig.Action{{ID: 1, Output: "ghost0"}},
+			},
+			want: "compile OpenFlow rule",
+		},
+		{
+			name: "nat64 invalid mode",
+			flow: ovsconfig.Flow{
+				Name:     "bad-nat64-mode",
+				Priority: 100,
+				Match:    &ovsconfig.Match{Protocol: ovsconfig.ProtocolIPv6},
+				Actions: []ovsconfig.Action{
+					{
+						ID: 1,
+						NAT64: &ovsconfig.NAT64Action{
+							Mode:      "unknown",
+							Direction: ovsconfig.NAT64Dir6To4,
+							Prefix:    "64:ff9b::/96",
+						},
+					},
+				},
+			},
+			want: "invalid nat64 mode",
+		},
+		{
+			name: "nat64 6to4 on ipv4 match fails libopenvswitch prerequisite",
+			flow: ovsconfig.Flow{
+				Name:     "bad-nat64-family",
+				Priority: 100,
+				Match:    &ovsconfig.Match{Protocol: ovsconfig.ProtocolIP},
+				Actions: []ovsconfig.Action{
+					{
+						ID: 1,
+						NAT64: &ovsconfig.NAT64Action{
+							Mode:       ovsconfig.NAT64ModeSIIT,
+							Direction:  ovsconfig.NAT64Dir6To4,
+							Prefix:     "64:ff9b::/96",
+							SourceIPv4: "10.240.65.2",
+						},
+					},
+				},
 			},
 			want: "compile OpenFlow rule",
 		},

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/nat64policy"
 )
 
 func renderActions(actions []ovsconfig.Action) (string, error) {
@@ -99,6 +100,8 @@ func renderComplexAction(action ovsconfig.Action) (string, error) {
 		return renderCT(action.CT)
 	case action.CheckPktLarger != nil:
 		return renderCheckPktLarger(action.CheckPktLarger)
+	case action.NAT64 != nil:
+		return renderNAT64(action.NAT64)
 	case action.Clone != nil:
 		if len(action.Clone.Actions) == 0 {
 			err := fmt.Errorf("%w: empty clone action", errExpression)
@@ -411,6 +414,96 @@ func renderCheckPktLarger(check *ovsconfig.CheckPktLarger) (string, error) {
 		strconv.FormatUint(uint64(check.Bytes.Bytes), decimalBase) +
 		"->reg" + strconv.FormatUint(uint64(check.Register), decimalBase) +
 		"[" + strconv.FormatUint(uint64(check.Bit), decimalBase) + "])", nil
+}
+
+func renderNAT64(nat64 *ovsconfig.NAT64Action) (string, error) {
+	tokenValidator := nat64policy.AddressValidatorFunc(func(field string, raw string) error {
+		return renderAddressToken("nat64 "+field, raw)
+	})
+	if err := nat64policy.Validate(*nat64, tokenValidator); err != nil {
+		wrapped := fmt.Errorf("%w: %w", errExpression, err)
+		slog.Error("Invalid OpenFlow nat64 action", "mode", nat64.Mode, "err", wrapped)
+
+		return "", wrapped
+	}
+
+	if err := renderAddressToken("nat64 prefix", nat64.Prefix); err != nil {
+		return "", err
+	}
+
+	parts := []string{
+		"mode=" + nat64.Mode,
+		"dir=" + nat64.Direction,
+	}
+	if nat64.Zone != nil {
+		parts = append(parts, "zone="+strconv.FormatUint(uint64(*nat64.Zone), decimalBase))
+	}
+
+	parts = append(parts, "prefix="+nat64.Prefix)
+
+	extra, err := renderNAT64ModeOperands(nat64)
+	if err != nil {
+		return "", err
+	}
+
+	parts = append(parts, extra...)
+
+	return "nat64(" + strings.Join(parts, ",") + ")", nil
+}
+
+func renderNAT64ModeOperands(nat64 *ovsconfig.NAT64Action) ([]string, error) {
+	if nat64.Mode == ovsconfig.NAT64ModeSIIT {
+		return renderNAT64SIITOperands(nat64)
+	}
+
+	if nat64.Direction != ovsconfig.NAT64Dir6To4 {
+		return nil, nil
+	}
+
+	if err := renderAddressToken("nat64 pool-start", nat64.PoolStart); err != nil {
+		return nil, err
+	}
+
+	var spec strings.Builder
+	spec.WriteString("pool=")
+	spec.WriteString(nat64.PoolStart)
+
+	if nat64.PoolEnd != "" {
+		if err := renderAddressToken("nat64 pool-end", nat64.PoolEnd); err != nil {
+			return nil, err
+		}
+
+		spec.WriteByte('-')
+		spec.WriteString(nat64.PoolEnd)
+	}
+
+	if nat64.PortMin != nil {
+		spec.WriteByte(':')
+		spec.WriteString(strconv.FormatUint(uint64(*nat64.PortMin), decimalBase))
+
+		if nat64.PortMax != nil {
+			spec.WriteByte('-')
+			spec.WriteString(strconv.FormatUint(uint64(*nat64.PortMax), decimalBase))
+		}
+	}
+
+	return []string{spec.String()}, nil
+}
+
+func renderNAT64SIITOperands(nat64 *ovsconfig.NAT64Action) ([]string, error) {
+	if nat64.Direction == ovsconfig.NAT64Dir6To4 {
+		if err := renderAddressToken("nat64 source-ipv4", nat64.SourceIPv4); err != nil {
+			return nil, err
+		}
+
+		return []string{"src=" + nat64.SourceIPv4}, nil
+	}
+
+	if err := renderAddressToken("nat64 destination-ipv6", nat64.DestinationIPv6); err != nil {
+		return nil, err
+	}
+
+	return []string{"dst=" + nat64.DestinationIPv6}, nil
 }
 
 func renderLearn(learn *ovsconfig.LearnAction) (string, error) {
