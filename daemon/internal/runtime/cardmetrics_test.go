@@ -279,8 +279,8 @@ func TestCardMetricsRunnerSkipsOTLPWhenEndpointEmpty(t *testing.T) {
 	runner.Start(ctx)
 	runner.Stop(context.Background())
 
-	if runner.exporter != nil {
-		t.Fatal("exporter != nil with empty OTLP endpoint, want nil")
+	if runner.otlpPub != nil || runner.promSrv != nil {
+		t.Fatal("exporters != nil with empty endpoints, want nil")
 	}
 }
 
