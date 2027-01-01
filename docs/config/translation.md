@@ -20,6 +20,8 @@ Supported translation modes:
 | IPv6 | `masquerade` | Translates internal IPv6 source addresses to the outgoing interface address. |
 | IPv6 | `nptv6` | Applies stateless RFC 6296 prefix translation between an internal IPv6 prefix and an external IPv6 prefix. |
 
+On the OVS dataplane, OpenFlow flow rules also support a typed `nat64` action for `/96` prefixes such as `64:ff9b::/96`. Operators select one of three modes: `siit` for stateless RFC 7915 and RFC 7757 mapping, `pool` for dynamic per-client IPv4 allocation feeding IPv4 `ct(nat)`, or `bib` for stateful RFC 6146 5-tuple bindings.
+
 IPv4 static one-to-one mappings appear inside a provider's `napt44`
 configuration rather than as a separate mode. A matching static mapping takes
 precedence over masquerade because the firewall compiler places static SNAT

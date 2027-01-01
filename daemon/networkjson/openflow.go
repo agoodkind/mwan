@@ -22,6 +22,7 @@ import (
 	"goodkind.io/mwan/daemon/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/bgpsession"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/nat64policy"
 )
 
 const (
@@ -315,6 +316,10 @@ func validateOVSControlAction(
 		return validateCheckPktLarger(action.CheckPktLarger)
 	}
 
+	if action.NAT64 != nil {
+		return validateNAT64Action(loaded, connections, action.NAT64, forEachRoute)
+	}
+
 	if action.Clone != nil {
 		if inClone || len(action.Clone.Actions) == 0 {
 			return errInvalidClone
@@ -493,6 +498,33 @@ func validateCheckPktLarger(check *ovsconfig.CheckPktLarger) error {
 
 	if check.Bit > ovsconfig.MaxRegisterBit {
 		return errInvalidBit
+	}
+
+	return nil
+}
+
+func validateNAT64Action(
+	loaded *Config,
+	connections map[string]interfaceintent.Connection,
+	nat64 *ovsconfig.NAT64Action,
+	forEachRoute *ovsconfig.ForEachRoute,
+) error {
+	validator := nat64policy.AddressValidatorFunc(func(_ string, raw string) error {
+		return validateTypedPlaceholder(
+			loaded,
+			connections,
+			raw,
+			[]string{ovsLeaseKindDHCPv4},
+			forEachRoute,
+			[]string{ovsconfig.PlaceholderRouteAddr},
+			"",
+		)
+	})
+
+	if err := nat64policy.Validate(*nat64, validator); err != nil {
+		slog.Error("Invalid OpenFlow nat64 action", "mode", nat64.Mode, "err", err)
+
+		return fmt.Errorf("validate nat64 action: %w", err)
 	}
 
 	return nil

@@ -337,6 +337,107 @@ func TestTypedOpenFlowRejectsRemovedFreeTextAndInvalidValues(t *testing.T) {
 	}
 }
 
+func TestLoadOVSNAT64ValidAndInvalid(t *testing.T) {
+	t.Parallel()
+
+	const schema = "../yangpub/schema"
+
+	validDoc := []byte(
+		`{
+		"ietf-interfaces:interfaces": {
+			"interface": [
+				{
+					"name": "wan0",
+					"type": "iana-if-type:other",
+					"goodkind-mwan-steering:connection-id": "uplink-a",
+					"goodkind-mwan-steering:owner": "mwan",
+					"goodkind-mwan-steering:link": {"mtu": 1500},
+					"goodkind-mwan-steering:wan": {"name": "provider-a"},
+					"ietf-ip:ipv4": {
+						"enabled": true,
+						"goodkind-mwan-steering:dhcp": true,
+						"goodkind-mwan-steering:route-metric": 100
+					}
+				},
+				{"name": "lan0", "type": "iana-if-type:other"}
+			],
+			"goodkind-mwan-steering:dataplane": "ovs",
+			"goodkind-mwan-steering:ovs": {
+				"database-socket": "/run/openvswitch/db.sock",
+				"bridge": "br-typed",
+				"datapath-type": "netdev",
+				"port": [
+					{"name": "lan0", "type": "system"},
+					{"name": "wan0", "type": "system"}
+				],
+				"openflow": {
+					"socket": "/run/openvswitch/br-typed.mgmt",
+					"flow": [
+						{
+							"name": "nat64-bib",
+							"table": 0,
+							"priority": 200,
+							"match": {
+								"in-port": "lan0",
+								"protocol": "ipv6",
+								"ipv6-dst": "64:ff9b::/96"
+							},
+							"action": [
+								{
+									"id": 1,
+									"nat64": {
+										"mode": "bib",
+										"direction": "6to4",
+										"prefix": "64:ff9b::/96",
+										"zone": 11,
+										"pool-start": "203.0.113.10",
+										"pool-end": "203.0.113.10",
+										"port-min": 40000,
+										"port-max": 49999
+									}
+								},
+								{"id": 2, "output": "wan0"}
+							]
+						}
+					]
+				}
+			}
+		}
+	}`,
+	)
+
+	cfg, err := networkload.LoadOVS(writeDocument(t, validDoc), schema)
+	if err != nil {
+		t.Fatalf("LoadOVS(valid nat64) failed: %v", err)
+	}
+
+	got := cfg.OpenFlow.Flows[0].Actions[0].NAT64
+	if got == nil || got.Mode != ovsconfig.NAT64ModeBIB || got.Prefix != "64:ff9b::/96" {
+		t.Fatalf("decoded NAT64 action = %+v, want bib 64:ff9b::/96", got)
+	}
+
+	invalidDoc := replaceOnce(t, validDoc, `"prefix": "64:ff9b::/96"`, `"prefix": "64:ff9b::/64"`)
+	if _, err := networkjson.Decode(invalidDoc); err == nil {
+		t.Fatal("networkjson.Decode(nat64 /64 prefix) succeeded, want error")
+	}
+
+	missingPortDoc := replaceOnce(t, validDoc, `"port-min": 40000,`, ``)
+	missingPortDoc = replaceOnce(t, missingPortDoc, `"port-max": 49999`, ``)
+	if _, err := networkload.LoadOVS(writeDocument(t, missingPortDoc), schema); err == nil {
+		t.Fatal("LoadOVS(nat64 bib without port-min) succeeded, want YANG error")
+	}
+
+	kernelDoc := replaceOnce(
+		t,
+		validDoc,
+		`"goodkind-mwan-steering:dataplane": "ovs"`,
+		`"goodkind-mwan-steering:dataplane": "kernel"`,
+	)
+	if _, err := networkload.LoadOVS(writeDocument(t, kernelDoc), schema); err == nil {
+		t.Fatal("LoadOVS(kernel dataplane with ovs nat64) succeeded, want YANG error")
+	}
+}
+
 func TestForEachRouteYANGAndJSONValidation(t *testing.T) {
 	t.Parallel()
 
