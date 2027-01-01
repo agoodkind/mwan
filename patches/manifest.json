@@ -5,11 +5,11 @@
       "name": "doca-openvswitch",
       "doca_version": "3.6.1",
       "package_version": "3.6.1000-1",
-      "patched_version": "3.6.1000-1+mwan6",
+      "patched_version": "3.6.1000-1+mwan7",
       "archive_url": "https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb",
       "archive_sha256": "fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd",
       "base_tree": "37b141aaa8fa978e43e31545d449cf99cadf9cd0",
-      "expected_tree": "7a96b5815f496819770b8c5bc2a1fd2f3baca72c",
+      "expected_tree": "9b99ea822a437b97e6beb674e48e6667624af985",
       "patches": [
         {
           "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
@@ -46,6 +46,12 @@
           "ticket": "MWAN-891",
           "sha256": "6d3b586b0d4a760c6146b6e46f1bfe12c288933585732d7a8ac660050ce48e3c",
           "expected_tree": "7a96b5815f496819770b8c5bc2a1fd2f3baca72c"
+        },
+        {
+          "path": "doca-openvswitch/0007-revalidator-clamp-stat-reset.patch",
+          "ticket": "MWAN-896",
+          "sha256": "85074c4aa431060060de8282dd2300a58dcb4c9ef96d58dd70c55ce5c1532564",
+          "expected_tree": "9b99ea822a437b97e6beb674e48e6667624af985"
         }
       ]
     }
@@ -82,6 +88,14 @@
       "selectors": [
         "mwan-fieldtest:ovs-mixed-nat64-siit",
         "mwan-fieldtest:ovs-mixed-nat64-dynamic-pool",
+        "mwan-fieldtest:ovs-mixed-nat64-stateful-bib"
+      ]
+    },
+    {
+      "feature": "Clamp revalidator stat-reset deltas to zero so datapath offload packet totals do not saturate at UINT64_MAX",
+      "source": "doca-openvswitch",
+      "ticket": "MWAN-896",
+      "selectors": [
         "mwan-fieldtest:ovs-mixed-nat64-stateful-bib"
       ]
     }

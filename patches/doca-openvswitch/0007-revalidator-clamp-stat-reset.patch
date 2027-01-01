@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 14:20:00 -0800
+Subject: [PATCH] revalidator: clamp stat-reset packet and byte deltas to zero (MWAN-896)
+
+When a hardware flow counter resets below ukey->stats.n_packets,
+revalidate_ukey__ and push_dp_ops previously logged ukey_invalid_stat_reset
+but still pushed the wrapped unsigned difference (~UINT64_MAX) into
+xlate_push_stats, saturating ofproto_get_pkt_stats and Prometheus
+ovs_vswitchd_datapath_offloaded_packets_total at UINT64_MAX. Clamp both
+packet and byte deltas to zero on non-wrap stat resets while preserving
+ukey_invalid_stat_reset coverage and warnings.
+
+diff --git a/ofproto/ofproto-dpif-upcall.c b/ofproto/ofproto-dpif-upcall.c
+--- a/ofproto/ofproto-dpif-upcall.c
++++ b/ofproto/ofproto-dpif-upcall.c
+@@ -2812,7 +2812,12 @@ revalidate_ukey__(struct udpif *udpif, const struct udpif_key *ukey,
+         /* Report cases where the packet counter is lower than the previous
+          * instance, but exclude the potential wrapping of an uint64_t. */
+         COVERAGE_INC(ukey_invalid_stat_reset);
+         log_unexpected_stats_jump(ukey, stats);
++        push.n_packets = 0;
++        push.n_bytes = 0;
++    } else if (stats->n_bytes < ukey->stats.n_bytes &&
++               ukey->stats.n_bytes < UINT64_THREE_QUARTERS) {
++        push.n_bytes = 0;
+     }
+ 
+     if (reval_schedule_need_revalidate(sched, ukey->reval_gen, &reval_reason)) {
+@@ -2957,7 +2962,12 @@ push_dp_ops(struct udpif *udpif, struct ukey_op *ops, size_t n_ops)
+                 /* Report cases where the packet counter is lower than the
+                  * previous instance, but exclude the potential wrapping of an
+                  * uint64_t. */
+                 COVERAGE_INC(ukey_invalid_stat_reset);
++                push->n_packets = 0;
++                push->n_bytes = 0;
++            } else if (stats->n_bytes < op->ukey->stats.n_bytes &&
++                       op->ukey->stats.n_bytes < UINT64_THREE_QUARTERS) {
++                push->n_bytes = 0;
+             }
+ 
+             ovs_mutex_unlock(&op->ukey->mutex);
