@@ -1,0 +1,33 @@
+name: Package and attest one monitoring release archive
+description: Package one compiled mwan-monitoring binary with its configuration examples, attest the archive, and stage it for release.
+
+inputs:
+  id:
+    description: Target identifier, such as linux_amd64_glibc.
+    required: true
+  binary-path:
+    description: Path to the compiled mwan-monitoring binary.
+    required: true
+  archive:
+    description: Output archive filename inside monitoring/dist/.
+    required: true
+  extra-files:
+    description: Space-separated extra files or globs copied into the archive root.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Stage and archive monitoring release
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+        BINARY_PATH: ${{ inputs.binary-path }}
+        ARCHIVE: ${{ inputs.archive }}
+        EXTRA_FILES: ${{ inputs.extra-files }}
+      run: bash "${GITHUB_ACTION_PATH}/archive.sh"
+
+    - uses: ./.github/actions/publish-monitoring-artifact
+      with:
+        id: ${{ inputs.id }}
+        archive: ${{ inputs.archive }}

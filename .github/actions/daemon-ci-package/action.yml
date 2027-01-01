@@ -1,0 +1,46 @@
+name: Package and attest daemon CI archives
+description: Package mwan-daemon without publishing, attest both daemon and stack archives, and upload CI release artifacts.
+
+inputs:
+  arch:
+    description: Native Linux architecture, amd64 or arm64.
+    required: true
+  release-tag:
+    description: CI release tag threaded through archive packaging.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Package without publishing
+      shell: bash
+      working-directory: daemon
+      env:
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        RELEASE_STAGE: package
+      run: docker compose run --pull never --rm release
+
+    - id: attest-daemon
+      name: Attest mwan-daemon archive
+      uses: actions/attest@v4
+      with:
+        subject-path: daemon/dist/mwan-daemon_linux_${{ inputs.arch }}.tar.gz
+
+    - id: attest-stack
+      name: Attest wanconfig-stack archive
+      uses: actions/attest@v4
+      with:
+        subject-path: daemon/dist/wanconfig-stack_linux_${{ inputs.arch }}.tar.gz
+
+    - name: Upload packaged daemon artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-daemon-linux-${{ inputs.arch }}
+        path: |
+          daemon/dist/*.tar.gz
+          ${{ steps.attest-daemon.outputs.bundle-path }}
+          ${{ steps.attest-stack.outputs.bundle-path }}
+        if-no-files-found: error

@@ -1,0 +1,82 @@
+# Both CI workflows build native Linux daemon and monitoring binaries and refresh shared caches.
+name: CI Builds
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+env:
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: '0'
+  SCCACHE_CACHE_SIZE: 2G
+  SCCACHE_IDLE_TIMEOUT: '0'
+  SCCACHE_DIR: /tmp/mwan-sccache
+
+jobs:
+  linux-amd64:
+    name: Linux (amd64)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v7
+      - name: Export daemon builder layers
+        uses: ./.github/actions/daemon-builder-export
+        with:
+          arch: amd64
+          services: build netns systemd
+      - name: Build daemon release binaries
+        uses: ./.github/actions/daemon-release-build
+        with:
+          arch: amd64
+          release-tag: ci-${{ github.run_id }}-${{ github.sha }}
+      - name: Package and attest daemon archives
+        uses: ./.github/actions/daemon-ci-package
+        with:
+          arch: amd64
+          release-tag: ci-${{ github.run_id }}-${{ github.sha }}
+      - uses: ./.github/actions/setup-monitoring
+        with:
+          flavor: glibc
+          cache-prefix: monitoring-ci-glibc-${{ runner.arch }}
+      - name: Build monitoring glibc release binary
+        run: make -C monitoring build-glibc
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+
+  linux-arm64:
+    name: Linux (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Export daemon builder layers
+        uses: ./.github/actions/daemon-builder-export
+        with:
+          arch: arm64
+          services: build
+      - name: Build daemon release binaries
+        uses: ./.github/actions/daemon-release-build
+        with:
+          arch: arm64
+          release-tag: ci-${{ github.run_id }}-${{ github.sha }}
+      - name: Package and attest daemon archives
+        uses: ./.github/actions/daemon-ci-package
+        with:
+          arch: arm64
+          release-tag: ci-${{ github.run_id }}-${{ github.sha }}
+      - uses: ./.github/actions/setup-monitoring
+        with:
+          flavor: musl
+          cache-prefix: monitoring-ci-musl-arm64
+      - name: Lint monitoring musl target
+        run: make -C monitoring lint-musl
+      - name: Build monitoring musl release binary
+        run: make -C monitoring build-musl
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats

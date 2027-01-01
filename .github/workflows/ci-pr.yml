@@ -12,25 +12,17 @@ permissions:
   contents: read
 
 jobs:
-  modules:
-    name: Modules
-    uses: ./.github/workflows/_go-modules-ci.yml
+  test:
+    name: Test
+    uses: ./.github/workflows/_ci-test.yml
     permissions:
       contents: read
       id-token: write
 
-  daemon:
-    name: daemon
-    uses: ./.github/workflows/_daemon-ci.yml
+  build:
+    name: Build
+    uses: ./.github/workflows/_ci-build.yml
     permissions:
       contents: read
       id-token: write
       attestations: write
-
-  monitoring:
-    name: monitoring
-    uses: ./.github/workflows/_monitoring-ci.yml
-
-  ovs-doca-patches:
-    name: ovs-doca-patches
-    uses: ./.github/workflows/test.ovs-patches.yml
