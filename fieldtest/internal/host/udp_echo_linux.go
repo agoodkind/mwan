@@ -55,9 +55,19 @@ func (h *LinuxHost) RunUDPEchoBurst(
 		return emptyUDPEchoBurstReport(), err
 	}
 
-	network := networkUDP4
+	dialNetwork := networkUDP4
 	if spec.Dst.Addr().Is6() {
-		network = networkUDP6
+		dialNetwork = networkUDP6
+	}
+
+	listenAddr := spec.Dst
+	if spec.ListenAddr.IsValid() {
+		listenAddr = spec.ListenAddr
+	}
+
+	listenNetwork := networkUDP4
+	if listenAddr.Addr().Is6() {
+		listenNetwork = networkUDP6
 	}
 
 	recvNamespaces := make([]string, 0, 1+len(spec.ExtraRecvNS))
@@ -66,7 +76,7 @@ func (h *LinuxHost) RunUDPEchoBurst(
 
 	serverConns := make([]net.PacketConn, 0, len(recvNamespaces))
 	for _, recvNS := range recvNamespaces {
-		serverConn, err := h.listenUDPInNS(ctx, recvNS, network, spec.Dst.String())
+		serverConn, err := h.listenUDPInNS(ctx, recvNS, listenNetwork, listenAddr.String())
 		if err != nil {
 			for _, openConn := range serverConns {
 				_ = openConn.Close()
@@ -96,7 +106,7 @@ func (h *LinuxHost) RunUDPEchoBurst(
 	openClientFn := func(clientCtx context.Context, srcPort uint16) (net.PacketConn, error) {
 		bindAddr := netip.AddrPortFrom(spec.SrcIP, srcPort)
 
-		return listenCfg.ListenPacket(clientCtx, network, bindAddr.String())
+		return listenCfg.ListenPacket(clientCtx, dialNetwork, bindAddr.String())
 	}
 
 	dstAddr := net.UDPAddrFromAddrPort(spec.Dst)

@@ -74,6 +74,16 @@
       "selectors": [
         "mwan-fieldtest:ovs-fast-failover-watch-port"
       ]
+    },
+    {
+      "feature": "Hardware NAT64 translation for 64:ff9b::/96 across SIIT, dynamic pool, and stateful BIB modes",
+      "source": "doca-openvswitch",
+      "ticket": "MWAN-891",
+      "selectors": [
+        "mwan-fieldtest:ovs-mixed-nat64-siit",
+        "mwan-fieldtest:ovs-mixed-nat64-dynamic-pool",
+        "mwan-fieldtest:ovs-mixed-nat64-stateful-bib"
+      ]
     }
   ]
 }

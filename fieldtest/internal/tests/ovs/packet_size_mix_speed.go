@@ -130,6 +130,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			Port:            packetSizeMixPort64B,
 			PayloadBytes:    packetSizeMixPayload64B,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameIMIX,
@@ -138,6 +139,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			Port:            packetSizeMixPortIMIX,
 			PayloadBytes:    pmd56PayloadIMIX,
 			PayloadMTUMinus: 0,
+			Spec:            nil,
 		},
 		{
 			Name:            phaseNameFull,
@@ -146,6 +148,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			Port:            packetSizeMixPortFull,
 			PayloadBytes:    0,
 			PayloadMTUMinus: ipv4UDPHeaderBytes,
+			Spec:            nil,
 		},
 	}
 }

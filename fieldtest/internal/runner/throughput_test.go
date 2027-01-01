@@ -889,3 +889,100 @@ func TestRunMultiPhasePayloadResolutionAcrossMTUs(t *testing.T) {
 		t.Fatalf("MTU 1600 full phase report = %+v, want Bidirectional=true PayloadBytes=1572", got)
 	}
 }
+
+func TestRunMultiPhasePerPhaseSpecOverride(t *testing.T) {
+	t.Parallel()
+
+	mockHost := &stubSpeedHost{
+		throughput: runner.ThroughputReport{
+			Protocol:        "tcp",
+			DurationSeconds: 10.0,
+			UploadMbps:      12000.0,
+			DownloadMbps:    11500.0,
+			TotalMbps:       23500.0,
+			UploadPPS:       1000000.0,
+			DownloadPPS:     960000.0,
+			TotalPPS:        1960000.0,
+		},
+	}
+
+	vxlanUDPSpec := &runner.ThroughputSpec{
+		Protocol:        "udp",
+		ParallelStreams: 0,
+		Duration:        10 * time.Second,
+		Bitrate:         "0",
+		ServerNS:        "isp-b",
+		ServerBind:      "198.51.102.2",
+		ClientNS:        "probe",
+		ClientBind:      "fd00:10:0:1::2",
+		TargetAddr:      "64:ff9b::c633:6602",
+		UploadLink:      "vxlan0",
+		DownloadLink:    "nic1.102",
+	}
+
+	testCase := runner.Test{
+		ID:          "mixed-nat64-override",
+		SkipGateway: true,
+		Ports: []runner.HostPort{
+			{Namespace: "probe", Link: "nic0"},
+			{Namespace: "isp-a", Link: "nic1.101"},
+		},
+		MTUs: []int{1500, 1600},
+		Throughput: &runner.ThroughputSpec{
+			Protocol:        "tcp",
+			ParallelStreams: 16,
+			Duration:        10 * time.Second,
+			ServerNS:        "isp-a",
+			ServerBind:      "198.51.100.2",
+			ClientNS:        "probe",
+			ClientBind:      "fd00:10::2",
+			TargetAddr:      "64:ff9b::c633:6402",
+			Port:            5401,
+			MTUPortStride:   20,
+			UploadLink:      "nic0",
+			DownloadLink:    "nic1.101",
+			Phases: []runner.ThroughputPhase{
+				{Name: "tcp-upload", Bidirectional: false, Reverse: false, Port: 5401},
+				{
+					Name:            "vxlan-udp-bidirectional",
+					Bidirectional:   true,
+					Reverse:         false,
+					Port:            5412,
+					PayloadMTUMinus: 100,
+					Spec:            vxlanUDPSpec,
+				},
+			},
+		},
+	}
+
+	results := runner.Run(
+		context.Background(),
+		testCase,
+		runner.RunOptions{},
+		mockHost,
+		forbiddenGateway{},
+		slog.New(slog.DiscardHandler),
+	)
+
+	if len(results) != 2 || results[0].Status != runner.StatusPass ||
+		results[1].Status != runner.StatusPass {
+		t.Fatalf("results = %+v, want 2 passing results", results)
+	}
+
+	if len(mockHost.throughputCalls) != 4 {
+		t.Fatalf("RunThroughput calls = %d, want 4", len(mockHost.throughputCalls))
+	}
+
+	mtu1500UDP := mockHost.throughputCalls[1]
+	if mtu1500UDP.Protocol != "udp" || mtu1500UDP.ServerNS != "isp-b" ||
+		mtu1500UDP.UploadLink != "vxlan0" || mtu1500UDP.DownloadLink != "nic1.102" ||
+		mtu1500UDP.Port != 5412 || mtu1500UDP.PayloadBytes != 1400 || !mtu1500UDP.Bidirectional {
+		t.Fatalf("MTU 1500 override spec = %+v", mtu1500UDP)
+	}
+
+	mtu1600UDP := mockHost.throughputCalls[3]
+	if mtu1600UDP.Port != 5432 || mtu1600UDP.PayloadBytes != 1500 ||
+		mtu1600UDP.TargetAddr != "64:ff9b::c633:6602" {
+		t.Fatalf("MTU 1600 override spec = %+v", mtu1600UDP)
+	}
+}

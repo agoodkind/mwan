@@ -254,6 +254,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				Port:            pfPortTCPHTTP,
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
+				Spec:            nil,
 			},
 			{
 				Name:            phaseNameDownload,
@@ -262,6 +263,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				Port:            pfPortTCPHTTPS,
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
+				Spec:            nil,
 			},
 			{
 				Name:            phaseNameBidirectional,
@@ -270,6 +272,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				Port:            pfPortTCPSSH,
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
+				Spec:            nil,
 			},
 		},
 	}
