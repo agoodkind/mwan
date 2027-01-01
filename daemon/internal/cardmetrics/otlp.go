@@ -444,16 +444,19 @@ func observeConntrackMetrics(
 	baseOpt := metric.WithAttributes(baseAttrs...)
 	if snap.Conntrack != nil {
 		observer.ObserveInt64(inst.conntrackCount, clampInt64(snap.Conntrack.Total), baseOpt)
-		observer.ObserveInt64(
-			inst.conntrackIPv4Count,
-			clampInt64(snap.Conntrack.IPv4Count),
-			baseOpt,
-		)
-		observer.ObserveInt64(
-			inst.conntrackIPv6Count,
-			clampInt64(snap.Conntrack.IPv6Count),
-			baseOpt,
-		)
+		if !snap.Conntrack.AggregateOnly {
+			observer.ObserveInt64(
+				inst.conntrackIPv4Count,
+				clampInt64(snap.Conntrack.IPv4Count),
+				baseOpt,
+			)
+			observer.ObserveInt64(
+				inst.conntrackIPv6Count,
+				clampInt64(snap.Conntrack.IPv6Count),
+				baseOpt,
+			)
+		}
+
 		if snap.Conntrack.ConfiguredLimit != nil {
 			observer.ObserveInt64(
 				inst.conntrackLimit,
