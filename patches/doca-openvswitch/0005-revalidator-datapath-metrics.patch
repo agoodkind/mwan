@@ -1,0 +1,187 @@
+From 196639a114f62376fc9a9c8f74847767be969f0f Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 00:24:11 -0800
+Subject: [PATCH] revalidator: expose background datapath offload and
+ stuck-drop metrics (MWAN-890)
+
+
+diff --git a/ofproto/ofproto-dpif-metrics.c b/ofproto/ofproto-dpif-metrics.c
+index 6dbb582..f11461f 100644
+--- a/ofproto/ofproto-dpif-metrics.c
++++ b/ofproto/ofproto-dpif-metrics.c
+@@ -186,6 +186,7 @@ METRICS_ENTRIES(ofproto_dpif, revalidator_entries, "revalidator", revalidator_re
+ );
+ 
+ METRICS_DECLARE(udpif_entries);
++METRICS_DECLARE(udpif_revalidator_summary_entries);
+ METRICS_DECLARE(udpif_total_entries);
+ METRICS_DECLARE(revalidator_dump_duration);
+ METRICS_DECLARE(revalidator_flow_del_latency);
+@@ -201,6 +202,7 @@ ofproto_dpif_metrics_register(void)
+ 
+     METRICS_REGISTER(datapath_entries);
+     METRICS_REGISTER(udpif_entries);
++    METRICS_REGISTER(udpif_revalidator_summary_entries);
+     METRICS_REGISTER(udpif_total_entries);
+     METRICS_REGISTER(revalidator_entries);
+     METRICS_REGISTER(revalidator_dump_duration);
+diff --git a/ofproto/ofproto-dpif-upcall.c b/ofproto/ofproto-dpif-upcall.c
+index 15d1063..3edf7c8 100644
+--- a/ofproto/ofproto-dpif-upcall.c
++++ b/ofproto/ofproto-dpif-upcall.c
+@@ -151,6 +151,13 @@ struct revalidator {
+                                         * read locklessly by the main thread. */
+ 
+     struct histogram flow_del_latency;
++
++    atomic_uint64_t sweep_flows_offloaded;
++    atomic_uint64_t sweep_flows_software;
++    atomic_uint64_t sweep_stuck_drop_flows;
++    atomic_uint64_t sweep_offloaded_packets;
++    atomic_uint64_t sweep_software_packets;
++    atomic_uint64_t sweep_count;
+ };
+ 
+ /* An upcall handler for ofproto_dpif.
+@@ -3175,6 +3182,11 @@ revalidate(struct revalidator *revalidator)
+     uint64_t dump_seq;
+     bool kill_warn_print = true;
+     unsigned int flow_limit;
++    uint64_t sweep_flows_offloaded = 0;
++    uint64_t sweep_flows_software = 0;
++    uint64_t sweep_stuck_drop_flows = 0;
++    uint64_t sweep_offloaded_packets = 0;
++    uint64_t sweep_software_packets = 0;
+ 
+     dump_seq = seq_read(udpif->dump_seq);
+     reval_schedule_build(revalidator);
+@@ -3339,6 +3351,37 @@ revalidate(struct revalidator *revalidator)
+                 reval_op_init(&ops[n_ops++], result, udpif, ukey, &recircs,
+                               &odp_actions);
+             }
++
++            if (result != UKEY_DELETE) {
++                uint64_t pkts = f->stats.n_packets;
++                uint64_t partial = MIN(f->stats.n_partial_packets, pkts);
++                bool is_drop;
++
++                if (f->attrs.offloaded) {
++                    if (partial > 0) {
++                        sweep_flows_software++;
++                        sweep_software_packets += partial;
++                        sweep_offloaded_packets += pkts - partial;
++                    } else {
++                        sweep_flows_offloaded++;
++                        sweep_offloaded_packets += pkts;
++                    }
++                } else {
++                    sweep_flows_software++;
++                    sweep_software_packets += pkts;
++                }
++
++                if (result == UKEY_MODIFY) {
++                    is_drop = odp_actions.size == 0;
++                } else {
++                    const struct ofpbuf *acts =
++                        ovsrcu_get(struct ofpbuf *, &ukey->actions);
++                    is_drop = !acts || acts->size == 0;
++                }
++                if (is_drop && pkts > 0) {
++                    sweep_stuck_drop_flows++;
++                }
++            }
+             ovs_mutex_unlock(&ukey->mutex);
+         }
+ 
+@@ -3348,6 +3391,22 @@ revalidate(struct revalidator *revalidator)
+         }
+         ovsrcu_quiesce();
+     }
++    atomic_store_relaxed(&revalidator->sweep_flows_offloaded,
++                         sweep_flows_offloaded);
++    atomic_store_relaxed(&revalidator->sweep_flows_software,
++                         sweep_flows_software);
++    atomic_store_relaxed(&revalidator->sweep_stuck_drop_flows,
++                         sweep_stuck_drop_flows);
++    atomic_store_relaxed(&revalidator->sweep_offloaded_packets,
++                         sweep_offloaded_packets);
++    atomic_store_relaxed(&revalidator->sweep_software_packets,
++                         sweep_software_packets);
++    {
++        uint64_t prev_sweeps;
++
++        atomic_read_relaxed(&revalidator->sweep_count, &prev_sweeps);
++        atomic_store_relaxed(&revalidator->sweep_count, prev_sweeps + 1);
++    }
+     dpif_flow_dump_thread_destroy(dump_thread);
+     ofpbuf_uninit(&odp_actions);
+ }
+@@ -4122,6 +4181,68 @@ METRICS_ENTRIES(foreach_udpif, udpif_entries,
+         "Number of revalidator threads."),
+ );
+ 
++enum {
++    OF_DPIF_REV_FLOWS_OFFLOADED,
++    OF_DPIF_REV_FLOWS_SOFTWARE,
++    OF_DPIF_REV_STUCK_DROP_FLOWS,
++    OF_DPIF_REV_OFFLOADED_PACKETS,
++    OF_DPIF_REV_SOFTWARE_PACKETS,
++    OF_DPIF_REV_SWEEP_COUNT,
++};
++
++static void
++udpif_revalidator_summary_read_value(double *values, void *it)
++{
++    struct udpif *udpif = it;
++    uint64_t flows_offloaded = 0;
++    uint64_t flows_software = 0;
++    uint64_t stuck_drop_flows = 0;
++    uint64_t offloaded_packets = 0;
++    uint64_t software_packets = 0;
++    uint64_t sweep_count = 0;
++
++    for (size_t i = 0; i < udpif->n_revalidators; i++) {
++        struct revalidator *r = &udpif->revalidators[i];
++        uint64_t v;
++
++        atomic_read_relaxed(&r->sweep_flows_offloaded, &v);
++        flows_offloaded += v;
++        atomic_read_relaxed(&r->sweep_flows_software, &v);
++        flows_software += v;
++        atomic_read_relaxed(&r->sweep_stuck_drop_flows, &v);
++        stuck_drop_flows += v;
++        atomic_read_relaxed(&r->sweep_offloaded_packets, &v);
++        offloaded_packets += v;
++        atomic_read_relaxed(&r->sweep_software_packets, &v);
++        software_packets += v;
++        atomic_read_relaxed(&r->sweep_count, &v);
++        sweep_count += v;
++    }
++
++    values[OF_DPIF_REV_FLOWS_OFFLOADED] = flows_offloaded;
++    values[OF_DPIF_REV_FLOWS_SOFTWARE] = flows_software;
++    values[OF_DPIF_REV_STUCK_DROP_FLOWS] = stuck_drop_flows;
++    values[OF_DPIF_REV_OFFLOADED_PACKETS] = offloaded_packets;
++    values[OF_DPIF_REV_SOFTWARE_PACKETS] = software_packets;
++    values[OF_DPIF_REV_SWEEP_COUNT] = sweep_count;
++}
++
++METRICS_ENTRIES(foreach_udpif, udpif_revalidator_summary_entries,
++    "datapath", udpif_revalidator_summary_read_value,
++    [OF_DPIF_REV_FLOWS_OFFLOADED] = METRICS_GAUGE(revalidator_flows_offloaded,
++        "Number of fully offloaded datapath flows seen in the last sweep."),
++    [OF_DPIF_REV_FLOWS_SOFTWARE] = METRICS_GAUGE(revalidator_flows_software,
++        "Number of software or partially offloaded datapath flows seen in the last sweep."),
++    [OF_DPIF_REV_STUCK_DROP_FLOWS] = METRICS_GAUGE(revalidator_stuck_drop_flows,
++        "Number of drop datapath flows with matched packets seen in the last sweep."),
++    [OF_DPIF_REV_OFFLOADED_PACKETS] = METRICS_GAUGE(revalidator_offloaded_packets,
++        "Sum of offloaded packet counters across flows seen in the last sweep."),
++    [OF_DPIF_REV_SOFTWARE_PACKETS] = METRICS_GAUGE(revalidator_software_packets,
++        "Sum of software packet counters across flows seen in the last sweep."),
++    [OF_DPIF_REV_SWEEP_COUNT] = METRICS_COUNTER(revalidator_sweep_count,
++        "Total number of completed revalidator flow sweeps."),
++);
++
+ METRICS_IF(foreach_udpif, foreach_udpif_dbg, metrics_dbg_enabled);
+ 
+ static struct histogram *
