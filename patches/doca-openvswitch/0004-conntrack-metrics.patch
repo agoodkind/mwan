@@ -1,0 +1,776 @@
+From f10a3c6677b889030965cb39eeeafd82f390c5f5 Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 00:22:23 -0800
+Subject: [PATCH] conntrack: expose constant-time family, zone, IPv6
+ destination, and NAT port metrics (MWAN-890)
+
+
+diff --git a/lib/conntrack-private.h b/lib/conntrack-private.h
+index 938d404..bc04d03 100644
+--- a/lib/conntrack-private.h
++++ b/lib/conntrack-private.h
+@@ -215,6 +215,10 @@ struct conntrack {
+     struct ovs_list ndu_conns OVS_GUARDED;
+     struct cmap zone_limits OVS_GUARDED;
+     struct cmap timeout_policies OVS_GUARDED;
++    struct hmap zone_stats OVS_GUARDED;
++    struct hmap ipv6_dests OVS_GUARDED;
++    struct hmap nat_ports OVS_GUARDED;
++    struct hmap nat_addrs OVS_GUARDED;
+ 
+     struct ovs_mutex exp_mutex; /* Protects the following field. */
+     /* Used exclusively by the ct-clean thread, until CT destroy
+@@ -238,6 +242,10 @@ struct conntrack {
+     /* Counting connections. */
+     atomic_count n_conn; /* Number of connections currently tracked. */
+     atomic_uint n_conn_limit; /* Max connections tracked. */
++    atomic_count n_conns_ipv4;
++    atomic_count n_conns_ipv6;
++    atomic_uint32_t n_ipv6_dests;
++    atomic_uint32_t n_nat_unique_ports;
+     /* Cumulative counters for each of the states reached by connections
+      * as understood by DPIF. Only counts master conn, not NAT results. */
+     atomic_count n_conns_per_state[CT_DPIF_CONN_STATE_MAX];
+diff --git a/lib/conntrack.c b/lib/conntrack.c
+index b451a10..197e172 100644
+--- a/lib/conntrack.c
++++ b/lib/conntrack.c
+@@ -16,6 +16,7 @@
+  */
+ 
+ #include <config.h>
++#include <arpa/inet.h>
+ #include <ctype.h>
+ #include <errno.h>
+ #include <sys/types.h>
+@@ -34,6 +35,7 @@
+ #include "ct-dpif.h"
+ #include "dp-packet.h"
+ #include "flow.h"
++#include "hash.h"
+ #include "netdev.h"
+ #include "netdev-offload-doca.h"
+ #include "odp-netlink.h"
+@@ -90,6 +92,262 @@ struct zone_limit {
+     struct conntrack_zone_limit czl;
+ };
+ 
++struct ct_zone_stat {
++    struct hmap_node node;
++    uint16_t zone;
++    uint32_t n_ipv4;
++    uint32_t n_ipv6;
++};
++
++struct ct_ipv6_dest {
++    struct hmap_node node;
++    struct in6_addr addr;
++    uint32_t refcnt;
++};
++
++struct ct_nat_port {
++    struct hmap_node node;
++    ovs_be16 dl_type;
++    union ct_addr addr;
++    ovs_be16 port;
++    uint32_t refcnt;
++};
++
++struct ct_nat_addr {
++    struct hmap_node node;
++    ovs_be16 dl_type;
++    union ct_addr addr;
++    uint32_t unique_ports;
++};
++
++static bool
++ct_addr_equal(ovs_be16 dl_type, const union ct_addr *a,
++              const union ct_addr *b)
++{
++    if (dl_type == htons(ETH_TYPE_IPV6)) {
++        return ipv6_addr_equals(&a->ipv6, &b->ipv6);
++    }
++    return a->ipv4 == b->ipv4;
++}
++
++static uint32_t
++ct_addr_hash(ovs_be16 dl_type, const union ct_addr *addr, uint32_t basis)
++{
++    if (dl_type == htons(ETH_TYPE_IPV6)) {
++        return hash_bytes(&addr->ipv6, sizeof addr->ipv6, basis);
++    }
++    return hash_int((OVS_FORCE uint32_t) addr->ipv4, basis);
++}
++
++static struct ct_zone_stat *
++ct_zone_stat_find(struct conntrack *ct, uint16_t zone)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    struct ct_zone_stat *zs;
++    uint32_t hash = hash_int(zone, ct->hash_basis);
++
++    HMAP_FOR_EACH_WITH_HASH (zs, node, hash, &ct->zone_stats) {
++        if (zs->zone == zone) {
++            return zs;
++        }
++    }
++    return NULL;
++}
++
++static struct ct_ipv6_dest *
++ct_ipv6_dest_find(struct conntrack *ct, const struct in6_addr *addr)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    struct ct_ipv6_dest *dest;
++    uint32_t hash = hash_bytes(addr, sizeof *addr, ct->hash_basis);
++
++    HMAP_FOR_EACH_WITH_HASH (dest, node, hash, &ct->ipv6_dests) {
++        if (ipv6_addr_equals(&dest->addr, addr)) {
++            return dest;
++        }
++    }
++    return NULL;
++}
++
++static struct ct_nat_port *
++ct_nat_port_find(struct conntrack *ct, ovs_be16 dl_type,
++                 const union ct_addr *addr, ovs_be16 port)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    struct ct_nat_port *np;
++    uint32_t hash = ct_addr_hash(dl_type, addr, ct->hash_basis);
++
++    hash = hash_int(((uint32_t) (OVS_FORCE uint16_t) dl_type << 16)
++                    | (OVS_FORCE uint16_t) port, hash);
++    HMAP_FOR_EACH_WITH_HASH (np, node, hash, &ct->nat_ports) {
++        if (np->dl_type == dl_type && np->port == port
++            && ct_addr_equal(dl_type, &np->addr, addr)) {
++            return np;
++        }
++    }
++    return NULL;
++}
++
++static struct ct_nat_addr *
++ct_nat_addr_find(struct conntrack *ct, ovs_be16 dl_type,
++                 const union ct_addr *addr)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    struct ct_nat_addr *na;
++    uint32_t hash = ct_addr_hash(dl_type, addr, ct->hash_basis);
++
++    hash = hash_int((OVS_FORCE uint16_t) dl_type, hash);
++    HMAP_FOR_EACH_WITH_HASH (na, node, hash, &ct->nat_addrs) {
++        if (na->dl_type == dl_type
++            && ct_addr_equal(dl_type, &na->addr, addr)) {
++            return na;
++        }
++    }
++    return NULL;
++}
++
++static bool
++conn_has_snat_port(const struct conn *conn)
++{
++    return conn->rev_key.dst.port != 0
++        && !ct_addr_equal(conn->key.dl_type, &conn->key.src.addr,
++                          &conn->rev_key.dst.addr);
++}
++
++static void
++ct_metrics_conn_add(struct conntrack *ct, const struct conn *conn)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    bool is_v6 = conn->key.dl_type == htons(ETH_TYPE_IPV6);
++    struct ct_zone_stat *zs = ct_zone_stat_find(ct, conn->key.zone);
++
++    if (!zs) {
++        zs = xzalloc(sizeof *zs);
++        zs->zone = conn->key.zone;
++        hmap_insert(&ct->zone_stats, &zs->node,
++                    hash_int(zs->zone, ct->hash_basis));
++    }
++
++    if (is_v6) {
++        atomic_count_inc(&ct->n_conns_ipv6);
++        zs->n_ipv6++;
++        struct ct_ipv6_dest *dest = ct_ipv6_dest_find(ct,
++                                                      &conn->key.dst.addr.ipv6);
++        if (!dest) {
++            dest = xzalloc(sizeof *dest);
++            dest->addr = conn->key.dst.addr.ipv6;
++            dest->refcnt = 1;
++            hmap_insert(&ct->ipv6_dests, &dest->node,
++                        hash_bytes(&dest->addr, sizeof dest->addr,
++                                   ct->hash_basis));
++            atomic_store_relaxed(&ct->n_ipv6_dests,
++                                 hmap_count(&ct->ipv6_dests));
++        } else {
++            dest->refcnt++;
++        }
++    } else {
++        atomic_count_inc(&ct->n_conns_ipv4);
++        zs->n_ipv4++;
++    }
++
++    if (!conn_has_snat_port(conn)) {
++        return;
++    }
++
++    ovs_be16 dl_type = conn->key.dl_type;
++    const union ct_addr *nat_addr = &conn->rev_key.dst.addr;
++    ovs_be16 nat_port = conn->rev_key.dst.port;
++    struct ct_nat_port *np = ct_nat_port_find(ct, dl_type, nat_addr, nat_port);
++    if (np) {
++        np->refcnt++;
++        return;
++    }
++
++    np = xzalloc(sizeof *np);
++    np->dl_type = dl_type;
++    np->addr = *nat_addr;
++    np->port = nat_port;
++    np->refcnt = 1;
++    uint32_t np_hash = ct_addr_hash(dl_type, nat_addr, ct->hash_basis);
++    np_hash = hash_int(((uint32_t) (OVS_FORCE uint16_t) dl_type << 16)
++                       | (OVS_FORCE uint16_t) nat_port, np_hash);
++    hmap_insert(&ct->nat_ports, &np->node, np_hash);
++
++    struct ct_nat_addr *na = ct_nat_addr_find(ct, dl_type, nat_addr);
++    if (!na) {
++        na = xzalloc(sizeof *na);
++        na->dl_type = dl_type;
++        na->addr = *nat_addr;
++        uint32_t na_hash = ct_addr_hash(dl_type, nat_addr, ct->hash_basis);
++        na_hash = hash_int((OVS_FORCE uint16_t) dl_type, na_hash);
++        hmap_insert(&ct->nat_addrs, &na->node, na_hash);
++    }
++    na->unique_ports++;
++    atomic_store_relaxed(&ct->n_nat_unique_ports, hmap_count(&ct->nat_ports));
++}
++
++static void
++ct_metrics_conn_del(struct conntrack *ct, const struct conn *conn)
++    OVS_REQUIRES(ct->ct_lock)
++{
++    bool is_v6 = conn->key.dl_type == htons(ETH_TYPE_IPV6);
++    struct ct_zone_stat *zs = ct_zone_stat_find(ct, conn->key.zone);
++
++    if (is_v6) {
++        atomic_count_dec(&ct->n_conns_ipv6);
++        if (zs && zs->n_ipv6 > 0) {
++            zs->n_ipv6--;
++        }
++        struct ct_ipv6_dest *dest = ct_ipv6_dest_find(ct,
++                                                      &conn->key.dst.addr.ipv6);
++        if (dest) {
++            if (--dest->refcnt == 0) {
++                hmap_remove(&ct->ipv6_dests, &dest->node);
++                free(dest);
++                atomic_store_relaxed(&ct->n_ipv6_dests,
++                                     hmap_count(&ct->ipv6_dests));
++            }
++        }
++    } else {
++        atomic_count_dec(&ct->n_conns_ipv4);
++        if (zs && zs->n_ipv4 > 0) {
++            zs->n_ipv4--;
++        }
++    }
++
++    if (zs && zs->n_ipv4 == 0 && zs->n_ipv6 == 0) {
++        hmap_remove(&ct->zone_stats, &zs->node);
++        free(zs);
++    }
++
++    if (!conn_has_snat_port(conn)) {
++        return;
++    }
++
++    ovs_be16 dl_type = conn->key.dl_type;
++    const union ct_addr *nat_addr = &conn->rev_key.dst.addr;
++    ovs_be16 nat_port = conn->rev_key.dst.port;
++    struct ct_nat_port *np = ct_nat_port_find(ct, dl_type, nat_addr, nat_port);
++    if (!np || --np->refcnt > 0) {
++        return;
++    }
++
++    hmap_remove(&ct->nat_ports, &np->node);
++    free(np);
++
++    struct ct_nat_addr *na = ct_nat_addr_find(ct, dl_type, nat_addr);
++    if (na) {
++        if (na->unique_ports > 0) {
++            na->unique_ports--;
++        }
++        if (na->unique_ports == 0) {
++            hmap_remove(&ct->nat_addrs, &na->node);
++            free(na);
++        }
++    }
++    atomic_store_relaxed(&ct->n_nat_unique_ports, hmap_count(&ct->nat_ports));
++}
++
+ static bool conn_key_extract(struct conntrack *, struct dp_packet *,
+                              ovs_be16 dl_type, struct conn_lookup_ctx *,
+                              uint16_t zone);
+@@ -298,12 +556,20 @@ conntrack_init(void)
+     }
+     ovs_mutex_init(&ct->exp_mutex);
+     cmap_init(&ct->zone_limits);
++    hmap_init(&ct->zone_stats);
++    hmap_init(&ct->ipv6_dests);
++    hmap_init(&ct->nat_ports);
++    hmap_init(&ct->nat_addrs);
+ 
+     ct->zone_limit_seq = 0;
+     timeout_policy_init(ct);
+     conntrack_unlock(ct);
+ 
+     atomic_count_init(&ct->n_conn, 0);
++    atomic_count_init(&ct->n_conns_ipv4, 0);
++    atomic_count_init(&ct->n_conns_ipv6, 0);
++    atomic_init(&ct->n_ipv6_dests, 0);
++    atomic_init(&ct->n_nat_unique_ports, 0);
+     for (size_t p = 0; p < ARRAY_SIZE(ct->n_conns_per_state); p++) {
+         atomic_count_init(&ct->n_conns_per_state[p], 0);
+     }
+@@ -526,6 +792,7 @@ conn_clean(struct conntrack *ct, struct conn *conn)
+         uint32_t hash = conn->nat_conn->key_hash;
+         cmap_remove(&ct->conns, &conn->nat_conn->cm_node, hash);
+     }
++    ct_metrics_conn_del(ct, conn);
+     conntrack_conn_unref(conn);
+     conntrack_stats_inc(ct, CT_DPIF_CONN_STATE_DELETED);
+     atomic_count_dec(&ct->n_conn);
+@@ -598,6 +865,30 @@ conntrack_destroy(struct conntrack *ct)
+     }
+     cmap_destroy(&ct->timeout_policies);
+ 
++    struct ct_zone_stat *zs;
++    HMAP_FOR_EACH_POP (zs, node, &ct->zone_stats) {
++        free(zs);
++    }
++    hmap_destroy(&ct->zone_stats);
++
++    struct ct_ipv6_dest *dest;
++    HMAP_FOR_EACH_POP (dest, node, &ct->ipv6_dests) {
++        free(dest);
++    }
++    hmap_destroy(&ct->ipv6_dests);
++
++    struct ct_nat_port *np;
++    HMAP_FOR_EACH_POP (np, node, &ct->nat_ports) {
++        free(np);
++    }
++    hmap_destroy(&ct->nat_ports);
++
++    struct ct_nat_addr *na;
++    HMAP_FOR_EACH_POP (na, node, &ct->nat_addrs) {
++        free(na);
++    }
++    hmap_destroy(&ct->nat_addrs);
++
+     conntrack_unlock(ct);
+     conntrack_lock_destroy(ct);
+ 
+@@ -1225,6 +1516,7 @@ conn_not_found(struct conntrack *ct, struct dp_packet *pkt,
+             goto nat_res_exhaustion;
+         }
+         cmap_insert(&ct->conns, &nc->cm_node, nc->key_hash);
++        ct_metrics_conn_add(ct, nc);
+         atomic_read_explicit(&ct->ndu_sync_in_progress, &ndu_sync_in_progress,
+                              memory_order_acquire);
+         if (OVS_UNLIKELY(ndu_sync_in_progress)) {
+@@ -4175,6 +4467,61 @@ conntrack_get_stats(struct conntrack *ct, struct ct_dpif_stats *stats)
+         n_conns[p] = atomic_count_get(&ct->n_conns_per_state[p]);
+     }
+ 
++    stats->n_conns_ipv4 = atomic_count_get(&ct->n_conns_ipv4);
++    stats->n_conns_ipv6 = atomic_count_get(&ct->n_conns_ipv6);
++    atomic_read_relaxed(&ct->n_ipv6_dests, &stats->n_ipv6_dests);
++    atomic_read_relaxed(&ct->n_nat_unique_ports, &stats->n_nat_unique_ports);
++
++    return 0;
++}
++
++int
++conntrack_get_detail_stats(struct conntrack *ct,
++                           struct ct_dpif_detail_stats *details)
++{
++    if (!details) {
++        return 0;
++    }
++
++    memset(details, 0, sizeof *details);
++    conntrack_lock(ct);
++
++    size_t n_zones = hmap_count(&ct->zone_stats);
++    if (n_zones > 0) {
++        struct ct_zone_stat *zs;
++        size_t i = 0;
++
++        details->zones = xcalloc(n_zones, sizeof *details->zones);
++        HMAP_FOR_EACH (zs, node, &ct->zone_stats) {
++            details->zones[i].zone = zs->zone;
++            details->zones[i].n_ipv4 = zs->n_ipv4;
++            details->zones[i].n_ipv6 = zs->n_ipv6;
++            i++;
++        }
++        details->n_zones = i;
++    }
++
++    size_t n_nat = hmap_count(&ct->nat_addrs);
++    if (n_nat > 0) {
++        struct ct_nat_addr *na;
++        size_t i = 0;
++
++        details->nat_addrs = xcalloc(n_nat, sizeof *details->nat_addrs);
++        HMAP_FOR_EACH (na, node, &ct->nat_addrs) {
++            int af = na->dl_type == htons(ETH_TYPE_IPV6) ? AF_INET6 : AF_INET;
++            const void *src = (af == AF_INET6) ? (const void *) &na->addr.ipv6
++                                               : (const void *) &na->addr.ipv4;
++            if (!inet_ntop(af, src, details->nat_addrs[i].address,
++                           sizeof details->nat_addrs[i].address)) {
++                details->nat_addrs[i].address[0] = '\0';
++            }
++            details->nat_addrs[i].unique_ports = na->unique_ports;
++            i++;
++        }
++        details->n_nat_addrs = i;
++    }
++
++    conntrack_unlock(ct);
+     return 0;
+ }
+ 
+@@ -4323,6 +4670,7 @@ conntrack_insert_flat_conn(struct conntrack *ct, struct flat_conn *fconn, long l
+         cmap_insert(&ct->conns, &nat_conn->cm_node, nat_conn->key_hash);
+     }
+     cmap_insert(&ct->conns, &nc->cm_node, hash);
++    ct_metrics_conn_add(ct, nc);
+     conntrack_unlock(ct);
+     conntrack_conn_ref(nc);
+     conn_expire_init(ct, nc);
+diff --git a/lib/conntrack.h b/lib/conntrack.h
+index 69c4858..7ba71d6 100644
+--- a/lib/conntrack.h
++++ b/lib/conntrack.h
+@@ -221,6 +221,8 @@ int conntrack_set_maxconns(struct conntrack *ct, uint32_t maxconns);
+ int conntrack_get_maxconns(struct conntrack *ct, uint32_t *maxconns);
+ int conntrack_get_nconns(struct conntrack *ct, uint32_t *nconns);
+ int conntrack_get_stats(struct conntrack *ct, struct ct_dpif_stats *stats);
++int conntrack_get_detail_stats(struct conntrack *ct,
++                               struct ct_dpif_detail_stats *details);
+ int conntrack_set_tcp_seq_chk(struct conntrack *ct, bool enabled);
+ int conntrack_set_sweep_interval(struct conntrack *ct, uint32_t ms);
+ uint32_t conntrack_get_sweep_interval(struct conntrack *ct);
+diff --git a/lib/ct-dpif.c b/lib/ct-dpif.c
+index 387a9bb..87e69e3 100644
+--- a/lib/ct-dpif.c
++++ b/lib/ct-dpif.c
+@@ -458,6 +458,26 @@ ct_dpif_get_stats(struct dpif *dpif, struct ct_dpif_stats *stats)
+             : EOPNOTSUPP);
+ }
+ 
++int
++ct_dpif_get_detail_stats(struct dpif *dpif,
++                         struct ct_dpif_detail_stats *details)
++{
++    return (dpif->dpif_class->ct_get_detail_stats
++            ? dpif->dpif_class->ct_get_detail_stats(dpif, details)
++            : EOPNOTSUPP);
++}
++
++void
++ct_dpif_detail_stats_destroy(struct ct_dpif_detail_stats *details)
++{
++    if (!details) {
++        return;
++    }
++    free(details->zones);
++    free(details->nat_addrs);
++    memset(details, 0, sizeof *details);
++}
++
+ int
+ ct_dpif_ipf_set_enabled(struct dpif *dpif, bool v6, bool enable)
+ {
+diff --git a/lib/ct-dpif.h b/lib/ct-dpif.h
+index c15f09d..c27ed9c 100644
+--- a/lib/ct-dpif.h
++++ b/lib/ct-dpif.h
+@@ -312,6 +312,28 @@ struct ct_dpif_stats {
+     uint32_t n_conns;
+     uint32_t n_conns_per_proto[CT_STATS_MAX];
+     uint32_t n_conns_per_state[CT_DPIF_CONN_STATE_MAX];
++    uint32_t n_conns_ipv4;
++    uint32_t n_conns_ipv6;
++    uint32_t n_ipv6_dests;
++    uint32_t n_nat_unique_ports;
++};
++
++struct ct_dpif_zone_stats {
++    uint16_t zone;
++    uint32_t n_ipv4;
++    uint32_t n_ipv6;
++};
++
++struct ct_dpif_nat_stats {
++    char address[INET6_ADDRSTRLEN];
++    uint32_t unique_ports;
++};
++
++struct ct_dpif_detail_stats {
++    struct ct_dpif_zone_stats *zones;
++    size_t n_zones;
++    struct ct_dpif_nat_stats *nat_addrs;
++    size_t n_nat_addrs;
+ };
+ 
+ int ct_dpif_dump_start(struct dpif *, struct ct_dpif_dump_state **,
+@@ -335,6 +357,9 @@ int ct_dpif_get_limits(struct dpif *dpif, const struct ovs_list *,
+ int ct_dpif_del_limits(struct dpif *dpif, const struct ovs_list *);
+ int ct_dpif_sweep(struct dpif *, uint32_t *ms);
+ int ct_dpif_get_stats(struct dpif *dpif, struct ct_dpif_stats *stats);
++int ct_dpif_get_detail_stats(struct dpif *dpif,
++                             struct ct_dpif_detail_stats *details);
++void ct_dpif_detail_stats_destroy(struct ct_dpif_detail_stats *details);
+ int ct_dpif_ipf_set_enabled(struct dpif *, bool v6, bool enable);
+ int ct_dpif_ipf_set_min_frag(struct dpif *, bool v6, uint32_t min_frag);
+ int ct_dpif_ipf_set_max_nfrags(struct dpif *, uint32_t max_frags);
+diff --git a/lib/dpif-doca-ext.c b/lib/dpif-doca-ext.c
+index c64af48..29e6106 100644
+--- a/lib/dpif-doca-ext.c
++++ b/lib/dpif-doca-ext.c
+@@ -1358,6 +1358,15 @@ dpif_doca_ct_get_stats(struct dpif *dpif,
+     return conntrack_get_stats(dp->conntrack, stats);
+ }
+ 
++int
++dpif_doca_ct_get_detail_stats(struct dpif *dpif,
++                              struct ct_dpif_detail_stats *details)
++{
++    struct dp_doca *dp = get_dp_doca(dpif);
++
++    return conntrack_get_detail_stats(dp->conntrack, details);
++}
++
+ int
+ dp_doca_offload_netdev_meter_set(uint32_t meter_id_,
+                                  struct ofputil_meter_config *config)
+diff --git a/lib/dpif-doca-ext.h b/lib/dpif-doca-ext.h
+index 16fb980..c0f467d 100644
+--- a/lib/dpif-doca-ext.h
++++ b/lib/dpif-doca-ext.h
+@@ -190,6 +190,9 @@ dpif_doca_set_ext_config(struct dp_doca *dp, const struct smap *other_config,
+ int
+ dpif_doca_ct_get_stats(struct dpif *dpif,
+                        struct ct_dpif_stats *stats);
++int
++dpif_doca_ct_get_detail_stats(struct dpif *dpif,
++                              struct ct_dpif_detail_stats *details);
+ 
+ int
+ dp_doca_offload_netdev_meter_set(uint32_t meter_id_,
+diff --git a/lib/dpif-doca.c b/lib/dpif-doca.c
+index 81a29d3..45006c6 100644
+--- a/lib/dpif-doca.c
++++ b/lib/dpif-doca.c
+@@ -10699,6 +10699,7 @@ const struct dpif_class dpif_doca_class = {
+     dpif_doca_ct_get_limits,
+     dpif_doca_ct_del_limits,
+     dpif_doca_ct_get_stats,
++    dpif_doca_ct_get_detail_stats,
+     dpif_doca_ct_set_timeout_policy,
+     dpif_doca_ct_get_timeout_policy,
+     dpif_doca_ct_del_timeout_policy,
+diff --git a/lib/dpif-metrics.c b/lib/dpif-metrics.c
+index 5b3ceec..87aa217 100644
+--- a/lib/dpif-metrics.c
++++ b/lib/dpif-metrics.c
+@@ -17,6 +17,9 @@
+ #include <config.h>
+ #include "dpif-metrics.h"
+ 
++#include <inttypes.h>
++#include <stdio.h>
++
+ #include "coverage.h"
+ #include "ct-dpif.h"
+ #include "dpif.h"
+@@ -277,6 +280,127 @@ METRICS_ENTRIES(if_ct_get_stats_supported, ct_dpif_adv_entries,
+         "Number of tracked connections of undefined type."),
+ );
+ 
++enum {
++    CT_DPIF_METRICS_N_IPV4,
++    CT_DPIF_METRICS_N_IPV6,
++    CT_DPIF_METRICS_N_IPV6_DESTS,
++    CT_DPIF_METRICS_N_NAT_UNIQUE_PORTS,
++};
++
++static void
++ct_dpif_family_read_value(double *values, void *dpif)
++{
++    struct ct_dpif_stats stats;
++
++    ct_dpif_get_stats(dpif, &stats);
++    values[CT_DPIF_METRICS_N_IPV4] = stats.n_conns_ipv4;
++    values[CT_DPIF_METRICS_N_IPV6] = stats.n_conns_ipv6;
++    values[CT_DPIF_METRICS_N_IPV6_DESTS] = stats.n_ipv6_dests;
++    values[CT_DPIF_METRICS_N_NAT_UNIQUE_PORTS] = stats.n_nat_unique_ports;
++}
++
++METRICS_ENTRIES(if_ct_get_stats_supported, ct_dpif_family_entries,
++        "datapath", ct_dpif_family_read_value,
++    [CT_DPIF_METRICS_N_IPV4] = METRICS_GAUGE(n_connections_ipv4,
++        "Number of tracked IPv4 connections."),
++    [CT_DPIF_METRICS_N_IPV6] = METRICS_GAUGE(n_connections_ipv6,
++        "Number of tracked IPv6 connections."),
++    [CT_DPIF_METRICS_N_IPV6_DESTS] = METRICS_GAUGE(
++        n_connections_ipv6_destinations,
++        "Number of distinct IPv6 original destinations tracked."),
++    [CT_DPIF_METRICS_N_NAT_UNIQUE_PORTS] = METRICS_GAUGE(n_nat_unique_ports,
++        "Total number of unique translated NAT address and port pairs."),
++);
++
++static void
++do_foreach_ct_zone(metrics_visitor_cb callback,
++                   struct metrics_visitor *visitor,
++                   struct metrics_node *node,
++                   struct metrics_label *labels,
++                   size_t n OVS_UNUSED)
++{
++    struct ct_dpif_detail_stats details;
++    struct dpif *dpif = visitor->it;
++    char zone_buf[16];
++
++    if (ct_dpif_get_detail_stats(dpif, &details)) {
++        return;
++    }
++
++    labels[0].value = zone_buf;
++    for (size_t i = 0; i < details.n_zones; i++) {
++        snprintf(zone_buf, sizeof zone_buf, "%" PRIu16,
++                 details.zones[i].zone);
++        visitor->it = &details.zones[i];
++        callback(visitor, node);
++    }
++    ct_dpif_detail_stats_destroy(&details);
++}
++
++METRICS_FOREACH(if_ct_get_stats_supported, foreach_ct_zone,
++                do_foreach_ct_zone, "zone");
++
++enum {
++    CT_ZONE_METRICS_N_IPV4,
++    CT_ZONE_METRICS_N_IPV6,
++};
++
++static void
++ct_zone_read_value(double *values, void *it)
++{
++    const struct ct_dpif_zone_stats *zs = it;
++
++    values[CT_ZONE_METRICS_N_IPV4] = zs->n_ipv4;
++    values[CT_ZONE_METRICS_N_IPV6] = zs->n_ipv6;
++}
++
++METRICS_ENTRIES(foreach_ct_zone, ct_zone_entries,
++        "datapath", ct_zone_read_value,
++    [CT_ZONE_METRICS_N_IPV4] = METRICS_GAUGE(ct_zone_connections_ipv4,
++        "Number of tracked IPv4 connections in this conntrack zone."),
++    [CT_ZONE_METRICS_N_IPV6] = METRICS_GAUGE(ct_zone_connections_ipv6,
++        "Number of tracked IPv6 connections in this conntrack zone."),
++);
++
++static void
++do_foreach_ct_nat_addr(metrics_visitor_cb callback,
++                       struct metrics_visitor *visitor,
++                       struct metrics_node *node,
++                       struct metrics_label *labels,
++                       size_t n OVS_UNUSED)
++{
++    struct ct_dpif_detail_stats details;
++    struct dpif *dpif = visitor->it;
++
++    if (ct_dpif_get_detail_stats(dpif, &details)) {
++        return;
++    }
++
++    for (size_t i = 0; i < details.n_nat_addrs; i++) {
++        labels[0].value = details.nat_addrs[i].address;
++        visitor->it = &details.nat_addrs[i];
++        callback(visitor, node);
++    }
++    ct_dpif_detail_stats_destroy(&details);
++}
++
++METRICS_FOREACH(if_ct_get_stats_supported, foreach_ct_nat_addr,
++                do_foreach_ct_nat_addr, "address");
++
++static void
++ct_nat_addr_read_value(double *values, void *it)
++{
++    const struct ct_dpif_nat_stats *na = it;
++
++    values[0] = na->unique_ports;
++}
++
++METRICS_ENTRIES(foreach_ct_nat_addr, ct_nat_addr_entries,
++        "datapath", ct_nat_addr_read_value,
++    METRICS_GAUGE(ct_nat_unique_ports,
++        "Number of unique translated NAT ports for this address."),
++);
++
+ METRICS_IF(if_ct_get_stats_supported, if_ct_get_stats_supported_dbg, metrics_dbg_enabled);
+ 
+ enum {
+@@ -347,6 +471,9 @@ dpif_metrics_register(void)
+     METRICS_REGISTER(dpif_entries);
+     METRICS_REGISTER(ct_dpif_entries);
+     METRICS_REGISTER(ct_dpif_adv_entries);
++    METRICS_REGISTER(ct_dpif_family_entries);
++    METRICS_REGISTER(ct_zone_entries);
++    METRICS_REGISTER(ct_nat_addr_entries);
+     METRICS_REGISTER(ct_dpif_dbg_adv_entries);
+     METRICS_REGISTER(ct_dpif_entries_deprecated);
+     METRICS_REGISTER(ct_dpif_adv_entries_deprecated);
+diff --git a/lib/dpif-netdev.c b/lib/dpif-netdev.c
+index 5bb779e..8d3c4e6 100644
+--- a/lib/dpif-netdev.c
++++ b/lib/dpif-netdev.c
+@@ -10102,6 +10102,7 @@ const struct dpif_class dpif_netdev_class = {
+     dpif_netdev_ct_get_limits,
+     dpif_netdev_ct_del_limits,
+     NULL,                       /* ct_get_stats */
++    NULL,                       /* ct_get_detail_stats */
+     dpif_netdev_ct_set_timeout_policy,
+     dpif_netdev_ct_get_timeout_policy,
+     dpif_netdev_ct_del_timeout_policy,
+diff --git a/lib/dpif-netlink.c b/lib/dpif-netlink.c
+index f1ca110..2f1e582 100644
+--- a/lib/dpif-netlink.c
++++ b/lib/dpif-netlink.c
+@@ -4601,6 +4601,7 @@ const struct dpif_class dpif_netlink_class = {
+     dpif_netlink_ct_get_limits,
+     dpif_netlink_ct_del_limits,
+     NULL,                       /* ct_get_stats */
++    NULL,                       /* ct_get_detail_stats */
+     dpif_netlink_ct_set_timeout_policy,
+     dpif_netlink_ct_get_timeout_policy,
+     dpif_netlink_ct_del_timeout_policy,
+diff --git a/lib/dpif-provider.h b/lib/dpif-provider.h
+index e883c80..85cb16f 100644
+--- a/lib/dpif-provider.h
++++ b/lib/dpif-provider.h
+@@ -562,6 +562,8 @@ struct dpif_class {
+      * If 'stats' is NULL, nothing should be written.
+      */
+     int (*ct_get_stats)(struct dpif *dpif, struct ct_dpif_stats *stats);
++    int (*ct_get_detail_stats)(struct dpif *dpif,
++                               struct ct_dpif_detail_stats *details);
+ 
+     /* Connection tracking timeout policy */
+ 
