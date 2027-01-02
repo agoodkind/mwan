@@ -249,6 +249,10 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"kernel-steering-disabled-and-tier",
 		"kernel-hash-modes",
 		"kernel-policy-large-community",
+		"kernel-dhcpv4-dhcpv6-prefix-change",
+		"kernel-icmpv6-ptb-and-fragmentation",
+		"kernel-sighup-reload-invalid-reject",
+		"kernel-startup-firewall-self-heal",
 	}
 
 	all := tests.All()
