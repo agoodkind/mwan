@@ -119,7 +119,7 @@ func RunDir(
 	}
 
 	logger := slog.Default().With("component", "link-setup")
-	loaded, err := networkload.Load(options.NetworkPath, options.SchemaDir)
+	loaded, err := networkload.LoadContext(ctx, options.NetworkPath, options.SchemaDir)
 	if err != nil {
 		logger.ErrorContext(
 			ctx,

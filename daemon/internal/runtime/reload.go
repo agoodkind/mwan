@@ -38,7 +38,7 @@ func readNetworkDocument(
 	store *networkload.Store,
 	logger *slog.Logger,
 ) (networkload.Snapshot, error) {
-	next, err := store.Read()
+	next, err := store.ReadContext(ctx)
 	if err != nil {
 		logger.WarnContext(ctx, "document reload failed", "err", err)
 
@@ -321,7 +321,7 @@ func parseNetworkConfig(
 		return nil, nil
 	}
 
-	loaded, err := networkload.NewStore(flags.NetworkPath, flags.SchemaDir)
+	loaded, err := networkload.NewStoreContext(ctx, flags.NetworkPath, flags.SchemaDir)
 	if err != nil {
 		log.ErrorContext(
 			ctx,
