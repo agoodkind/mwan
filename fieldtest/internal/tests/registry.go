@@ -9,6 +9,7 @@ package tests
 
 import (
 	"net/netip"
+	"slices"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 	"goodkind.io/mwan/fieldtest/internal/tests/ovs"
@@ -100,6 +101,10 @@ import (
 //	unhealthy-isp-restart, full-card-reboot, and
 //	pmd-core-scaling.
 func All() []runner.Test {
+	return slices.Concat(ovsCoreTests(), ovsExtendedTests(), ovsActionAndMatchTests())
+}
+
+func ovsCoreTests() []runner.Test {
 	return []runner.Test{
 		ovs.CleanRestart(),
 		ovs.BGPReturnRouting(),
@@ -172,6 +177,11 @@ func All() []runner.Test {
 		ovs.ColdTCPDPHashVsSymL4(),
 		ovs.PhysicalWireEgressTxPhy(),
 		ovs.ControlPlaneIsolationMaxIdleGPR(),
+	}
+}
+
+func ovsExtendedTests() []runner.Test {
+	return []runner.Test{
 		ovs.ISPGatewayMACRotation(),
 		ovs.SIGHUP1ISPTo2ISPReload(),
 		ovs.SIGHUPCommentOnlyReload(),
@@ -198,6 +208,16 @@ func All() []runner.Test {
 		ovs.UnmatchedPacketFloodIBGPSurvival(),
 		ovs.TwoHostSameSrcPortNATCollision(),
 		ovs.VXLANReturnDOCAZeroSFLeak(),
+	}
+}
+
+func ovsActionAndMatchTests() []runner.Test {
+	return []runner.Test{
+		ovs.LearnAction(),
+		ovs.ActionsGotoCloneQueueController(),
+		ovs.MatchL4ARPCTMetadataReg(),
+		ovs.FieldtestRestoreByteForByte(),
+		ovs.ForeignCookieAndNPTv6TableReloc(),
 	}
 }
 
