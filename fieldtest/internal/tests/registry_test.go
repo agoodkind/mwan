@@ -220,6 +220,13 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"sighup-invalid-config-reject",
 		"ovsdb-and-vswitchd-restart-health-flip",
 		"daemon-stop-past-bgp-gr-timer",
+		"icmpv6-error-flood-full-speed",
+		"live-mtu-change-reject-rollback",
+		"all-isps-down-withdrawal",
+		"dual-config-shape-nibble-parity",
+		"ovs-nptv6-address-mapping-exceptions",
+		"ovs-placeholder-route-addr",
+		"ovs-placeholder-link-mtu",
 	}
 
 	all := tests.All()

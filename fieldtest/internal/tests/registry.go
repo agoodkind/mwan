@@ -179,6 +179,13 @@ func All() []runner.Test {
 		ovs.SIGHUPInvalidConfigReject(),
 		ovs.DBAndVSwitchdRestartHealthFlip(),
 		ovs.DaemonStopPastBGPGRTimer(),
+		ovs.ICMPv6ErrorFloodFullSpeed(),
+		ovs.LiveMTUChangeRejectRollback(),
+		ovs.AllISPsDownWithdrawal(),
+		ovs.DualConfigShapeNibbleParity(),
+		ovs.NPTv6AddressMappingExceptions(),
+		ovs.PlaceholderRouteAddr(),
+		ovs.PlaceholderLinkMTU(),
 	}
 }
 
