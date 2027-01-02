@@ -20,7 +20,7 @@ import (
 	"io"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/internal/dataplane"
+	"goodkind.io/mwan/core/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	ovsdp "goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/internal/runtime"

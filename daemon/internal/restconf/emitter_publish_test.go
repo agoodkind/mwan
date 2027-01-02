@@ -8,11 +8,11 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/health"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	"goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
-	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 )
 
@@ -86,7 +86,9 @@ func wanconfigTestModuleConfigs() controller.ModuleConfigSet {
 
 	for _, wan := range wans {
 		probedWAN := health.WAN{}
-		probedWAN.WANRef = wan.WANRef
+		probedWAN.ID = wan.ID
+		probedWAN.Name = wan.Name
+		probedWAN.Iface = wan.Iface
 		healthCfg.WANs = append(healthCfg.WANs, probedWAN)
 	}
 

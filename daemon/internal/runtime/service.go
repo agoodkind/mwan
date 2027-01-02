@@ -15,15 +15,16 @@ import (
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/wanstate"
+	"goodkind.io/mwan/core/watch"
 	"goodkind.io/mwan/daemon/internal/api"
+	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/watch"
 )
 
 const (
@@ -89,7 +90,7 @@ func (*WatchRunner) Name() string { return serviceNameWatch }
 //
 //	On daemon startup, Start begins observing link and address events.
 func (s *WatchRunner) Start(ctx context.Context, app *App) error {
-	s.watcher = watch.New(app.logger, app.daemonConfig.LiveState)
+	s.watcher = watch.New(app.logger, app.daemonConfig.LiveState, netlinkbackend.NewWatchSource())
 	s.watcher.Start(ctx, app.daemonConfig.Connections, app.cancelService)
 
 	return nil

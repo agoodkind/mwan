@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/config"
-	"goodkind.io/mwan/daemon/internal/health"
-	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/core/health"
+	"goodkind.io/mwan/core/observation"
 )
 
 // HealthConfig adds daemon observation settings to the probe policy.
@@ -84,7 +84,9 @@ func HealthProviderConfig(
 			cfg.WANs = append(
 				cfg.WANs,
 				health.WAN{
-					WANRef:             wan.WANRef,
+					ID:                 wan.ID,
+					Name:               wan.Name,
+					Iface:              wan.Iface,
 					Tier:               wan.Tier,
 					TargetsV4:          tunnelTargetsV4(wan, nil),
 					TargetsV6:          nil,
@@ -119,7 +121,9 @@ func HealthProviderConfig(
 		}
 
 		healthWAN := health.WAN{
-			WANRef:             wan.WANRef,
+			ID:                 wan.ID,
+			Name:               wan.Name,
+			Iface:              wan.Iface,
 			Tier:               wan.Tier,
 			TargetsV4:          nil,
 			TargetsV6:          nil,

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -64,7 +64,7 @@ func TestLinkSetupReportPresentation(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatText}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatText}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(text): %v", err)
@@ -82,7 +82,7 @@ func TestLinkSetupReportPresentation(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatJSON}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatJSON}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(json): %v", err)
@@ -106,14 +106,14 @@ func TestLinkSetupReportPresentation(t *testing.T) {
 			t.Parallel()
 
 			for _, tc := range []struct {
-				format present.Format
+				format output.Format
 				comma  rune
 			}{
-				{format: present.FormatCSV, comma: ','},
-				{format: present.FormatTSV, comma: '\t'},
+				{format: output.FormatCSV, comma: ','},
+				{format: output.FormatTSV, comma: '\t'},
 			} {
 				var out bytes.Buffer
-				if err := (present.Presenter{Out: &out, Format: tc.format}).Present(
+				if err := (output.Presenter{Out: &out, Format: tc.format}).Present(
 					report,
 				); err != nil {
 					t.Fatalf("Present(%s): %v", tc.format, err)
@@ -151,7 +151,7 @@ func TestLinkSetupReportOnError(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if presentErr := (present.Presenter{Out: &out, Format: present.FormatJSON}).Present(
+	if presentErr := (output.Presenter{Out: &out, Format: output.FormatJSON}).Present(
 		report,
 	); presentErr != nil {
 		t.Fatalf("Present(json): %v", presentErr)

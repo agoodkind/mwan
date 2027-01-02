@@ -31,7 +31,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -306,7 +306,7 @@ func checkNPTGeneratedRuleStatus(t *testing.T, sw *ovstest.Switch, network strin
 		t.Fatalf("load OVS settings: %v", err)
 	}
 
-	rules, err := ovsreport.Read(ctx, control, settings)
+	rules, err := ovsctl.ReadRules(ctx, control, settings)
 	if err != nil {
 		t.Fatalf("read NPT rule counters: %v", err)
 	}

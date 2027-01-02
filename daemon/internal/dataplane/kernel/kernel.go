@@ -4,7 +4,7 @@ package kernel
 import (
 	"github.com/google/nftables"
 
-	"goodkind.io/mwan/daemon/internal/dataplane"
+	"goodkind.io/mwan/core/dataplane"
 )
 
 // Dataplane runs NPT, wan.routes, and steering modules against the Linux

@@ -14,8 +14,8 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/present"
 )
 
 const configFlagDescription = "Read TOML from this path. The default is " +
@@ -130,14 +130,14 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 		"Record the dry run setting in the startup log. The daemon still performs network operations.",
 	)
 	command.PreRunE = func(current *cobra.Command, _ []string) error {
-		format, err := present.ResolveFormat(current)
+		format, err := resolveOutputFormat(current)
 		if err != nil {
 			slog.Warn("daemon: resolve output format failed", "err", err)
 
 			return fmt.Errorf("resolve run output format: %w", err)
 		}
 
-		if err := present.ValidateLogFormat(format); err != nil {
+		if err := output.ValidateLogFormat(format); err != nil {
 			slog.Warn("daemon: validate output format failed", "format", format, "err", err)
 
 			return fmt.Errorf("validate run output format: %w", err)
@@ -158,7 +158,7 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 		return nil
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		format, err := present.ResolveFormat(current)
+		format, err := resolveOutputFormat(current)
 		if err != nil {
 			slog.Warn("daemon: resolve output format failed", "err", err)
 
@@ -179,10 +179,10 @@ func newRunCommand(manifest Manifest) *cobra.Command {
 	return command
 }
 
-func runUsesTextLogs(command *cobra.Command, format present.Format) bool {
-	return format == present.FormatText &&
+func runUsesTextLogs(command *cobra.Command, format output.Format) bool {
+	return format == output.FormatText &&
 		command != nil &&
-		command.Flags().Changed(present.OutputFlagName)
+		command.Flags().Changed(output.OutputFlagName)
 }
 
 // runFromCLI prepares reload signals, applies the

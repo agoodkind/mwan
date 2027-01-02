@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 

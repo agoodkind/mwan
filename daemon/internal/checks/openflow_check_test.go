@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
@@ -44,7 +45,11 @@ func runExportedCheckNetwork(t *testing.T, path string, schemaDir string) (int, 
 
 	var cmd *cobra.Command
 
-	for _, candidate := range checks.Commands() {
+	presenterFor := func(current *cobra.Command) (output.Presenter, error) {
+		return output.Presenter{Format: output.FormatText, Out: current.OutOrStdout()}, nil
+	}
+
+	for _, candidate := range checks.Commands(presenterFor) {
 		if candidate.Name() == "check-network" {
 			cmd = candidate
 

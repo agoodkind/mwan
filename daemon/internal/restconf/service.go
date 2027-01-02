@@ -14,12 +14,12 @@ import (
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/health"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
-	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/firewall"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/ovsconfig"
@@ -17,7 +18,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

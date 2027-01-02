@@ -13,12 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/configstate"
-	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -402,12 +401,12 @@ func (fakeDataplane) PreservedForwarding(context.Context) (forwarding.State, err
 
 type fakeInspectableDataplane struct {
 	fakeDataplane
-	readRules func(context.Context) (bool, string, []ovsreport.Rule, error)
+	readRules func(context.Context) (bool, string, []dataplane.Rule, error)
 }
 
 func (f fakeInspectableDataplane) ReadRules(
 	ctx context.Context,
-) (bool, string, []ovsreport.Rule, error) {
+) (bool, string, []dataplane.Rule, error) {
 	return f.readRules(ctx)
 }
 
@@ -446,8 +445,8 @@ func TestGetOVSRules(t *testing.T) {
 				Dependencies{
 					Dataplane: fakeInspectableDataplane{
 						fakeDataplane: fakeDataplane{name: "ovs"},
-						readRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
-							return true, "br0", []ovsreport.Rule{
+						readRules: func(context.Context) (bool, string, []dataplane.Rule, error) {
+							return true, "br0", []dataplane.Rule{
 								{
 									Name:       "wan-isp1",
 									Definition: "cookie=0x1, actions=output:1",
@@ -499,7 +498,7 @@ func TestGetOVSRules(t *testing.T) {
 				Dependencies{
 					Dataplane: fakeInspectableDataplane{
 						fakeDataplane: fakeDataplane{name: "ovs"},
-						readRules: func(context.Context) (bool, string, []ovsreport.Rule, error) {
+						readRules: func(context.Context) (bool, string, []dataplane.Rule, error) {
 							return false, "", nil, errors.New("socket unavailable")
 						},
 					},

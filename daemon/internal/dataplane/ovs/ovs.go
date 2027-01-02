@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"time"
 
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -135,7 +135,7 @@ func (Dataplane) ModuleNames(base []string) []string {
 //
 //	Running mwan-cli ovs-rules on an OVS gateway
 //	returns the bridge name and rule counters.
-func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []ovsreport.Rule, error) {
+func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []dataplane.Rule, error) {
 	if d.store == nil {
 		return false, "", nil, nil
 	}
@@ -161,7 +161,7 @@ func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []ovsreport.Rul
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rules, err := ovsreport.Read(readCtx, ctlPath, settings)
+	rules, err := ovsctl.ReadRules(readCtx, ctlPath, settings)
 	if err != nil {
 		slog.WarnContext(
 			ctx,

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 

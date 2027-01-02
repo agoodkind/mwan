@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/present"
 )
 
 func TestOwnedAddressesReportFormats(t *testing.T) {
@@ -31,7 +31,7 @@ func TestOwnedAddressesReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatText}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatText}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(text): %v", err)
@@ -55,7 +55,7 @@ func TestOwnedAddressesReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatJSON}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatJSON}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(json): %v", err)
@@ -79,14 +79,14 @@ func TestOwnedAddressesReportFormats(t *testing.T) {
 			t.Parallel()
 
 			for _, tc := range []struct {
-				format present.Format
+				format output.Format
 				comma  rune
 			}{
-				{format: present.FormatCSV, comma: ','},
-				{format: present.FormatTSV, comma: '\t'},
+				{format: output.FormatCSV, comma: ','},
+				{format: output.FormatTSV, comma: '\t'},
 			} {
 				var out bytes.Buffer
-				if err := (present.Presenter{Out: &out, Format: tc.format}).Present(
+				if err := (output.Presenter{Out: &out, Format: tc.format}).Present(
 					report,
 				); err != nil {
 					t.Fatalf("Present(%s): %v", tc.format, err)
@@ -129,7 +129,7 @@ func TestReleaseCheckReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatJSON}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatJSON}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(json): %v", err)
@@ -154,7 +154,7 @@ func TestReleaseCheckReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatText}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatText}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(text): %v", err)
@@ -176,7 +176,7 @@ func TestReleaseCheckReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatCSV}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatCSV}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(csv): %v", err)
@@ -208,7 +208,7 @@ func TestFirewallInspectReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatText}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatText}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(text): %v", err)
@@ -227,7 +227,7 @@ func TestFirewallInspectReportFormats(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			if err := (present.Presenter{Out: &out, Format: present.FormatJSON}).Present(
+			if err := (output.Presenter{Out: &out, Format: output.FormatJSON}).Present(
 				report,
 			); err != nil {
 				t.Fatalf("Present(json): %v", err)
@@ -249,9 +249,9 @@ func TestFirewallInspectReportFormats(t *testing.T) {
 		func(t *testing.T) {
 			t.Parallel()
 
-			for _, format := range []present.Format{present.FormatCSV, present.FormatTSV} {
+			for _, format := range []output.Format{output.FormatCSV, output.FormatTSV} {
 				var out bytes.Buffer
-				if err := (present.Presenter{Out: &out, Format: format}).Present(
+				if err := (output.Presenter{Out: &out, Format: format}).Present(
 					report,
 				); err == nil {
 					t.Fatalf("Present(%s) succeeded for non-tabular FirewallInspectReport", format)

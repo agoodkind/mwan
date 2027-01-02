@@ -17,6 +17,7 @@ import (
 
 	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/notify"
@@ -24,7 +25,6 @@ import (
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/networkload"
 

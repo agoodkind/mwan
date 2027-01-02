@@ -25,7 +25,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -282,7 +282,7 @@ func checkSoftwareRuleCounters(t *testing.T, ovs *ovstest.Switch, network string
 	if err != nil {
 		t.Fatalf("load OVS settings: %v", err)
 	}
-	rules, err := ovsreport.Read(ctx, control, settings)
+	rules, err := ovsctl.ReadRules(ctx, control, settings)
 	if err != nil {
 		t.Fatalf("read per-rule forwarding counters: %v", err)
 	}

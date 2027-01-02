@@ -11,8 +11,8 @@ import (
 	"log/slog"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 )
 
 // Build returns settings for each module selected by role and backend.

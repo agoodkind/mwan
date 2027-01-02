@@ -10,13 +10,13 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"goodkind.io/mwan/core/config"
+	health "goodkind.io/mwan/core/health"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/controller"
 	npt "goodkind.io/mwan/daemon/internal/controller/modules/npt"
 	steering "goodkind.io/mwan/daemon/internal/controller/modules/steering"
 	wanroutes "goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	health "goodkind.io/mwan/daemon/internal/health"
 )
 
 // sharedWANForTest supplies providers and shared network settings to builder tests.
@@ -259,8 +259,10 @@ func TestBuildHealthConfig(t *testing.T) {
 		RecoveryThreshold: 0,
 		WANs: []health.WAN{
 			{
-				WANRef: controller.WANRef{ID: "isp1", Name: "isp1", Iface: "isp0"},
-				Tier:   0,
+				ID:    "isp1",
+				Name:  "isp1",
+				Iface: "isp0",
+				Tier:  0,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("192.0.2.1"),
 					netip.MustParseAddr("192.0.2.2"),
@@ -277,12 +279,10 @@ func TestBuildHealthConfig(t *testing.T) {
 				CheckInterval:     15 * time.Second,
 			},
 			{
-				WANRef: controller.WANRef{
-					ID:    "webpass",
-					Name:  "webpass",
-					Iface: "webpass0",
-				},
-				Tier: 1,
+				ID:    "webpass",
+				Name:  "webpass",
+				Iface: "webpass0",
+				Tier:  1,
 				TargetsV4: []netip.Addr{
 					netip.MustParseAddr("198.51.100.1"),
 					netip.MustParseAddr("198.51.100.2"),

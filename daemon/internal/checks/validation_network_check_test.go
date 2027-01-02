@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -65,22 +68,24 @@ func modifiedNetworkFrom(t *testing.T, base string, replacements ...networkRepla
 
 func runCheckNetworkCommand(t *testing.T, arguments ...string) (int, string) {
 	t.Helper()
-	cmd := newCheckNetworkCommand()
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(&output)
+	cmd := newCheckNetworkCommand(func(current *cobra.Command) (output.Presenter, error) {
+		return output.Presenter{Format: output.FormatText, Out: current.OutOrStdout()}, nil
+	})
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
 	cmd.SetArgs(arguments)
 	err := cmd.Execute()
 	if err == nil {
-		return exitCheckOK, output.String()
+		return exitCheckOK, buf.String()
 	}
 
 	var exitErr ExitCodeError
 	if errors.As(err, &exitErr) {
-		return int(exitErr), output.String()
+		return int(exitErr), buf.String()
 	}
 
-	return ExitCheckUsage, output.String()
+	return ExitCheckUsage, buf.String()
 }
 
 func TestCheckNetwork(t *testing.T) {

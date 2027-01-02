@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/health"
+	"goodkind.io/mwan/core/observation"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/health"
-	"goodkind.io/mwan/daemon/internal/observation"
 )
 
 func TestHealthServiceLifecycleAndReload(t *testing.T) {
@@ -37,7 +37,7 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 		WANs: []health.WAN{
-			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "eth0"}},
+			{ID: "wan-a", Name: "wan-a", Iface: "eth0"},
 		},
 	}
 
@@ -77,7 +77,7 @@ func TestHealthServiceLifecycleAndReload(t *testing.T) {
 		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.2")},
 		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::2")},
 		WANs: []health.WAN{
-			{WANRef: controller.WANRef{ID: "wan-b", Name: "wan-b", Iface: "eth1"}},
+			{ID: "wan-b", Name: "wan-b", Iface: "eth1"},
 		},
 	}
 
@@ -178,7 +178,7 @@ func TestHealthServiceValidateReloadRejectsObservationsChange(t *testing.T) {
 		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 		WANs: []health.WAN{
-			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "eth0"}},
+			{ID: "wan-a", Name: "wan-a", Iface: "eth0"},
 		},
 	}
 

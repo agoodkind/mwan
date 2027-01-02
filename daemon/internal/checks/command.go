@@ -12,7 +12,7 @@ import (
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/present"
+	"goodkind.io/mwan/core/output"
 )
 
 const (
@@ -90,13 +90,13 @@ var (
 //	CLI root setup attaches check-network,
 //	check-firewall, inspect-firewall, and other
 //	host checks.
-func Commands() []*cobra.Command {
+func Commands(presenterFor func(*cobra.Command) (output.Presenter, error)) []*cobra.Command {
 	return []*cobra.Command{
-		newCheckNetworkCommand(),
-		newCheckFirewallCommand(),
-		newInspectFirewallCommand(),
-		newCheckOwnedCommand(),
-		newCheckReleaseCommand(),
+		newCheckNetworkCommand(presenterFor),
+		newCheckFirewallCommand(presenterFor),
+		newInspectFirewallCommand(presenterFor),
+		newCheckOwnedCommand(presenterFor),
+		newCheckReleaseCommand(presenterFor),
 	}
 }
 
@@ -149,8 +149,13 @@ func (value *firstPath) Set(path string) error {
 	return nil
 }
 
-func presentCommandResult(command *cobra.Command, report present.Renderable, code int) error {
-	presenter, err := present.FromCommand(command)
+func presentCommandResult(
+	command *cobra.Command,
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+	report output.Renderable,
+	code int,
+) error {
+	presenter, err := presenterFor(command)
 	if err != nil {
 		slog.Warn("checks: resolve presenter failed", "err", err)
 
@@ -166,7 +171,9 @@ func presentCommandResult(command *cobra.Command, report present.Renderable, cod
 	return Result(code)
 }
 
-func newCheckOwnedCommand() *cobra.Command {
+func newCheckOwnedCommand(
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+) *cobra.Command {
 	command := newLeaf(
 		"check-owned-addresses",
 		"Check mapped addresses on gateway interfaces.",
@@ -179,13 +186,15 @@ func newCheckOwnedCommand() *cobra.Command {
 	command.RunE = func(current *cobra.Command, _ []string) error {
 		report, code := runCheckOwnedAddresses(current.Context())
 
-		return presentCommandResult(current, report, code)
+		return presentCommandResult(current, presenterFor, report, code)
 	}
 
 	return command
 }
 
-func newCheckNetworkCommand() *cobra.Command {
+func newCheckNetworkCommand(
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+) *cobra.Command {
 	command := newLeaf(
 		"check-network <network_json> <schema_dir>",
 		"Validate network intent and provider configuration.",
@@ -197,13 +206,15 @@ func newCheckNetworkCommand() *cobra.Command {
 	command.RunE = func(current *cobra.Command, arguments []string) error {
 		report, code := runCheckNetwork(current.Context(), arguments[0], arguments[1])
 
-		return presentCommandResult(current, report, code)
+		return presentCommandResult(current, presenterFor, report, code)
 	}
 
 	return command
 }
 
-func newCheckReleaseCommand() *cobra.Command {
+func newCheckReleaseCommand(
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+) *cobra.Command {
 	command := newLeaf(
 		"check-release <connection_id> <previous_owner>",
 		"Verify release from mwan ownership.",
@@ -231,13 +242,15 @@ func newCheckReleaseCommand() *cobra.Command {
 	command.RunE = func(current *cobra.Command, _ []string) error {
 		report, code := runCheckRelease(path, connectionID, previous)
 
-		return presentCommandResult(current, report, code)
+		return presentCommandResult(current, presenterFor, report, code)
 	}
 
 	return command
 }
 
-func newCheckFirewallCommand() *cobra.Command {
+func newCheckFirewallCommand(
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+) *cobra.Command {
 	command := newLeaf(
 		"check-firewall <network_json> <schema_dir>",
 		"Apply and inspect firewall rules in a separate network namespace.",
@@ -256,13 +269,15 @@ func newCheckFirewallCommand() *cobra.Command {
 	command.RunE = func(current *cobra.Command, arguments []string) error {
 		report, code := checkFirewall(arguments[0], arguments[1], isolated)
 
-		return presentCommandResult(current, report, code)
+		return presentCommandResult(current, presenterFor, report, code)
 	}
 
 	return command
 }
 
-func newInspectFirewallCommand() *cobra.Command {
+func newInspectFirewallCommand(
+	presenterFor func(*cobra.Command) (output.Presenter, error),
+) *cobra.Command {
 	command := newLeaf(
 		"inspect-firewall <network_json> <schema_dir>",
 		"Inspect current firewall rules against network intent.",
@@ -274,7 +289,7 @@ func newInspectFirewallCommand() *cobra.Command {
 	command.RunE = func(current *cobra.Command, arguments []string) error {
 		report, code := inspectFirewall(arguments[0], arguments[1])
 
-		return presentCommandResult(current, report, code)
+		return presentCommandResult(current, presenterFor, report, code)
 	}
 
 	return command
