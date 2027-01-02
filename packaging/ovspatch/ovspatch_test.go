@@ -121,7 +121,8 @@ func TestLoadManifestRejectsInvalidPatchKind(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				_, err := ovspatch.LoadManifest(manifestPath)
+				patcher := newRealPatcher(t)
+				_, err := patcher.LoadManifest(manifestPath)
 				if tc.wantErr && err == nil {
 					t.Fatalf("LoadManifest = nil, want error for %s", tc.name)
 				}
