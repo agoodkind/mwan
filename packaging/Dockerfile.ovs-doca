@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -o /usr/local/bin/ovspatch ./cmd/ovspatch
 
-FROM ubuntu:24.04 AS ovs-doca-build
+FROM ubuntu:26.04 AS ovs-doca-build
 ARG DOCA_APT_REPO=https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu24.04-64k/arm64-dpu
 # NVIDIA publishes the shared openvswitch-source _all.deb only under the
 # ubuntu22.04/x86_64 pool; ovspatch verifies its SHA-256 and git base tree.
