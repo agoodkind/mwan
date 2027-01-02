@@ -596,6 +596,23 @@
             ]
           },
           {
+            "name": "lb-v6-pin-isp-a-new",
+            "table": 22,
+            "priority": 200,
+            "condition": {
+              "family": "ipv6",
+              "healthy-connection": "isp-a"
+            },
+            "match": {
+              "protocol": "ipv6",
+              "ipv6-dst": "2001:db8:20::2/128",
+              "ct-state": { "trk": true, "new": true }
+            },
+            "action": [
+              { "id": 1, "resubmit": { "table": 41 } }
+            ]
+          },
+          {
             "name": "lb-v6-new",
             "table": 22,
             "priority": 100,
