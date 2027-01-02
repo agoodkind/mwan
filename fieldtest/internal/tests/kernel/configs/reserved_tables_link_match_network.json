@@ -1,0 +1,110 @@
+{
+  "ietf-interfaces:interfaces": {
+    "goodkind-mwan-steering:dataplane": "kernel",
+    "interface": [
+      {
+        "name": "p1",
+        "type": "iana-if-type:ethernetCsmacd",
+        "goodkind-mwan-steering:owner": "internal",
+        "goodkind-mwan-steering:link": {
+          "bridge-master": "br-lan"
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "address": [
+            { "ip": "10.0.0.1", "prefix-length": 24 }
+          ]
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "address": [
+            { "ip": "fd00:10::1", "prefix-length": 64 }
+          ]
+        }
+      },
+      {
+        "name": "oob_net0",
+        "type": "iana-if-type:ethernetCsmacd"
+      },
+      {
+        "name": "p0",
+        "type": "iana-if-type:ethernetCsmacd",
+        "goodkind-mwan-steering:owner": "external",
+        "goodkind-mwan-steering:connection-id": "isp",
+        "goodkind-mwan-steering:link": {
+          "match": {
+            "driver": "mlx5_core"
+          }
+        },
+        "ietf-ip:ipv4": {
+          "enabled": true,
+          "address": [
+            { "ip": "203.0.113.10", "prefix-length": 24 }
+          ],
+          "goodkind-mwan-steering:gateway": "203.0.113.1",
+          "goodkind-mwan-steering:resolver": {
+            "dns": ["198.51.100.2"],
+            "search": ["mwan.test"]
+          },
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:napt44"
+          }
+        },
+        "ietf-ip:ipv6": {
+          "enabled": true,
+          "address": [
+            { "ip": "2001:db8:30::1", "prefix-length": 64 }
+          ],
+          "goodkind-mwan-steering:gateway": "2001:db8:30::ffff",
+          "goodkind-mwan-steering:resolver": {
+            "dns": ["2001:db8:20::2"],
+            "search": ["mwan.test"]
+          },
+          "goodkind-mwan-steering:translation": {
+            "mode": "ietf-nat:nptv6",
+            "nptv6": {
+              "internal-prefix": "fd00:10::/48",
+              "external-source": "configured",
+              "external-prefix": "2001:db8:10::/48"
+            }
+          }
+        },
+        "goodkind-mwan-steering:wan": {
+          "name": "isp",
+          "table-id": 100,
+          "fw-mark": 1,
+          "fw-mark-prio": 100,
+          "from-prio": 55,
+          "health": {
+            "enabled": true,
+            "targets-v4": ["198.51.100.2"],
+            "targets-v6": ["2001:db8:20::2"]
+          }
+        },
+        "goodkind-mwan-steering:steering": {
+          "enabled": true,
+          "tier": 0,
+          "weight": 1
+        }
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "hash-mode": "source",
+      "reserved-tables": [150, 151],
+      "routes": {
+        "internal-interface": ["p1"],
+        "internal-network-v4": ["10.0.0.0/24"]
+      },
+      "firewall": {
+        "management-interface": "oob_net0",
+        "management-service": [
+          { "protocol": "tcp", "port": 22 },
+          { "protocol": "tcp", "port": 50051 }
+        ]
+      },
+      "health": {
+        "probe-timeout": 500
+      }
+    }
+  }
+}

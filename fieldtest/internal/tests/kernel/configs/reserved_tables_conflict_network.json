@@ -1,0 +1,28 @@
+{
+  "ietf-interfaces:interfaces": {
+    "goodkind-mwan-steering:dataplane": "kernel",
+    "interface": [
+      {
+        "name": "p1",
+        "type": "iana-if-type:ethernetCsmacd",
+        "goodkind-mwan-steering:owner": "internal"
+      },
+      {
+        "name": "p0",
+        "type": "iana-if-type:ethernetCsmacd",
+        "goodkind-mwan-steering:owner": "external",
+        "goodkind-mwan-steering:connection-id": "isp",
+        "goodkind-mwan-steering:wan": {
+          "name": "isp",
+          "table-id": 100,
+          "fw-mark": 1,
+          "fw-mark-prio": 100,
+          "from-prio": 55
+        }
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "reserved-tables": [100]
+    }
+  }
+}
