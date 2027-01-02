@@ -28,9 +28,9 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (

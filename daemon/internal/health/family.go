@@ -1,6 +1,6 @@
 package health
 
-import "goodkind.io/mwan/daemon/internal/wanstate"
+import "goodkind.io/mwan/core/wanstate"
 
 type familyStatuses struct {
 	v4 wanStatus

@@ -3,37 +3,7 @@ package bgp
 import (
 	"net/netip"
 	"slices"
-	"time"
 )
-
-// MaxSessionRejections limits the number of rejected prefixes a
-// SessionState reports.
-const MaxSessionRejections = 32
-
-// Rejection records one learned prefix with the reason the session did not
-// install that prefix.
-type Rejection struct {
-	Prefix netip.Prefix
-	Reason string
-}
-
-// SessionState is a snapshot of one external BGP session. FSMState stores the
-// GoBGP finite state machine state name. UpSince is the zero time while the
-// session is not established. Accepted, Advertised, and Retained are sorted.
-// Retained lists the prefixes of kernel routes that the previous process
-// installed. After KeepRoutes, the session does not delete those routes until
-// the peer sends the prefixes again, sends its End-of-RIB marker, or the
-// restart time ends. Rejected lists the most recent rejection last.
-type SessionState struct {
-	Name        string
-	FSMState    string
-	Established bool
-	UpSince     time.Time
-	Accepted    []netip.Prefix
-	Advertised  []netip.Prefix
-	Retained    []netip.Prefix
-	Rejected    []Rejection
-}
 
 // OnChange registers a listener invoked when the external BGP session
 // transitions state, accepts or withdraws prefixes, or records a rejection.

@@ -11,8 +11,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const bgpUnreachableMetric = 1024

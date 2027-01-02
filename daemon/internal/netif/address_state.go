@@ -11,40 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CurrentAddr is one address present on the interface, as observed via
-// netlink AddrList. Mirrored from netlink.Addr but exposed as our own
-// type so callers do not need to import vishvananda/netlink.
-type CurrentAddr struct {
-	CIDR   string
-	Family string // "inet" or "inet6"
-	// Flags is the raw IFA_F_* bitmask from netlink (linux/if_addr.h).
-	Flags int
-	Scope int
-	// Lifetimes are seconds remaining at ObservedAt. A negative value means unknown.
-	PreferredLifetime int
-	ValidLifetime     int
-	ObservedAt        time.Time
-	// Origin is unknown unless a separate acquisition source establishes it.
-	Origin string
-}
-
-// IFA_F_* flag constants from linux/if_addr.h. These flags describe
-// address state but do not establish acquisition provenance.
-const (
-	IFAFTemporary      = 0x01
-	IFAFNoDAD          = 0x02
-	IFAFOptimistic     = 0x04
-	IFAFDADFailed      = 0x08
-	IFAFHomeAddress    = 0x10
-	IFAFDeprecated     = 0x20
-	IFAFTentative      = 0x40
-	IFAFPermanent      = 0x80
-	IFAFManageTempAddr = 0x100
-	IFAFNoPrefixRoute  = 0x200
-	IFAFMcAutoJoin     = 0x400
-	IFAFStablePrivacy  = 0x800
-)
-
 // ListAddrs returns IPv4 and IPv6 addresses currently assigned to iface.
 // It returns a wrapped error if the link lookup or netlink query fails.
 //
@@ -124,28 +90,6 @@ type RouteSpec struct {
 	TableID  int    // Routing table ID.
 	Metric   int    // A zero metric omits the route metric.
 	Protocol int    // A zero value uses the kernel's default protocol.
-}
-
-// CurrentRoute records the route fields returned by Linux netlink.
-type CurrentRoute struct {
-	Family   string
-	Dest     string
-	Via      string
-	Dev      string
-	TableID  int
-	Protocol int
-	Metric   int
-	Scope    int
-	Type     int
-	NextHops []RouteNextHop
-}
-
-// RouteNextHop records one kernel next hop in a multipath route.
-type RouteNextHop struct {
-	Via       string
-	Dev       string
-	LinkIndex int
-	Weight    int
 }
 
 // ReconcileTableDefault sets the table's default route to want.

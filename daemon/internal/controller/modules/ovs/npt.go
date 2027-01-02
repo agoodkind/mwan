@@ -18,9 +18,9 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 var (
@@ -303,7 +303,7 @@ func (c *nptCompiler) direction(
 		field, register = ofFieldIPv6Dst, "NXM_NX_IPV6_DST"
 	}
 
-	delta := int(nptpolicy.Adjustment(source, dest)) % wordModulus
+	delta := int(nptv6.Adjustment(source, dest)) % wordModulus
 	original := mapping.InternalPrefix
 	if direction == 1 {
 		original = mapping.ExternalPrefix

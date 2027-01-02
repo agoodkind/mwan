@@ -22,7 +22,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 const (

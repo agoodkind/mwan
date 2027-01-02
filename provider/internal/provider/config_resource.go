@@ -16,9 +16,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/networkjson"
 )
 
 type networkConfigResource struct{}

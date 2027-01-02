@@ -10,7 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
-	"goodkind.io/mwan/daemon/version"
+	"goodkind.io/mwan/core/version"
 	httpclient "goodkind.io/mwan/provider/internal/http"
 	"goodkind.io/mwan/provider/internal/provider"
 	yangvalidator "goodkind.io/mwan/provider/internal/yang"

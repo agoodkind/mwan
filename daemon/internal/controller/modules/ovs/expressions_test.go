@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 func TestOrderedActionsAndNestedGroups(t *testing.T) {

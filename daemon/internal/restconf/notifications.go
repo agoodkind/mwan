@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 

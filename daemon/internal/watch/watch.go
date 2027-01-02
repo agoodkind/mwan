@@ -10,9 +10,9 @@ import (
 	"reflect"
 	"sync"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var errObserverPanicked = errors.New("ownership observer panicked")

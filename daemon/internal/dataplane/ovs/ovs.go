@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"time"
 
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

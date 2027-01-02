@@ -20,8 +20,8 @@ import (
 	"github.com/mdlayher/ndp"
 	"github.com/vishvananda/netlink"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 func TestDeclineAddressWaitsForQueueCapacity(t *testing.T) {

@@ -26,39 +26,12 @@ import (
 const (
 	ethernetMACLength = 6
 	multicastBitMask  = 0x01
-	resolvedNUDMask   = netlink.NUD_REACHABLE |
-		netlink.NUD_STALE |
-		netlink.NUD_DELAY |
-		netlink.NUD_PROBE |
-		netlink.NUD_PERMANENT
-	unresolvedNUDMask = netlink.NUD_INCOMPLETE | netlink.NUD_FAILED
 )
 
 var (
 	errNeighborProbeInterface = errors.New("neighbor probe requires interface name and index")
 	errNeighborProbeTarget    = errors.New("neighbor probe requires a unicast IP address")
 )
-
-// CurrentNeighbor records one kernel neighbor entry on a watched interface.
-type CurrentNeighbor struct {
-	Family       string
-	IP           string
-	HardwareAddr string
-	State        int
-}
-
-// IsResolvedNeighborState reports whether a Linux neighbor state contains a
-// usable link-layer address.
-//
-// Kernel entries in NUD_REACHABLE, NUD_STALE, NUD_DELAY, NUD_PROBE, or
-// NUD_PERMANENT supply usable hardware addresses. Entries in NUD_INCOMPLETE
-// or NUD_FAILED omit usable hardware addresses.
-//
-//	State NUD_REACHABLE -> true
-//	State NUD_INCOMPLETE -> false
-func IsResolvedNeighborState(state int) bool {
-	return state&resolvedNUDMask != 0 && state&unresolvedNUDMask == 0
-}
 
 // ResolvedNeighborMAC returns a lowercase colon-separated unicast Ethernet
 // MAC address when state is resolved and hardwareAddr has 6 unicast bytes.

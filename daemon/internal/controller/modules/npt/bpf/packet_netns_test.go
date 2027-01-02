@@ -17,7 +17,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 )
 
 func TestKernelTranslation(t *testing.T) {
@@ -47,7 +47,7 @@ func TestKernelTranslation(t *testing.T) {
 	}
 	lan, client := testVeth(t, "lan", "client")
 	wan, internet := testVeth(t, "wan", "internet")
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:       7,
 		Internal: netip.MustParsePrefix("fd01:203:405::/48"),
 		External: netip.MustParsePrefix("2001:db8:1::/48"),
@@ -69,8 +69,8 @@ func TestKernelTranslation(t *testing.T) {
 	}
 	defer func() { translator.Close() }()
 	policies := []InterfacePolicy{
-		{IfIndex: wan.Attrs().Index, Pairs: []nptpolicy.PrefixPair{pair}},
-		{IfIndex: lan.Attrs().Index, Internal: true, Pairs: []nptpolicy.PrefixPair{pair}},
+		{IfIndex: wan.Attrs().Index, Pairs: []nptv6.PrefixPair{pair}},
+		{IfIndex: lan.Attrs().Index, Internal: true, Pairs: []nptv6.PrefixPair{pair}},
 	}
 	states, err := translator.Reconcile(policies)
 	if err != nil {
@@ -177,8 +177,8 @@ func TestKernelTranslation(t *testing.T) {
 		func(t *testing.T) {
 			unequal := pair
 			unequal.External = netip.MustParsePrefix("2001:db8:1:aa00::/56")
-			policies[0].Pairs = []nptpolicy.PrefixPair{unequal}
-			policies[1].Pairs = []nptpolicy.PrefixPair{unequal}
+			policies[0].Pairs = []nptv6.PrefixPair{unequal}
+			policies[1].Pairs = []nptv6.PrefixPair{unequal}
 			if _, err := translator.Reconcile(policies); err != nil {
 				t.Fatal(err)
 			}
@@ -205,8 +205,8 @@ func TestKernelTranslation(t *testing.T) {
 				remote,
 				internal,
 			)
-			policies[0].Pairs = []nptpolicy.PrefixPair{pair}
-			policies[1].Pairs = []nptpolicy.PrefixPair{pair}
+			policies[0].Pairs = []nptv6.PrefixPair{pair}
+			policies[1].Pairs = []nptv6.PrefixPair{pair}
 			if _, err := translator.Reconcile(policies); err != nil {
 				t.Fatal(err)
 			}
@@ -238,7 +238,7 @@ func TestKernelTranslation(t *testing.T) {
 			second := pair
 			second.ID = 8
 			second.External = netip.MustParsePrefix("2001:db8:2::/48")
-			policies[1].Pairs = []nptpolicy.PrefixPair{pair, second}
+			policies[1].Pairs = []nptv6.PrefixPair{pair, second}
 			if _, err := translator.Reconcile(policies); err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +255,7 @@ func TestKernelTranslation(t *testing.T) {
 				wantSource,
 				secondInternal,
 			)
-			policies[1].Pairs = []nptpolicy.PrefixPair{pair}
+			policies[1].Pairs = []nptv6.PrefixPair{pair}
 			if _, err := translator.Reconcile(policies); err != nil {
 				t.Fatal(err)
 			}
@@ -326,7 +326,7 @@ func TestKernelTranslation(t *testing.T) {
 				t.Fatal(err)
 			}
 			replacementPolicies := []InterfacePolicy{
-				{IfIndex: replacement.Attrs().Index, Pairs: []nptpolicy.PrefixPair{pair}},
+				{IfIndex: replacement.Attrs().Index, Pairs: []nptv6.PrefixPair{pair}},
 				policies[1],
 			}
 			if _, err := translator.Reconcile(replacementPolicies); err == nil {
@@ -401,7 +401,7 @@ func TestKernelTranslation(t *testing.T) {
 		func(t *testing.T) {
 			excepted := pair
 			excepted.SourceExceptions = []netip.Addr{internal}
-			policies[0].Pairs = []nptpolicy.PrefixPair{excepted}
+			policies[0].Pairs = []nptv6.PrefixPair{excepted}
 			if _, err := translator.Reconcile(policies); err != nil {
 				t.Fatal(err)
 			}

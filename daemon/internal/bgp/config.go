@@ -9,8 +9,8 @@ package bgp
 import (
 	"net/netip"
 
-	"goodkind.io/mwan/daemon/internal/bfd"
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/forwarding"
 )
 
 // Config holds BGP speaker configuration.

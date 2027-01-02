@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 )

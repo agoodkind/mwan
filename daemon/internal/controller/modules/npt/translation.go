@@ -9,10 +9,10 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/nptv6"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // NPT module tracks active translation pairs and publishes verified WAN state.
@@ -21,7 +21,7 @@ import (
 func (m *Module) reconcileTranslator(
 	ctx context.Context,
 	log *slog.Logger,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 	plan translatorPlan,
 	policyErr error,
 ) (map[string]bool, bool, []bpf.InterfacePolicy, error) {
@@ -99,7 +99,7 @@ func (m *Module) publishLiveState(
 	applied bool,
 	bpfReady map[string]bool,
 	nativeReady bool,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 ) error {
 	if m.Env == nil || m.Env.LiveState == nil {
 		return nil
@@ -115,7 +115,7 @@ func (m *Module) publishLiveState(
 	}
 
 	members := make(map[string]wanstate.MemberTranslation, len(m.cfg.WANs))
-	verifiedPairs := make(map[string]nptpolicy.PrefixPair, len(pairs))
+	verifiedPairs := make(map[string]nptv6.PrefixPair, len(pairs))
 	var readbackErr error
 
 	for _, wan := range m.cfg.WANs {

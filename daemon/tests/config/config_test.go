@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/notify"
 )
 
 func writeConfig(t *testing.T, text string) string {

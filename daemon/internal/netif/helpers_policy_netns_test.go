@@ -24,8 +24,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 const (

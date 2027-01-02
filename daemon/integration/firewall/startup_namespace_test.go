@@ -21,9 +21,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -106,7 +107,7 @@ func runWANStartupChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile full firewall policy: %v", err)
 	}
-	if err := firewall.Apply(context.Background(), desired); err != nil {
+	if err := nftables.Apply(context.Background(), desired); err != nil {
 		t.Fatalf("install full firewall policy: %v", err)
 	}
 	beforeInspect := startupRuleset(t)
@@ -370,8 +371,8 @@ func TestInternalInterfacesReturnTranslatedTraffic(t *testing.T) {
 		}
 		for i, lan := range packetLANs {
 			isp := packetISPs[i]
-			pair := nptpolicy.PrefixPair{ID: 1, Internal: netip.MustParsePrefix(lan.internal), External: netip.MustParsePrefix(isp.external)}
-			expected, err := nptpolicy.TranslateAddress(pair, netip.MustParseAddr(lan.client6), true)
+			pair := nptv6.PrefixPair{ID: 1, Internal: netip.MustParsePrefix(lan.internal), External: netip.MustParsePrefix(isp.external)}
+			expected, err := nptv6.TranslateAddress(pair, netip.MustParseAddr(lan.client6), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -511,7 +512,7 @@ func runForcedDSCPMismatchChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := firewall.Apply(t.Context(), applied); err != nil {
+	if err := nftables.Apply(t.Context(), applied); err != nil {
 		t.Fatal(err)
 	}
 	expected := forcedDSCPFixture(t, forcedDSCPNamed)

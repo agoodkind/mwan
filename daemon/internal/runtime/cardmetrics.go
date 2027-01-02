@@ -19,6 +19,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/docatelemetry"
@@ -29,11 +33,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsdpctl"
 	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsmetrics"
 	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/prometheus"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

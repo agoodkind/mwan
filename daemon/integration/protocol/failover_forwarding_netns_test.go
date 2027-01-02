@@ -28,7 +28,7 @@ import (
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/forwarding"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"

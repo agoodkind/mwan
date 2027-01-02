@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 func TestPreservedForwardingReportsSwitchState(t *testing.T) {

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/bgpsession"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/bgpsession"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 // testMember returns a member carrying every value the model requires of a

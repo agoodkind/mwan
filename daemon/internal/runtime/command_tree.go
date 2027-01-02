@@ -10,11 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"goodkind.io/mwan/core/version"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/internal/present"
-	"goodkind.io/mwan/daemon/version"
 )
 
 type commandName string

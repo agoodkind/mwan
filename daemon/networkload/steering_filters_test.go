@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/firewall"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

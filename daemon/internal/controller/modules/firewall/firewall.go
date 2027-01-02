@@ -15,7 +15,8 @@ import (
 
 	"github.com/google/nftables"
 
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/firewall"
+	nftbackend "goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 )
@@ -274,14 +275,14 @@ func (m *Module) Reconcile(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("compile firewall policy: %w", err)
 	}
 
-	if err := firewall.Apply(ctx, desired); err != nil {
+	if err := nftbackend.Apply(ctx, desired); err != nil {
 		m.publish(desired.String(), err)
 		log.WarnContext(ctx, "firewall policy apply failed", "err", err)
 
 		return fmt.Errorf("apply firewall policy: %w", err)
 	}
 
-	if _, err := firewall.Inspect(ctx, desired); err != nil {
+	if _, err := nftbackend.Inspect(ctx, desired); err != nil {
 		m.publish(desired.String(), err)
 		log.WarnContext(ctx, "firewall policy inspection failed", "err", err)
 

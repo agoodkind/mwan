@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // captureHandler records every slog.Record so tests can assert what

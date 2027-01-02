@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 const (

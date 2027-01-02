@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 )
 
 const (

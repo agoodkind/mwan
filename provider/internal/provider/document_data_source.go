@@ -17,7 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 )
 
 const (

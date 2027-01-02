@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/observation/contract"
+	"goodkind.io/mwan/core/observation/contract"
 )
 
 // Operation selects the production probe or provider observation.

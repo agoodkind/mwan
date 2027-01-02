@@ -22,9 +22,9 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const realOVSWorkerTimeout = 10 * time.Second

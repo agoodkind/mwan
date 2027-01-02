@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	"goodkind.io/mwan/daemon/internal/controller/modules/autoconfiguration"
 	"goodkind.io/mwan/daemon/internal/controller/modules/resolver"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func buildResolverConfig(daemonCfg config.DaemonSection) resolver.Config {

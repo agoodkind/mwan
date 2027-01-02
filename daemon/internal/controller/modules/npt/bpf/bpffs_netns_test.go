@@ -14,7 +14,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 )
 
 const (
@@ -70,12 +70,12 @@ func mountPinTestBPFFS(t *testing.T) string {
 }
 
 func pinTestPolicies(link netlink.Link) []InterfacePolicy {
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:       1,
 		Internal: netip.MustParsePrefix("fd00:1::/48"),
 		External: netip.MustParsePrefix("2001:db8:1::/48"),
 	}
-	return []InterfacePolicy{{IfIndex: link.Attrs().Index, Pairs: []nptpolicy.PrefixPair{pair}}}
+	return []InterfacePolicy{{IfIndex: link.Attrs().Index, Pairs: []nptv6.PrefixPair{pair}}}
 }
 
 func pinTestIngressID(t *testing.T, objects *nptObjects) uint32 {

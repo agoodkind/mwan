@@ -21,8 +21,8 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 var errFakeSysctlKeyMissing = errors.New("fake sysctl key missing")

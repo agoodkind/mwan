@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+
+	"goodkind.io/mwan/core/networkjson"
 )
 
 //go:embed *.yang
@@ -14,7 +16,7 @@ var files embed.FS
 
 const (
 	// InstallDir contains the model files used to validate gateway configuration.
-	InstallDir = "/usr/local/share/wanconfig/yang"
+	InstallDir = networkjson.DefaultSchemaDir
 	// FileMode permits sysrepo and rousette users to read the installed modules.
 	FileMode fs.FileMode = 0o644
 	// DirMode permits directory traversal by module readers.

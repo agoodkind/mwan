@@ -12,7 +12,7 @@ package ovs
 import (
 	"context"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 func ensurePacketTrapVeths(context.Context, ovsconfig.Config) error { return nil }

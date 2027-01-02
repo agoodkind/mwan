@@ -28,7 +28,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 const (

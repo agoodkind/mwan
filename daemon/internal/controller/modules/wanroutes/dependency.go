@@ -1,6 +1,6 @@
 package wanroutes
 
-import "goodkind.io/mwan/daemon/internal/wanstate"
+import "goodkind.io/mwan/core/wanstate"
 
 const (
 	dependencyConfiguration = "configuration"

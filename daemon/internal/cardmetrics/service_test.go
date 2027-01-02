@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestServiceRunPollsOnConfiguredIntervalWithSynctest(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/observation/contract"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/observation/contract"
 )
 
 const continuousSettingsLimit = 1024 * 1024

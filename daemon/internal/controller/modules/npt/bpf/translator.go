@@ -13,8 +13,8 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 type packetHeader string
@@ -182,9 +182,9 @@ func policyValue(policy InterfacePolicy, link netlink.Link) (nptPolicy, error) {
 	return value, nil
 }
 
-func pairValue(pair nptpolicy.PrefixPair) (nptPair, error) {
+func pairValue(pair nptv6.PrefixPair) (nptPair, error) {
 	var mapped nptPair
-	if err := nptpolicy.ValidatePair(pair); err != nil {
+	if err := nptv6.ValidatePair(pair); err != nil {
 		slog.Error("NPTv6 pair validation failed", "err", err)
 
 		return mapped, fmt.Errorf("validate NPTv6 pair: %w", err)
@@ -200,8 +200,8 @@ func pairValue(pair nptpolicy.PrefixPair) (nptPair, error) {
 	mapped.ID = pair.ID
 	mapped.InternalBits = uint8(internalBits)
 	mapped.ExternalBits = uint8(externalBits)
-	mapped.ForwardAdjustment = nptpolicy.Adjustment(pair.Internal, pair.External)
-	mapped.ReverseAdjustment = nptpolicy.Adjustment(pair.External, pair.Internal)
+	mapped.ForwardAdjustment = nptv6.Adjustment(pair.Internal, pair.External)
+	mapped.ReverseAdjustment = nptv6.Adjustment(pair.External, pair.Internal)
 
 	for bit := range max(internalBits, externalBits) {
 		mapped.Mask[bit/bitsPerByte] |= 1 << (maxBitOffsetInByte - bit%bitsPerByte)

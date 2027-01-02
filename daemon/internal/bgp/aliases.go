@@ -1,6 +1,6 @@
 package bgp
 
-import "goodkind.io/mwan/daemon/internal/bgpsession"
+import "goodkind.io/mwan/core/bgpsession"
 
 type (
 	// SessionConfig is the complete configuration of one external BGP session.
@@ -20,6 +20,16 @@ type (
 	// Family lets callers configure session address families without
 	// importing bgpsession.
 	Family = bgpsession.Family
+	// Rejection records one learned prefix with the reason the session did not
+	// install that prefix.
+	Rejection = bgpsession.Rejection
+	// SessionState is a snapshot of one external BGP session.
+	SessionState = bgpsession.SessionState
+	// LearnedRoute records one accepted internal BGP best path.
+	LearnedRoute = bgpsession.LearnedRoute
+	// LearnedRouteSink receives deterministic snapshots of accepted internal
+	// BGP best paths.
+	LearnedRouteSink = bgpsession.LearnedRouteSink
 )
 
 const (
@@ -31,4 +41,24 @@ const (
 	// ExportBackup originates the prefix only while the session is eligible
 	// and the backup path is active.
 	ExportBackup = bgpsession.ExportBackup
+	// MaxSessionRejections limits the number of rejected prefixes a
+	// SessionState reports.
+	MaxSessionRejections = bgpsession.MaxSessionRejections
+	// LearnedRouteFamilyIPv4 identifies an IPv4 unicast learned route.
+	LearnedRouteFamilyIPv4 = bgpsession.LearnedRouteFamilyIPv4
+	// LearnedRouteFamilyIPv6 identifies an IPv6 unicast learned route.
+	LearnedRouteFamilyIPv6 = bgpsession.LearnedRouteFamilyIPv6
 )
+
+// CompareLearnedRoutes orders two learned routes
+// deterministically for snapshot comparison.
+//
+// It orders routes by family, prefix address,
+// prefix length, next hop, and peer address.
+//
+// Example routes in sorted order:
+//
+//	["10.0.0.0/24", "fd00:10::/48"]
+func CompareLearnedRoutes(left, right LearnedRoute) int {
+	return bgpsession.CompareLearnedRoutes(left, right)
+}

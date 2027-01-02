@@ -16,8 +16,8 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
 
+	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 // fakeBGPServer captures calls into the bgpServerAPI surface. Tests

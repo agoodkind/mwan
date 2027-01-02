@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/observation"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestHealthServiceLifecycleAndReload(t *testing.T) {

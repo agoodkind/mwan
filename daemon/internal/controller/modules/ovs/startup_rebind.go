@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 var errStartupPreservationRead = errors.New("OVS startup preservation check failed")

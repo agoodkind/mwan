@@ -15,7 +15,7 @@ import (
 	"antrea.io/libOpenflow/util"
 	"github.com/ovn-kubernetes/libovsdb/client"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 var errTestOpenFlow = errors.New("unexpected OpenFlow test request")

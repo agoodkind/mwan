@@ -3,8 +3,8 @@ package moduleconfig
 import (
 	"net/netip"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 func mappedExternals(translation *config.IPv4Translation) []netip.Addr {

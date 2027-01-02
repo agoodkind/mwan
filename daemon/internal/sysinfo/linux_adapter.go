@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"goodkind.io/mwan/daemon/version"
+	"goodkind.io/mwan/core/version"
 )
 
 const commandTimeout = 3 * time.Second

@@ -8,7 +8,7 @@ package controller
 import (
 	"slices"
 
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/forwarding"
 )
 
 type initialApplyPendingReporter interface {

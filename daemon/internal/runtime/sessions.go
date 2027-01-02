@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"net/netip"
 
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
-	"goodkind.io/mwan/daemon/internal/bgpsession"
 )
 
 // All BGP sessions share the router ID from [bgp].

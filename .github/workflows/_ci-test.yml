@@ -24,6 +24,8 @@ jobs:
         with:
           go-version-file: cli/go.mod
           cache-dependency-path: |
+            core/go.mod
+            core/go.sum
             proto/go.mod
             proto/go.sum
             install/go.mod
@@ -40,6 +42,10 @@ jobs:
         run: make -C proto generate
       - name: Check generated protobuf bindings
         run: git diff --exit-code proto/
+      - name: Check core
+        uses: ./.github/actions/check-go-module
+        with:
+          working-directory: core
       - name: Check proto
         uses: ./.github/actions/check-go-module
         with:

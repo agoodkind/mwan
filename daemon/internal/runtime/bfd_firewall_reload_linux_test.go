@@ -18,12 +18,12 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -122,7 +122,7 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 	}
 
 	for {
-		if _, err := firewall.Inspect(waitCtx, desiredInitial); err == nil {
+		if _, err := nftables.Inspect(waitCtx, desiredInitial); err == nil {
 			break
 		}
 
@@ -185,7 +185,7 @@ func runProviderBFDFirewallReloadChild(t *testing.T) {
 		t.Fatalf("compile updated firewall ruleset: %v", err)
 	}
 
-	if _, err := firewall.Inspect(waitCtx, desiredUpdated); err != nil {
+	if _, err := nftables.Inspect(waitCtx, desiredUpdated); err != nil {
 		t.Fatalf("updated firewall ruleset inspection failed after reload: %v", err)
 	}
 

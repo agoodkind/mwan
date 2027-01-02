@@ -20,7 +20,7 @@ import (
 	"net"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 var errPacketTrapPartialPair = errors.New(

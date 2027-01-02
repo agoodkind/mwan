@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/nat64policy"
+	"goodkind.io/mwan/core/nat64policy"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 func renderActions(actions []ovsconfig.Action) (string, error) {

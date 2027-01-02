@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
 )
 

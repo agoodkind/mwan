@@ -2,37 +2,12 @@ package bgp
 
 import (
 	"cmp"
-	"net/netip"
 	"slices"
 
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 )
 
-const (
-	// LearnedRouteFamilyIPv4 identifies an IPv4 unicast learned route.
-	LearnedRouteFamilyIPv4 = "ipv4"
-	// LearnedRouteFamilyIPv6 identifies an IPv6 unicast learned route.
-	LearnedRouteFamilyIPv6 = "ipv6"
-
-	communityValueMask = 0xffff
-)
-
-// LearnedRoute records one accepted internal BGP best path from a trusted
-// internal router.
-type LearnedRoute struct {
-	Family           string
-	Prefix           netip.Prefix
-	NextHop          netip.Addr
-	Peer             netip.Addr
-	Communities      []Community
-	LargeCommunities []LargeCommunity
-}
-
-// LearnedRouteSink receives deterministic snapshots of accepted internal BGP
-// best paths whenever the learned route set changes.
-type LearnedRouteSink interface {
-	SetLearnedRoutes(routes []LearnedRoute)
-}
+const communityValueMask = 0xffff
 
 // ExtractCommunities reads RFC 1997 standard and
 // RFC 8092 large communities from BGP attributes.
@@ -97,43 +72,6 @@ func ExtractCommunities(
 	large = slices.Compact(large)
 
 	return standard, large
-}
-
-// CompareLearnedRoutes orders two learned routes
-// deterministically for snapshot comparison.
-//
-// Callstack: wanstate > [learned routes] > sort
-//
-// Called by:
-//
-//	wanstate.Store.SetLearnedRoutes
-//	(learned_routes.go)
-//
-// What it does:
-//  1. Orders routes by family, prefix address,
-//     prefix length, next hop, and peer address.
-//
-// Example:
-//
-//	10.0.0.0/24 sorts before fd00:10::/48.
-func CompareLearnedRoutes(left, right LearnedRoute) int {
-	if order := cmp.Compare(left.Family, right.Family); order != 0 {
-		return order
-	}
-
-	if order := left.Prefix.Addr().Compare(right.Prefix.Addr()); order != 0 {
-		return order
-	}
-
-	if order := cmp.Compare(left.Prefix.Bits(), right.Prefix.Bits()); order != 0 {
-		return order
-	}
-
-	if order := left.NextHop.Compare(right.NextHop); order != 0 {
-		return order
-	}
-
-	return left.Peer.Compare(right.Peer)
 }
 
 func compareCommunity(left, right Community) int {

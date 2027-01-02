@@ -21,8 +21,8 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 func TestStaleCTNATBindingsDiff(t *testing.T) {

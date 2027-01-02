@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const serviceLoopTestTimeout = 2 * time.Second

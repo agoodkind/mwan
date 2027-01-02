@@ -9,9 +9,9 @@ package moduleconfig
 import (
 	"net/netip"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
-	"goodkind.io/mwan/daemon/internal/config"
 )
 
 const kernelDefaultIPv6Metric = 1024

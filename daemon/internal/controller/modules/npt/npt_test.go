@@ -14,13 +14,13 @@ import (
 
 	"github.com/google/nftables"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 // fakeSource is an injected pd.Source that returns a canned prefix, availability
@@ -135,17 +135,17 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 		ok: map[string]bool{"enwan0.3242": true},
 	}
 	m.listAddrs = func(_ context.Context, _ *slog.Logger, _ string) ([]netif.CurrentAddr, error) { return nil, nil }
-	previous := nptpolicy.PrefixPair{
+	previous := nptv6.PrefixPair{
 		ID:                    pairID("webpass"),
 		Internal:              netip.MustParsePrefix("3d06:bad:b01::/60"),
 		External:              netip.MustParsePrefix("2001:db8:1:20::/60"),
 		DestinationExceptions: []netip.Addr{netip.MustParseAddr("2001:db8:1:20::1")},
 	}
-	m.activePairs = map[string]nptpolicy.PrefixPair{"webpass": previous}
+	m.activePairs = map[string]nptv6.PrefixPair{"webpass": previous}
 	m.preparePolicies = func(
 		_ context.Context,
 		_ *slog.Logger,
-		pairs map[string]nptpolicy.PrefixPair,
+		pairs map[string]nptv6.PrefixPair,
 	) ([]bpf.InterfacePolicy, error) {
 		if !reflect.DeepEqual(pairs["webpass"], previous) {
 			t.Fatalf("unresolved WAN policy changed: %v", pairs["webpass"])
@@ -156,7 +156,7 @@ func TestPrepareLocalIPv6RetainsOtherWANPairWhenPrefixLookupFails(t *testing.T) 
 		}
 
 		return []bpf.InterfacePolicy{
-			{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["isp1"], pairs["webpass"]}},
+			{IfIndex: 1, Pairs: []nptv6.PrefixPair{pairs["isp1"], pairs["webpass"]}},
 		}, nil
 	}
 	var steps []string
@@ -192,10 +192,10 @@ func TestPrepareLocalIPv6ReportsBPFError(t *testing.T) {
 	m.preparePolicies = func(
 		_ context.Context,
 		_ *slog.Logger,
-		pairs map[string]nptpolicy.PrefixPair,
+		pairs map[string]nptv6.PrefixPair,
 	) ([]bpf.InterfacePolicy, error) {
 		return []bpf.InterfacePolicy{
-			{IfIndex: 1, Pairs: []nptpolicy.PrefixPair{pairs["isp1"]}},
+			{IfIndex: 1, Pairs: []nptv6.PrefixPair{pairs["isp1"]}},
 		}, nil
 	}
 	var steps []string
@@ -315,7 +315,7 @@ func TestAddressMappingExceptionLimitRejectsDesiredSet(t *testing.T) {
 	policy.ExternalSource = config.PrefixConfigured
 	policy.ExternalPrefix = netip.MustParsePrefix("2001:db8:100::/60")
 
-	for number := 1; number <= nptpolicy.MaxExceptions; number++ {
+	for number := 1; number <= nptv6.MaxExceptions; number++ {
 		policy.AddressMappings = append(
 			policy.AddressMappings,
 			config.IPv6AddressMapping{

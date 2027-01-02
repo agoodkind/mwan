@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 )
 
 func (m *Module) beginPolicyChange(
 	ctx context.Context,
 	log *slog.Logger,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 ) ([]string, func(), error) {
 	if m.Env == nil || m.Env.LiveState == nil {
 		return nil, nil, nil
@@ -62,7 +62,7 @@ func (m *Module) failAppliedPolicy(changed []string) {
 
 func (m *Module) publishPreparedPolicy(
 	iface string,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 	changed []string,
 ) {
 	if m.Env == nil || m.Env.LiveState == nil {
@@ -100,9 +100,9 @@ func (m *Module) publishPreparedPolicy(
 	}
 }
 
-func samePreparedPolicyBase(previous, next nptpolicy.PrefixPair) bool {
+func samePreparedPolicyBase(previous, next nptv6.PrefixPair) bool {
 	previous.DestinationExceptions = nil
 	next.DestinationExceptions = nil
 
-	return nptpolicy.EqualPair(previous, next)
+	return nptv6.EqualPair(previous, next)
 }

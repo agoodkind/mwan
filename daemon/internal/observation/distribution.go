@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 const captureFramesPerSample = 16

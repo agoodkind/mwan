@@ -21,12 +21,12 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 
-	"goodkind.io/mwan/daemon/internal/bfd"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 type changeDuringRead struct {

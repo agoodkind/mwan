@@ -11,7 +11,7 @@ package cardmetrics
 import (
 	"context"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 // SwitchTelemetryRequest carries the active switch configuration and limits
