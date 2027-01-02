@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
@@ -19,7 +20,6 @@ import (
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 func TestCardMetricsRunnerConfigurationAndStopLifecycle(t *testing.T) {
@@ -163,7 +163,7 @@ func TestReadBGPCardMetricsCollectsAndSortsSessions(t *testing.T) {
 		t.Fatalf("empty BGP metrics = %+v, want nil", got)
 	}
 
-	var peerB bgp.SessionState
+	var peerB bgpsession.SessionState
 	peerB.Name = "peer-b"
 	peerB.FSMState = "established"
 	peerB.Established = true
@@ -172,13 +172,13 @@ func TestReadBGPCardMetricsCollectsAndSortsSessions(t *testing.T) {
 		netip.MustParsePrefix("2001:db8:2::/48"),
 	}
 
-	var peerA bgp.SessionState
+	var peerA bgpsession.SessionState
 	peerA.Name = "peer-a"
 	peerA.FSMState = "active"
 	peerA.Established = false
 
-	store.SetBGPSessions("wan-b", []bgp.SessionState{peerB})
-	store.SetBGPSessions("wan-a", []bgp.SessionState{peerA})
+	store.SetBGPSessions("wan-b", []bgpsession.SessionState{peerB})
+	store.SetBGPSessions("wan-a", []bgpsession.SessionState{peerA})
 
 	got := readBGPCardMetrics(context.Background(), nil, store)
 	if got == nil || len(got.Peers) != 2 {

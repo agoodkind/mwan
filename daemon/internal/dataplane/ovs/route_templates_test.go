@@ -20,15 +20,15 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/bgp"
 )
 
 func testRouteSnapshot(
-	routes []bgp.LearnedRoute,
+	routes []bgpsession.LearnedRoute,
 	connections map[string]wanstate.ConnectionState,
 ) wanstate.Snapshot {
 	return wanstate.Snapshot{
@@ -69,30 +69,30 @@ func TestExpandForEachRouteFiltersAndSubstitutesPlaceholders(t *testing.T) {
 		},
 	}
 
-	routes := []bgp.LearnedRoute{
+	routes := []bgpsession.LearnedRoute{
 		{
-			Family:      bgp.LearnedRouteFamilyIPv4,
+			Family:      bgpsession.LearnedRouteFamilyIPv4,
 			Prefix:      netip.MustParsePrefix("10.20.0.0/24"),
 			NextHop:     netip.MustParseAddr("10.0.0.2"),
-			Communities: []bgp.Community{{ASN: 65000, Value: 10}},
+			Communities: []bgpsession.Community{{ASN: 65000, Value: 10}},
 		},
 		{
-			Family:      bgp.LearnedRouteFamilyIPv4,
+			Family:      bgpsession.LearnedRouteFamilyIPv4,
 			Prefix:      netip.MustParsePrefix("10.20.1.5/32"),
 			NextHop:     netip.MustParseAddr("10.0.0.2"),
-			Communities: []bgp.Community{{ASN: 65000, Value: 10}},
+			Communities: []bgpsession.Community{{ASN: 65000, Value: 10}},
 		},
 		{
-			Family:      bgp.LearnedRouteFamilyIPv4,
+			Family:      bgpsession.LearnedRouteFamilyIPv4,
 			Prefix:      netip.MustParsePrefix("10.30.0.1/32"),
 			NextHop:     netip.MustParseAddr("10.0.0.9"),
-			Communities: []bgp.Community{{ASN: 65000, Value: 10}},
+			Communities: []bgpsession.Community{{ASN: 65000, Value: 10}},
 		},
 		{
-			Family:  bgp.LearnedRouteFamilyIPv6,
+			Family:  bgpsession.LearnedRouteFamilyIPv6,
 			Prefix:  netip.MustParsePrefix("2001:db8:20::/48"),
 			NextHop: netip.MustParseAddr("fd00:1::2"),
-			LargeCommunities: []bgp.LargeCommunity{
+			LargeCommunities: []bgpsession.LargeCommunity{
 				{GlobalAdmin: 4200000001, LocalData1: 100, LocalData2: 200},
 			},
 		},
@@ -276,21 +276,21 @@ func TestExpandForEachRouteBeforeDHCPBindingAndWithdrawal(t *testing.T) {
 		},
 	}
 
-	route := bgp.LearnedRoute{
-		Family:      bgp.LearnedRouteFamilyIPv4,
+	route := bgpsession.LearnedRoute{
+		Family:      bgpsession.LearnedRouteFamilyIPv4,
 		Prefix:      netip.MustParsePrefix("10.50.0.10/32"),
 		NextHop:     netip.MustParseAddr("10.0.0.2"),
-		Communities: []bgp.Community{{ASN: 65000, Value: 201}},
+		Communities: []bgpsession.Community{{ASN: 65000, Value: 201}},
 	}
 
 	reqWithRoute := reconcileRequest{
 		settings:         settings,
-		snapshot:         testRouteSnapshot([]bgp.LearnedRoute{route}, connections),
+		snapshot:         testRouteSnapshot([]bgpsession.LearnedRoute{route}, connections),
 		leaseEvaluatedAt: now,
 		leases:           resolveLeaseSnapshot(connections, now),
 		routeNextHopMACs: resolveRouteNextHopMACs(
 			settings.OpenFlow,
-			testRouteSnapshot([]bgp.LearnedRoute{route}, connections),
+			testRouteSnapshot([]bgpsession.LearnedRoute{route}, connections),
 		),
 	}
 
@@ -391,9 +391,9 @@ func TestRouteNextHopNeighborProbeRateLimited(t *testing.T) {
 	}
 
 	snap := testRouteSnapshot(
-		[]bgp.LearnedRoute{
+		[]bgpsession.LearnedRoute{
 			{
-				Family:  bgp.LearnedRouteFamilyIPv4,
+				Family:  bgpsession.LearnedRouteFamilyIPv4,
 				Prefix:  netip.MustParsePrefix("10.20.0.0/24"),
 				NextHop: netip.MustParseAddr("10.0.0.2"),
 			},
@@ -471,23 +471,23 @@ func TestDuplicateClaimConflictOmitsFlowsAndAlertsNotifyResolve(t *testing.T) {
 		},
 	}
 
-	routeA := bgp.LearnedRoute{
-		Family:      bgp.LearnedRouteFamilyIPv4,
+	routeA := bgpsession.LearnedRoute{
+		Family:      bgpsession.LearnedRouteFamilyIPv4,
 		Prefix:      netip.MustParsePrefix("10.1.0.10/32"),
 		NextHop:     netip.MustParseAddr("10.0.0.2"),
-		Communities: []bgp.Community{{ASN: 65000, Value: 101}},
+		Communities: []bgpsession.Community{{ASN: 65000, Value: 101}},
 	}
-	routeB := bgp.LearnedRoute{
-		Family:      bgp.LearnedRouteFamilyIPv4,
+	routeB := bgpsession.LearnedRoute{
+		Family:      bgpsession.LearnedRouteFamilyIPv4,
 		Prefix:      netip.MustParsePrefix("10.2.0.20/32"),
 		NextHop:     netip.MustParseAddr("10.0.0.3"),
-		Communities: []bgp.Community{{ASN: 65000, Value: 101}},
+		Communities: []bgpsession.Community{{ASN: 65000, Value: 101}},
 	}
 
 	// Two routers claim the same DNAT community -> both expanded rules omitted, alert active.
 	conflictReq := reconcileRequest{
 		settings: settings,
-		snapshot: testRouteSnapshot([]bgp.LearnedRoute{routeA, routeB}, nil),
+		snapshot: testRouteSnapshot([]bgpsession.LearnedRoute{routeA, routeB}, nil),
 	}
 	prepared, _, err := mod.prepareRequestSettings(t.Context(), conflictReq)
 	if err != nil {
@@ -509,7 +509,7 @@ func TestDuplicateClaimConflictOmitsFlowsAndAlertsNotifyResolve(t *testing.T) {
 	// Second router withdraws -> single expanded flow installs and alert resolves.
 	resolvedReq := reconcileRequest{
 		settings: settings,
-		snapshot: testRouteSnapshot([]bgp.LearnedRoute{routeA}, nil),
+		snapshot: testRouteSnapshot([]bgpsession.LearnedRoute{routeA}, nil),
 	}
 	preparedResolved, _, err := mod.prepareRequestSettings(t.Context(), resolvedReq)
 	if err != nil {

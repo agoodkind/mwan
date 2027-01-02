@@ -21,7 +21,7 @@ import (
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

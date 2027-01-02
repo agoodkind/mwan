@@ -22,7 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/core/forwarding"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 const selectionRuntimeChildEnv = "MWAN_SELECTION_RUNTIME_CHILD"

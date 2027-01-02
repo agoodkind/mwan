@@ -29,7 +29,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/backends/ovsdb"
 	"goodkind.io/mwan/daemon/internal/backends/telemetry"
-	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -40,7 +39,7 @@ type cardMetricsRunner struct {
 	logger         *slog.Logger
 	liveState      *wanstate.Store
 	notifier       notify.Notifier
-	bgpSpeaker     *ibgp.Speaker
+	bgpSpeaker     *bgpSpeakerHandle
 	currentOVS     func() *ovsconfig.Config
 	currentMetrics func() config.MetricsSection
 	otlpPub        *telemetry.OTLPExporter
@@ -59,7 +58,7 @@ func newCardMetricsRunner(
 	logger *slog.Logger,
 	liveState *wanstate.Store,
 	notifier notify.Notifier,
-	bgpSpeaker *ibgp.Speaker,
+	bgpSpeaker *bgpSpeakerHandle,
 	currentOVS func() *ovsconfig.Config,
 	currentMetrics func() config.MetricsSection,
 ) *cardMetricsRunner {
@@ -548,7 +547,7 @@ func readRuntimeCardMetrics(
 
 func readBGPCardMetrics(
 	ctx context.Context,
-	bgpSpeaker *ibgp.Speaker,
+	bgpSpeaker *bgpSpeakerHandle,
 	liveState *wanstate.Store,
 ) *cardmetrics.BGPMetrics {
 	var out cardmetrics.BGPMetrics

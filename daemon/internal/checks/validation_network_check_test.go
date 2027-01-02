@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"goodkind.io/mwan/core/output"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 const (

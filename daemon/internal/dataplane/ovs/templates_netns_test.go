@@ -29,11 +29,11 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 )
 
@@ -402,17 +402,17 @@ func TestRouteTemplateAutomaticReturnRouting(t *testing.T) {
 				},
 			})
 
-			routeV4 := bgp.LearnedRoute{
-				Family:  bgp.LearnedRouteFamilyIPv4,
+			routeV4 := bgpsession.LearnedRoute{
+				Family:  bgpsession.LearnedRouteFamilyIPv4,
 				Prefix:  netip.MustParsePrefix("10.20.0.0/24"),
 				NextHop: netip.MustParseAddr("10.0.0.2"),
 			}
-			routeV6 := bgp.LearnedRoute{
-				Family:  bgp.LearnedRouteFamilyIPv6,
+			routeV6 := bgpsession.LearnedRoute{
+				Family:  bgpsession.LearnedRouteFamilyIPv6,
 				Prefix:  netip.MustParsePrefix("2001:db8:20::/48"),
 				NextHop: netip.MustParseAddr("fd00:1::2"),
 			}
-			store.SetLearnedRoutes([]bgp.LearnedRoute{routeV4, routeV6})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{routeV4, routeV6})
 
 			mod, logger, requests := startRouteTemplateModule(t, ctx, settings, store, nil)
 			waitForModuleApplied(t, ctx, mod, logger, requests, "initial return routes")
@@ -452,7 +452,7 @@ func TestRouteTemplateAutomaticReturnRouting(t *testing.T) {
 			}
 
 			// Withdraw IPv4 route and verify its expanded flow disappears atomically.
-			store.SetLearnedRoutes([]bgp.LearnedRoute{routeV6})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{routeV6})
 			if err := waitForModuleResult(
 				t,
 				ctx,
@@ -554,13 +554,13 @@ func TestRouteTemplateSteeringCommunityDSCPAndVLAN(t *testing.T) {
 			}
 
 			store := wanstate.New()
-			pinnedRoute := bgp.LearnedRoute{
-				Family:      bgp.LearnedRouteFamilyIPv4,
+			pinnedRoute := bgpsession.LearnedRoute{
+				Family:      bgpsession.LearnedRouteFamilyIPv4,
 				Prefix:      netip.MustParsePrefix("10.30.0.0/24"),
 				NextHop:     netip.MustParseAddr("10.0.0.2"),
-				Communities: []bgp.Community{{ASN: 65000, Value: 1}},
+				Communities: []bgpsession.Community{{ASN: 65000, Value: 1}},
 			}
-			store.SetLearnedRoutes([]bgp.LearnedRoute{pinnedRoute})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{pinnedRoute})
 
 			mod, logger, requests := startRouteTemplateModule(t, ctx, settings, store, nil)
 			waitForModuleApplied(t, ctx, mod, logger, requests, "initial steering rules")
@@ -591,7 +591,7 @@ func TestRouteTemplateSteeringCommunityDSCPAndVLAN(t *testing.T) {
 
 			// Remove community 65000:1 -> 10.30.0.0/24 falls back to default balancer (st-wanb).
 			pinnedRoute.Communities = nil
-			store.SetLearnedRoutes([]bgp.LearnedRoute{pinnedRoute})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{pinnedRoute})
 			if err := waitForModuleResult(
 				t,
 				ctx,
@@ -653,21 +653,21 @@ func TestRouteTemplateDuplicateClaimConflictAlert(t *testing.T) {
 				},
 			}
 
-			routeA := bgp.LearnedRoute{
-				Family:      bgp.LearnedRouteFamilyIPv4,
+			routeA := bgpsession.LearnedRoute{
+				Family:      bgpsession.LearnedRouteFamilyIPv4,
 				Prefix:      netip.MustParsePrefix("10.1.0.10/32"),
 				NextHop:     netip.MustParseAddr("10.0.0.2"),
-				Communities: []bgp.Community{{ASN: 65000, Value: 211}},
+				Communities: []bgpsession.Community{{ASN: 65000, Value: 211}},
 			}
-			routeB := bgp.LearnedRoute{
-				Family:      bgp.LearnedRouteFamilyIPv4,
+			routeB := bgpsession.LearnedRoute{
+				Family:      bgpsession.LearnedRouteFamilyIPv4,
 				Prefix:      netip.MustParsePrefix("10.2.0.20/32"),
 				NextHop:     netip.MustParseAddr("10.0.0.3"),
-				Communities: []bgp.Community{{ASN: 65000, Value: 211}},
+				Communities: []bgpsession.Community{{ASN: 65000, Value: 211}},
 			}
 
 			store := wanstate.New()
-			store.SetLearnedRoutes([]bgp.LearnedRoute{routeA, routeB})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{routeA, routeB})
 
 			recorder := new(ovsAlertRecorder)
 			mod, logger, requests := startRouteTemplateModule(t, ctx, settings, store, recorder)
@@ -691,7 +691,7 @@ func TestRouteTemplateDuplicateClaimConflictAlert(t *testing.T) {
 			}
 
 			// Withdraw second claim -> single DNAT flow installs and alert clears.
-			store.SetLearnedRoutes([]bgp.LearnedRoute{routeA})
+			store.SetLearnedRoutes([]bgpsession.LearnedRoute{routeA})
 			if err := waitForModuleResult(
 				t,
 				ctx,

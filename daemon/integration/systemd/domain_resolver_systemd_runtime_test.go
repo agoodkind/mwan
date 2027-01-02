@@ -31,7 +31,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/dnsresolver"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 func TestStaticResolverDaemonRuntime(t *testing.T) {

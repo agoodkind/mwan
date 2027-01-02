@@ -17,8 +17,8 @@ import (
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/kernel/addresses"
 	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/wanconfig"
 	ovsdp "goodkind.io/mwan/daemon/internal/dataplane/ovs"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

@@ -26,9 +26,9 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
+	"goodkind.io/mwan/core/bgp"
 	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/daemon/internal/backends/gobgp"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -348,7 +348,7 @@ func runForwardingPrimaryPeer(t *testing.T) {
 	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	speaker := ibgp.New(bgp.Config{
+	speaker := bgp.NewSpeaker(bgp.Config{
 		Enabled:          true,
 		ASN:              forwardingASN,
 		RouterID:         forwardingPrimaryNH4,
@@ -362,14 +362,16 @@ func runForwardingPrimaryPeer(t *testing.T) {
 			IPv4: []string{"0.0.0.0/0"},
 			IPv6: []string{"::/0"},
 		},
-	}, slog.Default())
+	}, slog.Default(), bgp.SpeakerDependencies{
+		Speaker: gobgp.NewSpeaker(slog.Default()),
+	})
 	if err := speaker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	<-ctx.Done()
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = speaker.Stop(stopCtx)
+	_ = speaker.Stop(stopCtx, false)
 }
 
 func startForwardingPrimaryPeer(

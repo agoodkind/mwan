@@ -14,7 +14,7 @@ import (
 
 	"github.com/vishvananda/netns"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 const (

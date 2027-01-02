@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"goodkind.io/mwan/core/bgp/ebgp"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/dataplane"
@@ -16,7 +17,6 @@ import (
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/backends/nftables"
-	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/networkload"

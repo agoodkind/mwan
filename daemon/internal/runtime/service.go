@@ -14,17 +14,20 @@ import (
 
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
+	coreapi "goodkind.io/mwan/core/api"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/restconf"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/core/watch"
-	"goodkind.io/mwan/daemon/internal/api"
+	grpcbackend "goodkind.io/mwan/daemon/internal/backends/grpc"
 	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/restconf"
+	"goodkind.io/mwan/daemon/internal/backends/sysrepo"
+	systemdbackend "goodkind.io/mwan/daemon/internal/backends/systemd"
+	"goodkind.io/mwan/daemon/internal/sysinfo"
 )
 
 const (
@@ -203,7 +206,14 @@ func (*RestconfRunner) Name() string { return serviceNameRestconf }
 //	When mwan-daemon starts, Start launches RESTCONF publication using
 //	app.daemonConfig.LiveState and records any startup rejections.
 func (s *RestconfRunner) Start(ctx context.Context, app *App) error {
-	s.publisher = restconf.New(app.logger, app.daemonConfig.LiveState, appBGPPeerReader(app))
+	s.publisher = restconf.New(
+		app.logger,
+		app.daemonConfig.LiveState,
+		appBGPPeerReader(app),
+		func(log *slog.Logger) (restconf.DatastorePublisher, error) {
+			return sysrepo.OpenDatastore(log)
+		},
+	)
 	// Forwarding reads LiveState if RESTCONF is unavailable.
 	s.publisher.Start(ctx, app.cfg, app.daemonConfig.ModuleConfigs, app.rejections)
 
@@ -358,7 +368,7 @@ func (s *RestconfRunner) takePendingReload() *restconfReloadRequest {
 
 // BGPRunner manages the optional embedded GoBGP speaker service.
 type BGPRunner struct {
-	speaker   atomic.Pointer[ibgp.Speaker]
+	speaker   atomic.Pointer[bgpSpeakerHandle]
 	stop      func()
 	active    config.BGPSection
 	hasActive bool
@@ -388,7 +398,7 @@ type BGPRunner struct {
 //     the speaker.
 func BGPService() *BGPRunner {
 	return &BGPRunner{
-		speaker: atomic.Pointer[ibgp.Speaker]{},
+		speaker: atomic.Pointer[bgpSpeakerHandle]{},
 		stop:    nil,
 		active: config.BGPSection{
 			Enabled:           false,
@@ -434,7 +444,7 @@ func (*BGPRunner) Name() string { return serviceNameBGP }
 // Example:
 //
 //	When BGP is disabled, Speaker returns nil and RESTCONF skips peers.
-func (s *BGPRunner) Speaker() *ibgp.Speaker { return s.speaker.Load() }
+func (s *BGPRunner) Speaker() *bgpSpeakerHandle { return s.speaker.Load() }
 
 // Start launches the embedded GoBGP speaker when enabled.
 //
@@ -515,7 +525,7 @@ func (s *BGPRunner) ValidateReload(_ context.Context, app *App, update ReloadUpd
 		}
 
 		noPreserved := forwarding.State{IPv4: false, IPv6: false}
-		if _, err := api.BGPConfigFromConfig(update.Applied, noPreserved, logger); err != nil {
+		if _, err := BGPConfigFromConfig(update.Applied, noPreserved, logger); err != nil {
 			slog.Warn("daemon: invalid BGP reload configuration", "err", err)
 
 			return fmt.Errorf("validate BGP reload: %w", err)
@@ -578,7 +588,7 @@ func (s *BGPRunner) reloadSpeaker(
 	}
 
 	noPreserved := forwarding.State{IPv4: false, IPv6: false}
-	nextCfg, err := api.BGPConfigFromConfig(applied, noPreserved, logger)
+	nextCfg, err := BGPConfigFromConfig(applied, noPreserved, logger)
 	if err != nil {
 		if logger != nil {
 			logger.ErrorContext(ctx, "daemon: build reloaded BGP config failed", "err", err)
@@ -758,7 +768,7 @@ func (s *CardMetricsRunner) Stop(ctx context.Context, _ *App) {
 
 // APIRunner manages the gRPC API server service.
 type APIRunner struct {
-	server  atomic.Pointer[api.Server]
+	server  atomic.Pointer[coreapi.Service]
 	done    <-chan error
 	err     error
 	drained bool
@@ -784,7 +794,7 @@ type APIRunner struct {
 //     drain and records any exit error.
 func APIService() *APIRunner {
 	return &APIRunner{
-		server:  atomic.Pointer[api.Server]{},
+		server:  atomic.Pointer[coreapi.Service]{},
 		done:    nil,
 		err:     nil,
 		drained: false,
@@ -1213,7 +1223,7 @@ func notifyDaemonReloadDone(ctx context.Context, app *App) {
 func startAPIServer(
 	ctx context.Context,
 	apiCfg config.APISection,
-	apiServer *api.Server,
+	apiService *coreapi.Service,
 	logger *slog.Logger,
 	cancelService context.CancelCauseFunc,
 ) <-chan error {
@@ -1228,7 +1238,7 @@ func startAPIServer(
 			}
 		}()
 
-		err := api.Serve(ctx, apiCfg, apiServer, logger)
+		err := grpcbackend.Serve(ctx, apiCfg, grpcbackend.NewServer(logger, apiService), logger)
 		if err != nil {
 			cancelService(err)
 		}
@@ -1276,32 +1286,46 @@ func buildDaemonAPIServer(
 	networkPath string,
 	role string,
 	backend dataplane.Dataplane,
-	bgpSpeaker *ibgp.Speaker,
+	bgpSpeaker *bgpSpeakerHandle,
 	daemonConfig controller.Config,
 	ctrl *controller.Controller,
 	cardMetricsConfigured func() bool,
 	loadedNetworkHash func() string,
-) *api.Server {
-	var bgpCtrl api.BGPController
+) *coreapi.Service {
+	var bgpCtrl coreapi.BGPController
 	if bgpSpeaker != nil {
 		bgpCtrl = bgpSpeaker
 	}
 
-	return api.NewServer(
+	return coreapi.NewService(
 		logger,
-		api.Dependencies{
-			BGP:                   bgpCtrl,
-			LiveState:             daemonConfig.LiveState,
-			ForwardingStatus:      ctrl.ForwardingStatus,
-			Dataplane:             backend,
-			CardMetricsConfigured: cardMetricsConfigured,
-			LoadedNetworkHash:     loadedNetworkHash,
-			Role:                  role,
-			ConfigPath:            cfg.Path,
-			NetworkPath:           networkPath,
-			AnnounceIPv4:          len(cfg.BGP.Announce.IPv4) > 0,
-			AnnounceIPv6:          len(cfg.BGP.Announce.IPv6) > 0,
-			RequireAllFamilies:    true,
+		coreapi.Dependencies{
+			Status: statusReaderAdapter{
+				store:            daemonConfig.LiveState,
+				forwardingStatus: ctrl.ForwardingStatus,
+				backend:          backend,
+			},
+			BGP: bgpCtrl,
+			Metrics: metricsReaderAdapter{
+				configured: cardMetricsConfigured,
+				store:      daemonConfig.LiveState,
+			},
+			Rules:  ruleInspectorAdapter{backend: backend},
+			Pinger: pingerAdapter{},
+			SystemInfo: systemInfoReaderAdapter{
+				probe: sysinfo.NewLinuxProbe(),
+			},
+			ConfigManifest: configManifestReaderAdapter{
+				configPath:        cfg.Path,
+				networkPath:       networkPath,
+				loadedNetworkHash: loadedNetworkHash,
+			},
+			Units:              systemdbackend.NewUnitStatusReader(),
+			Role:               role,
+			AnnounceIPv4:       len(cfg.BGP.Announce.IPv4) > 0,
+			AnnounceIPv6:       len(cfg.BGP.Announce.IPv6) > 0,
+			RequireAllFamilies: true,
+			Now:                nil,
 		},
 	)
 }
@@ -1342,8 +1366,8 @@ func startOptionalBGP(
 	cfg *config.Config,
 	preserved forwarding.State,
 	logger *slog.Logger,
-) (*ibgp.Speaker, func(), error) {
-	bgpSpeaker, err := api.NewBGPSpeaker(ctx, cfg, preserved, logger)
+) (*bgpSpeakerHandle, func(), error) {
+	bgpSpeaker, err := newBGPSpeaker(ctx, cfg, preserved, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "daemon: start BGP speaker failed", "err", err)
 
@@ -1363,14 +1387,19 @@ func startOptionalBGP(
 func newBGPStopFunc(
 	ctx context.Context,
 	cfg *config.Config,
-	bgpSpeaker *ibgp.Speaker,
+	bgpSpeaker *bgpSpeakerHandle,
 	logger *slog.Logger,
 ) func() {
 	return func() {
+		stopCtx := context.WithoutCancel(ctx)
 		if !cfg.BGP.GracefulRestart.Enabled {
-			if withdrawErr := bgpSpeaker.WithdrawDefault(); withdrawErr != nil {
+			if withdrawErr := bgpSpeaker.ReconcileForwarding(
+				stopCtx,
+				forwarding.StatusDown,
+				forwarding.StatusDown,
+			); withdrawErr != nil {
 				logger.ErrorContext(
-					ctx,
+					stopCtx,
 					"withdraw BGP defaults on shutdown failed",
 					"err",
 					withdrawErr,
@@ -1378,7 +1407,6 @@ func newBGPStopFunc(
 			}
 		}
 
-		stopCtx := context.WithoutCancel(ctx)
 		if stopErr := bgpSpeaker.Stop(stopCtx); stopErr != nil {
 			logger.ErrorContext(stopCtx, "stop BGP speaker failed", "err", stopErr)
 		}

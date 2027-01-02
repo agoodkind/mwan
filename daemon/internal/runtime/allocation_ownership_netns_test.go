@@ -23,12 +23,12 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/netstate"
+	"goodkind.io/mwan/core/restconf"
+	"goodkind.io/mwan/core/wanconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/core/watch"
 	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 const ownershipChildEnv = "MWAN_OWNERSHIP_TEST_CHILD"
@@ -146,7 +146,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 		log,
 		filepath.Join(t.TempDir(), "repository"),
 		func(reader yangpub.Publisher) {
-			provider, err := yangpub.New(log)
+			provider, err := yangpub.OpenDatastore(log)
 			if err != nil {
 				t.Fatal(err)
 			}

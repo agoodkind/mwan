@@ -24,11 +24,14 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/bgp"
+	"goodkind.io/mwan/core/bgp"
+	"goodkind.io/mwan/core/bgp/ebgp"
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/core/wanstate"
+	gobgpbackend "goodkind.io/mwan/daemon/internal/backends/gobgp"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 const (
@@ -45,7 +48,23 @@ const (
 func startModule(t *testing.T, cfg ebgp.Config) func() {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	module, err := ebgp.New(cfg)
+	module, err := ebgp.New(cfg, ebgp.Dependencies{
+		NewSession: func(sessionCfg bgpsession.Config, sessionLog *slog.Logger) (*bgp.Session, error) {
+			fib := nlbackend.NewBGPFIBAdapter()
+
+			return bgp.NewSession(
+				sessionCfg,
+				sessionLog,
+				bgp.SessionDependencies{
+					Speaker:     gobgpbackend.NewSpeaker(sessionLog),
+					FIBWriter:   fib,
+					RouteLookup: fib,
+					Clock:       bgp.SystemClock{},
+				},
+			)
+		},
+		Transport: nlbackend.NewBGPTransportAdapter(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +90,10 @@ func startModule(t *testing.T, cfg ebgp.Config) func() {
 func sweepRestartSession() ebgp.Session {
 	return ebgp.Session{
 		WANRef: controller.WANRef{ID: "transit", Name: "transit", Iface: sweepDevice},
-		Config: bgp.SessionConfig{
+		Config: bgpsession.Config{
 			Name:                   "upstream",
 			RouterID:               netip.MustParseAddr("192.0.2.1"),
-			Families:               []bgp.Family{bgp.FamilyIPv6Unicast},
+			Families:               []bgpsession.Family{bgpsession.FamilyIPv6Unicast},
 			LocalASN:               sweepLocalASN,
 			RemoteASN:              sweepPeerASN,
 			PeerAddress:            netip.MustParseAddr(sweepGateway),
@@ -95,7 +114,7 @@ func TestSweepRelearnsARouteLeftByACrashedSession(t *testing.T) {
 	session := sweepRestartSession()
 	prefix := netip.MustParsePrefix(sweepStale)
 	length := uint8(prefix.Bits())
-	session.Config.Import = []bgp.ImportRule{{Prefix: prefix, MinLength: length, MaxLength: length}}
+	session.Config.Import = []bgpsession.ImportRule{{Prefix: prefix, MinLength: length, MaxLength: length}}
 	if err := netlink.RouteAdd(sweepRoute(t, link, sweepStale)); err != nil {
 		t.Fatalf("add %s: %v", sweepStale, err)
 	}

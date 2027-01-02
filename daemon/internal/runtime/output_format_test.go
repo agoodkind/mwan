@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/runtime"
-	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 const testMinNetworkDoc = "../../yang/instances/network-min.json"
