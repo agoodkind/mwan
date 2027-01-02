@@ -18,8 +18,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"goodkind.io/mwan/daemon/networkjson"
-	"goodkind.io/mwan/daemon/networkload"
-	"goodkind.io/mwan/daemon/yangschema"
 )
 
 const (
@@ -29,7 +27,9 @@ const (
 	schemaUnavailableSummary    = "Network schema unavailable"
 )
 
-type networkDataSource struct{}
+type networkDataSource struct {
+	validator DocumentValidator
+}
 
 type networkDataSourceModel struct {
 	networkMaps
@@ -103,18 +103,62 @@ func (d *networkDataSource) Schema(
 	}
 }
 
+// Configure attaches the shared document
+// validator from provider data.
+//
+// Callstack: start > provider > [network data]
+//
+// Called by:
+//
+//	OpenTofu plugin framework
+//
+// What it does:
+//  1. Returns early when req.ProviderData is nil.
+//  2. Extracts the configured DocumentValidator
+//     from providerData.
+func (d *networkDataSource) Configure(
+	_ context.Context,
+	req datasource.ConfigureRequest,
+	resp *datasource.ConfigureResponse,
+) {
+	if req.ProviderData == nil {
+		return
+	}
+
+	data, ok := req.ProviderData.(*providerData)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf("got %T", req.ProviderData),
+		)
+
+		return
+	}
+
+	if data.validator != nil {
+		d.validator = data.validator
+	}
+}
+
 // Schema and JSON failures return the underlying error because summaries
 // identify the failure stage.
-func networkLoadFailure(err error) (string, string) {
-	if rejected, ok := errors.AsType[*networkload.SchemaError](err); ok {
-		return invalidSchemaSummary, rejected.Unwrap().Error()
+func networkLoadFailure(err error) (bool, string, string) {
+	if validationErr, ok := errors.AsType[*DocumentValidationError](err); ok {
+		detail := validationErr.Error()
+
+		switch validationErr.Kind {
+		case DocumentErrorSchemaUnavailable:
+			return false, schemaUnavailableSummary, detail
+		case DocumentErrorInvalidSchema:
+			return true, invalidSchemaSummary, detail
+		case DocumentErrorInvalidJSON:
+			return true, invalidDocumentSummary, detail
+		case DocumentErrorInvalidConfig:
+			return true, invalidConfigurationSummary, detail
+		}
 	}
 
-	if malformed, ok := errors.AsType[*networkload.JSONError](err); ok {
-		return invalidDocumentSummary, malformed.Unwrap().Error()
-	}
-
-	return invalidConfigurationSummary, err.Error()
+	return true, invalidConfigurationSummary, err.Error()
 }
 
 // Read validates the network document and builds
@@ -130,9 +174,8 @@ func networkLoadFailure(err error) (string, string) {
 //   - networkjson.StripComments (jsonc.go)
 //   - networkjson.CanonicalizeStandard
 //     (canonical.go)
-//   - yangschema.LoadEmbedded (embedded.go)
-//   - networkload.ValidateAndDecodeStandard
-//     (load.go)
+//   - DocumentValidator.ValidateAndDecode
+//     (ports.go)
 //   - networkLoadFailure
 //     (document_data_source.go)
 //   - newNetworkMaps (maps.go)
@@ -176,17 +219,23 @@ func (d *networkDataSource) Read(
 		return
 	}
 
-	networkSchema, err := yangschema.LoadEmbedded()
-	if err != nil {
-		resp.Diagnostics.AddError(schemaUnavailableSummary, err.Error())
+	if d.validator == nil {
+		resp.Diagnostics.AddError(
+			schemaUnavailableSummary,
+			"The provider has no configured network document validator.",
+		)
 
 		return
 	}
-	defer networkSchema.Close()
-	config, err := networkload.ValidateAndDecodeStandard(standard, networkSchema)
+
+	config, err := d.validator.ValidateAndDecode(standard)
 	if err != nil {
-		summary, detail := networkLoadFailure(err)
-		resp.Diagnostics.AddAttributeError(contentPath, summary, detail)
+		isAttrErr, summary, detail := networkLoadFailure(err)
+		if isAttrErr {
+			resp.Diagnostics.AddAttributeError(contentPath, summary, detail)
+		} else {
+			resp.Diagnostics.AddError(summary, detail)
+		}
 
 		return
 	}

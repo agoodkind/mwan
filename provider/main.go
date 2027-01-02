@@ -11,7 +11,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
 	"goodkind.io/mwan/daemon/version"
+	httpclient "goodkind.io/mwan/provider/internal/http"
 	"goodkind.io/mwan/provider/internal/provider"
+	yangvalidator "goodkind.io/mwan/provider/internal/yang"
 )
 
 const providerAddress = "tofu.home.arpa/agoodkind/mwan"
@@ -28,6 +30,8 @@ const providerAddress = "tofu.home.arpa/agoodkind/mwan"
 // Calls:
 //   - [flag.Parse]
 //   - version.StampedCommit (version.go)
+//   - httpclient.NewClient (client.go)
+//   - yangvalidator.NewValidator (validator.go)
 //   - provider.New (provider.go)
 //   - providerserver.Serve
 //
@@ -59,9 +63,13 @@ func main() {
 		"debug",
 		debug,
 	)
+	deps := provider.Dependencies{
+		ReleaseClient: httpclient.NewClient(httpclient.DefaultTimeout),
+		Validator:     yangvalidator.NewValidator(),
+	}
 	if err := providerserver.Serve(
 		context.Background(),
-		provider.New(buildCommit),
+		provider.New(buildCommit, deps),
 		options,
 	); err != nil {
 		slog.Error("provider server stopped", "address", providerAddress, "err", err)

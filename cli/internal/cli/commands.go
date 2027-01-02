@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"goodkind.io/mwan/cli/internal/version"
@@ -63,7 +60,7 @@ func newStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetStatus(rpcCtx, &mwanv1.GetStatusRequest{})
 					if err != nil {
 						slog.Error("GetStatus RPC failed", "err", err)
@@ -107,7 +104,7 @@ func newForwardingCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetForwardingStatus(
 						rpcCtx,
 						&mwanv1.GetForwardingStatusRequest{},
@@ -154,7 +151,7 @@ func newOVSRulesCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetOVSRules(rpcCtx, &mwanv1.GetOVSRulesRequest{})
 					if err != nil {
 						slog.Error("GetOVSRules RPC failed", "err", err)
@@ -202,7 +199,7 @@ func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 			"Announce BGP routes from this gateway",
 			func(
 				rpcCtx context.Context,
-				client mwanv1.MwanDaemonClient,
+				client DaemonClient,
 			) (routeActionResult, error) {
 				resp, err := client.AnnounceRoutes(rpcCtx, &mwanv1.AnnounceRoutesRequest{})
 				if err != nil {
@@ -226,7 +223,7 @@ func newBGPCommand(opts Options, flags *globalFlags) *cobra.Command {
 			"Withdraw BGP routes from this gateway",
 			func(
 				rpcCtx context.Context,
-				client mwanv1.MwanDaemonClient,
+				client DaemonClient,
 			) (routeActionResult, error) {
 				resp, err := client.WithdrawRoutes(rpcCtx, &mwanv1.WithdrawRoutesRequest{})
 				if err != nil {
@@ -277,7 +274,7 @@ func newBGPStatusCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetBGPStatus(rpcCtx, &mwanv1.GetBGPStatusRequest{})
 					if err != nil {
 						slog.Error("GetBGPStatus RPC failed", "err", err)
@@ -316,7 +313,7 @@ func newBGPRouteActionCommand(
 	flags *globalFlags,
 	action string,
 	short string,
-	actionFn func(context.Context, mwanv1.MwanDaemonClient) (routeActionResult, error),
+	actionFn func(context.Context, DaemonClient) (routeActionResult, error),
 ) *cobra.Command {
 	return &cobra.Command{
 		Use:   action,
@@ -328,7 +325,7 @@ func newBGPRouteActionCommand(
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					res, err := actionFn(rpcCtx, client)
 					if err != nil {
 						return err
@@ -422,7 +419,7 @@ func newPingCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.Ping(rpcCtx, req)
 					if err != nil {
 						slog.Error("Ping RPC failed", "target", target, "err", err)
@@ -491,8 +488,17 @@ func newWatchCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				0,
-				func(streamCtx context.Context, client mwanv1.MwanDaemonClient) error {
-					stream, err := client.WatchEvents(streamCtx, &mwanv1.WatchEventsRequest{})
+				func(streamCtx context.Context, client DaemonClient) error {
+					err := client.WatchEvents(
+						streamCtx,
+						&mwanv1.WatchEventsRequest{},
+						func(event *mwanv1.DaemonEvent) error {
+							return flags.presentStreamEvent(
+								cmd.OutOrStdout(),
+								daemonEventResult{event: event},
+							)
+						},
+					)
 					if err != nil {
 						if isContextCanceled(streamCtx, err) {
 							return nil
@@ -503,43 +509,18 @@ func newWatchCommand(opts Options, flags *globalFlags) *cobra.Command {
 						return fmt.Errorf("watch events: %w", err)
 					}
 
-					for {
-						event, recvErr := stream.Recv()
-						if errors.Is(recvErr, io.EOF) {
-							return nil
-						}
-
-						if recvErr != nil {
-							if isContextCanceled(streamCtx, recvErr) {
-								return nil
-							}
-
-							slog.Error("WatchEvents stream error", "err", recvErr)
-
-							return fmt.Errorf("receive daemon event: %w", recvErr)
-						}
-
-						if err := flags.presentStreamEvent(
-							cmd.OutOrStdout(),
-							daemonEventResult{event: event},
-						); err != nil {
-							return err
-						}
-					}
+					return nil
 				},
 			)
 		},
 	}
 }
 
-// isContextCanceled reports whether err resulted from local context
-// cancellation or a gRPC Canceled status during streaming shutdown.
+// isContextCanceled reports whether err resulted
+// from context cancellation during streaming
+// shutdown.
 func isContextCanceled(ctx context.Context, err error) bool {
-	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-		return true
-	}
-
-	return status.Code(err) == codes.Canceled
+	return errors.Is(err, context.Canceled) || ctx.Err() != nil
 }
 
 // newConfigStateCommand builds the config-state
@@ -571,7 +552,7 @@ func newConfigStateCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetConfigState(rpcCtx, &mwanv1.GetConfigStateRequest{})
 					if err != nil {
 						slog.Error("GetConfigState RPC failed", "err", err)
@@ -616,7 +597,7 @@ func newSystemInfoCommand(opts Options, flags *globalFlags) *cobra.Command {
 				opts,
 				flags,
 				flags.timeout,
-				func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+				func(rpcCtx context.Context, client DaemonClient) error {
 					resp, err := client.GetSystemInfo(rpcCtx, &mwanv1.GetSystemInfoRequest{})
 					if err != nil {
 						slog.Error("GetSystemInfo RPC failed", "err", err)

@@ -4,8 +4,6 @@ package provider
 
 import (
 	"context"
-	"net/http"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -16,13 +14,11 @@ import (
 	"goodkind.io/mwan/provider/internal/release"
 )
 
-const (
-	providerTypeName = "mwan"
-	downloadTimeout  = 2 * time.Minute
-)
+const providerTypeName = "mwan"
 
 type mwanProvider struct {
 	buildCommit string
+	deps        Dependencies
 }
 
 type providerModel struct {
@@ -32,11 +28,12 @@ type providerModel struct {
 type providerData struct {
 	buildCommit    string
 	releaseBaseURL string
-	client         *http.Client
+	releaseClient  ReleaseClient
+	validator      DocumentValidator
 }
 
 // New builds the provider factory for
-// buildCommit.
+// buildCommit and external dependencies.
 //
 // Callstack: start > [provider] > handlers
 //
@@ -44,12 +41,9 @@ type providerData struct {
 //
 //	main (main.go)
 //
-// Calls:
-//   - none (returns provider factory)
-//
 // What it does:
 //  1. Returns a factory that creates mwanProvider
-//     with buildCommit.
+//     with buildCommit and deps.
 //  2. Empty buildCommit rejects mwan_release
 //     reads so assets stay tied to a build.
 //
@@ -57,9 +51,12 @@ type providerData struct {
 //
 //	A binary stamped with "b5778cd" accepts
 //	mwan_release reads for that commit.
-func New(buildCommit string) func() provider.Provider {
+func New(buildCommit string, deps Dependencies) func() provider.Provider {
 	return func() provider.Provider {
-		return &mwanProvider{buildCommit: buildCommit}
+		return &mwanProvider{
+			buildCommit: buildCommit,
+			deps:        deps,
+		}
 	}
 }
 
@@ -137,7 +134,8 @@ func (p *mwanProvider) Configure(
 	resp.DataSourceData = &providerData{
 		buildCommit:    p.buildCommit,
 		releaseBaseURL: baseURL,
-		client:         &http.Client{Timeout: downloadTimeout},
+		releaseClient:  p.deps.ReleaseClient,
+		validator:      p.deps.Validator,
 	}
 }
 
@@ -182,6 +180,6 @@ func (p *mwanProvider) DataSources(_ context.Context) []func() datasource.DataSo
 	return []func() datasource.DataSource{
 		func() datasource.DataSource { return &releaseDataSource{data: nil} },
 		func() datasource.DataSource { return &roleDataSource{} },
-		func() datasource.DataSource { return &networkDataSource{} },
+		func() datasource.DataSource { return &networkDataSource{validator: p.deps.Validator} },
 	}
 }

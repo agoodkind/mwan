@@ -69,6 +69,7 @@ FROM go-toolchain AS ovspatch-builder
 WORKDIR /src/packaging
 COPY packaging/go.mod packaging/go.sum ./
 COPY packaging/cmd/ovspatch ./cmd/ovspatch
+COPY packaging/internal ./internal
 COPY packaging/ovspatch ./ovspatch
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

@@ -23,9 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -135,10 +133,10 @@ type Protection struct {
 //	If an engineer adds Patch 0002 to manifest.json
 //	and forgets to update source.expected_tree,
 //	LoadManifest fails immediately in packaging CI.
-func LoadManifest(manifestPath string) (Manifest, error) {
+func (p *Patcher) LoadManifest(manifestPath string) (Manifest, error) {
 	cleanPath := filepath.Clean(manifestPath)
 
-	data, err := os.ReadFile(cleanPath)
+	data, err := p.fs.ReadFile(cleanPath)
 	if err != nil {
 		slog.Error("read patch manifest failed", "path", cleanPath, "err", err)
 
@@ -186,7 +184,7 @@ func LoadManifest(manifestPath string) (Manifest, error) {
 //	Editing one hunk in 0001-conntrack-nat.patch
 //	without updating manifest.json fails
 //	`make -C packaging test` with a SHA-256 error.
-func VerifyManifestFiles(manifestDir string, manifest Manifest) error {
+func (p *Patcher) VerifyManifestFiles(manifestDir string, manifest Manifest) error {
 	for _, source := range manifest.Sources {
 		for _, patch := range source.Patches {
 			fullPath, err := resolvePatchPath(manifestDir, patch.Path)
@@ -194,7 +192,7 @@ func VerifyManifestFiles(manifestDir string, manifest Manifest) error {
 				return err
 			}
 
-			if err := VerifyFileSHA256(fullPath, patch.SHA256); err != nil {
+			if err := p.VerifyFileSHA256(fullPath, patch.SHA256); err != nil {
 				slog.Error(
 					"patch file checksum verification failed",
 					"path",
@@ -267,28 +265,18 @@ func FindSource(manifest Manifest, sourceName string) (Source, error) {
 //	If NVIDIA replaces openvswitch-source.deb in
 //	place, VerifyFileSHA256 stops the Docker build
 //	before tar extraction runs.
-func VerifyFileSHA256(filePath string, wantHex string) error {
+func (p *Patcher) VerifyFileSHA256(filePath string, wantHex string) error {
 	cleanPath := filepath.Clean(filePath)
 
-	file, err := os.Open(cleanPath)
+	data, err := p.fs.ReadFile(cleanPath)
 	if err != nil {
-		slog.Error("open file for SHA-256 check failed", "path", cleanPath, "err", err)
+		slog.Error("read file for SHA-256 check failed", "path", cleanPath, "err", err)
 
-		return fmt.Errorf("open %s: %w", cleanPath, err)
+		return fmt.Errorf("read %s: %w", cleanPath, err)
 	}
 
-	defer func() {
-		_ = file.Close()
-	}()
-
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
-		slog.Error("hash file failed", "path", cleanPath, "err", err)
-
-		return fmt.Errorf("hash %s: %w", cleanPath, err)
-	}
-
-	gotHex := hex.EncodeToString(hasher.Sum(nil))
+	sum := sha256.Sum256(data)
+	gotHex := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(gotHex, wantHex) {
 		slog.Error(
 			"SHA-256 checksum mismatch",

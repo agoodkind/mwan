@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"runtime"
 	"strings"
 
+	execrunner "goodkind.io/mwan/packaging/internal/exec"
+	osfs "goodkind.io/mwan/packaging/internal/fs"
 	"goodkind.io/mwan/packaging/stackspec"
 )
 
@@ -138,6 +141,9 @@ type builder struct {
 	jobs          int
 	sourceBaseURL string
 	httpClient    *http.Client
+	runner        CommandRunner
+	fs            Filesystem
+	stderr        io.Writer
 	// Later packages require exact versions of their packaged predecessors.
 	versions map[string]string
 }
@@ -425,6 +431,9 @@ func main() {
 		jobs:          runtime.NumCPU(),
 		sourceBaseURL: defaultSourceBaseURL,
 		httpClient:    &http.Client{Timeout: sourceFetchTimeout},
+		runner:        execrunner.NewRunner(),
+		fs:            osfs.New(),
+		stderr:        os.Stderr,
 		versions:      map[string]string{},
 	}
 	if err := stackBuilder.execute(context.Background(), opts); err != nil {

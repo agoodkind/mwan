@@ -21,6 +21,9 @@ import (
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/deb"
 	"github.com/goreleaser/nfpm/v2/files"
+
+	execrunner "goodkind.io/mwan/packaging/internal/exec"
+	osfs "goodkind.io/mwan/packaging/internal/fs"
 )
 
 func testBuilder(t *testing.T) *builder {
@@ -35,6 +38,9 @@ func testBuilder(t *testing.T) *builder {
 		jobs:          1,
 		sourceBaseURL: defaultSourceBaseURL,
 		httpClient:    nil,
+		runner:        execrunner.NewRunner(),
+		fs:            osfs.New(),
+		stderr:        io.Discard,
 		versions:      map[string]string{},
 	}
 }

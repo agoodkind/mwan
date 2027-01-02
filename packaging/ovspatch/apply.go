@@ -18,20 +18,15 @@ package ovspatch
 //	rewrites debian/control for doca-openvswitch.
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
 const (
-	envPathName       = "PATH"
-	envPathPrefix     = "PATH="
 	envGitNoSystem    = "GIT_CONFIG_NOSYSTEM=1"
 	envGitGlobalEmpty = "GIT_CONFIG_GLOBAL=/dev/null"
 )
@@ -71,7 +66,7 @@ const (
 //	If an upstream rebuild changes one unrelated C
 //	header, step 2 aborts with errTreeHashMismatch
 //	before Patch 0001 runs.
-func PrepareTree(
+func (p *Patcher) PrepareTree(
 	ctx context.Context,
 	manifestDir string,
 	source Source,
@@ -79,11 +74,11 @@ func PrepareTree(
 ) error {
 	cleanDir := filepath.Clean(sourceDir)
 
-	if err := runGit(ctx, cleanDir, "init", "-q"); err != nil {
+	if err := p.runGit(ctx, cleanDir, "init", "-q"); err != nil {
 		return fmt.Errorf("init temporary git repository: %w", err)
 	}
 
-	baseTree, err := snapshotTree(ctx, cleanDir)
+	baseTree, err := p.snapshotTree(ctx, cleanDir)
 	if err != nil {
 		return err
 	}
@@ -113,19 +108,19 @@ func PrepareTree(
 			return err
 		}
 
-		if err := VerifyFileSHA256(patchFile, patch.SHA256); err != nil {
+		if err := p.VerifyFileSHA256(patchFile, patch.SHA256); err != nil {
 			return fmt.Errorf("verify patch %s: %w", patch.Path, err)
 		}
 
-		if err := runGit(ctx, cleanDir, "apply", "--check", patchFile); err != nil {
+		if err := p.runGit(ctx, cleanDir, "apply", "--check", patchFile); err != nil {
 			return fmt.Errorf("check patch %s: %w", patch.Path, err)
 		}
 
-		if err := runGit(ctx, cleanDir, "apply", patchFile); err != nil {
+		if err := p.runGit(ctx, cleanDir, "apply", patchFile); err != nil {
 			return fmt.Errorf("apply patch %s: %w", patch.Path, err)
 		}
 
-		gotTree, err := snapshotTree(ctx, cleanDir)
+		gotTree, err := p.snapshotTree(ctx, cleanDir)
 		if err != nil {
 			return err
 		}
@@ -153,7 +148,7 @@ func PrepareTree(
 		}
 	}
 
-	if err := os.RemoveAll(filepath.Join(cleanDir, ".git")); err != nil {
+	if err := p.fs.RemoveAll(filepath.Join(cleanDir, ".git")); err != nil {
 		slog.Error("remove temporary git metadata failed", "dir", cleanDir, "err", err)
 
 		return fmt.Errorf("remove temporary .git metadata: %w", err)
@@ -180,6 +175,44 @@ const (
 	subcommandApply          cliSubcommand = "apply"
 )
 
+// MainWithDeps builds a Patcher from deps and
+// runs Main, returning exit code 1 if setup or
+// execution fails.
+//
+// Callstack: main > [cli] > apply
+//
+// Called by:
+//
+//	main (cmd/ovspatch/main.go)
+//
+// Calls:
+//   - New (ports.go)
+//   - Patcher.Main (apply.go)
+//
+// What it does:
+//  1. Constructs a Patcher from deps.
+//  2. Logs initialization failure and returns 1
+//     when a required dependency is nil.
+//  3. Delegates argv execution to Patcher.Main.
+//
+// Example:
+//
+//	cmd/ovspatch passes os.Args and OS adapters
+//	and exits with the returned code.
+func MainWithDeps(args []string, runner CommandRunner, filesystem Filesystem) int {
+	patcher, err := New(Dependencies{
+		Runner: runner,
+		FS:     filesystem,
+	})
+	if err != nil {
+		slog.Error("initialize ovspatch failed", "err", err)
+
+		return 1
+	}
+
+	return patcher.Main(args)
+}
+
 // Main maps CLI verification or patch errors into
 // a process exit code for Docker build stages.
 //
@@ -201,13 +234,13 @@ const (
 //
 //	A tampered patch exits 1 and stops the
 //	daemon/Dockerfile ovs-parser stage.
-func Main(args []string) int {
+func (p *Patcher) Main(args []string) int {
 	var subArgs []string
 	if len(args) > 1 {
 		subArgs = args[1:]
 	}
 
-	if err := RunCLI(context.Background(), subArgs); err != nil {
+	if err := p.RunCLI(context.Background(), subArgs); err != nil {
 		slog.Error("ovspatch command failed", "err", err)
 
 		return 1
@@ -242,7 +275,7 @@ func Main(args []string) int {
 //	-source doca-openvswitch -dir /usr/src/ovs
 //	-archive /tmp/ovs-source.deb` prepares the
 //	patched tree for libopenvswitch.a compilation.
-func RunCLI(ctx context.Context, args []string) error {
+func (p *Patcher) RunCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		slog.Error("ovspatch requires a subcommand", "err", errUnknownCommand)
 
@@ -251,11 +284,11 @@ func RunCLI(ctx context.Context, args []string) error {
 
 	switch cliSubcommand(args[0]) {
 	case subcommandVerifyManifest:
-		return runVerifyManifest(args[1:])
+		return p.runVerifyManifest(args[1:])
 	case subcommandVerifyUpstream:
-		return runVerifyUpstream(ctx, args[1:])
+		return p.runVerifyUpstream(ctx, args[1:])
 	case subcommandApply:
-		return runApply(ctx, args[1:])
+		return p.runApply(ctx, args[1:])
 	default:
 		slog.Error("unknown ovspatch subcommand", "subcommand", args[0], "err", errUnknownCommand)
 
@@ -275,7 +308,7 @@ func (s *stringSliceFlag) Set(value string) error {
 	return nil
 }
 
-func runVerifyUpstream(ctx context.Context, args []string) error {
+func (p *Patcher) runVerifyUpstream(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("verify-upstream", flag.ContinueOnError)
 	manifestPath := flags.String(
 		"manifest",
@@ -297,10 +330,10 @@ func runVerifyUpstream(ctx context.Context, args []string) error {
 		return fmt.Errorf("parse verify-upstream flags: %w", err)
 	}
 
-	return VerifyUpstream(ctx, *manifestPath, *sourceName, dockerfiles)
+	return p.VerifyUpstream(ctx, *manifestPath, *sourceName, dockerfiles)
 }
 
-func runVerifyManifest(args []string) error {
+func (p *Patcher) runVerifyManifest(args []string) error {
 	flags := flag.NewFlagSet("verify-manifest", flag.ContinueOnError)
 	manifestPath := flags.String(
 		"manifest",
@@ -314,15 +347,15 @@ func runVerifyManifest(args []string) error {
 		return fmt.Errorf("parse verify-manifest flags: %w", err)
 	}
 
-	manifest, err := LoadManifest(*manifestPath)
+	manifest, err := p.LoadManifest(*manifestPath)
 	if err != nil {
 		return err
 	}
 
-	return VerifyManifestFiles(filepath.Dir(*manifestPath), manifest)
+	return p.VerifyManifestFiles(filepath.Dir(*manifestPath), manifest)
 }
 
-func runApply(ctx context.Context, args []string) error {
+func (p *Patcher) runApply(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("apply", flag.ContinueOnError)
 	manifestPath := flags.String(
 		"manifest",
@@ -350,7 +383,7 @@ func runApply(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: -dir", errMissingFlagValue)
 	}
 
-	manifest, err := LoadManifest(*manifestPath)
+	manifest, err := p.LoadManifest(*manifestPath)
 	if err != nil {
 		return err
 	}
@@ -361,30 +394,30 @@ func runApply(ctx context.Context, args []string) error {
 	}
 
 	if *archivePath != "" {
-		if err := VerifyFileSHA256(*archivePath, source.ArchiveSHA256); err != nil {
+		if err := p.VerifyFileSHA256(*archivePath, source.ArchiveSHA256); err != nil {
 			return fmt.Errorf("verify archive %s: %w", *archivePath, err)
 		}
 	}
 
-	if err := PrepareTree(ctx, filepath.Dir(*manifestPath), source, *sourceDir); err != nil {
+	if err := p.PrepareTree(ctx, filepath.Dir(*manifestPath), source, *sourceDir); err != nil {
 		return err
 	}
 
 	if *prepareDebian {
-		return PrepareDOCADebianPackaging(*sourceDir, source)
+		return p.PrepareDOCADebianPackaging(*sourceDir, source)
 	}
 
 	return nil
 }
 
-func snapshotTree(ctx context.Context, dir string) (string, error) {
-	if err := runGit(ctx, dir, "add", "-A"); err != nil {
+func (p *Patcher) snapshotTree(ctx context.Context, dir string) (string, error) {
+	if err := p.runGit(ctx, dir, "add", "-A"); err != nil {
 		slog.Error("stage source tree failed", "dir", dir, "err", err)
 
 		return "", fmt.Errorf("stage source tree: %w", err)
 	}
 
-	out, err := runGitOutput(ctx, dir, "write-tree")
+	out, err := p.runGitOutput(ctx, dir, "write-tree")
 	if err != nil {
 		slog.Error("compute git tree hash failed", "dir", dir, "err", err)
 
@@ -394,44 +427,23 @@ func snapshotTree(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-func runGit(ctx context.Context, dir string, args ...string) error {
-	_, err := runGitOutput(ctx, dir, args...)
+func (p *Patcher) runGit(ctx context.Context, dir string, args ...string) error {
+	_, err := p.runGitOutput(ctx, dir, args...)
 
 	return err
 }
 
-func runGitOutput(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = []string{
-		envPathPrefix + os.Getenv(envPathName),
+func (p *Patcher) runGitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	env := []string{
 		envGitNoSystem,
 		envGitGlobalEmpty,
 	}
+	out, err := p.runner.Run(ctx, dir, env, "git", args...)
+	if err != nil {
+		slog.Error("git command failed during patch verification", "args", args, "err", err)
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		slog.Error(
-			"git command failed during patch verification",
-			"args",
-			args,
-			"stderr",
-			strings.TrimSpace(stderr.String()),
-			"err",
-			err,
-		)
-
-		return "", fmt.Errorf(
-			"git %s: %w: %s",
-			strings.Join(args, " "),
-			err,
-			strings.TrimSpace(stderr.String()),
-		)
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 
-	return stdout.String(), nil
+	return string(out), nil
 }

@@ -156,6 +156,15 @@ func (d *releaseDataSource) Read(
 		return
 	}
 
+	if d.data.releaseClient == nil {
+		resp.Diagnostics.AddError(
+			"Release client unavailable",
+			"The provider has no configured release HTTP client.",
+		)
+
+		return
+	}
+
 	requested := model.Version.ValueString()
 	if d.data.buildCommit == "" {
 		resp.Diagnostics.AddError(
@@ -189,7 +198,12 @@ func (d *releaseDataSource) Read(
 		return
 	}
 
-	architectures, err := release.Resolve(ctx, d.data.client, d.data.releaseBaseURL, requested)
+	architectures, err := release.Resolve(
+		ctx,
+		d.data.releaseClient,
+		d.data.releaseBaseURL,
+		requested,
+	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot resolve the release", err.Error())
 

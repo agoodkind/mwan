@@ -21,8 +21,24 @@ import (
 	"strings"
 	"testing"
 
+	execrunner "goodkind.io/mwan/packaging/internal/exec"
+	osfs "goodkind.io/mwan/packaging/internal/fs"
 	"goodkind.io/mwan/packaging/ovspatch"
 )
+
+func newRealPatcher(t *testing.T) *ovspatch.Patcher {
+	t.Helper()
+
+	patcher, err := ovspatch.New(ovspatch.Dependencies{
+		Runner: execrunner.NewRunner(),
+		FS:     osfs.New(),
+	})
+	if err != nil {
+		t.Fatalf("ovspatch.New failed: %v", err)
+	}
+
+	return patcher
+}
 
 const (
 	testEnvPathName       = "PATH"
@@ -34,13 +50,14 @@ const (
 func TestRepoManifestValid(t *testing.T) {
 	t.Parallel()
 
+	patcher := newRealPatcher(t)
 	manifestPath := filepath.Join("..", "..", "patches", "manifest.json")
-	manifest, err := ovspatch.LoadManifest(manifestPath)
+	manifest, err := patcher.LoadManifest(manifestPath)
 	if err != nil {
 		t.Fatalf("LoadManifest(%s) = %v, want nil", manifestPath, err)
 	}
 
-	if err := ovspatch.VerifyManifestFiles(filepath.Dir(manifestPath), manifest); err != nil {
+	if err := patcher.VerifyManifestFiles(filepath.Dir(manifestPath), manifest); err != nil {
 		t.Fatalf("VerifyManifestFiles = %v, want nil", err)
 	}
 
@@ -192,7 +209,8 @@ func TestPrepareTreeAndTamperDetection(t *testing.T) {
 		},
 	}
 
-	if err := ovspatch.PrepareTree(t.Context(), patchDir, source, srcDir); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.PrepareTree(t.Context(), patchDir, source, srcDir); err != nil {
 		t.Fatalf("PrepareTree(valid) = %v, want nil", err)
 	}
 
@@ -207,7 +225,7 @@ func TestPrepareTreeAndTamperDetection(t *testing.T) {
 
 	badSource := source
 	badSource.BaseTree = "0000000000000000000000000000000000000000"
-	if err := ovspatch.PrepareTree(t.Context(), patchDir, badSource, srcDir); err == nil {
+	if err := patcher.PrepareTree(t.Context(), patchDir, badSource, srcDir); err == nil {
 		t.Fatal("PrepareTree(bad base_tree) = nil, want error")
 	}
 }
@@ -295,7 +313,8 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		},
 	}
 
-	if err := ovspatch.PrepareDOCADebianPackaging(tmpDir, source); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.PrepareDOCADebianPackaging(tmpDir, source); err != nil {
 		t.Fatalf("PrepareDOCADebianPackaging = %v, want nil", err)
 	}
 
@@ -339,7 +358,7 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		t.Fatalf("lib/util.c missing stamped version lines:\n%s", string(gotUtil))
 	}
 
-	if err := ovspatch.PrepareDOCADebianPackaging(tmpDir, source); err == nil {
+	if err := patcher.PrepareDOCADebianPackaging(tmpDir, source); err == nil {
 		t.Fatal("second PrepareDOCADebianPackaging = nil, want error on already-stamped lib/util.c")
 	}
 }
@@ -374,7 +393,8 @@ func TestVerifyDockerfilePins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ovspatch.VerifyDockerfilePins(validDockerfile, source); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.VerifyDockerfilePins(validDockerfile, source); err != nil {
 		t.Fatalf("VerifyDockerfilePins(valid) = %v, want nil", err)
 	}
 
@@ -384,7 +404,7 @@ func TestVerifyDockerfilePins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ovspatch.VerifyDockerfilePins(driftedDockerfile, source); err == nil {
+	if err := patcher.VerifyDockerfilePins(driftedDockerfile, source); err == nil {
 		t.Fatal("VerifyDockerfilePins(drifted DOCA_APT_REPO) = nil, want error")
 	}
 }

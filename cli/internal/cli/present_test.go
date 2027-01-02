@@ -16,23 +16,23 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/test/bufconn"
 
 	"goodkind.io/mwan/cli/internal/version"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
-const presenterTestBufconnSize = 1024 * 1024
+type presenterTestServer struct{}
 
-type presenterTestServer struct {
-	mwanv1.UnimplementedMwanDaemonServer
+func (s *presenterTestServer) WithClient(
+	ctx context.Context,
+	_ string,
+	callback func(context.Context, DaemonClient) error,
+) error {
+	return callback(ctx, s)
 }
 
 func (s *presenterTestServer) GetStatus(
@@ -142,10 +142,11 @@ func (s *presenterTestServer) Ping(
 }
 
 func (s *presenterTestServer) WatchEvents(
+	_ context.Context,
 	_ *mwanv1.WatchEventsRequest,
-	stream grpc.ServerStreamingServer[mwanv1.DaemonEvent],
+	onEvent func(*mwanv1.DaemonEvent) error,
 ) error {
-	return stream.Send(&mwanv1.DaemonEvent{
+	return onEvent(&mwanv1.DaemonEvent{
 		TimestampEpoch: 1700000300,
 		Event: &mwanv1.DaemonEvent_ConfigChanged{
 			ConfigChanged: &mwanv1.ConfigChangedEvent{
@@ -382,25 +383,7 @@ func TestPresenterFormatsAndErrors(t *testing.T) {
 func TestEverySubcommandUsesPresenterChokepoint(t *testing.T) {
 	t.Parallel()
 
-	listener := bufconn.Listen(presenterTestBufconnSize)
-	grpcServer := grpc.NewServer()
-	mwanv1.RegisterMwanDaemonServer(grpcServer, &presenterTestServer{})
-
-	go func() {
-		_ = grpcServer.Serve(listener)
-	}()
-
-	t.Cleanup(func() {
-		grpcServer.Stop()
-		_ = listener.Close()
-	})
-
-	dialOpts := []grpc.DialOption{
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			return listener.DialContext(ctx)
-		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	}
+	dialer := &presenterTestServer{}
 
 	commands := []struct {
 		name      string
@@ -485,9 +468,9 @@ func TestEverySubcommandUsesPresenterChokepoint(t *testing.T) {
 					var stdout bytes.Buffer
 					var stderr bytes.Buffer
 					opts := Options{
-						Stdout:      &stdout,
-						Stderr:      &stderr,
-						DialOptions: dialOpts,
+						Stdout: &stdout,
+						Stderr: &stderr,
+						Dialer: dialer,
 					}
 
 					err := executeWithBuilder(context.Background(), builder, args, opts)

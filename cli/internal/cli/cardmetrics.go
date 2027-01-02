@@ -43,7 +43,7 @@ func newCardMetricsCommand(opts Options, flags *globalFlags) *cobra.Command {
 		Short: "Show OVS card, switch, offload, and daemon telemetry",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			call := func(rpcCtx context.Context, client mwanv1.MwanDaemonClient) error {
+			call := func(rpcCtx context.Context, client DaemonClient) error {
 				resp, err := client.GetCardMetrics(rpcCtx, &mwanv1.GetCardMetricsRequest{})
 				if err != nil {
 					slog.Error("GetCardMetrics RPC failed", "err", err)
