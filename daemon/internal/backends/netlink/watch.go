@@ -8,7 +8,6 @@ import (
 
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // WatchSource implements core/watch.StreamSource using
@@ -61,7 +60,7 @@ func (WatchSource) WatchConnection(
 	log *slog.Logger,
 	connection interfaceintent.Connection,
 ) <-chan netstate.Event {
-	config := netif.MonitorConfig{
+	config := MonitorConfig{
 		Iface:        connection.Name,
 		ConnectionID: connection.ID.String(),
 		Connection:   nil,
@@ -70,7 +69,7 @@ func (WatchSource) WatchConnection(
 		config.Connection = &connection
 	}
 
-	monitor := netif.NewMonitor(ctx, log, config)
+	monitor := NewMonitor(ctx, log, config)
 
 	return monitor.Events
 }

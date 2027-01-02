@@ -23,7 +23,6 @@ import (
 
 	"goodkind.io/mwan/core/observation"
 	"goodkind.io/mwan/core/observation/contract"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 type ingressCapture struct {
@@ -160,7 +159,7 @@ func verifyCaptureBridgePort(
 		return captureBridgePort{}, errCaptureMACInvalid
 	}
 
-	entries, err := netif.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
+	entries, err := netlink.NeighList(port.Attrs().Index, unix.AF_BRIDGE)
 	if err != nil {
 		return captureBridgePort{}, errCaptureFDBMissing
 	}

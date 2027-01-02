@@ -112,7 +112,7 @@ func runCloudflareObservation(
 		time.Duration(spec.TimeoutSeconds+5)*time.Second,
 	)
 	defer cancel()
-	settings.Backend = probebackend.NewObservationBackend()
+	settings.Backend = probebackend.NewObservationBackend(testenv.RouteLookupFunc())
 	executor := observation.NewExecutor(settings, nil)
 	return executor.Run(ctx, spec)
 }

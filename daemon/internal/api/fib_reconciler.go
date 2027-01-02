@@ -9,10 +9,10 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/controller"
+	"goodkind.io/mwan/core/netstate"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // configureBGPFIB attaches a kernel FIB built from the already-validated cfg
@@ -32,7 +32,7 @@ func configureBGPFIB(
 			Tables:           tablesFromConfig(cfg),
 			InternalIface:    cfg.BGP.LearnedRouteIface,
 			Metric:           0,
-			Protocol:         netif.IBGPRouteProtocol,
+			Protocol:         netstate.IBGPRouteProtocol,
 			ResolveNextHop:   false,
 			ProviderNextHops: true,
 		},
@@ -46,7 +46,7 @@ func configureBGPFIB(
 		"BGP next hops",
 		[]string{cfg.BGP.LearnedRouteIface},
 		cfg.Daemon.Connections,
-		func(ctx context.Context, log *slog.Logger, event netif.Event) {
+		func(ctx context.Context, log *slog.Logger, event netstate.Event) {
 			if !affectsBGPNextHops(event) {
 				return
 			}
@@ -58,24 +58,24 @@ func configureBGPFIB(
 	)
 }
 
-func affectsBGPNextHops(event netif.Event) bool {
+func affectsBGPNextHops(event netstate.Event) bool {
 	switch event.Kind {
-	case netif.EvResync, netif.EvLinkUp, netif.EvLinkDown:
+	case netstate.EvResync, netstate.EvLinkUp, netstate.EvLinkDown:
 		return true
-	case netif.EvRouteAdded, netif.EvRouteDeleted:
+	case netstate.EvRouteAdded, netstate.EvRouteDeleted:
 		if event.Family != "inet6" || event.TableID != unix.RT_TABLE_MAIN {
 			return false
 		}
 
-		return event.Protocol != netif.IBGPRouteProtocol
-	case netif.EvUnknown,
-		netif.EvAddrAdded,
-		netif.EvAddrDeleted,
-		netif.EvObservationStale,
-		netif.EvObservationFailed,
-		netif.EvUplinkReturned,
-		netif.EvNeighUpdated,
-		netif.EvNeighDeleted:
+		return event.Protocol != netstate.IBGPRouteProtocol
+	case netstate.EvUnknown,
+		netstate.EvAddrAdded,
+		netstate.EvAddrDeleted,
+		netstate.EvObservationStale,
+		netstate.EvObservationFailed,
+		netstate.EvUplinkReturned,
+		netstate.EvNeighUpdated,
+		netstate.EvNeighDeleted:
 		return false
 	default:
 		return false

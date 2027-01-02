@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {
@@ -28,7 +28,7 @@ func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {
 			},
 		},
 	}
-	addresses := []netif.CurrentAddr{
+	addresses := []netstate.CurrentAddr{
 		{Family: "inet", CIDR: "203.0.113.2/29"},
 		{Family: "inet", CIDR: "203.0.113.3/32"},
 	}
@@ -39,7 +39,7 @@ func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {
 			context.Context,
 			*slog.Logger,
 			string,
-		) ([]netif.CurrentAddr, error) {
+		) ([]netstate.CurrentAddr, error) {
 			return addresses, nil
 		},
 	}

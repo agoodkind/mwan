@@ -20,12 +20,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
 	kernelwanroutes "goodkind.io/mwan/core/kernel/wanroutes"
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 func TestReconcileKeepsCoveredIPv4RoutesAndWithdrawsReadiness(t *testing.T) {
@@ -87,7 +88,7 @@ func checkInternalIPv4Routes(t *testing.T, module *namespaceModule, ready bool, 
 			t.Errorf("WAN %s IPv4 mark rule present = %t, want %t", wan.Key(), rules[rule], ready)
 		}
 
-		routes, err := netif.ListTableRoutes(t.Context(), module.Log, familyV4, wan.TableID)
+		routes, err := nlbackend.ListTableRoutes(t.Context(), module.Log, familyV4, wan.TableID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +129,7 @@ func TestReconcileCopiesConnectedIPv6Routes(t *testing.T) {
 	foreign.Dest = "2001:db8:43::/64"
 
 	for _, route := range []netstate.RouteSpec{connected, foreign} {
-		if err := netif.ReconcileTableRoute(ctx, module.Log, route); err != nil {
+		if err := nlbackend.ReconcileTableRoute(ctx, module.Log, route); err != nil {
 			t.Fatalf("install route %+v: %v", route, err)
 		}
 	}
@@ -138,7 +139,7 @@ func TestReconcileCopiesConnectedIPv6Routes(t *testing.T) {
 	}
 
 	checkProviderConnectedRoutes(t, module, connected.Dest, foreign.Dest, true)
-	if err := netif.DeleteTableRoute(ctx, module.Log, connected); err != nil {
+	if err := nlbackend.DeleteTableRoute(ctx, module.Log, connected); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +159,7 @@ func checkProviderConnectedRoutes(
 ) {
 	t.Helper()
 	for index, wan := range module.cfg.WANs {
-		routes, err := netif.ListTableRoutes(t.Context(), module.Log, familyV6, wan.TableID)
+		routes, err := nlbackend.ListTableRoutes(t.Context(), module.Log, familyV6, wan.TableID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +351,13 @@ func readTunnelRouteJournal(t *testing.T, path string) map[string]json.RawMessag
 func requireEndpointReceipts(t *testing.T, fixture *tunnelRouteFixture, want int) {
 	t.Helper()
 	absent := filepath.Join(filepath.Dir(fixture.journalPath), "absent.json")
-	receipts, err := netif.InspectOwnedRelease(tunnelRouteID, absent, fixture.journalPath, absent)
+	receipts, err := nlbackend.InspectOwnedRelease(
+		connectionid.ID(tunnelRouteID),
+		absent,
+		fixture.journalPath,
+		absent,
+		os.ReadFile,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +435,7 @@ func TestForeignRouteAfterARecordedFailedEndpointWriteSurvives(t *testing.T) {
 		Via:      "10.9.9.9",
 		Dev:      tunnelRouteUnderlay,
 		TableID:  tunnelRouteUnderTbl,
-		Protocol: netif.TunnelEndpointRouteProtocol,
+		Protocol: netstate.TunnelEndpointRouteProtocol,
 	}
 	if err := journal.EnsureTunnelEndpointRoute(
 		ctx,

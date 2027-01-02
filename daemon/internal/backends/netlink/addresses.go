@@ -6,16 +6,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
-	"os"
 
 	vnetlink "github.com/vishvananda/netlink"
 
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/kernel/addresses"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const addrUpdateBufSize = 128
@@ -23,6 +20,18 @@ const addrUpdateBufSize = 128
 // AddressLinkBackend implements core/kernel/addresses.LinkBackend using
 // Linux netlink and netif helpers.
 type AddressLinkBackend struct{}
+
+// AddressBackendDeps groups injected non-netlink collaborators so
+// backends/netlink does not import backends/fs or backends/dhcp.
+type AddressBackendDeps struct {
+	JournalIO      JournalIO
+	OpenLeaseStore func(leaseDir string) (addresses.LeaseStore, error)
+	StartDHCPv4    func(ctx context.Context, log *slog.Logger, cfg netstate.DHCPConfig) addresses.DHCPv4Client
+	StartDHCPv6    func(ctx context.Context, log *slog.Logger, cfg netstate.DHCPv6PDConfig) (
+		addresses.DHCPv6Client,
+		error,
+	)
+}
 
 // NewAddressBackend returns a Linux netlink-backed AddressBackend.
 //
@@ -33,17 +42,18 @@ type AddressLinkBackend struct{}
 //	daemon runtime kernel module registration.
 //
 // What it does:
-//  1. Wires static reconciler, lease recovery store, DHCPv4/DHCPv6
-//     clients, and Linux link/address queries into addresses.Backend.
+//  1. Wires static reconciler, injected lease recovery store and
+//     DHCPv4/DHCPv6 clients, and Linux link/address queries into
+//     addresses.Backend.
 //
 // Example:
 //
-//	addresses.New(cfg, netlink.NewAddressBackend()) -> live addresses module
-func NewAddressBackend() addresses.Backend {
+//	addresses.New(cfg, netlink.NewAddressBackend(deps)) -> live addresses module
+func NewAddressBackend(deps AddressBackendDeps) addresses.Backend {
 	return addresses.Backend{
 		LinkBackend: AddressLinkBackend{},
 		OpenStaticReconciler: func(stateFile string) (addresses.StaticReconciler, error) {
-			rec, err := netif.NewOwnedStaticReconciler(stateFile)
+			rec, err := NewOwnedStaticReconciler(stateFile, deps.JournalIO)
 			if err != nil {
 				slog.Warn("netlink: open static reconciler failed", "path", stateFile, "err", err)
 
@@ -52,44 +62,9 @@ func NewAddressBackend() addresses.Backend {
 
 			return &staticReconcilerAdapter{OwnedStaticReconciler: rec}, nil
 		},
-		OpenLeaseStore: func(leaseDir string) (addresses.LeaseStore, error) {
-			store, err := netif.NewLeaseRecoveryStore(leaseDir)
-			if err != nil {
-				slog.Warn("netlink: open lease store failed", "dir", leaseDir, "err", err)
-
-				return nil, fmt.Errorf("open lease store %s: %w", leaseDir, err)
-			}
-
-			return &leaseStoreAdapter{inner: store}, nil
-		},
-		StartDHCPv4: func(
-			ctx context.Context,
-			log *slog.Logger,
-			cfg netstate.DHCPConfig,
-		) addresses.DHCPv4Client {
-			return &dhcpv4ClientAdapter{inner: netif.StartDHCPClient(ctx, log, cfg)}
-		},
-		StartDHCPv6: func(
-			ctx context.Context,
-			log *slog.Logger,
-			cfg netstate.DHCPv6PDConfig,
-		) (addresses.DHCPv6Client, error) {
-			client, err := netif.StartDHCPv6PDClient(ctx, log, cfg)
-			if err != nil {
-				log.WarnContext(
-					ctx,
-					"netlink: start DHCPv6 client failed",
-					"iface",
-					cfg.Iface,
-					"err",
-					err,
-				)
-
-				return nil, fmt.Errorf("start DHCPv6 client on %s: %w", cfg.Iface, err)
-			}
-
-			return &dhcpv6ClientAdapter{inner: client}, nil
-		},
+		OpenLeaseStore: deps.OpenLeaseStore,
+		StartDHCPv4:    deps.StartDHCPv4,
+		StartDHCPv6:    deps.StartDHCPv6,
 	}
 }
 
@@ -284,7 +259,7 @@ func (AddressLinkBackend) SubscribeAddrUpdates(
 func (AddressLinkBackend) ObserveLegacyLink(
 	connection interfaceintent.Connection,
 ) (addresses.LinkInfo, error) {
-	observed, err := netif.ObserveLegacyLink(connection)
+	observed, err := ObserveLegacyLink(connection)
 	if err != nil {
 		slog.Warn("netlink: observe legacy link failed", "connection", connection.ID, "err", err)
 
@@ -317,7 +292,7 @@ func (AddressLinkBackend) VerifyNPTLocalAddress(ifIndex int, prefix netip.Prefix
 		return fmt.Errorf("read link %d: %w", ifIndex, err)
 	}
 
-	if err := netif.VerifyNPTLocalAddress(link, prefix); err != nil {
+	if err := VerifyNPTLocalAddress(link, prefix); err != nil {
 		slog.Warn(
 			"netlink: verify NPT local address failed",
 			"ifindex",
@@ -349,7 +324,7 @@ func linkInfoFromNetlink(link vnetlink.Link) addresses.LinkInfo {
 }
 
 type staticReconcilerAdapter struct {
-	*netif.OwnedStaticReconciler
+	*OwnedStaticReconciler
 }
 
 func (a *staticReconcilerAdapter) EnsureNPTEdge(
@@ -371,129 +346,4 @@ func (a *staticReconcilerAdapter) EnsureNPTEdge(
 	}
 
 	return record, nil
-}
-
-type leaseStoreAdapter struct {
-	inner *netif.LeaseRecoveryStore
-}
-
-func (a *leaseStoreAdapter) PruneUnconfigured(active map[string]bool) error {
-	if err := a.inner.PruneUnconfigured(active); err != nil {
-		slog.Warn("netlink: prune unconfigured leases failed", "err", err)
-
-		return fmt.Errorf("prune unconfigured leases: %w", err)
-	}
-
-	return nil
-}
-
-func (a *leaseStoreAdapter) LoadDHCPv4(
-	connectionID string,
-	ifIndex int,
-	actualName string,
-	clientID []byte,
-) (*netstate.LeaseInfo, error) {
-	link, err := net.InterfaceByIndex(ifIndex)
-	if err != nil || link.Name != actualName {
-		return nil, os.ErrNotExist
-	}
-
-	lease, err := a.inner.LoadDHCPv4(connectionID, link, clientID)
-	if err != nil {
-		slog.Warn("netlink: load DHCPv4 lease failed", "connection", connectionID, "err", err)
-
-		return nil, fmt.Errorf("load DHCPv4 lease %s: %w", connectionID, err)
-	}
-
-	return lease, nil
-}
-
-func (a *leaseStoreAdapter) SaveDHCPv4(
-	connectionID string,
-	ifaceName string,
-	clientID []byte,
-	lease netstate.LeaseInfo,
-) error {
-	if err := a.inner.SaveDHCPv4(connectionID, ifaceName, clientID, lease); err != nil {
-		slog.Warn("netlink: save DHCPv4 lease failed", "connection", connectionID, "err", err)
-
-		return fmt.Errorf("save DHCPv4 lease %s: %w", connectionID, err)
-	}
-
-	return nil
-}
-
-func (a *leaseStoreAdapter) LoadDHCPv6(
-	connectionID string,
-	ifIndex int,
-	actualName string,
-	config netstate.DHCPv6PDConfig,
-) (*netstate.DHCPv6PDLease, error) {
-	link, err := net.InterfaceByIndex(ifIndex)
-	if err != nil || link.Name != actualName {
-		return nil, os.ErrNotExist
-	}
-
-	lease, err := a.inner.LoadDHCPv6(connectionID, link, config)
-	if err != nil {
-		slog.Warn("netlink: load DHCPv6 lease failed", "connection", connectionID, "err", err)
-
-		return nil, fmt.Errorf("load DHCPv6 lease %s: %w", connectionID, err)
-	}
-
-	return lease, nil
-}
-
-func (a *leaseStoreAdapter) SaveDHCPv6(
-	connectionID string,
-	lease netstate.DHCPv6PDLease,
-) error {
-	if err := a.inner.SaveDHCPv6(connectionID, lease); err != nil {
-		slog.Warn("netlink: save DHCPv6 lease failed", "connection", connectionID, "err", err)
-
-		return fmt.Errorf("save DHCPv6 lease %s: %w", connectionID, err)
-	}
-
-	return nil
-}
-
-func (a *leaseStoreAdapter) Delete(
-	connectionID string,
-	protocol netstate.LeaseProtocol,
-) error {
-	if err := a.inner.Delete(connectionID, protocol); err != nil {
-		slog.Warn(
-			"netlink: delete lease failed",
-			"connection",
-			connectionID,
-			"protocol",
-			protocol,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("delete lease %s (%s): %w", connectionID, protocol, err)
-	}
-
-	return nil
-}
-
-type dhcpv4ClientAdapter struct {
-	inner *netif.DHCPClient
-}
-
-func (a *dhcpv4ClientAdapter) Events() <-chan netstate.LeaseInfo { return a.inner.Events }
-func (a *dhcpv4ClientAdapter) LastLease() netstate.LeaseInfo     { return a.inner.LastLease() }
-func (a *dhcpv4ClientAdapter) VerifyLease()                      { a.inner.VerifyLease() }
-
-type dhcpv6ClientAdapter struct {
-	inner *netif.DHCPv6PDClient
-}
-
-func (a *dhcpv6ClientAdapter) Events() <-chan struct{}           { return a.inner.Events }
-func (a *dhcpv6ClientAdapter) LastLease() netstate.DHCPv6PDLease { return a.inner.LastLease() }
-func (a *dhcpv6ClientAdapter) RecoveryDone() <-chan struct{}     { return a.inner.RecoveryDone() }
-func (a *dhcpv6ClientAdapter) Wake()                             { a.inner.Wake() }
-func (a *dhcpv6ClientAdapter) DeclineAddress(address netip.Addr) bool {
-	return a.inner.DeclineAddress(address)
 }

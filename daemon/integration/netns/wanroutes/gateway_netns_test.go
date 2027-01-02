@@ -24,8 +24,8 @@ import (
 	kernelwanroutes "goodkind.io/mwan/core/kernel/wanroutes"
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func (fixture *tunnelRouteFixture) writeHealth(t *testing.T, states map[string]string) {
@@ -87,7 +87,7 @@ func requireTunnelEndpointRoute(t *testing.T, gateway string) netlink.Route {
 	endpoints := tunnelEndpointRoutes(t, tunnelRouteUnderTbl)
 	if len(endpoints) != 1 || !endpoints[0].Gw.Equal(net.ParseIP(gateway)) ||
 		endpoints[0].LinkIndex != underlay.Attrs().Index ||
-		int(endpoints[0].Protocol) != netif.TunnelEndpointRouteProtocol {
+		int(endpoints[0].Protocol) != netstate.TunnelEndpointRouteProtocol {
 		t.Fatalf(
 			"table %d endpoint routes = %+v, want %s via %s dev %s protocol %d",
 			tunnelRouteUnderTbl,
@@ -95,7 +95,7 @@ func requireTunnelEndpointRoute(t *testing.T, gateway string) netlink.Route {
 			tunnelRouteEndpoint,
 			gateway,
 			tunnelRouteUnderlay,
-			netif.TunnelEndpointRouteProtocol,
+			netstate.TunnelEndpointRouteProtocol,
 		)
 	}
 	for _, tableID := range []int{tunnelRouteTunnelTbl, tunnelRouteOtherTbl, unix.RT_TABLE_MAIN} {
@@ -222,9 +222,12 @@ type tunnelRouteFixture struct {
 	journalPath string
 }
 
-func openTunnelRouteJournal(t *testing.T, path string) *netif.OwnedStaticReconciler {
+func openTunnelRouteJournal(t *testing.T, path string) *nlbackend.OwnedStaticReconciler {
 	t.Helper()
-	journal, err := netif.NewOwnedStaticReconciler(path)
+	journal, err := nlbackend.NewOwnedStaticReconciler(
+		path,
+		nlbackend.JournalIO{Read: fsbackend.NewOS().ReadFile, Write: fsbackend.Write},
+	)
 	if err != nil {
 		t.Fatalf("open the ownership journal: %v", err)
 	}
@@ -363,7 +366,10 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 		tunnelRouteOtherMetric,
 	)
 
-	reconciler, err := netif.NewOwnedLinkReconciler(filepath.Join(t.TempDir(), "links.json"))
+	reconciler, err := nlbackend.NewOwnedLinkReconciler(
+		filepath.Join(t.TempDir(), "links.json"),
+		nlbackend.JournalIO{Read: fsbackend.NewOS().ReadFile, Write: fsbackend.Write},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +406,7 @@ func newTunnelRouteFixture(ctx context.Context, t *testing.T) *tunnelRouteFixtur
 		Dev:     tunnelRouteIface,
 		TableID: unix.RT_TABLE_MAIN,
 	}
-	if err := netif.ReconcileTableDefault(ctx, fixture.module.Log, innerDefault); err != nil {
+	if err := nlbackend.ReconcileTableDefault(ctx, fixture.module.Log, innerDefault); err != nil {
 		t.Fatalf("tunnel default route: %v", err)
 	}
 	translations := make(map[string]wanstate.MemberTranslation, len(cfg.WANs))
@@ -508,7 +514,7 @@ func buildProviderLinks(ctx context.Context, t *testing.T, module *namespaceModu
 				Metric:   provider.metric,
 				Protocol: 0,
 			}
-			if err := netif.ReconcileTableDefault(ctx, module.Log, mainDefault); err != nil {
+			if err := nlbackend.ReconcileTableDefault(ctx, module.Log, mainDefault); err != nil {
 				t.Fatalf("main default %s via %s: %v", provider.iface, gateway.via, err)
 			}
 		}
@@ -545,7 +551,7 @@ func providerRules(ctx context.Context, t *testing.T, module *namespaceModule) m
 	}
 	installed := map[installedRule]bool{}
 	for _, family := range []string{familyV4, familyV6} {
-		rules, err := netif.ListRules(ctx, module.Log, family)
+		rules, err := nlbackend.ListRules(ctx, module.Log, family)
 		if err != nil {
 			t.Fatalf("list %s rules: %v", family, err)
 		}
@@ -583,7 +589,7 @@ func tableGateways(ctx context.Context, t *testing.T, module *kernelwanroutes.Mo
 	t.Helper()
 	var gateways []string
 	for _, family := range []string{familyV4, familyV6} {
-		routes, err := netif.ListTableRoutes(ctx, module.Log, family, tableID)
+		routes, err := nlbackend.ListTableRoutes(ctx, module.Log, family, tableID)
 		if err != nil {
 			t.Fatalf("list table %d %s routes: %v", tableID, family, err)
 		}
@@ -676,7 +682,7 @@ func TestReconcileRemovesAMissingProvidersRules(t *testing.T) {
 			earlierRules = append(earlierRules, rule)
 		}
 	}
-	if err := netif.ReconcileRules(ctx, module.Log, earlierRules); err != nil {
+	if err := nlbackend.ReconcileRules(ctx, module.Log, earlierRules); err != nil {
 		t.Fatalf("install monkeybrains rules: %v", err)
 	}
 	if got, want := providerRules(ctx, t, module), expectedRules(
@@ -702,7 +708,7 @@ func TestReconcileRemovesOnlyTheUnreadyFamilyDefault(t *testing.T) {
 	buildProviderLinks(ctx, t, module)
 	assertFamilyDefault := func(family string, wantGateway string) {
 		t.Helper()
-		routes, err := netif.ListTableRoutes(ctx, module.Log, family, 100)
+		routes, err := nlbackend.ListTableRoutes(ctx, module.Log, family, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -776,7 +782,7 @@ func TestReconcileExcludesFamilyWithConflictingDefault(t *testing.T) {
 
 	assertFallbackInterfaces := func(want ...string) {
 		t.Helper()
-		rules, err := netif.ListRules(ctx, module.Log, familyV6)
+		rules, err := nlbackend.ListRules(ctx, module.Log, familyV6)
 		if err != nil {
 			t.Fatalf("list IPv6 rules: %v", err)
 		}

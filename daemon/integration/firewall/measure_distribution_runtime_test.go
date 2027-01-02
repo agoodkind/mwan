@@ -729,7 +729,7 @@ func runDistributionObservation(
 		observation.RuntimeConfig{
 			MachineIDPath: machineID,
 			Paths:         paths,
-			Backend:       probebackend.NewObservationBackend(),
+			Backend:       probebackend.NewObservationBackend(testenv.RouteLookupFunc()),
 		},
 		nil,
 	)

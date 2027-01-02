@@ -23,9 +23,10 @@ import (
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/kernel/links"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -88,7 +89,10 @@ func startLinksModule(
 	module, err := links.New(links.Config{
 		Connections: connections,
 		StateFile:   filepath.Join(t.TempDir(), "links.json"),
-	}, nlbackend.NewLinkBackend())
+	}, nlbackend.NewLinkBackend(nlbackend.JournalIO{
+		Read:  fsbackend.NewOS().ReadFile,
+		Write: fsbackend.Write,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +178,7 @@ func TestLinksModuleCreatesTunnelAfterUnderlayAppears(t *testing.T) {
 	}
 
 	apply := store.Snapshot().Connections[tunnelID].LastApply
-	if apply.Result != string(netif.OwnedLinkWaiting) || apply.Operation != "wait-for-underlay" ||
+	if apply.Result != string(netstate.OwnedLinkWaiting) || apply.Operation != "wait-for-underlay" ||
 		apply.Dependency != underlayName || !strings.Contains(
 		apply.Reason,
 		"tunnel underlay is not present: "+underlayName,
@@ -195,7 +199,7 @@ func TestLinksModuleCreatesTunnelAfterUnderlayAppears(t *testing.T) {
 	}
 
 	apply = store.Snapshot().Connections[tunnelID].LastApply
-	if apply.Result != string(netif.OwnedLinkReady) {
+	if apply.Result != string(netstate.OwnedLinkReady) {
 		t.Fatalf("published apply result with the underlay = %+v", apply)
 	}
 	device, err := netlink.LinkByName(tunnelName)
@@ -203,7 +207,7 @@ func TestLinksModuleCreatesTunnelAfterUnderlayAppears(t *testing.T) {
 		t.Fatalf("tunnel device after the underlay appeared: link=%+v err=%v", device, err)
 	}
 	result, published := env.OwnedLinks.Get(tunnelID)
-	if !published || result.Status != netif.OwnedLinkReady ||
+	if !published || result.Status != netstate.OwnedLinkReady ||
 		result.IfIndex != device.Attrs().Index {
 		t.Fatalf(
 			"shared link result = %+v published=%t, device index = %d",
@@ -248,7 +252,7 @@ func TestLinksModuleKeepsReadyTunnelDuringVLANPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous, found := env.OwnedLinks.Get(tunnelID)
-	if !found || previous.Status != netif.OwnedLinkReady {
+	if !found || previous.Status != netstate.OwnedLinkReady {
 		t.Fatalf("initial tunnel readiness = %+v, found = %t", previous, found)
 	}
 
@@ -270,7 +274,7 @@ func TestLinksModuleKeepsReadyTunnelDuringVLANPreparation(t *testing.T) {
 		_ context.Context,
 		_ *slog.Logger,
 		connection interfaceintent.Connection,
-		_ netif.OwnedLinkResult,
+		_ netstate.OwnedLinkResult,
 	) error {
 		if connection.ID != vlanName {
 			return nil
@@ -278,7 +282,7 @@ func TestLinksModuleKeepsReadyTunnelDuringVLANPreparation(t *testing.T) {
 
 		prepared = true
 		current, found := env.OwnedLinks.Get(tunnelID)
-		if !found || current.Status != netif.OwnedLinkReady || current.IfIndex != previous.IfIndex {
+		if !found || current.Status != netstate.OwnedLinkReady || current.IfIndex != previous.IfIndex {
 			t.Errorf("tunnel readiness during VLAN preparation = %+v, found = %t", current, found)
 		}
 
@@ -291,7 +295,7 @@ func TestLinksModuleKeepsReadyTunnelDuringVLANPreparation(t *testing.T) {
 		t.Fatal("reconcile did not prepare VLAN")
 	}
 	result, found := env.OwnedLinks.Get(vlanName)
-	if !found || result.Status != netif.OwnedLinkReady {
+	if !found || result.Status != netstate.OwnedLinkReady {
 		t.Fatalf("final VLAN readiness = %+v, found = %t", result, found)
 	}
 }

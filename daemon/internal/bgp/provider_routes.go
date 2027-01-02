@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
 )
 
 const (
@@ -39,8 +39,8 @@ func effectiveRouteMetric(family string, metric int) int {
 }
 
 type providerResolutionRoutes struct {
-	kernel  []netif.CurrentRoute
-	learned []netif.CurrentRoute
+	kernel  []netstate.CurrentRoute
+	learned []netstate.CurrentRoute
 }
 
 func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionRoutes, error) {
@@ -55,8 +55,8 @@ func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionR
 	}
 
 	routes := providerResolutionRoutes{
-		kernel:  make([]netif.CurrentRoute, 0, len(current)),
-		learned: make([]netif.CurrentRoute, 0, len(f.desired)),
+		kernel:  make([]netstate.CurrentRoute, 0, len(current)),
+		learned: make([]netstate.CurrentRoute, 0, len(f.desired)),
 	}
 	metric := f.kernelMetric(ipv6RouteFamily)
 
@@ -79,7 +79,7 @@ func (f *FIB) providerResolutionRoutes(ctx context.Context) (providerResolutionR
 
 		routes.learned = append(
 			routes.learned,
-			netif.CurrentRoute{
+			netstate.CurrentRoute{
 				Family:   ipv6RouteFamily,
 				Dest:     destination,
 				Via:      path.nextHop.WithZone("").String(),
@@ -106,7 +106,7 @@ func resolveProviderGateway(
 	for gateway := nextHop.WithZone(""); gateway.Is6() && !seen[gateway]; {
 		seen[gateway] = true
 
-		var empty netif.CurrentRoute
+		var empty netstate.CurrentRoute
 		covering, bits := nextHopRoute(gateway, iface, routes.kernel, empty, 0)
 		if !gateway.IsLinkLocalUnicast() {
 			covering, bits = nextHopRoute(gateway, iface, routes.learned, covering, bits)
@@ -130,10 +130,10 @@ func resolveProviderGateway(
 func nextHopRoute(
 	target netip.Addr,
 	iface string,
-	routes []netif.CurrentRoute,
-	selected netif.CurrentRoute,
+	routes []netstate.CurrentRoute,
+	selected netstate.CurrentRoute,
 	bestBits int,
-) (netif.CurrentRoute, int) {
+) (netstate.CurrentRoute, int) {
 	for _, route := range routes {
 		if target.IsLinkLocalUnicast() && route.Dev != iface {
 			continue
@@ -193,7 +193,7 @@ func (f *FIB) installProviderPath(
 	return err
 }
 
-func (f *FIB) reconcileProviderPath(ctx context.Context, path netif.RouteSpec) error {
+func (f *FIB) reconcileProviderPath(ctx context.Context, path netstate.RouteSpec) error {
 	current, err := f.writer.ListTableRoutes(ctx, f.log, path.Family, path.TableID)
 	if err != nil {
 		f.log.WarnContext(ctx, "read BGP provider routes", "table", path.TableID, "error", err)
@@ -220,8 +220,8 @@ func (f *FIB) reconcileProviderPath(ctx context.Context, path netif.RouteSpec) e
 
 func (f *FIB) reconcileProviderRoute(
 	ctx context.Context,
-	want netif.RouteSpec,
-	current []netif.CurrentRoute,
+	want netstate.RouteSpec,
+	current []netstate.CurrentRoute,
 ) error {
 	for _, route := range current {
 		if route.Dest != want.Dest || route.Metric != want.Metric {
@@ -252,7 +252,7 @@ func (f *FIB) reconcileProviderRoute(
 	return nil
 }
 
-func (f *FIB) nextHopDependency(gateway netip.Addr, table int) netif.RouteSpec {
+func (f *FIB) nextHopDependency(gateway netip.Addr, table int) netstate.RouteSpec {
 	route := f.route(netip.PrefixFrom(gateway, gateway.BitLen()), table)
 	route.Metric = providerNextHopMetric
 	route.Protocol = providerNextHopProtocol

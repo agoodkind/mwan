@@ -21,7 +21,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
 const (
@@ -269,7 +269,7 @@ func assertDHCPBoundLinkFlapKeepsLease(
 			otherPacketCount.Add(1)
 		},
 	)()
-	store, err := netif.NewLeaseRecoveryStore(leaseDirectory)
+	store, err := fsbackend.NewLeaseRecoveryStore(leaseDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}

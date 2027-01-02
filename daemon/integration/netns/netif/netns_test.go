@@ -21,7 +21,10 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	coredhcp "goodkind.io/mwan/core/dhcp"
+	"goodkind.io/mwan/core/netstate"
+	dhcpbackend "goodkind.io/mwan/daemon/internal/backends/dhcp"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 const (
@@ -162,16 +165,19 @@ func TestDHCPRenewalAndRebindingUseKernelSockets(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client := netif.StartDHCPClient(
-		ctx,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		netif.DHCPConfig{
+	dhcpLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := coredhcp.NewClient4(coredhcp.Client4Deps{
+		Config: coredhcp.Config{
 			Iface:              renewalTimingClient,
 			InitialBackoff:     time.Second,
 			RenewTimeout:       renewalTimingAttempt,
 			MinimumRenewalWait: renewalTimingMinimum,
 		},
-	)
+		Log:    dhcpLog,
+		Links:  dhcpbackend.NetLinkOps{},
+		Opener: dhcpbackend.NewOpener4(renewalTimingClient, dhcpLog),
+	})
+	client.Start(ctx)
 	var boundAt time.Time
 	var expiredAt time.Time
 	deadline := time.After(renewalTimingLease + renewalTimingDeadline/2)
@@ -179,7 +185,7 @@ func TestDHCPRenewalAndRebindingUseKernelSockets(t *testing.T) {
 		select {
 		case event := <-client.Events:
 			switch event.State {
-			case netif.LeaseBound:
+			case netstate.LeaseBound:
 				if !boundAt.IsZero() {
 					t.Fatalf("The client emitted a second bound event: %+v", event)
 				}
@@ -191,7 +197,7 @@ func TestDHCPRenewalAndRebindingUseKernelSockets(t *testing.T) {
 				if err := netlink.AddrAdd(clientLink, address); err != nil {
 					t.Fatal(err)
 				}
-			case netif.LeaseExpired:
+			case netstate.LeaseExpired:
 				expiredAt = time.Now()
 			}
 		case <-deadline:
@@ -324,7 +330,7 @@ func TestDeleteTableRouteMatchesDeviceMetricAndGateway(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	lowLink := addTableRouteLink(t, "route-low0", "2001:db8:ffff::1/64")
 	highLink := addTableRouteLink(t, "route-high0", "2001:db8:fffe::1/64")
-	low := netif.RouteSpec{
+	low := netstate.RouteSpec{
 		Family:   "inet6",
 		Dest:     tableRouteDest,
 		Via:      "2001:db8:ffff::2",
@@ -333,7 +339,7 @@ func TestDeleteTableRouteMatchesDeviceMetricAndGateway(t *testing.T) {
 		Metric:   tableRouteLowMetric,
 		Protocol: unix.RTPROT_BGP,
 	}
-	high := netif.RouteSpec{
+	high := netstate.RouteSpec{
 		Family:   "inet6",
 		Dest:     tableRouteDest,
 		Via:      "2001:db8:fffe::2",
@@ -342,21 +348,21 @@ func TestDeleteTableRouteMatchesDeviceMetricAndGateway(t *testing.T) {
 		Metric:   tableRouteHighMetric,
 		Protocol: unix.RTPROT_BGP,
 	}
-	for _, route := range []netif.RouteSpec{low, high} {
-		if err := netif.ReconcileTableRoute(t.Context(), log, route); err != nil {
+	for _, route := range []netstate.RouteSpec{low, high} {
+		if err := nlbackend.ReconcileTableRoute(t.Context(), log, route); err != nil {
 			t.Fatalf("install %+v: %v", route, err)
 		}
 	}
 
 	wrongGateway := high
 	wrongGateway.Via = "2001:db8:fffe::3"
-	if err := netif.DeleteTableRoute(t.Context(), log, wrongGateway); err != nil {
+	if err := nlbackend.DeleteTableRoute(t.Context(), log, wrongGateway); err != nil {
 		t.Fatalf("delete with another gateway: %v", err)
 	}
 	wrongMetric := high
 	wrongMetric.Via = ""
 	wrongMetric.Metric = tableRouteLowMetric
-	if err := netif.DeleteTableRoute(t.Context(), log, wrongMetric); err != nil {
+	if err := nlbackend.DeleteTableRoute(t.Context(), log, wrongMetric); err != nil {
 		t.Fatalf("delete with another metric: %v", err)
 	}
 	links := tableRouteLinks(t)
@@ -370,14 +376,14 @@ func TestDeleteTableRouteMatchesDeviceMetricAndGateway(t *testing.T) {
 	// The kernel removes the higher-metric route on route-high0 when the
 	// request specifies route-high0 without a metric or gateway. The kernel
 	// does not remove the lower-metric route on route-low0.
-	deviceOnly := netif.RouteSpec{
+	deviceOnly := netstate.RouteSpec{
 		Family:   "inet6",
 		Dest:     tableRouteDest,
 		Dev:      "route-high0",
 		TableID:  tableRouteTestTable,
 		Protocol: unix.RTPROT_BGP,
 	}
-	if err := netif.DeleteTableRoute(t.Context(), log, deviceOnly); err != nil {
+	if err := nlbackend.DeleteTableRoute(t.Context(), log, deviceOnly); err != nil {
 		t.Fatalf("delete the route on route-high0: %v", err)
 	}
 	links = tableRouteLinks(t)
@@ -387,7 +393,7 @@ func TestDeleteTableRouteMatchesDeviceMetricAndGateway(t *testing.T) {
 
 	absentDevice := deviceOnly
 	absentDevice.Dev = "route-gone0"
-	if err := netif.DeleteTableRoute(t.Context(), log, absentDevice); err != nil {
+	if err := nlbackend.DeleteTableRoute(t.Context(), log, absentDevice); err != nil {
 		t.Fatalf("delete on an absent device: %v", err)
 	}
 	if links := tableRouteLinks(t); !links[lowLink.Attrs().Index] {

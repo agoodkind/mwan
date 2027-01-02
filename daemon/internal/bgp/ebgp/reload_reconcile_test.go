@@ -19,9 +19,9 @@ import (
 	"goodkind.io/mwan/core/bfd"
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/controller"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestSessionTransportReadiness(t *testing.T) {
@@ -645,14 +645,14 @@ func TestReconfigureAddUpdateRemove(t *testing.T) {
 
 type fakeRouteWriter struct {
 	mu      sync.Mutex
-	routes  []netif.CurrentRoute
-	deleted []netif.RouteSpec
+	routes  []netstate.CurrentRoute
+	deleted []netstate.RouteSpec
 }
 
 func (w *fakeRouteWriter) ReconcileTableRoute(
 	_ context.Context,
 	_ *slog.Logger,
-	_ netif.RouteSpec,
+	_ netstate.RouteSpec,
 ) error {
 	return nil
 }
@@ -660,7 +660,7 @@ func (w *fakeRouteWriter) ReconcileTableRoute(
 func (w *fakeRouteWriter) DeleteTableRoute(
 	_ context.Context,
 	_ *slog.Logger,
-	route netif.RouteSpec,
+	route netstate.RouteSpec,
 ) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -675,11 +675,11 @@ func (w *fakeRouteWriter) ListProtocolRoutes(
 	_ string,
 	_ int,
 	_ int,
-) ([]netif.CurrentRoute, error) {
+) ([]netstate.CurrentRoute, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	return append([]netif.CurrentRoute(nil), w.routes...), nil
+	return append([]netstate.CurrentRoute(nil), w.routes...), nil
 }
 
 func (w *fakeRouteWriter) ListTableRoutes(
@@ -687,7 +687,7 @@ func (w *fakeRouteWriter) ListTableRoutes(
 	_ *slog.Logger,
 	_ string,
 	_ int,
-) ([]netif.CurrentRoute, error) {
+) ([]netstate.CurrentRoute, error) {
 	return nil, nil
 }
 
@@ -702,13 +702,13 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 				restartWindow = 30
 			)
 
-			retainedRoute := []netif.CurrentRoute{
+			retainedRoute := []netstate.CurrentRoute{
 				{
 					Family:   "inet6",
 					Dest:     retainedDest,
 					Dev:      iface,
 					TableID:  unix.RT_TABLE_MAIN,
-					Protocol: netif.EBGPRouteProtocol,
+					Protocol: netstate.EBGPRouteProtocol,
 					Metric:   routeMetric,
 				},
 			}
@@ -802,7 +802,7 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 			synctest.Wait()
 
 			oldWriter.mu.Lock()
-			oldDeleted := append([]netif.RouteSpec(nil), oldWriter.deleted...)
+			oldDeleted := append([]netstate.RouteSpec(nil), oldWriter.deleted...)
 			oldWriter.mu.Unlock()
 			if len(oldDeleted) != 0 {
 				t.Fatalf(
@@ -812,7 +812,7 @@ func TestReconfigureStopsUnstartedSessionRetentionTimer(t *testing.T) {
 			}
 
 			newWriter.mu.Lock()
-			newDeleted := append([]netif.RouteSpec(nil), newWriter.deleted...)
+			newDeleted := append([]netstate.RouteSpec(nil), newWriter.deleted...)
 			newWriter.mu.Unlock()
 			if len(newDeleted) != 1 {
 				t.Fatalf(
@@ -852,13 +852,13 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 			}
 
 			var routesMu sync.Mutex
-			kernelRoutes := []netif.CurrentRoute{
+			kernelRoutes := []netstate.CurrentRoute{
 				{
 					Family:   "inet6",
 					Dest:     retainedDest,
 					Dev:      iface,
 					TableID:  unix.RT_TABLE_MAIN,
-					Protocol: netif.EBGPRouteProtocol,
+					Protocol: netstate.EBGPRouteProtocol,
 					Metric:   routeMetric,
 				},
 				{
@@ -866,12 +866,12 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 					Dest:     orphanDest,
 					Dev:      "enremoved0",
 					TableID:  unix.RT_TABLE_MAIN,
-					Protocol: netif.EBGPRouteProtocol,
+					Protocol: netstate.EBGPRouteProtocol,
 					Metric:   400,
 				},
 			}
 			var listCalls int
-			var deleted []netif.RouteSpec
+			var deleted []netstate.RouteSpec
 
 			listProtocolRoutes = func(
 				_ context.Context,
@@ -879,8 +879,8 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 				_ string,
 				_ int,
 				protocol int,
-			) ([]netif.CurrentRoute, error) {
-				if protocol != netif.EBGPRouteProtocol {
+			) ([]netstate.CurrentRoute, error) {
+				if protocol != netstate.EBGPRouteProtocol {
 					return nil, nil
 				}
 
@@ -888,12 +888,12 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 				defer routesMu.Unlock()
 				listCalls++
 
-				return append([]netif.CurrentRoute(nil), kernelRoutes...), nil
+				return append([]netstate.CurrentRoute(nil), kernelRoutes...), nil
 			}
 			deleteTableRoute = func(
 				_ context.Context,
 				_ *slog.Logger,
-				route netif.RouteSpec,
+				route netstate.RouteSpec,
 			) error {
 				routesMu.Lock()
 				defer routesMu.Unlock()
@@ -914,7 +914,7 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 			}
 
 			writer := &fakeRouteWriter{
-				routes: []netif.CurrentRoute{kernelRoutes[0]},
+				routes: []netstate.CurrentRoute{kernelRoutes[0]},
 			}
 			sessionCfg := testSession("isp-a", "peer-a", iface, "2001:db8:1::2", routeMetric, nil)
 			sessionCfg.Config.GracefulRestartSeconds = restartWindow
@@ -984,7 +984,7 @@ func TestEBGPStaleSweepRunsOnceAfterDeferralExpiry(t *testing.T) {
 			synctest.Wait()
 
 			writer.mu.Lock()
-			writerDeleted := append([]netif.RouteSpec(nil), writer.deleted...)
+			writerDeleted := append([]netstate.RouteSpec(nil), writer.deleted...)
 			writer.mu.Unlock()
 			if len(writerDeleted) != 1 || writerDeleted[0].Dest != retainedDest {
 				t.Fatalf(

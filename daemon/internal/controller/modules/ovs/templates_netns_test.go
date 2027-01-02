@@ -30,11 +30,11 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -376,16 +376,16 @@ func TestRouteTemplateAutomaticReturnRouting(t *testing.T) {
 			store.SetConnections([]interfaceintent.Connection{
 				{ID: "ibgp0", Name: "rt-lan", Owner: interfaceintent.OwnerMWAN},
 			})
-			store.RecordObservation(netif.Event{
+			store.RecordObservation(netstate.Event{
 				ConnectionID: "ibgp0",
-				Kind:         netif.EvResync,
-				Snapshot: &netif.Snapshot{
+				Kind:         netstate.EvResync,
+				Snapshot: &netstate.Snapshot{
 					ConnectionID: "ibgp0",
 					Iface:        "rt-lan",
 					ActualIface:  "rt-lan",
 					IfIndex:      lanPeerIdx,
 					LinkUp:       true,
-					Neighbors: []netif.CurrentNeighbor{
+					Neighbors: []netstate.CurrentNeighbor{
 						{
 							Family:       "inet",
 							IP:           "10.0.0.2",

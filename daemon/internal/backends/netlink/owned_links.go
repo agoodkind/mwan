@@ -5,7 +5,6 @@ import (
 	"log/slog"
 
 	"goodkind.io/mwan/core/kernel/links"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // NewLinkBackend returns a Linux netlink-backed LinkBackend.
@@ -22,10 +21,10 @@ import (
 //
 // Example:
 //
-//	"/run/mwan/links.json" -> netif.OwnedLinkReconciler
-func NewLinkBackend() links.LinkBackend {
+//	"/run/mwan/links.json" -> OwnedLinkReconciler
+func NewLinkBackend(journalIO JournalIO) links.LinkBackend {
 	return func(stateFile string) (links.LinkReconciler, error) {
-		rec, err := netif.NewOwnedLinkReconciler(stateFile)
+		rec, err := NewOwnedLinkReconciler(stateFile, journalIO)
 		if err != nil {
 			slog.Warn("netlink: open owned link reconciler failed", "path", stateFile, "err", err)
 

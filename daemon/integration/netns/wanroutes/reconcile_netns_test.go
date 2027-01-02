@@ -16,7 +16,6 @@ import (
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func addForeignTableRoute(t *testing.T, destination string, protocol int) {
@@ -93,7 +92,7 @@ func TestTunnelEndpointRouteRemovedWithTheTunnel(t *testing.T) {
 	foreign := map[string]int{
 		"198.51.100.77/32": unix.RTPROT_STATIC,
 		"198.51.100.78/32": unix.RTPROT_ISIS,
-		"198.51.100.79/32": netif.TunnelEndpointRouteProtocol,
+		"198.51.100.79/32": netstate.TunnelEndpointRouteProtocol,
 	}
 	for destination, protocol := range foreign {
 		addForeignTableRoute(t, destination, protocol)

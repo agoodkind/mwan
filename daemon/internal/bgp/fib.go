@@ -11,7 +11,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 // FIBConfig identifies the kernel routing tables owned by the BGP installer.
@@ -43,21 +44,21 @@ var (
 
 // RouteWriter reconciles, deletes, and lists kernel routes for a BGP FIB.
 type RouteWriter interface {
-	ReconcileTableRoute(ctx context.Context, log *slog.Logger, route netif.RouteSpec) error
-	DeleteTableRoute(ctx context.Context, log *slog.Logger, route netif.RouteSpec) error
+	ReconcileTableRoute(ctx context.Context, log *slog.Logger, route netstate.RouteSpec) error
+	DeleteTableRoute(ctx context.Context, log *slog.Logger, route netstate.RouteSpec) error
 	ListProtocolRoutes(
 		ctx context.Context,
 		log *slog.Logger,
 		family string,
 		tableID int,
 		protocol int,
-	) ([]netif.CurrentRoute, error)
+	) ([]netstate.CurrentRoute, error)
 	ListTableRoutes(
 		ctx context.Context,
 		log *slog.Logger,
 		family string,
 		tableID int,
-	) ([]netif.CurrentRoute, error)
+	) ([]netstate.CurrentRoute, error)
 }
 
 type netifRouteWriter struct{}
@@ -67,8 +68,8 @@ func (netifRouteWriter) ListTableRoutes(
 	log *slog.Logger,
 	family string,
 	table int,
-) ([]netif.CurrentRoute, error) {
-	routes, err := netif.ListTableRoutes(ctx, log, family, table)
+) ([]netstate.CurrentRoute, error) {
+	routes, err := nlbackend.ListTableRoutes(ctx, log, family, table)
 	if err != nil {
 		log.WarnContext(ctx, "list BGP table routes", "error", err, "table", table)
 
@@ -81,9 +82,9 @@ func (netifRouteWriter) ListTableRoutes(
 func (netifRouteWriter) ReconcileTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
-	route netif.RouteSpec,
+	route netstate.RouteSpec,
 ) error {
-	if err := netif.ReconcileTableRoute(ctx, log, route); err != nil {
+	if err := nlbackend.ReconcileTableRoute(ctx, log, route); err != nil {
 		log.ErrorContext(ctx, "reconcile BGP table route", "err", err, "route", route)
 
 		return fmt.Errorf("reconcile BGP table route: %w", err)
@@ -95,9 +96,9 @@ func (netifRouteWriter) ReconcileTableRoute(
 func (netifRouteWriter) DeleteTableRoute(
 	ctx context.Context,
 	log *slog.Logger,
-	route netif.RouteSpec,
+	route netstate.RouteSpec,
 ) error {
-	if err := netif.DeleteTableRoute(ctx, log, route); err != nil {
+	if err := nlbackend.DeleteTableRoute(ctx, log, route); err != nil {
 		log.ErrorContext(ctx, "delete BGP table route", "err", err, "route", route)
 
 		return fmt.Errorf("delete BGP table route: %w", err)
@@ -112,8 +113,8 @@ func (netifRouteWriter) ListProtocolRoutes(
 	family string,
 	tableID int,
 	protocol int,
-) ([]netif.CurrentRoute, error) {
-	routes, err := netif.ListProtocolRoutes(ctx, log, family, tableID, protocol)
+) ([]netstate.CurrentRoute, error) {
+	routes, err := nlbackend.ListProtocolRoutes(ctx, log, family, tableID, protocol)
 	if err != nil {
 		log.ErrorContext(ctx, "list BGP table routes", "err", err, "table_id", tableID)
 
@@ -151,7 +152,7 @@ type desiredRoute struct {
 // NewFIB constructs a kernel route installer during BGP speaker or external
 // session initialization for the routing tables listed in cfg.Tables.
 //
-// It clones cfg.Tables, defaults cfg.Protocol to [netif.IBGPRouteProtocol]
+// It clones cfg.Tables, defaults cfg.Protocol to [netstate.IBGPRouteProtocol]
 // when zero, uses [slog.Default] when log is nil, and binds the live netif
 // RouteWriter. The returned FIB starts with stale-route sweeping disarmed
 // until ArmSweep is called.
@@ -185,7 +186,7 @@ func newFIB(cfg FIBConfig, log *slog.Logger, writer RouteWriter) *FIB {
 
 	cfg.Tables = append([]int(nil), cfg.Tables...)
 	if cfg.Protocol == 0 {
-		cfg.Protocol = netif.IBGPRouteProtocol
+		cfg.Protocol = netstate.IBGPRouteProtocol
 	}
 
 	return &FIB{
@@ -646,7 +647,7 @@ func (f *FIB) deletePrefix(ctx context.Context, peer string, prefix netip.Prefix
 		route := f.route(prefix, tableID)
 		metric := f.kernelMetric(route.Family)
 
-		current := netif.CurrentRoute{
+		current := netstate.CurrentRoute{
 			Family:   route.Family,
 			Dest:     route.Dest,
 			Via:      route.Via,
@@ -671,9 +672,9 @@ func (f *FIB) deleteRoute(
 	peer string,
 	tableID int,
 	family string,
-	current netif.CurrentRoute,
+	current netstate.CurrentRoute,
 ) error {
-	route := netif.RouteSpec{
+	route := netstate.RouteSpec{
 		Family:   family,
 		Dest:     current.Dest,
 		Via:      current.Via,
@@ -700,8 +701,8 @@ func (f *FIB) deleteRoute(
 	return nil
 }
 
-func (f *FIB) route(prefix netip.Prefix, tableID int) netif.RouteSpec {
-	return netif.RouteSpec{
+func (f *FIB) route(prefix netip.Prefix, tableID int) netstate.RouteSpec {
+	return netstate.RouteSpec{
 		Family:   prefixFamily(prefix),
 		Dest:     prefix.String(),
 		Via:      "",

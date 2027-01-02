@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/vishvananda/netns"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -35,7 +35,7 @@ const (
 	TunnelRuntimeClientV6      = "2001:db8:b01:fe::2"
 	TunnelRuntimeRemoteClient  = "2001:db8:99::2"
 	TunnelRuntimeUnderlayTbl   = 100
-	TunnelRuntimeRouteProto    = netif.TunnelEndpointRouteProtocol
+	TunnelRuntimeRouteProto    = netstate.TunnelEndpointRouteProtocol
 	TunnelRuntimeTransferSize  = 256 * 1024
 	TunnelRuntimeEtherIPv4     = 0x0800
 	TunnelRuntimeEtherIPv6     = 0x86dd

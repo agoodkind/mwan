@@ -2,6 +2,7 @@ package netlink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -9,11 +10,27 @@ import (
 
 	"github.com/mdlayher/ndp"
 	"goodkind.io/mwan/core/kernel/resolver"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
+// RawRAClient reads raw NDP Router Advertisements from an interface.
+// Callers inject a concrete implementation (such as backends/dhcp.OpenRAClient)
+// so backends/netlink does not import backends/dhcp.
+type RawRAClient interface {
+	ReceiveRawRA(
+		ctx context.Context,
+		timeout time.Duration,
+		solicit bool,
+	) (*ndp.RouterAdvertisement, netip.Addr, error)
+	Close() error
+}
+
+// RawRAOpener opens a RawRAClient bound to iface.
+type RawRAOpener func(iface string, log *slog.Logger) (RawRAClient, error)
+
+var errRAOpenerRequired = errors.New("netlink RA opener is required")
+
 type raClientAdapter struct {
-	inner *netif.RAClient
+	inner RawRAClient
 }
 
 // NewRAOpener returns a Router Advertisement RDNSS client opener for resolver.
@@ -25,19 +42,25 @@ type raClientAdapter struct {
 //	daemon runtime kernel module registration.
 //
 // What it does:
-//  1. Returns a function that opens an NDP RA observer on iface with
-//     link-local retry.
+//  1. Returns a function that opens an NDP RA observer on iface using
+//     the injected RawRAOpener.
 //
 // Example:
 //
 //	"enwan0" -> resolver.RAClient reading RDNSS options
-func NewRAOpener() func(context.Context, *slog.Logger, string) (resolver.RAClient, error) {
+func NewRAOpener(
+	open RawRAOpener,
+) func(context.Context, *slog.Logger, string) (resolver.RAClient, error) {
 	return func(
 		ctx context.Context,
 		log *slog.Logger,
 		iface string,
 	) (resolver.RAClient, error) {
-		client, err := netif.OpenWithLinkLocalRetry(ctx, log, iface, netif.NewRAClient, nil)
+		if open == nil {
+			return nil, errRAOpenerRequired
+		}
+
+		client, err := open(iface, log)
 		if err != nil {
 			log.WarnContext(ctx, "netlink: open RA client failed", "iface", iface, "err", err)
 
@@ -53,7 +76,7 @@ func (a *raClientAdapter) ReceiveRDNSS(
 	timeout time.Duration,
 	solicit bool,
 ) ([]resolver.RDNSSOption, netip.Addr, error) {
-	advertisement, router, err := a.inner.ReceiveRA(ctx, timeout, solicit)
+	advertisement, router, err := a.inner.ReceiveRawRA(ctx, timeout, solicit)
 	if err != nil {
 		slog.WarnContext(ctx, "netlink: receive RA failed", "err", err)
 

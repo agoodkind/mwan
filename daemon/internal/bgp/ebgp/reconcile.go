@@ -13,16 +13,17 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 var (
 	interfaceByName = net.InterfaceByName
 	hostAddrList    = func(family int) ([]netlink.Addr, error) {
-		return netif.AddrList(nil, family)
+		return nlbackend.AddrList(nil, family)
 	}
-	listProtocolRoutes = netif.ListProtocolRoutes
-	deleteTableRoute   = netif.DeleteTableRoute
+	listProtocolRoutes = nlbackend.ListProtocolRoutes
+	deleteTableRoute   = nlbackend.DeleteTableRoute
 )
 
 const (
@@ -188,7 +189,7 @@ func sessionTransport(ctx context.Context, log *slog.Logger, cfg Session) (strin
 		log,
 		familyV4,
 		cfg.EndpointTable,
-		netif.TunnelEndpointRouteProtocol,
+		netstate.TunnelEndpointRouteProtocol,
 	)
 	if err != nil {
 		log.WarnContext(
@@ -284,7 +285,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 		log,
 		familyV6,
 		unix.RT_TABLE_MAIN,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	if err != nil {
 		log.WarnContext(ctx, "bgp_sessions: BGP route read failed", "err", err)
@@ -308,14 +309,14 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 			continue
 		}
 
-		stale := netif.RouteSpec{
+		stale := netstate.RouteSpec{
 			Family:   familyV6,
 			Dest:     route.Dest,
 			Via:      route.Via,
 			Dev:      route.Dev,
 			TableID:  unix.RT_TABLE_MAIN,
 			Metric:   route.Metric,
-			Protocol: netif.EBGPRouteProtocol,
+			Protocol: netstate.EBGPRouteProtocol,
 		}
 		staleDestinations = append(staleDestinations, route.Dest+" dev "+route.Dev)
 		if err := deleteTableRoute(ctx, log, stale); err != nil {
@@ -341,7 +342,7 @@ func (m *Module) sweepStaleRoutes(ctx context.Context, log *slog.Logger, now tim
 	return sweepErr
 }
 
-func (m *Module) retainsRoute(route netif.CurrentRoute, now time.Time) bool {
+func (m *Module) retainsRoute(route netstate.CurrentRoute, now time.Time) bool {
 	for _, entry := range m.sessions {
 		if entry.cfg.Iface == route.Dev &&
 			int(entry.cfg.Config.RouteMetric) == route.Metric &&
@@ -353,7 +354,7 @@ func (m *Module) retainsRoute(route netif.CurrentRoute, now time.Time) bool {
 	return false
 }
 
-func (m *Module) configured(route netif.CurrentRoute) bool {
+func (m *Module) configured(route netstate.CurrentRoute) bool {
 	return slices.ContainsFunc(
 		m.cfg.ConfiguredRoutes,
 		func(configured ConfiguredRoute) bool {
@@ -363,7 +364,7 @@ func (m *Module) configured(route netif.CurrentRoute) bool {
 	)
 }
 
-func (m *Module) accepts(route netif.CurrentRoute) bool {
+func (m *Module) accepts(route netstate.CurrentRoute) bool {
 	prefix, err := netip.ParsePrefix(route.Dest)
 	if err != nil {
 		return false

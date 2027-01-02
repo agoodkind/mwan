@@ -14,7 +14,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/nptv6"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 type packetHeader string
@@ -711,7 +710,7 @@ func (translator *Translator) reconcileInterface(policy preparedPolicy) ([]Attac
 }
 
 func (translator *Translator) removeStalePolicies(desired map[int]preparedPolicy) error {
-	allLinks, err := netif.LinkList()
+	allLinks, err := listLinks()
 	if err != nil {
 		slog.Error("NPTv6 stale policy cleanup could not list interfaces", "err", err)
 

@@ -22,8 +22,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -32,7 +32,7 @@ import (
 // namespaces with Kea DHCPv4 servers.
 //
 // Timer-driven T1 renewal, T2 rebinding, NAK handling, and lease expiry run in
-// unit tests inside daemon/internal/netif using testing/synctest.
+// unit tests inside core/dhcp using testing/synctest.
 
 const (
 	dhcpv4RuntimeChildEnv  = "MWAN_DHCPV4_RUNTIME_TEST_CHILD"
@@ -350,7 +350,7 @@ func waitDHCPv4RuntimeOnLinkRoute(
 		found := false
 		for _, route := range routes {
 			if route.Dst != nil && route.Dst.String() == gateway+"/32" && route.Priority == 20 &&
-				route.Protocol == netif.OwnedStaticRouteProtocol && (route.Gw == nil || route.Gw.Equal(
+				route.Protocol == netstate.OwnedStaticRouteProtocol && (route.Gw == nil || route.Gw.Equal(
 				net.IPv4zero,
 			)) {
 				found = true

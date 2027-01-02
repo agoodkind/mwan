@@ -14,7 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // RoutingBackend implements core/kernel/wanroutes.RoutingBackend using
@@ -60,7 +59,7 @@ func (RoutingBackend) StartRuleMonitor(
 	log *slog.Logger,
 	onEvent func(netstate.RuleEvent),
 ) error {
-	if err := netif.StartRuleMonitor(ctx, log, onEvent); err != nil {
+	if err := StartRuleMonitor(ctx, log, onEvent); err != nil {
 		log.WarnContext(ctx, "netlink: start rule monitor failed", "err", err)
 
 		return fmt.Errorf("start rule monitor: %w", err)
@@ -89,7 +88,7 @@ func (RoutingBackend) ReconcileRules(
 	log *slog.Logger,
 	rules []netstate.DesiredRule,
 ) error {
-	if err := netif.ReconcileRules(ctx, log, rules); err != nil {
+	if err := ReconcileRules(ctx, log, rules); err != nil {
 		log.WarnContext(ctx, "netlink: reconcile rules failed", "err", err)
 
 		return fmt.Errorf("reconcile rules: %w", err)
@@ -120,7 +119,7 @@ func (RoutingBackend) ReconcileRulesAtPriority(
 	priority int,
 	rules []netstate.DesiredRule,
 ) error {
-	if err := netif.ReconcileRulesAtPriority(ctx, log, family, priority, rules); err != nil {
+	if err := ReconcileRulesAtPriority(ctx, log, family, priority, rules); err != nil {
 		log.WarnContext(
 			ctx,
 			"netlink: reconcile priority rules failed",
@@ -159,7 +158,7 @@ func (RoutingBackend) RemoveRuleAtPriority(
 	family string,
 	priority int,
 ) error {
-	if err := netif.RemoveRuleAtPriority(ctx, log, family, priority); err != nil {
+	if err := RemoveRuleAtPriority(ctx, log, family, priority); err != nil {
 		log.WarnContext(
 			ctx,
 			"netlink: remove rule failed",
@@ -197,7 +196,7 @@ func (RoutingBackend) ReconcileTableDefault(
 	log *slog.Logger,
 	want netstate.RouteSpec,
 ) error {
-	if err := netif.ReconcileTableDefault(ctx, log, want); err != nil {
+	if err := ReconcileTableDefault(ctx, log, want); err != nil {
 		log.WarnContext(
 			ctx,
 			"netlink: reconcile table default failed",
@@ -235,7 +234,7 @@ func (RoutingBackend) SetTableRoute(
 	present bool,
 ) error {
 	if present {
-		if err := netif.ReconcileTableRoute(ctx, log, want); err != nil {
+		if err := ReconcileTableRoute(ctx, log, want); err != nil {
 			log.WarnContext(
 				ctx,
 				"netlink: reconcile table route failed",
@@ -253,7 +252,7 @@ func (RoutingBackend) SetTableRoute(
 		return nil
 	}
 
-	if err := netif.DeleteTableRoute(ctx, log, want); err != nil {
+	if err := DeleteTableRoute(ctx, log, want); err != nil {
 		log.WarnContext(
 			ctx,
 			"netlink: delete table route failed",
@@ -294,7 +293,7 @@ func (RoutingBackend) ListRoutes(
 	protocol int,
 ) ([]netstate.CurrentRoute, error) {
 	if protocol != 0 {
-		routes, err := netif.ListProtocolRoutes(ctx, log, family, tableID, protocol)
+		routes, err := ListProtocolRoutes(ctx, log, family, tableID, protocol)
 		if err != nil {
 			log.WarnContext(
 				ctx,
@@ -313,7 +312,7 @@ func (RoutingBackend) ListRoutes(
 		return routes, nil
 	}
 
-	routes, err := netif.ListTableRoutes(ctx, log, family, tableID)
+	routes, err := ListTableRoutes(ctx, log, family, tableID)
 	if err != nil {
 		log.WarnContext(ctx, "netlink: list table routes failed", "table", tableID, "err", err)
 
@@ -343,7 +342,7 @@ func (RoutingBackend) ListConnectedRoutes(
 	family string,
 	ifaces []string,
 ) (map[netip.Prefix]netstate.CurrentRoute, error) {
-	routes, err := netif.ListConnectedRoutes(ctx, log, family, ifaces)
+	routes, err := ListConnectedRoutes(ctx, log, family, ifaces)
 	if err != nil {
 		log.WarnContext(ctx, "netlink: list connected routes failed", "family", family, "err", err)
 
@@ -372,7 +371,7 @@ func (RoutingBackend) IfaceDefaultGateway(
 	family string,
 	iface string,
 ) (string, bool, error) {
-	gateway, err := netif.IfaceDefaultGateway(family, iface)
+	gateway, err := IfaceDefaultGateway(family, iface)
 	if _, absent := errors.AsType[vnetlink.LinkNotFoundError](err); absent {
 		return "", true, fmt.Errorf("gateway for %s on %s: %w", family, iface, err)
 	}

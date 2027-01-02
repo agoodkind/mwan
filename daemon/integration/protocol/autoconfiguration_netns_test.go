@@ -24,8 +24,9 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 const (
@@ -252,7 +253,7 @@ func runAutoconfigurationDaemonRuntime(t *testing.T, useRadvd bool) {
 	waitAutoconfigurationState(t, daemon, link, true, true, false)
 	testenv.AssertStaticRuntimePacket(t, gateway, peer.Namespace, "udp6", "[2001:db8:517::1]:51702")
 	testenv.AssertStaticRuntimePacket(t, gateway, peer.Namespace, "udp6", "[2001:db8:518::1]:51703")
-	defaultGateway, err := netif.IfaceDefaultGateway("inet6", "owned397")
+	defaultGateway, err := nlbackend.IfaceDefaultGateway("inet6", "owned397")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +473,7 @@ func routerSolicitationsSent(t *testing.T, name string) uint64 {
 
 func assertAutoconfigurationRouteObservations(t *testing.T, gateway string) {
 	t.Helper()
-	mainRoutes, err := netif.ListTableRoutes(
+	mainRoutes, err := nlbackend.ListTableRoutes(
 		t.Context(),
 		slog.Default(),
 		"inet6",
@@ -486,7 +487,7 @@ func assertAutoconfigurationRouteObservations(t *testing.T, gateway string) {
 			t.Fatalf("inspection includes expired RA default: %#v", route)
 		}
 	}
-	routes, err := netif.ListTableRoutes(t.Context(), slog.Default(), "inet6", 778)
+	routes, err := nlbackend.ListTableRoutes(t.Context(), slog.Default(), "inet6", 778)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +497,7 @@ func assertAutoconfigurationRouteObservations(t *testing.T, gateway string) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	monitor := netif.NewMonitor(ctx, slog.Default(), netif.MonitorConfig{Iface: "owned397"})
+	monitor := nlbackend.NewMonitor(ctx, slog.Default(), nlbackend.MonitorConfig{Iface: "owned397"})
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
 	for {
@@ -505,7 +506,7 @@ func assertAutoconfigurationRouteObservations(t *testing.T, gateway string) {
 			if !ok {
 				t.Fatal("route monitor ended before the initial snapshot")
 			}
-			if event.Kind != netif.EvResync || event.Snapshot == nil {
+			if event.Kind != netstate.EvResync || event.Snapshot == nil {
 				continue
 			}
 			foundPermanent := false
@@ -690,7 +691,7 @@ func waitAutoconfigurationState(
 				foundRoute = true
 			}
 		}
-		defaultGateway, err := netif.IfaceDefaultGateway("inet6", link.Attrs().Name)
+		defaultGateway, err := nlbackend.IfaceDefaultGateway("inet6", link.Attrs().Name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -711,7 +712,7 @@ func waitAutoconfigurationState(
 		"main",
 	).CombinedOutput()
 	t.Logf("actual route cache: err=%v %s", err, output)
-	defaultGateway, gatewayError := netif.IfaceDefaultGateway("ipv6", link.Attrs().Name)
+	defaultGateway, gatewayError := nlbackend.IfaceDefaultGateway("ipv6", link.Attrs().Name)
 	t.Logf("production default gateway: err=%v gateway=%q", gatewayError, defaultGateway)
 	selectedRoutes, selectionError := netlink.RouteGet(net.ParseIP("2001:db8:518::1"))
 	t.Logf("kernel external destination lookup: err=%v routes=%#v", selectionError, selectedRoutes)

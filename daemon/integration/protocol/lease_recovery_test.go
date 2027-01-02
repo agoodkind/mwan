@@ -24,7 +24,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
 const (
@@ -524,8 +524,8 @@ func expireDHCPRecoveryRecord(t *testing.T, directory string, lifetime time.Dura
 	if len(entries) != 1 {
 		t.Fatalf("saved lease directory contains %d records", len(entries))
 	}
-	store := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name()))
-	record, err := store.Load("isp1", netif.LeaseProtocolDHCPv4)
+	store := fsbackend.NewLeaseStore(filepath.Join(directory, entries[0].Name()))
+	record, err := store.Load("isp1", fsbackend.LeaseProtocolDHCPv4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +604,7 @@ func waitDHCPRecoveryRecord(
 	leaseSeconds int,
 ) {
 	t.Helper()
-	store, err := netif.NewLeaseRecoveryStore(directory)
+	store, err := fsbackend.NewLeaseRecoveryStore(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

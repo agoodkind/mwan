@@ -21,10 +21,10 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func testRouteSnapshot(
@@ -47,8 +47,8 @@ func TestExpandForEachRouteFiltersAndSubstitutesPlaceholders(t *testing.T) {
 			IfIndex:    11,
 			LinkState:  "up",
 			IPv4: wanstate.FamilyState{
-				Addresses: []netif.CurrentAddr{{CIDR: "10.0.0.1/24"}},
-				Neighbors: []netif.CurrentNeighbor{
+				Addresses: []netstate.CurrentAddr{{CIDR: "10.0.0.1/24"}},
+				Neighbors: []netstate.CurrentNeighbor{
 					{
 						IP:           "10.0.0.2",
 						HardwareAddr: "02:00:00:00:00:02",
@@ -57,8 +57,8 @@ func TestExpandForEachRouteFiltersAndSubstitutesPlaceholders(t *testing.T) {
 				},
 			},
 			IPv6: wanstate.FamilyState{
-				Addresses: []netif.CurrentAddr{{CIDR: "fd00:1::1/64"}},
-				Neighbors: []netif.CurrentNeighbor{
+				Addresses: []netstate.CurrentAddr{{CIDR: "fd00:1::1/64"}},
+				Neighbors: []netstate.CurrentNeighbor{
 					{
 						IP:           "fd00:1::2",
 						HardwareAddr: "02:00:00:00:00:62",
@@ -230,7 +230,7 @@ func TestExpandForEachRouteBeforeDHCPBindingAndWithdrawal(t *testing.T) {
 		"ibgp0": {
 			ID: "ibgp0",
 			IPv4: wanstate.FamilyState{
-				Neighbors: []netif.CurrentNeighbor{
+				Neighbors: []netstate.CurrentNeighbor{
 					{
 						IP:           "10.0.0.2",
 						HardwareAddr: "02:00:00:00:00:02",
@@ -362,7 +362,7 @@ func TestRouteNextHopNeighborProbeRateLimited(t *testing.T) {
 			IfIndex:    7,
 			LinkState:  "up",
 			IPv4: wanstate.FamilyState{
-				Addresses: []netif.CurrentAddr{{CIDR: "10.0.0.1/24"}},
+				Addresses: []netstate.CurrentAddr{{CIDR: "10.0.0.1/24"}},
 			},
 		},
 	}

@@ -21,6 +21,7 @@ import (
 
 	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
@@ -29,7 +30,6 @@ import (
 	"goodkind.io/mwan/daemon/internal/backends/ovsdb"
 	"goodkind.io/mwan/daemon/internal/backends/telemetry"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -517,7 +517,7 @@ func readRuntimeCardMetrics(
 		readiness.IPv6PresentAtStart = len(conn.IPv6.Addresses) > 0
 
 		for _, addr := range conn.IPv6.Addresses {
-			if addr.Flags&netif.IFAFTentative != 0 {
+			if addr.Flags&netstate.IFAFTentative != 0 {
 				readiness.IPv6Tentative = true
 
 				break

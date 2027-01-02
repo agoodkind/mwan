@@ -15,7 +15,7 @@ import (
 	"github.com/osrg/gobgp/v4/pkg/server"
 
 	"goodkind.io/mwan/core/bgpsession"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
 )
 
 // sessionListenPort disables the GoBGP listener because a session initiates
@@ -123,7 +123,7 @@ func NewSessionWithDependencies(
 		Tables:           validated.Tables,
 		InternalIface:    validated.Interface,
 		Metric:           validated.RouteMetric,
-		Protocol:         netif.EBGPRouteProtocol,
+		Protocol:         netstate.EBGPRouteProtocol,
 		ResolveNextHop:   true,
 		ProviderNextHops: false,
 	}
