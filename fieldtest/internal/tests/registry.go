@@ -176,6 +176,11 @@ func All() []runner.Test {
 		ops.CardHostFirewallEnforcement(),
 		ops.ManagementServiceAllowedSource(),
 		ops.YANGDeviationNotSupportedRejection(),
+		ops.BGPGRNegotiationColdBootGuard(),
+		ops.GRPCManualBGPWithdrawAnnounce(),
+		ops.WANBGPExportPolicies(),
+		ops.WANBGPImportAndGRTime(),
+		ops.WANBGPNon179PeerPort(),
 	}
 }
 
