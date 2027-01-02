@@ -282,7 +282,7 @@ func readSwitch(
 		return root, nil
 	}
 
-	for _, key := range []string{"doca-init", "hw-offload"} {
+	for _, key := range []string{"doca-init", "hw-offload", "hw-offload-ct-ipv6-enabled"} {
 		if !strings.EqualFold(root.OtherConfig[key], "true") {
 			return switchRow{}, fmt.Errorf(
 				"%w: Open_vSwitch.other_config:%s=true",
