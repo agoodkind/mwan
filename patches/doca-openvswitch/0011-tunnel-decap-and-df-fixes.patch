@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 15:45:00 -0800
+Subject: [PATCH] netdev-native-tnl, netdev: backport OVS 3.3.10 tunnel decap bounds, L2 padding, and DF fixes (MWAN-897)
+
+Backport six upstream Open vSwitch 3.3.7 through 3.3.10 tunnel fixes missing from NVIDIA doca-openvswitch 3.6.1000-1: a7eba467ba (extract DF bit into tunnel flags), b10aeb8491 (drop L2 padding before pushing tunnel header), e3b2deba4e (use actual L2 header length on tunnel pop), 55a6bc03c9 (check GRE base header length before reading), d85e73bd0c (do not assume Ethernet II header on tunnel pop), and c7643ef1bf (drop tunnel packets with mismatched IP version).
+
+diff --git a/lib/dp-packet.h b/lib/dp-packet.h
+index 0bd7a6f..7c3d034 100644
+--- a/lib/dp-packet.h
++++ b/lib/dp-packet.h
+@@ -532,6 +532,16 @@ dp_packet_set_l2_pad_size(struct dp_packet *b, uint16_t pad_size)
+     b->l2_pad_size = pad_size;
+ }
+ 
++/* Removes any L2 padding from the end of packet 'b'. */
++static inline void
++dp_packet_trim_l2_pad(struct dp_packet *b)
++{
++    if (OVS_UNLIKELY(dp_packet_l2_pad_size(b))) {
++        dp_packet_set_size(b, dp_packet_size(b) - dp_packet_l2_pad_size(b));
++        dp_packet_set_l2_pad_size(b, 0);
++    }
++}
++
+ static inline void *
+ dp_packet_l2_5(const struct dp_packet *b)
+ {
+diff --git a/lib/netdev-native-tnl.c b/lib/netdev-native-tnl.c
+index e899ca8..dfc8442 100644
+--- a/lib/netdev-native-tnl.c
++++ b/lib/netdev-native-tnl.c
+@@ -100,6 +100,7 @@ ip_extract_tnl_md(struct dp_packet *packet, struct flow_tnl *tnl,
+     void *nh;
+     struct ip_header *ip;
+     struct ovs_16aligned_ip6_hdr *ip6;
++    ovs_be16 dl_type;
+     void *l4;
+     int l3_size;
+ 
+@@ -112,15 +113,30 @@ ip_extract_tnl_md(struct dp_packet *packet, struct flow_tnl *tnl,
+         return NULL;
+     }
+ 
+-    *hlen = sizeof(struct eth_header);
++    *hlen = (char *) l4 - (char *) dp_packet_data(packet);
+ 
+     l3_size = dp_packet_size(packet) -
+               ((char *)nh - (char *)dp_packet_data(packet));
+ 
+-    if (IP_VER(ip->ip_ihl_ver) == 4) {
++    /* The parser checked the header lengths for the IP type given by the
++     * EtherType, so use it as well. */
++    if (dp_packet_is_eth(packet)) {
++        dl_type = get_unaligned_be16(
++                    dp_packet_at_assert(packet, packet->l3_ofs - 2, 2));
++    } else {
++        dl_type = pt_ns_type_be(packet->packet_type);
++    }
++
++    if (dl_type == htons(ETH_TYPE_IP)) {
+         bool bad_csum = dp_packet_ip_checksum_bad(packet);
+         ovs_be32 ip_src, ip_dst;
+ 
++        if (IP_VER(ip->ip_ihl_ver) != 4) {
++            VLOG_WARN_RL(&err_rl, "ipv4 packet has invalid version (%d)",
++                         IP_VER(ip->ip_ihl_ver));
++            return NULL;
++        }
++
+         /* A packet coming from a network device might have the
+          * csum already checked. In this case, skip the check. */
+         if (OVS_UNLIKELY(!bad_csum
+@@ -153,22 +169,27 @@ ip_extract_tnl_md(struct dp_packet *packet, struct flow_tnl *tnl,
+         tnl->ip_tos = ip->ip_tos;
+         tnl->ip_ttl = ip->ip_ttl;
+ 
+-        *hlen += IP_HEADER_LEN;
++        if (ip->ip_frag_off & htons(IP_DF)) {
++            tnl->flags |= FLOW_TNL_F_DONT_FRAGMENT;
++        }
++    } else if (dl_type == htons(ETH_TYPE_IPV6)) {
++        ovs_be32 tc_flow;
+ 
+-    } else if (IP_VER(ip->ip_ihl_ver) == 6) {
+-        ovs_be32 tc_flow = get_16aligned_be32(&ip6->ip6_flow);
++        if (IP_VER(ip->ip_ihl_ver) != 6) {
++            VLOG_WARN_RL(&err_rl, "ipv6 packet has invalid version (%d)",
++                         IP_VER(ip->ip_ihl_ver));
++            return NULL;
++        }
+ 
++        tc_flow = get_16aligned_be32(&ip6->ip6_flow);
+         memcpy(tnl->ipv6_src.s6_addr, ip6->ip6_src.be16, sizeof ip6->ip6_src);
+         memcpy(tnl->ipv6_dst.s6_addr, ip6->ip6_dst.be16, sizeof ip6->ip6_dst);
+ 
+         tnl->ip_tos = ntohl(tc_flow) >> 20;
+         tnl->ip_ttl = ip6->ip6_hlim;
+-
+-        *hlen += packet->l4_ofs - packet->l3_ofs;
+-
+     } else {
+-        VLOG_WARN_RL(&err_rl, "ipv4 packet has invalid version (%d)",
+-                     IP_VER(ip->ip_ihl_ver));
++        VLOG_WARN_RL(&err_rl, "packet has unsupported EtherType 0x%04"PRIx16,
++                     ntohs(dl_type));
+         return NULL;
+     }
+ 
+@@ -254,12 +275,14 @@ udp_extract_tnl_md(struct dp_packet *packet, struct flow_tnl *tnl,
+ 
+         if (OVS_LIKELY(!bad_csum && !dp_packet_ol_l4_csum_partial(packet))
+             && OVS_UNLIKELY(!dp_packet_l4_checksum_good(packet))) {
++            const struct ip_header *ip = dp_packet_l3(packet);
+             uint32_t csum;
++
+             COVERAGE_INC(native_tnl_l4csum_checked);
+-            if (netdev_tnl_is_header_ipv6(dp_packet_data(packet))) {
++            if (IP_VER(ip->ip_ihl_ver) == 6) {
+                 csum = packet_csum_pseudoheader6(dp_packet_l3(packet));
+             } else {
+-                csum = packet_csum_pseudoheader(dp_packet_l3(packet));
++                csum = packet_csum_pseudoheader(ip);
+             }
+ 
+             csum = csum_continue(csum, udp, dp_packet_size(packet) -
+@@ -574,7 +597,7 @@ parse_gre_header(struct dp_packet *packet,
+     uint16_t greh_protocol;
+ 
+     greh = ip_extract_tnl_md(packet, tnl, &ulen);
+-    if (!greh) {
++    if (!greh || dp_packet_l4_size(packet) < sizeof *greh) {
+         return -EINVAL;
+     }
+ 
+@@ -597,7 +620,7 @@ parse_gre_header(struct dp_packet *packet,
+         if (pkt_csum) {
+             return -EINVAL;
+         }
+-        tnl->flags = FLOW_TNL_F_CSUM;
++        tnl->flags |= FLOW_TNL_F_CSUM;
+         options++;
+     }
+ 
+@@ -663,21 +686,12 @@ struct dp_packet *
+ netdev_gre_pop_header(const struct netdev *netdev OVS_UNUSED,
+                       struct dp_packet *packet, bool parsing)
+ {
+-    const void *data_dp = dp_packet_data(packet);
+     struct pkt_metadata *md = &packet->md;
+     struct flow_tnl *tnl = &md->tunnel;
+-    int hlen = sizeof(struct eth_header) + 4;
++    int hlen;
+     const struct eth_header *eth;
+ 
+-    ovs_assert(data_dp);
+-
+-    hlen += netdev_tnl_is_header_ipv6(data_dp) ?
+-            IPV6_HEADER_LEN : IP_HEADER_LEN;
+-
+     pkt_metadata_init_tnl(md);
+-    if (hlen > dp_packet_size(packet)) {
+-        goto err;
+-    }
+ 
+     hlen = parse_gre_header(packet, tnl);
+     if (hlen < 0) {
+@@ -791,17 +805,11 @@ netdev_erspan_pop_header(const struct netdev *netdev OVS_UNUSED,
+     const struct erspan_base_hdr *ersh;
+     struct pkt_metadata *md = &packet->md;
+     struct flow_tnl *tnl = &md->tunnel;
+-    int hlen = sizeof(struct eth_header);
+     unsigned int ulen;
+     uint16_t greh_protocol;
+-
+-    hlen += netdev_tnl_is_header_ipv6(dp_packet_data(packet)) ?
+-            IPV6_HEADER_LEN : IP_HEADER_LEN;
++    int hlen;
+ 
+     pkt_metadata_init_tnl(md);
+-    if (hlen > dp_packet_size(packet)) {
+-        goto err;
+-    }
+ 
+     greh = ip_extract_tnl_md(packet, tnl, &ulen);
+     if (!greh) {
+@@ -1235,6 +1243,7 @@ netdev_srv6_pop_header(const struct netdev *netdev OVS_UNUSED,
+     const struct ip6_rt_hdr *rt_hdr;
+     uint8_t nw_proto = nh->ip6_nxt;
+     const void *data = nh + 1;
++    ovs_be32 packet_type;
+     uint8_t nw_frag = 0;
+     unsigned int hlen;
+ 
+@@ -1258,9 +1267,9 @@ netdev_srv6_pop_header(const struct netdev *netdev OVS_UNUSED,
+     }
+ 
+     if (rt_hdr->nexthdr == IPPROTO_IPIP) {
+-        packet->packet_type = htonl(PT_IPV4);
++        packet_type = htonl(PT_IPV4);
+     } else if (rt_hdr->nexthdr == IPPROTO_IPV6) {
+-        packet->packet_type = htonl(PT_IPV6);
++        packet_type = htonl(PT_IPV6);
+     } else {
+         goto err;
+     }
+@@ -1274,6 +1283,7 @@ netdev_srv6_pop_header(const struct netdev *netdev OVS_UNUSED,
+         tnl->flags |= FLOW_TNL_F_EXPLICIT;
+     }
+ 
++    packet->packet_type = packet_type;
+     dp_packet_reset_packet(packet, hlen);
+ 
+     packet = handle_ecn_decap(packet);
+diff --git a/lib/netdev.c b/lib/netdev.c
+index d5ca55d..c9b739a 100644
+--- a/lib/netdev.c
++++ b/lib/netdev.c
+@@ -1074,6 +1074,9 @@ netdev_push_header(const struct netdev *netdev,
+     size_t i, size = dp_packet_batch_size(batch);
+ 
+     DP_PACKET_BATCH_REFILL_FOR_EACH (i, size, packet, batch) {
++        /* Remove L2 padding so it doesn't become tunnel payload. */
++        dp_packet_trim_l2_pad(packet);
++
+         if (OVS_UNLIKELY(data->tnl_type != OVS_VPORT_TYPE_GENEVE &&
+                          data->tnl_type != OVS_VPORT_TYPE_VXLAN &&
+                          dp_packet_hwol_is_tso(packet))) {
