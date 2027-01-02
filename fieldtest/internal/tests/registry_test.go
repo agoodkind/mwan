@@ -253,6 +253,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"kernel-icmpv6-ptb-and-fragmentation",
 		"kernel-sighup-reload-invalid-reject",
 		"kernel-startup-firewall-self-heal",
+		"kernel-1to1-dnat-native-v6-masq",
+		"kernel-two-gw-bgp-backup-failover",
+		"kernel-ipv6-slaac-ra-dns",
+		"kernel-static-routes-and-onlink",
+		"kernel-reserved-tables-and-link-match",
 	}
 
 	all := tests.All()

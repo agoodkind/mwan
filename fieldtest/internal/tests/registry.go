@@ -189,6 +189,11 @@ func All() []runner.Test {
 		kernel.ICMPv6PTBAndFragmentation(),
 		kernel.SIGHUPReloadInvalidReject(),
 		kernel.StartupFirewallSelfHeal(),
+		kernel.OneToOneDNATNativeV6Masq(),
+		kernel.TwoGWBGPBackupFailover(),
+		kernel.IPv6SLAACRADNS(),
+		kernel.StaticRoutesAndOnlink(),
+		kernel.ReservedTablesAndLinkMatch(),
 	}
 }
 
