@@ -221,6 +221,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"wan-bgp-export-policies",
 		"wan-bgp-import-and-gr-time",
 		"wan-bgp-non179-peer-port",
+		"wan-health-http-hysteresis-disabled",
+		"sighup-atomic-rollback-health-bgp",
+		"dhcp-client-options-and-lease-store",
 	}
 
 	all := tests.All()
@@ -252,6 +255,9 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 		"wan-bgp-export-policies":                true,
 		"wan-bgp-import-and-gr-time":             true,
 		"wan-bgp-non179-peer-port":               true,
+		"wan-health-http-hysteresis-disabled":    true,
+		"sighup-atomic-rollback-health-bgp":      true,
+		"dhcp-client-options-and-lease-store":    true,
 	}
 
 	for _, tc := range tests.All() {
@@ -2063,6 +2069,9 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"wan-bgp-export-policies":                  true,
 		"wan-bgp-import-and-gr-time":               true,
 		"wan-bgp-non179-peer-port":                 true,
+		"wan-health-http-hysteresis-disabled":      true,
+		"sighup-atomic-rollback-health-bgp":        true,
+		"dhcp-client-options-and-lease-store":      true,
 	}
 
 	for _, tc := range tests.All() {
