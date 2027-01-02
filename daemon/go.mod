@@ -1,8 +1,6 @@
 module goodkind.io/mwan/daemon
 
-go 1.27.4
-
-toolchain go1.27.5
+go 1.27.5
 
 require (
 	antrea.io/libOpenflow v0.16.0
