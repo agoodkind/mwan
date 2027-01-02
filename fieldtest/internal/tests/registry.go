@@ -185,6 +185,10 @@ func All() []runner.Test {
 		kernel.SteeringDisabledAndTier(),
 		kernel.HashModes(),
 		kernel.PolicyLargeCommunity(),
+		kernel.DHCPv4DHCPv6PrefixChange(),
+		kernel.ICMPv6PTBAndFragmentation(),
+		kernel.SIGHUPReloadInvalidReject(),
+		kernel.StartupFirewallSelfHeal(),
 	}
 }
 

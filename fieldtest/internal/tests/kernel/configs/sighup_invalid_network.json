@@ -1,0 +1,21 @@
+{
+  "ietf-interfaces:interfaces": {
+    "goodkind-mwan-steering:dataplane": "kernel",
+    "interface": [
+      {
+        "name": "p1",
+        "type": "iana-if-type:ethernetCsmacd",
+        "goodkind-mwan-steering:owner": "internal"
+      }
+    ],
+    "goodkind-mwan-steering:steering-group": {
+      "policy": [
+        {
+          "name": "invalid_missing_firewall",
+          "connection-id": "nonexistent-wan",
+          "protocol": "udp"
+        }
+      ]
+    }
+  }
+}
