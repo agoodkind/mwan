@@ -32,9 +32,15 @@ const (
 	ipv4UDPUnidirectionalSpeedID = "ipv4-udp-unidirectional-speed"
 	speedServerIPv6              = "2001:db8:20::2"
 	speedBenchmarkDuration       = 60 * time.Second
+	speedParallelUDP             = 16
+	speedUDPGSOShortDuration     = 10 * time.Second
+	speedUDPGSOPort              = 5209
+	speedUDPGSOOverheadV6        = 60
+	speedUDPGSOOverheadV4        = 40
 	phaseNameUpload              = "upload"
 	phaseNameDownload            = "download"
 	phaseNameBidirectional       = "bidirectional"
+	phaseNameGSOBidirectional    = "gso-bidirectional"
 	protocolNameTCP              = "tcp"
 	protocolNameUDP              = "udp"
 )
@@ -121,6 +127,40 @@ func IPv6NPTv6TCPSpeed() runner.Test {
 //	PPS for upload, download, and bidirectional
 //	phases alongside card offload metrics.
 func IPv6NPTv6UDPSpeed() runner.Test {
+	gsoSpec := runner.ThroughputSpec{
+		Protocol:        protocolNameUDP,
+		Bidirectional:   true,
+		Reverse:         false,
+		ParallelStreams: 0,
+		Duration:        speedUDPGSOShortDuration,
+		Bitrate:         udpUncappedBit,
+		PayloadBytes:    0,
+		ServerNS:        ispNamespace,
+		ServerBind:      speedServerIPv6,
+		ClientNS:        probeNamespace,
+		ClientBind:      "",
+		TargetAddr:      speedServerIPv6,
+		Port:            speedUDPGSOPort,
+		MTUPortStride:   0,
+		UploadLink:      linkProbeNIC,
+		DownloadLink:    linkISPNIC,
+		Phases:          nil,
+	}
+
+	phases := append(
+		fullDirectionPhases(),
+		runner.ThroughputPhase{
+			Name:            phaseNameGSOBidirectional,
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            speedUDPGSOPort,
+			PayloadBytes:    0,
+			PayloadMTUMinus: speedUDPGSOOverheadV6,
+			Spec:            &gsoSpec,
+			Driver:          runner.UDPGSOThroughputDriver{},
+		},
+	)
+
 	return newSpeedBenchmarkTest(
 		ipv6NPTv6UDPSpeedID,
 		"Measure 60-second uncapped IPv6 /56 NPTv6 UDP speed "+
@@ -131,7 +171,7 @@ func IPv6NPTv6UDPSpeed() runner.Test {
 			Protocol:        protocolNameUDP,
 			Bidirectional:   false,
 			Reverse:         false,
-			ParallelStreams: 0,
+			ParallelStreams: speedParallelUDP,
 			Duration:        speedBenchmarkDuration,
 			Bitrate:         udpUncappedBit,
 			PayloadBytes:    0,
@@ -144,7 +184,7 @@ func IPv6NPTv6UDPSpeed() runner.Test {
 			MTUPortStride:   0,
 			UploadLink:      linkProbeNIC,
 			DownloadLink:    linkISPNIC,
-			Phases:          fullDirectionPhases(),
+			Phases:          phases,
 		},
 	)
 }
@@ -243,7 +283,7 @@ func IPv4UDPUnidirectionalSpeed() runner.Test {
 			Protocol:        protocolNameUDP,
 			Bidirectional:   false,
 			Reverse:         false,
-			ParallelStreams: 0,
+			ParallelStreams: speedParallelUDP,
 			Duration:        speedBenchmarkDuration,
 			Bitrate:         udpUncappedBit,
 			PayloadBytes:    0,
@@ -308,6 +348,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -317,6 +358,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameBidirectional,
@@ -326,6 +368,7 @@ func fullDirectionPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 	}
 }
@@ -340,6 +383,7 @@ func unidirectionalPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -349,6 +393,7 @@ func unidirectionalPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 	}
 }

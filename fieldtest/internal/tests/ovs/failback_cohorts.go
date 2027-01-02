@@ -83,7 +83,8 @@ const (
 	cohortsSpeedPortUDPDown   = 5525
 	cohortsSpeedPortUDPBidir  = 5526
 	cohortsSpeedPortSustained = 5527
-	cohortsSpeedPhaseCount    = 7
+	cohortsSpeedPortUDPGSO    = 5528
+	cohortsSpeedPhaseCount    = 8
 )
 
 var (
@@ -201,8 +202,11 @@ func failbackCohortsThroughputSpec() *runner.ThroughputSpec {
 
 	udpSpec := tcpSpec
 	udpSpec.Protocol = protocolNameUDP
-	udpSpec.ParallelStreams = 0
+	udpSpec.ParallelStreams = speedParallelUDP
 	udpSpec.Bitrate = udpUncappedBit
+
+	udpGSOSpec := udpSpec
+	udpGSOSpec.ParallelStreams = 0
 
 	sustainedTCPSpec := tcpSpec
 	sustainedTCPSpec.Duration = speedBenchmarkDuration
@@ -241,6 +245,17 @@ func failbackCohortsThroughputSpec() *runner.ThroughputSpec {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            &sustainedTCPSpec,
+			Driver:          nil,
+		},
+		runner.ThroughputPhase{
+			Name:            "v6-ct-udp-gso-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            cohortsSpeedPortUDPGSO,
+			PayloadBytes:    0,
+			PayloadMTUMinus: cohortsSpeedUDPMTUMinus,
+			Spec:            &udpGSOSpec,
+			Driver:          runner.UDPGSOThroughputDriver{},
 		},
 	)
 

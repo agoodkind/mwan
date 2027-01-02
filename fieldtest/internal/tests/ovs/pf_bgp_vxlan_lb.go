@@ -255,6 +255,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
 				Spec:            nil,
+				Driver:          nil,
 			},
 			{
 				Name:            phaseNameDownload,
@@ -264,6 +265,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
 				Spec:            nil,
+				Driver:          nil,
 			},
 			{
 				Name:            phaseNameBidirectional,
@@ -273,6 +275,7 @@ func pfBGPVXLANThroughputSpec() *runner.ThroughputSpec {
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
 				Spec:            nil,
+				Driver:          nil,
 			},
 		},
 	}

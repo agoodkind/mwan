@@ -98,7 +98,7 @@ func PacketSizeMixSpeed() runner.Test {
 			Protocol:        protocolNameUDP,
 			Bidirectional:   true,
 			Reverse:         false,
-			ParallelStreams: 0,
+			ParallelStreams: speedParallelUDP,
 			Duration:        packetSizeMixDuration,
 			Bitrate:         udpUncappedBit,
 			PayloadBytes:    0,
@@ -131,6 +131,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			PayloadBytes:    packetSizeMixPayload64B,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameIMIX,
@@ -140,6 +141,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			PayloadBytes:    pmd56PayloadIMIX,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameFull,
@@ -149,6 +151,7 @@ func packetSizeMixPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: ipv4UDPHeaderBytes,
 			Spec:            nil,
+			Driver:          nil,
 		},
 	}
 }
