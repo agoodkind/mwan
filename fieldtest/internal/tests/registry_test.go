@@ -239,6 +239,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"unmatched-packet-flood-ibgp-survival",
 		"two-host-same-src-port-nat-collision",
 		"vxlan-return-doca-zero-sf-leak",
+		"ovs-learn-action",
+		"ovs-actions-goto-clone-queue-controller",
+		"ovs-match-l4-arp-ct-metadata-reg",
+		"fieldtest-restore-byte-for-byte",
+		"foreign-cookie-and-nptv6-table-reloc",
 	}
 
 	all := tests.All()
@@ -2047,6 +2052,7 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"physical-wire-egress-tx-phy":              true,
 		"ovs-control-plane-isolation-max-idle-gpr": true,
 		"ovs-doca-startup-readiness-guards":        true,
+		"fieldtest-restore-byte-for-byte":          true,
 	}
 
 	for _, tc := range tests.All() {
