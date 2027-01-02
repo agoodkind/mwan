@@ -1,10 +1,16 @@
 package networkload
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"sync"
 
 	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkstore"
+	"goodkind.io/mwan/daemon/networkstore/filestore"
 )
 
 // Snapshot pairs a validated network document with the SHA-256 hex digest of
@@ -17,7 +23,7 @@ type Snapshot struct {
 // Store retains a validated network document and its raw-file SHA-256 digest.
 // Callers must treat returned snapshots as read only.
 type Store struct {
-	path        string
+	backend     networkstore.Backend
 	schemaDir   string
 	mu          sync.RWMutex
 	current     *networkjson.Config
@@ -32,18 +38,151 @@ type Store struct {
 //	Network document  /etc/mwan/network.json
 //	Schema directory  /usr/local/share/wanconfig/yang
 func NewStore(path, schemaDir string) (*Store, error) {
-	current, hash, err := LoadWithHash(path, schemaDir)
+	return NewStoreContext(context.Background(), path, schemaDir)
+}
+
+// NewStoreContext validates an initial network
+// document from path using ctx.
+//
+// Example:
+//
+//	/etc/mwan/network.json -> initialized *Store
+func NewStoreContext(ctx context.Context, path, schemaDir string) (*Store, error) {
+	backend, err := filestore.New(path)
+	if err != nil {
+		slog.ErrorContext(ctx, "networkload: open file store failed", "path", path, "err", err)
+
+		return nil, fmt.Errorf("open file store %s: %w", path, err)
+	}
+
+	return NewStoreFromBackend(ctx, backend, schemaDir)
+}
+
+// NewStoreFromBackend loads and validates an
+// initial network document from backend.
+//
+// Subsequent reloads and writes reuse backend
+// and schemaDir through the same YANG pipeline.
+//
+// Example:
+//
+//	backend: "sqlite", schemaDir: "/usr/local/share/wanconfig/yang"
+func NewStoreFromBackend(
+	ctx context.Context,
+	backend networkstore.Backend,
+	schemaDir string,
+) (*Store, error) {
+	current, hash, err := LoadWithHashFromBackend(ctx, backend, schemaDir)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Store{
-		path:        path,
+		backend:     backend,
 		schemaDir:   schemaDir,
 		mu:          sync.RWMutex{},
 		current:     current,
 		currentHash: hash,
 	}, nil
+}
+
+// BackendName returns the active storage
+// backend name such as "file" or "sqlite".
+//
+// Example:
+//
+//	file
+func (s *Store) BackendName() string {
+	return s.backend.Name()
+}
+
+// Watch subscribes to configuration change
+// events from the active storage backend.
+//
+// Example:
+//
+//	ChangeEvent{Revision: 2, Hash: "<64-char sha256>"}
+func (s *Store) Watch(ctx context.Context) (<-chan networkstore.ChangeEvent, error) {
+	events, err := s.backend.Watch(ctx)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"networkload: watch backend failed",
+			"backend",
+			s.backend.Name(),
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("watch %s backend: %w", s.backend.Name(), err)
+	}
+
+	return events, nil
+}
+
+// Close releases backend resources when the
+// active storage backend implements [io.Closer].
+//
+// Example:
+//
+//	Closing a SQLite-backed Store closes its database handle.
+func (s *Store) Close() error {
+	closer, ok := s.backend.(io.Closer)
+	if !ok {
+		return nil
+	}
+
+	if err := closer.Close(); err != nil {
+		slog.Error("networkload: close backend failed", "backend", s.backend.Name(), "err", err)
+
+		return fmt.Errorf("close %s backend: %w", s.backend.Name(), err)
+	}
+
+	return nil
+}
+
+// Save validates raw bytes against schemaDir,
+// persists them through a writable backend, and
+// commits the validated document into Store.
+//
+// Read-only backends return ErrReadOnly without
+// mutating Store. Invalid documents fail before
+// touching the backend.
+//
+// Example:
+//
+//	Valid edit -> persisted to backend -> Commit returns true
+func (s *Store) Save(ctx context.Context, raw []byte) (bool, error) {
+	writer, ok := s.backend.(networkstore.Writer)
+	if !ok {
+		return false, networkstore.ErrReadOnly
+	}
+
+	next, err := validateAndDecodeFromSource(s.backend.Source(), raw, s.schemaDir)
+	if err != nil {
+		return false, err
+	}
+
+	doc, err := writer.Save(ctx, raw)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"networkload: save backend failed",
+			"backend",
+			s.backend.Name(),
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("save %s backend: %w", s.backend.Name(), err)
+	}
+
+	hash := doc.Hash
+	if hash == "" {
+		hash = networkstore.SHA256Hex(raw)
+	}
+
+	return s.Commit(next, hash), nil
 }
 
 // Current returns a validated document. A caller can keep reading its
@@ -109,7 +248,18 @@ func (s *Store) Snapshot() Snapshot {
 //	When /etc/mwan/network.json contains a syntax error, Read returns an
 //	error and Store keeps its prior config and hash untouched.
 func (s *Store) Read() (Snapshot, error) {
-	next, hash, err := LoadWithHash(s.path, s.schemaDir)
+	return s.ReadContext(context.Background())
+}
+
+// ReadContext loads and validates the network
+// document from the configured backend using ctx
+// without mutating Store.
+//
+// Example:
+//
+//	Snapshot{Hash: "<64-char sha256>"}
+func (s *Store) ReadContext(ctx context.Context) (Snapshot, error) {
+	next, hash, err := LoadWithHashFromBackend(ctx, s.backend, s.schemaDir)
 	if err != nil {
 		return Snapshot{Config: nil, Hash: ""}, err
 	}

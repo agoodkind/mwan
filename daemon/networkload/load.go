@@ -9,16 +9,16 @@
 package networkload
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/daemon/networkstore"
+	"goodkind.io/mwan/daemon/networkstore/filestore"
 	"goodkind.io/mwan/daemon/yangschema"
 )
 
@@ -387,6 +387,93 @@ func patchHealthTargetsMap(
 	return encodedHealth, true
 }
 
+var errNilBackend = errors.New("networkload: storage backend is required")
+
+func validateAndDecodeFromSource(
+	source string,
+	data []byte,
+	schemaDir string,
+) (*networkjson.Config, error) {
+	schema, err := yangschema.LoadSchema(schemaDir)
+	if err != nil {
+		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
+
+		return nil, fmt.Errorf("load schema from %s: %w", schemaDir, err)
+	}
+	defer schema.Close()
+
+	loaded, err := ValidateAndDecode(data, schema)
+	if err != nil {
+		return nil, loadFailed(source, err)
+	}
+
+	return loaded, nil
+}
+
+// LoadWithHashFromBackend reads raw document bytes
+// from backend, validates them against schemaDir,
+// and decodes the network configuration tree.
+//
+// Every storage backend shares this single YANG
+// validation and semantic decode pipeline.
+//
+// Example:
+//
+//	backend "sqlite" -> validated Config + SHA-256 hex digest
+func LoadWithHashFromBackend(
+	ctx context.Context,
+	backend networkstore.Backend,
+	schemaDir string,
+) (*networkjson.Config, string, error) {
+	if backend == nil {
+		return nil, "", errNilBackend
+	}
+
+	doc, err := backend.Load(ctx)
+	if err != nil {
+		slog.Error(
+			"networkjson: read failed",
+			"err",
+			err,
+			"backend",
+			backend.Name(),
+			"source",
+			backend.Source(),
+		)
+
+		return nil, "", fmt.Errorf("read %s: %w", backend.Source(), err)
+	}
+
+	hash := doc.Hash
+	if hash == "" {
+		hash = networkstore.SHA256Hex(doc.Data)
+	}
+
+	loaded, err := validateAndDecodeFromSource(backend.Source(), doc.Data, schemaDir)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return loaded, hash, nil
+}
+
+// LoadFromBackend reads a network document from
+// backend, validates it against schemaDir, and
+// decodes the network configuration tree.
+//
+// Example:
+//
+//	backend "sqlite" -> validated *networkjson.Config
+func LoadFromBackend(
+	ctx context.Context,
+	backend networkstore.Backend,
+	schemaDir string,
+) (*networkjson.Config, error) {
+	loaded, _, err := LoadWithHashFromBackend(ctx, backend, schemaDir)
+
+	return loaded, err
+}
+
 // LoadWithHash reads path, computes the SHA-256 hex digest of its raw bytes,
 // validates it against schemaDir, and decodes the network configuration tree.
 //
@@ -398,30 +485,36 @@ func patchHealthTargetsMap(
 //	A SIGHUP reload reads /etc/mwan/network.json once and receives both the
 //	decoded config and its 64-character SHA-256 hex digest.
 func LoadWithHash(path string, schemaDir string) (*networkjson.Config, string, error) {
-	data, err := os.ReadFile(path)
+	backend, err := filestore.New(path)
 	if err != nil {
-		slog.Error("networkjson: read failed", "err", err, "path", path)
+		slog.Error("networkjson: invalid file store path", "path", path, "err", err)
 
 		return nil, "", fmt.Errorf("read %s: %w", path, err)
 	}
 
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
+	return LoadWithHashFromBackend(context.Background(), backend, schemaDir)
+}
 
-	schema, err := yangschema.LoadSchema(schemaDir)
+// LoadContext reads path using ctx, validates it
+// against schemaDir, and decodes the network
+// configuration tree.
+//
+// Example:
+//
+//	/etc/mwan/network.json -> validated *networkjson.Config
+func LoadContext(
+	ctx context.Context,
+	path string,
+	schemaDir string,
+) (*networkjson.Config, error) {
+	backend, err := filestore.New(path)
 	if err != nil {
-		slog.Error("networkjson: schema load failed", "err", err, "schema_dir", schemaDir)
+		slog.ErrorContext(ctx, "networkjson: invalid file store path", "path", path, "err", err)
 
-		return nil, "", fmt.Errorf("load schema from %s: %w", schemaDir, err)
-	}
-	defer schema.Close()
-
-	loaded, err := ValidateAndDecode(data, schema)
-	if err != nil {
-		return nil, "", loadFailed(path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	return loaded, hash, nil
+	return LoadFromBackend(ctx, backend, schemaDir)
 }
 
 // Load reads path, validates it against schemaDir, and decodes the network
