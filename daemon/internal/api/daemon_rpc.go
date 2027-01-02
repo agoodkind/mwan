@@ -20,6 +20,7 @@ import (
 	"goodkind.io/mwan/daemon/internal/configstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/daemon/internal/sysinfo"
 	"goodkind.io/mwan/daemon/internal/wanstate"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc/codes"
@@ -69,10 +70,11 @@ type Server struct {
 	lastForwarding        forwarding.FamilyStatus
 
 	// Overridable filesystem paths so unit tests can inject synthetic host metrics.
-	uptimePath  string
-	loadAvgPath string
-	meminfoPath string
-	statfsPath  string
+	uptimePath     string
+	loadAvgPath    string
+	meminfoPath    string
+	statfsPath     string
+	componentProbe sysinfo.ProbePort
 }
 
 // NewServer builds the MwanDaemon gRPC server
@@ -122,10 +124,11 @@ func NewServer(log *slog.Logger, deps Dependencies) *Server {
 			IPv4: forwarding.StatusUnknown,
 			IPv6: forwarding.StatusUnknown,
 		},
-		uptimePath:  "/proc/uptime",
-		loadAvgPath: "/proc/loadavg",
-		meminfoPath: "/proc/meminfo",
-		statfsPath:  "/",
+		uptimePath:     "/proc/uptime",
+		loadAvgPath:    "/proc/loadavg",
+		meminfoPath:    "/proc/meminfo",
+		statfsPath:     "/",
+		componentProbe: sysinfo.NewLinuxProbe(),
 	}
 }
 
@@ -352,6 +355,19 @@ func (s *Server) GetSystemInfo(
 	}
 
 	diskUsed := diskTotal - diskAvail
+	collected := sysinfo.CollectComponents(ctx, s.componentProbe)
+
+	components := make([]*mwanv1.ComponentVersion, 0, len(collected))
+	for _, comp := range collected {
+		components = append(
+			components,
+			&mwanv1.ComponentVersion{
+				Name:        comp.Name,
+				Description: comp.Description,
+				Version:     comp.Version,
+			},
+		)
+	}
 
 	return &mwanv1.GetSystemInfoResponse{
 		Hostname:         host,
@@ -361,6 +377,7 @@ func (s *Server) GetSystemInfo(
 		MemoryTotalBytes: memTotalBytes,
 		DiskUsedBytes:    diskUsed,
 		DiskTotalBytes:   diskTotal,
+		Components:       components,
 	}, nil
 }
 

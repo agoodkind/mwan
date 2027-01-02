@@ -304,6 +304,18 @@ func (s *fakeDaemonServer) GetSystemInfo(
 		MemoryTotalBytes: 4096,
 		DiskUsedBytes:    2048,
 		DiskTotalBytes:   8192,
+		Components: []*mwanv1.ComponentVersion{
+			{
+				Name:        "Open vSwitch package",
+				Description: "Installed Open vSwitch package",
+				Version:     "3.6.1000-1+mwan12",
+			},
+			{
+				Name:        "NIC firmware",
+				Description: "Active Mellanox NIC firmware",
+				Version:     "24.51.2014",
+			},
+		},
 	}, nil
 }
 
