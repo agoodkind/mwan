@@ -158,6 +158,11 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	libDir := filepath.Join(tmpDir, "lib")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	control := strings.Join(
 		[]string{
 			"Source: openvswitch",
@@ -190,6 +195,26 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		[]byte(changelog),
 		0o644,
 	); err != nil {
+		t.Fatal(err)
+	}
+
+	utilSource := strings.Join(
+		[]string{
+			"    if (!strcmp(version, VERSION)) {",
+			"        program_version = xasprintf(\"%s (Open vSwitch) \"",
+			"                                    OVS_DOCA_VERSION_STRING\"\\n\",",
+			"                                    program_name);",
+			"    } else {",
+			"        program_version = xasprintf(\"%s %s\\n\"",
+			"                                    \"Open vSwitch Library \"",
+			"                                    OVS_DOCA_VERSION_STRING\"\\n\",",
+			"                                    program_name, version);",
+			"    }",
+			"",
+		},
+		"\n",
+	)
+	if err := os.WriteFile(filepath.Join(libDir, "util.c"), []byte(utilSource), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,6 +264,20 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 
 	if !strings.HasPrefix(string(gotChangelog), "openvswitch (3.6.1000-1+mwan1)") {
 		t.Fatalf("changelog = %q, want patched version header", string(gotChangelog))
+	}
+
+	gotUtil, err := os.ReadFile(filepath.Join(libDir, "util.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantLine := "OVS_DOCA_VERSION_STRING\" (goodkind.io/mwan patch 3.6.1000-1+mwan1)\\n\","
+	if strings.Count(string(gotUtil), wantLine) != 2 {
+		t.Fatalf("lib/util.c missing stamped version lines:\n%s", string(gotUtil))
+	}
+
+	if err := ovspatch.PrepareDOCADebianPackaging(tmpDir, source); err == nil {
+		t.Fatal("second PrepareDOCADebianPackaging = nil, want error on already-stamped lib/util.c")
 	}
 }
 

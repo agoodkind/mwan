@@ -25,10 +25,16 @@ import (
 )
 
 const debianFileMode = 0o600
+const (
+	ovsVersionFilePath = "lib/util.c"
+	ovsVersionLineOld  = "                                    OVS_DOCA_VERSION_STRING\"\\n\","
+	ovsVersionLineFmt  = "                                    OVS_DOCA_VERSION_STRING\" (goodkind.io/mwan patch %s)\\n\","
+)
 
 // PrepareDOCADebianPackaging rewrites Debian
-// control and changelog files so dpkg-buildpackage
-// builds drop-in doca-openvswitch packages.
+// control, changelog, and OVS version output so
+// dpkg-buildpackage builds drop-in
+// doca-openvswitch packages.
 //
 // Callstack: ovspatch > apply > [debian]
 //
@@ -40,6 +46,7 @@ const debianFileMode = 0o600
 // Calls:
 //   - rewriteDOCAControl (debian.go)
 //   - prependPatchedChangelog (debian.go)
+//   - stampOVSVersion (debian.go)
 //
 // What it does:
 //  1. Renames Package stanzas and version-locked
@@ -53,6 +60,11 @@ const debianFileMode = 0o600
 //     debian/changelog so +mwan1 sorts above
 //     NVIDIA's 3.6.1000-1 in dpkg and below any
 //     future 3.6.1001-1 release.
+//  3. Stamps source.PatchedVersion next to the
+//     Open vSwitch version string in lib/util.c
+//     so ovs-vswitchd, ovs-ofctl, ovs-vsctl, and
+//     ovsdb-server show the installed mwan patch
+//     build.
 //
 // Example:
 //
@@ -75,7 +87,49 @@ func PrepareDOCADebianPackaging(sourceDir string, source Source) error {
 		return err
 	}
 
-	return prependPatchedChangelog(root, source)
+	if err := prependPatchedChangelog(root, source); err != nil {
+		return err
+	}
+
+	return stampOVSVersion(root, source)
+}
+
+func stampOVSVersion(root *os.Root, source Source) error {
+	raw, err := root.ReadFile(ovsVersionFilePath)
+	if err != nil {
+		slog.Error("read OVS version source failed", "path", ovsVersionFilePath, "err", err)
+
+		return fmt.Errorf("read %s: %w", ovsVersionFilePath, err)
+	}
+
+	content := string(raw)
+	matches := strings.Count(content, ovsVersionLineOld)
+	if matches == 0 {
+		slog.Error(
+			"missing OVS version string in source",
+			"path",
+			ovsVersionFilePath,
+			"err",
+			errDebianControlEdit,
+		)
+
+		return fmt.Errorf(
+			"%w: expected OVS version string in %s, found 0",
+			errDebianControlEdit,
+			ovsVersionFilePath,
+		)
+	}
+
+	replacement := fmt.Sprintf(ovsVersionLineFmt, source.PatchedVersion)
+	updated := strings.ReplaceAll(content, ovsVersionLineOld, replacement)
+
+	if err := root.WriteFile(ovsVersionFilePath, []byte(updated), debianFileMode); err != nil {
+		slog.Error("write OVS version source failed", "path", ovsVersionFilePath, "err", err)
+
+		return fmt.Errorf("write %s: %w", ovsVersionFilePath, err)
+	}
+
+	return nil
 }
 
 func rewriteDOCAControl(root *os.Root) error {
