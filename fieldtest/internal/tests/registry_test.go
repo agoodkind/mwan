@@ -216,6 +216,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"card-host-firewall-enforcement",
 		"management-service-allowed-source",
 		"yang-deviation-not-supported-rejection",
+		"bgp-gr-negotiation-cold-boot-guard",
+		"grpc-manual-bgp-withdraw-announce",
+		"wan-bgp-export-policies",
+		"wan-bgp-import-and-gr-time",
+		"wan-bgp-non179-peer-port",
 	}
 
 	all := tests.All()
@@ -242,6 +247,11 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 		"card-host-firewall-enforcement":         true,
 		"management-service-allowed-source":      true,
 		"yang-deviation-not-supported-rejection": true,
+		"bgp-gr-negotiation-cold-boot-guard":     true,
+		"grpc-manual-bgp-withdraw-announce":      true,
+		"wan-bgp-export-policies":                true,
+		"wan-bgp-import-and-gr-time":             true,
+		"wan-bgp-non179-peer-port":               true,
 	}
 
 	for _, tc := range tests.All() {
@@ -2048,6 +2058,11 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"card-host-firewall-enforcement":           true,
 		"management-service-allowed-source":        true,
 		"yang-deviation-not-supported-rejection":   true,
+		"bgp-gr-negotiation-cold-boot-guard":       true,
+		"grpc-manual-bgp-withdraw-announce":        true,
+		"wan-bgp-export-policies":                  true,
+		"wan-bgp-import-and-gr-time":               true,
+		"wan-bgp-non179-peer-port":                 true,
 	}
 
 	for _, tc := range tests.All() {
