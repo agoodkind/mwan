@@ -1,67 +1,85 @@
+use crate::backends::clock::OsPlatformEnv;
+use crate::backends::clock::SystemClock;
+use crate::backends::otlp::HttpOtlpExporter;
+use crate::backends::platform::debian::NetlinkIdentitySource;
+use crate::backends::platform::debian::SystemdCgroupManager;
+#[cfg(feature = "grpc")]
+use crate::backends::platform::mwan::DEFAULT_RPC_TIMEOUT;
+#[cfg(feature = "grpc")]
+use crate::backends::platform::mwan::Endpoint;
+#[cfg(feature = "grpc")]
+use crate::backends::platform::mwan::MwanDaemonSource;
+#[cfg(feature = "grpc")]
+use crate::backends::platform::mwan::telemetry::MwanTelemetry;
+use crate::backends::platform::openwrt::DnsmasqIdentitySource;
+use crate::backends::platform::openwrt::ProcdCgroupManager;
+use crate::backends::platform::openwrt::StaticWanSource;
+use crate::backends::probe::MultiWanProber;
+use crate::backends::rrd::Store as RrdStore;
+use crate::backends::smtp as mail;
+use crate::backends::smtp::SendmailSender;
+use crate::backends::storage::Sampler;
+use crate::backends::storage::default_enricher;
+use crate::backends::storage::delivery::PendingQueue;
+use crate::backends::storage::files as storage;
+use crate::backends::storage::journal;
+use crate::backends::storage::load_usage_store;
+use crate::backends::storage::materialize_email;
+use crate::backends::storage::save_usage_store;
+use crate::backends::storage::traffic_collector;
+use crate::backends::storage::traffic_history;
+use crate::backends::storage::traffic_restart;
+use crate::backends::storage::traffic_restart::WorkerStatus;
+use crate::backends::storage::traffic_restart::read_worker_status;
+use crate::backends::storage::traffic_restart::write_worker_status;
+use crate::backends::storage::worker;
+use crate::backends::storage::worker::IncidentRequest;
+use crate::backends::storage::worker::RecordRequest;
 use crate::config::CgroupMode;
 use crate::config::Config;
 use crate::config::IdentityMode;
 use crate::config::ProbeTargetKind;
 use crate::config::SourceMode;
+use crate::core::hooks::CgroupManager;
+use crate::core::hooks::ClientIdentitySource;
+use crate::core::hooks::Clock;
+use crate::core::hooks::DaemonSnapshot;
+use crate::core::hooks::DefaultReportHooks;
+use crate::core::hooks::DnsSample;
+use crate::core::hooks::HostSample;
+use crate::core::hooks::MailSender;
+use crate::core::hooks::NoopCgroupManager;
+use crate::core::hooks::OtlpExporter;
+use crate::core::hooks::OtlpMinuteBatch;
+use crate::core::hooks::OtlpProbeMetric;
+use crate::core::hooks::PlatformEnv;
+use crate::core::hooks::PreparedEmail;
+use crate::core::hooks::ProviderInfo;
+use crate::core::hooks::ReportHooks;
+use crate::core::hooks::Subgroup;
+use crate::core::hooks::TelemetrySource;
+use crate::core::hooks::WanSample;
+use crate::core::hooks::WanSource;
+use crate::core::loss::ChartRange;
+use crate::core::loss::DailyReportContext;
+use crate::core::loss::DeliveryGate;
+use crate::core::loss::IncidentNoticeKind;
+use crate::core::loss::IncidentTracker;
+use crate::core::loss::MinuteStats;
+use crate::core::loss::PendingReport;
+use crate::core::loss::ProbeKind;
+use crate::core::loss::ReportInput;
+use crate::core::loss::RingBuffer;
+use crate::core::loss::TargetStats;
+use crate::core::loss::build_daily_report_with_hooks;
+use crate::core::loss::build_incident_report;
+use crate::core::loss::journal::RouterCounters;
+use crate::core::traffic::reports as traffic_reports;
+use crate::core::traffic::reports::WanDeviceTraffic;
+use crate::core::traffic::reports::WanTopTalkers;
 use crate::install_signal_handlers;
-use crate::loss::ChartRange;
-use crate::loss::DailyReportContext;
-use crate::loss::DefaultReportHooks;
-use crate::loss::DeliveryGate;
-use crate::loss::DnsSample;
-use crate::loss::HostSample;
-use crate::loss::IncidentTracker;
-use crate::loss::MinuteStats;
-use crate::loss::MultiWanProber;
-use crate::loss::PendingQueue;
-use crate::loss::PendingReport;
-use crate::loss::ReportHooks;
-use crate::loss::ReportInput;
-use crate::loss::RingBuffer;
-use crate::loss::RrdStore;
-use crate::loss::Sampler;
-use crate::loss::TargetStats;
-use crate::loss::UsageStore;
-use crate::loss::WanSample;
-use crate::loss::build_daily_report_with_hooks;
-use crate::loss::build_incident_report;
-use crate::loss::journal;
-use crate::loss::journal::RouterCounters;
-use crate::loss::report::worker;
-use crate::loss::report::worker::IncidentRequest;
-use crate::loss::report::worker::RecordRequest;
-use crate::loss::storage;
-use crate::mail;
-use crate::otlp::OtlpMinuteBatch;
-use crate::otlp::OtlpProbeMetric;
-use crate::platform::CgroupManager;
-use crate::platform::ClientIdentitySource;
-use crate::platform::DaemonSnapshot;
-use crate::platform::NoopCgroupManager;
-use crate::platform::ProviderInfo;
-use crate::platform::Subgroup;
-use crate::platform::TelemetrySource;
-use crate::platform::WanSource;
-use crate::platform::debian::NetlinkIdentitySource;
-use crate::platform::debian::SystemdCgroupManager;
-#[cfg(feature = "grpc")]
-use crate::platform::mwan::DEFAULT_RPC_TIMEOUT;
-#[cfg(feature = "grpc")]
-use crate::platform::mwan::Endpoint;
-#[cfg(feature = "grpc")]
-use crate::platform::mwan::MwanDaemonSource;
-#[cfg(feature = "grpc")]
-use crate::platform::mwan::telemetry::MwanTelemetry;
-use crate::platform::openwrt::DnsmasqIdentitySource;
-use crate::platform::openwrt::ProcdCgroupManager;
-use crate::platform::openwrt::StaticWanSource;
 use crate::request_shutdown;
 use crate::running;
-use crate::traffic;
-use crate::traffic::reports::WanTopTalkers;
-use crate::traffic::restart::WorkerStatus;
-use crate::traffic::restart::read_worker_status;
-use crate::traffic::restart::write_worker_status;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -136,6 +154,10 @@ pub struct Backends {
     pub wan_source: Box<dyn WanSource>,
     pub telemetry: Option<Box<dyn TelemetrySource>>,
     pub identity: Box<dyn ClientIdentitySource>,
+    pub clock: Box<dyn Clock>,
+    pub env: Box<dyn PlatformEnv>,
+    pub mail: Box<dyn MailSender>,
+    pub otlp: Box<dyn OtlpExporter>,
 }
 
 /// Options controlling on-demand or externally scheduled `summary-email` execution.
@@ -414,6 +436,10 @@ pub fn build_backends(cfg: &Config) -> Result<Backends> {
         wan_source,
         telemetry,
         identity,
+        clock: Box::new(SystemClock),
+        env: Box::new(OsPlatformEnv),
+        mail: Box::new(SendmailSender::new(cfg.mail.clone())),
+        otlp: Box::new(HttpOtlpExporter::new(cfg.metrics.clone())),
     })
 }
 
@@ -504,7 +530,7 @@ fn detect_core_count(ring: Option<&RingBuffer>) -> usize {
         return latest.core_cpu_pct.len();
     }
     if let Ok(raw) = fs::read_to_string("/proc/stat")
-        && let Ok(stat) = crate::loss::history::parse_proc_stat(&raw)
+        && let Ok(stat) = crate::core::loss::history::parse_proc_stat(&raw)
         && !stat.cores.is_empty()
     {
         return stat.cores.len();
@@ -522,12 +548,12 @@ fn load_top_talkers(
     if !cfg.traffic.enabled {
         return BTreeMap::new();
     }
-    match traffic::history::Store::open(
+    match traffic_history::Store::open(
         cfg.storage.traffic_dir(),
         &cfg.storage.runtime_dir,
         cfg.traffic.max_link_mbps,
     ) {
-        Ok(store) => traffic::reports::per_wan_top_talkers(&store, start, end, TOP_TALKERS_LIMIT),
+        Ok(store) => traffic_reports::per_wan_top_talkers(&store, start, end, TOP_TALKERS_LIMIT),
         Err(err) => {
             eprintln!("top talkers unavailable: {err:#}");
             BTreeMap::new()
@@ -539,18 +565,18 @@ fn load_device_traffic(
     cfg: &Config,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> BTreeMap<String, traffic::reports::WanDeviceTraffic> {
+) -> BTreeMap<String, WanDeviceTraffic> {
     if !cfg.traffic.enabled {
         return BTreeMap::new();
     }
-    match traffic::history::Store::open(
+    match traffic_history::Store::open(
         cfg.storage.traffic_dir(),
         &cfg.storage.runtime_dir,
         cfg.traffic.max_link_mbps,
     ) {
         Ok(store) => {
-            let enricher = traffic::reports::default_enricher();
-            traffic::reports::per_wan_device_traffic(
+            let enricher = default_enricher();
+            traffic_reports::per_wan_device_traffic(
                 &store,
                 start,
                 end,
@@ -674,7 +700,7 @@ fn build_record_request(
         let probes = minute
             .targets
             .iter()
-            .filter(|(k, _)| k.kind == crate::loss::ProbeKind::Fresh)
+            .filter(|(k, _)| k.kind == ProbeKind::Fresh)
             .map(|(k, s)| OtlpProbeMetric {
                 wan: k.wan.clone(),
                 target: k.label.clone(),
@@ -730,7 +756,7 @@ fn enqueue_prepared_report(
     id: &str,
     now: DateTime<Utc>,
     to_override: Option<String>,
-    prepared: crate::loss::PreparedEmail,
+    prepared: PreparedEmail,
 ) -> Result<()> {
     let pending_dir = state_dir.join(PENDING_DIR_NAME).join(id);
     fs::create_dir_all(&pending_dir)
@@ -834,9 +860,9 @@ fn deliver_or_queue_incident(
     let id = format!("incident-{}", now.timestamp());
     let work_dir = cfg.storage.state_dir.join(PENDING_DIR_NAME).join(&id);
     let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
-    let prepared = (|| -> Result<crate::loss::PreparedEmail> {
+    let prepared = (|| -> Result<PreparedEmail> {
         let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
-        let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+        let usage = load_usage_store(&usage_path, &cfg.alerts.timezone)?;
         let input = ReportInput {
             wans: &req.wans,
             rrd: &rrd,
@@ -845,9 +871,9 @@ fn deliver_or_queue_incident(
             daemon: req.daemon.as_ref(),
             core_count: req.core_count,
             range: req.range,
-            work_dir: &work_dir,
         };
-        build_incident_report(&req.notice, &input)
+        let email_bytes = build_incident_report(&req.notice, &input)?;
+        materialize_email(email_bytes, &work_dir)
     })();
 
     match prepared {
@@ -942,7 +968,7 @@ fn run_watch_loop(
     if let Some(notice) = storage::load_open_incident(&cfg.storage.state_dir)? {
         incident_tracker = incident_tracker.resume(&notice);
     }
-    let mut usage_store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let mut usage_store = load_usage_store(&usage_path, &cfg.alerts.timezone)?;
     let mut daily_state = storage::load_daily_state(&cfg.storage.state_dir)?;
     daily_state.record_boot(&boot_id, started_at.timestamp());
     if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
@@ -1083,7 +1109,7 @@ fn run_watch_loop(
             );
             let incident_opened = notice
                 .as_ref()
-                .is_some_and(|n| n.kind == crate::loss::IncidentNoticeKind::Opened);
+                .is_some_and(|n| n.kind == IncidentNoticeKind::Opened);
             if incident_opened {
                 incident_started_at = Some(flush_now.timestamp());
             }
@@ -1092,7 +1118,7 @@ fn run_watch_loop(
                 .unwrap_or(0);
             if notice
                 .as_ref()
-                .is_some_and(|n| n.kind == crate::loss::IncidentNoticeKind::Recovered)
+                .is_some_and(|n| n.kind == IncidentNoticeKind::Recovered)
             {
                 incident_started_at = None;
             }
@@ -1152,7 +1178,7 @@ fn run_watch_loop(
 
             if urgent_flush || last_checkpoint.elapsed() >= checkpoint_interval {
                 if usage_dirty {
-                    if let Err(err) = usage_store.save(&usage_path) {
+                    if let Err(err) = save_usage_store(&usage_store, &usage_path) {
                         eprintln!("failed to save usage store: {err:#}");
                     } else {
                         usage_dirty = false;
@@ -1168,7 +1194,7 @@ fn run_watch_loop(
         }
     }
 
-    if usage_dirty && let Err(err) = usage_store.save(&usage_path) {
+    if usage_dirty && let Err(err) = save_usage_store(&usage_store, &usage_path) {
         eprintln!("failed to flush usage store on shutdown: {err:#}");
     }
     if let Err(err) = storage::store_daily_state(&cfg.storage.state_dir, &daily_state) {
@@ -1227,7 +1253,7 @@ pub fn run_summary_email_with_options(
     let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
 
     let rrd = RrdStore::open(&cfg.storage.rrd_dir)?;
-    let usage = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let usage = load_usage_store(&usage_path, &cfg.alerts.timezone)?;
     let daily_state = storage::load_daily_state(&cfg.storage.state_dir)?;
     let journal_summary = journal::aggregate(cfg.storage.journal_dir(), start_epoch, end_epoch)?;
 
@@ -1293,9 +1319,9 @@ pub fn run_summary_email_with_options(
             start: start_epoch,
             end: end_epoch,
         },
-        work_dir: work.path(),
     };
-    let email = build_daily_report_with_hooks(&ctx, hooks)?;
+    let email_bytes = build_daily_report_with_hooks(&ctx, hooks)?;
+    let email = materialize_email(email_bytes, work.path())?;
     match mail::send(
         &cfg.mail,
         address,
@@ -1423,13 +1449,13 @@ pub fn run_diagnostic_report(cfg: &Config, mut backends: Backends) -> Result<()>
 pub fn run_traffic_watch(cfg: &Config, mut backends: Backends) -> Result<()> {
     backends.cgroup.join(Subgroup::Traffic, &cfg.limits)?;
     let wans = backends.wan_source.providers()?;
-    traffic::collector::watch(cfg, &wans, backends.identity.as_ref())
+    traffic_collector::watch(cfg, &wans, backends.identity.as_ref())
 }
 
 pub fn run_traffic_restart(cfg: &Config) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        traffic::restart::restart_collector(&cfg.storage.runtime_dir)
+        traffic_restart::restart_collector(&cfg.storage.runtime_dir)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1459,7 +1485,7 @@ fn format_bytes(bytes: u64) -> String {
 
 pub fn run_usage(cfg: &Config) -> Result<()> {
     let usage_path = cfg.storage.state_dir.join(USAGE_FILENAME);
-    let store = UsageStore::load(&usage_path, &cfg.alerts.timezone)?;
+    let store = load_usage_store(&usage_path, &cfg.alerts.timezone)?;
     let now = Utc::now();
 
     if store.wans.is_empty() {
