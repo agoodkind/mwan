@@ -13,7 +13,7 @@ import (
 	"log/slog"
 
 	"goodkind.io/mwan/core/version"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	"goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 const sysrepoVersionUnavailable = "unavailable"
@@ -74,7 +74,7 @@ func collectVersionReport() VersionReport {
 }
 
 func linkedSysrepoVersion() string {
-	sysrepoVersion, err := yangpub.SysrepoVersion()
+	sysrepoVersion, err := sysrepo.Version()
 	if err != nil {
 		return sysrepoVersionUnavailable
 	}

@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/restconf"
+	"goodkind.io/mwan/core/wanconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 func assertEmptyClientPresence(t *testing.T, exported []byte) {
@@ -116,7 +116,7 @@ func TestPublishedTreeRoundTripsThroughSysrepo(t *testing.T) {
 		log,
 		repository,
 		func(reader yangpub.Publisher) {
-			daemon, err := yangpub.New(log)
+			daemon, err := yangpub.OpenDatastore(log)
 			if err != nil {
 				t.Fatalf("daemon connection: %v", err)
 			}

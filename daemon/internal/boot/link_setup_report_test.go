@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/core/output"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
 func writeBootSchemaDir(t *testing.T) string {

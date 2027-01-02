@@ -11,7 +11,7 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
+	"goodkind.io/mwan/core/wanconfig"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

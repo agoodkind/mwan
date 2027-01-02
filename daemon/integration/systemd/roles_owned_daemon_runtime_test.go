@@ -29,7 +29,7 @@ import (
 	"goodkind.io/mwan/core/dnsresolver"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/observation"
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 func TestOwnedRolesDaemonRuntime(t *testing.T) {

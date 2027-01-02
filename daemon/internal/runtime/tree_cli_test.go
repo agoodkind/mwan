@@ -22,11 +22,11 @@ import (
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/firewall"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/restconf"
+	"goodkind.io/mwan/core/wanconfig"
 	"goodkind.io/mwan/core/wanstate"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	"goodkind.io/mwan/daemon/internal/restconf"
-	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

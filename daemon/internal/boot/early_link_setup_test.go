@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/yangpub"
+	yangpub "goodkind.io/mwan/daemon/internal/backends/sysrepo"
 )
 
 func networkSchemaDirForTest(t *testing.T) string {

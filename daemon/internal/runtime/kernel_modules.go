@@ -9,6 +9,9 @@ import (
 	"os"
 
 	"goodkind.io/gklog/correlation"
+	"goodkind.io/mwan/core/bgp"
+	"goodkind.io/mwan/core/bgp/ebgp"
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/core/clock"
 	"goodkind.io/mwan/core/controller"
 	coredhcp "goodkind.io/mwan/core/dhcp"
@@ -28,6 +31,7 @@ import (
 	dhcpbackend "goodkind.io/mwan/daemon/internal/backends/dhcp"
 	ebpfbackend "goodkind.io/mwan/daemon/internal/backends/ebpf"
 	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
+	gobgpbackend "goodkind.io/mwan/daemon/internal/backends/gobgp"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	nftbackend "goodkind.io/mwan/daemon/internal/backends/nftables"
 	systemdbackend "goodkind.io/mwan/daemon/internal/backends/systemd"
@@ -339,6 +343,32 @@ func init() {
 			return steering.New(cfg, kernelSteeringBackend{nft: nftbackend.NewSteeringApplier()})
 		},
 	)
+	controller.Register(
+		ebgp.ModuleName,
+		func(cfg controller.ModuleConfig) (controller.Module, error) {
+			return ebgp.New(cfg, newEBGPDeps())
+		},
+	)
+}
+
+func newEBGPDeps() ebgp.Dependencies {
+	return ebgp.Dependencies{
+		NewSession: func(cfg bgpsession.Config, log *slog.Logger) (*bgp.Session, error) {
+			fib := nlbackend.NewBGPFIBAdapter()
+
+			return bgp.NewSession(
+				cfg,
+				log,
+				bgp.SessionDependencies{
+					Speaker:     gobgpbackend.NewSpeaker(log),
+					FIBWriter:   fib,
+					RouteLookup: fib,
+					Clock:       bgp.SystemClock{},
+				},
+			)
+		},
+		Transport: nlbackend.NewBGPTransportAdapter(),
+	}
 }
 
 func startControllerSpan(

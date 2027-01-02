@@ -14,7 +14,6 @@ import (
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -69,7 +68,7 @@ type ServiceErrorReporter interface {
 }
 
 type bgpSpeakerProvider interface {
-	Speaker() *ibgp.Speaker
+	Speaker() *bgpSpeakerHandle
 }
 
 type cardMetricsProvider interface {
@@ -115,7 +114,7 @@ func (app *App) notifySystemd(state string) (bool, error) {
 	return notifyFn(false, state)
 }
 
-func (app *App) bgpSpeaker() *ibgp.Speaker {
+func (app *App) bgpSpeaker() *bgpSpeakerHandle {
 	for _, svc := range app.services {
 		if provider, ok := svc.(bgpSpeakerProvider); ok {
 			if speaker := provider.Speaker(); speaker != nil {
