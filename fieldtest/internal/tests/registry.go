@@ -11,6 +11,7 @@ import (
 	"net/netip"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
+	"goodkind.io/mwan/fieldtest/internal/tests/ops"
 	"goodkind.io/mwan/fieldtest/internal/tests/ovs"
 )
 
@@ -172,6 +173,9 @@ func All() []runner.Test {
 		ovs.ColdTCPDPHashVsSymL4(),
 		ovs.PhysicalWireEgressTxPhy(),
 		ovs.ControlPlaneIsolationMaxIdleGPR(),
+		ops.CardHostFirewallEnforcement(),
+		ops.ManagementServiceAllowedSource(),
+		ops.YANGDeviationNotSupportedRejection(),
 	}
 }
 

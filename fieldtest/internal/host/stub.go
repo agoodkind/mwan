@@ -779,3 +779,29 @@ func (h *LinuxHost) OpenActiveTCP(
 
 	return nil, errLinuxOnly
 }
+
+// ProbeTCPConnect returns errLinuxOnly.
+//
+// Callstack: cli > runner > tests > [host]
+//
+// Called by:
+//
+//	verifyCardHostFirewallAction (ops/card_host_firewall.go)
+//
+// What it does:
+//  1. Logs and returns errLinuxOnly on non-Linux hosts.
+//
+// Example:
+//
+//	Returns false and errLinuxOnly on macOS.
+func (h *LinuxHost) ProbeTCPConnect(
+	_ context.Context,
+	_ string,
+	_ netip.Addr,
+	_ netip.AddrPort,
+	_ time.Duration,
+) (bool, error) {
+	h.logger.Error("unsupported platform", "err", errLinuxOnly)
+
+	return false, errLinuxOnly
+}
