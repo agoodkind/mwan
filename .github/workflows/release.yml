@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,7 +69,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--thinlto-cache-dir=/tmp/mwan-thinlto-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,8 +84,6 @@ jobs:
           flavor: musl
           cache-prefix: monitoring-release-linux_arm64_musl
       - name: Build monitoring musl release binary
-        env:
-          RUSTFLAGS: ''
         run: make -C monitoring build-musl
       - name: Smoke test monitoring musl binary
         run: monitoring/target/aarch64-unknown-linux-musl/release/mwan-monitoring --version

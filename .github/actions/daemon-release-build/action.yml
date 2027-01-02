@@ -49,6 +49,12 @@ runs:
           stack-build.cache-from=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }}
           stack-build.cache-to=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }},mode=min
 
+    - name: Export daemon release image digest
+      shell: bash
+      env:
+        DAEMON_RELEASE_IMAGE_DIGEST: ${{ fromJSON(steps.images.outputs.metadata).release['containerimage.config.digest'] }}
+      run: printf 'DAEMON_RELEASE_IMAGE_DIGEST=%s\n' "${DAEMON_RELEASE_IMAGE_DIGEST}" >> "${GITHUB_ENV}"
+
     - name: Create daemon output directories
       shell: bash
       working-directory: daemon
@@ -67,7 +73,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/daemon-go-build
-        key: daemon-go-build-${{ inputs.arch }}-${{ fromJSON(steps.images.outputs.metadata).release['containerimage.config.digest'] }}-${{ hashFiles('daemon/go.sum', 'proto/go.sum', 'install/go.mod') }}
+        key: daemon-go-build-${{ inputs.arch }}-${{ env.DAEMON_RELEASE_IMAGE_DIGEST }}-${{ hashFiles('daemon/go.sum', 'proto/go.sum', 'install/go.mod') }}
 
     - name: Compile daemon
       shell: bash
