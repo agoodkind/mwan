@@ -154,6 +154,14 @@ func runDaemon(
 		return err
 	}
 
+	if state.store != nil {
+		defer func() {
+			if closeErr := state.store.Close(); closeErr != nil {
+				logger.WarnContext(ctx, "daemon: close network store failed", "err", closeErr)
+			}
+		}()
+	}
+
 	cfg = &state.applied
 	var emptyConfig controller.Config
 	app := &App{
@@ -329,7 +337,7 @@ func loadStartupState(
 	flags RunOptions,
 	baseConfig config.Config,
 ) (startupState, error) {
-	store, err := parseNetworkConfig(ctx, logger, role, flags)
+	store, err := parseNetworkConfig(ctx, logger, role, flags, baseConfig.NetworkStore)
 	if err != nil {
 		return startupState{}, err
 	}

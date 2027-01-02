@@ -143,6 +143,28 @@ prefix. An external delegation must have enough space for the required
 prefix. A path that requires NPTv6 needs usable translation state before
 steering can use it for IPv6.
 
+## Network configuration storage backend
+
+By default, `mwan-daemon` reads the YANG-validated network document from
+`/etc/mwan/network.json` using the `file` storage backend. Operators can choose
+a backend in `config.toml` under `[network_store]`:
+
+```toml
+[network_store]
+backend = "sqlite"
+path = "/var/lib/mwan/network.db"
+```
+
+| Field | Values | Behavior |
+| --- | --- | --- |
+| `backend` | `"file"` (default), `"sqlite"` | Selects the storage adapter. Omitting `[network_store]` keeps the default `file` backend. |
+| `path` | File or SQLite database path | Overrides `--network` when set. Required when `backend = "sqlite"`. |
+
+Both backends run the exact same JSONC canonicalization, `libyang` YANG
+validation, semantic decoding, commit, and rollback path. When `backend = "sqlite"`
+points to a missing or corrupt database file, `mwan-daemon` fails startup with
+an explicit error instead of creating an empty fallback database.
+
 ## Read-only RESTCONF and sysrepo surface
 
 `libyang` validates the YANG models and network documents. `sysrepo` provides

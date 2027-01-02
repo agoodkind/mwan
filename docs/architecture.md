@@ -43,7 +43,7 @@ flowchart TD
 ```
 
 1. `daemon/main.go` and `daemon/daemon.go` build the startup manifest and forward process arguments to `daemon/internal/runtime`. That package parses the CLI subcommands (`run`, `link-setup`, `version`, and validation check commands) and runs seven ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
-2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
+2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, `[network_store]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads the network document from the configured `networkstore` backend (`file` by default, or `sqlite`).
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module and the `health` service.
 4. `daemon/internal/runtime` starts `watch` for netlink events and `health` for standalone WAN probing and recurring observations.
 5. `daemon/internal/runtime` starts the optional `restconf` sysrepo publisher when `[wanconfig] publish = true` applies, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
