@@ -105,7 +105,7 @@ COPY install/go.mod /src/install/go.mod
 RUN mkdir -p /opt/mwan && cd /opt/mwan && go work init /src/daemon /src/core /src/proto /src/install
 ENV GOWORK=/opt/mwan/go.work
 COPY --from=ovs-parser /usr/src/openvswitch/lib/.libs/libopenvswitch.a /opt/parser/lib/
-# daemon/internal/controller/modules/ovs/text_linux.c includes config.h and lib/nx-match.h.
+# daemon/internal/backends/libovs/text_linux.c includes config.h and lib/nx-match.h.
 COPY --from=ovs-parser --parents /usr/src/openvswitch/./config.h /usr/src/openvswitch/./include/**/*.h /usr/src/openvswitch/./lib/**/*.h /opt/parser/include/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

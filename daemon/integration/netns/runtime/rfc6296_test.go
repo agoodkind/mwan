@@ -30,7 +30,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 	"goodkind.io/mwan/daemon/networkload"

@@ -11,7 +11,6 @@ import (
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
-	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -146,7 +145,7 @@ func (d Dataplane) ReadRules(ctx context.Context) (bool, string, []dataplane.Rul
 	}
 
 	settings := *current.OVS
-	ctlPath, err := ovs.ControlSocketPath(ctx, settings)
+	ctlPath, err := ovsctl.ControlSocketPath(ctx, settings)
 	if err != nil {
 		slog.WarnContext(ctx, "daemon: resolve OVS control socket failed", "err", err)
 
@@ -214,7 +213,7 @@ func (d Dataplane) PreservedForwarding(
 
 	reader := d.readPreserved
 	if reader == nil {
-		reader = ovs.ReadPreservedSwitch
+		reader = ReadPreservedSwitch
 	}
 
 	preserved, err := reader(ctx, *settings)

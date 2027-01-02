@@ -12,12 +12,13 @@ import (
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/firewall"
 	"goodkind.io/mwan/core/networkjson"
+	coreovs "goodkind.io/mwan/core/ovs"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -233,7 +234,7 @@ func buildModuleSettings(
 	}
 
 	if loaded != nil && loaded.OVS != nil && store != nil {
-		dcfg.ModuleConfigs["ovs"] = ovs.Loader(func() (ovsconfig.Config, error) {
+		dcfg.ModuleConfigs["ovs"] = coreovs.Loader(func() (ovsconfig.Config, error) {
 			current := store.Current()
 			if current == nil || current.OVS == nil {
 				return ovsconfig.Config{}, errOVSNotConfigured
