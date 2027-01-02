@@ -5,11 +5,11 @@
       "name": "doca-openvswitch",
       "doca_version": "3.6.1",
       "package_version": "3.6.1000-1",
-      "patched_version": "3.6.1000-1+mwan13",
+      "patched_version": "3.6.1000-1+mwan14",
       "archive_url": "https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb",
       "archive_sha256": "fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd",
       "base_tree": "37b141aaa8fa978e43e31545d449cf99cadf9cd0",
-      "expected_tree": "e42d1268846091689b9cceb4713648409391c93d",
+      "expected_tree": "c3734fb28026db8d6fe0e6fc335b0bfe4ba30214",
       "patches": [
         {
           "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
@@ -124,6 +124,20 @@
           ],
           "sha256": "3762bf73606b3d7a205c500bbbcba8ba54493ee09efea1d03c005862ef96f1ea",
           "expected_tree": "e42d1268846091689b9cceb4713648409391c93d"
+        },
+        {
+          "path": "doca-openvswitch/0013-dpdk-leaks-and-coverage-race.patch",
+          "kind": "backport",
+          "ticket": "MWAN-898",
+          "upstream_commits": [
+            "5592b4e578",
+            "cf1af3229f",
+            "8f1a6fed45",
+            "54929f4e37",
+            "c9ae98b659"
+          ],
+          "sha256": "c00ee790a9b2121cc7feead18d37b22d7da7a3735a206f508584f4f87157c304",
+          "expected_tree": "c3734fb28026db8d6fe0e6fc335b0bfe4ba30214"
         }
       ]
     }

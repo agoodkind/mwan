@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 17:05:00 -0800
+Subject: [PATCH] netdev-dpdk, rconn, coverage: backport OVS 3.3.10 resource leak and coverage race fixes (MWAN-898)
+
+Backport five upstream Open vSwitch 3.3.8 through 3.3.10 resource-leak and concurrency fixes missing from NVIDIA doca-openvswitch 3.6.1000-1: 5592b4e578 (free rx-steering memory on error), cf1af3229f (free egress QoS configuration on DPDK port destruction), 8f1a6fed45 (fix per-port mempool leak), 54929f4e37 (fix rconn monitor file-descriptor leak), and c9ae98b659 (snapshot idx_count under coverage_mutex in coverage_read).
+
+diff --git a/lib/coverage.c b/lib/coverage.c
+index 28339e1..a2ff094 100644
+--- a/lib/coverage.c
++++ b/lib/coverage.c
+@@ -302,6 +302,7 @@ coverage_read(struct svec *lines, enum coverage_level level)
+ {
+     struct coverage_counter **c = coverage_counters[level];
+     unsigned long long int *totals;
++    unsigned int last_idx;
+     size_t n_never_hit;
+     uint32_t hash;
+     size_t i;
+@@ -318,6 +319,7 @@ coverage_read(struct svec *lines, enum coverage_level level)
+ 
+     totals = xmalloc(n_coverage_counters[level] * sizeof *totals);
+     ovs_mutex_lock(&coverage_mutex[level]);
++    last_idx = (idx_count - 1) % MIN_AVG_LEN;
+     for (i = 0; i < n_coverage_counters[level]; i++) {
+         totals[i] = c[i]->total;
+     }
+@@ -333,8 +335,7 @@ coverage_read(struct svec *lines, enum coverage_level level)
+                 xasprintf("%-24s %5.1f/sec %9.3f/sec "
+                           "%13.4f/sec   total: %llu",
+                           c[i]->name,
+-                          (c[i]->min[(idx_count - 1) % MIN_AVG_LEN]
+-                           * 1000.0 / COVERAGE_RUN_INTERVAL),
++                          c[i]->min[last_idx] * 1000.0 / COVERAGE_RUN_INTERVAL,
+                           coverage_array_sum(c[i]->min, MIN_AVG_LEN, level) / 60.0,
+                           coverage_array_sum(c[i]->hr,  HR_AVG_LEN, level) / 3600.0,
+                           totals[i]));
+diff --git a/lib/netdev-dpdk.c b/lib/netdev-dpdk.c
+index a2446d9..7ac4500 100644
+--- a/lib/netdev-dpdk.c
++++ b/lib/netdev-dpdk.c
+@@ -892,10 +892,31 @@ dpdk_mp_create(struct netdev_dpdk *dev, int mtu)
+     return NULL;
+ }
+ 
++/* Tracks the mempool wrapped by 'dmp' in dpdk_mp_list.
++ * If the mempool is already tracked, drops 'dmp' and returns the existing
++ * entry with its refcount incremented. */
++static struct dpdk_mp *
++dpdk_mp_track(struct dpdk_mp *dmp)
++    OVS_REQUIRES(dpdk_mp_mutex)
++{
++    struct dpdk_mp *next;
++
++    LIST_FOR_EACH (next, list_node, &dpdk_mp_list) {
++        if (dmp->mp == next->mp) {
++            rte_free(dmp);
++            next->refcount++;
++            return next;
++        }
++    }
++
++    ovs_list_push_back(&dpdk_mp_list, &dmp->list_node);
++    return dmp;
++}
++
+ static struct dpdk_mp *
+ dpdk_mp_get(struct netdev_dpdk *dev, int mtu)
+ {
+-    struct dpdk_mp *dmp = NULL, *next;
++    struct dpdk_mp *dmp = NULL;
+     bool reuse = false;
+ 
+     ovs_mutex_lock(&dpdk_mp_mutex);
+@@ -922,25 +943,11 @@ dpdk_mp_get(struct netdev_dpdk *dev, int mtu)
+     if (!reuse) {
+         dmp = dpdk_mp_create(dev, mtu);
+         if (dmp) {
+-            /* Shared memory will hit the reuse case above so will not
+-             * request a mempool that already exists but we need to check
+-             * for the EEXIST case for per port memory case. Compare the
+-             * mempool returned by dmp to each entry in dpdk_mp_list. If a
+-             * match is found, free dmp as a new entry is not required, set
+-             * dmp to point to the existing entry and increment the refcount
+-             * to avoid being freed at a later stage.
+-             */
+-            if (per_port_memory && rte_errno == EEXIST) {
+-                LIST_FOR_EACH (next, list_node, &dpdk_mp_list) {
+-                    if (dmp->mp == next->mp) {
+-                        rte_free(dmp);
+-                        dmp = next;
+-                        dmp->refcount++;
+-                    }
+-                }
+-            } else {
+-                ovs_list_push_back(&dpdk_mp_list, &dmp->list_node);
+-            }
++            /* In per port memory mode, a port reconfigured with the same
++             * parameters gets the already existing mempool back from
++             * dpdk_mp_create().  Deduplicate with the entry already
++             * tracking this mempool, if any. */
++            dmp = dpdk_mp_track(dmp);
+         }
+     }
+ 
+@@ -1734,12 +1741,19 @@ common_destruct(struct netdev_dpdk *dev)
+     OVS_REQUIRES(dpdk_mutex)
+     OVS_EXCLUDED(dev->mutex)
+ {
++    struct qos_conf *qos_conf;
++
+     rte_free(dev->tx_q);
+     dpdk_mp_put(dev->dpdk_mp);
+ 
+     ovs_list_remove(&dev->list_node);
+     free(ovsrcu_get_protected(struct ingress_policer *,
+                               &dev->ingress_policer));
++    qos_conf = ovsrcu_get_protected(struct qos_conf *,
++                                    &dev->qos_conf);
++    if (qos_conf) {
++        qos_conf->ops->qos_destruct(qos_conf);
++    }
+     free(dev->sw_stats);
+     ovs_mutex_destroy(&dev->mutex);
+ }
+@@ -2277,7 +2291,7 @@ dpdk_process_queue_size(struct netdev *netdev, const struct smap *args,
+ 
+ static void
+ dpdk_set_rx_steer_config(struct netdev *netdev, struct netdev_dpdk *dev,
+-                         const struct smap *args, char **errp)
++                         const struct smap *args)
+ {
+     const char *arg = smap_get_def(args, "rx-steering", "rss");
+     uint64_t flags = 0;
+@@ -2285,22 +2299,20 @@ dpdk_set_rx_steer_config(struct netdev *netdev, struct netdev_dpdk *dev,
+     if (!strcmp(arg, "rss+lacp")) {
+         flags = DPDK_RX_STEER_LACP;
+     } else if (strcmp(arg, "rss")) {
+-        VLOG_WARN_BUF(errp, "%s: options:rx-steering "
+-                      "unsupported parameter value '%s'",
+-                      netdev_get_name(netdev), arg);
++        VLOG_WARN("%s: options:rx-steering unsupported parameter value '%s'",
++                  netdev_get_name(netdev), arg);
+     }
+ 
+     if (flags && dev->type != DPDK_DEV_ETH) {
+-        VLOG_WARN_BUF(errp, "%s: options:rx-steering "
+-                      "is only supported on ethernet ports",
+-                      netdev_get_name(netdev));
++        VLOG_WARN("%s: options:rx-steering "
++                  "is only supported on ethernet ports",
++                  netdev_get_name(netdev));
+         flags = 0;
+     }
+ 
+     if (flags && netdev_is_flow_api_enabled()) {
+-        VLOG_WARN_BUF(errp, "%s: options:rx-steering "
+-                      "is incompatible with hw-offload",
+-                      netdev_get_name(netdev));
++        VLOG_WARN("%s: options:rx-steering is incompatible with hw-offload",
++                  netdev_get_name(netdev));
+         flags = 0;
+     }
+ 
+@@ -2331,7 +2343,7 @@ netdev_dpdk_set_config(struct netdev *netdev, const struct smap *args,
+     ovs_mutex_lock(&dpdk_mutex);
+     ovs_mutex_lock(&dev->mutex);
+ 
+-    dpdk_set_rx_steer_config(netdev, dev, args, errp);
++    dpdk_set_rx_steer_config(netdev, dev, args);
+ 
+     dpdk_set_rxq_config(dev, args);
+ 
+diff --git a/lib/rconn.c b/lib/rconn.c
+index 4afa215..3815cfe 100644
+--- a/lib/rconn.c
++++ b/lib/rconn.c
+@@ -1285,6 +1285,7 @@ close_monitor(struct rconn *rc, size_t idx, int retval)
+     VLOG_DBG("%s: closing monitor connection to %s: %s",
+              rconn_get_name(rc), vconn_get_name(rc->monitors[idx]),
+              ovs_retval_to_string(retval));
++    vconn_close(rc->monitors[idx]);
+     rc->monitors[idx] = rc->monitors[--rc->n_monitors];
+ }
+ 
