@@ -136,6 +136,19 @@
             ]
           },
           {
+            "name": "isp-icmp-in",
+            "table": 0,
+            "priority": 300,
+            "match": {
+              "in-port": "p0",
+              "protocol": "icmp",
+              "ipv4-dst": "203.0.113.10"
+            },
+            "action": [
+              { "id": 1, "output": "en3f0pf0sf12" }
+            ]
+          },
+          {
             "name": "isp-icmp6-in",
             "table": 0,
             "priority": 100,
@@ -298,17 +311,6 @@
               { "id": 2, "set-eth-src": "00:00:5e:00:53:fe" },
               { "id": 3, "set-eth-dst": "00:00:5e:00:53:01" },
               { "id": 4, "output": "p1" }
-            ]
-          },
-          {
-            "name": "isp-icmp-in",
-            "table": 23,
-            "priority": 50,
-            "match": {
-              "protocol": "icmp"
-            },
-            "action": [
-              { "id": 1, "output": "en3f0pf0sf12" }
             ]
           }
         ]
