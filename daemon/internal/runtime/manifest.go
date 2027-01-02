@@ -9,12 +9,12 @@ import (
 
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

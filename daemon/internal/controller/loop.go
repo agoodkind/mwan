@@ -18,12 +18,12 @@ import (
 	"time"
 
 	"goodkind.io/gklog/correlation"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // Controller runs modules for one gateway role, dispatches kernel link events,

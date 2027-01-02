@@ -7,15 +7,15 @@ import (
 	"log/slog"
 	"net/netip"
 
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 type translationPlan struct {
 	ruleset   desiredRules
 	missing   map[string]bool
 	external  map[string]netip.Prefix
-	pairs     map[string]nptpolicy.PrefixPair
+	pairs     map[string]nptv6.PrefixPair
 	rules     map[string][]natRule
 	addresses map[controller.NPTEdgeRecord]bool
 	mappings  map[string][]resolvedAddressMapping
@@ -31,7 +31,7 @@ func (m *Module) selectTranslation(ctx context.Context, log *slog.Logger) (trans
 		ruleset:   desiredRules{Prerouting: nil, Postrouting: nil},
 		missing:   make(map[string]bool, count),
 		external:  make(map[string]netip.Prefix, count),
-		pairs:     make(map[string]nptpolicy.PrefixPair, count),
+		pairs:     make(map[string]nptv6.PrefixPair, count),
 		rules:     make(map[string][]natRule, count),
 		addresses: make(map[controller.NPTEdgeRecord]bool),
 		mappings:  make(map[string][]resolvedAddressMapping, count),

@@ -27,10 +27,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (

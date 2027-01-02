@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/observation/contract"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/observation/contract"
 )
 
 // MarshalObservationItems converts a configured check into operational items.

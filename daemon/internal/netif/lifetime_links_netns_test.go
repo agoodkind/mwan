@@ -23,8 +23,8 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 func TestOwnedTunnelCreatesConfiguredDevice(t *testing.T) {

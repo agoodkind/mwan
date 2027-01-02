@@ -3,7 +3,7 @@ package forwarding_test
 import (
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/forwarding"
 )
 
 func TestFamilyStatusState(t *testing.T) {

@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // installOpenFlow installs OpenFlow groups and

@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/observation/contract"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/observation/contract"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (

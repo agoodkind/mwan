@@ -21,11 +21,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/watch"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )

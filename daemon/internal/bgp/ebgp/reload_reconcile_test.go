@@ -16,12 +16,12 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestSessionTransportReadiness(t *testing.T) {

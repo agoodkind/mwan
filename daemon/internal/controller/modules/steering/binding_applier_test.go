@@ -14,7 +14,7 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 )

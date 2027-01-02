@@ -22,9 +22,10 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/wanstate"
+	nftbackend "goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T) {
@@ -100,7 +101,7 @@ func TestReconcileRepairsDeletedRulesAndRestoresPolicyDestinations(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if _, err := firewall.Inspect(ctx, desired); err != nil {
+	if _, err := nftbackend.Inspect(ctx, desired); err != nil {
 		t.Fatalf("inspect repaired firewall policy: %v", err)
 	}
 }
@@ -261,7 +262,7 @@ func TestReconcilePreservesForeignSharedTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := firewall.Inspect(ctx, desired); err != nil {
+	if _, err := nftbackend.Inspect(ctx, desired); err != nil {
 		t.Fatalf("inspect firewall policy: %v", err)
 	}
 
@@ -506,7 +507,7 @@ func testFirewallPackets(t *testing.T, managementName, lanName, wanName string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := firewall.Inspect(ctx, desired); err != nil {
+	if _, err := nftbackend.Inspect(ctx, desired); err != nil {
 		t.Fatalf("inspect firewall policy: %v", err)
 	}
 	observePacketMark(t, wan.gateway)

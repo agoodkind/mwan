@@ -12,8 +12,8 @@ import (
 	"io"
 	"log/slog"
 
+	"goodkind.io/mwan/core/version"
 	"goodkind.io/mwan/daemon/internal/yangpub"
-	"goodkind.io/mwan/daemon/version"
 )
 
 const sysrepoVersionUnavailable = "unavailable"

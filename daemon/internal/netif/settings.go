@@ -19,7 +19,7 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 // OwnedLinkPreparer applies per-link settings to a down owned link before the

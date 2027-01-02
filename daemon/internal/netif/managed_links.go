@@ -18,7 +18,7 @@ import (
 	"sync"
 
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 var applyHardwareAddress = applyLinkHardwareAddress

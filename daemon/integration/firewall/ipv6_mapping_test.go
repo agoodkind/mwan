@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 )
 
 const (
@@ -151,12 +151,12 @@ address = %q
 	assertInvalidMappingReload(t, run, daemon, daemonPID, retargeted)
 	writeMappingPacketNetwork(t, run, "")
 	reloadRuntimeNetwork(t, daemon)
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:       1,
 		Internal: netip.MustParsePrefix(mappingInternal),
 		External: netip.MustParsePrefix(mappingExternal),
 	}
-	ordinary, err := nptpolicy.TranslateAddress(pair, netip.MustParseAddr(mappingOrdinary), true)
+	ordinary, err := nptv6.TranslateAddress(pair, netip.MustParseAddr(mappingOrdinary), true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 var errOVSSelection = errors.New("set dataplane to ovs")

@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"

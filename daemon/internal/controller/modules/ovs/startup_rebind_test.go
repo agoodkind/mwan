@@ -23,11 +23,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const (

@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const sshBannerBufferSize = 256

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 // SnapshotSink receives each completed Snapshot produced by Service.

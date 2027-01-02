@@ -22,10 +22,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

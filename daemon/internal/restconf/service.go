@@ -11,17 +11,17 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
 	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 	"goodkind.io/mwan/daemon/internal/yangpub"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const wanconfigPublishTimeout = 10 * time.Second

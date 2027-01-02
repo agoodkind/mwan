@@ -20,11 +20,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const moduleName = "bgp_sessions"

@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"goodkind.io/gklog/correlation"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // fakeModule is a Module implementation that records every dispatch the

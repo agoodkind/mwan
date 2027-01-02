@@ -6,7 +6,7 @@ package yangvalidator
 import (
 	"errors"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 	"goodkind.io/mwan/daemon/yangschema"
 	"goodkind.io/mwan/provider/internal/provider"

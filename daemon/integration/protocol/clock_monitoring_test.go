@@ -24,7 +24,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/daemon/internal/observation"
 )
 

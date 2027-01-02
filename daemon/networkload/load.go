@@ -17,8 +17,8 @@ import (
 	"log/slog"
 	"os"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/yangschema"
 )
 

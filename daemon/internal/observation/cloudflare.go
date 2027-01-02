@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"goodkind.io/mwan/daemon/internal/observation/contract"
+	"goodkind.io/mwan/core/observation/contract"
 
 	"github.com/cloudflare/cloudflare-go/v7"
 	"github.com/cloudflare/cloudflare-go/v7/load_balancers"

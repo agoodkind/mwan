@@ -14,7 +14,7 @@ import (
 	"net"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 var errTableChange = errors.New("foreign table reservations changed during OpenFlow readback")

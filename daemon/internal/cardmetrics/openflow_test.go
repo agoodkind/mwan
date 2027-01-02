@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	"antrea.io/libOpenflow/openflow15"
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestDecodeOpenFlowPortDesc(t *testing.T) {

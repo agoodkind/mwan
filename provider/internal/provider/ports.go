@@ -3,7 +3,7 @@ package provider
 import (
 	"context"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 )
 
 // DocumentErrorKind classifies failures returned

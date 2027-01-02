@@ -12,9 +12,9 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 const readinessReady = "ready"

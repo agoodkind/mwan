@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

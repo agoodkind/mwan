@@ -27,10 +27,10 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 const (
@@ -520,7 +520,7 @@ func TestHairpinPacketKeepsInternalRoute(t *testing.T) {
 	internal := netip.MustParseAddr("fd01:203:405:1::1234")
 	secondInternal := netip.MustParseAddr("fd01:203:405:2::5678")
 	secondExternal := netip.MustParseAddr("2001:db8:1:d551::5678")
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:       7,
 		Internal: netip.MustParsePrefix("fd01:203:405::/48"),
 		External: netip.MustParsePrefix("2001:db8:1::/48"),
@@ -567,7 +567,7 @@ func TestHairpinPacketKeepsInternalRoute(t *testing.T) {
 		{
 			IfIndex:  lan.Attrs().Index,
 			Internal: true,
-			Pairs:    []nptpolicy.PrefixPair{pair},
+			Pairs:    []nptv6.PrefixPair{pair},
 		},
 	})
 	if err != nil {

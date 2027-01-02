@@ -11,9 +11,9 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/firewall"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 const (

@@ -4,9 +4,9 @@
 package dataplane
 
 import (
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/observation"
 )

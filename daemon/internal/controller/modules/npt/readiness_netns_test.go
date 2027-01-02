@@ -19,14 +19,14 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/nptv6"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestNPTCreatesAndRepairsOwnNATChains(t *testing.T) {
@@ -242,13 +242,13 @@ func TestNativeIPv6ReadinessAfterNFTFailure(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				pair := nptpolicy.PrefixPair{
+				pair := nptv6.PrefixPair{
 					ID:       1,
 					Internal: netip.MustParsePrefix("fd01:203:405::/48"),
 					External: netip.MustParsePrefix("2001:db8:1::/48"),
 				}
 				if _, err := seed.Reconcile([]bpf.InterfacePolicy{
-					{IfIndex: wan.Attrs().Index, Pairs: []nptpolicy.PrefixPair{pair}},
+					{IfIndex: wan.Attrs().Index, Pairs: []nptv6.PrefixPair{pair}},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -640,13 +640,13 @@ func TestNativeIPv6WaitsForStaleTranslationCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:       1,
 		Internal: netip.MustParsePrefix("fd00:1::/48"),
 		External: netip.MustParsePrefix("2001:db8:1::/48"),
 	}
 	if _, err := translator.Reconcile([]bpf.InterfacePolicy{
-		{IfIndex: link.Attrs().Index, Pairs: []nptpolicy.PrefixPair{pair}},
+		{IfIndex: link.Attrs().Index, Pairs: []nptv6.PrefixPair{pair}},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 
-	"goodkind.io/mwan/daemon/internal/wanstate"
+	"goodkind.io/mwan/core/wanstate"
 )
 
 type monitorTarget struct {

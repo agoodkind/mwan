@@ -24,7 +24,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -124,11 +125,11 @@ func applyAndInspectFirewall(
 	ctx context.Context,
 	desired firewall.Ruleset,
 ) (FirewallInspectReport, int) {
-	if err := firewall.Apply(ctx, desired); err != nil {
+	if err := nftables.Apply(ctx, desired); err != nil {
 		return firewallErrorReport(err.Error())
 	}
 
-	readback, err := firewall.Inspect(ctx, desired)
+	readback, err := nftables.Inspect(ctx, desired)
 	if err != nil {
 		return firewallErrorReport(err.Error())
 	}
@@ -157,7 +158,7 @@ func inspectFirewall(path, schemaDir string) (FirewallInspectReport, int) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), firewallCheckTimeout)
 	defer cancel()
-	readback, err := firewall.Inspect(ctx, desired)
+	readback, err := nftables.Inspect(ctx, desired)
 	if err != nil {
 		return firewallErrorReport(err.Error())
 	}

@@ -17,7 +17,7 @@ import (
 
 	apipb "github.com/osrg/gobgp/v4/api"
 
-	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/core/bfd"
 	"goodkind.io/mwan/daemon/internal/bgp"
 )
 

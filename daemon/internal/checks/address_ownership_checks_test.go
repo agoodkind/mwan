@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 func TestCheckOwnedAddressesReportsPresentAndMissingMappings(t *testing.T) {

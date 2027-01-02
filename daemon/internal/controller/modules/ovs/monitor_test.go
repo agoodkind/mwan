@@ -15,9 +15,9 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestReconcileLoadedObservesWorkerCompletionBeforeLock(t *testing.T) {

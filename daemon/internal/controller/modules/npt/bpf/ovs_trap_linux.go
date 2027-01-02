@@ -20,7 +20,7 @@ import (
 	"log/slog"
 
 	"github.com/cilium/ebpf"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
+	"goodkind.io/mwan/core/nptv6"
 )
 
 // TrapInterfacePolicy maps one OVS packet trap veth pair to its NPTv6 prefix
@@ -28,7 +28,7 @@ import (
 type TrapInterfacePolicy struct {
 	EgressIfIndex  int
 	IngressIfIndex int
-	Pairs          []nptpolicy.PrefixPair
+	Pairs          []nptv6.PrefixPair
 }
 
 const trapInterfacesPerPair = 2

@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 // fakeApplier records the rule set the module hands it, so a test can assert on

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func validationConfig(flows []ovsconfig.Flow) ovsconfig.Config {

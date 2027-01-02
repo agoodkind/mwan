@@ -8,9 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/linkboot"
 	"goodkind.io/mwan/daemon/internal/present"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 // NewCommand builds the link-setup subcommand

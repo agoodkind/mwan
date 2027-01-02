@@ -32,9 +32,9 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 const (

@@ -15,12 +15,12 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 	"goodkind.io/mwan/daemon/internal/pd"
 )
 
@@ -92,7 +92,7 @@ type Module struct {
 	src             pd.Source
 	listAddrs       listAddrsFunc
 	apply           applier
-	preparePolicies func(context.Context, *slog.Logger, map[string]nptpolicy.PrefixPair) (
+	preparePolicies func(context.Context, *slog.Logger, map[string]nptv6.PrefixPair) (
 		[]bpf.InterfacePolicy,
 		error,
 	)
@@ -103,7 +103,7 @@ type Module struct {
 	// pdMissing records which WAN ifaces had no delegated prefix on the last
 	// reconcile, read by EvaluateAlerts. Guarded by the embedded mutex.
 	pdMissing   map[string]bool
-	activePairs map[string]nptpolicy.PrefixPair
+	activePairs map[string]nptv6.PrefixPair
 	activeRules map[string][]natRule
 }
 
@@ -290,7 +290,7 @@ func (m *Module) Init(ctx context.Context, env *controller.Env) error {
 		m.preparePolicies = func(
 			ctx context.Context,
 			log *slog.Logger,
-			pairs map[string]nptpolicy.PrefixPair,
+			pairs map[string]nptv6.PrefixPair,
 		) ([]bpf.InterfacePolicy, error) {
 			plan, err := m.interfacePolicies(ctx, log, pairs)
 
@@ -681,8 +681,8 @@ func (m *Module) preparationPairs(
 	log *slog.Logger,
 	iface string,
 	local []netip.Addr,
-) (map[string]nptpolicy.PrefixPair, error) {
-	pairs := make(map[string]nptpolicy.PrefixPair, len(m.cfg.WANs))
+) (map[string]nptv6.PrefixPair, error) {
+	pairs := make(map[string]nptv6.PrefixPair, len(m.cfg.WANs))
 	for _, wan := range m.cfg.WANs {
 		if previous, ok := m.activePairs[wan.Key()]; ok && wan.Iface != iface {
 			pairs[wan.Key()] = previous
@@ -714,7 +714,7 @@ func (m *Module) preparationPairs(
 				return nil, err
 			}
 
-			if err := nptpolicy.ValidatePair(pair); err != nil {
+			if err := nptv6.ValidatePair(pair); err != nil {
 				log.ErrorContext(
 					ctx,
 					"npt: local IPv6 exception validation failed",
@@ -735,9 +735,9 @@ func (m *Module) preparationPairs(
 }
 
 func addPendingExceptions(
-	pair nptpolicy.PrefixPair,
+	pair nptv6.PrefixPair,
 	local []netip.Addr,
-) (nptpolicy.PrefixPair, error) {
+) (nptv6.PrefixPair, error) {
 	for _, address := range local {
 		if !address.Is6() || address.Is4In6() || !address.IsGlobalUnicast() {
 			slog.Warn("npt: invalid local IPv6 address", "address", address)
@@ -766,14 +766,14 @@ type translatorPlan struct {
 func (m *Module) interfacePolicies(
 	ctx context.Context,
 	log *slog.Logger,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 ) (translatorPlan, error) {
 	var plan translatorPlan
 	if len(pairs) == 0 && len(m.activePairs) == 0 {
 		return plan, nil
 	}
 
-	var internalPairs []nptpolicy.PrefixPair
+	var internalPairs []nptv6.PrefixPair
 
 	for _, iface := range m.cfg.InternalInterfaces {
 		link, err := netlink.LinkByName(iface)
@@ -825,7 +825,7 @@ func (m *Module) interfacePolicies(
 			bpf.InterfacePolicy{
 				IfIndex:  link.Attrs().Index,
 				Internal: false,
-				Pairs:    []nptpolicy.PrefixPair{pair},
+				Pairs:    []nptv6.PrefixPair{pair},
 			},
 		)
 		internalPairs = append(internalPairs, pair)
@@ -844,7 +844,7 @@ func (m *Module) interfacePolicies(
 type wanDesired struct {
 	rules          []natRule
 	mappings       []resolvedAddressMapping
-	pair           nptpolicy.PrefixPair
+	pair           nptv6.PrefixPair
 	externalPrefix netip.Prefix
 }
 
@@ -914,7 +914,7 @@ func (m *Module) buildWANDesired(
 		return empty, false, fmt.Errorf("npt: %s: %w", wan.Key(), err)
 	}
 
-	pair := nptpolicy.PrefixPair{
+	pair := nptv6.PrefixPair{
 		ID:                    pairID(wan.Key()),
 		Internal:              policy.InternalPrefix.Masked(),
 		External:              externalPrefix,
@@ -926,7 +926,7 @@ func (m *Module) buildWANDesired(
 		return empty, false, err
 	}
 
-	if err := nptpolicy.ValidatePair(pair); err != nil {
+	if err := nptv6.ValidatePair(pair); err != nil {
 		return empty, false, fmt.Errorf("npt: %s: %w", wan.Key(), err)
 	}
 
@@ -957,7 +957,7 @@ func (m *Module) handleNATApplyFailure(
 	log *slog.Logger,
 	delegated map[string]netip.Prefix,
 	desired desiredRules,
-	pairs map[string]nptpolicy.PrefixPair,
+	pairs map[string]nptv6.PrefixPair,
 	applyErr error,
 ) error {
 	translation, policyErr := m.interfacePolicies(ctx, log, m.activePairs)

@@ -99,9 +99,10 @@ RUN strip --strip-debug lib/.libs/libopenvswitch.a
 FROM base AS builder
 WORKDIR /src/daemon
 COPY daemon/go.mod /src/daemon/go.mod
+COPY core/go.mod /src/core/go.mod
 COPY proto/go.mod /src/proto/go.mod
 COPY install/go.mod /src/install/go.mod
-RUN mkdir -p /opt/mwan && cd /opt/mwan && go work init /src/daemon /src/proto /src/install
+RUN mkdir -p /opt/mwan && cd /opt/mwan && go work init /src/daemon /src/core /src/proto /src/install
 ENV GOWORK=/opt/mwan/go.work
 COPY --from=ovs-parser /usr/src/openvswitch/lib/.libs/libopenvswitch.a /opt/parser/lib/
 # daemon/internal/controller/modules/ovs/text_linux.c includes config.h and lib/nx-match.h.

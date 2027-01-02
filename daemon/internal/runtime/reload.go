@@ -7,16 +7,17 @@ import (
 	"log/slog"
 	"time"
 
-	"goodkind.io/mwan/daemon/firewall"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/firewall"
+	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
+	"goodkind.io/mwan/daemon/internal/backends/nftables"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/wanstate"
-	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -436,7 +437,7 @@ func applyBaselineFirewall(
 		return fmt.Errorf("compile protective firewall baseline: %w", err)
 	}
 
-	if err := firewall.Apply(ctx, desired); err != nil {
+	if err := nftables.Apply(ctx, desired); err != nil {
 		slog.ErrorContext(
 			ctx,
 			"daemon: apply protective firewall baseline failed",
@@ -449,7 +450,7 @@ func applyBaselineFirewall(
 		return fmt.Errorf("apply protective firewall baseline: %w", err)
 	}
 
-	if _, err := firewall.Inspect(ctx, desired); err != nil {
+	if _, err := nftables.Inspect(ctx, desired); err != nil {
 		slog.ErrorContext(
 			ctx,
 			"daemon: inspect protective firewall baseline failed",

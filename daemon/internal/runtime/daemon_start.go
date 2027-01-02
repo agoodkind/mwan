@@ -16,17 +16,17 @@ import (
 	"syscall"
 
 	"goodkind.io/gklog/correlation"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/version"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/logging"
-	"goodkind.io/mwan/daemon/internal/notify"
-	"goodkind.io/mwan/daemon/internal/wanstate"
-	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
-	"goodkind.io/mwan/daemon/version"
 
 	// Each imported module registers with controller at initialization.
 	_ "goodkind.io/mwan/daemon/internal/controller/modules/addresses"

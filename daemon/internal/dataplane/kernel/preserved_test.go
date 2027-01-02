@@ -9,7 +9,7 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/forwarding"
 )
 
 func steerRuleForProto(proto byte) *nftables.Rule {

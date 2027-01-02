@@ -4,7 +4,7 @@ import (
 	"hash/fnv"
 	"strconv"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
 )
 
 // TranslationInstanceID computes the deterministic 32-bit FNV-1a instance ID

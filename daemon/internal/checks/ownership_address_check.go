@@ -19,9 +19,9 @@ import (
 	"strconv"
 	"strings"
 
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

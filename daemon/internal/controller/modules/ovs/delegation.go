@@ -11,7 +11,7 @@ import (
 	"maps"
 	"net/netip"
 
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
 )
 
 func (v leaseValues) resolveMappings(

@@ -18,8 +18,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/forwarding"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 

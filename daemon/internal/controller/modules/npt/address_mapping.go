@@ -8,11 +8,11 @@ import (
 	"net/netip"
 	"slices"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/config"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 var errMappingAddressAuthority = errors.New("NPT address authority is unavailable")
@@ -65,7 +65,7 @@ func resolveAddressMappings(mappings []config.IPv6AddressMapping, externalPrefix
 	return resolved, nil
 }
 
-func mappingExceptions(pair *nptpolicy.PrefixPair, mappings []resolvedAddressMapping) {
+func mappingExceptions(pair *nptv6.PrefixPair, mappings []resolvedAddressMapping) {
 	for _, mapping := range mappings {
 		// WAN ingress runs before conntrack, including replies to outbound SNAT.
 		pair.DestinationExceptions = appendUnique(pair.DestinationExceptions, mapping.External)
@@ -93,7 +93,7 @@ func (m *Module) localWANExceptions(
 	ctx context.Context,
 	log *slog.Logger,
 	wan WAN,
-	pair *nptpolicy.PrefixPair,
+	pair *nptv6.PrefixPair,
 ) error {
 	addresses, err := m.listAddrs(ctx, log, wan.Iface)
 	if err != nil {

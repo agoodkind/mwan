@@ -23,8 +23,8 @@ import (
 	"antrea.io/libOpenflow/openflow15"
 	"antrea.io/libOpenflow/util"
 
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 const (

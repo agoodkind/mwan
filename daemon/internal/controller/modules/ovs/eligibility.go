@@ -14,9 +14,9 @@ import (
 	"slices"
 
 	"antrea.io/libOpenflow/openflow15"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 var errHealthStore = errors.New("OVS health conditions require a connection health snapshot")

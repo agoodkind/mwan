@@ -5,11 +5,11 @@ import (
 	"log/slog"
 	"net/netip"
 
-	"goodkind.io/mwan/daemon/internal/bfd"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 // BGPConfigFromConfig converts the daemon's BGP section into an ibgp speaker

@@ -26,7 +26,7 @@ import (
 	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 func TestOwnedTunnelsExchangeRemoteEndpoints(t *testing.T) {

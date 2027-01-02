@@ -15,9 +15,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/docatelemetry"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 )
 
 func TestCollectSwitchTelemetryScrapesHTTPExposition(t *testing.T) {

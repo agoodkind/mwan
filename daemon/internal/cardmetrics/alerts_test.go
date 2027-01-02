@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 func TestAlertsEndToEndFromRawCollectorInputThroughFailureAndRecovery(t *testing.T) {

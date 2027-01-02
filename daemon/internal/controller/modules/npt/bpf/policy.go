@@ -2,7 +2,7 @@
 
 package bpf
 
-import "goodkind.io/mwan/daemon/internal/nptpolicy"
+import "goodkind.io/mwan/core/nptv6"
 
 const (
 	// HairpinMask selects the packet mark bits reserved for translated hairpin
@@ -18,7 +18,7 @@ const (
 type InterfacePolicy struct {
 	IfIndex  int
 	Internal bool
-	Pairs    []nptpolicy.PrefixPair
+	Pairs    []nptv6.PrefixPair
 }
 
 // Direction selects the ingress or egress traffic-control hook.

@@ -1,6 +1,6 @@
 package npt
 
-import "goodkind.io/mwan/daemon/internal/forwarding"
+import "goodkind.io/mwan/core/forwarding"
 
 // ForwardingFailureImpact tells Controller during reconciliation error
 // handling that an NPT failure affects IPv6 forwarding only.

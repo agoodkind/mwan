@@ -9,10 +9,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"goodkind.io/mwan/daemon/connectionid"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/present"
-	"goodkind.io/mwan/daemon/networkjson"
 )
 
 const (

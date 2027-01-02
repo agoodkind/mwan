@@ -1,9 +1,9 @@
 package controller
 
 import (
+	"goodkind.io/mwan/core/forwarding"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane"
-	"goodkind.io/mwan/daemon/internal/forwarding"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func (c *Controller) evaluateAndPublishReadiness(

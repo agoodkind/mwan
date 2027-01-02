@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"sync"
 
-	"goodkind.io/mwan/daemon/networkjson"
+	"goodkind.io/mwan/core/networkjson"
 )
 
 // Snapshot pairs a validated network document with the SHA-256 hex digest of

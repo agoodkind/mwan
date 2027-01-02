@@ -1,3 +1,5 @@
+// Package cardmetrics collects native card, switch, offload,
+// and daemon counters.
 package cardmetrics
 
 // Direct notify.Notifier alert evaluation compares each sampled Snapshot
@@ -17,8 +19,8 @@ import (
 	"slices"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
-	"goodkind.io/mwan/daemon/internal/notify"
+	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/ovsconfig"
 )
 
 const (

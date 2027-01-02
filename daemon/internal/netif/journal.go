@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"goodkind.io/mwan/daemon/connectionid"
+	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/daemon/internal/atomicfile"
 )
 

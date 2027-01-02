@@ -22,8 +22,8 @@ import (
 	"sync"
 
 	"github.com/vishvananda/netlink"
+	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
-	"goodkind.io/mwan/daemon/internal/nptpolicy"
 )
 
 // Reconciler owns the NPTv6 eBPF translator used by OVS packet traps.
@@ -133,7 +133,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, traps []Trap) error {
 			bpf.TrapInterfacePolicy{
 				EgressIfIndex:  egressLink.Attrs().Index,
 				IngressIfIndex: ingressLink.Attrs().Index,
-				Pairs: []nptpolicy.PrefixPair{
+				Pairs: []nptv6.PrefixPair{
 					{
 						ID:                    uint16(index + 1),
 						Internal:              trap.Match.InternalPrefix,

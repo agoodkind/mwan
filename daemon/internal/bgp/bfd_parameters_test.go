@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/bgpsession"
+	"goodkind.io/mwan/core/bgpsession"
 )
 
 func TestProviderBFDLinkLocalScope(t *testing.T) {

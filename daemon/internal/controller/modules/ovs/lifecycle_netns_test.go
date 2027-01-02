@@ -18,11 +18,11 @@ import (
 
 	"github.com/ovn-kubernetes/libovsdb/client"
 
-	"goodkind.io/mwan/daemon/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/bfd"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/bfd"
+	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/ovsconfig"
+	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/wanstate"
 )
 
 func TestPortBFDLifecycle(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
+	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
 )
 

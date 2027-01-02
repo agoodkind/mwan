@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/bgpsession"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/bgpsession"
 )
 
 const maxDSCP uint8 = 63

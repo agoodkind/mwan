@@ -14,8 +14,8 @@ import (
 	apipb "github.com/osrg/gobgp/v4/api"
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 
+	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 )
 
 const (

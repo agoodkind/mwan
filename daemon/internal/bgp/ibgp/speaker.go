@@ -14,8 +14,8 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
 
+	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/notify"
 )
 
 // PeerState represents the BGP session state of a single neighbor.

@@ -24,9 +24,9 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"goodkind.io/gklog/correlation"
+	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/config"
-	"goodkind.io/mwan/daemon/internal/forwarding"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 	"goodkind.io/mwan/daemon/networkload"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"

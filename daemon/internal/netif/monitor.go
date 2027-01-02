@@ -18,7 +18,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/interfaceintent"
+	"goodkind.io/mwan/core/interfaceintent"
 )
 
 const (
@@ -27,135 +27,6 @@ const (
 	monitorRetryMaximum    = 5 * time.Second
 	monitorRetryMultiplier = 2
 )
-
-// EventKind classifies a kernel netlink event.
-type EventKind int
-
-const (
-	// EvUnknown is emitted when the netlink update did not match any known
-	// pattern for the watched iface. Daemon ignores these.
-	EvUnknown EventKind = iota
-	// EvRouteAdded fires when a route via the watched iface is added.
-	EvRouteAdded
-	// EvRouteDeleted fires when a route via the watched iface is removed.
-	EvRouteDeleted
-	// EvAddrAdded fires when any address is added on the watched iface.
-	// Used to detect SLAAC arrivals and renumber events.
-	EvAddrAdded
-	// EvAddrDeleted fires when an address is removed from the watched iface.
-	EvAddrDeleted
-	// EvLinkUp fires when the watched interface transitions to UP or LOWER_UP.
-	EvLinkUp
-	// EvLinkDown fires when the watched iface goes administratively or
-	// operationally down.
-	EvLinkDown
-	// EvResync reports a complete kernel snapshot after observation gaps.
-	EvResync
-	// EvObservationStale reports incomplete state before resynchronization.
-	EvObservationStale
-	// EvObservationFailed reports a subscription or snapshot failure.
-	EvObservationFailed
-	// EvUplinkReturned fires when a watched bridge port returns to operational
-	// state after going down.
-	EvUplinkReturned
-	// EvNeighUpdated fires when a neighbor entry on the interface changes.
-	EvNeighUpdated
-	// EvNeighDeleted fires when a neighbor entry on the interface ends.
-	EvNeighDeleted
-)
-
-// String returns the stable log name for an event kind.
-//
-// Example:
-//
-//	EvLinkUp -> "link-up"
-func (k EventKind) String() string {
-	switch k {
-	case EvUnknown:
-		return HealthStateUnknown
-	case EvRouteAdded:
-		return "route-added"
-	case EvRouteDeleted:
-		return "route-deleted"
-	case EvAddrAdded:
-		return "addr-added"
-	case EvAddrDeleted:
-		return "addr-deleted"
-	case EvLinkUp:
-		return "link-up"
-	case EvLinkDown:
-		return "link-down"
-	case EvResync:
-		return "resync"
-	case EvObservationStale:
-		return "observation-stale"
-	case EvObservationFailed:
-		return "observation-failed"
-	case EvUplinkReturned:
-		return "uplink-returned"
-	case EvNeighUpdated:
-		return "neigh-updated"
-	case EvNeighDeleted:
-		return "neigh-deleted"
-	}
-
-	return HealthStateUnknown
-}
-
-// Event contains one parsed netlink update for a watched interface.
-// Its fields depend on Kind. Resync events include a complete Snapshot.
-//
-// Example:
-//
-//	Event{Kind: EvLinkUp, Iface: "wan0"}
-type Event struct {
-	Kind         EventKind
-	Family       string // "inet" or "inet6" for address and route events
-	Iface        string
-	ConnectionID string
-	ActualIface  string
-	IfIndex      int
-	ObservedAt   time.Time
-	Reason       string
-	// SnapshotReplay marks a state event reconstructed from a snapshot.
-	SnapshotReplay bool
-	// Route-specific fields (populated when Kind is EvRouteAdded/Deleted).
-	Dest     string
-	Via      string
-	Dev      string
-	TableID  int
-	Protocol int
-	Metric   int
-	Scope    int
-	Type     int
-	NextHops []RouteNextHop
-	// Addr-specific fields (populated when Kind is EvAddrAdded/Deleted).
-	CIDR              string
-	Flags             int
-	PreferredLifetime int
-	ValidLifetime     int
-	Origin            string
-	// Neighbor-specific fields (populated when Kind is EvNeighUpdated/Deleted).
-	NeighborIP           string
-	NeighborHardwareAddr string
-	NeighborState        int
-	// Snapshot is populated only for EvResync.
-	Snapshot *Snapshot
-}
-
-// Snapshot is the observed link, address, route, and neighbor state after a
-// gap.
-type Snapshot struct {
-	ConnectionID string
-	Iface        string
-	ActualIface  string
-	IfIndex      int
-	LinkUp       bool
-	Addresses    []CurrentAddr
-	Routes       []CurrentRoute
-	Neighbors    []CurrentNeighbor
-	ObservedAt   time.Time
-}
 
 // RuleEvent identifies one deleted routing policy rule.
 type RuleEvent struct {
