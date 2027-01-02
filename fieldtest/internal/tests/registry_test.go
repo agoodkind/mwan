@@ -244,6 +244,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"kernel-ibgp-return-community-pinning",
 		"kernel-inbound-return-fwmark-reflect",
 		"kernel-clean-daemon-restart",
+		"kernel-policy-l4-and-address-filters",
+		"kernel-wan-forced-dscp-precedence",
+		"kernel-steering-disabled-and-tier",
+		"kernel-hash-modes",
+		"kernel-policy-large-community",
 	}
 
 	all := tests.All()

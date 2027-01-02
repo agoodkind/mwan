@@ -180,6 +180,11 @@ func All() []runner.Test {
 		kernel.IBGPReturnCommunityPinning(),
 		kernel.InboundReturnFWMarkReflect(),
 		kernel.CleanDaemonRestart(),
+		kernel.PolicyL4AndAddressFilters(),
+		kernel.WANForcedDSCPPrecedence(),
+		kernel.SteeringDisabledAndTier(),
+		kernel.HashModes(),
+		kernel.PolicyLargeCommunity(),
 	}
 }
 
