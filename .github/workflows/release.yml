@@ -119,10 +119,24 @@ jobs:
         uses: agoodkind/go-makefile/.github/actions/compile-go@main
         with:
           working-directory: cli
-          goos: darwin
-          goarch: ${{ matrix.goarch }}
+          platforms: darwin/${{ matrix.goarch }}
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-cli-darwin-${{ matrix.goarch }}
+      - name: Sign CLI macOS binary
+        uses: agoodkind/go-makefile/.github/actions/sign-darwin@main
+        with:
+          working-directory: cli
+          platforms: darwin/${{ matrix.goarch }}
+          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Upload CLI macOS binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-cli-darwin-${{ matrix.goarch }}
+          path: cli/dist
+          if-no-files-found: error
       - name: Set up macOS CGO cross-compilation toolchain
         uses: agoodkind/go-makefile/.github/actions/setup-cgo-darwin@main
         with:
@@ -137,9 +151,23 @@ jobs:
           working-directory: provider
           goos: darwin
           goarch: ${{ matrix.goarch }}
-          toolchain-id: ${{ matrix.container }}
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-provider-darwin-${{ matrix.goarch }}
+      - name: Sign Terraform provider macOS binary
+        uses: agoodkind/go-makefile/.github/actions/sign-darwin@main
+        with:
+          working-directory: provider
+          platforms: darwin/${{ matrix.goarch }}
+          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Upload Terraform provider macOS binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-provider-darwin-${{ matrix.goarch }}
+          path: provider/dist
+          if-no-files-found: error
 
   package:
     name: Package
@@ -153,10 +181,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Set up anchore/quill
-        uses: agoodkind/go-makefile/.github/actions/setup-quill@main
-        with:
-          working-directory: cli
       - name: Package daemon
         uses: agoodkind/go-makefile/.github/actions/package-module@main
         with:
@@ -173,11 +197,6 @@ jobs:
           release-tag: ${{ needs.version.outputs.tag }}
           download-artifact-pattern: build-cli-*
           artifact-name: release-cli
-          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
-          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
-          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
       - name: Package Terraform provider
         uses: agoodkind/go-makefile/.github/actions/package-module@main
         with:
@@ -186,11 +205,6 @@ jobs:
           release-tag: ${{ needs.version.outputs.tag }}
           download-artifact-pattern: build-provider-*
           artifact-name: release-provider
-          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
-          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
-          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
       - name: Download monitoring amd64 glibc binary
         uses: actions/download-artifact@v8
         with:
