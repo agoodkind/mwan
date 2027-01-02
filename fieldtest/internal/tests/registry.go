@@ -172,6 +172,13 @@ func All() []runner.Test {
 		ovs.ColdTCPDPHashVsSymL4(),
 		ovs.PhysicalWireEgressTxPhy(),
 		ovs.ControlPlaneIsolationMaxIdleGPR(),
+		ovs.ISPGatewayMACRotation(),
+		ovs.SIGHUP1ISPTo2ISPReload(),
+		ovs.SIGHUPCommentOnlyReload(),
+		ovs.SIGHUPCheckIntervalReload(),
+		ovs.SIGHUPInvalidConfigReject(),
+		ovs.DBAndVSwitchdRestartHealthFlip(),
+		ovs.DaemonStopPastBGPGRTimer(),
 	}
 }
 
