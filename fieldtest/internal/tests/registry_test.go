@@ -111,6 +111,30 @@ type ovsDocument struct {
 				Flow []ovsFlow `json:"flow"`
 			} `json:"openflow"`
 		} `json:"goodkind-mwan-steering:ovs"`
+		SteeringGroup *struct {
+			HashMode       string   `json:"hash-mode"`
+			ReservedTables []uint32 `json:"reserved-tables"`
+			Routes         *struct {
+				InternalInterface []string `json:"internal-interface"`
+				InternalNetworkV4 []string `json:"internal-network-v4"`
+			} `json:"routes"`
+			Firewall *struct {
+				ManagementInterface string `json:"management-interface"`
+			} `json:"firewall"`
+			Policy []struct {
+				Name              string   `json:"name"`
+				ConnectionID      string   `json:"connection-id"`
+				Protocol          string   `json:"protocol"`
+				SourceAddress     []string `json:"source-address"`
+				SourcePort        uint16   `json:"source-port"`
+				DestinationPort   uint16   `json:"destination-port"`
+				DestinationPrefix []string `json:"destination-prefix"`
+				Community         string   `json:"community"`
+				LargeCommunity    string   `json:"large-community"`
+				DSCP              *uint8   `json:"dscp"`
+				InInterface       string   `json:"in-interface"`
+			} `json:"policy"`
+		} `json:"goodkind-mwan-steering:steering-group"`
 		Interface []struct {
 			Name string `json:"name"`
 			IPv4 *struct {
@@ -213,6 +237,13 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-mixed-nat64-siit",
 		"ovs-mixed-nat64-dynamic-pool",
 		"ovs-mixed-nat64-stateful-bib",
+		"kernel-dual-stack-tcp-udp-speed",
+		"kernel-multi-isp-failover-recovery",
+		"kernel-weighted-lb-exclusion",
+		"kernel-per-family-failover",
+		"kernel-ibgp-return-community-pinning",
+		"kernel-inbound-return-fwmark-reflect",
+		"kernel-clean-daemon-restart",
 	}
 
 	all := tests.All()
@@ -285,6 +316,62 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 				var doc ovsDocument
 				if err := json.Unmarshal(tc.Gateway.NetworkJSON, &doc); err != nil {
 					t.Fatalf("%s NetworkJSON invalid JSON: %v", tc.ID, err)
+				}
+
+				if doc.Interfaces.Dataplane == "kernel" {
+					if doc.Interfaces.SteeringGroup == nil {
+						t.Fatalf("%s kernel NetworkJSON missing steering-group", tc.ID)
+					}
+
+					if len(doc.Interfaces.Interface) == 0 {
+						t.Fatalf("%s kernel NetworkJSON missing interfaces", tc.ID)
+					}
+
+					if len(doc.Interfaces.OVS.Port) > 0 ||
+						len(doc.Interfaces.OVS.OpenFlow.Flow) > 0 {
+						t.Fatalf("%s kernel NetworkJSON must not configure OVS block", tc.ID)
+					}
+
+					for _, pol := range doc.Interfaces.SteeringGroup.Policy {
+						if pol.Name == "" || pol.ConnectionID == "" {
+							t.Fatalf("%s kernel policy missing name or connection-id", tc.ID)
+						}
+
+						if doc.Interfaces.SteeringGroup.Firewall == nil {
+							t.Fatalf(
+								"%s kernel policy %q requires firewall ownership",
+								tc.ID,
+								pol.Name,
+							)
+						}
+
+						if pol.Community != "" && pol.LargeCommunity != "" {
+							t.Fatalf(
+								"%s kernel policy %q sets both community and large-community",
+								tc.ID,
+								pol.Name,
+							)
+						}
+
+						hasL4 := pol.Protocol != "" || len(pol.SourceAddress) > 0 ||
+							pol.SourcePort != 0 || pol.DestinationPort != 0 ||
+							len(pol.DestinationPrefix) > 0
+						hasSteer := pol.Community != "" || pol.LargeCommunity != "" ||
+							pol.DSCP != nil || pol.InInterface != ""
+						if hasL4 && hasSteer {
+							t.Fatalf(
+								"%s kernel policy %q mixes L4/address fields with steering filter fields",
+								tc.ID,
+								pol.Name,
+							)
+						}
+					}
+
+					if tc.Offload != nil {
+						t.Fatalf("%s kernel dataplane test must leave Offload nil", tc.ID)
+					}
+
+					return
 				}
 
 				if doc.Interfaces.Dataplane != "ovs" {
@@ -2052,7 +2139,15 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{"inbound-return-pinning", "multi-isp-failback-cohorts"} {
+	fullThroughputIDs := []string{"inbound-return-pinning", "multi-isp-failback-cohorts"}
+
+	for _, tc := range tests.All() {
+		if strings.HasPrefix(tc.ID, "kernel-") && tc.Throughput != nil {
+			fullThroughputIDs = append(fullThroughputIDs, tc.ID)
+		}
+	}
+
+	for _, id := range fullThroughputIDs {
 		tc, ok := tests.Find(id)
 		if !ok || tc.Throughput == nil {
 			t.Fatalf("%s missing Throughput spec", id)
