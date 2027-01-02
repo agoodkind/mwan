@@ -28,7 +28,237 @@ import (
 	"goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	systemdbackend "goodkind.io/mwan/daemon/internal/backends/systemd"
 	"goodkind.io/mwan/daemon/internal/sysinfo"
+	"goodkind.io/mwan/daemon/networkload"
 )
+
+var (
+	errManifestRequired         = errors.New("daemon manifest is required")
+	errDataplaneMissing         = errors.New("daemon manifest does not register dataplane")
+	errMultipleBlockingServices = errors.New("daemon manifest declares multiple blocking services")
+)
+
+// DataplaneFactory builds a dataplane backend
+// using the loaded network store.
+//
+// Called by selectDataplane (services.go) after
+// picking "kernel" or "ovs" from network.json.
+type DataplaneFactory func(store *networkload.Store) dataplane.Dataplane
+
+// ReloadUpdate carries the newly applied daemon configuration, module
+// settings, and document rejections distributed to services on SIGHUP.
+type ReloadUpdate struct {
+	Applied  *config.Config
+	Settings controller.ModuleConfigSet
+	Rejected []networkjson.Rejection
+}
+
+// Service defines the uniform Start, ValidateReload, ApplyReload, and Stop
+// lifecycle implemented by every top-level daemon subsystem.
+//
+// Orchestrated by runService (services.go) on shared App state. During SIGHUP
+// reload, ValidateReload runs for every service before any ApplyReload or
+// controller reconfiguration so a rejected change keeps the previous network
+// document active. Each concrete service owns its own runtime handles and
+// state instead of storing them on App.
+type Service interface {
+	Name() string
+	Start(ctx context.Context, app *App) error
+	ValidateReload(ctx context.Context, app *App, update ReloadUpdate) error
+	ApplyReload(ctx context.Context, app *App, update ReloadUpdate)
+	Stop(ctx context.Context, app *App)
+}
+
+// BlockingService is an optional Service extension implemented by the single
+// top-level service that runs the main blocking daemon loop after background
+// services start.
+type BlockingService interface {
+	Run(ctx context.Context, app *App) error
+}
+
+// ServiceErrorReporter is an optional Service extension implemented by a
+// background service that surfaces an asynchronous exit error after Stop.
+type ServiceErrorReporter interface {
+	Err() error
+}
+
+type bgpSpeakerProvider interface {
+	Speaker() *bgpSpeakerHandle
+}
+
+type cardMetricsProvider interface {
+	CardMetricsConfigured() bool
+}
+
+type forwardingStatusSink interface {
+	UpdateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus)
+}
+
+type startupPendingReporter interface {
+	StartupProbePending() bool
+}
+
+// App stores shared daemon configuration and coordination hooks passed to
+// top-level services during startup, reload, and shutdown.
+//
+// Created by runDaemon (start.go) and passed to runService
+// (services.go). Individual services own their own runtime instances.
+type App struct {
+	cfg           *config.Config
+	store         *networkload.Store
+	networkPath   string
+	role          string
+	backend       dataplane.Dataplane
+	logger        *slog.Logger
+	ctrl          *controller.Controller
+	daemonConfig  controller.Config
+	rejections    []networkjson.Rejection
+	signals       <-chan os.Signal
+	reload        func(context.Context, checkReload, publishReload) error
+	sdNotify      func(unsetEnvironment bool, state string) (bool, error)
+	services      []Service
+	cancelService context.CancelCauseFunc
+}
+
+func (app *App) notifySystemd(state string) (bool, error) {
+	notifyFn := systemddaemon.SdNotify
+	if app != nil && app.sdNotify != nil {
+		notifyFn = app.sdNotify
+	}
+
+	return notifyFn(false, state)
+}
+
+func (app *App) bgpSpeaker() *bgpSpeakerHandle {
+	for _, svc := range app.services {
+		if provider, ok := svc.(bgpSpeakerProvider); ok {
+			if speaker := provider.Speaker(); speaker != nil {
+				return speaker
+			}
+		}
+	}
+
+	return nil
+}
+
+func (app *App) cardMetricsConfiguredFunc() func() bool {
+	for _, svc := range app.services {
+		if provider, ok := svc.(cardMetricsProvider); ok {
+			return provider.CardMetricsConfigured
+		}
+	}
+
+	return nil
+}
+
+func (app *App) loadedNetworkHashFunc() func() string {
+	if app.store == nil {
+		return nil
+	}
+
+	return app.store.CurrentHash
+}
+
+func (app *App) updateForwardingStatus(ctx context.Context, status forwarding.FamilyStatus) {
+	for _, svc := range app.services {
+		if sink, ok := svc.(forwardingStatusSink); ok {
+			sink.UpdateForwardingStatus(ctx, status)
+		}
+	}
+}
+
+func (app *App) healthStartupPending() bool {
+	for _, svc := range app.services {
+		if reporter, ok := svc.(startupPendingReporter); ok && reporter.StartupProbePending() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Manifest declares the dataplane factories and
+// ordered top-level services from package main.
+//
+// Example:
+//
+//	A manifest maps "kernel" and "ovs" factories
+//	and lists watch, health, restconf, bgp,
+//	card-metrics, api, and controller in startup
+//	order.
+type Manifest struct {
+	Dataplanes map[string]DataplaneFactory
+	Services   []Service
+}
+
+type dataplaneChoice struct {
+	backend dataplane.Dataplane
+}
+
+// selectDataplane picks "ovs" or "kernel" from
+// network.json and builds the matching backend.
+//
+// Callstack: start > daemon > [dataplane] > loop
+//
+// Called by:
+//
+//	runDaemon -> loadStartupState
+//	(start.go)
+//	Controller.reloadDocument ->
+//	newDocumentReloader (reload.go)
+//
+// Calls:
+//   - dataplanes["ovs"] -> ovs.New (ovs.go)
+//   - dataplanes["kernel"] -> kernel.New
+//     (kernel.go)
+//
+// What it does:
+//  1. Picks "ovs" when loaded has an ovs section
+//     and store is non-nil; else picks "kernel".
+//  2. Looks up and invokes the matching factory.
+//  3. Returns errDataplaneMissing if the factory
+//     is missing or returns nil.
+func selectDataplane(
+	ctx context.Context,
+	logger *slog.Logger,
+	loaded *networkjson.Config,
+	store *networkload.Store,
+	dataplanes map[string]DataplaneFactory,
+) (dataplaneChoice, error) {
+	name := dataplane.NameKernel
+	if loaded != nil && loaded.OVS != nil && store != nil {
+		name = dataplane.NameOVS
+	}
+
+	factory, ok := dataplanes[name]
+	if !ok || factory == nil {
+		logger.ErrorContext(
+			ctx,
+			"daemon: dataplane factory missing",
+			"dataplane",
+			name,
+			"err",
+			errDataplaneMissing,
+		)
+
+		return dataplaneChoice{backend: nil}, fmt.Errorf("%w: %s", errDataplaneMissing, name)
+	}
+
+	backend := factory(store)
+	if backend == nil {
+		logger.ErrorContext(
+			ctx,
+			"daemon: dataplane factory returned nil",
+			"dataplane",
+			name,
+			"err",
+			errDataplaneMissing,
+		)
+
+		return dataplaneChoice{backend: nil}, fmt.Errorf("%w: %s", errDataplaneMissing, name)
+	}
+
+	return dataplaneChoice{backend: backend}, nil
+}
 
 const (
 	serviceNameWatch       = "watch"
@@ -167,7 +397,7 @@ type RestconfRunner struct {
 // Calls:
 //   - restconf.New, publisher.Start (in restconf)
 //   - publisher.Stop (in restconf)
-//   - appBGPPeerReader (service.go)
+//   - appBGPPeerReader (services.go)
 //
 // What it does:
 //  1. On Start, publishes live WAN and BGP state.
@@ -384,8 +614,8 @@ type BGPRunner struct {
 //	runProcess -> daemonManifest (daemon.go)
 //
 // Calls:
-//   - startOptionalBGP (service.go)
-//   - newBGPStopFunc closure (service.go)
+//   - startOptionalBGP (services.go)
+//   - newBGPStopFunc closure (services.go)
 //
 // What it does:
 //  1. On Start, launches GoBGP if enabled in
@@ -645,9 +875,9 @@ type CardMetricsRunner struct {
 //	runProcess -> daemonManifest (daemon.go)
 //
 // Calls:
-//   - newCardMetricsRunner (in cardmetrics.go)
-//   - currentOVSConfig (in cardmetrics.go)
-//   - runner.Start, runner.Stop (in cardmetrics.go)
+//   - newCardMetricsRunner (in setup.go)
+//   - currentOVSConfig (in setup.go)
+//   - runner.Start, runner.Stop (in setup.go)
 //
 // What it does:
 //  1. On Start, builds the runner using live
@@ -783,7 +1013,7 @@ type APIRunner struct {
 //	runProcess -> daemonManifest (daemon.go)
 //
 // Calls:
-//   - buildDaemonAPIServer (service.go)
+//   - buildDaemonAPIServer (services.go)
 //   - startAPIServer -> api.Serve (api)
 //
 // What it does:
@@ -908,7 +1138,7 @@ type ControllerRunner struct{}
 //
 // Calls:
 //   - Controller.SetReloadHandler (loop.go)
-//   - notifyDaemonReady (service.go)
+//   - notifyDaemonReady (services.go)
 //   - Controller.Run (loop.go)
 //
 // What it does:
@@ -1038,12 +1268,12 @@ func runDaemonReload(serviceCtx, reloadCtx context.Context, app *App) error {
 // Called by:
 //
 //	runFromCLI / RunDaemon -> runDaemon
-//	(daemon_start.go)
+//	(start.go)
 //
 // Calls:
-//   - Service.Start (manifest.go)
-//   - BlockingService.Run (manifest.go)
-//   - stopServices (service.go)
+//   - Service.Start (services.go)
+//   - BlockingService.Run (services.go)
+//   - stopServices (services.go)
 //
 // What it does:
 //  1. Rejects an empty service list or more than
