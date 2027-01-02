@@ -32,6 +32,23 @@ import (
 
 const supportedManifestVersion = 1
 
+// PatchKind classifies whether a patch adds a
+// mwan-specific feature, fixes a vendor defect, or
+// backports commits from upstream Open vSwitch.
+type PatchKind string
+
+const (
+	// PatchKindFeature marks a mwan-specific
+	// capability added on top of OVS-DOCA.
+	PatchKindFeature PatchKind = "feature"
+	// PatchKindFix marks a mwan fix for a defect
+	// in NVIDIA OVS-DOCA.
+	PatchKindFix PatchKind = "fix"
+	// PatchKindBackport marks a backport from
+	// upstream Open vSwitch.
+	PatchKindBackport PatchKind = "backport"
+)
+
 var (
 	errManifestVersion   = errors.New("unsupported patch manifest version")
 	errManifestInvalid   = errors.New("invalid patch manifest")
@@ -69,13 +86,16 @@ type Source struct {
 }
 
 // Patch pins one unified diff relative to the
-// manifest directory and the exact git tree hash
-// produced after applying it.
+// manifest directory, its classification, optional
+// upstream commit references, and the exact git
+// tree hash produced after applying it.
 type Patch struct {
-	Path         string `json:"path"`
-	Ticket       string `json:"ticket"`
-	SHA256       string `json:"sha256"`
-	ExpectedTree string `json:"expected_tree"`
+	Path            string    `json:"path"`
+	Kind            PatchKind `json:"kind"`
+	Ticket          string    `json:"ticket"`
+	UpstreamCommits []string  `json:"upstream_commits,omitempty"`
+	SHA256          string    `json:"sha256"`
+	ExpectedTree    string    `json:"expected_tree"`
 }
 
 // Protection records which hardware or integration
@@ -387,6 +407,10 @@ func validateSource(source Source) error {
 			)
 		}
 
+		if err := validatePatchKind(patch); err != nil {
+			return err
+		}
+
 		lastTree = patch.ExpectedTree
 	}
 
@@ -413,6 +437,51 @@ func validateSource(source Source) error {
 	}
 
 	return nil
+}
+
+func validatePatchKind(patch Patch) error {
+	switch patch.Kind {
+	case PatchKindFeature, PatchKindFix:
+		if len(patch.UpstreamCommits) > 0 {
+			slog.Error(
+				"non-backport patch lists upstream commits",
+				"path",
+				patch.Path,
+				"kind",
+				patch.Kind,
+				"err",
+				errManifestInvalid,
+			)
+
+			return fmt.Errorf(
+				"%w: patch %q with kind %q must not set upstream_commits",
+				errManifestInvalid,
+				patch.Path,
+				patch.Kind,
+			)
+		}
+
+		return nil
+	case PatchKindBackport:
+		return nil
+	default:
+		slog.Error(
+			"invalid patch kind in manifest",
+			"path",
+			patch.Path,
+			"kind",
+			patch.Kind,
+			"err",
+			errManifestInvalid,
+		)
+
+		return fmt.Errorf(
+			"%w: patch %q has invalid kind %q (want feature, fix, or backport)",
+			errManifestInvalid,
+			patch.Path,
+			patch.Kind,
+		)
+	}
 }
 
 func resolvePatchPath(manifestDir string, relPath string) (string, error) {

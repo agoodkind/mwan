@@ -13,67 +13,104 @@
       "patches": [
         {
           "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
+          "kind": "backport",
           "ticket": "MWAN-886",
           "sha256": "8bdb6415cc4e0867683545b6b78c2c64dab41d61ba29d696dbdd9a2f09818227",
           "expected_tree": "34b62102f50111312b36b632b8d085c4b38178ce"
         },
         {
           "path": "doca-openvswitch/0002-tunnel-neighbor-miss.patch",
+          "kind": "fix",
           "ticket": "MWAN-883",
           "sha256": "d0ef8d9fd75898cd573e52d68f31a82a6c293ba9cb35655ce9728ad4b1b8f41c",
           "expected_tree": "0ae36b2865f669ec21d4161f7017832ca9542c00"
         },
         {
           "path": "doca-openvswitch/0003-manager-link-state.patch",
+          "kind": "fix",
           "ticket": "MWAN-885",
           "sha256": "508f570046885b54f9f204a3558defe6b5a8711db811c94261df13e1f775d4d5",
           "expected_tree": "dea3e2dc9a094f8729682a9fa7799c04ad9df79a"
         },
         {
           "path": "doca-openvswitch/0004-conntrack-metrics.patch",
+          "kind": "feature",
           "ticket": "MWAN-890",
           "sha256": "77b516241b3965c40682305359d4b9b13f1d65eea22fd131853cd7545d0eee30",
           "expected_tree": "9e8baa6dc3782b966734b8a1404207d3f3b583cf"
         },
         {
           "path": "doca-openvswitch/0005-revalidator-datapath-metrics.patch",
+          "kind": "feature",
           "ticket": "MWAN-890",
           "sha256": "ffbb617b8a51ba0c63d2e89e8f3063365752fbd22ea13b4f3ee17cdcc45a9275",
           "expected_tree": "b913fe9004f7877f75c28331e710cd02e05916e5"
         },
         {
           "path": "doca-openvswitch/0006-nat64-doca-flow.patch",
+          "kind": "feature",
           "ticket": "MWAN-891",
           "sha256": "6d3b586b0d4a760c6146b6e46f1bfe12c288933585732d7a8ac660050ce48e3c",
           "expected_tree": "7a96b5815f496819770b8c5bc2a1fd2f3baca72c"
         },
         {
           "path": "doca-openvswitch/0007-revalidator-clamp-stat-reset.patch",
+          "kind": "fix",
           "ticket": "MWAN-896",
           "sha256": "85074c4aa431060060de8282dd2300a58dcb4c9ef96d58dd70c55ce5c1532564",
           "expected_tree": "9b99ea822a437b97e6beb674e48e6667624af985"
         },
         {
           "path": "doca-openvswitch/0008-packet-and-conntrack-bounds.patch",
+          "kind": "backport",
           "ticket": "MWAN-897",
+          "upstream_commits": [
+            "dcacd0e961",
+            "be2a90611e",
+            "0520063d5b",
+            "88d0d052cb",
+            "adcf7b4687",
+            "e47e5c41fa"
+          ],
           "sha256": "7279bc8b91cdbf57e7a8f3f77019375050a5cdfb0333bfc69c8a2c73afedcd30",
           "expected_tree": "9468d539c75491a6d9a70c4e0a6b825bdd1210d0"
         },
         {
           "path": "doca-openvswitch/0009-conntrack-csprng.patch",
+          "kind": "backport",
           "ticket": "MWAN-897",
+          "upstream_commits": [
+            "1b0cfd9848",
+            "60bf25dc14",
+            "55bdc7f029",
+            "889d7c6cca"
+          ],
           "sha256": "21af3f53c566ff1498e14b29e8bdac868b1d73737e22994c1173610cf38a6442",
           "expected_tree": "13c5bad5ddcaa6d0118755336e88b30b53eeaa58"
         },
         {
           "path": "doca-openvswitch/0010-ipf-fragment-hardening.patch",
+          "kind": "backport",
           "ticket": "MWAN-897",
+          "upstream_commits": [
+            "130e07796a",
+            "cff56d6365"
+          ],
           "sha256": "d34e31e787470852b12edd869575d92afe653ce4c1b8c914997ba0a6dd72b694",
           "expected_tree": "fa85bba11698ecdbaeaae423deeb26a6b9018734"
         },
         {
           "path": "doca-openvswitch/0011-tunnel-decap-and-df-fixes.patch",
+          "kind": "backport",
           "ticket": "MWAN-897",
+          "upstream_commits": [
+            "a7eba467ba",
+            "b10aeb8491",
+            "e3b2deba4e",
+            "55a6bc03c9",
+            "d85e73bd0c",
+            "c7643ef1bf"
+          ],
           "sha256": "4c66a2dc5a4e8aedc77b6440cf74480dede9a67d55cc10015f24868f1f86d6fe",
           "expected_tree": "16c6095e3bdcacb402628dc2be1da79010c91f3b"
         }

@@ -52,6 +52,69 @@ func TestRepoManifestValid(t *testing.T) {
 	if source.PackageVersion == "" || source.PatchedVersion == source.PackageVersion {
 		t.Fatalf("invalid versions %q and %q", source.PackageVersion, source.PatchedVersion)
 	}
+
+	for _, patch := range source.Patches {
+		switch patch.Kind {
+		case ovspatch.PatchKindFeature, ovspatch.PatchKindFix, ovspatch.PatchKindBackport:
+		default:
+			t.Fatalf("patch %s has unexpected kind %q", patch.Path, patch.Kind)
+		}
+	}
+}
+
+func TestLoadManifestRejectsInvalidPatchKind(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		patch   string
+		wantErr bool
+	}{
+		{
+			name:    "valid backport with upstream commits",
+			patch:   `{"path":"p.patch","kind":"backport","ticket":"MWAN-898","upstream_commits":["abc123"],"sha256":"a","expected_tree":"t"}`,
+			wantErr: false,
+		},
+		{
+			name:    "missing kind",
+			patch:   `{"path":"p.patch","ticket":"MWAN-898","sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown kind",
+			patch:   `{"path":"p.patch","kind":"other","ticket":"MWAN-898","sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+		{
+			name:    "non-backport with upstream commits",
+			patch:   `{"path":"p.patch","kind":"fix","ticket":"MWAN-898","upstream_commits":["abc123"],"sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				manifestPath := filepath.Join(t.TempDir(), "manifest.json")
+				body := `{"version":1,"sources":[{"name":"demo","doca_version":"3.6.1","package_version":"1.0-1","patched_version":"1.0-1+mwan1","archive_url":"https://example.invalid/a.deb","archive_sha256":"a","base_tree":"b","expected_tree":"t","patches":[` + tc.patch + `]}],"protections":[]}`
+				if err := os.WriteFile(manifestPath, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				_, err := ovspatch.LoadManifest(manifestPath)
+				if tc.wantErr && err == nil {
+					t.Fatalf("LoadManifest = nil, want error for %s", tc.name)
+				}
+
+				if !tc.wantErr && err != nil {
+					t.Fatalf("LoadManifest = %v, want nil for %s", err, tc.name)
+				}
+			},
+		)
+	}
 }
 
 func TestPrepareTreeAndTamperDetection(t *testing.T) {
