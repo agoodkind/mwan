@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -58,6 +59,13 @@ type remoteShell struct {
 // that connection to avoid opening many rapid
 // SSH connections.
 func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
+	return c.openShellFor(ctx, sshSessionTimeout)
+}
+
+func (c *Client) openShellFor(
+	ctx context.Context,
+	lifetime time.Duration,
+) (*remoteShell, func(), error) {
 	if err := c.validateSSHConfig(); err != nil {
 		return nil, nil, err
 	}
@@ -107,7 +115,7 @@ func (c *Client) openShell(ctx context.Context) (*remoteShell, func(), error) {
 	// The ssh package does not accept a context.
 	// Closing rawConn aborts a stalled handshake or
 	// remote command.
-	sessionCtx, cancelSession := context.WithTimeout(ctx, sshSessionTimeout)
+	sessionCtx, cancelSession := context.WithTimeout(ctx, lifetime)
 	stopWatch := context.AfterFunc(sessionCtx, func() { _ = rawConn.Close() })
 	closeShell := func() {
 		stopWatch()

@@ -302,6 +302,7 @@ func (db readinessDatabase) List(_ context.Context, result any) error {
 
 func TestReadSwitchDOCAReadiness(t *testing.T) {
 	const udpKey = "hw-offload-ct-unidir-udp-enabled"
+	const ipv6CTKey = "hw-offload-ct-ipv6-enabled"
 
 	physicalPortErr := errors.New("physical port required")
 	runtimeMultiportErr := errors.New("runtime multiport check failed")
@@ -313,6 +314,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 		udp          string
 		docaInit     string
 		hwOffload    string
+		ipv6CT       string
 		multiportErr error
 		want         error
 		wantKey      string
@@ -325,6 +327,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			udp:       "True",
 			docaInit:  "true",
 			hwOffload: "true",
+			ipv6CT:    "true",
 			wantCheck: true,
 		},
 		{
@@ -334,6 +337,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			udp:       "TRUE",
 			docaInit:  "true",
 			hwOffload: "true",
+			ipv6CT:    "true",
 			wantCheck: true,
 		},
 		{
@@ -343,6 +347,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			udp:       "False",
 			docaInit:  "True",
 			hwOffload: "TRUE",
+			ipv6CT:    "True",
 			wantCheck: true,
 		},
 		{
@@ -351,6 +356,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:   "doca",
 			docaInit:  "true",
 			hwOffload: "true",
+			ipv6CT:    "TRUE",
 			wantCheck: true,
 		},
 		{
@@ -359,6 +365,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:   "none",
 			docaInit:  "FALSE",
 			hwOffload: "true",
+			ipv6CT:    "true",
 			want:      errDOCASettings,
 			wantKey:   "doca-init",
 		},
@@ -367,6 +374,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			datapath: "netdev",
 			offload:  "doca",
 			docaInit: "true",
+			ipv6CT:   "true",
 			want:     errDOCASettings,
 			wantKey:  "hw-offload",
 		},
@@ -376,8 +384,38 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:   "doca",
 			docaInit:  "true",
 			hwOffload: "t",
+			ipv6CT:    "true",
 			want:      errDOCASettings,
 			wantKey:   "hw-offload",
+		},
+		{
+			name:      "datapath requires hw-offload-ct-ipv6-enabled",
+			datapath:  "doca",
+			offload:   "none",
+			docaInit:  "true",
+			hwOffload: "true",
+			want:      errDOCASettings,
+			wantKey:   ipv6CTKey,
+		},
+		{
+			name:      "offload rejects false hw-offload-ct-ipv6-enabled",
+			datapath:  "netdev",
+			offload:   "doca",
+			docaInit:  "true",
+			hwOffload: "true",
+			ipv6CT:    "FALSE",
+			want:      errDOCASettings,
+			wantKey:   ipv6CTKey,
+		},
+		{
+			name:      "Go-only IPv6 CT truth spelling fails",
+			datapath:  "doca",
+			offload:   "doca",
+			docaInit:  "true",
+			hwOffload: "true",
+			ipv6CT:    "t",
+			want:      errDOCASettings,
+			wantKey:   ipv6CTKey,
 		},
 		{
 			name:         "datapath requires a physical port",
@@ -385,6 +423,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "none",
 			docaInit:     "true",
 			hwOffload:    "true",
+			ipv6CT:       "true",
 			multiportErr: physicalPortErr,
 			want:         physicalPortErr,
 			wantCheck:    true,
@@ -395,6 +434,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "doca",
 			docaInit:     "true",
 			hwOffload:    "true",
+			ipv6CT:       "true",
 			multiportErr: runtimeMultiportErr,
 			want:         runtimeMultiportErr,
 			wantCheck:    true,
@@ -405,6 +445,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "doca",
 			docaInit:     "true",
 			hwOffload:    "true",
+			ipv6CT:       "true",
 			multiportErr: runtimeMultiportErr,
 			want:         runtimeMultiportErr,
 			wantCheck:    true,
@@ -415,6 +456,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 			offload:      "none",
 			docaInit:     "true",
 			hwOffload:    "true",
+			ipv6CT:       "true",
 			multiportErr: runtimeMultiportErr,
 			want:         runtimeMultiportErr,
 			wantCheck:    true,
@@ -435,6 +477,7 @@ func TestReadSwitchDOCAReadiness(t *testing.T) {
 					udpKey:       test.udp,
 					"doca-init":  test.docaInit,
 					"hw-offload": test.hwOffload,
+					ipv6CTKey:    test.ipv6CT,
 				} {
 					if value != "" {
 						settings[key] = value
