@@ -84,12 +84,12 @@ func (*Adapter) CollectOVSDB(
 	}
 
 	dbModel, err := model.NewClientDBModel(
-		"Open_vSwitch",
+		openVSwitchTable,
 		map[string]model.Model{
-			"Open_vSwitch": new(ovsdbSwitchRow),
-			"Bridge":       new(ovsdbBridgeRow),
-			"Port":         new(ovsdbPortRow),
-			"Interface":    new(ovsdbInterfaceRow),
+			openVSwitchTable: new(ovsdbSwitchRow),
+			"Bridge":         new(ovsdbBridgeRow),
+			"Port":           new(ovsdbPortRow),
+			"Interface":      new(ovsdbInterfaceRow),
 		},
 	)
 	if err != nil {

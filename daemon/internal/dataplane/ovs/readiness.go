@@ -7,8 +7,8 @@ import (
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/interfaceintent"
+	ovsmodule "goodkind.io/mwan/core/ovs"
 	"goodkind.io/mwan/core/wanstate"
-	ovsmodule "goodkind.io/mwan/daemon/internal/controller/modules/ovs"
 )
 
 const (

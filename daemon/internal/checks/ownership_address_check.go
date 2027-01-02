@@ -22,7 +22,7 @@ import (
 	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/networkjson"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
+	"goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/networkload"
 )
 

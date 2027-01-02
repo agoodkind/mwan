@@ -127,7 +127,7 @@ func (rule *Rule) Copy() *Rule {
 // Called by:
 //
 //	validateNAT64Action (networkjson/openflow.go)
-//	renderNAT64 (controller/modules/ovs/instructions.go)
+//	renderNAT64 (core/ovs/instructions.go)
 //
 // Calls:
 //   - validatePrefix (policy.go)
