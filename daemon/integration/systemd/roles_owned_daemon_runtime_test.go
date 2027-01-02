@@ -27,7 +27,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/forwarding"
-	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/core/observation"
 	"goodkind.io/mwan/daemon/internal/resolved"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )

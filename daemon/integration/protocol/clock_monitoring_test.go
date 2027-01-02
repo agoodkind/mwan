@@ -25,7 +25,8 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
 	"goodkind.io/mwan/core/notify"
-	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/core/observation"
+	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 )
 
 func TestObservationExecutorRuntime(t *testing.T) {
@@ -172,7 +173,11 @@ func exerciseContinuousObservation(
 	unknown := fast
 	unknown.ID, unknown.Observer.MachineID = "unavailable-observer", "another-machine"
 	settings := observation.ContinuousSettings{
-		Runtime: observation.RuntimeConfig{MachineIDPath: machineIDPath, ProbeBinary: binary},
+		Runtime: observation.RuntimeConfig{
+			MachineIDPath: machineIDPath,
+			ProbeBinary:   binary,
+			Backend:       probebackend.NewObservationBackend(),
+		},
 		Checks: []observation.ScheduledCheck{
 			{Check: fast, IntervalSeconds: 1},
 			{Check: slow, IntervalSeconds: 1},
@@ -270,6 +275,7 @@ func runLocalObservation(
 	executor := observation.NewExecutor(
 		observation.RuntimeConfig{
 			MachineIDPath: machineIDPath,
+			Backend:       probebackend.NewObservationBackend(),
 		},
 		nil,
 	)

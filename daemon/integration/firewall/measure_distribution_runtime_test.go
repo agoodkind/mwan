@@ -29,7 +29,8 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/core/observation"
+	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 )
 
 const distributionRuntimeChild = "MWAN_DISTRIBUTION_RUNTIME_CHILD"
@@ -728,6 +729,7 @@ func runDistributionObservation(
 		observation.RuntimeConfig{
 			MachineIDPath: machineID,
 			Paths:         paths,
+			Backend:       probebackend.NewObservationBackend(),
 		},
 		nil,
 	)

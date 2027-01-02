@@ -4,11 +4,11 @@
 package ovs
 
 import (
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/wanstate"
 	ovsmodule "goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 )
 
 const (

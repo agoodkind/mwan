@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/observation"
+	"goodkind.io/mwan/core/observation"
+	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 )
 
 func TestCloudflareObservationExecutorRuntime(t *testing.T) {
@@ -111,6 +112,7 @@ func runCloudflareObservation(
 		time.Duration(spec.TimeoutSeconds+5)*time.Second,
 	)
 	defer cancel()
+	settings.Backend = probebackend.NewObservationBackend()
 	executor := observation.NewExecutor(settings, nil)
 	return executor.Run(ctx, spec)
 }

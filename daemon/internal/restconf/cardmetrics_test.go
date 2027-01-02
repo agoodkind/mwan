@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/core/cardmetrics"
 )
 
 func TestCardMetricsLiveItemsNilSnapshot(t *testing.T) {

@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/health"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
 	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/health"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
@@ -180,11 +180,9 @@ func ovsGatewayFixture() (*config.Config, controller.ModuleConfigSet) {
 		Timeout: 2 * time.Second,
 		WANs: []health.WAN{
 			{
-				WANRef: controller.WANRef{
-					ID:    connectionid.ID("isp1"),
-					Name:  "isp1",
-					Iface: "enwan0",
-				},
+				ID:    connectionid.ID("isp1"),
+				Name:  "isp1",
+				Iface: "enwan0",
 			},
 		},
 	}

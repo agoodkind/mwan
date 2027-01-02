@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"goodkind.io/mwan/core/health"
+	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
+	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/health"
 )
 
 // HealthRunner manages the standalone WAN health probing service.
@@ -145,15 +147,7 @@ func (s *HealthRunner) ValidateReload(
 	}
 
 	if mod := s.mod.Load(); mod != nil {
-		if err := mod.ValidateReload(ctx, healthCfg); err != nil {
-			if app != nil && app.logger != nil {
-				app.logger.ErrorContext(ctx, "health: reload validation failed", "err", err)
-			}
-
-			return fmt.Errorf("validate health reload: %w", err)
-		}
-
-		return nil
+		return validateRunningHealthReload(ctx, app, mod, healthCfg)
 	}
 
 	if _, err := health.New(healthCfg); err != nil {
@@ -165,6 +159,28 @@ func (s *HealthRunner) ValidateReload(
 	}
 
 	return nil
+}
+
+func validateRunningHealthReload(
+	ctx context.Context,
+	app *App,
+	mod *health.Module,
+	healthCfg health.Config,
+) error {
+	err := mod.ValidateReload(ctx, healthCfg)
+	if err == nil {
+		return nil
+	}
+
+	if app != nil && app.logger != nil {
+		app.logger.ErrorContext(ctx, "health: reload validation failed", "err", err)
+	}
+
+	if errors.Is(err, health.ErrReloadSettings) {
+		return fmt.Errorf("%w: %w", controller.ErrReloadSettings, err)
+	}
+
+	return fmt.Errorf("validate health reload: %w", err)
 }
 
 // ApplyReload applies validated health settings to the running service.
@@ -242,17 +258,20 @@ func (s *HealthRunner) startModule(
 	}
 
 	deps := health.Dependencies{
-		Connections:  app.daemonConfig.Connections,
-		Log:          app.logger,
-		Alerts:       app.daemonConfig.Notifier,
-		LiveState:    app.daemonConfig.LiveState,
-		OnTransition: onTransition,
-		Prober:       nil,
+		Connections:        app.daemonConfig.Connections,
+		Log:                app.logger,
+		Alerts:             app.daemonConfig.Notifier,
+		LiveState:          app.daemonConfig.LiveState,
+		OnTransition:       onTransition,
+		Prober:             probebackend.NewHealthClient(),
+		LinkState:          netlinkbackend.NewLinkReader(),
+		Clock:              nil,
+		ObservationBackend: probebackend.NewObservationBackend(),
 	}
 
 	if err := mod.InitWithDependencies(healthCtx, deps); err != nil {
 		cancelHealth()
-		if errors.Is(err, controller.ErrModuleDisabled) {
+		if errors.Is(err, health.ErrModuleDisabled) {
 			return nil
 		}
 

@@ -9,8 +9,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"goodkind.io/mwan/core/networkjson"
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/daemon/internal/linkboot"
-	"goodkind.io/mwan/daemon/internal/present"
 )
 
 // NewCommand builds the link-setup subcommand
@@ -34,7 +34,7 @@ import (
 //
 //	Early boot runs mwan-daemon link-setup so
 //	10-mwan-*.link files exist before udev trigger.
-func NewCommand() *cobra.Command {
+func NewCommand(presenterFor func(*cobra.Command) (output.Presenter, error)) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "link-setup",
 		Short:   "Render early-boot udev .link files from WANCONFIG.",
@@ -64,7 +64,7 @@ func NewCommand() *cobra.Command {
 		"Validate WANCONFIG with YANG models from this directory.",
 	)
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		presenter, err := present.FromCommand(current)
+		presenter, err := presenterFor(current)
 		if err != nil {
 			slog.Warn("link-setup: resolve presenter failed", "err", err)
 

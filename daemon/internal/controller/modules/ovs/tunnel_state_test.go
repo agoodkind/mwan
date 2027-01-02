@@ -28,10 +28,9 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/health"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/health"
 )
 
 func (h *simulatedOVSHarness) lastRefresh() bool {
@@ -344,8 +343,33 @@ func (p *controlledHealthProber) Ping6(
 	return 0, errTestHealthProbeFailed
 }
 
-func (*controlledHealthProber) InterfaceReady(string) (bool, string) {
-	return true, ""
+func (*controlledHealthProber) HTTPCheck4(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ time.Duration,
+) (int, error) {
+	return 0, errTestHealthProbeFailed
+}
+
+func (*controlledHealthProber) HTTPCheck6(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ time.Duration,
+) (int, error) {
+	return 0, errTestHealthProbeFailed
+}
+
+func (*controlledHealthProber) ReadLink(_ string) health.LinkSnapshot {
+	return health.LinkSnapshot{
+		Exists: true,
+		Up:     true,
+		Addrs: []health.LinkAddr{
+			{IP: netip.MustParseAddr("192.0.2.10")},
+			{IP: netip.MustParseAddr("fe80::1")},
+		},
+	}
 }
 
 type realHealthOVSFixture struct {
@@ -415,7 +439,7 @@ func newRealHealthOVSFixture(
 		TargetsV4:         []netip.Addr{netip.MustParseAddr("192.0.2.1")},
 		TargetsV6:         []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 		WANs: []health.WAN{
-			{WANRef: controller.WANRef{ID: "wan-a", Name: "wan-a", Iface: "wan0"}},
+			{ID: "wan-a", Name: "wan-a", Iface: "wan0"},
 		},
 	}
 	healthMod, err := health.New(healthCfg)
@@ -429,6 +453,7 @@ func newRealHealthOVSFixture(
 		LiveState:    store,
 		OnTransition: env.RequestReconcile,
 		Prober:       prober,
+		LinkState:    prober,
 	}
 	if err := healthMod.InitWithDependencies(healthCtx, deps); err != nil {
 		cancelHealth()

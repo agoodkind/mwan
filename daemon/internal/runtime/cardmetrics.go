@@ -19,20 +19,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goodkind.io/mwan/core/cardmetrics"
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
+	"goodkind.io/mwan/daemon/internal/backends/openflow"
+	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
+	"goodkind.io/mwan/daemon/internal/backends/ovsdb"
+	"goodkind.io/mwan/daemon/internal/backends/telemetry"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/docatelemetry"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/host"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/openflow"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/otlp"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsdb"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsdpctl"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsmetrics"
-	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/prometheus"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/networkload"
 )
@@ -47,8 +43,8 @@ type cardMetricsRunner struct {
 	bgpSpeaker     *ibgp.Speaker
 	currentOVS     func() *ovsconfig.Config
 	currentMetrics func() config.MetricsSection
-	otlpPub        *otlp.Adapter
-	promSrv        *prometheus.Server
+	otlpPub        *telemetry.OTLPExporter
+	promSrv        *telemetry.PrometheusServer
 	cancel         context.CancelFunc
 	done           chan struct{}
 	reloadMu       sync.Mutex
@@ -220,7 +216,7 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	clonedCfg := cloneOVSConfigForMetrics(ovsCfg)
 	var svcCfg cardmetrics.ServiceConfig
 	svcCfg.OVS = clonedCfg
-	svcCfg.Host = host.New()
+	svcCfg.Host = telemetry.NewHost()
 	svcCfg.OVSDB = ovsdb.New()
 	svcCfg.OpenFlow = openflow.New()
 	svcCfg.SwitchTelemetry = buildSwitchTelemetrySource(clonedCfg)
@@ -274,7 +270,7 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	}()
 }
 
-func (r *cardMetricsRunner) initOTLPPublisher(ctx context.Context) *otlp.Adapter {
+func (r *cardMetricsRunner) initOTLPPublisher(ctx context.Context) *telemetry.OTLPExporter {
 	if r.currentMetrics == nil {
 		return nil
 	}
@@ -284,11 +280,11 @@ func (r *cardMetricsRunner) initOTLPPublisher(ctx context.Context) *otlp.Adapter
 		return nil
 	}
 
-	var otlpCfg cardmetrics.OTLPConfig
+	var otlpCfg telemetry.OTLPConfig
 	otlpCfg.Endpoint = metricsCfg.OTLPEndpoint
 	otlpCfg.Insecure = metricsCfg.OTLPInsecure
 
-	pub, err := otlp.New(ctx, otlpCfg)
+	pub, err := telemetry.NewOTLPExporter(ctx, otlpCfg)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.WarnContext(
@@ -307,7 +303,7 @@ func (r *cardMetricsRunner) initOTLPPublisher(ctx context.Context) *otlp.Adapter
 	return pub
 }
 
-func (r *cardMetricsRunner) initPrometheusServer(ctx context.Context) *prometheus.Server {
+func (r *cardMetricsRunner) initPrometheusServer(ctx context.Context) *telemetry.PrometheusServer {
 	if r.currentMetrics == nil {
 		return nil
 	}
@@ -317,7 +313,7 @@ func (r *cardMetricsRunner) initPrometheusServer(ctx context.Context) *prometheu
 		return nil
 	}
 
-	srv, err := prometheus.Start(ctx, metricsCfg.PrometheusListen)
+	srv, err := telemetry.StartPrometheus(ctx, metricsCfg.PrometheusListen)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.WarnContext(
@@ -390,23 +386,23 @@ func (r *cardMetricsRunner) stopService(ctx context.Context) {
 }
 
 func buildSwitchTelemetrySource(ovsCfg *ovsconfig.Config) *switchTelemetryRouter {
-	var httpSource *docatelemetry.Adapter
+	var httpSource *telemetry.DOCATelemetryAdapter
 	if ovsCfg != nil && ovsCfg.Metrics != nil && ovsCfg.Metrics.DOCATelemetryEndpoint != "" {
-		httpSource = docatelemetry.New(nil)
+		httpSource = telemetry.NewDOCATelemetry(nil)
 	}
 
 	return &switchTelemetryRouter{
 		httpSource: httpSource,
-		primary:    ovsmetrics.New(),
-		fallback:   ovsdpctl.New(),
+		primary:    ovsctl.NewMetrics(telemetry.ParsePrometheus),
+		fallback:   ovsctl.NewDPCTL(),
 		useDPCTL:   atomic.Bool{},
 	}
 }
 
 type switchTelemetryRouter struct {
-	httpSource *docatelemetry.Adapter
-	primary    *ovsmetrics.Adapter
-	fallback   *ovsdpctl.Adapter
+	httpSource *telemetry.DOCATelemetryAdapter
+	primary    *ovsctl.MetricsAdapter
+	fallback   *ovsctl.DPCTLAdapter
 	useDPCTL   atomic.Bool
 }
 
@@ -441,7 +437,7 @@ func (s *switchTelemetryRouter) CollectSwitchTelemetry(
 		return sample, nil
 	}
 
-	if errors.Is(err, ovsmetrics.ErrUnsupported) {
+	if errors.Is(err, ovsctl.ErrMetricsShowUnsupported) {
 		s.useDPCTL.Store(true)
 
 		fallbackSample, fbErr := s.fallback.CollectSwitchTelemetry(ctx, req)

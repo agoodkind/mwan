@@ -24,7 +24,6 @@ import (
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/wanstate"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
-	"goodkind.io/mwan/daemon/internal/present"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -722,7 +721,7 @@ func TestDaemonLoggerHonorsJSONFormat(t *testing.T) {
 
 						var gotTextLogs bool
 						runCmd.RunE = func(current *cobra.Command, _ []string) error {
-							format, err := present.ResolveFormat(current)
+							format, err := resolveOutputFormat(current)
 							if err != nil {
 								return err
 							}

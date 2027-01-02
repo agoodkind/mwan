@@ -29,7 +29,7 @@ import (
 
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsreport"
+	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
@@ -494,7 +494,7 @@ func readOVSTunnelNeighbors(
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	entries, err := ovsreport.ReadTunnelNeighbors(readCtx, ctlPath)
+	entries, err := ovsctl.ReadTunnelNeighbors(readCtx, ctlPath)
 	if err != nil {
 		slog.WarnContext(ctx, "OVS tunnel neighbor read failed", "socket", ctlPath, "err", err)
 

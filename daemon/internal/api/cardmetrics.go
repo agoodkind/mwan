@@ -12,7 +12,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/core/cardmetrics"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

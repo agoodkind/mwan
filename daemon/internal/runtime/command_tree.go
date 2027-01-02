@@ -10,11 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/core/version"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
-	"goodkind.io/mwan/daemon/internal/present"
 )
 
 type commandName string
@@ -326,13 +326,17 @@ func newRootCommandWithManifest(
 	root.RunE = func(command *cobra.Command, _ []string) error { return command.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().String(
-		present.OutputFlagName,
-		string(present.FormatText),
+		output.OutputFlagName,
+		string(output.FormatText),
 		"Output format: text, json, csv, or tsv.",
 	)
-	root.PersistentFlags().Bool(present.JSONFlagName, false, "Shorthand for --output json.")
-	root.AddCommand(newRunCommand(manifest), boot.NewCommand(), newVersionCommand())
-	root.AddCommand(checks.Commands()...)
+	root.PersistentFlags().Bool(output.JSONFlagName, false, "Shorthand for --output json.")
+	root.AddCommand(
+		newRunCommand(manifest),
+		boot.NewCommand(presenterFromCommand),
+		newVersionCommand(),
+	)
+	root.AddCommand(checks.Commands(presenterFromCommand)...)
 	addHelpCommand(root)
 	installHelpRendering(root, started, boundary)
 	root.SilenceUsage = true
@@ -349,7 +353,7 @@ func newVersionCommand() *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	command.RunE = func(current *cobra.Command, _ []string) error {
-		presenter, err := present.FromCommand(current)
+		presenter, err := presenterFromCommand(current)
 		if err != nil {
 			slog.Warn("version: resolve presenter failed", "err", err)
 

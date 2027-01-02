@@ -23,10 +23,11 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/wanstate"
+	"goodkind.io/mwan/core/watch"
+	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
-	"goodkind.io/mwan/daemon/internal/watch"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -80,7 +81,7 @@ func assertOwnershipObserversFollowReplacement(t *testing.T) {
 		{ID: "stable-example", Name: oldName},
 		{ID: "removed", Name: "watch-removed"},
 	}
-	watcher := watch.New(log, store)
+	watcher := watch.New(log, store, netlinkbackend.NewWatchSource())
 	watcher.Start(ctx, initial, cancel)
 	replace := func(next []interfaceintent.Connection) {
 		watcher.Replace(ctx, next)
@@ -166,7 +167,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 			store := wanstate.New()
 			store.SetTransitionLogger("first-run", log)
 			monitorCtx, stopMonitor := context.WithCancelCause(ctx)
-			watcher := watch.New(log, store)
+			watcher := watch.New(log, store, netlinkbackend.NewWatchSource())
 			watcher.Start(monitorCtx, gateway.Connections, stopMonitor)
 			defer watcher.Stop()
 			defer stopMonitor(nil)
@@ -475,7 +476,7 @@ func runOwnershipOperationalChild(t *testing.T) {
 			secondStore.SetTransitionLogger("second-run", log)
 			secondCtx, stopSecond := context.WithCancelCause(ctx)
 			defer stopSecond(nil)
-			secondWatcher := watch.New(log, secondStore)
+			secondWatcher := watch.New(log, secondStore, netlinkbackend.NewWatchSource())
 			secondWatcher.Start(secondCtx, gateway.Connections, stopSecond)
 			defer secondWatcher.Stop()
 			waitOwnershipState(

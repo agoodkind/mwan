@@ -3,10 +3,10 @@ package api
 import (
 	"context"
 
+	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/dataplane"
 )
 
 // BGPController isolates Server from the concrete GoBGP speaker for testing.
