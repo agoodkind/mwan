@@ -4,14 +4,10 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+pub mod backends;
 pub mod cli;
 pub mod config;
-pub mod loss;
-pub mod mail;
-pub mod net;
-pub mod otlp;
-pub mod platform;
-pub mod traffic;
+pub mod core;
 
 #[cfg(feature = "grpc")]
 #[allow(clippy::all, dead_code)]
