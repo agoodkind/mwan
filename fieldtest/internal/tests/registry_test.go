@@ -213,6 +213,9 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-mixed-nat64-siit",
 		"ovs-mixed-nat64-dynamic-pool",
 		"ovs-mixed-nat64-stateful-bib",
+		"card-host-firewall-enforcement",
+		"management-service-allowed-source",
+		"yang-deviation-not-supported-rejection",
 	}
 
 	all := tests.All()
@@ -234,6 +237,12 @@ func TestRegistryContainsAllTests(t *testing.T) {
 
 func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 	t.Parallel()
+
+	controlPlaneOnlyTestIDs := map[string]bool{
+		"card-host-firewall-enforcement":         true,
+		"management-service-allowed-source":      true,
+		"yang-deviation-not-supported-rejection": true,
+	}
 
 	for _, tc := range tests.All() {
 		t.Run(
@@ -309,6 +318,22 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 				if tc.ID == "bfd-frozen-card" {
 					if tc.Offload != nil {
 						t.Fatalf("%s must leave Offload nil", tc.ID)
+					}
+
+					return
+				}
+
+				if controlPlaneOnlyTestIDs[tc.ID] {
+					if tc.Offload != nil {
+						t.Fatalf("%s control-plane test must leave Offload nil", tc.ID)
+					}
+
+					if !slices.Equal(tc.MTUs, []int{1500}) {
+						t.Fatalf("%s control-plane MTUs = %v, want [1500]", tc.ID, tc.MTUs)
+					}
+
+					if tc.Action == nil {
+						t.Fatalf("%s control-plane test must configure Action", tc.ID)
 					}
 
 					return
@@ -2020,6 +2045,9 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"cold-tcp-dp-hash-vs-sym-l4":               true,
 		"physical-wire-egress-tx-phy":              true,
 		"ovs-control-plane-isolation-max-idle-gpr": true,
+		"card-host-firewall-enforcement":           true,
+		"management-service-allowed-source":        true,
+		"yang-deviation-not-supported-rejection":   true,
 	}
 
 	for _, tc := range tests.All() {
