@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/health"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // LinkReader implements core/health.LinkStateReader
@@ -70,7 +69,7 @@ func (LinkReader) ReadLink(iface string) health.LinkSnapshot {
 		return health.LinkSnapshot{Exists: true, Up: false, LookupErr: false, Addrs: nil}
 	}
 
-	addrs, err := netif.AddrList(link, vishnetlink.FAMILY_ALL)
+	addrs, err := AddrList(link, vishnetlink.FAMILY_ALL)
 	if err != nil {
 		return health.LinkSnapshot{Exists: true, Up: true, LookupErr: true, Addrs: nil}
 	}

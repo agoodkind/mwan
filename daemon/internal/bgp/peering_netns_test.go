@@ -25,10 +25,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/bgpsession"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestSessionRestartRetainsKernelRoutesUntilTheEndOfRIB(t *testing.T) {
@@ -88,14 +88,21 @@ func TestSessionRestartRetainsKernelRoutesUntilTheEndOfRIB(t *testing.T) {
 	if err := first.StopRetaining(t.Context()); err != nil {
 		t.Fatalf("StopRetaining: %v", err)
 	}
-	assertKernelRoute(t, resent, sessionLink, nextHop, sessionRouteMetric, netif.EBGPRouteProtocol)
+	assertKernelRoute(
+		t,
+		resent,
+		sessionLink,
+		nextHop,
+		sessionRouteMetric,
+		netstate.EBGPRouteProtocol,
+	)
 	assertKernelRoute(
 		t,
 		withdrawn,
 		sessionLink,
 		nextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	peer.withdraw(t, withdrawn)
 
@@ -106,14 +113,21 @@ func TestSessionRestartRetainsKernelRoutesUntilTheEndOfRIB(t *testing.T) {
 	}; !slices.Equal(got, want) {
 		t.Fatalf("restarted session retained prefixes = %v, want %v", got, want)
 	}
-	assertKernelRoute(t, resent, sessionLink, nextHop, sessionRouteMetric, netif.EBGPRouteProtocol)
+	assertKernelRoute(
+		t,
+		resent,
+		sessionLink,
+		nextHop,
+		sessionRouteMetric,
+		netstate.EBGPRouteProtocol,
+	)
 	assertKernelRoute(
 		t,
 		withdrawn,
 		sessionLink,
 		nextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	if err := restarted.Connect(t.Context()); err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -126,7 +140,14 @@ func TestSessionRestartRetainsKernelRoutesUntilTheEndOfRIB(t *testing.T) {
 			return len(state.Retained) == 0 && slices.Equal(state.Accepted, []netip.Prefix{resent})
 		},
 	)
-	assertKernelRoute(t, resent, sessionLink, nextHop, sessionRouteMetric, netif.EBGPRouteProtocol)
+	assertKernelRoute(
+		t,
+		resent,
+		sessionLink,
+		nextHop,
+		sessionRouteMetric,
+		netstate.EBGPRouteProtocol,
+	)
 	assertNoKernelRoute(t, withdrawn, sessionLink)
 }
 
@@ -187,7 +208,7 @@ func TestSessionConnectsAfterTheRestartDeadlineDeletesTheRetainedRoutes(t *testi
 		sessionLink,
 		nextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	peer.withdraw(t, retained)
 
@@ -214,7 +235,7 @@ func TestSessionConnectsAfterTheRestartDeadlineDeletesTheRetainedRoutes(t *testi
 				sessionLink,
 				nextHop,
 				sessionRouteMetric,
-				netif.EBGPRouteProtocol,
+				netstate.EBGPRouteProtocol,
 			)
 			<-time.After(time.Until(deadline))
 			synctest.Wait()
@@ -363,7 +384,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv4NextHop,
 		kernelDefaultIPv4Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -371,7 +392,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv6NextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -379,7 +400,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv4NextHop,
 		kernelDefaultIPv4Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -387,7 +408,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv6NextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertNoKernelRoute(t, ipv4Transit, internalLink)
 	assertNoKernelRoute(t, ipv6Transit, internalLink)
@@ -412,7 +433,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv4NextHop,
 		kernelDefaultIPv4Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -420,7 +441,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv6NextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	peer.withdraw(t, ipv4Default)
@@ -441,7 +462,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv4NextHop,
 		kernelDefaultIPv4Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -449,7 +470,7 @@ func TestSpeakerInstallsLearnedRoutesInKernel(t *testing.T) {
 		internalLink,
 		ipv6NextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	peer.server.Stop()

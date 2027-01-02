@@ -16,7 +16,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"goodkind.io/mwan/core/forwarding"
-	"goodkind.io/mwan/daemon/internal/netif"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -219,7 +219,7 @@ func WaitOwnedRuntimeAbsent(
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if _, err := netlink.LinkByName(name); netif.IsLinkNotFound(err) {
+		if _, err := netlink.LinkByName(name); nlbackend.IsLinkNotFound(err) {
 			return
 		} else if err != nil {
 			t.Fatalf("inspect link %s: %v", name, err)

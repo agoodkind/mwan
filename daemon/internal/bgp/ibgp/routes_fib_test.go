@@ -11,8 +11,8 @@ import (
 	bgppkt "github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -24,10 +24,10 @@ const (
 )
 
 type recordedRouteWriter struct {
-	installs  []netif.RouteSpec
-	deletes   []netif.RouteSpec
-	routes    map[int][]netif.CurrentRoute
-	connected []netif.CurrentRoute
+	installs  []netstate.RouteSpec
+	deletes   []netstate.RouteSpec
+	routes    map[int][]netstate.CurrentRoute
+	connected []netstate.CurrentRoute
 }
 
 func (w *recordedRouteWriter) ListTableRoutes(
@@ -35,8 +35,8 @@ func (w *recordedRouteWriter) ListTableRoutes(
 	_ *slog.Logger,
 	family string,
 	tableID int,
-) ([]netif.CurrentRoute, error) {
-	routes := make([]netif.CurrentRoute, 0, len(w.routes[tableID])+len(w.connected))
+) ([]netstate.CurrentRoute, error) {
+	routes := make([]netstate.CurrentRoute, 0, len(w.routes[tableID])+len(w.connected))
 	for _, route := range w.routes[tableID] {
 		if listedRouteFamily(route) == family {
 			routes = append(routes, route)
@@ -57,7 +57,7 @@ func (w *recordedRouteWriter) ListTableRoutes(
 func (w *recordedRouteWriter) ReconcileTableRoute(
 	_ context.Context,
 	_ *slog.Logger,
-	route netif.RouteSpec,
+	route netstate.RouteSpec,
 ) error {
 	w.installs = append(w.installs, route)
 
@@ -67,7 +67,7 @@ func (w *recordedRouteWriter) ReconcileTableRoute(
 func (w *recordedRouteWriter) DeleteTableRoute(
 	_ context.Context,
 	_ *slog.Logger,
-	route netif.RouteSpec,
+	route netstate.RouteSpec,
 ) error {
 	w.deletes = append(w.deletes, route)
 
@@ -80,13 +80,13 @@ func (w *recordedRouteWriter) ListProtocolRoutes(
 	family string,
 	tableID int,
 	protocol int,
-) ([]netif.CurrentRoute, error) {
+) ([]netstate.CurrentRoute, error) {
 	listed := w.routes[tableID]
 	if protocol == unix.RTPROT_KERNEL {
 		listed = w.connected
 	}
 
-	routes := make([]netif.CurrentRoute, 0, len(listed))
+	routes := make([]netstate.CurrentRoute, 0, len(listed))
 	for _, route := range listed {
 		if listedRouteFamily(route) == family {
 			routes = append(routes, route)
@@ -96,7 +96,7 @@ func (w *recordedRouteWriter) ListProtocolRoutes(
 	return routes, nil
 }
 
-func listedRouteFamily(route netif.CurrentRoute) string {
+func listedRouteFamily(route netstate.CurrentRoute) string {
 	if route.Family != "" {
 		return route.Family
 	}
@@ -118,8 +118,8 @@ func TestBestPathWatchInstallsRemotePathAndSkipsLocalPath(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
 	writer := &recordedRouteWriter{
-		routes: make(map[int][]netif.CurrentRoute),
-		connected: []netif.CurrentRoute{
+		routes: make(map[int][]netstate.CurrentRoute),
+		connected: []netstate.CurrentRoute{
 			{Dest: "10.230.230.0/29", Dev: "vmbr250"},
 			{Dest: "3d06:bad:b01:3f0::/64", Dev: "vmbr250"},
 			{Dest: "10.250.250.0/29", Dev: "vmbr251"},
@@ -229,7 +229,7 @@ func TestPeerDownWithdrawsTrackedRoutes(t *testing.T) {
 
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
+	writer := &recordedRouteWriter{routes: make(map[int][]netstate.CurrentRoute)}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -281,7 +281,7 @@ func TestSweepStaleReinstallsRoutesDeletedByPeerFlap(t *testing.T) {
 
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
+	writer := &recordedRouteWriter{routes: make(map[int][]netstate.CurrentRoute)}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -357,7 +357,7 @@ func TestSweepStaleSkipsStaleLocalAndNonBestPaths(t *testing.T) {
 
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
+	writer := &recordedRouteWriter{routes: make(map[int][]netstate.CurrentRoute)}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -430,13 +430,13 @@ func captureSweepArms(speaker *Speaker) *[]scheduledSweepArm {
 func TestStaleSweepDoesNotArmBeforePeerEstablishes(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	stale := netif.CurrentRoute{
+	stale := netstate.CurrentRoute{
 		Dest:   "3d06:bad:b01:8::/64",
 		Via:    "3d06:bad:b01:fe::5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
-	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
+	writer := &recordedRouteWriter{routes: map[int][]netstate.CurrentRoute{100: {stale}}}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -475,13 +475,13 @@ func TestStaleSweepDoesNotArmBeforePeerEstablishes(t *testing.T) {
 func TestFirstEstablishedPeerDoesNotArmStaleSweepEarly(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	stale := netif.CurrentRoute{
+	stale := netstate.CurrentRoute{
 		Dest:   "3d06:bad:b01:8::/64",
 		Via:    "3d06:bad:b01:fe::5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
-	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
+	writer := &recordedRouteWriter{routes: map[int][]netstate.CurrentRoute{100: {stale}}}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -523,13 +523,13 @@ func TestFirstEstablishedPeerDoesNotArmStaleSweepEarly(t *testing.T) {
 func TestStaleSweepArmsAfterStartupGraceWithoutPeerEstablishment(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	stale := netif.CurrentRoute{
+	stale := netstate.CurrentRoute{
 		Dest:   "3d06:bad:b01:8::/64",
 		Via:    "3d06:bad:b01:fe::5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
-	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
+	writer := &recordedRouteWriter{routes: map[int][]netstate.CurrentRoute{100: {stale}}}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -557,13 +557,13 @@ func TestStaleSweepArmsAfterStartupGraceWithoutPeerEstablishment(t *testing.T) {
 func TestStaleSweepRunsOnceAfterAllStaticPeersSendEndOfRIB(t *testing.T) {
 	fake := newFakeBGPServer()
 	cfg := baseGRConfig(true)
-	stale := netif.CurrentRoute{
+	stale := netstate.CurrentRoute{
 		Dest:   "3d06:bad:b01:8::/64",
 		Via:    "3d06:bad:b01:fe::5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
-	writer := &recordedRouteWriter{routes: map[int][]netif.CurrentRoute{100: {stale}}}
+	writer := &recordedRouteWriter{routes: map[int][]netstate.CurrentRoute{100: {stale}}}
 	fib := bgp.NewFIBWithWriter(
 		bgp.FIBConfig{Tables: []int{100}, InternalIface: "vmbr250"},
 		testFIBLogger(),
@@ -651,7 +651,7 @@ func TestFIBApplyInstallsEveryTable(t *testing.T) {
 				t.Parallel()
 
 				tables := []int{100, 200, 300}
-				writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
+				writer := &recordedRouteWriter{routes: make(map[int][]netstate.CurrentRoute)}
 				fib := bgp.NewFIBWithWriter(
 					bgp.FIBConfig{Tables: tables, InternalIface: "vmbr250"},
 					testFIBLogger(),
@@ -673,12 +673,12 @@ func TestFIBApplyInstallsEveryTable(t *testing.T) {
 						t.Fatalf("install[%d] table = %d, want %d", index, route.TableID, tableID)
 					}
 
-					if route.Protocol != netif.IBGPRouteProtocol {
+					if route.Protocol != netstate.IBGPRouteProtocol {
 						t.Fatalf(
 							"install[%d] protocol = %d, want %d",
 							index,
 							route.Protocol,
-							netif.IBGPRouteProtocol,
+							netstate.IBGPRouteProtocol,
 						)
 					}
 
@@ -744,7 +744,7 @@ func TestFIBWithdrawDeletesOnlyWithdrawnPrefix(t *testing.T) {
 				t.Parallel()
 
 				tables := []int{100, 200}
-				writer := &recordedRouteWriter{routes: make(map[int][]netif.CurrentRoute)}
+				writer := &recordedRouteWriter{routes: make(map[int][]netstate.CurrentRoute)}
 				fib := bgp.NewFIBWithWriter(
 					bgp.FIBConfig{Tables: tables, InternalIface: "vmbr250"},
 					testFIBLogger(),
@@ -813,20 +813,20 @@ func TestFIBSweepStaleRemovesOnlyUndesiredRoutes(t *testing.T) {
 		NextHop:   netip.MustParseAddr("10.230.230.2"),
 		Withdrawn: false,
 	}
-	stale := netif.CurrentRoute{
+	stale := netstate.CurrentRoute{
 		Dest:   "3d06:bad:b01:4::/64",
 		Via:    "3d06:bad:b01:fe::5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
-	staleIPv4 := netif.CurrentRoute{
+	staleIPv4 := netstate.CurrentRoute{
 		Dest:   "203.0.113.0/24",
 		Via:    "10.230.230.5",
 		Dev:    "vmbr250",
 		Metric: 0,
 	}
 	writer := &recordedRouteWriter{
-		routes: map[int][]netif.CurrentRoute{
+		routes: map[int][]netstate.CurrentRoute{
 			100: {
 				{
 					Dest:   desired.Prefix.String(),
@@ -888,7 +888,7 @@ func TestFIBSweepStaleRemovesOnlyUndesiredRoutes(t *testing.T) {
 		t.Fatalf("SweepStale returned error: %v", err)
 	}
 
-	wanted := []netif.RouteSpec{
+	wanted := []netstate.RouteSpec{
 		{Family: ipv4RouteFamily, Dest: staleIPv4.Dest},
 		{Family: ipv4RouteFamily, Dest: ipv4DefaultPrefix},
 		{Family: ipv6RouteFamily, Dest: stale.Dest},

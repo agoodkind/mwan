@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"time"
-
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // HealthClient implements core/health.ProbeClient using
@@ -58,7 +56,7 @@ func (HealthClient) Ping4(
 	target netip.Addr,
 	timeout time.Duration,
 ) (time.Duration, error) {
-	rtt, err := netif.Ping4(ctx, iface, target, timeout)
+	rtt, err := Ping4(ctx, iface, target, timeout)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: ping4 failed", "iface", iface, "target", target, "err", err)
 
@@ -92,7 +90,7 @@ func (HealthClient) Ping6(
 	target netip.Addr,
 	timeout time.Duration,
 ) (time.Duration, error) {
-	rtt, err := netif.Ping6(ctx, iface, target, timeout)
+	rtt, err := Ping6(ctx, iface, target, timeout)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: ping6 failed", "iface", iface, "target", target, "err", err)
 
@@ -126,7 +124,7 @@ func (HealthClient) HTTPCheck4(
 	url string,
 	timeout time.Duration,
 ) (int, error) {
-	status, err := netif.HTTPCheck4(ctx, iface, url, timeout)
+	status, err := HTTPCheck4(ctx, iface, url, timeout)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: http4 failed", "iface", iface, "url", url, "err", err)
 
@@ -160,7 +158,7 @@ func (HealthClient) HTTPCheck6(
 	url string,
 	timeout time.Duration,
 ) (int, error) {
-	status, err := netif.HTTPCheck6(ctx, iface, url, timeout)
+	status, err := HTTPCheck6(ctx, iface, url, timeout)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: http6 failed", "iface", iface, "url", url, "err", err)
 

@@ -211,7 +211,7 @@ func PrepareRuntimeRelocationEdge(t *testing.T, original *RuntimeDaemon, root st
 			},
 		},
 		StateFile: filepath.Join(root, "owned-addresses.json"),
-	}, nlbackend.NewAddressBackend())
+	}, nlbackend.NewAddressBackend(nlbackend.AddressBackendDeps{JournalIO: JournalIO()}))
 	if err != nil {
 		t.Fatal(err)
 	}

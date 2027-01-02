@@ -23,8 +23,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -121,7 +121,7 @@ func addBGPTableOwnerRoute(
 	route := &netlink.Route{
 		Family:    netlink.FAMILY_V6,
 		Table:     table,
-		Protocol:  netif.EBGPRouteProtocol,
+		Protocol:  netstate.EBGPRouteProtocol,
 		Priority:  metric,
 		Dst:       &net.IPNet{IP: prefix.Addr().AsSlice(), Mask: net.CIDRMask(prefix.Bits(), 128)},
 		Gw:        gateway.AsSlice(),
@@ -134,7 +134,7 @@ func addBGPTableOwnerRoute(
 
 func bgpTableOwnerRoutePresent(t *testing.T, table int, prefix netip.Prefix, device string) bool {
 	t.Helper()
-	filter := &netlink.Route{Table: table, Protocol: netif.EBGPRouteProtocol}
+	filter := &netlink.Route{Table: table, Protocol: netstate.EBGPRouteProtocol}
 	routes, err := netlink.RouteListFiltered(
 		netlink.FAMILY_V6,
 		filter,

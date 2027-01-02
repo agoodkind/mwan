@@ -6,7 +6,6 @@ import (
 
 	"goodkind.io/mwan/core/kernel/autoconfiguration"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 // NewPolicyBackend returns a Linux netlink/sysctl-backed PolicyBackend.
@@ -23,11 +22,11 @@ import (
 //
 // Example:
 //
-//	"/run/mwan/kernel-policy.json" -> netif.OwnedKernelPolicyReconciler
-func NewPolicyBackend() autoconfiguration.PolicyBackend {
+//	"/run/mwan/kernel-policy.json" -> OwnedKernelPolicyReconciler
+func NewPolicyBackend(journalIO JournalIO) autoconfiguration.PolicyBackend {
 	return autoconfiguration.PolicyBackend{
 		ValidateJournal: func(stateFile string) error {
-			if err := netif.ValidateOwnedKernelPolicyJournal(stateFile); err != nil {
+			if err := ValidateOwnedKernelPolicyJournal(stateFile, journalIO.Read); err != nil {
 				slog.Warn(
 					"netlink: validate kernel policy journal failed",
 					"path",
@@ -45,7 +44,7 @@ func NewPolicyBackend() autoconfiguration.PolicyBackend {
 			stateFile string,
 			sysctl netstate.SysctlRunner,
 		) (autoconfiguration.PolicyReconciler, error) {
-			rec, err := netif.NewOwnedKernelPolicyReconciler(stateFile, sysctl)
+			rec, err := NewOwnedKernelPolicyReconciler(stateFile, sysctl, journalIO)
 			if err != nil {
 				slog.Warn(
 					"netlink: open kernel policy reconciler failed",

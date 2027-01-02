@@ -36,8 +36,8 @@ import (
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovstest"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -193,10 +193,10 @@ func startNextHopHarness(
 		{ID: nextHopConnectionID, Name: nextHopWANName, Owner: interfaceintent.OwnerMWAN},
 	})
 
-	monitor := netif.NewMonitor(
+	monitor := nlbackend.NewMonitor(
 		ctx,
 		logger,
-		netif.MonitorConfig{
+		nlbackend.MonitorConfig{
 			Iface:        nextHopWANName,
 			ConnectionID: nextHopConnectionID,
 		},

@@ -15,10 +15,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/health"
+	"goodkind.io/mwan/core/observation"
 	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 )
@@ -258,15 +260,47 @@ func (s *HealthRunner) startModule(
 	}
 
 	deps := health.Dependencies{
-		Connections:        app.daemonConfig.Connections,
-		Log:                app.logger,
-		Alerts:             app.daemonConfig.Notifier,
-		LiveState:          app.daemonConfig.LiveState,
-		OnTransition:       onTransition,
-		Prober:             probebackend.NewHealthClient(),
-		LinkState:          netlinkbackend.NewLinkReader(),
-		Clock:              nil,
-		ObservationBackend: probebackend.NewObservationBackend(),
+		Connections:  app.daemonConfig.Connections,
+		Log:          app.logger,
+		Alerts:       app.daemonConfig.Notifier,
+		LiveState:    app.daemonConfig.LiveState,
+		OnTransition: onTransition,
+		Prober:       probebackend.NewHealthClient(),
+		LinkState:    netlinkbackend.NewLinkReader(),
+		Clock:        nil,
+		ObservationBackend: probebackend.NewObservationBackend(
+			func(
+				ctx context.Context,
+				log *slog.Logger,
+				family string,
+				dest string,
+				source string,
+				mark uint32,
+			) (observation.RouteResult, bool, error) {
+				result, found, err := netlinkbackend.RouteLookup(
+					ctx,
+					log,
+					family,
+					dest,
+					source,
+					mark,
+				)
+				if err != nil {
+					log.WarnContext(ctx, "health: route lookup failed", "dest", dest, "err", err)
+
+					return observation.RouteResult{}, false, fmt.Errorf(
+						"route lookup %s: %w",
+						dest,
+						err,
+					)
+				}
+
+				return observation.RouteResult{
+					OIF:     result.OIF,
+					Gateway: result.Gateway,
+				}, found, nil
+			},
+		),
 	}
 
 	if err := mod.InitWithDependencies(healthCtx, deps); err != nil {

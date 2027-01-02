@@ -25,12 +25,12 @@ import (
 	"goodkind.io/mwan/core/kernel/addresses"
 	kernelnpt "goodkind.io/mwan/core/kernel/npt"
 	"goodkind.io/mwan/core/netstate"
+	"goodkind.io/mwan/core/prefixdelegation"
 	"goodkind.io/mwan/core/wanstate"
 	ebpfbackend "goodkind.io/mwan/daemon/internal/backends/ebpf"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	nftbackend "goodkind.io/mwan/daemon/internal/backends/nftables"
-	"goodkind.io/mwan/daemon/internal/netif"
-	"goodkind.io/mwan/daemon/internal/pd"
 )
 
 type testNATBackend struct {
@@ -99,7 +99,11 @@ func newTestNPTBackend(
 			delegations *netstate.DHCPv6PDStore,
 			log *slog.Logger,
 		) kernelnpt.PrefixSource {
-			return pd.NewAssignmentSource(connections, delegations, pd.New(log))
+			return prefixdelegation.NewAssignmentSource(
+				connections,
+				delegations,
+				prefixdelegation.New(log, nlbackend.NewPrefixProbe(log)),
+			)
 		},
 		OpenTranslator: func() (kernelnpt.EbpfTranslator, error) {
 			translator, err := ebpfbackend.New()
@@ -217,7 +221,12 @@ func newPolicyKernelFixture(t *testing.T, local ...interfaceintent.Address) poli
 		Connections: env.Connections,
 		Providers:   map[string]addresses.Provider{policyConnectionID: {IPv6: translation}},
 		StateFile:   filepath.Join(t.TempDir(), "addresses.json"),
-	}, nlbackend.NewAddressBackend())
+	}, nlbackend.NewAddressBackend(nlbackend.AddressBackendDeps{
+		JournalIO: nlbackend.JournalIO{
+			Read:  fsbackend.NewOS().ReadFile,
+			Write: fsbackend.Write,
+		},
+	}))
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -428,7 +437,7 @@ func TestNPTMappingReusesAndReleasesOnlyOwnedAddresses(t *testing.T) {
 	)
 	module := fixture.module
 	edge := netip.MustParsePrefix("2001:db8:1::1/128")
-	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+	if err := nlbackend.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
 		t.Fatal(err)
 	}
 	policy := fixture.cfg.WANs[0].Translation.NPT
@@ -471,7 +480,7 @@ func TestNPTMappingReusesAndReleasesOnlyOwnedAddresses(t *testing.T) {
 	if err := module.Reconcile(fixture.ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
-	if err := netif.VerifyNPTLocalAddress(fixture.wan, ordinary); err != nil {
+	if err := nlbackend.VerifyNPTLocalAddress(fixture.wan, ordinary); err != nil {
 		t.Fatal(err)
 	}
 	if !fixture.store.Snapshot().Translation[policyConnectionID].V6.Ready {
@@ -530,7 +539,7 @@ func TestNPTReconfigureToMasqueradeReleasesMappedAddress(t *testing.T) {
 	fixture := newPolicyKernelFixture(t)
 	module := fixture.module
 	edge := netip.MustParsePrefix("2001:db8:1::1/128")
-	if err := netif.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
+	if err := nlbackend.VerifyNPTLocalAddress(fixture.wan, edge); err != nil {
 		t.Fatal(err)
 	}
 

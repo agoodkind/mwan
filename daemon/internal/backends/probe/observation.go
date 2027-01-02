@@ -5,6 +5,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -12,13 +13,27 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/observation"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
+// RouteLookupFunc queries the kernel routing table for a destination,
+// source, and firewall mark without importing backends/netlink.
+type RouteLookupFunc func(
+	ctx context.Context,
+	log *slog.Logger,
+	family string,
+	dest string,
+	source string,
+	mark uint32,
+) (observation.RouteResult, bool, error)
+
+var errRouteLookupRequired = errors.New("probe route lookup callback is required")
+
 // ObservationBackend implements core/observation.Backend
-// using Linux netif probes, raw packet captures, and
+// using Linux probes, raw packet captures, and
 // Cloudflare pool health API queries.
-type ObservationBackend struct{}
+type ObservationBackend struct {
+	routeLookup RouteLookupFunc
+}
 
 // NewObservationBackend creates the Linux observation
 // probe and capture backend.
@@ -38,8 +53,8 @@ type ObservationBackend struct{}
 //
 //	HealthService injects NewObservationBackend into
 //	core/health so recurring checks run live probes.
-func NewObservationBackend() ObservationBackend {
-	return ObservationBackend{}
+func NewObservationBackend(routeLookup RouteLookupFunc) ObservationBackend {
+	return ObservationBackend{routeLookup: routeLookup}
 }
 
 // HTTPProbe executes a bound HTTP probe via netif.
@@ -65,9 +80,9 @@ func (ObservationBackend) HTTPProbe(
 	ctx context.Context,
 	spec observation.HTTPProbeSpec,
 ) (observation.HTTPProbeResult, error) {
-	result, err := netif.HTTPProbe(
+	result, err := HTTPProbe(
 		ctx,
-		netif.HTTPProbeSpec{
+		HTTPProbeSpec{
 			Interface: spec.Interface,
 			Family:    spec.Family,
 			Source:    spec.Source,
@@ -116,9 +131,9 @@ func (ObservationBackend) DNSProbe(
 	ctx context.Context,
 	spec observation.DNSProbeSpec,
 ) (observation.DNSProbeResult, error) {
-	result, err := netif.DNSProbe(
+	result, err := DNSProbe(
 		ctx,
-		netif.DNSProbeSpec{
+		DNSProbeSpec{
 			Interface: spec.Interface,
 			Family:    spec.Family,
 			Source:    spec.Source,
@@ -167,7 +182,7 @@ func (ObservationBackend) PingProbe(
 	dest netip.Addr,
 	timeout time.Duration,
 ) (observation.PingProbeResult, error) {
-	result, err := netif.PingProbe(ctx, iface, source, dest, timeout)
+	result, err := PingProbe(ctx, iface, source, dest, timeout)
 	out := observation.PingProbeResult{Source: result.Source}
 	if err != nil {
 		slog.WarnContext(ctx, "probe: ping probe failed", "dest", dest, "err", err)
@@ -205,7 +220,7 @@ func (ObservationBackend) DialProbe(
 	target string,
 	timeout time.Duration,
 ) (net.Conn, error) {
-	conn, err := netif.DialProbe(ctx, iface, source, family, target, timeout)
+	conn, err := DialProbe(ctx, iface, source, family, target, timeout)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: dial probe failed", "target", target, "err", err)
 
@@ -234,7 +249,7 @@ func (ObservationBackend) DialProbe(
 //
 //	Looking up 198.51.100.1 returns OIF "enwan0" and
 //	gateway "192.0.2.1".
-func (ObservationBackend) RouteLookup(
+func (b ObservationBackend) RouteLookup(
 	ctx context.Context,
 	log *slog.Logger,
 	family string,
@@ -242,11 +257,11 @@ func (ObservationBackend) RouteLookup(
 	source string,
 	mark uint32,
 ) (observation.RouteResult, bool, error) {
-	route, found, err := netif.RouteLookup(ctx, log, family, dest, source, mark)
-	out := observation.RouteResult{
-		OIF:     route.OIF,
-		Gateway: route.Gateway,
+	if b.routeLookup == nil {
+		return observation.RouteResult{}, false, errRouteLookupRequired
 	}
+
+	out, found, err := b.routeLookup(ctx, log, family, dest, source, mark)
 	if err != nil {
 		slog.WarnContext(ctx, "probe: route lookup failed", "dest", dest, "err", err)
 

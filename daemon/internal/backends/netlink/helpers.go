@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/netip"
 
 	vnetlink "github.com/vishvananda/netlink"
 
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/netstate"
-	"goodkind.io/mwan/daemon/internal/netif"
+)
+
+const (
+	httpFamilyV6    = "inet6"
+	ipv6AddressBits = 128
 )
 
 type monitorHandleAdapter struct {
@@ -39,10 +42,10 @@ func MonitorFactory() controller.MonitorFactory {
 		log *slog.Logger,
 		cfg controller.MonitorConfig,
 	) controller.MonitorHandle {
-		mon := netif.NewMonitor(
+		mon := NewMonitor(
 			ctx,
 			log,
-			netif.MonitorConfig{
+			MonitorConfig{
 				Iface:        cfg.Iface,
 				Connection:   cfg.Connection,
 				ConnectionID: cfg.ConnectionID,
@@ -68,45 +71,8 @@ func MonitorFactory() controller.MonitorFactory {
 //
 //	With dryRun disabled, writes to net.ipv4.ip_forward modify
 //	/proc/sys/net/ipv4/ip_forward directly.
-func NewSysctl(log *slog.Logger, dryRun bool) *netif.ProcSysctlRunner {
-	return netif.NewProcSysctlRunner(log, dryRun)
-}
-
-// ListInternalIPv6Routes returns connected IPv6 routes on iface.
-//
-// Callstack: steering > [netlink] > netif
-//
-// Called by:
-//
-//	core/kernel/steering IPv6 assignment builder.
-//
-// What it does:
-//  1. Reads connected IPv6 prefixes from main table for iface.
-//
-// Example:
-//
-//	Input:  "lan0"
-//	Output: map[2001:db8:1::/64]CurrentRoute
-func ListInternalIPv6Routes(
-	ctx context.Context,
-	log *slog.Logger,
-	iface string,
-) (map[netip.Prefix]netstate.CurrentRoute, error) {
-	routes, err := netif.ListInternalIPv6Routes(ctx, log, iface)
-	if err != nil {
-		log.WarnContext(
-			ctx,
-			"netlink: list internal IPv6 routes failed",
-			"iface",
-			iface,
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("list internal IPv6 routes on %s: %w", iface, err)
-	}
-
-	return routes, nil
+func NewSysctl(log *slog.Logger, dryRun bool) *ProcSysctlRunner {
+	return NewProcSysctlRunner(log, dryRun)
 }
 
 // LinkIndexByName resolves an interface name to its Linux kernel index.
@@ -162,35 +128,5 @@ func LinkMatchesIdentity(index int, name string, identity string) (bool, error) 
 		return false, nil
 	}
 
-	return netif.LinkMatchesIdentity(link, index, identity), nil
-}
-
-// ListAddrs lists IP addresses configured on iface.
-//
-// Callstack: kernel > [netlink] > netif
-//
-// Called by:
-//
-//	core/kernel/addresses and core/kernel/npt.
-//
-// What it does:
-//  1. Reads current IPv4 and IPv6 addresses configured on iface.
-//
-// Example:
-//
-//	Input:  "enwan0"
-//	Output: []CurrentAddr{{CIDR: "198.51.100.10/24", Family: "inet"}}
-func ListAddrs(
-	ctx context.Context,
-	log *slog.Logger,
-	iface string,
-) ([]netstate.CurrentAddr, error) {
-	addrs, err := netif.ListAddrs(ctx, log, iface)
-	if err != nil {
-		log.WarnContext(ctx, "netlink: list addresses failed", "iface", iface, "err", err)
-
-		return nil, fmt.Errorf("list addresses on %s: %w", iface, err)
-	}
-
-	return addrs, nil
+	return linkMatchesIdentity(link, index, identity), nil
 }

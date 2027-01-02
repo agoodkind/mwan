@@ -4,8 +4,10 @@ package testenv
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,8 +18,40 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
+	"goodkind.io/mwan/core/observation"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
+	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
 )
+
+func JournalIO() nlbackend.JournalIO {
+	return nlbackend.JournalIO{
+		Read:  fsbackend.NewOS().ReadFile,
+		Write: fsbackend.Write,
+	}
+}
+
+func RouteLookupFunc() probebackend.RouteLookupFunc {
+	return func(
+		ctx context.Context,
+		log *slog.Logger,
+		family string,
+		dest string,
+		source string,
+		mark uint32,
+	) (observation.RouteResult, bool, error) {
+		result, found, err := nlbackend.RouteLookup(ctx, log, family, dest, source, mark)
+		if err != nil {
+			return observation.RouteResult{}, false, err
+		}
+
+		return observation.RouteResult{
+			OIF:     result.OIF,
+			Gateway: result.Gateway,
+		}, found, nil
+	}
+}
 
 func WriteStaticRuntimeNetwork(
 	t *testing.T,
@@ -129,7 +163,7 @@ func WaitStaticRuntimeAddress(
 	var observed []netlink.Addr
 	for time.Now().Before(deadline) {
 		link, err := netlink.LinkByName(name)
-		if netif.IsLinkNotFound(err) {
+		if nlbackend.IsLinkNotFound(err) {
 			AssertRuntimeDaemonRunning(t, daemon)
 			time.Sleep(50 * time.Millisecond)
 			continue
@@ -196,7 +230,7 @@ func WaitConfiguredRuntimeRoute(
 		}
 		for _, route := range routes {
 			if route.Dst != nil && route.Dst.String() == destination &&
-				route.Protocol == netif.OwnedStaticRouteProtocol &&
+				route.Protocol == netstate.OwnedStaticRouteProtocol &&
 				route.Priority == metric {
 				return route
 			}
@@ -269,7 +303,7 @@ func WaitStaticRuntimeRoute(
 		found := false
 		for _, route := range routes {
 			if route.Priority == metric && route.Gw.Equal(net.ParseIP(gateway)) &&
-				route.Protocol == netif.OwnedStaticRouteProtocol {
+				route.Protocol == netstate.OwnedStaticRouteProtocol {
 				found = true
 			}
 		}

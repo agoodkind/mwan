@@ -19,9 +19,9 @@ import (
 
 	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -68,7 +68,7 @@ func TestNextHopMACResolutionPrecedence(t *testing.T) {
 						},
 					},
 				},
-				Neighbors: []netif.CurrentNeighbor{
+				Neighbors: []netstate.CurrentNeighbor{
 					{
 						Family:       testNextHopFamilyV4,
 						IP:           testNextHopV4GW,
@@ -78,7 +78,7 @@ func TestNextHopMACResolutionPrecedence(t *testing.T) {
 				},
 			},
 			IPv6: wanstate.FamilyState{
-				Routes: []netif.CurrentRoute{
+				Routes: []netstate.CurrentRoute{
 					{
 						Family: testNextHopFamilyV6,
 						Dest:   testNextHopDefaultDst,
@@ -86,7 +86,7 @@ func TestNextHopMACResolutionPrecedence(t *testing.T) {
 						Metric: testNextHopMetricV6,
 					},
 				},
-				Neighbors: []netif.CurrentNeighbor{
+				Neighbors: []netstate.CurrentNeighbor{
 					{
 						Family:       testNextHopFamilyV6,
 						IP:           testNextHopV6GW,
@@ -115,7 +115,7 @@ func TestNextHopMACResolutionPrecedence(t *testing.T) {
 	state.IPv4.ConfiguredGateway = netip.MustParseAddr(testNextHopV4Fallback)
 	state.IPv4.Neighbors = append(
 		state.IPv4.Neighbors,
-		netif.CurrentNeighbor{
+		netstate.CurrentNeighbor{
 			Family:       testNextHopFamilyV4,
 			IP:           testNextHopV4Fallback,
 			HardwareAddr: testNextHopAltMAC,
@@ -140,7 +140,7 @@ func TestNextHopMACUnresolvedAndAmbiguous(t *testing.T) {
 					ID: testNextHopConnID,
 					IPv4: wanstate.FamilyState{
 						ConfiguredGateway: netip.MustParseAddr(testNextHopV4GW),
-						Neighbors: []netif.CurrentNeighbor{
+						Neighbors: []netstate.CurrentNeighbor{
 							{
 								Family:       testNextHopFamilyV4,
 								IP:           testNextHopV4GW,
@@ -163,7 +163,7 @@ func TestNextHopMACUnresolvedAndAmbiguous(t *testing.T) {
 			testNextHopConnID: {
 				ID: testNextHopConnID,
 				IPv6: wanstate.FamilyState{
-					Routes: []netif.CurrentRoute{
+					Routes: []netstate.CurrentRoute{
 						{
 							Family: testNextHopFamilyV6,
 							Dest:   testNextHopDefaultDst,
@@ -189,7 +189,7 @@ func TestNextHopMACUnresolvedAndAmbiguous(t *testing.T) {
 	}
 }
 
-func testNextHopProbeSnapshot(neighbors []netif.CurrentNeighbor) wanstate.Snapshot {
+func testNextHopProbeSnapshot(neighbors []netstate.CurrentNeighbor) wanstate.Snapshot {
 	return wanstate.Snapshot{
 		Connections: map[string]wanstate.ConnectionState{
 			testNextHopConnID: {
@@ -198,7 +198,7 @@ func testNextHopProbeSnapshot(neighbors []netif.CurrentNeighbor) wanstate.Snapsh
 				IfIndex:    testNextHopIfIndex,
 				LinkState:  "up",
 				IPv6: wanstate.FamilyState{
-					Routes: []netif.CurrentRoute{
+					Routes: []netstate.CurrentRoute{
 						{
 							Family: testNextHopFamilyV6,
 							Dest:   testNextHopDefaultDst,
@@ -258,7 +258,7 @@ func TestTriggerMissingNeighborProbesRateLimitsAndResets(t *testing.T) {
 			}
 
 			unresolved := testNextHopProbeSnapshot(nil)
-			resolvedSnap := testNextHopProbeSnapshot([]netif.CurrentNeighbor{
+			resolvedSnap := testNextHopProbeSnapshot([]netstate.CurrentNeighbor{
 				{
 					Family:       testNextHopFamilyV6,
 					IP:           testNextHopV6GW,

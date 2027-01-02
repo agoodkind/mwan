@@ -26,7 +26,7 @@ import (
 
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/core/controller"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/core/wanstate"
 )
@@ -353,7 +353,7 @@ func sweepRoute(t *testing.T, link netlink.Link, destination string) *netlink.Ro
 		Dst:       network,
 		Gw:        net.ParseIP(sweepGateway),
 		Priority:  sweepMetric,
-		Protocol:  netif.EBGPRouteProtocol,
+		Protocol:  netstate.EBGPRouteProtocol,
 		Table:     unix.RT_TABLE_MAIN,
 	}
 }

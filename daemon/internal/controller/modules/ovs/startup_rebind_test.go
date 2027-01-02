@@ -25,9 +25,9 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -285,17 +285,17 @@ func (h *startupRebindHarness) seedAcquiringState(v4Acq string, v6Acq string) {
 }
 
 func (h *startupRebindHarness) recordObservedSnapshot(
-	routes []netif.CurrentRoute,
-	neighbors []netif.CurrentNeighbor,
+	routes []netstate.CurrentRoute,
+	neighbors []netstate.CurrentNeighbor,
 ) {
-	h.store.RecordObservation(netif.Event{
-		Kind:         netif.EvResync,
+	h.store.RecordObservation(netstate.Event{
+		Kind:         netstate.EvResync,
 		Iface:        startupTestIface,
 		ConnectionID: startupTestConnID,
 		ActualIface:  startupTestIface,
 		IfIndex:      startupTestIfIndex,
 		ObservedAt:   time.Now(),
-		Snapshot: &netif.Snapshot{
+		Snapshot: &netstate.Snapshot{
 			ConnectionID: startupTestConnID,
 			Iface:        startupTestIface,
 			ActualIface:  startupTestIface,
@@ -479,7 +479,7 @@ func TestStartupRebindDefersUntilLeasesAndNextHopMACResolve(t *testing.T) {
 				)
 			}
 
-			v6Routes := []netif.CurrentRoute{
+			v6Routes := []netstate.CurrentRoute{
 				{
 					Family: startupTestFamilyV6,
 					Dest:   "default",
@@ -509,7 +509,7 @@ func TestStartupRebindDefersUntilLeasesAndNextHopMACResolve(t *testing.T) {
 
 			harness.recordObservedSnapshot(
 				v6Routes,
-				[]netif.CurrentNeighbor{
+				[]netstate.CurrentNeighbor{
 					{
 						Family:       startupTestFamilyV4,
 						IP:           startupTestIPv4GW,
@@ -646,7 +646,7 @@ func TestStartupRebindExpiresOnSynctestDeadline(t *testing.T) {
 			harness.bindStartupDHCPv4()
 			harness.bindStartupDHCPv6PD()
 			harness.recordObservedSnapshot(
-				[]netif.CurrentRoute{
+				[]netstate.CurrentRoute{
 					{
 						Family: startupTestFamilyV6,
 						Dest:   "default",
@@ -654,7 +654,7 @@ func TestStartupRebindExpiresOnSynctestDeadline(t *testing.T) {
 						Metric: startupTestMetricV6,
 					},
 				},
-				[]netif.CurrentNeighbor{
+				[]netstate.CurrentNeighbor{
 					{
 						Family:       startupTestFamilyV4,
 						IP:           startupTestIPv4GW,

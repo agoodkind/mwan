@@ -24,9 +24,9 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -79,7 +79,7 @@ func TestStartupTimeoutKeepsRulesAndRaisesAlert(t *testing.T) {
 			harness.bindStartupDHCPv4()
 			harness.bindStartupDHCPv6PD()
 			harness.recordObservedSnapshot(
-				[]netif.CurrentRoute{
+				[]netstate.CurrentRoute{
 					{
 						Family: startupTestFamilyV6,
 						Dest:   "default",
@@ -87,7 +87,7 @@ func TestStartupTimeoutKeepsRulesAndRaisesAlert(t *testing.T) {
 						Metric: startupTestMetricV6,
 					},
 				},
-				[]netif.CurrentNeighbor{
+				[]netstate.CurrentNeighbor{
 					{
 						Family:       startupTestFamilyV4,
 						IP:           startupTestIPv4GW,
@@ -254,7 +254,7 @@ func TestNextHopNUDFailedPreservesRulesAndReprobesWithBackoff(t *testing.T) {
 						Observation: "fresh",
 						IPv6: wanstate.FamilyState{
 							ConfiguredGateway: netip.MustParseAddr(testNextHopV6GW),
-							Neighbors: []netif.CurrentNeighbor{
+							Neighbors: []netstate.CurrentNeighbor{
 								{
 									Family:       testNextHopFamilyV6,
 									IP:           testNextHopV6GW,
@@ -302,7 +302,7 @@ func TestNextHopNUDFailedPreservesRulesAndReprobesWithBackoff(t *testing.T) {
 						Observation: "fresh",
 						IPv6: wanstate.FamilyState{
 							ConfiguredGateway: netip.MustParseAddr(testNextHopV6GW),
-							Neighbors: []netif.CurrentNeighbor{
+							Neighbors: []netstate.CurrentNeighbor{
 								{
 									Family:       testNextHopFamilyV6,
 									IP:           testNextHopV6GW,
@@ -434,7 +434,7 @@ func TestNextHopNUDFailedPreservesRulesAndReprobesWithBackoff(t *testing.T) {
 						},
 					}
 
-					failedSnap := testNextHopProbeSnapshot([]netif.CurrentNeighbor{
+					failedSnap := testNextHopProbeSnapshot([]netstate.CurrentNeighbor{
 						{
 							Family:       testNextHopFamilyV6,
 							IP:           testNextHopV6GW,
@@ -442,7 +442,7 @@ func TestNextHopNUDFailedPreservesRulesAndReprobesWithBackoff(t *testing.T) {
 							State:        netlink.NUD_FAILED,
 						},
 					})
-					recoveredSnap := testNextHopProbeSnapshot([]netif.CurrentNeighbor{
+					recoveredSnap := testNextHopProbeSnapshot([]netstate.CurrentNeighbor{
 						{
 							Family:       testNextHopFamilyV6,
 							IP:           testNextHopV6GW,
@@ -690,7 +690,7 @@ func TestColdBootOmittedRulesReportPerFamilyMetadata(t *testing.T) {
 			harness.bindStartupDHCPv4()
 			harness.recordObservedSnapshot(
 				nil,
-				[]netif.CurrentNeighbor{
+				[]netstate.CurrentNeighbor{
 					{
 						Family:       startupTestFamilyV4,
 						IP:           startupTestIPv4GW,

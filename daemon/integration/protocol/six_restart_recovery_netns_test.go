@@ -23,7 +23,8 @@ import (
 	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/daemon/integration/internal/testenv"
-	"goodkind.io/mwan/daemon/internal/netif"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 const (
@@ -403,7 +404,7 @@ func waitDHCPv6RestartEdgeReleased(
 	var addresses []netlink.Addr
 	for time.Now().Before(deadline) {
 		link, err := netlink.LinkByName("enwan0")
-		if netif.IsLinkNotFound(err) {
+		if nlbackend.IsLinkNotFound(err) {
 			testenv.AssertRuntimeDaemonRunning(t, daemon)
 			time.Sleep(50 * time.Millisecond)
 			continue
@@ -503,9 +504,9 @@ func savedDHCPv6RestartDeadline(t *testing.T, directory string) time.Time {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("read saved DHCPv6 assignment: entries=%v err=%v", entries, err)
 	}
-	record, err := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
+	record, err := fsbackend.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
 		"isp1",
-		netif.LeaseProtocolDHCPv6,
+		fsbackend.LeaseProtocolDHCPv6,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -535,9 +536,9 @@ func assertDHCPv6OtherPrefixValid(t *testing.T, directory string) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("multi-prefix recovery record is absent: entries=%v err=%v", entries, err)
 	}
-	record, err := netif.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
+	record, err := fsbackend.NewLeaseStore(filepath.Join(directory, entries[0].Name())).Load(
 		"isp1",
-		netif.LeaseProtocolDHCPv6,
+		fsbackend.LeaseProtocolDHCPv6,
 	)
 	if err != nil {
 		t.Fatal(err)

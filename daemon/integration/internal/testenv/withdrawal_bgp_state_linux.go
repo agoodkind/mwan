@@ -11,7 +11,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
 )
 
 type BgpRuntimeSession struct {
@@ -220,7 +220,7 @@ func BgpRuntimeGuardedRead(
 
 func BgpRuntimeGatewayRoute(t *testing.T, device string, prefix netip.Prefix) bool {
 	t.Helper()
-	filter := &netlink.Route{Table: unix.RT_TABLE_MAIN, Protocol: netif.EBGPRouteProtocol}
+	filter := &netlink.Route{Table: unix.RT_TABLE_MAIN, Protocol: netstate.EBGPRouteProtocol}
 	routes, err := netlink.RouteListFiltered(
 		netlink.FAMILY_V6,
 		filter,

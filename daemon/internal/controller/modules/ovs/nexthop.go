@@ -22,9 +22,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -146,7 +146,7 @@ func (v leaseValues) nextHopMAC(kind leaseKind, connectionID string) (string, er
 			continue
 		}
 
-		if entry.HardwareAddr != "" && netif.IsResolvedNeighborState(entry.State) {
+		if entry.HardwareAddr != "" && netstate.IsResolvedNeighborState(entry.State) {
 			return entry.HardwareAddr, nil
 		}
 	}
@@ -306,7 +306,7 @@ func isDefaultGatewayAssignment(assignment interfaceintent.Assignment, now time.
 }
 
 func defaultGatewayFromRoutes(
-	routes []netif.CurrentRoute,
+	routes []netstate.CurrentRoute,
 	wantIPv4 bool,
 ) (netip.Addr, gatewayResolution) {
 	var (
@@ -349,7 +349,7 @@ func defaultGatewayFromRoutes(
 	return bestAddr, gatewayValid
 }
 
-func isDefaultObservedRoute(route netif.CurrentRoute) bool {
+func isDefaultObservedRoute(route netstate.CurrentRoute) bool {
 	if route.Type != 0 && route.Type != unix.RTN_UNICAST {
 		return false
 	}
@@ -357,7 +357,7 @@ func isDefaultObservedRoute(route netif.CurrentRoute) bool {
 	return route.Dest == "default" || route.Dest == "0.0.0.0/0" || route.Dest == "::/0"
 }
 
-func observedRouteGateways(route netif.CurrentRoute, wantIPv4 bool) []netip.Addr {
+func observedRouteGateways(route netstate.CurrentRoute, wantIPv4 bool) []netip.Addr {
 	var gateways []netip.Addr
 
 	if len(route.NextHops) > 0 {

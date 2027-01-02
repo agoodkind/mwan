@@ -19,17 +19,18 @@ import (
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/netif"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
 // ReleaseCheckReport holds the structured result of check-release.
 type ReleaseCheckReport struct {
-	OK            bool                        `json:"ok"`
-	ConnectionID  string                      `json:"connection_id"`
-	PreviousOwner string                      `json:"previous_owner"`
-	Receipts      *netif.OwnedReleaseReceipts `json:"receipts,omitempty"`
-	Error         string                      `json:"error,omitempty"`
+	OK            bool                            `json:"ok"`
+	ConnectionID  string                          `json:"connection_id"`
+	PreviousOwner string                          `json:"previous_owner"`
+	Receipts      *nlbackend.OwnedReleaseReceipts `json:"receipts,omitempty"`
+	Error         string                          `json:"error,omitempty"`
 }
 
 // WriteText writes the ownership receipt summary and release verdict in plain
@@ -181,11 +182,12 @@ func inspectConnectionRelease(
 		return report, exitCheckFailed
 	}
 
-	receipts, err := netif.InspectOwnedRelease(
+	receipts, err := nlbackend.InspectOwnedRelease(
 		connectionID,
 		modules.Links.StateFile,
 		modules.Addresses.StateFile,
 		modules.Autoconfiguration.StateFile,
+		fsbackend.NewOS().ReadFile,
 	)
 	if err != nil {
 		report.Error = fmt.Sprintf("release verification failed: %v", err)

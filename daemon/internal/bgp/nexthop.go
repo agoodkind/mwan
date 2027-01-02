@@ -8,11 +8,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/netstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 type nextHopMatch struct {
-	route netif.CurrentRoute
+	route netstate.CurrentRoute
 	found bool
 	err   error
 }
@@ -29,7 +30,7 @@ func (f *FIB) gateway(
 
 	match, cached := matches[nextHop]
 	if !cached {
-		match.route, match.found, match.err = netif.RouteMatch(
+		match.route, match.found, match.err = nlbackend.RouteMatch(
 			ctx,
 			f.log,
 			prefixFamily(prefix),

@@ -10,8 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
@@ -313,7 +313,7 @@ func observedAddressesItems(
 	base string,
 	family string,
 	observation string,
-	addresses []netif.CurrentAddr,
+	addresses []netstate.CurrentAddr,
 ) []yangpub.Item {
 	items := make([]yangpub.Item, 0, len(addresses)*observedAddressBaseFieldCount)
 
@@ -329,7 +329,7 @@ func observedAddressesItems(
 	return items
 }
 
-func observedRoutesItems(base string, routes []netif.CurrentRoute) []yangpub.Item {
+func observedRoutesItems(base string, routes []netstate.CurrentRoute) []yangpub.Item {
 	var items []yangpub.Item
 
 	for _, route := range routes {
@@ -380,7 +380,7 @@ func observedAddressItems(
 	addressID string,
 	family string,
 	observation string,
-	address netif.CurrentAddr,
+	address netstate.CurrentAddr,
 ) []yangpub.Item {
 	items := []yangpub.Item{
 		{Path: path + "/id", Value: addressID},
@@ -402,12 +402,12 @@ func observedAddressItems(
 	return items
 }
 
-func observedIPv6AddressPhase(address netif.CurrentAddr) string {
-	if address.Flags&netif.IFAFDADFailed != 0 {
+func observedIPv6AddressPhase(address netstate.CurrentAddr) string {
+	if address.Flags&netstate.IFAFDADFailed != 0 {
 		return "dad-failed"
 	}
 
-	if address.Flags&netif.IFAFTentative != 0 {
+	if address.Flags&netstate.IFAFTentative != 0 {
 		return "tentative"
 	}
 
@@ -415,14 +415,14 @@ func observedIPv6AddressPhase(address netif.CurrentAddr) string {
 		return "invalid"
 	}
 
-	if address.Flags&netif.IFAFDeprecated != 0 || address.PreferredLifetime == 0 {
+	if address.Flags&netstate.IFAFDeprecated != 0 || address.PreferredLifetime == 0 {
 		return "deprecated"
 	}
 
 	return "usable"
 }
 
-func observedRARouterValidity(observation string, routes []netif.CurrentRoute) string {
+func observedRARouterValidity(observation string, routes []netstate.CurrentRoute) string {
 	if observation != "fresh" {
 		return "unknown"
 	}
@@ -493,11 +493,11 @@ func assignmentIdentity(assignment interfaceintent.Assignment) string {
 	return stableIdentity(parts...)
 }
 
-func hopIdentity(hop netif.RouteNextHop) string {
+func hopIdentity(hop netstate.RouteNextHop) string {
 	return stableIdentity(strconv.Itoa(hop.LinkIndex), hop.Via, hop.Dev, strconv.Itoa(hop.Weight))
 }
 
-func routeIdentity(route netif.CurrentRoute) string {
+func routeIdentity(route netstate.CurrentRoute) string {
 	hops := make([]string, 0, len(route.NextHops))
 	for _, hop := range route.NextHops {
 		hops = append(hops, hopIdentity(hop))

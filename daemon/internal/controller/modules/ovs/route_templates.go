@@ -26,10 +26,10 @@ import (
 	"time"
 
 	"goodkind.io/mwan/core/bgpsession"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -197,7 +197,7 @@ func resolveRouteNextHopMAC(
 
 		for _, entry := range neighbors {
 			if entry.IP == targetIP && entry.HardwareAddr != "" &&
-				netif.IsResolvedNeighborState(entry.State) {
+				netstate.IsResolvedNeighborState(entry.State) {
 				return entry.HardwareAddr, true
 			}
 		}

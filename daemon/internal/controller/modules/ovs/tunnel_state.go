@@ -27,10 +27,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/backends/ovsctl"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -128,7 +128,7 @@ func (t *neighborTracker) handleEvent(event neighborEvent) bool {
 			return false
 		}
 
-		if event.mac == "" || !netif.IsResolvedNeighborState(event.state) {
+		if event.mac == "" || !netstate.IsResolvedNeighborState(event.state) {
 			return false
 		}
 

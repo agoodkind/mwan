@@ -15,8 +15,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -182,7 +182,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		bgp.FIBConfig{
 			Tables:        []int{sessionRouteTable},
 			InternalIface: sessionLink.Attrs().Name,
-			Protocol:      netif.EBGPRouteProtocol,
+			Protocol:      netstate.EBGPRouteProtocol,
 		},
 		sessionLogger(),
 	)
@@ -226,7 +226,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -234,7 +234,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -242,7 +242,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertNoKernelRoute(t, undeclared, sessionLink)
 
@@ -260,7 +260,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -268,7 +268,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -276,7 +276,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -284,7 +284,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	internalWithdrawal := bgp.PathEvent{Peer: "internal", Prefix: allowed, Withdrawn: true}
@@ -296,7 +296,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 	applyFIB(t, internalFIB, internalShared)
 
@@ -314,7 +314,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		sessionLink,
 		peerNextHop,
 		sessionRouteMetric,
-		netif.EBGPRouteProtocol,
+		netstate.EBGPRouteProtocol,
 	)
 
 	// The kernel rejects a gateway that is an address of the host.
@@ -345,7 +345,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	peer.announce(t, allowed, peerNextHop)
@@ -370,7 +370,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	peer.announce(t, allowed, peerNextHop)
@@ -395,7 +395,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 	assertKernelRoute(
 		t,
@@ -403,7 +403,7 @@ func TestSessionInstallsAcceptedRoutesInKernel(t *testing.T) {
 		internalLink,
 		internalNextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 }
 
@@ -475,7 +475,7 @@ func TestFIBResolvesNextHopOnlyWithOption(t *testing.T) {
 		link,
 		nextHop,
 		kernelDefaultIPv6Metric,
-		netif.IBGPRouteProtocol,
+		netstate.IBGPRouteProtocol,
 	)
 
 	sessionFIB := bgp.NewFIB(
@@ -485,7 +485,7 @@ func TestFIBResolvesNextHopOnlyWithOption(t *testing.T) {
 			},
 			InternalIface:  link.Attrs().Name,
 			Metric:         sessionRouteMetric,
-			Protocol:       netif.EBGPRouteProtocol,
+			Protocol:       netstate.EBGPRouteProtocol,
 			ResolveNextHop: true,
 		},
 		sessionLogger(),
@@ -495,7 +495,14 @@ func TestFIBResolvesNextHopOnlyWithOption(t *testing.T) {
 		sessionFIB,
 		bgp.PathEvent{Peer: "external", Prefix: sessionPrefix, NextHop: nextHop},
 	)
-	assertKernelRoute(t, sessionPrefix, link, neighbor, sessionRouteMetric, netif.EBGPRouteProtocol)
+	assertKernelRoute(
+		t,
+		sessionPrefix,
+		link,
+		neighbor,
+		sessionRouteMetric,
+		netstate.EBGPRouteProtocol,
+	)
 }
 
 func TestFIBResolvesLinkLocalNextHopOnInternalInterface(t *testing.T) {
@@ -541,7 +548,7 @@ func TestFIBKeepsDistinctRouterNextHops(t *testing.T) {
 		Dst:       &net.IPNet{IP: recursive.AsSlice(), Mask: net.CIDRMask(128, 128)},
 		Gw:        second.NextHop.AsSlice(),
 		LinkIndex: link.Attrs().Index,
-		Protocol:  netif.OwnedStaticRouteProtocol,
+		Protocol:  netstate.OwnedStaticRouteProtocol,
 	}
 	if err := netlink.RouteAdd(static); err != nil {
 		t.Fatalf("install the configured route to BGP next hop %s: %v", recursive, err)
@@ -691,7 +698,7 @@ func providerFIBFixture(
 				sessionRouteTable + 1,
 			},
 			InternalIface:    link.Attrs().Name,
-			Protocol:         netif.IBGPRouteProtocol,
+			Protocol:         netstate.IBGPRouteProtocol,
 			ProviderNextHops: true,
 		},
 		sessionLogger(),
@@ -718,7 +725,7 @@ func assertProviderRoute(t *testing.T, prefix netip.Prefix, gateway netip.Addr, 
 		routes := listProviderRoutes(t, prefix, table)
 		found := false
 		for _, route := range routes {
-			if route.Protocol != netif.IBGPRouteProtocol {
+			if route.Protocol != netstate.IBGPRouteProtocol {
 				continue
 			}
 			if !want || !route.Gw.Equal(gateway.AsSlice()) {
@@ -785,7 +792,7 @@ func TestFIBRefreshKeepsCoveringRouteAndRestoresMissingRoute(t *testing.T) {
 	covering := netip.MustParsePrefix("2001:db8:50::/64")
 	nextHop := netip.MustParseAddr("2001:db8:50::1")
 	addNextHopRoute(t, link, unix.RT_TABLE_MAIN, covering, neighbor)
-	learnedFilter := &netlink.Route{Table: unix.RT_TABLE_MAIN, Protocol: netif.EBGPRouteProtocol}
+	learnedFilter := &netlink.Route{Table: unix.RT_TABLE_MAIN, Protocol: netstate.EBGPRouteProtocol}
 	fib := bgp.NewFIB(
 		bgp.FIBConfig{
 			Tables: []int{
@@ -793,7 +800,7 @@ func TestFIBRefreshKeepsCoveringRouteAndRestoresMissingRoute(t *testing.T) {
 			},
 			InternalIface:  link.Attrs().Name,
 			Metric:         sessionRouteMetric,
-			Protocol:       netif.EBGPRouteProtocol,
+			Protocol:       netstate.EBGPRouteProtocol,
 			ResolveNextHop: true,
 		},
 		sessionLogger(),
@@ -891,5 +898,5 @@ func TestSessionRetryInstallsUnresolvedPathAndRemovesRejection(t *testing.T) {
 			learned,
 		)
 	}
-	assertKernelRoute(t, learned, link, neighbor, sessionRouteMetric, netif.EBGPRouteProtocol)
+	assertKernelRoute(t, learned, link, neighbor, sessionRouteMetric, netstate.EBGPRouteProtocol)
 }

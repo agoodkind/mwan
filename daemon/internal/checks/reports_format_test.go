@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/core/output"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/checks"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestOwnedAddressesReportFormats(t *testing.T) {
@@ -111,7 +111,7 @@ func TestOwnedAddressesReportFormats(t *testing.T) {
 func TestReleaseCheckReportFormats(t *testing.T) {
 	t.Parallel()
 
-	receipts := netif.OwnedReleaseReceipts{
+	receipts := nlbackend.OwnedReleaseReceipts{
 		LinksPresent:        true,
 		AddressesPresent:    true,
 		KernelPolicyPresent: true,

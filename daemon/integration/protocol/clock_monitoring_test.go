@@ -176,7 +176,7 @@ func exerciseContinuousObservation(
 		Runtime: observation.RuntimeConfig{
 			MachineIDPath: machineIDPath,
 			ProbeBinary:   binary,
-			Backend:       probebackend.NewObservationBackend(),
+			Backend:       probebackend.NewObservationBackend(testenv.RouteLookupFunc()),
 		},
 		Checks: []observation.ScheduledCheck{
 			{Check: fast, IntervalSeconds: 1},
@@ -275,7 +275,7 @@ func runLocalObservation(
 	executor := observation.NewExecutor(
 		observation.RuntimeConfig{
 			MachineIDPath: machineIDPath,
-			Backend:       probebackend.NewObservationBackend(),
+			Backend:       probebackend.NewObservationBackend(testenv.RouteLookupFunc()),
 		},
 		nil,
 	)

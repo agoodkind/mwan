@@ -28,6 +28,7 @@ import (
 	"goodkind.io/mwan/core/nptv6"
 	"goodkind.io/mwan/core/wanstate"
 	ebpfbackend "goodkind.io/mwan/daemon/internal/backends/ebpf"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	nftbackend "goodkind.io/mwan/daemon/internal/backends/nftables"
 )
@@ -137,7 +138,12 @@ func TestMasqueradeAddressReadinessWithoutDHCPv6Lease(t *testing.T) {
 			"wan0": {IPv6: &config.IPv6Translation{Mode: config.TranslationMasquerade}},
 		},
 		StateFile: filepath.Join(t.TempDir(), "state.json"),
-	}, nlbackend.NewAddressBackend())
+	}, nlbackend.NewAddressBackend(nlbackend.AddressBackendDeps{
+		JournalIO: nlbackend.JournalIO{
+			Read:  fsbackend.NewOS().ReadFile,
+			Write: fsbackend.Write,
+		},
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +439,12 @@ func newNativeReadinessModule(
 			Connections: connections,
 			Providers:   providers,
 			StateFile:   filepath.Join(t.TempDir(), "addresses.json"),
-		}, nlbackend.NewAddressBackend())
+		}, nlbackend.NewAddressBackend(nlbackend.AddressBackendDeps{
+			JournalIO: nlbackend.JournalIO{
+				Read:  fsbackend.NewOS().ReadFile,
+				Write: fsbackend.Write,
+			},
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}

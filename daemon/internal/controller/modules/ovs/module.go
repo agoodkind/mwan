@@ -26,8 +26,8 @@ import (
 	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/dataplane/packettrap"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 var (
@@ -85,7 +85,7 @@ func newModule(settings controller.ModuleConfig) (*module, error) {
 		lookupLocalMAC:          lookupLinuxLocalMAC,
 		readTunnelNeighbors:     readOVSTunnelNeighbors,
 		readPreservedSwitch:     readOVSPreservedSwitch,
-		probeNeighbor:           netif.ProbeNeighbor,
+		probeNeighbor:           nlbackend.ProbeNeighbor,
 		lastError:               nil,
 		openFlowBlocked:         false,
 		hasApplied:              false,

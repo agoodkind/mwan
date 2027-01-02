@@ -16,10 +16,10 @@ import (
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 func TestCardMetricsRunnerConfigurationAndStopLifecycle(t *testing.T) {
@@ -93,18 +93,18 @@ func TestReadRuntimeCardMetricsSummarizesRulesAndReadiness(t *testing.T) {
 	connB.Name = "enwan0"
 	store.SetConnections([]interfaceintent.Connection{connA, connB})
 
-	var snapA netif.Snapshot
+	var snapA netstate.Snapshot
 	snapA.ConnectionID = "isp-a"
 	snapA.Iface = "enwan0"
 	snapA.ActualIface = "enwan0"
 	snapA.LinkUp = true
-	snapA.Addresses = []netif.CurrentAddr{
+	snapA.Addresses = []netstate.CurrentAddr{
 		{CIDR: "198.51.100.2/30", Family: "inet"},
-		{CIDR: "2001:db8:1::2/64", Family: "inet6", Flags: netif.IFAFTentative},
+		{CIDR: "2001:db8:1::2/64", Family: "inet6", Flags: netstate.IFAFTentative},
 	}
 
-	var resync netif.Event
-	resync.Kind = netif.EvResync
+	var resync netstate.Event
+	resync.Kind = netstate.EvResync
 	resync.ConnectionID = "isp-a"
 	resync.Iface = "enwan0"
 	resync.ActualIface = "enwan0"

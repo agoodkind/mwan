@@ -19,9 +19,10 @@ import (
 	"strconv"
 	"strings"
 
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/networkjson"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/controller/modules/ovs"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -223,7 +224,7 @@ func (report NetworkCheckReport) TableRows() [][]string {
 type gatewayCheckDeps struct {
 	loadNetwork     func() (*networkjson.Config, error)
 	loadNetworkFrom func(string, string) (*networkjson.Config, error)
-	listAddrs       func(context.Context, *slog.Logger, string) ([]netif.CurrentAddr, error)
+	listAddrs       func(context.Context, *slog.Logger, string) ([]netstate.CurrentAddr, error)
 }
 
 func runCheckOwnedAddresses(ctx context.Context) (OwnedAddressesReport, int) {
@@ -240,7 +241,7 @@ func newGatewayCheckDeps() gatewayCheckDeps {
 			return networkload.Load(networkjson.DefaultPath, networkjson.DefaultSchemaDir)
 		},
 		loadNetworkFrom: networkload.Load,
-		listAddrs:       netif.ListAddrs,
+		listAddrs:       nlbackend.ListAddrs,
 	}
 }
 
@@ -280,7 +281,7 @@ func checkOwnedAddresses(ctx context.Context, deps gatewayCheckDeps) (OwnedAddre
 			externals = append(externals, mapping.External)
 		}
 
-		owned, err := netif.OnLinkMappedAddresses(held, externals)
+		owned, err := nlbackend.OnLinkMappedAddresses(held, externals)
 		if err != nil {
 			report.Error = fmt.Sprintf("addresses on %s unreadable: %v", entry.Iface, err)
 
@@ -368,7 +369,7 @@ func checkNetwork(
 	return report, exitCheckOK
 }
 
-func holdsHostAddress(held []netif.CurrentAddr, address netip.Addr) bool {
+func holdsHostAddress(held []netstate.CurrentAddr, address netip.Addr) bool {
 	want := netip.PrefixFrom(address, gatewayHostPrefixBits).String()
 
 	for _, current := range held {

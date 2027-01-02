@@ -22,10 +22,10 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/netstate"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/core/watch"
 	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
-	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/restconf"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/internal/yangpub"
@@ -542,7 +542,7 @@ func verifyIPv6OperationalObservation(
 		store,
 		func(state wanstate.ConnectionState) bool {
 			for _, observed := range state.IPv6.Addresses {
-				if observed.CIDR == cidr && observed.Flags&netif.IFAFTentative != 0 {
+				if observed.CIDR == cidr && observed.Flags&netstate.IFAFTentative != 0 {
 					return true
 				}
 			}
@@ -557,7 +557,7 @@ func verifyIPv6OperationalObservation(
 		store,
 		func(state wanstate.ConnectionState) bool {
 			for _, observed := range state.IPv6.Addresses {
-				if observed.CIDR == cidr && observed.Flags&netif.IFAFTentative == 0 {
+				if observed.CIDR == cidr && observed.Flags&netstate.IFAFTentative == 0 {
 					return true
 				}
 			}
@@ -723,7 +723,7 @@ func verifyIPv6DADFailure(
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerAddress.Flags = netif.IFAFNoDAD
+	peerAddress.Flags = netstate.IFAFNoDAD
 	if err := netlink.AddrAdd(peer, peerAddress); err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,7 @@ func verifyIPv6DADFailure(
 		store,
 		func(state wanstate.ConnectionState) bool {
 			for _, observed := range state.IPv6.Addresses {
-				if observed.CIDR == cidr && observed.Flags&netif.IFAFDADFailed != 0 {
+				if observed.CIDR == cidr && observed.Flags&netstate.IFAFDADFailed != 0 {
 					return true
 				}
 			}
@@ -799,10 +799,10 @@ func verifyOverflowOperationalRead(
 	}
 	monitorCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	monitor := netif.NewMonitor(
+	monitor := netlinkbackend.NewMonitor(
 		monitorCtx,
 		log,
-		netif.MonitorConfig{
+		netlinkbackend.MonitorConfig{
 			Iface:        connection.Name,
 			ConnectionID: connection.ID.String(),
 			Connection:   connection,
@@ -813,7 +813,7 @@ func verifyOverflowOperationalRead(
 	for baseline := false; !baseline; {
 		select {
 		case event := <-monitor.Events:
-			if event.Kind == netif.EvResync {
+			if event.Kind == netstate.EvResync {
 				store.RecordObservation(event)
 				baseline = true
 			}
@@ -853,7 +853,7 @@ func verifyOverflowOperationalRead(
 	var staleAt time.Time
 	select {
 	case event := <-monitor.Events:
-		if event.Kind != netif.EvObservationStale || event.Reason != "event queue overflow" {
+		if event.Kind != netstate.EvObservationStale || event.Reason != "event queue overflow" {
 			t.Fatalf("first queued event after overflow = %+v", event)
 		}
 		staleAt = event.ObservedAt
@@ -877,7 +877,7 @@ func verifyOverflowOperationalRead(
 		select {
 		case event := <-monitor.Events:
 			store.RecordObservation(event)
-			if event.Kind == netif.EvResync && event.Snapshot != nil {
+			if event.Kind == netstate.EvResync && event.Snapshot != nil {
 				fresh := read()
 				if !strings.Contains(fresh, `"observation":"fresh"`) ||
 					!strings.Contains(fresh, `"cidr":"198.18.2.160/32"`) {

@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/kernel/netpolicy"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
-func testLeaseRecord(t *testing.T, assignment string) netif.LeaseRecord {
+func testLeaseRecord(t *testing.T, assignment string) fsbackend.LeaseRecord {
 	t.Helper()
 	payload, err := json.Marshal(
 		struct {
@@ -27,13 +28,13 @@ func testLeaseRecord(t *testing.T, assignment string) netif.LeaseRecord {
 		t.Fatal(err)
 	}
 
-	return netif.LeaseRecord{
+	return fsbackend.LeaseRecord{
 		ConnectionID:     "provider-a",
-		Protocol:         netif.LeaseProtocolDHCPv4,
+		Protocol:         fsbackend.LeaseProtocolDHCPv4,
 		InterfaceName:    "wan0",
 		LinkHardwareAddr: net.HardwareAddr{0x02, 0, 0, 0, 0, 1},
 		ProtocolIdentity: []byte{0x01, 0x02, 0x03},
-		Clock: netif.LeaseClockSnapshot{
+		Clock: netpolicy.ClockSnapshot{
 			WallTime: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
 			BootID:   "boot-a",
 			Uptime:   time.Hour,
@@ -45,7 +46,7 @@ func testLeaseRecord(t *testing.T, assignment string) netif.LeaseRecord {
 func TestLeaseStoreReplacementAndPermissions(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "leases")
 	path := filepath.Join(directory, "provider-a-v4")
-	store := netif.NewLeaseStore(path)
+	store := fsbackend.NewLeaseStore(path)
 	first := testLeaseRecord(t, "192.0.2.10")
 	if err := store.Save(first); err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestLeaseStoreReplacementAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4)
+	loaded, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +100,8 @@ func TestLeaseStoreReplacementAndPermissions(t *testing.T) {
 }
 
 func TestLeaseStoreMissingAndDelete(t *testing.T) {
-	store := netif.NewLeaseStore(filepath.Join(t.TempDir(), "leases", "provider-a-v4"))
-	if _, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4); !errors.Is(
+	store := fsbackend.NewLeaseStore(filepath.Join(t.TempDir(), "leases", "provider-a-v4"))
+	if _, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4); !errors.Is(
 		err,
 		os.ErrNotExist,
 	) {
@@ -115,7 +116,7 @@ func TestLeaseStoreMissingAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4); !errors.Is(
+	if _, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4); !errors.Is(
 		err,
 		os.ErrNotExist,
 	) {
@@ -130,7 +131,7 @@ func TestLeaseStoreMissingAndDelete(t *testing.T) {
 func TestLeaseStoreRejectsInvalidRecords(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "leases")
 	path := filepath.Join(directory, "provider-a-v4")
-	store := netif.NewLeaseStore(path)
+	store := fsbackend.NewLeaseStore(path)
 	valid := testLeaseRecord(t, "192.0.2.10")
 	if err := store.Save(valid); err != nil {
 		t.Fatal(err)
@@ -142,7 +143,7 @@ func TestLeaseStoreRejectsInvalidRecords(t *testing.T) {
 		t.Fatal("invalid payload was saved")
 	}
 
-	loaded, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4)
+	loaded, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4)
 	if err != nil || !bytes.Equal(loaded.Payload, valid.Payload) {
 		t.Fatalf("failed replacement changed previous record: %#v, %v", loaded, err)
 	}
@@ -171,7 +172,7 @@ func TestLeaseStoreRejectsInvalidRecords(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if _, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4); err == nil ||
+				if _, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4); err == nil ||
 					errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("corrupt load error = %v", err)
 				} else if name == "checksum" &&
@@ -185,16 +186,16 @@ func TestLeaseStoreRejectsInvalidRecords(t *testing.T) {
 
 func TestLeaseStoreRejectsWrongIdentityAndDirectory(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "leases")
-	store := netif.NewLeaseStore(filepath.Join(directory, "provider-a-v4"))
+	store := fsbackend.NewLeaseStore(filepath.Join(directory, "provider-a-v4"))
 	if err := store.Save(testLeaseRecord(t, "192.0.2.10")); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := store.Load("provider-b", netif.LeaseProtocolDHCPv4); err == nil {
+	if _, err := store.Load("provider-b", fsbackend.LeaseProtocolDHCPv4); err == nil {
 		t.Fatal("Load accepted a different connection identity")
 	}
 
-	if _, err := store.Load("provider-a", netif.LeaseProtocolDHCPv6); err == nil {
+	if _, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv6); err == nil {
 		t.Fatal("Load accepted a different protocol")
 	}
 
@@ -203,7 +204,7 @@ func TestLeaseStoreRejectsWrongIdentityAndDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	otherStore := netif.NewLeaseStore(filepath.Join(otherDirectory, "provider-a-v4"))
+	otherStore := fsbackend.NewLeaseStore(filepath.Join(otherDirectory, "provider-a-v4"))
 	if err := otherStore.Save(testLeaseRecord(t, "192.0.2.10")); err == nil ||
 		!strings.Contains(err.Error(), "0700") {
 		t.Fatalf("Save accepted permissive directory: %v", err)
@@ -211,13 +212,13 @@ func TestLeaseStoreRejectsWrongIdentityAndDirectory(t *testing.T) {
 }
 
 func TestLeaseStoreRequiresAbsolutePath(t *testing.T) {
-	store := netif.NewLeaseStore("relative/lease")
+	store := fsbackend.NewLeaseStore("relative/lease")
 	if err := store.Save(testLeaseRecord(t, "192.0.2.10")); err == nil ||
 		!strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("Save with relative path returned %v", err)
 	}
 
-	if _, err := store.Load("provider-a", netif.LeaseProtocolDHCPv4); err == nil ||
+	if _, err := store.Load("provider-a", fsbackend.LeaseProtocolDHCPv4); err == nil ||
 		!strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("Load with relative path returned %v", err)
 	}
@@ -228,7 +229,7 @@ func TestLeaseStoreRequiresAbsolutePath(t *testing.T) {
 }
 
 func TestLeaseStoreRequiresBootID(t *testing.T) {
-	store := netif.NewLeaseStore(filepath.Join(t.TempDir(), "leases", "provider-a-v4"))
+	store := fsbackend.NewLeaseStore(filepath.Join(t.TempDir(), "leases", "provider-a-v4"))
 	record := testLeaseRecord(t, "192.0.2.10")
 	record.Clock.BootID = ""
 	if err := store.Save(record); err == nil || !strings.Contains(err.Error(), "clock") {
@@ -239,7 +240,7 @@ func TestLeaseStoreRequiresBootID(t *testing.T) {
 func TestLeaseStoreCreatesOnlyLeafDirectory(t *testing.T) {
 	root := t.TempDir()
 	missingParent := filepath.Join(root, "missing")
-	store := netif.NewLeaseStore(filepath.Join(missingParent, "leases", "record"))
+	store := fsbackend.NewLeaseStore(filepath.Join(missingParent, "leases", "record"))
 	if err := store.Save(testLeaseRecord(t, "192.0.2.10")); err == nil {
 		t.Fatal("Save created a missing parent directory")
 	}
@@ -277,7 +278,7 @@ func TestLeaseStoreRejectsSymlinkedDirectoryComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	realStore := netif.NewLeaseStore(filepath.Join(realDirectory, "record"))
+	realStore := fsbackend.NewLeaseStore(filepath.Join(realDirectory, "record"))
 	if err := realStore.Save(testLeaseRecord(t, "192.0.2.10")); err != nil {
 		t.Fatal(err)
 	}
@@ -287,12 +288,12 @@ func TestLeaseStoreRejectsSymlinkedDirectoryComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	linkedStore := netif.NewLeaseStore(filepath.Join(link, "record"))
+	linkedStore := fsbackend.NewLeaseStore(filepath.Join(link, "record"))
 	if err := linkedStore.Save(testLeaseRecord(t, "192.0.2.11")); err == nil {
 		t.Fatal("Save accepted a symlinked lease directory")
 	}
 
-	if _, err := linkedStore.Load("provider-a", netif.LeaseProtocolDHCPv4); err == nil {
+	if _, err := linkedStore.Load("provider-a", fsbackend.LeaseProtocolDHCPv4); err == nil {
 		t.Fatal("Load accepted a symlinked lease directory")
 	}
 
@@ -304,12 +305,12 @@ func TestLeaseStoreRejectsSymlinkedDirectoryComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ancestorStore := netif.NewLeaseStore(filepath.Join(link, "nested", "record"))
+	ancestorStore := fsbackend.NewLeaseStore(filepath.Join(link, "nested", "record"))
 	if err := ancestorStore.Save(testLeaseRecord(t, "192.0.2.11")); err == nil {
 		t.Fatal("Save accepted a symlinked ancestor")
 	}
 
-	loaded, err := realStore.Load("provider-a", netif.LeaseProtocolDHCPv4)
+	loaded, err := realStore.Load("provider-a", fsbackend.LeaseProtocolDHCPv4)
 	if err != nil || !bytes.Contains(loaded.Payload, []byte("192.0.2.10")) {
 		t.Fatalf("redirected record changed: %v, %v", loaded.Payload, err)
 	}
