@@ -26,6 +26,14 @@ import (
 const (
 	configPathEnv              = "MWAN_CONFIG"
 	defaultGracefulRestartTime = 30
+
+	// NetworkStoreBackendFile reads the network
+	// configuration from a local JSON/JSONC file.
+	NetworkStoreBackendFile = "file"
+
+	// NetworkStoreBackendSQLite reads the network
+	// configuration from a local SQLite database.
+	NetworkStoreBackendSQLite = "sqlite"
 )
 
 var (
@@ -37,6 +45,12 @@ var (
 	)
 	errDefaultRouteDynamicNeighbor = errors.New(
 		"[bgp] dynamic_neighbors entry must not be a default route",
+	)
+	errUnknownNetworkStoreBackend = errors.New(
+		"[network_store] backend must be \"file\" or \"sqlite\"",
+	)
+	errMissingNetworkStorePath = errors.New(
+		"[network_store] path is required when backend is \"sqlite\"",
 	)
 )
 
@@ -120,18 +134,27 @@ type MetricsSection struct {
 	PrometheusListen string `toml:"prometheus_listen"`
 }
 
+// NetworkStoreSection selects the storage backend
+// and source path for the YANG-validated network
+// configuration document under [network_store].
+type NetworkStoreSection struct {
+	Backend string `toml:"backend"`
+	Path    string `toml:"path"`
+}
+
 // Config is the single TOML configuration for the mwan daemon.
 // Default path: /etc/mwan/config.toml; override via --config or MWAN_CONFIG.
 type Config struct {
 	Path     string `toml:"-"`
 	Hostname string `toml:"hostname"`
 
-	API       APISection       `toml:"api"`
-	BGP       BGPSection       `toml:"bgp"`
-	Daemon    DaemonSection    `toml:"daemon"`
-	Metrics   MetricsSection   `toml:"metrics"`
-	Notify    NotifySection    `toml:"notify"`
-	Wanconfig WanconfigSection `toml:"wanconfig"`
+	API          APISection          `toml:"api"`
+	BGP          BGPSection          `toml:"bgp"`
+	Daemon       DaemonSection       `toml:"daemon"`
+	Metrics      MetricsSection      `toml:"metrics"`
+	NetworkStore NetworkStoreSection `toml:"network_store"`
+	Notify       NotifySection       `toml:"notify"`
+	Wanconfig    WanconfigSection    `toml:"wanconfig"`
 }
 
 // WanconfigSection controls whether the daemon publishes its loaded gateway
@@ -311,7 +334,30 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("validate BGP BFD configuration: %w", err)
 	}
 
+	if err := validateNetworkStoreConfig(&cfg.NetworkStore); err != nil {
+		slog.Error("validate network store configuration failed", "error", err)
+
+		return nil, fmt.Errorf("validate [network_store]: %w", err)
+	}
+
 	return &cfg, nil
+}
+
+func validateNetworkStoreConfig(section *NetworkStoreSection) error {
+	switch section.Backend {
+	case "", NetworkStoreBackendFile:
+		return nil
+	case NetworkStoreBackendSQLite:
+		if section.Path == "" {
+			return errMissingNetworkStorePath
+		}
+
+		return nil
+	default:
+		slog.Warn("invalid network_store backend", "backend", section.Backend)
+
+		return fmt.Errorf("%w: %q", errUnknownNetworkStoreBackend, section.Backend)
+	}
 }
 
 func validateBGPBFDConfig(bgpCfg *BGPSection) error {

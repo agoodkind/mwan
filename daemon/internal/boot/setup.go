@@ -21,12 +21,16 @@ import (
 	"goodkind.io/mwan/daemon/internal/linkboot"
 	"goodkind.io/mwan/daemon/networkjson"
 	"goodkind.io/mwan/daemon/networkload"
+	"goodkind.io/mwan/daemon/networkstore"
 )
 
-// Options supplies the WANCONFIG document path and YANG schema directory.
+// Options supplies the WANCONFIG document source
+// and YANG schema directory. When Backend is set,
+// RunDir loads from Backend instead of NetworkPath.
 type Options struct {
 	NetworkPath string
 	SchemaDir   string
+	Backend     networkstore.Backend
 }
 
 // LinkSetupReport records the outcome of early-boot udev .link reconciliation.
@@ -119,13 +123,26 @@ func RunDir(
 	}
 
 	logger := slog.Default().With("component", "link-setup")
-	loaded, err := networkload.LoadContext(ctx, options.NetworkPath, options.SchemaDir)
+
+	var (
+		loaded *networkjson.Config
+		err    error
+	)
+
+	source := options.NetworkPath
+	if options.Backend != nil {
+		source = options.Backend.Source()
+		loaded, err = networkload.LoadFromBackend(ctx, options.Backend, options.SchemaDir)
+	} else {
+		loaded, err = networkload.LoadContext(ctx, options.NetworkPath, options.SchemaDir)
+	}
+
 	if err != nil {
 		logger.ErrorContext(
 			ctx,
 			"link-setup: load network configuration failed",
 			"path",
-			options.NetworkPath,
+			source,
 			"err",
 			err,
 		)

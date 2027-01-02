@@ -311,6 +311,7 @@ func parseNetworkConfig(
 	log *slog.Logger,
 	role string,
 	flags RunOptions,
+	storeCfg config.NetworkStoreSection,
 ) (*networkload.Store, error) {
 	steers, err := roleSteersProviders(role)
 	if err != nil {
@@ -321,13 +322,37 @@ func parseNetworkConfig(
 		return nil, nil
 	}
 
-	loaded, err := networkload.NewStoreContext(ctx, flags.NetworkPath, flags.SchemaDir)
+	opened, err := openNetworkBackend(ctx, storeCfg, flags.NetworkPath)
 	if err != nil {
+		log.ErrorContext(
+			ctx,
+			"daemon: open network store backend failed",
+			"backend",
+			storeCfg.Backend,
+			"path",
+			flags.NetworkPath,
+			"role",
+			role,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("open network store backend: %w", err)
+	}
+
+	backend := opened.backend
+
+	loaded, err := networkload.NewStoreFromBackend(ctx, backend, flags.SchemaDir)
+	if err != nil {
+		if closer, ok := backend.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
+
 		log.ErrorContext(
 			ctx,
 			"daemon: load network configuration failed",
 			"path",
-			flags.NetworkPath,
+			backend.Source(),
 			"role",
 			role,
 			"err",
@@ -340,11 +365,13 @@ func parseNetworkConfig(
 	current := loaded.Current()
 	if current != nil && current.OVS != nil {
 		if err := ovs.ValidateConfig(ctx, *current.OVS); err != nil {
+			_ = loaded.Close()
+
 			log.ErrorContext(
 				ctx,
 				"daemon: OpenFlow rule validation failed",
 				"path",
-				flags.NetworkPath,
+				backend.Source(),
 				"role",
 				role,
 				"err",
