@@ -4,6 +4,7 @@ WORKDIR /src/packaging
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY packaging/go.mod packaging/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY packaging/internal/ ./internal/
 COPY packaging/stackspec/ ./stackspec/
 COPY packaging/wanconfigstack/*.go ./wanconfigstack/
 RUN --mount=type=cache,target=/go/pkg/mod \
