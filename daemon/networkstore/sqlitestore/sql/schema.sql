@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS network_configs (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+    body BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
