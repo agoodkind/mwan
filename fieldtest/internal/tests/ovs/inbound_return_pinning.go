@@ -18,6 +18,7 @@ package ovs
 import (
 	_ "embed"
 	"net/netip"
+	"time"
 
 	"goodkind.io/mwan/fieldtest/internal/runner"
 )
@@ -37,6 +38,19 @@ const (
 	portPinISPBInISPV6   = 47403
 	portPinDefOutProbeV6 = 46404
 	portPinDefOutISPV6   = 47404
+
+	pinSpeedDuration      = 10 * time.Second
+	pinSpeedMTUPortStride = 20
+	pinSpeedUDPMTUMinus   = 60
+	pinSpeedPortTCPUpload = 5501
+	pinSpeedPortTCPDown   = 5502
+	pinSpeedPortTCPBidir  = 5503
+	pinSpeedPortUDPUpload = 5504
+	pinSpeedPortUDPDown   = 5505
+	pinSpeedPortUDPBidir  = 5506
+	pinSpeedPortOutTCP    = 5507
+	pinSpeedPortOutUDP    = 5508
+	pinSpeedPhaseCount    = 8
 )
 
 // InboundReturnPinning returns the
@@ -90,12 +104,122 @@ func InboundReturnPinning() runner.Test {
 		ExpectRouteRemovalWithin: 0,
 		MTUs:                     []int{1500, 1600},
 		Streams:                  inboundReturnPinningStreams(),
-		Throughput:               nil,
+		Throughput:               inboundReturnPinningThroughputSpec(),
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   nil,
 		ActionBeforeTraffic:      false,
 		ActionCleanup:            nil,
 		WatchAfterAction:         false,
+	}
+}
+
+func inboundReturnPinningThroughputSpec() *runner.ThroughputSpec {
+	innerV6 := netip.MustParseAddr("fd00:10::2")
+	translatedV6B := translateNPTv648(
+		innerV6,
+		netip.MustParseAddr("fd00:10::"),
+		netip.MustParseAddr("2001:db8:11::"),
+	)
+
+	ispBInTCP := runner.ThroughputSpec{
+		Protocol:        protocolNameTCP,
+		Bidirectional:   false,
+		Reverse:         false,
+		ParallelStreams: speedParallelTCP,
+		Duration:        pinSpeedDuration,
+		Bitrate:         "",
+		PayloadBytes:    0,
+		ServerNS:        probeNamespace,
+		ServerBind:      innerV6.String(),
+		ClientNS:        ispBNamespace,
+		ClientBind:      mixedNAT64NativeTargetV6,
+		TargetAddr:      translatedV6B.String(),
+		Port:            pinSpeedPortTCPUpload,
+		MTUPortStride:   pinSpeedMTUPortStride,
+		UploadLink:      linkISPB,
+		DownloadLink:    linkProbeNIC,
+		Phases:          nil,
+	}
+
+	ispBInUDP := ispBInTCP
+	ispBInUDP.Protocol = protocolNameUDP
+	ispBInUDP.ParallelStreams = 0
+	ispBInUDP.Bitrate = udpUncappedBit
+
+	spec := ispBInTCP
+	spec.Phases = make([]runner.ThroughputPhase, 0, pinSpeedPhaseCount)
+	spec.Phases = append(
+		spec.Phases,
+		mixedNAT64DirectionPhases(
+			"isp-b-in-v6-tcp",
+			pinSpeedPortTCPUpload,
+			pinSpeedPortTCPDown,
+			pinSpeedPortTCPBidir,
+			0,
+			nil,
+		)...,
+	)
+	spec.Phases = append(
+		spec.Phases,
+		mixedNAT64DirectionPhases(
+			"isp-b-in-v6-udp",
+			pinSpeedPortUDPUpload,
+			pinSpeedPortUDPDown,
+			pinSpeedPortUDPBidir,
+			pinSpeedUDPMTUMinus,
+			&ispBInUDP,
+		)...,
+	)
+	spec.Phases = append(spec.Phases, inboundReturnPinningOutboundPhases(innerV6.String())...)
+
+	return &spec
+}
+
+func inboundReturnPinningOutboundPhases(clientV6 string) []runner.ThroughputPhase {
+	ispAOutTCP := runner.ThroughputSpec{
+		Protocol:        protocolNameTCP,
+		Bidirectional:   false,
+		Reverse:         false,
+		ParallelStreams: speedParallelTCP,
+		Duration:        pinSpeedDuration,
+		Bitrate:         "",
+		PayloadBytes:    0,
+		ServerNS:        ispANamespace,
+		ServerBind:      mixedNAT64NativeTargetV6,
+		ClientNS:        probeNamespace,
+		ClientBind:      clientV6,
+		TargetAddr:      mixedNAT64NativeTargetV6,
+		Port:            pinSpeedPortOutTCP,
+		MTUPortStride:   pinSpeedMTUPortStride,
+		UploadLink:      linkProbeNIC,
+		DownloadLink:    linkISPA,
+		Phases:          nil,
+	}
+
+	ispAOutUDP := ispAOutTCP
+	ispAOutUDP.Protocol = protocolNameUDP
+	ispAOutUDP.ParallelStreams = 0
+	ispAOutUDP.Bitrate = udpUncappedBit
+
+	return []runner.ThroughputPhase{
+		{
+			Name:            "isp-a-out-v6-tcp-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            pinSpeedPortOutTCP,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+			Spec:            &ispAOutTCP,
+		},
+		{
+			Name:            "isp-a-out-v6-udp-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            pinSpeedPortOutUDP,
+			PayloadBytes:    0,
+			PayloadMTUMinus: pinSpeedUDPMTUMinus,
+			Spec:            &ispAOutUDP,
+		},
 	}
 }
 

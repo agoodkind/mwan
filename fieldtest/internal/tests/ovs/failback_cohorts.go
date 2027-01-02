@@ -72,6 +72,17 @@ const (
 	cohortsStaticInnerV4 = "10.0.0.3"
 	cohortsStaticOuterV4 = "198.51.101.20"
 	cohortsISPBMac       = "00:00:5e:00:53:03"
+
+	cohortsSpeedDuration      = 10 * time.Second
+	cohortsSpeedMTUPortStride = 20
+	cohortsSpeedUDPMTUMinus   = 60
+	cohortsSpeedPortTCPUpload = 5521
+	cohortsSpeedPortTCPDown   = 5522
+	cohortsSpeedPortTCPBidir  = 5523
+	cohortsSpeedPortUDPUpload = 5524
+	cohortsSpeedPortUDPDown   = 5525
+	cohortsSpeedPortUDPBidir  = 5526
+	cohortsSpeedPhaseCount    = 6
 )
 
 var (
@@ -157,13 +168,67 @@ func newMultiISPFailbackCohorts(timing cohortTiming) runner.Test {
 		ExpectRouteRemovalWithin: 0,
 		MTUs:                     []int{mtuStandard, mtuJumbo},
 		Streams:                  failbackCohortsPostRecoveryStreams(),
-		Throughput:               nil,
+		Throughput:               failbackCohortsThroughputSpec(),
 		Offload:                  defaultOffloadCheck(nil),
 		Action:                   newFailbackCohortsAction(timing),
 		ActionBeforeTraffic:      true,
 		ActionCleanup:            multiISPDegradedCleanup,
 		WatchAfterAction:         false,
 	}
+}
+
+func failbackCohortsThroughputSpec() *runner.ThroughputSpec {
+	tcpSpec := runner.ThroughputSpec{
+		Protocol:        protocolNameTCP,
+		Bidirectional:   false,
+		Reverse:         false,
+		ParallelStreams: speedParallelTCP,
+		Duration:        cohortsSpeedDuration,
+		Bitrate:         "",
+		PayloadBytes:    0,
+		ServerNS:        ispANamespace,
+		ServerBind:      "2001:db8:20::2",
+		ClientNS:        probeNamespace,
+		ClientBind:      "fd00:10::2",
+		TargetAddr:      "2001:db8:20::2",
+		Port:            cohortsSpeedPortTCPUpload,
+		MTUPortStride:   cohortsSpeedMTUPortStride,
+		UploadLink:      linkProbeNIC,
+		DownloadLink:    linkISPA,
+		Phases:          nil,
+	}
+
+	udpSpec := tcpSpec
+	udpSpec.Protocol = protocolNameUDP
+	udpSpec.ParallelStreams = 0
+	udpSpec.Bitrate = udpUncappedBit
+
+	spec := tcpSpec
+	spec.Phases = make([]runner.ThroughputPhase, 0, cohortsSpeedPhaseCount)
+	spec.Phases = append(
+		spec.Phases,
+		mixedNAT64DirectionPhases(
+			"v6-ct-tcp",
+			cohortsSpeedPortTCPUpload,
+			cohortsSpeedPortTCPDown,
+			cohortsSpeedPortTCPBidir,
+			0,
+			nil,
+		)...,
+	)
+	spec.Phases = append(
+		spec.Phases,
+		mixedNAT64DirectionPhases(
+			"v6-ct-udp",
+			cohortsSpeedPortUDPUpload,
+			cohortsSpeedPortUDPDown,
+			cohortsSpeedPortUDPBidir,
+			cohortsSpeedUDPMTUMinus,
+			&udpSpec,
+		)...,
+	)
+
+	return &spec
 }
 
 func failbackCohortsPostRecoveryStreams() []runner.Stream {
