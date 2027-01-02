@@ -73,7 +73,7 @@ const (
 	mixedNAT64MTUPortStride    = 20
 	mixedNAT64DirectUDPMTOMin  = 60
 	mixedNAT64VXLANUDPMTUMinus = 100
-	mixedNAT64ThroughputPhases = 12
+	mixedNAT64ThroughputPhases = 14
 	mixedNAT64MaxPassSlots     = 16
 	mixedNAT64PassPortStride   = 600
 	mixedNAT64ClientPortStride = 32
@@ -104,6 +104,8 @@ const (
 	mixedNAT64PortVXLUDPUpload = 5410
 	mixedNAT64PortVXLUDPDown   = 5411
 	mixedNAT64PortVXLUDPBidir  = 5412
+	mixedNAT64PortUDPGSO       = 5413
+	mixedNAT64PortVXLUDPGSO    = 5414
 )
 
 var (
@@ -464,7 +466,7 @@ func mixedNAT64ThroughputSpec() *runner.ThroughputSpec {
 
 	directUDP := directTCP
 	directUDP.Protocol = protocolNameUDP
-	directUDP.ParallelStreams = 0
+	directUDP.ParallelStreams = speedParallelUDP
 	directUDP.Bitrate = udpUncappedBit
 
 	vxlanTCP := runner.ThroughputSpec{
@@ -489,7 +491,7 @@ func mixedNAT64ThroughputSpec() *runner.ThroughputSpec {
 
 	vxlanUDP := vxlanTCP
 	vxlanUDP.Protocol = protocolNameUDP
-	vxlanUDP.ParallelStreams = 0
+	vxlanUDP.ParallelStreams = speedParallelUDP
 	vxlanUDP.Bitrate = udpUncappedBit
 
 	spec := directTCP
@@ -538,8 +540,43 @@ func mixedNAT64ThroughputSpec() *runner.ThroughputSpec {
 			&vxlanUDP,
 		)...,
 	)
+	spec.Phases = append(spec.Phases, mixedNAT64GSOPhases(directUDP, vxlanUDP)...)
 
 	return &spec
+}
+
+func mixedNAT64GSOPhases(
+	directUDP runner.ThroughputSpec,
+	vxlanUDP runner.ThroughputSpec,
+) []runner.ThroughputPhase {
+	directUDPGSO := directUDP
+	directUDPGSO.ParallelStreams = 0
+
+	vxlanUDPGSO := vxlanUDP
+	vxlanUDPGSO.ParallelStreams = 0
+
+	return []runner.ThroughputPhase{
+		{
+			Name:            "udp-gso-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            mixedNAT64PortUDPGSO,
+			PayloadBytes:    0,
+			PayloadMTUMinus: mixedNAT64DirectUDPMTOMin,
+			Spec:            &directUDPGSO,
+			Driver:          runner.UDPGSOThroughputDriver{},
+		},
+		{
+			Name:            "vxlan-udp-gso-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            mixedNAT64PortVXLUDPGSO,
+			PayloadBytes:    0,
+			PayloadMTUMinus: mixedNAT64VXLANUDPMTUMinus,
+			Spec:            &vxlanUDPGSO,
+			Driver:          runner.UDPGSOThroughputDriver{},
+		},
+	}
 }
 
 func mixedNAT64DirectionPhases(
@@ -559,6 +596,7 @@ func mixedNAT64DirectionPhases(
 			PayloadBytes:    0,
 			PayloadMTUMinus: payloadMTUMinus,
 			Spec:            override,
+			Driver:          nil,
 		},
 		{
 			Name:            prefix + "-" + phaseNameDownload,
@@ -568,6 +606,7 @@ func mixedNAT64DirectionPhases(
 			PayloadBytes:    0,
 			PayloadMTUMinus: payloadMTUMinus,
 			Spec:            override,
+			Driver:          nil,
 		},
 		{
 			Name:            prefix + "-" + phaseNameBidirectional,
@@ -577,6 +616,7 @@ func mixedNAT64DirectionPhases(
 			PayloadBytes:    0,
 			PayloadMTUMinus: payloadMTUMinus,
 			Spec:            override,
+			Driver:          nil,
 		},
 	}
 }

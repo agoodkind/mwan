@@ -2038,12 +2038,17 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 			t.Errorf("%s defines Throughput and must be removed from nonThroughputTestIDs", tc.ID)
 		}
 
-		assertUncappedThroughputSpec(t, tc.ID, "base", *tc.Throughput)
+		if len(tc.Throughput.Phases) == 0 {
+			assertUncappedThroughputSpec(t, tc.ID, "base", *tc.Throughput, nil)
+		}
 
 		for _, phase := range tc.Throughput.Phases {
+			spec := *tc.Throughput
 			if phase.Spec != nil {
-				assertUncappedThroughputSpec(t, tc.ID, phase.Name, *phase.Spec)
+				spec = *phase.Spec
 			}
+
+			assertUncappedThroughputSpec(t, tc.ID, phase.Name, spec, phase.Driver)
 		}
 	}
 
@@ -2091,6 +2096,7 @@ func assertUncappedThroughputSpec(
 	testID string,
 	phaseName string,
 	spec runner.ThroughputSpec,
+	driver runner.ThroughputDriver,
 ) {
 	t.Helper()
 
@@ -2105,5 +2111,13 @@ func assertUncappedThroughputSpec(
 
 	if spec.Protocol == "udp" && spec.Bitrate != "0" {
 		t.Errorf("%s (%s) UDP bitrate = %q, want uncapped \"0\"", testID, phaseName, spec.Bitrate)
+	}
+
+	if spec.Protocol == "udp" && spec.ParallelStreams <= 0 && driver == nil {
+		t.Errorf(
+			"%s (%s) UDP throughput must set ParallelStreams > 0 or a custom Driver (e.g. UDPGSOThroughputDriver)",
+			testID,
+			phaseName,
+		)
 	}
 }

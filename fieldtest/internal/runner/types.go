@@ -149,13 +149,14 @@ type LinkStats struct {
 // override the parent ThroughputSpec for that
 // phase.
 type ThroughputPhase struct {
-	Name            string          `json:"name"`
-	Bidirectional   bool            `json:"bidirectional"`
-	Reverse         bool            `json:"reverse,omitempty"`
-	Port            int             `json:"port,omitempty"`
-	PayloadBytes    int             `json:"payload_bytes,omitempty"`
-	PayloadMTUMinus int             `json:"payload_mtu_minus,omitempty"`
-	Spec            *ThroughputSpec `json:"spec,omitempty"`
+	Name            string           `json:"name"`
+	Bidirectional   bool             `json:"bidirectional"`
+	Reverse         bool             `json:"reverse,omitempty"`
+	Port            int              `json:"port,omitempty"`
+	PayloadBytes    int              `json:"payload_bytes,omitempty"`
+	PayloadMTUMinus int              `json:"payload_mtu_minus,omitempty"`
+	Spec            *ThroughputSpec  `json:"spec,omitempty"`
+	Driver          ThroughputDriver `json:"-"`
 }
 
 // ThroughputPhaseReport records the measured

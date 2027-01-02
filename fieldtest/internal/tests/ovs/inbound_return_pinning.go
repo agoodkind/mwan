@@ -51,7 +51,8 @@ const (
 	pinSpeedPortOutTCP    = 5507
 	pinSpeedPortOutUDP    = 5508
 	pinSpeedPortSustained = 5509
-	pinSpeedPhaseCount    = 9
+	pinSpeedPortUDPGSO    = 5510
+	pinSpeedPhaseCount    = 10
 )
 
 // InboundReturnPinning returns the
@@ -144,8 +145,11 @@ func inboundReturnPinningThroughputSpec() *runner.ThroughputSpec {
 
 	ispBInUDP := ispBInTCP
 	ispBInUDP.Protocol = protocolNameUDP
-	ispBInUDP.ParallelStreams = 0
+	ispBInUDP.ParallelStreams = speedParallelUDP
 	ispBInUDP.Bitrate = udpUncappedBit
+
+	ispBInUDPGSO := ispBInUDP
+	ispBInUDPGSO.ParallelStreams = 0
 
 	ispBInSustainedTCP := ispBInTCP
 	ispBInSustainedTCP.Duration = speedBenchmarkDuration
@@ -185,6 +189,17 @@ func inboundReturnPinningThroughputSpec() *runner.ThroughputSpec {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            &ispBInSustainedTCP,
+			Driver:          nil,
+		},
+		runner.ThroughputPhase{
+			Name:            "isp-b-in-v6-udp-gso-bidirectional",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            pinSpeedPortUDPGSO,
+			PayloadBytes:    0,
+			PayloadMTUMinus: pinSpeedUDPMTUMinus,
+			Spec:            &ispBInUDPGSO,
+			Driver:          runner.UDPGSOThroughputDriver{},
 		},
 	)
 
@@ -214,7 +229,7 @@ func inboundReturnPinningOutboundPhases(clientV6 string) []runner.ThroughputPhas
 
 	ispAOutUDP := ispAOutTCP
 	ispAOutUDP.Protocol = protocolNameUDP
-	ispAOutUDP.ParallelStreams = 0
+	ispAOutUDP.ParallelStreams = speedParallelUDP
 	ispAOutUDP.Bitrate = udpUncappedBit
 
 	return []runner.ThroughputPhase{
@@ -226,6 +241,7 @@ func inboundReturnPinningOutboundPhases(clientV6 string) []runner.ThroughputPhas
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            &ispAOutTCP,
+			Driver:          nil,
 		},
 		{
 			Name:            "isp-a-out-v6-udp-bidirectional",
@@ -235,6 +251,7 @@ func inboundReturnPinningOutboundPhases(clientV6 string) []runner.ThroughputPhas
 			PayloadBytes:    0,
 			PayloadMTUMinus: pinSpeedUDPMTUMinus,
 			Spec:            &ispAOutUDP,
+			Driver:          nil,
 		},
 	}
 }

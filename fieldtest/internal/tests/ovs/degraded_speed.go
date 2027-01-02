@@ -134,6 +134,7 @@ func degradedSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -143,6 +144,7 @@ func degradedSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameBidirectional,
@@ -152,6 +154,7 @@ func degradedSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 	}
 }

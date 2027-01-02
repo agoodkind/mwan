@@ -168,6 +168,7 @@ func vxlanSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameDownload,
@@ -177,6 +178,7 @@ func vxlanSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 		{
 			Name:            phaseNameBidirectional,
@@ -186,6 +188,7 @@ func vxlanSpeedPhases() []runner.ThroughputPhase {
 			PayloadBytes:    0,
 			PayloadMTUMinus: 0,
 			Spec:            nil,
+			Driver:          nil,
 		},
 	}
 }

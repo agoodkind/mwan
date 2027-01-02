@@ -62,7 +62,7 @@ func TestPacketSizeMixSpeedSpec(t *testing.T) {
 
 	tp := tc.Throughput
 	if tp.Protocol != "udp" || !tp.Bidirectional || tp.Reverse ||
-		tp.ParallelStreams != 0 || tp.Duration != 30*time.Second ||
+		tp.ParallelStreams != 16 || tp.Duration != 30*time.Second ||
 		tp.Bitrate != "0" || tp.ServerNS != "isp" || tp.ServerBind != "198.51.100.2" ||
 		tp.ClientNS != "probe" || tp.ClientBind != "" ||
 		tp.TargetAddr != "198.51.100.2" || tp.UploadLink != "nic0" || tp.DownloadLink != "nic1" {
