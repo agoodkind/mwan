@@ -205,6 +205,93 @@ func TestIPv6SpeedUsesSlash56NPTv6Config(t *testing.T) {
 	}
 }
 
+func TestSpeedConfigsBypassCTForISPHealthICMP(t *testing.T) {
+	t.Parallel()
+
+	type openFlowEntry struct {
+		Name     string `json:"name"`
+		Table    int    `json:"table"`
+		Priority int    `json:"priority"`
+		Match    struct {
+			InPort   string `json:"in-port"`
+			Protocol string `json:"protocol"`
+			IPv4Dst  string `json:"ipv4-dst"`
+		} `json:"match"`
+		Action []struct {
+			Output string `json:"output"`
+		} `json:"action"`
+	}
+
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "speed_network.json", raw: speedNetworkJSON},
+		{name: "speed_nptv6_56_network.json", raw: speedNPTv656NetworkJSON},
+	}
+
+	for _, item := range cases {
+		t.Run(
+			item.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				var doc struct {
+					Interfaces struct {
+						OVS struct {
+							OpenFlow struct {
+								Flow []openFlowEntry `json:"flow"`
+							} `json:"openflow"`
+						} `json:"goodkind-mwan-steering:ovs"`
+					} `json:"ietf-interfaces:interfaces"`
+				}
+
+				if err := json.Unmarshal(item.raw, &doc); err != nil {
+					t.Fatalf("unmarshal %s: %v", item.name, err)
+				}
+
+				var icmpFlow, sharedReturn *openFlowEntry
+
+				for idx := range doc.Interfaces.OVS.OpenFlow.Flow {
+					flow := &doc.Interfaces.OVS.OpenFlow.Flow[idx]
+					switch flow.Name {
+					case "isp-icmp-in":
+						icmpFlow = flow
+					case "shared-return":
+						sharedReturn = flow
+					}
+				}
+
+				if icmpFlow == nil || sharedReturn == nil {
+					t.Fatalf(
+						"missing flows: isp-icmp-in=%v shared-return=%v",
+						icmpFlow != nil,
+						sharedReturn != nil,
+					)
+				}
+
+				if icmpFlow.Table != 0 || icmpFlow.Priority <= sharedReturn.Priority {
+					t.Fatalf(
+						"isp-icmp-in = (table=%d priority=%d), want table=0 priority > shared-return (%d)",
+						icmpFlow.Table,
+						icmpFlow.Priority,
+						sharedReturn.Priority,
+					)
+				}
+
+				if icmpFlow.Match.InPort != "p0" || icmpFlow.Match.Protocol != "icmp" ||
+					icmpFlow.Match.IPv4Dst != "203.0.113.10" ||
+					len(icmpFlow.Action) != 1 || icmpFlow.Action[0].Output != "en3f0pf0sf12" {
+					t.Fatalf(
+						"isp-icmp-in match/action = %+v, want direct p0->en3f0pf0sf12 ICMP rule",
+						icmpFlow,
+					)
+				}
+			},
+		)
+	}
+}
+
 func TestSustainedSoakSpecAndAction(t *testing.T) {
 	t.Parallel()
 
