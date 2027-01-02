@@ -181,6 +181,9 @@ func All() []runner.Test {
 		ops.WANBGPExportPolicies(),
 		ops.WANBGPImportAndGRTime(),
 		ops.WANBGPNon179PeerPort(),
+		ops.WANHealthHTTPHysteresisDisabled(),
+		ops.SIGHUPAtomicRollbackHealthBGP(),
+		ops.DHCPClientOptionsAndLeaseStore(),
 	}
 }
 
