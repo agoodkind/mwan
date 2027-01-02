@@ -345,6 +345,7 @@ mod tests {
             memory_total_bytes: 16_000_000_000,
             disk_used_bytes: 5_000_000_000,
             disk_total_bytes: 100_000_000_000,
+            components: Vec::new(),
         });
 
         let _server = MockUnixServer::start(&socket_path, state)?;

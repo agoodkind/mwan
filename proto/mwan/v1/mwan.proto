@@ -73,6 +73,13 @@ message GetSystemInfoResponse {
   int64 memory_total_bytes = 5;
   int64 disk_used_bytes = 6;
   int64 disk_total_bytes = 7;
+  repeated ComponentVersion components = 8;
+}
+
+message ComponentVersion {
+  string name = 1;
+  string description = 2;
+  string version = 3;
 }
 
 message WatchEventsRequest {}
