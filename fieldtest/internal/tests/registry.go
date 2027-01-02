@@ -101,7 +101,12 @@ import (
 //	unhealthy-isp-restart, full-card-reboot, and
 //	pmd-core-scaling.
 func All() []runner.Test {
-	return slices.Concat(ovsCoreTests(), ovsExtendedTests(), ovsActionAndMatchTests())
+	return slices.Concat(
+		ovsCoreTests(),
+		ovsExtendedTests(),
+		ovsActionAndMatchTests(),
+		ovsScaleAndSystemTests(),
+	)
 }
 
 func ovsCoreTests() []runner.Test {
@@ -218,6 +223,20 @@ func ovsActionAndMatchTests() []runner.Test {
 		ovs.MatchL4ARPCTMetadataReg(),
 		ovs.FieldtestRestoreByteForByte(),
 		ovs.ForeignCookieAndNPTv6TableReloc(),
+	}
+}
+
+func ovsScaleAndSystemTests() []runner.Test {
+	return []runner.Test{
+		ovs.Learned500KEntriesLiveUpdate(),
+		ovs.SoftwareOnlyBaseline(),
+		ovs.FieldtestProveFaultInjection(),
+		ovs.DefaultDropToKernelException(),
+		ovs.VXLANReturnOuterSrcFilter(),
+		ovs.DatapathTypeSystem(),
+		ovs.TelemetryPathOverrides(),
+		ovs.CheckNetworkJSONCHandling(),
+		ovs.LiveNRXQDescriptorSIGHUPGuard(),
 	}
 }
 

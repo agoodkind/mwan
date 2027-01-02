@@ -244,6 +244,15 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-match-l4-arp-ct-metadata-reg",
 		"fieldtest-restore-byte-for-byte",
 		"foreign-cookie-and-nptv6-table-reloc",
+		"learned-500k-entries-live-update",
+		"ovs-software-only-baseline",
+		"fieldtest-prove-fault-injection",
+		"ovs-default-drop-to-kernel-exception",
+		"ovs-vxlan-return-outer-src-filter",
+		"ovs-datapath-type-system",
+		"ovs-telemetry-path-overrides",
+		"check-network-jsonc-handling",
+		"live-nrxq-descriptor-sighup-guard",
 	}
 
 	all := tests.All()
@@ -349,6 +358,14 @@ func TestEmbeddedConfigsAndSpecsValid(t *testing.T) {
 					if tc.Offload == nil ||
 						!slices.Contains(tc.Offload.RequireAlerts, "conntrack-utilization") {
 						t.Fatalf("%s must require conntrack-utilization alert", tc.ID)
+					}
+
+					return
+				}
+
+				if tc.ID == "ovs-software-only-baseline" || tc.ID == "ovs-datapath-type-system" {
+					if tc.Offload == nil || tc.Offload.RequireOffloadedFlows {
+						t.Fatalf("%s must set RequireOffloadedFlows=false", tc.ID)
 					}
 
 					return
@@ -2053,6 +2070,8 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"ovs-control-plane-isolation-max-idle-gpr": true,
 		"ovs-doca-startup-readiness-guards":        true,
 		"fieldtest-restore-byte-for-byte":          true,
+		"fieldtest-prove-fault-injection":          true,
+		"check-network-jsonc-handling":             true,
 	}
 
 	for _, tc := range tests.All() {
