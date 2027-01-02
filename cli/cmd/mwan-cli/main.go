@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"goodkind.io/mwan/cli/internal/cli"
+	grpcclient "goodkind.io/mwan/cli/internal/grpc"
 	"goodkind.io/mwan/cli/internal/version"
 )
 
@@ -22,17 +23,20 @@ import (
 //
 // Calls:
 //   - version.Current (version.go)
+//   - grpcclient.NewDialer (client.go)
 //   - cli.RunProcess (cli.go)
 //   - [os.Exit]
 //
 // What it does:
 //  1. Reads build metadata for debug logging.
-//  2. Passes args and output streams to
+//  2. Builds the gRPC daemon dialer.
+//  3. Passes args, streams, and the dialer to
 //     cli.RunProcess.
-//  3. Exits the process with the returned code.
+//  4. Exits the process with the returned code.
 func main() {
 	meta := version.Current()
 	slog.Debug("mwan-cli process boundary", "version", meta.Version, "commit", meta.Commit)
-	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr)
+	dialer := grpcclient.NewDialer()
+	exitCode := cli.RunProcess(os.Args, os.Stdout, os.Stderr, dialer)
 	os.Exit(exitCode)
 }

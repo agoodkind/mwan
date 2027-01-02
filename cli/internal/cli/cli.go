@@ -1,8 +1,7 @@
-// Package cli implements the cobra command tree, gRPC transport wiring, and
-// text or JSON rendering for the mwan-cli operator binary. Every subcommand
-// except version opens a gRPC channel to mwan-daemon over a Unix domain
-// socket or TCP address and writes formatted output to the command output
-// writer.
+// Package cli implements the cobra command tree, DaemonClient invocation,
+// and text, JSON, CSV, or TSV rendering for the mwan-cli operator binary.
+// Every subcommand except version opens a DaemonClient through an injected
+// Dialer and writes formatted output to the command output writer.
 package cli
 
 import (
@@ -18,10 +17,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-
-	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
 // Transport constants configure default mwan-daemon socket discovery and unary
@@ -44,15 +39,15 @@ var (
 	ErrInvalidPingCount        = errors.New("ping count must not be negative")
 	ErrInvalidPingTimeout      = errors.New("ping timeout must not be negative")
 	ErrRemoteOperationFailed   = errors.New("daemon reported operation failure")
+	ErrNilDialer               = errors.New("daemon client dialer must not be nil")
 )
 
-// Options supplies optional I/O writers and gRPC dial options for the root
-// cobra command. Zero-value writers fall back to cobra's standard streams, and
-// empty DialOptions connects with insecure credentials.
+// Options supplies optional I/O writers and the
+// daemon Dialer for the root cobra command.
 type Options struct {
-	Stdout      io.Writer
-	Stderr      io.Writer
-	DialOptions []grpc.DialOption
+	Stdout io.Writer
+	Stderr io.Writer
+	Dialer Dialer
 }
 
 // globalFlags stores persistent root flag values parsed by cobra before any
@@ -123,7 +118,7 @@ func (f *globalFlags) presentStreamEvent(writer io.Writer, event StreamEvent) er
 //
 //	Running mwan-cli status in JSON mode writes
 //	JSON status to stdout and returns exit code 0.
-func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
+func RunProcess(argv []string, stdout io.Writer, stderr io.Writer, dialer Dialer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -133,9 +128,9 @@ func RunProcess(argv []string, stdout io.Writer, stderr io.Writer) int {
 	}
 
 	opts := Options{
-		Stdout:      stdout,
-		Stderr:      stderr,
-		DialOptions: nil,
+		Stdout: stdout,
+		Stderr: stderr,
+		Dialer: dialer,
 	}
 
 	if err := Execute(ctx, cmdArgs, opts); err != nil {
@@ -374,10 +369,10 @@ func resolveTarget(flags *globalFlags) string {
 	return unixTargetPrefix + socket
 }
 
-// withClient dials mwan-daemon over Unix socket
-// or TCP and runs callback.
+// withClient opens a DaemonClient through
+// opts.Dialer and runs callback.
 //
-// Callstack: start > cli > command > [gRPC]
+// Callstack: start > cli > command > [client]
 //
 // Called by:
 //
@@ -385,43 +380,28 @@ func resolveTarget(flags *globalFlags) string {
 //
 // Calls:
 //   - resolveTarget (cli.go)
-//   - grpc.NewClient
-//   - mwanv1.NewMwanDaemonClient
+//   - Dialer.WithClient (daemon.go)
 //   - callback
 //
 // What it does:
-//  1. Resolves the target address from flags.
-//  2. Opens a gRPC client and closes it on exit.
+//  1. Rejects a nil Dialer with ErrNilDialer.
+//  2. Resolves the target address from flags.
 //  3. Adds a deadline when timeout is positive
-//     and runs callback.
+//     and invokes opts.Dialer.WithClient.
 func withClient(
 	cmd *cobra.Command,
 	opts Options,
 	flags *globalFlags,
 	timeout time.Duration,
-	callback func(context.Context, mwanv1.MwanDaemonClient) error,
+	callback func(context.Context, DaemonClient) error,
 ) error {
+	if opts.Dialer == nil {
+		slog.Error("missing daemon client dialer", "err", ErrNilDialer)
+
+		return ErrNilDialer
+	}
+
 	target := resolveTarget(flags)
-
-	dialOpts := opts.DialOptions
-	if len(dialOpts) == 0 {
-		dialOpts = []grpc.DialOption{
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		}
-	}
-
-	conn, err := grpc.NewClient(target, dialOpts...)
-	if err != nil {
-		slog.Error("failed to dial mwan-daemon", "target", target, "err", err)
-
-		return fmt.Errorf("dial mwan-daemon %s: %w", target, err)
-	}
-
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			slog.Warn("failed to close gRPC connection", "target", target, "err", closeErr)
-		}
-	}()
 
 	rpcCtx := cmd.Context()
 	if timeout > 0 {
@@ -430,5 +410,9 @@ func withClient(
 		defer cancel()
 	}
 
-	return callback(rpcCtx, mwanv1.NewMwanDaemonClient(conn))
+	if err := opts.Dialer.WithClient(rpcCtx, target, callback); err != nil {
+		return fmt.Errorf("daemon client %s: %w", target, err)
+	}
+
+	return nil
 }
