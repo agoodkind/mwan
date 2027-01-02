@@ -22,10 +22,15 @@ runs:
       uses: agoodkind/go-makefile/.github/actions/compile-go@main
       with:
         working-directory: cli
-        goos: linux
-        goarch: ${{ inputs.arch }}
+        platforms: linux/${{ inputs.arch }}
         release-tag: ${{ inputs.release-tag }}
-        artifact-name: build-cli-linux-${{ inputs.arch }}
+
+    - name: Upload CLI binary
+      uses: actions/upload-artifact@v7
+      with:
+        name: build-cli-linux-${{ inputs.arch }}
+        path: cli/dist
+        if-no-files-found: error
 
     - name: Set up Linux CGO toolchain
       uses: agoodkind/go-makefile/.github/actions/setup-cgo-linux@main
@@ -41,7 +46,13 @@ runs:
         goos: linux
         goarch: ${{ inputs.arch }}
         release-tag: ${{ inputs.release-tag }}
-        artifact-name: build-provider-linux-${{ inputs.arch }}
+
+    - name: Upload Terraform provider binary
+      uses: actions/upload-artifact@v7
+      with:
+        name: build-provider-linux-${{ inputs.arch }}
+        path: provider/dist
+        if-no-files-found: error
 
     - uses: ./.github/actions/setup-monitoring
       with:
