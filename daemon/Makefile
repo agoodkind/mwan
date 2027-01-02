@@ -117,6 +117,7 @@ RELEASE_TARGETS := \
 	release-tag \
 	release-package \
 	release-publish \
+	release-verify \
 	go-mk-platforms \
 	go-mk-cache-manifest \
 	go-mk-prepare-submodules \
