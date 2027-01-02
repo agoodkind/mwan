@@ -227,6 +227,11 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-nptv6-address-mapping-exceptions",
 		"ovs-placeholder-route-addr",
 		"ovs-placeholder-link-mtu",
+		"ovs-doca-startup-readiness-guards",
+		"repeated-cold-starts-20x",
+		"ra-without-slla-neighbor",
+		"port-retry-backoff-link-local-v6",
+		"ovs-for-each-route-large-community",
 	}
 
 	all := tests.All()
@@ -2034,6 +2039,7 @@ func TestRegistryThroughputRequirements(t *testing.T) {
 		"cold-tcp-dp-hash-vs-sym-l4":               true,
 		"physical-wire-egress-tx-phy":              true,
 		"ovs-control-plane-isolation-max-idle-gpr": true,
+		"ovs-doca-startup-readiness-guards":        true,
 	}
 
 	for _, tc := range tests.All() {

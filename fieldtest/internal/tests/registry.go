@@ -186,6 +186,11 @@ func All() []runner.Test {
 		ovs.NPTv6AddressMappingExceptions(),
 		ovs.PlaceholderRouteAddr(),
 		ovs.PlaceholderLinkMTU(),
+		ovs.DOCAStartupReadinessGuards(),
+		ovs.RepeatedColdStarts20x(),
+		ovs.RAWithoutSLLANeighbor(),
+		ovs.PortRetryBackoffLinkLocalV6(),
+		ovs.ForEachRouteLargeCommunity(),
 	}
 }
 
