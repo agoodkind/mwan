@@ -16,6 +16,7 @@ ARG TARGETARCH
 WORKDIR /src/packaging
 COPY packaging/go.mod packaging/go.sum ./
 COPY packaging/cmd/ovspatch ./cmd/ovspatch
+COPY packaging/internal ./internal
 COPY packaging/ovspatch ./ovspatch
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -112,13 +113,21 @@ RUN /usr/local/bin/ovspatch apply \
 
 WORKDIR /build/openvswitch
 ENV DEB_BUILD_PROFILES=doca
+ENV DPKG_DEB_COMPRESSOR_TYPE=xz
+ENV DPKG_DEB_COMPRESSOR_LEVEL=9
 # Pass with-doca and with-dpdk so debian/rules links against
 # /opt/mellanox/doca and /opt/mellanox/dpdk, and pass nocheck because
 # container builds lack BlueField-2 hardware and kernel netlink modules.
 RUN DEB_BUILD_OPTIONS="with-doca with-dpdk nocheck parallel=$(nproc)" \
     dpkg-buildpackage -b -us -uc
 
-RUN cp /build/*.deb /build/*.buildinfo /build/*.changes /out/
+RUN cp \
+    /build/doca-openvswitch-common_*_arm64.deb \
+    /build/doca-openvswitch-switch_*_arm64.deb \
+    /build/doca-openvswitch-dev_*_arm64.deb \
+    /build/doca-openvswitch-ipsec_*_arm64.deb \
+    /build/python3-doca-openvswitch_*_arm64.deb \
+    /out/
 
 FROM scratch AS artifacts
 COPY --from=ovs-doca-build /out/ /

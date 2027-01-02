@@ -55,6 +55,17 @@ module goodkind-mwan-steering {
      decides its verdict, the prefix-translation inputs, and the
      internal link the members route toward.";
 
+  revision 2027-01-03 {
+    description
+      "Add typed OVS OpenFlow nat64 action supporting stateless SIIT,
+       dynamic per-client IPv4 pools, and stateful RFC 6146 BIB bindings.";
+  }
+
+  revision 2027-01-02 {
+    description
+      "Add optional doca-telemetry-endpoint under ovs/metrics for HTTP switch telemetry scraping.";
+  }
+
   revision 2027-01-01 {
     description
       "Allow ${local-mac:<connection-id>} placeholder on OVS MAC values.";
@@ -1945,6 +1956,88 @@ module goodkind-mwan-steering {
     }
   }
 
+  grouping ovs-nat64-action {
+    container nat64 {
+      description
+        "Translate IPv6 packets matching a /96 NAT64 prefix to IPv4 and
+         reverse IPv4 replies back to IPv6 using stateless SIIT, a dynamic
+         per-client IPv4 pool, or a stateful RFC 6146 BIB.";
+      must "mode != 'siit' or direction != '6to4' or source-ipv4" {
+        error-message "nat64 siit 6to4 requires source-ipv4.";
+      }
+      must "mode != 'siit' or direction != '4to6' or destination-ipv6" {
+        error-message "nat64 siit 4to6 requires destination-ipv6.";
+      }
+      must "mode != 'siit' or (not(zone) and not(pool-start) and not(pool-end) and not(port-min) and not(port-max))" {
+        error-message "nat64 siit cannot set zone, pool, or port range.";
+      }
+      must "mode != 'pool' or direction != '6to4' or (zone and pool-start)" {
+        error-message "nat64 pool 6to4 requires zone and pool-start.";
+      }
+      must "mode != 'pool' or direction != '4to6' or zone" {
+        error-message "nat64 pool 4to6 requires zone.";
+      }
+      must "mode != 'pool' or (not(port-min) and not(port-max))" {
+        error-message "nat64 pool cannot set port-min or port-max.";
+      }
+      must "mode != 'bib' or direction != '6to4' or (zone and pool-start and port-min)" {
+        error-message "nat64 bib 6to4 requires zone, pool-start, and port-min.";
+      }
+      must "mode != 'bib' or direction != '4to6' or zone" {
+        error-message "nat64 bib 4to6 requires zone.";
+      }
+      must "not(pool-end) or pool-start" {
+        error-message "nat64 pool-end requires pool-start.";
+      }
+      must "not(port-max) or port-min" {
+        error-message "nat64 port-max requires port-min.";
+      }
+      must "not(port-max) or port-max >= port-min" {
+        error-message "nat64 port-max must be greater than or equal to port-min.";
+      }
+      leaf mode {
+        type enumeration {
+          enum siit;
+          enum pool;
+          enum bib;
+        }
+        mandatory true;
+      }
+      leaf direction {
+        type enumeration {
+          enum 6to4;
+          enum 4to6;
+        }
+        mandatory true;
+      }
+      leaf prefix {
+        type inet:ipv6-prefix;
+        mandatory true;
+      }
+      leaf zone {
+        type uint16 { range "1..65535"; }
+      }
+      leaf source-ipv4 {
+        type ovs-nat-address;
+      }
+      leaf destination-ipv6 {
+        type inet:ipv6-address-no-zone;
+      }
+      leaf pool-start {
+        type ovs-nat-address;
+      }
+      leaf pool-end {
+        type ovs-nat-address;
+      }
+      leaf port-min {
+        type uint16 { range "1..65535"; }
+      }
+      leaf port-max {
+        type uint16 { range "1..65535"; }
+      }
+    }
+  }
+
   grouping ovs-learn-action {
     container learn {
       description "Dynamically install an OpenFlow rule from packet fields.";
@@ -2036,6 +2129,7 @@ module goodkind-mwan-steering {
           case group { leaf group { type uint32 { range "1..65535"; } } }
           case ct { uses ovs-ct-action; }
           case check-pkt-larger { uses ovs-check-pkt-larger-action; }
+          case nat64 { uses ovs-nat64-action; }
           case learn { uses ovs-learn-action; }
           case set-queue { leaf set-queue { type uint32; } }
           case controller { uses ovs-controller-action; }
@@ -2065,6 +2159,7 @@ module goodkind-mwan-steering {
         case group { leaf group { type uint32 { range "1..65535"; } } }
         case ct { uses ovs-ct-action; }
         case check-pkt-larger { uses ovs-check-pkt-larger-action; }
+        case nat64 { uses ovs-nat64-action; }
         case learn { uses ovs-learn-action; }
         case set-queue { leaf set-queue { type uint32; } }
         case controller { uses ovs-controller-action; }
@@ -2460,6 +2555,10 @@ module goodkind-mwan-steering {
         leaf dpdk-telemetry-socket {
           type string { pattern '/.+'; }
           description "Optional absolute path to the DPDK telemetry v2 Unix socket.";
+        }
+        leaf doca-telemetry-endpoint {
+          type inet:uri;
+          description "Optional HTTP endpoint URL for scraping OVS-DOCA doca-telemetry Prometheus metrics.";
         }
         leaf hwmon-temp-path {
           type string { pattern '/.+'; }

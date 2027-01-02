@@ -11,13 +11,24 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
 	"goodkind.io/mwan/daemon/internal/cardmetrics"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/docatelemetry"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/host"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/openflow"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/otlp"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsdb"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsdpctl"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/ovsmetrics"
+	"goodkind.io/mwan/daemon/internal/cardmetrics/adapters/prometheus"
 	"goodkind.io/mwan/daemon/internal/config"
 	"goodkind.io/mwan/daemon/internal/dataplane/ovs/ovsconfig"
 	"goodkind.io/mwan/daemon/internal/netif"
@@ -36,7 +47,8 @@ type cardMetricsRunner struct {
 	bgpSpeaker     *ibgp.Speaker
 	currentOVS     func() *ovsconfig.Config
 	currentMetrics func() config.MetricsSection
-	exporter       *cardmetrics.OTLPExporter
+	otlpPub        *otlp.Adapter
+	promSrv        *prometheus.Server
 	cancel         context.CancelFunc
 	done           chan struct{}
 	reloadMu       sync.Mutex
@@ -208,6 +220,10 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	clonedCfg := cloneOVSConfigForMetrics(ovsCfg)
 	var svcCfg cardmetrics.ServiceConfig
 	svcCfg.OVS = clonedCfg
+	svcCfg.Host = host.New()
+	svcCfg.OVSDB = ovsdb.New()
+	svcCfg.OpenFlow = openflow.New()
+	svcCfg.SwitchTelemetry = buildSwitchTelemetrySource(clonedCfg)
 	svcCfg.ReadRuntime = func() *cardmetrics.RuntimeMetrics {
 		return readRuntimeCardMetrics(clonedCfg, r.liveState)
 	}
@@ -215,7 +231,15 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 		return readBGPCardMetrics(sampleCtx, r.bgpSpeaker, r.liveState)
 	}
 
-	exporter := r.initOTLPExporter(ctx)
+	otlpPub := r.initOTLPPublisher(ctx)
+	promSrv := r.initPrometheusServer(ctx)
+	if otlpPub != nil {
+		svcCfg.Publishers = append(svcCfg.Publishers, otlpPub)
+	}
+
+	if promSrv != nil {
+		svcCfg.Publishers = append(svcCfg.Publishers, promSrv)
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -225,18 +249,13 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 			copied := snap
 			r.liveState.SetCardMetrics(&copied)
 		}
-
-		if exporter != nil {
-			if err := exporter.Export(runCtx, snap); err != nil && r.logger != nil {
-				r.logger.WarnContext(runCtx, "daemon: export OTLP card metrics failed", "err", err)
-			}
-		}
 	}
 
 	service := cardmetrics.NewService(svcCfg, sink, r.notifier)
 
 	r.mu.Lock()
-	r.exporter = exporter
+	r.otlpPub = otlpPub
+	r.promSrv = promSrv
 	r.cancel = cancel
 	r.done = done
 	r.mu.Unlock()
@@ -255,7 +274,7 @@ func (r *cardMetricsRunner) restartService(ctx context.Context) {
 	}()
 }
 
-func (r *cardMetricsRunner) initOTLPExporter(ctx context.Context) *cardmetrics.OTLPExporter {
+func (r *cardMetricsRunner) initOTLPPublisher(ctx context.Context) *otlp.Adapter {
 	if r.currentMetrics == nil {
 		return nil
 	}
@@ -269,7 +288,7 @@ func (r *cardMetricsRunner) initOTLPExporter(ctx context.Context) *cardmetrics.O
 	otlpCfg.Endpoint = metricsCfg.OTLPEndpoint
 	otlpCfg.Insecure = metricsCfg.OTLPInsecure
 
-	exporter, err := cardmetrics.NewOTLPExporter(ctx, otlpCfg)
+	pub, err := otlp.New(ctx, otlpCfg)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.WarnContext(
@@ -285,17 +304,48 @@ func (r *cardMetricsRunner) initOTLPExporter(ctx context.Context) *cardmetrics.O
 		return nil
 	}
 
-	return exporter
+	return pub
+}
+
+func (r *cardMetricsRunner) initPrometheusServer(ctx context.Context) *prometheus.Server {
+	if r.currentMetrics == nil {
+		return nil
+	}
+
+	metricsCfg := r.currentMetrics()
+	if metricsCfg.PrometheusListen == "" {
+		return nil
+	}
+
+	srv, err := prometheus.Start(ctx, metricsCfg.PrometheusListen)
+	if err != nil {
+		if r.logger != nil {
+			r.logger.WarnContext(
+				ctx,
+				"daemon: start Prometheus card-metrics server failed",
+				"listen",
+				metricsCfg.PrometheusListen,
+				"err",
+				err,
+			)
+		}
+
+		return nil
+	}
+
+	return srv
 }
 
 func (r *cardMetricsRunner) stopService(ctx context.Context) {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
-	exporter := r.exporter
+	otlpPub := r.otlpPub
+	promSrv := r.promSrv
 	r.cancel = nil
 	r.done = nil
-	r.exporter = nil
+	r.otlpPub = nil
+	r.promSrv = nil
 	r.mu.Unlock()
 
 	if cancel != nil {
@@ -306,7 +356,7 @@ func (r *cardMetricsRunner) stopService(ctx context.Context) {
 		<-done
 	}
 
-	if exporter == nil {
+	if otlpPub == nil && promSrv == nil {
 		return
 	}
 
@@ -316,14 +366,97 @@ func (r *cardMetricsRunner) stopService(ctx context.Context) {
 	)
 	defer shutdownCancel()
 
-	if err := exporter.Shutdown(shutdownCtx); err != nil && r.logger != nil {
-		r.logger.WarnContext(
-			shutdownCtx,
-			"daemon: shutdown OTLP card-metrics exporter failed",
-			"err",
-			err,
-		)
+	if otlpPub != nil {
+		if err := otlpPub.Shutdown(shutdownCtx); err != nil && r.logger != nil {
+			r.logger.WarnContext(
+				shutdownCtx,
+				"daemon: shutdown OTLP card-metrics exporter failed",
+				"err",
+				err,
+			)
+		}
 	}
+
+	if promSrv != nil {
+		if err := promSrv.Shutdown(shutdownCtx); err != nil && r.logger != nil {
+			r.logger.WarnContext(
+				shutdownCtx,
+				"daemon: shutdown Prometheus card-metrics server failed",
+				"err",
+				err,
+			)
+		}
+	}
+}
+
+func buildSwitchTelemetrySource(ovsCfg *ovsconfig.Config) *switchTelemetryRouter {
+	var httpSource *docatelemetry.Adapter
+	if ovsCfg != nil && ovsCfg.Metrics != nil && ovsCfg.Metrics.DOCATelemetryEndpoint != "" {
+		httpSource = docatelemetry.New(nil)
+	}
+
+	return &switchTelemetryRouter{
+		httpSource: httpSource,
+		primary:    ovsmetrics.New(),
+		fallback:   ovsdpctl.New(),
+		useDPCTL:   atomic.Bool{},
+	}
+}
+
+type switchTelemetryRouter struct {
+	httpSource *docatelemetry.Adapter
+	primary    *ovsmetrics.Adapter
+	fallback   *ovsdpctl.Adapter
+	useDPCTL   atomic.Bool
+}
+
+func (s *switchTelemetryRouter) CollectSwitchTelemetry(
+	ctx context.Context,
+	req cardmetrics.SwitchTelemetryRequest,
+) (*cardmetrics.SwitchTelemetrySample, error) {
+	if s.httpSource != nil {
+		sample, err := s.httpSource.CollectSwitchTelemetry(ctx, req)
+		if err != nil {
+			slog.WarnContext(ctx, "daemon: collect doca-telemetry HTTP failed", "err", err)
+
+			return nil, fmt.Errorf("collect doca-telemetry HTTP: %w", err)
+		}
+
+		return sample, nil
+	}
+
+	if s.useDPCTL.Load() {
+		sample, err := s.fallback.CollectSwitchTelemetry(ctx, req)
+		if err != nil {
+			slog.WarnContext(ctx, "daemon: collect dpctl switch telemetry failed", "err", err)
+
+			return nil, fmt.Errorf("collect dpctl switch telemetry: %w", err)
+		}
+
+		return sample, nil
+	}
+
+	sample, err := s.primary.CollectSwitchTelemetry(ctx, req)
+	if err == nil {
+		return sample, nil
+	}
+
+	if errors.Is(err, ovsmetrics.ErrUnsupported) {
+		s.useDPCTL.Store(true)
+
+		fallbackSample, fbErr := s.fallback.CollectSwitchTelemetry(ctx, req)
+		if fbErr != nil {
+			slog.WarnContext(ctx, "daemon: collect dpctl fallback telemetry failed", "err", fbErr)
+
+			return nil, fmt.Errorf("collect dpctl fallback telemetry: %w", fbErr)
+		}
+
+		return fallbackSample, nil
+	}
+
+	slog.WarnContext(ctx, "daemon: collect metrics/show switch telemetry failed", "err", err)
+
+	return nil, fmt.Errorf("collect metrics/show switch telemetry: %w", err)
 }
 
 func currentOVSConfig(store *networkload.Store) func() *ovsconfig.Config {

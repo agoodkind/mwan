@@ -532,6 +532,7 @@ type GetSystemInfoResponse struct {
 	MemoryTotalBytes int64                  `protobuf:"varint,5,opt,name=memory_total_bytes,json=memoryTotalBytes,proto3" json:"memory_total_bytes,omitempty"`
 	DiskUsedBytes    int64                  `protobuf:"varint,6,opt,name=disk_used_bytes,json=diskUsedBytes,proto3" json:"disk_used_bytes,omitempty"`
 	DiskTotalBytes   int64                  `protobuf:"varint,7,opt,name=disk_total_bytes,json=diskTotalBytes,proto3" json:"disk_total_bytes,omitempty"`
+	Components       []*ComponentVersion    `protobuf:"bytes,8,rep,name=components,proto3" json:"components,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -615,6 +616,73 @@ func (x *GetSystemInfoResponse) GetDiskTotalBytes() int64 {
 	return 0
 }
 
+func (x *GetSystemInfoResponse) GetComponents() []*ComponentVersion {
+	if x != nil {
+		return x.Components
+	}
+	return nil
+}
+
+type ComponentVersion struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Description   string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	Version       string                 `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ComponentVersion) Reset() {
+	*x = ComponentVersion{}
+	mi := &file_mwan_v1_mwan_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ComponentVersion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ComponentVersion) ProtoMessage() {}
+
+func (x *ComponentVersion) ProtoReflect() protoreflect.Message {
+	mi := &file_mwan_v1_mwan_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ComponentVersion.ProtoReflect.Descriptor instead.
+func (*ComponentVersion) Descriptor() ([]byte, []int) {
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ComponentVersion) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ComponentVersion) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ComponentVersion) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
 type WatchEventsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -623,7 +691,7 @@ type WatchEventsRequest struct {
 
 func (x *WatchEventsRequest) Reset() {
 	*x = WatchEventsRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[9]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -635,7 +703,7 @@ func (x *WatchEventsRequest) String() string {
 func (*WatchEventsRequest) ProtoMessage() {}
 
 func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[9]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -648,7 +716,7 @@ func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEventsRequest.ProtoReflect.Descriptor instead.
 func (*WatchEventsRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{9}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{10}
 }
 
 type DaemonEvent struct {
@@ -665,7 +733,7 @@ type DaemonEvent struct {
 
 func (x *DaemonEvent) Reset() {
 	*x = DaemonEvent{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[10]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -677,7 +745,7 @@ func (x *DaemonEvent) String() string {
 func (*DaemonEvent) ProtoMessage() {}
 
 func (x *DaemonEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[10]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -690,7 +758,7 @@ func (x *DaemonEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonEvent.ProtoReflect.Descriptor instead.
 func (*DaemonEvent) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{10}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *DaemonEvent) GetTimestampEpoch() int64 {
@@ -751,7 +819,7 @@ type ConfigChangedEvent struct {
 
 func (x *ConfigChangedEvent) Reset() {
 	*x = ConfigChangedEvent{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[11]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -763,7 +831,7 @@ func (x *ConfigChangedEvent) String() string {
 func (*ConfigChangedEvent) ProtoMessage() {}
 
 func (x *ConfigChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[11]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -776,7 +844,7 @@ func (x *ConfigChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigChangedEvent.ProtoReflect.Descriptor instead.
 func (*ConfigChangedEvent) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{11}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ConfigChangedEvent) GetOldHash() string {
@@ -804,7 +872,7 @@ type HealthTransitionEvent struct {
 
 func (x *HealthTransitionEvent) Reset() {
 	*x = HealthTransitionEvent{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[12]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -816,7 +884,7 @@ func (x *HealthTransitionEvent) String() string {
 func (*HealthTransitionEvent) ProtoMessage() {}
 
 func (x *HealthTransitionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[12]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -829,7 +897,7 @@ func (x *HealthTransitionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthTransitionEvent.ProtoReflect.Descriptor instead.
 func (*HealthTransitionEvent) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{12}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *HealthTransitionEvent) GetInterfaceName() string {
@@ -861,7 +929,7 @@ type GetBGPStatusRequest struct {
 
 func (x *GetBGPStatusRequest) Reset() {
 	*x = GetBGPStatusRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[13]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -873,7 +941,7 @@ func (x *GetBGPStatusRequest) String() string {
 func (*GetBGPStatusRequest) ProtoMessage() {}
 
 func (x *GetBGPStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[13]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -886,7 +954,7 @@ func (x *GetBGPStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBGPStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetBGPStatusRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{13}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{14}
 }
 
 type GetBGPStatusResponse struct {
@@ -902,7 +970,7 @@ type GetBGPStatusResponse struct {
 
 func (x *GetBGPStatusResponse) Reset() {
 	*x = GetBGPStatusResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[14]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -914,7 +982,7 @@ func (x *GetBGPStatusResponse) String() string {
 func (*GetBGPStatusResponse) ProtoMessage() {}
 
 func (x *GetBGPStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[14]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -927,7 +995,7 @@ func (x *GetBGPStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBGPStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetBGPStatusResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{14}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetBGPStatusResponse) GetAnnouncing() bool {
@@ -978,7 +1046,7 @@ type BGPPeerStatus struct {
 
 func (x *BGPPeerStatus) Reset() {
 	*x = BGPPeerStatus{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[15]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -990,7 +1058,7 @@ func (x *BGPPeerStatus) String() string {
 func (*BGPPeerStatus) ProtoMessage() {}
 
 func (x *BGPPeerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[15]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1003,7 +1071,7 @@ func (x *BGPPeerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BGPPeerStatus.ProtoReflect.Descriptor instead.
 func (*BGPPeerStatus) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{15}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *BGPPeerStatus) GetAddress() string {
@@ -1049,7 +1117,7 @@ type AnnounceRoutesRequest struct {
 
 func (x *AnnounceRoutesRequest) Reset() {
 	*x = AnnounceRoutesRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[16]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1061,7 +1129,7 @@ func (x *AnnounceRoutesRequest) String() string {
 func (*AnnounceRoutesRequest) ProtoMessage() {}
 
 func (x *AnnounceRoutesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[16]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1074,7 +1142,7 @@ func (x *AnnounceRoutesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnnounceRoutesRequest.ProtoReflect.Descriptor instead.
 func (*AnnounceRoutesRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{16}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{17}
 }
 
 type AnnounceRoutesResponse struct {
@@ -1087,7 +1155,7 @@ type AnnounceRoutesResponse struct {
 
 func (x *AnnounceRoutesResponse) Reset() {
 	*x = AnnounceRoutesResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[17]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1099,7 +1167,7 @@ func (x *AnnounceRoutesResponse) String() string {
 func (*AnnounceRoutesResponse) ProtoMessage() {}
 
 func (x *AnnounceRoutesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[17]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1112,7 +1180,7 @@ func (x *AnnounceRoutesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnnounceRoutesResponse.ProtoReflect.Descriptor instead.
 func (*AnnounceRoutesResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{17}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AnnounceRoutesResponse) GetSuccess() bool {
@@ -1137,7 +1205,7 @@ type WithdrawRoutesRequest struct {
 
 func (x *WithdrawRoutesRequest) Reset() {
 	*x = WithdrawRoutesRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[18]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1149,7 +1217,7 @@ func (x *WithdrawRoutesRequest) String() string {
 func (*WithdrawRoutesRequest) ProtoMessage() {}
 
 func (x *WithdrawRoutesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[18]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1162,7 +1230,7 @@ func (x *WithdrawRoutesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawRoutesRequest.ProtoReflect.Descriptor instead.
 func (*WithdrawRoutesRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{18}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{19}
 }
 
 type WithdrawRoutesResponse struct {
@@ -1175,7 +1243,7 @@ type WithdrawRoutesResponse struct {
 
 func (x *WithdrawRoutesResponse) Reset() {
 	*x = WithdrawRoutesResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[19]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1187,7 +1255,7 @@ func (x *WithdrawRoutesResponse) String() string {
 func (*WithdrawRoutesResponse) ProtoMessage() {}
 
 func (x *WithdrawRoutesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[19]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1200,7 +1268,7 @@ func (x *WithdrawRoutesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawRoutesResponse.ProtoReflect.Descriptor instead.
 func (*WithdrawRoutesResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{19}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *WithdrawRoutesResponse) GetSuccess() bool {
@@ -1225,7 +1293,7 @@ type GetForwardingStatusRequest struct {
 
 func (x *GetForwardingStatusRequest) Reset() {
 	*x = GetForwardingStatusRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[20]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1237,7 +1305,7 @@ func (x *GetForwardingStatusRequest) String() string {
 func (*GetForwardingStatusRequest) ProtoMessage() {}
 
 func (x *GetForwardingStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[20]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1250,7 +1318,7 @@ func (x *GetForwardingStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetForwardingStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetForwardingStatusRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{20}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{21}
 }
 
 type GetForwardingStatusResponse struct {
@@ -1263,7 +1331,7 @@ type GetForwardingStatusResponse struct {
 
 func (x *GetForwardingStatusResponse) Reset() {
 	*x = GetForwardingStatusResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[21]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1275,7 +1343,7 @@ func (x *GetForwardingStatusResponse) String() string {
 func (*GetForwardingStatusResponse) ProtoMessage() {}
 
 func (x *GetForwardingStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[21]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1288,7 +1356,7 @@ func (x *GetForwardingStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetForwardingStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetForwardingStatusResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{21}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetForwardingStatusResponse) GetIpv4() ForwardingState {
@@ -1313,7 +1381,7 @@ type GetStatusRequest struct {
 
 func (x *GetStatusRequest) Reset() {
 	*x = GetStatusRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[22]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1325,7 +1393,7 @@ func (x *GetStatusRequest) String() string {
 func (*GetStatusRequest) ProtoMessage() {}
 
 func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[22]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1338,7 +1406,7 @@ func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetStatusRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{22}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{23}
 }
 
 type GetStatusResponse struct {
@@ -1355,7 +1423,7 @@ type GetStatusResponse struct {
 
 func (x *GetStatusResponse) Reset() {
 	*x = GetStatusResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[23]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1367,7 +1435,7 @@ func (x *GetStatusResponse) String() string {
 func (*GetStatusResponse) ProtoMessage() {}
 
 func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[23]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1380,7 +1448,7 @@ func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetStatusResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{23}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetStatusResponse) GetRole() string {
@@ -1443,7 +1511,7 @@ type ProviderStatus struct {
 
 func (x *ProviderStatus) Reset() {
 	*x = ProviderStatus{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[24]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1455,7 +1523,7 @@ func (x *ProviderStatus) String() string {
 func (*ProviderStatus) ProtoMessage() {}
 
 func (x *ProviderStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[24]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1468,7 +1536,7 @@ func (x *ProviderStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProviderStatus.ProtoReflect.Descriptor instead.
 func (*ProviderStatus) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{24}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ProviderStatus) GetName() string {
@@ -1549,7 +1617,7 @@ type GetOVSRulesRequest struct {
 
 func (x *GetOVSRulesRequest) Reset() {
 	*x = GetOVSRulesRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[25]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1561,7 +1629,7 @@ func (x *GetOVSRulesRequest) String() string {
 func (*GetOVSRulesRequest) ProtoMessage() {}
 
 func (x *GetOVSRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[25]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1574,7 +1642,7 @@ func (x *GetOVSRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOVSRulesRequest.ProtoReflect.Descriptor instead.
 func (*GetOVSRulesRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{25}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{26}
 }
 
 type GetOVSRulesResponse struct {
@@ -1588,7 +1656,7 @@ type GetOVSRulesResponse struct {
 
 func (x *GetOVSRulesResponse) Reset() {
 	*x = GetOVSRulesResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[26]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1600,7 +1668,7 @@ func (x *GetOVSRulesResponse) String() string {
 func (*GetOVSRulesResponse) ProtoMessage() {}
 
 func (x *GetOVSRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[26]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1613,7 +1681,7 @@ func (x *GetOVSRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOVSRulesResponse.ProtoReflect.Descriptor instead.
 func (*GetOVSRulesResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{26}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GetOVSRulesResponse) GetConfigured() bool {
@@ -1650,7 +1718,7 @@ type OVSRule struct {
 
 func (x *OVSRule) Reset() {
 	*x = OVSRule{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[27]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1662,7 +1730,7 @@ func (x *OVSRule) String() string {
 func (*OVSRule) ProtoMessage() {}
 
 func (x *OVSRule) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[27]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1675,7 +1743,7 @@ func (x *OVSRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OVSRule.ProtoReflect.Descriptor instead.
 func (*OVSRule) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{27}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *OVSRule) GetName() string {
@@ -1721,7 +1789,7 @@ type GetCardMetricsRequest struct {
 
 func (x *GetCardMetricsRequest) Reset() {
 	*x = GetCardMetricsRequest{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1733,7 +1801,7 @@ func (x *GetCardMetricsRequest) String() string {
 func (*GetCardMetricsRequest) ProtoMessage() {}
 
 func (x *GetCardMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[28]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1746,7 +1814,7 @@ func (x *GetCardMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCardMetricsRequest.ProtoReflect.Descriptor instead.
 func (*GetCardMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{28}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{29}
 }
 
 type GetCardMetricsResponse struct {
@@ -1766,7 +1834,7 @@ type GetCardMetricsResponse struct {
 
 func (x *GetCardMetricsResponse) Reset() {
 	*x = GetCardMetricsResponse{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1778,7 +1846,7 @@ func (x *GetCardMetricsResponse) String() string {
 func (*GetCardMetricsResponse) ProtoMessage() {}
 
 func (x *GetCardMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[29]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1791,7 +1859,7 @@ func (x *GetCardMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCardMetricsResponse.ProtoReflect.Descriptor instead.
 func (*GetCardMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{29}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetCardMetricsResponse) GetConfigured() bool {
@@ -1883,7 +1951,7 @@ type CardMetricsSummary struct {
 
 func (x *CardMetricsSummary) Reset() {
 	*x = CardMetricsSummary{}
-	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1895,7 +1963,7 @@ func (x *CardMetricsSummary) String() string {
 func (*CardMetricsSummary) ProtoMessage() {}
 
 func (x *CardMetricsSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_mwan_v1_mwan_proto_msgTypes[30]
+	mi := &file_mwan_v1_mwan_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1908,7 +1976,7 @@ func (x *CardMetricsSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CardMetricsSummary.ProtoReflect.Descriptor instead.
 func (*CardMetricsSummary) Descriptor() ([]byte, []int) {
-	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{30}
+	return file_mwan_v1_mwan_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *CardMetricsSummary) GetChipInternalOobTotal() uint64 {
@@ -2070,7 +2138,7 @@ const file_mwan_v1_mwan_proto_rawDesc = "" +
 	"\x11last_change_epoch\x18\x03 \x01(\x03R\x0flastChangeEpoch\x12'\n" +
 	"\x0fconfig_manifest\x18\x04 \x01(\tR\x0econfigManifest\x12.\n" +
 	"\x13loaded_network_hash\x18\x05 \x01(\tR\x11loadedNetworkHashJ\x04\b\x02\x10\x03R\x11last_deploy_epoch\"\x16\n" +
-	"\x14GetSystemInfoRequest\"\xa9\x02\n" +
+	"\x14GetSystemInfoRequest\"\xe4\x02\n" +
 	"\x15GetSystemInfoResponse\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12%\n" +
 	"\x0euptime_seconds\x18\x02 \x01(\x03R\ruptimeSeconds\x12!\n" +
@@ -2078,7 +2146,14 @@ const file_mwan_v1_mwan_proto_rawDesc = "" +
 	"\x11memory_used_bytes\x18\x04 \x01(\x03R\x0fmemoryUsedBytes\x12,\n" +
 	"\x12memory_total_bytes\x18\x05 \x01(\x03R\x10memoryTotalBytes\x12&\n" +
 	"\x0fdisk_used_bytes\x18\x06 \x01(\x03R\rdiskUsedBytes\x12(\n" +
-	"\x10disk_total_bytes\x18\a \x01(\x03R\x0ediskTotalBytes\"\x14\n" +
+	"\x10disk_total_bytes\x18\a \x01(\x03R\x0ediskTotalBytes\x129\n" +
+	"\n" +
+	"components\x18\b \x03(\v2\x19.mwan.v1.ComponentVersionR\n" +
+	"components\"b\n" +
+	"\x10ComponentVersion\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"\x14\n" +
 	"\x12WatchEventsRequest\"\xd4\x01\n" +
 	"\vDaemonEvent\x12'\n" +
 	"\x0ftimestamp_epoch\x18\x01 \x01(\x03R\x0etimestampEpoch\x12D\n" +
@@ -2228,7 +2303,7 @@ func file_mwan_v1_mwan_proto_rawDescGZIP() []byte {
 }
 
 var file_mwan_v1_mwan_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_mwan_v1_mwan_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_mwan_v1_mwan_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_mwan_v1_mwan_proto_goTypes = []any{
 	(ForwardingState)(0),                // 0: mwan.v1.ForwardingState
 	(*GetHealthRequest)(nil),            // 1: mwan.v1.GetHealthRequest
@@ -2240,71 +2315,73 @@ var file_mwan_v1_mwan_proto_goTypes = []any{
 	(*GetConfigStateResponse)(nil),      // 7: mwan.v1.GetConfigStateResponse
 	(*GetSystemInfoRequest)(nil),        // 8: mwan.v1.GetSystemInfoRequest
 	(*GetSystemInfoResponse)(nil),       // 9: mwan.v1.GetSystemInfoResponse
-	(*WatchEventsRequest)(nil),          // 10: mwan.v1.WatchEventsRequest
-	(*DaemonEvent)(nil),                 // 11: mwan.v1.DaemonEvent
-	(*ConfigChangedEvent)(nil),          // 12: mwan.v1.ConfigChangedEvent
-	(*HealthTransitionEvent)(nil),       // 13: mwan.v1.HealthTransitionEvent
-	(*GetBGPStatusRequest)(nil),         // 14: mwan.v1.GetBGPStatusRequest
-	(*GetBGPStatusResponse)(nil),        // 15: mwan.v1.GetBGPStatusResponse
-	(*BGPPeerStatus)(nil),               // 16: mwan.v1.BGPPeerStatus
-	(*AnnounceRoutesRequest)(nil),       // 17: mwan.v1.AnnounceRoutesRequest
-	(*AnnounceRoutesResponse)(nil),      // 18: mwan.v1.AnnounceRoutesResponse
-	(*WithdrawRoutesRequest)(nil),       // 19: mwan.v1.WithdrawRoutesRequest
-	(*WithdrawRoutesResponse)(nil),      // 20: mwan.v1.WithdrawRoutesResponse
-	(*GetForwardingStatusRequest)(nil),  // 21: mwan.v1.GetForwardingStatusRequest
-	(*GetForwardingStatusResponse)(nil), // 22: mwan.v1.GetForwardingStatusResponse
-	(*GetStatusRequest)(nil),            // 23: mwan.v1.GetStatusRequest
-	(*GetStatusResponse)(nil),           // 24: mwan.v1.GetStatusResponse
-	(*ProviderStatus)(nil),              // 25: mwan.v1.ProviderStatus
-	(*GetOVSRulesRequest)(nil),          // 26: mwan.v1.GetOVSRulesRequest
-	(*GetOVSRulesResponse)(nil),         // 27: mwan.v1.GetOVSRulesResponse
-	(*OVSRule)(nil),                     // 28: mwan.v1.OVSRule
-	(*GetCardMetricsRequest)(nil),       // 29: mwan.v1.GetCardMetricsRequest
-	(*GetCardMetricsResponse)(nil),      // 30: mwan.v1.GetCardMetricsResponse
-	(*CardMetricsSummary)(nil),          // 31: mwan.v1.CardMetricsSummary
+	(*ComponentVersion)(nil),            // 10: mwan.v1.ComponentVersion
+	(*WatchEventsRequest)(nil),          // 11: mwan.v1.WatchEventsRequest
+	(*DaemonEvent)(nil),                 // 12: mwan.v1.DaemonEvent
+	(*ConfigChangedEvent)(nil),          // 13: mwan.v1.ConfigChangedEvent
+	(*HealthTransitionEvent)(nil),       // 14: mwan.v1.HealthTransitionEvent
+	(*GetBGPStatusRequest)(nil),         // 15: mwan.v1.GetBGPStatusRequest
+	(*GetBGPStatusResponse)(nil),        // 16: mwan.v1.GetBGPStatusResponse
+	(*BGPPeerStatus)(nil),               // 17: mwan.v1.BGPPeerStatus
+	(*AnnounceRoutesRequest)(nil),       // 18: mwan.v1.AnnounceRoutesRequest
+	(*AnnounceRoutesResponse)(nil),      // 19: mwan.v1.AnnounceRoutesResponse
+	(*WithdrawRoutesRequest)(nil),       // 20: mwan.v1.WithdrawRoutesRequest
+	(*WithdrawRoutesResponse)(nil),      // 21: mwan.v1.WithdrawRoutesResponse
+	(*GetForwardingStatusRequest)(nil),  // 22: mwan.v1.GetForwardingStatusRequest
+	(*GetForwardingStatusResponse)(nil), // 23: mwan.v1.GetForwardingStatusResponse
+	(*GetStatusRequest)(nil),            // 24: mwan.v1.GetStatusRequest
+	(*GetStatusResponse)(nil),           // 25: mwan.v1.GetStatusResponse
+	(*ProviderStatus)(nil),              // 26: mwan.v1.ProviderStatus
+	(*GetOVSRulesRequest)(nil),          // 27: mwan.v1.GetOVSRulesRequest
+	(*GetOVSRulesResponse)(nil),         // 28: mwan.v1.GetOVSRulesResponse
+	(*OVSRule)(nil),                     // 29: mwan.v1.OVSRule
+	(*GetCardMetricsRequest)(nil),       // 30: mwan.v1.GetCardMetricsRequest
+	(*GetCardMetricsResponse)(nil),      // 31: mwan.v1.GetCardMetricsResponse
+	(*CardMetricsSummary)(nil),          // 32: mwan.v1.CardMetricsSummary
 }
 var file_mwan_v1_mwan_proto_depIdxs = []int32{
 	3,  // 0: mwan.v1.GetHealthResponse.wan_interfaces:type_name -> mwan.v1.WANStatus
-	12, // 1: mwan.v1.DaemonEvent.config_changed:type_name -> mwan.v1.ConfigChangedEvent
-	13, // 2: mwan.v1.DaemonEvent.health_transition:type_name -> mwan.v1.HealthTransitionEvent
-	16, // 3: mwan.v1.GetBGPStatusResponse.peers:type_name -> mwan.v1.BGPPeerStatus
-	0,  // 4: mwan.v1.GetForwardingStatusResponse.ipv4:type_name -> mwan.v1.ForwardingState
-	0,  // 5: mwan.v1.GetForwardingStatusResponse.ipv6:type_name -> mwan.v1.ForwardingState
-	22, // 6: mwan.v1.GetStatusResponse.forwarding:type_name -> mwan.v1.GetForwardingStatusResponse
-	25, // 7: mwan.v1.GetStatusResponse.providers:type_name -> mwan.v1.ProviderStatus
-	15, // 8: mwan.v1.GetStatusResponse.bgp:type_name -> mwan.v1.GetBGPStatusResponse
-	2,  // 9: mwan.v1.GetStatusResponse.health:type_name -> mwan.v1.GetHealthResponse
-	28, // 10: mwan.v1.GetOVSRulesResponse.rules:type_name -> mwan.v1.OVSRule
-	31, // 11: mwan.v1.GetCardMetricsResponse.summary:type_name -> mwan.v1.CardMetricsSummary
-	1,  // 12: mwan.v1.MwanDaemon.GetHealth:input_type -> mwan.v1.GetHealthRequest
-	4,  // 13: mwan.v1.MwanDaemon.Ping:input_type -> mwan.v1.PingRequest
-	6,  // 14: mwan.v1.MwanDaemon.GetConfigState:input_type -> mwan.v1.GetConfigStateRequest
-	8,  // 15: mwan.v1.MwanDaemon.GetSystemInfo:input_type -> mwan.v1.GetSystemInfoRequest
-	10, // 16: mwan.v1.MwanDaemon.WatchEvents:input_type -> mwan.v1.WatchEventsRequest
-	14, // 17: mwan.v1.MwanDaemon.GetBGPStatus:input_type -> mwan.v1.GetBGPStatusRequest
-	17, // 18: mwan.v1.MwanDaemon.AnnounceRoutes:input_type -> mwan.v1.AnnounceRoutesRequest
-	19, // 19: mwan.v1.MwanDaemon.WithdrawRoutes:input_type -> mwan.v1.WithdrawRoutesRequest
-	21, // 20: mwan.v1.MwanDaemon.GetForwardingStatus:input_type -> mwan.v1.GetForwardingStatusRequest
-	23, // 21: mwan.v1.MwanDaemon.GetStatus:input_type -> mwan.v1.GetStatusRequest
-	26, // 22: mwan.v1.MwanDaemon.GetOVSRules:input_type -> mwan.v1.GetOVSRulesRequest
-	29, // 23: mwan.v1.MwanDaemon.GetCardMetrics:input_type -> mwan.v1.GetCardMetricsRequest
-	2,  // 24: mwan.v1.MwanDaemon.GetHealth:output_type -> mwan.v1.GetHealthResponse
-	5,  // 25: mwan.v1.MwanDaemon.Ping:output_type -> mwan.v1.PingResponse
-	7,  // 26: mwan.v1.MwanDaemon.GetConfigState:output_type -> mwan.v1.GetConfigStateResponse
-	9,  // 27: mwan.v1.MwanDaemon.GetSystemInfo:output_type -> mwan.v1.GetSystemInfoResponse
-	11, // 28: mwan.v1.MwanDaemon.WatchEvents:output_type -> mwan.v1.DaemonEvent
-	15, // 29: mwan.v1.MwanDaemon.GetBGPStatus:output_type -> mwan.v1.GetBGPStatusResponse
-	18, // 30: mwan.v1.MwanDaemon.AnnounceRoutes:output_type -> mwan.v1.AnnounceRoutesResponse
-	20, // 31: mwan.v1.MwanDaemon.WithdrawRoutes:output_type -> mwan.v1.WithdrawRoutesResponse
-	22, // 32: mwan.v1.MwanDaemon.GetForwardingStatus:output_type -> mwan.v1.GetForwardingStatusResponse
-	24, // 33: mwan.v1.MwanDaemon.GetStatus:output_type -> mwan.v1.GetStatusResponse
-	27, // 34: mwan.v1.MwanDaemon.GetOVSRules:output_type -> mwan.v1.GetOVSRulesResponse
-	30, // 35: mwan.v1.MwanDaemon.GetCardMetrics:output_type -> mwan.v1.GetCardMetricsResponse
-	24, // [24:36] is the sub-list for method output_type
-	12, // [12:24] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	10, // 1: mwan.v1.GetSystemInfoResponse.components:type_name -> mwan.v1.ComponentVersion
+	13, // 2: mwan.v1.DaemonEvent.config_changed:type_name -> mwan.v1.ConfigChangedEvent
+	14, // 3: mwan.v1.DaemonEvent.health_transition:type_name -> mwan.v1.HealthTransitionEvent
+	17, // 4: mwan.v1.GetBGPStatusResponse.peers:type_name -> mwan.v1.BGPPeerStatus
+	0,  // 5: mwan.v1.GetForwardingStatusResponse.ipv4:type_name -> mwan.v1.ForwardingState
+	0,  // 6: mwan.v1.GetForwardingStatusResponse.ipv6:type_name -> mwan.v1.ForwardingState
+	23, // 7: mwan.v1.GetStatusResponse.forwarding:type_name -> mwan.v1.GetForwardingStatusResponse
+	26, // 8: mwan.v1.GetStatusResponse.providers:type_name -> mwan.v1.ProviderStatus
+	16, // 9: mwan.v1.GetStatusResponse.bgp:type_name -> mwan.v1.GetBGPStatusResponse
+	2,  // 10: mwan.v1.GetStatusResponse.health:type_name -> mwan.v1.GetHealthResponse
+	29, // 11: mwan.v1.GetOVSRulesResponse.rules:type_name -> mwan.v1.OVSRule
+	32, // 12: mwan.v1.GetCardMetricsResponse.summary:type_name -> mwan.v1.CardMetricsSummary
+	1,  // 13: mwan.v1.MwanDaemon.GetHealth:input_type -> mwan.v1.GetHealthRequest
+	4,  // 14: mwan.v1.MwanDaemon.Ping:input_type -> mwan.v1.PingRequest
+	6,  // 15: mwan.v1.MwanDaemon.GetConfigState:input_type -> mwan.v1.GetConfigStateRequest
+	8,  // 16: mwan.v1.MwanDaemon.GetSystemInfo:input_type -> mwan.v1.GetSystemInfoRequest
+	11, // 17: mwan.v1.MwanDaemon.WatchEvents:input_type -> mwan.v1.WatchEventsRequest
+	15, // 18: mwan.v1.MwanDaemon.GetBGPStatus:input_type -> mwan.v1.GetBGPStatusRequest
+	18, // 19: mwan.v1.MwanDaemon.AnnounceRoutes:input_type -> mwan.v1.AnnounceRoutesRequest
+	20, // 20: mwan.v1.MwanDaemon.WithdrawRoutes:input_type -> mwan.v1.WithdrawRoutesRequest
+	22, // 21: mwan.v1.MwanDaemon.GetForwardingStatus:input_type -> mwan.v1.GetForwardingStatusRequest
+	24, // 22: mwan.v1.MwanDaemon.GetStatus:input_type -> mwan.v1.GetStatusRequest
+	27, // 23: mwan.v1.MwanDaemon.GetOVSRules:input_type -> mwan.v1.GetOVSRulesRequest
+	30, // 24: mwan.v1.MwanDaemon.GetCardMetrics:input_type -> mwan.v1.GetCardMetricsRequest
+	2,  // 25: mwan.v1.MwanDaemon.GetHealth:output_type -> mwan.v1.GetHealthResponse
+	5,  // 26: mwan.v1.MwanDaemon.Ping:output_type -> mwan.v1.PingResponse
+	7,  // 27: mwan.v1.MwanDaemon.GetConfigState:output_type -> mwan.v1.GetConfigStateResponse
+	9,  // 28: mwan.v1.MwanDaemon.GetSystemInfo:output_type -> mwan.v1.GetSystemInfoResponse
+	12, // 29: mwan.v1.MwanDaemon.WatchEvents:output_type -> mwan.v1.DaemonEvent
+	16, // 30: mwan.v1.MwanDaemon.GetBGPStatus:output_type -> mwan.v1.GetBGPStatusResponse
+	19, // 31: mwan.v1.MwanDaemon.AnnounceRoutes:output_type -> mwan.v1.AnnounceRoutesResponse
+	21, // 32: mwan.v1.MwanDaemon.WithdrawRoutes:output_type -> mwan.v1.WithdrawRoutesResponse
+	23, // 33: mwan.v1.MwanDaemon.GetForwardingStatus:output_type -> mwan.v1.GetForwardingStatusResponse
+	25, // 34: mwan.v1.MwanDaemon.GetStatus:output_type -> mwan.v1.GetStatusResponse
+	28, // 35: mwan.v1.MwanDaemon.GetOVSRules:output_type -> mwan.v1.GetOVSRulesResponse
+	31, // 36: mwan.v1.MwanDaemon.GetCardMetrics:output_type -> mwan.v1.GetCardMetricsResponse
+	25, // [25:37] is the sub-list for method output_type
+	13, // [13:25] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_mwan_v1_mwan_proto_init() }
@@ -2312,19 +2389,19 @@ func file_mwan_v1_mwan_proto_init() {
 	if File_mwan_v1_mwan_proto != nil {
 		return
 	}
-	file_mwan_v1_mwan_proto_msgTypes[10].OneofWrappers = []any{
+	file_mwan_v1_mwan_proto_msgTypes[11].OneofWrappers = []any{
 		(*DaemonEvent_ConfigChanged)(nil),
 		(*DaemonEvent_HealthTransition)(nil),
 	}
-	file_mwan_v1_mwan_proto_msgTypes[27].OneofWrappers = []any{}
-	file_mwan_v1_mwan_proto_msgTypes[30].OneofWrappers = []any{}
+	file_mwan_v1_mwan_proto_msgTypes[28].OneofWrappers = []any{}
+	file_mwan_v1_mwan_proto_msgTypes[31].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mwan_v1_mwan_proto_rawDesc), len(file_mwan_v1_mwan_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   31,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -5,26 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"strings"
 	"sync"
 	"testing"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	"goodkind.io/mwan/cli/internal/cli"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
 
-const bufconnSize = 1024 * 1024
-
-type fakeDaemonServer struct {
-	mwanv1.UnimplementedMwanDaemonServer
-
+type fakeDaemonClient struct {
 	mu            sync.Mutex
 	lastPingReq   *mwanv1.PingRequest
 	rpcErr        error
@@ -33,9 +22,10 @@ type fakeDaemonServer struct {
 	watchEvents   []*mwanv1.DaemonEvent
 	watchHoldOpen bool
 	watchErr      error
+	cardMetrics   *mwanv1.GetCardMetricsResponse
 }
 
-func (s *fakeDaemonServer) GetStatus(
+func (s *fakeDaemonClient) GetStatus(
 	_ context.Context,
 	_ *mwanv1.GetStatusRequest,
 ) (*mwanv1.GetStatusResponse, error) {
@@ -92,7 +82,7 @@ func (s *fakeDaemonServer) GetStatus(
 	}, nil
 }
 
-func (s *fakeDaemonServer) GetForwardingStatus(
+func (s *fakeDaemonClient) GetForwardingStatus(
 	_ context.Context,
 	_ *mwanv1.GetForwardingStatusRequest,
 ) (*mwanv1.GetForwardingStatusResponse, error) {
@@ -109,7 +99,7 @@ func (s *fakeDaemonServer) GetForwardingStatus(
 	}, nil
 }
 
-func (s *fakeDaemonServer) GetOVSRules(
+func (s *fakeDaemonClient) GetOVSRules(
 	_ context.Context,
 	_ *mwanv1.GetOVSRulesRequest,
 ) (*mwanv1.GetOVSRulesResponse, error) {
@@ -143,7 +133,21 @@ func (s *fakeDaemonServer) GetOVSRules(
 	}, nil
 }
 
-func (s *fakeDaemonServer) GetBGPStatus(
+func (s *fakeDaemonClient) GetCardMetrics(
+	_ context.Context,
+	_ *mwanv1.GetCardMetricsRequest,
+) (*mwanv1.GetCardMetricsResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.rpcErr != nil {
+		return nil, s.rpcErr
+	}
+
+	return s.cardMetrics, nil
+}
+
+func (s *fakeDaemonClient) GetBGPStatus(
 	_ context.Context,
 	_ *mwanv1.GetBGPStatusRequest,
 ) (*mwanv1.GetBGPStatusResponse, error) {
@@ -178,7 +182,7 @@ func (s *fakeDaemonServer) GetBGPStatus(
 	}, nil
 }
 
-func (s *fakeDaemonServer) AnnounceRoutes(
+func (s *fakeDaemonClient) AnnounceRoutes(
 	_ context.Context,
 	_ *mwanv1.AnnounceRoutesRequest,
 ) (*mwanv1.AnnounceRoutesResponse, error) {
@@ -196,7 +200,7 @@ func (s *fakeDaemonServer) AnnounceRoutes(
 	return &mwanv1.AnnounceRoutesResponse{Success: true}, nil
 }
 
-func (s *fakeDaemonServer) WithdrawRoutes(
+func (s *fakeDaemonClient) WithdrawRoutes(
 	_ context.Context,
 	_ *mwanv1.WithdrawRoutesRequest,
 ) (*mwanv1.WithdrawRoutesResponse, error) {
@@ -214,7 +218,7 @@ func (s *fakeDaemonServer) WithdrawRoutes(
 	return &mwanv1.WithdrawRoutesResponse{Success: true}, nil
 }
 
-func (s *fakeDaemonServer) Ping(
+func (s *fakeDaemonClient) Ping(
 	_ context.Context,
 	req *mwanv1.PingRequest,
 ) (*mwanv1.PingResponse, error) {
@@ -233,9 +237,10 @@ func (s *fakeDaemonServer) Ping(
 	}, nil
 }
 
-func (s *fakeDaemonServer) WatchEvents(
+func (s *fakeDaemonClient) WatchEvents(
+	ctx context.Context,
 	_ *mwanv1.WatchEventsRequest,
-	stream grpc.ServerStreamingServer[mwanv1.DaemonEvent],
+	onEvent func(*mwanv1.DaemonEvent) error,
 ) error {
 	s.mu.Lock()
 	rpcErr := s.rpcErr
@@ -249,7 +254,7 @@ func (s *fakeDaemonServer) WatchEvents(
 	}
 
 	for _, event := range events {
-		if err := stream.Send(event); err != nil {
+		if err := onEvent(event); err != nil {
 			return err
 		}
 	}
@@ -259,15 +264,15 @@ func (s *fakeDaemonServer) WatchEvents(
 	}
 
 	if holdOpen {
-		<-stream.Context().Done()
+		<-ctx.Done()
 
-		return stream.Context().Err()
+		return ctx.Err()
 	}
 
 	return nil
 }
 
-func (s *fakeDaemonServer) GetConfigState(
+func (s *fakeDaemonClient) GetConfigState(
 	_ context.Context,
 	_ *mwanv1.GetConfigStateRequest,
 ) (*mwanv1.GetConfigStateResponse, error) {
@@ -285,7 +290,7 @@ func (s *fakeDaemonServer) GetConfigState(
 	}, nil
 }
 
-func (s *fakeDaemonServer) GetSystemInfo(
+func (s *fakeDaemonClient) GetSystemInfo(
 	_ context.Context,
 	_ *mwanv1.GetSystemInfoRequest,
 ) (*mwanv1.GetSystemInfoResponse, error) {
@@ -304,21 +309,43 @@ func (s *fakeDaemonServer) GetSystemInfo(
 		MemoryTotalBytes: 4096,
 		DiskUsedBytes:    2048,
 		DiskTotalBytes:   8192,
+		Components: []*mwanv1.ComponentVersion{
+			{
+				Name:        "Open vSwitch package",
+				Description: "Installed Open vSwitch package",
+				Version:     "3.6.1000-1+mwan12",
+			},
+			{
+				Name:        "NIC firmware",
+				Description: "Active Mellanox NIC firmware",
+				Version:     "24.51.2014",
+			},
+		},
 	}, nil
 }
 
 type testHarness struct {
-	server      *fakeDaemonServer
-	lastTarget  string
-	mu          sync.Mutex
-	dialOptions []grpc.DialOption
+	server     *fakeDaemonClient
+	lastTarget string
+	mu         sync.Mutex
+}
+
+func (h *testHarness) WithClient(
+	ctx context.Context,
+	target string,
+	callback func(context.Context, cli.DaemonClient) error,
+) error {
+	h.mu.Lock()
+	h.lastTarget = target
+	h.mu.Unlock()
+
+	return callback(ctx, h.server)
 }
 
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
 
-	listener := bufconn.Listen(bufconnSize)
-	fake := &fakeDaemonServer{
+	fake := &fakeDaemonClient{
 		watchEvents: []*mwanv1.DaemonEvent{
 			{
 				TimestampEpoch: 1700000300,
@@ -342,31 +369,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		},
 	}
 
-	grpcServer := grpc.NewServer()
-	mwanv1.RegisterMwanDaemonServer(grpcServer, fake)
-
-	go func() {
-		_ = grpcServer.Serve(listener)
-	}()
-
-	t.Cleanup(func() {
-		grpcServer.Stop()
-		_ = listener.Close()
-	})
-
-	harness := &testHarness{server: fake}
-	harness.dialOptions = []grpc.DialOption{
-		grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
-			harness.mu.Lock()
-			harness.lastTarget = address
-			harness.mu.Unlock()
-
-			return listener.DialContext(ctx)
-		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	}
-
-	return harness
+	return &testHarness{server: fake}
 }
 
 func (h *testHarness) run(
@@ -377,9 +380,9 @@ func (h *testHarness) run(
 	var stderr bytes.Buffer
 
 	opts := cli.Options{
-		Stdout:      &stdout,
-		Stderr:      &stderr,
-		DialOptions: h.dialOptions,
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Dialer: h,
 	}
 
 	err := cli.Execute(ctx, args, opts)
@@ -636,9 +639,9 @@ func TestWatchTextJSONAndCancellation(t *testing.T) {
 					ctx,
 					[]string{"watch"},
 					cli.Options{
-						Stdout:      &stdout,
-						Stderr:      &stderr,
-						DialOptions: harness.dialOptions,
+						Stdout: &stdout,
+						Stderr: &stderr,
+						Dialer: harness,
 					},
 				)
 			}()
@@ -817,7 +820,7 @@ func TestRPCErrorPropagation(t *testing.T) {
 		"unary RPC failure",
 		func(t *testing.T) {
 			harness.server.mu.Lock()
-			harness.server.rpcErr = status.Error(codes.Unavailable, "daemon offline")
+			harness.server.rpcErr = errors.New("daemon offline")
 			harness.server.mu.Unlock()
 			defer func() {
 				harness.server.mu.Lock()
@@ -840,7 +843,7 @@ func TestRPCErrorPropagation(t *testing.T) {
 		"stream RPC failure",
 		func(t *testing.T) {
 			harness.server.mu.Lock()
-			harness.server.watchErr = status.Error(codes.Internal, "stream broke")
+			harness.server.watchErr = errors.New("stream broke")
 			harness.server.mu.Unlock()
 			defer func() {
 				harness.server.mu.Lock()
@@ -907,6 +910,22 @@ func TestRPCErrorPropagation(t *testing.T) {
 
 			if !strings.Contains(out, "already withdrawn") {
 				t.Errorf("expected output to contain daemon error, got:\n%s", out)
+			}
+		},
+	)
+
+	t.Run(
+		"nil dialer fails loudly",
+		func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			err := cli.Execute(
+				context.Background(),
+				[]string{"status"},
+				cli.Options{Stdout: &stdout, Stderr: &stderr, Dialer: nil},
+			)
+			if !errors.Is(err, cli.ErrNilDialer) {
+				t.Fatalf("got error %v, want %v", err, cli.ErrNilDialer)
 			}
 		},
 	)

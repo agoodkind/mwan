@@ -219,6 +219,19 @@ func TestActionCopyAndCounts(t *testing.T) {
 		},
 		{ID: 10, SetQueue: new(uint32(4))},
 		{ID: 11, Controller: &ovsconfig.Controller{MaxLen: new(uint16(128)), ID: new(uint16(1))}},
+		{
+			ID: 12,
+			NAT64: &ovsconfig.NAT64Action{
+				Mode:      ovsconfig.NAT64ModeBIB,
+				Direction: ovsconfig.NAT64Dir6To4,
+				Prefix:    "64:ff9b::/96",
+				Zone:      new(uint16(11)),
+				PoolStart: "203.0.113.10",
+				PoolEnd:   "203.0.113.10",
+				PortMin:   new(uint16(40000)),
+				PortMax:   new(uint16(49999)),
+			},
+		},
 	}
 
 	copied := ovsconfig.CloneActions(actions)
@@ -234,6 +247,8 @@ func TestActionCopyAndCounts(t *testing.T) {
 	*copied[8].Learn.Priority = 500
 	*copied[9].SetQueue = 99
 	*copied[10].Controller.MaxLen = 256
+	*copied[11].NAT64.Zone = 99
+	*copied[11].NAT64.PortMin = 50000
 
 	if actions[0].PushVLAN.VLANID != 200 || *actions[1].SetField.Register.Mask != 1 ||
 		*actions[2].Resubmit.Table != 10 || *actions[3].GotoTable != 20 ||
@@ -241,7 +256,8 @@ func TestActionCopyAndCounts(t *testing.T) {
 		actions[5].CT.Exec[0].SetField.CTMark.Value != 2 ||
 		actions[6].CheckPktLarger.Bytes.Bytes != 1514 ||
 		actions[7].Clone.Actions[0].Output != "wan0" || *actions[8].Learn.Priority != 100 ||
-		*actions[9].SetQueue != 4 || *actions[10].Controller.MaxLen != 128 {
+		*actions[9].SetQueue != 4 || *actions[10].Controller.MaxLen != 128 ||
+		*actions[11].NAT64.Zone != 11 || *actions[11].NAT64.PortMin != 40000 {
 		t.Fatal("mutating cloned actions altered originals")
 	}
 

@@ -20,15 +20,20 @@ package ovspatch
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 )
 
 const debianFileMode = 0o600
+const (
+	ovsVersionFilePath = "lib/util.c"
+	ovsVersionLineOld  = "                                    OVS_DOCA_VERSION_STRING\"\\n\","
+	ovsVersionLineFmt  = "                                    OVS_DOCA_VERSION_STRING\" (goodkind.io/mwan patch %s)\\n\","
+)
 
 // PrepareDOCADebianPackaging rewrites Debian
-// control and changelog files so dpkg-buildpackage
-// builds drop-in doca-openvswitch packages.
+// control, changelog, and OVS version output so
+// dpkg-buildpackage builds drop-in
+// doca-openvswitch packages.
 //
 // Callstack: ovspatch > apply > [debian]
 //
@@ -40,6 +45,7 @@ const debianFileMode = 0o600
 // Calls:
 //   - rewriteDOCAControl (debian.go)
 //   - prependPatchedChangelog (debian.go)
+//   - stampOVSVersion (debian.go)
 //
 // What it does:
 //  1. Renames Package stanzas and version-locked
@@ -53,33 +59,74 @@ const debianFileMode = 0o600
 //     debian/changelog so +mwan1 sorts above
 //     NVIDIA's 3.6.1000-1 in dpkg and below any
 //     future 3.6.1001-1 release.
+//  3. Stamps source.PatchedVersion next to the
+//     Open vSwitch version string in lib/util.c
+//     so ovs-vswitchd, ovs-ofctl, ovs-vsctl, and
+//     ovsdb-server show the installed mwan patch
+//     build.
 //
 // Example:
 //
 //	On BlueField-2 running 3.6.0038-1, apt upgrades
 //	all five doca-openvswitch packages to
 //	3.6.1000-1+mwan1 with zero removals.
-func PrepareDOCADebianPackaging(sourceDir string, source Source) error {
-	root, err := os.OpenRoot(sourceDir)
-	if err != nil {
-		slog.Error("open source directory root failed", "dir", sourceDir, "err", err)
-
-		return fmt.Errorf("open source root %s: %w", sourceDir, err)
-	}
-
-	defer func() {
-		_ = root.Close()
-	}()
-
-	if err := rewriteDOCAControl(root); err != nil {
+func (p *Patcher) PrepareDOCADebianPackaging(sourceDir string, source Source) error {
+	if err := p.rewriteDOCAControl(sourceDir); err != nil {
 		return err
 	}
 
-	return prependPatchedChangelog(root, source)
+	if err := p.prependPatchedChangelog(sourceDir, source); err != nil {
+		return err
+	}
+
+	return p.stampOVSVersion(sourceDir, source)
 }
 
-func rewriteDOCAControl(root *os.Root) error {
-	raw, err := root.ReadFile("debian/control")
+func (p *Patcher) stampOVSVersion(sourceDir string, source Source) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, ovsVersionFilePath)
+	if err != nil {
+		slog.Error("read OVS version source failed", "path", ovsVersionFilePath, "err", err)
+
+		return fmt.Errorf("read %s: %w", ovsVersionFilePath, err)
+	}
+
+	content := string(raw)
+	matches := strings.Count(content, ovsVersionLineOld)
+	if matches == 0 {
+		slog.Error(
+			"missing OVS version string in source",
+			"path",
+			ovsVersionFilePath,
+			"err",
+			errDebianControlEdit,
+		)
+
+		return fmt.Errorf(
+			"%w: expected OVS version string in %s, found 0",
+			errDebianControlEdit,
+			ovsVersionFilePath,
+		)
+	}
+
+	replacement := fmt.Sprintf(ovsVersionLineFmt, source.PatchedVersion)
+	updated := strings.ReplaceAll(content, ovsVersionLineOld, replacement)
+
+	if err := p.fs.WriteRootFile(
+		sourceDir,
+		ovsVersionFilePath,
+		[]byte(updated),
+		debianFileMode,
+	); err != nil {
+		slog.Error("write OVS version source failed", "path", ovsVersionFilePath, "err", err)
+
+		return fmt.Errorf("write %s: %w", ovsVersionFilePath, err)
+	}
+
+	return nil
+}
+
+func (p *Patcher) rewriteDOCAControl(sourceDir string) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, "debian/control")
 	if err != nil {
 		slog.Error("read debian/control failed", "err", err)
 
@@ -126,7 +173,12 @@ func rewriteDOCAControl(root *os.Root) error {
 	}
 
 	updated := strings.Join(lines, "\n")
-	if err := root.WriteFile("debian/control", []byte(updated), debianFileMode); err != nil {
+	if err := p.fs.WriteRootFile(
+		sourceDir,
+		"debian/control",
+		[]byte(updated),
+		debianFileMode,
+	); err != nil {
 		slog.Error("write debian/control failed", "err", err)
 
 		return fmt.Errorf("write debian/control: %w", err)
@@ -148,8 +200,8 @@ func rewriteDependsLine(line string) string {
 	return out
 }
 
-func prependPatchedChangelog(root *os.Root, source Source) error {
-	raw, err := root.ReadFile("debian/changelog")
+func (p *Patcher) prependPatchedChangelog(sourceDir string, source Source) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, "debian/changelog")
 	if err != nil {
 		slog.Error("read debian/changelog failed", "err", err)
 
@@ -169,7 +221,8 @@ func prependPatchedChangelog(root *os.Root, source Source) error {
 		strings.Join(tickets, ", "),
 	)
 
-	if err := root.WriteFile(
+	if err := p.fs.WriteRootFile(
+		sourceDir,
 		"debian/changelog",
 		append([]byte(entry), raw...),
 		debianFileMode,

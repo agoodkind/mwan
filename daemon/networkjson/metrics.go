@@ -48,7 +48,8 @@ func validateOVSMetricsAlerts(ovsCfg *ovsconfig.Config) error {
 	alerts := metrics.Alerts
 	hasOffload := ovsCfg.Offload == ovsOffloadDOCA
 	hasControlSocket := ovsCfg.Socket != "" ||
-		(ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "")
+		(ovsCfg.OpenFlow != nil && ovsCfg.OpenFlow.Socket != "") ||
+		metrics.DOCATelemetryEndpoint != ""
 	hasMonitoredPorts := len(ovsCfg.Ports) > 0 ||
 		len(metrics.LocalInterfaces) > 0 ||
 		metrics.DPDKTelemetrySocket != ""

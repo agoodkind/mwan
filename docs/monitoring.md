@@ -4,7 +4,7 @@
 
 ## Shared engine and platform traits
 
-Shared probing, RRD storage, traffic accounting, and report builders depend on four traits defined in [monitoring/src/platform/mod.rs](../monitoring/src/platform/mod.rs). Startup code in `mwan-monitoring` reads one TOML configuration file and wires concrete platform backends once before launching worker threads.
+Shared probing, RRD storage, traffic accounting, and report builders depend on port traits defined in [monitoring/src/core/hooks.rs](../monitoring/src/core/hooks.rs). Startup code in `mwan-monitoring` reads one TOML configuration file and wires concrete backends under `monitoring/src/backends/` once before launching worker threads.
 
 Platform trait boundaries:
 

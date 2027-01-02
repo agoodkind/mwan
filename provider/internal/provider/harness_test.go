@@ -8,7 +8,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
+	httpclient "goodkind.io/mwan/provider/internal/http"
 	"goodkind.io/mwan/provider/internal/provider"
+	yangvalidator "goodkind.io/mwan/provider/internal/yang"
 )
 
 const (
@@ -80,8 +82,24 @@ type releaseData struct {
 // An empty release URL uses the provider default.
 func newServer(t *testing.T, buildCommit string, releaseBaseURL string) *protocolServer {
 	t.Helper()
+
+	deps := provider.Dependencies{
+		ReleaseClient: httpclient.NewClient(httpclient.DefaultTimeout),
+		Validator:     yangvalidator.NewValidator(),
+	}
+
+	return newServerWithDeps(t, buildCommit, releaseBaseURL, deps)
+}
+
+func newServerWithDeps(
+	t *testing.T,
+	buildCommit string,
+	releaseBaseURL string,
+	deps provider.Dependencies,
+) *protocolServer {
+	t.Helper()
 	ctx := context.Background()
-	server := providerserver.NewProtocol6(provider.New(buildCommit)())()
+	server := providerserver.NewProtocol6(provider.New(buildCommit, deps)())()
 	schemaResponse, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
 	if err != nil {
 		t.Fatalf("get the provider schema: %v", err)

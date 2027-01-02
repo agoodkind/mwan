@@ -500,7 +500,7 @@ type systemInfoResult struct {
 func (r systemInfoResult) WriteText(writer io.Writer) error {
 	resp := r.resp
 
-	return writeText(
+	if err := writeText(
 		writer,
 		fmt.Sprintf(
 			"Hostname: %s\nUptime Seconds: %d\nLoad Average: %s\n"+
@@ -513,7 +513,34 @@ func (r systemInfoResult) WriteText(writer io.Writer) error {
 			resp.GetDiskUsedBytes(),
 			resp.GetDiskTotalBytes(),
 		),
-	)
+	); err != nil {
+		return err
+	}
+
+	components := resp.GetComponents()
+	if len(components) == 0 {
+		return nil
+	}
+
+	if err := writeText(writer, "\n"); err != nil {
+		return err
+	}
+
+	table := tabwriter.NewWriter(writer, tabMinWidth, tabWidth, tabPadding, tabPadChar, tabFlags)
+	if err := writeText(table, "COMPONENT\tDESCRIPTION\tVERSION\n"); err != nil {
+		return err
+	}
+
+	for _, comp := range components {
+		if err := writeText(
+			table,
+			fmt.Sprintf("%s\t%s\t%s\n", comp.GetName(), comp.GetDescription(), comp.GetVersion()),
+		); err != nil {
+			return err
+		}
+	}
+
+	return flushTable(table)
 }
 
 func (r systemInfoResult) jsonPayload() jsonPayload {

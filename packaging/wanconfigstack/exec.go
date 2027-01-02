@@ -5,11 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
 	"strings"
-
-	"golang.org/x/sys/execabs"
 )
 
 type program int
@@ -33,21 +29,21 @@ const (
 var errUnknownProgram = errors.New("unknown program")
 
 // Fixed program identifiers prevent input from selecting an executable.
-func (p program) process(ctx context.Context, args []string) (*exec.Cmd, error) {
+func (p program) path() (string, error) {
 	switch p {
 	case programAptGet:
-		return execabs.CommandContext(ctx, aptGetPath, args...), nil
+		return aptGetPath, nil
 	case programApkg:
-		return execabs.CommandContext(ctx, apkgPath, args...), nil
+		return apkgPath, nil
 	case programCmake:
-		return execabs.CommandContext(ctx, cmakePath, args...), nil
+		return cmakePath, nil
 	case programSysrepoctl:
-		return execabs.CommandContext(ctx, sysrepoctlPath, args...), nil
+		return sysrepoctlPath, nil
 	case programRousette:
-		return execabs.CommandContext(ctx, rousettePath, args...), nil
+		return rousettePath, nil
 	}
 
-	return nil, errUnknownProgram
+	return "", errUnknownProgram
 }
 
 type command struct {
@@ -87,7 +83,7 @@ func (b *builder) fail(ctx context.Context, msg string, err error, attrs ...slog
 // Preserve compiler and packaging diagnostics in the container's stderr.
 func (b *builder) run(ctx context.Context, cmdSpec command) error {
 	argv := strings.Join(cmdSpec.args, " ")
-	proc, err := cmdSpec.program.process(ctx, cmdSpec.args)
+	progPath, err := cmdSpec.program.path()
 	if err != nil {
 		return b.fail(ctx, "resolve program", err)
 	}
@@ -96,22 +92,26 @@ func (b *builder) run(ctx context.Context, cmdSpec command) error {
 		ctx,
 		"wanconfigstack: run",
 		"program",
-		proc.Path,
+		progPath,
 		"args",
 		argv,
 		"dir",
 		cmdSpec.dir,
 	)
-	proc.Dir = cmdSpec.dir
-	proc.Env = append(os.Environ(), cmdSpec.env...)
-	proc.Stdout = os.Stderr
-	proc.Stderr = os.Stderr
-	if err := proc.Run(); err != nil {
+	if err := b.runner.RunStreaming(
+		ctx,
+		cmdSpec.dir,
+		cmdSpec.env,
+		b.stderr,
+		b.stderr,
+		progPath,
+		cmdSpec.args...,
+	); err != nil {
 		return b.fail(
 			ctx,
 			"command failed",
 			err,
-			slog.String("program", proc.Path),
+			slog.String("program", progPath),
 			slog.String("args", argv),
 		)
 	}

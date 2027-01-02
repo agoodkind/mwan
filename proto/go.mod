@@ -1,8 +1,6 @@
 module goodkind.io/mwan/proto
 
-go 1.27.4
-
-toolchain go1.27.5
+go 1.27.5
 
 require (
 	google.golang.org/grpc v1.85.1

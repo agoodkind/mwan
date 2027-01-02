@@ -21,8 +21,24 @@ import (
 	"strings"
 	"testing"
 
+	execrunner "goodkind.io/mwan/packaging/internal/exec"
+	osfs "goodkind.io/mwan/packaging/internal/fs"
 	"goodkind.io/mwan/packaging/ovspatch"
 )
+
+func newRealPatcher(t *testing.T) *ovspatch.Patcher {
+	t.Helper()
+
+	patcher, err := ovspatch.New(ovspatch.Dependencies{
+		Runner: execrunner.NewRunner(),
+		FS:     osfs.New(),
+	})
+	if err != nil {
+		t.Fatalf("ovspatch.New failed: %v", err)
+	}
+
+	return patcher
+}
 
 const (
 	testEnvPathName       = "PATH"
@@ -34,13 +50,14 @@ const (
 func TestRepoManifestValid(t *testing.T) {
 	t.Parallel()
 
+	patcher := newRealPatcher(t)
 	manifestPath := filepath.Join("..", "..", "patches", "manifest.json")
-	manifest, err := ovspatch.LoadManifest(manifestPath)
+	manifest, err := patcher.LoadManifest(manifestPath)
 	if err != nil {
 		t.Fatalf("LoadManifest(%s) = %v, want nil", manifestPath, err)
 	}
 
-	if err := ovspatch.VerifyManifestFiles(filepath.Dir(manifestPath), manifest); err != nil {
+	if err := patcher.VerifyManifestFiles(filepath.Dir(manifestPath), manifest); err != nil {
 		t.Fatalf("VerifyManifestFiles = %v, want nil", err)
 	}
 
@@ -51,6 +68,70 @@ func TestRepoManifestValid(t *testing.T) {
 
 	if source.PackageVersion == "" || source.PatchedVersion == source.PackageVersion {
 		t.Fatalf("invalid versions %q and %q", source.PackageVersion, source.PatchedVersion)
+	}
+
+	for _, patch := range source.Patches {
+		switch patch.Kind {
+		case ovspatch.PatchKindFeature, ovspatch.PatchKindFix, ovspatch.PatchKindBackport:
+		default:
+			t.Fatalf("patch %s has unexpected kind %q", patch.Path, patch.Kind)
+		}
+	}
+}
+
+func TestLoadManifestRejectsInvalidPatchKind(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		patch   string
+		wantErr bool
+	}{
+		{
+			name:    "valid backport with upstream commits",
+			patch:   `{"path":"p.patch","kind":"backport","ticket":"MWAN-898","upstream_commits":["abc123"],"sha256":"a","expected_tree":"t"}`,
+			wantErr: false,
+		},
+		{
+			name:    "missing kind",
+			patch:   `{"path":"p.patch","ticket":"MWAN-898","sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown kind",
+			patch:   `{"path":"p.patch","kind":"other","ticket":"MWAN-898","sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+		{
+			name:    "non-backport with upstream commits",
+			patch:   `{"path":"p.patch","kind":"fix","ticket":"MWAN-898","upstream_commits":["abc123"],"sha256":"a","expected_tree":"t"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				manifestPath := filepath.Join(t.TempDir(), "manifest.json")
+				body := `{"version":1,"sources":[{"name":"demo","doca_version":"3.6.1","package_version":"1.0-1","patched_version":"1.0-1+mwan1","archive_url":"https://example.invalid/a.deb","archive_sha256":"a","base_tree":"b","expected_tree":"t","patches":[` + tc.patch + `]}],"protections":[]}`
+				if err := os.WriteFile(manifestPath, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				patcher := newRealPatcher(t)
+				_, err := patcher.LoadManifest(manifestPath)
+				if tc.wantErr && err == nil {
+					t.Fatalf("LoadManifest = nil, want error for %s", tc.name)
+				}
+
+				if !tc.wantErr && err != nil {
+					t.Fatalf("LoadManifest = %v, want nil for %s", err, tc.name)
+				}
+			},
+		)
 	}
 }
 
@@ -129,7 +210,8 @@ func TestPrepareTreeAndTamperDetection(t *testing.T) {
 		},
 	}
 
-	if err := ovspatch.PrepareTree(t.Context(), patchDir, source, srcDir); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.PrepareTree(t.Context(), patchDir, source, srcDir); err != nil {
 		t.Fatalf("PrepareTree(valid) = %v, want nil", err)
 	}
 
@@ -144,7 +226,7 @@ func TestPrepareTreeAndTamperDetection(t *testing.T) {
 
 	badSource := source
 	badSource.BaseTree = "0000000000000000000000000000000000000000"
-	if err := ovspatch.PrepareTree(t.Context(), patchDir, badSource, srcDir); err == nil {
+	if err := patcher.PrepareTree(t.Context(), patchDir, badSource, srcDir); err == nil {
 		t.Fatal("PrepareTree(bad base_tree) = nil, want error")
 	}
 }
@@ -155,6 +237,11 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 	tmpDir := t.TempDir()
 	debianDir := filepath.Join(tmpDir, "debian")
 	if err := os.MkdirAll(debianDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	libDir := filepath.Join(tmpDir, "lib")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -193,6 +280,26 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	utilSource := strings.Join(
+		[]string{
+			"    if (!strcmp(version, VERSION)) {",
+			"        program_version = xasprintf(\"%s (Open vSwitch) \"",
+			"                                    OVS_DOCA_VERSION_STRING\"\\n\",",
+			"                                    program_name);",
+			"    } else {",
+			"        program_version = xasprintf(\"%s %s\\n\"",
+			"                                    \"Open vSwitch Library \"",
+			"                                    OVS_DOCA_VERSION_STRING\"\\n\",",
+			"                                    program_name, version);",
+			"    }",
+			"",
+		},
+		"\n",
+	)
+	if err := os.WriteFile(filepath.Join(libDir, "util.c"), []byte(utilSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	source := ovspatch.Source{
 		Name:           "doca-openvswitch",
 		DOCAVersion:    "3.6.1",
@@ -207,7 +314,8 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 		},
 	}
 
-	if err := ovspatch.PrepareDOCADebianPackaging(tmpDir, source); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.PrepareDOCADebianPackaging(tmpDir, source); err != nil {
 		t.Fatalf("PrepareDOCADebianPackaging = %v, want nil", err)
 	}
 
@@ -239,6 +347,20 @@ func TestPrepareDOCADebianPackaging(t *testing.T) {
 
 	if !strings.HasPrefix(string(gotChangelog), "openvswitch (3.6.1000-1+mwan1)") {
 		t.Fatalf("changelog = %q, want patched version header", string(gotChangelog))
+	}
+
+	gotUtil, err := os.ReadFile(filepath.Join(libDir, "util.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantLine := "OVS_DOCA_VERSION_STRING\" (goodkind.io/mwan patch 3.6.1000-1+mwan1)\\n\","
+	if strings.Count(string(gotUtil), wantLine) != 2 {
+		t.Fatalf("lib/util.c missing stamped version lines:\n%s", string(gotUtil))
+	}
+
+	if err := patcher.PrepareDOCADebianPackaging(tmpDir, source); err == nil {
+		t.Fatal("second PrepareDOCADebianPackaging = nil, want error on already-stamped lib/util.c")
 	}
 }
 
@@ -272,7 +394,8 @@ func TestVerifyDockerfilePins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ovspatch.VerifyDockerfilePins(validDockerfile, source); err != nil {
+	patcher := newRealPatcher(t)
+	if err := patcher.VerifyDockerfilePins(validDockerfile, source); err != nil {
 		t.Fatalf("VerifyDockerfilePins(valid) = %v, want nil", err)
 	}
 
@@ -282,7 +405,7 @@ func TestVerifyDockerfilePins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ovspatch.VerifyDockerfilePins(driftedDockerfile, source); err == nil {
+	if err := patcher.VerifyDockerfilePins(driftedDockerfile, source); err == nil {
 		t.Fatal("VerifyDockerfilePins(drifted DOCA_APT_REPO) = nil, want error")
 	}
 }

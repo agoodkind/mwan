@@ -29,6 +29,7 @@ Apply the OVS-DOCA `other_config` settings and restart `openvswitch-switch`:
 | --- | --- | --- |
 | `doca-init` | `true` | Enables the DOCA datapath. |
 | `hw-offload` | `true` | Enables hardware flow offload. |
+| `hw-offload-ct-ipv6-enabled` | `true` | Enables hardware offload for tracked IPv6 (`ct()`) connections. |
 | `hw-offload-ct-unidir-udp-enabled` | `true` | Offloads one-way reverse IPv4 UDP downloads on DOCA 3.6.0 or newer. |
 | `max-idle` | `60000` | Keeps hardware megaflows active for 60 s past Linux neighbor refresh timers. |
 | `pmd-cpu-mask` | `0xc0` | Assigns two PMD cores on the 8-core card; pair with `n_rxq=2` on `p0` and `p1`. |
@@ -39,6 +40,7 @@ Apply the OVS-DOCA `other_config` settings and restart `openvswitch-switch`:
 ovs-vsctl --no-wait set Open_vSwitch . \
     other_config:doca-init=true \
     other_config:hw-offload=true \
+    other_config:hw-offload-ct-ipv6-enabled=true \
     other_config:hw-offload-ct-unidir-udp-enabled=true \
     other_config:max-idle=60000 \
     other_config:pmd-cpu-mask=0xc0 \
@@ -156,7 +158,7 @@ Confirm zero ordering cycles, active hardware offload, and running services:
 ```sh
 journalctl -b | grep -iE 'ordering cycle|Found ordering'
 devlink dev param show pci/0000:03:00.0 name esw_multiport
-ovs-vsctl get Open_vSwitch . other_config:doca-init other_config:hw-offload other_config:hw-offload-ct-unidir-udp-enabled
+ovs-vsctl get Open_vSwitch . other_config:doca-init other_config:hw-offload other_config:hw-offload-ct-ipv6-enabled other_config:hw-offload-ct-unidir-udp-enabled
 systemctl is-active mwan-daemon.service mwan-link-setup.service rousette.service nghttpx-wanconfig.service
 ovs-ofctl -O OpenFlow15 dump-flows <bridge-name> | wc -l
 ```

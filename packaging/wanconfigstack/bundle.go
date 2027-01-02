@@ -116,7 +116,7 @@ func (b *builder) bundle(ctx context.Context) error {
 
 // runtimeMembers finds the built .deb of every runtime package.
 func (b *builder) runtimeMembers(ctx context.Context) ([]bundleMember, error) {
-	debs, err := filepath.Glob(filepath.Join(buildRoot, "pkgs", "*", "*.deb"))
+	debs, err := b.fs.Glob(filepath.Join(buildRoot, "pkgs", "*", "*.deb"))
 	if err != nil {
 		return nil, b.fail(ctx, "list built packages", err)
 	}
@@ -227,7 +227,7 @@ func (b *builder) writeBundle(
 	}
 
 	for _, member := range members {
-		content, err := os.ReadFile(member.path)
+		content, err := b.fs.ReadFile(member.path)
 		if err != nil {
 			return b.fail(ctx, "read package", err, slog.String("path", member.path))
 		}
@@ -271,16 +271,12 @@ func (b *builder) writeMember(
 }
 
 func (b *builder) fileSHA256(ctx context.Context, path string) (string, error) {
-	file, err := os.Open(path)
+	data, err := b.fs.ReadFile(path)
 	if err != nil {
-		return "", b.fail(ctx, "open file", err, slog.String("path", path))
+		return "", b.fail(ctx, "read file", err, slog.String("path", path))
 	}
 
-	defer func() { _ = file.Close() }()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", b.fail(ctx, "hash file", err, slog.String("path", path))
-	}
+	sum := sha256.Sum256(data)
 
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return hex.EncodeToString(sum[:]), nil
 }

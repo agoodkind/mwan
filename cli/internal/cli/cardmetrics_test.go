@@ -4,43 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
-	"net"
+	"errors"
 	"strings"
-	"sync"
 	"testing"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	"goodkind.io/mwan/cli/internal/cli"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 )
-
-type fakeCardMetricsServer struct {
-	mwanv1.UnimplementedMwanDaemonServer
-
-	mu     sync.Mutex
-	resp   *mwanv1.GetCardMetricsResponse
-	rpcErr error
-}
-
-func (s *fakeCardMetricsServer) GetCardMetrics(
-	_ context.Context,
-	_ *mwanv1.GetCardMetricsRequest,
-) (*mwanv1.GetCardMetricsResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.rpcErr != nil {
-		return nil, s.rpcErr
-	}
-
-	return s.resp, nil
-}
 
 func startCardMetricsCLIHarness(
 	t *testing.T,
@@ -49,45 +19,21 @@ func startCardMetricsCLIHarness(
 ) func(context.Context, ...string) (string, error) {
 	t.Helper()
 
-	listener := bufconn.Listen(bufconnSize)
-	var server fakeCardMetricsServer
-	server.resp = resp
-	server.rpcErr = rpcErr
-
-	grpcServer := grpc.NewServer()
-	mwanv1.RegisterMwanDaemonServer(grpcServer, &server)
-
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("card-metrics test server panicked", "err", recovered)
-			}
-		}()
-
-		_ = grpcServer.Serve(listener)
-	}()
-
-	cleanup := func() {
-		grpcServer.Stop()
-		_ = listener.Close()
-	}
-	t.Cleanup(cleanup)
-
-	dialer := func(ctx context.Context, _ string) (net.Conn, error) {
-		return listener.DialContext(ctx)
-	}
-	dialOpts := []grpc.DialOption{
-		grpc.WithContextDialer(dialer),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	harness := &testHarness{
+		server: &fakeDaemonClient{
+			cardMetrics: resp,
+			rpcErr:      rpcErr,
+		},
 	}
 
 	return func(ctx context.Context, args ...string) (string, error) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
-		var opts cli.Options
-		opts.Stdout = &stdout
-		opts.Stderr = &stderr
-		opts.DialOptions = dialOpts
+		opts := cli.Options{
+			Stdout: &stdout,
+			Stderr: &stderr,
+			Dialer: harness,
+		}
 
 		err := cli.Execute(ctx, args, opts)
 
@@ -275,7 +221,7 @@ func TestCardMetricsCommandUnconfiguredAndPendingStates(t *testing.T) {
 func TestCardMetricsCommandPropagatesRPCError(t *testing.T) {
 	t.Parallel()
 
-	rpcErr := status.Error(codes.Unavailable, "daemon unavailable")
+	rpcErr := errors.New("daemon unavailable")
 	run := startCardMetricsCLIHarness(t, nil, rpcErr)
 
 	_, err := run(context.Background(), "card-metrics")
@@ -285,5 +231,39 @@ func TestCardMetricsCommandPropagatesRPCError(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "get card metrics") {
 		t.Fatalf("error = %q, want get card metrics context", err.Error())
+	}
+}
+
+func TestCardMetricsCommandRendersDashForUnmeasuredFields(t *testing.T) {
+	t.Parallel()
+
+	var resp mwanv1.GetCardMetricsResponse
+	resp.Configured = true
+	resp.Available = true
+	resp.Bridge = "br-mwan"
+	resp.IntervalMillis = 1000
+	resp.Summary = &mwanv1.CardMetricsSummary{
+		DpFlowsTotal:     10,
+		DpFlowsOffloaded: 0,
+		StuckDropFlows:   0,
+	}
+	resp.SnapshotJson = `{"summary":{"dp_flows_total":{"status":"measured","value":10},"dp_flows_offloaded":{"status":"not_measured"},"stuck_drop_flows":{"status":"measured","value":0}}}`
+
+	run := startCardMetricsCLIHarness(t, &resp, nil)
+	out, err := run(context.Background(), "card-metrics")
+	if err != nil {
+		t.Fatalf("card-metrics error = %v", err)
+	}
+
+	if !strings.Contains(out, "Datapath Flows Total") || !strings.Contains(out, "10") {
+		t.Fatalf("expected measured total 10:\n%s", out)
+	}
+
+	if !strings.Contains(out, "Datapath Flows Offloaded     -") {
+		t.Fatalf("expected dash for not_measured offloaded flows:\n%s", out)
+	}
+
+	if !strings.Contains(out, "Stuck Drop Flows             0") {
+		t.Fatalf("expected 0 for measured zero stuck drop flows:\n%s", out)
 	}
 }

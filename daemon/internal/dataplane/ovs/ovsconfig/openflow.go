@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"goodkind.io/mwan/daemon/internal/nat64policy"
 )
 
 // OpenFlow protocol keywords, VLAN EtherTypes, and field bounds.
@@ -29,6 +31,12 @@ const (
 	MaxDSCP            = 63
 	VLANEtherType8021Q = "0x8100"
 	VLANEtherType8021A = "0x88a8"
+	NAT64PrefixBits    = nat64policy.PrefixBits
+	NAT64ModeSIIT      = nat64policy.ModeSIIT
+	NAT64ModePool      = nat64policy.ModePool
+	NAT64ModeBIB       = nat64policy.ModeBIB
+	NAT64Dir6To4       = nat64policy.Dir6To4
+	NAT64Dir4To6       = nat64policy.Dir4To6
 )
 
 var errInvalidFrameSize = errors.New(
@@ -128,6 +136,7 @@ type Action struct {
 	Group          *uint32         `json:"group,omitempty"`
 	CT             *CTAction       `json:"ct,omitempty"`
 	CheckPktLarger *CheckPktLarger `json:"check-pkt-larger,omitempty"`
+	NAT64          *NAT64Action    `json:"nat64,omitempty"`
 	Clone          *CloneAction    `json:"clone,omitempty"`
 	Learn          *LearnAction    `json:"learn,omitempty"`
 	SetQueue       *uint32         `json:"set-queue,omitempty"`
@@ -210,6 +219,9 @@ type CheckPktLarger struct {
 	Register uint8     `json:"register"`
 	Bit      uint8     `json:"bit"`
 }
+
+// NAT64Action aliases the shared nat64policy.Rule domain type.
+type NAT64Action = nat64policy.Rule
 
 // FrameSize stores either a literal Ethernet frame length in bytes or a
 // ${link-mtu:<interface>} placeholder resolved during configuration load.
@@ -511,6 +523,7 @@ func (action Action) Copy() Action {
 	copied.Group = cloneUint32Ptr(action.Group)
 	copied.CT = action.CT.Copy()
 	copied.CheckPktLarger = cloneCheckPktLargerPtr(action.CheckPktLarger)
+	copied.NAT64 = action.NAT64.Copy()
 	copied.Clone = action.Clone.Copy()
 	copied.Learn = action.Learn.Copy()
 	copied.SetQueue = cloneUint32Ptr(action.SetQueue)
@@ -655,6 +668,7 @@ func (action Action) OperationCount() int {
 		action.Group != nil,
 		action.CT != nil,
 		action.CheckPktLarger != nil,
+		action.NAT64 != nil,
 		action.Clone != nil,
 		action.Learn != nil,
 		action.SetQueue != nil,

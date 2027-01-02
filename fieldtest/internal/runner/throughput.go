@@ -36,6 +36,8 @@ func runThroughputSpec(
 				Port:            0,
 				PayloadBytes:    0,
 				PayloadMTUMinus: 0,
+				Spec:            nil,
+				Driver:          nil,
 			},
 			mtuIdx,
 		)
@@ -73,10 +75,14 @@ func runThroughputPhase(
 	logger *slog.Logger,
 ) (ThroughputPhaseReport, error) {
 	phaseSpec := spec
+	if phase.Spec != nil {
+		phaseSpec = *phase.Spec
+	}
+
 	phaseSpec.Bidirectional = phase.Bidirectional
 	phaseSpec.Reverse = phase.Reverse
 	phaseSpec.Port = ResolveThroughputPort(spec, phase, mtuIdx)
-	phaseSpec.PayloadBytes = ResolveThroughputPayloadBytes(spec, phase, mtu)
+	phaseSpec.PayloadBytes = ResolveThroughputPayloadBytes(phaseSpec, phase, mtu)
 	phaseSpec.Phases = nil
 
 	logger.Info(
@@ -93,7 +99,16 @@ func runThroughputPhase(
 		phaseSpec.PayloadBytes,
 	)
 
-	rep, err := host.RunThroughput(ctx, phaseSpec, mtu)
+	var (
+		rep ThroughputReport
+		err error
+	)
+	if phase.Driver != nil {
+		rep, err = phase.Driver.Run(ctx, host, phaseSpec, mtu)
+	} else {
+		rep, err = host.RunThroughput(ctx, phaseSpec, mtu)
+	}
+
 	if err != nil {
 		logger.Error(
 			"throughput phase failed",

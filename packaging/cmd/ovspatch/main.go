@@ -16,10 +16,14 @@ import (
 	"log/slog"
 	"os"
 
+	execrunner "goodkind.io/mwan/packaging/internal/exec"
+	osfs "goodkind.io/mwan/packaging/internal/fs"
 	"goodkind.io/mwan/packaging/ovspatch"
 )
 
 func main() {
 	slog.Info("starting ovspatch")
-	os.Exit(ovspatch.Main(os.Args))
+	runner := execrunner.NewRunner()
+	filesystem := osfs.New()
+	os.Exit(ovspatch.MainWithDeps(os.Args, runner, filesystem))
 }

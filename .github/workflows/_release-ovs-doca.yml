@@ -1,0 +1,31 @@
+# This reusable workflow builds xz-compressed patched doca-openvswitch arm64 Debian packages on a native arm64 runner with BuildKit layer caching.
+name: Build OVS-DOCA Debian packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build OVS-DOCA debs (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Build patched doca-openvswitch arm64 packages
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/Dockerfile.ovs-doca
+          platforms: linux/arm64
+          target: artifacts
+          outputs: type=local,dest=dist/ovs-doca
+          cache-from: type=gha,scope=ovs-doca
+          cache-to: type=gha,mode=max,scope=ovs-doca
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-ovs-doca-arm64
+          path: dist/ovs-doca/*.deb
+          if-no-files-found: error

@@ -472,6 +472,12 @@ func forEachActionString(actions []ovsconfig.Action, visit func(string)) {
 			forEachActionString(action.CT.Exec, visit)
 		}
 
+		if action.NAT64 != nil {
+			visit(action.NAT64.SourceIPv4)
+			visit(action.NAT64.PoolStart)
+			visit(action.NAT64.PoolEnd)
+		}
+
 		if action.Clone != nil {
 			forEachActionString(action.Clone.Actions, visit)
 		}
@@ -537,6 +543,18 @@ func visitSingleActionPlaceholders(action *ovsconfig.Action, visit func(*string)
 
 	if action.CT != nil {
 		if err := visitCTPlaceholders(action.CT, visit); err != nil {
+			return err
+		}
+	}
+
+	if action.NAT64 != nil {
+		err := visitStringPointers(
+			visit,
+			&action.NAT64.SourceIPv4,
+			&action.NAT64.PoolStart,
+			&action.NAT64.PoolEnd,
+		)
+		if err != nil {
 			return err
 		}
 	}

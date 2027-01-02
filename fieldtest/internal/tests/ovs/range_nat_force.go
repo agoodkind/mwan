@@ -418,6 +418,7 @@ func verifyCTForceUDPBurst(
 			ExtraRecvNS:  nil,
 			SrcIP:        netip.MustParseAddr("10.0.0.2"),
 			Dst:          netip.AddrPortFrom(netip.MustParseAddr(speedServerIP), dstPort),
+			ListenAddr:   netip.AddrPort{},
 			BaseSrcPort:  baseSrc,
 			MaxSrcPort:   baseSrc + ctForceUDPSockets - 1,
 			Duration:     ctForceUDPDuration,

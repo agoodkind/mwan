@@ -1,0 +1,51 @@
+name: Package and attest one monitoring release archive
+description: Package one compiled mwan-monitoring binary with its configuration examples, attest the archive, and stage it for release.
+
+inputs:
+  id:
+    description: Target identifier, such as linux_amd64_glibc.
+    required: true
+  binary-path:
+    description: Path to the compiled mwan-monitoring binary.
+    required: true
+  archive:
+    description: Output archive filename inside monitoring/dist/.
+    required: true
+  extra-files:
+    description: Space-separated extra files or globs copied into the archive root.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Create monitoring staging directories
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+      run: mkdir -p "${STAGE}" monitoring/dist
+
+    - name: Install mwan-monitoring binary into stage
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+        BINARY_PATH: ${{ inputs.binary-path }}
+      run: install -m 755 "${BINARY_PATH}" "${STAGE}/mwan-monitoring"
+
+    - name: Install monitoring extra files into stage
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+        EXTRA_FILES: ${{ inputs.extra-files }}
+      run: install -m 644 ${EXTRA_FILES} "${STAGE}/"
+
+    - name: Create monitoring release tarball
+      shell: bash
+      env:
+        STAGE: ${{ runner.temp }}/pkg-monitoring-${{ inputs.id }}
+        ARCHIVE: ${{ inputs.archive }}
+      run: tar -C "${STAGE}" -czf "monitoring/dist/${ARCHIVE}" .
+
+    - uses: ./.github/actions/publish-monitoring-artifact
+      with:
+        id: ${{ inputs.id }}
+        archive: ${{ inputs.archive }}

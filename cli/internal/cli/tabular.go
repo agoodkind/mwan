@@ -173,7 +173,7 @@ func (r cardMetricsResult) TableRows() [][]string {
 		return nil
 	}
 
-	summaryRows := cardMetricsSummaryRows(r.resp.GetSummary())
+	summaryRows := r.summaryRows()
 	rows := make([][]string, 0, len(summaryRows))
 
 	for _, row := range summaryRows {

@@ -95,13 +95,14 @@ func (p *PacketTrapConfig) Clone() *PacketTrapConfig {
 // MetricsConfig controls card, switch, and offload counter sampling and
 // alert evaluation on an OVS gateway.
 type MetricsConfig struct {
-	IntervalMillis      uint32               `json:"interval-millis"`
-	DPDKTelemetrySocket string               `json:"dpdk-telemetry-socket,omitempty"`
-	HwmonTempPath       string               `json:"hwmon-temp-path,omitempty"`
-	LocalInterfaces     []string             `json:"local-interfaces,omitempty"`
-	ConntrackLimit      *uint32              `json:"conntrack-limit,omitempty"`
-	NATPortLimit        *uint32              `json:"nat-port-limit,omitempty"`
-	Alerts              *MetricsAlertsConfig `json:"alerts,omitempty"`
+	IntervalMillis        uint32               `json:"interval-millis"`
+	DPDKTelemetrySocket   string               `json:"dpdk-telemetry-socket,omitempty"`
+	DOCATelemetryEndpoint string               `json:"doca-telemetry-endpoint,omitempty"`
+	HwmonTempPath         string               `json:"hwmon-temp-path,omitempty"`
+	LocalInterfaces       []string             `json:"local-interfaces,omitempty"`
+	ConntrackLimit        *uint32              `json:"conntrack-limit,omitempty"`
+	NATPortLimit          *uint32              `json:"nat-port-limit,omitempty"`
+	Alerts                *MetricsAlertsConfig `json:"alerts,omitempty"`
 }
 
 // MetricsAlertsConfig defines operator-configured alert thresholds for

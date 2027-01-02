@@ -1,0 +1,61 @@
+name: Build MWAN Debian packages for one architecture
+description: Package mwan-cli, mwan-daemon, mwan-monitoring, and WANCONFIG stack Debian packages for one Linux architecture.
+
+inputs:
+  arch:
+    description: Debian architecture, amd64 or arm64.
+    required: true
+  release-tag:
+    description: Release tag stamped as the Debian package version.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Create Debian output directory
+      shell: bash
+      env:
+        DEB_ARCH: ${{ inputs.arch }}
+      run: mkdir -p "dist/debs-${DEB_ARCH}"
+
+    - name: Link CLI dist directory
+      shell: bash
+      run: ln -sfn ../cli/dist dist/cli
+
+    - name: Link daemon dist directory
+      shell: bash
+      run: ln -sfn ../daemon/dist dist/daemon
+
+    - name: Package mwan-cli Debian package
+      shell: bash
+      env:
+        DEB_ARCH: ${{ inputs.arch }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+      run: go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-cli.nfpm.yaml --packager deb --target "dist/debs-${DEB_ARCH}"
+
+    - name: Package mwan-daemon Debian package
+      shell: bash
+      env:
+        DEB_ARCH: ${{ inputs.arch }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+      run: go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-daemon.nfpm.yaml --packager deb --target "dist/debs-${DEB_ARCH}"
+
+    - name: Package mwan-monitoring Debian package
+      shell: bash
+      env:
+        DEB_ARCH: ${{ inputs.arch }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+      run: go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package --config packaging/mwan-monitoring.nfpm.yaml --packager deb --target "dist/debs-${DEB_ARCH}"
+
+    - name: Copy WANCONFIG stack Debian packages
+      shell: bash
+      env:
+        DEB_ARCH: ${{ inputs.arch }}
+      run: cp "daemon/dist/stack-debs/"*"_${DEB_ARCH}.deb" "dist/debs-${DEB_ARCH}/"
+
+    - name: Upload Debian packages
+      uses: actions/upload-artifact@v7
+      with:
+        name: deb-${{ inputs.arch }}
+        path: dist/debs-${{ inputs.arch }}/*.deb
+        if-no-files-found: error

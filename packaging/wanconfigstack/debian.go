@@ -2,10 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -24,13 +24,12 @@ var errNoBuildDepends = errors.New("control file names no Build-Depends")
 // container runs the Debian release the templates target, so the plain
 // names resolve to versions the templates accept.
 func (b *builder) buildDepends(ctx context.Context, controlPath string) ([]string, error) {
-	file, err := os.Open(filepath.Clean(controlPath))
+	raw, err := b.fs.ReadFile(filepath.Clean(controlPath))
 	if err != nil {
 		return nil, b.fail(ctx, "open control file", err, slog.String("path", controlPath))
 	}
 
-	defer func() { _ = file.Close() }()
-	parsed, err := control.ParseControl(bufio.NewReader(file), controlPath)
+	parsed, err := control.ParseControl(bufio.NewReader(bytes.NewReader(raw)), controlPath)
 	if err != nil {
 		return nil, b.fail(ctx, "parse control file", err, slog.String("path", controlPath))
 	}
@@ -58,12 +57,15 @@ func (b *builder) buildDepends(ctx context.Context, controlPath string) ([]strin
 // debIdentity reads a built package's name and version from its control
 // section.
 func (b *builder) debIdentity(ctx context.Context, path string) (string, string, error) {
-	pkg, closer, err := deb.LoadFile(path)
+	raw, err := b.fs.ReadFile(path)
 	if err != nil {
 		return "", "", b.fail(ctx, "read package", err, slog.String("path", path))
 	}
 
-	defer func() { _ = closer() }()
+	pkg, err := deb.Load(bytes.NewReader(raw), path)
+	if err != nil {
+		return "", "", b.fail(ctx, "read package", err, slog.String("path", path))
+	}
 
 	return pkg.Control.Package, pkg.Control.Version.String(), nil
 }
@@ -71,7 +73,7 @@ func (b *builder) debIdentity(ctx context.Context, path string) (string, string,
 // fileOwners maps every path an installed package owns to the package
 // name, read from the dpkg database.
 func (b *builder) fileOwners(ctx context.Context) (map[string]string, error) {
-	lists, err := filepath.Glob(filepath.Join(dpkgInfoDir, "*.list"))
+	lists, err := b.fs.Glob(filepath.Join(dpkgInfoDir, "*.list"))
 	if err != nil {
 		return nil, b.fail(ctx, "list dpkg database", err)
 	}
@@ -80,7 +82,7 @@ func (b *builder) fileOwners(ctx context.Context) (map[string]string, error) {
 
 	for _, list := range lists {
 		pkg, _, _ := strings.Cut(strings.TrimSuffix(filepath.Base(list), ".list"), ":")
-		content, err := os.ReadFile(list)
+		content, err := b.fs.ReadFile(list)
 		if err != nil {
 			return nil, b.fail(ctx, "read dpkg file list", err, slog.String("path", list))
 		}

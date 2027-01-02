@@ -1,0 +1,88 @@
+name: Build daemon release binaries
+description: Validate Compose, build cached daemon and WANCONFIG stack Docker images, compile mwan-daemon, and upload compiled binaries.
+
+inputs:
+  arch:
+    description: Native Linux architecture, amd64 or arm64.
+    required: true
+  release-tag:
+    description: Release tag threaded through daemon version stamping.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate daemon Compose configuration
+      shell: bash
+      working-directory: daemon
+      env:
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+      run: docker compose config --quiet
+
+    - uses: docker/setup-buildx-action@v4
+
+    - name: Resolve daemon release image targets
+      shell: bash
+      working-directory: daemon
+      env:
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+      run: docker compose build --print release stack-build > "${RUNNER_TEMP}/daemon-release.json"
+
+    - name: Build and cache daemon release images
+      id: images
+      uses: docker/bake-action@v7
+      with:
+        source: .
+        files: ${{ runner.temp }}/daemon-release.json
+        targets: |
+          release
+          stack-build
+        load: true
+        set: |
+          release.cache-from=type=gha,scope=mwan-daemon-release-${{ inputs.arch }}
+          release.cache-from+=type=gha,scope=mwan-daemon-builder-${{ inputs.arch }}
+          release.cache-to=type=gha,scope=mwan-daemon-release-${{ inputs.arch }},mode=max
+          stack-build.cache-from=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }}
+          stack-build.cache-to=type=gha,scope=mwan-daemon-stack-build-${{ inputs.arch }},mode=min
+
+    - name: Create daemon output directories
+      shell: bash
+      working-directory: daemon
+      run: mkdir -p dist "${RUNNER_TEMP}/daemon-go-build"
+
+    - name: Build WANCONFIG stack archive
+      shell: bash
+      working-directory: daemon
+      env:
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+      run: docker compose run --pull never --rm stack-build
+
+    - name: Cache compiled daemon packages
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/daemon-go-build
+        key: daemon-go-build-${{ inputs.arch }}-${{ fromJSON(steps.images.outputs.metadata).release['containerimage.config.digest'] }}-${{ hashFiles('daemon/go.sum', 'proto/go.sum', 'install/go.mod') }}
+
+    - name: Compile daemon
+      shell: bash
+      working-directory: daemon
+      env:
+        COMPOSE_ENV_FILES: ${{ github.workspace }}/build/wanconfig.env
+        COMPOSE_FILE: compose.build.yaml:compose.${{ inputs.arch }}.yaml:compose.release.yaml
+        RELEASE_PLATFORMS: linux/${{ inputs.arch }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        RELEASE_STAGE: compile
+      run: docker compose run --pull never --rm --volume "${RUNNER_TEMP}/daemon-go-build:/cache/go-build" release
+
+    - name: Upload compiled daemon binaries
+      uses: actions/upload-artifact@v7
+      with:
+        name: build-daemon-linux-${{ inputs.arch }}
+        path: daemon/dist
+        if-no-files-found: error

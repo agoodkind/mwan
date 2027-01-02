@@ -69,6 +69,7 @@ FROM go-toolchain AS ovspatch-builder
 WORKDIR /src/packaging
 COPY packaging/go.mod packaging/go.sum ./
 COPY packaging/cmd/ovspatch ./cmd/ovspatch
+COPY packaging/internal ./internal
 COPY packaging/ovspatch ./ovspatch
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -90,8 +91,9 @@ RUN tar -xzf /tmp/ovs-source/usr/src/openvswitch/openvswitch.tar.gz --strip-comp
 # Omit -prepare-debian because ovs-parser compiles only static
 # libopenvswitch.a for Go cgo OpenFlow parsing rather than Debian packages.
 RUN /usr/local/bin/ovspatch apply -manifest /src/patches/manifest.json -source doca-openvswitch -dir /usr/src/openvswitch -archive /tmp/ovs-source.deb
-RUN ./configure --disable-introspect --disable-ssl --disable-shared --enable-static
-RUN make -j"$(nproc)"
+RUN ./configure --disable-maintainer-mode --disable-introspect --disable-ssl --disable-shared --enable-static
+RUN make -j"$(nproc)" include/odp-netlink.h include/odp-netlink-macros.h lib/ovsdb-server-idl.h lib/vswitch-idl.h
+RUN make -j"$(nproc)" lib/libopenvswitch.la
 RUN strip --strip-debug lib/.libs/libopenvswitch.a
 
 FROM base AS builder
