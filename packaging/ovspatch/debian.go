@@ -20,7 +20,6 @@ package ovspatch
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 )
 
@@ -71,31 +70,20 @@ const (
 //	On BlueField-2 running 3.6.0038-1, apt upgrades
 //	all five doca-openvswitch packages to
 //	3.6.1000-1+mwan1 with zero removals.
-func PrepareDOCADebianPackaging(sourceDir string, source Source) error {
-	root, err := os.OpenRoot(sourceDir)
-	if err != nil {
-		slog.Error("open source directory root failed", "dir", sourceDir, "err", err)
-
-		return fmt.Errorf("open source root %s: %w", sourceDir, err)
-	}
-
-	defer func() {
-		_ = root.Close()
-	}()
-
-	if err := rewriteDOCAControl(root); err != nil {
+func (p *Patcher) PrepareDOCADebianPackaging(sourceDir string, source Source) error {
+	if err := p.rewriteDOCAControl(sourceDir); err != nil {
 		return err
 	}
 
-	if err := prependPatchedChangelog(root, source); err != nil {
+	if err := p.prependPatchedChangelog(sourceDir, source); err != nil {
 		return err
 	}
 
-	return stampOVSVersion(root, source)
+	return p.stampOVSVersion(sourceDir, source)
 }
 
-func stampOVSVersion(root *os.Root, source Source) error {
-	raw, err := root.ReadFile(ovsVersionFilePath)
+func (p *Patcher) stampOVSVersion(sourceDir string, source Source) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, ovsVersionFilePath)
 	if err != nil {
 		slog.Error("read OVS version source failed", "path", ovsVersionFilePath, "err", err)
 
@@ -123,7 +111,12 @@ func stampOVSVersion(root *os.Root, source Source) error {
 	replacement := fmt.Sprintf(ovsVersionLineFmt, source.PatchedVersion)
 	updated := strings.ReplaceAll(content, ovsVersionLineOld, replacement)
 
-	if err := root.WriteFile(ovsVersionFilePath, []byte(updated), debianFileMode); err != nil {
+	if err := p.fs.WriteRootFile(
+		sourceDir,
+		ovsVersionFilePath,
+		[]byte(updated),
+		debianFileMode,
+	); err != nil {
 		slog.Error("write OVS version source failed", "path", ovsVersionFilePath, "err", err)
 
 		return fmt.Errorf("write %s: %w", ovsVersionFilePath, err)
@@ -132,8 +125,8 @@ func stampOVSVersion(root *os.Root, source Source) error {
 	return nil
 }
 
-func rewriteDOCAControl(root *os.Root) error {
-	raw, err := root.ReadFile("debian/control")
+func (p *Patcher) rewriteDOCAControl(sourceDir string) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, "debian/control")
 	if err != nil {
 		slog.Error("read debian/control failed", "err", err)
 
@@ -180,7 +173,12 @@ func rewriteDOCAControl(root *os.Root) error {
 	}
 
 	updated := strings.Join(lines, "\n")
-	if err := root.WriteFile("debian/control", []byte(updated), debianFileMode); err != nil {
+	if err := p.fs.WriteRootFile(
+		sourceDir,
+		"debian/control",
+		[]byte(updated),
+		debianFileMode,
+	); err != nil {
 		slog.Error("write debian/control failed", "err", err)
 
 		return fmt.Errorf("write debian/control: %w", err)
@@ -202,8 +200,8 @@ func rewriteDependsLine(line string) string {
 	return out
 }
 
-func prependPatchedChangelog(root *os.Root, source Source) error {
-	raw, err := root.ReadFile("debian/changelog")
+func (p *Patcher) prependPatchedChangelog(sourceDir string, source Source) error {
+	raw, err := p.fs.ReadRootFile(sourceDir, "debian/changelog")
 	if err != nil {
 		slog.Error("read debian/changelog failed", "err", err)
 
@@ -223,7 +221,8 @@ func prependPatchedChangelog(root *os.Root, source Source) error {
 		strings.Join(tickets, ", "),
 	)
 
-	if err := root.WriteFile(
+	if err := p.fs.WriteRootFile(
+		sourceDir,
 		"debian/changelog",
 		append([]byte(entry), raw...),
 		debianFileMode,

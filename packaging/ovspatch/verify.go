@@ -27,8 +27,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -80,21 +78,17 @@ var (
 //	3.6.2 without updating patches/manifest.json,
 //	VerifyDockerfilePins fails with
 //	errDockerfilePinMismatch.
-func VerifyDockerfilePins(dockerfilePath string, source Source) error {
+func (p *Patcher) VerifyDockerfilePins(dockerfilePath string, source Source) error {
 	cleanPath := filepath.Clean(dockerfilePath)
 
-	file, err := os.Open(cleanPath)
+	data, err := p.fs.ReadFile(cleanPath)
 	if err != nil {
-		slog.Error("open Dockerfile failed", "path", cleanPath, "err", err)
+		slog.Error("read Dockerfile failed", "path", cleanPath, "err", err)
 
-		return fmt.Errorf("open Dockerfile %s: %w", cleanPath, err)
+		return fmt.Errorf("read Dockerfile %s: %w", cleanPath, err)
 	}
 
-	defer func() {
-		_ = file.Close()
-	}()
-
-	args := parseDockerfileArgs(file)
+	args := parseDockerfileArgs(bytes.NewReader(data))
 
 	if got := args[argOVSSourceURL]; got != source.ArchiveURL {
 		slog.Error(
@@ -206,19 +200,19 @@ func VerifyDockerfilePins(dockerfilePath string, source Source) error {
 //	In GitHub Actions, a DOCA bump PR fails this
 //	step whenever Patch 0001 fails to apply cleanly
 //	or produces an unexpected git tree hash.
-func VerifyUpstream(
+func (p *Patcher) VerifyUpstream(
 	ctx context.Context,
 	manifestPath string,
 	sourceName string,
 	dockerfiles []string,
 ) error {
-	manifest, err := LoadManifest(manifestPath)
+	manifest, err := p.LoadManifest(manifestPath)
 	if err != nil {
 		return err
 	}
 
 	manifestDir := filepath.Dir(manifestPath)
-	if err := VerifyManifestFiles(manifestDir, manifest); err != nil {
+	if err := p.VerifyManifestFiles(manifestDir, manifest); err != nil {
 		return err
 	}
 
@@ -228,12 +222,12 @@ func VerifyUpstream(
 	}
 
 	for _, dockerfile := range dockerfiles {
-		if err := VerifyDockerfilePins(dockerfile, source); err != nil {
+		if err := p.VerifyDockerfilePins(dockerfile, source); err != nil {
 			return err
 		}
 	}
 
-	workDir, err := os.MkdirTemp("", tempVerifyDirPattern)
+	workDir, err := p.fs.MkdirTemp("", tempVerifyDirPattern)
 	if err != nil {
 		slog.Error("create temporary verify directory failed", "err", err)
 
@@ -241,28 +235,28 @@ func VerifyUpstream(
 	}
 
 	defer func() {
-		_ = os.RemoveAll(workDir)
+		_ = p.fs.RemoveAll(workDir)
 	}()
 
 	debPath := filepath.Join(workDir, tempDebFilename)
-	if err := downloadArchive(ctx, source.ArchiveURL, debPath); err != nil {
+	if err := p.downloadArchive(ctx, source.ArchiveURL, debPath); err != nil {
 		return err
 	}
 
-	if err := VerifyFileSHA256(debPath, source.ArchiveSHA256); err != nil {
+	if err := p.VerifyFileSHA256(debPath, source.ArchiveSHA256); err != nil {
 		return fmt.Errorf("verify archive %s: %w", source.ArchiveURL, err)
 	}
 
-	srcDir, err := unpackUpstreamSource(ctx, workDir, debPath)
+	srcDir, err := p.unpackUpstreamSource(ctx, workDir, debPath)
 	if err != nil {
 		return err
 	}
 
-	if err := PrepareTree(ctx, manifestDir, source, srcDir); err != nil {
+	if err := p.PrepareTree(ctx, manifestDir, source, srcDir); err != nil {
 		return err
 	}
 
-	return PrepareDOCADebianPackaging(srcDir, source)
+	return p.PrepareDOCADebianPackaging(srcDir, source)
 }
 
 func parseDockerfileArgs(reader io.Reader) map[string]string {
@@ -287,7 +281,7 @@ func parseDockerfileArgs(reader io.Reader) map[string]string {
 	return parsed
 }
 
-func downloadArchive(ctx context.Context, archiveURL string, destPath string) error {
+func (p *Patcher) downloadArchive(ctx context.Context, archiveURL string, destPath string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, upstreamDownloadTimeout)
 	defer cancel()
 
@@ -330,52 +324,44 @@ func downloadArchive(ctx context.Context, archiveURL string, destPath string) er
 		return fmt.Errorf("%w: %s returned %d", errDownloadStatus, archiveURL, resp.StatusCode)
 	}
 
-	outFile, err := os.OpenFile(
-		filepath.Clean(destPath),
-		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-		tempFileMode,
-	)
+	payload, err := io.ReadAll(resp.Body)
 	if err != nil {
-		slog.Error("create archive output file failed", "path", destPath, "err", err)
+		slog.Error("read upstream archive failed", "url", archiveURL, "err", err)
 
-		return fmt.Errorf("create %s: %w", destPath, err)
+		return fmt.Errorf("read %s: %w", archiveURL, err)
 	}
 
-	_, copyErr := io.Copy(outFile, resp.Body)
-	closeErr := outFile.Close()
-	if copyErr != nil {
-		slog.Error("write upstream archive failed", "path", destPath, "err", copyErr)
+	if err := p.fs.WriteFile(filepath.Clean(destPath), payload, tempFileMode); err != nil {
+		slog.Error("write upstream archive failed", "path", destPath, "err", err)
 
-		return fmt.Errorf("write %s: %w", destPath, copyErr)
-	}
-
-	if closeErr != nil {
-		slog.Error("close upstream archive failed", "path", destPath, "err", closeErr)
-
-		return fmt.Errorf("close %s: %w", destPath, closeErr)
+		return fmt.Errorf("write %s: %w", destPath, err)
 	}
 
 	return nil
 }
 
-func unpackUpstreamSource(ctx context.Context, workDir string, debPath string) (string, error) {
+func (p *Patcher) unpackUpstreamSource(
+	ctx context.Context,
+	workDir string,
+	debPath string,
+) (string, error) {
 	unpackDir := filepath.Join(workDir, tempUnpackSubdir)
 	srcDir := filepath.Join(workDir, tempSourceSubdir)
 
 	for _, dir := range []string{unpackDir, srcDir} {
-		if err := os.MkdirAll(dir, tempDirMode); err != nil {
+		if err := p.fs.MkdirAll(dir, tempDirMode); err != nil {
 			slog.Error("create unpack directory failed", "dir", dir, "err", err)
 
 			return "", fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
 
-	if err := runCommand(ctx, workDir, "dpkg-deb", "-x", debPath, unpackDir); err != nil {
+	if err := p.runCommand(ctx, workDir, "dpkg-deb", "-x", debPath, unpackDir); err != nil {
 		return "", err
 	}
 
 	tarball := filepath.Join(unpackDir, upstreamTarRelPath)
-	if err := runCommand(
+	if err := p.runCommand(
 		ctx,
 		workDir,
 		"tar",
@@ -391,33 +377,19 @@ func unpackUpstreamSource(ctx context.Context, workDir string, debPath string) (
 	return srcDir, nil
 }
 
-func runCommand(ctx context.Context, dir string, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
+func (p *Patcher) runCommand(ctx context.Context, dir string, name string, args ...string) error {
+	if _, err := p.runner.Run(ctx, dir, nil, name, args...); err != nil {
 		slog.Error(
 			"external command failed during upstream verification",
 			"cmd",
 			name,
 			"args",
 			args,
-			"stderr",
-			strings.TrimSpace(stderr.String()),
 			"err",
 			err,
 		)
 
-		return fmt.Errorf(
-			"%s %s: %w: %s",
-			name,
-			strings.Join(args, " "),
-			err,
-			strings.TrimSpace(stderr.String()),
-		)
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 
 	return nil
