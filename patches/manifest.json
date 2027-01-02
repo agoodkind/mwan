@@ -5,11 +5,11 @@
       "name": "doca-openvswitch",
       "doca_version": "3.6.1",
       "package_version": "3.6.1000-1",
-      "patched_version": "3.6.1000-1+mwan12",
+      "patched_version": "3.6.1000-1+mwan13",
       "archive_url": "https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb",
       "archive_sha256": "fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd",
       "base_tree": "37b141aaa8fa978e43e31545d449cf99cadf9cd0",
-      "expected_tree": "16c6095e3bdcacb402628dc2be1da79010c91f3b",
+      "expected_tree": "e42d1268846091689b9cceb4713648409391c93d",
       "patches": [
         {
           "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
@@ -113,6 +113,17 @@
           ],
           "sha256": "4c66a2dc5a4e8aedc77b6440cf74480dede9a67d55cc10015f24868f1f86d6fe",
           "expected_tree": "16c6095e3bdcacb402628dc2be1da79010c91f3b"
+        },
+        {
+          "path": "doca-openvswitch/0012-conntrack-flush-and-clone-ct-clear.patch",
+          "kind": "backport",
+          "ticket": "MWAN-898",
+          "upstream_commits": [
+            "a3013d0a43",
+            "77eef33ad7"
+          ],
+          "sha256": "3762bf73606b3d7a205c500bbbcba8ba54493ee09efea1d03c005862ef96f1ea",
+          "expected_tree": "e42d1268846091689b9cceb4713648409391c93d"
         }
       ]
     }
