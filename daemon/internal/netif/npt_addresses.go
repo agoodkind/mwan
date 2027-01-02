@@ -37,24 +37,6 @@ var (
 	errNPTEdgeRemainsOnLink   = errors.New("NPT edge remains on link")
 )
 
-// NPTEdgeRequest selects one configured provider edge without acquiring
-// ordinary addresses.
-type NPTEdgeRequest struct {
-	ConnectionID connectionid.ID
-	Interface    string
-	Prefix       netip.Prefix
-}
-
-// NPTEdgeRecord records the verified link identity for one scoped provider
-// edge.
-type NPTEdgeRecord struct {
-	ConnectionID   connectionid.ID `json:"connection_id"`
-	Interface      string          `json:"interface"`
-	InterfaceIndex int             `json:"interface_index"`
-	LinkIdentity   string          `json:"link_identity"`
-	Prefix         netip.Prefix    `json:"prefix"`
-}
-
 // ObservedLink wraps a verified kernel link returned by ObserveLegacyLink.
 type ObservedLink struct {
 	Link netlink.Link

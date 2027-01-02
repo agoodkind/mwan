@@ -5,9 +5,9 @@ import (
 	"log/slog"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller"
+	"goodkind.io/mwan/core/controller/moduleconfig"
 	"goodkind.io/mwan/core/dataplane"
-	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/moduleconfig"
 )
 
 func buildDaemonModuleConfigs(

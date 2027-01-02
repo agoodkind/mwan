@@ -11,11 +11,11 @@ import (
 	"slices"
 	"testing"
 
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestOVSAdvertisesConfiguredPrefixWithoutKernelRouting(t *testing.T) {

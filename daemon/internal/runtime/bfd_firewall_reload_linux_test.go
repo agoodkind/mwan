@@ -19,10 +19,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/daemon/internal/backends/nftables"
-	"goodkind.io/mwan/daemon/internal/controller"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 	"goodkind.io/mwan/daemon/networkload"
 )

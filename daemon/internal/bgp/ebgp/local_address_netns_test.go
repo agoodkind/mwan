@@ -16,8 +16,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func TestSessionTransportLinkLocalScopeNetns(t *testing.T) {

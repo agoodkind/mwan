@@ -23,7 +23,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/core/nptv6"
-	"goodkind.io/mwan/daemon/internal/controller/modules/npt/bpf"
+	bpf "goodkind.io/mwan/daemon/internal/backends/ebpf"
 )
 
 // Reconciler owns the NPTv6 eBPF translator used by OVS packet traps.

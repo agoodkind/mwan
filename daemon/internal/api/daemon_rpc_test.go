@@ -13,11 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/mwan/core/configmanifest"
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/wanstate"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/configstate"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -655,7 +656,7 @@ func TestGetConfigStateReadsActivePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expected := configstate.Read(configPath, networkPath)
+	expected := configmanifest.Read(configPath, networkPath, fsbackend.NewOS())
 	if res.GetConfigHash() != expected.ConfigHash ||
 		res.GetConfigManifest() != expected.ConfigManifest {
 		t.Fatalf("configuration state differs: response=%v expected=%+v", res, expected)

@@ -17,10 +17,11 @@ import (
 	"time"
 
 	"goodkind.io/gklog/correlation"
+	"goodkind.io/mwan/core/configmanifest"
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/configstate"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	"goodkind.io/mwan/daemon/internal/sysinfo"
 	mwanv1 "goodkind.io/mwan/proto/mwan/v1"
 	"google.golang.org/grpc/codes"
@@ -255,7 +256,7 @@ func (s *Server) Ping(
 //
 // Calls:
 //   - enrichRPCContext (daemon_rpc.go)
-//   - configstate.Read (in configstate)
+//   - configmanifest.Read (in core/configmanifest)
 //
 // What it does:
 //  1. Hashes configPath and networkPath without
@@ -271,7 +272,7 @@ func (s *Server) GetConfigState(
 	_ *mwanv1.GetConfigStateRequest,
 ) (*mwanv1.GetConfigStateResponse, error) {
 	_ = s.enrichRPCContext(ctx)
-	state := configstate.Read(s.configPath, s.networkPath)
+	state := configmanifest.Read(s.configPath, s.networkPath, fsbackend.NewOS())
 	loadedHash := ""
 	if s.loadedNetworkHash != nil {
 		loadedHash = s.loadedNetworkHash()

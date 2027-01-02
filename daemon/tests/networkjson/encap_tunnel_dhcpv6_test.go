@@ -12,11 +12,11 @@ import (
 	"testing"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller/moduleconfig"
 	"goodkind.io/mwan/core/firewall"
 	"goodkind.io/mwan/core/interfaceintent"
+	"goodkind.io/mwan/core/kernel/addresses"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/controller/moduleconfig"
-	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
 	ovsdp "goodkind.io/mwan/daemon/internal/dataplane/ovs"
 	"goodkind.io/mwan/daemon/internal/wanconfig"
 	"goodkind.io/mwan/daemon/networkload"

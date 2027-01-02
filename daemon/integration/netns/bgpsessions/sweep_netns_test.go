@@ -25,7 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 	"goodkind.io/mwan/daemon/internal/bgp/ebgp"
 	"goodkind.io/mwan/core/wanstate"

@@ -13,9 +13,9 @@ import (
 	"github.com/spf13/pflag"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/output"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const configFlagDescription = "Read TOML from this path. The default is " +

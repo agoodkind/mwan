@@ -26,9 +26,9 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"goodkind.io/mwan/core/dnsresolver"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/observation"
-	"goodkind.io/mwan/daemon/internal/resolved"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -272,7 +272,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 			waitOwnedRoleProvider(t, daemon, read)
 			testenv.WaitOwnedRoleForwarding(t, daemon, socket, forwarding.State{})
 			testenv.WaitOwnedRuntimeAbsent(t, daemon, "enmwanbr0", 10*time.Second)
-			wantedDNS := []resolved.DNS{
+			wantedDNS := []dnsresolver.DNS{
 				{
 					Family:     unix.AF_INET6,
 					Address:    net.ParseIP("fd39:6::2").To16(),
@@ -280,7 +280,7 @@ func runOwnedRolesDaemonRuntime(t *testing.T) {
 					ServerName: "",
 				},
 			}
-			wantedDomains := []resolved.Domain{{Name: "lab.test", RoutingOnly: false}}
+			wantedDomains := []dnsresolver.Domain{{Name: "lab.test", RoutingOnly: false}}
 			actualDNS, actualDomains := resolverRuntimeValues(t, "enmgmt0")
 			if !reflect.DeepEqual(actualDNS, wantedDNS) ||
 				!reflect.DeepEqual(actualDomains, wantedDomains) {

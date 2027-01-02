@@ -28,19 +28,6 @@ const (
 	monitorRetryMultiplier = 2
 )
 
-// RuleEvent identifies one deleted routing policy rule.
-type RuleEvent struct {
-	Resync   bool
-	Family   string
-	TableID  int
-	Priority int
-	From     string
-	Mark     uint32
-	IifName  string
-	UIDRange string
-	Protocol uint8
-}
-
 // MonitorConfig configures one Monitor instance. A typed connection matches
 // its configured link identity. Bridges require the configured name.
 // VLANs match the parent name, tag, and 802.1Q protocol.

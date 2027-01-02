@@ -16,25 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// OwnedRuleProtocol identifies Linux policy routing rules installed by MWAN.
-const OwnedRuleProtocol uint8 = OwnedStaticRouteProtocol
-
 var errForeignRuleConflict = errors.New("foreign policy rule exists at managed priority")
-
-// DesiredRule describes one ip rule entry the daemon wants to keep present.
-// Matches what `ip [-6] rule add ...` accepts. Only the fields the daemon
-// actively manages are modeled; foreign rules are left alone.
-type DesiredRule struct {
-	Family   string // "inet" or "inet6"; empty defaults to "inet6"
-	Priority int    // numeric priority (0..32766)
-	From     string // source selector (CIDR or single addr); empty == "all"
-	Mark     uint32 // fwmark selector; zero means no fwmark clause
-	IifName  string // input interface selector; empty means no iif clause
-	UIDRange string // "lo-hi" or "u-u"; empty means no uidrange clause
-	Table    string // table name (kept for log readability; not authoritative)
-	TableID  int    // numeric routing table ID; required (was Table string)
-	Protocol uint8  // FRA_PROTOCOL owner; zero defaults to OwnedRuleProtocol
-}
 
 // CurrentRule is one rule observed via netlink.RuleList. Mirrors the fields
 // the daemon manages so equality checks are unambiguous.

@@ -10,7 +10,7 @@ import (
 
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/output"
-	"goodkind.io/mwan/daemon/internal/linkboot"
+	"goodkind.io/mwan/core/udev"
 )
 
 // NewCommand builds the link-setup subcommand
@@ -46,7 +46,7 @@ func NewCommand(presenterFor func(*cobra.Command) (output.Presenter, error)) *co
 			"Validate the WANCONFIG JSON document and write udev .link files.",
 			"Reads WANCONFIG from " + networkjson.DefaultPath +
 				" and validates it with the YANG models in " + networkjson.DefaultSchemaDir + ".",
-			"Writes rendered .link files to " + linkboot.DefaultUnitDir + ".",
+			"Writes rendered .link files to " + udev.DefaultUnitDir + ".",
 		},
 		" ",
 	)

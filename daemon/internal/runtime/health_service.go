@@ -17,10 +17,10 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/health"
 	netlinkbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	probebackend "goodkind.io/mwan/daemon/internal/backends/probe"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 // HealthRunner manages the standalone WAN health probing service.

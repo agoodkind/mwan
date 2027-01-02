@@ -30,7 +30,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/daemon/internal/resolved"
+	"goodkind.io/mwan/core/dnsresolver"
 	"goodkind.io/mwan/daemon/internal/yangpub"
 )
 
@@ -176,11 +176,11 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 				}
 				return value
 			}
-			wantedDNS := []resolved.DNS{
+			wantedDNS := []dnsresolver.DNS{
 				{Family: 2, Address: []byte{10, 39, 7, 2}, Port: 0, ServerName: ""},
 				{Family: 10, Address: net.ParseIP("fd39:7::2").To16(), Port: 0, ServerName: ""},
 			}
-			wantedDomains := []resolved.Domain{
+			wantedDomains := []dnsresolver.Domain{
 				{Name: "lab.test", RoutingOnly: false},
 				{Name: "v6.test", RoutingOnly: false},
 			}
@@ -244,14 +244,14 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 				t.Logf("resolver Kea: %s (%v)", content, err)
 			})
 			acquiredDNS := append(
-				append([]resolved.DNS(nil), wantedDNS...),
-				resolved.DNS{
+				append([]dnsresolver.DNS(nil), wantedDNS...),
+				dnsresolver.DNS{
 					Family:     10,
 					Address:    net.ParseIP("fd39:7::53").To16(),
 					Port:       0,
 					ServerName: "",
 				},
-				resolved.DNS{
+				dnsresolver.DNS{
 					Family:     10,
 					Address:    net.ParseIP("fd39:7::54").To16(),
 					Port:       0,
@@ -282,7 +282,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 			stopDHCP4 := startResolverDHCPv4Kea(t, root, "10.39.7.2")
 			testenv.SetRuntimeNamespace(t, gateway)
 			daemon = testenv.StartRuntimeDaemon(t, binary, configPath, root, "resolver-dhcpv4")
-			dns4 := []resolved.DNS{
+			dns4 := []dnsresolver.DNS{
 				{Family: 2, Address: []byte{10, 39, 7, 2}, Port: 0, ServerName: ""},
 			}
 			waitResolverRuntimeValues(t, daemon, dns4, baselineDomains)
@@ -312,7 +312,7 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 			testenv.SetRuntimeNamespace(t, peer.Namespace)
 			stopDHCP4 = startResolverDHCPv4Kea(t, root, "10.39.7.54")
 			testenv.SetRuntimeNamespace(t, gateway)
-			dns4 = []resolved.DNS{
+			dns4 = []dnsresolver.DNS{
 				{Family: 2, Address: []byte{10, 39, 7, 54}, Port: 0, ServerName: ""},
 			}
 			waitResolverRuntimeValues(t, daemon, dns4, baselineDomains)
@@ -327,8 +327,8 @@ func TestStaticResolverDaemonRuntime(t *testing.T) {
 				"resolver-dhcpv4-renewed",
 			)
 			dns4 = append(
-				append([]resolved.DNS(nil), wantedDNS...),
-				resolved.DNS{Family: 2, Address: []byte{10, 39, 7, 54}, Port: 0, ServerName: ""},
+				append([]dnsresolver.DNS(nil), wantedDNS...),
+				dnsresolver.DNS{Family: 2, Address: []byte{10, 39, 7, 54}, Port: 0, ServerName: ""},
 			)
 			waitResolverRuntimeValues(t, daemon, dns4, wantedDomains)
 			testenv.KillOwnedRuntimeDaemon(t, daemon)
@@ -1004,7 +1004,7 @@ func writeResolverCleanupNetwork(t *testing.T, directory string) {
 	}
 }
 
-func resolverRuntimeValues(t *testing.T, name string) ([]resolved.DNS, []resolved.Domain) {
+func resolverRuntimeValues(t *testing.T, name string) ([]dnsresolver.DNS, []dnsresolver.Domain) {
 	t.Helper()
 	link, err := netlink.LinkByName(name)
 	if err != nil {
@@ -1045,8 +1045,8 @@ func resolverRuntimeValues(t *testing.T, name string) ([]resolved.DNS, []resolve
 	); err != nil {
 		t.Fatal(err)
 	}
-	servers := []resolved.DNS{}
-	domains := []resolved.Domain{}
+	servers := []dnsresolver.DNS{}
+	domains := []dnsresolver.Domain{}
 	if err := dnsProperty.Store(&servers); err != nil {
 		t.Fatal(err)
 	}
@@ -1059,8 +1059,8 @@ func resolverRuntimeValues(t *testing.T, name string) ([]resolved.DNS, []resolve
 func waitResolverRuntimeValues(
 	t *testing.T,
 	daemon *testenv.RuntimeDaemon,
-	dns []resolved.DNS,
-	domains []resolved.Domain,
+	dns []dnsresolver.DNS,
+	domains []dnsresolver.Domain,
 ) {
 	t.Helper()
 	if waitForResolverLogUpdate(

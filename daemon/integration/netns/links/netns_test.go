@@ -20,11 +20,12 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/links"
-	"goodkind.io/mwan/daemon/internal/netif"
+	"goodkind.io/mwan/core/kernel/links"
 	"goodkind.io/mwan/core/wanstate"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
+	"goodkind.io/mwan/daemon/internal/netif"
 )
 
 const (
@@ -87,7 +88,7 @@ func startLinksModule(
 	module, err := links.New(links.Config{
 		Connections: connections,
 		StateFile:   filepath.Join(t.TempDir(), "links.json"),
-	})
+	}, nlbackend.NewLinkBackend())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +96,10 @@ func startLinksModule(
 	store.SetConnections(connections)
 	requests := make(chan string, 64)
 	env := &controller.Env{
-		Connections: connections,
-		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		LiveState:   store,
+		Connections:    connections,
+		Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LiveState:      store,
+		StartMonitor:   nlbackend.MonitorFactory(),
 		RequestReconcile: func(reason string) {
 			select {
 			case requests <- reason:

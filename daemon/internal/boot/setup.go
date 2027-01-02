@@ -19,7 +19,8 @@ import (
 
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/networkjson"
-	"goodkind.io/mwan/daemon/internal/linkboot"
+	"goodkind.io/mwan/core/udev"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 	"goodkind.io/mwan/daemon/networkload"
 )
 
@@ -78,14 +79,14 @@ func (report LinkSetupReport) TableRows() [][]string {
 //
 // CLI subcommands call Run during host provisioning to validate WANCONFIG
 // and apply udev .link files under /etc/systemd/network. It delegates to
-// RunDir with linkboot.DefaultUnitDir.
+// RunDir with udev.DefaultUnitDir.
 //
 // Example:
 //
 //	Running link-setup on a gateway host validates /etc/mwan/network.json
 //	and installs updated udev .link files for wan0 in /etc/systemd/network.
 func Run(ctx context.Context, options Options) (LinkSetupReport, error) {
-	return RunDir(ctx, options, linkboot.DefaultUnitDir)
+	return RunDir(ctx, options, udev.DefaultUnitDir)
 }
 
 // RunDir validates WANCONFIG and writes udev .link files into unitDir.
@@ -170,7 +171,7 @@ func RunDir(
 
 // WriteInterfaceConfig renders udev .link files from loaded.
 //
-// It targets linkboot.DefaultUnitDir.
+// It targets udev.DefaultUnitDir.
 //
 // Example:
 //
@@ -181,7 +182,7 @@ func WriteInterfaceConfig(
 	log *slog.Logger,
 	loaded *networkjson.Config,
 ) ([]networkjson.Rejection, error) {
-	rejected, _, err := writeInterfaceConfigDir(ctx, log, loaded, linkboot.DefaultUnitDir)
+	rejected, _, err := writeInterfaceConfigDir(ctx, log, loaded, udev.DefaultUnitDir)
 
 	return rejected, err
 }
@@ -196,13 +197,14 @@ func writeInterfaceConfigDir(
 		return nil, []string{}, nil
 	}
 
-	if err := linkboot.ValidateDir(unitDir, loaded.Connections); err != nil {
+	hostFS := fsbackend.NewOS()
+	if err := udev.ValidateDir(hostFS, unitDir, loaded.Connections); err != nil {
 		log.ErrorContext(ctx, "owned link name validation failed", "err", err)
 
 		return nil, nil, fmt.Errorf("validate owned link names: %w", err)
 	}
 
-	changed, err := linkboot.WriteDir(unitDir, loaded.Connections)
+	changed, err := udev.WriteDir(hostFS, unitDir, loaded.Connections)
 	if err != nil {
 		log.ErrorContext(ctx, "owned link name write failed", "err", err)
 

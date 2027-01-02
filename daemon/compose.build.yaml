@@ -92,7 +92,7 @@ services:
 
   bpf:
     <<: *builder
-    working_dir: /src/daemon/internal/controller/modules/npt/bpf
+    working_dir: /src/daemon/internal/backends/ebpf
     command: [clang, -O2, -g, -Wall, -Werror, -target, bpfel, -c, npt.c, -o, npt_bpfel.o]
 
   test:

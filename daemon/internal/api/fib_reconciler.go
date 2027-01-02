@@ -8,9 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 	"goodkind.io/mwan/daemon/internal/bgp"
 	"goodkind.io/mwan/daemon/internal/bgp/ibgp"
-	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 
@@ -41,6 +42,7 @@ func configureBGPFIB(
 	controller.StartIfaceMonitors(
 		ctx,
 		log,
+		nlbackend.MonitorFactory(),
 		"BGP next hops",
 		[]string{cfg.BGP.LearnedRouteIface},
 		cfg.Daemon.Connections,

@@ -18,58 +18,6 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv6/nclient6"
 )
 
-// DHCPv6PDConfig identifies the DHCPv6 associations on one link.
-type DHCPv6PDConfig struct {
-	Iface          string
-	DUID           []byte
-	IAID           uint32
-	IANAIAID       uint32
-	RequestAddress bool
-	RequestPrefix  bool
-	Hint           netip.Prefix
-	WaitForRA      bool
-	UseDNS         bool
-	CachedLease    *DHCPv6PDLease
-}
-
-// DelegatedPrefix records the server's association and absolute lifetimes.
-type DelegatedPrefix struct {
-	Prefix         netip.Prefix
-	PreferredUntil time.Time
-	ValidUntil     time.Time
-}
-
-// DelegatedAddress records an assigned address and its absolute lifetimes.
-type DelegatedAddress struct {
-	Address        netip.Addr
-	PreferredUntil time.Time
-	ValidUntil     time.Time
-}
-
-// DHCPv6PDLease retains protocol metadata for renewal and future recovery.
-type DHCPv6PDLease struct {
-	LinkName         string
-	LinkIndex        int
-	LinkHardwareAddr net.HardwareAddr
-	DUID             []byte
-	IAID             uint32
-	IANAIAID         uint32
-	ServerID         []byte
-	AcquiredAt       time.Time
-	RenewAt          time.Time
-	RebindAt         time.Time
-	IANARenewAt      time.Time
-	IANARebindAt     time.Time
-	Prefixes         []DelegatedPrefix
-	Addresses        []DelegatedAddress
-	RequestAddress   bool
-	RequestPrefix    bool
-	Hint             netip.Prefix
-	WaitForRA        bool
-	UseDNS           bool
-	DNS              []netip.Addr
-}
-
 // DHCPv6PDClient negotiates the requested associations in one session.
 type DHCPv6PDClient struct {
 	mu           sync.RWMutex
@@ -81,12 +29,6 @@ type DHCPv6PDClient struct {
 	recoveryOnce sync.Once
 	wake         dhcpv6WakeSource
 	Events       chan struct{}
-}
-
-// DHCPv6PDStore publishes current MWAN-owned DHCPv6 assignments to consumers.
-type DHCPv6PDStore struct {
-	mu     sync.RWMutex
-	leases map[string]DHCPv6PDLease
 }
 
 const (
@@ -122,67 +64,6 @@ func (err *dhcpv6NoBindingError) Error() string {
 
 func (err *dhcpv6NoBindingError) Unwrap() error {
 	return errDHCPv6NoBinding
-}
-
-// NewDHCPv6PDStore allocates an empty concurrency-safe DHCPv6PDStore for
-// tracking negotiated prefix delegations and IA_NA leases per interface.
-//
-// All methods clone stored leases on read and write so callers cannot mutate
-// shared slices.
-//
-// Example:
-//
-//	Input:  empty store initialized during daemon startup
-//	Output: thread-safe DHCPv6PDStore ready to hold per-interface leases.
-func NewDHCPv6PDStore() *DHCPv6PDStore {
-	return &DHCPv6PDStore{mu: sync.RWMutex{}, leases: make(map[string]DHCPv6PDLease)}
-}
-
-// Set stores a cloned copy of lease for iface in DHCPv6PDStore when a
-// DHCPv6PDClient publishes a new or renewed association.
-//
-// Subsequent reads through Get return independent clones of this lease.
-//
-// Example:
-//
-//	Input:  renewed /56 delegation 2001:db8:100::/56 on enwan0
-//	Output: cloned lease stored under enwan0 for status and address modules.
-func (store *DHCPv6PDStore) Set(iface string, lease DHCPv6PDLease) {
-	store.mu.Lock()
-	store.leases[iface] = cloneDHCPv6Lease(lease)
-	store.mu.Unlock()
-}
-
-// Delete removes the stored DHCPv6 lease for iface when a WAN interface
-// shuts down or its lease expires.
-//
-// Deleting an absent interface name is a safe no-op.
-//
-// Example:
-//
-//	Input:  WAN interface enwan0 removed during reload
-//	Output: stored DHCPv6 lease entry for enwan0 removed from map.
-func (store *DHCPv6PDStore) Delete(iface string) {
-	store.mu.Lock()
-	delete(store.leases, iface)
-	store.mu.Unlock()
-}
-
-// Get reads a cloned snapshot of the current DHCPv6 lease for iface from
-// DHCPv6PDStore.
-//
-// Returns (lease, false) when iface has no recorded lease.
-//
-// Example:
-//
-//	Input:  status handler reads delegated prefixes for enwan0
-//	Output: cloned DHCPv6PDLease and ok=true when enwan0 holds a lease.
-func (store *DHCPv6PDStore) Get(iface string) (DHCPv6PDLease, bool) {
-	store.mu.RLock()
-	lease, ok := store.leases[iface]
-	store.mu.RUnlock()
-
-	return cloneDHCPv6Lease(lease), ok
 }
 
 // LastLease returns a cloned snapshot of the most recent DHCPv6 association

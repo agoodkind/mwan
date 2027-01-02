@@ -28,34 +28,6 @@ const (
 	ownedOpConfigure = "configure"
 )
 
-// OwnedLinkStatus reports the kernel reconciliation state of one connection.
-type OwnedLinkStatus string
-
-const (
-	// OwnedLinkReady means the configured link exists with applied settings.
-	OwnedLinkReady OwnedLinkStatus = "ready"
-	// OwnedLinkWaiting means a required kernel link is absent.
-	OwnedLinkWaiting OwnedLinkStatus = "waiting"
-	// OwnedLinkPendingRename means a physical link needs a boot-time rename.
-	OwnedLinkPendingRename OwnedLinkStatus = "pending-rename"
-	// OwnedLinkFailed means the requested operation failed.
-	OwnedLinkFailed OwnedLinkStatus = "failed"
-	// OwnedLinkRemoved means a stale owned virtual link was deleted.
-	OwnedLinkRemoved OwnedLinkStatus = "removed"
-)
-
-// OwnedLinkResult records one connection's observed kernel operation.
-type OwnedLinkResult struct {
-	ConnectionID string
-	Name         string
-	ActualName   string
-	IfIndex      int
-	Status       OwnedLinkStatus
-	Dependency   string
-	Operation    string
-	Err          error
-}
-
 func newOwnedLinkResult(id string, name string, status OwnedLinkStatus) OwnedLinkResult {
 	return OwnedLinkResult{
 		ConnectionID: id,
