@@ -5,11 +5,11 @@
       "name": "doca-openvswitch",
       "doca_version": "3.6.1",
       "package_version": "3.6.1000-1",
-      "patched_version": "3.6.1000-1+mwan7",
+      "patched_version": "3.6.1000-1+mwan8",
       "archive_url": "https://linux.mellanox.com/public/repo/doca/3.6.1/ubuntu22.04/x86_64/pool/openvswitch-source_3.6.1000-1_all.deb",
       "archive_sha256": "fb0c09492ecae0f3d9a2de56d2608d2564967c608293aa7c7923a153bf91d1fd",
       "base_tree": "37b141aaa8fa978e43e31545d449cf99cadf9cd0",
-      "expected_tree": "9b99ea822a437b97e6beb674e48e6667624af985",
+      "expected_tree": "9468d539c75491a6d9a70c4e0a6b825bdd1210d0",
       "patches": [
         {
           "path": "doca-openvswitch/0001-conntrack-nat-persistent-random.patch",
@@ -52,6 +52,12 @@
           "ticket": "MWAN-896",
           "sha256": "85074c4aa431060060de8282dd2300a58dcb4c9ef96d58dd70c55ce5c1532564",
           "expected_tree": "9b99ea822a437b97e6beb674e48e6667624af985"
+        },
+        {
+          "path": "doca-openvswitch/0008-packet-and-conntrack-bounds.patch",
+          "ticket": "MWAN-897",
+          "sha256": "7279bc8b91cdbf57e7a8f3f77019375050a5cdfb0333bfc69c8a2c73afedcd30",
+          "expected_tree": "9468d539c75491a6d9a70c4e0a6b825bdd1210d0"
         }
       ]
     }

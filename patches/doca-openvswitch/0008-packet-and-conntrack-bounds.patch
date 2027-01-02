@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexander Goodkind <alex@goodkind.io>
+Date: Fri, 1 Jan 2027 15:40:00 -0800
+Subject: [PATCH] conntrack, packets, odp-execute: backport OVS 3.3.10 bounds checks (MWAN-897)
+
+Backport six upstream Open vSwitch 3.3.7 through 3.3.10 packet and
+conntrack bounds fixes missing from NVIDIA doca-openvswitch 3.6.1000-1:
+- dcacd0e961: reject ICMP over the wrong address family in conntrack
+- be2a90611e: require a full chunk header in SCTP length checks
+- 0520063d5b: skip checksum updates on truncated TCP or SCTP headers
+- 88d0d052cb: check ARP header length in set_arp()
+- adcf7b4687: guard null subactions in odp_execute_sample()
+- e47e5c41fa: guard FTP NAT ALG buffer overflow during rewrite
+
+diff --git a/lib/conntrack.c b/lib/conntrack.c
+index b926d7f..6415022 100644
+--- a/lib/conntrack.c
++++ b/lib/conntrack.c
+@@ -2451,7 +2451,8 @@ sctp_check_len(const struct sctp_header *sh, size_t size)
+     const struct sctp_chunk_header *sch;
+     size_t next;
+ 
+-    if (size < SCTP_HEADER_LEN) {
++    /* rfc4960: An SCTP packet has at least one chunk. */
++    if (size < SCTP_HEADER_LEN + SCTP_CHUNK_HEADER_LEN) {
+         return false;
+     }
+ 
+@@ -2460,7 +2461,7 @@ sctp_check_len(const struct sctp_header *sh, size_t size)
+      */
+     for (next = sizeof(struct sctp_header),
+          sch = SCTP_NEXT_CHUNK(sh, next);
+-         next < size;
++         next + sizeof *sch <= size;
+          next += ROUND_UP(ntohs(sch->length), 4),
+          sch = SCTP_NEXT_CHUNK(sh, next)) {
+         /* rfc4960: This value represents the size of the chunk in bytes,
+@@ -2781,6 +2782,10 @@ extract_l4(struct conn_key *key, const void *data, size_t size, bool *related,
+         return (!related || check_l4_icmp6(key, data, size, l3,
+                 validate_checksum))
+                && extract_l4_icmp6(key, data, size, related);
++    } else if (key->nw_proto == IPPROTO_ICMP
++               || key->nw_proto == IPPROTO_ICMPV6) {
++        /* ICMP over IPv6 and ICMPv6 over IPv4 are not valid. */
++        return false;
+     }
+ 
+     /* For all other protocols we do not have L4 keys, so keep them zero. */
+@@ -3950,12 +3955,12 @@ repl_ftp_v4_addr(struct dp_packet *pkt, ovs_be32 v4_addr_rep,
+ 
+     /* Do conservative check for pathological MTU usage. */
+     uint32_t orig_used_size = dp_packet_size(pkt);
+-    if (orig_used_size + MAX_FTP_V4_NAT_DELTA >
+-        dp_packet_get_allocated(pkt)) {
+-
++    if (MAX_FTP_V4_NAT_DELTA > dp_packet_tailroom(pkt)) {
+         static struct vlog_rate_limit rl = VLOG_RATE_LIMIT_INIT(5, 5);
+-        VLOG_WARN_RL(&rl, "Unsupported effective MTU %u used with FTP V4",
+-                     dp_packet_get_allocated(pkt));
++        VLOG_WARN_RL(&rl,
++                     "Oversized packet detected with FTPv4 (%"PRIuSIZE
++                     " vs. %"PRIu32")",
++                     dp_packet_tailroom(pkt), MAX_FTP_V4_NAT_DELTA);
+         return 0;
+     }
+ 
+@@ -4279,12 +4284,12 @@ repl_ftp_v6_addr(struct dp_packet *pkt, union ct_addr v6_addr_rep,
+ 
+     /* Do conservative check for pathological MTU usage. */
+     uint32_t orig_used_size = dp_packet_size(pkt);
+-    if (orig_used_size + MAX_FTP_V6_NAT_DELTA >
+-        dp_packet_get_allocated(pkt)) {
+-
++    if (MAX_FTP_V6_NAT_DELTA > dp_packet_tailroom(pkt)) {
+         static struct vlog_rate_limit rl = VLOG_RATE_LIMIT_INIT(5, 5);
+-        VLOG_WARN_RL(&rl, "Unsupported effective MTU %u used with FTP V6",
+-                     dp_packet_get_allocated(pkt));
++        VLOG_WARN_RL(&rl,
++                     "Oversized packet detected with FTPv6 (%"PRIuSIZE
++                     " vs. %"PRIu32")",
++                     dp_packet_tailroom(pkt), MAX_FTP_V6_NAT_DELTA);
+         return 0;
+     }
+ 
+diff --git a/lib/odp-execute.c b/lib/odp-execute.c
+index 53b259e..9439514 100644
+--- a/lib/odp-execute.c
++++ b/lib/odp-execute.c
+@@ -305,7 +305,9 @@ set_arp(struct dp_packet *packet, const struct ovs_key_arp *key,
+ {
+     struct arp_eth_header *arp = dp_packet_l3(packet);
+ 
+-    ovs_assert(arp);
++    if (!arp || dp_packet_l3_size(packet) < ARP_ETH_HEADER_LEN) {
++        return;
++    }
+ 
+     if (!mask) {
+         arp->ar_op = key->arp_op;
+@@ -754,6 +756,14 @@ odp_execute_sample(void *dp, struct dp_packet *packet, bool steal,
+         }
+     }
+ 
++    if (!subactions) {
++        if (steal) {
++            COVERAGE_INC(datapath_drop_sample_error);
++            dp_packet_delete(packet);
++        }
++        return;
++    }
++
+     if (!steal) {
+         /* The 'subactions' may modify the packet, but the modification
+          * should not propagate beyond this sample action. Make a copy
+diff --git a/lib/packets.c b/lib/packets.c
+index 1d9e634..56f123e 100644
+--- a/lib/packets.c
++++ b/lib/packets.c
+@@ -1416,7 +1416,8 @@ packet_set_port(ovs_be16 *port, ovs_be16 new_port, ovs_be16 *csum)
+ 
+ /* Sets the TCP source and destination port ('src' and 'dst' respectively) of
+  * the TCP header contained in 'packet'.  'packet' must be a valid TCP packet
+- * with its l4 offset properly populated. */
++ * with its l4 offset properly populated.  The checksum is not updated if the
++ * header is truncated. */
+ void
+ packet_set_tcp_port(struct dp_packet *packet, ovs_be16 src, ovs_be16 dst)
+ {
+@@ -1425,7 +1426,7 @@ packet_set_tcp_port(struct dp_packet *packet, ovs_be16 src, ovs_be16 dst)
+ 
+     if (dp_packet_hwol_l4_is_tcp(packet)) {
+         dp_packet_ol_reset_l4_csum_good(packet);
+-    } else {
++    } else if (dp_packet_l4_size(packet) >= TCP_HEADER_LEN) {
+         csum = &th->tcp_csum;
+     }
+ 
+@@ -1462,7 +1463,8 @@ packet_set_udp_port(struct dp_packet *packet, ovs_be16 src, ovs_be16 dst)
+ 
+ /* Sets the SCTP source and destination port ('src' and 'dst' respectively) of
+  * the SCTP header contained in 'packet'.  'packet' must be a valid SCTP packet
+- * with its l4 offset properly populated. */
++ * with its l4 offset properly populated.  The checksum is not updated if the
++ * header is truncated. */
+ void
+ packet_set_sctp_port(struct dp_packet *packet, ovs_be16 src, ovs_be16 dst)
+ {
+@@ -1472,6 +1474,9 @@ packet_set_sctp_port(struct dp_packet *packet, ovs_be16 src, ovs_be16 dst)
+         dp_packet_ol_reset_l4_csum_good(packet);
+         sh->sctp_src = src;
+         sh->sctp_dst = dst;
++    } else if (dp_packet_l4_size(packet) < SCTP_HEADER_LEN) {
++        sh->sctp_src = src;
++        sh->sctp_dst = dst;
+     } else {
+         ovs_be32 old_csum, old_correct_csum, new_csum;
+         uint16_t tp_len = dp_packet_l4_size(packet);
