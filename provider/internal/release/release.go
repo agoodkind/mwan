@@ -4,12 +4,12 @@ package release
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"strings"
 )
@@ -34,18 +34,22 @@ const (
 	// ArchitectureARM64 selects 64-bit ARM release assets.
 	ArchitectureARM64 = "arm64"
 
-	sha256HexLength  = 64
-	checksumFields   = 2
-	maxChecksumsSize = 1 << 20
+	sha256HexLength = 64
+	checksumFields  = 2
 )
 
 var (
 	errInvalidReleaseTag     = errors.New("release tag does not end in -<commit>")
 	errMissingChecksumEntry  = errors.New("checksums manifest missing archive entry")
-	errUnexpectedHTTPStatus  = errors.New("unexpected HTTP status")
 	errMalformedChecksumLine = errors.New("malformed checksum line")
 	errInvalidSHA256Hash     = errors.New("invalid SHA-256 hash")
 )
+
+// Fetcher downloads raw release manifest bytes
+// from a resolved asset URL.
+type Fetcher interface {
+	Fetch(ctx context.Context, rawURL string) ([]byte, error)
+}
 
 // Asset pairs an archive URL with its SHA-256 value from the release manifest.
 type Asset struct {
@@ -104,7 +108,7 @@ func CommitOf(tag string) (string, error) {
 //	Output: download URLs and SHA-256 digests for amd64 and arm64 archives.
 func Resolve(
 	ctx context.Context,
-	client *http.Client,
+	fetcher Fetcher,
 	baseURL string,
 	version string,
 ) (map[string]Architecture, error) {
@@ -115,7 +119,14 @@ func Resolve(
 		return nil, fmt.Errorf("build the URL of %s: %w", ChecksumsAsset, err)
 	}
 
-	checksums, err := fetchChecksums(ctx, client, checksumsURL)
+	payload, err := fetcher.Fetch(ctx, checksumsURL)
+	if err != nil {
+		slog.ErrorContext(ctx, "fetch release checksums failed", "url", checksumsURL, "err", err)
+
+		return nil, fmt.Errorf("download %s: %w", checksumsURL, err)
+	}
+
+	checksums, err := parseChecksums(bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -173,52 +184,6 @@ func resolveAsset(
 	}
 
 	return Asset{URL: assetURL, SHA256: hash}, nil
-}
-
-func fetchChecksums(
-	ctx context.Context,
-	client *http.Client,
-	checksumsURL string,
-) (map[string]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
-	if err != nil {
-		slog.ErrorContext(
-			ctx,
-			"build of the checksums request failed",
-			"url",
-			checksumsURL,
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("build the request for %s: %w", checksumsURL, err)
-	}
-
-	response, err := client.Do(request)
-	if err != nil {
-		slog.ErrorContext(
-			ctx,
-			"download of the release checksums failed",
-			"url",
-			checksumsURL,
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("download %s: %w", checksumsURL, err)
-	}
-
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf(
-			"download %s (HTTP %d): %w",
-			checksumsURL,
-			response.StatusCode,
-			errUnexpectedHTTPStatus,
-		)
-	}
-
-	return parseChecksums(io.LimitReader(response.Body, maxChecksumsSize))
 }
 
 // sha256sum prefixes binary-mode filenames with an asterisk.
