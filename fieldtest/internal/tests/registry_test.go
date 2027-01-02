@@ -213,6 +213,13 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ovs-mixed-nat64-siit",
 		"ovs-mixed-nat64-dynamic-pool",
 		"ovs-mixed-nat64-stateful-bib",
+		"isp-gateway-mac-rotation",
+		"sighup-1isp-to-2isp-reload",
+		"sighup-comment-only-reload",
+		"sighup-check-interval-reload",
+		"sighup-invalid-config-reject",
+		"ovsdb-and-vswitchd-restart-health-flip",
+		"daemon-stop-past-bgp-gr-timer",
 	}
 
 	all := tests.All()
