@@ -155,14 +155,18 @@ func parseConntrackCounts(active, stats string) (runner.CTCounts, error) {
 }
 
 func parseCTCount(raw string) (int, error) {
-	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, strconv.IntSize-1)
-	if err != nil {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value < 0 {
 		slog.Error("Invalid switch counter", "value", raw, "err", err)
 
-		return 0, fmt.Errorf("%w: invalid counter %q: %w", errInvalidObservation, raw, err)
+		if err != nil {
+			return 0, fmt.Errorf("%w: invalid counter %q: %w", errInvalidObservation, raw, err)
+		}
+
+		return 0, fmt.Errorf("%w: negative counter %q", errInvalidObservation, raw)
 	}
 
-	return int(value), nil
+	return value, nil
 }
 
 func (s *remoteShell) releaseUDP(zone uint16, source netip.AddrPort, destinationPort uint16) error {
