@@ -232,6 +232,13 @@ func TestRegistryContainsAllTests(t *testing.T) {
 		"ra-without-slla-neighbor",
 		"port-retry-backoff-link-local-v6",
 		"ovs-for-each-route-large-community",
+		"bridge-idempotence-ofport-pinning",
+		"tunnel-pmtu-check-pkt-larger",
+		"geneve-gre-and-vxlan-vlan-order",
+		"ipv4-ttl-and-ipv6-hoplimit-0-1",
+		"unmatched-packet-flood-ibgp-survival",
+		"two-host-same-src-port-nat-collision",
+		"vxlan-return-doca-zero-sf-leak",
 	}
 
 	all := tests.All()

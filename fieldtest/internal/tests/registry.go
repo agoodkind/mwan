@@ -191,6 +191,13 @@ func All() []runner.Test {
 		ovs.RAWithoutSLLANeighbor(),
 		ovs.PortRetryBackoffLinkLocalV6(),
 		ovs.ForEachRouteLargeCommunity(),
+		ovs.BridgeIdempotenceOfportPinning(),
+		ovs.TunnelPMTUCheckPktLarger(),
+		ovs.GeneveGREAndVXLANVLANOrder(),
+		ovs.IPv4TTLAndIPv6HopLimit01(),
+		ovs.UnmatchedPacketFloodIBGPSurvival(),
+		ovs.TwoHostSameSrcPortNATCollision(),
+		ovs.VXLANReturnDOCAZeroSFLeak(),
 	}
 }
 
