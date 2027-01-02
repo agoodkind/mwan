@@ -13,7 +13,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/core/config"
@@ -22,6 +27,7 @@ import (
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
 	"goodkind.io/mwan/core/notify"
+	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/core/version"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/boot"
@@ -29,11 +35,30 @@ import (
 	"goodkind.io/mwan/daemon/networkload"
 )
 
-const daemonWANRole = "wan"
-
-var errDaemonRoleRequired = errors.New(
-	"daemon: role required (set [daemon].role in config or pass --role)",
+const (
+	daemonWANRole         = "wan"
+	configFlagDescription = "Read TOML from this path. The default is " +
+		"MWAN_CONFIG or /etc/mwan/config.toml. The first --config value takes precedence."
 )
+
+var (
+	errDaemonRoleRequired = errors.New(
+		"daemon: role required (set [daemon].role in config or pass --role)",
+	)
+	errUnknownDaemonRole = errors.New("unknown daemon role")
+)
+
+// RunOptions stores CLI flags and the startup
+// manifest for RunDaemon.
+type RunOptions struct {
+	Role        string
+	NetworkPath string
+	SchemaDir   string
+	Debug       bool
+	DryRun      bool
+	TextLogs    bool
+	Manifest    Manifest
+}
 
 type startupState struct {
 	store     *networkload.Store
@@ -41,6 +66,229 @@ type startupState struct {
 	applied   config.Config
 	settings  controller.Config
 	dataplane dataplane.Dataplane
+}
+
+type firstPath struct {
+	path *string
+	set  bool
+}
+
+func (value *firstPath) String() string { return *value.path }
+func (value *firstPath) Type() string   { return "string" }
+
+func (value *firstPath) Set(path string) error {
+	if !value.set {
+		*value.path = path
+		value.set = true
+	}
+
+	return nil
+}
+
+func addConfigFlag(flags *pflag.FlagSet, path *string) {
+	flags.Var(&firstPath{path: path, set: false}, "config", configFlagDescription)
+}
+
+// newRunCommand builds the run subcommand, binds
+// CLI flags with manifest, and wires runFromCLI.
+//
+// Callstack: start > cli > [run] > daemon
+//
+// Called by:
+//
+//	runWithManifest -> newRootCommandWithManifest
+//	(cli.go)
+//
+// Calls:
+//   - controller.KnownRoles (roles.go)
+//   - runFromCLI (start.go, in RunE)
+//
+// What it does:
+//  1. Binds --config, --network, --schema-dir,
+//     --role, --debug, and --dry-run flags.
+//  2. Validates --role in PreRunE against known
+//     controller roles.
+//  3. Runs daemon startup in RunE.
+func newRunCommand(manifest Manifest) *cobra.Command {
+	command := &cobra.Command{
+		Use:     "run",
+		Short:   "Run the unified Multi-WAN gateway daemon.",
+		Example: "  mwan-daemon run --role wan --config /etc/mwan/config.toml",
+		Args:    cobra.NoArgs,
+	}
+	command.Long = strings.Join(
+		[]string{
+			"Manage local gateway interfaces, WAN forwarding, embedded BGP, and the gRPC API.",
+			"Set daemon.role in TOML or pass --role.",
+			"The WAN role reads WANCONFIG from " + networkjson.DefaultPath +
+				" and requires the YANG models in " + networkjson.DefaultSchemaDir + ".",
+		},
+		" ",
+	)
+	var path string
+	var options RunOptions
+	options.Manifest = manifest
+	addConfigFlag(command.Flags(), &path)
+	flags := command.Flags()
+	flags.StringVar(
+		&options.NetworkPath,
+		"network",
+		networkjson.DefaultPath,
+		"WANCONFIG JSON document.",
+	)
+	flags.StringVar(
+		&options.SchemaDir,
+		"schema-dir",
+		networkjson.DefaultSchemaDir,
+		"Directory containing YANG models.",
+	)
+	roles := controller.KnownRoles()
+	slices.Sort(roles)
+	flags.StringVar(
+		&options.Role,
+		"role",
+		"",
+		"Override daemon.role from TOML. Choose "+strings.Join(roles, ", ")+".",
+	)
+	flags.BoolVar(
+		&options.Debug,
+		"debug",
+		false,
+		"Enable DEBUG logs on standard output. The command also accepts daemon.debug from TOML.",
+	)
+	flags.BoolVar(
+		&options.DryRun,
+		"dry-run",
+		false,
+		"Record the dry run setting in the startup log. The daemon still performs network operations.",
+	)
+	command.PreRunE = func(current *cobra.Command, _ []string) error {
+		format, err := resolveOutputFormat(current)
+		if err != nil {
+			slog.Warn("daemon: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve run output format: %w", err)
+		}
+
+		if err := output.ValidateLogFormat(format); err != nil {
+			slog.Warn("daemon: validate output format failed", "format", format, "err", err)
+
+			return fmt.Errorf("validate run output format: %w", err)
+		}
+
+		if options.Role != "" && !slices.Contains(roles, options.Role) {
+			err := fmt.Errorf(
+				"%w %q; choose %s",
+				errUnknownDaemonRole,
+				options.Role,
+				strings.Join(roles, ", "),
+			)
+			slog.Warn("daemon: role validation failed", "role", options.Role, "err", err)
+
+			return err
+		}
+
+		return nil
+	}
+	command.RunE = func(current *cobra.Command, _ []string) error {
+		format, err := resolveOutputFormat(current)
+		if err != nil {
+			slog.Warn("daemon: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve run output format: %w", err)
+		}
+
+		options.TextLogs = runUsesTextLogs(current, format)
+
+		return runFromCLI(
+			current.Context(),
+			current.CommandPath(),
+			path,
+			options,
+			current.OutOrStdout(),
+		)
+	}
+
+	return command
+}
+
+func runUsesTextLogs(command *cobra.Command, format output.Format) bool {
+	return format == output.FormatText &&
+		command != nil &&
+		command.Flags().Changed(output.OutputFlagName)
+}
+
+// runFromCLI prepares reload signals, applies the
+// WAN firewall baseline, loads TOML config, and
+// starts the daemon.
+//
+// Callstack: start > cli > [run] > daemon
+//
+// Called by:
+//
+//	newRunCommand RunE (start.go)
+//
+// Calls:
+//   - subscribeDaemonReload (services.go)
+//   - applyWANFirewallBaseline (reload.go)
+//   - config.LoadPath (config)
+//   - daemonRole (start.go)
+//   - runDaemon (start.go)
+//
+// What it does:
+//  1. Subscribes to SIGHUP reload signals.
+//  2. Applies baseline firewall rules early when
+//     --role or config role is "wan".
+//  3. Loads TOML config and resolves the role.
+//  4. Starts the daemon runtime.
+func runFromCLI(
+	ctx context.Context,
+	commandPath string,
+	path string,
+	options RunOptions,
+	output io.Writer,
+) error {
+	reloadSignals, stopReloadSignals := subscribeDaemonReload()
+	defer stopReloadSignals()
+
+	options = defaultRunOptions(options)
+	if options.Role == daemonWANRole {
+		if err := applyWANFirewallBaseline(ctx, options.NetworkPath); err != nil {
+			slog.Error("daemon firewall bootstrap failed", "err", err)
+
+			return fmt.Errorf("daemon: %w", err)
+		}
+	}
+
+	cfg, err := config.LoadPath(path)
+	if err != nil {
+		slog.Error("load configuration failed", "err", err)
+
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	role, err := daemonRole(cfg, options)
+	if err != nil {
+		slog.Error("resolve daemon role failed", "err", err)
+
+		return err
+	}
+
+	if options.Role != daemonWANRole && role == daemonWANRole {
+		if err := applyWANFirewallBaseline(ctx, options.NetworkPath); err != nil {
+			slog.Error("daemon firewall bootstrap failed", "err", err)
+
+			return fmt.Errorf("daemon: %w", err)
+		}
+	}
+
+	if err := runDaemon(ctx, cfg, role, options, output, reloadSignals); err != nil {
+		slog.Error("command failed", "command", commandPath, "err", err)
+
+		return err
+	}
+
+	return nil
 }
 
 // RunDaemon starts the gateway daemon from a
@@ -53,10 +301,10 @@ type startupState struct {
 //	direct callers and integration tests
 //
 // Calls:
-//   - subscribeDaemonReload (service.go)
-//   - daemonRole (daemon_start.go)
+//   - subscribeDaemonReload (services.go)
+//   - daemonRole (start.go)
 //   - applyWANFirewallBaseline (reload.go)
-//   - runDaemon (daemon_start.go)
+//   - runDaemon (start.go)
 //
 // What it does:
 //  1. Subscribes to SIGHUP when reloadSignals
@@ -106,15 +354,15 @@ func RunDaemon(
 //
 // Called by:
 //
-//	runFromCLI (run_command.go)
-//	RunDaemon (daemon_start.go)
+//	runFromCLI (start.go)
+//	RunDaemon (start.go)
 //
 // Calls:
-//   - initDaemonLogger (daemon_start.go)
-//   - loadStartupState (daemon_start.go)
-//   - prepareController (daemon_start.go)
+//   - initDaemonLogger (start.go)
+//   - loadStartupState (start.go)
+//   - prepareController (start.go)
 //   - newDocumentReloader (reload.go)
-//   - runService (service.go)
+//   - runService (services.go)
 //
 // What it does:
 //  1. Starts structured logging.
@@ -298,13 +546,12 @@ func buildDaemonLogger(
 //
 // Called by:
 //
-//	runFromCLI / RunDaemon -> runDaemon
-//	(daemon_start.go)
+//	runFromCLI / RunDaemon -> runDaemon (start.go)
 //
 // Calls:
 //   - parseNetworkConfig (reload.go)
 //   - buildModuleSettings (reload.go)
-//   - selectDataplane (manifest.go)
+//   - selectDataplane (services.go)
 //
 // What it does:
 //  1. Parses network.json for provider-steering
@@ -357,8 +604,7 @@ func loadStartupState(
 //
 // Called by:
 //
-//	runFromCLI / RunDaemon -> runDaemon
-//	(daemon_start.go)
+//	runFromCLI / RunDaemon -> runDaemon (start.go)
 //
 // Calls:
 //   - notify.FromConfig (notify)

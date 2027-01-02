@@ -6,6 +6,7 @@
 
 | Directory | Purpose |
 | --- | --- |
+| [core/](core/) | Shared pure-Go gateway logic for reconciliation, BGP, DHCP, health, metrics, API, RESTCONF, and forwarding state |
 | [daemon/](daemon/) | Linux `mwan-daemon` binary for interfaces, dataplanes, BGP, sysrepo state, and gRPC |
 | [cli/](cli/) | Pure-Go `mwan-cli` operator tool for macOS and Linux |
 | [proto/](proto/) | Protobuf definitions and generated gRPC code for `MwanDaemon` |
@@ -16,12 +17,12 @@
 
 ## Where to start reading
 
-1. Startup and service lifecycle: [daemon/main.go](daemon/main.go), [daemon/daemon.go](daemon/daemon.go), and [daemon/internal/runtime/service.go](daemon/internal/runtime/service.go)
-2. Reconciliation loop: [daemon/internal/controller/loop.go](daemon/internal/controller/loop.go)
-3. Dataplanes: [daemon/internal/dataplane/dataplane.go](daemon/internal/dataplane/dataplane.go), [daemon/internal/dataplane/kernel/kernel.go](daemon/internal/dataplane/kernel/kernel.go), and [daemon/internal/dataplane/ovs/ovs.go](daemon/internal/dataplane/ovs/ovs.go)
+1. Startup and service lifecycle: [daemon/main.go](daemon/main.go), [daemon/daemon.go](daemon/daemon.go), [daemon/internal/runtime/cli.go](daemon/internal/runtime/cli.go), [daemon/internal/runtime/start.go](daemon/internal/runtime/start.go), [daemon/internal/runtime/setup.go](daemon/internal/runtime/setup.go), and [daemon/internal/runtime/services.go](daemon/internal/runtime/services.go)
+2. Reconciliation loop: [core/controller/loop.go](core/controller/loop.go)
+3. Dataplanes: [core/dataplane/dataplane.go](core/dataplane/dataplane.go), [daemon/internal/dataplane/kernel/kernel.go](daemon/internal/dataplane/kernel/kernel.go), and [daemon/internal/dataplane/ovs/ovs.go](daemon/internal/dataplane/ovs/ovs.go)
 4. OVS packet traps: [daemon/internal/dataplane/packettrap/trap.go](daemon/internal/dataplane/packettrap/trap.go) and [daemon/internal/dataplane/packettrap/openflow.go](daemon/internal/dataplane/packettrap/openflow.go)
-5. BGP peering and BFD: [daemon/internal/bgp/session.go](daemon/internal/bgp/session.go), [daemon/internal/bgp/ibgp/](daemon/internal/bgp/ibgp/), and [daemon/internal/bgp/ebgp/](daemon/internal/bgp/ebgp/)
-6. DHCP and address acquisition: [daemon/internal/controller/modules/addresses/addresses.go](daemon/internal/controller/modules/addresses/addresses.go), [daemon/internal/pd/](daemon/internal/pd/), and [daemon/internal/netif/dhcp.go](daemon/internal/netif/dhcp.go)
+5. BGP peering and BFD: [core/bgp/session.go](core/bgp/session.go), [core/bgp/speaker.go](core/bgp/speaker.go), and [core/bgp/ebgp/](core/bgp/ebgp/)
+6. DHCP and address acquisition: [core/kernel/addresses/addresses.go](core/kernel/addresses/addresses.go), [core/prefixdelegation/](core/prefixdelegation/), and [core/dhcp/](core/dhcp/)
 7. Operator CLI: [cli/cmd/mwan-cli/main.go](cli/cmd/mwan-cli/main.go)
 
 ## Build and test

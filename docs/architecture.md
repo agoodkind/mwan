@@ -10,6 +10,7 @@ Repository modules:
 
 | Directory | Go module | Role |
 | --- | --- | --- |
+| `core/` | `goodkind.io/mwan/core` | Shared pure-Go gateway logic for reconciliation, BGP, DHCP, health probes, card metrics, API, RESTCONF, config, and forwarding state with no Linux cgo dependencies. |
 | `proto/` | `goodkind.io/mwan/proto` | Defines the `mwan.v1.MwanDaemon` Protobuf service in `proto/mwan/v1/mwan.proto` and generates Go gRPC stubs with `buf`. |
 | `install/` | `goodkind.io/mwan/install` | Embeds static systemd units, sysctl settings, and sysrepo NACM policy with zero external dependencies for OpenTofu and integration tests. |
 | `cli/` | `goodkind.io/mwan/cli` | Builds the pure-Go `mwan-cli` binary for Linux and macOS operators, calling `mwan-daemon` over gRPC. |
@@ -24,15 +25,16 @@ Repository modules:
 ```mermaid
 flowchart TD
   entry["daemon/ (main.go, daemon.go)"] --> rt["daemon/internal/runtime"]
+  rt --> backends["daemon/internal/backends"]
   rt --> store["wanstate.Store"]
-  rt --> watch["internal/watch (netlink)"]
-  rt --> health["internal/health (WAN probes)"]
-  rt --> restconf["internal/restconf (sysrepo)"]
-  rt --> bgp["internal/bgp (ibgp + ebgp)"]
-  rt --> card_metrics["internal/cardmetrics (OVS counters)"]
-  rt --> api["internal/api (gRPC Unix + TCP)"]
-  rt --> ctrl["internal/controller (loop.go)"]
-  ctrl --> dp["internal/dataplane (kernel / ovs)"]
+  rt --> watch["core/watch (netlink)"]
+  rt --> health["core/health (WAN probes)"]
+  rt --> restconf["core/restconf (sysrepo)"]
+  rt --> bgp["core/bgp (speaker + ebgp)"]
+  rt --> card_metrics["core/cardmetrics (OVS counters)"]
+  rt --> api["core/api (gRPC Unix + TCP)"]
+  rt --> ctrl["core/controller (loop.go)"]
+  ctrl --> dp["daemon/internal/dataplane (kernel / ovs)"]
   ctrl --> store
   health --> store
   ctrl -->|"OnForwardingStatus"| api
@@ -42,18 +44,18 @@ flowchart TD
   card_metrics --> api
 ```
 
-1. `daemon/main.go` and `daemon/daemon.go` build the startup manifest and forward process arguments to `daemon/internal/runtime`. That package parses the CLI subcommands (`run`, `link-setup`, `version`, and validation check commands) and runs seven ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
-2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `daemon/internal/config`, then validates and loads `/etc/mwan/network.json`.
+1. `daemon/main.go` and `daemon/daemon.go` build the startup manifest and forward process arguments to `daemon/internal/runtime`. Inside `daemon/internal/runtime/`, `cli.go` parses subcommands (`run`, `link-setup`, `version`, and validation checks), `start.go` drives daemon startup and signals, `reload.go` coordinates configuration reloads, `setup.go` constructs concrete packages from `daemon/internal/backends/` and passes them into `core/` constructors, and `services.go` runs the ordered top-level services: `watch`, `health`, `restconf`, `bgp`, `card-metrics`, `api`, and `controller`.
+2. `daemon/internal/runtime` loads TOML settings from `[daemon]`, `[api]`, `[bgp]`, `[notify]`, and `[wanconfig]` through `core/config`, then validates and loads `/etc/mwan/network.json`.
 3. `daemon/internal/runtime` creates one shared `wanstate.Store` to store live reconciled snapshots from every active controller module and the `health` service.
 4. `daemon/internal/runtime` starts `watch` for netlink events and `health` for standalone WAN probing and recurring observations.
 5. `daemon/internal/runtime` starts the optional `restconf` sysrepo publisher when `[wanconfig] publish = true` applies, exposing validated configuration and live operational state to RESTCONF readers (`rousette.service` and `nghttpx-wanconfig.service`).
 6. `daemon/internal/runtime` starts the `bgp` service with the embedded internal GoBGP speaker when `[bgp] enabled = true` applies. GoBGP peers with internal routers and waits for forwarding status before advertising default routes.
-7. `daemon/internal/runtime` starts `card-metrics` for OVS and switch counters, then starts `api.Server` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener. `api.Server` serves live snapshots from `wanstate.Store`, card metrics from `card-metrics`, and forwarding status from the controller.
+7. `daemon/internal/runtime` starts `card-metrics` for OVS and switch counters, then starts the `core/api` service through `daemon/internal/backends/grpc` on the `[api]` Unix domain socket (`/run/mwan-daemon.sock` by default) and optional TCP listener. The API service serves live snapshots from `wanstate.Store`, card metrics from `card-metrics`, and forwarding status from the controller.
 8. `daemon/internal/runtime` starts `controller` for the configured role and wires `OnForwardingStatus` so every forwarding status change updates the API server and BGP speaker in memory. `controller.Controller.runLoop` runs periodic and event-driven reconciliation passes across the role's modules, handling netlink events, module reconcile requests, and reload signals until shutdown.
 
 ## Forwarding status and internal BGP gating
 
-Per-family forwarding status stays in process inside `mwan-daemon` through `daemon/internal/forwarding`.
+Per-family forwarding status stays in process inside `mwan-daemon` through `core/forwarding`.
 
 `forwarding.FamilyStatus` pairs an IPv4 `forwarding.Status` and an IPv6 `forwarding.Status`. Each family has one of three states:
 
@@ -117,15 +119,15 @@ When `/etc/mwan/network.json` configures an OVS dataplane, `Dataplane.ModuleName
 ```mermaid
 flowchart LR
   roles["dataplane/ovs/ovs.go (Dataplane.ModuleNames)"] --> resolver["resolver module"]
-  resolver --> ovsmod["controller/modules/ovs"]
+  resolver --> ovsmod["core/ovs + dataplane/ovs"]
   ovsmod -->|"OVSDB transactions"| ovsdb["ovsdb-server"]
   ovsmod -->|"OpenFlow 1.5 atomic bundles"| vswitchd["ovs-vswitchd"]
-  vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/dataplane/ovs/ovsreport"]
+  vswitchd -->|"bridge/dump-flows counters"| report["daemon/internal/backends/ovsctl"]
   report --> rpc["api.Server.GetOVSRules"]
 ```
 
-1. `daemon/internal/controller/modules/ovs` loads OVS configuration from the network document, clones the config, and binds dynamic DHCP lease values and current external provider health verdicts from `wanstate.Store`.
+1. `core/ovs` and `daemon/internal/dataplane/ovs` load OVS configuration from the network document, clone the config, and bind dynamic DHCP lease values and current external provider health verdicts from `wanstate.Store`.
 2. A dedicated background worker serializes bridge and flow reconciliation requests so slow switch operations do not block the main controller loop.
 3. The OVS module reconciles bridges, ports, tunnel parameters, and BFD settings against `ovsdb-server` and waits for `ovs-vswitchd` to assign OpenFlow port numbers (`ofport`).
-4. After `ovs-vswitchd` assigns port numbers, `daemon/internal/controller/modules/ovs/openflow.go` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
-5. For live status inspection, `daemon/internal/dataplane/ovs/ovsreport` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `api.Server.GetOVSRules` and `mwan-cli ovs-rules`.
+4. After `ovs-vswitchd` assigns port numbers, `daemon/internal/backends/openflow` compiles conditional flows and group buckets using only healthy external provider connections, verifies the bridge datapath ID on the OpenFlow socket, and commits all mwan-owned groups and flows in one OpenFlow 1.5 atomic bundle to `ovs-vswitchd`. Rules owned by other controllers remain unchanged, and a failed bundle rolls back without leaving partial flow state.
+5. For live status inspection, `daemon/internal/backends/ovsctl` queries `ovs-vswitchd` over its control socket (`bridge/dump-flows --offload-stats`), matches installed flows to configured rule names by OpenFlow cookie, and returns total packet counts alongside hardware offload packet counts to `GetOVSRules` and `mwan-cli ovs-rules`.

@@ -12,6 +12,7 @@ import (
 
 	"goodkind.io/mwan/core/output"
 	"goodkind.io/mwan/core/version"
+	"goodkind.io/mwan/daemon/internal/backends/sysrepo"
 	"goodkind.io/mwan/daemon/internal/boot"
 	"goodkind.io/mwan/daemon/internal/checks"
 	"goodkind.io/mwan/daemon/internal/logging"
@@ -20,16 +21,42 @@ import (
 type commandName string
 
 const (
-	commandVersion       commandName = "version"
-	commandCheckOwned    commandName = "check-owned-addresses"
-	commandCheckNetwork  commandName = "check-network"
-	commandCheckRelease  commandName = "check-release"
-	commandCheckFirewall commandName = "check-firewall"
-	commandInspectFW     commandName = "inspect-firewall"
-	commandUsageExitCode             = 2
+	commandVersion            commandName = "version"
+	commandCheckOwned         commandName = "check-owned-addresses"
+	commandCheckNetwork       commandName = "check-network"
+	commandCheckRelease       commandName = "check-release"
+	commandCheckFirewall      commandName = "check-firewall"
+	commandInspectFW          commandName = "inspect-firewall"
+	commandUsageExitCode                  = 2
+	sysrepoVersionUnavailable             = "unavailable"
 )
 
-var errProcessArgumentsMissing = errors.New("process arguments do not contain the executable path")
+const fullHelpTemplate = `{{with (or .Long .Short)}}{{. | trimTrailingWhitespaces}}
+
+{{end}}Usage:{{if .Runnable}}
+  {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
+  {{.CommandPath}} [command]{{end}}{{if .Aliases}}
+
+Aliases:
+  {{.NameAndAliases}}{{end}}{{if .HasExample}}
+
+Examples:
+{{.Example}}{{end}}{{if .HasAvailableSubCommands}}
+
+Available Commands:{{range .Commands}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+
+Flags:
+{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
+
+Global Flags:
+{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
+`
+
+var (
+	errProcessArgumentsMissing = errors.New("process arguments do not contain the executable path")
+	errEmptyConfigPath         = errors.New("--config requires a nonempty configuration path")
+)
 
 // Execution records the selected command, its diagnostics stream, and its
 // execution outcome.
@@ -39,6 +66,13 @@ type Execution struct {
 	err         error
 	started     bool
 	explicit    bool
+}
+
+// VersionReport holds compiled build and linked libsysrepo version strings.
+type VersionReport struct {
+	Version    string `json:"version"`
+	Build      string `json:"build"`
+	Libsysrepo string `json:"libsysrepo"`
 }
 
 // NewProcessLogger creates the default structured text logger for mwan-daemon.
@@ -69,7 +103,7 @@ func NewProcessLogger(writer io.Writer) (*slog.Logger, io.Closer) {
 //	main (main.go) -> runProcess (daemon.go)
 //
 // Calls:
-//   - runWithManifest (command_tree.go)
+//   - runWithManifest (cli.go)
 //   - closer.Close
 //
 // What it does:
@@ -150,13 +184,12 @@ func Run(
 //
 // Called by:
 //
-//	RunProcess or Run (command_tree.go)
+//	RunProcess or Run (cli.go)
 //
 // Calls:
-//   - newRootCommandWithManifest
-//     (command_tree.go)
-//   - Execute (command_tree.go)
-//   - Execution.ExitCode (command_tree.go)
+//   - newRootCommandWithManifest (cli.go)
+//   - Execute (cli.go)
+//   - Execution.ExitCode (cli.go)
 //
 // What it does:
 //  1. Wires the root Cobra command with manifest.
@@ -292,12 +325,12 @@ func newRootCommand(started *bool, boundary func(string)) *cobra.Command {
 //
 // Called by:
 //
-//	runWithManifest -> Execute (command_tree.go)
+//	runWithManifest -> Execute (cli.go)
 //
 // Calls:
-//   - newRunCommand (run_command.go)
+//   - newRunCommand (start.go)
 //   - boot.NewCommand (boot/command.go)
-//   - newVersionCommand (command_tree.go)
+//   - newVersionCommand (cli.go)
 //   - checks.Commands (checks/command.go)
 //
 // What it does:
@@ -344,6 +377,170 @@ func newRootCommandWithManifest(
 	return root
 }
 
+func addHelpCommand(root *cobra.Command) {
+	root.InitDefaultHelpCmd()
+
+	for _, command := range root.Commands() {
+		if command.Name() == "help" {
+			command.Long = "Print help for a command path. Omit the path to print the root help."
+			command.Example = "  mwan-daemon help run\n  mwan-daemon help check-network"
+
+			return
+		}
+	}
+}
+
+func installHelpRendering(command *cobra.Command, started *bool, boundary func(string)) {
+	command.SetUsageTemplate(fullHelpTemplate)
+	command.SetHelpTemplate(`{{.UsageString}}`)
+	command.SilenceUsage = false
+	validate := command.PreRunE
+
+	command.PreRunE = func(current *cobra.Command, arguments []string) error {
+		if option := current.Flags().Lookup("config"); option != nil && option.Changed &&
+			option.Value.String() == "" {
+			return errEmptyConfigPath
+		}
+
+		if _, err := resolveOutputFormat(current); err != nil {
+			slog.Warn("cli: resolve output format failed", "err", err)
+
+			return fmt.Errorf("resolve output format: %w", err)
+		}
+
+		if validate != nil {
+			return validate(current, arguments)
+		}
+
+		return nil
+	}
+	for _, child := range command.Commands() {
+		installHelpRendering(child, started, boundary)
+	}
+
+	if command.RunE != nil {
+		execute := command.RunE
+		command.RunE = func(current *cobra.Command, arguments []string) error {
+			*started = true
+			current.SilenceUsage = true
+			if current.Parent() != nil && !current.HasSubCommands() {
+				top := current
+				for top.Parent() != nil && top.Parent().Parent() != nil {
+					top = top.Parent()
+				}
+
+				verbose := current.Flags().Lookup("verbose")
+				if verbose == nil || verbose.Value.String() == "true" {
+					boundary(top.Name())
+				}
+			}
+
+			return execute(current, arguments)
+		}
+	}
+}
+
+// resolveOutputFormat reads inherited --output and --json
+// flags from command and rejects conflicting settings.
+//
+// Callstack: cli > flags > [resolve output] > core
+//
+// Called by:
+//
+//	presenterFromCommand (cli.go)
+//	newRunCommand (start.go)
+//	installHelpRendering (cli.go)
+//
+// Calls:
+//   - output.ResolveFlagValues (in core/output)
+//
+// What it does:
+//  1. Defaults to FormatText when command is nil or
+//     lacks the persistent output flags.
+//  2. Reads --output and --json flag state and
+//     delegates validation to output.ResolveFlagValues.
+//
+// Example:
+//
+//	Passing --json --output csv returns a conflict
+//	error before executing the subcommand.
+func resolveOutputFormat(command *cobra.Command) (output.Format, error) {
+	if command == nil {
+		return output.FormatText, nil
+	}
+
+	outputRaw := ""
+	hasOutputFlag := false
+	outputChanged := false
+	if outputFlag := command.Flags().Lookup(output.OutputFlagName); outputFlag != nil {
+		outputRaw = outputFlag.Value.String()
+		hasOutputFlag = true
+		outputChanged = outputFlag.Changed
+	}
+
+	jsonMode := false
+	if jsonFlag := command.Flags().Lookup(output.JSONFlagName); jsonFlag != nil {
+		enabled, err := command.Flags().GetBool(output.JSONFlagName)
+		if err != nil {
+			wrapped := fmt.Errorf("read --%s flag: %w", output.JSONFlagName, err)
+			slog.Warn("runtime: read json flag failed", "err", wrapped)
+
+			return "", wrapped
+		}
+
+		jsonMode = enabled
+	}
+
+	resolved, err := output.ResolveFlagValues(outputRaw, hasOutputFlag, outputChanged, jsonMode)
+	if err != nil {
+		slog.Warn("runtime: resolve output format failed", "err", err)
+
+		return "", fmt.Errorf("resolve output format: %w", err)
+	}
+
+	return resolved, nil
+}
+
+// presenterFromCommand builds an output.Presenter from
+// a Cobra command output stream and inherited flags.
+//
+// Callstack: cli > command > [presenter] > output
+//
+// Called by:
+//
+//	newVersionCommand (cli.go)
+//	boot.NewCommand (boot/command.go)
+//	checks.Commands (checks/command.go)
+//
+// Calls:
+//   - resolveOutputFormat (cli.go)
+//
+// What it does:
+//  1. Resolves the active output format from command.
+//  2. Binds command.OutOrStdout() into an output
+//     Presenter.
+//
+// Example:
+//
+//	Running mwan-daemon --output csv version builds a
+//	Presenter with FormatCSV writing to stdout.
+func presenterFromCommand(command *cobra.Command) (output.Presenter, error) {
+	format, err := resolveOutputFormat(command)
+	if err != nil {
+		return output.Presenter{Out: nil, Format: ""}, err
+	}
+
+	var out io.Writer
+	if command != nil {
+		out = command.OutOrStdout()
+	}
+
+	return output.Presenter{
+		Out:    out,
+		Format: format,
+	}, nil
+}
+
 func newVersionCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "version",
@@ -370,6 +567,63 @@ func newVersionCommand() *cobra.Command {
 	}
 
 	return command
+}
+
+// WriteText writes the version summary line to output.
+//
+// Example:
+//
+//	Writing VersionReport{Version: "1.0.0", Build: "commit=abc", Libsysrepo: "7.0.0"}
+//	emits "version=1.0.0 commit=abc libsysrepo=7.0.0\n".
+func (report VersionReport) WriteText(output io.Writer) error {
+	if _, err := fmt.Fprintf(
+		output,
+		"version=%s %s libsysrepo=%s\n",
+		report.Version,
+		report.Build,
+		report.Libsysrepo,
+	); err != nil {
+		slog.Warn("version: write text output failed", "err", err)
+
+		return fmt.Errorf("write version summary: %w", err)
+	}
+
+	return nil
+}
+
+// TableHeaders returns CSV and TSV column names for VersionReport.
+//
+// Example:
+//
+//	["version", "build", "libsysrepo"]
+func (VersionReport) TableHeaders() []string {
+	return []string{"version", "build", "libsysrepo"}
+}
+
+// TableRows returns one tabular row containing the compiled version fields.
+//
+// Example:
+//
+//	[["1.0.0", "commit=abc", "7.0.0"]]
+func (report VersionReport) TableRows() [][]string {
+	return [][]string{{report.Version, report.Build, report.Libsysrepo}}
+}
+
+func collectVersionReport() VersionReport {
+	return VersionReport{
+		Version:    version.BuildVersion(),
+		Build:      version.BuildVersionString(),
+		Libsysrepo: linkedSysrepoVersion(),
+	}
+}
+
+func linkedSysrepoVersion() string {
+	sysrepoVersion, err := sysrepo.Version()
+	if err != nil {
+		return sysrepoVersionUnavailable
+	}
+
+	return sysrepoVersion
 }
 
 func usageExitCode(command *cobra.Command) int {

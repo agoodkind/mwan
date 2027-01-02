@@ -19,7 +19,7 @@ A packet trap runs only when an ICMPv6 error (types 1 to 4) matches a translated
 
 1. OVS applies an OpenFlow meter to rate-limit incoming error packets.
 2. OVS forwards matching error packets to a Linux trap interface on the card.
-3. The Linux eBPF translator in [ovs_trap_linux.go](../../daemon/internal/controller/modules/npt/bpf/ovs_trap_linux.go) rewrites both the outer header and the quoted header.
+3. The Linux eBPF translator in [ovs_trap_linux.go](../../daemon/internal/backends/ebpf/ovs_trap_linux.go) rewrites both the outer header and the quoted header.
 4. OVS receives the translated error packet and forwards it to its destination port.
 
 Ordinary TCP, UDP, and ICMPv6 echo traffic does not hit the trap and stays on the OVS fast path. Trapped packets keep working when `mwan-daemon` stops because OVS and Linux eBPF handle them without userspace Go code.
