@@ -1961,3 +1961,149 @@ func TestOVSControlPlaneIsolationMaxIdleGPRRegistered(t *testing.T) {
 		)
 	}
 }
+
+func TestRegistryThroughputRequirements(t *testing.T) {
+	t.Parallel()
+
+	nonThroughputTestIDs := map[string]bool{
+		"bf2-clean-restart":                        true,
+		"bgp-return-routing":                       true,
+		"bgp-community-pinning":                    true,
+		"dscp-vlan-steering":                       true,
+		"ipv4-1to1-dnat":                           true,
+		"hw-rule-and-prefix-pipe-ceiling":          true,
+		"icmpv6-error-offload":                     true,
+		"ip-fragmentation":                         true,
+		"table0-refresh-vlan":                      true,
+		"table0-refresh-tunnel":                    true,
+		"ovs-tunnel-neighbor-recovery":             true,
+		"slow-dhcp-restart":                        true,
+		"dhcp-lease-prefix-change":                 true,
+		"ct-flush-active-tcp-lease-change":         true,
+		"ct-flush-two-isp-isolation":               true,
+		"ct-flush-foreign-zone-isolation":          true,
+		"ct-flush-no-op-on-renewal-or-flap":        true,
+		"ct-flush-offline-change-on-startup":       true,
+		"bfd-frozen-card":                          true,
+		"card-alerts":                              true,
+		"multi-isp-weighted-lb":                    true,
+		"ovs-group-all":                            true,
+		"ovs-group-indirect":                       true,
+		"ovs-group-indirect-reject-dhcp":           true,
+		"ovs-select-selection-method":              true,
+		"ovs-select-watch-port-group":              true,
+		"ovs-fast-failover-watch-group":            true,
+		"ovs-fast-failover-watch-port":             true,
+		"ovs-condition-unhealthy-connection":       true,
+		"ovs-condition-family-any":                 true,
+		"ovs-ct-force-and-nat-range":               true,
+		"ovs-ct-nat-flags":                         true,
+		"multi-isp-failover":                       true,
+		"multi-isp-failback":                       true,
+		"per-family-failover":                      true,
+		"multi-isp-port-forwarding":                true,
+		"connection-churn-nat-ports":               true,
+		"sustained-soak":                           true,
+		"sustained-soak-midrun-outage":             true,
+		"bgp-prefix-withdrawal":                    true,
+		"bgp-community-removal":                    true,
+		"bfd-sigkill-crash":                        true,
+		"ovs-vswitchd-restart":                     true,
+		"live-binary-upgrade":                      true,
+		"unhealthy-isp-restart":                    true,
+		"full-card-reboot":                         true,
+		"pmd-core-scaling":                         true,
+		"pmd-scaling-5-6-cores":                    true,
+		"unidir-udp-offload-freeze":                true,
+		"m14-unidir-udp-echo-6core-vxlan":          true,
+		"shared-ipv4-nat-port-exhaustion":          true,
+		"cold-tcp-dp-hash-vs-sym-l4":               true,
+		"physical-wire-egress-tx-phy":              true,
+		"ovs-control-plane-isolation-max-idle-gpr": true,
+	}
+
+	for _, tc := range tests.All() {
+		if tc.Throughput == nil {
+			if !nonThroughputTestIDs[tc.ID] {
+				t.Errorf(
+					"%s sets Throughput=nil without an explicit non-throughput exemption",
+					tc.ID,
+				)
+			}
+
+			continue
+		}
+
+		if nonThroughputTestIDs[tc.ID] {
+			t.Errorf("%s defines Throughput and must be removed from nonThroughputTestIDs", tc.ID)
+		}
+
+		assertUncappedThroughputSpec(t, tc.ID, "base", *tc.Throughput)
+
+		for _, phase := range tc.Throughput.Phases {
+			if phase.Spec != nil {
+				assertUncappedThroughputSpec(t, tc.ID, phase.Name, *phase.Spec)
+			}
+		}
+	}
+
+	for _, id := range []string{"inbound-return-pinning", "multi-isp-failback-cohorts"} {
+		tc, ok := tests.Find(id)
+		if !ok || tc.Throughput == nil {
+			t.Fatalf("%s missing Throughput spec", id)
+		}
+
+		var hasTCP, hasUDP, hasSustained bool
+
+		for _, phase := range tc.Throughput.Phases {
+			spec := *tc.Throughput
+			if phase.Spec != nil {
+				spec = *phase.Spec
+			}
+
+			if spec.Protocol == "tcp" {
+				hasTCP = true
+			}
+
+			if spec.Protocol == "udp" {
+				hasUDP = true
+			}
+
+			if spec.Duration >= 60*time.Second {
+				hasSustained = true
+			}
+		}
+
+		if !hasTCP || !hasUDP || !hasSustained {
+			t.Fatalf(
+				"%s throughput phases must include TCP, UDP, and >=60s sustained (got tcp=%t udp=%t sustained=%t)",
+				id,
+				hasTCP,
+				hasUDP,
+				hasSustained,
+			)
+		}
+	}
+}
+
+func assertUncappedThroughputSpec(
+	t *testing.T,
+	testID string,
+	phaseName string,
+	spec runner.ThroughputSpec,
+) {
+	t.Helper()
+
+	if spec.Protocol == "tcp" && spec.Bitrate != "" {
+		t.Errorf(
+			"%s (%s) TCP bitrate = %q, want uncapped empty string",
+			testID,
+			phaseName,
+			spec.Bitrate,
+		)
+	}
+
+	if spec.Protocol == "udp" && spec.Bitrate != "0" {
+		t.Errorf("%s (%s) UDP bitrate = %q, want uncapped \"0\"", testID, phaseName, spec.Bitrate)
+	}
+}

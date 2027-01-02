@@ -50,7 +50,8 @@ const (
 	pinSpeedPortUDPBidir  = 5506
 	pinSpeedPortOutTCP    = 5507
 	pinSpeedPortOutUDP    = 5508
-	pinSpeedPhaseCount    = 8
+	pinSpeedPortSustained = 5509
+	pinSpeedPhaseCount    = 9
 )
 
 // InboundReturnPinning returns the
@@ -146,6 +147,9 @@ func inboundReturnPinningThroughputSpec() *runner.ThroughputSpec {
 	ispBInUDP.ParallelStreams = 0
 	ispBInUDP.Bitrate = udpUncappedBit
 
+	ispBInSustainedTCP := ispBInTCP
+	ispBInSustainedTCP.Duration = speedBenchmarkDuration
+
 	spec := ispBInTCP
 	spec.Phases = make([]runner.ThroughputPhase, 0, pinSpeedPhaseCount)
 	spec.Phases = append(
@@ -171,6 +175,18 @@ func inboundReturnPinningThroughputSpec() *runner.ThroughputSpec {
 		)...,
 	)
 	spec.Phases = append(spec.Phases, inboundReturnPinningOutboundPhases(innerV6.String())...)
+	spec.Phases = append(
+		spec.Phases,
+		runner.ThroughputPhase{
+			Name:            "isp-b-in-v6-tcp-sustained-60s",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            pinSpeedPortSustained,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+			Spec:            &ispBInSustainedTCP,
+		},
+	)
 
 	return &spec
 }

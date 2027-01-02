@@ -82,7 +82,8 @@ const (
 	cohortsSpeedPortUDPUpload = 5524
 	cohortsSpeedPortUDPDown   = 5525
 	cohortsSpeedPortUDPBidir  = 5526
-	cohortsSpeedPhaseCount    = 6
+	cohortsSpeedPortSustained = 5527
+	cohortsSpeedPhaseCount    = 7
 )
 
 var (
@@ -203,6 +204,9 @@ func failbackCohortsThroughputSpec() *runner.ThroughputSpec {
 	udpSpec.ParallelStreams = 0
 	udpSpec.Bitrate = udpUncappedBit
 
+	sustainedTCPSpec := tcpSpec
+	sustainedTCPSpec.Duration = speedBenchmarkDuration
+
 	spec := tcpSpec
 	spec.Phases = make([]runner.ThroughputPhase, 0, cohortsSpeedPhaseCount)
 	spec.Phases = append(
@@ -226,6 +230,18 @@ func failbackCohortsThroughputSpec() *runner.ThroughputSpec {
 			cohortsSpeedUDPMTUMinus,
 			&udpSpec,
 		)...,
+	)
+	spec.Phases = append(
+		spec.Phases,
+		runner.ThroughputPhase{
+			Name:            "v6-ct-tcp-sustained-60s",
+			Bidirectional:   true,
+			Reverse:         false,
+			Port:            cohortsSpeedPortSustained,
+			PayloadBytes:    0,
+			PayloadMTUMinus: 0,
+			Spec:            &sustainedTCPSpec,
+		},
 	)
 
 	return &spec
