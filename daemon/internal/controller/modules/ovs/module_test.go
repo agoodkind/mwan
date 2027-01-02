@@ -20,11 +20,11 @@ import (
 
 	"antrea.io/libOpenflow/openflow15"
 	"github.com/vishvananda/netlink"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/notify"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 type otherModuleConfig struct{}

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"reflect"
 	"slices"
 	"sync"
@@ -20,11 +19,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 const moduleName = "bgp_sessions"
@@ -34,44 +32,15 @@ var (
 	errInvalidConfigType = errors.New("bgp_sessions: invalid config type")
 )
 
-// Session is one configured session, and an empty EndpointDest selects an
-// interface without a tunnel.
-type Session struct {
-	controller.WANRef
-
-	Config        bgp.SessionConfig
-	BackupFor     map[netip.Prefix][]connectionid.ID
-	EndpointDest  string
-	EndpointTable int
-}
+// Session is one configured external BGP session.
+type Session = controller.BGPSessionEntry
 
 // Config lists the configured external BGP sessions and configured IPv6
 // main-table routes.
-type Config struct {
-	OVSDataplane     bool
-	Sessions         []Session
-	ConfiguredRoutes []ConfiguredRoute
-}
+type Config = controller.BGPSessionsConfig
 
-// ConfiguredRoute is one configured IPv6 main-table route, and an empty Via
-// matches every next hop.
-type ConfiguredRoute struct {
-	Interface string
-	Dest      string
-	Via       string
-	Metric    int
-}
-
-// ModuleConfigName returns the registry key selecting this config.
-//
-// Controller reads this key when matching Config entries in ModuleConfigs
-// during daemon startup and reload.
-//
-// Example:
-//
-//	Input:  moduleconfig.Build stores ebgp.Config in the set
-//	Output: returns "bgp_sessions" as the registry key
-func (Config) ModuleConfigName() string { return moduleName }
+// ConfiguredRoute is one configured IPv6 main-table route.
+type ConfiguredRoute = controller.ConfiguredBGPRoute
 
 type sessionKey struct {
 	iface  string

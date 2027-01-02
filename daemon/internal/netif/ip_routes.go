@@ -20,60 +20,6 @@ import (
 
 const familyIPv4 = "ipv4"
 
-// OwnedStaticRouteProtocol identifies static routes installed by addresses.
-const OwnedStaticRouteProtocol = 150
-
-// IBGPRouteProtocol identifies routes installed by the internal BGP speaker.
-const IBGPRouteProtocol = 151
-
-// EBGPRouteProtocol identifies routes installed by external BGP sessions.
-const EBGPRouteProtocol = 152
-
-// OwnedRoute is one main-table route assigned to an owned connection.
-type OwnedRoute struct {
-	Destination netip.Prefix
-	Gateway     netip.Addr
-	Metric      uint32
-}
-
-// OwnedRoutesFromIntent converts interfaceintent routes into main-table
-// owned routes during static address and route reconciliation.
-//
-// Table IDs are dropped because MWAN installs owned static routes only in
-// the Linux main routing table.
-//
-// Example:
-//
-//	Input:  RouteIntent for 198.51.100.0/24 via 192.0.2.1 metric 100
-//	Output: OwnedRoute slice targeting the main table with metric 100.
-func OwnedRoutesFromIntent(routes []interfaceintent.RouteIntent) []OwnedRoute {
-	owned := make([]OwnedRoute, 0, len(routes)+1)
-	for _, route := range routes {
-		owned = append(
-			owned,
-			OwnedRoute{
-				Destination: route.Destination,
-				Gateway:     route.Gateway,
-				Metric:      route.Metric,
-			},
-		)
-	}
-
-	return owned
-}
-
-// OwnedAddressLifetime supplies the deadlines for one acquired address.
-type OwnedAddressLifetime struct {
-	PreferredUntil time.Time
-	ValidUntil     time.Time
-}
-
-// RecordedRetention selects journaled objects kept during lease validation.
-type RecordedRetention struct {
-	All      bool
-	Prefixes map[netip.Prefix]bool
-}
-
 type ownedStaticObject struct {
 	Scope        string `json:"scope,omitempty"`
 	ConnectionID string `json:"connection_id"`
@@ -102,26 +48,6 @@ type ownedStaticPromotion struct {
 	Previous     string `json:"previous"`
 }
 
-// OwnedStaticPruneError reports a failed removal for one connection family.
-type OwnedStaticPruneError struct {
-	ConnectionID string
-	LinkName     string
-	Family       string
-	Err          error
-}
-
-// Error returns the underlying netlink or journal error string from an
-// OwnedStaticPruneError when static address or route pruning fails.
-//
-// Delegates directly to OwnedStaticPruneError.Err.Error without adding
-// duplicate context prefixes.
-//
-// Example:
-//
-//	Input:  prune failure on enwan0 with underlying netlink ENODEV error
-//	Output: "no such device" returned for operator error reporting.
-func (e *OwnedStaticPruneError) Error() string { return e.Err.Error() }
-
 var (
 	errStaticOwnershipPathNotAbs  = errors.New("static ownership state path must be absolute")
 	errInvalidScopedAddressRecord = errors.New("invalid scoped address ownership record")
@@ -141,14 +67,6 @@ var (
 
 // Unwrap returns the underlying kernel or journal error from an
 // OwnedStaticPruneError so callers can inspect failures with [errors.Is].
-//
-// It returns OwnedStaticPruneError.Err directly without modifying the error.
-//
-// Example:
-//
-//	Input:  prune error from removing stale route on deleted link enwan0
-//	Output: underlying ESRCH or ENODEV netlink error exposed to [errors.Is].
-func (e *OwnedStaticPruneError) Unwrap() error { return e.Err }
 
 // OwnedStaticReconciler persists each exact address or route before kernel
 // writes.

@@ -17,6 +17,7 @@ import (
 
 	"goodkind.io/gklog/correlation"
 	"goodkind.io/mwan/core/config"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/dataplane"
 	"goodkind.io/mwan/core/forwarding"
 	"goodkind.io/mwan/core/networkjson"
@@ -24,19 +25,8 @@ import (
 	"goodkind.io/mwan/core/version"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/boot"
-	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/logging"
 	"goodkind.io/mwan/daemon/networkload"
-
-	// Each imported module registers with controller at initialization.
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/addresses"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/autoconfiguration"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/firewall"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/links"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/npt"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/resolver"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/steering"
-	_ "goodkind.io/mwan/daemon/internal/controller/modules/wanroutes"
 )
 
 const daemonWANRole = "wan"
@@ -393,6 +383,7 @@ func prepareController(
 	dcfg.Notifier = notify.FromConfig(cfg.NotifyConfig(), logger, nil)
 	dcfg.LiveState = wanstate.New()
 	dcfg.LiveState.SetTransitionLogger(runID, logger)
+	wireControllerBackends(&dcfg)
 
 	ctrl, err := controller.New(logger, dcfg)
 	if err != nil {

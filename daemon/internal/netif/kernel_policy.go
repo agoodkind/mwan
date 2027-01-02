@@ -14,7 +14,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"goodkind.io/mwan/core/interfaceintent"
-	"goodkind.io/mwan/daemon/internal/atomicfile"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
 const (
@@ -259,7 +259,7 @@ func (r *OwnedKernelPolicyReconciler) save() error {
 		return fmt.Errorf("encode kernel policy journal: %w", err)
 	}
 
-	if _, err := atomicfile.Write(r.path, append(data, '\n'), 0o600); err != nil {
+	if _, err := fsbackend.Write(r.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("persist kernel policy journal: %w", err)
 	}
 

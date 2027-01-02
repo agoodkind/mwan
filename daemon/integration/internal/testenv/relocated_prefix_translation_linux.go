@@ -21,8 +21,9 @@ import (
 	"golang.org/x/sys/unix"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/config"
-	"goodkind.io/mwan/daemon/internal/controller"
-	"goodkind.io/mwan/daemon/internal/controller/modules/addresses"
+	"goodkind.io/mwan/core/controller"
+	"goodkind.io/mwan/core/kernel/addresses"
+	nlbackend "goodkind.io/mwan/daemon/internal/backends/netlink"
 )
 
 func CheckRuntimeInternalNPTRelocation(
@@ -210,7 +211,7 @@ func PrepareRuntimeRelocationEdge(t *testing.T, original *RuntimeDaemon, root st
 			},
 		},
 		StateFile: filepath.Join(root, "owned-addresses.json"),
-	})
+	}, nlbackend.NewAddressBackend())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,9 +18,9 @@ import (
 
 	"goodkind.io/mwan/core/bfd"
 	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/wanstate"
 	"goodkind.io/mwan/daemon/internal/bgp"
-	"goodkind.io/mwan/daemon/internal/controller"
 	"goodkind.io/mwan/daemon/internal/netif"
 )
 

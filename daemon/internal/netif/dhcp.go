@@ -14,7 +14,6 @@ import (
 	"log"
 	"log/slog"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -24,96 +23,10 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv4/nclient4"
 )
 
-// DHCPConfig configures the async DHCPv4 client.
-type DHCPConfig struct {
-	Iface              string        // Iface identifies the link on which the client sends DHCPv4 packets.
-	InitialBackoff     time.Duration // InitialBackoff sets the delay before the first acquisition retry.
-	MaxBackoff         time.Duration // MaxBackoff limits delays between acquisition retries.
-	DiscoverTimeout    time.Duration // DiscoverTimeout limits each DISCOVER attempt.
-	RetransmitTimeout  time.Duration // RetransmitTimeout sets the initial retry wait.
-	RequestTimeout     time.Duration // RequestTimeout limits each REQUEST attempt.
-	RenewTimeout       time.Duration // RenewTimeout limits each RENEW attempt.
-	MinimumRenewalWait time.Duration // MinimumRenewalWait limits how often silent renewal attempts repeat.
-	ClientID           []byte        // ClientID contains the complete DHCP option 61 payload.
-	CachedLease        *LeaseInfo    // CachedLease supplies an assignment for INIT-REBOOT.
-	RestartWindow      time.Duration // RestartWindow delays a recovery DISCOVER; zero selects one minute.
-}
-
 const (
 	defaultDHCPRestartWindow  = time.Minute
 	dhcpMinimumRetransmitWait = time.Minute
 )
-
-// LeaseState is the simplified RFC 2131 client state machine.
-type LeaseState int
-
-// LeaseState values mirror the DHCPv4 client state transitions we emit.
-const (
-	LeaseInit LeaseState = iota
-	LeaseSelecting
-	LeaseRequesting
-	LeaseBound
-	LeaseRenewing
-	LeaseRebinding
-	LeaseExpired
-)
-
-// String formats LeaseState as an uppercase RFC 2131 state token for logs
-// and status reports.
-//
-// Recognized states return INIT, SELECTING, REQUESTING, BOUND, RENEWING,
-// REBINDING, or EXPIRED; any unknown value formats as UNKNOWN(<n>).
-//
-// Example:
-//
-//	Input:  LeaseBound after DHCPv4 ACK on enwan0
-//	Output: "BOUND".
-func (s LeaseState) String() string {
-	switch s {
-	case LeaseInit:
-		return "INIT"
-	case LeaseSelecting:
-		return "SELECTING"
-	case LeaseRequesting:
-		return "REQUESTING"
-	case LeaseBound:
-		return "BOUND"
-	case LeaseRenewing:
-		return "RENEWING"
-	case LeaseRebinding:
-		return "REBINDING"
-	case LeaseExpired:
-		return "EXPIRED"
-	default:
-		return "UNKNOWN"
-	}
-}
-
-// LeaseRoute is one route accepted from a DHCPv4 ACK.
-type LeaseRoute struct {
-	Destination *net.IPNet
-	Gateway     net.IP
-}
-
-// LeaseInfo is one snapshot of the DHCP client state.
-type LeaseInfo struct {
-	State             LeaseState
-	LinkIndex         int
-	LinkHardwareAddr  net.HardwareAddr
-	InvalidationEpoch uint64
-	IP                net.IP // YourIPAddr from ACK; CIDR prefix from SubnetMask
-	PrefixLen         int    // bits of subnet mask; 0 when unknown
-	Gateway           net.IP // default router from option 121 or option 3
-	Routes            []LeaseRoute
-	DNS               []netip.Addr
-	Server            net.IP        // DHCP server identifier
-	LeaseTime         time.Duration // option 51
-	AcquiredAt        time.Time     // ACK reception time
-	RenewAt           time.Time
-	RebindAt          time.Time
-	ExpiresAt         time.Time
-	Err               error // populated when State is non-bound and we hit an error
-}
 
 func leaseState(state LeaseState, acquired time.Time, err error) LeaseInfo {
 	var info LeaseInfo
@@ -137,7 +50,7 @@ var (
 	errDHCPInterfaceChangedAcquire    = errors.New("DHCP interface changed during acquisition")
 )
 
-// MatchesLink verifies that this DHCPv4 lease was acquired on the current
+// LeaseMatchesLink verifies that this DHCPv4 lease was acquired on the current
 // kernel interface named iface during restart lease recovery.
 //
 // It compares LeaseInfo.LinkIndex and LeaseInfo.LinkHardwareAddr against the
@@ -148,37 +61,28 @@ var (
 //
 //	Input:  saved lease for enwan0 index 4 MAC 02:00:00:00:00:01
 //	Output: true when kernel interface enwan0 matches index 4 and that MAC.
-func (l LeaseInfo) MatchesLink(iface string) (bool, error) {
-	return l.matchesLink(iface, net.InterfaceByName)
+func LeaseMatchesLink(lease LeaseInfo, iface string) (bool, error) {
+	return leaseMatchesLink(lease, iface, net.InterfaceByName)
 }
 
-// String formats a compact single-line summary of the DHCPv4 lease state
-// for structured slog fields and diagnostics.
-//
-// When LeaseInfo.IP is nil it prints state and error; otherwise it prints
-// state, CIDR address, gateway, server, and lease duration.
-//
-// Example:
-//
-//	Input:  bound lease 198.51.100.10/24 via 198.51.100.1 on enwan0
-//	Output: "state=BOUND ip=198.51.100.10/24 gw=198.51.100.1 ...".
-func (l LeaseInfo) String() string {
-	if l.IP == nil {
-		return fmt.Sprintf("state=%s err=%v", l.State, l.Err)
+func leaseInfoString(lease LeaseInfo) string {
+	if lease.IP == nil {
+		return fmt.Sprintf("state=%s err=%v", lease.State, lease.Err)
 	}
 
 	return fmt.Sprintf(
 		"state=%s ip=%s/%d gw=%v server=%v lease=%s",
-		l.State,
-		l.IP,
-		l.PrefixLen,
-		l.Gateway,
-		l.Server,
-		l.LeaseTime,
+		lease.State,
+		lease.IP,
+		lease.PrefixLen,
+		lease.Gateway,
+		lease.Server,
+		lease.LeaseTime,
 	)
 }
 
-func (l LeaseInfo) matchesLink(
+func leaseMatchesLink(
+	lease LeaseInfo,
 	iface string,
 	lookup func(string) (*net.Interface, error),
 ) (bool, error) {
@@ -189,8 +93,8 @@ func (l LeaseInfo) matchesLink(
 		return false, fmt.Errorf("find DHCP interface %s: %w", iface, err)
 	}
 
-	return l.LinkIndex > 0 && l.LinkIndex == link.Index &&
-		bytes.Equal(l.LinkHardwareAddr, link.HardwareAddr), nil
+	return lease.LinkIndex > 0 && lease.LinkIndex == link.Index &&
+		bytes.Equal(lease.LinkHardwareAddr, link.HardwareAddr), nil
 }
 
 // DHCPClient runs a long-lived DHCPv4 state machine in its own goroutine.
@@ -377,7 +281,7 @@ func (c *DHCPClient) emit(info LeaseInfo) {
 	}
 
 	c.mu.Unlock()
-	c.log.Debug("dhcp: state transition", "info", info.String())
+	c.log.Debug("dhcp: state transition", "info", leaseInfoString(info))
 }
 
 func (c *DHCPClient) captureOrigin() error {
@@ -400,7 +304,7 @@ func (c *DHCPClient) originMatches() bool {
 	c.mu.Lock()
 	origin := c.origin
 	c.mu.Unlock()
-	matches, err := origin.matchesLink(c.cfg.Iface, c.lookupLink)
+	matches, err := leaseMatchesLink(origin, c.cfg.Iface, c.lookupLink)
 
 	return err == nil && matches
 }

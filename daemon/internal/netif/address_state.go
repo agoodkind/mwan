@@ -81,17 +81,6 @@ func listAddrsNetlink(log *slog.Logger, link netlink.Link) ([]CurrentAddr, error
 	return out, nil
 }
 
-// RouteSpec defines a route the daemon must keep present in a routing table.
-type RouteSpec struct {
-	Family   string // Address family: "inet" or "inet6".
-	Dest     string // Destination prefix, such as "default" or "::/0".
-	Via      string // Next-hop address. IPv6 routes can use link-local addresses.
-	Dev      string // Interface name for the route.
-	TableID  int    // Routing table ID.
-	Metric   int    // A zero metric omits the route metric.
-	Protocol int    // A zero value uses the kernel's default protocol.
-}
-
 // ReconcileTableDefault sets the table's default route to want.
 // It leaves other routes unchanged and clears the default when Via is empty.
 //

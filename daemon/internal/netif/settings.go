@@ -22,16 +22,6 @@ import (
 	"goodkind.io/mwan/core/interfaceintent"
 )
 
-// OwnedLinkPreparer applies per-link settings to a down owned link before the
-// link reconciler sets the link up. The kernel reads some settings only at the
-// moment the link starts IPv6 address configuration.
-type OwnedLinkPreparer func(
-	ctx context.Context,
-	log *slog.Logger,
-	connection interfaceintent.Connection,
-	link OwnedLinkResult,
-) error
-
 func applyLinkHardwareAddress(
 	link *netlink.Link,
 	configured string,

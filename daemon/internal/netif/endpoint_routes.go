@@ -10,9 +10,6 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// TunnelEndpointRouteProtocol identifies tunnel endpoint routes in the kernel.
-const TunnelEndpointRouteProtocol = 147
-
 const tunnelEndpointRouteFamily = "inet"
 
 var (

@@ -10,19 +10,6 @@ import (
 	"time"
 )
 
-// SysctlRunner reads and writes /proc/sys keys via direct file I/O. Used
-// by slaac_health to toggle disable_ipv6 and by diagnostics modules to
-// observe interface tunables. No /sbin/sysctl shellout.
-//
-// Capabilities required for write: CAP_SYS_ADMIN, or systemd
-// ProtectKernelTunables=false / ReadWritePaths=/proc/sys/net/ipv6/conf
-// in the unit. Read is always allowed.
-type SysctlRunner interface {
-	Get(ctx context.Context, key string) (string, error)
-	Set(ctx context.Context, key, value string) error
-	DryRun() bool
-}
-
 // ProcSysctlRunner is the production SysctlRunner. Set respects dryRun:
 // when true, writes are logged at INFO and skipped, while reads always
 // execute.

@@ -19,10 +19,10 @@ import (
 
 	"goodkind.io/mwan/core/config"
 	"goodkind.io/mwan/core/connectionid"
+	"goodkind.io/mwan/core/controller"
 	"goodkind.io/mwan/core/interfaceintent"
 	"goodkind.io/mwan/core/ovsconfig"
 	"goodkind.io/mwan/core/wanstate"
-	"goodkind.io/mwan/daemon/internal/controller"
 )
 
 func setTestDHCPv4Lease(store *wanstate.Store, id string, address string) {

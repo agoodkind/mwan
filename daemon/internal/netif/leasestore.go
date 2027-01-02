@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"goodkind.io/mwan/daemon/internal/atomicfile"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
 const (
@@ -36,16 +36,6 @@ var (
 	errLeaseIdentityIncomplete = errors.New("lease record identity is incomplete")
 	errLeaseClockPayload       = errors.New("lease record clock or payload is invalid")
 	errTrailingJSONValue       = errors.New("trailing JSON value")
-)
-
-// LeaseProtocol identifies the protocol that produced a saved assignment.
-type LeaseProtocol string
-
-const (
-	// LeaseProtocolDHCPv4 identifies a DHCPv4 assignment.
-	LeaseProtocolDHCPv4 LeaseProtocol = "dhcpv4"
-	// LeaseProtocolDHCPv6 identifies a DHCPv6 assignment.
-	LeaseProtocolDHCPv6 LeaseProtocol = "dhcpv6"
 )
 
 // LeaseClockSnapshot records the wall and boot clocks at the time of saving.
@@ -154,7 +144,7 @@ func (store *LeaseStore) Save(record LeaseRecord) error {
 		return err
 	}
 
-	if _, err := atomicfile.Write(store.path, encodedEnvelope, 0o600); err != nil {
+	if _, err := fsbackend.Write(store.path, encodedEnvelope, 0o600); err != nil {
 		return leaseStoreError("write lease record", err)
 	}
 

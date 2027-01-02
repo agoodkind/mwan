@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"goodkind.io/mwan/core/connectionid"
-	"goodkind.io/mwan/daemon/internal/atomicfile"
+	fsbackend "goodkind.io/mwan/daemon/internal/backends/fs"
 )
 
 func writeOwnedJournal[T ownedStaticJournal | ownedLinkState](
@@ -25,7 +25,7 @@ func writeOwnedJournal[T ownedStaticJournal | ownedLinkState](
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
 
-	if _, err := atomicfile.Write(path, append(data, '\n'), 0o600); err != nil {
+	if _, err := fsbackend.Write(path, append(data, '\n'), 0o600); err != nil {
 		slog.Warn(name+" write failed", "path", path, "err", err)
 
 		return fmt.Errorf("write %s: %w", name, err)

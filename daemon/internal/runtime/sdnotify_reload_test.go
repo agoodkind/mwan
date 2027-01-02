@@ -25,7 +25,7 @@ import (
 
 	systemddaemon "github.com/coreos/go-systemd/v22/daemon"
 
-	"goodkind.io/mwan/daemon/internal/controller"
+	"goodkind.io/mwan/core/controller"
 	kerneldp "goodkind.io/mwan/daemon/internal/dataplane/kernel"
 )
 
