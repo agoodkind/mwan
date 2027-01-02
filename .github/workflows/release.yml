@@ -279,10 +279,7 @@ jobs:
       working_directory: daemon
       release_tag: ${{ needs.version.outputs.tag }}
       artifact_pattern: release-*
-      additional_artifacts: |
-        deb-amd64
-        deb-arm64
-        deb-ovs-doca-arm64
+      additional_artifacts: deb-*
 
   dispatch-apt:
     name: APT / Dispatch
